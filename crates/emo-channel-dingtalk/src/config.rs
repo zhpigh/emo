@@ -113,6 +113,24 @@ pub(crate) fn validate_https_url(value: &str, label: &str) -> Result<(), EmoErro
     Ok(())
 }
 
+/// DingTalk can issue HTTP(S) download URLs with signed query parameters. Keep
+/// this policy separate from the strict API-base validator, but still reject
+/// embedded credentials and non-network schemes.
+pub(crate) fn validate_signed_download_url(value: &str) -> Result<(), EmoError> {
+    let url = url::Url::parse(value)
+        .map_err(|_| EmoError::InvalidInput("DingTalk download URL is not a URL".into()))?;
+    if !matches!(url.scheme(), "http" | "https")
+        || url.host_str().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return Err(EmoError::InvalidInput(
+            "DingTalk download URL must be an absolute HTTP(S) URL without credentials".into(),
+        ));
+    }
+    Ok(())
+}
+
 impl fmt::Debug for DingTalkConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("DingTalkConfig")

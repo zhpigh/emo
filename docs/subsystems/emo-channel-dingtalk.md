@@ -66,8 +66,13 @@ The transport caches the v1.0 `accessToken` until shortly before expiry and:
 - uploads files with the legacy `oapi.dingtalk.com` media endpoint, then sends
   `sampleFile` with `mediaId`, `fileName`, and `fileType`;
 - downloads an inbound attachment by exchanging `downloadCode` at
-  `/v1.0/robot/messageFiles/download` and reading the returned HTTPS URL through
-  a bounded stream capped at 32 MiB.
+  `/v1.0/robot/messageFiles/download` and reading the returned provider-signed
+  HTTP(S) URL through a bounded stream capped at 32 MiB. The signed URL may
+  contain query parameters and may use HTTP; emo validates only that it is an
+  absolute URL without embedded credentials, and keeps the stricter HTTPS API
+  base validation separate.
+- strips request URLs from transport error messages so app secrets, access
+  tokens, and signed download queries cannot reach logs or IPC.
 
 Downloads reject an existing destination and remove a partial file if writing
 fails. Filenames are sanitized for terminal safety before upload. `reply_to` is

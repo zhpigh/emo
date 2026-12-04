@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use tokio::sync::Mutex;
 use zeroize::Zeroizing;
 
-use crate::config::{DingTalkConfig, validate_https_url};
+use crate::config::{DingTalkConfig, validate_signed_download_url};
 
 pub const MAX_DOWNLOAD_BYTES: usize = 32 * 1024 * 1024;
 const USER_AGENT: &str = concat!("emo-dingtalk/", env!("CARGO_PKG_VERSION"));
@@ -71,6 +71,13 @@ impl From<DingTalkHttpError> for EmoError {
     fn from(error: DingTalkHttpError) -> Self {
         EmoError::Channel(error.to_string())
     }
+}
+
+/// reqwest's Display appends the request URL, which can contain an app secret,
+/// an access token, or a signed download query. Drop the URL before the error
+/// is logged or returned over IPC.
+fn redacted_http_error(error: reqwest::Error) -> DingTalkHttpError {
+    DingTalkHttpError::Http(error.without_url().to_string())
 }
 
 #[derive(Debug, Deserialize)]
@@ -138,6 +145,11 @@ impl HttpTransport {
         })
     }
 
+    fn download_request(&self, download_url: &str) -> Result<reqwest::RequestBuilder, EmoError> {
+        validate_signed_download_url(download_url)?;
+        Ok(self.http.get(download_url))
+    }
+
     async fn access_token(&self) -> Result<Zeroizing<String>, DingTalkHttpError> {
         let mut guard = self.token.lock().await;
         let now = unix_seconds();
@@ -158,7 +170,7 @@ impl HttpTransport {
             }))
             .send()
             .await
-            .map_err(|error| DingTalkHttpError::Http(error.to_string()))?;
+            .map_err(redacted_http_error)?;
         let body: TokenResponse = parse_json(response).await?;
         if body.access_token.is_empty() {
             return Err(DingTalkHttpError::Malformed);
@@ -189,7 +201,7 @@ impl HttpTransport {
             .get(url)
             .send()
             .await
-            .map_err(|error| DingTalkHttpError::Http(error.to_string()))?;
+            .map_err(redacted_http_error)?;
         let body: LegacyTokenResponse = parse_json(response).await?;
         if body.errcode != 0 {
             return Err(DingTalkHttpError::Api(body.errcode.to_string()));
@@ -218,7 +230,7 @@ impl HttpTransport {
             .json(body)
             .send()
             .await
-            .map_err(|error| DingTalkHttpError::Http(error.to_string()))?;
+            .map_err(redacted_http_error)?;
         parse_json(response).await
     }
 
@@ -285,7 +297,7 @@ impl HttpTransport {
             .multipart(Form::new().part("media", part))
             .send()
             .await
-            .map_err(|error| DingTalkHttpError::Http(error.to_string()))?;
+            .map_err(redacted_http_error)?;
         let body: MediaUploadResponse = parse_json(response).await?;
         if body.errcode != 0 {
             return Err(DingTalkHttpError::Api(body.errcode.to_string()));
@@ -374,15 +386,11 @@ impl DingTalkTransport for HttpTransport {
             .map_err(EmoError::from)?;
         let data: DownloadResponse = serde_json::from_value(response)
             .map_err(|_| EmoError::Channel("DingTalk response was malformed".into()))?;
-        validate_https_url(&data.download_url, "DingTalk download URL")?;
         let response = self
-            .http
-            .get(&data.download_url)
+            .download_request(&data.download_url)?
             .send()
             .await
-            .map_err(|error| {
-                EmoError::Channel(DingTalkHttpError::Http(error.to_string()).to_string())
-            })?;
+            .map_err(|error| EmoError::from(redacted_http_error(error)))?;
         if !response.status().is_success() {
             return Err(EmoError::Channel(
                 DingTalkHttpError::Status(response.status()).to_string(),
@@ -402,9 +410,7 @@ impl DingTalkTransport for HttpTransport {
         );
         let mut stream = response.bytes_stream().take(MAX_DOWNLOAD_BYTES + 1);
         while let Some(chunk) = stream.next().await {
-            let chunk = chunk.map_err(|error| {
-                EmoError::Channel(DingTalkHttpError::Http(error.to_string()).to_string())
-            })?;
+            let chunk = chunk.map_err(|error| EmoError::from(redacted_http_error(error)))?;
             if body.len() + chunk.len() > MAX_DOWNLOAD_BYTES {
                 return Err(EmoError::Channel(
                     DingTalkHttpError::TooLarge(MAX_DOWNLOAD_BYTES).to_string(),
@@ -428,4 +434,74 @@ fn now_unix_ms() -> i64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as i64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::validate_https_url;
+
+    fn transport() -> HttpTransport {
+        HttpTransport::new(DingTalkConfig::new(
+            "ding_client",
+            "secret",
+            "https://api.dingtalk.com",
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn signed_download_urls_preserve_query_without_weakening_api_base_validation() {
+        let signed_url = "http://dingtalk-file.oss-cn-hangzhou.aliyuncs.com/messages/report.pdf?Expires=1793898634&OSSAccessKeyId=LTAI5example&Signature=a%2Bb%2Fc%3D&downloadCode=dc_123";
+        let request = transport()
+            .download_request(signed_url)
+            .unwrap()
+            .build()
+            .unwrap();
+        assert_eq!(request.url().as_str(), signed_url);
+        assert!(
+            request
+                .url()
+                .query_pairs()
+                .any(|(key, _)| key == "Signature")
+        );
+
+        assert!(
+            validate_https_url(
+                "https://api.dingtalk.com?appsecret=secret",
+                "DingTalk API base"
+            )
+            .is_err()
+        );
+        assert!(
+            transport()
+                .download_request("ftp://example.com/file?Signature=secret")
+                .is_err()
+        );
+        assert!(
+            transport()
+                .download_request("https://user:password@example.com/file?Signature=secret")
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn reqwest_errors_do_not_expose_sensitive_url_queries() {
+        let url = url::Url::parse(
+            "https://oapi.dingtalk.com/media/upload?access_token=ACCESS_TOKEN_SECRET",
+        )
+        .unwrap();
+        let error = reqwest::Client::new()
+            .get(url.clone())
+            .header("x-test", "\n")
+            .build()
+            .unwrap_err()
+            .with_url(url);
+        assert!(error.to_string().contains("ACCESS_TOKEN_SECRET"));
+
+        let message = redacted_http_error(error).to_string();
+        assert!(!message.contains("ACCESS_TOKEN_SECRET"));
+        assert!(!message.contains("access_token"));
+        assert!(!message.contains("oapi.dingtalk.com"));
+    }
 }
