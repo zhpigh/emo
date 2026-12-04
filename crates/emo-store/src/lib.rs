@@ -1,0 +1,237 @@
+//! Task facts only. This crate intentionally has no API for message content.
+
+use std::path::Path;
+
+use emo_core::{Envelope, MessageKind, SentRef, hash_bytes, now_unix_ms};
+use rusqlite::{Connection, params};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, thiserror::Error)]
+pub enum StoreError {
+    #[error("database error: {0}")]
+    Database(#[from] rusqlite::Error),
+    #[error("I/O error: {0}")]
+    Io(#[from] std::io::Error),
+}
+
+pub type StoreResult<T> = Result<T, StoreError>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Direction {
+    Inbound,
+    Outbound,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskStatus {
+    Received,
+    Sent,
+    Failed,
+}
+
+/// The complete persisted task-fact shape. Every field is a reference, time,
+/// size, hash, or status. There is no content field.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskFact {
+    pub id: i64,
+    pub message_id: String,
+    pub source: String,
+    pub conversation_id: String,
+    pub sender_hash: String,
+    pub direction: Direction,
+    pub status: TaskStatus,
+    pub size: usize,
+    pub kind: MessageKind,
+    pub occurred_at: i64,
+}
+
+pub struct FactStore {
+    connection: Connection,
+}
+
+impl FactStore {
+    pub fn open(path: impl AsRef<Path>) -> StoreResult<Self> {
+        let path = path.as_ref();
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let connection = Connection::open(path)?;
+        connection.execute_batch(SCHEMA)?;
+        Ok(Self { connection })
+    }
+
+    pub fn open_in_memory() -> StoreResult<Self> {
+        let connection = Connection::open_in_memory()?;
+        connection.execute_batch(SCHEMA)?;
+        Ok(Self { connection })
+    }
+
+    pub fn record_inbound(&self, envelope: &Envelope) -> StoreResult<i64> {
+        self.connection.execute(
+            "INSERT INTO task_facts
+                (message_id, source, conversation_id, sender_hash, direction, status, size, kind, occurred_at)
+             VALUES (?1, ?2, ?3, ?4, 'inbound', 'received', ?5, ?6, ?7)",
+            params![
+                envelope.message_id,
+                envelope.source,
+                envelope.conversation_id,
+                envelope.sender_hash,
+                envelope.size as i64,
+                kind_as_str(envelope.kind),
+                envelope.timestamp,
+            ],
+        )?;
+        Ok(self.connection.last_insert_rowid())
+    }
+
+    pub fn record_outbound(&self, sent: &SentRef, status: TaskStatus) -> StoreResult<i64> {
+        self.connection.execute(
+            "INSERT INTO task_facts
+                (message_id, source, conversation_id, sender_hash, direction, status, size, kind, occurred_at)
+             VALUES (?1, ?2, ?3, ?4, 'outbound', ?5, ?6, ?7, ?8)",
+            params![
+                sent.message_id,
+                sent.channel,
+                sent.conversation_id,
+                hash_ref(&sent.conversation_id),
+                status_as_str(status),
+                sent.size as i64,
+                kind_as_str(MessageKind::Text),
+                if sent.timestamp == 0 { now_unix_ms() } else { sent.timestamp },
+            ],
+        )?;
+        Ok(self.connection.last_insert_rowid())
+    }
+
+    pub fn set_status(&self, id: i64, status: TaskStatus) -> StoreResult<()> {
+        self.connection.execute(
+            "UPDATE task_facts SET status = ?1 WHERE id = ?2",
+            params![status_as_str(status), id],
+        )?;
+        Ok(())
+    }
+
+    pub fn list(&self, limit: usize) -> StoreResult<Vec<TaskFact>> {
+        let mut statement = self.connection.prepare(
+            "SELECT id, message_id, source, conversation_id, sender_hash,
+                    direction, status, size, kind, occurred_at
+             FROM task_facts ORDER BY id DESC LIMIT ?1",
+        )?;
+        let rows = statement.query_map(params![limit as i64], |row| {
+            Ok(TaskFact {
+                id: row.get(0)?,
+                message_id: row.get(1)?,
+                source: row.get(2)?,
+                conversation_id: row.get(3)?,
+                sender_hash: row.get(4)?,
+                direction: match row.get::<_, String>(5)?.as_str() {
+                    "inbound" => Direction::Inbound,
+                    "outbound" => Direction::Outbound,
+                    _ => return Err(rusqlite::Error::InvalidQuery),
+                },
+                status: match row.get::<_, String>(6)?.as_str() {
+                    "received" => TaskStatus::Received,
+                    "sent" => TaskStatus::Sent,
+                    "failed" => TaskStatus::Failed,
+                    _ => return Err(rusqlite::Error::InvalidQuery),
+                },
+                size: row.get::<_, i64>(7)? as usize,
+                kind: match row.get::<_, String>(8)?.as_str() {
+                    "text" => MessageKind::Text,
+                    "file" => MessageKind::File,
+                    "image" => MessageKind::Image,
+                    "unsupported" => MessageKind::Unsupported,
+                    _ => return Err(rusqlite::Error::InvalidQuery),
+                },
+                occurred_at: row.get(9)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn count(&self) -> StoreResult<usize> {
+        Ok(self
+            .connection
+            .query_row("SELECT COUNT(*) FROM task_facts", [], |row| {
+                row.get::<_, i64>(0)
+            })? as usize)
+    }
+
+    pub fn table_columns(&self) -> StoreResult<Vec<(String, String)>> {
+        let mut statement = self.connection.prepare("PRAGMA table_info(task_facts)")?;
+        let rows = statement.query_map([], |row| {
+            Ok((row.get::<_, String>(1)?, row.get::<_, String>(2)?))
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+}
+
+const SCHEMA: &str = r#"
+PRAGMA journal_mode = WAL;
+PRAGMA foreign_keys = ON;
+CREATE TABLE IF NOT EXISTS task_facts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    message_id TEXT NOT NULL,
+    source TEXT NOT NULL,
+    conversation_id TEXT NOT NULL,
+    sender_hash TEXT NOT NULL,
+    direction TEXT NOT NULL CHECK (direction IN ('inbound', 'outbound')),
+    status TEXT NOT NULL CHECK (status IN ('received', 'sent', 'failed')),
+    size INTEGER NOT NULL CHECK (size >= 0),
+    kind TEXT NOT NULL CHECK (kind IN ('text', 'file', 'image', 'unsupported')),
+    occurred_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS task_facts_conversation_idx
+    ON task_facts(source, conversation_id, occurred_at);
+"#;
+
+fn kind_as_str(kind: MessageKind) -> &'static str {
+    match kind {
+        MessageKind::Text => "text",
+        MessageKind::File => "file",
+        MessageKind::Image => "image",
+        MessageKind::Unsupported => "unsupported",
+    }
+}
+
+fn status_as_str(status: TaskStatus) -> &'static str {
+    match status {
+        TaskStatus::Received => "received",
+        TaskStatus::Sent => "sent",
+        TaskStatus::Failed => "failed",
+    }
+}
+
+fn hash_ref(value: &str) -> String {
+    hash_bytes(value.as_bytes())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use emo_core::{Envelope, MessageKind};
+
+    #[test]
+    fn stores_only_task_facts() {
+        let store = FactStore::open_in_memory().unwrap();
+        let envelope = Envelope::new(
+            "fake",
+            "conversation-1",
+            "message-1",
+            "sender-1",
+            MessageKind::Text,
+            12,
+            None,
+            Vec::new(),
+        );
+        let id = store.record_inbound(&envelope).unwrap();
+        store.set_status(id, TaskStatus::Sent).unwrap();
+        let facts = store.list(10).unwrap();
+        assert_eq!(facts.len(), 1);
+        assert_eq!(facts[0].message_id, "message-1");
+        assert_eq!(facts[0].size, 12);
+        assert_eq!(store.table_columns().unwrap().len(), 10);
+    }
+}

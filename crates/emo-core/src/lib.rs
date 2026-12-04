@@ -1,0 +1,551 @@
+//! Reference-only domain types for emo.
+//!
+//! Plaintext is held in [`SecretBytes`] and zeroized when dropped. Envelopes,
+//! IPC views, store facts, and logs carry references and metadata only.
+
+use std::fmt;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use zeroize::Zeroizing;
+
+pub const PROTOCOL_VERSION: u32 = 1;
+pub const DEFAULT_MAX_MESSAGE_BYTES: usize = 1024 * 1024;
+
+#[derive(Debug, thiserror::Error)]
+pub enum EmoError {
+    #[error("invalid input: {0}")]
+    InvalidInput(String),
+    #[error("message exceeds policy limit of {limit} bytes")]
+    MessageTooLarge { size: usize, limit: usize },
+    #[error("rate budget exceeded for {scope}")]
+    BudgetExceeded { scope: &'static str },
+    #[error("channel or conversation is not permitted by policy")]
+    NotPermitted,
+    #[error("channel operation failed: {0}")]
+    Channel(String),
+    #[error("daemon IPC failed: {0}")]
+    Ipc(String),
+    #[error("daemon authorization failed")]
+    Unauthorized,
+    #[error("requested item was not found")]
+    NotFound,
+    #[error("daemon is unavailable")]
+    Unavailable,
+    #[error("I/O error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("JSON error: {0}")]
+    Json(#[from] serde_json::Error),
+}
+
+pub type EmoResult<T> = Result<T, EmoError>;
+
+/// Plaintext bytes with redacted debug output and zeroization on drop.
+#[derive(Clone, PartialEq, Eq)]
+pub struct SecretBytes(Zeroizing<Vec<u8>>);
+
+impl SecretBytes {
+    pub fn new(bytes: impl Into<Vec<u8>>) -> Self {
+        Self(Zeroizing::new(bytes.into()))
+    }
+
+    pub fn from_text(text: impl Into<String>) -> Self {
+        Self::new(text.into().into_bytes())
+    }
+
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Hash suitable for logs and correlations. Never hashes are logged alone
+    /// when they could be used to correlate sensitive content across systems.
+    pub fn hash(&self) -> String {
+        hash_bytes(self.as_bytes())
+    }
+
+    pub fn into_vec(self) -> Vec<u8> {
+        // The caller takes ownership of a Vec that can no longer be zeroized by
+        // this type. Network/API adapters must keep its lifetime minimal.
+        self.0.to_vec()
+    }
+}
+
+impl fmt::Debug for SecretBytes {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SecretBytes")
+            .field("len", &self.len())
+            .field("value", &"<redacted>")
+            .finish()
+    }
+}
+
+pub fn hash_bytes(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    hex::encode(digest)
+}
+
+pub fn now_unix_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as i64
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MessageKind {
+    Text,
+    File,
+    Image,
+    Unsupported,
+}
+
+/// References and metadata only. There is deliberately no body or text field.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Envelope {
+    pub source: String,
+    pub conversation_id: String,
+    pub message_id: String,
+    pub timestamp: i64,
+    pub sender_hash: String,
+    pub kind: MessageKind,
+    pub size: usize,
+    pub reply_to: Option<String>,
+    pub mentions: Vec<String>,
+}
+
+impl Envelope {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        source: impl Into<String>,
+        conversation_id: impl Into<String>,
+        message_id: impl Into<String>,
+        sender: &str,
+        kind: MessageKind,
+        size: usize,
+        reply_to: Option<String>,
+        mentions: Vec<String>,
+    ) -> Self {
+        Self {
+            source: source.into(),
+            conversation_id: conversation_id.into(),
+            message_id: message_id.into(),
+            timestamp: now_unix_ms(),
+            sender_hash: hash_bytes(sender.as_bytes()),
+            kind,
+            size,
+            reply_to,
+            mentions,
+        }
+    }
+
+    pub fn validate(&self) -> EmoResult<()> {
+        if self.source.is_empty()
+            || self.conversation_id.is_empty()
+            || self.message_id.is_empty()
+            || self.sender_hash.is_empty()
+        {
+            return Err(EmoError::InvalidInput(
+                "envelope references must not be empty".into(),
+            ));
+        }
+        if self.size > DEFAULT_MAX_MESSAGE_BYTES {
+            return Err(EmoError::MessageTooLarge {
+                size: self.size,
+                limit: DEFAULT_MAX_MESSAGE_BYTES,
+            });
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AttachmentRef {
+    pub file_key: String,
+    pub file_name: Option<String>,
+    pub message_id: String,
+    pub file_type: Option<String>,
+}
+
+/// Plaintext exists only for the lifetime of this value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InboundMessage {
+    pub envelope: Envelope,
+    pub body: SecretBytes,
+    pub attachments: Vec<AttachmentRef>,
+}
+
+impl InboundMessage {
+    pub fn new(envelope: Envelope, body: SecretBytes) -> Self {
+        Self {
+            envelope,
+            body,
+            attachments: Vec::new(),
+        }
+    }
+
+    pub fn validate(&self) -> EmoResult<()> {
+        self.envelope.validate()?;
+        if self.envelope.size != self.body.len() {
+            return Err(EmoError::InvalidInput(
+                "envelope size does not match plaintext length".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutboundMessage {
+    pub channel: String,
+    pub conversation_id: String,
+    pub body: SecretBytes,
+    pub reply_to: Option<String>,
+}
+
+impl OutboundMessage {
+    pub fn text(
+        channel: impl Into<String>,
+        conversation_id: impl Into<String>,
+        text: impl Into<String>,
+    ) -> Self {
+        Self {
+            channel: channel.into(),
+            conversation_id: conversation_id.into(),
+            body: SecretBytes::from_text(text),
+            reply_to: None,
+        }
+    }
+
+    pub fn file(
+        channel: impl Into<String>,
+        conversation_id: impl Into<String>,
+        path: impl AsRef<std::path::Path>,
+    ) -> EmoResult<Self> {
+        let path = path.as_ref();
+        let metadata = std::fs::metadata(path)?;
+        if !metadata.is_file() {
+            return Err(EmoError::InvalidInput("not a regular file".into()));
+        }
+        if metadata.len() > DEFAULT_MAX_MESSAGE_BYTES as u64 {
+            return Err(EmoError::MessageTooLarge {
+                size: metadata.len() as usize,
+                limit: DEFAULT_MAX_MESSAGE_BYTES,
+            });
+        }
+        let bytes = std::fs::read(path)?;
+        Ok(Self {
+            channel: channel.into(),
+            conversation_id: conversation_id.into(),
+            body: SecretBytes::new(bytes),
+            reply_to: None,
+        })
+    }
+
+    pub fn validate(&self) -> EmoResult<()> {
+        if self.channel.is_empty() || self.conversation_id.is_empty() {
+            return Err(EmoError::InvalidInput(
+                "outbound channel and conversation must not be empty".into(),
+            ));
+        }
+        if self.body.is_empty() {
+            return Err(EmoError::InvalidInput("outbound body is empty".into()));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SentRef {
+    pub channel: String,
+    pub conversation_id: String,
+    pub message_id: String,
+    pub timestamp: i64,
+    pub size: usize,
+}
+
+/// Receive side of a channel. Implementations must not log event payloads.
+#[async_trait::async_trait]
+pub trait EventSource: Send + Sync {
+    fn id(&self) -> &str;
+    async fn next_event(&self) -> Option<InboundMessage>;
+    async fn shutdown(&self) {}
+}
+
+/// Send/download side of a channel.
+#[async_trait::async_trait]
+pub trait ChannelSender: Send + Sync {
+    async fn send_text(
+        &self,
+        conversation_id: &str,
+        text: &SecretBytes,
+        reply_to: Option<&str>,
+    ) -> EmoResult<SentRef>;
+
+    async fn send_file(
+        &self,
+        conversation_id: &str,
+        file_name: &str,
+        bytes: &SecretBytes,
+        reply_to: Option<&str>,
+    ) -> EmoResult<SentRef>;
+
+    async fn download_file(
+        &self,
+        attachment: &AttachmentRef,
+        destination: &std::path::Path,
+    ) -> EmoResult<u64>;
+}
+
+pub trait Channel: EventSource + ChannelSender {
+    fn info(&self) -> ChannelInfo;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChannelInfo {
+    pub id: String,
+    pub display_name: String,
+    pub connected: bool,
+    pub can_send_text: bool,
+    pub can_send_file: bool,
+    pub can_download: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConversationInfo {
+    pub source: String,
+    pub conversation_id: String,
+    pub last_activity: i64,
+    pub message_count: usize,
+}
+
+/// Message returned to an authorized harness. It contains plaintext only in the
+/// IPC response; it is never persisted or logged.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MessageView {
+    pub envelope: Envelope,
+    pub text: Option<String>,
+}
+
+impl fmt::Debug for MessageView {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MessageView")
+            .field("envelope", &self.envelope)
+            .field(
+                "text",
+                &self
+                    .text
+                    .as_ref()
+                    .map(|text| RedactedText { len: text.len() }),
+            )
+            .finish()
+    }
+}
+
+struct RedactedText {
+    len: usize,
+}
+
+impl fmt::Debug for RedactedText {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "<redacted; {} bytes>", self.len)
+    }
+}
+
+impl Drop for MessageView {
+    fn drop(&mut self) {
+        if let Some(text) = self.text.as_mut() {
+            use zeroize::Zeroize;
+            text.zeroize();
+        }
+    }
+}
+
+impl From<InboundMessage> for MessageView {
+    fn from(message: InboundMessage) -> Self {
+        let text = match message.envelope.kind {
+            MessageKind::Text | MessageKind::Unsupported => {
+                Some(String::from_utf8_lossy(message.body.as_bytes()).into_owned())
+            }
+            MessageKind::File | MessageKind::Image => None,
+        };
+        Self {
+            envelope: message.envelope,
+            text,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RateBudget {
+    pub per_minute: u32,
+    pub per_hour: u32,
+}
+
+#[derive(Debug, Clone)]
+pub struct Policy {
+    pub allow_send: bool,
+    pub allowed_channels: Vec<String>,
+    pub allowed_conversations: Vec<String>,
+    pub max_message_bytes: usize,
+    pub rate: RateBudget,
+}
+
+impl Default for Policy {
+    fn default() -> Self {
+        Self {
+            allow_send: true,
+            allowed_channels: Vec::new(),
+            allowed_conversations: Vec::new(),
+            max_message_bytes: DEFAULT_MAX_MESSAGE_BYTES,
+            rate: RateBudget {
+                per_minute: 60,
+                per_hour: 1_000,
+            },
+        }
+    }
+}
+
+impl Policy {
+    pub fn permits_channel(&self, channel: &str) -> bool {
+        self.allow_send
+            && (self.allowed_channels.is_empty()
+                || self.allowed_channels.iter().any(|c| c == channel))
+    }
+
+    pub fn permits_conversation(&self, conversation_id: &str) -> bool {
+        self.allowed_conversations.is_empty()
+            || self
+                .allowed_conversations
+                .iter()
+                .any(|candidate| candidate == conversation_id)
+    }
+
+    pub fn check_size(&self, size: usize) -> EmoResult<()> {
+        if size > self.max_message_bytes {
+            return Err(EmoError::MessageTooLarge {
+                size,
+                limit: self.max_message_bytes,
+            });
+        }
+        Ok(())
+    }
+}
+
+/// Sliding-window budget. Keeps timestamps only, never message metadata.
+#[derive(Debug, Default)]
+pub struct BudgetTracker {
+    minute: std::collections::VecDeque<i64>,
+    hour: std::collections::VecDeque<i64>,
+}
+
+impl BudgetTracker {
+    pub fn check_and_record(&mut self, budget: RateBudget, now: i64) -> EmoResult<()> {
+        while self.minute.front().is_some_and(|ts| *ts <= now - 60_000) {
+            self.minute.pop_front();
+        }
+        while self.hour.front().is_some_and(|ts| *ts <= now - 3_600_000) {
+            self.hour.pop_front();
+        }
+        if self.minute.len() as u32 >= budget.per_minute
+            || self.hour.len() as u32 >= budget.per_hour
+        {
+            return Err(EmoError::BudgetExceeded { scope: "send" });
+        }
+        self.minute.push_back(now);
+        self.hour.push_back(now);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn envelope(size: usize) -> Envelope {
+        Envelope::new(
+            "fake",
+            "conv-1",
+            "msg-1",
+            "sender-1",
+            MessageKind::Text,
+            size,
+            None,
+            Vec::new(),
+        )
+    }
+
+    #[test]
+    fn envelope_has_no_plaintext_field() {
+        let encoded = serde_json::to_value(envelope(42)).unwrap();
+        let object = encoded.as_object().unwrap();
+        for forbidden in ["body", "text", "content", "payload"] {
+            assert!(!object.contains_key(forbidden));
+        }
+    }
+
+    #[test]
+    fn secret_bytes_redacts_debug_and_hashes() {
+        let secret = SecretBytes::from_text("super-secret");
+        assert!(!format!("{secret:?}").contains("super-secret"));
+        assert_eq!(secret.hash(), hash_bytes(b"super-secret"));
+        assert_eq!(secret.len(), 12);
+    }
+
+    #[test]
+    fn message_view_debug_never_prints_plaintext() {
+        let view = MessageView {
+            envelope: envelope(7),
+            text: Some("body-that-must-not-appear".into()),
+        };
+        let debug = format!("{view:?}");
+        assert!(!debug.contains("body-that-must-not-appear"));
+        assert!(debug.contains("msg-1"));
+        assert!(debug.contains("redacted"));
+    }
+
+    #[test]
+    fn inbound_size_must_match_body() {
+        let message = InboundMessage::new(envelope(4), SecretBytes::from_text("abc"));
+        assert!(message.validate().is_err());
+    }
+
+    #[test]
+    fn policy_denies_unknown_channel_and_large_body() {
+        let mut policy = Policy {
+            allowed_channels: vec!["feishu".into()],
+            max_message_bytes: 4,
+            ..Policy::default()
+        };
+        assert!(!policy.permits_channel("other"));
+        assert!(policy.check_size(4).is_ok());
+        assert!(matches!(
+            policy.check_size(5),
+            Err(EmoError::MessageTooLarge { .. })
+        ));
+        policy.allow_send = false;
+        assert!(!policy.permits_channel("feishu"));
+    }
+
+    #[test]
+    fn budget_is_sliding_and_bounded() {
+        let budget = RateBudget {
+            per_minute: 2,
+            per_hour: 3,
+        };
+        let mut tracker = BudgetTracker::default();
+        tracker.check_and_record(budget, 0).unwrap();
+        tracker.check_and_record(budget, 1).unwrap();
+        assert!(tracker.check_and_record(budget, 2).is_err());
+        assert!(tracker.check_and_record(budget, 60_001).is_ok());
+    }
+}

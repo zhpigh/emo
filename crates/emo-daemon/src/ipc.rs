@@ -1,0 +1,100 @@
+use serde::{Deserialize, Serialize};
+
+use crate::ring::RingStats;
+use emo_core::{ChannelInfo, ConversationInfo, MessageView, PROTOCOL_VERSION, SentRef};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "command", rename_all = "snake_case")]
+pub enum Command {
+    Ping,
+    Status,
+    Stop,
+    ListChannels,
+    ListConversations,
+    ReadMessages {
+        conversation_id: Option<String>,
+        after: Option<String>,
+        limit: Option<usize>,
+    },
+    SendMessage {
+        channel: String,
+        conversation_id: String,
+        body_base64: String,
+        file_name: Option<String>,
+        reply_to: Option<String>,
+    },
+    Subscribe {
+        conversation_id: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Request {
+    pub protocol: u32,
+    pub token: String,
+    pub id: u64,
+    #[serde(flatten)]
+    pub command: Command,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ResponseBody {
+    Pong {
+        version: String,
+    },
+    Status {
+        started_unix_ms: i64,
+        ring: RingStats,
+        task_facts: usize,
+    },
+    Stopping,
+    Channels {
+        channels: Vec<ChannelInfo>,
+    },
+    Conversations {
+        conversations: Vec<ConversationInfo>,
+    },
+    Messages {
+        messages: Vec<MessageView>,
+    },
+    Sent {
+        sent: SentRef,
+    },
+    Subscribed,
+    Event {
+        message: MessageView,
+    },
+    Error {
+        code: String,
+        message: String,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Response {
+    pub id: u64,
+    pub protocol: u32,
+    #[serde(flatten)]
+    pub body: ResponseBody,
+}
+
+impl Response {
+    pub fn new(id: u64, body: ResponseBody) -> Self {
+        Self {
+            id,
+            protocol: PROTOCOL_VERSION,
+            body,
+        }
+    }
+
+    pub fn error(id: u64, code: &str, message: impl Into<String>) -> Self {
+        Self::new(
+            id,
+            ResponseBody::Error {
+                code: code.into(),
+                message: message.into(),
+            },
+        )
+    }
+}

@@ -1,0 +1,222 @@
+use std::collections::{BTreeMap, VecDeque};
+use std::time::{Duration, Instant};
+
+use emo_core::{ConversationInfo, InboundMessage};
+
+#[derive(Debug, Clone, Copy)]
+pub struct RingConfig {
+    pub max_messages: usize,
+    pub max_bytes: usize,
+    pub ttl: Duration,
+}
+
+impl Default for RingConfig {
+    fn default() -> Self {
+        Self {
+            max_messages: 1_024,
+            max_bytes: 8 * 1024 * 1024,
+            ttl: Duration::from_secs(10 * 60),
+        }
+    }
+}
+
+#[derive(Debug)]
+struct StoredMessage {
+    inserted_at: Instant,
+    message: InboundMessage,
+}
+
+/// Bounded in-memory ring. Evicted messages are dropped, which zeroizes their
+/// plaintext through SecretBytes. No part of this type performs disk I/O.
+#[derive(Debug)]
+pub struct BoundedRing {
+    config: RingConfig,
+    messages: VecDeque<StoredMessage>,
+    bytes: usize,
+}
+
+impl BoundedRing {
+    pub fn new(config: RingConfig) -> Self {
+        assert!(config.max_messages > 0);
+        assert!(config.max_bytes > 0);
+        Self {
+            config,
+            messages: VecDeque::new(),
+            bytes: 0,
+        }
+    }
+
+    /// Returns false when one message alone exceeds the byte budget.
+    pub fn push(&mut self, message: InboundMessage) -> bool {
+        self.prune();
+        let size = message.body.len();
+        if size > self.config.max_bytes {
+            return false;
+        }
+        while self.messages.len() >= self.config.max_messages
+            || self.bytes.saturating_add(size) > self.config.max_bytes
+        {
+            if self.messages.pop_front().is_none() {
+                break;
+            }
+            self.recalculate_bytes();
+        }
+        self.bytes += size;
+        self.messages.push_back(StoredMessage {
+            inserted_at: Instant::now(),
+            message,
+        });
+        true
+    }
+
+    pub fn read(
+        &mut self,
+        conversation_id: Option<&str>,
+        after: Option<&str>,
+        limit: usize,
+    ) -> Vec<InboundMessage> {
+        self.prune();
+        let limit = limit.clamp(1, 100);
+        let start = after
+            .and_then(|id| {
+                self.messages
+                    .iter()
+                    .position(|item| item.message.envelope.message_id == id)
+            })
+            .map_or(0, |index| index + 1);
+        self.messages
+            .iter()
+            .skip(start)
+            .filter(|item| {
+                conversation_id.is_none_or(|id| item.message.envelope.conversation_id == id)
+            })
+            .take(limit)
+            .map(|item| item.message.clone())
+            .collect()
+    }
+
+    pub fn conversations(&mut self) -> Vec<ConversationInfo> {
+        self.prune();
+        let mut grouped: BTreeMap<(String, String), (i64, usize)> = BTreeMap::new();
+        for stored in &self.messages {
+            let key = (
+                stored.message.envelope.source.clone(),
+                stored.message.envelope.conversation_id.clone(),
+            );
+            let entry = grouped.entry(key).or_insert((0, 0));
+            entry.0 = entry.0.max(stored.message.envelope.timestamp);
+            entry.1 += 1;
+        }
+        grouped
+            .into_iter()
+            .map(
+                |((source, conversation_id), (last_activity, message_count))| ConversationInfo {
+                    source,
+                    conversation_id,
+                    last_activity,
+                    message_count,
+                },
+            )
+            .collect()
+    }
+
+    pub fn stats(&self) -> RingStats {
+        RingStats {
+            messages: self.messages.len(),
+            bytes: self.bytes,
+            max_messages: self.config.max_messages,
+            max_bytes: self.config.max_bytes,
+            ttl_seconds: self.config.ttl.as_secs(),
+        }
+    }
+
+    fn prune(&mut self) {
+        while self
+            .messages
+            .front()
+            .is_some_and(|item| item.inserted_at.elapsed() >= self.config.ttl)
+        {
+            self.messages.pop_front();
+        }
+        self.recalculate_bytes();
+    }
+
+    fn recalculate_bytes(&mut self) {
+        self.bytes = self
+            .messages
+            .iter()
+            .map(|item| item.message.body.len())
+            .sum();
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct RingStats {
+    pub messages: usize,
+    pub bytes: usize,
+    pub max_messages: usize,
+    pub max_bytes: usize,
+    pub ttl_seconds: u64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use emo_core::{Envelope, MessageKind, SecretBytes};
+
+    fn message(id: &str, text: &str) -> InboundMessage {
+        let envelope = Envelope::new(
+            "fake",
+            "conv-1",
+            id,
+            "sender",
+            MessageKind::Text,
+            text.len(),
+            None,
+            Vec::new(),
+        );
+        InboundMessage::new(envelope, SecretBytes::from_text(text))
+    }
+
+    #[test]
+    fn enforces_count_and_byte_bounds() {
+        let mut ring = BoundedRing::new(RingConfig {
+            max_messages: 2,
+            max_bytes: 5,
+            ttl: Duration::from_secs(60),
+        });
+        assert!(ring.push(message("1", "abc")));
+        assert!(ring.push(message("2", "de")));
+        assert!(ring.push(message("3", "f")));
+        assert_eq!(ring.stats().messages, 2);
+        assert_eq!(ring.stats().bytes, 3);
+        assert_eq!(ring.read(None, None, 10)[0].envelope.message_id, "2");
+        assert!(!ring.push(message("too-large", "123456")));
+    }
+
+    #[test]
+    fn prunes_by_ttl() {
+        let mut ring = BoundedRing::new(RingConfig {
+            max_messages: 10,
+            max_bytes: 100,
+            ttl: Duration::from_millis(5),
+        });
+        ring.push(message("1", "a"));
+        std::thread::sleep(Duration::from_millis(10));
+        assert_eq!(ring.stats().messages, 1);
+        assert!(ring.read(None, None, 10).is_empty());
+        assert_eq!(ring.stats().messages, 0);
+    }
+
+    #[test]
+    fn read_supports_conversation_and_cursor() {
+        let mut ring = BoundedRing::new(RingConfig::default());
+        ring.push(message("1", "a"));
+        let mut second = message("2", "b");
+        second.envelope.conversation_id = "conv-2".into();
+        ring.push(second);
+        assert_eq!(ring.read(Some("conv-1"), None, 10).len(), 1);
+        assert_eq!(ring.read(None, Some("1"), 10)[0].envelope.message_id, "2");
+        assert_eq!(ring.conversations().len(), 2);
+    }
+}

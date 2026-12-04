@@ -1,0 +1,79 @@
+use std::collections::BTreeSet;
+
+use emo_store::FactStore;
+
+const ALLOWED_COLUMNS: &[&str] = &[
+    "id",
+    "message_id",
+    "source",
+    "conversation_id",
+    "sender_hash",
+    "direction",
+    "status",
+    "size",
+    "kind",
+    "occurred_at",
+];
+
+#[test]
+fn persisted_schema_is_an_allowlist_of_task_facts_only() {
+    let store = FactStore::open_in_memory().unwrap();
+    let columns: Vec<String> = store
+        .table_columns()
+        .unwrap()
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect();
+    assert_eq!(
+        columns.iter().map(String::as_str).collect::<BTreeSet<_>>(),
+        ALLOWED_COLUMNS.iter().copied().collect::<BTreeSet<_>>(),
+        "task_facts must contain references/status only; any new column needs a security review"
+    );
+}
+
+#[test]
+fn task_fact_public_fields_cannot_silently_gain_content() {
+    let source = include_str!("../src/lib.rs");
+    let structure = source
+        .split("pub struct TaskFact {")
+        .nth(1)
+        .expect("TaskFact exists")
+        .split("\n}")
+        .next()
+        .unwrap();
+    let fields: BTreeSet<&str> = structure
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("pub "))
+        .filter_map(|line| line.split_once(':'))
+        .map(|(name, _)| name)
+        .collect();
+    assert_eq!(
+        fields,
+        ALLOWED_COLUMNS.iter().copied().collect::<BTreeSet<_>>(),
+        "a public content-bearing field would make persistence possible again"
+    );
+}
+
+#[test]
+fn schema_contains_no_message_content_identifiers() {
+    let source = include_str!("../src/lib.rs");
+    let schema = source
+        .split("const SCHEMA: &str")
+        .nth(1)
+        .expect("schema exists")
+        .to_ascii_lowercase();
+    for forbidden in [
+        "message_body",
+        "message_text",
+        "raw_message",
+        "payload",
+        "content",
+        "body",
+        "plaintext",
+    ] {
+        assert!(
+            !schema.contains(forbidden),
+            "schema contains forbidden message-content identifier: {forbidden}"
+        );
+    }
+}
