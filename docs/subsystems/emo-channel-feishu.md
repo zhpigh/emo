@@ -1,7 +1,7 @@
 # emo-channel-feishu
 
-Feishu/Lark self-built app adapter. This is the Stage 1 real channel. DingTalk,
-QQ, and WeChat are intentionally not implemented.
+Feishu/Lark self-built app adapter. Stage 1 also implements the
+[DingTalk adapter](emo-channel-dingtalk.md); QQ and WeChat remain out of scope.
 
 ## Connection model
 

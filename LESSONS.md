@@ -16,4 +16,5 @@ Rules:
    `possible duplicate`; do not assert `Seen` prematurely.
 
 Current use: Feishu suppresses duplicate `message_id` values and logs
-`Seen {count}× duplicate Feishu event`.
+`Seen {count}× duplicate Feishu event`; DingTalk suppresses duplicate `msgId`
+values and logs `Seen {count}× duplicate DingTalk event`.

@@ -1,0 +1,21 @@
+{
+  "conversationId": "cid-group",
+  "conversationType": "2",
+  "msgId": "msg_dingtalk_2",
+  "senderId": "sender-external-2",
+  "senderStaffId": "staff_2",
+  "chatbotUserId": "bot_user",
+  "createAt": "1720000000456",
+  "msgtype": "file",
+  "content": {
+    "downloadCode": "download-code-file",
+    "fileName": "report.pdf"
+  },
+  "atUsers": [
+    {
+      "dingtalkId": "bot_user",
+      "staffId": "bot_staff"
+    }
+  ],
+  "isInAtList": true
+}

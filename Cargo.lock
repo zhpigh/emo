@@ -377,6 +377,25 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
 
 [[package]]
+name = "emo-channel-dingtalk"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "emo-core",
+ "futures-util",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tokio-tungstenite",
+ "tracing",
+ "url",
+ "zeroize",
+]
+
+[[package]]
 name = "emo-channel-feishu"
 version = "0.1.0"
 dependencies = [
@@ -436,6 +455,7 @@ dependencies = [
  "base64 0.22.1",
  "clap",
  "dirs",
+ "emo-channel-dingtalk",
  "emo-channel-feishu",
  "emo-core",
  "emo-store",
@@ -487,6 +507,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
+ "emo-channel-dingtalk",
  "emo-core",
  "emo-daemon",
  "emo-store",

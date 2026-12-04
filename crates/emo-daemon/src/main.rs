@@ -90,16 +90,27 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     match Args::parse().command {
         Command::Run { home } => {
             let paths = home.map_or_else(EmoPaths::discover, EmoPaths::from_home);
-            let channels = match emo_channel_feishu::from_env() {
-                Ok(Some(channel)) => vec![channel],
-                Ok(None) => Vec::new(),
+            let mut channels = Vec::new();
+            match emo_channel_feishu::from_env() {
+                Ok(Some(channel)) => channels.push(channel),
+                Ok(None) => {}
                 Err(error) => {
                     return Err(io::Error::other(format!(
                         "Feishu configuration is invalid: {error}"
                     ))
                     .into());
                 }
-            };
+            }
+            match emo_channel_dingtalk::from_env() {
+                Ok(Some(channel)) => channels.push(channel),
+                Ok(None) => {}
+                Err(error) => {
+                    return Err(io::Error::other(format!(
+                        "DingTalk configuration is invalid: {error}"
+                    ))
+                    .into());
+                }
+            }
             let config = ServerConfig {
                 policy: policy_from_env()?,
                 ..ServerConfig::default()

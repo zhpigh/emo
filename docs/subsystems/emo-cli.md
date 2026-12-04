@@ -8,6 +8,8 @@
 emo setup [--dry-run]
 emo send --channel feishu --to <chat_id> --text <text>
 emo send --channel feishu --to <chat_id> --file <path-inside-EMO_SEND_ROOT>
+emo send --channel dingtalk --to user:<staff_id> --text <text>
+emo send --channel dingtalk --to group:<open_conversation_id> --text <text>
 emo recv [--conversation <id>] [--after <message_id>] [--limit N] \
          [--wait] [--timeout SECONDS] [--json | --ids-only]
 emo doctor
@@ -24,6 +26,9 @@ and `--ids-only` emit references. It does not write received bodies to disk.
 path is canonicalized and must stay inside that root; symlink escapes are
 rejected. It reads the file into `SecretBytes` and sends base64 over IPC. The
 daemon does not write outbound bodies to disk.
+
+DingTalk send targets require an explicit `user:` or `group:` prefix so the
+adapter can choose the correct OpenAPI. A bare id is rejected.
 
 ## setup
 
