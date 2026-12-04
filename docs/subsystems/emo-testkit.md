@@ -22,11 +22,15 @@ bytes to a caller-chosen destination and record references.
 - `dingtalk_canary.rs`: runs the same restart-and-scan invariant through the real
   DingTalk adapter with a fake Stream connector and fake HTTP transport. The
   fake transport records only send count, size, and body hash.
+- `qq_canary.rs`: runs the same restart-and-scan invariant through the real QQ
+  Bot adapter with a fake gateway connector and fake HTTP transport.
+- `qq_lock_order.rs`: asserts a daemon that loses the exclusive home lock never
+  opens the QQ gateway, while each lock owner connects exactly once.
 - `prompt_injection.rs`: injects `PROMPT_INJECTION_FIXTURES` and asserts they
   round-trip as opaque message data without execution.
 
-These tests need no channel credentials and no network. Feishu and DingTalk
-parsing use recorded JSON fixtures in their respective crate fixture
+These tests need no channel credentials and no network. Feishu, DingTalk, and
+QQ parsing use recorded JSON fixtures in their respective crate fixture
 directories.
 
 ## Canary scope

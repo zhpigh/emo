@@ -18,6 +18,7 @@ clap.workspace = true
 dirs.workspace = true
 emo-channel-feishu.workspace = true
 emo-channel-dingtalk.workspace = true
+emo-channel-qq.workspace = true
 emo-core.workspace = true
 emo-store.workspace = true
 fs2.workspace = true

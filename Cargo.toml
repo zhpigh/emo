@@ -6,6 +6,7 @@ members = [
     "crates/emo-daemon",
     "crates/emo-channel-feishu",
     "crates/emo-channel-dingtalk",
+    "crates/emo-channel-qq",
     "crates/emo-mcp",
     "crates/emo-cli",
 ]
@@ -24,9 +25,11 @@ emo-store = { path = "crates/emo-store" }
 emo-daemon = { path = "crates/emo-daemon" }
 emo-channel-feishu = { path = "crates/emo-channel-feishu" }
 emo-channel-dingtalk = { path = "crates/emo-channel-dingtalk" }
+emo-channel-qq = { path = "crates/emo-channel-qq" }
 emo-testkit = { path = "crates/emo-testkit" }
 anyhow = "1"
 async-trait = "0.1"
+base64 = "0.22"
 clap = { version = "4", features = ["derive", "env"] }
 dirs = "6"
 fs2 = "0.4"

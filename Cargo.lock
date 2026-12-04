@@ -415,6 +415,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "emo-channel-qq"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "base64 0.22.1",
+ "emo-core",
+ "futures-util",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tokio-tungstenite",
+ "tracing",
+ "url",
+ "zeroize",
+]
+
+[[package]]
 name = "emo-cli"
 version = "0.1.0"
 dependencies = [
@@ -457,6 +477,7 @@ dependencies = [
  "dirs",
  "emo-channel-dingtalk",
  "emo-channel-feishu",
+ "emo-channel-qq",
  "emo-core",
  "emo-store",
  "fs2",
@@ -508,6 +529,7 @@ dependencies = [
  "async-trait",
  "base64 0.22.1",
  "emo-channel-dingtalk",
+ "emo-channel-qq",
  "emo-core",
  "emo-daemon",
  "emo-store",
