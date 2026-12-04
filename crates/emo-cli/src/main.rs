@@ -97,7 +97,7 @@ async fn run() -> anyhow::Result<()> {
             if report.unknown_harness {
                 println!("unknown Harness: no Claude Code or Codex installation detected");
                 println!(
-                    "fallback: emo send --channel feishu --to <conversation-id> --text <text>"
+                    "fallback: emo send --channel <feishu|dingtalk> --to <conversation-id> --text <text>"
                 );
                 println!("fallback: emo recv --conversation <conversation-id>");
             }

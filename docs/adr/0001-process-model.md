@@ -7,8 +7,9 @@
 
 Every Harness (Claude Code, Codex, a terminal, or a future integration) needs
 access to the same channel connections. If each Harness opened its own Feishu
-WebSocket, the platform would see duplicate consumers, retries would be
-uncoordinated, and message bodies would be copied into every client process.
+or DingTalk WebSocket, the platform would see duplicate consumers, retries
+would be uncoordinated, and message bodies would be copied into every client
+process.
 The product promise also says the emo client does not persist message content,
 so the number and lifetime of copies matter.
 
@@ -29,8 +30,10 @@ domain, TLS certificate, or relay.
    time comparison. Restarting rotates the token.
 6. An exclusive lock file makes a second daemon for the same home fail instead
    of competing for the socket.
-7. Feishu uses the official long-connection WebSocket protocol, so all channel
-   traffic is outbound and no callback server is needed.
+7. Feishu uses the official long-connection WebSocket protocol, and DingTalk
+   uses Stream mode with a single-use gateway ticket. Both keep channel traffic
+   outbound, so no callback server is needed. DingTalk re-registers before every
+   reconnect because its ticket cannot be reused.
 
 ## Consequences
 

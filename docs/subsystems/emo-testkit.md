@@ -19,11 +19,15 @@ bytes to a caller-chosen destination and record references.
 - `canary.rs`: sends a unique string through receive and send, restarts, writes
   captured tracing output to an isolated log, and recursively scans user,
   runtime, database, temp, and log files. Any occurrence fails the test.
+- `dingtalk_canary.rs`: runs the same restart-and-scan invariant through the real
+  DingTalk adapter with a fake Stream connector and fake HTTP transport. The
+  fake transport records only send count, size, and body hash.
 - `prompt_injection.rs`: injects `PROMPT_INJECTION_FIXTURES` and asserts they
   round-trip as opaque message data without execution.
 
-These tests need no Feishu credentials and no network. Feishu parsing uses
-recorded JSON fixtures in `crates/emo-channel-feishu/tests/fixtures/`.
+These tests need no channel credentials and no network. Feishu and DingTalk
+parsing use recorded JSON fixtures in their respective crate fixture
+directories.
 
 ## Canary scope
 

@@ -8,6 +8,7 @@ and the [no-persistence decision](../adr/0002-no-message-storage.md).
 | [emo-core](emo-core.md) | Domain types, envelope, errors, policy, redaction |
 | [emo-daemon](emo-daemon.md) | Resident process, memory ring, IPC, routing |
 | [emo-channel-feishu](emo-channel-feishu.md) | Feishu long connection and REST transport |
+| [emo-channel-dingtalk](emo-channel-dingtalk.md) | DingTalk Stream callbacks and OpenAPI transport |
 | [emo-cli](emo-cli.md) | `setup`, `send`, `recv`, `doctor` fallback |
 | [emo-mcp](emo-mcp.md) | Stateless stdio MCP proxy |
 | [emo-store](emo-store.md) | Task facts only; no message body |
@@ -17,4 +18,5 @@ Cross-cutting material:
 
 - [Security and untrusted content](../security.md)
 - [Feishu owner checklist](emo-channel-feishu.md#owner-supplied-requirements)
+- [DingTalk owner checklist](emo-channel-dingtalk.md#owner-supplied-requirements)
 - [Lessons](../../LESSONS.md)

@@ -1,0 +1,15 @@
+{
+  "conversationId": "cid-direct",
+  "conversationType": "1",
+  "msgId": "msg_dingtalk_1",
+  "senderId": "sender-external",
+  "senderStaffId": "staff_1",
+  "chatbotUserId": "bot_user",
+  "createAt": 1720000000123,
+  "msgtype": "text",
+  "text": {
+    "content": "hello from DingTalk"
+  },
+  "atUsers": [],
+  "isInAtList": false
+}
