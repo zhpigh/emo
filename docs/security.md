@@ -38,10 +38,16 @@ values. Tests use synthetic fixtures.
 ## Optimistic send policy and send-file root
 
 Text send is allowed by default so the CLI works immediately, but a Harness can
-be steered by a malicious message body. The owner can narrow sending with
-`Policy.allowed_channels`, `Policy.allowed_conversations`, and
-`Policy.allow_send`. Deny-by-default deployment should set explicit allowlists
-in the daemon process before accepting untrusted traffic.
+be steered by a malicious message body. The owner can narrow sending without
+recompiling:
+
+- `EMO_ALLOW_SEND=0` is the global kill switch (`1`, `true`, `false`, and `0` are accepted).
+- `EMO_ALLOWED_CHANNELS=feishu` is a comma-separated channel allowlist.
+- `EMO_ALLOWED_CONVERSATIONS=oc_one,oc_two` is a comma-separated destination allowlist.
+
+These are read by `emo-daemon run` at startup; empty allowlists mean no
+restriction. Deny-by-default deployment should set explicit allowlists before
+accepting untrusted traffic.
 
 File send is deliberately stricter: `emo send --file` and the MCP
 `send_message(file_path=...)` both require `EMO_SEND_ROOT` to name an allowed

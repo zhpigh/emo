@@ -1,6 +1,7 @@
 use std::io;
 
 use clap::{Parser, Subcommand};
+use emo_core::Policy;
 use emo_daemon::{EmoPaths, IpcClient, ServerConfig, start};
 
 #[derive(Debug, Parser)]
@@ -43,6 +44,42 @@ async fn wait_for_shutdown_signal() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+fn comma_list(name: &str) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+    match std::env::var(name) {
+        Ok(value) => Ok(value
+            .split(',')
+            .map(str::trim)
+            .filter(|item| !item.is_empty())
+            .map(str::to_owned)
+            .collect()),
+        Err(std::env::VarError::NotPresent) => Ok(Vec::new()),
+        Err(error) => Err(Box::new(error)),
+    }
+}
+
+fn policy_from_env() -> Result<Policy, Box<dyn std::error::Error>> {
+    let allow_send = match std::env::var("EMO_ALLOW_SEND") {
+        Ok(value) => match value.as_str() {
+            "1" | "true" | "TRUE" => true,
+            "0" | "false" | "FALSE" => false,
+            other => {
+                return Err(io::Error::other(format!(
+                    "EMO_ALLOW_SEND must be 0/1/true/false, got {other}"
+                ))
+                .into());
+            }
+        },
+        Err(std::env::VarError::NotPresent) => true,
+        Err(error) => return Err(Box::new(error)),
+    };
+    Ok(Policy {
+        allow_send,
+        allowed_channels: comma_list("EMO_ALLOWED_CHANNELS")?,
+        allowed_conversations: comma_list("EMO_ALLOWED_CONVERSATIONS")?,
+        ..Policy::default()
+    })
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt()
@@ -63,7 +100,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .into());
                 }
             };
-            let handle = start(paths, ServerConfig::default(), channels)
+            let config = ServerConfig {
+                policy: policy_from_env()?,
+                ..ServerConfig::default()
+            };
+            let handle = start(paths, config, channels)
                 .await
                 .map_err(|error| io::Error::other(error.to_string()))?;
             eprintln!(

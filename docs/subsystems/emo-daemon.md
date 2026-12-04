@@ -16,6 +16,17 @@ connections.
 The lock guarantees a socket left by an earlier process is stale, so it is
 removed before binding. Shutdown removes the socket and token.
 
+`emo-daemon run` also reads the send policy from the environment at startup:
+
+| Variable | Meaning |
+| --- | --- |
+| `EMO_ALLOW_SEND` | `1`/`true` (default) or `0`/`false` global send switch |
+| `EMO_ALLOWED_CHANNELS` | Optional comma-separated channel allowlist |
+| `EMO_ALLOWED_CONVERSATIONS` | Optional comma-separated destination allowlist |
+
+An empty allowlist means no restriction. Set these before exposing the daemon
+to a Harness that reads untrusted channel messages.
+
 ## Ring
 
 `BoundedRing` is protected by a mutex and stores `InboundMessage` values in

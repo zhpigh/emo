@@ -72,7 +72,7 @@ impl Shared {
         self.store.lock().unwrap().count().unwrap_or(0)
     }
 
-    fn request_shutdown(&self) {
+    pub fn shutdown(&self) {
         if let Some(sender) = self.shutdown.lock().unwrap().as_ref() {
             let _ = sender.send(true);
         }
@@ -345,8 +345,8 @@ async fn serve_connection(
             line = lines.next_line() => {
                 let line = match line {
                     Ok(Some(line)) if !line.trim().is_empty() => line,
-                    Ok(Some(_)) | Ok(None) => continue,
-                    Err(_) => break,
+                    Ok(Some(_)) => continue,
+                    Ok(None) | Err(_) => break,
                 };
                 let request: Request = match serde_json::from_str(&line) {
                     Ok(request) => request,
@@ -407,7 +407,7 @@ async fn dispatch(shared: &Shared, request: Request) -> DispatchOutcome {
             },
         ),
         Command::Stop => {
-            shared.request_shutdown();
+            shared.shutdown();
             Response::new(request.id, ResponseBody::Stopping)
         }
         Command::ListChannels => {
