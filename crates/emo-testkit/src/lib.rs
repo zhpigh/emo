@@ -2,7 +2,9 @@
 
 use std::path::PathBuf;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
+use async_trait::async_trait;
 use emo_core::{
     AttachmentRef, Channel, ChannelInfo, ChannelSender, EmoError, EmoResult, EventSource,
     InboundMessage, SecretBytes, SentRef, now_unix_ms,
@@ -33,6 +35,7 @@ pub struct FakeChannel {
     receiver: tokio::sync::Mutex<mpsc::UnboundedReceiver<InboundMessage>>,
     outbound: Mutex<Vec<OutboundRecord>>,
     downloads: Mutex<Vec<(AttachmentRef, PathBuf, u64)>>,
+    connects: AtomicUsize,
 }
 
 impl FakeChannel {
@@ -42,8 +45,13 @@ impl FakeChannel {
             receiver: tokio::sync::Mutex::new(receiver),
             outbound: Mutex::new(Vec::new()),
             downloads: Mutex::new(Vec::new()),
+            connects: AtomicUsize::new(0),
         };
         (channel, FakeInjector { sender })
+    }
+
+    pub fn connect_count(&self) -> usize {
+        self.connects.load(Ordering::SeqCst)
     }
 
     pub fn outbound(&self) -> Vec<OutboundRecord> {
@@ -178,6 +186,7 @@ impl FakeChannel {
     }
 }
 
+#[async_trait]
 impl Channel for FakeChannel {
     fn info(&self) -> ChannelInfo {
         ChannelInfo {
@@ -188,5 +197,10 @@ impl Channel for FakeChannel {
             can_send_file: true,
             can_download: true,
         }
+    }
+
+    async fn connect(&self) -> EmoResult<()> {
+        self.connects.fetch_add(1, Ordering::SeqCst);
+        Ok(())
     }
 }

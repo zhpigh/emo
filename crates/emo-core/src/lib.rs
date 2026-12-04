@@ -325,8 +325,15 @@ pub trait ChannelSender: Send + Sync {
     ) -> EmoResult<u64>;
 }
 
+#[async_trait::async_trait]
 pub trait Channel: EventSource + ChannelSender {
     fn info(&self) -> ChannelInfo;
+
+    /// Connect outbound network resources. The daemon calls this only after it
+    /// has acquired the exclusive per-home lock.
+    async fn connect(&self) -> EmoResult<()> {
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

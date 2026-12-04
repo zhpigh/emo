@@ -6,15 +6,20 @@ connections.
 ## Startup
 
 1. Create `$EMO_HOME` and `$EMO_HOME/run` with mode `0700`.
-2. Take an exclusive lock on `run/daemon.lock`.
+2. Take an exclusive lock on `run/daemon.lock`. A second daemon for the same
+   home fails here, before it opens any channel connection.
 3. Open `facts.db` (SQLite WAL) and ensure the task-fact schema exists.
 4. Generate a fresh 32-byte capability token and write `run/capability` with
    mode `0600`.
 5. Bind `run/emo.sock` with mode `0600`.
-6. Start one pump per configured channel and accept IPC connections.
+6. Call each channel's `connect` hook to open its outbound connection, now that
+   the lock proves this process owns the home.
+7. Start one pump per configured channel and accept IPC connections.
 
 The lock guarantees a socket left by an earlier process is stale, so it is
-removed before binding. Shutdown removes the socket and token.
+removed before binding. Shutdown removes the socket and token. If channel
+connection fails, every channel is shut down and the socket/token are removed
+before `start` returns the error.
 
 `emo-daemon run` also reads the send policy from the environment at startup:
 

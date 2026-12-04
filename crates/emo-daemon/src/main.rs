@@ -90,7 +90,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     match Args::parse().command {
         Command::Run { home } => {
             let paths = home.map_or_else(EmoPaths::discover, EmoPaths::from_home);
-            let channels = match emo_channel_feishu::from_env().await {
+            let channels = match emo_channel_feishu::from_env() {
                 Ok(Some(channel)) => vec![channel],
                 Ok(None) => Vec::new(),
                 Err(error) => {

@@ -121,6 +121,42 @@ async fn fake_channel_round_trip_and_restart() {
 }
 
 #[tokio::test]
+async fn channel_connect_waits_for_the_exclusive_daemon_lock() {
+    let temp = tempfile::tempdir().unwrap();
+    let paths = paths(temp.path());
+
+    let (first, _first_injector) = FakeChannel::new();
+    let first = Arc::new(first);
+    let handle = start(paths.clone(), ServerConfig::default(), vec![first.clone()])
+        .await
+        .unwrap();
+    assert_eq!(first.connect_count(), 1, "the lock owner connects");
+
+    let (second, _second_injector) = FakeChannel::new();
+    let second = Arc::new(second);
+    let error = match start(paths.clone(), ServerConfig::default(), vec![second.clone()]).await {
+        Ok(_) => panic!("a second daemon must not acquire the same home"),
+        Err(error) => error,
+    };
+    assert!(error.to_string().contains("already running"));
+    assert_eq!(
+        second.connect_count(),
+        0,
+        "a daemon that lost the lock must not open a channel connection"
+    );
+
+    handle.shutdown().await.unwrap();
+
+    let (third, _third_injector) = FakeChannel::new();
+    let third = Arc::new(third);
+    let handle = start(paths.clone(), ServerConfig::default(), vec![third.clone()])
+        .await
+        .unwrap();
+    assert_eq!(third.connect_count(), 1, "a fresh lock owner connects once");
+    handle.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn rejects_a_wrong_capability() {
     let temp = tempfile::tempdir().unwrap();
     let paths = paths(temp.path());

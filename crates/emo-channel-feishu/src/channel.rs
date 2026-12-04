@@ -278,6 +278,7 @@ impl ChannelSender for FeishuChannel {
     }
 }
 
+#[async_trait]
 impl Channel for FeishuChannel {
     fn info(&self) -> ChannelInfo {
         ChannelInfo {
@@ -288,6 +289,10 @@ impl Channel for FeishuChannel {
             can_send_file: true,
             can_download: true,
         }
+    }
+
+    async fn connect(&self) -> EmoResult<()> {
+        self.start_websocket().await
     }
 }
 

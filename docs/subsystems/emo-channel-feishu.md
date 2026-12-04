@@ -10,6 +10,12 @@ the `feishu-ws` crate. The daemon connects outbound; there is no public callback
 URL, domain, certificate, or relay. The transport handles protocol frames,
 heartbeats, ordering, split frames, acknowledgements, and reconnects.
 
+`emo_channel_feishu::from_env` only constructs the adapter and performs no
+network I/O. The WebSocket starts from the `Channel::connect` hook, which the
+daemon invokes only after it holds the exclusive per-home lock. A second
+`emo-daemon run` with the same credentials therefore cannot displace the
+resident long connection before its lock attempt fails.
+
 The event handler synchronously validates and enqueues the event into a bounded
 channel with `try_send`, then returns. The protocol acknowledgement is therefore
 immediate (well under the 3-second requirement). If the in-process queue is

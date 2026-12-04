@@ -143,6 +143,14 @@ pub async fn start(
         .map_err(|_| EmoError::Channel("emo-daemon is already running for this home".into()))?;
     set_file_private_permissions(&paths.lock())?;
 
+    // Hold the lock through a guard so every later failure removes the socket
+    // and capability token. It is also the proof that this process owns the
+    // home before any channel opens an outbound connection.
+    let files = RuntimeFiles {
+        _lock: lock_file,
+        paths: paths.clone(),
+    };
+
     // The lock proves no other daemon owns this path, so an old socket is stale.
     if paths.socket().exists() {
         std::fs::remove_file(paths.socket())?;
@@ -158,6 +166,18 @@ pub async fn start(
 
     let listener = UnixListener::bind(paths.socket())?;
     set_file_private_permissions(&paths.socket())?;
+
+    // The daemon owns the lock and its runtime files at this point. Only now
+    // may a channel open its outbound connection; a losing second daemon has
+    // already returned above without touching the platform.
+    for channel in &channels {
+        if let Err(error) = channel.connect().await {
+            for channel in &channels {
+                channel.shutdown().await;
+            }
+            return Err(error);
+        }
+    }
 
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let started_unix_ms = SystemTime::now()
@@ -229,10 +249,7 @@ pub async fn start(
         token_path: paths.token(),
         shutdown_tx,
         join: Some(join),
-        files: Some(RuntimeFiles {
-            _lock: lock_file,
-            paths,
-        }),
+        files: Some(files),
     })
 }
 
