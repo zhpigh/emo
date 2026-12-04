@@ -1,0 +1,48 @@
+[workspace]
+members = [
+    "crates/emo-core",
+    "crates/emo-store",
+    "crates/emo-testkit",
+    "crates/emo-daemon",
+    "crates/emo-channel-feishu",
+    "crates/emo-mcp",
+    "crates/emo-cli",
+]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+license = "Apache-2.0"
+repository = "https://github.com/zhpigh/emo"
+
+[workspace.dependencies]
+emo-core = { path = "crates/emo-core" }
+emo-store = { path = "crates/emo-store" }
+emo-daemon = { path = "crates/emo-daemon" }
+emo-channel-feishu = { path = "crates/emo-channel-feishu" }
+emo-testkit = { path = "crates/emo-testkit" }
+anyhow = "1"
+async-trait = "0.1"
+clap = { version = "4", features = ["derive", "env"] }
+dirs = "6"
+fs2 = "0.4"
+futures-util = "0.3"
+hex = "0.4"
+rand = "0.9"
+reqwest = { version = "0.13", default-features = false, features = ["json", "multipart", "rustls", "stream"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+subtle = "2"
+tempfile = "3"
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "sync", "time", "signal", "fs", "io-util", "io-std"] }
+toml_edit = "0.22"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["fmt"] }
+walkdir = "2"
+zeroize = { version = "1", features = ["derive"] }
+feishu-ws = "0.1"

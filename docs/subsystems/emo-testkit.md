@@ -1,0 +1,34 @@
+# emo-testkit
+
+Credential-free test infrastructure.
+
+## FakeChannel
+
+`FakeChannel` implements the real `Channel` traits. `FakeChannel::new()` returns
+the channel and a `FakeInjector`. Tests inject fully-formed inbound messages or
+text, and observe outbound records.
+
+`OutboundRecord` stores only kind, byte length, reply target, reference, and a
+hash of the body. It never stores plaintext. Downloads write deterministic fake
+bytes to a caller-chosen destination and record references.
+
+## Tests built on it
+
+- `daemon_e2e.rs`: send/receive, task facts, restart clears ring and rotates
+  token, unauthorized token, subscription routing, redacted debug.
+- `canary.rs`: sends a unique string through receive and send, restarts, writes
+  captured tracing output to an isolated log, and recursively scans user,
+  runtime, database, temp, and log files. Any occurrence fails the test.
+- `prompt_injection.rs`: injects `PROMPT_INJECTION_FIXTURES` and asserts they
+  round-trip as opaque message data without execution.
+
+These tests need no Feishu credentials and no network. Feishu parsing uses
+recorded JSON fixtures in `crates/emo-channel-feishu/tests/fixtures/`.
+
+## Canary scope
+
+The canary deliberately scans an isolated `EMO_HOME` rather than the whole user
+home. That keeps it deterministic and avoids flagging unrelated files that
+happen to contain the marker. It covers the files emo itself can create:
+database, WAL/SHM, token, socket path metadata, guide/config not written during
+this test, and captured daemon logs.

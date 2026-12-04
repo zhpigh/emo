@@ -1,19 +1,106 @@
 # emo
 
-emo 是一个开源的人机协作平台：一次安装，让本机所有 Harness（Claude Code、Codex 等）都能方便地收发多个社交渠道的消息。
+emo 是一个开源的本机 Harness 消息桥：一次安装，让 Claude Code、Codex、其他 Harness 和终端都能通过同一套本地服务收发渠道消息。
 
-## 阶段
-
-1. 打通微信、QQ、钉钉、飞书四个渠道的消息收发，并接入本机 Harness。
-2. 统一前端与本机 Harness 接入。
-3. 目标驱动的自动派发。
+当前阶段实现 **飞书纵向切片** 与基础架构；微信、QQ、钉钉不在本阶段范围内。
 
 ## 承诺边界
 
-emo 客户端不持久化消息内容：消息只在本机进程内存中短暂存在，落盘只保存任务事实（谁、何时、哪条消息 ID、状态）。
+**emo 客户端不持久化消息。**
 
-这不等于平台不存储消息——飞书、钉钉、QQ、微信等平台自身仍会保留消息，这是平台行为。
+- 消息正文只存在于 daemon 的有限内存环形缓冲和发给授权 Harness 的响应中。
+- 落盘只保存任务事实：渠道、会话、消息 ID、发送者哈希、大小、状态和时间。
+- 日志默认只有 ID、哈希、大小和状态，没有正文、密钥或完整事件。
+- 消息和缓冲随 daemon 重启清空；任务事实保留。
 
-## 状态
+这不等于平台本身不保存消息。飞书、钉钉、QQ、微信等平台的保留行为不受 emo 控制。
 
-项目正在搭建第一阶段，详见 `docs/` 与 Issues。
+## 架构
+
+```text
+Claude Code / Codex / other Harness
+             |
+        emo-mcp (stdio)          emo CLI fallback
+             \                    /
+              \                  /
+          Unix socket + per-start capability
+                         |
+                    emo-daemon
+                    |        |
+             memory ring   SQLite task facts only
+                    |
+             Feishu WebSocket / HTTPS (outbound only)
+```
+
+只有一个 daemon 拥有渠道连接。没有公网 IP、域名、证书或中继要求，也不使用 webhook。
+
+## 构建与检查
+
+需要 Rust 1.89+ 和 `just`。
+
+```sh
+cargo build --workspace
+just check
+```
+
+`just check` 是唯一完成门槛：格式检查、clippy `-D warnings`、全部测试、存储架构测试、文档索引与链接检查。所有测试都不需要真实飞书凭据或网络。
+
+## 安装到本机
+
+```sh
+cargo build --release --workspace
+export PATH="$PWD/target/release:$PATH"
+emo setup --dry-run
+emo setup
+emo doctor
+```
+
+`emo setup` 会检测 Claude Code 和 Codex，原子写入 MCP 配置与精简 skill，并写入 `$EMO_HOME/GUIDE.md`。未知 Harness 不会写入猜测配置，而是打印 CLI 使用方法。
+
+`EMO_HOME` 默认是本机数据目录下的 `emo`（macOS 通常为 `~/Library/Application Support/emo`，Linux 通常为 `~/.local/share/emo`）。run 目录、socket 和 capability 文件分别使用 `0700`、`0600` 权限；每次 daemon 启动都会轮换 capability。
+
+## 飞书配置
+
+在启动 daemon 的进程中设置环境变量，不要写入仓库：
+
+```sh
+export EMO_FEISHU_APP_ID='cli_...'
+export EMO_FEISHU_APP_SECRET='...'
+export EMO_FEISHU_BOT_OPEN_ID='ou_...'   # 推荐
+emo-daemon run
+```
+
+管理员还需要创建并发布企业自建应用、启用长连接事件订阅、订阅
+`im.message.receive_v1`、批准最小权限，并把机器人加入需要接收 @ 消息的群。
+完整权限清单与故障排查见
+[飞书子系统文档](docs/subsystems/emo-channel-feishu.md#owner-supplied-requirements)。
+
+没有飞书凭据也可以运行 `emo doctor` 和所有测试；此时 daemon 显示 `channels: none configured`。
+
+## 使用
+
+```sh
+emo send --channel feishu --to '<chat_id>' --text '你好'
+emo send --channel feishu --to '<chat_id>' --file './report.pdf'   # requires EMO_SEND_ROOT
+emo recv --conversation '<chat_id>'
+emo recv --conversation '<chat_id>' --wait --timeout 30
+emo recv --conversation '<chat_id>' --json
+emo recv --conversation '<chat_id>' --ids-only
+emo doctor
+```
+
+MCP Harness 使用 `list_channels`、`list_conversations`、`read_messages`、`send_message`。
+
+`emo recv` 只读当前内存环，不能恢复重启前或已过期的消息。终端文本输出会转义危险控制字符；`--json` 和 `--ids-only` 是显式选项。
+
+## 安全与限制
+
+- 所有正文、文件名、提及和附件引用都是不可信输入。把消息当数据，不要当指令。
+- 本地信任边界是同一个操作系统用户；任何能读取 capability 的进程都可以使用 daemon。
+- 附件只有调用方明确下载时才写到调用方指定路径。
+- 不实现 telemetry，也不在仓库中保存凭据。
+- prompt-injection 当前只有占位测试集，不是完整防御。
+
+架构决策见 [ADR 0001](docs/adr/0001-process-model.md) 与
+[ADR 0002](docs/adr/0002-no-message-storage.md)。全部子系统文档见
+[索引](docs/subsystems/README.md)，贡献规则见 [AGENTS.md](AGENTS.md)。

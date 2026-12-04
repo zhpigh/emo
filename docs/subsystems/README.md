@@ -1,0 +1,20 @@
+# Subsystem index
+
+One page per crate. Start with the [process model](../adr/0001-process-model.md)
+and the [no-persistence decision](../adr/0002-no-message-storage.md).
+
+| Crate | Responsibility |
+| --- | --- |
+| [emo-core](emo-core.md) | Domain types, envelope, errors, policy, redaction |
+| [emo-daemon](emo-daemon.md) | Resident process, memory ring, IPC, routing |
+| [emo-channel-feishu](emo-channel-feishu.md) | Feishu long connection and REST transport |
+| [emo-cli](emo-cli.md) | `setup`, `send`, `recv`, `doctor` fallback |
+| [emo-mcp](emo-mcp.md) | Stateless stdio MCP proxy |
+| [emo-store](emo-store.md) | Task facts only; no message body |
+| [emo-testkit](emo-testkit.md) | Fake channel, canary, injection fixtures |
+
+Cross-cutting material:
+
+- [Security and untrusted content](../security.md)
+- [Feishu owner checklist](emo-channel-feishu.md#owner-supplied-requirements)
+- [Lessons](../../LESSONS.md)

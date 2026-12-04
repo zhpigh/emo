@@ -1,0 +1,315 @@
+mod setup;
+
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::time::{Duration, Instant};
+
+use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
+use clap::{Args, Parser, Subcommand};
+use emo_core::{MessageView, OutboundMessage};
+use emo_daemon::{Command as DaemonCommand, EmoPaths, ResponseBody, ensure_running};
+use emo_store::FactStore;
+
+#[derive(Debug, Parser)]
+#[command(name = "emo", version, about = "Local Harness channel bridge")]
+struct Cli {
+    #[arg(long, global = true, env = "EMO_HOME")]
+    home: Option<PathBuf>,
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// Detect local Harnesses and install emo MCP configuration and guide.
+    Setup {
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Send a text message or local file.
+    Send(SendArgs),
+    /// Read messages from the daemon's in-memory ring.
+    Recv(RecvArgs),
+    /// Audit daemon state and the no-message-persistence invariant.
+    Doctor,
+}
+
+#[derive(Debug, Args)]
+struct SendArgs {
+    #[arg(long)]
+    channel: String,
+    #[arg(long = "to")]
+    conversation_id: String,
+    #[arg(long, conflicts_with = "file")]
+    text: Option<String>,
+    #[arg(long, conflicts_with = "text")]
+    file: Option<PathBuf>,
+    #[arg(long)]
+    reply_to: Option<String>,
+}
+
+#[derive(Debug, Args)]
+struct RecvArgs {
+    #[arg(long)]
+    conversation: Option<String>,
+    #[arg(long)]
+    after: Option<String>,
+    #[arg(long, default_value_t = 50)]
+    limit: usize,
+    #[arg(long)]
+    wait: bool,
+    #[arg(long, default_value_t = 0)]
+    timeout: u64,
+    #[arg(long)]
+    json: bool,
+    #[arg(long, conflicts_with = "json")]
+    ids_only: bool,
+}
+
+#[tokio::main]
+async fn main() -> ExitCode {
+    match run().await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("emo: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+async fn run() -> anyhow::Result<()> {
+    let cli = Cli::parse();
+    let paths = cli
+        .home
+        .clone()
+        .map_or_else(EmoPaths::discover, EmoPaths::from_home);
+    match cli.command {
+        Command::Setup { dry_run } => {
+            let home = dirs::home_dir()
+                .ok_or_else(|| anyhow::anyhow!("could not determine the user home directory"))?;
+            let report = setup::setup(&home, &paths.root, &setup::mcp_command(), dry_run)?;
+            if dry_run {
+                println!("dry run: no files written");
+            }
+            for harness in report.configured {
+                println!("configured {harness}");
+            }
+            if report.unknown_harness {
+                println!("unknown Harness: no Claude Code or Codex installation detected");
+                println!(
+                    "fallback: emo send --channel feishu --to <conversation-id> --text <text>"
+                );
+                println!("fallback: emo recv --conversation <conversation-id>");
+            }
+            for guide in report.guide_paths {
+                println!("guide {}", guide.display());
+            }
+            if !dry_run {
+                match ensure_running(&paths).await {
+                    Ok(_) => println!("daemon ready"),
+                    Err(_) => println!(
+                        "warning: daemon could not start; build the workspace and ensure emo-daemon is on PATH"
+                    ),
+                }
+            }
+            Ok(())
+        }
+        Command::Send(args) => {
+            let client = ensure_running(&paths).await?;
+            let (body_base64, file_name) = match (args.text, args.file) {
+                (Some(text), None) => (BASE64.encode(text.as_bytes()), None),
+                (None, Some(path)) => {
+                    let root = std::env::var_os("EMO_SEND_ROOT")
+                        .map(PathBuf::from)
+                        .ok_or_else(|| {
+                            anyhow::anyhow!(
+                                "--file is disabled: set EMO_SEND_ROOT to an allowed directory"
+                            )
+                        })?;
+                    let file_name = path
+                        .file_name()
+                        .and_then(|value| value.to_str())
+                        .ok_or_else(|| anyhow::anyhow!("file path has no valid file name"))?
+                        .to_owned();
+                    let outbound = OutboundMessage::file_with_root(
+                        &args.channel,
+                        &args.conversation_id,
+                        path,
+                        Some(&root),
+                    )?;
+                    (BASE64.encode(outbound.body.as_bytes()), Some(file_name))
+                }
+                _ => anyhow::bail!("provide exactly one of --text or --file"),
+            };
+            let response = client
+                .request(DaemonCommand::SendMessage {
+                    channel: args.channel,
+                    conversation_id: args.conversation_id,
+                    body_base64,
+                    file_name,
+                    reply_to: args.reply_to,
+                })
+                .await?;
+            match response {
+                ResponseBody::Sent { sent } => println!("{}", serde_json::to_string_pretty(&sent)?),
+                _ => anyhow::bail!("unexpected send response"),
+            }
+            Ok(())
+        }
+        Command::Recv(args) => {
+            let client = ensure_running(&paths).await?;
+            let start = Instant::now();
+            loop {
+                let response = client
+                    .request(DaemonCommand::ReadMessages {
+                        conversation_id: args.conversation.clone(),
+                        after: args.after.clone(),
+                        limit: Some(args.limit),
+                    })
+                    .await?;
+                let messages = match response {
+                    ResponseBody::Messages { messages } => messages,
+                    _ => anyhow::bail!("unexpected read response"),
+                };
+                if !messages.is_empty() {
+                    print_messages(&messages, args.json, args.ids_only)?;
+                    return Ok(());
+                }
+                if !args.wait
+                    || (args.timeout > 0 && start.elapsed() >= Duration::from_secs(args.timeout))
+                {
+                    return Ok(());
+                }
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+        }
+        Command::Doctor => {
+            doctor(&paths).await?;
+            Ok(())
+        }
+    }
+}
+
+fn print_messages(
+    messages: &[MessageView],
+    json_output: bool,
+    ids_only: bool,
+) -> anyhow::Result<()> {
+    if json_output {
+        println!("{}", serde_json::to_string_pretty(messages)?);
+        return Ok(());
+    }
+    for message in messages {
+        let envelope = &message.envelope;
+        if ids_only {
+            println!("{}", serde_json::to_string(envelope)?);
+            continue;
+        }
+        println!(
+            "[{}] {} {} {}",
+            envelope.timestamp, envelope.source, envelope.conversation_id, envelope.message_id
+        );
+        if let Some(text) = &message.text {
+            println!("{}", safe_terminal_text(text));
+        }
+    }
+    Ok(())
+}
+
+fn safe_terminal_text(text: &str) -> String {
+    let mut output = String::with_capacity(text.len());
+    for character in text.chars() {
+        if character.is_control() && character != '\n' && character != '\t' {
+            output.extend(character.escape_default());
+        } else {
+            output.push(character);
+        }
+    }
+    output
+}
+
+async fn doctor(paths: &EmoPaths) -> anyhow::Result<()> {
+    let client = ensure_running(paths).await?;
+    let store = FactStore::open(paths.database())?;
+    let columns = store.table_columns()?;
+    let forbidden = [
+        "body",
+        "content",
+        "payload",
+        "text",
+        "raw_message",
+        "message_body",
+    ];
+    let bad: Vec<_> = columns
+        .iter()
+        .filter(|(name, _)| {
+            let lowered = name.to_ascii_lowercase();
+            forbidden
+                .iter()
+                .any(|term| lowered == *term || lowered.ends_with(&format!("_{term}")))
+        })
+        .map(|(name, _)| name)
+        .collect();
+    if !bad.is_empty() {
+        anyhow::bail!(
+            "no message persistence: FAIL (forbidden columns: {})",
+            bad.iter()
+                .map(|name| name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+    }
+    let ResponseBody::Status {
+        ring, task_facts, ..
+    } = client.request(DaemonCommand::Status).await?
+    else {
+        anyhow::bail!("unexpected status response");
+    };
+    let ResponseBody::Channels { channels } = client.request(DaemonCommand::ListChannels).await?
+    else {
+        anyhow::bail!("unexpected channels response");
+    };
+    let token_private = token_is_private(&paths.token())?;
+    println!("no message persistence: PASS");
+    println!(
+        "  emo-store schema: references/status only ({} columns)",
+        columns.len()
+    );
+    println!("  task facts: {task_facts}");
+    println!(
+        "  ring: {} messages, {} bytes (memory only)",
+        ring.messages, ring.bytes
+    );
+    println!("  capability file private: {token_private}");
+    if channels.is_empty() {
+        println!("  channels: none configured");
+    } else {
+        println!("  channels:");
+        for channel in channels {
+            println!(
+                "    {}: connected={} send_text={} send_file={} download={}",
+                channel.id,
+                channel.connected,
+                channel.can_send_text,
+                channel.can_send_file,
+                channel.can_download
+            );
+        }
+    }
+    println!("promise: emo 客户端不持久化消息（平台自身行为不属于此承诺）");
+    Ok(())
+}
+
+fn token_is_private(path: &std::path::Path) -> anyhow::Result<bool> {
+    let metadata = std::fs::metadata(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        Ok(metadata.permissions().mode() & 0o077 == 0)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = metadata;
+        Ok(true)
+    }
+}
