@@ -108,8 +108,8 @@ pub fn tool_definitions() -> Vec<Value> {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "channel": { "type": "string", "description": "Channel id, for example feishu or dingtalk." },
-                    "conversation_id": { "type": "string", "description": "Feishu chat id, or DingTalk user:<staff_id> / group:<open_conversation_id>" },
+                    "channel": { "type": "string", "description": "Channel id, for example feishu, dingtalk, or qq." },
+                    "conversation_id": { "type": "string", "description": "Feishu chat id; DingTalk or QQ user:<id> / group:<id>" },
                     "text": { "type": "string" },
                     "file_path": { "type": "string", "description": "Path inside EMO_SEND_ROOT; arbitrary local paths are rejected" },
                     "reply_to": { "type": "string" }

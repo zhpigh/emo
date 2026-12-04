@@ -1,7 +1,9 @@
 # emo-channel-feishu
 
 Feishu/Lark self-built app adapter. Stage 1 also implements the
-[DingTalk adapter](emo-channel-dingtalk.md); QQ and WeChat remain out of scope.
+[DingTalk adapter](emo-channel-dingtalk.md) and the official
+[QQ Bot adapter](emo-channel-qq.md); WeChat and unofficial QQ personal-account
+protocols remain out of scope.
 
 ## Connection model
 

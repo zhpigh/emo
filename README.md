@@ -2,7 +2,8 @@
 
 emo 是一个开源的本机 Harness 消息桥：一次安装，让 Claude Code、Codex、其他 Harness 和终端都能通过同一套本地服务收发渠道消息。
 
-当前阶段实现 **飞书与钉钉纵向切片** 与基础架构；微信、QQ 不在本阶段范围内。
+当前阶段实现 **飞书、钉钉与 QQ 机器人纵向切片** 与基础架构；微信和 QQ
+个人号非官方协议不在范围内。QQ 仅使用官方 QQ 机器人网关与 OpenAPI。
 
 ## 承诺边界
 
@@ -29,7 +30,7 @@ Claude Code / Codex / other Harness
                     |        |
              memory ring   SQLite task facts only
                     |
-       Feishu / DingTalk WebSocket + HTTPS (outbound only)
+   Feishu / DingTalk / QQ WebSocket + HTTPS (outbound only)
 ```
 
 只有一个 daemon 拥有渠道连接。没有公网 IP、域名、证书或中继要求，也不使用 webhook。
@@ -43,7 +44,7 @@ cargo build --workspace
 just check
 ```
 
-`just check` 是唯一完成门槛：格式检查、clippy `-D warnings`、全部测试、存储架构测试、文档索引与链接检查。所有测试都不需要真实飞书或钉钉凭据或网络。
+`just check` 是唯一完成门槛：格式检查、clippy `-D warnings`、全部测试、存储架构测试、文档索引与链接检查。所有测试都不需要真实飞书、钉钉或 QQ 凭据或网络。
 
 ## 安装到本机
 
@@ -91,7 +92,29 @@ emo-daemon run
 [钉钉子系统文档](docs/subsystems/emo-channel-dingtalk.md#owner-supplied-requirements)。
 仓库内尚未使用真实租户凭据做端到端验证。
 
-没有飞书或钉钉凭据也可以运行 `emo doctor` 和所有测试；此时 daemon 显示
+## QQ 配置
+
+QQ 接收使用官方 QQ 机器人 WebSocket 网关，发送使用官方 OpenAPI v2，同样只需要
+出站连接，不使用 webhook、公网地址或个人号协议：
+
+```sh
+export EMO_QQ_APP_ID='...'
+export EMO_QQ_CLIENT_SECRET='...'
+# 可选；默认值见子系统文档
+# export EMO_QQ_API_BASE='https://api.sgroup.qq.com'
+# export EMO_QQ_TOKEN_URL='https://bots.qq.com/app/getAppAccessToken'
+emo-daemon run
+```
+
+管理员还需要在 QQ 开放平台创建并发布机器人、启用群与 C2C 消息事件、把机器人加入
+需要接收消息的群，并在群内 @ 机器人。QQ 单聊发送使用 `user:<user_openid>`，群发送
+使用 `group:<group_openid>`。当前官方整文件上传上限为 5 MiB；更大的文件需要平台
+的 URL/分片上传，emo 不增加公网中继，因此会明确拒绝。完整权限清单、API 基址差异
+与当前限制见
+[QQ 子系统文档](docs/subsystems/emo-channel-qq.md#owner-supplied-requirements)。
+仓库内尚未使用真实 QQ 租户凭据做端到端验证。
+
+没有飞书、钉钉或 QQ 凭据也可以运行 `emo doctor` 和所有测试；此时 daemon 显示
 `channels: none configured`。
 
 ## 使用
@@ -101,6 +124,8 @@ emo send --channel feishu --to '<chat_id>' --text '你好'
 emo send --channel feishu --to '<chat_id>' --file './report.pdf'   # requires EMO_SEND_ROOT
 emo send --channel dingtalk --to 'user:<staff_id>' --text '你好'
 emo send --channel dingtalk --to 'group:<open_conversation_id>' --text '你好'
+emo send --channel qq --to 'user:<user_openid>' --text '你好'
+emo send --channel qq --to 'group:<group_openid>' --text '你好'
 emo recv --conversation '<chat_id>'
 emo recv --conversation '<chat_id>' --wait --timeout 30
 emo recv --conversation '<chat_id>' --json
@@ -108,8 +133,9 @@ emo recv --conversation '<chat_id>' --ids-only
 emo doctor
 ```
 
-钉钉发送目标必须带显式前缀：`user:` 表示单聊员工 id，`group:` 表示群
-`openConversationId`。裸 id 会被拒绝，避免把目标路由到错误的发送接口。
+钉钉和 QQ 发送目标必须带显式前缀：钉钉 `user:` 表示单聊员工 id，`group:` 表示群
+`openConversationId`；QQ `user:` 表示 C2C `user_openid`，`group:` 表示
+`group_openid`。裸 id 会被拒绝，避免把目标路由到错误的发送接口。
 
 MCP Harness 使用 `list_channels`、`list_conversations`、`read_messages`、`send_message`。
 

@@ -34,6 +34,7 @@ fn subsystem_index_covers_every_page_and_crate() {
         "emo-daemon",
         "emo-channel-feishu",
         "emo-channel-dingtalk",
+        "emo-channel-qq",
         "emo-cli",
         "emo-mcp",
         "emo-store",

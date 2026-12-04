@@ -17,4 +17,5 @@ Rules:
 
 Current use: Feishu suppresses duplicate `message_id` values and logs
 `Seen {count}× duplicate Feishu event`; DingTalk suppresses duplicate `msgId`
-values and logs `Seen {count}× duplicate DingTalk event`.
+values and logs `Seen {count}× duplicate DingTalk event`; QQ suppresses
+duplicate event `id` values and logs `Seen {count}× duplicate QQ event`.

@@ -1,0 +1,26 @@
+{
+  "op": 0,
+  "s": 103,
+  "t": "GROUP_AT_MESSAGE_CREATE",
+  "d": {
+    "id": "ROBOT1.0_msg_group_image",
+    "author": {
+      "member_openid": "MEMBER_OPENID_2",
+      "union_openid": "",
+      "bot": false
+    },
+    "content": "",
+    "group_openid": "GROUP_OPENID_IMAGE",
+    "timestamp": "2026-07-21T10:02:00+08:00",
+    "attachments": [
+      {
+        "content_type": "image/png",
+        "filename": "picture.png",
+        "height": 100,
+        "width": 100,
+        "size": 1024,
+        "url": "https://cdn.example.com/picture.png?signature=example"
+      }
+    ]
+  }
+}

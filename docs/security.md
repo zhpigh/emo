@@ -42,10 +42,12 @@ be steered by a malicious message body. The owner can narrow sending without
 recompiling:
 
 - `EMO_ALLOW_SEND=0` is the global kill switch (`1`, `true`, `false`, and `0` are accepted).
-- `EMO_ALLOWED_CHANNELS=feishu,dingtalk` is a comma-separated channel allowlist.
+- `EMO_ALLOWED_CHANNELS=feishu,dingtalk,qq` is a comma-separated channel
+  allowlist.
 - `EMO_ALLOWED_CONVERSATIONS` is a comma-separated destination allowlist. Feishu
   examples are `oc_one,oc_two`; DingTalk destinations use
-  `user:staff_one,group:cid_one`.
+  `user:staff_one,group:cid_one`; QQ destinations use
+  `user:user_openid,group:group_openid`.
 
 These are read by `emo-daemon run` at startup; empty allowlists mean no
 restriction. Deny-by-default deployment should set explicit allowlists before
@@ -69,7 +71,7 @@ is explicit opt-in.
 - Any same-user process that reads the token can use the daemon.
 - Plaintext exists in process memory while being handled and in responses to
   authorized Harnesses.
-- Feishu, DingTalk, and other platforms retain messages independently.
+- Feishu, DingTalk, QQ, and other platforms retain messages independently.
 - Crash dumps or swap may contain process memory; emo does not control the OS.
 - File downloads requested by a caller are written wherever the caller asks;
   that is explicit, caller-driven behavior, not daemon persistence.
