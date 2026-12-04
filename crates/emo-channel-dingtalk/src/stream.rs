@@ -67,6 +67,16 @@ impl HttpStreamConnector {
     }
 }
 
+/// reqwest's Display appends the request URL, which includes the configured API
+/// base and its path. Strip the URL so DNS, TLS, and timeout failures cannot
+/// expose it in logs or IPC errors.
+fn registration_error(error: reqwest::Error) -> EmoError {
+    EmoError::Channel(format!(
+        "DingTalk stream registration failed: {}",
+        error.without_url()
+    ))
+}
+
 #[async_trait]
 impl DingTalkStreamConnector for HttpStreamConnector {
     async fn connect(&self) -> EmoResult<Box<dyn DingTalkStreamSession>> {
@@ -83,9 +93,7 @@ impl DingTalkStreamConnector for HttpStreamConnector {
             }))
             .send()
             .await
-            .map_err(|error| {
-                EmoError::Channel(format!("DingTalk stream registration failed: {error}"))
-            })?;
+            .map_err(registration_error)?;
         if !response.status().is_success() {
             return Err(EmoError::Channel(format!(
                 "DingTalk stream registration returned status {}",
@@ -343,4 +351,28 @@ pub async fn run_stream(
         }
     }
     connected.store(false, Ordering::SeqCst);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn registration_errors_do_not_expose_the_configured_api_base() {
+        let url = Url::parse(
+            "https://api.dingtalk.com/SECRET_BEARING_PATH/v1.0/gateway/connections/open",
+        )
+        .unwrap();
+        let error = reqwest::Client::new()
+            .post(url.clone())
+            .header("x-test", "\n")
+            .build()
+            .unwrap_err()
+            .with_url(url);
+        assert!(error.to_string().contains("SECRET_BEARING_PATH"));
+
+        let message = registration_error(error).to_string();
+        assert!(!message.contains("SECRET_BEARING_PATH"));
+        assert!(!message.contains("api.dingtalk.com"));
+    }
 }
