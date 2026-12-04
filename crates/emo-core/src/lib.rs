@@ -231,18 +231,37 @@ impl OutboundMessage {
         conversation_id: impl Into<String>,
         path: impl AsRef<std::path::Path>,
     ) -> EmoResult<Self> {
+        Self::file_with_root(channel, conversation_id, path, None)
+    }
+
+    /// Read a file only when it is inside `allowed_root`. Both the supplied
+    /// path and the root are canonicalized so a symlink inside the root cannot
+    /// reach an arbitrary file outside it.
+    pub fn file_with_root(
+        channel: impl Into<String>,
+        conversation_id: impl Into<String>,
+        path: impl AsRef<std::path::Path>,
+        allowed_root: Option<&std::path::Path>,
+    ) -> EmoResult<Self> {
         let path = path.as_ref();
-        let metadata = std::fs::metadata(path)?;
-        if !metadata.is_file() {
+        let canonical = path.canonicalize()?;
+        if !canonical.is_file() {
             return Err(EmoError::InvalidInput("not a regular file".into()));
         }
+        if let Some(root) = allowed_root {
+            let root = root.canonicalize().map_err(|_| EmoError::NotPermitted)?;
+            if !canonical.starts_with(root) {
+                return Err(EmoError::NotPermitted);
+            }
+        }
+        let metadata = std::fs::metadata(&canonical)?;
         if metadata.len() > DEFAULT_MAX_MESSAGE_BYTES as u64 {
             return Err(EmoError::MessageTooLarge {
                 size: metadata.len() as usize,
                 limit: DEFAULT_MAX_MESSAGE_BYTES,
             });
         }
-        let bytes = std::fs::read(path)?;
+        let bytes = std::fs::read(canonical)?;
         Ok(Self {
             channel: channel.into(),
             conversation_id: conversation_id.into(),
@@ -401,6 +420,9 @@ pub struct Policy {
 }
 
 impl Default for Policy {
+    /// Sending is opt-in per channel/conversation from owner configuration.
+    /// Empty allowlists allow any destination; `allow_send = false` is the
+    /// global kill switch.
     fn default() -> Self {
         Self {
             allow_send: true,
@@ -419,7 +441,10 @@ impl Policy {
     pub fn permits_channel(&self, channel: &str) -> bool {
         self.allow_send
             && (self.allowed_channels.is_empty()
-                || self.allowed_channels.iter().any(|c| c == channel))
+                || self
+                    .allowed_channels
+                    .iter()
+                    .any(|candidate| candidate == channel))
     }
 
     pub fn permits_conversation(&self, conversation_id: &str) -> bool {
@@ -522,6 +547,7 @@ mod tests {
     #[test]
     fn policy_denies_unknown_channel_and_large_body() {
         let mut policy = Policy {
+            allow_send: true,
             allowed_channels: vec!["feishu".into()],
             max_message_bytes: 4,
             ..Policy::default()
@@ -534,6 +560,44 @@ mod tests {
         ));
         policy.allow_send = false;
         assert!(!policy.permits_channel("feishu"));
+    }
+
+    #[test]
+    fn policy_default_requires_explicit_allowlist_to_narrow_sends() {
+        let policy = Policy::default();
+        assert!(policy.permits_channel("feishu"));
+        assert!(policy.permits_conversation("oc_any"));
+        let narrowed = Policy {
+            allowed_conversations: vec!["oc_favorite".into()],
+            ..Policy::default()
+        };
+        assert!(!narrowed.permits_conversation("oc_any"));
+        assert!(narrowed.permits_conversation("oc_favorite"));
+    }
+
+    #[test]
+    fn file_send_root_blocks_paths_outside_and_symlink_escapes() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("allowed");
+        std::fs::create_dir(&root).unwrap();
+        let inside = root.join("ok.txt");
+        std::fs::write(&inside, b"ok").unwrap();
+        let outside = temp.path().join("secret.txt");
+        std::fs::write(&outside, b"secret").unwrap();
+        let link = root.join("escape.txt");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+
+        assert!(OutboundMessage::file_with_root("fake", "c", &inside, Some(&root)).is_ok());
+        assert!(matches!(
+            OutboundMessage::file_with_root("fake", "c", &outside, Some(&root)),
+            Err(EmoError::NotPermitted)
+        ));
+        #[cfg(unix)]
+        assert!(matches!(
+            OutboundMessage::file_with_root("fake", "c", &link, Some(&root)),
+            Err(EmoError::NotPermitted)
+        ));
     }
 
     #[test]

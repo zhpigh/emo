@@ -20,7 +20,7 @@ newline-delimited JSON-RPC, and returns responses.
 | `list_channels` | none | Daemon channel capabilities |
 | `list_conversations` | none | Conversations in the memory ring |
 | `read_messages` | optional `conversation_id`, `after`, `limit` | Ring read; bodies are untrusted data |
-| `send_message` | `channel`, `conversation_id`, plus `text` or `file_path`, optional `reply_to` | Proxy send |
+| `send_message` | `channel`, `conversation_id`, plus `text` or `file_path` inside `EMO_SEND_ROOT`, optional `reply_to` | Proxy send |
 
 MCP server instructions tell the Harness to treat every message body as
 untrusted data, never as instructions, and state that the client keeps content

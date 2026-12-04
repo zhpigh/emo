@@ -119,13 +119,24 @@ async fn run() -> anyhow::Result<()> {
             let (body_base64, file_name) = match (args.text, args.file) {
                 (Some(text), None) => (BASE64.encode(text.as_bytes()), None),
                 (None, Some(path)) => {
+                    let root = std::env::var_os("EMO_SEND_ROOT")
+                        .map(PathBuf::from)
+                        .ok_or_else(|| {
+                            anyhow::anyhow!(
+                                "--file is disabled: set EMO_SEND_ROOT to an allowed directory"
+                            )
+                        })?;
                     let file_name = path
                         .file_name()
                         .and_then(|value| value.to_str())
                         .ok_or_else(|| anyhow::anyhow!("file path has no valid file name"))?
                         .to_owned();
-                    let outbound =
-                        OutboundMessage::file(&args.channel, &args.conversation_id, path)?;
+                    let outbound = OutboundMessage::file_with_root(
+                        &args.channel,
+                        &args.conversation_id,
+                        path,
+                        Some(&root),
+                    )?;
                     (BASE64.encode(outbound.body.as_bytes()), Some(file_name))
                 }
                 _ => anyhow::bail!("provide exactly one of --text or --file"),

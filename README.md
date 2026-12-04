@@ -36,7 +36,7 @@ Claude Code / Codex / other Harness
 
 ## 构建与检查
 
-需要 Rust 1.85+ 和 `just`。
+需要 Rust 1.89+ 和 `just`。
 
 ```sh
 cargo build --workspace
@@ -81,7 +81,7 @@ emo-daemon run
 
 ```sh
 emo send --channel feishu --to '<chat_id>' --text '你好'
-emo send --channel feishu --to '<chat_id>' --file './report.pdf'
+emo send --channel feishu --to '<chat_id>' --file './report.pdf'   # requires EMO_SEND_ROOT
 emo recv --conversation '<chat_id>'
 emo recv --conversation '<chat_id>' --wait --timeout 30
 emo recv --conversation '<chat_id>' --json

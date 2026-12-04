@@ -7,7 +7,7 @@
 ```text
 emo setup [--dry-run]
 emo send --channel feishu --to <chat_id> --text <text>
-emo send --channel feishu --to <chat_id> --file <path>
+emo send --channel feishu --to <chat_id> --file <path-inside-EMO_SEND_ROOT>
 emo recv [--conversation <id>] [--after <message_id>] [--limit N] \
          [--wait] [--timeout SECONDS] [--json | --ids-only]
 emo doctor
@@ -20,8 +20,10 @@ commands start the daemon if it is not already reachable.
 pre-restart messages. Default human output is terminal-escaped text; `--json`
 and `--ids-only` emit references. It does not write received bodies to disk.
 
-`send --file` reads a local file into `SecretBytes` and sends base64 over IPC.
-The daemon does not write outbound bodies to disk.
+`send --file` requires `EMO_SEND_ROOT` to be set to an allowed directory. The
+path is canonicalized and must stay inside that root; symlink escapes are
+rejected. It reads the file into `SecretBytes` and sends base64 over IPC. The
+daemon does not write outbound bodies to disk.
 
 ## setup
 

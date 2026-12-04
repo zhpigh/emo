@@ -35,6 +35,21 @@ tokens, capability tokens, full platform event JSON, raw sender ids.
 only environment-variable names/`EMO_HOME` into Harness configs, never secret
 values. Tests use synthetic fixtures.
 
+## Optimistic send policy and send-file root
+
+Text send is allowed by default so the CLI works immediately, but a Harness can
+be steered by a malicious message body. The owner can narrow sending with
+`Policy.allowed_channels`, `Policy.allowed_conversations`, and
+`Policy.allow_send`. Deny-by-default deployment should set explicit allowlists
+in the daemon process before accepting untrusted traffic.
+
+File send is deliberately stricter: `emo send --file` and the MCP
+`send_message(file_path=...)` both require `EMO_SEND_ROOT` to name an allowed
+directory. The path is canonicalized and must remain inside that root; symlink
+escapes are rejected. This blocks the common injection-to-exfiltration path
+where a Harness is tricked into uploading `~/.ssh/id_rsa` or an `.env` file.
+There is no implicit fallback to arbitrary paths.
+
 ## Terminal output
 
 Human `emo recv` output escapes control characters other than newline and tab

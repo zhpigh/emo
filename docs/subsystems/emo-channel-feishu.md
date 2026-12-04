@@ -36,7 +36,9 @@ supports:
 
 - send text to a chat (`chat_id`),
 - upload a file then send it,
-- download a message resource for an explicit caller destination.
+- download a message resource for an explicit caller destination through a
+  bounded stream capped at 32 MiB, so chunked responses cannot buffer without
+  limit.
 
 Downloads are capped at 32 MiB and reject a destination that already exists.
 Filenames are sanitized for terminal safety before upload. Errors and logs do

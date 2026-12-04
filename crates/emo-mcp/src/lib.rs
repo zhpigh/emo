@@ -111,7 +111,7 @@ pub fn tool_definitions() -> Vec<Value> {
                     "channel": { "type": "string", "description": "Channel id, for example feishu." },
                     "conversation_id": { "type": "string" },
                     "text": { "type": "string" },
-                    "file_path": { "type": "string" },
+                    "file_path": { "type": "string", "description": "Path inside EMO_SEND_ROOT; arbitrary local paths are rejected" },
                     "reply_to": { "type": "string" }
                 },
                 "required": ["channel", "conversation_id"],
@@ -167,8 +167,19 @@ async fn call_tool(client: &IpcClient, params: &Value) -> Result<String, String>
                 }
                 (Some(text), None) => (BASE64.encode(text.as_bytes()), None),
                 (None, Some(path)) => {
-                    let outbound = OutboundMessage::file(&channel, &conversation_id, path)
-                        .map_err(|error| error.to_string())?;
+                    let root = std::env::var_os("EMO_SEND_ROOT")
+                        .map(std::path::PathBuf::from)
+                        .ok_or_else(|| {
+                            "file_path is disabled: set EMO_SEND_ROOT to an allowed directory"
+                                .to_owned()
+                        })?;
+                    let outbound = OutboundMessage::file_with_root(
+                        &channel,
+                        &conversation_id,
+                        path,
+                        Some(&root),
+                    )
+                    .map_err(|error| error.to_string())?;
                     let file_name = std::path::Path::new(path)
                         .file_name()
                         .and_then(|value| value.to_str())

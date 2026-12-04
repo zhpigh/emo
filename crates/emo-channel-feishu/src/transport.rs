@@ -2,6 +2,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use emo_core::{EmoError, EmoResult, SecretBytes};
+use futures_util::StreamExt;
 use reqwest::multipart::{Form, Part};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -306,15 +307,24 @@ impl FeishuTransport for HttpTransport {
                 FeishuHttpError::TooLarge(MAX_DOWNLOAD_BYTES).to_string(),
             ));
         }
-        let bytes = response.bytes().await.map_err(|error| {
-            EmoError::Channel(FeishuHttpError::Http(error.to_string()).to_string())
-        })?;
-        if bytes.len() > MAX_DOWNLOAD_BYTES {
-            return Err(EmoError::Channel(
-                FeishuHttpError::TooLarge(MAX_DOWNLOAD_BYTES).to_string(),
-            ));
+        let mut body = Vec::with_capacity(
+            usize::try_from(response.content_length().unwrap_or(0))
+                .unwrap_or(0)
+                .min(MAX_DOWNLOAD_BYTES),
+        );
+        let mut stream = response.bytes_stream().take(MAX_DOWNLOAD_BYTES + 1);
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.map_err(|error| {
+                EmoError::Channel(FeishuHttpError::Http(error.to_string()).to_string())
+            })?;
+            if body.len() + chunk.len() > MAX_DOWNLOAD_BYTES {
+                return Err(EmoError::Channel(
+                    FeishuHttpError::TooLarge(MAX_DOWNLOAD_BYTES).to_string(),
+                ));
+            }
+            body.extend_from_slice(&chunk);
         }
-        Ok(bytes.to_vec())
+        Ok(body)
     }
 
     async fn bot_open_id(&self) -> EmoResult<Option<String>> {
