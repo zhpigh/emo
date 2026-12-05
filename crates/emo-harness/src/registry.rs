@@ -4,8 +4,8 @@ use crate::{Format, HarnessAdapter};
 /// and extended on 2026-12-06. No match means unsupported by setup; never
 /// guess a path from a tool id.
 ///
-/// Batch-51 metadata is mirrored by independent packaging descriptors under
-/// `packaging/harness-adapters/`. Those descriptors use the item-88 plugin-v1
+/// Batch-51 and batch-52 metadata is mirrored by independent packaging
+/// descriptors under `packaging/harness-adapters/`. Those descriptors use the item-88 plugin-v1
 /// seam (`harness.plan` only) so a future plugin host can consume them without
 /// coupling this compatibility registry to plugin process execution.
 pub const ADAPTERS: &[HarnessAdapter] = &[
@@ -200,5 +200,69 @@ pub const ADAPTERS: &[HarnessAdapter] = &[
         core_max_version: "0.1.0",
         capabilities: &["harness.plan"],
         verification: "official docs and release v2.4.5 checked 2026-12-06; default detection requires an existing strict-JSON config, while EMO_OPENCODE_CONFIG_DIR may create opencode.json in an empty override directory; offline fixtures only, JSONC and live OpenCode excluded",
+    },
+    HarnessAdapter {
+        id: "continue",
+        label: "Continue",
+        binary: "continue",
+        file: ".continue/config.yaml",
+        format: Format::ContinueYaml,
+        location_override: Some("EMO_CONTINUE_CONFIG_PATH"),
+        docs_url: "https://docs.continue.dev/customize/deep-dives/configuration",
+        adapter_version: "0.1.0",
+        api_version: 1,
+        protocol_version: 1,
+        core_min_version: "0.1.0",
+        core_max_version: "0.1.0",
+        capabilities: &["harness.plan"],
+        verification: "official docs checked 2026-12-06; offline YAML fixtures with comment preservation only; an existing name/version/schema-v1 config is required and no live Continue session was used",
+    },
+    HarnessAdapter {
+        id: "zed",
+        label: "Zed",
+        binary: "zed",
+        file: ".zed/settings.json",
+        format: Format::ZedJson,
+        location_override: Some("EMO_ZED_SETTINGS_PATH"),
+        docs_url: "https://zed.dev/docs/assistant/model-context-protocol",
+        adapter_version: "0.1.0",
+        api_version: 1,
+        protocol_version: 1,
+        core_min_version: "0.1.0",
+        core_max_version: "0.1.0",
+        capabilities: &["harness.plan"],
+        verification: "official docs checked 2026-12-06; offline strict-JSON fixtures only; JSONC and live Zed are excluded",
+    },
+    HarnessAdapter {
+        id: "devin-local",
+        label: "Devin Local",
+        binary: "devin",
+        file: ".config/devin/mcp_config.json",
+        format: Format::DevinJson,
+        location_override: Some("EMO_DEVIN_MCP_PATH"),
+        docs_url: "https://docs.devin.ai/desktop/cascade/mcp",
+        adapter_version: "0.1.0",
+        api_version: 1,
+        protocol_version: 1,
+        core_min_version: "0.1.0",
+        core_max_version: "0.1.0",
+        capabilities: &["harness.plan"],
+        verification: "official docs checked 2026-12-06; current path is from Local 3.6 / v3000.3; offline strict-JSON fixtures only, with no live Devin or legacy Windsurf session",
+    },
+    HarnessAdapter {
+        id: "roo-code",
+        label: "Roo Code",
+        binary: "roo",
+        file: "Library/Application Support/Code/User/globalStorage/rooveterinaryinc.roo-cline/settings/mcp_settings.json",
+        format: Format::RooJson,
+        location_override: Some("EMO_ROO_MCP_SETTINGS_PATH"),
+        docs_url: "https://roocodeinc.github.io/Roo-Code/features/mcp/using-mcp-in-roo",
+        adapter_version: "0.1.0",
+        api_version: 1,
+        protocol_version: 1,
+        core_min_version: "0.1.0",
+        core_max_version: "0.1.0",
+        capabilities: &["harness.plan"],
+        verification: "official docs and extension manifest 3.53.0 checked 2026-12-06; offline strict-JSON fixtures only; an existing editor-globalStorage-specific file is required, custom storage uses EMO_ROO_MCP_SETTINGS_PATH, and no live Roo Code session was used",
     },
 ];

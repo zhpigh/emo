@@ -3,6 +3,15 @@ use std::{collections::BTreeSet, fs, path::Path};
 use emo_harness::{ADAPTERS, Format, InstallContext, McpServerSpec};
 use serde_json::{Value, json};
 
+const CONTINUE_YAML_BEFORE: &str = r#"# keep this user comment
+name: fixture-project
+version: 1.0.0
+schema: v1
+mcpServers:
+  - name: other
+    command: other
+"#;
+
 fn fixture_spec() -> McpServerSpec<'static> {
     McpServerSpec {
         command: Path::new("/fixture/bin/emo-mcp"),
@@ -10,13 +19,29 @@ fn fixture_spec() -> McpServerSpec<'static> {
     }
 }
 
+fn fixture_file<'a>(fixture: &'a Value) -> &'a str {
+    if cfg!(target_os = "linux") {
+        fixture["file_linux"]
+            .as_str()
+            .unwrap_or_else(|| fixture["file"].as_str().unwrap())
+    } else {
+        fixture["file"].as_str().unwrap()
+    }
+}
+
 fn fixture_before(fixture: &Value) -> String {
+    if fixture["yaml"] == true {
+        return CONTINUE_YAML_BEFORE.into();
+    }
     match fixture["container"].as_str() {
         Some("amp.mcpServers") => {
             r#"{"theme":"dark","amp.mcpServers":{"other":{"command":"other"}}}"#.into()
         }
         Some("mcp.servers") => {
             r#"{"theme":"dark","mcp":{"servers":{"other":{"command":"other"}}}}"#.into()
+        }
+        Some("context_servers") => {
+            r#"{"theme":"dark","context_servers":{"other":{"command":"other"}}}"#.into()
         }
         _ => r#"{"theme":"dark","mcpServers":{"other":{"command":"other"}}}"#.into(),
     }
@@ -26,6 +51,7 @@ fn server_entry<'a>(root: &'a Value, container: Option<&str>) -> &'a Value {
     match container {
         Some("amp.mcpServers") => &root["amp.mcpServers"]["emo"],
         Some("mcp.servers") => &root["mcp"]["servers"]["emo"],
+        Some("context_servers") => &root["context_servers"]["emo"],
         _ => &root["mcpServers"]["emo"],
     }
 }
@@ -65,11 +91,12 @@ fn every_registered_adapter_has_a_local_install_contract() {
         let id = fixture["id"].as_str().unwrap();
         assert!(ids.insert(id));
         let adapter = ADAPTERS.iter().find(|a| a.id == id).unwrap();
-        let path = root.path().join(fixture["file"].as_str().unwrap());
+        let path = root.path().join(fixture_file(fixture));
         assert_eq!(adapter.config_path(&ctx), path);
         assert!(adapter.detect(&ctx).is_empty());
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         let toml = fixture["toml"] == true;
+        let yaml = fixture["yaml"] == true;
         let before = if toml {
             "# keep\n[mcp_servers.other]\ncommand = 'other'\n".to_owned()
         } else {
@@ -99,6 +126,46 @@ fn every_registered_adapter_has_a_local_install_contract() {
                 server["env"]["EMO_HOME"].as_str(),
                 Some("/fixture/data dir")
             );
+        } else if yaml {
+            assert!(rendered.contains("# keep this user comment"));
+            assert!(rendered.contains("name: other"));
+            assert!(rendered.contains("command: other"));
+            let file = yaml_edit::YamlFile::parse(&rendered).to_result().unwrap();
+            let root = file.document().unwrap().as_mapping().unwrap();
+            assert!(root.get("name").unwrap().yaml_eq("fixture-project"));
+            assert!(root.get("version").unwrap().yaml_eq("1.0.0"));
+            assert!(root.get("schema").unwrap().yaml_eq("v1"));
+            let servers = root.get_sequence("mcpServers").unwrap();
+            let emo = servers
+                .values()
+                .find(|value| {
+                    value
+                        .as_mapping()
+                        .and_then(|mapping| mapping.get("name"))
+                        .is_some_and(|name| name.yaml_eq("emo"))
+                })
+                .unwrap();
+            let entry = emo.as_mapping().unwrap();
+            assert!(
+                entry
+                    .get("command")
+                    .unwrap()
+                    .yaml_eq("/fixture/bin/emo-mcp")
+            );
+            assert!(entry.get_sequence("args").unwrap().is_empty());
+            let env = entry.get_mapping("env").unwrap();
+            assert!(env.get("EMO_HOME").unwrap().yaml_eq("/fixture/data dir"));
+            let conflict = r#"name: fixture-project
+version: 1.0.0
+schema: v1
+mcpServers:
+  - name: emo
+    command: shadow
+"#;
+            assert!(
+                adapter.render(Some(conflict), &fixture_spec()).is_err(),
+                "{id}"
+            );
         } else {
             let mut expected: Value = serde_json::from_str(&before).unwrap();
             let container = fixture["container"].as_str();
@@ -106,6 +173,7 @@ fn every_registered_adapter_has_a_local_install_contract() {
             match container {
                 Some("amp.mcpServers") => expected["amp.mcpServers"]["emo"] = entry,
                 Some("mcp.servers") => expected["mcp"]["servers"]["emo"] = entry,
+                Some("context_servers") => expected["context_servers"]["emo"] = entry,
                 _ => expected["mcpServers"]["emo"] = entry,
             }
             let actual: Value = serde_json::from_str(&rendered).unwrap();
@@ -118,6 +186,7 @@ fn every_registered_adapter_has_a_local_install_contract() {
                 let conflict = match container {
                     Some("amp.mcpServers") => r#"{"amp.mcpServers":{"emo":{"disabled":true}}}"#,
                     Some("mcp.servers") => r#"{"mcp":{"servers":{"emo":{"disabled":true}}}}"#,
+                    Some("context_servers") => r#"{"context_servers":{"emo":{"disabled":true}}}"#,
                     _ => r#"{"mcpServers":{"emo":{"disabled":true}}}"#,
                 };
                 assert!(
@@ -157,7 +226,14 @@ fn ambiguous_or_jsonc_only_installation_evidence_is_not_detected() {
         path_entries: vec![bin.clone()],
         ..Default::default()
     };
-    for id in ["kimi-code-cli", "openhands-cli", "amp", "opencode"] {
+    for id in [
+        "kimi-code-cli",
+        "openhands-cli",
+        "amp",
+        "opencode",
+        "continue",
+        "roo-code",
+    ] {
         let adapter = ADAPTERS.iter().find(|a| a.id == id).unwrap();
         let exe = bin.join(adapter.binary);
         use std::os::unix::fs::PermissionsExt;
@@ -183,6 +259,35 @@ fn ambiguous_or_jsonc_only_installation_evidence_is_not_detected() {
         ctx.overrides.insert(var, override_value);
         let adapter = ADAPTERS.iter().find(|a| a.id == id).unwrap();
         assert_eq!(adapter.config_path(&ctx), custom.join(expected));
+        assert_eq!(adapter.detect(&ctx), ["official location override set"]);
+    }
+    for (id, var, relative, before) in [
+        (
+            "continue",
+            "EMO_CONTINUE_CONFIG_PATH",
+            "continue/config.yaml",
+            CONTINUE_YAML_BEFORE,
+        ),
+        ("zed", "EMO_ZED_SETTINGS_PATH", "zed/settings.json", "{}"),
+        (
+            "devin-local",
+            "EMO_DEVIN_MCP_PATH",
+            "devin-local/mcp_config.json",
+            "{}",
+        ),
+        (
+            "roo-code",
+            "EMO_ROO_MCP_SETTINGS_PATH",
+            "roo-code/mcp_settings.json",
+            "{}",
+        ),
+    ] {
+        let path = root.path().join("custom").join(relative);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, before).unwrap();
+        ctx.overrides.insert(var, path.clone());
+        let adapter = ADAPTERS.iter().find(|a| a.id == id).unwrap();
+        assert_eq!(adapter.config_path(&ctx), path);
         assert_eq!(adapter.detect(&ctx), ["official location override set"]);
     }
 }
@@ -225,7 +330,7 @@ fn jsonc_ambiguity_is_checked_against_the_effective_config_path() {
 }
 
 #[test]
-fn batch_51_packaging_descriptors_match_registry_metadata_and_closed_contract() {
+fn batch_51_52_packaging_descriptors_match_registry_metadata_and_closed_contract() {
     let fixtures: Vec<Value> = serde_json::from_str(include_str!("fixtures/install.json")).unwrap();
     let fields: BTreeSet<&str> = [
         "manifest_version",
@@ -264,6 +369,22 @@ fn batch_51_packaging_descriptors_match_registry_metadata_and_closed_contract() 
         (
             "opencode",
             include_str!("../../../packaging/harness-adapters/opencode/plugin.json.in"),
+        ),
+        (
+            "continue",
+            include_str!("../../../packaging/harness-adapters/continue/plugin.json.in"),
+        ),
+        (
+            "zed",
+            include_str!("../../../packaging/harness-adapters/zed/plugin.json.in"),
+        ),
+        (
+            "devin-local",
+            include_str!("../../../packaging/harness-adapters/devin-local/plugin.json.in"),
+        ),
+        (
+            "roo-code",
+            include_str!("../../../packaging/harness-adapters/roo-code/plugin.json.in"),
         ),
     ] {
         let descriptor: Value = serde_json::from_str(descriptor_json).unwrap();
@@ -331,26 +452,76 @@ fn batch_51_packaging_descriptors_match_registry_metadata_and_closed_contract() 
 
 #[test]
 fn duplicate_json_keys_are_rejected_at_every_depth() {
-    let adapter = ADAPTERS.iter().find(|a| a.id == "cursor").unwrap();
+    for id in ["cursor", "zed", "devin-local", "roo-code"] {
+        let adapter = ADAPTERS.iter().find(|a| a.id == id).unwrap();
+        let container = if id == "zed" {
+            "context_servers"
+        } else {
+            "mcpServers"
+        };
+        for template in [
+            r#"{"CONTAINER":{"other":{"command":"first"}},"CONTAINER":{"emo":{"command":"second"}}}"#,
+            r#"{"CONTAINER":{"other":{"command":"first","command":"second"}}}"#,
+            r#"{"CONTAINER":{"other":[{"command":"first","command":"second"}]}}"#,
+            r#"{"theme":{"mode":"dark","mode":"light"},"CONTAINER":{}}"#,
+            r#"{"theme":"dark","theme":"light"}"#,
+        ] {
+            let input = template.replace("CONTAINER", container);
+            let error = adapter.render(Some(&input), &fixture_spec()).unwrap_err();
+            let message = format!("{error:#}");
+            assert_eq!(message, "invalid JSON", "{id}");
+            assert!(!message.contains("first"));
+            assert!(!message.contains("second"));
+        }
+    }
+}
+
+#[test]
+fn continue_yaml_rejects_duplicate_keys_and_requires_its_metadata() {
+    let adapter = ADAPTERS.iter().find(|a| a.id == "continue").unwrap();
     for input in [
-        r#"{"mcpServers":{"other":{"command":"first"}},"mcpServers":{"emo":{"command":"second"}}}"#,
-        r#"{"mcpServers":{"other":{"command":"first","command":"second"}}}"#,
-        r#"{"mcpServers":{"other":[{"command":"first","command":"second"}]}}"#,
-        r#"{"theme":{"mode":"dark","mode":"light"},"mcpServers":{}}"#,
-        r#"{"theme":"dark","theme":"light"}"#,
+        "name: first\nname: second\nversion: 1.0.0\nschema: v1\n",
+        "name: first\n\"name\": second\nversion: 1.0.0\nschema: v1\n",
+        "name: fixture\nversion: 1.0.0\nschema: v1\nmcpServers: []\nmcpServers: []\n",
+        "name: fixture\nversion: 1.0.0\nschema: v1\ntheme: {mode: dark, mode: light}\n",
+        "name: fixture\nversion: 1.0.0\nschema: v1\nmcpServers:\n  - name: other\n    command: first\n    command: second\n",
     ] {
         let error = adapter.render(Some(input), &fixture_spec()).unwrap_err();
         let message = format!("{error:#}");
-        assert_eq!(message, "invalid JSON");
+        assert!(message.contains("invalid YAML"), "{message}");
         assert!(!message.contains("first"));
         assert!(!message.contains("second"));
     }
+    for input in [
+        "version: 1.0.0\nschema: v1\n",
+        "name: fixture\nschema: v1\n",
+        "name: fixture\nversion: 1.0.0\nschema: v2\n",
+        "name: fixture\nversion: 1.0.0\nschema: v1\n---\nname: second\n",
+        "name: 123\nversion: 1.0.0\nschema: v1\n",
+        "name: fixture\nversion: 1.0\nschema: v1\n",
+    ] {
+        assert!(
+            adapter.render(Some(input), &fixture_spec()).is_err(),
+            "{input}"
+        );
+    }
+    let error = adapter.render(None, &fixture_spec()).unwrap_err();
+    assert!(format!("{error:#}").contains("must already exist"));
 }
 
 #[test]
 fn new_adapter_renderers_use_the_official_server_containers_and_shapes() {
     let fixtures: Vec<Value> = serde_json::from_str(include_str!("fixtures/install.json")).unwrap();
-    for id in ["cursor", "junie-cli", "factory-droid", "amp", "opencode"] {
+    for id in [
+        "cursor",
+        "junie-cli",
+        "factory-droid",
+        "amp",
+        "opencode",
+        "zed",
+        "devin-local",
+        "roo-code",
+    ] {
         let fixture = fixtures.iter().find(|f| f["id"] == id).unwrap();
         let adapter = ADAPTERS.iter().find(|a| a.id == id).unwrap();
         let output = adapter.render(None, &fixture_spec()).unwrap();
@@ -360,6 +531,19 @@ fn new_adapter_renderers_use_the_official_server_containers_and_shapes() {
             &expected_entry(id, &fixture["extra"]),
             "{id}"
         );
+    }
+    let continue_adapter = ADAPTERS.iter().find(|a| a.id == "continue").unwrap();
+    let output = continue_adapter
+        .render(Some(CONTINUE_YAML_BEFORE), &fixture_spec())
+        .unwrap();
+    assert!(String::from_utf8_lossy(&output).contains("name: emo"));
+    for (id, format) in [
+        ("continue", Format::ContinueYaml),
+        ("zed", Format::ZedJson),
+        ("devin-local", Format::DevinJson),
+        ("roo-code", Format::RooJson),
+    ] {
+        assert_eq!(ADAPTERS.iter().find(|a| a.id == id).unwrap().format, format);
     }
     assert_eq!(
         ADAPTERS.iter().find(|a| a.id == "opencode").unwrap().format,

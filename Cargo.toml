@@ -77,6 +77,7 @@ toml_edit = "0.22"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["fmt"] }
 walkdir = "2"
+yaml-edit = "0.3.6"
 zeroize = { version = "1", features = ["derive"] }
 feishu-ws = "0.1"
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["rustls-tls-webpki-roots", "connect"] }

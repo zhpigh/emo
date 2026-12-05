@@ -30,6 +30,10 @@ intercept prompts, execute hooks, or persist credentials or message content.
 | `factory-droid` | `~/.factory/mcp.json` | strict JSON; no live session |
 | `amp` | `~/.config/amp/settings.json` | existing strict JSON only; JSONC and live session excluded |
 | `opencode` | `~/.config/opencode/opencode.json` | default detection requires existing strict JSON; `EMO_OPENCODE_CONFIG_DIR` may create `opencode.json` in an empty override directory; JSONC and live session excluded |
+| `continue` | `~/.continue/config.yaml` | existing `name`/`version`/`schema: v1` YAML required; comments preserved; duplicate keys and live session excluded |
+| `zed` | `~/.zed/settings.json` (macOS), `~/.config/zed/settings.json` (Linux) | strict JSON only; JSONC and live session excluded |
+| `devin-local` | `~/.config/devin/mcp_config.json` | current Local 3.6 / v3000.3 path; strict JSON and no live Devin or legacy Windsurf session |
+| `roo-code` | VS Code globalStorage `settings/mcp_settings.json` | existing editor-specific file required; custom storage uses `EMO_ROO_MCP_SETTINGS_PATH`; strict JSON and no live session |
 
 Official sources and verification labels are recorded in the Rust registry and
 [the Harness matrix](../../docs/harness-matrix.md). Descriptor values are mirrored

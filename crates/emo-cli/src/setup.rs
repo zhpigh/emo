@@ -273,7 +273,8 @@ pub fn plan(options: &SetupOptions) -> Result<SetupReport> {
                 std::fs::read_to_string(&report.config_path).with_context(|| {
                     format!(
                         "read {} config {}",
-                        report.harness.label, report.harness.file
+                        report.harness.label,
+                        report.harness.default_file()
                     )
                 })?,
             )
@@ -286,7 +287,8 @@ pub fn plan(options: &SetupOptions) -> Result<SetupReport> {
             .with_context(|| {
                 format!(
                     "invalid {} config {}",
-                    report.harness.label, report.harness.file
+                    report.harness.label,
+                    report.harness.default_file()
                 )
             })?;
         planned_writes.push(PlannedWrite {
