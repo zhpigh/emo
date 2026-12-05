@@ -421,3 +421,137 @@ async fn poller_reconnects_after_transport_failure() {
     assert!(attempts.load(Ordering::SeqCst) >= 2);
     channel.shutdown().await;
 }
+
+struct PagedSession {
+    mail: Arc<Mutex<mock::MockImapState>>,
+    poll_calls: Arc<AtomicUsize>,
+}
+
+#[async_trait]
+impl ImapSession for PagedSession {
+    async fn authenticate(&mut self, _credentials: &AuthCredentials) -> EmoResult<()> {
+        Ok(())
+    }
+
+    async fn select(&mut self, folder: &str) -> EmoResult<Option<u64>> {
+        let mail = self.mail.lock().unwrap();
+        if !mail.folders.contains_key(folder) {
+            return Ok(None);
+        }
+        Ok(Some(mail.uidvalidity))
+    }
+
+    async fn poll_new(&mut self, folder: &str, since_uid: u64) -> EmoResult<PollResult> {
+        self.poll_calls.fetch_add(1, Ordering::SeqCst);
+        let mail = self.mail.lock().unwrap();
+        let envelopes = mail
+            .folders
+            .get(folder)
+            .map(|messages| {
+                messages
+                    .iter()
+                    .filter(|message| message.uid > since_uid)
+                    .take(256)
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        Ok(PollResult {
+            uidvalidity: mail.uidvalidity,
+            envelopes,
+            idle_supported: true,
+        })
+    }
+
+    async fn fetch_peek(
+        &mut self,
+        folder: &str,
+        uid: u64,
+    ) -> EmoResult<emo_channel_email::RawEnvelope> {
+        self.mail
+            .lock()
+            .unwrap()
+            .folders
+            .get(folder)
+            .and_then(|messages| messages.iter().find(|message| message.uid == uid))
+            .cloned()
+            .ok_or(EmoError::NotFound)
+    }
+
+    async fn idle(&mut self, _folder: &str, _timeout: Duration) -> EmoResult<bool> {
+        Ok(false)
+    }
+
+    async fn logout(&mut self) -> EmoResult<()> {
+        Ok(())
+    }
+}
+
+struct PagedConnector {
+    mail: Arc<Mutex<mock::MockImapState>>,
+    poll_calls: Arc<AtomicUsize>,
+}
+
+#[async_trait]
+impl ImapConnector for PagedConnector {
+    async fn connect(&self, _endpoint: &Endpoint) -> EmoResult<Box<dyn ImapSession>> {
+        Ok(Box::new(PagedSession {
+            mail: Arc::clone(&self.mail),
+            poll_calls: Arc::clone(&self.poll_calls),
+        }))
+    }
+}
+
+#[tokio::test]
+async fn more_than_256_new_uids_drain_without_waiting_for_the_next_poll_interval() {
+    let messages = (1..=300)
+        .map(|uid| emo_channel_email::RawEnvelope {
+            folder: "INBOX".into(),
+            uid,
+            raw: SecretBytes::from_text(format!(
+                "From: sender@example.test\r\nTo: owner@example.test\r\nSubject: fixture\r\nMessage-ID: <uid-{uid}@example.test>\r\n\r\nbody-{uid}\r\n"
+            )),
+        })
+        .collect();
+    let mail = Arc::new(Mutex::new(mock::MockImapState {
+        folders: std::collections::BTreeMap::from([("INBOX".into(), messages)]),
+        uidvalidity: 42,
+        idle_supported: true,
+        ..mock::MockImapState::default()
+    }));
+    let poll_calls = Arc::new(AtomicUsize::new(0));
+    let channel = emo_channel_email::EmailChannel::with_transports(
+        EmailConfig {
+            accounts: vec![account("paged", true)],
+            poll_interval: Duration::from_secs(30),
+            ..EmailConfig::default()
+        },
+        Arc::new(PagedConnector {
+            mail,
+            poll_calls: Arc::clone(&poll_calls),
+        }),
+        Arc::new(mock::MockSmtpConnector::default()),
+        Duration::from_millis(1),
+    )
+    .unwrap();
+    channel.connect().await.unwrap();
+
+    let mut seen = BTreeSet::new();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while seen.len() < 300 {
+            let message = channel.next_event().await.expect("channel ended");
+            let uid = message
+                .body
+                .as_bytes()
+                .strip_prefix(b"body-")
+                .and_then(|bytes| std::str::from_utf8(bytes).ok())
+                .and_then(|value| value.trim().parse::<u64>().ok())
+                .expect("fixture body uid");
+            assert!(seen.insert(uid), "duplicate UID {uid}");
+        }
+    })
+    .await
+    .expect("bounded pagination stalled before draining all new UIDs");
+    assert!(poll_calls.load(Ordering::SeqCst) >= 2);
+    channel.shutdown().await;
+}

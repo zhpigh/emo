@@ -37,8 +37,12 @@ pub(super) fn map_wire(error: WireError, operation: &'static str) -> emo_core::E
 
 /// Returns one line without its CRLF/LF terminator. No server text is retained
 /// in an error, because it can contain addresses or echoed authentication data.
-pub(super) async fn read_line<R: AsyncBufRead + Unpin>(reader: &mut R) -> WireResult<Vec<u8>> {
-    let mut line = Vec::new();
+pub(super) async fn read_line<R: AsyncBufRead + Unpin>(
+    reader: &mut R,
+) -> WireResult<Zeroizing<Vec<u8>>> {
+    // Reserve the line limit once so appending cannot reallocate and leave a
+    // plaintext protocol fragment in a freed buffer.
+    let mut line = Zeroizing::new(Vec::with_capacity(MAX_LINE_BYTES));
     loop {
         let available = reader.fill_buf().await.map_err(|_| WireError::Io)?;
         if available.is_empty() {
@@ -85,7 +89,7 @@ pub(super) async fn write_line<W: AsyncWrite + Unpin>(
 pub(super) async fn read_with_deadline<R: AsyncBufRead + Unpin>(
     reader: &mut R,
     deadline: Option<Instant>,
-) -> WireResult<Vec<u8>> {
+) -> WireResult<Zeroizing<Vec<u8>>> {
     if let Some(deadline) = deadline {
         let remaining = deadline.saturating_duration_since(Instant::now());
         tokio::time::timeout(remaining, read_line(reader))
@@ -149,7 +153,7 @@ pub(super) enum ImapStatus {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Part {
-    Text(Vec<u8>),
+    Text(Zeroizing<Vec<u8>>),
     Literal(Zeroizing<Vec<u8>>),
 }
 
@@ -308,13 +312,13 @@ pub(super) async fn read_imap_response<R: AsyncBufRead + Unpin>(
 #[derive(Debug)]
 pub(super) struct SmtpResponse {
     pub code: u16,
-    pub lines: Vec<Vec<u8>>,
+    pub lines: Vec<Zeroizing<Vec<u8>>>,
 }
 
 pub(super) async fn read_smtp_response<R: AsyncBufRead + Unpin>(
     reader: &mut R,
 ) -> WireResult<SmtpResponse> {
-    let mut lines: Vec<Vec<u8>> = Vec::new();
+    let mut lines: Vec<Zeroizing<Vec<u8>>> = Vec::new();
     let mut total = 0usize;
     loop {
         let line = read_line(reader).await?;

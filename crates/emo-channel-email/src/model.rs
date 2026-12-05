@@ -3,6 +3,7 @@
 
 use base64::Engine as _;
 use emo_core::{AttachmentRef, EmoError, EmoResult, MessageKind, SecretBytes, hash_bytes};
+use zeroize::Zeroizing;
 
 const MAX_MIME_DEPTH: usize = 8;
 const MAX_MIME_PARTS: usize = 256;
@@ -185,7 +186,7 @@ pub fn parse_raw_envelope(
     let reply_to = address_list(get("reply-to").as_deref());
     let subject = get("subject");
 
-    let mut mime = MimeBody::default();
+    let mut mime = MimeBody::new(max_bytes);
     parse_mime_part(source, max_bytes, 0, &mut mime)?;
     if mime.attachment_names.len() > 64 {
         return Err(EmoError::MessageTooLarge {
@@ -193,10 +194,11 @@ pub fn parse_raw_envelope(
             limit: 64,
         });
     }
-    let text = mime.text.trim_end_matches(['\r', '\n']).to_owned();
-    if text.len() > max_bytes {
+    let trimmed_len = mime.text.trim_end_matches(['\r', '\n']).len();
+    mime.text.truncate(trimmed_len);
+    if mime.text.len() > max_bytes {
         return Err(EmoError::MessageTooLarge {
-            size: text.len(),
+            size: mime.text.len(),
             limit: max_bytes,
         });
     }
@@ -213,7 +215,7 @@ pub fn parse_raw_envelope(
         message_id.clone(),
         sender,
         kind,
-        text.len(),
+        mime.text.len(),
         None,
         Vec::new(),
     );
@@ -243,18 +245,30 @@ pub fn parse_raw_envelope(
         attachment_names: mime.attachment_names,
         identity_hint: identity_hint.map(str::to_owned),
     };
+    let mut text = std::mem::take(&mut mime.text);
+    let text = std::mem::take(&mut *text);
     Ok((
         envelope,
-        SecretBytes::from_text(text),
+        SecretBytes::from_zeroizing(Zeroizing::new(text.into_bytes())),
         attachments,
         metadata,
     ))
 }
 
-#[derive(Default)]
 struct MimeBody {
-    text: String,
+    text: Zeroizing<String>,
     attachment_names: Vec<String>,
+}
+
+impl MimeBody {
+    /// Reserve the full body budget once: growing a `Zeroizing<String>` would
+    /// otherwise leave an unzeroized copy in the reallocated buffer.
+    fn new(max_bytes: usize) -> Self {
+        Self {
+            text: Zeroizing::new(String::with_capacity(max_bytes)),
+            attachment_names: Vec::new(),
+        }
+    }
 }
 
 fn parse_headers_and_body(source: &str) -> EmoResult<(Vec<(String, String)>, &str)> {
@@ -391,11 +405,31 @@ fn parse_mime_part(
         let transfer_encoding = header_value(&headers, "content-transfer-encoding")
             .unwrap_or("7bit")
             .trim();
-        let decoded = decode_transfer_encoding(content, transfer_encoding, max_bytes)?;
-        let text = String::from_utf8(decoded)
-            .map_err(|_| EmoError::InvalidInput("email text body is not UTF-8".into()))?;
+        let mut decoded = decode_transfer_encoding(content, transfer_encoding, max_bytes)?;
+        let bytes = std::mem::take(&mut *decoded);
+        let text = match String::from_utf8(bytes) {
+            Ok(text) => Zeroizing::new(text),
+            Err(error) => {
+                drop(Zeroizing::new(error.into_bytes()));
+                return Err(EmoError::InvalidInput(
+                    "email text body is not UTF-8".into(),
+                ));
+            }
+        };
         if !text.is_empty() {
-            if !body.text.is_empty() {
+            let separator = if body.text.is_empty() { 0 } else { 1 };
+            let total = body
+                .text
+                .len()
+                .saturating_add(separator)
+                .saturating_add(text.len());
+            if total > max_bytes {
+                return Err(EmoError::MessageTooLarge {
+                    size: total,
+                    limit: max_bytes,
+                });
+            }
+            if separator == 1 {
                 body.text.push('\n');
             }
             body.text.push_str(&text);
@@ -444,17 +478,23 @@ fn decode_transfer_encoding(
     content: &str,
     transfer_encoding: &str,
     max_bytes: usize,
-) -> EmoResult<Vec<u8>> {
+) -> EmoResult<Zeroizing<Vec<u8>>> {
     let decoded = match transfer_encoding.to_ascii_lowercase().as_str() {
-        "7bit" | "8bit" | "binary" | "" => content.as_bytes().to_vec(),
+        "7bit" | "8bit" | "binary" | "" => Zeroizing::new(content.as_bytes().to_vec()),
         "base64" => {
-            let compact = content
-                .chars()
-                .filter(|character| !character.is_ascii_whitespace())
-                .collect::<String>();
-            base64::engine::general_purpose::STANDARD
-                .decode(compact)
-                .map_err(|_| EmoError::InvalidInput("email base64 body is invalid".into()))?
+            // Preallocate so collecting the compact form never reallocates and
+            // leaves encoded plaintext in a freed buffer.
+            let mut compact = Zeroizing::new(String::with_capacity(content.len()));
+            for character in content.chars() {
+                if !character.is_ascii_whitespace() {
+                    compact.push(character);
+                }
+            }
+            Zeroizing::new(
+                base64::engine::general_purpose::STANDARD
+                    .decode(compact.as_bytes())
+                    .map_err(|_| EmoError::InvalidInput("email base64 body is invalid".into()))?,
+            )
         }
         "quoted-printable" => decode_quoted_printable(content.as_bytes(), max_bytes)?,
         _ => {
@@ -472,8 +512,8 @@ fn decode_transfer_encoding(
     Ok(decoded)
 }
 
-fn decode_quoted_printable(input: &[u8], max_bytes: usize) -> EmoResult<Vec<u8>> {
-    let mut output = Vec::with_capacity(input.len());
+fn decode_quoted_printable(input: &[u8], max_bytes: usize) -> EmoResult<Zeroizing<Vec<u8>>> {
+    let mut output = Zeroizing::new(Vec::with_capacity(input.len()));
     let mut index = 0;
     while index < input.len() {
         if input[index] != b'=' {

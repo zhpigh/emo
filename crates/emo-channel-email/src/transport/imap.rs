@@ -16,11 +16,11 @@ use zeroize::Zeroizing;
 use super::oauth::{ENV_IMAP_USERNAME, EnvOAuthTokenProvider, OAuthTokenProvider};
 use super::wire::{self, ImapResponse, ImapStatus, Part};
 use crate::transport::{
-    AuthCredentials, Endpoint, IdleControl, ImapConnector, ImapSession, PollResult, RawEnvelope,
+    AuthCredentials, Endpoint, IdleControl, ImapConnector, ImapSession, MAX_MESSAGES_PER_POLL,
+    PollResult, RawEnvelope,
 };
 
 const MAX_FETCH_BYTES: usize = 16 * 1024 * 1024;
-const MAX_MESSAGES_PER_POLL: usize = 256;
 const MAX_IDLE: Duration = Duration::from_secs(25);
 
 #[derive(Clone)]
@@ -398,11 +398,10 @@ impl ImapSession for TlsImapSession {
         };
         uids.sort_unstable();
         uids.dedup();
-        if uids.len() > MAX_MESSAGES_PER_POLL {
-            return Err(EmoError::Channel(
-                "email IMAP poll exceeds message budget".into(),
-            ));
-        }
+        // Fetch one bounded page. The caller advances its cursor to the last
+        // returned UID and immediately requests the next page, so a large
+        // backlog can never turn the per-fetch budget into a permanent stall.
+        uids.truncate(MAX_MESSAGES_PER_POLL);
         let idle_supported = self.capabilities.iter().any(|item| item == "IDLE");
         let mut envelopes = Vec::with_capacity(uids.len());
         for uid in uids {

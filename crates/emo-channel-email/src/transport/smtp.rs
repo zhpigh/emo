@@ -270,7 +270,7 @@ impl SmtpSession for TlsSmtpSession {
             self.command(&format!("RCPT TO:<{recipient}>"), 250).await?;
         }
         self.command("DATA", 354).await?;
-        let stuffed = Zeroizing::new(dot_stuff(message.as_bytes())?);
+        let stuffed = dot_stuff(message.as_bytes())?;
         super::tls::command_timeout(async {
             let writer = &mut self.reader.get_mut();
             writer
@@ -377,14 +377,46 @@ pub(super) fn has_bcc_header(message: &[u8]) -> bool {
 
 /// Normalize to CRLF and dot-stuff every line, including the final line.
 /// Output is zeroized by the caller immediately after writing it to TLS.
-pub(super) fn dot_stuff(message: &[u8]) -> EmoResult<Vec<u8>> {
+pub(super) fn dot_stuff(message: &[u8]) -> EmoResult<Zeroizing<Vec<u8>>> {
     if message.len() > MAX_MESSAGE_BYTES {
         return Err(EmoError::MessageTooLarge {
             size: message.len(),
             limit: MAX_MESSAGE_BYTES,
         });
     }
-    let mut output = Vec::with_capacity(message.len() + 2);
+    // Compute the exact output length first: reallocating a zeroizing buffer
+    // would free a plaintext copy without zeroizing it.
+    let mut capacity = message.len();
+    let mut scan_start = true;
+    let mut scan = 0;
+    while scan < message.len() {
+        let byte = message[scan];
+        if scan_start && byte == b'.' {
+            capacity = capacity.saturating_add(1);
+        }
+        match byte {
+            b'\r' => {
+                if message.get(scan + 1) == Some(&b'\n') {
+                    scan += 2;
+                } else {
+                    capacity = capacity.saturating_add(1);
+                    scan += 1;
+                }
+                scan_start = true;
+                continue;
+            }
+            b'\n' => {
+                capacity = capacity.saturating_add(1);
+                scan_start = true;
+            }
+            _ => scan_start = false,
+        }
+        scan += 1;
+    }
+    if !scan_start {
+        capacity = capacity.saturating_add(2);
+    }
+    let mut output = Zeroizing::new(Vec::with_capacity(capacity));
     let mut at_line_start = true;
     let mut index = 0;
     while index < message.len() {

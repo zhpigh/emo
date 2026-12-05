@@ -67,6 +67,8 @@ impl Endpoint {
 
 /// One poll cycle's result. A connection may report `idle_supported` so the
 /// session owner can prefer IDLE and fall back to bounded polling.
+pub(crate) const MAX_MESSAGES_PER_POLL: usize = 256;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PollResult {
     pub uidvalidity: u64,

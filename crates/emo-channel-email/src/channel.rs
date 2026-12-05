@@ -18,19 +18,21 @@ use rand::RngCore;
 use subtle::ConstantTimeEq;
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
+use zeroize::Zeroizing;
 
 use crate::config::{EmailAccount, EmailConfig};
 use crate::model::{
     EmailMessageMetadata, EmailSendRequest, RawEnvelope, address_list, parse_raw_envelope,
     sanitize_name,
 };
-use crate::transport::{ImapConnector, SmtpConnector};
+use crate::transport::{ImapConnector, MAX_MESSAGES_PER_POLL, SmtpConnector};
 
 pub const CHANNEL_ID: &str = "email";
 pub const DISPLAY_NAME: &str = "邮件";
 const EVENT_QUEUE_CAPACITY: usize = 256;
 const STATE_CAPACITY: usize = 2_048;
 const MAX_FOLDER_WORKERS: usize = 4;
+const MAX_MESSAGES_PER_FOLDER_CYCLE: usize = 4_096;
 const MAX_IDLE: Duration = Duration::from_secs(25);
 const MAX_ATTACHMENTS: usize = 16;
 
@@ -303,72 +305,97 @@ impl EmailChannel {
             }
             None => 0,
         };
-        let poll = match session.poll_new(folder, since_uid).await {
-            Ok(poll) => poll,
-            Err(error) => {
-                // A failed transition must never leave a cursor in an unproven
-                // UID space. Rebuild from zero on the next successful SELECT.
+        let mut cursor = since_uid;
+        let mut processed = 0_usize;
+        let idle_supported;
+        let backlog_remaining;
+        loop {
+            let poll = match session.poll_new(folder, cursor).await {
+                Ok(poll) => poll,
+                Err(error) => {
+                    // A failed transition must never leave a cursor in an unproven
+                    // UID space. Rebuild from zero on the next successful SELECT.
+                    self.state.lock().unwrap().remove(&key);
+                    self.invalidate_uid_space(&account.account_id, folder);
+                    return Err(error);
+                }
+            };
+            if poll.uidvalidity != selected {
                 self.state.lock().unwrap().remove(&key);
                 self.invalidate_uid_space(&account.account_id, folder);
-                return Err(error);
+                return Err(EmoError::Channel(
+                    "email UIDVALIDITY changed during poll".into(),
+                ));
             }
-        };
-        if poll.uidvalidity != selected {
-            self.state.lock().unwrap().remove(&key);
-            self.invalidate_uid_space(&account.account_id, folder);
-            return Err(EmoError::Channel(
-                "email UIDVALIDITY changed during poll".into(),
-            ));
-        }
-        self.connected.store(true, Ordering::SeqCst);
-        let mut envelopes = poll.envelopes.clone();
-        envelopes.sort_by_key(|envelope| envelope.uid);
-        for raw in envelopes {
-            if *stop.borrow() {
-                let _ = session.logout().await;
-                return Ok(false);
-            }
-            match parse_raw_envelope(
-                &raw,
-                &account.account_id,
-                selected,
-                emo_core::DEFAULT_MAX_MESSAGE_BYTES,
-                None,
-            ) {
-                Ok((envelope, body, attachments, metadata)) => {
-                    let dedupe_key =
-                        format!("{}:{}:{}:{}", account.account_id, folder, selected, raw.uid);
-                    if self.is_duplicate(&dedupe_key) {
-                        continue;
-                    }
-                    let message_id = envelope.message_id.clone();
-                    let mut message = InboundMessage::new(envelope, body);
-                    message.attachments = attachments;
-                    self.remember_thread(&metadata);
-                    self.remember_metadata(message_id, metadata);
-                    if self.sender.send(message).await.is_err() {
-                        let _ = session.logout().await;
-                        return Ok(false);
-                    }
+            self.connected.store(true, Ordering::SeqCst);
+            let page_len = poll.envelopes.len();
+            let page_full = page_len >= MAX_MESSAGES_PER_POLL;
+            cursor = poll
+                .envelopes
+                .iter()
+                .map(|envelope| envelope.uid)
+                .max()
+                .unwrap_or(cursor);
+            let mut envelopes = poll.envelopes;
+            envelopes.sort_by_key(|envelope| envelope.uid);
+            for raw in envelopes {
+                if *stop.borrow() {
+                    let _ = session.logout().await;
+                    return Ok(false);
                 }
-                Err(error) => tracing::warn!(account_id = %account.account_id,
-                    uid = raw.uid, error = %category(&error), "email message rejected"),
+                match parse_raw_envelope(
+                    &raw,
+                    &account.account_id,
+                    selected,
+                    emo_core::DEFAULT_MAX_MESSAGE_BYTES,
+                    None,
+                ) {
+                    Ok((envelope, body, attachments, metadata)) => {
+                        let dedupe_key =
+                            format!("{}:{}:{}:{}", account.account_id, folder, selected, raw.uid);
+                        if self.is_duplicate(&dedupe_key) {
+                            continue;
+                        }
+                        let message_id = envelope.message_id.clone();
+                        let mut message = InboundMessage::new(envelope, body);
+                        message.attachments = attachments;
+                        self.remember_thread(&metadata);
+                        self.remember_metadata(message_id, metadata);
+                        if self.sender.send(message).await.is_err() {
+                            let _ = session.logout().await;
+                            return Ok(false);
+                        }
+                    }
+                    Err(error) => tracing::warn!(account_id = %account.account_id,
+                        uid = raw.uid, error = %category(&error), "email message rejected"),
+                }
+            }
+            self.state.lock().unwrap().insert(
+                key.clone(),
+                FolderState {
+                    uidvalidity: selected,
+                    last_uid: cursor,
+                },
+            );
+            processed = processed.saturating_add(page_len);
+            if !page_full {
+                idle_supported = poll.idle_supported;
+                backlog_remaining = false;
+                break;
+            }
+            if processed >= MAX_MESSAGES_PER_FOLDER_CYCLE {
+                // Release the folder permit after a bounded burst. The advanced
+                // cursor guarantees the next cycle resumes at the next UID.
+                idle_supported = false;
+                backlog_remaining = true;
+                break;
             }
         }
-        let newest_uid = poll
-            .envelopes
-            .iter()
-            .map(|envelope| envelope.uid)
-            .max()
-            .unwrap_or(since_uid);
-        self.state.lock().unwrap().insert(
-            key,
-            FolderState {
-                uidvalidity: selected,
-                last_uid: newest_uid,
-            },
-        );
-        if poll.idle_supported {
+        if backlog_remaining {
+            let _ = session.logout().await;
+            return Ok(true);
+        }
+        if idle_supported {
             let stop_requested = {
                 let idle_control = session.idle_control();
                 let idle = session.idle(folder, MAX_IDLE);
@@ -475,7 +502,7 @@ impl EmailChannel {
         &self,
         request: EmailSendRequest,
         body: &SecretBytes,
-        attachments: Vec<(String, Vec<u8>)>,
+        attachments: Vec<(String, SecretBytes)>,
     ) -> EmoResult<EmailPreparation> {
         if request.draft.is_some() || request.confirm.is_some() {
             return Err(EmoError::InvalidInput(
@@ -521,7 +548,9 @@ impl EmailChannel {
         }
         let labels = attachments
             .iter()
-            .map(|(name, bytes)| format!("{}:{}", sanitize_name(name), hash_bytes(bytes)))
+            .map(|(name, bytes)| {
+                format!("{}:{}", sanitize_name(name), hash_bytes(bytes.as_bytes()))
+            })
             .collect::<Vec<_>>();
         if !bound.attachments.is_empty() && labels != bound.attachments {
             return Err(EmoError::InvalidInput(
@@ -604,7 +633,7 @@ impl EmailChannel {
         draft_id: &str,
         confirmation: Option<&str>,
         body: &SecretBytes,
-        attachments: Vec<(String, Vec<u8>)>,
+        attachments: Vec<(String, SecretBytes)>,
     ) -> EmoResult<SentRef> {
         self.prune_pending(now_unix_ms());
         let confirmation = confirmation.ok_or(EmoError::NotPermitted)?;
@@ -628,7 +657,9 @@ impl EmailChannel {
             .ok_or(EmoError::NotPermitted)?;
         let actual = attachments
             .iter()
-            .map(|(name, bytes)| format!("{}:{}", sanitize_name(name), hash_bytes(bytes)))
+            .map(|(name, bytes)| {
+                format!("{}:{}", sanitize_name(name), hash_bytes(bytes.as_bytes()))
+            })
             .collect::<Vec<_>>();
         if pending.expires_at_ms <= now_unix_ms()
             || !bool::from(
@@ -709,7 +740,7 @@ async fn submit(
     cc: &[String],
     parent: Option<&ThreadTarget>,
     body: &SecretBytes,
-    attachments: &[(String, Vec<u8>)],
+    attachments: &[(String, SecretBytes)],
 ) -> EmoResult<String> {
     // A file send carries its bytes solely in the attachment part; text sends
     // require UTF-8. Raw non-UTF-8 attachment bytes are never interpreted.
@@ -722,7 +753,41 @@ async fn submit(
     let nonce = random_handle();
     let message_id = format!("<{nonce}@emo.local>");
     let boundary = format!("emo-{nonce}");
-    let mut wire = String::new();
+    // Compute an upper bound before allocating: a growing `Zeroizing<String>`
+    // would otherwise free an unzeroized copy of the MIME body on reallocation.
+    let mut wire_capacity = 1_024_usize;
+    wire_capacity = wire_capacity.saturating_add(account.from.len());
+    wire_capacity = wire_capacity.saturating_add(to.iter().map(String::len).sum::<usize>());
+    wire_capacity = wire_capacity.saturating_add(cc.iter().map(String::len).sum::<usize>());
+    wire_capacity = wire_capacity.saturating_add(
+        request
+            .subject
+            .as_deref()
+            .map(str::len)
+            .unwrap_or("(no subject)".len()),
+    );
+    wire_capacity = wire_capacity.saturating_add(message_id.len());
+    wire_capacity = wire_capacity.saturating_add(boundary.len());
+    if let Some(parent) = parent {
+        wire_capacity = wire_capacity.saturating_add(parent.rfc_message_id.len());
+        wire_capacity =
+            wire_capacity.saturating_add(parent.references.iter().map(String::len).sum::<usize>());
+    }
+    wire_capacity = wire_capacity.saturating_add(text.len());
+    for (name, bytes) in attachments {
+        let encoded_len = bytes
+            .len()
+            .checked_add(2)
+            .and_then(|value| value.checked_div(3))
+            .and_then(|value| value.checked_mul(4))
+            .ok_or_else(|| EmoError::InvalidInput("email attachment is too large".into()))?;
+        let wrapped_len = encoded_len.saturating_add(encoded_len.saturating_add(75) / 76 * 2);
+        wire_capacity = wire_capacity
+            .saturating_add(wrapped_len)
+            .saturating_add(name.len())
+            .saturating_add(256);
+    }
+    let mut wire = Zeroizing::new(String::with_capacity(wire_capacity));
     let _ = writeln!(wire, "From: {}\r", account.from);
     let _ = writeln!(wire, "To: {}\r", to.join(", "));
     if !cc.is_empty() {
@@ -763,7 +828,8 @@ async fn submit(
             "--{boundary}\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n{text}\r\n"
         );
         for (name, bytes) in attachments {
-            let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
+            let encoded =
+                Zeroizing::new(base64::engine::general_purpose::STANDARD.encode(bytes.as_bytes()));
             let _ = write!(
                 wire,
                 "--{boundary}\r\nContent-Type: application/octet-stream\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment; filename=\"{}\"\r\n\r\n",
@@ -779,7 +845,7 @@ async fn submit(
         }
         let _ = write!(wire, "--{boundary}--\r\n");
     }
-    let wire = SecretBytes::from_text(wire);
+    let wire = SecretBytes::from_zeroizing(Zeroizing::new(std::mem::take(&mut *wire).into_bytes()));
     let mut session =
         channel.smtp.connect(&account.smtp).await.map_err(|error| {
             EmoError::Channel(format!("email SMTP connect: {}", category(&error)))
@@ -925,7 +991,7 @@ impl Channel for EmailChannel {
         let request = serde_json::from_value::<EmailSendRequest>(request.clone())
             .map_err(|_| EmoError::InvalidInput("invalid email request".into()))?;
         let attachments = file_name
-            .map(|name| vec![(sanitize_name(name), body.as_bytes().to_vec())])
+            .map(|name| vec![(sanitize_name(name), body.clone())])
             .unwrap_or_default();
         self.prepare_email(request, body, attachments).await
     }
@@ -937,7 +1003,7 @@ impl Channel for EmailChannel {
         file_name: Option<&str>,
     ) -> EmoResult<SentRef> {
         let attachments = file_name
-            .map(|name| vec![(sanitize_name(name), body.as_bytes().to_vec())])
+            .map(|name| vec![(sanitize_name(name), body.clone())])
             .unwrap_or_default();
         self.deliver_prepared(conversation_id, Some(confirmation), body, attachments)
             .await

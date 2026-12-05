@@ -36,6 +36,7 @@ async fn line<R: tokio::io::AsyncBufRead + Unpin>(reader: &mut R) -> Vec<u8> {
         .await
         .unwrap()
         .unwrap()
+        .to_vec()
 }
 
 async fn write_line<W: tokio::io::AsyncWrite + Unpin>(writer: &mut W, value: &[u8]) {
@@ -418,27 +419,27 @@ async fn imap_parser_preserves_literal_and_rejects_ambiguous_results() {
     let search = ImapResponse {
         tag: Some("A6".into()),
         status: ImapStatus::Ok,
-        parts: vec![Part::Text(b"* SEARCH 7".to_vec())],
+        parts: vec![Part::Text(b"* SEARCH 7".to_vec().into())],
     };
     assert_eq!(parse_uid_search(&search, 0).unwrap(), vec![7]);
     let malformed = ImapResponse {
         tag: Some("A1".into()),
         status: ImapStatus::Ok,
-        parts: vec![Part::Text(b"* SEARCH 1 bad".to_vec())],
+        parts: vec![Part::Text(b"* SEARCH 1 bad".to_vec().into())],
     };
     assert!(parse_uid_search(&malformed, 0).is_err());
     let missing = ImapResponse {
         tag: Some("A1".into()),
         status: ImapStatus::Ok,
-        parts: vec![Part::Text(b"* 1 EXISTS".to_vec())],
+        parts: vec![Part::Text(b"* 1 EXISTS".to_vec().into())],
     };
     assert!(parse_uidvalidity(&missing).is_err());
     let valid = ImapResponse {
         tag: Some("A1".into()),
         status: ImapStatus::Ok,
         parts: vec![
-            Part::Text(b"* 1 EXISTS".to_vec()),
-            Part::Text(b"A1 OK [UIDVALIDITY 99] selected".to_vec()),
+            Part::Text(b"* 1 EXISTS".to_vec().into()),
+            Part::Text(b"A1 OK [UIDVALIDITY 99] selected".to_vec().into()),
         ],
     };
     assert_eq!(parse_uidvalidity(&valid).unwrap(), 99);
@@ -471,7 +472,7 @@ async fn wire_bounds_lines_literals_and_multiline_smtp() {
     );
     let mixed = SmtpResponse {
         code: 250,
-        lines: vec![b"250-one".to_vec(), b"251-two".to_vec()],
+        lines: vec![b"250-one".to_vec().into(), b"251-two".to_vec().into()],
     };
     assert_eq!(
         parse_capabilities(&mixed),
@@ -482,10 +483,10 @@ async fn wire_bounds_lines_literals_and_multiline_smtp() {
 #[test]
 fn smtp_dot_stuffing_and_bcc_rejection_are_deterministic() {
     assert_eq!(
-        dot_stuff(b"a\n.leading\r\nlast").unwrap(),
+        dot_stuff(b"a\n.leading\r\nlast").unwrap().as_slice(),
         b"a\r\n..leading\r\nlast\r\n"
     );
-    assert_eq!(dot_stuff(b"").unwrap(), b"");
+    assert_eq!(dot_stuff(b"").unwrap().as_slice(), b"");
     assert!(has_bcc_header(
         b"To: visible@example.test\r\nBcc: hidden@example.test\r\n\r\nbody"
     ));

@@ -65,6 +65,11 @@ impl SecretBytes {
         Self::new(text.into().into_bytes())
     }
 
+    /// Takes ownership of an already-zeroizing byte buffer without copying it.
+    pub fn from_zeroizing(bytes: Zeroizing<Vec<u8>>) -> Self {
+        Self(bytes)
+    }
+
     pub fn as_bytes(&self) -> &[u8] {
         &self.0
     }
@@ -81,12 +86,6 @@ impl SecretBytes {
     /// when they could be used to correlate sensitive content across systems.
     pub fn hash(&self) -> String {
         hash_bytes(self.as_bytes())
-    }
-
-    pub fn into_vec(self) -> Vec<u8> {
-        // The caller takes ownership of a Vec that can no longer be zeroized by
-        // this type. Network/API adapters must keep its lifetime minimal.
-        self.0.to_vec()
     }
 }
 
