@@ -164,7 +164,8 @@ fn every_registered_adapter_has_a_local_install_contract() {
                         .unwrap(),
                     &"other"
                 ));
-                let entry = servers.get("emo").unwrap().as_mapping().unwrap();
+                let emo = servers.get("emo").unwrap();
+                let entry = emo.as_mapping().unwrap();
                 assert!(yaml_eq(
                     &entry.get("command").unwrap(),
                     &"/fixture/bin/emo-mcp"
@@ -710,13 +711,9 @@ fn hermes_yaml_rejects_duplicate_keys_and_never_guesses_lazy_mode() {
         .to_result()
         .unwrap();
     let root = file.document().unwrap().as_mapping().unwrap();
-    let entry = root
-        .get_mapping("mcp_servers")
-        .unwrap()
-        .get("emo")
-        .unwrap()
-        .as_mapping()
-        .unwrap();
+    let servers = root.get_mapping("mcp_servers").unwrap();
+    let emo = servers.get("emo").unwrap();
+    let entry = emo.as_mapping().unwrap();
     assert!(entry.get("lazy").is_none());
 }
 
