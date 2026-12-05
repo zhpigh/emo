@@ -6,12 +6,14 @@
 
 ```text
 emo setup [--dry-run]
+emo plugin list
+emo plugin info <id>
+emo plugin install <local-package-directory>
+emo plugin enable <id>
+emo plugin disable <id>
+emo plugin remove <id>
 emo send --channel feishu --to <chat_id> --text <text>
 emo send --channel feishu --to <chat_id> --file <path-inside-EMO_SEND_ROOT>
-emo send --channel dingtalk --to user:<staff_id> --text <text>
-emo send --channel dingtalk --to group:<open_conversation_id> --text <text>
-emo send --channel qq --to user:<user_openid> --text <text>
-emo send --channel qq --to group:<group_openid> --text <text>
 emo send --channel wecom --to user:<userid> --text <text>
 emo send --channel wecom --to group:<chatid> --text <text>
 emo recv [--conversation <id>] [--after <message_id>] [--limit N] \
@@ -20,7 +22,13 @@ emo doctor
 ```
 
 All commands accept global `--home <path>` or `EMO_HOME`. Daemon-backed
-commands start the daemon if it is not already reachable.
+commands start the daemon if it is not already reachable. The first runtime
+channel packages are `feishu` and `wecom`; DingTalk, QQ, and WeChat remain staged
+adapters and are not loaded until runtime wrappers are added.
+
+Sending is denied by default. Set `EMO_ALLOW_SEND=1` in the daemon environment
+and configure explicit channel/conversation allowlists before using `send`.
+Installing or enabling a channel plugin does not authorize sending.
 
 `recv` reads the daemon's memory ring only. It cannot replay expired or
 pre-restart messages. Default human output is terminal-escaped text; `--json`
@@ -31,10 +39,11 @@ path is canonicalized and must stay inside that root; symlink escapes are
 rejected. It reads the file into `SecretBytes` and sends base64 over IPC. The
 daemon does not write outbound bodies to disk.
 
-DingTalk, QQ, and WeCom send targets require an explicit `user:` or `group:`
-prefix so the adapter can choose the correct API. A bare id is rejected. WeCom
-is the `wecom` / 企业微信 channel; WeChat (`wechat` / `微信`) is a
-separate opt-in desktop channel provided by `emo-channel-wechat-desktop`.
+WeCom send targets require an explicit `user:` or `group:` prefix so the
+adapter can choose the correct API. A bare id is rejected. WeCom is the
+`wecom` / 企业微信 channel; WeChat (`wechat` / `微信`) is a separate opt-in
+desktop channel provided by `emo-channel-wechat-desktop`. DingTalk and QQ use
+the same target prefixes in their staged adapters.
 
 ## setup
 
@@ -80,7 +89,9 @@ canonicalized so the real target is updated and the link survives:
 - Codex: `$CODEX_HOME/config.toml` (default `~/.codex/config.toml`) gets
   `[mcp_servers.emo]`; the guide is written to
   `$CODEX_HOME/skills/emo/SKILL.md`. A missing `CODEX_HOME` is created by the
-  atomic write path.
+  atomic write path. When the `codex` Harness plugin is installed and enabled,
+  its declarative plan replaces the built-in planner; the CLI still authorizes
+  only these two exact paths and performs the same transactional writes.
 - Every setup also writes `$EMO_HOME/GUIDE.md`.
 
 Detection uses config locations (including explicit `CLAUDE_CONFIG_DIR` and
@@ -94,9 +105,18 @@ steps for restarting each Harness, setting channel environment variables, and
 restarting the daemon after credentials change. Configs contain the `emo-mcp`
 command and `EMO_HOME`, never app secrets or message content.
 
-`--dry-run` performs the same detection and prerequisite reporting without
-touching files or starting the daemon. It marks `EMO_HOME` `UNVERIFIED` and
-labels a generic recipe as a candidate rather than a usable recipe.
+`--dry-run` performs built-in detection and prerequisite reporting without
+touching files, starting the daemon, validating a Harness plugin package, or
+executing a Harness plugin. It marks `EMO_HOME` `UNVERIFIED` and labels a
+generic recipe as a candidate rather than a usable recipe.
+
+## plugin
+
+`emo plugin` manages explicit local packages only. Installation is disabled by
+default. Enable, disable, and remove acquire the daemon's exclusive lock and
+therefore require the daemon to be stopped; start it again after enabling.
+There is no registry, downloader, installer hook, or manifest-driven shell
+execution. See [plugin lifecycle](../plugins/lifecycle.md).
 
 ## doctor
 

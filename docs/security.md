@@ -31,17 +31,18 @@ byte size, status, retention counts, error category.
 Forbidden in logs: message bodies, attachment bytes, app secrets, tenant access
 tokens, capability tokens, full platform event JSON, raw sender ids.
 
-`SECRET` environment values are read only by the daemon process. Setup writes
-only environment-variable names/`EMO_HOME` into Harness configs, never secret
-values. Tests use synthetic fixtures.
+`SECRET` environment values are read only by the daemon and plugin children to
+which the host explicitly forwards declared variable names. Setup writes only
+environment-variable names/`EMO_HOME` into Harness configs, never secret values.
+Tests use synthetic fixtures. Plugin children start with a cleared environment;
+see [plugin security](plugins/security.md).
 
-## Optimistic send policy and send-file root
+## Default-off send policy and send-file root
 
-Text send is allowed by default so the CLI works immediately, but a Harness can
-be steered by a malicious message body. The owner can narrow sending without
-recompiling:
+A Harness can be steered by a malicious message body, so text send is denied by
+default. The owner must explicitly enable and narrow it without recompiling:
 
-- `EMO_ALLOW_SEND=0` is the global kill switch (`1`, `true`, `false`, and `0` are accepted).
+- `EMO_ALLOW_SEND=1` is the explicit global opt-in (`1`, `true`, `false`, and `0` are accepted); unset or `0` denies sending.
 - `EMO_ALLOWED_CHANNELS=feishu,dingtalk,qq,wecom` is a comma-separated channel
   allowlist.
 - `EMO_ALLOWED_CONVERSATIONS` is a comma-separated destination allowlist. Feishu
@@ -50,9 +51,9 @@ recompiling:
   `user:user_openid,group:group_openid`; WeCom destinations use
   `user:userid,group:chatid`.
 
-These are read by `emo-daemon run` at startup; empty allowlists mean no
-restriction. Deny-by-default deployment should set explicit allowlists before
-accepting untrusted traffic.
+These are read by `emo-daemon run` at startup. Empty allowlists impose no
+additional narrowing, but they never enable sending by themselves. Keep the
+global switch off until explicit channel and conversation allowlists are ready.
 
 File send is deliberately stricter: `emo send --file` and the MCP
 `send_message(file_path=...)` both require `EMO_SEND_ROOT` to name an allowed

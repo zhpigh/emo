@@ -12,9 +12,10 @@ connections.
 4. Generate a fresh 32-byte capability token and write `run/capability` with
    mode `0600`.
 5. Bind `run/emo.sock` with mode `0600`.
-6. Call each channel's `connect` hook to open its outbound connection, now that
-   the lock proves this process owns the home.
-7. Start one pump per configured channel and accept IPC connections.
+6. Validate enabled plugin packages and construct channel objects. No plugin
+   child is started and no outbound channel connection is opened here.
+7. Start one pump per configured channel and accept IPC connections. A channel
+   pump starts its plugin child lazily on the first receive/send request.
 
 The lock guarantees a socket left by an earlier process is stale, so it is
 removed before binding. Shutdown removes the socket and token. If channel
@@ -25,12 +26,13 @@ before `start` returns the error.
 
 | Variable | Meaning |
 | --- | --- |
-| `EMO_ALLOW_SEND` | `1`/`true` (default) or `0`/`false` global send switch |
+| `EMO_ALLOW_SEND` | `1`/`true` explicit opt-in; unset or `0`/`false` denies sending (default) |
 | `EMO_ALLOWED_CHANNELS` | Optional comma-separated channel allowlist |
 | `EMO_ALLOWED_CONVERSATIONS` | Optional comma-separated destination allowlist |
 
-An empty allowlist means no restriction. Set these before exposing the daemon
-to a Harness that reads untrusted channel messages.
+Empty allowlists add no narrowing but never enable sending. Set the global
+opt-in and explicit allowlists before exposing the daemon to a Harness that
+reads untrusted channel messages.
 
 ## Ring
 
@@ -62,7 +64,9 @@ without one receives all events. Disconnected subscribers are pruned.
 
 Inbound:
 
-1. Channel pump receives plaintext in `SecretBytes`.
+1. Channel pump asks its plugin for the next event. The host starts the child
+   lazily, validates the bounded frame, decodes the body into `SecretBytes`, and
+   deduplicates the message id across child restarts.
 2. Validate size against policy.
 3. Persist a task fact (no body).
 4. Push into the memory ring.
@@ -79,12 +83,16 @@ Outbound:
 
 ## Shutdown
 
-`stop` or SIGTERM triggers the watch channel. The accept loop stops, channel
-`shutdown` hooks run, subscribers are aborted, and the lock/socket/token are
-released. The ring is dropped with the process.
+`stop` or SIGTERM triggers the watch channel. The accept loop stops and channel
+`shutdown` hooks run. Plugin children receive best-effort graceful shutdown and
+are then terminated and joined before the daemon lock is released; an independent
+child handle covers a stuck request lock. Subscribers are aborted, the
+lock/socket/token are released, and the ring is dropped with the process.
 
 ## Tests
 
 `crates/emo-testkit/tests/daemon_e2e.rs` exercises the fake channel round trip,
 restart behavior, token rejection, subscription filtering, and token rotation.
-`canary.rs` scans the isolated home and log files for plaintext.
+`canary.rs` scans the isolated home and log files for plaintext. Plugin package,
+protocol, lifecycle, and privacy tests live in `emo-plugin-host` and the
+reference plugin crates.

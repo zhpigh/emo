@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
+use emo_core::Policy;
 use emo_daemon::{Command, EmoPaths, IpcClient, ResponseBody, ServerConfig, start};
 use emo_testkit::FakeChannel;
 
@@ -44,7 +45,13 @@ async fn canary_does_not_reach_disk_after_send_receive_and_restart() {
     let (channel, injector) = FakeChannel::new();
     let handle = start(
         paths.clone(),
-        ServerConfig::default(),
+        ServerConfig {
+            policy: Policy {
+                allow_send: true,
+                ..Policy::default()
+            },
+            ..ServerConfig::default()
+        },
         vec![Arc::new(channel)],
     )
     .await

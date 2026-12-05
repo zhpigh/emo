@@ -1,0 +1,105 @@
+# Plugin installation and lifecycle
+
+## Local commands
+
+```sh
+emo plugin list
+emo plugin info feishu
+emo plugin install ./target/plugin-packages/feishu
+emo-daemon stop
+emo plugin enable feishu
+# stop the daemon again before either mutation
+emo plugin disable feishu
+emo plugin remove feishu
+```
+
+All commands accept global `--home <path>` or `EMO_HOME`.
+
+| Command | Safety behavior |
+| --- | --- |
+| `list` | Revalidates every installed manifest and executable; one corrupt package fails the listing rather than being silently ignored |
+| `info` | Revalidates one package and prints its manifest plus effective enabled state |
+| `install <local-dir>` | Copies only `plugin.json` and the declared entrypoint into a staging directory, revalidates, then atomically renames; installs disabled |
+| `enable <id>` | Requires the daemon lock, proving the daemon and its plugin children are stopped; creates the enabled marker |
+| `disable <id>` | Requires the daemon lock, proving the daemon and its plugin children are stopped; removes the enabled marker |
+| `remove <id>` | Requires a disabled plugin and the daemon lock, then removes the package directory |
+
+There is no network install source. A package cannot supply an installer,
+post-install hook, shell command, URL, or lifecycle script.
+
+## Restart semantics, not hot reload
+
+The first slice deliberately uses restart-based configuration:
+
+1. Install packages while the daemon may run; they start disabled.
+2. Stop `emo-daemon` before changing enabled state or removing a package.
+3. Enable, disable, or remove packages as needed. The CLI takes the same
+   exclusive daemon lock while changing state, which prevents a concurrent
+   daemon start from racing the mutation.
+4. Start `emo-daemon` so it reconstructs the enabled channel set.
+
+`emo plugin enable`, `emo plugin disable`, and `emo plugin remove` fail if the
+daemon is running. They never change an enabled marker or unlink an executable
+from under a live plugin process. A running process is stopped and joined by
+daemon shutdown before the lock is released.
+
+Hot reload is not implemented. Adding it later requires an IPC command that
+quiesces sends, stops and joins the old child, validates the new package, and
+only then publishes the replacement. File watching alone is not sufficient.
+
+## Lazy startup and shutdown
+
+- `PluginManager::enabled_channels` validates only enabled channel packages and
+  constructs channel objects but does not spawn processes. Disabled packages
+  and valid enabled Harness plugins cannot block channel construction.
+- `PluginChannel::connect` revalidates the package and required credentials but
+  does not spawn. The first `next_event` or `send_text` request spawns the child.
+- A disabled plugin has no child process and no significant retained runtime
+  memory.
+- Shutdown first interrupts in-flight I/O, then sends a best-effort `shutdown`
+  frame, terminates, and joins the child within a bounded interval. If the
+  request lock is stuck, an independent child handle still enforces termination
+  before daemon lock release. The host never force-kills unrelated processes.
+- Harness plugins are one-shot processes for a single setup plan and are
+  stopped after the response.
+
+## Failure handling
+
+| Condition | Result |
+| --- | --- |
+| Incompatible manifest/API/protocol/core version | Rejected before install or spawn |
+| SHA-256 mismatch or modified installed executable | Rejected before install, listing, or spawn |
+| Symlinked, non-regular, or reserved-root entrypoint | Rejected |
+| Duplicate installed id | Rejected; existing package is not overwritten |
+| Missing required credential variable | Spawn fails with the variable name only; no value is logged |
+| Oversized request | Request fails before spawn/write; an existing child is left healthy |
+| Oversized or malformed response | Child is stopped; caller receives a generic error |
+| Timeout or malformed response | Child is stopped; caller receives a generic error. A malformed inbound message restarts the channel pump instead of terminating it |
+| Child crash | Isolated from daemon and other plugins; bounded restart budget applies |
+| Repeated restart beyond budget | Channel fails closed until daemon restart or package repair |
+| Duplicate inbound message id after restart | Dropped by host-side bounded deduplication |
+| Enable/disable/remove while daemon runs | Rejected by the daemon lock |
+
+Requests are serialized per plugin, providing backpressure instead of an
+unbounded queue. The daemon's existing size, rate, and destination policies
+remain in force. The v1 host caps frames at 2 MiB, including the newline, and
+process starts at three within a 60-second window (the initial start plus at
+most two replacements).
+
+### Staged adapters
+
+DingTalk, QQ, and WeChat remain independently buildable and tested, but this
+slice does not yet ship runtime plugin wrappers for them. If their legacy
+environment configuration is present, `emo-daemon` emits a value-free migration
+warning and does not load a static fallback. Install and enable a reviewed
+plugin wrapper once one is available; do not infer runtime support from the
+presence of the adapter crate.
+
+## Installation rollback
+
+Installation uses a sibling staging directory and never exposes a partially
+copied package. Validation after copying must reproduce the source manifest
+exactly. On any failure the staging directory is removed and no target package
+is published. Because an existing id is rejected rather than replaced,
+rollback never needs to overwrite a working installation. Upgrade is future
+work and should use a staged generation plus explicit rollback.

@@ -3,6 +3,7 @@ use std::io;
 use clap::{Parser, Subcommand};
 use emo_core::Policy;
 use emo_daemon::{EmoPaths, IpcClient, ServerConfig, start};
+use emo_plugin_host::PluginManager;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -57,6 +58,27 @@ fn comma_list(name: &str) -> Result<Vec<String>, Box<dyn std::error::Error>> {
     }
 }
 
+fn warn_staged_channel_configuration() {
+    for (channel, variables) in [
+        (
+            "dingtalk",
+            &["EMO_DINGTALK_CLIENT_ID", "EMO_DINGTALK_CLIENT_SECRET"][..],
+        ),
+        ("qq", &["EMO_QQ_APP_ID", "EMO_QQ_CLIENT_SECRET"][..]),
+        ("wechat", &["EMO_WECHAT_DESKTOP"][..]),
+    ] {
+        if variables
+            .iter()
+            .any(|name| std::env::var_os(name).is_some())
+        {
+            tracing::warn!(
+                channel,
+                "staged adapter configuration detected; no runtime plugin wrapper is loaded"
+            );
+        }
+    }
+}
+
 fn policy_from_env() -> Result<Policy, Box<dyn std::error::Error>> {
     let allow_send = match std::env::var("EMO_ALLOW_SEND") {
         Ok(value) => match value.as_str() {
@@ -69,7 +91,7 @@ fn policy_from_env() -> Result<Policy, Box<dyn std::error::Error>> {
                 .into());
             }
         },
-        Err(std::env::VarError::NotPresent) => true,
+        Err(std::env::VarError::NotPresent) => false,
         Err(error) => return Err(Box::new(error)),
     };
     Ok(Policy {
@@ -90,61 +112,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     match Args::parse().command {
         Command::Run { home } => {
             let paths = home.map_or_else(EmoPaths::discover, EmoPaths::from_home);
-            let mut channels = Vec::new();
-            match emo_channel_feishu::from_env() {
-                Ok(Some(channel)) => channels.push(channel),
-                Ok(None) => {}
-                Err(error) => {
-                    return Err(io::Error::other(format!(
-                        "Feishu configuration is invalid: {error}"
-                    ))
-                    .into());
-                }
-            }
-            match emo_channel_dingtalk::from_env() {
-                Ok(Some(channel)) => channels.push(channel),
-                Ok(None) => {}
-                Err(error) => {
-                    return Err(io::Error::other(format!(
-                        "DingTalk configuration is invalid: {error}"
-                    ))
-                    .into());
-                }
-            }
-            match emo_channel_qq::from_env() {
-                Ok(Some(channel)) => channels.push(channel),
-                Ok(None) => {}
-                Err(error) => {
-                    return Err(
-                        io::Error::other(format!("QQ configuration is invalid: {error}")).into(),
-                    );
-                }
-            }
-            match emo_channel_wecom::from_env() {
-                Ok(Some(channel)) => channels.push(channel),
-                Ok(None) => {}
-                Err(error) => {
-                    return Err(io::Error::other(format!(
-                        "WeCom configuration is invalid: {error}"
-                    ))
-                    .into());
-                }
-            }
-            match emo_channel_wechat_desktop::from_env() {
-                Ok(Some(channel)) => {
-                    tracing::info!(
-                        "personal WeChat desktop connector enabled (opt-in accessibility)"
-                    );
-                    channels.push(channel);
-                }
-                Ok(None) => {}
-                Err(error) => {
-                    return Err(io::Error::other(format!(
-                        "WeChat desktop configuration is invalid: {error}"
-                    ))
-                    .into());
-                }
-            }
+            warn_staged_channel_configuration();
+            let plugins = PluginManager::new(paths.root.join("plugins"), env!("CARGO_PKG_VERSION"));
+            let channels = plugins.enabled_channels().map_err(|error| {
+                io::Error::other(format!(
+                    "installed channel plugin validation failed: {error}"
+                ))
+            })?;
             let config = ServerConfig {
                 policy: policy_from_env()?,
                 ..ServerConfig::default()

@@ -1,0 +1,27 @@
+{
+  "profile_version": 1,
+  "description": "Reviewable default profile. Packages are installed disabled; operators opt in after inspecting manifests and setting credentials. Sending remains disabled until EMO_ALLOW_SEND=1 and an explicit destination policy is configured.",
+  "plugins": [
+    {
+      "id": "codex",
+      "plugin_type": "harness",
+      "package": "codex",
+      "recommended_enabled": true,
+      "rationale": "Moves Codex setup planning behind the versioned plugin contract without giving the plugin filesystem or network authority."
+    },
+    {
+      "id": "feishu",
+      "plugin_type": "channel",
+      "package": "feishu",
+      "recommended_enabled": false,
+      "rationale": "Fixture-rich official long-connection reference channel; enable only for an owner-managed Feishu app."
+    },
+    {
+      "id": "wecom",
+      "plugin_type": "channel",
+      "package": "wecom",
+      "recommended_enabled": false,
+      "rationale": "Second independently packaged official channel proves channel replacement without folding WeCom into WeChat."
+    }
+  ]
+}

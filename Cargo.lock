@@ -476,6 +476,7 @@ dependencies = [
  "emo-channel-wechat-desktop",
  "emo-core",
  "emo-daemon",
+ "emo-plugin-host",
  "emo-store",
  "emo-testkit",
  "fs2",
@@ -484,6 +485,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "toml_edit",
+ "zeroize",
 ]
 
 [[package]]
@@ -509,12 +511,8 @@ dependencies = [
  "base64 0.22.1",
  "clap",
  "dirs",
- "emo-channel-dingtalk",
- "emo-channel-feishu",
- "emo-channel-qq",
- "emo-channel-wechat-desktop",
- "emo-channel-wecom",
  "emo-core",
+ "emo-plugin-host",
  "emo-store",
  "fs2",
  "futures-util",
@@ -549,6 +547,67 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "walkdir",
+]
+
+[[package]]
+name = "emo-plugin-codex"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "emo-plugin-host",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "toml_edit",
+ "zeroize",
+]
+
+[[package]]
+name = "emo-plugin-feishu"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "emo-channel-feishu",
+ "emo-core",
+ "emo-plugin-host",
+ "serde",
+ "serde_json",
+ "tokio",
+ "zeroize",
+]
+
+[[package]]
+name = "emo-plugin-host"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "base64 0.22.1",
+ "emo-core",
+ "hex",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "toml_edit",
+ "tracing",
+ "zeroize",
+]
+
+[[package]]
+name = "emo-plugin-wecom"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "emo-channel-wecom",
+ "emo-core",
+ "emo-plugin-host",
+ "serde",
+ "serde_json",
+ "tokio",
+ "zeroize",
 ]
 
 [[package]]

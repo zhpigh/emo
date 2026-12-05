@@ -85,6 +85,14 @@ struct RuntimeFiles {
     paths: EmoPaths,
 }
 
+async fn shutdown_channels(channels: Vec<Arc<dyn Channel>>) {
+    let mut shutdowns = JoinSet::new();
+    for channel in channels {
+        shutdowns.spawn(async move { channel.shutdown().await });
+    }
+    while shutdowns.join_next().await.is_some() {}
+}
+
 impl Drop for RuntimeFiles {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(self.paths.socket());
@@ -173,9 +181,7 @@ pub async fn start(
     // already returned above without touching the platform.
     for channel in &channels {
         if let Err(error) = channel.connect().await {
-            for channel in &channels {
-                channel.shutdown().await;
-            }
+            shutdown_channels(channels.clone()).await;
             return Err(error);
         }
     }
@@ -240,9 +246,7 @@ pub async fn start(
             .values()
             .cloned()
             .collect();
-        for channel in channels {
-            channel.shutdown().await;
-        }
+        shutdown_channels(channels).await;
         pump_join.shutdown().await;
         connections.shutdown().await;
         Ok(())

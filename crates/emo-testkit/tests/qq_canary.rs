@@ -9,7 +9,7 @@ use emo_channel_qq::{
     Destination, QqChannel, QqConfig, QqGatewayConnector, QqGatewaySession, QqTransport,
     ResumeState,
 };
-use emo_core::{SecretBytes, hash_bytes};
+use emo_core::{Policy, SecretBytes, hash_bytes};
 use emo_daemon::{Command, EmoPaths, IpcClient, ResponseBody, ServerConfig, start};
 use serde_json::json;
 
@@ -128,7 +128,13 @@ async fn qq_canary_does_not_reach_disk_after_send_receive_and_restart() {
     let channel = make_channel(Arc::clone(&transport));
     let handle = start(
         paths.clone(),
-        ServerConfig::default(),
+        ServerConfig {
+            policy: Policy {
+                allow_send: true,
+                ..Policy::default()
+            },
+            ..ServerConfig::default()
+        },
         vec![channel.clone()],
     )
     .await

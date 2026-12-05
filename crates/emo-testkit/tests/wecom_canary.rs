@@ -9,7 +9,7 @@ use emo_channel_wecom::{
     DEFAULT_WS_URL, Destination, SendTarget, WecomChannel, WecomConfig, WecomGatewayConnector,
     WecomGatewaySession, WecomTransport,
 };
-use emo_core::{EmoError, EmoResult, SecretBytes, hash_bytes};
+use emo_core::{EmoError, EmoResult, Policy, SecretBytes, hash_bytes};
 use emo_daemon::{Command, EmoPaths, IpcClient, ResponseBody, ServerConfig, start};
 use serde_json::json;
 use tokio::sync::mpsc;
@@ -117,7 +117,13 @@ async fn wecom_canary_does_not_reach_disk_after_send_receive_and_restart() {
     let channel = make_channel(Arc::clone(&transport));
     let handle = start(
         paths.clone(),
-        ServerConfig::default(),
+        ServerConfig {
+            policy: Policy {
+                allow_send: true,
+                ..Policy::default()
+            },
+            ..ServerConfig::default()
+        },
         vec![channel.clone()],
     )
     .await

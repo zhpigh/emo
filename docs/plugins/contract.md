@@ -1,0 +1,210 @@
+# Plugin contract v1
+
+This is the trust and wire boundary between emo and independently built
+plugins. It is intentionally small and versioned. The normative manifest types
+are in [`emo-plugin-host`](../../crates/emo-plugin-host/src/lib.rs); the process
+runtime is in [`runtime.rs`](../../crates/emo-plugin-host/src/runtime.rs).
+
+## Package layout
+
+```text
+<plugin-id>/
+  plugin.json
+  bin/<executable>
+```
+
+Installation copies an explicit local directory to
+`$EMO_HOME/plugins/<plugin-id>/`. The installed directory name is taken from
+(and must equal) the manifest `id`; the source directory may have any name.
+Installed packages are disabled until `emo plugin enable <id>` creates the
+private `enabled` marker. There is no registry, downloader, installer hook, or
+manifest-driven command execution.
+
+## Manifest
+
+```json
+{
+  "manifest_version": 1,
+  "id": "feishu",
+  "display_name": "飞书",
+  "version": "0.1.0",
+  "plugin_type": "channel",
+  "api_version": 1,
+  "protocol_version": 1,
+  "core_compatibility": {
+    "min_core_version": "0.1.0",
+    "max_core_version": "0.1.0"
+  },
+  "entrypoint": "bin/emo-plugin-feishu",
+  "integrity": { "sha256": "<64 lowercase hex characters>" },
+  "permissions": {
+    "network_domains": ["open.feishu.cn"],
+    "credential_variables": [
+      { "name": "EMO_FEISHU_APP_ID", "required": true },
+      { "name": "EMO_FEISHU_APP_SECRET", "required": true }
+    ],
+    "environment_variables": ["EMO_FEISHU_DOMAIN"],
+    "capabilities": ["channel.receive_text", "channel.send_text"],
+    "send_scope": "conversation",
+    "attachments": false
+  },
+  "config_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {}
+  },
+  "lifecycle": {
+    "startup": "on_demand",
+    "shutdown": "graceful_then_terminate",
+    "request_timeout_ms": 5000,
+    "max_in_flight": 1,
+    "crash_policy": "bounded_restart"
+  }
+}
+```
+
+Validation is fail-closed:
+
+- `manifest_version`, `api_version`, and `protocol_version` must be `1`.
+- The core version must be within the inclusive semantic-version range.
+- `id` is 1–64 lowercase ASCII letters, digits, or hyphens and starts with a
+  letter. `display_name` is a non-empty, control-free label of at most 64
+  characters and is used for channel identity shown to operators.
+- `entrypoint` is a relative path of normal components only. Absolute paths,
+  parent traversal, shell fragments, symlinks in the entrypoint or any parent
+  component, and non-regular files are rejected. The reserved root names
+  `enabled` and `plugin.json` cannot be entrypoint path components at the root.
+- The entrypoint is at most 256 MiB and its SHA-256 must match. Integrity is
+  checked at install/list/info and again immediately before spawn.
+- `startup` must be `on_demand`, `shutdown` must be
+  `graceful_then_terminate`, and `crash_policy` must be `bounded_restart`.
+- Timeout is 1–60,000 ms. `max_in_flight` is 1–1024; the v1 runtime serializes
+  requests, so the effective in-flight count is one.
+- `attachments` must be `false` in v1.
+- Capabilities must be unique and must not cross plugin types. Channel plugins
+  must declare `channel.receive_text`. Declaring `channel.send_text` requires
+  `send_scope: "conversation"`.
+- Harness plugins must declare only `harness.plan` and must not declare a send
+  scope.
+- `config_schema` must be an object schema with `additionalProperties: false`.
+  The initial profile accepts no configuration properties (`properties` may be
+  absent or empty); this prevents unvalidated configuration from crossing the
+  boundary before a complete schema evaluator is added.
+
+### Permissions are declarations, not self-authorization
+
+`network_domains` records the expected outbound destinations for review. The
+portable v1 host does **not** provide an OS network sandbox, so this is not an
+enforced firewall. A plugin remains executable code trusted by the local user.
+
+`credential_variables` contains secret environment-variable **names**, never
+values. `environment_variables` declares non-secret configuration such as an
+official API domain or WebSocket URL override; it must not be used to smuggle
+secrets past credential review. Names must be unique across both lists.
+The host starts children with a cleared environment and copies only:
+
+- `PATH`, `HOME`, `TMPDIR`, `LANG`, `LC_ALL`, `SSL_CERT_FILE`, `SSL_CERT_DIR`;
+- variables explicitly declared by the manifest.
+
+Required credentials must be present or spawn fails with a redacted diagnostic.
+No credential is written to the manifest, package, command line, log, or test
+artifact.
+
+`channel.send_text` is capability metadata only. Sending is still denied by the
+daemon policy unless the operator sets `EMO_ALLOW_SEND=1` and any desired
+channel/conversation allowlists. Attachment send and download are rejected by
+the v1 host.
+
+## Process protocol
+
+One UTF-8 JSON object per line on stdin/stdout. A frame, including its newline,
+must be at most 2 MiB. stderr is discarded by the host. Plugins must not print
+logs or diagnostics to stdout.
+
+Request:
+
+```json
+{
+  "protocol_version": 1,
+  "request_id": 1,
+  "method": "channel.next_event",
+  "params": { "wait_ms": 1000 }
+}
+```
+
+Response:
+
+```json
+{
+  "protocol_version": 1,
+  "request_id": 1,
+  "ok": true,
+  "result": {}
+}
+```
+
+Failure:
+
+```json
+{
+  "protocol_version": 1,
+  "request_id": 1,
+  "ok": false,
+  "result": null,
+  "error_code": "send_failed"
+}
+```
+
+The host checks protocol version and matching request id. Plugin error strings
+are not forwarded to callers or logs; the host returns a generic category such
+as `plugin request timed out` or `plugin process failed`.
+
+### Channel methods
+
+| Method | Params | Result |
+| --- | --- | --- |
+| `channel.next_event` | `{ "wait_ms": 1000 }` | `null` for timeout/non-text, or `{ "envelope": {...}, "body_base64": "..." }` |
+| `channel.send_text` | `{ "conversation_id": "...", "text_base64": "...", "reply_to": null }` | serialized `SentRef` |
+| `shutdown` | `null` | `null`, then exit |
+
+The envelope contains references and metadata only. It must not contain a body,
+text, content, payload, raw platform event, credential, or attachment key. The
+base64 field is the only body carrier and exists only for the lifetime of the
+request/response exchange. v1 channel plugins drop non-text events.
+
+### Harness methods
+
+| Method | Params | Result |
+| --- | --- | --- |
+| `harness.plan` | setup context supplied by `emo-cli` | declarative plan |
+| `shutdown` | `null` | `null`, then exit |
+
+A Harness plugin cannot write files. The Codex reference plan returns
+`plugin_id`, `label`, `detected`, `evidence`, `writes`, and `restart`. Each write
+contains an exact `path`, base64 `bytes_base64`, and integer `mode`. The CLI
+accepts only the two exact Codex paths, requires exactly `0600` for the config
+and `0644` for the skill, validates base64, rejects symlink traversal at or below
+the Codex home, and applies the plan through the existing locked
+rollback-capable setup writer.
+
+## Versioning and compatibility
+
+- Manifest version changes when the package format changes incompatibly.
+- Host API version changes when manifest semantics change incompatibly.
+- Protocol version changes when the JSON wire format changes incompatibly.
+- Plugin `version` is independent and uses semantic versioning.
+- Core compatibility is an inclusive `min`/`max` range. Unknown or incompatible
+  versions are rejected before execution.
+- Additive optional fields may be introduced within v1 only if old hosts can
+  ignore them safely. The current host rejects unknown manifest fields by
+  default through `serde`, so new fields require a deliberate compatibility
+  change.
+
+## Privacy requirements
+
+Plugins must not persist or log message bodies, filenames, attachment bytes,
+credentials, full platform events, or raw sender identifiers. Diagnostics use
+stable categories only. Encoded request/response buffers, decoded Harness write
+buffers, and rollback backups are zeroized where practical, and parsed Harness
+plan strings are cleared on drop. The daemon's SQLite store remains task facts
+only; see [ADR 0002](../adr/0002-no-message-storage.md).

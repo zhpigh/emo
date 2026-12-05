@@ -1,6 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use emo_core::Policy;
 use emo_daemon::{EmoPaths, IpcClient, ServerConfig, start};
 use emo_mcp::serve;
 use emo_testkit::FakeChannel;
@@ -15,7 +16,13 @@ async fn stdio_session_proxies_required_tools_to_the_daemon() {
     let channel = Arc::new(channel);
     let handle = start(
         paths.clone(),
-        ServerConfig::default(),
+        ServerConfig {
+            policy: Policy {
+                allow_send: true,
+                ..Policy::default()
+            },
+            ..ServerConfig::default()
+        },
         vec![channel.clone()],
     )
     .await

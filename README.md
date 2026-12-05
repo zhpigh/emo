@@ -2,9 +2,11 @@
 
 emo 是一个开源的本机 Harness 消息桥：一次安装，让 Claude Code、Codex、其他 Harness 和终端都能通过同一套本地服务收发渠道消息。
 
-当前阶段实现 **飞书、钉钉、QQ 机器人与企业微信智能机器人纵向切片** 与基础架构；
-QQ 仅使用官方 QQ 机器人网关与 OpenAPI。企业微信是独立渠道 `wecom`（显示名“企业微信”），
-仅使用官方智能机器人长连接，渠道 id、配置、凭据、状态与发送目标均不与微信共用。
+当前阶段实现 **飞书、钉钉、QQ 机器人与企业微信智能机器人适配器** 与基础架构；
+首批独立运行时插件为飞书、企业微信和 Codex Harness。钉钉、QQ 和微信适配器仍可独立构建和测试，
+但尚未包装为运行时插件，daemon 不会静默静态加载它们。QQ 仅使用官方 QQ 机器人网关与 OpenAPI。
+企业微信是独立渠道 `wecom`（显示名“企业微信”），仅使用官方智能机器人长连接，渠道 id、配置、凭据、
+状态与发送目标均不与微信共用。
 
 另提供 **opt-in 微信桌面连接器**（`wechat`，显示名“微信”）：macOS Accessibility
 仅驱动官方客户端，非官方 API、非个人号协议。微信连接器在隔离且保持解锁的 macOS
@@ -37,11 +39,19 @@ Claude Code / Codex / other Harness
                     |        |
              memory ring   SQLite task facts only
                     |
-   Feishu / DingTalk / QQ / WeCom WebSocket + HTTPS (outbound only)
-   WeChat desktop AX (opt-in, isolated unlocked macOS session)
+                plugin host
+                    |
+        independent plugin executables
+          |        |          |
+       Feishu    WeCom     Codex plan
+       WSS/HTTPS WSS      declarative only
+
+   DingTalk / QQ / WeChat adapters: staged plugin follow-up
 ```
 
-只有一个 daemon 拥有渠道连接。没有公网 IP、域名、证书或中继要求，也不使用 webhook。
+只有一个 daemon 拥有渠道连接；渠道插件是 daemon 按需启动的独立进程。没有公网 IP、域名、证书或中继要求，
+也不使用 webhook。插件机制、契约和默认配置见
+[插件架构](docs/plugins/README.md)与 [ADR 0004](docs/adr/0004-plugin-process-architecture.md)。
 
 ## 构建与检查
 
@@ -79,11 +89,32 @@ Harness 不会写入猜测配置，而是只打印手工 MCP stdio 配方与 CLI
 Harness、版本、手工回退和卸载步骤见
 [安装与 Harness 接入](docs/install.md)。
 
+## 插件安装
+
+插件是独立可执行文件，不是 daemon 内的动态库。构建本地插件包并安装：
+
+```sh
+just plugin-packages                    # 输出到 target/plugin-packages
+emo plugin install ./target/plugin-packages/feishu
+emo plugin install ./target/plugin-packages/wecom
+emo plugin install ./target/plugin-packages/codex
+emo-daemon stop
+emo plugin enable feishu                # 按需启用；默认发送仍关闭
+emo plugin enable codex
+emo setup
+```
+
+`emo plugin list/info/install/remove/enable/disable` 只接受显式本地包。安装后默认禁用；
+启用、禁用和卸载都要求先停止 daemon，完成后再启动 daemon。默认配置文件
+[`plugins/default-profile.json`](plugins/default-profile.json)推荐 Codex、飞书和企业微信三个插件，
+其中渠道插件在设置凭据并审查 manifest 前保持禁用。发送必须显式设置 `EMO_ALLOW_SEND=1`，
+建议同时设置 `EMO_ALLOWED_CHANNELS` 与 `EMO_ALLOWED_CONVERSATIONS`。附件能力在 v1 中关闭。
+
 微信通道（`channel="wechat"`，显示名 `微信`）桌面连接器位于独立 crate `emo-channel-wechat-desktop`。它默认关闭：
 必须设置 `EMO_WECHAT_DESKTOP=1` 才会启用，并且需要为 daemon 显式授予
 Accessibility 权限、使用保持解锁的隔离 macOS 会话、配置发送目标 allowlist。
 锁定、权限缺失、版本不匹配或 UI 结构无法识别时会报告明确状态与原因，而不是
-返回空结果。WeChat 更新可能破坏适配器；腾讯条款禁止第三方自动化，可能导致
+返回空结果。首批插件尚未包装微信桌面连接器，daemon 当前不会自动加载它。WeChat 更新可能破坏适配器；腾讯条款禁止第三方自动化，可能导致
 账号限制或封禁。详见
 [微信子系统文档](docs/subsystems/emo-channel-wechat-desktop.md) 和
 [隔离运行宿主 ADR](docs/adr/0003-isolated-runtime-host.md)。
@@ -92,7 +123,7 @@ Accessibility 权限、使用保持解锁的隔离 macOS 会话、配置发送�
 
 ## 飞书配置
 
-在启动 daemon 的进程中设置环境变量，不要写入仓库：
+先安装并启用 `feishu` 插件，再在启动 daemon 的进程中设置环境变量，不要写入仓库：
 
 ```sh
 export EMO_FEISHU_APP_ID='cli_...'
@@ -108,7 +139,8 @@ emo-daemon run
 
 ## 钉钉配置
 
-钉钉接收使用官方 Stream 模式长连接，发送使用机器人 OpenAPI，同样只需要出站连接：
+钉钉适配器使用官方 Stream 模式长连接，发送使用机器人 OpenAPI，同样只需要出站连接。
+首批插件尚未包装钉钉；下列环境变量供适配器测试和后续插件使用，daemon 当前不会自动加载它：
 
 ```sh
 export EMO_DINGTALK_CLIENT_ID='ding...'
@@ -124,7 +156,7 @@ emo-daemon run
 
 ## QQ 配置
 
-QQ 接收使用官方 QQ 机器人 WebSocket 网关，发送使用官方 OpenAPI v2，同样只需要
+QQ 适配器接收使用官方 QQ 机器人 WebSocket 网关，发送使用官方 OpenAPI v2，同样只需要
 出站连接，不使用 webhook、公网地址或个人号协议：
 
 ```sh
@@ -142,11 +174,11 @@ emo-daemon run
 的 URL/分片上传，emo 不增加公网中继，因此会明确拒绝。完整权限清单、API 基址差异
 与当前限制见
 [QQ 子系统文档](docs/subsystems/emo-channel-qq.md#owner-supplied-requirements)。
-仓库内尚未使用真实 QQ 租户凭据做端到端验证。
+仓库内尚未使用真实 QQ 租户凭据做端到端验证。首批插件尚未包装 QQ；daemon 当前不会自动加载它。
 
 ## 企业微信配置
 
-企业微信接收使用官方**智能机器人长连接**，发送也走同一条出站 WebSocket，不使用
+先安装并启用 `wecom` 插件。企业微信接收使用官方**智能机器人长连接**，发送也走同一条出站 WebSocket，不使用
 webhook、公网地址、回调 URL 或微信个人号非官方协议。这是企业微信机器人，不是微信
 桌面连接器（后者是另一条独立渠道）：
 
@@ -166,20 +198,19 @@ emo-daemon run
 [企业微信子系统文档](docs/subsystems/emo-channel-wecom.md#owner-supplied-requirements)。
 仓库内尚未使用真实企业微信租户凭据做端到端验证。
 
-没有飞书、钉钉、QQ 或企业微信凭据也可以运行 `emo doctor` 和所有测试；此时 daemon
-显示 `channels: none configured`。
+没有启用渠道插件或没有相应凭据也可以运行 `emo doctor` 和所有测试；此时 daemon
+显示 `channels: none configured`。钉钉、QQ 和微信运行时插件属于后续工作。
 
 ## 使用
 
+发送默认关闭。先设置 `EMO_ALLOW_SEND=1`，并按需设置 `EMO_ALLOWED_CHANNELS` 和
+`EMO_ALLOWED_CONVERSATIONS`；只安装或启用渠道插件不会自动授权发送。
+
 ```sh
 emo send --channel feishu --to '<chat_id>' --text '你好'
-emo send --channel feishu --to '<chat_id>' --file './report.pdf'   # requires EMO_SEND_ROOT
-emo send --channel dingtalk --to 'user:<staff_id>' --text '你好'
-emo send --channel dingtalk --to 'group:<open_conversation_id>' --text '你好'
-emo send --channel qq --to 'user:<user_openid>' --text '你好'
-emo send --channel qq --to 'group:<group_openid>' --text '你好'
 emo send --channel wecom --to 'user:<userid>' --text '你好'
 emo send --channel wecom --to 'group:<chatid>' --text '你好'
+# DingTalk / QQ / WeChat runtime commands become available with their plugin wrappers.
 emo recv --conversation '<chat_id>'
 emo recv --conversation '<chat_id>' --wait --timeout 30
 emo recv --conversation '<chat_id>' --json
