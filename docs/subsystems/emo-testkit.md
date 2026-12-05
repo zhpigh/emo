@@ -24,18 +24,26 @@ bytes to a caller-chosen destination and record references.
   fake transport records only send count, size, and body hash.
 - `qq_canary.rs`: runs the same restart-and-scan invariant through the real QQ
   Bot adapter with a fake gateway connector and fake HTTP transport.
+- `discord_canary.rs`: runs the same restart-and-scan invariant through the real
+  Discord adapter with a fake gateway connector and fake REST transport.
+- `discord_lock_order.rs`: asserts a daemon that loses the exclusive home lock
+  never opens the Discord gateway, while each lock owner connects exactly once.
 - `qq_lock_order.rs`: asserts a daemon that loses the exclusive home lock never
   opens the QQ gateway, while each lock owner connects exactly once.
 - `telegram_canary.rs`: exercises real Telegram send/receive with a fake
   transport, then restarts and scans isolated files and logs for plaintext.
 - `telegram_lock_order.rs`: asserts only exclusive lock owners start Telegram
   polling and a losing daemon makes zero requests.
+- `slack_canary.rs`: exercises real Slack send/receive with a fake AppsNet
+  connector and HTTP transport, then scans isolated files and logs for plaintext.
+- `slack_lock_order.rs`: asserts only exclusive lock owners start Slack Socket
+  Mode and a losing daemon makes zero connector calls or HTTP requests.
 - `prompt_injection.rs`: injects `PROMPT_INJECTION_FIXTURES` and asserts they
   round-trip as opaque message data without execution.
 
 These tests need no channel credentials and no network. Feishu, DingTalk, QQ,
-and Telegram parsing use recorded JSON fixtures in their respective crate
-fixture directories.
+and Discord and Telegram parsing use recorded JSON fixtures in their respective
+crate fixture directories.
 
 ## Canary scope
 
