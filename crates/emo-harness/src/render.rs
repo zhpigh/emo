@@ -1,12 +1,13 @@
 use std::fmt;
 
-use anyhow::{Result, anyhow, ensure};
+use anyhow::{Result, anyhow, bail, ensure};
 use serde::{
     Deserialize, Deserializer,
     de::{self, MapAccess, SeqAccess, Visitor},
 };
 use serde_json::{Value, json};
 use toml_edit::{Array, DocumentMut, Item, Table, value};
+use yaml_edit::{Mapping, ScalarType, ScalarValue, Sequence, YamlFile, YamlNode, yaml_eq};
 
 use crate::{Format, HarnessAdapter, McpServerSpec};
 
@@ -126,9 +127,126 @@ fn parse_unique_json(existing: &str) -> Result<Value> {
     Ok(value)
 }
 
+fn validate_yaml_mapping(mapping: &Mapping) -> Result<()> {
+    let mut keys = Vec::new();
+    for entry in mapping.entries() {
+        let key = entry
+            .key_node()
+            .ok_or_else(|| anyhow!("invalid YAML: mapping key missing"))?;
+        if keys.iter().any(|previous| key.yaml_eq(previous)) {
+            bail!("invalid YAML: duplicate mapping key");
+        }
+        keys.push(key);
+        if let Some(value) = entry.value_node() {
+            validate_yaml_node(&value)?;
+        }
+    }
+    Ok(())
+}
+
+fn validate_yaml_sequence(sequence: &Sequence) -> Result<()> {
+    for value in sequence.values() {
+        validate_yaml_node(&value)?;
+    }
+    Ok(())
+}
+
+fn validate_yaml_node(node: &YamlNode) -> Result<()> {
+    match node {
+        YamlNode::Mapping(mapping) => validate_yaml_mapping(mapping),
+        YamlNode::Sequence(sequence) => validate_yaml_sequence(sequence),
+        YamlNode::TaggedNode(tagged) => {
+            if let Some(mapping) = tagged.as_mapping() {
+                validate_yaml_mapping(&mapping)?;
+            }
+            if let Some(sequence) = tagged.as_sequence() {
+                validate_yaml_sequence(&sequence)?;
+            }
+            Ok(())
+        }
+        YamlNode::Scalar(_) | YamlNode::Alias(_) => Ok(()),
+    }
+}
+
+fn continue_server_entry(command: &str, home: &str) -> Mapping {
+    let env = Mapping::new();
+    env.set("EMO_HOME", home);
+    let entry = Mapping::new();
+    entry.set("name", "emo");
+    entry.set("command", command);
+    entry.set("args", Sequence::new_flow());
+    entry.set("env", env);
+    entry
+}
+
+/// Continue requires user-owned metadata and accepts a YAML list of MCP
+/// servers. Edit that list losslessly so unrelated comments and layout remain
+/// intact, and reject duplicate mapping keys before making any mutation.
+fn render_continue_yaml(existing: Option<&str>, command: &str, home: &str) -> Result<Vec<u8>> {
+    let existing = existing.ok_or_else(|| {
+        anyhow!("Continue YAML config must already exist with name, version and schema: v1")
+    })?;
+    let file = YamlFile::parse(existing)
+        .to_result()
+        .map_err(|_| anyhow!("invalid YAML"))?;
+    if file.documents().count() != 1 {
+        bail!("invalid YAML: exactly one document required");
+    }
+    let document = file
+        .document()
+        .ok_or_else(|| anyhow!("invalid YAML: exactly one document required"))?;
+    let root = document
+        .as_mapping()
+        .ok_or_else(|| anyhow!("Continue YAML config must be a mapping"))?;
+    validate_yaml_mapping(&root)?;
+    for key in ["name", "version"] {
+        let value = root
+            .get(key)
+            .ok_or_else(|| anyhow!("Continue YAML requires {key}"))?;
+        ensure!(
+            value.as_scalar().is_some_and(|scalar| {
+                ScalarValue::from_scalar(scalar).scalar_type() == ScalarType::String
+                    && !scalar.as_string().is_empty()
+            }),
+            "Continue YAML requires non-empty string {key}"
+        );
+    }
+    let schema = root
+        .get("schema")
+        .ok_or_else(|| anyhow!("Continue YAML requires schema: v1"))?;
+    ensure!(yaml_eq(&schema, &"v1"), "Continue YAML requires schema: v1");
+
+    let servers = if root.contains_key("mcpServers") {
+        root.get_sequence("mcpServers")
+            .ok_or_else(|| anyhow!("mcpServers must be a sequence"))?
+    } else {
+        root.entry("mcpServers").or_insert_sequence()
+    };
+    let expected = continue_server_entry(command, home);
+    let matches: Vec<YamlNode> = servers
+        .values()
+        .filter(|value| {
+            value
+                .as_mapping()
+                .and_then(|mapping| mapping.get("name"))
+                .is_some_and(|name| yaml_eq(&name, &"emo"))
+        })
+        .collect();
+    match matches.as_slice() {
+        [] => servers.push(expected),
+        [previous] => ensure!(
+            previous.yaml_eq(&expected),
+            "existing emo entry differs; review it manually"
+        ),
+        _ => bail!("duplicate emo entries; review it manually"),
+    }
+    Ok(file.to_string().into_bytes())
+}
+
 impl HarnessAdapter {
-    /// Merge a single local server into strict JSON or Codex TOML. Parsing
-    /// errors are content-free (TOML diagnostics can quote the input line).
+    /// Merge a single local server into strict JSON, lossless YAML or Codex
+    /// TOML. Parsing errors are content-free (TOML diagnostics can quote the
+    /// input line).
     pub fn render(&self, existing: Option<&str>, spec: &McpServerSpec<'_>) -> Result<Vec<u8>> {
         ensure!(
             spec.command.is_absolute() && spec.emo_home.is_absolute(),
@@ -142,6 +260,9 @@ impl HarnessAdapter {
             .emo_home
             .to_str()
             .ok_or_else(|| anyhow!("EMO_HOME must be UTF-8"))?;
+        if self.format == Format::ContinueYaml {
+            return render_continue_yaml(existing, command, home);
+        }
         if self.format == Format::CodexToml {
             let mut doc = existing
                 .unwrap_or("")
@@ -182,6 +303,12 @@ impl HarnessAdapter {
                 .or_insert_with(|| json!({}))
                 .as_object_mut()
                 .ok_or_else(|| anyhow!("mcp.servers must be an object"))?
+        } else if self.format == Format::ZedJson {
+            root_object
+                .entry("context_servers")
+                .or_insert_with(|| json!({}))
+                .as_object_mut()
+                .ok_or_else(|| anyhow!("context_servers must be an object"))?
         } else {
             root_object
                 .entry("mcpServers")
@@ -221,6 +348,7 @@ impl HarnessAdapter {
             }
             Format::AmpJson => (),
             Format::OpenCodeJson | Format::CodexToml => (),
+            Format::ContinueYaml | Format::ZedJson | Format::DevinJson | Format::RooJson => (),
         }
         // Existing third-party policy (including disabled servers, tool
         // filters and approvals) must not silently be reset by a rerun.
