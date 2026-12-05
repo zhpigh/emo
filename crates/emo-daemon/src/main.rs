@@ -188,7 +188,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             let mut webhook = WebhookConfig::from_env()?;
             emo_channel_xiaohongshu::register(&mut webhook.registry)?;
-            match emo_channel_x::from_env() {
+            match emo_channel_x::from_env(paths.run_dir().join("x-poll-cursor.json")) {
                 Ok(Some(channel)) => channels.push(channel),
                 Ok(None) => {}
                 Err(error) => {

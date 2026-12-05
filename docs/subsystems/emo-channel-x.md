@@ -32,8 +32,9 @@ plain-text config file:
 - `EMO_X_CLIENT_ID`: public client id, needed to construct an authorization URL
   or exchange a code outside the adapter.
 - `EMO_X_REDIRECT_URI`: exact registered callback URI.
-- `EMO_X_USER_ID`: optional authenticated account id, used to filter the
-  account's own sent events from inbound delivery.
+- `EMO_X_USER_ID`: required numeric authenticated account id when an access token
+  is configured. It binds the polling cursor to one account and unconditionally
+  excludes that account's own sent events from inbound delivery.
 - `EMO_X_READINESS`: owner-attested readiness marker; see below.
 - `EMO_X_POLL_INTERVAL_SECONDS`: polling interval, 180–3,600 seconds (default
   180). The adapter issues at most one read request per cycle, so the default
@@ -115,24 +116,52 @@ The MCP send tool does not expose approval creation or confirmation. X sends
 through MCP fail closed; use the human CLI path. Existing direct-send channels
 retain their current behavior.
 
+If X accepts a confirmed send but the subsequent metadata-only task-fact write
+fails, the daemon returns `sent_but_recording_failed` with the sent reference.
+The one-time approval is already consumed, so the CLI prints the reference,
+warns the operator not to retry, and exits successfully rather than inviting a
+duplicate send.
+
 ## Privacy, polling, and retries
 
 Bodies are held only in bounded volatile memory and the request/response path;
 there is no body persistence, disk spool, payload logging, telemetry, or cloud
-relay. Dedupe ids, opaque pagination cursors (when used), and ambiguous-send
-records are bounded and volatile. Ambiguous records contain only target,
-body hash, body size, timestamp, and eventual event id. The X platform itself
-may retain messages under its own policies.
+relay. Dedupe ids and ambiguous-send records are bounded and volatile. Ambiguous
+records contain only target, body hash, body size, timestamp, and eventual event
+id. The X platform itself may retain messages under its own policies.
 
-Polling is outbound HTTPS only. The implementation makes one event-list
-request per cycle, defaults to 180 seconds, caps page size at 100, and carries an
-opaque pagination token across cycles in bounded volatile memory so a backlog is
-drained without exceeding the request budget. The cursor resets when a page has
-no next token or a read fails; event-id dedupe suppresses overlap. The adapter
-honors `retry-after` and pauses only for exhausted rate-limit windows, and does
-not persist cursors. A future XAA stream/webhook mode remains disabled until
-current Console availability, entitlement, pricing, and a design compatible
-with no public callback are verified.
+Polling is outbound HTTPS only. The implementation makes one event-list request
+per cycle, defaults to 180 seconds, caps page size at 100, and alternates a
+newest-page request with one backlog-page request. This prevents a long
+newest-first `next_token` history walk from starving newly arriving DMs. The
+initial newest page starts the backlog; after that backlog drains, another
+backlog starts only when a newest page is full.
+
+The daemon persists a bounded, content-free cursor at
+`$EMO_HOME/run/x-poll-cursor.json` (or the selected home's `run` directory). It
+contains only a schema version, the authenticated user id, the next polling
+lane, an opaque pagination token, and a backlog-initialized flag. The file and
+its atomic temporary file are owner-only (`0600`) inside the private run
+directory. It never contains message bodies, attachment data, sender metadata,
+or a seen-message ledger.
+
+Transient failures retain the current lane and token so unread backlog pages are
+not skipped. Corrupt, oversized, user-mismatched, or explicitly rejected cursors
+stop polling rather than resetting to the newest page. Cursor-write failure also
+stops polling. After each successful request, emo persists the request position
+as a one-page replay checkpoint, not the advanced result position, and only after
+the volatile event queue has been observed empty. If queued pages remain, the
+previous durable checkpoint is retained. A restart therefore replays from a
+position no later than those queued pages instead of advancing past them merely
+because they were enqueued. Dedupe remains in memory only: restart may replay
+recent events, and a crash after dequeue but before daemon acceptance can still
+lose the single in-flight event. This is best-effort at-least-once polling, not a
+durable delivery ledger or an exactly-once guarantee.
+
+The adapter honors `retry-after` and pauses only for exhausted rate-limit windows.
+A future XAA stream/webhook mode remains disabled until current Console
+availability, entitlement, pricing, and a design compatible with no public
+callback are verified.
 
 There is no documented idempotency key or exactly-once send guarantee. A
 connection failure known to precede transmission is classified as not sent; a

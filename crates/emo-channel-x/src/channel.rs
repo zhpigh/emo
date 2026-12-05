@@ -16,7 +16,7 @@
 //!   recorded as metadata-only pending reconciliation.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -33,6 +33,7 @@ use zeroize::Zeroizing;
 
 use crate::config::MAX_PAGES_PER_POLL;
 use crate::config::XConfig;
+use crate::cursor::{PollCursor, PollKind};
 use crate::model::{DmEvent, SendTarget, hash_text, into_inbound, parse_target};
 use crate::transport::{EventQuery, XApiError, XTransport};
 
@@ -207,6 +208,7 @@ pub struct XChannel {
     approvals: Mutex<Approvals>,
     ambiguous: Arc<Mutex<Ambiguous>>,
     stop: watch::Sender<bool>,
+    cursor_path: Option<PathBuf>,
     poll_task: tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
@@ -214,6 +216,15 @@ impl XChannel {
     /// Production constructor. No network I/O happens until
     /// [`Channel::connect`], after the daemon owns its exclusive lock.
     pub fn new(config: XConfig, transport: Arc<dyn XTransport>) -> EmoResult<Arc<Self>> {
+        Self::new_with_cursor_path(config, transport, None)
+    }
+
+    /// Production constructor with a durable metadata-only polling cursor.
+    pub fn new_with_cursor_path(
+        config: XConfig,
+        transport: Arc<dyn XTransport>,
+        cursor_path: Option<PathBuf>,
+    ) -> EmoResult<Arc<Self>> {
         config.validate()?;
         let (sender, receiver) = mpsc::channel(EVENT_QUEUE_CAPACITY);
         Ok(Arc::new(Self {
@@ -226,6 +237,7 @@ impl XChannel {
             approvals: Mutex::new(Approvals::new()),
             ambiguous: Arc::new(Mutex::new(Ambiguous::new())),
             stop: watch::channel(false).0,
+            cursor_path,
             poll_task: tokio::sync::Mutex::new(None),
         }))
     }
@@ -266,7 +278,16 @@ impl XChannel {
         let stop = self.stop.subscribe();
         let interval = self.config.poll_interval();
         let max_results = self.config.max_results();
-        let user_id = self.config.user_id().map(str::to_owned);
+        let user_id = self
+            .config
+            .user_id()
+            .ok_or_else(|| EmoError::Channel("X authenticated user id is not configured".into()))?
+            .to_owned();
+        let cursor = match &self.cursor_path {
+            Some(path) => PollCursor::load(path, &user_id)?,
+            None => PollCursor::new(user_id),
+        };
+        let cursor_path = self.cursor_path.clone();
         let task = tokio::spawn(async move {
             run_polling(PollingTask {
                 transport,
@@ -276,7 +297,8 @@ impl XChannel {
                 stop,
                 interval,
                 max_results,
-                user_id,
+                cursor_path,
+                cursor,
             })
             .await;
             connected.store(false, Ordering::SeqCst);
@@ -299,7 +321,9 @@ impl XChannel {
     /// Test seam: deliver an inbound event as if the poller had.
     #[doc(hidden)]
     pub fn enqueue_event(&self, event: DmEvent) -> bool {
-        let user_id = self.config.user_id();
+        let Some(user_id) = self.config.user_id() else {
+            return false;
+        };
         let Some(message) = into_inbound(event, user_id) else {
             return false;
         };
@@ -315,16 +339,19 @@ struct PollingTask {
     stop: watch::Receiver<bool>,
     interval: Duration,
     max_results: usize,
-    user_id: Option<String>,
+    cursor_path: Option<PathBuf>,
+    cursor: PollCursor,
 }
 
 /// The bounded polling loop.
 ///
 /// At most [`MAX_PAGES_PER_POLL`] request is made per cycle. With the default
 /// three-minute interval that is five requests per quarter hour, below the
-/// lowest documented 15-request quota. The opaque cursor is retained in
-/// memory so a backlog drains one page per cycle. `429` responses and
-/// rate-limit headers pause polling immediately.
+/// lowest documented 15-request quota. Newest and backlog polls alternate so
+/// walking backward through history cannot starve new DMs. The metadata-only
+/// checkpoint is saved only after events have been enqueued and the volatile
+/// queue is empty; any cursor failure stops polling rather than silently
+/// skipping unread pages.
 async fn run_polling(task: PollingTask) {
     let PollingTask {
         transport,
@@ -334,10 +361,10 @@ async fn run_polling(task: PollingTask) {
         mut stop,
         interval,
         max_results,
-        user_id,
+        cursor_path,
+        mut cursor,
     } = task;
     let query = EventQuery::AllConversations;
-    let mut pagination_token: Option<String> = None;
     loop {
         tokio::select! {
             changed = stop.changed() => {
@@ -349,12 +376,27 @@ async fn run_polling(task: PollingTask) {
         }
 
         for _ in 0..MAX_PAGES_PER_POLL {
+            let poll_kind = cursor.next_poll();
+            // Persist the request position, not the advanced position. A restart
+            // then replays the last successful page. If the volatile queue is
+            // still occupied, retain the older checkpoint so a crash cannot
+            // advance past pages that have not been handed to the daemon.
+            let checkpoint = cursor.clone();
+            let pagination_token = match cursor.request_token() {
+                Ok(token) => token.to_owned(),
+                Err(error) => {
+                    connected.store(false, Ordering::SeqCst);
+                    tracing::warn!(error = %error, "X polling cursor is invalid; stopping");
+                    return;
+                }
+            };
             let result = transport
                 .fetch_events(&query, pagination_token.as_deref(), max_results)
                 .await;
             match result {
                 Ok((page, snapshot)) => {
                     connected.store(true, Ordering::SeqCst);
+                    let page_full = page.data.len() >= max_results;
                     // Results are reverse chronological. Deliver them oldest first
                     // so the daemon sees a conversation in reading order.
                     for event in page.data.into_iter().rev() {
@@ -369,14 +411,37 @@ async fn run_polling(task: PollingTask) {
                                 "ambiguous X send reconciled with an inbound event"
                             );
                         }
-                        let Some(message) = into_inbound(event, user_id.as_deref()) else {
+                        let Some(message) = into_inbound(event, cursor.authenticated_user_id())
+                        else {
                             continue;
                         };
                         if sender.send(message).await.is_err() {
                             return;
                         }
                     }
-                    pagination_token = page.meta.next_token;
+                    let advance = match poll_kind {
+                        PollKind::Newest => cursor.after_newest(page.meta.next_token, page_full),
+                        PollKind::Backlog => cursor.after_backlog(page.meta.next_token),
+                    };
+                    if let Err(error) = advance {
+                        connected.store(false, Ordering::SeqCst);
+                        tracing::warn!(error = %error, "X polling cursor advance failed; stopping");
+                        return;
+                    }
+                    // The poller has no acceptance acknowledgment from the
+                    // daemon. While the bounded queue is nonempty, keep the
+                    // previous durable checkpoint instead of advancing past
+                    // volatile pages. Restart may replay them; it must not skip
+                    // them merely because they were enqueued.
+                    let queue_empty = sender.capacity() == sender.max_capacity();
+                    if let Some(path) = &cursor_path
+                        && queue_empty
+                        && let Err(error) = checkpoint.save(path)
+                    {
+                        connected.store(false, Ordering::SeqCst);
+                        tracing::warn!(error = %error, "X polling cursor save failed; stopping");
+                        return;
+                    }
                     if snapshot.exhausted()
                         && let Some(retry_after) =
                             snapshot.next_allowed_unix_seconds(emo_core::now_unix_ms() / 1_000)
@@ -396,7 +461,7 @@ async fn run_polling(task: PollingTask) {
                         }
                         break;
                     }
-                    if pagination_token.is_none() {
+                    if cursor.next_poll() == PollKind::Newest {
                         break;
                     }
                 }
@@ -404,6 +469,7 @@ async fn run_polling(task: PollingTask) {
                     retry_after_seconds,
                     ..
                 }) => {
+                    connected.store(false, Ordering::SeqCst);
                     tracing::info!(retry_after_seconds, "X read was rate limited; backing off");
                     tokio::select! {
                         changed = stop.changed() => {
@@ -415,13 +481,19 @@ async fn run_polling(task: PollingTask) {
                     }
                     break;
                 }
+                Err(XApiError::Rejected { status, .. })
+                    if (400..500).contains(&status) && status != 408 =>
+                {
+                    connected.store(false, Ordering::SeqCst);
+                    tracing::warn!(status, poll_kind = ?poll_kind, "X read was rejected; stopping without advancing the cursor");
+                    return;
+                }
                 Err(error) => {
                     connected.store(false, Ordering::SeqCst);
-                    // An expired or otherwise invalid opaque cursor must not
-                    // trap the poller. Resume from the latest page next cycle;
-                    // bounded dedupe suppresses any overlap.
-                    pagination_token = None;
-                    tracing::warn!(error = %error, "X read failed");
+                    // Transient failures leave both the lane and opaque token
+                    // unchanged. Resetting to the newest page here could skip
+                    // every unread page behind a failed backlog request.
+                    tracing::warn!(error = %error, poll_kind = ?poll_kind, "X read failed; retaining cursor");
                     break;
                 }
             }
@@ -714,6 +786,105 @@ mod tests {
         }
     }
 
+    type PollResult = Result<(crate::model::DmEventPage, RateLimitSnapshot), XApiError>;
+
+    struct PollingTransport {
+        calls: std::sync::Mutex<Vec<Option<String>>>,
+        results: std::sync::Mutex<std::collections::VecDeque<PollResult>>,
+    }
+
+    impl PollingTransport {
+        fn new(results: Vec<PollResult>) -> Arc<Self> {
+            Arc::new(Self {
+                calls: std::sync::Mutex::new(Vec::new()),
+                results: std::sync::Mutex::new(results.into()),
+            })
+        }
+
+        fn tokens(&self) -> Vec<Option<String>> {
+            self.calls.lock().unwrap().clone()
+        }
+    }
+
+    #[async_trait]
+    impl XTransport for PollingTransport {
+        async fn fetch_events(
+            &self,
+            _query: &EventQuery,
+            pagination_token: Option<&str>,
+            _max_results: usize,
+        ) -> PollResult {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(pagination_token.map(str::to_owned));
+            self.results.lock().unwrap().pop_front().unwrap_or_else(|| {
+                Ok((
+                    crate::model::DmEventPage::default(),
+                    RateLimitSnapshot::default(),
+                ))
+            })
+        }
+
+        async fn send_text(
+            &self,
+            _target: &SendTarget,
+            _text: &str,
+        ) -> Result<crate::transport::SendOutcome, XApiError> {
+            unreachable!("polling tests do not send")
+        }
+    }
+
+    fn polling_task(
+        transport: Arc<dyn XTransport>,
+        cursor_path: Option<PathBuf>,
+        cursor: PollCursor,
+    ) -> (
+        PollingTask,
+        watch::Sender<bool>,
+        mpsc::Receiver<InboundMessage>,
+    ) {
+        let (sender, receiver) = mpsc::channel(EVENT_QUEUE_CAPACITY);
+        let (stop, stop_rx) = watch::channel(false);
+        let task = PollingTask {
+            transport,
+            sender,
+            connected: Arc::new(AtomicBool::new(false)),
+            ambiguous: Arc::new(Mutex::new(Ambiguous::new())),
+            stop: stop_rx,
+            interval: Duration::from_millis(1),
+            max_results: 2,
+            cursor_path,
+            cursor,
+        };
+        (task, stop, receiver)
+    }
+
+    async fn wait_for_calls(transport: &PollingTransport, count: usize) {
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while transport.tokens().len() < count {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| {
+            panic!(
+                "timed out waiting for {count} polls; saw {:?}",
+                transport.tokens()
+            )
+        });
+    }
+
+    fn page(next_token: Option<&str>) -> crate::model::DmEventPage {
+        crate::model::DmEventPage {
+            data: Vec::new(),
+            meta: crate::model::DmMeta {
+                next_token: next_token.map(str::to_owned),
+                ..Default::default()
+            },
+        }
+    }
+
     fn event(id: &str, text: &str) -> DmEvent {
         DmEvent {
             id: id.into(),
@@ -728,7 +899,7 @@ mod tests {
     }
 
     fn channel(transport: Arc<dyn XTransport>) -> Arc<XChannel> {
-        let config = XConfig::new("token");
+        let config = XConfig::new("token").with_user_id("99");
         XChannel::new(config, transport).unwrap()
     }
 
@@ -937,6 +1108,191 @@ mod tests {
         assert!(channel.enqueue_event(event("evt-2", "another")));
         let next = channel.next_event().await.unwrap();
         assert_eq!(next.envelope.message_id, "evt-2");
+    }
+
+    #[tokio::test]
+    async fn polling_alternates_newest_and_backlog_without_starving_new_dms() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("x-poll-cursor.json");
+        let mut overflow = page(Some("OVERFLOW"));
+        overflow.data = vec![event("evt-1", "one"), event("evt-2", "two")];
+        let transport = PollingTransport::new(vec![
+            Ok((page(Some("OLDER-1")), RateLimitSnapshot::default())),
+            Ok((page(Some("OLDER-2")), RateLimitSnapshot::default())),
+            Ok((page(Some("IGNORED")), RateLimitSnapshot::default())),
+            Ok((page(None), RateLimitSnapshot::default())),
+            Ok((page(Some("HISTORY")), RateLimitSnapshot::default())),
+            Ok((overflow, RateLimitSnapshot::default())),
+            Ok((page(None), RateLimitSnapshot::default())),
+        ]);
+        let (task, stop, receiver) = polling_task(
+            transport.clone(),
+            Some(path.clone()),
+            PollCursor::new("99".into()),
+        );
+        let handle = tokio::spawn(run_polling(task));
+        wait_for_calls(&transport, 7).await;
+        let _ = stop.send(true);
+        tokio::time::timeout(Duration::from_secs(2), handle)
+            .await
+            .unwrap()
+            .unwrap();
+        drop(receiver);
+
+        assert_eq!(
+            transport.tokens(),
+            vec![
+                None,
+                Some("OLDER-1".into()),
+                None,
+                Some("OLDER-2".into()),
+                None,
+                None,
+                Some("OVERFLOW".into()),
+            ]
+        );
+        let cursor = PollCursor::load(&path, "99").unwrap();
+        // The overflow events are still in the volatile queue, so the durable
+        // checkpoint remains at the older newest-page position rather than
+        // advancing to the backlog request that produced those events.
+        assert_eq!(cursor.next_poll(), PollKind::Newest);
+        assert_eq!(cursor.request_token().unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn unconsumed_events_keep_the_previous_durable_checkpoint() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("x-poll-cursor.json");
+        let mut backlog = page(Some("OLDER"));
+        backlog.data = vec![event("evt-1", "one")];
+        let transport = PollingTransport::new(vec![
+            Ok((page(Some("BACKLOG")), RateLimitSnapshot::default())),
+            Ok((backlog, RateLimitSnapshot::default())),
+        ]);
+        let (task, stop, receiver) = polling_task(
+            transport.clone(),
+            Some(path.clone()),
+            PollCursor::new("99".into()),
+        );
+        let handle = tokio::spawn(run_polling(task));
+        wait_for_calls(&transport, 2).await;
+        let _ = stop.send(true);
+        tokio::time::timeout(Duration::from_secs(2), handle)
+            .await
+            .unwrap()
+            .unwrap();
+        drop(receiver);
+
+        let cursor = PollCursor::load(&path, "99").unwrap();
+        assert_eq!(cursor.next_poll(), PollKind::Newest);
+        assert_eq!(cursor.request_token().unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn transient_backlog_failure_retries_the_same_cursor() {
+        let transport = PollingTransport::new(vec![
+            Err(XApiError::NotSent {
+                detail: "connection failed before the request".into(),
+            }),
+            Ok((page(Some("OLDER-2")), RateLimitSnapshot::default())),
+            Ok((page(Some("IGNORED")), RateLimitSnapshot::default())),
+            Ok((page(None), RateLimitSnapshot::default())),
+        ]);
+        let mut cursor = PollCursor::new("99".into());
+        cursor.after_newest(Some("BACKLOG".into()), true).unwrap();
+        let (task, stop, receiver) = polling_task(transport.clone(), None, cursor);
+        let handle = tokio::spawn(run_polling(task));
+        wait_for_calls(&transport, 4).await;
+        let _ = stop.send(true);
+        tokio::time::timeout(Duration::from_secs(2), handle)
+            .await
+            .unwrap()
+            .unwrap();
+        drop(receiver);
+
+        assert_eq!(
+            transport.tokens(),
+            vec![
+                Some("BACKLOG".into()),
+                Some("BACKLOG".into()),
+                None,
+                Some("OLDER-2".into()),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn restart_resumes_the_persisted_backlog_lane() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("x-poll-cursor.json");
+        let first = PollingTransport::new(vec![
+            Ok((page(Some("RESTART-TOKEN")), RateLimitSnapshot::default())),
+            Ok((page(None), RateLimitSnapshot::default())),
+        ]);
+        let (task, stop, receiver) = polling_task(
+            first.clone(),
+            Some(path.clone()),
+            PollCursor::new("99".into()),
+        );
+        let handle = tokio::spawn(run_polling(task));
+        wait_for_calls(&first, 2).await;
+        let _ = stop.send(true);
+        tokio::time::timeout(Duration::from_secs(2), handle)
+            .await
+            .unwrap()
+            .unwrap();
+        drop(receiver);
+
+        let cursor = PollCursor::load(&path, "99").unwrap();
+        assert_eq!(cursor.next_poll(), PollKind::Backlog);
+        let second = PollingTransport::new(vec![Ok((page(None), RateLimitSnapshot::default()))]);
+        let (task, stop, receiver) = polling_task(second.clone(), Some(path), cursor);
+        let handle = tokio::spawn(run_polling(task));
+        wait_for_calls(&second, 1).await;
+        let _ = stop.send(true);
+        tokio::time::timeout(Duration::from_secs(2), handle)
+            .await
+            .unwrap()
+            .unwrap();
+        drop(receiver);
+        assert_eq!(second.tokens(), vec![Some("RESTART-TOKEN".into())]);
+    }
+
+    #[tokio::test]
+    async fn cursor_save_failure_stops_instead_of_advancing() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("missing").join("x-poll-cursor.json");
+        let transport = PollingTransport::new(vec![
+            Ok((page(Some("OLDER")), RateLimitSnapshot::default())),
+            Ok((page(None), RateLimitSnapshot::default())),
+        ]);
+        let (task, _stop, _receiver) =
+            polling_task(transport.clone(), Some(path), PollCursor::new("99".into()));
+        tokio::time::timeout(Duration::from_secs(2), run_polling(task))
+            .await
+            .expect("polling stops when the cursor cannot be saved");
+        assert_eq!(transport.tokens(), vec![None]);
+    }
+
+    #[tokio::test]
+    async fn rejected_backlog_stops_without_resetting_to_newest() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("x-poll-cursor.json");
+        let mut cursor = PollCursor::new("99".into());
+        cursor.after_newest(Some("BACKLOG".into()), true).unwrap();
+        cursor.save(&path).unwrap();
+        let transport = PollingTransport::new(vec![Err(XApiError::Rejected {
+            status: 400,
+            problem: Some("invalid-pagination-token".into()),
+        })]);
+        let (task, _stop, _receiver) = polling_task(transport.clone(), Some(path.clone()), cursor);
+        tokio::time::timeout(Duration::from_secs(2), run_polling(task))
+            .await
+            .expect("polling stops on explicit backlog rejection");
+        assert_eq!(transport.tokens(), vec![Some("BACKLOG".into())]);
+        let cursor = PollCursor::load(&path, "99").unwrap();
+        assert_eq!(cursor.next_poll(), PollKind::Backlog);
+        assert_eq!(cursor.request_token().unwrap(), Some("BACKLOG"));
     }
 
     #[tokio::test]

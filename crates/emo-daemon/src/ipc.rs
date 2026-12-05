@@ -100,6 +100,11 @@ pub enum ResponseBody {
     Sent {
         sent: SentRef,
     },
+    /// The send completed, but metadata-only task-fact recording failed. The
+    /// one-time approval is consumed, so clients must not retry automatically.
+    SentButRecordingFailed {
+        sent: SentRef,
+    },
     Prepared {
         preview: SendPreview,
     },

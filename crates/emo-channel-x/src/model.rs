@@ -216,7 +216,7 @@ pub fn hash_text(text: &str) -> String {
 ///
 /// Only `MessageCreate` events carry a body. Participant join/leave events
 /// are conversation metadata, not messages, so they are dropped.
-pub fn into_inbound(event: DmEvent, authenticated_user_id: Option<&str>) -> Option<InboundMessage> {
+pub fn into_inbound(event: DmEvent, authenticated_user_id: &str) -> Option<InboundMessage> {
     if event.event_type.as_deref() != Some(EVENT_TYPE_MESSAGE_CREATE) {
         return None;
     }
@@ -228,10 +228,7 @@ pub fn into_inbound(event: DmEvent, authenticated_user_id: Option<&str>) -> Opti
     if sender.is_empty() {
         return None;
     }
-    // The authenticated user's own events are not inbound messages.
-    if let Some(own) = authenticated_user_id
-        && own == sender
-    {
+    if authenticated_user_id == sender {
         return None;
     }
     let text = event.text.unwrap_or_default();
@@ -374,7 +371,7 @@ mod tests {
             text: None,
             attachments: vec![],
         };
-        assert!(into_inbound(join, None).is_none());
+        assert!(into_inbound(join, "99").is_none());
 
         let message = DmEvent {
             id: "3".into(),
@@ -386,7 +383,7 @@ mod tests {
             text: Some("hello".into()),
             attachments: vec![],
         };
-        let inbound = into_inbound(message, None).unwrap();
+        let inbound = into_inbound(message, "99").unwrap();
         assert_eq!(inbound.envelope.source, "x");
         assert_eq!(inbound.envelope.conversation_id, "123456789012345");
         assert_eq!(inbound.envelope.message_id, "3");
@@ -407,7 +404,7 @@ mod tests {
             text: Some("mine".into()),
             attachments: vec![],
         };
-        assert!(into_inbound(event, Some("4")).is_none());
+        assert!(into_inbound(event, "4").is_none());
     }
 
     #[test]

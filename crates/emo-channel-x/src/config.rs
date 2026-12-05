@@ -175,6 +175,11 @@ impl XConfig {
         self
     }
 
+    pub fn with_user_id(mut self, user_id: impl Into<String>) -> Self {
+        self.user_id = Some(user_id.into());
+        self
+    }
+
     pub fn with_redirect_uri(mut self, redirect_uri: impl Into<String>) -> Self {
         self.redirect_uri = Some(redirect_uri.into());
         self
@@ -196,6 +201,18 @@ impl XConfig {
     }
 
     pub fn validate(&self) -> Result<(), EmoError> {
+        if let Some(user_id) = self.user_id.as_deref()
+            && !crate::model::is_numeric_id(user_id)
+        {
+            return Err(EmoError::InvalidInput(format!(
+                "{ENV_USER_ID} must be a numeric X user id"
+            )));
+        }
+        if !self.access_token.is_empty() && self.user_id.is_none() {
+            return Err(EmoError::InvalidInput(format!(
+                "{ENV_USER_ID} is required when {ENV_ACCESS_TOKEN} is configured"
+            )));
+        }
         if self.max_results == 0 || self.max_results > MAX_RESULTS_LIMIT {
             return Err(EmoError::InvalidInput(format!(
                 "X max_results must be between 1 and {MAX_RESULTS_LIMIT}"
@@ -345,23 +362,41 @@ mod tests {
 
     #[test]
     fn api_base_must_be_https_and_credential_free() {
-        let config = XConfig::new("token");
+        let config = XConfig::new("token").with_user_id("42");
         assert!(config.validate().is_ok());
+        assert!(XConfig::new("token").validate().is_err());
+        assert!(
+            XConfig::new("token")
+                .with_user_id("abc")
+                .validate()
+                .is_err()
+        );
+        assert!(XConfig::new("").validate().is_ok());
 
-        let config = XConfig::new("token").with_api_base("http://api.x.com");
+        let config = XConfig::new("token")
+            .with_user_id("42")
+            .with_api_base("http://api.x.com");
         assert!(config.validate().is_err());
 
-        let config = XConfig::new("token").with_api_base("https://user:pw@api.x.com");
+        let config = XConfig::new("token")
+            .with_user_id("42")
+            .with_api_base("https://user:pw@api.x.com");
         assert!(config.validate().is_err());
 
-        let config = XConfig::new("token").with_api_base("https://api.x.com?token=secret");
+        let config = XConfig::new("token")
+            .with_user_id("42")
+            .with_api_base("https://api.x.com?token=secret");
         assert!(config.validate().is_err());
 
-        let config = XConfig::new("token").with_api_base("https://api.x.com#token=secret");
+        let config = XConfig::new("token")
+            .with_user_id("42")
+            .with_api_base("https://api.x.com#token=secret");
         assert!(config.validate().is_err());
 
         // The loopback base is only reachable from the crate's own tests.
-        let config = XConfig::new("token").with_api_base("http://127.0.0.1:8080");
+        let config = XConfig::new("token")
+            .with_user_id("42")
+            .with_api_base("http://127.0.0.1:8080");
         assert!(config.validate().is_ok());
     }
 

@@ -163,7 +163,9 @@ async fn serve(
 }
 
 fn transport(base: &str) -> HttpTransport {
-    let config = XConfig::new("test-token").with_api_base(base);
+    let config = XConfig::new("test-token")
+        .with_user_id("99")
+        .with_api_base(base);
     HttpTransport::new(config).unwrap()
 }
 
@@ -193,11 +195,15 @@ async fn the_read_route_matches_the_documented_endpoint() {
     );
     let query = &requests[0].query;
     assert!(query.contains(&("max_results".into(), "25".into())));
-    assert!(
-        query
-            .iter()
-            .any(|(name, value)| name == "dm_event.fields" && value.contains("id"))
-    );
+    let fields = query
+        .iter()
+        .find(|(name, _)| name == "dm_event.fields")
+        .map(|(_, value)| value.as_str())
+        .unwrap();
+    assert!(fields.split(',').any(|field| field == "sender_id"));
+    assert!(fields.split(',').any(|field| field == "participant_ids"));
+    assert!(fields.split(',').any(|field| field == "dm_conversation_id"));
+    assert!(fields.split(',').any(|field| field == "event_type"));
 }
 
 #[tokio::test]
@@ -398,7 +404,9 @@ async fn a_rejected_send_reports_the_problem_kind_without_the_content() {
 #[tokio::test]
 async fn the_channel_never_sends_without_a_confirmation() {
     let server = MockServer::start(vec![]).await;
-    let config = XConfig::new("test-token").with_api_base(&server.base);
+    let config = XConfig::new("test-token")
+        .with_user_id("99")
+        .with_api_base(&server.base);
     let channel = XChannel::new(config, Arc::new(transport(&server.base))).unwrap();
 
     let error = channel
@@ -423,7 +431,9 @@ async fn a_confirmed_send_reaches_the_documented_endpoint() {
         .to_string(),
     }])
     .await;
-    let config = XConfig::new("test-token").with_api_base(&server.base);
+    let config = XConfig::new("test-token")
+        .with_user_id("99")
+        .with_api_base(&server.base);
     let channel = XChannel::new(config, Arc::new(transport(&server.base))).unwrap();
 
     let text = SecretBytes::from_text("hello");
@@ -472,6 +482,36 @@ async fn an_inbound_event_becomes_a_message_without_leaking_the_body() {
     assert_eq!(page.data.len(), 1);
     assert_eq!(page.data[0].id, "1900000000000000004");
     assert_eq!(page.data[0].text.as_deref(), Some("hello there"));
+}
+
+#[tokio::test]
+async fn default_fields_without_identity_are_rejected_instead_of_dropped() {
+    // X can omit fields that were not explicitly requested. A MessageCreate
+    // without routing and own-event-filtering identities is not safe to turn
+    // into an emo message, and must not disappear as an empty inbound page.
+    let server = MockServer::start(vec![Scripted {
+        status: 200,
+        headers: vec![],
+        body: json!({
+            "data": [{
+                "id": "1900000000000000005",
+                "created_at": "2026-12-06T01:02:03Z",
+                "dm_conversation_id": "123456789012345",
+                "event_type": EVENT_TYPE_MESSAGE_CREATE,
+                "text": "identity fields absent"
+            }],
+            "meta": { "result_count": 1 }
+        })
+        .to_string(),
+    }])
+    .await;
+    let transport = transport(&server.base);
+
+    let error = transport
+        .fetch_events(&EventQuery::AllConversations, None, 10)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, crate::transport::XApiError::Malformed));
 }
 
 #[tokio::test]

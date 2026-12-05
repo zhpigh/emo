@@ -17,7 +17,7 @@ use serde_json::json;
 use url::Url;
 
 use crate::config::XConfig;
-use crate::model::{DmEventPage, DmSendEnvelope, SendTarget};
+use crate::model::{DmEventPage, DmSendEnvelope, EVENT_TYPE_MESSAGE_CREATE, SendTarget};
 
 /// Hard cap on a single API response body. DM pages are small; anything
 /// larger is a sign of something other than the documented endpoint.
@@ -351,7 +351,7 @@ impl XTransport for HttpTransport {
             ("max_results", max_results.to_string()),
             (
                 "dm_event.fields",
-                "attachments,created_at,dm_conversation_id,entities,event_type,id,text".into(),
+                "attachments,created_at,dm_conversation_id,entities,event_type,id,participant_ids,sender_id,text".into(),
             ),
             ("expansions", "participant_ids,sender_id".into()),
         ];
@@ -385,6 +385,7 @@ impl XTransport for HttpTransport {
             });
         }
         let page: DmEventPage = serde_json::from_value(value).map_err(|_| XApiError::Malformed)?;
+        validate_dm_page(&page)?;
         Ok((page, snapshot))
     }
 
@@ -455,6 +456,27 @@ impl XTransport for HttpTransport {
             dm_event_id: data.dm_event_id,
         })
     }
+}
+
+/// Refuse to silently drop inbound messages when X omits identity fields.
+///
+/// In particular, relying only on `expansions` is not enough: depending on
+/// endpoint defaults, a response can lack the sender and participants needed
+/// to route and de-duplicate an event.
+fn validate_dm_page(page: &DmEventPage) -> Result<(), XApiError> {
+    for event in &page.data {
+        if event.event_type.as_deref() == Some(EVENT_TYPE_MESSAGE_CREATE)
+            && (event.sender_id.as_deref().is_none_or(str::is_empty)
+                || event
+                    .dm_conversation_id
+                    .as_deref()
+                    .is_none_or(str::is_empty)
+                || event.participant_ids.is_empty())
+        {
+            return Err(XApiError::Malformed);
+        }
+    }
+    Ok(())
 }
 
 /// Fallback wait when a 429 arrives without a `retry-after` header.

@@ -154,6 +154,15 @@ struct DispatchOutcome {
     subscription: Option<(u64, Option<String>, mpsc::UnboundedReceiver<MessageView>)>,
 }
 
+#[derive(Debug)]
+enum ConfirmedSendOutcome {
+    Recorded(SentRef),
+    /// The channel accepted the send, but the metadata-only task fact could not
+    /// be stored. Approval is already consumed, so reporting this as a failed
+    /// send would invite a duplicate retry.
+    SentButRecordingFailed(SentRef),
+}
+
 pub async fn start(
     paths: EmoPaths,
     config: ServerConfig,
@@ -773,7 +782,12 @@ async fn dispatch(shared: &Shared, request: Request) -> DispatchOutcome {
         )
         .await
         {
-            Ok(sent) => Response::new(request.id, ResponseBody::Sent { sent }),
+            Ok(ConfirmedSendOutcome::Recorded(sent)) => {
+                Response::new(request.id, ResponseBody::Sent { sent })
+            }
+            Ok(ConfirmedSendOutcome::SentButRecordingFailed(sent)) => {
+                Response::new(request.id, ResponseBody::SentButRecordingFailed { sent })
+            }
             Err(error) => {
                 let code = match &error {
                     EmoError::InvalidSendConfirmation => "invalid_send_confirmation".to_owned(),
@@ -877,7 +891,7 @@ async fn send_message_confirmed(
     body_base64: &str,
     approval_id: &str,
     confirmation_code: &str,
-) -> EmoResult<SentRef> {
+) -> EmoResult<ConfirmedSendOutcome> {
     let bytes = BASE64
         .decode(body_base64)
         .map_err(|_| EmoError::InvalidInput("body_base64 is invalid".into()))?;
@@ -910,20 +924,33 @@ async fn send_message_confirmed(
     let sent = approval
         .send_text_confirmed(conversation_id, &body, approval_id, confirmation_code)
         .await?;
-    shared
+    let recording = shared
         .store
         .lock()
         .await
-        .record_outbound(&sent, TaskStatus::Sent)
-        .map_err(|_| EmoError::Channel("task fact storage failed".into()))?;
-    tracing::info!(
-        channel = %sent.channel,
-        conversation_id = %sent.conversation_id,
-        message_id = %sent.message_id,
-        size = sent.size,
-        "sent outbound message after explicit confirmation"
-    );
-    Ok(sent)
+        .record_outbound(&sent, TaskStatus::Sent);
+    match recording {
+        Ok(_) => {
+            tracing::info!(
+                channel = %sent.channel,
+                conversation_id = %sent.conversation_id,
+                message_id = %sent.message_id,
+                size = sent.size,
+                "sent outbound message after explicit confirmation"
+            );
+            Ok(ConfirmedSendOutcome::Recorded(sent))
+        }
+        Err(_) => {
+            tracing::warn!(
+                channel = %sent.channel,
+                conversation_id = %sent.conversation_id,
+                message_id = %sent.message_id,
+                size = sent.size,
+                "message sent after explicit confirmation, but task fact recording failed; do not retry"
+            );
+            Ok(ConfirmedSendOutcome::SentButRecordingFailed(sent))
+        }
+    }
 }
 
 fn desktop_channel(shared: &Shared, connector: &str) -> Option<Arc<dyn Channel>> {
@@ -1212,5 +1239,172 @@ mod tests {
         replacement.shutdown().await.unwrap();
         assert!(!paths.socket().exists());
         assert!(!paths.webhook_socket().exists());
+    }
+
+    struct FakeApprovalChannel;
+
+    #[async_trait::async_trait]
+    impl emo_core::EventSource for FakeApprovalChannel {
+        fn id(&self) -> &str {
+            "x"
+        }
+
+        async fn next_event(&self) -> Option<InboundMessage> {
+            None
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl emo_core::ChannelSender for FakeApprovalChannel {
+        async fn send_text(
+            &self,
+            _conversation_id: &str,
+            _text: &SecretBytes,
+            _reply_to: Option<&str>,
+        ) -> EmoResult<SentRef> {
+            Err(EmoError::SendConfirmationRequired)
+        }
+
+        async fn send_file(
+            &self,
+            _conversation_id: &str,
+            _file_name: &str,
+            _bytes: &SecretBytes,
+            _reply_to: Option<&str>,
+        ) -> EmoResult<SentRef> {
+            Err(EmoError::InvalidInput("files are unsupported".into()))
+        }
+
+        async fn download_file(
+            &self,
+            _attachment: &emo_core::AttachmentRef,
+            _destination: &std::path::Path,
+        ) -> EmoResult<u64> {
+            Err(EmoError::InvalidInput("downloads are unsupported".into()))
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl emo_core::Channel for FakeApprovalChannel {
+        fn info(&self) -> emo_core::ChannelInfo {
+            emo_core::ChannelInfo {
+                id: "x".into(),
+                display_name: "X".into(),
+                connected: true,
+                can_send_text: true,
+                can_send_file: false,
+                can_download: false,
+                readiness: Some(emo_core::ChannelReadiness::ImplementedButUnverified),
+            }
+        }
+
+        fn send_approval(&self) -> Option<&dyn emo_core::SendApprovalChannel> {
+            Some(self)
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl emo_core::SendApprovalChannel for FakeApprovalChannel {
+        async fn prepare_send(
+            &self,
+            conversation_id: &str,
+            text: &SecretBytes,
+        ) -> EmoResult<emo_core::SendPreview> {
+            Ok(emo_core::SendPreview {
+                channel: "x".into(),
+                conversation_id: conversation_id.into(),
+                target_display: conversation_id.into(),
+                body_size: text.len(),
+                body_hash: text.hash(),
+                approval_id: "synthetic-approval".into(),
+                confirmation_code: "synthetic-code".into(),
+                expires_unix_ms: now_unix_ms() + 120_000,
+            })
+        }
+
+        async fn send_text_confirmed(
+            &self,
+            conversation_id: &str,
+            text: &SecretBytes,
+            _approval_id: &str,
+            _confirmation_code: &str,
+        ) -> EmoResult<SentRef> {
+            Ok(SentRef {
+                channel: "x".into(),
+                conversation_id: conversation_id.into(),
+                message_id: "synthetic-send".into(),
+                timestamp: now_unix_ms(),
+                size: text.len(),
+            })
+        }
+    }
+
+    fn shared_for_test(store: FactStore, channel: Arc<dyn Channel>) -> Arc<Shared> {
+        let (shutdown_tx, _shutdown_rx) = watch::channel(false);
+        Arc::new(Shared {
+            token: Zeroizing::new("synthetic-token".into()),
+            ring: Mutex::new(BoundedRing::new(RingConfig::default())),
+            subscribers: Mutex::new(Vec::new()),
+            channels: RwLock::new(HashMap::from([("x".to_owned(), channel)])),
+            webhooks: WebhookRegistry::default(),
+            webhook_listener_ready: AtomicBool::new(false),
+            policy: Policy::default(),
+            budget: Mutex::new(BudgetTracker::default()),
+            store: Arc::new(tokio::sync::Mutex::new(store)),
+            started_unix_ms: 0,
+            shutdown: Mutex::new(Some(shutdown_tx)),
+        })
+    }
+
+    #[tokio::test]
+    async fn confirmed_send_reports_recording_failure_without_claiming_send_failed() {
+        let temp = tempfile::tempdir().unwrap();
+        let database = temp.path().join("facts.sqlite3");
+        FactStore::open(&database).unwrap();
+        let store = FactStore::open_read_only(&database).unwrap();
+        let shared = shared_for_test(store, Arc::new(FakeApprovalChannel));
+        let body = BASE64.encode(b"synthetic body");
+
+        let outcome = send_message_confirmed(
+            &shared,
+            "x",
+            "user:42",
+            &body,
+            "synthetic-approval",
+            "synthetic-code",
+        )
+        .await
+        .expect("a completed send must not become a send failure when recording fails");
+
+        match outcome {
+            ConfirmedSendOutcome::SentButRecordingFailed(sent) => {
+                assert_eq!(sent.channel, "x");
+                assert_eq!(sent.conversation_id, "user:42");
+                assert_eq!(sent.message_id, "synthetic-send");
+            }
+            other => panic!("unexpected confirmed send outcome: {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn confirmed_send_records_metadata_when_the_store_is_writable() {
+        let shared = shared_for_test(
+            FactStore::open_in_memory().unwrap(),
+            Arc::new(FakeApprovalChannel),
+        );
+        let body = BASE64.encode(b"synthetic body");
+
+        let outcome = send_message_confirmed(
+            &shared,
+            "x",
+            "user:42",
+            &body,
+            "synthetic-approval",
+            "synthetic-code",
+        )
+        .await
+        .unwrap();
+
+        assert!(matches!(outcome, ConfirmedSendOutcome::Recorded(_)));
     }
 }

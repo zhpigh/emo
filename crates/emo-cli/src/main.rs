@@ -304,10 +304,18 @@ async fn run() -> anyhow::Result<ExitCode> {
                         confirmation_code,
                     })
                     .await?;
-                let ResponseBody::Sent { sent } = response else {
-                    anyhow::bail!("unexpected confirmed send response");
-                };
-                println!("{}", serde_json::to_string_pretty(&sent)?);
+                match response {
+                    ResponseBody::Sent { sent } => {
+                        println!("{}", serde_json::to_string_pretty(&sent)?);
+                    }
+                    ResponseBody::SentButRecordingFailed { sent } => {
+                        println!("{}", serde_json::to_string_pretty(&sent)?);
+                        eprintln!(
+                            "SENT, but task-fact recording failed; do not retry this approved send."
+                        );
+                    }
+                    _ => anyhow::bail!("unexpected confirmed send response"),
+                }
                 return Ok(ExitCode::SUCCESS);
             }
             match client

@@ -316,6 +316,9 @@ async fn call_tool(client: &IpcClient, params: &Value) -> Result<String, String>
         }
         ResponseBody::Messages { messages } => json!({ "messages": messages }),
         ResponseBody::Sent { sent } => json!({ "sent": sent }),
+        ResponseBody::SentButRecordingFailed { sent } => {
+            json!({ "sent": sent, "sent_but_recording_failed": true })
+        }
         ResponseBody::DesktopStatus { status } => json!({ "status": status }),
         ResponseBody::DesktopConversations {
             status,

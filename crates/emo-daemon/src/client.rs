@@ -132,6 +132,7 @@ fn response_kind(body: &ResponseBody) -> &'static str {
         ResponseBody::Conversations { .. } => "conversations",
         ResponseBody::Messages { .. } => "messages",
         ResponseBody::Sent { .. } => "sent",
+        ResponseBody::SentButRecordingFailed { .. } => "sent_but_recording_failed",
         ResponseBody::Prepared { .. } => "prepared",
         ResponseBody::Subscribed => "subscribed",
         ResponseBody::Event { .. } => "event",

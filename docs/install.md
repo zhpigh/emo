@@ -157,7 +157,7 @@ Enterprise WeChat channel. It owns no channel connection; see
 emo doctor --offline --json
 emo doctor
 emo recv --conversation <conversation-id>
-emo send --channel <feishu|dingtalk|qq|discord|wechat|wecom|slack|telegram|googlechat> --to <conversation-id> --text <text>
+emo send --channel <feishu|dingtalk|qq|discord|wechat|wecom|slack|telegram|googlechat|x> --to <conversation-id> --text <text>
 emo desktop-status
 emo desktop-conversations
 emo desktop-conversation --target <desktop-target-id>
@@ -204,10 +204,10 @@ Set these in the environment that starts `emo-daemon`, never in the repository:
   `EMO_GOOGLE_CHAT_SPACES` to a comma-separated list of `spaces/{space_id}`
   resources and `EMO_GOOGLE_CHAT_POLL_INTERVAL_MS` (1000–60000, default 5000).
   Text targets use `spaces/{space_id}`; file send/download are unsupported.
-- X: `EMO_X_ACCESS_TOKEN`, optional `EMO_X_CLIENT_ID`, `EMO_X_REDIRECT_URI`,
-  `EMO_X_USER_ID`, and the owner-attested `EMO_X_READINESS` marker. X sends
-  require the two-step CLI confirmation flow; see
-  [X Direct Messages](subsystems/emo-channel-x.md).
+- X: `EMO_X_ACCESS_TOKEN` and numeric `EMO_X_USER_ID` are required together;
+  `EMO_X_CLIENT_ID`, `EMO_X_REDIRECT_URI`, and the owner-attested
+  `EMO_X_READINESS` marker are optional. X sends require the two-step CLI
+  confirmation flow; see [X Direct Messages](subsystems/emo-channel-x.md).
 
 Platform-side app creation, event subscription, permissions, and bot
 invitations are manual administrator work and cannot be automated by emo:
@@ -222,6 +222,7 @@ invitations are manual administrator work and cannot be automated by emo:
 - [Telegram owner checklist](subsystems/emo-channel-telegram.md#owner-supplied-requirements)
 - [Xiaohongshu owner checklist](subsystems/emo-channel-xiaohongshu.md#official-facts-and-missing-facts)
 - [Google Chat owner checklist](subsystems/emo-channel-googlechat.md#owner-supplied-requirements)
+- [X owner checklist](subsystems/emo-channel-x.md#readiness-and-live-acceptance)
 
 After adding credentials, restart the daemon so it reads them:
 

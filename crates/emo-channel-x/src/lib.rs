@@ -13,6 +13,8 @@
 //!   confirmation.
 //! - Bounded in-memory dedupe, rate-limit handling, and metadata-only
 //!   reconciliation of an ambiguous send.
+//! - A bounded, content-free polling cursor that alternates newest and backlog
+//!   pages and retains its durable checkpoint while events remain queued.
 //!
 //! What is deliberately disabled:
 //!
@@ -31,10 +33,12 @@
 
 pub mod channel;
 pub mod config;
+mod cursor;
 pub mod model;
 pub mod oauth;
 pub mod transport;
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use emo_core::{Channel, EmoError};
@@ -49,12 +53,16 @@ pub use transport::{EventQuery, HttpTransport, XTransport};
 /// This function performs no network I/O. The daemon starts the bounded
 /// polling loop through [`Channel::connect`] only after it owns the
 /// exclusive per-home lock.
-pub fn from_env() -> Result<Option<Arc<dyn Channel>>, EmoError> {
+pub fn from_env(cursor_path: PathBuf) -> Result<Option<Arc<dyn Channel>>, EmoError> {
     let Some(config) = XConfig::from_env()? else {
         return Ok(None);
     };
     let transport = Arc::new(HttpTransport::new(config.clone())?);
-    Ok(Some(XChannel::new(config, transport)?))
+    Ok(Some(XChannel::new_with_cursor_path(
+        config,
+        transport,
+        Some(cursor_path),
+    )?))
 }
 
 #[cfg(test)]
