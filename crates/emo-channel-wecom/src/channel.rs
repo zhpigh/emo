@@ -65,8 +65,13 @@ impl SeenIds {
 /// In-memory message id -> callback req_id map used for passive replies. It
 /// holds identifiers only and is bounded; entries older than the documented
 /// reply window are ignored and eventually evicted.
+///
+/// Each entry also records the conversation the callback came from. A passive
+/// reply is delivered to that conversation, not to the `conversation_id` the
+/// caller supplied, so a mismatched lookup must fall back to a proactive send;
+/// otherwise `reply_to` would bypass the daemon's destination allowlist.
 struct ReplyTargets {
-    targets: HashMap<String, (String, Instant)>,
+    targets: HashMap<String, (String, String, Instant)>,
     order: VecDeque<String>,
 }
 
@@ -78,10 +83,17 @@ impl ReplyTargets {
         }
     }
 
-    fn insert(&mut self, message_id: &str, req_id: &str) {
+    fn insert(&mut self, message_id: &str, req_id: &str, conversation_id: &str) {
         if self
             .targets
-            .insert(message_id.to_owned(), (req_id.to_owned(), Instant::now()))
+            .insert(
+                message_id.to_owned(),
+                (
+                    req_id.to_owned(),
+                    conversation_id.to_owned(),
+                    Instant::now(),
+                ),
+            )
             .is_none()
         {
             self.order.push_back(message_id.to_owned());
@@ -93,9 +105,9 @@ impl ReplyTargets {
         }
     }
 
-    fn get(&self, message_id: &str) -> Option<String> {
-        let (req_id, recorded) = self.targets.get(message_id)?;
-        if recorded.elapsed() > REPLY_WINDOW {
+    fn get(&self, message_id: &str, conversation_id: &str) -> Option<String> {
+        let (req_id, recorded_conversation, recorded_at) = self.targets.get(message_id)?;
+        if recorded_conversation != conversation_id || recorded_at.elapsed() > REPLY_WINDOW {
             return None;
         }
         Some(req_id.clone())
@@ -244,8 +256,11 @@ impl WecomChannel {
     }
 
     #[doc(hidden)]
-    pub fn reply_target(&self, message_id: &str) -> Option<String> {
-        self.replies.lock().unwrap().get(message_id)
+    pub fn reply_target(&self, message_id: &str, conversation_id: &str) -> Option<String> {
+        self.replies
+            .lock()
+            .unwrap()
+            .get(message_id, conversation_id)
     }
 }
 
@@ -275,10 +290,11 @@ impl EventSource for WecomChannel {
                 continue;
             }
             if !event.req_id.is_empty() {
-                self.replies
-                    .lock()
-                    .unwrap()
-                    .insert(&message.envelope.message_id, &event.req_id);
+                self.replies.lock().unwrap().insert(
+                    &message.envelope.message_id,
+                    &event.req_id,
+                    &message.envelope.conversation_id,
+                );
             }
             return Some(message);
         }
@@ -312,11 +328,20 @@ impl ChannelSender for WecomChannel {
                 "WeCom markdown is limited to {MAX_MARKDOWN_BYTES} bytes"
             )));
         }
-        let target =
-            match reply_to.and_then(|message_id| self.replies.lock().unwrap().get(message_id)) {
-                Some(req_id) => SendTarget::Reply { req_id },
-                None => SendTarget::Proactive(destination),
-            };
+        // A passive reply is delivered to the conversation the callback came
+        // from, so only use it when the caller asked for that same
+        // conversation. Otherwise `reply_to` would bypass the daemon's
+        // destination allowlist and the returned `SentRef`.
+        let conversation_key = destination.conversation_id();
+        let target = match reply_to.and_then(|message_id| {
+            self.replies
+                .lock()
+                .unwrap()
+                .get(message_id, &conversation_key)
+        }) {
+            Some(req_id) => SendTarget::Reply { req_id },
+            None => SendTarget::Proactive(destination),
+        };
         let message_id = self.transport.send_text(target, text).await?;
         Ok(SentRef {
             channel: self.id().into(),

@@ -11,6 +11,17 @@ pub enum Destination {
     Group(String),
 }
 
+impl Destination {
+    /// Canonical conversation id, matching the form produced for inbound
+    /// callbacks.
+    pub fn conversation_id(&self) -> String {
+        match self {
+            Destination::User(id) => format!("user:{id}"),
+            Destination::Group(id) => format!("group:{id}"),
+        }
+    }
+}
+
 /// WeCom identifies a conversation by the user id or group chat id, and the
 /// two use different `chat_type` values. Require an explicit prefix so a raw
 /// id can never be routed to the wrong conversation type.
@@ -155,6 +166,14 @@ mod tests {
         assert!(parse_destination("channel:alice").is_err());
         assert!(parse_destination("user:").is_err());
         assert!(parse_destination("user:a:b").is_err());
+        assert_eq!(
+            Destination::User("alice".into()).conversation_id(),
+            "user:alice"
+        );
+        assert_eq!(
+            Destination::Group("chat-1".into()).conversation_id(),
+            "group:chat-1"
+        );
     }
 
     #[test]

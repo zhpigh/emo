@@ -189,10 +189,17 @@ async fn channel_dedupes_and_keeps_reply_target_metadata_only() {
             .is_err()
     );
     assert_eq!(
-        channel.reply_target("wecom-msg-text-1").as_deref(),
+        channel
+            .reply_target("wecom-msg-text-1", "user:user-one")
+            .as_deref(),
         Some("CB_TEXT_1")
     );
-    assert!(channel.reply_target("unknown").is_none());
+    assert!(
+        channel
+            .reply_target("wecom-msg-text-1", "user:someone-else")
+            .is_none()
+    );
+    assert!(channel.reply_target("unknown", "user:user-one").is_none());
     assert!(!format!("{:?}", channel.info()).contains("hello from WeCom"));
 }
 
@@ -240,6 +247,23 @@ async fn sends_reply_proactive_text_and_rejects_unsupported_operations() {
         );
         assert_eq!(texts[1].1, "push");
     }
+
+    // A reply target from another conversation must not be used: doing so
+    // would deliver to a conversation the caller did not address and bypass
+    // the daemon's destination allowlist.
+    let mismatched = channel
+        .send_text(
+            "user:other",
+            &SecretBytes::from_text("not a reply"),
+            Some("wecom-msg-text-1"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(mismatched.message_id, "wecom-sent");
+    assert_eq!(
+        transport.texts.lock().unwrap()[2].0,
+        SendTarget::Proactive(Destination::User("other".into()))
+    );
 
     assert!(
         channel
