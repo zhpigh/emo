@@ -62,6 +62,10 @@ impl FakeUi {
         })
     }
 
+    fn set_observation(&self, observation: UiObservation) {
+        self.state.lock().unwrap().observation = observation;
+    }
+
     fn blocked(state: DesktopConnectorState, reason: DesktopReasonCode) -> Arc<Self> {
         Arc::new(Self {
             state: Mutex::new(FakeState {
@@ -177,6 +181,55 @@ fn blocked_states_are_reported_instead_of_empty_results() {
         assert_eq!(failure.state, state);
         assert_eq!(failure.reason, reason);
     }
+}
+
+#[test]
+fn connector_states_transition_and_are_rechecked_after_unlock() {
+    let ui = FakeUi::ready("Alice", &["hello"]);
+    let target = target_id_for("Alice");
+    let channel = channel(&ui, &[&target]);
+
+    let ready = ui.state.lock().unwrap().observation.clone();
+    ui.state.lock().unwrap().observation = UiObservation::blocked(
+        DesktopConnectorState::Locked,
+        DesktopReasonCode::ScreenLocked,
+    );
+    assert_eq!(
+        DesktopConnector::status(channel.as_ref()).state,
+        DesktopConnectorState::Locked
+    );
+    assert!(DesktopConnector::read_visible_conversation(channel.as_ref()).is_err());
+
+    ui.state.lock().unwrap().observation = UiObservation::blocked(
+        DesktopConnectorState::NeedsPermission,
+        DesktopReasonCode::AccessibilityPermissionDenied,
+    );
+    assert_eq!(
+        DesktopConnector::status(channel.as_ref()).state,
+        DesktopConnectorState::NeedsPermission
+    );
+
+    ui.set_observation(ready.clone());
+    let status = DesktopConnector::status(channel.as_ref());
+    assert_eq!(status.state, DesktopConnectorState::Ready);
+    assert_eq!(status.app_version.as_deref(), Some("4.2.1"));
+    assert_eq!(
+        DesktopConnector::read_visible_conversation(channel.as_ref())
+            .unwrap()
+            .messages
+            .len(),
+        1
+    );
+
+    let mut unsupported = ready;
+    unsupported.state = DesktopConnectorState::UnsupportedVersion;
+    unsupported.reason = DesktopReasonCode::UnsupportedAppVersion;
+    unsupported.active = None;
+    ui.set_observation(unsupported);
+    assert_eq!(
+        DesktopConnector::status(channel.as_ref()).state,
+        DesktopConnectorState::UnsupportedVersion
+    );
 }
 
 #[test]

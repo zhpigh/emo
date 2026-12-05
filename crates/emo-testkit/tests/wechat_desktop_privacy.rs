@@ -18,7 +18,7 @@ struct FakeDesktopUi {
 }
 
 impl FakeDesktopUi {
-    fn ready(label: &str) -> Self {
+    fn ready_with_body(label: &str, body: &str) -> Self {
         let target_id = target_id_for(label);
         Self {
             observation: UiObservation {
@@ -32,7 +32,7 @@ impl FakeDesktopUi {
                 active: Some(VisibleConversation {
                     target_id,
                     label: label.to_owned(),
-                    messages: vec![SecretBytes::from_text("body-that-must-not-persist")],
+                    messages: vec![SecretBytes::from_text(body)],
                     draft: SecretBytes::from_text(""),
                     send_control_available: false,
                 }),
@@ -118,13 +118,20 @@ impl Channel for FakeDesktopUi {
 }
 
 fn channel(label: &str) -> Arc<WeChatDesktopChannel> {
+    channel_with_body(label, "body-that-must-not-persist")
+}
+
+fn channel_with_body(label: &str, body: &str) -> Arc<WeChatDesktopChannel> {
     let config = WeChatDesktopConfig::new(
         "/Applications/WeChat.app",
         "4.2.1",
         Vec::new(),
         Duration::from_millis(250),
     );
-    WeChatDesktopChannel::with_ui(config, Arc::new(FakeDesktopUi::ready(label)))
+    WeChatDesktopChannel::with_ui(
+        config,
+        Arc::new(FakeDesktopUi::ready_with_body(label, body)),
+    )
 }
 
 #[tokio::test]
@@ -191,6 +198,78 @@ async fn desktop_ipc_reports_state_and_target_mismatch_without_history() {
     );
 
     handle.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn visible_wechat_body_is_read_but_never_persisted() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let paths = EmoPaths::from_home(root.join("emo"));
+    let canary = format!(
+        "wechat-canary-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    );
+    let label = format!("contact-{canary}");
+    let target = target_id_for(&label);
+    let handle = start(
+        paths.clone(),
+        ServerConfig::default(),
+        vec![channel_with_body(&label, &canary)],
+    )
+    .await
+    .unwrap();
+    let client = IpcClient::new(&paths);
+    let ResponseBody::DesktopConversation {
+        conversation,
+        error,
+        ..
+    } = client
+        .request(Command::ReadDesktopConversation {
+            connector: "wechat-desktop".into(),
+            target_id: target,
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("expected conversation");
+    };
+    assert!(error.is_none());
+    let conversation = conversation.unwrap();
+    assert_eq!(
+        conversation.messages[0].text.as_deref(),
+        Some(canary.as_str())
+    );
+    handle.shutdown().await.unwrap();
+
+    let handle = start(
+        paths,
+        ServerConfig::default(),
+        vec![channel_with_body(&label, &canary)],
+    )
+    .await
+    .unwrap();
+    handle.shutdown().await.unwrap();
+
+    for entry in walkdir::WalkDir::new(root) {
+        let entry = entry.unwrap();
+        if !entry.file_type().is_file() {
+            continue;
+        }
+        let bytes = std::fs::read(entry.path()).unwrap();
+        for needle in [canary.as_str(), label.as_str()] {
+            assert!(
+                !bytes
+                    .windows(needle.len())
+                    .any(|window| window == needle.as_bytes()),
+                "UI content persisted in {}",
+                entry.path().display()
+            );
+        }
+    }
 }
 
 #[tokio::test]

@@ -155,7 +155,9 @@ connectors.
   separately.
 - Webhook mode is intentionally not implemented: it would need a public
   address and would violate emo's outbound-only process model.
-- WeChat and unofficial QQ personal-account protocols are out of scope.
+- Unofficial QQ personal-account protocols are out of scope. Personal WeChat is
+  served by the separate opt-in `emo-channel-wechat-desktop` macOS AX connector,
+  not by any QQ adapter.
 
 ## Tests
 

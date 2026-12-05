@@ -137,8 +137,12 @@ impl WeChatDesktopChannel {
     }
 
     fn message_envelope(target_id: &str, index: usize, body: &SecretBytes) -> Envelope {
-        let body_hash = body.hash();
-        let message_id = format!("visible-{}-{index}", &body_hash[..24]);
+        let mut material = Vec::with_capacity(target_id.len() + body.len() + 8);
+        material.extend_from_slice(target_id.as_bytes());
+        material.extend_from_slice(body.as_bytes());
+        material.extend_from_slice(&index.to_le_bytes());
+        let hash = emo_core::hash_bytes(&material);
+        let message_id = format!("visible-{}-{}", &hash[..24], index);
         Envelope::new(
             CONNECTOR_ID,
             target_id,
