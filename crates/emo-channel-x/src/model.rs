@@ -415,7 +415,7 @@ mod tests {
         assert_eq!(parse_created_at("1970-01-01T00:00:00Z"), Some(0));
         assert_eq!(
             parse_created_at("2026-12-06T01:02:03Z"),
-            Some(1_795_046_523_000)
+            Some(1_796_518_923_000)
         );
         assert_eq!(parse_created_at("not-a-time"), None);
     }
