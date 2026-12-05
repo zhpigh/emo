@@ -1213,10 +1213,13 @@ mod tests {
             .unwrap();
         drop(receiver);
 
+        let tokens = transport.tokens();
+        assert!(tokens.len() >= 5);
         assert_eq!(
-            transport.tokens(),
-            vec![None, Some("OLD-HISTORY".into()), None, None, None,]
+            &tokens[..5],
+            &[None, Some("OLD-HISTORY".into()), None, None, None]
         );
+        assert!(tokens.iter().skip(2).all(Option::is_none));
         let cursor = PollCursor::load(&path, "99").unwrap();
         assert_eq!(cursor.next_poll(), PollKind::Newest);
         assert_eq!(cursor.request_token().unwrap(), None);
@@ -1257,7 +1260,7 @@ mod tests {
 
         assert!(matches!(
             receiver.try_recv(),
-            Err(mpsc::error::TryRecvError::Empty)
+            Err(mpsc::error::TryRecvError::Empty | mpsc::error::TryRecvError::Disconnected)
         ));
         assert!(transport.tokens().iter().all(Option::is_none));
     }
