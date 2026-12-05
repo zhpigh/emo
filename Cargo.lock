@@ -436,6 +436,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "emo-channel-telegram"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "emo-core",
+ "futures-util",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "zeroize",
+]
+
+[[package]]
 name = "emo-channel-wechat-desktop"
 version = "0.1.0"
 dependencies = [
@@ -513,6 +528,7 @@ dependencies = [
  "emo-channel-dingtalk",
  "emo-channel-feishu",
  "emo-channel-qq",
+ "emo-channel-telegram",
  "emo-channel-wechat-desktop",
  "emo-channel-wecom",
  "emo-core",
@@ -572,6 +588,7 @@ dependencies = [
  "base64 0.22.1",
  "emo-channel-dingtalk",
  "emo-channel-qq",
+ "emo-channel-telegram",
  "emo-channel-wechat-desktop",
  "emo-channel-wecom",
  "emo-core",
