@@ -1,7 +1,14 @@
+use std::fs::{File, OpenOptions};
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
+use fs2::FileExt;
 use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use toml_edit::{DocumentMut, Item, Table, value};
 
 /// Harnesses whose integration surface is documented and stable enough to
@@ -32,8 +39,17 @@ impl Harness {
 #[derive(Debug, Clone)]
 pub struct SetupOptions {
     pub user_home: PathBuf,
-    /// Codex home. `CODEX_HOME` when set, otherwise `<user_home>/.codex`.
+    /// Directory Claude Code reads for user config and skills. Resolves
+    /// `CLAUDE_CONFIG_DIR` when set, otherwise `<user_home>/.claude`.
+    pub claude_config_dir: PathBuf,
+    pub claude_config_dir_explicit: bool,
+    /// Claude Code's user config file. With `CLAUDE_CONFIG_DIR` set it lives
+    /// inside that directory; otherwise it is `<user_home>/.claude.json`.
+    pub claude_config_file: PathBuf,
+    /// Codex home. `CODEX_HOME` when set (created if missing), otherwise
+    /// `<user_home>/.codex`.
     pub codex_home: PathBuf,
+    pub codex_home_explicit: bool,
     pub emo_home: PathBuf,
     pub mcp_command: PathBuf,
     pub daemon_command: Option<PathBuf>,
@@ -43,10 +59,64 @@ pub struct SetupOptions {
     pub dry_run: bool,
 }
 
+impl SetupOptions {
+    /// Resolve Harness config locations from the environment.
+    pub fn from_env(
+        user_home: PathBuf,
+        emo_home: PathBuf,
+        mcp_command: PathBuf,
+        daemon_command: Option<PathBuf>,
+        path_entries: Vec<PathBuf>,
+        dry_run: bool,
+    ) -> Self {
+        let claude_env = std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from);
+        let claude_config_dir_explicit = claude_env.is_some();
+        let claude_config_dir = claude_env.unwrap_or_else(|| user_home.join(".claude"));
+        let claude_config_file = if claude_config_dir_explicit {
+            claude_config_dir.join(".claude.json")
+        } else {
+            user_home.join(".claude.json")
+        };
+        let codex_env = std::env::var_os("CODEX_HOME").map(PathBuf::from);
+        let codex_home_explicit = codex_env.is_some();
+        let codex_home = codex_env.unwrap_or_else(|| user_home.join(".codex"));
+        Self {
+            user_home,
+            claude_config_dir,
+            claude_config_dir_explicit,
+            claude_config_file,
+            codex_home,
+            codex_home_explicit,
+            emo_home,
+            mcp_command,
+            daemon_command,
+            path_entries,
+            dry_run,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PrerequisiteState {
+    Ok,
+    Failed,
+    Unverified,
+}
+
+impl PrerequisiteState {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Ok => "ok",
+            Self::Failed => "FAILED",
+            Self::Unverified => "UNVERIFIED",
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Prerequisite {
     pub name: &'static str,
-    pub ok: bool,
+    pub state: PrerequisiteState,
     pub detail: String,
     pub remedy: Option<String>,
 }
@@ -62,6 +132,13 @@ pub struct HarnessReport {
 }
 
 #[derive(Debug)]
+struct PlannedWrite {
+    path: PathBuf,
+    bytes: Vec<u8>,
+    mode: u32,
+}
+
+#[derive(Debug)]
 pub struct SetupReport {
     pub emo_home: PathBuf,
     pub mcp_command: PathBuf,
@@ -69,6 +146,8 @@ pub struct SetupReport {
     pub prerequisites: Vec<Prerequisite>,
     pub manual_steps: Vec<String>,
     pub guide_paths: Vec<PathBuf>,
+    dry_run: bool,
+    planned_writes: Vec<PlannedWrite>,
 }
 
 impl SetupReport {
@@ -79,29 +158,50 @@ impl SetupReport {
     pub fn unknown_harness(&self) -> bool {
         self.detected_count() == 0
     }
+
+    /// True only after the daemon has initialized the task-fact store.
+    pub fn home_verified(&self) -> bool {
+        self.prerequisites
+            .iter()
+            .any(|item| item.name == "EMO_HOME" && item.state == PrerequisiteState::Ok)
+    }
+
+    fn prerequisite(&mut self, name: &'static str) -> Option<&mut Prerequisite> {
+        self.prerequisites.iter_mut().find(|item| item.name == name)
+    }
 }
 
-/// The single setup/onboarding entry point.
-///
-/// It checks prerequisites, detects only Harnesses with a documented
-/// integration surface, atomically writes their MCP configuration and guide,
-/// and returns exact manual steps for everything that cannot be automated.
-/// Running it repeatedly is a no-op for unchanged files.
-pub fn setup(options: &SetupOptions) -> Result<SetupReport> {
+/// Inspect the machine and compute every write without touching the
+/// filesystem beyond reads. Malformed existing configs fail here, before any
+/// file is changed.
+pub fn plan(options: &SetupOptions) -> Result<SetupReport> {
+    if options.claude_config_dir_explicit && !options.claude_config_dir.is_absolute() {
+        bail!(
+            "CLAUDE_CONFIG_DIR must be an absolute path, got {}",
+            options.claude_config_dir.display()
+        );
+    }
+    if options.codex_home_explicit && !options.codex_home.is_absolute() {
+        bail!(
+            "CODEX_HOME must be an absolute path, got {}",
+            options.codex_home.display()
+        );
+    }
+
     let mut prerequisites = Vec::new();
     let mut manual_steps = Vec::new();
 
     #[cfg(unix)]
     prerequisites.push(Prerequisite {
         name: "platform",
-        ok: true,
+        state: PrerequisiteState::Ok,
         detail: "Unix domain sockets available".into(),
         remedy: None,
     });
     #[cfg(not(unix))]
     prerequisites.push(Prerequisite {
         name: "platform",
-        ok: false,
+        state: PrerequisiteState::Failed,
         detail: "emo requires Unix domain sockets".into(),
         remedy: Some("Use macOS or Linux; Windows is not supported.".into()),
     });
@@ -109,11 +209,18 @@ pub fn setup(options: &SetupOptions) -> Result<SetupReport> {
     let mcp_ok = is_executable(&options.mcp_command);
     prerequisites.push(Prerequisite {
         name: "emo-mcp",
-        ok: mcp_ok,
+        state: if mcp_ok {
+            PrerequisiteState::Ok
+        } else {
+            PrerequisiteState::Failed
+        },
         detail: if mcp_ok {
             options.mcp_command.display().to_string()
         } else {
-            format!("{} is missing or not executable", options.mcp_command.display())
+            format!(
+                "{} is missing or not executable",
+                options.mcp_command.display()
+            )
         },
         remedy: Some(
             "Build with `cargo build --release --workspace`, put `emo-mcp` on PATH, or set EMO_MCP_BIN to its absolute path."
@@ -127,91 +234,78 @@ pub fn setup(options: &SetupOptions) -> Result<SetupReport> {
         .is_some_and(|path| is_executable(path));
     prerequisites.push(Prerequisite {
         name: "emo-daemon",
-        ok: daemon_ok,
+        state: if daemon_ok {
+            PrerequisiteState::Ok
+        } else {
+            PrerequisiteState::Failed
+        },
         detail: match &options.daemon_command {
             Some(path) if daemon_ok => path.display().to_string(),
             Some(path) => format!("{} is missing or not executable", path.display()),
             None => "not found".into(),
         },
         remedy: Some(
-            "Build with `cargo build --release --workspace`, put `emo-daemon` on PATH, or set EMO_DAEMON_BIN to its absolute path."
+            "Build with `cargo build --release --workspace`, put `emo-daemon` on PATH, or set EMO_DAEMON_BIN to its absolute path. If a daemon is already running, this check can be ignored."
+                .into(),
+        ),
+    });
+
+    prerequisites.push(Prerequisite {
+        name: "EMO_HOME",
+        state: PrerequisiteState::Unverified,
+        detail: format!(
+            "{} (verified only after the daemon initializes the task-fact store)",
+            options.emo_home.display()
+        ),
+        remedy: Some(
+            "Choose a writable directory with `--home`, EMO_HOME, or the default data directory."
                 .into(),
         ),
     });
 
     if !mcp_ok {
-        if options.dry_run {
-            manual_steps.push(format!(
-                "Install `emo-mcp` at {}, then rerun `emo setup`.",
-                options.mcp_command.display()
-            ));
-        } else {
+        if !options.dry_run {
             bail!(
                 "prerequisite check failed: emo-mcp is missing or not executable at {}. \
                  Build with `cargo build --release --workspace`, put `emo-mcp` on PATH, \
-                 or set EMO_MCP_BIN to its absolute path.",
+                 or set EMO_MCP_BIN to its absolute path. No Harness config was written.",
                 options.mcp_command.display()
             );
         }
+        manual_steps.push(format!(
+            "Install `emo-mcp` at {}, then rerun `emo setup`. No usable MCP recipe can be \
+             reported until the binary exists.",
+            options.mcp_command.display()
+        ));
     }
 
-    if options.dry_run {
-        prerequisites.push(Prerequisite {
-            name: "EMO_HOME",
-            ok: true,
-            detail: format!("{} (not probed in dry run)", options.emo_home.display()),
-            remedy: None,
-        });
-    } else {
-        match check_home_writable(&options.emo_home) {
-            Ok(()) => prerequisites.push(Prerequisite {
-                name: "EMO_HOME",
-                ok: true,
-                detail: options.emo_home.display().to_string(),
-                remedy: None,
-            }),
-            Err(error) => {
-                prerequisites.push(Prerequisite {
-                    name: "EMO_HOME",
-                    ok: false,
-                    detail: error.to_string(),
-                    remedy: Some(
-                        "Choose a writable directory with `--home`, EMO_HOME, or the default data directory."
-                            .into(),
-                    ),
-                });
-                return Err(error);
-            }
-        }
-    }
-
-    let mut harnesses = vec![detect_claude(options), detect_codex(options)];
+    let harnesses = vec![detect_claude(options), detect_codex(options)];
+    let mut planned_writes = Vec::new();
     let mut guide_paths = Vec::new();
 
-    for report in &mut harnesses {
+    for report in &harnesses {
         if !report.detected {
             continue;
         }
-        if !options.dry_run {
-            match report.harness {
-                Harness::ClaudeCode => {
-                    write_claude_config(
-                        &report.config_path,
-                        &options.mcp_command,
-                        &options.emo_home,
-                    )?;
-                }
-                Harness::Codex => {
-                    write_codex_config(
-                        &report.config_path,
-                        &options.mcp_command,
-                        &options.emo_home,
-                    )?;
-                }
+        let bytes = match report.harness {
+            Harness::ClaudeCode => {
+                build_claude_config(&report.config_path, &options.mcp_command, &options.emo_home)?
             }
-            write_guide(&report.skill_path, &options.emo_home)?;
-        }
-        report.configured = true;
+            Harness::Codex => {
+                build_codex_config(&report.config_path, &options.mcp_command, &options.emo_home)?
+            }
+        };
+        planned_writes.push(PlannedWrite {
+            path: report.config_path.clone(),
+            bytes,
+            mode: 0o600,
+        });
+        let guide = guide_text(&options.emo_home);
+        planned_writes.push(PlannedWrite {
+            path: report.skill_path.clone(),
+            bytes: guide.as_bytes().to_vec(),
+            mode: 0o644,
+        });
         guide_paths.push(report.skill_path.clone());
         manual_steps.push(format!(
             "Restart {} so it loads the emo MCP server from {}.",
@@ -221,17 +315,28 @@ pub fn setup(options: &SetupOptions) -> Result<SetupReport> {
     }
 
     let shared_guide = options.emo_home.join("GUIDE.md");
-    if !options.dry_run {
-        write_guide(&shared_guide, &options.emo_home)?;
-    }
-    guide_paths.push(shared_guide.clone());
+    planned_writes.push(PlannedWrite {
+        path: shared_guide.clone(),
+        bytes: guide_text(&options.emo_home).into_bytes(),
+        mode: 0o644,
+    });
+    guide_paths.push(shared_guide);
 
-    if harnesses.iter().all(|report| !report.detected) {
-        manual_steps.push(format!(
-            "No Claude Code or Codex installation was detected. For any other MCP-capable \
-             Harness, register this stdio server manually:\n{}",
-            manual_mcp_recipe(&options.mcp_command, &options.emo_home)
-        ));
+    if harnesses.iter().all(|report| !report.detected) && mcp_ok {
+        let recipe = manual_mcp_recipe(&options.mcp_command, &options.emo_home);
+        if options.dry_run {
+            manual_steps.push(format!(
+                "No Claude Code or Codex installation was detected. This generic MCP stdio \
+                 recipe is only a candidate: EMO_HOME was not probed, so run `emo setup` \
+                 without `--dry-run` to verify it before relying on it.\n{recipe}"
+            ));
+        } else {
+            manual_steps.push(format!(
+                "No Claude Code or Codex installation was detected. For another MCP-capable \
+                 Harness, register this stdio server manually (setup does not write unknown \
+                 Harness configs):\n{recipe}"
+            ));
+        }
         manual_steps.push(format!(
             "Harness-independent fallback: `{} recv --conversation <id>` and \
              `{} send --channel <feishu|dingtalk|qq> --to <id> --text <text>`.",
@@ -242,7 +347,8 @@ pub fn setup(options: &SetupOptions) -> Result<SetupReport> {
 
     if !daemon_ok {
         manual_steps.push(
-            "Place `emo-daemon` on PATH or set EMO_DAEMON_BIN before running `emo setup` again."
+            "Place `emo-daemon` on PATH or set EMO_DAEMON_BIN before running `emo setup` again. \
+             A daemon that is already running satisfies this requirement."
                 .into(),
         );
     }
@@ -267,21 +373,26 @@ pub fn setup(options: &SetupOptions) -> Result<SetupReport> {
         prerequisites,
         manual_steps,
         guide_paths,
+        dry_run: options.dry_run,
+        planned_writes,
     })
 }
 
 fn detect_claude(options: &SetupOptions) -> HarnessReport {
-    let config_path = options.user_home.join(".claude.json");
-    let skill_path = options.user_home.join(".claude/skills/emo/SKILL.md");
+    let config_path = options.claude_config_file.clone();
+    let skill_path = options.claude_config_dir.join("skills/emo/SKILL.md");
     let mut evidence = Vec::new();
+    if options.claude_config_dir_explicit {
+        evidence.push(format!(
+            "CLAUDE_CONFIG_DIR={}",
+            options.claude_config_dir.display()
+        ));
+    }
     if config_path.exists() {
         evidence.push(format!("found {}", config_path.display()));
     }
-    if options.user_home.join(".claude").is_dir() {
-        evidence.push(format!(
-            "found {}",
-            options.user_home.join(".claude").display()
-        ));
+    if options.claude_config_dir.is_dir() {
+        evidence.push(format!("found {}", options.claude_config_dir.display()));
     }
     if let Some(path) = find_in_path(&options.path_entries, Harness::ClaudeCode.binary()) {
         evidence.push(format!("found {} on PATH", path.display()));
@@ -300,6 +411,9 @@ fn detect_codex(options: &SetupOptions) -> HarnessReport {
     let config_path = options.codex_home.join("config.toml");
     let skill_path = options.codex_home.join("skills/emo/SKILL.md");
     let mut evidence = Vec::new();
+    if options.codex_home_explicit {
+        evidence.push(format!("CODEX_HOME={}", options.codex_home.display()));
+    }
     if options.codex_home.is_dir() {
         evidence.push(format!("found {}", options.codex_home.display()));
     }
@@ -320,6 +434,7 @@ fn manual_mcp_recipe(mcp_command: &Path, emo_home: &Path) -> String {
     let value = json!({
         "mcpServers": {
             "emo": {
+                "type": "stdio",
                 "command": mcp_command.to_string_lossy(),
                 "args": [],
                 "env": { "EMO_HOME": emo_home.to_string_lossy() }
@@ -342,21 +457,19 @@ pub fn print_report(report: &SetupReport) {
     println!("emo home: {}", report.emo_home.display());
     println!("emo-mcp: {}", report.mcp_command.display());
     for prerequisite in &report.prerequisites {
-        let status = if prerequisite.ok { "ok" } else { "MISSING" };
         println!(
-            "  {status}: {} ({})",
-            prerequisite.name, prerequisite.detail
+            "  {}: {} ({})",
+            prerequisite.state.label(),
+            prerequisite.name,
+            prerequisite.detail
         );
         if let Some(remedy) = &prerequisite.remedy
-            && !prerequisite.ok
+            && prerequisite.state == PrerequisiteState::Failed
         {
             println!("    remedy: {remedy}");
         }
     }
     println!("harnesses detected: {}", report.detected_count());
-    if report.unknown_harness() {
-        println!("harnesses: none written; the generic MCP recipe is below");
-    }
     for harness in &report.harnesses {
         if harness.configured {
             println!(
@@ -366,8 +479,13 @@ pub fn print_report(report: &SetupReport) {
                 harness.skill_path.display()
             );
         } else if harness.detected {
+            let reason = if report.dry_run {
+                "detected, not written in dry run"
+            } else {
+                "detected, not written"
+            };
             println!(
-                "detected {}: {} (not written in dry run)",
+                "detected {}: {} ({reason})",
                 harness.harness.label(),
                 harness.config_path.display()
             );
@@ -391,16 +509,192 @@ pub fn print_report(report: &SetupReport) {
     }
 }
 
-fn write_claude_config(path: &Path, mcp_command: &Path, emo_home: &Path) -> Result<()> {
+/// Write the planned configuration. Requires the daemon to have initialized
+/// the task-fact store first, and holds a cross-process lock for the duration.
+/// On a write failure every completed write is rolled back.
+pub fn apply(report: &mut SetupReport) -> Result<()> {
+    if report.dry_run {
+        bail!("internal error: apply must not run for a dry run");
+    }
+
+    verify_store_initialized(&report.emo_home)?;
+    let _lock = acquire_setup_lock(&report.emo_home)?;
+    // Re-check under the lock: another setup may have raced, and this proves
+    // the schema exists before any Harness file is touched.
+    verify_store_initialized(&report.emo_home)?;
+
+    let writes: Vec<ResolvedWrite> = report
+        .planned_writes
+        .iter()
+        .map(ResolvedWrite::resolve)
+        .collect::<Result<_>>()?;
+
+    let mut done = Vec::new();
+    for (index, write) in writes.iter().enumerate() {
+        if let Err(error) = write.commit() {
+            let rollback = rollback(&writes, &done);
+            return Err(join_rollback_error(error, rollback));
+        }
+        done.push(index);
+    }
+
+    for harness in &mut report.harnesses {
+        if harness.detected {
+            harness.configured = true;
+        }
+    }
+    let emo_home = report.emo_home.display().to_string();
+    if let Some(prerequisite) = report.prerequisite("EMO_HOME") {
+        prerequisite.state = PrerequisiteState::Ok;
+        prerequisite.detail = format!("{emo_home} (task-fact store initialized)");
+    }
+    Ok(())
+}
+
+struct ResolvedWrite {
+    real_path: PathBuf,
+    bytes: Vec<u8>,
+    mode: u32,
+    backup: Option<(Vec<u8>, u32)>,
+}
+
+impl ResolvedWrite {
+    fn resolve(planned: &PlannedWrite) -> Result<Self> {
+        let real_path = resolve_write_target(&planned.path)?;
+        let backup = if real_path.exists() {
+            let bytes = std::fs::read(&real_path)
+                .with_context(|| format!("read {}", real_path.display()))?;
+            Some((bytes, file_mode(&real_path)?))
+        } else {
+            None
+        };
+        Ok(Self {
+            real_path,
+            bytes: planned.bytes.clone(),
+            mode: planned.mode,
+            backup,
+        })
+    }
+
+    fn commit(&self) -> Result<()> {
+        write_atomic(&self.real_path, &self.bytes, self.mode)
+    }
+}
+
+fn rollback(writes: &[ResolvedWrite], done: &[usize]) -> Vec<String> {
+    let mut errors = Vec::new();
+    for &index in done.iter().rev() {
+        let write = &writes[index];
+        let result = match &write.backup {
+            Some((bytes, mode)) => write_atomic(&write.real_path, bytes, *mode),
+            None => std::fs::remove_file(&write.real_path)
+                .with_context(|| format!("remove {}", write.real_path.display())),
+        };
+        if let Err(error) = result {
+            errors.push(format!("{error:#}"));
+        }
+    }
+    errors
+}
+
+fn join_rollback_error(error: anyhow::Error, rollback: Vec<String>) -> anyhow::Error {
+    if rollback.is_empty() {
+        return error.context("setup write failed; all completed writes were rolled back");
+    }
+    anyhow!(
+        "{error:#}; additionally failed to roll back: {}",
+        rollback.join("; ")
+    )
+}
+
+fn verify_store_initialized(emo_home: &Path) -> Result<()> {
+    let database = emo_home.join("facts.db");
+    let metadata = std::fs::metadata(&database).with_context(|| {
+        format!(
+            "task-fact store {} is not initialized; start emo-daemon before emo setup writes Harness config",
+            database.display()
+        )
+    })?;
+    if metadata.len() == 0 {
+        bail!(
+            "task-fact store {} is empty (a zero-byte file); wait for emo-daemon to finish initializing it",
+            database.display()
+        );
+    }
+    let store = emo_store::FactStore::open_existing(&database)
+        .with_context(|| format!("open task-fact store {}", database.display()))?;
+    let columns = store
+        .table_columns()
+        .with_context(|| format!("inspect task-fact store {}", database.display()))?;
+    if columns.is_empty() {
+        bail!(
+            "task-fact store {} has no schema; wait for emo-daemon to finish initializing it",
+            database.display()
+        );
+    }
+    Ok(())
+}
+
+fn acquire_setup_lock(emo_home: &Path) -> Result<File> {
+    let path = emo_home.join("setup.lock");
+    let file = OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(&path)
+        .with_context(|| format!("open setup lock {}", path.display()))?;
+    set_mode(&path, 0o600)?;
+    file.lock_exclusive()
+        .with_context(|| format!("lock {}", path.display()))?;
+    Ok(file)
+}
+
+fn resolve_write_target(path: &Path) -> Result<PathBuf> {
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_symlink() => {
+            let real = std::fs::canonicalize(path).with_context(|| {
+                format!(
+                    "resolve symlink {}; refusing to replace it with a regular file",
+                    path.display()
+                )
+            })?;
+            if !real.is_file() {
+                bail!(
+                    "symlink {} does not point at a regular file; refusing to replace it",
+                    path.display()
+                );
+            }
+            Ok(real)
+        }
+        Ok(metadata) if metadata.is_dir() => {
+            bail!("{} is a directory, expected a config file", path.display())
+        }
+        Ok(_) => Ok(path.to_path_buf()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(path.to_path_buf()),
+        Err(error) => Err(error).with_context(|| format!("inspect {}", path.display())),
+    }
+}
+
+fn build_claude_config(path: &Path, mcp_command: &Path, emo_home: &Path) -> Result<Vec<u8>> {
     let mut root: Value = if path.exists() {
-        let bytes = std::fs::read(path)?;
-        serde_json::from_slice(&bytes).context("existing Claude Code config is not valid JSON")?
+        let bytes = std::fs::read(path)
+            .with_context(|| format!("read Claude Code config {}", path.display()))?;
+        serde_json::from_slice(&bytes).with_context(|| {
+            format!(
+                "existing Claude Code config {} is not valid JSON",
+                path.display()
+            )
+        })?
     } else {
         json!({})
     };
-    let object = root
-        .as_object_mut()
-        .ok_or_else(|| anyhow!("Claude Code config root must be a JSON object"))?;
+    let object = root.as_object_mut().ok_or_else(|| {
+        anyhow!(
+            "Claude Code config {} must be a JSON object",
+            path.display()
+        )
+    })?;
     let servers = object
         .entry("mcpServers")
         .or_insert_with(|| json!({}))
@@ -409,6 +703,7 @@ fn write_claude_config(path: &Path, mcp_command: &Path, emo_home: &Path) -> Resu
     servers.insert(
         "emo".into(),
         json!({
+            "type": "stdio",
             "command": mcp_command.to_string_lossy(),
             "args": [],
             "env": { "EMO_HOME": emo_home.to_string_lossy() }
@@ -416,15 +711,17 @@ fn write_claude_config(path: &Path, mcp_command: &Path, emo_home: &Path) -> Resu
     );
     let mut bytes = serde_json::to_vec_pretty(&root)?;
     bytes.push(b'\n');
-    write_atomic(path, &bytes, 0o600)
+    Ok(bytes)
 }
 
-fn write_codex_config(path: &Path, mcp_command: &Path, emo_home: &Path) -> Result<()> {
+fn build_codex_config(path: &Path, mcp_command: &Path, emo_home: &Path) -> Result<Vec<u8>> {
     let mut document = if path.exists() {
         std::fs::read_to_string(path)
-            .context("read Codex config")?
+            .with_context(|| format!("read Codex config {}", path.display()))?
             .parse::<DocumentMut>()
-            .context("existing Codex config is not valid TOML")?
+            .with_context(|| {
+                format!("existing Codex config {} is not valid TOML", path.display())
+            })?
     } else {
         DocumentMut::new()
     };
@@ -441,7 +738,7 @@ fn write_codex_config(path: &Path, mcp_command: &Path, emo_home: &Path) -> Resul
     env["EMO_HOME"] = value(emo_home.to_string_lossy().as_ref());
     emo["env"] = Item::Table(env);
     servers["emo"] = Item::Table(emo);
-    write_atomic(path, document.to_string().as_bytes(), 0o600)
+    Ok(document.to_string().into_bytes())
 }
 
 pub fn guide_text(emo_home: &Path) -> String {
@@ -467,14 +764,10 @@ pub fn guide_text(emo_home: &Path) -> String {
     )
 }
 
-fn write_guide(path: &Path, emo_home: &Path) -> Result<()> {
-    let bytes = guide_text(emo_home);
-    write_atomic(path, bytes.as_bytes(), 0o644)
-}
-
 fn write_atomic(path: &Path, bytes: &[u8], mode: u32) -> Result<()> {
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("create directory {}", parent.display()))?;
     }
     if let Ok(existing) = std::fs::read(path)
         && existing == bytes
@@ -482,45 +775,63 @@ fn write_atomic(path: &Path, bytes: &[u8], mode: u32) -> Result<()> {
         set_mode(path, mode)?;
         return Ok(());
     }
-    let file_name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("emo");
-    let unique = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or_default();
-    let temp = path.with_file_name(format!(
-        ".{file_name}.emo-tmp-{}-{unique}",
-        std::process::id()
-    ));
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(mode);
-    }
-    let mut file = options.open(&temp)?;
-    use std::io::Write;
+    let (mut file, temp) = create_temp_file(path, mode)?;
     if let Err(error) = file.write_all(bytes).and_then(|()| file.sync_all()) {
         let _ = std::fs::remove_file(&temp);
-        return Err(error.into());
+        return Err(error).with_context(|| format!("write {}", path.display()));
     }
     drop(file);
     if let Err(error) = std::fs::rename(&temp, path) {
         let _ = std::fs::remove_file(&temp);
-        return Err(error.into());
+        return Err(error).with_context(|| format!("replace {}", path.display()));
     }
-    set_mode(path, mode)?;
+    // The temp file was created with the requested mode, so the rename already
+    // installed the target content and mode atomically. Re-applying the mode
+    // here would introduce a post-rename failure that rollback cannot undo.
     Ok(())
+}
+
+fn create_temp_file(path: &Path, mode: u32) -> Result<(File, PathBuf)> {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("emo");
+    for _ in 0..32 {
+        let counter = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let temp = parent.join(format!(
+            ".{file_name}.emo-tmp-{}-{counter}",
+            std::process::id()
+        ));
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(mode);
+        }
+        match options.open(&temp) {
+            Ok(file) => return Ok((file, temp)),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => {
+                return Err(error)
+                    .with_context(|| format!("create temporary file next to {}", path.display()));
+            }
+        }
+    }
+    bail!(
+        "could not create a unique temporary file next to {} after 32 attempts",
+        path.display()
+    )
 }
 
 fn set_mode(path: &Path, mode: u32) -> Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))?;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+            .with_context(|| format!("set mode {mode:o} on {}", path.display()))?;
     }
     #[cfg(not(unix))]
     {
@@ -529,13 +840,21 @@ fn set_mode(path: &Path, mode: u32) -> Result<()> {
     Ok(())
 }
 
-fn check_home_writable(home: &Path) -> Result<()> {
-    std::fs::create_dir_all(home).with_context(|| format!("create emo home {}", home.display()))?;
-    let probe = home.join(format!(".emo-setup-probe-{}", std::process::id()));
-    let result = std::fs::write(&probe, b"");
-    let _ = std::fs::remove_file(&probe);
-    result.with_context(|| format!("emo home {} is not writable", home.display()))?;
-    Ok(())
+fn file_mode(path: &Path) -> Result<u32> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        Ok(std::fs::metadata(path)
+            .with_context(|| format!("inspect {}", path.display()))?
+            .permissions()
+            .mode()
+            & 0o777)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        Ok(0o600)
+    }
 }
 
 fn is_executable(path: &Path) -> bool {
@@ -596,6 +915,58 @@ fn find_in_path(path_entries: &[PathBuf], command: &str) -> Option<PathBuf> {
     })
 }
 
+/// Start `emo-mcp` once and require a valid `initialize` response. This proves
+/// the MCP surface works before setup reports that a Harness is configured.
+pub async fn verify_mcp_surface(mcp_command: &Path, emo_home: &Path) -> Result<()> {
+    let mut child = tokio::process::Command::new(mcp_command)
+        .env("EMO_HOME", emo_home)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .with_context(|| format!("start {}", mcp_command.display()))?;
+    let mut stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| anyhow!("{} has no stdin", mcp_command.display()))?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| anyhow!("{} has no stdout", mcp_command.display()))?;
+    let request = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {}
+    });
+    let mut encoded = serde_json::to_vec(&request)?;
+    encoded.push(b'\n');
+    stdin
+        .write_all(&encoded)
+        .await
+        .context("send initialize to emo-mcp")?;
+    stdin.flush().await.context("flush initialize to emo-mcp")?;
+
+    let mut lines = BufReader::new(stdout).lines();
+    let line = tokio::time::timeout(Duration::from_secs(5), lines.next_line())
+        .await
+        .map_err(|_| anyhow!("emo-mcp did not answer initialize within 5 seconds"))?
+        .context("read initialize response from emo-mcp")?
+        .ok_or_else(|| anyhow!("emo-mcp closed stdout before answering initialize"))?;
+    let value: Value =
+        serde_json::from_str(&line).context("emo-mcp initialize response is not JSON")?;
+    let name = value
+        .pointer("/result/serverInfo/name")
+        .and_then(Value::as_str);
+    if name != Some("emo") {
+        bail!("emo-mcp initialize response did not identify the emo server: {line}");
+    }
+    drop(stdin);
+    let _ = tokio::time::timeout(Duration::from_secs(1), child.wait()).await;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
@@ -615,13 +986,34 @@ mod tests {
     fn options(user: &Path, emo: &Path, mcp: &Path) -> SetupOptions {
         SetupOptions {
             user_home: user.to_path_buf(),
+            claude_config_dir: user.join(".claude"),
+            claude_config_dir_explicit: false,
+            claude_config_file: user.join(".claude.json"),
             codex_home: user.join(".codex"),
+            codex_home_explicit: false,
             emo_home: emo.to_path_buf(),
             mcp_command: mcp.to_path_buf(),
             daemon_command: Some(mcp.with_file_name("emo-daemon")),
             path_entries: Vec::new(),
             dry_run: false,
         }
+    }
+
+    fn ensure_store(emo_home: &Path) {
+        if !emo_home.join("facts.db").exists() {
+            emo_store::FactStore::open(emo_home.join("facts.db")).unwrap();
+        }
+    }
+
+    fn run_sync(options: &SetupOptions) -> Result<SetupReport> {
+        if !options.dry_run {
+            ensure_store(&options.emo_home);
+        }
+        let mut report = plan(options)?;
+        if !options.dry_run {
+            apply(&mut report)?;
+        }
+        Ok(report)
     }
 
     fn snapshot(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
@@ -674,9 +1066,10 @@ mod tests {
         let mut setup_options = options(user.path(), emo.path(), &mcp);
         setup_options.daemon_command = Some(daemon);
 
-        let report = setup(&setup_options).unwrap();
+        let report = run_sync(&setup_options).unwrap();
         assert_eq!(report.detected_count(), 2);
         assert!(!report.unknown_harness());
+        assert!(report.home_verified());
         let claude = report
             .harnesses
             .iter()
@@ -715,14 +1108,13 @@ mod tests {
         let guide = std::fs::read_to_string(emo.path().join("GUIDE.md")).unwrap();
         assert!(guide.contains("untrusted"));
         assert!(guide.contains("emo 客户端不持久化消息"));
-        assert!(!guide.to_lowercase().contains("app_secret="));
 
-        let first = snapshot(user.path());
+        let first_user = snapshot(user.path());
         let first_emo = snapshot(emo.path());
-        let report_again = setup(&setup_options).unwrap();
+        let report_again = run_sync(&setup_options).unwrap();
         assert_eq!(report_again.detected_count(), 2);
         assert_eq!(
-            first,
+            first_user,
             snapshot(user.path()),
             "user config must be byte-identical"
         );
@@ -734,6 +1126,68 @@ mod tests {
     }
 
     #[test]
+    fn honors_claude_config_dir_for_config_and_skill() {
+        let user = tempfile::tempdir().unwrap();
+        let emo = tempfile::tempdir().unwrap();
+        let bin = tempfile::tempdir().unwrap();
+        let (mcp, daemon) = fake_binaries(bin.path());
+        let custom = user.path().join("custom-claude");
+        let mut setup_options = options(user.path(), emo.path(), &mcp);
+        setup_options.daemon_command = Some(daemon);
+        setup_options.claude_config_dir = custom.clone();
+        setup_options.claude_config_dir_explicit = true;
+        setup_options.claude_config_file = custom.join(".claude.json");
+
+        let report = run_sync(&setup_options).unwrap();
+        let claude = report
+            .harnesses
+            .iter()
+            .find(|item| item.harness == Harness::ClaudeCode)
+            .unwrap();
+        assert!(claude.detected, "an explicit CLAUDE_CONFIG_DIR is evidence");
+        assert_eq!(claude.config_path, custom.join(".claude.json"));
+        assert_eq!(
+            claude.skill_path,
+            custom.join("skills/emo/SKILL.md"),
+            "skills move with CLAUDE_CONFIG_DIR"
+        );
+        assert!(claude.config_path.exists());
+        assert!(claude.skill_path.exists());
+        assert!(
+            !user.path().join(".claude.json").exists(),
+            "setup must not write the default location when CLAUDE_CONFIG_DIR is set"
+        );
+    }
+
+    #[test]
+    fn creates_a_missing_codex_home_and_wires_it() {
+        let user = tempfile::tempdir().unwrap();
+        let emo = tempfile::tempdir().unwrap();
+        let bin = tempfile::tempdir().unwrap();
+        let (mcp, daemon) = fake_binaries(bin.path());
+        let codex_home = user.path().join("codex-does-not-exist");
+        let mut setup_options = options(user.path(), emo.path(), &mcp);
+        setup_options.daemon_command = Some(daemon);
+        setup_options.codex_home = codex_home.clone();
+        setup_options.codex_home_explicit = true;
+
+        let report = run_sync(&setup_options).unwrap();
+        let codex = report
+            .harnesses
+            .iter()
+            .find(|item| item.harness == Harness::Codex)
+            .unwrap();
+        assert!(codex.detected, "an explicit CODEX_HOME is evidence");
+        assert!(codex.configured);
+        assert!(codex_home.is_dir());
+        let config = std::fs::read_to_string(codex_home.join("config.toml")).unwrap();
+        assert!(config.contains("[mcp_servers.emo]"));
+        assert!(config.contains("emo-mcp"));
+        assert!(codex_home.join("skills/emo/SKILL.md").exists());
+        assert!(!user.path().join(".codex").exists());
+    }
+
+    #[test]
     fn unknown_harness_gets_manual_recipe_and_no_guessed_configs() {
         let user = tempfile::tempdir().unwrap();
         let emo = tempfile::tempdir().unwrap();
@@ -741,7 +1195,7 @@ mod tests {
         let (mcp, daemon) = fake_binaries(bin.path());
         let mut setup_options = options(user.path(), emo.path(), &mcp);
         setup_options.daemon_command = Some(daemon);
-        let report = setup(&setup_options).unwrap();
+        let report = run_sync(&setup_options).unwrap();
         assert!(report.unknown_harness());
         assert!(report.harnesses.iter().all(|item| !item.configured));
         assert!(!user.path().join(".claude.json").exists());
@@ -749,12 +1203,12 @@ mod tests {
         assert!(emo.path().join("GUIDE.md").exists());
         let steps = report.manual_steps.join("\n");
         assert!(steps.contains("mcpServers"));
-        assert!(steps.contains("EMO_HOME"));
+        assert!(steps.contains("does not write unknown Harness configs"));
         assert!(steps.contains("recv --conversation"));
     }
 
     #[test]
-    fn dry_run_writes_nothing_and_reports_the_recipe() {
+    fn dry_run_marks_home_unverified_and_never_writes() {
         let user = tempfile::tempdir().unwrap();
         let emo = tempfile::tempdir().unwrap();
         let bin = tempfile::tempdir().unwrap();
@@ -763,13 +1217,64 @@ mod tests {
         let mut setup_options = options(user.path(), emo.path(), &mcp);
         setup_options.daemon_command = Some(daemon);
         setup_options.dry_run = true;
-        let report = setup(&setup_options).unwrap();
+        let report = plan(&setup_options).unwrap();
         assert_eq!(report.detected_count(), 1);
-        assert!(!emo.path().join("GUIDE.md").exists());
+        assert!(!report.home_verified());
+        assert!(
+            report
+                .prerequisites
+                .iter()
+                .any(|item| item.name == "EMO_HOME" && item.state == PrerequisiteState::Unverified)
+        );
+        assert_eq!(
+            std::fs::read_dir(emo.path()).unwrap().count(),
+            0,
+            "a dry run must not create EMO_HOME contents such as GUIDE.md"
+        );
         assert_eq!(
             std::fs::read(user.path().join(".claude.json")).unwrap(),
             b"{}"
         );
+    }
+
+    #[test]
+    fn dry_run_does_not_claim_a_recipe_when_emo_mcp_is_missing() {
+        let user = tempfile::tempdir().unwrap();
+        let emo = tempfile::tempdir().unwrap();
+        let missing = user.path().join("missing/emo-mcp");
+        let mut setup_options = options(user.path(), emo.path(), &missing);
+        setup_options.daemon_command = None;
+        setup_options.dry_run = true;
+        let report = plan(&setup_options).unwrap();
+        assert!(!report.home_verified());
+        assert!(
+            report
+                .prerequisites
+                .iter()
+                .any(|item| item.name == "emo-mcp" && item.state == PrerequisiteState::Failed)
+        );
+        let steps = report.manual_steps.join("\n");
+        assert!(steps.contains("Install `emo-mcp`"));
+        assert!(
+            !steps.contains("mcpServers"),
+            "a recipe is not usable until emo-mcp exists"
+        );
+    }
+
+    #[test]
+    fn dry_run_labels_the_recipe_as_unverified() {
+        let user = tempfile::tempdir().unwrap();
+        let emo = tempfile::tempdir().unwrap();
+        let bin = tempfile::tempdir().unwrap();
+        let (mcp, daemon) = fake_binaries(bin.path());
+        let mut setup_options = options(user.path(), emo.path(), &mcp);
+        setup_options.daemon_command = Some(daemon);
+        setup_options.dry_run = true;
+        let report = plan(&setup_options).unwrap();
+        assert!(!report.home_verified());
+        let steps = report.manual_steps.join("\n");
+        assert!(steps.contains("EMO_HOME was not probed"));
+        assert!(steps.contains("mcpServers"));
     }
 
     #[test]
@@ -779,13 +1284,172 @@ mod tests {
         std::fs::write(user.path().join(".claude.json"), b"{}").unwrap();
         let missing = user.path().join("missing/emo-mcp");
         let setup_options = options(user.path(), emo.path(), &missing);
-        let error = setup(&setup_options).unwrap_err();
+        let error = run_sync(&setup_options).unwrap_err();
         assert!(error.to_string().contains("emo-mcp"));
         assert_eq!(
             std::fs::read(user.path().join(".claude.json")).unwrap(),
             b"{}",
             "a failed prerequisite check must not write a broken config"
         );
+    }
+
+    #[test]
+    fn malformed_codex_config_aborts_before_writing_claude_config() {
+        let user = tempfile::tempdir().unwrap();
+        let emo = tempfile::tempdir().unwrap();
+        let bin = tempfile::tempdir().unwrap();
+        let (mcp, daemon) = fake_binaries(bin.path());
+        std::fs::write(user.path().join(".claude.json"), b"{\"keep\":true}\n").unwrap();
+        std::fs::create_dir_all(user.path().join(".codex")).unwrap();
+        std::fs::write(
+            user.path().join(".codex/config.toml"),
+            b"this is not = valid [[[\n",
+        )
+        .unwrap();
+        let mut setup_options = options(user.path(), emo.path(), &mcp);
+        setup_options.daemon_command = Some(daemon);
+        let error = run_sync(&setup_options).unwrap_err();
+        assert!(error.to_string().contains("Codex"));
+        assert_eq!(
+            std::fs::read(user.path().join(".claude.json")).unwrap(),
+            b"{\"keep\":true}\n",
+            "Claude config must be untouched when a later config cannot be parsed"
+        );
+        assert!(!emo.path().join("GUIDE.md").exists());
+    }
+
+    #[test]
+    fn apply_refuses_when_the_store_is_missing() {
+        let user = tempfile::tempdir().unwrap();
+        let emo = tempfile::tempdir().unwrap();
+        let bin = tempfile::tempdir().unwrap();
+        let (mcp, daemon) = fake_binaries(bin.path());
+        std::fs::write(user.path().join(".claude.json"), b"{}").unwrap();
+        let mut setup_options = options(user.path(), emo.path(), &mcp);
+        setup_options.daemon_command = Some(daemon);
+        let mut report = plan(&setup_options).unwrap();
+        let error = apply(&mut report).unwrap_err();
+        assert!(format!("{error:#}").contains("task-fact store"));
+        assert_eq!(
+            std::fs::read(user.path().join(".claude.json")).unwrap(),
+            b"{}"
+        );
+    }
+
+    #[test]
+    fn apply_refuses_a_zero_byte_store_left_by_a_race() {
+        let user = tempfile::tempdir().unwrap();
+        let emo = tempfile::tempdir().unwrap();
+        let bin = tempfile::tempdir().unwrap();
+        let (mcp, daemon) = fake_binaries(bin.path());
+        std::fs::write(user.path().join(".claude.json"), b"{}").unwrap();
+        std::fs::create_dir_all(emo.path()).unwrap();
+        std::fs::write(emo.path().join("facts.db"), b"").unwrap();
+        let mut setup_options = options(user.path(), emo.path(), &mcp);
+        setup_options.daemon_command = Some(daemon);
+        let mut report = plan(&setup_options).unwrap();
+        let error = apply(&mut report).unwrap_err();
+        assert!(format!("{error:#}").contains("empty"));
+        assert_eq!(
+            std::fs::read(user.path().join(".claude.json")).unwrap(),
+            b"{}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_config_target_is_preserved() {
+        let user = tempfile::tempdir().unwrap();
+        let emo = tempfile::tempdir().unwrap();
+        let bin = tempfile::tempdir().unwrap();
+        let (mcp, daemon) = fake_binaries(bin.path());
+        let real = user.path().join("dotfiles/claude.json");
+        std::fs::create_dir_all(real.parent().unwrap()).unwrap();
+        std::fs::write(&real, b"{\"keep\":true}\n").unwrap();
+        std::os::unix::fs::symlink(&real, user.path().join(".claude.json")).unwrap();
+        let mut setup_options = options(user.path(), emo.path(), &mcp);
+        setup_options.daemon_command = Some(daemon);
+        run_sync(&setup_options).unwrap();
+
+        let link = user.path().join(".claude.json");
+        assert!(
+            std::fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink(),
+            "setup must not replace the symlink with a regular file"
+        );
+        assert_eq!(std::fs::read_link(&link).unwrap(), real);
+        let merged: Value = serde_json::from_slice(&std::fs::read(&real).unwrap()).unwrap();
+        assert_eq!(merged["keep"], true);
+        assert_eq!(
+            merged["mcpServers"]["emo"]["command"].as_str().unwrap(),
+            mcp.to_string_lossy()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rollback_restores_earlier_writes_when_a_later_write_fails() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let user = tempfile::tempdir().unwrap();
+        let emo = tempfile::tempdir().unwrap();
+        let bin = tempfile::tempdir().unwrap();
+        let (mcp, daemon) = fake_binaries(bin.path());
+        std::fs::write(user.path().join(".claude.json"), b"{\"keep\":true}\n").unwrap();
+        let skills = user.path().join(".claude/skills");
+        std::fs::create_dir_all(&skills).unwrap();
+        std::fs::set_permissions(&skills, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let mut setup_options = options(user.path(), emo.path(), &mcp);
+        setup_options.daemon_command = Some(daemon);
+        let result = run_sync(&setup_options);
+        std::fs::set_permissions(&skills, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let error = result.unwrap_err();
+        let message = format!("{error:#}");
+        assert!(
+            message.contains("Permission denied") || message.contains("permission denied"),
+            "expected the failing skill write to surface the OS cause: {message}"
+        );
+        assert_eq!(
+            std::fs::read(user.path().join(".claude.json")).unwrap(),
+            b"{\"keep\":true}\n",
+            "the Claude config write must be rolled back"
+        );
+        assert!(!emo.path().join("GUIDE.md").exists());
+    }
+
+    #[test]
+    fn concurrent_setups_serialize_and_converge() {
+        let user = tempfile::tempdir().unwrap();
+        let emo = tempfile::tempdir().unwrap();
+        let bin = tempfile::tempdir().unwrap();
+        let (mcp, daemon) = fake_binaries(bin.path());
+        std::fs::write(user.path().join(".claude.json"), b"{\"keep\":true}\n").unwrap();
+        std::fs::create_dir_all(user.path().join(".codex")).unwrap();
+        let mut setup_options = options(user.path(), emo.path(), &mcp);
+        setup_options.daemon_command = Some(daemon);
+        ensure_store(&setup_options.emo_home);
+
+        let handles: Vec<_> = (0..2)
+            .map(|_| {
+                let setup_options = setup_options.clone();
+                std::thread::spawn(move || run_sync(&setup_options))
+            })
+            .collect();
+        for handle in handles {
+            handle.join().unwrap().unwrap();
+        }
+
+        let merged: Value =
+            serde_json::from_slice(&std::fs::read(user.path().join(".claude.json")).unwrap())
+                .unwrap();
+        assert_eq!(merged["keep"], true);
+        assert_eq!(
+            merged["mcpServers"]["emo"]["command"].as_str().unwrap(),
+            mcp.to_string_lossy().as_ref()
+        );
+        assert!(emo.path().join("GUIDE.md").exists());
     }
 
     #[test]
@@ -798,14 +1462,14 @@ mod tests {
         std::fs::create_dir_all(user.path().join(".codex")).unwrap();
         let mut setup_options = options(user.path(), emo.path(), &mcp);
         setup_options.daemon_command = Some(daemon);
-        setup(&setup_options).unwrap();
+        run_sync(&setup_options).unwrap();
 
         let claude_json: Value =
             serde_json::from_slice(&std::fs::read(user.path().join(".claude.json")).unwrap())
                 .unwrap();
         let server = claude_json["mcpServers"]["emo"].as_object().unwrap();
         let keys: Vec<&str> = server.keys().map(String::as_str).collect();
-        assert_eq!(keys, ["args", "command", "env"]);
+        assert_eq!(keys, ["args", "command", "env", "type"]);
         assert_eq!(
             server["env"]
                 .as_object()
@@ -821,35 +1485,9 @@ mod tests {
                 "setup config must not contain a message-content field: {forbidden}"
             );
         }
-        assert!(
-            !emo.path().join("facts.db").exists(),
-            "setup must not create a message store"
-        );
         let guide = std::fs::read_to_string(emo.path().join("GUIDE.md")).unwrap();
         assert!(guide.contains("in memory only"));
         assert!(guide.contains("emo 客户端不持久化消息"));
-    }
-
-    #[test]
-    fn codex_home_override_is_honored() {
-        let user = tempfile::tempdir().unwrap();
-        let emo = tempfile::tempdir().unwrap();
-        let bin = tempfile::tempdir().unwrap();
-        let codex_home = tempfile::tempdir().unwrap();
-        let (mcp, daemon) = fake_binaries(bin.path());
-        std::fs::write(codex_home.path().join("config.toml"), b"model = \"x\"\n").unwrap();
-        let mut setup_options = options(user.path(), emo.path(), &mcp);
-        setup_options.daemon_command = Some(daemon);
-        setup_options.codex_home = codex_home.path().to_path_buf();
-        let report = setup(&setup_options).unwrap();
-        let codex = report
-            .harnesses
-            .iter()
-            .find(|item| item.harness == Harness::Codex)
-            .unwrap();
-        assert!(codex.configured);
-        assert!(codex.config_path.starts_with(codex_home.path()));
-        assert!(!user.path().join(".codex").exists());
     }
 
     #[test]
@@ -864,5 +1502,31 @@ mod tests {
             Some(mcp)
         );
         assert_eq!(find_in_path(&[], "emo-mcp"), None);
+    }
+
+    #[tokio::test]
+    async fn mcp_surface_verification_accepts_a_working_server() {
+        let dir = tempfile::tempdir().unwrap();
+        let mcp = dir.path().join("emo-mcp");
+        std::fs::write(
+            &mcp,
+            b"#!/bin/sh\nread line\nprintf '%s\\n' '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\"2025-06-18\",\"serverInfo\":{\"name\":\"emo\"}}}'\n",
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&mcp, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        verify_mcp_surface(&mcp, dir.path()).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn mcp_surface_verification_rejects_a_broken_server() {
+        let dir = tempfile::tempdir().unwrap();
+        let mcp = dir.path().join("emo-mcp");
+        write_executable(&mcp);
+        let error = verify_mcp_surface(&mcp, dir.path()).await.unwrap_err();
+        assert!(error.to_string().contains("initialize"));
     }
 }

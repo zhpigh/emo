@@ -61,11 +61,14 @@ cargo build --release --workspace
 ./target/release/emo setup
 ```
 
-`emo setup` 会检查 `emo-mcp`、`emo-daemon` 与 `EMO_HOME` 可写性，检测
-Claude Code 和 Codex，原子写入 MCP 配置与精简 skill，启动唯一的常驻
-daemon，并为无法自动化的部分打印确切的手工步骤。它是幂等的；先用
-`emo setup --dry-run` 预览。未知 Harness 不会写入猜测配置，而是打印通用的
-MCP stdio 配方与 CLI 用法。支持的 Harness、版本、手工回退和卸载步骤见
+`emo setup` 会检查 `emo-mcp`、`emo-daemon` 与 `EMO_HOME`，启动唯一的常驻
+daemon，确认 task-fact store 已初始化并验证 MCP `initialize`，检测
+Claude Code 和 Codex，再以事务方式原子写入 MCP 配置与精简 skill；任何
+daemon/MCP 失败都会非零退出且不写 Harness 配置。它支持 `CLAUDE_CONFIG_DIR`
+与 `CODEX_HOME`，保留 symlink，并为无法自动化的部分打印确切的手工步骤。它是
+幂等的；先用 `emo setup --dry-run` 预览（此时 `EMO_HOME` 标为未验证）。未知
+Harness 不会写入猜测配置，而是只打印手工 MCP stdio 配方与 CLI 用法。支持的
+Harness、版本、手工回退和卸载步骤见
 [安装与 Harness 接入](docs/install.md)。
 
 `EMO_HOME` 默认是本机数据目录下的 `emo`（macOS 通常为 `~/Library/Application Support/emo`，Linux 通常为 `~/.local/share/emo`）。run 目录、socket 和 capability 文件分别使用 `0700`、`0600` 权限；每次 daemon 启动都会轮换 capability。

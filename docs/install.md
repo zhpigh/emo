@@ -32,26 +32,42 @@ If `emo` is already on `PATH` (or you invoke the release binary directly),
 emo setup --dry-run
 ```
 
+A dry run writes nothing and does not start the daemon, so it reports
+`EMO_HOME` as `UNVERIFIED` and labels any generic MCP recipe as a candidate.
+Run without `--dry-run` to prove the store and MCP handshake before relying on
+the recipe.
+
 `emo setup` is non-interactive and idempotent: rerunning it rewrites only files
 whose content changed, preserves unrelated JSON/TOML settings, and keeps
-comments in the Codex config.
+comments in the Codex config. It exits nonzero with a diagnostic when a
+prerequisite, daemon start, or MCP handshake fails; in that case it does not
+report the Harnesses as configured and writes no Harness config.
 
 ## What `emo setup` does
 
-1. **Checks prerequisites** — Unix platform, an executable `emo-mcp`, an
-   executable `emo-daemon`, and a writable `EMO_HOME`. A detected Harness is
-   not given a broken config when `emo-mcp` is missing; setup fails with the
-   exact remedy instead.
-2. **Detects only documented Harnesses** — Claude Code and Codex. Detection
-   uses their real config locations and binaries on `PATH`; setup never guesses
-   a configuration for an unknown tool.
-3. **Registers the integration atomically** — writes the MCP server entry and a
-   short skill/guide with mode `0600`/`0644` via a temporary file and rename.
-   Configs contain the `emo-mcp` command and `EMO_HOME`, never credentials.
-4. **Starts the resident daemon** — starts `emo-daemon` if it is not already
-   reachable and reports the configured channels. Only the daemon opens
-   channel connections, and only after it owns the exclusive home lock.
-5. **Prints exact manual steps** — for an unknown Harness, missing binaries,
+1. **Plans without writing** — reads every detected Harness config and computes
+   all new file contents first. Malformed JSON/TOML aborts before any file is
+   changed.
+2. **Checks prerequisites** — Unix platform, an executable `emo-mcp`, an
+   executable `emo-daemon`, and a usable `EMO_HOME`. A detected Harness is not
+   given a broken config when `emo-mcp` is missing; setup fails with the exact
+   remedy instead.
+3. **Detects only documented Harnesses** — Claude Code and Codex. Detection
+   uses their real config locations (including `CLAUDE_CONFIG_DIR` and
+   `CODEX_HOME`) and binaries on `PATH`; setup never guesses a configuration
+   for an unknown tool.
+4. **Starts the daemon and verifies MCP** — starts `emo-daemon` if it is not
+   already reachable, waits for it to initialize the task-fact store, then
+   spawns `emo-mcp` once and requires a valid MCP `initialize` response. Only
+   the daemon opens channel connections, and only after it owns the exclusive
+   home lock.
+5. **Applies transactionally** — takes a cross-process lock, re-checks that the
+   store schema exists, then writes the MCP server entry and skill/guide files
+   with mode `0600`/`0644` via temporary files and rename. Symlinked config
+   files are resolved and updated in place, never replaced. If any write fails,
+   earlier writes are rolled back. Configs contain the `emo-mcp` command and
+   `EMO_HOME`, never credentials.
+6. **Prints exact manual steps** — for an unknown Harness, missing binaries,
    missing channel credentials, and the restart each Harness needs.
 
 The installer never starts a second daemon and never writes a message body.
@@ -61,15 +77,15 @@ It also writes `$EMO_HOME/GUIDE.md`, the Harness-independent fallback guide.
 
 | Harness | Detection | Automated integration | Verified against |
 | --- | --- | --- | --- |
-| Claude Code | `~/.claude.json`, `~/.claude/`, or `claude` on `PATH` | `mcpServers.emo` in `~/.claude.json`; skill at `~/.claude/skills/emo/SKILL.md` | Claude Code 2.1.336, MCP protocol `2025-06-18` |
-| Codex CLI | `$CODEX_HOME` (default `~/.codex/`) or `codex` on `PATH` | `[mcp_servers.emo]` in `$CODEX_HOME/config.toml`; guide at `$CODEX_HOME/skills/emo/SKILL.md` | codex-cli 0.174.0, MCP protocol `2025-06-18` |
+| Claude Code | `CLAUDE_CONFIG_DIR`, `~/.claude.json`, `~/.claude/`, or `claude` on `PATH` | `mcpServers.emo` in the user config (`$CLAUDE_CONFIG_DIR/.claude.json` when set); skill at `$CLAUDE_CONFIG_DIR/skills/emo/SKILL.md` (default `~/.claude/skills/emo/SKILL.md`) | Claude Code 2.1.336, MCP protocol `2025-06-18` |
+| Codex CLI | `CODEX_HOME` (created when missing), default `~/.codex/`, or `codex` on `PATH` | `[mcp_servers.emo]` in `$CODEX_HOME/config.toml`; guide at `$CODEX_HOME/skills/emo/SKILL.md` | codex-cli 0.174.0, MCP protocol `2025-06-18` |
 | Any MCP-capable Harness | manual | launch `emo-mcp` over stdio with `EMO_HOME` set | MCP protocol `2025-06-18` |
 
 Only Claude Code and Codex have integration surfaces this repository can write
 safely without version-specific assumptions. Other tools are supported through
-the same stateless MCP/CLI entry point; setup prints the manual recipe rather
-than inventing a config format. A Harness that only runs shell commands can use
-`emo send`, `emo recv`, and `emo doctor` directly.
+the same stateless MCP/CLI entry point by a manual, Harness-specific recipe;
+setup does not write their configs. A Harness that only runs shell commands can
+use `emo send`, `emo recv`, and `emo doctor` directly.
 
 Do not configure a Harness to run `emo-daemon` or to open a channel connection.
 Every Harness connects to the same resident daemon over the local Unix socket.
@@ -77,10 +93,10 @@ Every Harness connects to the same resident daemon over the local Unix socket.
 ## Manual fallback
 
 Use these when a Harness stores configuration somewhere else, when setup could
-not detect it, or when you want to review the change first. In particular,
-setup writes user-scope Claude Code config; if you use `CLAUDE_CONFIG_DIR` or a
-project-scoped `.mcp.json`, register `emo` there manually. Codex relocations
-through `CODEX_HOME` are handled automatically.
+not detect it, or when you want to review the change first. Setup honors
+`CLAUDE_CONFIG_DIR` and `CODEX_HOME` automatically; a project-scoped
+`.mcp.json` is not written, so register `emo` there manually if that is the only
+scope your Claude Code session reads.
 
 ### Claude Code
 

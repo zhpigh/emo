@@ -1,11 +1,10 @@
-mod setup;
-
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use clap::{Args, Parser, Subcommand};
+use emo_cli::setup;
 use emo_core::{MessageView, OutboundMessage};
 use emo_daemon::{Command as DaemonCommand, EmoPaths, IpcClient, ResponseBody, ensure_running};
 use emo_store::FactStore;
@@ -71,7 +70,7 @@ async fn main() -> ExitCode {
     match run().await {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("emo: {error}");
+            eprintln!("emo: {error:#}");
             ExitCode::FAILURE
         }
     }
@@ -88,41 +87,44 @@ async fn run() -> anyhow::Result<()> {
             let home = dirs::home_dir()
                 .ok_or_else(|| anyhow::anyhow!("could not determine the user home directory"))?;
             let path_entries = setup::path_entries_from_env();
-            let codex_home = std::env::var_os("CODEX_HOME")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| home.join(".codex"));
             let mcp_command = setup::resolve_mcp_command(&path_entries).unwrap_or_else(|| {
                 PathBuf::from(format!("emo-mcp{}", std::env::consts::EXE_SUFFIX))
             });
-            let options = setup::SetupOptions {
-                user_home: home,
-                codex_home,
-                emo_home: paths.root.clone(),
+            let options = setup::SetupOptions::from_env(
+                home,
+                paths.root.clone(),
                 mcp_command,
-                daemon_command: setup::resolve_daemon_command(&path_entries),
+                setup::resolve_daemon_command(&path_entries),
                 path_entries,
                 dry_run,
-            };
-            let report = setup::setup(&options)?;
+            );
+            let mut report = setup::plan(&options)?;
             if dry_run {
-                println!("dry run: no files written");
+                println!("dry run: no files written; EMO_HOME and the daemon were not probed");
+                setup::print_report(&report);
+                return Ok(());
             }
+
+            // The daemon owns the exclusive home lock and initializes the
+            // task-fact store before Harness config may be written.
+            let client = ensure_running(&paths).await.map_err(|error| {
+                anyhow::anyhow!(
+                    "daemon startup failed: {error:#}. Build the workspace and ensure \
+                     emo-daemon is on PATH or set EMO_DAEMON_BIN. No Harness config was written."
+                )
+            })?;
+            setup::verify_mcp_surface(&options.mcp_command, &options.emo_home)
+                .await
+                .map_err(|error| {
+                    anyhow::anyhow!(
+                        "MCP verification failed: {error:#}. The emo-mcp binary did not answer \
+                         initialize. No Harness config was written."
+                    )
+                })?;
+            setup::apply(&mut report)?;
             setup::print_report(&report);
-            if !dry_run {
-                match ensure_running(&paths).await {
-                    Ok(client) => {
-                        println!("daemon ready at {}", paths.socket().display());
-                        print_channel_summary(&client).await?;
-                    }
-                    Err(error) => {
-                        println!("warning: daemon did not start: {error}");
-                        println!(
-                            "manual: build the workspace and ensure emo-daemon is on PATH, \
-                             then run `emo setup` again"
-                        );
-                    }
-                }
-            }
+            println!("daemon ready at {}", paths.socket().display());
+            print_channel_summary(&client).await?;
             Ok(())
         }
         Command::Send(args) => {

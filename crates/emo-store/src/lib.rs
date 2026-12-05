@@ -68,6 +68,19 @@ impl FactStore {
         Ok(Self { connection })
     }
 
+    /// Open the task-fact store without creating it or applying the schema.
+    ///
+    /// Setup uses this to prove the resident daemon initialized the store
+    /// before any Harness configuration is written. A missing or schema-less
+    /// database is reported instead of being created as a side effect.
+    pub fn open_existing(path: impl AsRef<Path>) -> StoreResult<Self> {
+        let connection = Connection::open_with_flags(
+            path.as_ref(),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
+        )?;
+        Ok(Self { connection })
+    }
+
     pub fn record_inbound(&self, envelope: &Envelope) -> StoreResult<i64> {
         self.connection.execute(
             "INSERT INTO task_facts
@@ -232,6 +245,24 @@ mod tests {
         assert_eq!(facts.len(), 1);
         assert_eq!(facts[0].message_id, "message-1");
         assert_eq!(facts[0].size, 12);
+        assert_eq!(store.table_columns().unwrap().len(), 10);
+    }
+
+    #[test]
+    fn open_existing_never_creates_or_migrates() {
+        let directory = tempfile::tempdir().unwrap();
+        let missing = directory.path().join("missing.db");
+        assert!(FactStore::open_existing(&missing).is_err());
+        assert!(!missing.exists());
+
+        let empty = directory.path().join("empty.db");
+        std::fs::write(&empty, []).unwrap();
+        let store = FactStore::open_existing(&empty).unwrap();
+        assert!(store.table_columns().unwrap().is_empty());
+
+        let initialized = directory.path().join("initialized.db");
+        FactStore::open(&initialized).unwrap();
+        let store = FactStore::open_existing(&initialized).unwrap();
         assert_eq!(store.table_columns().unwrap().len(), 10);
     }
 }
