@@ -34,6 +34,10 @@ bytes to a caller-chosen destination and record references.
   transport, then restarts and scans isolated files and logs for plaintext.
 - `telegram_lock_order.rs`: asserts only exclusive lock owners start Telegram
   polling and a losing daemon makes zero requests.
+- `slack_canary.rs`: exercises real Slack send/receive with a fake AppsNet
+  connector and HTTP transport, then scans isolated files and logs for plaintext.
+- `slack_lock_order.rs`: asserts only exclusive lock owners start Slack Socket
+  Mode and a losing daemon makes zero connector calls or HTTP requests.
 - `prompt_injection.rs`: injects `PROMPT_INJECTION_FIXTURES` and asserts they
   round-trip as opaque message data without execution.
 
