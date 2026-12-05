@@ -2,8 +2,8 @@
 
 emo 是一个开源的本机 Harness 消息桥：一次安装，让 Claude Code、Codex、其他 Harness 和终端都能通过同一套本地服务收发渠道消息。
 
-当前阶段实现 **飞书、钉钉、QQ 机器人与企业微信智能机器人纵向切片** 与基础架构；
-QQ 仅使用官方 QQ 机器人网关与 OpenAPI。企业微信是独立渠道 `wecom`（显示名“企业微信”），
+当前阶段实现 **飞书、钉钉、QQ 机器人、企业微信智能机器人与 Slack Socket Mode 纵向切片** 与基础架构；
+QQ 仅使用官方 QQ 机器人网关与 OpenAPI，Slack 仅使用官方应用与 bot token。企业微信是独立渠道 `wecom`（显示名“企业微信”），
 仅使用官方智能机器人长连接，渠道 id、配置、凭据、状态与发送目标均不与微信共用。
 
 另提供 **opt-in 微信桌面连接器**（`wechat`，显示名“微信”）：macOS Accessibility
@@ -37,7 +37,7 @@ Claude Code / Codex / other Harness
                     |        |
              memory ring   SQLite task facts only
                     |
-   Feishu / DingTalk / QQ / WeCom WebSocket + HTTPS (outbound only)
+   Feishu / DingTalk / QQ / WeCom / Slack WebSocket + HTTPS (outbound only)
    WeChat desktop AX (opt-in, isolated unlocked macOS session)
 ```
 
@@ -52,7 +52,7 @@ cargo build --workspace
 just check
 ```
 
-`just check` 是唯一完成门槛：格式检查、clippy `-D warnings`、全部测试、存储架构测试、文档索引与链接检查。所有测试都不需要真实飞书、钉钉、QQ 或企业微信凭据或网络。
+`just check` 是唯一完成门槛：格式检查、clippy `-D warnings`、全部测试、存储架构测试、文档索引与链接检查。所有测试都不需要真实飞书、钉钉、QQ、企业微信或 Slack 凭据或网络。
 
 ## 安装到本机
 
@@ -166,7 +166,25 @@ emo-daemon run
 [企业微信子系统文档](docs/subsystems/emo-channel-wecom.md#owner-supplied-requirements)。
 仓库内尚未使用真实企业微信租户凭据做端到端验证。
 
-没有飞书、钉钉、QQ 或企业微信凭据也可以运行 `emo doctor` 和所有测试；此时 daemon
+## Slack 配置
+
+Slack 接收使用官方 Socket Mode AppsNet WebSocket，发送使用 bot token 调用
+`chat.postMessage`，只需要出站 HTTPS/WSS，不使用 webhook、公网地址或个人账号历史：
+
+```sh
+export EMO_SLACK_APP_TOKEN='xapp-...'
+export EMO_SLACK_BOT_TOKEN='xoxb-...'
+emo-daemon run
+```
+
+管理员需要创建 Slack app、启用 Socket Mode、授予 `connections:write` 与
+`chat:write`、配置消息事件订阅并邀请 bot 加入目标频道。频道发送使用
+`channel:<channel_id>`，私聊使用 `user:<user_id>`；支持文本与线程回复，不支持文件
+发送和媒体下载。完整清单与未验证项见
+[Slack 子系统文档](docs/subsystems/emo-channel-slack.md#owner-supplied-requirements)。
+仓库内尚未使用真实 Slack workspace 凭据做端到端验证。
+
+没有飞书、钉钉、QQ、企业微信或 Slack 凭据也可以运行 `emo doctor` 和所有测试；此时 daemon
 显示 `channels: none configured`。
 
 ## 使用
@@ -180,6 +198,8 @@ emo send --channel qq --to 'user:<user_openid>' --text '你好'
 emo send --channel qq --to 'group:<group_openid>' --text '你好'
 emo send --channel wecom --to 'user:<userid>' --text '你好'
 emo send --channel wecom --to 'group:<chatid>' --text '你好'
+emo send --channel slack --to 'channel:<channel_id>' --text '你好'
+emo send --channel slack --to 'user:<user_id>' --text '你好'
 emo recv --conversation '<chat_id>'
 emo recv --conversation '<chat_id>' --wait --timeout 30
 emo recv --conversation '<chat_id>' --json
@@ -187,9 +207,10 @@ emo recv --conversation '<chat_id>' --ids-only
 emo doctor
 ```
 
-钉钉、QQ 和企业微信发送目标必须带显式前缀：钉钉 `user:` 表示单聊员工 id，`group:`
+钉钉、QQ、企业微信和 Slack 发送目标必须带显式前缀：钉钉 `user:` 表示单聊员工 id，`group:`
 表示群 `openConversationId`；QQ `user:` 表示 C2C `user_openid`，`group:` 表示
-`group_openid`；企业微信 `user:` 表示单聊 `userid`，`group:` 表示群 `chatid`。
+`group_openid`；企业微信 `user:` 表示单聊 `userid`，`group:` 表示群 `chatid`；Slack `channel:` 表示频道，
+`user:` 表示 bot 与用户的私聊。
 裸 id 会被拒绝，避免把目标路由到错误的发送接口。
 
 MCP Harness 使用 `list_channels`、`list_conversations`、`read_messages`、`send_message`。
@@ -210,5 +231,6 @@ MCP Harness 使用 `list_channels`、`list_conversations`、`read_messages`、`s
 
 架构决策见 [ADR 0001](docs/adr/0001-process-model.md)、
 [ADR 0002](docs/adr/0002-no-message-storage.md) 与
-[ADR 0003](docs/adr/0003-isolated-runtime-host.md)。全部子系统文档见
+[ADR 0003](docs/adr/0003-isolated-runtime-host.md) 与
+[Slack Socket Mode ADR](docs/adr/0010-slack-socket-mode.md)。全部子系统文档见
 [索引](docs/subsystems/README.md)，贡献规则见 [AGENTS.md](AGENTS.md)。

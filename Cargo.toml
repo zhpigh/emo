@@ -9,6 +9,7 @@ members = [
     "crates/emo-channel-qq",
     "crates/emo-channel-wechat-desktop",
     "crates/emo-channel-wecom",
+    "crates/emo-channel-slack",
     "crates/emo-mcp",
     "crates/emo-cli",
 ]
@@ -30,6 +31,7 @@ emo-channel-dingtalk = { path = "crates/emo-channel-dingtalk" }
 emo-channel-qq = { path = "crates/emo-channel-qq" }
 emo-channel-wechat-desktop = { path = "crates/emo-channel-wechat-desktop" }
 emo-channel-wecom = { path = "crates/emo-channel-wecom" }
+emo-channel-slack = { path = "crates/emo-channel-slack" }
 emo-testkit = { path = "crates/emo-testkit" }
 anyhow = "1"
 async-trait = "0.1"

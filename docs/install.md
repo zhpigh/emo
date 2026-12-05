@@ -180,6 +180,8 @@ Set these in the environment that starts `emo-daemon`, never in the repository:
   `EMO_QQ_TOKEN_URL`.
 - WeCom (`wecom`, 企业微信): `EMO_WECOM_BOT_ID`, `EMO_WECOM_BOT_SECRET`, optional
   `EMO_WECOM_WS_URL` (official WSS host only).
+- Slack (`slack`): `EMO_SLACK_APP_TOKEN` (`xapp-`), `EMO_SLACK_BOT_TOKEN`
+  (`xoxb-`); both are required to enable official Socket Mode.
 
 Platform-side app creation, event subscription, permissions, and bot
 invitations are manual administrator work and cannot be automated by emo:
@@ -188,6 +190,7 @@ invitations are manual administrator work and cannot be automated by emo:
 - [DingTalk owner checklist](subsystems/emo-channel-dingtalk.md#owner-supplied-requirements)
 - [QQ owner checklist](subsystems/emo-channel-qq.md#owner-supplied-requirements)
 - [WeCom owner checklist](subsystems/emo-channel-wecom.md#owner-supplied-requirements)
+- [Slack owner checklist](subsystems/emo-channel-slack.md#owner-supplied-requirements)
 
 After adding credentials, restart the daemon so it reads them:
 
