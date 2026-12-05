@@ -39,9 +39,14 @@ Claude Code / Codex / other Harness
                     |
    Feishu / DingTalk / QQ / WeCom WebSocket + HTTPS (outbound only)
    WeChat desktop AX (opt-in, isolated unlocked macOS session)
+
+Optional future Webhook channels:
+   platform -> user-owned gateway -> 127.0.0.1 emo-webhook listener
 ```
 
-只有一个 daemon 拥有渠道连接。没有公网 IP、域名、证书或中继要求，也不使用 webhook。
+只有一个 daemon 拥有渠道连接。现有渠道保持出站连接；可选的 Webhook 基础只监听
+`127.0.0.1`，由用户自己的网关注入认证并转发原始请求。emo 不提供公网监听、云中继或
+托管回调服务，也不会在 daemon 接受请求前替平台报告成功。
 
 ## 构建与检查
 
@@ -52,7 +57,7 @@ cargo build --workspace
 just check
 ```
 
-`just check` 是唯一完成门槛：格式检查、clippy `-D warnings`、全部测试、存储架构测试、文档索引与链接检查。所有测试都不需要真实飞书、钉钉、QQ 或企业微信凭据或网络。
+`just check` 是唯一完成门槛：格式检查、clippy `-D warnings`、全部测试、存储架构测试、文档索引与链接检查。所有测试都不需要真实渠道凭据或外部网络；Webhook 测试只使用合成请求和本机回环 socket。
 
 ## 安装到本机
 
@@ -192,7 +197,10 @@ emo doctor
 `group_openid`；企业微信 `user:` 表示单聊 `userid`，`group:` 表示群 `chatid`。
 裸 id 会被拒绝，避免把目标路由到错误的发送接口。
 
-MCP Harness 使用 `list_channels`、`list_conversations`、`read_messages`、`send_message`。
+MCP Harness 使用 `list_channels`、`list_connections`、`connection_status`、
+`list_conversations`、`read_messages`、`send_message`。CLI 可用
+`emo connections [--connection ID]` 查看同一套 Webhook 状态；未核验能力默认关闭，
+`needs_ingress`、`needs_permission` 和 `degraded` 不会被伪装成已连接。
 微信通道 `wechat` 还提供 `desktop_status`、`list_desktop_conversations`、
 `read_desktop_conversation`；CLI 可用 `emo desktop-status` 只查看状态，不读取正文。
 
@@ -206,6 +214,9 @@ MCP Harness 使用 `list_channels`、`list_conversations`、`read_messages`、`s
 - 微信桌面连接器不使用非官方协议、注入、hook、登录态伪造、加密缓存读取、
   截图 OCR 或 AppleScript；AX 文本与消息正文不写入日志或文件。
 - 不实现 telemetry，也不在仓库中保存凭据。
+- Webhook 入口只监听回环地址；用户网关必须保留原始 body 和签名头，不得记录正文、
+  token、cookie 或完整 query，也不得在 daemon 接受前报告成功。详见
+  [Webhook 子系统](docs/subsystems/emo-webhook.md)。
 - prompt-injection 当前只有占位测试集，不是完整防御。
 
 架构决策见 [ADR 0001](docs/adr/0001-process-model.md)、

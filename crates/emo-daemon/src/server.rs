@@ -10,6 +10,7 @@ use emo_core::{
     SecretBytes, SentRef, now_unix_ms,
 };
 use emo_store::{FactStore, TaskStatus};
+use emo_webhook::{WebhookConfig, WebhookRegistry, WebhookServer};
 use fs2::FileExt;
 use subtle::ConstantTimeEq;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -26,6 +27,7 @@ use crate::ring::{BoundedRing, RingConfig, RingStats};
 pub struct ServerConfig {
     pub ring: RingConfig,
     pub policy: Policy,
+    pub webhook: WebhookConfig,
 }
 
 struct Subscriber {
@@ -38,6 +40,7 @@ struct Shared {
     ring: Mutex<BoundedRing>,
     subscribers: Mutex<Vec<Subscriber>>,
     channels: RwLock<HashMap<String, Arc<dyn Channel>>>,
+    webhooks: WebhookRegistry,
     policy: Policy,
     budget: Mutex<BudgetTracker>,
     store: Mutex<FactStore>,
@@ -95,6 +98,7 @@ impl Drop for RuntimeFiles {
 pub struct DaemonHandle {
     pub socket_path: std::path::PathBuf,
     pub token_path: std::path::PathBuf,
+    pub webhook_addr: Option<std::net::SocketAddr>,
     shutdown_tx: watch::Sender<bool>,
     join: Option<JoinHandle<io::Result<()>>>,
     files: Option<RuntimeFiles>,
@@ -132,6 +136,15 @@ pub async fn start(
     config: ServerConfig,
     channels: Vec<Arc<dyn Channel>>,
 ) -> EmoResult<DaemonHandle> {
+    let ServerConfig {
+        ring,
+        policy,
+        webhook:
+            WebhookConfig {
+                registry: webhook_registry,
+                listener: webhook_listener,
+            },
+    } = config;
     paths.prepare()?;
     let lock_file = std::fs::OpenOptions::new()
         .read(true)
@@ -191,14 +204,45 @@ pub async fn start(
         .collect();
     let shared = Arc::new(Shared {
         token: Zeroizing::clone(&token),
-        ring: Mutex::new(BoundedRing::new(config.ring)),
+        ring: Mutex::new(BoundedRing::new(ring)),
         subscribers: Mutex::new(Vec::new()),
         channels: RwLock::new(channel_map),
-        policy: config.policy,
+        webhooks: webhook_registry.clone(),
+        policy,
         budget: Mutex::new(BudgetTracker::default()),
         store: Mutex::new(store),
         started_unix_ms,
         shutdown: Mutex::new(Some(shutdown_tx.clone())),
+    });
+
+    // Webhook ingress is deliberately started only after the exclusive home
+    // lock is held and all channel connectors have connected successfully.
+    let mut webhook = match webhook_listener {
+        Some(listener) => match WebhookServer::start(listener, webhook_registry).await {
+            Ok(server) => {
+                tracing::info!(address = %server.local_addr(), "loopback webhook ingress ready");
+                Some(server)
+            }
+            Err(error) => {
+                let channels: Vec<_> = shared.channels.read().unwrap().values().cloned().collect();
+                for channel in channels {
+                    channel.shutdown().await;
+                }
+                return Err(EmoError::Channel(format!(
+                    "could not start loopback webhook ingress: {error}"
+                )));
+            }
+        },
+        None => None,
+    };
+    let webhook_addr = webhook.as_ref().map(WebhookServer::local_addr);
+    let mut webhook_pump = webhook.as_mut().map(|server| {
+        let inbound = server.take_inbound();
+        tokio::spawn(spawn_webhook_pump(
+            inbound,
+            Arc::clone(&shared),
+            shutdown_rx.clone(),
+        ))
     });
 
     let mut pump_join = JoinSet::new();
@@ -240,6 +284,13 @@ pub async fn start(
             .values()
             .cloned()
             .collect();
+        if let Some(server) = webhook.take() {
+            let _ = server.shutdown().await;
+        }
+        if let Some(pump) = webhook_pump.take() {
+            pump.abort();
+            let _ = pump.await;
+        }
         for channel in channels {
             channel.shutdown().await;
         }
@@ -251,6 +302,7 @@ pub async fn start(
     Ok(DaemonHandle {
         socket_path: paths.socket(),
         token_path: paths.token(),
+        webhook_addr,
         shutdown_tx,
         join: Some(join),
         files: Some(files),
@@ -277,6 +329,37 @@ fn write_token(path: &std::path::Path, token: &str) -> io::Result<()> {
     file.write_all(token.as_bytes())?;
     file.sync_all()?;
     set_file_private_permissions(path)
+}
+
+async fn spawn_webhook_pump(
+    mut inbound: mpsc::Receiver<emo_webhook::WebhookEvent>,
+    shared: Arc<Shared>,
+    mut shutdown: watch::Receiver<bool>,
+) {
+    loop {
+        tokio::select! {
+            changed = shutdown.changed() => {
+                if changed.is_ok() && *shutdown.borrow() {
+                    break;
+                }
+            }
+            event = inbound.recv() => {
+                let Some(event) = event else { break };
+                let connection_id = event.envelope.connection_id.clone();
+                let event_id = event.envelope.event_id.clone();
+                let message = event.into_inbound();
+                if let Err(error) = accept_inbound(&shared, &message).await {
+                    tracing::warn!(
+                        connection_id = %connection_id,
+                        event_id = %event_id,
+                        size = message.envelope.size,
+                        error = %error,
+                        "rejected webhook event"
+                    );
+                }
+            }
+        }
+    }
 }
 
 async fn spawn_channel_pump(
@@ -449,6 +532,24 @@ async fn dispatch(shared: &Shared, request: Request) -> DispatchOutcome {
             {
                 Ok(infos) => Response::new(request.id, ResponseBody::Channels { channels: infos }),
                 Err(_) => Response::error(request.id, "desktop_internal", "info task failed"),
+            }
+        }
+        Command::ListConnections => Response::new(
+            request.id,
+            ResponseBody::Connections {
+                connections: shared.webhooks.diagnostics(),
+            },
+        ),
+        Command::ConnectionStatus { connection_id } => {
+            match shared.webhooks.diagnostic(&connection_id) {
+                Some(connection) => {
+                    Response::new(request.id, ResponseBody::Connection { connection })
+                }
+                None => Response::error(
+                    request.id,
+                    "connection_not_found",
+                    "webhook connection is not configured",
+                ),
             }
         }
         Command::ListConversations => Response::new(

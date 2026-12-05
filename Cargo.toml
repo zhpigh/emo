@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "crates/emo-core",
+    "crates/emo-webhook",
     "crates/emo-store",
     "crates/emo-testkit",
     "crates/emo-daemon",
@@ -23,6 +24,7 @@ repository = "https://github.com/zhpigh/emo"
 
 [workspace.dependencies]
 emo-core = { path = "crates/emo-core" }
+emo-webhook = { path = "crates/emo-webhook" }
 emo-store = { path = "crates/emo-store" }
 emo-daemon = { path = "crates/emo-daemon" }
 emo-channel-feishu = { path = "crates/emo-channel-feishu" }
@@ -39,6 +41,7 @@ dirs = "6"
 fs2 = "0.4"
 futures-util = "0.3"
 hex = "0.4"
+hmac = "0.12"
 rand = "0.9"
 reqwest = { version = "0.13", default-features = false, features = ["json", "multipart", "rustls", "stream"] }
 rusqlite = { version = "0.43", features = ["bundled"] }

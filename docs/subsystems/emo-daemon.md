@@ -14,7 +14,9 @@ connections.
 5. Bind `run/emo.sock` with mode `0600`.
 6. Call each channel's `connect` hook to open its outbound connection, now that
    the lock proves this process owns the home.
-7. Start one pump per configured channel and accept IPC connections.
+7. If Webhook ingress is configured, bind the hard-coded `127.0.0.1` listener and
+   start its bounded in-memory event pump. No public host is configurable.
+8. Start one pump per configured channel and accept IPC connections.
 
 The lock guarantees a socket left by an earlier process is stale, so it is
 removed before binding. Shutdown removes the socket and token. If channel
@@ -51,8 +53,9 @@ Newline-delimited JSON over a Unix domain socket. Every request carries
 `protocol: 1` and the capability token. The token comparison is constant time.
 A wrong token or protocol receives `unauthorized` and the connection closes.
 
-Commands: `ping`, `status`, `stop`, `list_channels`, `list_conversations`,
-`read_messages`, `send_message`, `subscribe`.
+Commands: `ping`, `status`, `stop`, `list_channels`, `list_connections`,
+`connection_status`, `list_conversations`, `read_messages`, `send_message`,
+`subscribe`.
 
 `subscribe` registers an in-process subscriber filter. A subscription with a
 conversation id receives only events for that conversation; a subscription
@@ -62,12 +65,18 @@ without one receives all events. Disconnected subscribers are pruned.
 
 Inbound:
 
-1. Channel pump receives plaintext in `SecretBytes`.
+1. Channel pump receives plaintext in `SecretBytes`, or the loopback Webhook
+   pump receives a verified, normalized in-memory event.
 2. Validate size against policy.
 3. Persist a task fact (no body).
 4. Push into the memory ring.
 5. Publish to matching subscribers.
 6. Log message id, conversation id, channel, size, and retention only.
+
+Webhook ACK is returned after verification and successful bounded-queue enqueue,
+not after ring publication. Queue full returns `429`; unavailable daemon,
+listener, profile, or adapter returns `503`. The gateway must not translate either
+into platform success.
 
 Outbound:
 
@@ -79,12 +88,16 @@ Outbound:
 
 ## Shutdown
 
-`stop` or SIGTERM triggers the watch channel. The accept loop stops, channel
-`shutdown` hooks run, subscribers are aborted, and the lock/socket/token are
-released. The ring is dropped with the process.
+`stop` or SIGTERM triggers the watch channel. The accept loop stops, the
+Webhook listener and pump stop, channel `shutdown` hooks run, subscribers are
+aborted, and the lock/socket/token are released. The Webhook queue and ring are
+dropped with the process; neither is spooled to disk.
 
 ## Tests
 
 `crates/emo-testkit/tests/daemon_e2e.rs` exercises the fake channel round trip,
 restart behavior, token rejection, subscription filtering, and token rotation.
 `canary.rs` scans the isolated home and log files for plaintext.
+`crates/emo-testkit/tests/webhook_canary.rs` sends a unique body through the
+loopback Webhook listener, verifies memory-ring delivery, restarts the daemon,
+and scans the isolated home and captured logs for the canary.

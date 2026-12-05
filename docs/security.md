@@ -35,6 +35,29 @@ tokens, capability tokens, full platform event JSON, raw sender ids.
 only environment-variable names/`EMO_HOME` into Harness configs, never secret
 values. Tests use synthetic fixtures.
 
+## User-owned Webhook ingress
+
+The optional Webhook foundation is loopback-only. `emo-daemon` binds
+`127.0.0.1` after taking the exclusive home lock; there is no `0.0.0.0` option,
+public relay, or hosted callback service. A user-owned gateway is responsible
+for source restriction, public TLS if needed, and injecting
+`X-Emo-Gateway-Token`. Forwarding headers from a platform are never accepted as
+authentication.
+
+The gateway must preserve the original body and signature headers, and must not
+log bodies, tokens, cookies, signature secrets, or full query strings. It must
+return platform success only after emo verifies the request and accepts it into
+the bounded memory queue. Unknown connections and token/signature failures return
+`401`; payload errors return `400`; a full queue returns retryable `429`; and an
+unavailable daemon, listener, profile, or adapter returns retryable `503`. A
+gateway must never convert timeout, refusal, `429`, or `503` into false success.
+
+Raw bodies exist only in memory. The normalized envelope contains opaque
+references and metadata, and event bodies are neither serialized nor logged.
+There is no disk spool. Unverified platform capabilities default off and are
+reported as `degraded` until an adapter and permissions are present. The full
+contract is in [emo-webhook](subsystems/emo-webhook.md#gateway-contract).
+
 ## Optimistic send policy and send-file root
 
 Text send is allowed by default so the CLI works immediately, but a Harness can
