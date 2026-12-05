@@ -13,13 +13,18 @@ Webhook profiles.
 
 ## Security boundary
 
-- The only listener uses an OS-selected ephemeral port on `127.0.0.1`. There is
-  no host or port option and no `0.0.0.0` or well-known-port path.
+- The owner-approved Webhook exception is local-only. Direct channel traffic
+  remains outbound-only; only a user-owned gateway may forward platform requests
+  to emo's private ingress.
+- The only listener is a Unix-domain socket at `run/webhook.sock` with mode
+  `0600`, inside the `0700` run directory. There is no TCP host or port option,
+  no `0.0.0.0` path, no public listener, no public relay, and no cloud relay.
 - The daemon starts the listener only after it owns the exclusive `EMO_HOME`
   lock and all configured channel connectors have connected.
-- The selected port is published as decimal text in `run/webhook-port` with
-  mode `0600` inside the `0700` run directory. This prevents another local OS
-  user from pre-binding a predictable port and capturing gateway payloads.
+- The socket path is stable for the current home, but its filesystem entry is
+  removed before binding while the exclusive lock proves any prior daemon is
+  gone. Socket permissions prevent other OS users from connecting. A crash
+  cannot leave a reusable TCP port that captures gateway credentials or bodies.
 - A user-owned gateway restricts the source and injects `X-Emo-Gateway-Token`.
   Platform forwarding headers are never authentication.
 - The gateway token is compared in constant time and remains in `SecretBytes`.
@@ -69,6 +74,9 @@ an adapter has verified them):
 `CapabilityManifest` defaults every flag to `false`. Effective capabilities are
 empty until both `verified` is true and all required scopes are granted. The
 foundation intentionally has no generic broadcast or bulk-send capability.
+Ingress requests are rejected unless their effective capability set contains
+`challenge` or `inbound_event` as appropriate; an event envelope cannot claim a
+capability outside that effective set.
 
 Connection states are explicit:
 
@@ -77,12 +85,15 @@ Connection states are explicit:
 | `disabled` | The profile is not enabled. |
 | `needs_ingress` | An inbound capability is requested but no user gateway is configured. |
 | `needs_permission` | At least one required scope is missing. |
-| `degraded` | Capabilities are unverified, absent, or the runtime adapter is unavailable. |
-| `ready` | Configuration, permissions, verification, and runtime adapter are present. |
+| `degraded` | Capabilities are unverified, absent, the signing-secret environment variable is missing/empty, or the runtime adapter/listener is unavailable. |
+| `ready` | Configuration, permissions, verification, signing secret, runtime listener, and adapter are present. |
 
-A profile can be configured as ready only when a runtime adapter is registered.
-The foundation registers no real platform adapter, so unverified platform
-behavior is never presented as working.
+A profile can be configured as ready only when its named signing-secret
+environment variable is present and non-empty. The value is never serialized or
+included in diagnostics. A runtime adapter must also be registered, and daemon
+diagnostics require the listener to be accepting. The foundation registers no
+real platform adapter, so unverified platform behavior is never presented as
+working.
 
 ## Listener configuration
 
@@ -93,45 +104,52 @@ behavior is never presented as working.
 | `EMO_WEBHOOK_MAX_BODY_BYTES` | `1048576` | Maximum raw request body size |
 | `EMO_WEBHOOK_DEDUP_CAPACITY` | `4096` | Bounded HMAC-keyed dedup entries |
 | `EMO_WEBHOOK_DEDUP_TTL_SECONDS` | `600` | Dedup retention window |
+| `EMO_WEBHOOK_VERIFY_TIMEOUT_SECONDS` | `5` | Adapter verification deadline, `1..=60` |
+| `EMO_WEBHOOK_ACCEPT_TIMEOUT_SECONDS` | `5` | Daemon-acceptance deadline, `1..=60` |
 
-The listener port is deliberately not configurable. The daemon publishes the
-current port to `<emo-run-dir>/webhook-port`; the run directory is `$EMO_HOME/run`
-when `EMO_HOME` is set, otherwise the platform-local data directory's `emo/run`.
-The file contains only the decimal port, is replaced on every daemon start, and
-is removed on clean shutdown. The gateway must read it for the current daemon
-instance, must not cache it across a restart, and must fail closed if it is
-missing or the connection is refused rather than falling back to an old or
-fixed port.
+The listener has no configurable TCP address or port. The daemon uses
+`<emo-run-dir>/webhook.sock`; the run directory is `$EMO_HOME/run` when
+`EMO_HOME` is set, otherwise the platform-local data directory's `emo/run`.
+The socket is replaced on every daemon start after the exclusive lock is
+acquired, and removed on clean shutdown or listener failure. There is no
+`webhook-port` file. The gateway must connect to the current socket and fail
+closed if it is absent or the connection is refused.
 
-Requests use:
+Requests use HTTP/1.1 over the Unix socket:
 
 ```text
-POST /v1/webhooks/{channel}/{connection_id}
+POST /v1/webhooks/{channel}/{connection_id}?<original-query>
 X-Emo-Gateway-Token: <user-gateway-token>
 ```
 
-Query strings are ignored for routing and never logged. Duplicate headers and
-`Transfer-Encoding` are rejected. The HTTP/1.1 body is bounded and read once;
-platform adapters verify those untouched bytes.
+Query strings are preserved byte-for-byte in `RawWebhookRequest.target` for
+adapter signature verification and stripped only for route matching. They are
+never logged. Duplicate headers and `Transfer-Encoding` are rejected. The
+HTTP/1.1 body is bounded and read once; platform adapters verify those untouched
+bytes. `Expect: 100-continue` receives an interim response after header
+validation and before the body wait; unsupported expectations are rejected.
 
 ## Gateway contract
 
 A compliant user-owned gateway must:
 
 1. Restrict ingress to the expected platform source and reject unrelated traffic.
-2. Read the current daemon's private `run/webhook-port` file and connect only to
-   that `127.0.0.1` port; never use a fixed, guessed, or stale port.
-3. Preserve the original body bytes and all platform signature/challenge headers.
-4. Inject `X-Emo-Gateway-Token` over the loopback hop.
+2. Connect only to the current daemon's private `run/webhook.sock`; never use a
+   TCP port, fixed address, guessed path, or stale daemon instance.
+3. Preserve the original body bytes, complete request target including query,
+   and all platform signature/challenge headers.
+4. Inject `X-Emo-Gateway-Token` over the local hop.
 5. Never log the body, token, cookie, signature secret, or full query string.
 6. Return platform success only after emo returns a 2xx response.
-7. Treat `429` and `503` as retryable, use bounded backoff, and preserve the
-   platform event id so emo can deduplicate retries.
-8. Never translate a missing port file, loopback refusal, timeout, full queue, or
-   daemon outage into a false platform success.
+7. Treat `403`, `429`, and `503` as failures, retry only `429`/`503` with bounded
+   backoff, and preserve the platform event id so emo can deduplicate retries.
+8. Never translate a missing socket, connection refusal, timeout, policy or
+   capability rejection, full queue, or daemon outage into false platform
+   success.
 
 The gateway may terminate public TLS if the owner requires it, but emo itself
-provides no public listener, certificate management, relay, or cloud service.
+provides no public listener, TCP endpoint, certificate management, relay, or
+cloud service.
 
 ## Verification and responses
 
@@ -139,19 +157,29 @@ Platform adapters implement `WebhookAdapter::verify` over `RawWebhookRequest`.
 They either answer a challenge or return a normalized `WebhookEvent` and ACK.
 HMAC-SHA256 raw-body and timestamp helpers are provided, but each official
 platform's exact signed fields, encoding, replay window, and challenge protocol
-still require an adapter.
+still require an adapter. Challenge handling is signature-first: no challenge
+response is emitted until the adapter has authenticated the request and the
+effective capability set contains `challenge`.
 
 | Condition | Response | Retry semantics |
 | --- | --- | --- |
 | Unknown connection, channel mismatch, disabled profile, missing/wrong token, signature failure | `401` | Do not report success; fix authentication/configuration |
 | Malformed path, headers, body, or normalized event | `400` | Do not report success; reject bad input |
+| Effective `challenge` or `inbound_event` capability missing | `403 capability_forbidden` | Do not report success; fix permissions/capabilities |
+| Daemon validation or size policy rejects an accepted candidate | `403 policy_rejected` | Do not report success; fix the event or policy |
 | Queue full | `429` + `Retry-After: 1` | Retry with backoff and the same event id |
-| Daemon unavailable, listener not accepting, profile not ready, adapter unavailable | `503` + `Retry-After: 1` | Retry with backoff; never fake success |
+| Daemon unavailable, listener not accepting, profile not ready, adapter unavailable, verifier/acceptance timeout or downstream failure | `503` + `Retry-After: 1` | Retry with backoff; never fake success |
 | Verified challenge | Adapter-controlled 2xx | Return only the verified challenge response |
-| Verified event successfully enqueued | Adapter-controlled 2xx | Platform success is now allowed |
+| Verified event accepted by the daemon | Adapter-controlled 2xx | Platform success is now allowed |
 
-Dedup reservations are rolled back when enqueue fails, so a retry after `429` or
-`503` is not falsely acknowledged as a duplicate.
+A 2xx event ACK is sent only after daemon validation, policy checks, task-fact
+storage, memory-ring retention, and subscriber publication succeed. Dedup is
+committed only for that accepted result. Rejected, failed, timed-out, or
+unqueueable events roll back their reservation so a retry is not falsely
+reported as a duplicate. A duplicate arriving while the original is still in
+flight waits for the original acceptance outcome rather than receiving a
+premature 2xx. Unrelated event ids remain concurrent and observable through the
+bounded queue's `429` behavior.
 
 ## Normalized event and privacy
 
@@ -184,16 +212,21 @@ MCP:
 - `connection_status({ "connection_id": "douyin-main" })`
 
 Both return the same daemon-owned diagnostics, including `status`, `reason`,
-`adapter_available`, and `effective_capabilities`. Frontend wiring can consume
-this surface later; it must render `needs_ingress`, `needs_permission`, `disabled`,
-and `degraded` rather than collapsing them into “connected”.
+`adapter_available`, `effective_capabilities`, and `transport: unix_webhook`.
+Listener failure clears runtime availability, stops the Webhook pump, removes
+the socket, and degrades diagnostics. Frontend wiring can consume this surface
+later; it must render `needs_ingress`, `needs_permission`, `disabled`, and
+`degraded` rather than collapsing them into “connected”.
 
 ## Tests
 
-Synthetic loopback tests cover binding, unknown connections, gateway token and
-signature failures, challenges, ACK-after-enqueue, deduplication, queue full,
-unavailable listeners/adapters, default-closed capabilities, and raw-body
-preservation. The daemon canary test sends a unique body through HTTP, verifies
-it reaches the memory ring, restarts the daemon, and scans the isolated home and
-captured logs to prove the body was not persisted. No test uses real platform
-credentials or external network access.
+Synthetic Unix-socket tests cover private socket permissions, unknown
+connections, gateway token and signature failures, signature-first challenges,
+complete query preservation, effective capability enforcement, ACK after daemon
+acceptance, rejection/failure retry and dedup behavior, queue full, verifier and
+acceptance deadlines, `Expect: 100-continue`, unavailable listeners/adapters, and
+stale socket replacement after a simulated crash. The daemon canary test sends a
+unique body through HTTP over the Unix socket, verifies it reaches the memory
+ring, restarts the daemon, and scans the isolated home and captured logs to
+prove the body was not persisted. No test uses real platform credentials or
+external network access.

@@ -41,13 +41,14 @@ Claude Code / Codex / other Harness
    Telegram Bot API getUpdates long polling (outbound only)
    WeChat desktop AX (opt-in, isolated unlocked macOS session)
 
-Optional future Webhook channels:
-   platform -> user-owned gateway -> 127.0.0.1 emo-webhook listener
+Optional owner-approved Webhook channels:
+   platform -> user-owned gateway -> private Unix socket emo-webhook listener
 ```
 
-只有一个 daemon 拥有渠道连接。现有渠道保持出站连接；可选的 Webhook 基础只监听
-`127.0.0.1`，由用户自己的网关注入认证并转发原始请求。emo 不提供公网监听、云中继或
-托管回调服务，也不会在 daemon 接受请求前替平台报告成功。
+只有一个 daemon 拥有渠道连接。直接渠道保持出站连接；Webhook 例外仅允许用户自己的
+网关把平台请求转发到私有 `0600` Unix socket（位于 `0700` run 目录），不监听 TCP 或
+公网地址。emo 不提供公网监听、public relay、云中继或托管回调服务，也不会在 daemon
+接受请求前替平台报告成功。
 
 ## 构建与检查
 
@@ -58,7 +59,7 @@ cargo build --workspace
 just check
 ```
 
-`just check` 是唯一完成门槛：格式检查、clippy `-D warnings`、全部测试、存储架构测试、文档索引与链接检查。所有测试都不需要真实渠道凭据或外部网络；Webhook 测试只使用合成请求和本机回环 socket。
+`just check` 是唯一完成门槛：格式检查、clippy `-D warnings`、全部测试、存储与 Webhook 架构测试、文档索引与链接检查。所有测试都不需要真实渠道凭据或外部网络；Webhook 测试只使用合成请求和本机私有 Unix socket。
 
 ## 安装到本机
 
@@ -235,9 +236,9 @@ MCP Harness 使用 `list_channels`、`list_connections`、`connection_status`、
 - 微信桌面连接器不使用非官方协议、注入、hook、登录态伪造、加密缓存读取、
   截图 OCR 或 AppleScript；AX 文本与消息正文不写入日志或文件。
 - 不实现 telemetry，也不在仓库中保存凭据。
-- Webhook 入口只监听由系统分配的回环地址端口，并通过私有 run 目录发布当前端口；
-  用户网关必须保留原始 body 和签名头，不得记录正文、token、cookie 或完整
-  query，也不得在 daemon 接受前报告成功。详见
+- Webhook 例外仅使用私有 run 目录中的 `0600` Unix socket；直接渠道仍为 outbound-only。
+  用户网关必须保留原始 body、完整请求目标（含 query）和签名头，不得记录正文、token、
+  cookie 或完整 query，也不得在 daemon 接受前报告成功。详见
   [Webhook 子系统](docs/subsystems/emo-webhook.md)。
 - prompt-injection 当前只有占位测试集，不是完整防御。
 

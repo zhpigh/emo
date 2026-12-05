@@ -35,6 +35,7 @@ pub enum ConnectionReasonCode {
     IngressMissing,
     PermissionMissing,
     CapabilityUnverified,
+    SigningSecretMissing,
     NoCapabilities,
     AdapterUnavailable,
     InternalError,
@@ -221,6 +222,12 @@ impl ConnectionProfile {
                 ConnectionReasonCode::PermissionMissing,
             );
         }
+        if needs_ingress && !self.signing_secret_ready() {
+            return (
+                ConnectionStatus::Degraded,
+                ConnectionReasonCode::SigningSecretMissing,
+            );
+        }
         if !self.capabilities.verified {
             return (
                 ConnectionStatus::Degraded,
@@ -228,6 +235,15 @@ impl ConnectionProfile {
             );
         }
         (ConnectionStatus::Ready, ConnectionReasonCode::None)
+    }
+
+    /// Returns whether the configured signing-secret environment variable is
+    /// present and non-empty. The value is never returned or included in
+    /// diagnostics.
+    pub fn signing_secret_ready(&self) -> bool {
+        self.signing_secret_env
+            .as_ref()
+            .is_some_and(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()))
     }
 
     pub fn ingress_capabilities(&self) -> Vec<WebhookCapability> {
@@ -522,12 +538,15 @@ mod tests {
     use super::*;
 
     fn ready_profile() -> ConnectionProfile {
+        const SECRET_ENV: &str = "EMO_WEBHOOK_MODEL_TEST_SIGNING_SECRET";
+        unsafe { std::env::set_var(SECRET_ENV, "synthetic-signing-secret") };
         let mut profile = ConnectionProfile::new("conn-1", "douyin", "enterprise", "mini_app");
         profile.enabled = true;
         profile.ingress.configured = true;
         profile.capabilities.verified = true;
         profile.capabilities.challenge = true;
         profile.capabilities.inbound_event = true;
+        profile.signing_secret_env = Some(SECRET_ENV.into());
         profile.validate_and_normalize().unwrap();
         profile
     }
@@ -569,6 +588,8 @@ mod tests {
         );
 
         profile.permissions.granted_scopes = vec!["im.read".into()];
+        profile.signing_secret_env = Some("EMO_WEBHOOK_MODEL_DIAGNOSTIC_SECRET".into());
+        unsafe { std::env::set_var("EMO_WEBHOOK_MODEL_DIAGNOSTIC_SECRET", "synthetic") };
         assert_eq!(
             profile.configured_status(),
             (
@@ -594,6 +615,35 @@ mod tests {
         let diagnostic = ConnectionDiagnostic::new(needs_ingress, true, None);
         assert_eq!(diagnostic.status, ConnectionStatus::NeedsIngress);
         assert!(diagnostic.effective_capabilities.is_empty());
+    }
+
+    #[test]
+    fn readiness_requires_a_non_empty_signing_secret_without_exposing_it() {
+        const UNSET: &str = "EMO_WEBHOOK_MODEL_UNSET_SECRET";
+        const EMPTY: &str = "EMO_WEBHOOK_MODEL_EMPTY_SECRET";
+        const VALID: &str = "EMO_WEBHOOK_MODEL_VALID_SECRET";
+        unsafe {
+            std::env::remove_var(UNSET);
+            std::env::set_var(EMPTY, "");
+            std::env::set_var(VALID, "valid-secret-canary");
+        }
+        for (name, expected) in [(UNSET, false), (EMPTY, false), (VALID, true)] {
+            let mut profile = ConnectionProfile::new("conn-1", "douyin", "enterprise", "app");
+            profile.enabled = true;
+            profile.ingress.configured = true;
+            profile.capabilities.verified = true;
+            profile.capabilities.inbound_event = true;
+            profile.signing_secret_env = Some(name.into());
+            let (status, reason) = profile.configured_status();
+            if expected {
+                assert_eq!(status, ConnectionStatus::Ready);
+                assert_eq!(reason, ConnectionReasonCode::None);
+            } else {
+                assert_eq!(status, ConnectionStatus::Degraded);
+                assert_eq!(reason, ConnectionReasonCode::SigningSecretMissing);
+            }
+            assert!(!format!("{profile:?}").contains("valid-secret-canary"));
+        }
     }
 
     #[test]

@@ -1,13 +1,13 @@
 use std::collections::HashMap;
 use std::io;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{Semaphore, mpsc, watch};
+use tokio::net::{UnixListener, UnixStream};
+use tokio::sync::{Semaphore, mpsc, oneshot, watch};
 use tokio::task::{JoinHandle, JoinSet};
 
 use emo_core::SecretBytes;
@@ -15,10 +15,12 @@ use zeroize::Zeroizing;
 
 use crate::config::WebhookListenerConfig;
 use crate::model::{
-    AckResponse, ContentScope, RawWebhookRequest, VerifiedRequest, WebhookCapability, WebhookEvent,
-    WebhookReject,
+    AckResponse, ContentScope, RawWebhookRequest, VerifiedRequest, WebhookCapability, WebhookReject,
 };
-use crate::queue::{BoundedDedup, DedupConfig, DedupReservation, EventQueue, QueuePushError};
+use crate::queue::{
+    BoundedDedup, DedupConfig, DedupReservation, EventAcceptance, EventQueue, PendingWebhookEvent,
+    QueuePushError,
+};
 use crate::registry::WebhookRegistry;
 
 const MAX_HEADER_BYTES: usize = 16 * 1024;
@@ -29,28 +31,41 @@ struct Shared {
     token: SecretBytes,
     queue: EventQueue,
     dedup: BoundedDedup,
-    enqueue_lock: tokio::sync::Mutex<()>,
     max_body_bytes: usize,
+    verify_timeout: Duration,
+    accept_timeout: Duration,
     accepting: Arc<AtomicBool>,
 }
 
-/// The only listener in emo's webhook foundation. Its listen address is always
-/// an OS-selected ephemeral port on `127.0.0.1`; there is no host or port
-/// override and no `0.0.0.0` code path. Publishing the unpredictable port only
-/// through the daemon's private run directory prevents other local OS users
-/// from squatting a well-known port and capturing gateway payloads.
+struct ListenerStateGuard {
+    accepting: Arc<AtomicBool>,
+    closed_tx: watch::Sender<bool>,
+}
+
+impl Drop for ListenerStateGuard {
+    fn drop(&mut self) {
+        self.accepting.store(false, Ordering::Release);
+        let _ = self.closed_tx.send(true);
+    }
+}
+
+/// The only Webhook listener in emo's foundation. It is a Unix domain socket in
+/// the daemon's private run directory, not a TCP port. A stale socket cannot be
+/// squatted on a reusable loopback port, and filesystem permissions restrict it
+/// to the same OS user as the daemon.
 pub struct WebhookServer {
-    local_addr: SocketAddr,
+    socket_path: PathBuf,
     shutdown_tx: watch::Sender<bool>,
+    closed_rx: watch::Receiver<bool>,
     join: Option<JoinHandle<io::Result<()>>>,
     accepting: Arc<AtomicBool>,
-    pub inbound: mpsc::Receiver<WebhookEvent>,
+    pub inbound: mpsc::Receiver<PendingWebhookEvent>,
 }
 
 impl std::fmt::Debug for WebhookServer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("WebhookServer")
-            .field("local_addr", &self.local_addr)
+            .field("socket_path", &self.socket_path)
             .field("accepting", &self.accepting.load(Ordering::Acquire))
             .finish()
     }
@@ -60,6 +75,7 @@ impl WebhookServer {
     pub async fn start(
         config: WebhookListenerConfig,
         registry: WebhookRegistry,
+        socket_path: impl Into<PathBuf>,
     ) -> io::Result<Self> {
         if config.gateway_token.is_empty() {
             return Err(io::Error::new(
@@ -77,15 +93,22 @@ impl WebhookServer {
             || config.dedup_ttl > Duration::from_secs(24 * 60 * 60)
             || config.max_concurrent_connections == 0
             || config.max_concurrent_connections > 4_096
+            || config.verify_timeout.is_zero()
+            || config.verify_timeout > Duration::from_secs(60)
+            || config.accept_timeout.is_zero()
+            || config.accept_timeout > Duration::from_secs(60)
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "webhook listener limits are outside their allowed range",
             ));
         }
-        let listener =
-            TcpListener::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0)).await?;
-        let local_addr = listener.local_addr()?;
+        let socket_path = socket_path.into();
+        if socket_path.exists() {
+            std::fs::remove_file(&socket_path)?;
+        }
+        let listener = UnixListener::bind(&socket_path)?;
+        set_socket_permissions(&socket_path)?;
         let (queue, inbound) = EventQueue::new(config.queue_capacity);
         let dedup = BoundedDedup::new(
             DedupConfig {
@@ -100,14 +123,20 @@ impl WebhookServer {
             token: config.gateway_token,
             queue,
             dedup,
-            enqueue_lock: tokio::sync::Mutex::new(()),
             max_body_bytes: config.max_body_bytes,
+            verify_timeout: config.verify_timeout,
+            accept_timeout: config.accept_timeout,
             accepting: Arc::clone(&accepting),
         });
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let (closed_tx, closed_rx) = watch::channel(false);
         let accept_shared = Arc::clone(&shared);
         let semaphore = Arc::new(Semaphore::new(config.max_concurrent_connections));
         let join = tokio::spawn(async move {
+            let _state_guard = ListenerStateGuard {
+                accepting: Arc::clone(&accept_shared.accepting),
+                closed_tx,
+            };
             let mut connections = JoinSet::new();
             let mut shutdown = shutdown_rx;
             loop {
@@ -118,10 +147,10 @@ impl WebhookServer {
                         }
                     }
                     accepted = listener.accept() => {
-                        let (stream, peer) = accepted?;
-                        if !peer.ip().is_loopback() {
-                            continue;
-                        }
+                        let (stream, _) = match accepted {
+                            Ok(accepted) => accepted,
+                            Err(_) => return Err(io::Error::other("webhook accept failed")),
+                        };
                         let shared = Arc::clone(&accept_shared);
                         let semaphore = Arc::clone(&semaphore);
                         connections.spawn(async move {
@@ -134,31 +163,32 @@ impl WebhookServer {
                                     b"{\"error\":\"unavailable\"}",
                                     "application/json",
                                     true,
-                                ).await;
+                                )
+                                .await;
                             }
                         });
                     }
                     _ = connections.join_next(), if !connections.is_empty() => {}
                 }
             }
-            accept_shared.accepting.store(false, Ordering::Release);
             connections.shutdown().await;
             Ok(())
         });
         Ok(Self {
-            local_addr,
+            socket_path,
             shutdown_tx,
+            closed_rx,
             join: Some(join),
             accepting,
             inbound,
         })
     }
 
-    pub fn local_addr(&self) -> SocketAddr {
-        self.local_addr
+    pub fn local_path(&self) -> &Path {
+        &self.socket_path
     }
 
-    pub fn take_inbound(&mut self) -> mpsc::Receiver<WebhookEvent> {
+    pub fn take_inbound(&mut self) -> mpsc::Receiver<PendingWebhookEvent> {
         let (_, replacement) = mpsc::channel(1);
         std::mem::replace(&mut self.inbound, replacement)
     }
@@ -167,11 +197,21 @@ impl WebhookServer {
         self.accepting.store(accepting, Ordering::Release);
     }
 
+    pub async fn wait_closed(&mut self) {
+        while !*self.closed_rx.borrow() {
+            if self.closed_rx.changed().await.is_err() {
+                break;
+            }
+        }
+    }
+
     pub async fn shutdown(mut self) -> io::Result<()> {
         self.accepting.store(false, Ordering::Release);
         let _ = self.shutdown_tx.send(true);
         let join = self.join.take().expect("webhook task is present");
-        join.await.map_err(io::Error::other)?
+        join.await.map_err(io::Error::other)??;
+        let _ = std::fs::remove_file(&self.socket_path);
+        Ok(())
     }
 }
 
@@ -182,11 +222,12 @@ impl Drop for WebhookServer {
         if let Some(join) = self.join.take() {
             join.abort();
         }
+        let _ = std::fs::remove_file(&self.socket_path);
     }
 }
 
 async fn serve_connection(
-    mut stream: TcpStream,
+    mut stream: UnixStream,
     shared: Arc<Shared>,
     _permit: tokio::sync::OwnedSemaphorePermit,
 ) {
@@ -195,18 +236,7 @@ async fn serve_connection(
             .await
         {
             Ok(Ok(request)) => request,
-            Ok(Err(_)) => {
-                let _ = write_response(
-                    stream,
-                    400,
-                    b"{\"error\":\"bad_request\"}",
-                    "application/json",
-                    false,
-                )
-                .await;
-                return;
-            }
-            Err(_) => {
+            Ok(Err(_)) | Err(_) => {
                 let _ = write_response(
                     stream,
                     400,
@@ -254,26 +284,36 @@ async fn dispatch(shared: &Shared, request: RawWebhookRequest) -> AckResponse {
     if profile.configured_status().0 != crate::model::ConnectionStatus::Ready {
         return unavailable();
     }
+    let effective = profile.capabilities.effective(&profile.permissions);
     let Some(adapter) = shared.registry.adapter(connection_id) else {
         return unavailable();
     };
-    let verified = match adapter.verify(&request, profile).await {
-        Ok(verified) => verified,
-        Err(WebhookReject::Unauthorized) => return unauthorized(),
-        Err(WebhookReject::BadPayload) => return bad_request(),
-        Err(WebhookReject::Unavailable) => return unavailable(),
+    let verified = match tokio::time::timeout(
+        shared.verify_timeout,
+        adapter.verify(&request, profile),
+    )
+    .await
+    {
+        Ok(Ok(verified)) => verified,
+        Ok(Err(WebhookReject::Unauthorized)) => return unauthorized(),
+        Ok(Err(WebhookReject::BadPayload)) => return bad_request(),
+        Ok(Err(WebhookReject::Unavailable)) | Err(_) => return unavailable(),
     };
     match verified {
         VerifiedRequest::Challenge { response }
             if response.status >= 200 && response.status < 300 =>
         {
+            if !effective.contains(&WebhookCapability::Challenge) {
+                return capability_forbidden();
+            }
             response
         }
         VerifiedRequest::Event { event, ack } => {
             if ack.status < 200 || ack.status >= 300 {
                 return bad_request();
             }
-            if event.validate().is_err()
+            if !effective.contains(&WebhookCapability::InboundEvent)
+                || event.validate().is_err()
                 || event.envelope.channel != channel
                 || event.envelope.connection_id != connection_id
                 || event.envelope.content_scope != ContentScope::MemoryOnly
@@ -281,29 +321,73 @@ async fn dispatch(shared: &Shared, request: RawWebhookRequest) -> AckResponse {
                     .envelope
                     .capabilities
                     .contains(&WebhookCapability::InboundEvent)
+                || !event
+                    .envelope
+                    .capabilities
+                    .iter()
+                    .all(|capability| effective.contains(capability))
             {
-                return bad_request();
+                return if !effective.contains(&WebhookCapability::InboundEvent) {
+                    capability_forbidden()
+                } else {
+                    bad_request()
+                };
             }
-            // Keep reservation and enqueue atomic with respect to duplicate
-            // requests. Otherwise a concurrent duplicate could ACK before the
-            // first request discovers that the queue is full or closed.
-            let _enqueue_guard = shared.enqueue_lock.lock().await;
-            let reservation = match shared
-                .dedup
-                .reserve(connection_id, &event.envelope.event_id)
-            {
-                DedupReservation::Duplicate => return ack,
-                DedupReservation::Reserved(token) => token,
-            };
-            match shared.queue.try_push(*event) {
-                Ok(()) => ack,
-                Err(QueuePushError::Full) => {
-                    shared.dedup.rollback(reservation);
-                    AckResponse::json(429, "{\"error\":\"queue_full\"}")
-                }
-                Err(QueuePushError::Closed) => {
-                    shared.dedup.rollback(reservation);
-                    unavailable()
+            // A duplicate waits for the original daemon-acceptance result. A
+            // rejected event rolls back its reservation so the same event can
+            // be retried; different event ids remain concurrent and observable
+            // through the bounded queue's 429 behavior.
+            let deadline = Instant::now() + shared.accept_timeout;
+            loop {
+                match shared
+                    .dedup
+                    .reserve(connection_id, &event.envelope.event_id)
+                {
+                    DedupReservation::Duplicate => return ack,
+                    DedupReservation::InFlight(accepted) => {
+                        let remaining = deadline.saturating_duration_since(Instant::now());
+                        if remaining.is_zero() {
+                            return unavailable();
+                        }
+                        match tokio::time::timeout(remaining, accepted).await {
+                            Ok(Ok(EventAcceptance::Accepted)) => return ack,
+                            Ok(Ok(_)) | Ok(Err(_)) | Err(_) => continue,
+                        }
+                    }
+                    DedupReservation::Reserved(reservation) => {
+                        let (completion, accepted) = oneshot::channel();
+                        match shared.queue.try_push(*event, completion) {
+                            Ok(()) => {
+                                let remaining = deadline.saturating_duration_since(Instant::now());
+                                if remaining.is_zero() {
+                                    shared.dedup.rollback(reservation);
+                                    return unavailable();
+                                }
+                                match tokio::time::timeout(remaining, accepted).await {
+                                    Ok(Ok(EventAcceptance::Accepted)) => {
+                                        shared.dedup.commit(reservation);
+                                        return ack;
+                                    }
+                                    Ok(Ok(EventAcceptance::Rejected)) => {
+                                        shared.dedup.rollback(reservation);
+                                        return policy_rejected();
+                                    }
+                                    Ok(Ok(EventAcceptance::Failed)) | Ok(Err(_)) | Err(_) => {
+                                        shared.dedup.rollback(reservation);
+                                        return unavailable();
+                                    }
+                                }
+                            }
+                            Err(QueuePushError::Full) => {
+                                shared.dedup.rollback(reservation);
+                                return AckResponse::json(429, "{\"error\":\"queue_full\"}");
+                            }
+                            Err(QueuePushError::Closed) => {
+                                shared.dedup.rollback(reservation);
+                                return unavailable();
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -330,12 +414,20 @@ fn bad_request() -> AckResponse {
     AckResponse::json(400, "{\"error\":\"bad_request\"}")
 }
 
+fn capability_forbidden() -> AckResponse {
+    AckResponse::json(403, "{\"error\":\"capability_forbidden\"}")
+}
+
+fn policy_rejected() -> AckResponse {
+    AckResponse::json(403, "{\"error\":\"policy_rejected\"}")
+}
+
 fn unavailable() -> AckResponse {
     AckResponse::json(503, "{\"error\":\"unavailable\"}")
 }
 
 async fn read_request(
-    stream: &mut TcpStream,
+    stream: &mut UnixStream,
     max_body_bytes: usize,
 ) -> io::Result<RawWebhookRequest> {
     let mut bytes = Zeroizing::new(Vec::with_capacity(1024));
@@ -361,18 +453,14 @@ async fn read_request(
     let request_line = lines.next().ok_or_else(invalid_request)?;
     let mut request_parts = request_line.split_whitespace();
     let method = request_parts.next().ok_or_else(invalid_request)?.to_owned();
-    let raw_target = Zeroizing::new(request_parts.next().ok_or_else(invalid_request)?.to_owned());
-    let target = raw_target
-        .split('?')
-        .next()
-        .unwrap_or(&raw_target)
-        .to_owned();
+    let target = request_parts.next().ok_or_else(invalid_request)?.to_owned();
     let version = request_parts.next().ok_or_else(invalid_request)?;
     if request_parts.next().is_some() || version != "HTTP/1.1" {
         return Err(invalid_request());
     }
     let mut headers = HashMap::new();
     let mut content_length = None;
+    let mut expect_continue = false;
     for line in lines {
         let (name, value) = line.split_once(':').ok_or_else(invalid_request)?;
         let name = name.to_ascii_lowercase();
@@ -405,10 +493,20 @@ async fn read_request(
         if name == "transfer-encoding" {
             return Err(invalid_request());
         }
+        if name == "expect" {
+            if !value.trim().eq_ignore_ascii_case("100-continue") {
+                return Err(invalid_request());
+            }
+            expect_continue = true;
+        }
     }
     let content_length = content_length.unwrap_or(0);
     if content_length > max_body_bytes {
         return Err(invalid_request());
+    }
+    if expect_continue {
+        stream.write_all(b"HTTP/1.1 100 Continue\r\n\r\n").await?;
+        stream.flush().await?;
     }
     let body_start = header_end + 4;
     let expected = body_start
@@ -448,7 +546,7 @@ fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 }
 
 async fn write_response(
-    mut stream: TcpStream,
+    mut stream: UnixStream,
     status: u16,
     body: &[u8],
     content_type: &str,
@@ -458,6 +556,7 @@ async fn write_response(
         200 => "OK",
         400 => "Bad Request",
         401 => "Unauthorized",
+        403 => "Forbidden",
         429 => "Too Many Requests",
         503 => "Service Unavailable",
         _ => "Response",
@@ -470,6 +569,17 @@ async fn write_response(
     stream.write_all(header.as_bytes()).await?;
     stream.write_all(body).await?;
     stream.flush().await
+}
+
+#[cfg(unix)]
+fn set_socket_permissions(path: &Path) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+}
+
+#[cfg(not(unix))]
+fn set_socket_permissions(_path: &Path) -> io::Result<()> {
+    Ok(())
 }
 
 #[cfg(test)]
@@ -485,5 +595,20 @@ mod tests {
         assert_eq!(webhook_path("/v1/webhooks/douyin"), None);
         assert_eq!(webhook_path("/v1/webhooks/douyin/conn-1/extra"), None);
         assert_eq!(webhook_path("/other/douyin/conn-1"), None);
+    }
+
+    #[tokio::test]
+    async fn listener_state_guard_clears_accepting_and_signals_closed_on_early_return() {
+        let accepting = Arc::new(AtomicBool::new(true));
+        let (closed_tx, closed_rx) = watch::channel(false);
+        {
+            let _guard = ListenerStateGuard {
+                accepting: Arc::clone(&accepting),
+                closed_tx,
+            };
+            assert!(accepting.load(Ordering::Acquire));
+        }
+        assert!(!accepting.load(Ordering::Acquire));
+        assert!(*closed_rx.borrow());
     }
 }

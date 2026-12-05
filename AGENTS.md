@@ -17,7 +17,11 @@ change pass.
 
 - One resident `emo-daemon` owns all channel connections.
 - `emo-mcp` and `emo-cli` are stateless clients over local Unix-socket IPC.
-- Channel traffic connects outbound. Do not add webhook mode or a public relay.
+- Direct channel traffic connects outbound only. The owner-approved Webhook
+  exception is limited to a user-owned gateway forwarding verified platform
+  requests to emo's private local ingress; the current implementation uses a
+  `0600` Unix-domain socket inside the `0700` run directory, never a TCP/public
+  listener. Do not add public listening, a public relay, or a cloud relay.
 - **emo 客户端不持久化消息。** Never add a body/text/content/payload column to
   `emo-store`, and never write message content to logs or test artifacts.
 - `Envelope` and logs contain references and metadata only.
