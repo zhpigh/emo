@@ -34,8 +34,8 @@ no-body-in-artifacts gate on every run.
 | Mode | What it does | Where it runs |
 | --- | --- | --- |
 | offline | fixture daemon, credential-free | CI, every PR |
-| online | real channels with owner test accounts | manual/daily; observation-only in this slice |
-| e2e | real Harness end to end | manual; observation-only in this slice |
+| online | skeleton-only; same credential-free fixture as offline, no real accounts or networks, real sends rejected | manual compatibility path |
+| e2e | skeleton-only; same credential-free fixture as offline, no real Harness, accounts or networks, real sends rejected | manual compatibility path |
 
 ## Entry points
 
@@ -53,12 +53,14 @@ remains as a compatibility flag for SLO-only runs.
 
 ## Guarantees
 
-- Offline mode needs no credentials, accounts, or network.
+- Every mode uses the same credential-free fixture and needs no credentials,
+  accounts, or network; `online` and `e2e` are skeleton-only compatibility paths.
 - Reports never contain message bodies; fixtures carry ids, timestamps, and
   sizes only. The canary scanner fails the run otherwise.
 - Each run owns a unique temporary `EMO_HOME`; the user's daemon and accounts
   are untouched, and the home is deleted after the run.
-- Send benchmarks are dry-run only, against a fake channel; real sends and the
-  e2e round trip are recorded without thresholds in this slice.
+- Offline send benchmarks are dry-run only, against a fake channel. `online` and
+  `e2e` reject `send_message`; live send/e2e observation is unverified and
+  unsupported, not recorded without thresholds.
 - Thresholds follow the ratchet rule in
   [ADR 0007](../adr/0007-perf-slo-and-canary.md): tighten or hold only.

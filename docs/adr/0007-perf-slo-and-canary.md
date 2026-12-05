@@ -22,7 +22,7 @@ Current guard values (offline mode, hot path, full-path p95 in microseconds):
 | `read_messages(1)` hot p95 | ≤ 25 ms |
 | `list_conversations(20)` hot p95 | ≤ 25 ms |
 | canary body-on-disk scan | 0 hits (hard gate) |
-| `send_message` real send, e2e canary round trip | recorded, no threshold (first slice) |
+| `send_message` real send, e2e canary round trip | future owner-approved study; not implemented, observed or thresholded in this slice |
 
 First schema-2 full-path offline measurements (macos-aarch64, 1000 samples,
 2026-12-05) were well inside these targets: `desktop_status` ~0.34 ms,
@@ -35,8 +35,11 @@ Rules:
    review, and this ADR's revision log must record the reason.
 2. ADR numbers are documentation; `perf-guard.json` is authoritative. Every
    threshold change updates both in the same commit.
-3. CI guards offline mode only. Online and e2e modes report baselines for later
-   decisions and never block.
+3. CI guards offline mode only. Online and e2e modes are skeleton-only paths over
+   the same credential-free fixture; they do not contact real accounts or
+   networks, do not run a real Harness, and reject real sends. Live send/e2e
+   observation remains unverified and unsupported; any future live study needs
+   separate owner approval and verified evidence before it can inform SLOs.
 4. New SLOs are added when a measurement exists, not before.
 5. Every shipped SLO key is validated on every guarded run. Unknown guard or
    SLO fields, unknown keys, missing report metrics, missing/null p95 values,
@@ -69,14 +72,17 @@ Rules:
   explicit candidate; no threshold changes.
 - 2026-12-05: keep guard read/parse diagnostics free of untrusted paths, field
   names, and input snippets; no threshold changes.
+- 2026-12-06: clarify that online/e2e modes are fixture-only skeletons and live
+  send/e2e observation remains unsupported; no threshold changes.
 
 ## Consequences
 
 - A slow candidate can be blocked at PR time (`just bench-guard`) instead of
   after release.
 - Thresholds measured on the fixture daemon say nothing about real-platform
-  latency; online baselines will inform, but not automatically change, these
-  SLOs.
+  latency. Live send/e2e observation remains unverified and unsupported; any
+  future verified online baseline may inform, but not automatically change,
+  these SLOs.
 
 ## Security implications
 
