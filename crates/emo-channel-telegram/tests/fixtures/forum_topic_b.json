@@ -1,0 +1,11 @@
+{
+  "update_id": 202,
+  "message": {
+    "message_id": 31,
+    "message_thread_id": 12,
+    "date": 1784599203,
+    "chat": { "id": -1009876543210, "type": "supergroup", "is_forum": true },
+    "from": { "id": 424242, "is_bot": false, "first_name": "Fixture" },
+    "text": "topic beta"
+  }
+}

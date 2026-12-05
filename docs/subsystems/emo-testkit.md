@@ -30,12 +30,16 @@ bytes to a caller-chosen destination and record references.
   never opens the Discord gateway, while each lock owner connects exactly once.
 - `qq_lock_order.rs`: asserts a daemon that loses the exclusive home lock never
   opens the QQ gateway, while each lock owner connects exactly once.
+- `telegram_canary.rs`: exercises real Telegram send/receive with a fake
+  transport, then restarts and scans isolated files and logs for plaintext.
+- `telegram_lock_order.rs`: asserts only exclusive lock owners start Telegram
+  polling and a losing daemon makes zero requests.
 - `prompt_injection.rs`: injects `PROMPT_INJECTION_FIXTURES` and asserts they
   round-trip as opaque message data without execution.
 
 These tests need no channel credentials and no network. Feishu, DingTalk, QQ,
-and Discord parsing use recorded JSON fixtures in their respective crate fixture
-directories.
+and Discord and Telegram parsing use recorded JSON fixtures in their respective
+crate fixture directories.
 
 ## Canary scope
 
