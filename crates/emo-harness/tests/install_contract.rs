@@ -499,6 +499,8 @@ fn continue_yaml_rejects_duplicate_keys_and_requires_its_metadata() {
         "name: fixture\nversion: 1.0.0\nschema: v1\n---\nname: second\n",
         "name: 123\nversion: 1.0.0\nschema: v1\n",
         "name: fixture\nversion: 1.0\nschema: v1\n",
+        "name: \"\"\nversion: 1.0.0\nschema: v1\n",
+        "name: fixture\nversion: ''\nschema: v1\n",
     ] {
         assert!(
             adapter.render(Some(input), &fixture_spec()).is_err(),

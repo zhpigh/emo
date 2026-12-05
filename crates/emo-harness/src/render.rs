@@ -7,7 +7,7 @@ use serde::{
 };
 use serde_json::{Value, json};
 use toml_edit::{Array, DocumentMut, Item, Table, value};
-use yaml_edit::{Mapping, ScalarType, Sequence, YamlFile, YamlNode};
+use yaml_edit::{Mapping, ScalarType, ScalarValue, Sequence, YamlFile, YamlNode, yaml_eq};
 
 use crate::{Format, HarnessAdapter, McpServerSpec};
 
@@ -205,7 +205,8 @@ fn render_continue_yaml(existing: Option<&str>, command: &str, home: &str) -> Re
             .ok_or_else(|| anyhow!("Continue YAML requires {key}"))?;
         ensure!(
             value.as_scalar().is_some_and(|scalar| {
-                scalar.scalar_type() == ScalarType::String && !scalar.value().is_empty()
+                ScalarValue::from_scalar(scalar).scalar_type() == ScalarType::String
+                    && !scalar.as_string().is_empty()
             }),
             "Continue YAML requires non-empty string {key}"
         );
@@ -213,7 +214,7 @@ fn render_continue_yaml(existing: Option<&str>, command: &str, home: &str) -> Re
     let schema = root
         .get("schema")
         .ok_or_else(|| anyhow!("Continue YAML requires schema: v1"))?;
-    ensure!(schema.yaml_eq("v1"), "Continue YAML requires schema: v1");
+    ensure!(yaml_eq(&schema, &"v1"), "Continue YAML requires schema: v1");
 
     let servers = if root.contains_key("mcpServers") {
         root.get_sequence("mcpServers")
@@ -228,7 +229,7 @@ fn render_continue_yaml(existing: Option<&str>, command: &str, home: &str) -> Re
             value
                 .as_mapping()
                 .and_then(|mapping| mapping.get("name"))
-                .is_some_and(|name| name.yaml_eq("emo"))
+                .is_some_and(|name| yaml_eq(&name, &"emo"))
         })
         .collect();
     match matches.as_slice() {
