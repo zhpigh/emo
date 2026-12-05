@@ -40,9 +40,11 @@ Rules:
 4. New SLOs are added when a measurement exists, not before.
 5. Every shipped SLO key is validated on every guarded run. Unknown guard or
    SLO fields, unknown keys, missing report metrics, missing/null p95 values,
-   and empty metric maps fail closed. A report passes only with an explicit
-   passing canary scan and zero canary hits; failed or unexecuted scans never
-   print a pass.
+   and empty metric maps fail closed. Guard read/parse diagnostics are fixed
+   categories with at most line/column; they never include the user-controlled
+   path, unknown field name, or raw input snippet. A report passes only with an
+   explicit passing canary scan and zero canary hits; failed or unexecuted
+   scans never print a pass.
 6. Baseline/candidate comparison fails closed on missing or malformed files,
    schema-1 reports, metric-key mismatch, empty metric maps, non-passing canary
    states, and missing/null p95 values. It never prints a pass after a
@@ -65,6 +67,8 @@ Rules:
   migration, and MCP server shutdown; no threshold changes.
 - 2026-12-05: reject unknown guard/SLO fields and apply explicit SLOs to an
   explicit candidate; no threshold changes.
+- 2026-12-05: keep guard read/parse diagnostics free of untrusted paths, field
+  names, and input snippets; no threshold changes.
 
 ## Consequences
 

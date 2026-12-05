@@ -365,7 +365,9 @@ fn cli_guard_rejects_unknown_top_level_and_slo_fields() {
     );
     let output = run(&base_args, &stdout, &stderr);
     assert!(!output.status.success());
-    assert!(read(&stderr).contains("unknown field `slos`"));
+    let diagnostic = read(&stderr);
+    assert!(diagnostic.contains("invalid guard file at line"));
+    assert!(!diagnostic.contains("slos"));
 
     write_guard(
         &guard,
@@ -380,7 +382,77 @@ fn cli_guard_rejects_unknown_top_level_and_slo_fields() {
     );
     let output = run(&base_args, &stdout, &stderr);
     assert!(!output.status.success());
-    assert!(read(&stderr).contains("unknown field `max_p95_micro`"));
+    let diagnostic = read(&stderr);
+    assert!(diagnostic.contains("invalid guard file at line"));
+    assert!(!diagnostic.contains("max_p95_micro"));
+}
+
+#[test]
+fn cli_guard_parse_errors_do_not_echo_untrusted_fields_or_paths() {
+    let temp = tempfile::tempdir().unwrap();
+    let marker = "ATTACKER-CONTROLLED-UNKNOWN-KEY";
+    let guard = temp
+        .path()
+        .join(format!("guard-{marker}\n{}.json", BENCH_CANARY_TEXT));
+    let stdout = temp.path().join("stdout.txt");
+    let stderr = temp.path().join("stderr.txt");
+    let mut object = serde_json::Map::new();
+    object.insert(
+        format!("{marker}\n{BENCH_CANARY_TEXT}"),
+        serde_json::json!({}),
+    );
+    std::fs::write(&guard, serde_json::to_vec(&Value::Object(object)).unwrap()).unwrap();
+
+    let output = run(
+        &strings(&[
+            "--samples",
+            "1",
+            "--scenario",
+            "status",
+            "--guard",
+            guard.to_str().unwrap(),
+        ]),
+        &stdout,
+        &stderr,
+    );
+    assert!(!output.status.success());
+    let stderr = read(&stderr);
+    assert!(stderr.contains("invalid guard file at line"));
+    assert_eq!(stderr.lines().count(), 1);
+    assert!(!stderr.contains(marker));
+    assert!(!stderr.contains(BENCH_CANARY_TEXT));
+    assert!(!stderr.contains(guard.to_str().unwrap()));
+}
+
+#[test]
+fn cli_guard_read_errors_do_not_echo_untrusted_paths() {
+    let temp = tempfile::tempdir().unwrap();
+    let marker = "ATTACKER-CONTROLLED-GUARD-PATH";
+    let guard = temp
+        .path()
+        .join(format!("missing-{marker}\n{}.json", BENCH_CANARY_TEXT));
+    let stdout = temp.path().join("stdout.txt");
+    let stderr = temp.path().join("stderr.txt");
+
+    let output = run(
+        &strings(&[
+            "--samples",
+            "1",
+            "--scenario",
+            "status",
+            "--guard",
+            guard.to_str().unwrap(),
+        ]),
+        &stdout,
+        &stderr,
+    );
+    assert!(!output.status.success());
+    let stderr = read(&stderr);
+    assert!(stderr.contains("could not read guard file"));
+    assert_eq!(stderr.lines().count(), 1);
+    assert!(!stderr.contains(marker));
+    assert!(!stderr.contains(BENCH_CANARY_TEXT));
+    assert!(!stderr.contains(guard.to_str().unwrap()));
 }
 
 #[test]

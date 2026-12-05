@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, bail};
+use anyhow::bail;
 use clap::{Parser, error::ErrorKind};
 use emo_bench::canary::{self, TextOutput};
 use emo_bench::driver::{self, BenchDaemon, FIVE_TOOLS, McpClient, VariantKey};
@@ -91,9 +91,17 @@ fn default_guard_path() -> PathBuf {
 
 fn load_guard(path: Option<&PathBuf>) -> anyhow::Result<PerfGuard> {
     let path = path.cloned().unwrap_or_else(default_guard_path);
-    let text = std::fs::read_to_string(&path)
-        .with_context(|| format!("could not read guard file {}", path.display()))?;
-    serde_json::from_str(&text).with_context(|| format!("invalid guard file {}", path.display()))
+    // Guard paths and JSON are untrusted input. Keep I/O and parse diagnostics
+    // fixed; serde's raw errors include unknown field names and other snippets.
+    let text =
+        std::fs::read_to_string(&path).map_err(|_| anyhow::anyhow!("could not read guard file"))?;
+    serde_json::from_str(&text).map_err(|error| {
+        anyhow::anyhow!(
+            "invalid guard file at line {} column {}",
+            error.line(),
+            error.column()
+        )
+    })
 }
 
 fn scan_file(path: &Path) -> anyhow::Result<Vec<canary::CanaryFinding>> {

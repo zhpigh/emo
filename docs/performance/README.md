@@ -56,7 +56,9 @@ cargo run -p emo-bench -- --mode offline --baseline docs/performance/benchmark.b
   fails if the artifact root is missing or unreadable. Symlinks and special
   files fail closed without being followed. Send request bodies stay in memory;
   their canary is scanned in every artifact, so any copied body fails the run.
-- Guard configuration rejects unknown top-level and SLO fields. Guard keys and
+- Guard configuration rejects unknown top-level and SLO fields. Guard read and
+  parse failures emit fixed diagnostics with at most line/column, never the
+  user-controlled path, unknown field name, or raw input snippet. Guard keys and
   baseline/candidate metric keys fail closed. Empty metric maps, any canary
   failure/hit or scan-not-executed state, an unknown SLO, missing metric,
   missing/null p95, malformed report, or key mismatch exits non-zero instead of
