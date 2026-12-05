@@ -81,7 +81,7 @@ The app owner must provide/perform all of the following outside this repo:
    | `EMO_FEISHU_APP_ID` | yes | App ID (`cli_...`) |
    | `EMO_FEISHU_APP_SECRET` | yes | App secret; read once, stored only in env |
    | `EMO_FEISHU_BOT_OPEN_ID` | recommended | Bot `open_id` used to filter @-mentions |
-   | `EMO_FEISHU_DOMAIN` | no | Defaults to `https://open.feishu.cn`; use `https://open.larksuite.com` for Lark international |
+   | `EMO_FEISHU_DOMAIN` | no | Defaults to `https://open.feishu.cn`; only that host or `https://open.larksuite.com` for Lark international is accepted |
 
 7. For file download, grant the app access to the message resource. For file
    send, ensure the bot can upload to the target chat.

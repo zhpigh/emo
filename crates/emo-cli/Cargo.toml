@@ -29,6 +29,7 @@ toml_edit.workspace = true
 async-trait.workspace = true
 emo-channel-wechat-desktop.workspace = true
 emo-testkit.workspace = true
+rusqlite.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
 tokio.workspace = true

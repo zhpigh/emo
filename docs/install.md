@@ -178,7 +178,7 @@ Set these in the environment that starts `emo-daemon`, never in the repository:
 - DingTalk: `EMO_DINGTALK_CLIENT_ID`, `EMO_DINGTALK_CLIENT_SECRET`, optional
   `EMO_DINGTALK_ROBOT_CODE`.
 - QQ: `EMO_QQ_APP_ID`, `EMO_QQ_CLIENT_SECRET`, optional `EMO_QQ_API_BASE` and
-  `EMO_QQ_TOKEN_URL`.
+  `EMO_QQ_TOKEN_URL` (official hosts/paths only).
 - Discord: `EMO_DISCORD_BOT_TOKEN`, optional `EMO_DISCORD_MESSAGE_CONTENT`
   (defaults to true; enable Message Content Intent in the Developer Portal).
 - WeCom (`wecom`, 企业微信): `EMO_WECOM_BOT_ID`, `EMO_WECOM_BOT_SECRET`, optional

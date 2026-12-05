@@ -15,7 +15,8 @@ Each descriptor records:
 
 - implementation capabilities: `receive`, `send_text`, `send_file`, `download`;
 - required and optional configuration fields, including secret markers;
-- official endpoint profiles and override policy;
+- explicit credential pairs shared by every multi-field channel;
+- official endpoint profiles and host/path override allowlists;
 - platform-side authorization requirements;
 - recommended onboarding mode (`receive_only`), target format, and owner guide;
 - stable reason codes and remediation ids.
@@ -41,7 +42,9 @@ emo doctor --offline --json --channel feishu --channel wecom
 Global `--home` / `EMO_HOME` selects the directory to inspect. An empty channel
 selection reports all implemented channels; repeated `--channel` flags filter
 channel diagnostics while local invariant checks still run. Selected known
-channels retain registry order and unknown ids sort last.
+channels retain registry order and unknown ids sort last. Summary counters are
+scoped to the reported selection; `registry_total` always reports the complete
+registry size.
 
 Offline mode:
 
@@ -60,13 +63,27 @@ references are present and locally validated non-secret fields satisfy their
 profiles; it does not prove platform authorization, reachability, target
 validity, or permission to send.
 
+Credential-bearing endpoint overrides fail closed to explicit official host
+and path allowlists. Feishu additionally accepts the official Lark international
+host. Arbitrary HTTPS overrides are rejected by both the connector and doctor;
+diagnostics never echo the rejected value. WeChat is enabled only by an explicit
+true opt-in value, and its parseable poll interval is clamped with the same
+helper used by the connector.
+
 ### Read-only store inspection
+
+The permission check inspects metadata only for `facts.db` and its WAL/SHM
+sidecars, in addition to the existing private paths. It never reads row data or
+changes file contents. Newly opened stores are created with owner-only `0600`
+permissions on Unix.
 
 The store opens with SQLite `mode=ro&immutable=1` plus `query_only`, preventing
 creation of WAL/SHM sidecars. Because immutable mode reads the checkpointed
 snapshot, a nonempty `facts.db-wal` yields a `store_wal_pending` skip rather than
 claiming to have audited stale schema. A missing store yields `store_missing`.
-Neither case is presented as a passing privacy check.
+Neither case is presented as a passing privacy check. The schema audit
+enumerates every user table and every column, rejects tables outside the
+`task_facts` allowlist, and checks all columns for forbidden content names.
 
 ### Stable JSON schema
 
@@ -82,6 +99,7 @@ remediation ids are stable; schema changes require incrementing
   "exit_code": 2,
   "summary": {
     "implemented": 8,
+    "registry_total": 8,
     "enabled": 0,
     "configured": 0,
     "invalid": 0,

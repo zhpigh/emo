@@ -47,7 +47,7 @@ impl WeChatDesktopConfig {
         let Some(enabled) = enabled else {
             return Ok(None);
         };
-        if !matches!(enabled.as_str(), "1" | "true" | "TRUE") {
+        if emo_core::config::parse_config_bool(&enabled) != Some(true) {
             return Ok(None);
         }
 
@@ -73,7 +73,7 @@ impl WeChatDesktopConfig {
                 let millis: u64 = value.parse().map_err(|_| {
                     EmoError::InvalidInput(format!("{ENV_POLL_MS} must be an integer"))
                 })?;
-                Duration::from_millis(millis.clamp(250, 60_000))
+                Duration::from_millis(emo_core::config::normalize_wechat_poll_ms(millis))
             }
             Err(std::env::VarError::NotPresent) => Duration::from_millis(DEFAULT_POLL_MS),
             Err(error) => {

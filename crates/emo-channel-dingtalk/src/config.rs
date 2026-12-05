@@ -99,8 +99,13 @@ impl DingTalkConfig {
 pub(crate) fn validate_https_url(value: &str, label: &str) -> Result<(), EmoError> {
     let url = url::Url::parse(value)
         .map_err(|_| EmoError::InvalidInput(format!("{label} is not a URL")))?;
+    let host_ok = url
+        .host_str()
+        .is_some_and(|host| host.eq_ignore_ascii_case("api.dingtalk.com"));
     if url.scheme() != "https"
-        || url.host_str().is_none()
+        || !host_ok
+        || !matches!(url.port(), None | Some(443))
+        || !matches!(url.path(), "" | "/")
         || !url.username().is_empty()
         || url.password().is_some()
         || url.query().is_some()
@@ -139,5 +144,32 @@ impl fmt::Debug for DingTalkConfig {
             .field("robot_code", &self.robot_code)
             .field("api_base", &self.api_base)
             .finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn api_base_overrides_are_limited_to_the_official_host() {
+        assert!(
+            DingTalkConfig::new("client", "secret", DEFAULT_API_BASE)
+                .validate()
+                .is_ok()
+        );
+        for api_base in [
+            "https://attacker.example",
+            "https://api.dingtalk.com.attacker.example",
+            "https://api.dingtalk.com/path",
+            "https://user:password@api.dingtalk.com",
+            "http://api.dingtalk.com",
+        ] {
+            assert!(
+                DingTalkConfig::new("client", "secret", api_base)
+                    .validate()
+                    .is_err()
+            );
+        }
     }
 }

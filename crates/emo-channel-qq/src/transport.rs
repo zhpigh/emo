@@ -366,11 +366,21 @@ mod tests {
         assert!(
             validate_https_url(
                 "https://api.sgroup.qq.com?clientSecret=secret",
-                "QQ API base"
+                "QQ API base",
+                "api.sgroup.qq.com",
+                &["", "/"]
             )
             .is_err()
         );
-        assert!(validate_https_url("http://api.sgroup.qq.com", "QQ API base").is_err());
+        assert!(
+            validate_https_url(
+                "http://api.sgroup.qq.com",
+                "QQ API base",
+                "api.sgroup.qq.com",
+                &["", "/"]
+            )
+            .is_err()
+        );
         assert!(
             validate_download_url("https://user:password@example.com/file?signature=secret")
                 .is_err()

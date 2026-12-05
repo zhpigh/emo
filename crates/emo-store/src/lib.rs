@@ -73,6 +73,11 @@ impl FactStore {
             std::fs::create_dir_all(parent)?;
         }
         let connection = Connection::open(path)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+        }
         connection.execute_batch(SCHEMA)?;
         Ok(Self { connection })
     }
@@ -203,7 +208,31 @@ impl FactStore {
     }
 
     pub fn table_columns(&self) -> StoreResult<Vec<(String, String)>> {
-        let mut statement = self.connection.prepare("PRAGMA table_info(task_facts)")?;
+        self.columns_for_table("task_facts")
+    }
+
+    /// List every user table and its column names/types without reading rows.
+    /// Internal SQLite tables (such as `sqlite_sequence`) are excluded.
+    pub fn schema_tables(&self) -> StoreResult<Vec<(String, Vec<(String, String)>)>> {
+        let mut statement = self.connection.prepare(
+            "SELECT name FROM sqlite_schema
+             WHERE type = 'table' AND name NOT GLOB 'sqlite_*'
+             ORDER BY name",
+        )?;
+        let names = statement
+            .query_map([], |row| row.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        names
+            .into_iter()
+            .map(|name| self.columns_for_table(&name).map(|columns| (name, columns)))
+            .collect()
+    }
+
+    fn columns_for_table(&self, table: &str) -> StoreResult<Vec<(String, String)>> {
+        let escaped = table.replace('\"', "\"\"");
+        let mut statement = self
+            .connection
+            .prepare(&format!("PRAGMA table_info(\"{escaped}\")"))?;
         let rows = statement.query_map([], |row| {
             Ok((row.get::<_, String>(1)?, row.get::<_, String>(2)?))
         })?;
@@ -322,6 +351,35 @@ mod tests {
                 ))
                 .is_err()
         );
+    }
+
+    #[test]
+    fn schema_tables_lists_all_user_tables_without_reading_rows() {
+        let store = FactStore::open_in_memory().unwrap();
+        store
+            .connection
+            .execute_batch("CREATE TABLE raw_messages (id INTEGER PRIMARY KEY, body TEXT);")
+            .unwrap();
+        let tables = store.schema_tables().unwrap();
+        assert_eq!(tables.len(), 2);
+        let raw = tables
+            .iter()
+            .find(|(name, _)| name == "raw_messages")
+            .unwrap();
+        assert_eq!(raw.1.len(), 2);
+        assert_eq!(raw.1[1].0, "body");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn open_creates_private_database_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory = tempfile::tempdir().unwrap();
+        let database = directory.path().join("facts.db");
+        drop(FactStore::open(&database).unwrap());
+        let mode = std::fs::metadata(&database).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
     }
 
     #[test]

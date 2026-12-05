@@ -545,6 +545,7 @@ dependencies = [
  "emo-store",
  "emo-testkit",
  "fs2",
+ "rusqlite",
  "serde",
  "serde_json",
  "tempfile",
@@ -624,6 +625,7 @@ dependencies = [
 name = "emo-onboarding"
 version = "0.1.0"
 dependencies = [
+ "emo-core",
  "emo-store",
  "rusqlite",
  "serde",

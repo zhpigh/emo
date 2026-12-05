@@ -34,7 +34,7 @@ impl QqConfig {
             app_id: app_id.into(),
             client_secret: Zeroizing::new(client_secret.into()),
             api_base: api_base.into().trim_end_matches('/').to_owned(),
-            token_url: token_url.into(),
+            token_url: token_url.into().trim_end_matches('/').to_owned(),
         }
     }
 
@@ -87,17 +87,36 @@ impl QqConfig {
         if self.app_id.is_empty() || self.client_secret.is_empty() {
             return Err(EmoError::InvalidInput("QQ credentials are empty".into()));
         }
-        validate_https_url(&self.api_base, "QQ API base")?;
-        validate_https_url(&self.token_url, "QQ token URL")?;
+        validate_https_url(
+            &self.api_base,
+            "QQ API base",
+            "api.sgroup.qq.com",
+            &["", "/"],
+        )?;
+        validate_https_url(
+            &self.token_url,
+            "QQ token URL",
+            "bots.qq.com",
+            &["/app/getAppAccessToken"],
+        )?;
         Ok(())
     }
 }
 
-pub(crate) fn validate_https_url(value: &str, label: &str) -> Result<(), EmoError> {
+pub(crate) fn validate_https_url(
+    value: &str,
+    label: &str,
+    allowed_host: &str,
+    allowed_paths: &[&str],
+) -> Result<(), EmoError> {
     let url = url::Url::parse(value)
         .map_err(|_| EmoError::InvalidInput(format!("{label} is not a URL")))?;
     if url.scheme() != "https"
-        || url.host_str().is_none()
+        || !url
+            .host_str()
+            .is_some_and(|host| host.eq_ignore_ascii_case(allowed_host))
+        || !matches!(url.port(), None | Some(443))
+        || !allowed_paths.contains(&url.path())
         || !url.username().is_empty()
         || url.password().is_some()
         || url.query().is_some()
@@ -136,5 +155,32 @@ impl fmt::Debug for QqConfig {
             .field("api_base", &self.api_base)
             .field("token_url", &self.token_url)
             .finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn endpoint_overrides_are_limited_to_official_hosts_and_paths() {
+        assert!(
+            QqConfig::new("app", "secret", DEFAULT_API_BASE, DEFAULT_TOKEN_URL)
+                .validate()
+                .is_ok()
+        );
+        for (api_base, token_url) in [
+            ("https://attacker.example", DEFAULT_TOKEN_URL),
+            (DEFAULT_API_BASE, "https://attacker.example/token"),
+            ("https://api.sgroup.qq.com/path", DEFAULT_TOKEN_URL),
+            (DEFAULT_API_BASE, "https://bots.qq.com/wrong"),
+            ("https://user:password@api.sgroup.qq.com", DEFAULT_TOKEN_URL),
+        ] {
+            assert!(
+                QqConfig::new("app", "secret", api_base, token_url)
+                    .validate()
+                    .is_err()
+            );
+        }
     }
 }

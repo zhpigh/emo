@@ -216,8 +216,166 @@ fn offline_json_distinguishes_partial_config_and_missing_store() {
         "partial_credential_pair"
     );
     assert_eq!(
-        json["channels"][0]["reasons"][0]["fields"][0],
-        "EMO_SLACK_BOT_TOKEN"
+        json["channels"][0]["reasons"][0]["fields"],
+        serde_json::json!(["EMO_SLACK_BOT_TOKEN", "EMO_SLACK_APP_TOKEN"])
     );
     assert_eq!(json["channels"][0]["authorized"], "not_checked");
+}
+
+#[test]
+fn wechat_opt_out_and_optional_only_settings_are_disabled() {
+    let home = private_tempdir();
+    emo_store::FactStore::open(home.path().join("facts.db")).unwrap();
+    for extra in [
+        vec![("EMO_WECHAT_DESKTOP", Path::new("0"))],
+        vec![("EMO_WECHAT_DESKTOP", Path::new("FALSE"))],
+        vec![("EMO_WECHAT_DESKTOP_APP_PATH", Path::new("/tmp/WeChat.app"))],
+    ] {
+        let output = isolated_command(home.path(), &extra)
+            .args(["--channel", "wechat"])
+            .output()
+            .unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(json["channels"][0]["enabled"], false);
+        assert_eq!(json["channels"][0]["configured"], "not_configured");
+        assert_eq!(json["channels"][0]["reasons"], serde_json::json!([]));
+    }
+}
+
+#[test]
+fn connector_compatible_boolean_and_poll_values_are_valid() {
+    let home = private_tempdir();
+    emo_store::FactStore::open(home.path().join("facts.db")).unwrap();
+    for value in ["TRUE", "FALSE"] {
+        let output = isolated_command(
+            home.path(),
+            &[
+                ("EMO_DISCORD_BOT_TOKEN", Path::new("synthetic-token")),
+                ("EMO_DISCORD_MESSAGE_CONTENT", Path::new(value)),
+            ],
+        )
+        .args(["--channel", "discord"])
+        .output()
+        .unwrap();
+        assert_eq!(output.status.code(), Some(0));
+        let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(json["channels"][0]["configured"], "configured");
+    }
+    let output = isolated_command(
+        home.path(),
+        &[
+            ("EMO_WECHAT_DESKTOP", Path::new("1")),
+            ("EMO_WECHAT_DESKTOP_POLL_MS", Path::new("100")),
+        ],
+    )
+    .args(["--channel", "wechat"])
+    .output()
+    .unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json["channels"][0]["configured"], "configured");
+}
+
+#[test]
+fn selected_summary_and_partial_pairs_are_selection_scoped() {
+    let home = private_tempdir();
+    emo_store::FactStore::open(home.path().join("facts.db")).unwrap();
+    for (channel_id, identifier, secret) in [
+        ("feishu", "EMO_FEISHU_APP_ID", "EMO_FEISHU_APP_SECRET"),
+        (
+            "dingtalk",
+            "EMO_DINGTALK_CLIENT_ID",
+            "EMO_DINGTALK_CLIENT_SECRET",
+        ),
+        ("qq", "EMO_QQ_APP_ID", "EMO_QQ_CLIENT_SECRET"),
+        ("wecom", "EMO_WECOM_BOT_ID", "EMO_WECOM_BOT_SECRET"),
+    ] {
+        let output = isolated_command(home.path(), &[(identifier, Path::new("synthetic-id"))])
+            .args(["--channel", channel_id])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(json["summary"]["implemented"], 1);
+        assert_eq!(json["summary"]["registry_total"], 8);
+        assert_eq!(json["summary"]["invalid"], 1);
+        assert_eq!(
+            json["channels"][0]["reasons"][0]["code"],
+            "partial_credential_pair"
+        );
+        assert_eq!(
+            json["channels"][0]["reasons"][0]["fields"],
+            serde_json::json!([secret, identifier])
+        );
+    }
+}
+
+#[test]
+fn arbitrary_https_endpoint_override_fails_closed_without_echoing_it() {
+    let home = private_tempdir();
+    emo_store::FactStore::open(home.path().join("facts.db")).unwrap();
+    let output = isolated_command(
+        home.path(),
+        &[
+            ("EMO_FEISHU_APP_ID", Path::new("synthetic-id")),
+            ("EMO_FEISHU_APP_SECRET", Path::new("synthetic-secret")),
+            ("EMO_FEISHU_DOMAIN", Path::new("https://attacker.example")),
+        ],
+    )
+    .args(["--channel", "feishu"])
+    .output()
+    .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert_secret_free(&output, &["attacker.example", "synthetic-secret"]);
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        json["channels"][0]["reasons"][0]["code"],
+        "invalid_endpoint"
+    );
+}
+
+#[test]
+#[cfg(unix)]
+fn database_permissions_are_audited_without_mutating_the_database() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let home = private_tempdir();
+    let database = home.path().join("facts.db");
+    emo_store::FactStore::open(&database).unwrap();
+    let before = std::fs::read(&database).unwrap();
+    std::fs::set_permissions(&database, std::fs::Permissions::from_mode(0o666)).unwrap();
+    let output = isolated_command(home.path(), &[]).output().unwrap();
+    assert_eq!(output.status.code(), Some(3));
+    assert_eq!(std::fs::read(&database).unwrap(), before);
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json["checks"][0]["id"], "local_permissions");
+    assert_eq!(json["checks"][0]["status"], "fail");
+    assert_eq!(json["checks"][0]["reason"]["code"], "permission_too_open");
+}
+
+#[test]
+fn extra_user_table_fails_the_schema_audit() {
+    let home = private_tempdir();
+    let database = home.path().join("facts.db");
+    drop(emo_store::FactStore::open(&database).unwrap());
+    let connection = rusqlite::Connection::open(&database).unwrap();
+    connection
+        .execute_batch("CREATE TABLE raw_messages (id INTEGER PRIMARY KEY, body TEXT);")
+        .unwrap();
+    drop(connection);
+    let output = isolated_command(home.path(), &[]).output().unwrap();
+    assert_eq!(output.status.code(), Some(3));
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json["checks"][1]["status"], "fail");
+    assert_eq!(
+        json["checks"][1]["reason"]["code"],
+        "message_persistence_forbidden"
+    );
+    assert!(!String::from_utf8_lossy(&output.stdout).contains("raw_messages"));
 }

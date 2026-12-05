@@ -89,9 +89,21 @@ impl FeishuConfig {
         }
         let url = url::Url::parse(&self.domain)
             .map_err(|_| EmoError::InvalidInput("Feishu domain is not a URL".into()))?;
-        if !matches!(url.scheme(), "https") || url.host_str().is_none() {
+        let host = url.host_str().unwrap_or_default();
+        let host_ok = ["open.feishu.cn", "open.larksuite.com"]
+            .iter()
+            .any(|allowed| host.eq_ignore_ascii_case(allowed));
+        if url.scheme() != "https"
+            || !host_ok
+            || !matches!(url.port(), None | Some(443))
+            || !matches!(url.path(), "" | "/")
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.query().is_some()
+            || url.fragment().is_some()
+        {
             return Err(EmoError::InvalidInput(
-                "Feishu domain must be an absolute HTTPS URL".into(),
+                "Feishu domain must use an official HTTPS host without credentials or path".into(),
             ));
         }
         Ok(())
@@ -106,5 +118,34 @@ impl fmt::Debug for FeishuConfig {
             .field("domain", &self.domain)
             .field("bot_open_id", &self.bot_open_id)
             .finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn domain_overrides_are_limited_to_official_hosts() {
+        for domain in ["https://open.feishu.cn", "https://open.larksuite.com"] {
+            assert!(
+                FeishuConfig::new("cli_test", "secret", domain)
+                    .validate()
+                    .is_ok()
+            );
+        }
+        for domain in [
+            "https://attacker.example",
+            "https://open.feishu.cn.attacker.example",
+            "https://user:password@open.feishu.cn",
+            "https://open.feishu.cn/path",
+            "http://open.feishu.cn",
+        ] {
+            assert!(
+                FeishuConfig::new("cli_test", "secret", domain)
+                    .validate()
+                    .is_err()
+            );
+        }
     }
 }
