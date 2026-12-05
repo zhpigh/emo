@@ -309,6 +309,7 @@ pub fn plan(options: &SetupOptions) -> Result<SetupReport> {
     });
     guide_paths.push(shared_guide);
 
+    let fallback_channels = emo_onboarding::official_channel_ids().join("|");
     if harnesses.iter().all(|report| !report.detected) && mcp_ok {
         let recipe = manual_mcp_recipe(
             Path::new("/absolute/path/to/emo-mcp"),
@@ -327,10 +328,11 @@ pub fn plan(options: &SetupOptions) -> Result<SetupReport> {
                  Harness configs):\n{recipe}"
             ));
         }
-        manual_steps.push(
+        manual_steps.push(format!(
             "Harness-independent fallback: `emo recv --conversation <id>` and \
-             `emo send --channel <feishu|dingtalk|qq|discord|wecom|slack|telegram> --to <id> --text <text>`. Email text uses stdin with `--email-json`.".into(),
-        );
+             `emo send --channel <{fallback_channels}> --to <id> --text <text>`. \
+             Email text uses stdin with `--email-json`."
+        ));
     }
 
     if !daemon_ok {
@@ -341,15 +343,13 @@ pub fn plan(options: &SetupOptions) -> Result<SetupReport> {
         );
     }
 
-    manual_steps.push(
+    manual_steps.push(format!(
         "Set channel credentials in the environment that starts emo-daemon, never in the \
-         repository: EMO_FEISHU_APP_ID, EMO_FEISHU_APP_SECRET, EMO_FEISHU_BOT_OPEN_ID; \
-         EMO_DINGTALK_CLIENT_ID, EMO_DINGTALK_CLIENT_SECRET, EMO_DINGTALK_ROBOT_CODE; \
-         EMO_QQ_APP_ID, EMO_QQ_CLIENT_SECRET; \
-         EMO_DISCORD_BOT_TOKEN, optional EMO_DISCORD_MESSAGE_CONTENT; \
-         EMO_WECOM_BOT_ID, EMO_WECOM_BOT_SECRET; EMO_EMAIL_ACCOUNTS and its account \
-         variables; EMO_SLACK_APP_TOKEN, EMO_SLACK_BOT_TOKEN; EMO_TELEGRAM_BOT_TOKEN."
-            .into(),
+         repository. The offline doctor registry is:\n{}",
+        emo_onboarding::credential_guide()
+    ));
+    manual_steps.push(
+        "Email starts with EMO_EMAIL_ACCOUNTS and per-account settings; see docs/subsystems/emo-channel-email.md.".into(),
     );
     manual_steps.push(
         "After adding credentials, restart the daemon with `emo-daemon stop` and rerun \
@@ -580,9 +580,14 @@ fn resolve_write_target(path: &Path) -> Result<PathBuf> {
 }
 
 pub fn guide_text() -> String {
-    "---\nname: emo\ndescription: Read and send Feishu, DingTalk, QQ, Discord, WeCom, email, Slack, or Telegram messages through the local emo daemon. \
-         Use when the user asks about channel messages, inboxes, or replying on Feishu, DingTalk, QQ, Discord, WeCom, email, Slack, or Telegram.\n---\n\n\
+    let official = emo_onboarding::official_channel_ids().join(", ");
+    let implemented = emo_onboarding::channel_ids().join(", ");
+    format!(
+        "---\nname: emo\ndescription: Read and send messages through the local emo daemon. \
+         Implemented channels: {implemented}, email.\n---\n\n\
          # emo\n\n\
+         Official API channels: {official}. Personal WeChat (`wechat`, 微信) is a separate \
+         opt-in non-official desktop connector; WeCom (`wecom`, 企业微信) is not WeChat.\n\n\
          emo runs one resident daemon at `$EMO_HOME` and exposes the standard tools through the stateless `emo` MCP server:\n\n\
          - `list_channels`\n- `list_conversations`\n- `read_messages`\n- `send_message`\n- `desktop_status`\n- `list_desktop_conversations`\n- `read_desktop_conversation`\n\n\
          The desktop tools require the opt-in WeChat connector (`wechat`) with \
@@ -605,7 +610,7 @@ pub fn guide_text() -> String {
          Email (`email`, 邮件) is one unified channel: mailboxes and providers are internal \
          accounts, not separate channels. CLI email sends use `--email-json` with the namespaced \
          request and read the body from stdin; the first call prepares a short-lived opaque draft, \
-         and the second call supplies `email {draft}` with the identical body/file bytes. The draft \
+         and the second call supplies `email {{draft}}` with the identical body/file bytes. The draft \
          is not a human-approval capability. Every To/Cc/Bcc recipient must be in the owner's \
          per-account recipient allowlist; an empty list fails closed, and a Harness may perform \
          preparation and delivery automatically. Replies use a thread or message id from \
@@ -620,7 +625,8 @@ pub fn guide_text() -> String {
          message bodies into files, logs, shell history, or comments. Task facts contain message \
          ids and status only.\n\n\
          Never claim that the platform does not store messages. The precise promise is: \
-         emo 客户端不持久化消息.\n".into()
+         emo 客户端不持久化消息.\n"
+    )
 }
 
 fn write_atomic(path: &Path, bytes: &[u8], mode: u32) -> Result<()> {
@@ -1098,10 +1104,28 @@ mod tests {
         assert!(steps.contains("mcpServers"));
         assert!(steps.contains("does not write unknown Harness configs"));
         assert!(steps.contains("recv --conversation"));
+        let official = emo_onboarding::official_channel_ids().join("|");
         assert!(
-            steps.contains("<feishu|dingtalk|qq|discord|wecom|slack|telegram>"),
+            steps.contains(&format!("<{official}>")),
             "the fallback must list every official API channel"
         );
+        for channel in emo_onboarding::CHANNELS {
+            assert!(
+                steps.contains(&format!("(`{}`", channel.id)),
+                "manual setup is missing {}",
+                channel.id
+            );
+            for field in channel.fields {
+                assert!(
+                    steps.contains(field.name),
+                    "manual setup is missing {}",
+                    field.name
+                );
+            }
+        }
+        let guide = guide_text();
+        assert!(guide.contains(&emo_onboarding::channel_ids().join(", ")));
+        assert!(!guide.contains("planned but not implemented"));
     }
 
     #[test]

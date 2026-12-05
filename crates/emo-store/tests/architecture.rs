@@ -18,14 +18,15 @@ const ALLOWED_COLUMNS: &[&str] = &[
 #[test]
 fn persisted_schema_is_an_allowlist_of_task_facts_only() {
     let store = FactStore::open_in_memory().unwrap();
-    let columns: Vec<String> = store
-        .table_columns()
-        .unwrap()
-        .into_iter()
-        .map(|(name, _)| name)
-        .collect();
+    let tables = store.schema_tables().unwrap();
+    assert_eq!(tables.len(), 1, "the sole user table must be task_facts");
+    assert_eq!(tables[0].name, "task_facts");
     assert_eq!(
-        columns.iter().map(String::as_str).collect::<BTreeSet<_>>(),
+        tables[0]
+            .columns
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect::<BTreeSet<_>>(),
         ALLOWED_COLUMNS.iter().copied().collect::<BTreeSet<_>>(),
         "task_facts must contain references/status only; any new column needs a security review"
     );

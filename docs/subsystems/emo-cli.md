@@ -16,22 +16,24 @@ emo send --channel discord --to channel:<channel_id> --text <text>
 emo send --channel wecom --to user:<userid> --text <text>
 emo send --channel wecom --to group:<chatid> --text <text>
 printf '%s' '<text>' | emo send --channel email --to email:prepare --email-json '<request-object>'
-emo send --channel slack --to channel:<channel_id> --text <text>
 emo send --channel slack --to dm:<app_dm_id> --text <text>
+emo send --channel wechat --to <approved-desktop-target-id> --text <text>
 emo send --channel telegram --to chat:<numeric_chat_id> --text <text>
+emo send --channel slack --to channel:<channel_id> --text <text>
 emo recv [--conversation <id>] [--after <message_id>] [--limit N] \
          [--wait] [--timeout SECONDS] [--json | --ids-only]
+emo doctor [--offline [--json] [--channel <id> ...]]
 emo email discover <address> [--json]
 emo email discover - [--json]
 emo email discover [--json]
-emo doctor
 emo audit isolation [--mode static|host] [--source-root <path>] [--trace-dir <path>] \
                     [--guard <path>] [--baseline <path>] [--out <path>] \
                     [--fail-on-violation]
 ```
 
 All commands accept global `--home <path>` or `EMO_HOME`. Daemon-backed
-commands start the daemon if it is not already reachable.
+commands start the daemon if it is not already reachable. The explicit
+`doctor --offline` mode is the exception and never starts or contacts a daemon.
 
 `emo email discover <address> [--json]` is an exception: it uses only the
 compiled-in static provider registry, does not start the daemon, make network
@@ -120,8 +122,12 @@ canonicalized so the real target is updated and the link survives:
 
 The [Harness registry](emo-harness.md) also installs user-scope MCP entries for Gemini CLI, Qwen Code, current Kimi Code CLI, Cline CLI, and the JSON-based OpenHands CLI, without skills. See [detection rules and fallback](../install.md). Unknown tools are unsupported; no config is guessed.
 
-After writing, setup prints the configured channel ids. It also prints manual
-steps for restarting each Harness, setting channel environment variables, and
+After writing, setup prints the configured channel ids. When none are
+configured it lists the implemented registry and registry-generated credential
+names; otherwise it lists implemented-but-not-configured ids. The fallback
+send recipe and generated guide also derive their channel lists from
+[emo-onboarding](emo-onboarding.md), including WeCom and the separate opt-in
+WeChat connector. Setup prints manual steps for restarting each Harness and
 restarting the daemon after credentials change. Configs contain the `emo-mcp`
 command and `EMO_HOME`, never app secrets or message content.
 
@@ -154,6 +160,27 @@ along with schema column count, task-fact count, ring message/byte counts,
 capability-file privacy, channel capabilities, and the precise promise. It does
 not print message bodies.
 
+### Offline diagnostics
+
+```sh
+emo doctor --offline
+emo doctor --offline --json
+emo doctor --offline --json --channel feishu --channel wecom
+```
+
+Offline mode performs no daemon/process startup or network I/O and does not
+request secret values. It checks local configuration completeness, credential
+reference presence, non-secret endpoint/value constraints, file permissions,
+and the read-only task-fact schema invariant. It reports `implemented`,
+`configured`, and `authorized` separately; authorization is always
+`not_checked`. JSON schema version `1`, reason/remediation metadata, and the
+full contract are documented in [emo-onboarding](emo-onboarding.md).
+
+Exit codes are `0` healthy enabled items, `1` invalid enabled/unknown channel,
+`2` incomplete offline evidence (missing store or uncheckpointed WAL), and `3`
+local privacy/schema/permission failure. A missing store is not a privacy pass.
+Offline inspection never creates `EMO_HOME`, sockets, or SQLite sidecars.
+
 ## Tests
 
 Unit tests verify detection, Claude and Codex config writes, comment
@@ -164,7 +191,10 @@ later write fails, refusal to write before the store schema exists (including a
 zero-byte race), concurrent setup serialization, and that generated Harness
 configs carry only `command`, `args`, and `EMO_HOME` with no message-content
 fields and no message store. Binary-level tests prove a daemon-start failure
-exits nonzero and leaves Harness config untouched. When the real `claude` or
+exits nonzero and leaves Harness config untouched. Offline-doctor tests prove a
+fake daemon is never spawned, `EMO_HOME` and database bytes remain unchanged,
+secret canaries never reach stdout/stderr, JSON keys and unknown-channel
+reasons are stable, and partial configuration has field-level reasons. When the real `claude` or
 `codex` CLI is installed, live checks prove `claude mcp get emo` reads a
 non-default `CLAUDE_CONFIG_DIR` and `codex mcp get emo` reads a created missing
 `CODEX_HOME`; otherwise those checks skip. The no-persistence invariant is also

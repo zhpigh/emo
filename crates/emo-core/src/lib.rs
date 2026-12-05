@@ -14,6 +14,8 @@ use zeroize::Zeroizing;
 pub const PROTOCOL_VERSION: u32 = 1;
 pub const DEFAULT_MAX_MESSAGE_BYTES: usize = 1024 * 1024;
 
+pub mod config;
+
 #[derive(Debug, thiserror::Error)]
 pub enum EmoError {
     #[error("invalid input: {0}")]
