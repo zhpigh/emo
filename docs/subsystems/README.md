@@ -12,6 +12,7 @@ and the [no-persistence decision](../adr/0002-no-message-storage.md).
 | [emo-channel-qq](emo-channel-qq.md) | Official QQ Bot gateway and OpenAPI v2 transport |
 | [emo-channel-wechat-desktop](emo-channel-wechat-desktop.md) | Opt-in WeChat channel `wechat` / `微信` desktop AX connector |
 | [emo-channel-wecom](emo-channel-wecom.md) | Official WeCom Intelligent Bot channel `wecom` / `企业微信` |
+| [emo-channel-telegram](emo-channel-telegram.md) | Official Telegram Bot API outbound long polling and text sends |
 | [emo-cli](emo-cli.md) | `setup`, `send`, `recv`, `doctor` fallback |
 | [emo-mcp](emo-mcp.md) | Stateless stdio MCP proxy |
 | [emo-store](emo-store.md) | Task facts only; no message body |
@@ -26,5 +27,6 @@ Cross-cutting material:
 - [QQ owner checklist](emo-channel-qq.md#owner-supplied-requirements)
 - [WeChat owner checklist](emo-channel-wechat-desktop.md#owner-setup)
 - [WeCom owner checklist](emo-channel-wecom.md#owner-supplied-requirements)
+- [Telegram owner checklist](emo-channel-telegram.md#owner-supplied-requirements)
 - [Isolated runtime host ADR](../adr/0003-isolated-runtime-host.md)
 - [Lessons](../../LESSONS.md)

@@ -42,13 +42,16 @@ be steered by a malicious message body. The owner can narrow sending without
 recompiling:
 
 - `EMO_ALLOW_SEND=0` is the global kill switch (`1`, `true`, `false`, and `0` are accepted).
-- `EMO_ALLOWED_CHANNELS=feishu,dingtalk,qq,wecom` is a comma-separated channel
+- `EMO_ALLOWED_CHANNELS=feishu,dingtalk,qq,wecom,telegram` is a comma-separated channel
   allowlist.
 - `EMO_ALLOWED_CONVERSATIONS` is a comma-separated destination allowlist. Feishu
   examples are `oc_one,oc_two`; DingTalk destinations use
   `user:staff_one,group:cid_one`; QQ destinations use
   `user:user_openid,group:group_openid`; WeCom destinations use
-  `user:userid,group:chatid`.
+  `user:userid,group:chatid`; Telegram destinations use `chat:<numeric_chat_id>`.
+  Telegram uses only the official Bot API; its token-bearing request URLs are
+  never logged, redirects are disabled, and no personal-account history or
+  webhook is used.
 
 These are read by `emo-daemon run` at startup; empty allowlists mean no
 restriction. Deny-by-default deployment should set explicit allowlists before
