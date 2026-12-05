@@ -221,6 +221,26 @@ mod tests {
     }
 
     #[test]
+    fn disabled_send_blocks_even_when_every_other_send_condition_is_granted() {
+        let mut state = DomesticChannelState::baseline("douyin").unwrap();
+        state.provider_verified = true;
+        state.scope_granted = true;
+        state.legal_relation_verified = true;
+        state.adapter_available = true;
+        state.send_enabled = false;
+        state.attachment_send_enabled = true;
+
+        for authorization in [
+            OwnerAuthorization::ExplicitConfirmation,
+            OwnerAuthorization::NarrowPolicy,
+        ] {
+            assert!(!state.send_available(authorization));
+            assert!(!state.attachment_send_available(authorization));
+        }
+        assert!(state.effective_capabilities().is_empty());
+    }
+
+    #[test]
     fn attachments_require_separate_enabled_capability_and_never_default_on() {
         let mut state = DomesticChannelState::baseline("xiaohongshu").unwrap();
         state.provider_verified = true;

@@ -105,9 +105,23 @@ impl CapabilityManifest {
         if !self.verified || !permissions.satisfied() {
             return Vec::new();
         }
-        self.requested()
+        let effective: Vec<_> = self
+            .requested()
             .into_iter()
             .filter(|capability| implemented.contains(capability))
+            .collect();
+        effective
+            .iter()
+            .copied()
+            .filter(|capability| match capability {
+                WebhookCapability::AttachmentReceive => {
+                    effective.contains(&WebhookCapability::InboundEvent)
+                }
+                WebhookCapability::AttachmentSend => {
+                    effective.contains(&WebhookCapability::SendInSession)
+                }
+                _ => true,
+            })
             .collect()
     }
 }
@@ -598,7 +612,6 @@ mod tests {
             vec![
                 WebhookCapability::InboundEvent,
                 WebhookCapability::AttachmentReceive,
-                WebhookCapability::AttachmentSend,
             ]
         );
         assert!(
@@ -606,6 +619,62 @@ mod tests {
                 .capabilities
                 .requested()
                 .contains(&WebhookCapability::Recall)
+        );
+    }
+
+    #[test]
+    fn attachment_send_requires_an_effective_send_parent() {
+        let mut profile = ready_profile();
+        profile.capabilities.send_in_session = true;
+        profile.capabilities.attachment_send = true;
+
+        assert!(
+            profile
+                .capabilities
+                .effective(&profile.permissions, &[WebhookCapability::AttachmentSend])
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn attachment_receive_requires_an_effective_inbound_parent() {
+        let mut profile = ready_profile();
+        profile.capabilities.attachment_receive = true;
+
+        assert!(
+            profile
+                .capabilities
+                .effective(
+                    &profile.permissions,
+                    &[WebhookCapability::AttachmentReceive],
+                )
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn attachments_survive_when_their_parents_are_effective() {
+        let mut profile = ready_profile();
+        profile.capabilities.send_in_session = true;
+        profile.capabilities.attachment_receive = true;
+        profile.capabilities.attachment_send = true;
+
+        assert_eq!(
+            profile.capabilities.effective(
+                &profile.permissions,
+                &[
+                    WebhookCapability::InboundEvent,
+                    WebhookCapability::AttachmentReceive,
+                    WebhookCapability::SendInSession,
+                    WebhookCapability::AttachmentSend,
+                ],
+            ),
+            vec![
+                WebhookCapability::InboundEvent,
+                WebhookCapability::SendInSession,
+                WebhookCapability::AttachmentReceive,
+                WebhookCapability::AttachmentSend,
+            ]
         );
     }
 
