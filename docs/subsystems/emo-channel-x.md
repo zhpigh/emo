@@ -137,8 +137,10 @@ newest-first `next_token` history walk from starving newly arriving DMs. The
 initial newest page starts the backlog; after that backlog drains, another
 backlog starts only when a full newest page is entirely newer than the durable
 seen-event high-water mark. A full page containing any already observed id has
-room for all unseen ids on that page and does not restart the crawl, and the
-high-water mark does not depend on the volatile dedupe window.
+room for all unseen ids on that page and does not restart the crawl. Newest-page
+events at or below the high-water mark are treated as already observed even
+after the volatile dedupe window evicts them; backlog pages still deliver older
+history.
 
 The daemon persists a bounded, content-free cursor at
 `$EMO_HOME/run/x-poll-cursor.json` (or the selected home's `run` directory). It

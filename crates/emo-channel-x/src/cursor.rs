@@ -112,6 +112,19 @@ impl PollCursor {
         }
     }
 
+    /// Whether a newest-page event was already observed at or below the
+    /// durable high-water mark. This keeps a repeatedly full newest page from
+    /// re-enqueueing old history after the volatile dedupe window evicts it.
+    /// Backlog pages must not use this filter: their purpose is to deliver
+    /// history older than the mark.
+    pub(crate) fn newest_event_is_seen(&self, event_id: &str) -> bool {
+        is_numeric_id(event_id)
+            && self
+                .seen_through_event_id
+                .as_deref()
+                .is_some_and(|high_water| !event_id_is_newer_than(event_id, high_water))
+    }
+
     /// Advance after a newest-page request. Existing backlog work is never
     /// replaced by a newer token. Once the initial backlog is drained, a new
     /// backlog starts only when a full newest page is entirely newer than the
@@ -157,9 +170,10 @@ impl PollCursor {
     }
 
     /// Advance after a backlog-page request. The next cycle always checks the
-    /// newest page so a long backlog cannot starve newly arriving DMs. Every
-    /// observed page advances the durable high-water mark without storing a
-    /// seen-message ledger.
+    /// newest page so a long backlog cannot starve newly arriving DMs. An
+    /// existing high-water mark never moves backward; a legacy cursor without
+    /// one establishes it from the newest page, because a backlog page can be
+    /// older than events already observed before the upgrade.
     pub(crate) fn after_backlog(
         &mut self,
         next_token: Option<String>,
@@ -168,7 +182,9 @@ impl PollCursor {
         validate_token(next_token.as_deref())?;
         validate_event_id(newest_event_id)?;
         self.backlog_initialized = true;
-        self.observe_event_id(newest_event_id);
+        if self.seen_through_event_id.is_some() {
+            self.observe_event_id(newest_event_id);
+        }
         self.backlog_token = next_token;
         self.next_poll = PollKind::Newest;
         Ok(())
@@ -461,6 +477,10 @@ mod tests {
         restarted.save(&path).unwrap();
         let mut restarted = PollCursor::load(&path, "42").unwrap();
         assert_eq!(restarted.next_poll(), PollKind::Newest);
+        assert!(restarted.newest_event_is_seen("100"));
+        assert!(restarted.newest_event_is_seen("101"));
+        assert!(!restarted.newest_event_is_seen("4297"));
+        assert!(!restarted.newest_event_is_seen("not-an-id"));
         for _ in 0..4 {
             restarted
                 .after_newest(Some("OLD-HISTORY".into()), true, Some("100"), Some("101"))
@@ -506,6 +526,26 @@ mod tests {
             .unwrap();
         assert_eq!(cursor.next_poll(), PollKind::Newest);
         assert_eq!(cursor.request_token().unwrap(), None);
+    }
+
+    #[test]
+    fn legacy_backlog_cursor_without_a_high_water_mark_waits_for_newest_history() {
+        let mut cursor = PollCursor::new("42".into());
+        cursor.backlog_initialized = true;
+        cursor.backlog_token = Some("BACKLOG".into());
+        cursor.next_poll = PollKind::Backlog;
+        cursor.after_backlog(None, Some("100")).unwrap();
+        assert_eq!(cursor.seen_through_event_id, None);
+
+        // The pre-upgrade newest page may already have contained ids above
+        // this older backlog page. Do not infer unseen overflow from that
+        // incomplete legacy mark; establish it from the newest page instead.
+        cursor
+            .after_newest(Some("OLD-HISTORY".into()), true, Some("100"), Some("101"))
+            .unwrap();
+        assert_eq!(cursor.next_poll(), PollKind::Newest);
+        assert_eq!(cursor.request_token().unwrap(), None);
+        assert_eq!(cursor.seen_through_event_id.as_deref(), Some("101"));
     }
 
     #[test]

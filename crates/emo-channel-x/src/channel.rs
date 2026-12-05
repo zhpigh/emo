@@ -418,6 +418,9 @@ async fn run_polling(task: PollingTask) {
                                 "ambiguous X send reconciled with an inbound event"
                             );
                         }
+                        if poll_kind == PollKind::Newest && cursor.newest_event_is_seen(&event.id) {
+                            continue;
+                        }
                         let Some(message) = into_inbound(event, cursor.authenticated_user_id())
                         else {
                             continue;
@@ -1215,6 +1218,46 @@ mod tests {
         let cursor = PollCursor::load(&path, "99").unwrap();
         assert_eq!(cursor.next_poll(), PollKind::Newest);
         assert_eq!(cursor.request_token().unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn polling_does_not_reenqueue_history_after_seen_id_eviction() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("x-poll-cursor.json");
+        let mut cursor = PollCursor::new("99".into());
+        cursor
+            .after_newest(Some("BACKLOG".into()), true, Some("200"), Some("200"))
+            .unwrap();
+        cursor.after_backlog(None, Some("100")).unwrap();
+        for id in 201..=(200 + SEEN_CAPACITY) {
+            let id = id.to_string();
+            cursor
+                .after_newest(None, false, Some(&id), Some(&id))
+                .unwrap();
+        }
+        cursor.save(&path).unwrap();
+        let cursor = PollCursor::load(&path, "99").unwrap();
+
+        // These normal events would be enqueued if polling relied only on
+        // the volatile SeenIds window, which has already evicted ids 100/101.
+        let mut old_history = page(Some("OLD-HISTORY"));
+        old_history.data = vec![event("101", "one"), event("100", "zero")];
+        let transport =
+            PollingTransport::new(vec![Ok((old_history, RateLimitSnapshot::default()))]);
+        let (task, stop, mut receiver) = polling_task(transport.clone(), Some(path), cursor);
+        let handle = tokio::spawn(run_polling(task));
+        wait_for_calls(&transport, 1).await;
+        let _ = stop.send(true);
+        tokio::time::timeout(Duration::from_secs(2), handle)
+            .await
+            .unwrap()
+            .unwrap();
+
+        assert!(matches!(
+            receiver.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        ));
+        assert!(transport.tokens().iter().all(Option::is_none));
     }
 
     #[tokio::test]
