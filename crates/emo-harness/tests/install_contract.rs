@@ -179,6 +179,8 @@ fn ambiguous_or_jsonc_only_installation_evidence_is_not_detected() {
         let custom = root.path().join("custom").join(id);
         let override_value = if id == "cline" {
             custom.join("custom-cline.json")
+        } else if id == "cursor" {
+            custom.join("custom/mcp.json")
         } else {
             custom.clone()
         };
