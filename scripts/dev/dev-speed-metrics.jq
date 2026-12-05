@@ -1,0 +1,88 @@
+# Metadata-only development-speed metrics. Input: one projected PR per line.
+# Output: emo.dev-speed-baseline/v1 JSON. No bodies, titles, or secrets are read.
+
+def seconds: if . == null then null else fromdateiso8601 end;
+def elapsed($start; $end):
+    ($start | seconds) as $a | ($end | seconds) as $b
+    | if $a == null or $b == null or $b < $a then null else $b - $a end;
+def median:
+    sort | if length == 0 then null elif length % 2 == 1 then .[length / 2 | floor]
+           else (.[length / 2 - 1] + .[length / 2]) / 2 end;
+def p90:
+    sort | if length == 0 then null else .[((length * 0.9) | ceil) - 1] end;
+def duration_summary:
+    map(select(. != null)) | {sample_size: length, p50_seconds: median, p90_seconds: p90};
+def utc: type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")
+    and (. as $s | try ((fromdateiso8601 | todateiso8601) == $s) catch false);
+def valid_events:
+    type == "array" and all(.[];
+        type == "object" and (.number | type == "number" and . > 0 and floor == .)
+        and all(keys[]; IN("number", "requested_at", "spec_ready_at", "queued_at", "worker_started_at",
+            "first_handoff_at", "reviewed_at", "fix_requested_at", "fix_ready_at", "review_cycle_complete", "blocked"))
+        and all(to_entries[] | select(.key != "number" and .key != "blocked" and .key != "review_cycle_complete"); .value | utc)
+        and (if has("review_cycle_complete") then .review_cycle_complete | type == "boolean" else true end)
+        and (if has("blocked") then .blocked | type == "array" and all(.[];
+            type == "object" and keys == ["end", "start"] and (.start | utc) and (.end | utc)
+            and .start <= .end) and (. == sort_by(.start))
+            and (. as $spans | all(range(1; length); $spans[. - 1].end <= $spans[.].start))
+            else true end))
+    and (map(.number) | length == (unique | length));
+
+def pr_metrics($event):
+    . as $pr
+    | ($pr.reviews | map(select(.at >= $pr.created_at and .at <= $pr.merged_at)) | sort_by(.at)) as $reviews
+    | ([($reviews[0].at // empty), ($event.reviewed_at // empty), ($event.fix_requested_at // empty)]
+        | map(select(. >= $pr.created_at and . <= $pr.merged_at)) | min) as $review
+    | ([($reviews[] | select(.state == "CHANGES_REQUESTED") | .at), ($event.fix_requested_at // empty)]
+        | map(select(. >= $pr.created_at and . <= $pr.merged_at)) | min) as $fix
+    | ($pr.ci | map(select(.sha == $pr.head_sha and .created_at >= $pr.created_at and .updated_at <= $pr.merged_at))
+        | sort_by(.created_at, .id) | .[0]) as $ci
+    | ($pr.commits | sort) as $commits
+    | {
+        number, head_sha, created_at, merged_at,
+        first_commit_at: $commits[0], last_commit_at: $commits[-1], non_merge_commit_count: ($commits | length),
+        first_review_at: $review, ci_run_id: $ci.id,
+        metrics: {
+            request_to_spec_seconds: elapsed($event.requested_at; $event.spec_ready_at),
+            worker_queue_wait_seconds: elapsed($event.queued_at; $event.worker_started_at),
+            implementation_time_seconds: elapsed($event.worker_started_at; $event.first_handoff_at),
+            first_review_latency_seconds: elapsed($pr.created_at; $review),
+            fix_latency_seconds: elapsed($fix; (if $event.fix_ready_at <= $pr.merged_at then $event.fix_ready_at else null end)),
+            ci_wait_seconds: elapsed($ci.created_at; $ci.updated_at),
+            merge_lead_time_seconds: elapsed($pr.created_at; $pr.merged_at),
+            rework: (if $fix != null then true
+                     elif $review != null and $event.review_cycle_complete == true then false
+                     else null end),
+            blocked_time_seconds: (if ($event | has("blocked")) and $event.requested_at != null
+                and $event.requested_at <= $pr.merged_at
+                and all($event.blocked[]; .start >= $event.requested_at and .end <= $pr.merged_at)
+                then $event.blocked | map(elapsed(.start; .end)) | add // 0 else null end),
+            commit_span_proxy_seconds: elapsed($commits[0]; $commits[-1])
+        }
+    };
+
+(if ($events | length) == 0 then []
+ elif ($events | length) == 1 and ($events[0] | valid_events) then $events[0]
+ else error("Expected one valid metadata events array") end) as $event_rows
+| (map(. as $pr | pr_metrics(([$event_rows[] | select(.number == $pr.number)][0] // {})))) as $prs
+| ($prs | map(.metrics)) as $metrics
+| ($metrics | map(.rework | select(. != null))) as $rework
+| (elapsed($from; $until) / 86400) as $days
+| {
+    schema: "emo.dev-speed-baseline/v1",
+    repository: $repository,
+    local_git_head: $head,
+    cohort: {from_utc: $from, until_utc_exclusive: $until, utc_days: $days, merged_pr_count: ($prs | length)},
+    sources: {github: "PRs, non-merge PR commits, formal independent reviews, and ci.yml Actions runs",
+              operator_events: (if ($events | length) == 0 then "not supplied" else "local timestamp ledger" end)},
+    summary: {
+        metrics: (reduce ["request_to_spec_seconds", "worker_queue_wait_seconds", "implementation_time_seconds",
+            "first_review_latency_seconds", "fix_latency_seconds", "ci_wait_seconds", "merge_lead_time_seconds",
+            "blocked_time_seconds", "commit_span_proxy_seconds"][] as $metric
+            ({}; .[$metric] = ($metrics | map(.[$metric]) | duration_summary))),
+        throughput_merged_prs_per_utc_day: (($prs | length) / $days),
+        rework: {classified: ($rework | length), requested_changes: ($rework | map(select(.)) | length),
+                 rate: (if $rework | length == 0 then null else ($rework | map(select(.)) | length) / ($rework | length) end)}
+    },
+    prs: $prs
+}
