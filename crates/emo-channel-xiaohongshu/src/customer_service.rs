@@ -420,13 +420,15 @@ mod tests {
             build_text_reply_plan("synthetic-openid", &text, &authorization, 999).err(),
             Some(ContractError::OutsideReplyWindow)
         );
-        assert!(build_text_reply_plan(
-            "synthetic-openid",
-            &text,
-            &authorization,
-            1_000 + REPLY_WINDOW_SECS - 1,
-        )
-        .is_ok());
+        assert!(
+            build_text_reply_plan(
+                "synthetic-openid",
+                &text,
+                &authorization,
+                1_000 + REPLY_WINDOW_SECS - 1,
+            )
+            .is_ok()
+        );
         assert_eq!(
             build_text_reply_plan(
                 "synthetic-openid",
