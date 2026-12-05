@@ -1,0 +1,355 @@
+//! Metadata-only evaluation of AX structure readiness.
+//!
+//! This is an offline contract for the live probe, not evidence that a real
+//! WeChat host is isolated, unlocked, or safe to use. It contains no AX strings.
+
+use serde::Serialize;
+
+/// Maximum transitions retained by a single in-memory recovery cycle. The
+/// tracker stores no history, only the current state and bounded counter.
+pub const MAX_RECOVERY_TRANSITIONS: u8 = 8;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecoveryState {
+    Unverified,
+    Ready,
+    Blocked,
+    Recovering,
+    Failed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecoverySignal {
+    ObserveReady,
+    ObserveBlocked,
+    BeginRecovery,
+    RecoverySucceeded,
+    RecoveryFailed,
+}
+
+/// Fixed-size, metadata-only recovery diagnostic. Invalid transitions fail
+/// closed and the cycle cannot grow an unbounded event history.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RecoveryTracker {
+    state: RecoveryState,
+    transitions: u8,
+}
+
+impl RecoveryTracker {
+    pub const fn new() -> Self {
+        Self {
+            state: RecoveryState::Unverified,
+            transitions: 0,
+        }
+    }
+
+    pub const fn state(self) -> RecoveryState {
+        self.state
+    }
+
+    pub const fn transitions(self) -> u8 {
+        self.transitions
+    }
+
+    /// Apply one explicit observation/action. Returns false for an invalid
+    /// transition. A valid transition attempt after the fixed budget fails the
+    /// tracker; invalid transitions never alter its state.
+    pub fn advance(&mut self, signal: RecoverySignal) -> bool {
+        let next = match (self.state, signal) {
+            (RecoveryState::Unverified, RecoverySignal::ObserveReady) => RecoveryState::Ready,
+            (RecoveryState::Unverified, RecoverySignal::ObserveBlocked) => RecoveryState::Blocked,
+            (RecoveryState::Ready, RecoverySignal::ObserveReady) => RecoveryState::Ready,
+            (RecoveryState::Ready, RecoverySignal::ObserveBlocked) => RecoveryState::Blocked,
+            (RecoveryState::Blocked, RecoverySignal::ObserveBlocked) => RecoveryState::Blocked,
+            (RecoveryState::Blocked, RecoverySignal::BeginRecovery) => RecoveryState::Recovering,
+            (RecoveryState::Recovering, RecoverySignal::ObserveBlocked) => {
+                RecoveryState::Recovering
+            }
+            (RecoveryState::Recovering, RecoverySignal::RecoverySucceeded) => RecoveryState::Ready,
+            (RecoveryState::Recovering, RecoverySignal::RecoveryFailed) => RecoveryState::Failed,
+            (RecoveryState::Failed, _) => return false,
+            _ => return false,
+        };
+        if self.transitions >= MAX_RECOVERY_TRANSITIONS {
+            self.state = RecoveryState::Failed;
+            return false;
+        }
+        self.transitions += 1;
+        self.state = next;
+        true
+    }
+}
+
+impl Default for RecoveryTracker {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GateStatus {
+    Pass,
+    Blocked,
+    Unverified,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Gate {
+    pub name: &'static str,
+    pub status: GateStatus,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AxReadiness {
+    /// True only when the structural prerequisites for a send are observed.
+    /// This does not authorize a send or prove host isolation.
+    pub send_structure_ready: bool,
+    pub gates: Vec<Gate>,
+}
+
+/// Metadata collected by the existing live AX probe. No labels, identifiers,
+/// message content, or drafts are accepted by this interface.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AxReadinessInput<'a> {
+    pub state_ready: bool,
+    pub locked: bool,
+    pub trusted: bool,
+    pub app_running: bool,
+    pub app_version: Option<&'a str>,
+    pub supported_version_prefix: &'a str,
+    pub node_count: usize,
+    pub conversation_count: usize,
+    pub identity_count: usize,
+    pub selected_count: usize,
+    pub draft_len: usize,
+    pub send_controls: usize,
+}
+
+pub fn evaluate(input: AxReadinessInput<'_>) -> AxReadiness {
+    let version_supported = input
+        .app_version
+        .map(|version| version.starts_with(input.supported_version_prefix));
+    let gates = vec![
+        gate("session_unlocked", !input.locked),
+        gate("accessibility_trusted", input.trusted),
+        gate("client_running", input.app_running),
+        gate_optional("client_version_supported", version_supported),
+        gate("ax_tree_observed", input.node_count > 0),
+        gate("conversation_rows_observed", input.conversation_count > 0),
+        gate(
+            "all_visible_rows_have_identity",
+            input.conversation_count > 0 && input.identity_count == input.conversation_count,
+        ),
+        gate("one_active_conversation", input.selected_count == 1),
+        gate("composer_empty", input.draft_len == 0),
+        gate("one_send_control", input.send_controls == 1),
+    ];
+    let send_structure_ready =
+        input.state_ready && gates.iter().all(|check| check.status == GateStatus::Pass);
+    AxReadiness {
+        send_structure_ready,
+        gates,
+    }
+}
+
+fn gate(name: &'static str, satisfied: bool) -> Gate {
+    Gate {
+        name,
+        status: if satisfied {
+            GateStatus::Pass
+        } else {
+            GateStatus::Blocked
+        },
+    }
+}
+
+fn gate_optional(name: &'static str, satisfied: Option<bool>) -> Gate {
+    Gate {
+        name,
+        status: match satisfied {
+            Some(true) => GateStatus::Pass,
+            Some(false) => GateStatus::Blocked,
+            None => GateStatus::Unverified,
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde::Deserialize;
+
+    #[derive(Debug, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Fixture {
+        state_ready: bool,
+        locked: bool,
+        trusted: bool,
+        app_running: bool,
+        app_version: Option<String>,
+        supported_version_prefix: String,
+        node_count: usize,
+        conversation_count: usize,
+        identity_count: usize,
+        selected_count: usize,
+        draft_len: usize,
+        send_controls: usize,
+        expected_send_structure_ready: bool,
+    }
+
+    fn evaluate_fixture(fixture: Fixture) -> AxReadiness {
+        evaluate(AxReadinessInput {
+            state_ready: fixture.state_ready,
+            locked: fixture.locked,
+            trusted: fixture.trusted,
+            app_running: fixture.app_running,
+            app_version: fixture.app_version.as_deref(),
+            supported_version_prefix: &fixture.supported_version_prefix,
+            node_count: fixture.node_count,
+            conversation_count: fixture.conversation_count,
+            identity_count: fixture.identity_count,
+            selected_count: fixture.selected_count,
+            draft_len: fixture.draft_len,
+            send_controls: fixture.send_controls,
+        })
+    }
+
+    #[test]
+    fn metadata_fixture_meets_only_the_structural_send_gates() {
+        let fixture: Fixture = serde_json::from_str(include_str!(
+            "../tests/fixtures/wechat-ax-ready-metadata.json"
+        ))
+        .unwrap();
+        let expected = fixture.expected_send_structure_ready;
+        assert_eq!(evaluate_fixture(fixture).send_structure_ready, expected);
+
+        let blocked: Fixture = serde_json::from_str(include_str!(
+            "../tests/fixtures/wechat-ax-blocked-metadata.json"
+        ))
+        .unwrap();
+        let expected = blocked.expected_send_structure_ready;
+        assert_eq!(evaluate_fixture(blocked).send_structure_ready, expected);
+    }
+
+    #[test]
+    fn missing_identity_or_unknown_version_fails_closed() {
+        let input = AxReadinessInput {
+            state_ready: true,
+            locked: false,
+            trusted: true,
+            app_running: true,
+            app_version: Some("4.2.1"),
+            supported_version_prefix: "4.2.1",
+            node_count: 10,
+            conversation_count: 2,
+            identity_count: 1,
+            selected_count: 1,
+            draft_len: 0,
+            send_controls: 1,
+        };
+        assert!(!evaluate(input).send_structure_ready);
+        assert!(
+            !evaluate(AxReadinessInput {
+                app_version: None,
+                ..input
+            })
+            .send_structure_ready
+        );
+    }
+
+    #[test]
+    fn blocked_and_ambiguous_structural_inputs_fail_closed() {
+        let ready = AxReadinessInput {
+            state_ready: true,
+            locked: false,
+            trusted: true,
+            app_running: true,
+            app_version: Some("4.2.1"),
+            supported_version_prefix: "4.2.1",
+            node_count: 10,
+            conversation_count: 2,
+            identity_count: 2,
+            selected_count: 1,
+            draft_len: 0,
+            send_controls: 1,
+        };
+        for input in [
+            AxReadinessInput {
+                locked: true,
+                ..ready
+            },
+            AxReadinessInput {
+                trusted: false,
+                ..ready
+            },
+            AxReadinessInput {
+                app_running: false,
+                ..ready
+            },
+            AxReadinessInput {
+                app_version: Some("4.3.0"),
+                ..ready
+            },
+            AxReadinessInput {
+                identity_count: 1,
+                ..ready
+            },
+            AxReadinessInput {
+                selected_count: 2,
+                ..ready
+            },
+            AxReadinessInput {
+                draft_len: 3,
+                ..ready
+            },
+            AxReadinessInput {
+                send_controls: 0,
+                ..ready
+            },
+            AxReadinessInput {
+                send_controls: 2,
+                ..ready
+            },
+        ] {
+            assert!(!evaluate(input).send_structure_ready, "{input:?}");
+        }
+    }
+
+    #[test]
+    fn recovery_transitions_are_bounded_and_terminal_on_failure_or_budget() {
+        let mut invalid = RecoveryTracker::new();
+        assert!(!invalid.advance(RecoverySignal::BeginRecovery));
+        assert_eq!(invalid.state(), RecoveryState::Unverified);
+        assert_eq!(invalid.transitions(), 0);
+
+        let mut recovery = RecoveryTracker::new();
+        assert!(recovery.advance(RecoverySignal::ObserveBlocked));
+        assert_eq!(recovery.state(), RecoveryState::Blocked);
+        assert!(recovery.advance(RecoverySignal::BeginRecovery));
+        assert_eq!(recovery.state(), RecoveryState::Recovering);
+        assert!(recovery.advance(RecoverySignal::RecoverySucceeded));
+        assert_eq!(recovery.state(), RecoveryState::Ready);
+        assert!(recovery.advance(RecoverySignal::ObserveBlocked));
+        assert!(recovery.advance(RecoverySignal::BeginRecovery));
+        assert!(recovery.advance(RecoverySignal::RecoverySucceeded));
+
+        let mut budgeted = RecoveryTracker::new();
+        assert!(budgeted.advance(RecoverySignal::ObserveBlocked));
+        assert!(budgeted.advance(RecoverySignal::BeginRecovery));
+        for _ in 0..MAX_RECOVERY_TRANSITIONS {
+            budgeted.advance(RecoverySignal::ObserveBlocked);
+        }
+        assert_eq!(budgeted.state(), RecoveryState::Failed);
+        assert!(!budgeted.advance(RecoverySignal::RecoverySucceeded));
+        assert_eq!(budgeted.transitions(), MAX_RECOVERY_TRANSITIONS);
+
+        let mut failed = RecoveryTracker::new();
+        assert!(failed.advance(RecoverySignal::ObserveBlocked));
+        assert!(failed.advance(RecoverySignal::BeginRecovery));
+        assert!(failed.advance(RecoverySignal::RecoveryFailed));
+        assert_eq!(failed.state(), RecoveryState::Failed);
+        assert!(!failed.advance(RecoverySignal::ObserveReady));
+    }
+}

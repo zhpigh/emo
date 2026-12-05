@@ -46,7 +46,7 @@ fn main() -> ExitCode {
             Duration::from_millis(750),
         );
         let report = probe(&config);
-        let ready = report.state == emo_core::DesktopConnectorState::Ready;
+        let ready = report.readiness.send_structure_ready;
         println!("{}", serde_json::to_string_pretty(&report).unwrap());
         if ready {
             ExitCode::SUCCESS

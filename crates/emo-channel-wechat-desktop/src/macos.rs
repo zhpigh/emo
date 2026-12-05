@@ -17,6 +17,7 @@ use crate::config::WeChatDesktopConfig;
 use crate::model::{
     DesktopUi, UiObservation, VisibleConversation, VisibleTarget, sanitize_ui_text, target_id_for,
 };
+use crate::readiness::{AxReadiness, AxReadinessInput, evaluate as evaluate_readiness};
 
 type CFTypeRef = *const c_void;
 type CFAllocatorRef = CFTypeRef;
@@ -1164,6 +1165,8 @@ pub struct MacProbeReport {
     pub message_len_max: Option<usize>,
     pub draft_len: usize,
     pub send_controls: usize,
+    /// Metadata-only structural diagnostics; not host isolation evidence.
+    pub readiness: AxReadiness,
 }
 
 fn count_roles(node: &Node, roles: &mut BTreeMap<String, usize>) -> (usize, usize, usize) {
@@ -1213,7 +1216,7 @@ pub fn probe(config: &WeChatDesktopConfig) -> MacProbeReport {
             "principal_executable:{}",
             main_process_command(config.app_path()).unwrap_or("unknown")
         ),
-        app_version: observation.app_version,
+        app_version: observation.app_version.clone(),
         node_count,
         roles,
         max_title_len,
@@ -1242,5 +1245,31 @@ pub fn probe(config: &WeChatDesktopConfig) -> MacProbeReport {
                 .as_ref()
                 .is_some_and(|active| active.send_control_available),
         ),
+        readiness: evaluate_readiness(AxReadinessInput {
+            state_ready: observation.state == DesktopConnectorState::Ready,
+            locked: evaluated.locked,
+            trusted: evaluated.trusted,
+            app_running: evaluated.pid.is_some(),
+            app_version: observation.app_version.as_deref(),
+            supported_version_prefix: &ui.supported_version_prefix,
+            node_count,
+            conversation_count: observation.conversations.len(),
+            identity_count: observation
+                .conversations
+                .iter()
+                .filter(|target| target.identity.is_some())
+                .count(),
+            selected_count: usize::from(observation.active.is_some()),
+            draft_len: observation
+                .active
+                .as_ref()
+                .map_or(0, |active| active.draft.len()),
+            send_controls: usize::from(
+                observation
+                    .active
+                    .as_ref()
+                    .is_some_and(|active| active.send_control_available),
+            ),
+        }),
     }
 }
