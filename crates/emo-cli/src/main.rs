@@ -451,7 +451,7 @@ async fn run() -> anyhow::Result<ExitCode> {
         }
         Command::Plugin { command } => {
             manage_plugin(&paths, command)?;
-            Ok(())
+            Ok(ExitCode::SUCCESS)
         }
         Command::Audit(args) => match args.command {
             AuditCommand::Isolation(options) => {
