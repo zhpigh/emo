@@ -9,6 +9,9 @@ pub const ENV_WS_URL: &str = "EMO_WECOM_WS_URL";
 
 /// Official WeCom Intelligent Bot (企业微信智能机器人) long-connection endpoint.
 pub const DEFAULT_WS_URL: &str = "wss://openws.work.weixin.qq.com";
+/// Only this official host is accepted. Sending the bot secret to any other
+/// host would be a credential leak, so overrides are not general-purpose.
+pub(crate) const OFFICIAL_WS_HOST: &str = "openws.work.weixin.qq.com";
 
 #[derive(Clone)]
 pub struct WecomConfig {
@@ -80,15 +83,20 @@ impl WecomConfig {
 pub(crate) fn validate_wss_url(value: &str) -> Result<(), EmoError> {
     let url = url::Url::parse(value)
         .map_err(|_| EmoError::InvalidInput("WeCom WebSocket URL is not a URL".into()))?;
+    let host = url.host_str().unwrap_or_default();
+    let port_ok = url.port().is_none() || url.port() == Some(443);
+    let path_ok = matches!(url.path(), "" | "/");
     if url.scheme() != "wss"
-        || url.host_str().is_none()
+        || !host.eq_ignore_ascii_case(OFFICIAL_WS_HOST)
+        || !port_ok
+        || !path_ok
         || !url.username().is_empty()
         || url.password().is_some()
         || url.query().is_some()
         || url.fragment().is_some()
     {
         return Err(EmoError::InvalidInput(
-            "WeCom WebSocket URL must be an absolute WSS URL without credentials, query, or fragment"
+            "WeCom WebSocket URL must be the official WSS endpoint without credentials, query, or fragment"
                 .into(),
         ));
     }

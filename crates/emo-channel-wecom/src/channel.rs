@@ -302,8 +302,17 @@ impl EventSource for WecomChannel {
 
     async fn shutdown(&self) {
         let _ = self.stop.send(true);
-        if let Some(task) = self.gateway_task.lock().await.take() {
-            let _ = tokio::time::timeout(Duration::from_secs(3), task).await;
+        // Signal first, then await the gateway. Abort only if it does not stop
+        // within the grace period, so a cancelled connect task is never left
+        // pending after shutdown returns.
+        let task = self.gateway_task.lock().await.take();
+        if let Some(mut task) = task
+            && tokio::time::timeout(Duration::from_secs(3), &mut task)
+                .await
+                .is_err()
+        {
+            task.abort();
+            let _ = task.await;
         }
         self.connected.store(false, Ordering::SeqCst);
     }
@@ -381,7 +390,7 @@ impl Channel for WecomChannel {
     fn info(&self) -> ChannelInfo {
         ChannelInfo {
             id: self.id().into(),
-            display_name: "WeCom".into(),
+            display_name: "企业微信".into(),
             connected: self.connected.load(Ordering::SeqCst),
             can_send_text: true,
             can_send_file: false,
@@ -413,18 +422,19 @@ pub fn parse_callback(cmd: &str, body: &Value) -> Option<InboundMessage> {
         .pointer("/from/userid")
         .and_then(Value::as_str)
         .filter(|value| !value.is_empty())?;
-    let chattype = body
-        .get("chattype")
-        .and_then(Value::as_str)
-        .unwrap_or("single");
-    let conversation_id = if chattype == "group" {
-        let chatid = body
-            .get("chatid")
-            .and_then(Value::as_str)
-            .filter(|value| !value.is_empty())?;
-        format!("group:{chatid}")
-    } else {
-        format!("user:{sender}")
+    let chattype = body.get("chattype").and_then(Value::as_str)?;
+    // Fail closed: an unknown/unsupported conversation kind must never be
+    // routed as a single chat and then sent to a user destination.
+    let conversation_id = match chattype {
+        "single" => format!("user:{sender}"),
+        "group" => {
+            let chatid = body
+                .get("chatid")
+                .and_then(Value::as_str)
+                .filter(|value| !value.is_empty())?;
+            format!("group:{chatid}")
+        }
+        _ => return None,
     };
 
     let (kind, content, attachments) = match msgtype {

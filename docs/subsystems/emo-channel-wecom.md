@@ -1,9 +1,11 @@
 # emo-channel-wecom
 
 WeCom adapter using only the official **企业微信智能机器人 (WeCom Intelligent
-Bot)** long connection. This is an enterprise WeCom bot, **not** consumer or
-personal WeChat. A separate personal WeChat desktop connector (macOS
-Accessibility with user consent) is planned but not implemented here. No
+Bot)** long connection. This is the independent `wecom` channel, display name
+"企业微信", not the planned `wechat`/个人微信 desktop channel. They share no
+configuration, credentials, state, target parsing, docs, or status semantics.
+A personal WeChat desktop connector (macOS Accessibility with user consent, on
+an unlocked isolated host) is planned but not implemented here. No
 personal-account protocol, Official Account callback, public URL, webhook,
 relay, or inbound listener is implemented.
 
@@ -63,8 +65,9 @@ delivered as a message.
   callbacks are dropped.
 - Sender identity is hashed in the envelope. Raw user ids are not logged.
 - Bodies, media URLs, AES keys, and full callback JSON are never logged.
-- The inbound event queue is bounded at 1,024 events; a full queue drops the
-  event with a warning.
+- The inbound event queue is bounded at 1,024 events. When it is full the
+  gateway waits for room instead of acking and dropping an event; shutdown
+  interrupts the wait.
 
 ### Media
 
@@ -84,16 +87,20 @@ a user id can never be routed as a group id:
 | `user:` | user `userid` | `1` (single) |
 | `group:` | group `chatid` | `2` (group) |
 
-Text is always sent as WeCom **markdown**, which is the official text-capable
-message type for both passive replies and proactive pushes. Markdown content is
-capped at the documented 20,480 bytes. WeCom renders markdown syntax; a Harness
-body containing `#`, `*`, or links will render accordingly rather than as
-literal characters. No `text` msgtype exists for a normal
-`aibot_respond_msg`.
+Text is always sent as WeCom **markdown** for both passive replies and
+proactive pushes, because emo sends plain Harness text rather than a stream.
+Markdown content is capped at the documented 20,480 bytes. WeCom renders
+markdown syntax; a Harness body containing `#`, `*`, or links will render
+accordingly rather than as literal characters. No `text` msgtype exists for a
+normal `aibot_respond_msg`.
 
 ### Passive reply
 
-When `reply_to` names a message received on this process, the adapter sends:
+When `reply_to` names a message received on this process, the adapter sends a
+passive `aibot_respond_msg`. The official "回复普通消息" section states that
+`aibot_respond_msg` supports 流式消息、模板卡片、markdown、文件消息、语音消息、
+图片消息和视频消息; its concrete request example uses `msgtype: stream`. emo
+uses the documented supported `markdown` form for plain text:
 
 ```json
 {
@@ -158,8 +165,8 @@ Real-tenant verification has **not** been performed in this repository. The
 implementation follows the official long-connection documentation, but the bot
 owner must supply credentials and confirm the flow:
 
-1. Use a **WeCom enterprise** tenant. This adapter does not serve ordinary
-   personal WeChat accounts.
+1. Use a **WeCom enterprise** tenant. The `wecom` channel does not serve the
+   separate planned `wechat` consumer channel.
 2. Create an Intelligent Bot (智能机器人) and enable **API 模式 → 长连接** in the
    bot console. Do not configure callback mode for the same bot; the two receive
    modes are mutually exclusive.
@@ -174,7 +181,7 @@ owner must supply credentials and confirm the flow:
    | --- | --- | --- |
    | `EMO_WECOM_BOT_ID` | yes | Intelligent Bot `BotID` |
    | `EMO_WECOM_BOT_SECRET` | yes | Long-connection `Secret` |
-   | `EMO_WECOM_WS_URL` | no | Defaults to `wss://openws.work.weixin.qq.com`; must be absolute WSS with no credentials, query, or fragment |
+   | `EMO_WECOM_WS_URL` | no | Defaults to `wss://openws.work.weixin.qq.com`; only the official WSS host on port 443 with an empty/root path is accepted, with no credentials, query, or fragment |
 
 6. Confirm the bot receives single-chat text and group @-mention text
    callbacks, and that replies using the callback `req_id` succeed.
@@ -202,7 +209,9 @@ running without the channel.
 | Upload chunk / session limits | not implemented |
 
 The platform enforces these quotas; emo does not pre-empt the per-conversation
-rate limit. A rejected command surfaces only its numeric `errcode`.
+rate limit. The daemon's global send budget is not a WeCom-specific quota
+implementation, and no local retry or 429 handling is implemented. A rejected
+command surfaces only its numeric `errcode`.
 
 ## Unverified items
 
@@ -212,8 +221,8 @@ rate limit. A rejected command surfaces only its numeric `errcode`.
   exposes **API 模式 → 长连接** were not verified.
 - Exact error codes for invalid credentials, quota exhaustion, and expired
   reply windows are not documented in the reviewed material.
-- Consumer/personal WeChat access to this bot type is not established. Treat it
-  as enterprise WeCom only.
+- Consumer/personal WeChat is a separate `wechat` channel and is not served by
+  this bot type; treat this adapter as enterprise WeCom only.
 - Whether `create_time` is always present on `aibot_msg_callback` was not
   confirmed; the adapter falls back to receipt time.
 - Group media callbacks are documented as mapped to AI-assistant sessions; emo

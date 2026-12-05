@@ -14,7 +14,7 @@ use subtle::ConstantTimeEq;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{mpsc, watch};
-use tokio::task::JoinHandle;
+use tokio::task::{JoinHandle, JoinSet};
 use zeroize::Zeroizing;
 
 use crate::ipc::{Command, Request, Response, ResponseBody};
@@ -200,19 +200,21 @@ pub async fn start(
         shutdown: Mutex::new(Some(shutdown_tx.clone())),
     });
 
+    let mut pump_join = JoinSet::new();
     for (id, channel) in shared.channels.read().unwrap().iter() {
-        spawn_channel_pump(
+        pump_join.spawn(spawn_channel_pump(
             id.clone(),
             Arc::clone(channel),
             Arc::clone(&shared),
             shutdown_rx.clone(),
-        );
+        ));
     }
 
     let accept_shared = Arc::clone(&shared);
     let mut accept_shutdown = shutdown_rx;
     let join = tokio::spawn(async move {
         let mut connections = tokio::task::JoinSet::new();
+        let mut pump_join = pump_join;
         loop {
             tokio::select! {
                 changed = accept_shutdown.changed() => {
@@ -240,6 +242,7 @@ pub async fn start(
         for channel in channels {
             channel.shutdown().await;
         }
+        pump_join.shutdown().await;
         connections.shutdown().await;
         Ok(())
     });
@@ -275,35 +278,33 @@ fn write_token(path: &std::path::Path, token: &str) -> io::Result<()> {
     set_file_private_permissions(path)
 }
 
-fn spawn_channel_pump(
+async fn spawn_channel_pump(
     channel_id: String,
     channel: Arc<dyn Channel>,
     shared: Arc<Shared>,
     mut shutdown: watch::Receiver<bool>,
 ) {
-    tokio::spawn(async move {
-        loop {
-            tokio::select! {
-                changed = shutdown.changed() => {
-                    if changed.is_ok() && *shutdown.borrow() {
-                        break;
-                    }
+    loop {
+        tokio::select! {
+            changed = shutdown.changed() => {
+                if changed.is_ok() && *shutdown.borrow() {
+                    break;
                 }
-                event = channel.next_event() => {
-                    let Some(message) = event else { break };
-                    if let Err(error) = accept_inbound(&shared, &message).await {
-                        tracing::warn!(
-                            channel = %channel_id,
-                            message_id = %message.envelope.message_id,
-                            size = message.envelope.size,
-                            error = %error,
-                            "rejected inbound message"
-                        );
-                    }
+            }
+            event = channel.next_event() => {
+                let Some(message) = event else { break };
+                if let Err(error) = accept_inbound(&shared, &message).await {
+                    tracing::warn!(
+                        channel = %channel_id,
+                        message_id = %message.envelope.message_id,
+                        size = message.envelope.size,
+                        error = %error,
+                        "rejected inbound message"
+                    );
                 }
             }
         }
-    });
+    }
 }
 
 async fn accept_inbound(shared: &Shared, message: &InboundMessage) -> EmoResult<()> {

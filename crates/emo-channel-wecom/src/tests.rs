@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -21,7 +21,7 @@ use super::gateway::{
     GatewayCommand, GatewayEvent, WecomGatewayConnector, WecomGatewaySession, WecomStreamEvent,
     connect_session, decode_frame, run_gateway,
 };
-use super::transport::{Destination, SendTarget, WecomTransport};
+use super::transport::{Destination, GatewayTransport, SendTarget, WecomTransport};
 
 const TEXT: &str = include_str!("../tests/fixtures/text.json");
 const GROUP_MIXED: &str = include_str!("../tests/fixtures/group_mixed.json");
@@ -161,9 +161,17 @@ fn drops_events_unknown_types_and_malformed_callbacks() {
     missing_group["chattype"] = json!("group");
     assert!(parse_callback(cmd, &missing_group).is_none());
 
-    let mut oversized = body;
+    let mut oversized = body.clone();
     oversized["text"]["content"] = json!("a".repeat(default_max_message_bytes_plus_one()));
     assert!(parse_callback(cmd, &oversized).is_none());
+
+    let mut unknown_chattype = body.clone();
+    unknown_chattype["chattype"] = json!("worker");
+    assert!(parse_callback(cmd, &unknown_chattype).is_none());
+
+    let mut missing_chattype = body;
+    missing_chattype.as_object_mut().unwrap().remove("chattype");
+    assert!(parse_callback(cmd, &missing_chattype).is_none());
 }
 
 fn default_max_message_bytes_plus_one() -> usize {
@@ -313,10 +321,13 @@ async fn sends_reply_proactive_text_and_rejects_unsupported_operations() {
 #[test]
 fn config_is_env_only_validated_and_redacted() {
     assert_eq!(DEFAULT_WS_URL, "wss://openws.work.weixin.qq.com");
-    assert!(super::config::validate_wss_url("wss://openws.work.weixin.qq.com").is_ok());
+    assert!(super::config::validate_wss_url("wss://openws.work.weixin.qq.com/").is_ok());
     assert!(super::config::validate_wss_url("ws://openws.work.weixin.qq.com").is_err());
     assert!(super::config::validate_wss_url("wss://user:pass@openws.work.weixin.qq.com").is_err());
     assert!(super::config::validate_wss_url("wss://host/path?secret=x").is_err());
+    assert!(super::config::validate_wss_url("wss://evil.example").is_err());
+    assert!(super::config::validate_wss_url("wss://openws.work.weixin.qq.com:8443").is_err());
+    assert!(super::config::validate_wss_url("wss://openws.work.weixin.qq.com/path").is_err());
     assert!(config().validate().is_ok());
 
     let rendered = format!("{:?}", config());
@@ -464,7 +475,7 @@ async fn construction_does_not_connect_and_connect_starts_gateway() {
     .unwrap();
 
     assert_eq!(channel.info().id, "wecom");
-    assert_eq!(channel.info().display_name, "WeCom");
+    assert_eq!(channel.info().display_name, "企业微信");
     assert!(channel.info().can_send_text);
     assert!(!channel.info().can_send_file);
     assert!(!channel.info().can_download);
@@ -494,6 +505,7 @@ struct LoopbackServer {
     frames: Arc<Mutex<Vec<Value>>>,
     script: Arc<Mutex<VecDeque<Value>>>,
     connections: Arc<AtomicUsize>,
+    fail_subscribe: Arc<AtomicUsize>,
 }
 
 impl LoopbackServer {
@@ -503,6 +515,7 @@ impl LoopbackServer {
             frames: Arc::new(Mutex::new(Vec::new())),
             script: Arc::new(Mutex::new(script.into())),
             connections: Arc::new(AtomicUsize::new(0)),
+            fail_subscribe: Arc::new(AtomicUsize::new(0)),
         }
     }
 
@@ -516,8 +529,9 @@ impl LoopbackServer {
                 server.connections.fetch_add(1, Ordering::SeqCst);
                 let frames = Arc::clone(&server.frames);
                 let script = Arc::clone(&server.script);
+                let fail_subscribe = Arc::clone(&server.fail_subscribe);
                 tokio::spawn(async move {
-                    let _ = serve_loopback(stream, frames, script).await;
+                    let _ = serve_loopback(stream, frames, script, fail_subscribe).await;
                 });
             }
         })
@@ -532,6 +546,7 @@ async fn serve_loopback(
     stream: TcpStream,
     frames: Arc<Mutex<Vec<Value>>>,
     script: Arc<Mutex<VecDeque<Value>>>,
+    fail_subscribe: Arc<AtomicUsize>,
 ) -> EmoResult<()> {
     let mut socket = accept_async(stream)
         .await
@@ -565,9 +580,20 @@ async fn serve_loopback(
                     cmd.as_str(),
                     "aibot_subscribe" | "ping" | "aibot_respond_msg" | "aibot_send_msg"
                 ) {
+                    let errcode = if cmd == "aibot_subscribe"
+                        && fail_subscribe
+                            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |count| {
+                                count.checked_sub(1)
+                            })
+                            .is_ok()
+                    {
+                        40001
+                    } else {
+                        0
+                    };
                     let response = json!({
                         "headers": { "req_id": req_id },
-                        "errcode": 0,
+                        "errcode": errcode,
                         "errmsg": "ok",
                     });
                     socket
@@ -744,6 +770,82 @@ async fn loopback_wss_ping_keepalive_and_disconnect_reconnect() {
             >= 2,
         "each connection must send a fresh subscribe"
     );
+    channel.shutdown().await;
+}
+
+#[tokio::test]
+async fn command_frames_with_cmd_and_errcode_ack_pending_requests() {
+    let server = Arc::new(LoopbackServer::start(Vec::new()).await);
+    let (command_sender, command_receiver) = mpsc::channel(8);
+    let transport = GatewayTransport::new(command_sender);
+    let connector: Arc<dyn WecomGatewayConnector> =
+        Arc::new(LoopbackConnector::new(Arc::clone(&server)));
+    let (event_sender, _events) = mpsc::channel(8);
+    let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+    let task = tokio::spawn(run_gateway(
+        connector,
+        event_sender,
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(tokio::sync::Mutex::new(command_receiver)),
+        stop_rx,
+        Duration::from_millis(10),
+    ));
+
+    let result = transport
+        .send_text(
+            SendTarget::Proactive(Destination::User("user-one".into())),
+            "ack test",
+        )
+        .await;
+    assert!(result.is_ok(), "cmd+errcode response must ack the command");
+
+    let frames = server.frames.lock().unwrap().clone();
+    assert!(
+        frames
+            .iter()
+            .any(|frame| frame.get("cmd").and_then(Value::as_str) == Some("aibot_send_msg")),
+        "proactive send frame was not written"
+    );
+    stop_tx.send(true).unwrap();
+    tokio::time::timeout(Duration::from_secs(1), task)
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test]
+async fn loopback_wss_resubscribes_after_a_failed_subscribe() {
+    let server = Arc::new(LoopbackServer::start(Vec::new()).await);
+    server.fail_subscribe.store(1, Ordering::SeqCst);
+    let connector: Arc<dyn WecomGatewayConnector> =
+        Arc::new(LoopbackConnector::new(Arc::clone(&server)));
+    let channel = WecomChannel::with_gateway_connector(config(), connector).unwrap();
+    channel.connect().await.unwrap();
+
+    for _ in 0..400 {
+        let subscribes = server
+            .frames
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|frame| frame.get("cmd").and_then(Value::as_str) == Some("aibot_subscribe"))
+            .count();
+        if subscribes >= 2 && server.connections.load(Ordering::SeqCst) >= 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let frames = server.frames.lock().unwrap().clone();
+    assert!(
+        frames
+            .iter()
+            .filter(|frame| frame.get("cmd").and_then(Value::as_str) == Some("aibot_subscribe"))
+            .count()
+            >= 2,
+        "a transient subscribe failure must be followed by a fresh subscribe"
+    );
+    assert!(server.connections.load(Ordering::SeqCst) >= 2);
+    drop(frames);
     channel.shutdown().await;
 }
 

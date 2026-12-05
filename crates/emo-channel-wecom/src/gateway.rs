@@ -142,7 +142,10 @@ pub(crate) async fn connect_session(
             "WeCom gateway URL must be an absolute WebSocket URL".into(),
         ));
     }
-
+    // Test-only loopback `ws:` URLs are injected directly by tests, never by
+    // WecomConfig. The subscribe body carrying the bot secret is built only
+    // after this endpoint check; production config restricts WSS to the
+    // official host before a connector is constructed.
     let websocket_config = WebSocketConfig::default()
         .max_message_size(Some(MAX_GATEWAY_FRAME_BYTES))
         .max_frame_size(Some(MAX_GATEWAY_FRAME_BYTES));
@@ -252,19 +255,27 @@ impl WecomGatewaySession for WssGatewaySession {
                 .as_ref()
                 .map(|pending| pending.deadline);
             let next_ping = self.next_ping;
+            // One deadline branch handles the pending heartbeat. The next-ping
+            // branch below schedules it and never duplicates the timeout path.
+            let ping_timeout_active = self.pending_ping.is_some();
 
             tokio::select! {
                 _ = sleep_until(next_ping) => {
-                    if self.pending_ping.is_some() {
+                    if ping_timeout_active {
                         // The previous heartbeat was never acknowledged.
                         return Ok(WecomStreamEvent::Reconnect);
                     }
                     self.send_ping().await?;
                 }
                 _ = async move {
-                    match ping_deadline {
-                        Some(deadline) => sleep_until(deadline).await,
-                        None => pending::<()>().await,
+                    if ping_timeout_active {
+                        if let Some(deadline) = ping_deadline {
+                            sleep_until(deadline).await;
+                        } else {
+                            pending::<()>().await;
+                        }
+                    } else {
+                        pending::<()>().await;
                     }
                 } => {
                     return Ok(WecomStreamEvent::Reconnect);
@@ -333,7 +344,16 @@ impl WecomGatewaySession for WssGatewaySession {
                                         if errcode != 0 {
                                             return Ok(WecomStreamEvent::Reconnect);
                                         }
+                                        continue;
                                     }
+                                    // An unmatched response can happen after a
+                                    // reconnect. Keep the socket alive instead
+                                    // of turning stale traffic into a fatal
+                                    // session error.
+                                    tracing::warn!(
+                                        req_id_prefix = %&req_id[..req_id.len().min(8)],
+                                        "WeCom gateway response has no matching request"
+                                    );
                                 }
                                 DecodedFrame::Callback { req_id, cmd, body } => {
                                     if cmd == "aibot_event_callback"
@@ -369,7 +389,7 @@ impl WecomGatewaySession for WssGatewaySession {
     }
 }
 
-fn command_error(cmd: &str, errcode: i64) -> EmoError {
+pub(crate) fn command_error(cmd: &str, errcode: i64) -> EmoError {
     EmoError::Channel(format!("WeCom {cmd} failed with error code {errcode}"))
 }
 
@@ -431,31 +451,28 @@ pub(crate) enum DecodedFrame {
 pub(crate) fn decode_frame(text: &str) -> EmoResult<DecodedFrame> {
     let payload: Value = serde_json::from_str(text)
         .map_err(|_| EmoError::Channel("WeCom gateway frame is malformed".into()))?;
+    let req_id = payload
+        .pointer("/headers/req_id")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    // Command responses (including ones that echo a `cmd`) must be classified
+    // before callbacks: they ack pending commands and must never be delivered
+    // as inbound events.
+    if let Some(errcode) = payload.get("errcode") {
+        let errcode = errcode
+            .as_i64()
+            .ok_or_else(|| EmoError::Channel("WeCom gateway response is malformed".into()))?;
+        return Ok(DecodedFrame::Response { req_id, errcode });
+    }
     if let Some(cmd) = payload.get("cmd").and_then(Value::as_str) {
         if cmd.is_empty() || cmd == "ping" || cmd == "pong" {
             return Ok(DecodedFrame::Ignore);
         }
         return Ok(DecodedFrame::Callback {
-            req_id: payload
-                .pointer("/headers/req_id")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned(),
+            req_id,
             cmd: cmd.to_owned(),
             body: payload.get("body").cloned().unwrap_or(Value::Null),
-        });
-    }
-    if let Some(errcode) = payload.get("errcode") {
-        let errcode = errcode
-            .as_i64()
-            .ok_or_else(|| EmoError::Channel("WeCom gateway response is malformed".into()))?;
-        return Ok(DecodedFrame::Response {
-            req_id: payload
-                .pointer("/headers/req_id")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned(),
-            errcode,
         });
     }
     Ok(DecodedFrame::Ignore)
@@ -503,8 +520,13 @@ pub async fn run_gateway(
                     };
                     match event {
                         Ok(WecomStreamEvent::Callback(event)) => {
-                            if sender.try_send(event).is_err() {
-                                tracing::warn!("WeCom event queue is full; dropped event");
+                            // Bounded queue with explicit backpressure: wait for
+                            // room instead of acking and silently dropping an
+                            // event. Shutdown still interrupts the wait.
+                            if sender.send(event).await.is_err() {
+                                tracing::warn!("WeCom event consumer is gone; stopping gateway");
+                                connected.store(false, Ordering::SeqCst);
+                                return;
                             }
                         }
                         Ok(WecomStreamEvent::Reconnect) => break,
@@ -559,6 +581,32 @@ mod tests {
             other => panic!("expected response, got {other:?}"),
         }
 
+        // A command response that echoes `cmd` must still be a response, not
+        // an inbound callback.
+        let cmd_response = decode_frame(
+            r#"{"cmd":"aibot_send_msg","headers":{"req_id":"r2"},"errcode":0,"errmsg":"ok"}"#,
+        )
+        .unwrap();
+        match cmd_response {
+            DecodedFrame::Response { req_id, errcode } => {
+                assert_eq!(req_id, "r2");
+                assert_eq!(errcode, 0);
+            }
+            other => panic!("expected command response, got {other:?}"),
+        }
+
+        let failed_response = decode_frame(
+            r#"{"cmd":"aibot_respond_msg","headers":{"req_id":"r3"},"errcode":40058,"errmsg":"internal detail"}"#,
+        )
+        .unwrap();
+        match failed_response {
+            DecodedFrame::Response { req_id, errcode } => {
+                assert_eq!(req_id, "r3");
+                assert_eq!(errcode, 40058);
+            }
+            other => panic!("expected failed command response, got {other:?}"),
+        }
+
         let callback = decode_frame(
             r#"{"cmd":"aibot_msg_callback","headers":{"req_id":"cb"},"body":{"msgid":"m","text":{"content":"secret"}}}"#,
         )
@@ -569,7 +617,7 @@ mod tests {
                 assert_eq!(cmd, "aibot_msg_callback");
                 assert_eq!(body["msgid"], "m");
             }
-            other => panic!("expected callback, got {other:?}"),
+            other => panic!("expected genuine callback, got {other:?}"),
         }
 
         assert!(matches!(
