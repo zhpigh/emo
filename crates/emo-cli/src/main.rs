@@ -1,4 +1,3 @@
-use std::io::Read;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
@@ -387,19 +386,49 @@ async fn run() -> anyhow::Result<()> {
 }
 
 fn read_discovery_address(address: Option<String>) -> anyhow::Result<String> {
-    match address.as_deref() {
-        Some("-") | None => {
-            let mut input = String::new();
-            std::io::stdin().read_to_string(&mut input)?;
-            // A terminal or pipe normally delivers one trailing line ending.
-            // Strip only that delimiter; embedded controls still fail in the
-            // address parser and are never echoed.
-            let input = input.strip_suffix('\n').unwrap_or(&input);
-            let input = input.strip_suffix('\r').unwrap_or(input);
-            Ok(input.to_owned())
-        }
-        Some(address) => Ok(address.to_owned()),
+    use rustix::io::{ioctl_fionread, read, retry_on_intr};
+
+    if let Some(address) = address.filter(|address| address != "-") {
+        return Ok(address);
     }
+
+    // RFC 5321's SMTP path limit is 256 octets including the angle brackets.
+    // Leave room for CRLF separately; this is a stdin bound, not validation.
+    const MAX_ADDRESS_BYTES: usize = 254;
+    let stdin = std::io::stdin().lock();
+    let mut input = [0; MAX_ADDRESS_BYTES + 2];
+    let mut filled = 0;
+    let line = loop {
+        anyhow::ensure!(
+            filled <= MAX_ADDRESS_BYTES
+                || (filled == MAX_ADDRESS_BYTES + 1 && input[filled - 1] == b'\r'),
+            "email address exceeds the stdin limit of {MAX_ADDRESS_BYTES} bytes"
+        );
+        let count = retry_on_intr(|| read(&stdin, &mut input[filled..]))?;
+        if count == 0 {
+            break &input[..filled];
+        }
+        let end = filled + count;
+        if let Some(newline) = input[filled..end].iter().position(|&byte| byte == b'\n') {
+            let newline = filled + newline;
+            // Reject trailing bytes in this read or already queued in stdin,
+            // without waiting for the producer to write again or close it.
+            anyhow::ensure!(
+                newline + 1 == end && retry_on_intr(|| ioctl_fionread(&stdin))? == 0,
+                "invalid email address: extra stdin data"
+            );
+            let line = &input[..newline];
+            break line.strip_suffix(b"\r").unwrap_or(line);
+        }
+        filled = end;
+    };
+    anyhow::ensure!(
+        line.len() <= MAX_ADDRESS_BYTES,
+        "email address exceeds the stdin limit of {MAX_ADDRESS_BYTES} bytes"
+    );
+    Ok(std::str::from_utf8(line)
+        .map_err(|_| anyhow::anyhow!("invalid email address: stdin is not UTF-8"))?
+        .to_owned())
 }
 
 fn print_messages(

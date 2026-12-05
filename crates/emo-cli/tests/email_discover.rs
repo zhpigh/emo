@@ -1,30 +1,39 @@
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
-fn cli(home: &Path, args: &[&str]) -> std::process::Output {
-    cli_with_stdin(home, args, None)
-}
-
-fn cli_with_stdin(home: &Path, args: &[&str], input: Option<&str>) -> std::process::Output {
+fn cli(home: &Path, args: &[&str]) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_emo"));
     command.arg("--home").arg(home).args(args);
-    if let Some(input) = input {
-        command
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        let mut child = command.spawn().expect("run emo CLI");
-        child
-            .stdin
-            .take()
-            .expect("stdin pipe")
-            .write_all(input.as_bytes())
-            .expect("write address to stdin");
-        child.wait_with_output().expect("collect emo CLI output")
-    } else {
-        command.output().expect("run emo CLI")
+    command
+}
+
+fn cli_with_open_stdin(home: &Path, args: &[&str], input: &str) -> std::process::Output {
+    let mut child = cli(home, args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("run emo CLI");
+    let mut stdin = child.stdin.take().expect("stdin pipe");
+    stdin
+        .write_all(input.as_bytes())
+        .expect("write address to stdin");
+
+    // Keep the writer open until the process exits. Waiting with a deadline
+    // lets this test fail cleanly if the CLI regresses to waiting for EOF.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while child.try_wait().expect("check emo CLI status").is_none() {
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            child.wait().expect("reap emo CLI after timeout");
+            panic!("emo CLI did not exit while stdin remained open");
+        }
+        std::thread::sleep(Duration::from_millis(10));
     }
+    drop(stdin);
+    child.wait_with_output().expect("collect emo CLI output")
 }
 
 #[test]
@@ -32,10 +41,10 @@ fn email_discover_is_offline_and_masks_the_address() {
     let home = tempfile::tempdir().unwrap();
     let address = "alice+secret@gmail.com";
 
-    let json = cli_with_stdin(
+    let json = cli_with_open_stdin(
         home.path(),
         &["email", "discover", "-", "--json"],
-        Some(&format!("{address}\n")),
+        &format!("{address}\n"),
     );
     assert!(
         json.status.success(),
@@ -68,7 +77,9 @@ fn email_discover_is_offline_and_masks_the_address() {
 fn email_discover_human_output_requires_confirmation() {
     let home = tempfile::tempdir().unwrap();
     let address = "alice+secret@gmail.com";
-    let output = cli(home.path(), &["email", "discover", address]);
+    let output = cli(home.path(), &["email", "discover", address])
+        .output()
+        .expect("run emo CLI");
     assert!(
         output.status.success(),
         "{}",
@@ -85,10 +96,10 @@ fn email_discover_human_output_requires_confirmation() {
 #[test]
 fn email_discover_reads_stdin_when_positional_is_omitted() {
     let home = tempfile::tempdir().unwrap();
-    let output = cli_with_stdin(
+    let output = cli_with_open_stdin(
         home.path(),
         &["email", "discover", "--json"],
-        Some("user@corp.example\n"),
+        "user@corp.example\r\n",
     );
     assert!(output.status.success());
     let stdout = String::from_utf8(output.stdout).unwrap();
@@ -99,19 +110,48 @@ fn email_discover_reads_stdin_when_positional_is_omitted() {
     assert!(stdout.contains("\"supported\": false"));
 }
 
+fn stdin_address_at_byte_limit() -> String {
+    // Non-ASCII local part counts as bytes, not characters.
+    let address = format!("{}ab@example.com", "é".repeat(120));
+    assert_eq!(address.len(), 254);
+    address
+}
+
 #[test]
 fn email_discover_rejects_injected_addresses() {
     let home = tempfile::tempdir().unwrap();
-    let output = cli_with_stdin(
-        home.path(),
-        &["email", "discover", "-"],
-        Some("alice@example.com\r\nX-Header: secret\n"),
-    );
-    assert!(!output.status.success());
-    let combined = format!(
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert!(!combined.contains("X-Header: secret"));
+    for input in [
+        "alice@example.com\r\nX-Header: secret\n".to_owned(),
+        "alice@example.com\rX-Header: secret\n".to_owned(),
+        // The CRLF ends at the buffer boundary; the trailing bytes remain queued.
+        format!("{}\r\nX-Header: secret\n", stdin_address_at_byte_limit()),
+    ] {
+        let output = cli_with_open_stdin(home.path(), &["email", "discover", "-"], &input);
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(stderr.contains("invalid email address"));
+        assert!(!stderr.contains("alice@example.com"));
+        assert!(!stderr.contains("X-Header: secret"));
+    }
+}
+
+#[test]
+fn email_discover_enforces_the_stdin_address_byte_limit() {
+    let home = tempfile::tempdir().unwrap();
+    let args = ["email", "discover", "-", "--json"];
+    let address = stdin_address_at_byte_limit();
+    let output = cli_with_open_stdin(home.path(), &args, &format!("{address}\r\n"));
+    assert!(output.status.success());
+
+    // Both exceed the byte limit even though no newline or EOF has arrived.
+    for oversized in [format!("{address}x"), format!("{address}secret")] {
+        let output = cli_with_open_stdin(home.path(), &args, &oversized);
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(stderr.contains("stdin limit of 254 bytes"));
+        assert!(!stderr.contains(&address));
+        assert!(!stderr.contains("secret"));
+    }
 }

@@ -31,10 +31,15 @@ commands start the daemon if it is not already reachable.
 compiled-in static provider registry, does not start the daemon, make network
 requests, or write to `EMO_HOME`. Its results are **not live verified** and
 always require user confirmation before any future account setup. Use
-`emo email discover - [--json]` or omit the address to read one line from stdin;
-this keeps the address out of `emo`'s argument vector. Supplying the address as a
-positional argument may expose it through local process listings, shell history,
-or auditing tools. The process that supplies stdin may have its own exposure.
+`emo email discover - [--json]` or omit the address to read one line from stdin.
+Stdin accepts up to 254 address bytes (the SMTP path limit minus its enclosing
+angle brackets), excluding an LF or CRLF line ending. Discovery completes after
+Enter without waiting for EOF; an unterminated line is accepted at EOF. Embedded
+controls and trailing data already readable from stdin are rejected. Data sent
+later is not read. Stdin keeps the address out of `emo`'s argument
+vector. Supplying the address as a positional argument may expose it through
+local process listings, shell history, or auditing tools. The process that
+supplies stdin may have its own exposure.
 
 `recv` reads the daemon's memory ring only. It cannot replay expired or
 pre-restart messages. Default human output is terminal-escaped text; `--json`

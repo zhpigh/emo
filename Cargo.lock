@@ -546,6 +546,7 @@ dependencies = [
  "emo-store",
  "emo-testkit",
  "fs2",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",
