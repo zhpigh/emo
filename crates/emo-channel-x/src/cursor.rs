@@ -437,8 +437,7 @@ mod tests {
         }
         // The boundary id was present before the window filled and has now
         // been evicted, so only the durable cursor can suppress its replay.
-        assert!(!seen.insert("100"));
-        drop(seen);
+        assert!(!seen.contains("100"));
         assert_eq!(restarted.next_poll(), PollKind::Newest);
         for _ in 0..4 {
             restarted

@@ -113,6 +113,11 @@ impl SeenIds {
         }
         false
     }
+
+    #[cfg(test)]
+    pub(crate) fn contains(&self, id: &str) -> bool {
+        self.ids.contains(id)
+    }
 }
 
 /// Bounded map of pending approvals.
