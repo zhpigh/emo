@@ -467,19 +467,33 @@ async fn dispatch(shared: &Shared, request: Request) -> DispatchOutcome {
                 after.as_deref(),
                 limit.unwrap_or(50),
             );
-            Response::new(
-                request.id,
-                ResponseBody::Messages {
-                    messages: messages.into_iter().map(MessageView::from).collect(),
-                },
-            )
+            let channels = shared.channels.read().unwrap();
+            let views: Vec<MessageView> = messages
+                .into_iter()
+                .map(|mut view| {
+                    if let Some(channel) = channels.get(&view.envelope.source) {
+                        view.email = channel.email_metadata(&view.envelope.message_id);
+                    }
+                    view
+                })
+                .collect();
+            Response::new(request.id, ResponseBody::Messages { messages: views })
         }
+        Command::PrepareEmail {
+            email,
+            body_base64,
+            file_name,
+        } => match prepare_email(shared, &email, &body_base64, file_name.as_deref()).await {
+            Ok(prepared) => Response::new(request.id, ResponseBody::EmailPrepared { prepared }),
+            Err(error) => Response::error(request.id, "prepare_failed", error.to_string()),
+        },
         Command::SendMessage {
             channel,
             conversation_id,
             body_base64,
             file_name,
             reply_to,
+            email,
         } => match send_message(
             shared,
             &channel,
@@ -487,6 +501,7 @@ async fn dispatch(shared: &Shared, request: Request) -> DispatchOutcome {
             &body_base64,
             file_name.as_deref(),
             reply_to.as_deref(),
+            email.as_ref(),
         )
         .await
         {
@@ -695,6 +710,42 @@ async fn desktop_conversation(
     .map_err(|_| DesktopCommandError::internal("desktop conversation task failed"))?
 }
 
+async fn prepare_email(
+    shared: &Shared,
+    request: &serde_json::Value,
+    body_base64: &str,
+    file_name: Option<&str>,
+) -> EmoResult<emo_core::EmailPreparation> {
+    let channel_id = "email";
+    if !shared.policy.permits_channel(channel_id) {
+        return Err(EmoError::NotPermitted);
+    }
+    let bytes = BASE64
+        .decode(body_base64)
+        .map_err(|_| EmoError::InvalidInput("body_base64 is invalid".into()))?;
+    if bytes.is_empty() {
+        return Err(EmoError::InvalidInput("outbound body is empty".into()));
+    }
+    shared.policy.check_size(bytes.len())?;
+    let channel = shared
+        .channels
+        .read()
+        .unwrap()
+        .get(channel_id)
+        .cloned()
+        .ok_or(EmoError::NotFound)?;
+    channel
+        .prepare_email(request, &SecretBytes::new(bytes), file_name)
+        .await
+}
+
+fn is_email_draft_handle(value: &str) -> bool {
+    let Some(handle) = value.strip_prefix("email:draft:") else {
+        return false;
+    };
+    handle.len() == 64 && handle.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn send_message(
     shared: &Shared,
@@ -703,6 +754,7 @@ async fn send_message(
     body_base64: &str,
     file_name: Option<&str>,
     reply_to: Option<&str>,
+    email: Option<&serde_json::Value>,
 ) -> EmoResult<SentRef> {
     let bytes = BASE64
         .decode(body_base64)
@@ -712,7 +764,10 @@ async fn send_message(
     }
     shared.policy.check_size(bytes.len())?;
     if !shared.policy.permits_channel(channel_id)
-        || !shared.policy.permits_conversation(conversation_id)
+        // Email destinations are governed by the bound recipient allowlist and
+        // approval capability. A random draft handle cannot be meaningfully
+        // pre-listed in EMO_ALLOWED_CONVERSATIONS.
+        || (channel_id != "email" && !shared.policy.permits_conversation(conversation_id))
     {
         return Err(EmoError::NotPermitted);
     }
@@ -731,7 +786,32 @@ async fn send_message(
         .cloned()
         .ok_or(EmoError::NotFound)?;
     let body = SecretBytes::new(bytes);
-    let result = if let Some(file_name) = file_name {
+    let result = if channel_id == "email" {
+        let request = email.ok_or(EmoError::InvalidInput(
+            "email send requires a prepared request".into(),
+        ))?;
+        let draft = request
+            .get("draft")
+            .and_then(serde_json::Value::as_str)
+            .ok_or(EmoError::InvalidInput(
+                "email send requires a draft handle".into(),
+            ))?;
+        if draft != conversation_id {
+            return Err(EmoError::NotPermitted);
+        }
+        let confirmation = request
+            .get("confirm")
+            .and_then(serde_json::Value::as_str)
+            .ok_or(EmoError::NotPermitted)?;
+        // Only a daemon-shaped opaque handle may become task-fact data. Reject
+        // caller-selected strings before recording failures or sending them to SQLite.
+        if !is_email_draft_handle(conversation_id) {
+            return Err(EmoError::NotPermitted);
+        }
+        channel
+            .send_email_prepared(conversation_id, confirmation, &body, file_name)
+            .await
+    } else if let Some(file_name) = file_name {
         channel
             .send_file(conversation_id, file_name, &body, reply_to)
             .await

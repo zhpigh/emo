@@ -324,6 +324,7 @@ async fn desktop_send_path_never_persists_the_outbound_body() {
             body_base64: base64::engine::general_purpose::STANDARD.encode(body.as_bytes()),
             file_name: None,
             reply_to: None,
+            email: None,
         })
         .await
         .unwrap_err();

@@ -1,7 +1,8 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::time::{Duration, Instant};
 
-use emo_core::{ConversationInfo, InboundMessage};
+use emo_core::{ConversationInfo, InboundMessage, MessageView};
+use serde_json::Value;
 
 #[derive(Debug, Clone, Copy)]
 pub struct RingConfig {
@@ -32,6 +33,7 @@ struct StoredMessage {
 pub struct BoundedRing {
     config: RingConfig,
     messages: VecDeque<StoredMessage>,
+    email_metadata: BTreeMap<String, Value>,
     bytes: usize,
 }
 
@@ -42,7 +44,19 @@ impl BoundedRing {
         Self {
             config,
             messages: VecDeque::new(),
+            email_metadata: BTreeMap::new(),
             bytes: 0,
+        }
+    }
+
+    /// Attach metadata-only email view. Bodies and attachments are never
+    /// accepted here; callers pass a serialized metadata object only.
+    pub fn set_email_metadata(&mut self, message_id: &str, metadata: Value) {
+        self.email_metadata.insert(message_id.to_owned(), metadata);
+        while self.email_metadata.len() > self.config.max_messages {
+            if let Some(key) = self.email_metadata.keys().next().cloned() {
+                self.email_metadata.remove(&key);
+            }
         }
     }
 
@@ -74,7 +88,7 @@ impl BoundedRing {
         conversation_id: Option<&str>,
         after: Option<&str>,
         limit: usize,
-    ) -> Vec<InboundMessage> {
+    ) -> Vec<MessageView> {
         self.prune();
         let limit = limit.clamp(1, 100);
         let start = after
@@ -91,8 +105,14 @@ impl BoundedRing {
                 conversation_id.is_none_or(|id| item.message.envelope.conversation_id == id)
             })
             .take(limit)
-            .map(|item| item.message.clone())
-            .collect()
+            .map(|item| {
+                let mut view = MessageView::from(item.message.clone());
+                if let Some(metadata) = self.email_metadata.get(&view.envelope.message_id) {
+                    view.email = Some(metadata.clone());
+                }
+                view
+            })
+            .collect::<Vec<MessageView>>()
     }
 
     pub fn conversations(&mut self) -> Vec<ConversationInfo> {

@@ -1,0 +1,173 @@
+//! IPC hardening for prepared email sends: delivery handles, not caller-supplied
+//! mail fields, select the pending intent.
+
+use std::collections::BTreeSet;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
+use emo_channel_email::config::EmailAccount;
+use emo_channel_email::transport::{Endpoint, mock};
+use emo_channel_email::{AuthCredentials, EmailChannel, EmailConfig};
+use emo_core::{Channel, Policy, SecretBytes};
+use emo_daemon::{Command, EmoPaths, IpcClient, ResponseBody, ServerConfig, start};
+use serde_json::json;
+
+fn config() -> EmailConfig {
+    EmailConfig {
+        accounts: vec![EmailAccount {
+            account_id: "acct_test".into(),
+            imap: Endpoint {
+                host: "imap.test".into(),
+                port: 993,
+                implicit_tls: true,
+            },
+            smtp: Endpoint {
+                host: "smtp.test".into(),
+                port: 465,
+                implicit_tls: true,
+            },
+            credentials: AuthCredentials::OAuth2(SecretBytes::from_text("token")),
+            from: "owner@example.test".into(),
+            watched_folders: vec!["INBOX".into()],
+            default_identity: false,
+            external_recipients: BTreeSet::new(),
+        }],
+        ..EmailConfig::default()
+    }
+}
+
+#[tokio::test]
+async fn send_message_cannot_retarget_prepared_email_with_forged_fields() {
+    let temp = tempfile::tempdir().unwrap();
+    let paths = EmoPaths::from_home(temp.path().join("emo"));
+    let smtp = Arc::new(Mutex::new(mock::MockSmtpState::default()));
+    let channel = EmailChannel::with_transports(
+        config(),
+        Arc::new(mock::MockImapConnector::default()),
+        Arc::new(mock::MockSmtpConnector {
+            state: Arc::clone(&smtp),
+        }),
+        Duration::from_millis(1),
+    )
+    .unwrap();
+    let handle = start(
+        paths.clone(),
+        ServerConfig {
+            policy: Policy {
+                // Opaque email draft handles cannot be pre-listed; email uses
+                // its bound recipient policy instead of conversation ids.
+                allowed_conversations: vec!["feishu-chat-only".into()],
+                ..Policy::default()
+            },
+            ..ServerConfig::default()
+        },
+        vec![channel as Arc<dyn Channel>],
+    )
+    .await
+    .unwrap();
+    let client = IpcClient::new(&paths);
+    let body = "approved body";
+
+    let ResponseBody::EmailPrepared { prepared } = client
+        .request(Command::PrepareEmail {
+            email: json!({
+                "from": "owner@example.test",
+                "to": ["approved@example.test"],
+                "subject": "approved subject"
+            }),
+            body_base64: BASE64.encode(body.as_bytes()),
+            file_name: None,
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("expected preparation");
+    };
+
+    // SendMessage accepts only the draft/confirm handles for email. Even if a
+    // caller adds replacement mail fields, they cannot retarget the pending send.
+    let ResponseBody::Sent { sent } = client
+        .request(Command::SendMessage {
+            channel: "email".into(),
+            conversation_id: prepared.conversation_id.clone(),
+            body_base64: BASE64.encode(body.as_bytes()),
+            file_name: None,
+            reply_to: Some("email:msg:forged".into()),
+            email: Some(json!({
+                "draft": prepared.conversation_id,
+                "confirm": prepared.confirmation,
+                "from": "attacker@example.test",
+                "to": ["attacker@example.test"],
+                "cc": ["cc-attacker@example.test"],
+                "subject": "forged subject",
+                "thread": "email:conv:forged"
+            })),
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("expected sent");
+    };
+    assert_eq!(sent.conversation_id, prepared.conversation_id);
+    assert_eq!(smtp.lock().unwrap().submissions.len(), 1);
+    let wire = String::from_utf8(smtp.lock().unwrap().submissions[0].as_bytes().to_vec()).unwrap();
+    assert!(wire.starts_with("From: owner@example.test\r\n"));
+    assert!(wire.contains("To: approved@example.test\r\n"));
+    assert!(wire.contains("Subject: approved subject\r\n"));
+    assert!(!wire.contains("attacker@example.test"));
+    assert!(!wire.contains("forged subject"));
+    assert!(!wire.contains("email:conv:forged"));
+    assert!(!wire.contains("In-Reply-To:"));
+
+    // Omitting the namespaced email handles cannot fall back to legacy send_text.
+    assert!(
+        client
+            .request(Command::SendMessage {
+                channel: "email".into(),
+                conversation_id: prepared.conversation_id.clone(),
+                body_base64: BASE64.encode(body.as_bytes()),
+                file_name: None,
+                reply_to: None,
+                email: None,
+            })
+            .await
+            .is_err()
+    );
+    handle.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn prepare_rejects_caller_supplied_draft_and_confirmation() {
+    let temp = tempfile::tempdir().unwrap();
+    let paths = EmoPaths::from_home(temp.path().join("emo"));
+    let channel = EmailChannel::with_transports(
+        config(),
+        Arc::new(mock::MockImapConnector::default()),
+        Arc::new(mock::MockSmtpConnector::default()),
+        Duration::from_millis(1),
+    )
+    .unwrap();
+    let handle = start(
+        paths.clone(),
+        ServerConfig::default(),
+        vec![channel as Arc<dyn Channel>],
+    )
+    .await
+    .unwrap();
+    let client = IpcClient::new(&paths);
+    let result = client
+        .request(Command::PrepareEmail {
+            email: json!({
+                "from": "owner@example.test",
+                "to": ["approved@example.test"],
+                "draft": "email:draft:forged",
+                "confirm": "email:approval:forged"
+            }),
+            body_base64: BASE64.encode(b"body"),
+            file_name: None,
+        })
+        .await;
+    assert!(result.is_err());
+    handle.shutdown().await.unwrap();
+}

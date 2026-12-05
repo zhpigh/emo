@@ -62,6 +62,9 @@ struct SendArgs {
     file: Option<PathBuf>,
     #[arg(long)]
     reply_to: Option<String>,
+    /// Email-only JSON request passed to the daemon's prepare/send path.
+    #[arg(long = "email-json")]
+    email_json: Option<String>,
 }
 
 #[derive(Debug, Args)]
@@ -146,6 +149,7 @@ async fn run() -> anyhow::Result<()> {
         }
         Command::Send(args) => {
             let client = ensure_running(&paths).await?;
+            let mut email = parse_cli_email_request(&args.channel, args.email_json.as_deref())?;
             let (body_base64, file_name) = match (args.text, args.file) {
                 (Some(text), None) => (BASE64.encode(text.as_bytes()), None),
                 (None, Some(path)) => {
@@ -171,13 +175,62 @@ async fn run() -> anyhow::Result<()> {
                 }
                 _ => anyhow::bail!("provide exactly one of --text or --file"),
             };
+            let mut conversation_id = args.conversation_id;
+            if args.channel == "email" {
+                let request = email
+                    .as_mut()
+                    .expect("email channel requires a parsed email request");
+                if request
+                    .get("draft")
+                    .and_then(serde_json::Value::as_str)
+                    .is_none()
+                {
+                    if let Some(reply_to) = &args.reply_to
+                        && request.get("thread").is_none()
+                    {
+                        request["thread"] = serde_json::json!(reply_to);
+                    }
+                    let response = client
+                        .request(DaemonCommand::PrepareEmail {
+                            email: email.clone().expect("email request"),
+                            body_base64,
+                            file_name,
+                        })
+                        .await?;
+                    let ResponseBody::EmailPrepared { prepared } = response else {
+                        anyhow::bail!("unexpected email preparation response");
+                    };
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&serde_json::json!({
+                            "prepared": prepared,
+                            "next": "Review the intent, then rerun with --email-json containing the returned draft and confirm."
+                        }))?
+                    );
+                    return Ok(());
+                }
+                let draft = request
+                    .get("draft")
+                    .and_then(serde_json::Value::as_str)
+                    .ok_or_else(|| anyhow::anyhow!("email draft is missing"))?;
+                let confirmation = request
+                    .get("confirm")
+                    .and_then(serde_json::Value::as_str)
+                    .ok_or_else(|| anyhow::anyhow!("email confirmation is missing"))?;
+                conversation_id = draft.to_owned();
+                email = Some(serde_json::json!({
+                    "draft": draft,
+                    "confirm": confirmation
+                }));
+            }
             let response = client
                 .request(DaemonCommand::SendMessage {
                     channel: args.channel,
-                    conversation_id: args.conversation_id,
+                    conversation_id,
                     body_base64,
                     file_name,
                     reply_to: args.reply_to,
+                    email,
                 })
                 .await?;
             match response {
@@ -318,6 +371,28 @@ fn safe_terminal_text(text: &str) -> String {
     output
 }
 
+fn parse_cli_email_request(
+    channel: &str,
+    raw: Option<&str>,
+) -> anyhow::Result<Option<serde_json::Value>> {
+    match (channel, raw) {
+        ("email", Some(raw)) => {
+            let request = serde_json::from_str::<serde_json::Value>(raw)?;
+            if !request.is_object() {
+                anyhow::bail!("--email-json must contain a JSON object");
+            }
+            Ok(Some(request))
+        }
+        ("email", None) => {
+            anyhow::bail!("--email-json is required for the email channel")
+        }
+        (_, Some(_)) => {
+            anyhow::bail!("--email-json is only valid for the email channel")
+        }
+        (_, None) => Ok(None),
+    }
+}
+
 async fn doctor(paths: &EmoPaths) -> anyhow::Result<()> {
     let client = ensure_running(paths).await?;
     let store = FactStore::open(paths.database())?;
@@ -420,5 +495,32 @@ fn token_is_private(path: &std::path::Path) -> anyhow::Result<bool> {
     {
         let _ = metadata;
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_cli_email_request;
+    use serde_json::json;
+
+    #[test]
+    fn cli_email_request_is_required_and_forwarded() {
+        let request = parse_cli_email_request(
+            "email",
+            Some(r#"{"from":"owner@example.test","to":["friend@example.test"]}"#),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(request["from"], "owner@example.test");
+        assert_eq!(request["to"], json!(["friend@example.test"]));
+        assert!(parse_cli_email_request("email", None).is_err());
+        assert!(parse_cli_email_request("feishu", Some("{}")).is_err());
+        assert!(parse_cli_email_request("feishu", None).unwrap().is_none());
+    }
+
+    #[test]
+    fn cli_email_json_must_be_an_object() {
+        assert!(parse_cli_email_request("email", Some("[]")).is_err());
+        assert!(parse_cli_email_request("email", Some("not-json")).is_err());
     }
 }

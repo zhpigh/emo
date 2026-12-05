@@ -3,10 +3,10 @@ use serde::{Deserialize, Serialize};
 use crate::ring::RingStats;
 use emo_core::{
     ChannelInfo, ConversationInfo, DesktopConversation, DesktopConversationView, DesktopFailure,
-    DesktopStatus, MessageView, PROTOCOL_VERSION, SentRef,
+    DesktopStatus, EmailPreparation, MessageView, PROTOCOL_VERSION, SentRef,
 };
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(tag = "command", rename_all = "snake_case")]
 pub enum Command {
     Ping,
@@ -19,12 +19,21 @@ pub enum Command {
         after: Option<String>,
         limit: Option<usize>,
     },
+    PrepareEmail {
+        email: serde_json::Value,
+        body_base64: String,
+        file_name: Option<String>,
+    },
     SendMessage {
         channel: String,
         conversation_id: String,
         body_base64: String,
         file_name: Option<String>,
         reply_to: Option<String>,
+        /// Namespaced email request. Internal account ids and provider names
+        /// are never accepted here.
+        #[serde(default)]
+        email: Option<serde_json::Value>,
     },
     Subscribe {
         conversation_id: Option<String>,
@@ -39,6 +48,27 @@ pub enum Command {
         connector: String,
         target_id: String,
     },
+}
+
+// IPC bodies and email fields are sensitive. Never expose their Debug values.
+impl std::fmt::Debug for Command {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let name = match self {
+            Self::Ping => "ping",
+            Self::Status => "status",
+            Self::Stop => "stop",
+            Self::ListChannels => "list_channels",
+            Self::ListConversations => "list_conversations",
+            Self::ReadMessages { .. } => "read_messages",
+            Self::PrepareEmail { .. } => "prepare_email",
+            Self::SendMessage { .. } => "send_message",
+            Self::Subscribe { .. } => "subscribe",
+            Self::DesktopStatus { .. } => "desktop_status",
+            Self::ListDesktopConversations { .. } => "list_desktop_conversations",
+            Self::ReadDesktopConversation { .. } => "read_desktop_conversation",
+        };
+        f.write_str(name)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -73,6 +103,9 @@ pub enum ResponseBody {
     },
     Sent {
         sent: SentRef,
+    },
+    EmailPrepared {
+        prepared: EmailPreparation,
     },
     Subscribed,
     Event {

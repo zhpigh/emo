@@ -178,6 +178,7 @@ async fn qq_canary_does_not_reach_disk_after_send_receive_and_restart() {
             body_base64: BASE64.encode(outbound.as_bytes()),
             file_name: None,
             reply_to: None,
+            email: None,
         })
         .await
         .unwrap()

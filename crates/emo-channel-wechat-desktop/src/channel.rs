@@ -250,6 +250,7 @@ impl WeChatDesktopChannel {
         MessageView {
             envelope: Self::message_envelope(target_id, body, message_id),
             text: Some(String::from_utf8_lossy(body.as_bytes()).into_owned()),
+            email: None,
         }
     }
 

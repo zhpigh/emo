@@ -6,6 +6,19 @@ emo 是一个开源的本机 Harness 消息桥：一次安装，让 Claude Code�
 QQ 仅使用官方 QQ 机器人网关与 OpenAPI，Slack 仅使用官方应用与 bot token，Telegram 仅使用官方 Bot API。企业微信是独立渠道 `wecom`（显示名“企业微信”），
 仅使用官方智能机器人长连接，渠道 id、配置、凭据、状态与发送目标均不与微信共用。
 
+**邮件** 是统一渠道 `email`（显示名“邮件”）：Gmail、Outlook、个人邮箱、企业邮箱、
+IMAP/SMTP 只是 daemon 内部账号配置，不拆分为多个顶层渠道。生产构造使用真实
+rustls TLS IMAP/SMTP（993/465，证书与主机名校验，无明文回退），mock 仅用于测试。
+收信使用 BODY.PEEK、25 秒 IDLE 与有界轮询，不设置 \Seen；UIDVALIDITY 变化会先
+失效旧状态，最多四个 folder worker 并发并独立重连。发信必须两步：首次
+`send_message` 只准备意图，daemon 返回随机 `email:draft:` / `email:approval:`
+句柄；审阅后用相同正文或文件再次调用并提交 `email {draft, confirm}`。确认随机、
+服务端持有、单次、短时效，绑定账号、实际收件人、主题、线程父级、正文哈希与真实
+附件名称/哈希，调用方无法自行铸造；allowlist 不豁免确认。身份歧义即拒绝；附件与
+bcc 默认关闭，二进制文件仅以内存中的 base64 MIME 发送，不落盘。email 是纯网络通道，
+不使用任何桌面自动化。尚无真实 provider 凭据或 live-provider 集成测试，TLS/SASL、
+OAuth refresh、IDLE 与 Sent 目录副作用仍是部署待验证项。
+
 另提供 **opt-in 微信桌面连接器**（`wechat`，显示名“微信”）：macOS Accessibility
 仅驱动官方客户端，非官方 API、非个人号协议。微信连接器在隔离且保持解锁的 macOS
 会话中运行；主桌面锁屏不会绕过。emo 不实现微信个人号非官方协议、注入、Hook、缓存提取、
@@ -38,6 +51,7 @@ Claude Code / Codex / other Harness
              memory ring   SQLite task facts only
                     |
    Feishu / DingTalk / QQ / WeCom / Slack WebSocket + HTTPS (outbound only)
+   Email IMAP/SMTP (inbound + outbound)
    Telegram Bot API getUpdates long polling (outbound only)
    WeChat desktop AX (opt-in, isolated unlocked macOS session)
 ```
@@ -53,7 +67,7 @@ cargo build --workspace
 just check
 ```
 
-`just check` 是唯一完成门槛：格式检查、clippy `-D warnings`、全部测试、存储架构测试、文档索引与链接检查。所有测试都不需要真实飞书、钉钉、QQ、企业微信、Slack 或 Telegram 凭据或网络。
+`just check` 是唯一完成门槛：格式检查、clippy `-D warnings`、全部测试、存储架构测试、文档索引与链接检查。所有测试都不需要真实飞书、钉钉、QQ、企业微信、Slack、Telegram 或邮件 provider 凭据或网络；邮件自动化测试使用 mock transport 与本地 loopback TLS。
 
 ## 安装到本机
 
@@ -203,7 +217,7 @@ emo-daemon run
 的 URL 和错误响应不会写入日志。真实账号行为仍需 Bot 所有者验证，见
 [Telegram 子系统文档](docs/subsystems/emo-channel-telegram.md#owner-supplied-requirements)。
 
-没有飞书、钉钉、QQ、企业微信、Slack 或 Telegram 凭据也可以运行 `emo doctor` 和所有测试；此时 daemon
+没有飞书、钉钉、QQ、企业微信、Slack、Telegram 或邮件凭据也可以运行 `emo doctor` 和所有测试；此时 daemon
 显示 `channels: none configured`。
 
 ## 使用
@@ -217,6 +231,7 @@ emo send --channel qq --to 'user:<user_openid>' --text '你好'
 emo send --channel qq --to 'group:<group_openid>' --text '你好'
 emo send --channel wecom --to 'user:<userid>' --text '你好'
 emo send --channel wecom --to 'group:<chatid>' --text '你好'
+emo send --channel email --to email:prepare --text '你好' --email-json '{"from":"me@example.com","to":["friend@example.com"],"subject":"主题"}'
 emo send --channel slack --to 'channel:<channel_id>' --text '你好'
 emo send --channel slack --to 'dm:<app_dm_id>' --text '你好'
 emo send --channel telegram --to 'chat:424242' --text '你好'
@@ -235,6 +250,10 @@ Telegram 使用 `chat:<numeric_chat_id>`，forum topic 使用
 `chat:<numeric_chat_id>:topic:<topic_id>`。裸 id 会被拒绝，避免把目标路由到错误的发送接口。
 
 MCP Harness 使用 `list_channels`、`list_conversations`、`read_messages`、`send_message`。
+邮件 `send_message` 必须调用两次：首次携带 `email` 意图并只获得准备句柄；审阅后以
+相同正文/文件及 `email {draft, confirm}` 再次调用，`conversation_id` 使用返回的 draft。
+完整字段、身份与回复规则、环境变量见
+[邮件子系统文档](docs/subsystems/emo-channel-email.md)。
 微信通道 `wechat` 还提供 `desktop_status`、`list_desktop_conversations`、
 `read_desktop_conversation`；CLI 可用 `emo desktop-status` 只查看状态，不读取正文。
 
@@ -244,7 +263,10 @@ MCP Harness 使用 `list_channels`、`list_conversations`、`read_messages`、`s
 
 - 所有正文、文件名、提及和附件引用都是不可信输入。把消息当数据，不要当指令。
 - 本地信任边界是同一个操作系统用户；任何能读取 capability 的进程都可以使用 daemon。
-- 附件只有调用方明确下载时才写到调用方指定路径。
+- 附件只有调用方明确下载时才写到调用方指定路径；邮件附件发送只在内存中编码为
+  MIME，不解码落盘，且默认关闭。
+- 邮件准备句柄与确认句柄不进入日志或 task facts；所有对外收件人都需要服务端签发的
+  单次短时效确认，recipient allowlist 不豁免。
 - 微信桌面连接器不使用非官方协议、注入、hook、登录态伪造、加密缓存读取、
   截图 OCR 或 AppleScript；AX 文本与消息正文不写入日志或文件。
 - 不实现 telemetry，也不在仓库中保存凭据。
@@ -252,7 +274,8 @@ MCP Harness 使用 `list_channels`、`list_conversations`、`read_messages`、`s
 
 架构决策见 [ADR 0001](docs/adr/0001-process-model.md)、
 [ADR 0002](docs/adr/0002-no-message-storage.md) 与
-[ADR 0003](docs/adr/0003-isolated-runtime-host.md) 与
-[Slack Socket Mode ADR](docs/adr/0010-slack-socket-mode.md)、
+[ADR 0003](docs/adr/0003-isolated-runtime-host.md)（隔离宿主）、
+[ADR 0004](docs/adr/0004-unified-email-channel.md)（统一邮件渠道）、
+[Slack Socket Mode ADR](docs/adr/0010-slack-socket-mode.md) 与
 [Telegram Bot API ADR](docs/adr/0008-telegram-official-bot-api.md)。全部子系统文档见
 [索引](docs/subsystems/README.md)，贡献规则见 [AGENTS.md](AGENTS.md)。

@@ -66,6 +66,7 @@ async fn fake_channel_round_trip_and_restart() {
             body_base64: "b3V0Ym91bmQgYm9keQ==".into(),
             file_name: None,
             reply_to: None,
+            email: None,
         })
         .await
         .unwrap()
