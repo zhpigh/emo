@@ -941,6 +941,13 @@ async fn malformed_frame_does_not_leave_a_stale_connected_state() {
     // cannot be skipped by the test. TCP accept alone does not mean subscribed.
     server.gate_subscribe_ack.store(2, Ordering::SeqCst);
     server.wait_for_subscribe_ack(1).await;
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while !channel.info().connected {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the first subscribed session must become connected");
     assert!(channel.info().connected);
 
     // A malformed frame makes the session fail; the gateway reconnects.
