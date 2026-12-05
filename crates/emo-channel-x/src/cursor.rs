@@ -101,11 +101,12 @@ impl PollCursor {
     pub(crate) fn request_token(&self) -> EmoResult<Option<&str>> {
         match self.next_poll {
             PollKind::Newest => Ok(None),
-            PollKind::Backlog => self.backlog_token.as_deref().ok_or_else(|| {
-                EmoError::Channel(
+            PollKind::Backlog => match self.backlog_token.as_deref() {
+                Some(token) => Ok(Some(token)),
+                None => Err(EmoError::Channel(
                     "X polling cursor has no backlog token; refusing to skip unread pages".into(),
-                )
-            }),
+                )),
+            },
         }
     }
 
