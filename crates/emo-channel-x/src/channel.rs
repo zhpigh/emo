@@ -58,7 +58,6 @@ pub const MAX_TEXT_BYTES: usize = 10_000;
 struct PendingApproval {
     conversation_id: String,
     body_hash: String,
-    body_size: usize,
     confirmation_code: Zeroizing<String>,
     expires_at: Instant,
 }
@@ -269,16 +268,16 @@ impl XChannel {
         let max_results = self.config.max_results();
         let user_id = self.config.user_id().map(str::to_owned);
         let task = tokio::spawn(async move {
-            run_polling(
+            run_polling(PollingTask {
                 transport,
                 sender,
-                Arc::clone(&connected),
+                connected: Arc::clone(&connected),
                 ambiguous,
                 stop,
                 interval,
                 max_results,
                 user_id,
-            )
+            })
             .await;
             connected.store(false, Ordering::SeqCst);
         });
@@ -308,6 +307,17 @@ impl XChannel {
     }
 }
 
+struct PollingTask {
+    transport: Arc<dyn XTransport>,
+    sender: mpsc::Sender<InboundMessage>,
+    connected: Arc<AtomicBool>,
+    ambiguous: Arc<Mutex<Ambiguous>>,
+    stop: watch::Receiver<bool>,
+    interval: Duration,
+    max_results: usize,
+    user_id: Option<String>,
+}
+
 /// The bounded polling loop.
 ///
 /// At most [`MAX_PAGES_PER_POLL`] request is made per cycle. With the default
@@ -315,16 +325,17 @@ impl XChannel {
 /// lowest documented 15-request quota. The opaque cursor is retained in
 /// memory so a backlog drains one page per cycle. `429` responses and
 /// rate-limit headers pause polling immediately.
-async fn run_polling(
-    transport: Arc<dyn XTransport>,
-    sender: mpsc::Sender<InboundMessage>,
-    connected: Arc<AtomicBool>,
-    ambiguous: Arc<Mutex<Ambiguous>>,
-    mut stop: watch::Receiver<bool>,
-    interval: Duration,
-    max_results: usize,
-    user_id: Option<String>,
-) {
+async fn run_polling(task: PollingTask) {
+    let PollingTask {
+        transport,
+        sender,
+        connected,
+        ambiguous,
+        mut stop,
+        interval,
+        max_results,
+        user_id,
+    } = task;
     let query = EventQuery::AllConversations;
     let mut pagination_token: Option<String> = None;
     loop {
@@ -532,7 +543,6 @@ impl SendApprovalChannel for XChannel {
                 PendingApproval {
                     conversation_id: conversation_id.to_owned(),
                     body_hash: body_hash.clone(),
-                    body_size: text.len(),
                     confirmation_code: Zeroizing::new(confirmation_code.to_string()),
                     expires_at: Instant::now() + APPROVAL_TTL,
                 },
