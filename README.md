@@ -2,8 +2,9 @@
 
 emo 是一个开源的本机 Harness 消息桥：一次安装，让 Claude Code、Codex、其他 Harness 和终端都能通过同一套本地服务收发渠道消息。
 
-当前阶段实现 **飞书、钉钉、QQ 机器人与企业微信智能机器人纵向切片** 与基础架构；
-QQ 仅使用官方 QQ 机器人网关与 OpenAPI。企业微信是独立渠道 `wecom`（显示名“企业微信”），
+当前阶段实现 **飞书、钉钉、QQ 机器人、Discord Bot、企业微信智能机器人、Slack Socket Mode 与 Telegram Bot 纵向切片** 与基础架构；
+QQ 仅使用官方 QQ 机器人网关与 OpenAPI，Discord 仅使用官方 Bot Gateway 与 REST API，
+Slack 仅使用官方应用与 bot token，Telegram 仅使用官方 Bot API。企业微信是独立渠道 `wecom`（显示名“企业微信”），
 仅使用官方智能机器人长连接，渠道 id、配置、凭据、状态与发送目标均不与微信共用。
 
 另提供 **opt-in 微信桌面连接器**（`wechat`，显示名“微信”）：macOS Accessibility
@@ -21,7 +22,7 @@ QQ 仅使用官方 QQ 机器人网关与 OpenAPI。企业微信是独立渠道 `
 - 日志默认只有 ID、哈希、大小和状态，没有正文、密钥或完整事件。
 - 消息和缓冲随 daemon 重启清空；任务事实保留。
 
-这不等于平台本身不保存消息。飞书、钉钉、QQ、微信等平台的保留行为不受 emo 控制。
+这不等于平台本身不保存消息。飞书、钉钉、QQ、Discord、微信等平台的保留行为不受 emo 控制。
 
 ## 架构
 
@@ -37,7 +38,8 @@ Claude Code / Codex / other Harness
                     |        |
              memory ring   SQLite task facts only
                     |
-   Feishu / DingTalk / QQ / WeCom WebSocket + HTTPS (outbound only)
+   Feishu / DingTalk / QQ / Discord / WeCom / Slack WebSocket + HTTPS (outbound only)
+   Telegram Bot API getUpdates long polling (outbound only)
    WeChat desktop AX (opt-in, isolated unlocked macOS session)
 ```
 
@@ -52,7 +54,7 @@ cargo build --workspace
 just check
 ```
 
-`just check` 是唯一完成门槛：格式检查、clippy `-D warnings`、全部测试、存储架构测试、文档索引与链接检查。所有测试都不需要真实飞书、钉钉、QQ 或企业微信凭据或网络。
+`just check` 是唯一完成门槛：格式检查、clippy `-D warnings`、全部测试、存储架构测试、文档索引与链接检查。所有测试都不需要真实飞书、钉钉、QQ、Discord、企业微信、Slack 或 Telegram 凭据或网络。
 
 ## 安装到本机
 
@@ -70,8 +72,7 @@ cargo build --release --workspace
 ```
 
 `emo setup` 会检查 `emo-mcp`、`emo-daemon` 与 `EMO_HOME`，启动唯一的常驻
-daemon，确认 task-fact store 已初始化并验证 MCP `initialize`，检测
-Claude Code 和 Codex，再以事务方式原子写入 MCP 配置与精简 skill；任何
+daemon，确认 task-fact store 已初始化并验证 MCP `initialize` / `tools/list`，按 `emo harness list` 检测本机适配器，再以事务方式写入 MCP 配置（仅 Claude Code 和 Codex 另装精简 skill）；任何
 daemon/MCP 失败都会非零退出且不写 Harness 配置。它支持 `CLAUDE_CONFIG_DIR`
 与 `CODEX_HOME`，保留 symlink，并为无法自动化的部分打印确切的手工步骤。它是
 幂等的；先用 `emo setup --dry-run` 预览（此时 `EMO_HOME` 标为未验证）。未知
@@ -144,6 +145,27 @@ emo-daemon run
 [QQ 子系统文档](docs/subsystems/emo-channel-qq.md#owner-supplied-requirements)。
 仓库内尚未使用真实 QQ 租户凭据做端到端验证。
 
+## Discord 配置
+
+Discord 接收使用官方 Bot Gateway WebSocket，发送使用官方 REST API，仅建立出站
+连接；不使用个人号、webhook、公网中继或桌面自动化：
+
+```sh
+export EMO_DISCORD_BOT_TOKEN='...'
+# 可选；默认 true，需在 Discord Developer Portal 启用 Message Content Intent
+export EMO_DISCORD_MESSAGE_CONTENT='true'
+emo-daemon run
+```
+
+管理员需要在官方 Developer Portal 创建应用和 Bot、启用 Message Content Intent、
+用最小权限邀请机器人加入测试服务器，并确认目标频道允许 View Channels / Send
+Messages。群文本频道和私聊均使用 `channel:<channel_id>` 发送目标；裸 id 会被拒绝。
+当前仅支持文本收发，不支持文件、媒体下载或历史读取。未配置 token 时不会启用
+Discord；配置解析不进行网络请求，只有 daemon 持锁后才连接。
+完整权限、心跳恢复、隐私约束与未验证项见
+[Discord 子系统文档](docs/subsystems/emo-channel-discord.md#owner-supplied-requirements)。
+仓库内尚未使用真实 Discord Bot 凭据做端到端验证。
+
 ## 企业微信配置
 
 企业微信接收使用官方**智能机器人长连接**，发送也走同一条出站 WebSocket，不使用
@@ -166,7 +188,43 @@ emo-daemon run
 [企业微信子系统文档](docs/subsystems/emo-channel-wecom.md#owner-supplied-requirements)。
 仓库内尚未使用真实企业微信租户凭据做端到端验证。
 
-没有飞书、钉钉、QQ 或企业微信凭据也可以运行 `emo doctor` 和所有测试；此时 daemon
+## Slack 配置
+
+Slack 接收使用官方 Socket Mode AppsNet WebSocket，发送使用 bot token 调用
+`chat.postMessage`，只需要出站 HTTPS/WSS，不使用 webhook、公网地址或个人账号历史：
+
+```sh
+export EMO_SLACK_APP_TOKEN='xapp-...'
+export EMO_SLACK_BOT_TOKEN='xoxb-...'
+emo-daemon run
+```
+
+管理员需要创建 Slack app、启用 Socket Mode、授予 `connections:write` 与
+`chat:write`、配置消息事件订阅并邀请 bot 加入目标频道。频道发送使用
+`channel:<channel_id>`，私聊使用入站事件中的应用私聊 id `dm:<app_dm_id>`；支持文本与线程回复，不支持文件
+发送和媒体下载。完整清单与未验证项见
+[Slack 子系统文档](docs/subsystems/emo-channel-slack.md#owner-supplied-requirements)。
+仓库内尚未使用真实 Slack workspace 凭据做端到端验证。
+
+## Telegram 配置
+
+Telegram 只使用官方 Bot API 的 `getUpdates` 出站长轮询和 `sendMessage`，不使用
+webhook、公网回调、个人账号历史或非官方客户端协议：
+
+```sh
+export EMO_TELEGRAM_BOT_TOKEN='...'
+emo-daemon run
+```
+
+发送目标使用 `chat:<numeric_chat_id>`，回复引用使用
+`chat:<numeric_chat_id>:<message_id>`；forum topic 使用
+`chat:<numeric_chat_id>:topic:<topic_id>`，回复引用再加上 `:<message_id>`，
+发送时传递 `message_thread_id`，不同 topic 不会合并为同一会话。配置阶段不连接网络；
+只有 daemon 取得独占锁后才开始轮询。当前仅支持文本，消息正文只驻留内存，含 token
+的 URL 和错误响应不会写入日志。真实账号行为仍需 Bot 所有者验证，见
+[Telegram 子系统文档](docs/subsystems/emo-channel-telegram.md#owner-supplied-requirements)。
+
+没有飞书、钉钉、QQ、Discord、企业微信、Slack 或 Telegram 凭据也可以运行 `emo doctor` 和所有测试；此时 daemon
 显示 `channels: none configured`。
 
 ## 使用
@@ -178,8 +236,12 @@ emo send --channel dingtalk --to 'user:<staff_id>' --text '你好'
 emo send --channel dingtalk --to 'group:<open_conversation_id>' --text '你好'
 emo send --channel qq --to 'user:<user_openid>' --text '你好'
 emo send --channel qq --to 'group:<group_openid>' --text '你好'
+emo send --channel discord --to 'channel:<channel_id>' --text '你好'
 emo send --channel wecom --to 'user:<userid>' --text '你好'
 emo send --channel wecom --to 'group:<chatid>' --text '你好'
+emo send --channel slack --to 'channel:<channel_id>' --text '你好'
+emo send --channel slack --to 'dm:<app_dm_id>' --text '你好'
+emo send --channel telegram --to 'chat:424242' --text '你好'
 emo recv --conversation '<chat_id>'
 emo recv --conversation '<chat_id>' --wait --timeout 30
 emo recv --conversation '<chat_id>' --json
@@ -187,10 +249,13 @@ emo recv --conversation '<chat_id>' --ids-only
 emo doctor
 ```
 
-钉钉、QQ 和企业微信发送目标必须带显式前缀：钉钉 `user:` 表示单聊员工 id，`group:`
+钉钉、QQ、Discord、企业微信、Slack 和 Telegram 发送目标必须带显式前缀：Discord 的
+`channel:` 同时用于群文本频道与私聊频道；钉钉 `user:` 表示单聊员工 id，`group:`
 表示群 `openConversationId`；QQ `user:` 表示 C2C `user_openid`，`group:` 表示
-`group_openid`；企业微信 `user:` 表示单聊 `userid`，`group:` 表示群 `chatid`。
-裸 id 会被拒绝，避免把目标路由到错误的发送接口。
+`group_openid`；企业微信 `user:` 表示单聊 `userid`，`group:` 表示群 `chatid`；Slack `channel:` 表示频道，
+`dm:` 表示 bot 与用户的应用私聊（使用 Slack 的 `D...` 会话 id，而不是 `U...` 用户 id）；
+Telegram 使用 `chat:<numeric_chat_id>`，forum topic 使用
+`chat:<numeric_chat_id>:topic:<topic_id>`。裸 id 会被拒绝，避免把目标路由到错误的发送接口。
 
 MCP Harness 使用 `list_channels`、`list_conversations`、`read_messages`、`send_message`。
 微信通道 `wechat` 还提供 `desktop_status`、`list_desktop_conversations`、
@@ -210,5 +275,7 @@ MCP Harness 使用 `list_channels`、`list_conversations`、`read_messages`、`s
 
 架构决策见 [ADR 0001](docs/adr/0001-process-model.md)、
 [ADR 0002](docs/adr/0002-no-message-storage.md) 与
-[ADR 0003](docs/adr/0003-isolated-runtime-host.md)。全部子系统文档见
+[ADR 0003](docs/adr/0003-isolated-runtime-host.md) 与
+[Slack Socket Mode ADR](docs/adr/0010-slack-socket-mode.md)、
+[Telegram Bot API ADR](docs/adr/0008-telegram-official-bot-api.md)。全部子系统文档见
 [索引](docs/subsystems/README.md)，贡献规则见 [AGENTS.md](AGENTS.md)。

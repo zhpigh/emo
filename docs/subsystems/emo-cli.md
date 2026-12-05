@@ -12,8 +12,10 @@ emo send --channel dingtalk --to user:<staff_id> --text <text>
 emo send --channel dingtalk --to group:<open_conversation_id> --text <text>
 emo send --channel qq --to user:<user_openid> --text <text>
 emo send --channel qq --to group:<group_openid> --text <text>
+emo send --channel discord --to channel:<channel_id> --text <text>
 emo send --channel wecom --to user:<userid> --text <text>
 emo send --channel wecom --to group:<chatid> --text <text>
+emo send --channel telegram --to chat:<numeric_chat_id> --text <text>
 emo recv [--conversation <id>] [--after <message_id>] [--limit N] \
          [--wait] [--timeout SECONDS] [--json | --ids-only]
 emo doctor
@@ -32,9 +34,14 @@ rejected. It reads the file into `SecretBytes` and sends base64 over IPC. The
 daemon does not write outbound bodies to disk.
 
 DingTalk, QQ, and WeCom send targets require an explicit `user:` or `group:`
-prefix so the adapter can choose the correct API. A bare id is rejected. WeCom
+prefix so the adapter can choose the correct API. Discord requires
+`channel:<channel_id>` for both guild text channels and DMs; a bare id is
+rejected. Discord file sends are not implemented. WeCom
 is the `wecom` / 企业微信 channel; WeChat (`wechat` / `微信`) is a
 separate opt-in desktop channel provided by `emo-channel-wechat-desktop`.
+Telegram text targets use `chat:<numeric_chat_id>`; forum topics use
+`chat:<numeric_chat_id>:topic:<topic_id>`. Replies append `:<message_id>` to
+the exact conversation id, so cross-topic replies are rejected.
 
 ## setup
 
@@ -65,7 +72,7 @@ Prerequisite checks:
   after the daemon has initialized the task-fact store.
 
 The binary also starts the resident daemon, waits for the store, and requires
-that `emo-mcp` answers an MCP `initialize` request before applying config. A
+that `emo-mcp` answers MCP `initialize` and `tools/list` requests before applying config. A
 daemon or MCP failure exits nonzero and writes no Harness config.
 
 Automated Harness integrations, all written atomically (`0600` for config,
@@ -83,11 +90,7 @@ canonicalized so the real target is updated and the link survives:
   atomic write path.
 - Every setup also writes `$EMO_HOME/GUIDE.md`.
 
-Detection uses config locations (including explicit `CLAUDE_CONFIG_DIR` and
-`CODEX_HOME`) and `claude`/`codex` binaries on `PATH`. Only these two surfaces
-are automated; an unknown Harness gets no guessed configuration, only a
-manual, Harness-specific generic MCP stdio recipe (`mcpServers.emo` with
-`command`, empty `args`, and `env.EMO_HOME`) and the CLI fallback commands.
+The [Harness registry](emo-harness.md) also installs user-scope MCP entries for Gemini CLI, Qwen Code, current Kimi Code CLI, Cline CLI, and the JSON-based OpenHands CLI, without skills. See [detection rules and fallback](../install.md). Unknown tools are unsupported; no config is guessed.
 
 After writing, setup prints the configured channel ids. It also prints manual
 steps for restarting each Harness, setting channel environment variables, and

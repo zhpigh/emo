@@ -1,0 +1,9 @@
+[
+  {"id":"claude-code", "file":".claude.json", "extra":{"type":"stdio"}},
+  {"id":"codex", "file":".codex/config.toml", "toml":true},
+  {"id":"gemini-cli", "file":".gemini/settings.json", "extra":{"trust":false,"includeTools":["list_channels","list_conversations","read_messages","send_message"]}},
+  {"id":"qwen-code", "file":".qwen/settings.json", "extra":{"trust":false,"includeTools":["list_channels","list_conversations","read_messages","send_message"]}},
+  {"id":"kimi-code-cli", "file":".kimi-code/mcp.json", "extra":{"enabledTools":["list_channels","list_conversations","read_messages","send_message"]}},
+  {"id":"cline", "file":".cline/data/settings/cline_mcp_settings.json", "extra":{"autoApprove":[]}},
+  {"id":"openhands-cli", "file":".openhands/mcp.json", "extra":{}}
+]

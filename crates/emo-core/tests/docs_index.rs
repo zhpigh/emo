@@ -34,10 +34,14 @@ fn subsystem_index_covers_every_page_and_crate() {
         "emo-daemon",
         "emo-channel-feishu",
         "emo-channel-dingtalk",
+        "emo-channel-discord",
         "emo-channel-qq",
         "emo-channel-wechat-desktop",
         "emo-channel-wecom",
+        "emo-channel-slack",
+        "emo-channel-telegram",
         "emo-cli",
+        "emo-harness",
         "emo-mcp",
         "emo-store",
         "emo-testkit",
@@ -103,4 +107,26 @@ fn readme_uses_the_precise_client_promise() {
     let readme = fs::read_to_string(root.join("README.md")).unwrap();
     assert!(readme.contains("emo 客户端不持久化消息"));
     assert!(!readme.contains("平台不存储消息"));
+}
+
+#[test]
+fn performance_docs_index_covers_benchmark_pages() {
+    let root = workspace_root();
+    let index = fs::read_to_string(root.join("docs/performance/README.md")).unwrap();
+    for page in [
+        "benchmark.md",
+        "perf-observability.md",
+        "benchmark.baseline.json",
+        "perf-guard.json",
+        "perf-backlog.md",
+    ] {
+        assert!(
+            index.contains(page),
+            "docs/performance/README.md does not index {page}"
+        );
+        assert!(
+            root.join("docs/performance").join(page).exists(),
+            "docs/performance/{page} is missing"
+        );
+    }
 }

@@ -1,15 +1,20 @@
 [workspace]
 members = [
     "crates/emo-core",
+    "crates/emo-bench",
     "crates/emo-store",
     "crates/emo-testkit",
     "crates/emo-daemon",
     "crates/emo-channel-feishu",
     "crates/emo-channel-dingtalk",
+    "crates/emo-channel-discord",
     "crates/emo-channel-qq",
     "crates/emo-channel-wechat-desktop",
     "crates/emo-channel-wecom",
+    "crates/emo-channel-slack",
+    "crates/emo-channel-telegram",
     "crates/emo-mcp",
+    "crates/emo-harness",
     "crates/emo-cli",
 ]
 resolver = "3"
@@ -27,10 +32,15 @@ emo-store = { path = "crates/emo-store" }
 emo-daemon = { path = "crates/emo-daemon" }
 emo-channel-feishu = { path = "crates/emo-channel-feishu" }
 emo-channel-dingtalk = { path = "crates/emo-channel-dingtalk" }
+emo-channel-discord = { path = "crates/emo-channel-discord" }
 emo-channel-qq = { path = "crates/emo-channel-qq" }
 emo-channel-wechat-desktop = { path = "crates/emo-channel-wechat-desktop" }
 emo-channel-wecom = { path = "crates/emo-channel-wecom" }
+emo-channel-slack = { path = "crates/emo-channel-slack" }
+emo-channel-telegram = { path = "crates/emo-channel-telegram" }
 emo-testkit = { path = "crates/emo-testkit" }
+emo-mcp = { path = "crates/emo-mcp" }
+emo-harness = { path = "crates/emo-harness" }
 anyhow = "1"
 async-trait = "0.1"
 base64 = "0.22"
