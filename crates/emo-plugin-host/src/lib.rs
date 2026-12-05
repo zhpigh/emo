@@ -455,10 +455,16 @@ fn validate_manifest(
         return Err(PluginError::InvalidPackage);
     }
     let relative = Path::new(&manifest.entrypoint);
-    if relative.as_os_str().is_empty()
-        || relative
-            .components()
-            .any(|component| !matches!(component, Component::Normal(_)))
+    if !manifest.entrypoint.split('/').all(|part| {
+        !part.is_empty()
+            && part != "."
+            && part != ".."
+            && part
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+    }) || relative
+        .components()
+        .any(|component| !matches!(component, Component::Normal(_)))
     {
         return Err(PluginError::InvalidPackage);
     }
@@ -750,6 +756,8 @@ mod tests {
         let mut manifest: PluginManifest =
             serde_json::from_slice(&fs::read(source.join(MANIFEST_FILE)).unwrap()).unwrap();
         manifest.entrypoint = "sh -c true".into();
+        // An existing executable with the correct digest must still be rejected.
+        fs::rename(source.join("bin/plugin"), source.join(&manifest.entrypoint)).unwrap();
         fs::write(
             source.join(MANIFEST_FILE),
             serde_json::to_vec(&manifest).unwrap(),

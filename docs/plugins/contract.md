@@ -70,8 +70,9 @@ Validation is fail-closed:
 - `id` is 1–64 lowercase ASCII letters, digits, or hyphens and starts with a
   letter. `display_name` is a non-empty, control-free label of at most 64
   characters and is used for channel identity shown to operators.
-- `entrypoint` is a relative path of normal components only. Absolute paths,
-  parent traversal, shell fragments, symlinks in the entrypoint or any parent
+- `entrypoint` is a relative path whose `/`-separated components contain only
+  ASCII letters, digits, dots, underscores, and hyphens. Empty components, `.`
+  and `..`, absolute paths, shell fragments, symlinks in the entrypoint or any parent
   component, and non-regular files are rejected. The reserved root names
   `enabled` and `plugin.json` cannot be entrypoint path components at the root.
 - The entrypoint is at most 256 MiB and its SHA-256 must match. Integrity is

@@ -372,7 +372,7 @@ async fn start_with_accept_failure(
             let _ = pump.await;
         }
         shutdown_channels(channels).await;
-        pump_join.shutdown().await;
+        while pump_join.join_next().await.is_some() {}
         connections.shutdown().await;
         // An aborted IPC task may already have handed its guard to a blocking
         // store operation. Wait for that operation before releasing the home.
