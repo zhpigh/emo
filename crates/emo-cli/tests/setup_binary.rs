@@ -26,11 +26,7 @@ fn options(user_home: &Path, emo_home: &Path) -> SetupOptions {
     let executable = std::env::current_exe().unwrap();
     SetupOptions {
         user_home: user_home.to_path_buf(),
-        claude_config_dir: user_home.join(".claude"),
-        claude_config_dir_explicit: false,
-        claude_config_file: user_home.join(".claude.json"),
-        codex_home: user_home.join(".codex"),
-        codex_home_explicit: false,
+        config_overrides: Default::default(),
         emo_home: emo_home.to_path_buf(),
         mcp_command: executable.clone(),
         daemon_command: Some(executable),
@@ -95,9 +91,9 @@ fn claude_mcp_get_sees_non_default_config_dir() {
     initialize_store(emo.path());
 
     let mut setup_options = options(user.path(), emo.path());
-    setup_options.claude_config_dir = claude_config_dir.clone();
-    setup_options.claude_config_dir_explicit = true;
-    setup_options.claude_config_file = claude_config_dir.join(".claude.json");
+    setup_options
+        .config_overrides
+        .insert("CLAUDE_CONFIG_DIR", claude_config_dir.clone());
     let mut report = setup::plan(&setup_options).unwrap();
     setup::apply(&mut report).unwrap();
 
@@ -136,8 +132,9 @@ fn codex_mcp_get_sees_a_created_missing_codex_home() {
     initialize_store(emo.path());
 
     let mut setup_options = options(user.path(), emo.path());
-    setup_options.codex_home = codex_home.clone();
-    setup_options.codex_home_explicit = true;
+    setup_options
+        .config_overrides
+        .insert("CODEX_HOME", codex_home.clone());
     let mut report = setup::plan(&setup_options).unwrap();
     setup::apply(&mut report).unwrap();
     assert!(
