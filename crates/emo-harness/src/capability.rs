@@ -99,6 +99,7 @@ impl HarnessAdapter {
     /// files exist. Setup must not guess which file the client will read.
     pub fn has_ambiguous_jsonc(&self, context: &InstallContext) -> bool {
         matches!(self.format, Format::AmpJson | Format::OpenCodeJson)
+            && self.config_path(context).exists()
             && self.config_path(context).with_extension("jsonc").exists()
     }
 

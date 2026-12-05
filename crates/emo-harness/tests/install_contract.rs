@@ -168,7 +168,7 @@ fn ambiguous_or_jsonc_only_installation_evidence_is_not_detected() {
     for (id, var, expected) in [
         ("gemini-cli", "GEMINI_CLI_HOME", ".gemini/settings.json"),
         ("cline", "CLINE_MCP_SETTINGS_PATH", "custom-cline.json"),
-        ("kimi-code-cli", "KIMI_CODE_HOME", "custom/mcp.json"),
+        ("kimi-code-cli", "KIMI_CODE_HOME", "mcp.json"),
         ("cursor", "EMO_CURSOR_MCP_PATH", "custom/mcp.json"),
         (
             "opencode",
