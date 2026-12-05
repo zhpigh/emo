@@ -1,0 +1,198 @@
+use std::sync::Arc;
+use std::time::Duration;
+
+use emo_channel_wechat_desktop::{
+    DesktopUi, UiObservation, VisibleConversation, VisibleTarget, WeChatDesktopChannel,
+    config::WeChatDesktopConfig, target_id_for,
+};
+use emo_core::{DesktopConnectorState, DesktopFailure, DesktopReasonCode, SecretBytes};
+use emo_daemon::{EmoPaths, ServerConfig, start};
+use emo_mcp::serve;
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, duplex};
+
+const IDENTITY: &str = "mcp-desktop-identity";
+const BODY: &str = "mcp-desktop-body-that-must-not-persist";
+
+struct FakeDesktopUi {
+    observation: UiObservation,
+}
+
+#[async_trait::async_trait]
+impl DesktopUi for FakeDesktopUi {
+    fn observe(&self) -> UiObservation {
+        self.observation.clone()
+    }
+
+    fn set_draft(&self, _target_id: &str, _body: &SecretBytes) -> Result<(), DesktopFailure> {
+        Err(DesktopFailure::new(
+            DesktopConnectorState::Error,
+            DesktopReasonCode::SendControlUnavailable,
+        ))
+    }
+
+    fn click_send(
+        &self,
+        _target_id: &str,
+        _expected_draft: &SecretBytes,
+    ) -> Result<(), DesktopFailure> {
+        Err(DesktopFailure::new(
+            DesktopConnectorState::Error,
+            DesktopReasonCode::SendControlUnavailable,
+        ))
+    }
+
+    fn clear_draft(&self, _target_id: &str) -> Result<(), DesktopFailure> {
+        Err(DesktopFailure::new(
+            DesktopConnectorState::Error,
+            DesktopReasonCode::SendControlUnavailable,
+        ))
+    }
+}
+
+async fn call(
+    writer: &mut tokio::io::DuplexStream,
+    lines: &mut tokio::io::Lines<BufReader<tokio::io::DuplexStream>>,
+    id: u64,
+    name: &str,
+    arguments: Value,
+) -> Value {
+    let request = json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "method": "tools/call",
+        "params": { "name": name, "arguments": arguments }
+    });
+    let mut bytes = serde_json::to_vec(&request).unwrap();
+    bytes.push(b'\n');
+    writer.write_all(&bytes).await.unwrap();
+    writer.flush().await.unwrap();
+    let line = tokio::time::timeout(Duration::from_secs(2), lines.next_line())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let response: Value = serde_json::from_str(&line).unwrap();
+    if let Some(error) = response.get("error").filter(|error| !error.is_null()) {
+        panic!("MCP tool call failed: {error}");
+    }
+    if let Some(text) = response["result"]["content"][0]["text"].as_str() {
+        if let Ok(value) = serde_json::from_str::<Value>(text) {
+            return value;
+        }
+        return json!({ "text": text });
+    }
+    response["result"].clone()
+}
+
+#[tokio::test]
+async fn mcp_desktop_read_returns_opaque_ids_without_persisting_the_body() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let paths = EmoPaths::from_home(root.join("emo"));
+    let label = "mcp-desktop-contact";
+    let target = target_id_for(label, Some(IDENTITY));
+    let observation = UiObservation {
+        state: DesktopConnectorState::Ready,
+        reason: DesktopReasonCode::None,
+        app_version: Some("4.2.1".into()),
+        conversations: vec![VisibleTarget {
+            target_id: target.clone(),
+            label: label.into(),
+            identity: Some(IDENTITY.into()),
+        }],
+        active: Some(VisibleConversation {
+            target_id: target.clone(),
+            label: label.into(),
+            identity: Some(IDENTITY.into()),
+            messages: vec![SecretBytes::from_text(BODY)],
+            draft: SecretBytes::from_text(""),
+            send_control_available: false,
+        }),
+    };
+    let config = WeChatDesktopConfig::new(
+        "/Applications/WeChat.app",
+        "4.2.",
+        Vec::new(),
+        Duration::from_millis(250),
+    );
+    let channel = WeChatDesktopChannel::with_ui(
+        config,
+        Arc::new(FakeDesktopUi {
+            observation: observation.clone(),
+        }) as Arc<dyn DesktopUi>,
+    );
+    let handle = start(paths.clone(), ServerConfig::default(), vec![channel])
+        .await
+        .unwrap();
+
+    let (client_reader, server_writer) = duplex(64 * 1024);
+    let (server_reader, mut client_writer) = duplex(64 * 1024);
+    let server = tokio::spawn(serve(
+        server_reader,
+        server_writer,
+        emo_daemon::IpcClient::new(&paths),
+    ));
+    let mut responses = BufReader::new(client_reader).lines();
+
+    let read = call(
+        &mut client_writer,
+        &mut responses,
+        1,
+        "read_desktop_conversation",
+        json!({ "connector": "wechat", "target_id": target }),
+    )
+    .await;
+    assert_eq!(read["error"], Value::Null);
+    let conversation = read["conversation"].as_object().unwrap();
+    assert_eq!(conversation["target_id"], target);
+    let messages = conversation["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0]["envelope"]["conversation_id"], target);
+    assert_ne!(messages[0]["envelope"]["message_id"], "visible-read");
+    assert!(
+        messages[0]["envelope"]["message_id"]
+            .as_str()
+            .unwrap()
+            .starts_with("visible-")
+    );
+    assert_eq!(messages[0]["text"], BODY);
+
+    let send = call(
+        &mut client_writer,
+        &mut responses,
+        2,
+        "send_message",
+        json!({ "channel": "wechat", "conversation_id": target, "text": BODY }),
+    )
+    .await;
+    let send_text = if let Some(text) = send["content"][0]["text"].as_str() {
+        text.to_owned()
+    } else {
+        send["text"].as_str().unwrap_or("").to_owned()
+    };
+    assert!(
+        send_text.contains("SendTargetNotAllowed"),
+        "unexpected send result: {send}"
+    );
+
+    server.abort();
+    handle.shutdown().await.unwrap();
+
+    for entry in walkdir::WalkDir::new(root) {
+        let entry = entry.unwrap();
+        if !entry.file_type().is_file() {
+            continue;
+        }
+        let bytes = std::fs::read(entry.path()).unwrap();
+        for needle in [BODY, label] {
+            assert!(
+                !bytes
+                    .windows(needle.len())
+                    .any(|window| window == needle.as_bytes()),
+                "UI content persisted in {}",
+                entry.path().display()
+            );
+        }
+    }
+}

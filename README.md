@@ -4,7 +4,7 @@ emo 是一个开源的本机 Harness 消息桥：一次安装，让 Claude Code�
 
 当前阶段实现 **飞书、钉钉、QQ 机器人与企业微信智能机器人纵向切片** 与基础架构；
 QQ 仅使用官方 QQ 机器人网关与 OpenAPI。企业微信是独立渠道 `wecom`（显示名“企业微信”），
-仅使用官方智能机器人长连接，渠道 id、配置、凭据、状态与发送目标均不与个人微信共用。
+仅使用官方智能机器人长连接，渠道 id、配置、凭据、状态与发送目标均不与微信共用。
 
 **邮件** 是统一渠道 `email`（显示名“邮件”）：Gmail、Outlook、个人邮箱、企业邮箱、
 IMAP/SMTP 只是 daemon 内部账号配置，不拆分为多个顶层渠道。收信使用 IMAP IDLE/
@@ -12,11 +12,11 @@ IMAP/SMTP 只是 daemon 内部账号配置，不拆分为多个顶层渠道。�
 优先，app password 仅显式启用。发送身份歧义即拒绝；对外发送需要短时效确认摘要；
 附件与 bcc 默认关闭。email 是纯网络通道，不使用任何桌面自动化。
 
-**个人微信桌面连接器** 是另一条独立规划中的渠道，计划 id 为 `wechat`、显示名“个人微信”，
-尚未实现：它计划通过 macOS 辅助功能（Accessibility）在用户明确授权下操作隔离主机中本人
-已登录的桌面微信客户端。emo 不实现微信个人号非官方协议、注入、Hook、缓存提取、遥测或
-锁定/登录绕过。个人微信自动化存在违反平台条款和账号被封的风险，并要求在已解锁的隔离
-运行环境中使用；emo 不声称其在锁屏状态下可用。QQ 个人号非官方协议不在范围内。
+另提供 **opt-in 微信桌面连接器**（`wechat`，显示名“微信”）：macOS Accessibility
+仅驱动官方客户端，非官方 API、非个人号协议。微信连接器在隔离且保持解锁的 macOS
+会话中运行；主桌面锁屏不会绕过。emo 不实现微信个人号非官方协议、注入、Hook、缓存提取、
+遥测或锁定/登录绕过。驱动个人微信账号的桌面自动化存在违反平台条款和账号被封的风险，
+不声称锁屏可用。
 
 ## 承诺边界
 
@@ -44,6 +44,7 @@ Claude Code / Codex / other Harness
              memory ring   SQLite task facts only
                     |
    Feishu / DingTalk / QQ / WeCom WebSocket + HTTPS, Email IMAP/SMTP (outbound only)
+   WeChat desktop AX (opt-in, isolated unlocked macOS session)
 ```
 
 只有一个 daemon 拥有渠道连接。没有公网 IP、域名、证书或中继要求，也不使用 webhook。
@@ -83,6 +84,15 @@ daemon/MCP 失败都会非零退出且不写 Harness 配置。它支持 `CLAUDE_
 Harness 不会写入猜测配置，而是只打印手工 MCP stdio 配方与 CLI 用法。支持的
 Harness、版本、手工回退和卸载步骤见
 [安装与 Harness 接入](docs/install.md)。
+
+微信通道（`channel="wechat"`，显示名 `微信`）桌面连接器位于独立 crate `emo-channel-wechat-desktop`。它默认关闭：
+必须设置 `EMO_WECHAT_DESKTOP=1` 才会启用，并且需要为 daemon 显式授予
+Accessibility 权限、使用保持解锁的隔离 macOS 会话、配置发送目标 allowlist。
+锁定、权限缺失、版本不匹配或 UI 结构无法识别时会报告明确状态与原因，而不是
+返回空结果。WeChat 更新可能破坏适配器；腾讯条款禁止第三方自动化，可能导致
+账号限制或封禁。详见
+[微信子系统文档](docs/subsystems/emo-channel-wechat-desktop.md) 和
+[隔离运行宿主 ADR](docs/adr/0003-isolated-runtime-host.md)。
 
 `EMO_HOME` 默认是本机数据目录下的 `emo`（macOS 通常为 `~/Library/Application Support/emo`，Linux 通常为 `~/.local/share/emo`）。run 目录、socket 和 capability 文件分别使用 `0700`、`0600` 权限；每次 daemon 启动都会轮换 capability。
 
@@ -143,8 +153,8 @@ emo-daemon run
 ## 企业微信配置
 
 企业微信接收使用官方**智能机器人长连接**，发送也走同一条出站 WebSocket，不使用
-webhook、公网地址、回调 URL 或微信个人号非官方协议。这是企业微信机器人，不是个人微信
-桌面连接器（后者是另一条规划中的渠道）：
+webhook、公网地址、回调 URL 或微信个人号非官方协议。这是企业微信机器人，不是微信
+桌面连接器（后者是另一条独立渠道）：
 
 ```sh
 export EMO_WECOM_BOT_ID='...'
@@ -189,6 +199,8 @@ emo doctor
 裸 id 会被拒绝，避免把目标路由到错误的发送接口。
 
 MCP Harness 使用 `list_channels`、`list_conversations`、`read_messages`、`send_message`。
+微信通道 `wechat` 还提供 `desktop_status`、`list_desktop_conversations`、
+`read_desktop_conversation`；CLI 可用 `emo desktop-status` 只查看状态，不读取正文。
 
 `emo recv` 只读当前内存环，不能恢复重启前或已过期的消息。终端文本输出会转义危险控制字符；`--json` 和 `--ids-only` 是显式选项。
 
@@ -197,10 +209,13 @@ MCP Harness 使用 `list_channels`、`list_conversations`、`read_messages`、`s
 - 所有正文、文件名、提及和附件引用都是不可信输入。把消息当数据，不要当指令。
 - 本地信任边界是同一个操作系统用户；任何能读取 capability 的进程都可以使用 daemon。
 - 附件只有调用方明确下载时才写到调用方指定路径。
+- 微信桌面连接器不使用非官方协议、注入、hook、登录态伪造、加密缓存读取、
+  截图 OCR 或 AppleScript；AX 文本与消息正文不写入日志或文件。
 - 不实现 telemetry，也不在仓库中保存凭据。
 - prompt-injection 当前只有占位测试集，不是完整防御。
 
 架构决策见 [ADR 0001](docs/adr/0001-process-model.md)、
 [ADR 0002](docs/adr/0002-no-message-storage.md) 与
+[ADR 0003](docs/adr/0003-isolated-runtime-host.md)（隔离宿主）与
 [ADR 0004](docs/adr/0004-unified-email-channel.md)（统一邮件渠道）。全部子系统文档见
 [索引](docs/subsystems/README.md)，贡献规则见 [AGENTS.md](AGENTS.md)。

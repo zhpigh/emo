@@ -23,6 +23,17 @@ pub enum EmoError {
     BudgetExceeded { scope: &'static str },
     #[error("channel or conversation is not permitted by policy")]
     NotPermitted,
+    #[error("desktop connector {state:?}: {reason:?}")]
+    Desktop {
+        state: DesktopConnectorState,
+        reason: DesktopReasonCode,
+    },
+    #[error("desktop connector operation is unsupported")]
+    DesktopUnsupported,
+    #[error("desktop connector was not found: {0}")]
+    DesktopNotFound(String),
+    #[error("desktop connector internal error: {0}")]
+    DesktopInternal(String),
     #[error("channel operation failed: {0}")]
     Channel(String),
     #[error("daemon IPC failed: {0}")]
@@ -341,6 +352,271 @@ pub trait Channel: EventSource + ChannelSender {
     async fn connect(&self) -> EmoResult<()> {
         Ok(())
     }
+
+    /// Desktop-driven connectors expose a platform-neutral capability surface.
+    /// Network channels return `None`.
+    fn desktop_connector(&self) -> Option<&dyn DesktopConnector> {
+        None
+    }
+}
+
+/// Explicit operational state for a local desktop connector. A desktop UI is
+/// not a reliable network resource: the screen can lock, permission can be
+/// revoked, the app can quit, or an update can change the accessibility tree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DesktopConnectorState {
+    NeedsPermission,
+    AppNotRunning,
+    Locked,
+    Ready,
+    UnsupportedVersion,
+    Error,
+}
+
+impl DesktopConnectorState {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::NeedsPermission => "needs_permission",
+            Self::AppNotRunning => "app_not_running",
+            Self::Locked => "locked",
+            Self::Ready => "ready",
+            Self::UnsupportedVersion => "unsupported_version",
+            Self::Error => "error",
+        }
+    }
+
+    pub fn from_code(code: &str) -> Option<Self> {
+        Some(match code {
+            "needs_permission" => Self::NeedsPermission,
+            "app_not_running" => Self::AppNotRunning,
+            "locked" => Self::Locked,
+            "ready" => Self::Ready,
+            "unsupported_version" => Self::UnsupportedVersion,
+            "error" => Self::Error,
+            _ => return None,
+        })
+    }
+}
+
+/// Stable, content-free reason code. Logs may contain this code and the state,
+/// never accessibility text, contact names, group names, or message bodies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DesktopReasonCode {
+    None,
+    OptInRequired,
+    AccessibilityPermissionDenied,
+    AccessibilityPermissionUnknown,
+    ScreenLocked,
+    LockStateUnknown,
+    AppNotRunning,
+    UnsupportedAppVersion,
+    VersionUnknown,
+    AccessibilityTreeUnavailable,
+    UiStructureUnrecognized,
+    UnsupportedHost,
+    NoActiveConversation,
+    SendTargetNotAllowed,
+    UnstableTargetIdentity,
+    ActiveTargetMismatch,
+    DraftMismatch,
+    DraftNotEmpty,
+    SendControlUnavailable,
+    SendUnverified,
+    InternalError,
+}
+
+impl DesktopReasonCode {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::OptInRequired => "opt_in_required",
+            Self::AccessibilityPermissionDenied => "accessibility_permission_denied",
+            Self::AccessibilityPermissionUnknown => "accessibility_permission_unknown",
+            Self::ScreenLocked => "screen_locked",
+            Self::LockStateUnknown => "lock_state_unknown",
+            Self::AppNotRunning => "app_not_running",
+            Self::UnsupportedAppVersion => "unsupported_app_version",
+            Self::VersionUnknown => "version_unknown",
+            Self::AccessibilityTreeUnavailable => "accessibility_tree_unavailable",
+            Self::UiStructureUnrecognized => "ui_structure_unrecognized",
+            Self::UnsupportedHost => "unsupported_host",
+            Self::NoActiveConversation => "no_active_conversation",
+            Self::SendTargetNotAllowed => "send_target_not_allowed",
+            Self::UnstableTargetIdentity => "unstable_target_identity",
+            Self::ActiveTargetMismatch => "active_target_mismatch",
+            Self::DraftMismatch => "draft_mismatch",
+            Self::DraftNotEmpty => "draft_not_empty",
+            Self::SendControlUnavailable => "send_control_unavailable",
+            Self::SendUnverified => "send_unverified",
+            Self::InternalError => "internal_error",
+        }
+    }
+
+    pub fn from_code(code: &str) -> Option<Self> {
+        Some(match code {
+            "none" => Self::None,
+            "opt_in_required" => Self::OptInRequired,
+            "accessibility_permission_denied" => Self::AccessibilityPermissionDenied,
+            "accessibility_permission_unknown" => Self::AccessibilityPermissionUnknown,
+            "screen_locked" => Self::ScreenLocked,
+            "lock_state_unknown" => Self::LockStateUnknown,
+            "app_not_running" => Self::AppNotRunning,
+            "unsupported_app_version" => Self::UnsupportedAppVersion,
+            "version_unknown" => Self::VersionUnknown,
+            "accessibility_tree_unavailable" => Self::AccessibilityTreeUnavailable,
+            "ui_structure_unrecognized" => Self::UiStructureUnrecognized,
+            "unsupported_host" => Self::UnsupportedHost,
+            "no_active_conversation" => Self::NoActiveConversation,
+            "send_target_not_allowed" => Self::SendTargetNotAllowed,
+            "unstable_target_identity" => Self::UnstableTargetIdentity,
+            "active_target_mismatch" => Self::ActiveTargetMismatch,
+            "draft_mismatch" => Self::DraftMismatch,
+            "draft_not_empty" => Self::DraftNotEmpty,
+            "send_control_unavailable" => Self::SendControlUnavailable,
+            "send_unverified" => Self::SendUnverified,
+            "internal_error" => Self::InternalError,
+            _ => return None,
+        })
+    }
+}
+
+/// Which operations the connector advertises. Capabilities are false unless
+/// the connector is ready and the owner has configured an explicit send
+/// allowlist.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DesktopCapabilities {
+    pub list_visible_conversations: bool,
+    pub read_visible_conversation: bool,
+    pub send_text: bool,
+}
+
+impl DesktopCapabilities {
+    pub fn none() -> Self {
+        Self {
+            list_visible_conversations: false,
+            read_visible_conversation: false,
+            send_text: false,
+        }
+    }
+
+    pub fn ready(send_text: bool) -> Self {
+        Self {
+            list_visible_conversations: true,
+            read_visible_conversation: true,
+            send_text,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DesktopStatus {
+    pub connector: String,
+    pub state: DesktopConnectorState,
+    pub reason: DesktopReasonCode,
+    pub capabilities: DesktopCapabilities,
+    /// Bundle version reported by the operating system. No UI text.
+    pub app_version: Option<String>,
+}
+
+impl DesktopStatus {
+    pub fn new(
+        connector: impl Into<String>,
+        state: DesktopConnectorState,
+        reason: DesktopReasonCode,
+        capabilities: DesktopCapabilities,
+        app_version: Option<String>,
+    ) -> Self {
+        Self {
+            connector: connector.into(),
+            state,
+            reason,
+            capabilities,
+            app_version,
+        }
+    }
+}
+
+/// A visible, user-identifiable conversation. `target_id` is a stable hash of
+/// UI identity and is safe for logs and allowlists. `label` is untrusted,
+/// UI-derived text: it must only be returned to an authorized Harness and must
+/// never be logged or persisted.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DesktopConversation {
+    pub target_id: String,
+    pub label: Option<String>,
+}
+
+impl fmt::Debug for DesktopConversation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DesktopConversation")
+            .field("target_id", &self.target_id)
+            .field(
+                "label",
+                &self
+                    .label
+                    .as_ref()
+                    .map(|label| RedactedText { len: label.len() }),
+            )
+            .finish()
+    }
+}
+
+/// One observation of the currently open conversation. Bodies live only in
+/// this value and in `MessageView`; nothing here is written to disk.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DesktopConversationView {
+    pub target_id: String,
+    pub label: Option<String>,
+    pub messages: Vec<MessageView>,
+}
+
+impl fmt::Debug for DesktopConversationView {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DesktopConversationView")
+            .field("target_id", &self.target_id)
+            .field(
+                "label",
+                &self
+                    .label
+                    .as_ref()
+                    .map(|label| RedactedText { len: label.len() }),
+            )
+            .field("messages", &self.messages)
+            .finish()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DesktopFailure {
+    pub state: DesktopConnectorState,
+    pub reason: DesktopReasonCode,
+}
+
+impl DesktopFailure {
+    pub fn new(state: DesktopConnectorState, reason: DesktopReasonCode) -> Self {
+        Self { state, reason }
+    }
+
+    pub fn error(state: DesktopConnectorState, reason: DesktopReasonCode) -> EmoError {
+        EmoError::Desktop { state, reason }
+    }
+}
+
+/// Platform-neutral surface for an opt-in desktop connector. Implementations
+/// must fail closed: if state, target, draft, or send control cannot be
+/// verified, they return [`DesktopFailure`] instead of sending.
+pub trait DesktopConnector: Send + Sync {
+    fn id(&self) -> &str;
+    fn status(&self) -> DesktopStatus;
+    fn list_visible_conversations(&self) -> Result<Vec<DesktopConversation>, DesktopFailure>;
+    fn read_visible_conversation(&self) -> Result<DesktopConversationView, DesktopFailure>;
+    fn send_text_verified(
+        &self,
+        target_id: &str,
+        text: &SecretBytes,
+    ) -> Result<SentRef, DesktopFailure>;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

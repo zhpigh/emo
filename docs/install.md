@@ -147,15 +147,23 @@ Restart Codex after editing.
 ```
 
 The server speaks newline-delimited JSON-RPC 2.0 on stdio and exposes
-`list_channels`, `list_conversations`, `read_messages`, and `send_message`. It
-owns no channel connection; see [emo-mcp](subsystems/emo-mcp.md).
+`list_channels`, `list_conversations`, `read_messages`, `send_message`,
+`desktop_status`, `list_desktop_conversations`, and `read_desktop_conversation`.
+The desktop tools require the opt-in WeChat desktop connector (`wechat`):
+`EMO_WECHAT_DESKTOP=1`, an unlocked isolated macOS session, daemon Accessibility
+permission, and an explicit target allowlist for sends. `wecom` is a separate
+Enterprise WeChat channel. It owns no channel connection; see
+[emo-mcp](subsystems/emo-mcp.md).
 
 ### CLI-only Harness
 
 ```sh
 emo doctor
 emo recv --conversation <conversation-id>
-emo send --channel <feishu|dingtalk|qq|wecom|email> --to <conversation-id> --text <text>
+emo send --channel <feishu|dingtalk|qq|wechat|wecom|email> --to <conversation-id> --text <text>
+emo desktop-status
+emo desktop-conversations
+emo desktop-conversation --target <desktop-target-id>
 ```
 
 Set `EMO_SEND_ROOT` to enable file sends; arbitrary local paths are rejected.

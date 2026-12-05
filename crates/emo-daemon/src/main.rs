@@ -140,6 +140,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .into());
                 }
             }
+            match emo_channel_wechat_desktop::from_env() {
+                Ok(Some(channel)) => {
+                    tracing::info!("WeChat desktop connector enabled (opt-in accessibility)");
+                    channels.push(channel);
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    return Err(io::Error::other(format!(
+                        "WeChat desktop configuration is invalid: {error}"
+                    ))
+                    .into());
+                }
+            }
             let config = ServerConfig {
                 policy: policy_from_env()?,
                 ..ServerConfig::default()
