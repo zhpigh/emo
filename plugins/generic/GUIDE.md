@@ -1,11 +1,24 @@
 # emo generic Harness guide
 
 emo has one resident daemon. Configure this Harness to launch `emo-mcp` over
-stdio, or use the CLI directly.
+stdio with `EMO_HOME` set, or use the CLI directly. Do not start `emo-daemon`
+from the Harness and do not open a channel connection.
+
+```json
+{
+  "mcpServers": {
+    "emo": {
+      "command": "/absolute/path/to/emo-mcp",
+      "args": [],
+      "env": { "EMO_HOME": "/absolute/path/to/emo-home" }
+    }
+  }
+}
+```
 
 ```sh
 emo recv --conversation <conversation-id>
-emo send --channel feishu --to <conversation-id> --text <text>
+emo send --channel <feishu|dingtalk|qq> --to <conversation-id> --text <text>
 emo doctor
 ```
 

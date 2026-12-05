@@ -459,6 +459,7 @@ dependencies = [
  "emo-core",
  "emo-daemon",
  "emo-store",
+ "fs2",
  "serde",
  "serde_json",
  "tempfile",
@@ -534,6 +535,7 @@ dependencies = [
  "emo-core",
  "rusqlite",
  "serde",
+ "tempfile",
  "thiserror",
 ]
 

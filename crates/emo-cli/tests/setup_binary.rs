@@ -1,0 +1,165 @@
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use emo_cli::setup::{self, SetupOptions};
+
+fn write_executable(path: &Path, body: &str) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, body).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+}
+
+fn find_in_path(name: &str) -> Option<PathBuf> {
+    std::env::var_os("PATH").and_then(|paths| {
+        std::env::split_paths(&paths).find_map(|directory| {
+            let candidate = directory.join(name);
+            candidate.is_file().then_some(candidate)
+        })
+    })
+}
+
+fn options(user_home: &Path, emo_home: &Path) -> SetupOptions {
+    let executable = std::env::current_exe().unwrap();
+    SetupOptions {
+        user_home: user_home.to_path_buf(),
+        claude_config_dir: user_home.join(".claude"),
+        claude_config_dir_explicit: false,
+        claude_config_file: user_home.join(".claude.json"),
+        codex_home: user_home.join(".codex"),
+        codex_home_explicit: false,
+        emo_home: emo_home.to_path_buf(),
+        mcp_command: executable.clone(),
+        daemon_command: Some(executable),
+        path_entries: Vec::new(),
+        dry_run: false,
+    }
+}
+
+fn initialize_store(emo_home: &Path) {
+    emo_store::FactStore::open(emo_home.join("facts.db")).unwrap();
+}
+
+#[test]
+fn daemon_failure_exits_nonzero_without_writing_harness_config() {
+    let user = tempfile::tempdir().unwrap();
+    let emo = tempfile::tempdir().unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    let mcp = bin.path().join("emo-mcp");
+    let daemon = bin.path().join("emo-daemon");
+    write_executable(&mcp, "#!/bin/sh\nexit 0\n");
+    write_executable(&daemon, "#!/bin/sh\nexit 1\n");
+
+    let claude_config = user.path().join(".claude.json");
+    std::fs::write(&claude_config, b"{\"keep\":true}\n").unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_emo"))
+        .args(["--home"])
+        .arg(emo.path())
+        .arg("setup")
+        .env("HOME", user.path())
+        .env("PATH", bin.path())
+        .env("EMO_MCP_BIN", &mcp)
+        .env("EMO_DAEMON_BIN", &daemon)
+        .output()
+        .unwrap();
+
+    assert!(
+        !output.status.success(),
+        "setup must fail when the daemon cannot start"
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("daemon startup failed"),
+        "missing clear daemon diagnostic: {stderr}"
+    );
+    assert_eq!(
+        std::fs::read(&claude_config).unwrap(),
+        b"{\"keep\":true}\n",
+        "failed setup must not write Harness config"
+    );
+    assert!(!emo.path().join("GUIDE.md").exists());
+}
+
+#[test]
+fn claude_mcp_get_sees_non_default_config_dir() {
+    let Some(claude) = find_in_path("claude") else {
+        eprintln!("skipping live Claude Code check: claude is not installed");
+        return;
+    };
+    let user = tempfile::tempdir().unwrap();
+    let emo = tempfile::tempdir().unwrap();
+    let claude_config_dir = user.path().join("custom-claude");
+    initialize_store(emo.path());
+
+    let mut setup_options = options(user.path(), emo.path());
+    setup_options.claude_config_dir = claude_config_dir.clone();
+    setup_options.claude_config_dir_explicit = true;
+    setup_options.claude_config_file = claude_config_dir.join(".claude.json");
+    let mut report = setup::plan(&setup_options).unwrap();
+    setup::apply(&mut report).unwrap();
+
+    let output = Command::new(claude)
+        .args(["mcp", "get", "emo"])
+        .env("HOME", user.path())
+        .env("CLAUDE_CONFIG_DIR", &claude_config_dir)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "claude mcp get emo failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("emo"),
+        "claude did not report the emo server: {stdout}"
+    );
+    assert!(
+        !user.path().join(".claude.json").exists(),
+        "setup must only write under CLAUDE_CONFIG_DIR"
+    );
+}
+
+#[test]
+fn codex_mcp_get_sees_a_created_missing_codex_home() {
+    let Some(codex) = find_in_path("codex") else {
+        eprintln!("skipping live Codex check: codex is not installed");
+        return;
+    };
+    let user = tempfile::tempdir().unwrap();
+    let emo = tempfile::tempdir().unwrap();
+    let codex_home = user.path().join("codex-does-not-exist");
+    assert!(!codex_home.exists());
+    initialize_store(emo.path());
+
+    let mut setup_options = options(user.path(), emo.path());
+    setup_options.codex_home = codex_home.clone();
+    setup_options.codex_home_explicit = true;
+    let mut report = setup::plan(&setup_options).unwrap();
+    setup::apply(&mut report).unwrap();
+    assert!(
+        codex_home.is_dir(),
+        "setup must create a missing CODEX_HOME"
+    );
+
+    let output = Command::new(codex)
+        .args(["mcp", "get", "emo"])
+        .env("HOME", user.path())
+        .env("CODEX_HOME", &codex_home)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "codex mcp get emo failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("emo"),
+        "codex did not report the emo server: {stdout}"
+    );
+    assert!(!user.path().join(".codex").exists());
+}

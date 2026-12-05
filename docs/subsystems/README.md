@@ -18,6 +18,7 @@ and the [no-persistence decision](../adr/0002-no-message-storage.md).
 
 Cross-cutting material:
 
+- [Install and onboard local Harnesses](../install.md)
 - [Security and untrusted content](../security.md)
 - [Feishu owner checklist](emo-channel-feishu.md#owner-supplied-requirements)
 - [DingTalk owner checklist](emo-channel-dingtalk.md#owner-supplied-requirements)

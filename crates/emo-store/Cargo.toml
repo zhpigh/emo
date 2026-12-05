@@ -11,3 +11,6 @@ emo-core.workspace = true
 rusqlite.workspace = true
 serde.workspace = true
 thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
