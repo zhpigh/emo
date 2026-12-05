@@ -33,8 +33,8 @@ daemon does not write outbound bodies to disk.
 
 DingTalk, QQ, and WeCom send targets require an explicit `user:` or `group:`
 prefix so the adapter can choose the correct API. A bare id is rejected. WeCom
-is the `wecom` / 企业微信 channel; personal WeChat (`wechat` / 个人微信) is a
-separate planned desktop channel and is not implemented.
+is the `wecom` / 企业微信 channel; WeChat (`wechat` / `微信`) is a
+separate opt-in desktop channel provided by `emo-channel-wechat-desktop`.
 
 ## setup
 

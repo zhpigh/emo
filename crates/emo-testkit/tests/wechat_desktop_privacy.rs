@@ -383,9 +383,9 @@ async fn wecom_channel_id_is_not_accepted_as_personal_wechat() {
         .iter()
         .find(|channel| channel.id == "wechat")
         .unwrap();
-    assert_eq!(wechat.display_name, "个人微信");
+    assert_eq!(wechat.display_name, "微信");
     // PR #6 adds a real WeCom channel on main; it must remain distinct from
-    // the personal WeChat desktop connector, never an alias for it.
+    // the personal-account WeChat desktop connector, never an alias for it.
     if let Some(wecom) = channels.iter().find(|channel| channel.id == "wecom") {
         assert_eq!(wecom.display_name, "企业微信");
         assert_ne!(wecom.display_name, wechat.display_name);

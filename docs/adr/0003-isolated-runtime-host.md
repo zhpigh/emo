@@ -1,4 +1,4 @@
-# ADR 0003: Isolated runtime host for the personal WeChat desktop connector
+# ADR 0003: Isolated runtime host for the WeChat desktop connector
 
 - Status: proposed (architecture design; no VM provisioning in this slice)
 - Date: 2026-12-05
@@ -6,13 +6,13 @@
 ## Context
 
 emo's product goal is to let every local Harness read and send social messages
-through one interface. Personal WeChat (`wechat` / `个人微信`) and Enterprise
+through one interface. WeChat (`wechat` / `微信`) and Enterprise
 WeChat (`wecom` / `企业微信`) are independent channels with separate config,
-credentials, state, target semantics, and docs; this ADR covers only personal
-WeChat. Personal WeChat has no official messaging API. The only
-local path that does not use a private protocol, hooking, injected code, forged
-login state, or encrypted-cache extraction is macOS Accessibility (AX) driving
-the official desktop client.
+credentials, state, target semantics, and docs; this ADR covers only the
+WeChat desktop connector. A personal WeChat account has no official messaging
+API. The only local path that does not use a private protocol, hooking, injected
+code, forged login state, or encrypted-cache extraction is macOS Accessibility
+(AX) driving the official desktop client.
 
 AX is session-bound. When the display is locked, macOS collapses the AX tree for
 every app, including native AppKit controls. A daemon that runs in the main
@@ -21,8 +21,8 @@ report `locked` or another degraded state. A resident daemon that continuously
 polls a user's interactive WeChat session would also compete with that user for
 focus and the composer.
 
-Owner requirement: personal WeChat stays in the product goal, but no security
-setting may be weakened and no unofficial protocol may be introduced.
+Owner requirement: the WeChat desktop connector stays in the product goal, but
+no security setting may be weakened and no unofficial protocol may be introduced.
 
 ## Decision
 

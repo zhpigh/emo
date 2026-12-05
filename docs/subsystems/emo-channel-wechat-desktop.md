@@ -1,11 +1,11 @@
 # emo-channel-wechat-desktop
 
-Opt-in connector for **个人微信 (personal WeChat) on macOS** through the macOS
-Accessibility (AX) API and the official WeChat desktop client. It is an
-unofficial automation surface, not a WeChat API, and it is disabled unless the
-owner explicitly sets `EMO_WECHAT_DESKTOP=1`.
+Opt-in connector for **微信 (WeChat) on macOS** through the macOS
+Accessibility (AX) API and the official WeChat desktop client. It drives a
+personal WeChat account through an unofficial automation surface, not a WeChat
+API, and it is disabled unless the owner explicitly sets `EMO_WECHAT_DESKTOP=1`.
 
-The channel id is `wechat` and the display name is `个人微信`. Enterprise WeChat
+The channel id is `wechat` and the display name is `微信`. Enterprise WeChat
 (企业微信) uses the separate `wecom` channel; it has no shared config,
 credentials, state, target ids, docs, or status semantics with this connector.
 

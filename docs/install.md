@@ -149,10 +149,10 @@ Restart Codex after editing.
 The server speaks newline-delimited JSON-RPC 2.0 on stdio and exposes
 `list_channels`, `list_conversations`, `read_messages`, `send_message`,
 `desktop_status`, `list_desktop_conversations`, and `read_desktop_conversation`.
-The desktop tools require the opt-in personal WeChat connector (`wechat`):
+The desktop tools require the opt-in WeChat desktop connector (`wechat`):
 `EMO_WECHAT_DESKTOP=1`, an unlocked isolated macOS session, daemon Accessibility
 permission, and an explicit target allowlist for sends. `wecom` is a separate
-enterprise-WeChat channel. It owns no channel connection; see
+Enterprise WeChat channel. It owns no channel connection; see
 [emo-mcp](subsystems/emo-mcp.md).
 
 ### CLI-only Harness

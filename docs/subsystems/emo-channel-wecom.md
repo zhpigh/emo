@@ -2,10 +2,10 @@
 
 WeCom adapter using only the official **企业微信智能机器人 (WeCom Intelligent
 Bot)** long connection. This is the independent `wecom` channel, display name
-"企业微信", not the separate opt-in `wechat`/个人微信 desktop channel. They share no
+"企业微信", not the separate opt-in `wechat`/`微信` desktop channel. They share no
 configuration, credentials, state, target parsing, docs, or status semantics.
-A personal WeChat desktop connector (macOS Accessibility with user consent, on
-an unlocked isolated host) is planned but not implemented here. No
+A WeChat desktop connector for personal accounts (macOS Accessibility with user
+consent, on an unlocked isolated host) is implemented separately. No
 personal-account protocol, Official Account callback, public URL, webhook,
 relay, or inbound listener is implemented.
 
@@ -221,8 +221,8 @@ command surfaces only its numeric `errcode`.
   exposes **API 模式 → 长连接** were not verified.
 - Exact error codes for invalid credentials, quota exhaustion, and expired
   reply windows are not documented in the reviewed material.
-- Consumer/personal WeChat is a separate `wechat` channel and is not served by
-  this bot type; treat this adapter as enterprise WeCom only.
+- Consumer WeChat accounts are served by a separate `wechat` channel and are not
+  served by this bot type; treat this adapter as enterprise WeCom only.
 - Whether `create_time` is always present on `aibot_msg_callback` was not
   confirmed; the adapter falls back to receipt time.
 - Group media callbacks are documented as mapped to AI-assistant sessions; emo
