@@ -145,8 +145,8 @@ pub fn tool_definitions() -> Vec<Value> {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "channel": { "type": "string", "description": "Channel id, for example feishu, dingtalk, qq, slack, wechat (WeChat), wecom (Enterprise WeChat), email, or telegram (Telegram Bot API)." },
-                    "conversation_id": { "type": "string", "description": "Feishu chat id; DingTalk, QQ, or WeCom user:<id> / group:<id>; Slack channel:<channel_id> / dm:<app_dm_id>; Telegram chat:<numeric_chat_id> or chat:<numeric_chat_id>:topic:<topic_id>; opaque email:draft:<random> handle returned by email preparation." },
+                    "channel": { "type": "string", "description": "Channel id, for example feishu, dingtalk, qq, discord, slack, wechat (WeChat), wecom (Enterprise WeChat), email, or telegram (Telegram Bot API)." },
+                    "conversation_id": { "type": "string", "description": "Feishu chat id; DingTalk, QQ, or WeCom user:<id> / group:<id>; Discord channel:<channel_id>; Slack channel:<channel_id> / dm:<app_dm_id>; Telegram chat:<numeric_chat_id> or chat:<numeric_chat_id>:topic:<topic_id>; opaque email:draft:<random> handle returned by email preparation." },
                     "text": { "type": "string" },
                     "file_path": { "type": "string", "description": "Path inside EMO_SEND_ROOT; arbitrary local paths are rejected" },
                     "reply_to": { "type": "string" },
