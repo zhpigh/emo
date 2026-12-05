@@ -1292,7 +1292,7 @@ mod tests {
         );
         let (manager, installed, directory) =
             install_script(temp.path(), id, &script, 1_000, false, &[], &[]);
-        let channel = PluginChannel::new(installed, directory, manager).unwrap();
+        let channel = PluginChannel::new(installed, directory.clone(), manager).unwrap();
         let message = tokio::time::timeout(Duration::from_secs(3), channel.next_event())
             .await
             .unwrap()
