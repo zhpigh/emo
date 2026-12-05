@@ -170,11 +170,7 @@ fn ambiguous_or_jsonc_only_installation_evidence_is_not_detected() {
         ("cline", "CLINE_MCP_SETTINGS_PATH", "custom-cline.json"),
         ("kimi-code-cli", "KIMI_CODE_HOME", "mcp.json"),
         ("cursor", "EMO_CURSOR_MCP_PATH", "custom/mcp.json"),
-        (
-            "opencode",
-            "EMO_OPENCODE_CONFIG_DIR",
-            "custom/opencode.json",
-        ),
+        ("opencode", "EMO_OPENCODE_CONFIG_DIR", "opencode.json"),
     ] {
         let custom = root.path().join("custom").join(id);
         let override_value = if id == "cline" {
