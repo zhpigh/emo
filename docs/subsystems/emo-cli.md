@@ -14,6 +14,7 @@ emo send --channel qq --to user:<user_openid> --text <text>
 emo send --channel qq --to group:<group_openid> --text <text>
 emo send --channel wecom --to user:<userid> --text <text>
 emo send --channel wecom --to group:<chatid> --text <text>
+emo send --channel email --to email:prepare --text <text> --email-json '<request-object>'
 emo recv [--conversation <id>] [--after <message_id>] [--limit N] \
          [--wait] [--timeout SECONDS] [--json | --ids-only]
 emo doctor
@@ -30,6 +31,11 @@ and `--ids-only` emit references. It does not write received bodies to disk.
 path is canonicalized and must stay inside that root; symlink escapes are
 rejected. It reads the file into `SecretBytes` and sends base64 over IPC. The
 daemon does not write outbound bodies to disk.
+
+Email sends require `--email-json` with the namespaced request object. The
+first call prepares and prints an opaque draft/confirmation pair without
+sending; repeat the same command with those returned handles in the JSON object
+to deliver. This preserves the same server-owned approval boundary as MCP.
 
 DingTalk, QQ, and WeCom send targets require an explicit `user:` or `group:`
 prefix so the adapter can choose the correct API. A bare id is rejected. WeCom

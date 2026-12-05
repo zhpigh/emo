@@ -167,6 +167,9 @@ emo desktop-conversation --target <desktop-target-id>
 ```
 
 Set `EMO_SEND_ROOT` to enable file sends; arbitrary local paths are rejected.
+Email sends additionally require `--email-json '<request-object>'`; the first
+call returns a draft and confirmation, then repeat the same send with those
+returned handles in the JSON object.
 
 ## Channel credentials
 

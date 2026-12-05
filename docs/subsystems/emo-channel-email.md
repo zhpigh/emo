@@ -125,9 +125,11 @@ and approvals exist only in daemon memory and are cleared on shutdown.
   With multiple accounts and no default, `from` is required. Unknown,
   mismatched, or duplicate/ambiguous identities fail closed; internal account
   ids are not public selectors.
-- `email.thread` is an opaque inbound conversation reference. The daemon uses
-  its in-memory thread parent to set `In-Reply-To` and `References`. It never
-  accepts an RFC `Message-ID` from the caller as the reply target.
+- `email.thread` accepts an opaque inbound conversation reference for the latest
+  retained target, or an `email:msg:<hash>` reference to bind the reply to that
+  exact message's parent and recipients. The daemon uses the in-memory target to
+  set `In-Reply-To` and `References`; it never accepts a raw RFC `Message-ID`
+  from the caller as the reply target.
 - When `To` is omitted for a reply, recipients are derived from `Reply-To` when
   present, otherwise from `From`, excluding the sending identity. Original `To`
   and `Cc` are never used as implicit reply destinations. An empty result fails
@@ -168,6 +170,9 @@ metadata only.
 - A normalized RFC `Message-ID`, when present, determines message identity;
   otherwise account/folder/UIDVALIDITY/UID is used. Delivery suppression uses
   account + folder + UIDVALIDITY + UID.
+- Inbound MIME is parsed in memory: quoted-printable and base64 text bodies are
+  decoded, multipart bodies are walked with bounded depth/part counts, and
+  attachment disposition/name metadata is retained without extracting bytes.
 - Oversize mail (over emo's 1 MiB policy limit) and malformed MIME fail closed.
 - There are no auto-replies, auto-forwards, auto-archives, auto-mark-as-read, or
   label changes.

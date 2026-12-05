@@ -515,6 +515,7 @@ dependencies = [
  "base64 0.22.1",
  "clap",
  "dirs",
+ "emo-channel-email",
  "emo-channel-wechat-desktop",
  "emo-core",
  "emo-daemon",

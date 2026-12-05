@@ -49,6 +49,24 @@ struct ThreadTarget {
     reply_to: Vec<String>,
 }
 
+impl ThreadTarget {
+    fn from_metadata(metadata: &EmailMessageMetadata) -> Option<Self> {
+        let from_addresses = address_list(metadata.from.as_deref());
+        let from = if from_addresses.len() == 1 {
+            from_addresses.into_iter().next()
+        } else {
+            None
+        };
+        Some(Self {
+            account_id: metadata.account_id.clone(),
+            rfc_message_id: normalize_message_id(metadata.rfc_message_id.as_deref()?),
+            references: Vec::new(),
+            from,
+            reply_to: metadata.reply_to.clone(),
+        })
+    }
+}
+
 /// The body is deliberately not retained: SHA-256 binds it to the pending
 /// intent. Approval capabilities live only in this process's memory.
 struct PendingSend {
@@ -164,26 +182,11 @@ impl EmailChannel {
     }
 
     fn remember_thread(&self, metadata: &EmailMessageMetadata) {
-        let Some(rfc_id) = metadata.rfc_message_id.as_deref() else {
+        let Some(target) = ThreadTarget::from_metadata(metadata) else {
             return;
         };
         let mut threads = self.threads.lock().unwrap();
-        let from_addresses = address_list(metadata.from.as_deref());
-        let from = if from_addresses.len() == 1 {
-            from_addresses.into_iter().next()
-        } else {
-            None
-        };
-        threads.insert(
-            metadata.thread_id.clone(),
-            ThreadTarget {
-                account_id: metadata.account_id.clone(),
-                rfc_message_id: normalize_message_id(rfc_id),
-                references: Vec::new(),
-                from,
-                reply_to: metadata.reply_to.clone(),
-            },
-        );
+        threads.insert(metadata.thread_id.clone(), target);
         trim_map(&mut threads);
     }
 
@@ -245,10 +248,14 @@ impl EmailChannel {
                             Ok(false) => break,
                             Err(_) => failures = failures.saturating_add(1),
                         }
-                        let delay = channel
-                            .initial_backoff
-                            .saturating_mul(1_u32 << failures.min(6))
-                            .min(Duration::from_secs(60));
+                        let delay = if failures == 0 {
+                            channel.config.poll_interval
+                        } else {
+                            channel
+                                .initial_backoff
+                                .saturating_mul(1_u32 << (failures - 1).min(6))
+                                .min(Duration::from_secs(60))
+                        };
                         tokio::select! {
                             _ = tokio::time::sleep(delay) => {}
                             changed = stopped.changed() => {
@@ -407,17 +414,20 @@ impl EmailChannel {
         match reference {
             None => Ok(None),
             Some(reference) => {
-                let reference = if reference.starts_with("email:msg:") {
+                let target = if reference.starts_with("email:msg:") {
+                    // A message reference is an exact reply target. Do not map it
+                    // through the conversation id: a newer message may already
+                    // occupy that thread's latest-target slot.
                     self.metadata
                         .lock()
                         .unwrap()
                         .get(reference)
-                        .map(|metadata| metadata.thread_id.clone())
+                        .and_then(ThreadTarget::from_metadata)
+                } else if reference.starts_with("email:conv:") {
+                    self.threads.lock().unwrap().get(reference).cloned()
                 } else {
-                    Some(reference.to_owned())
+                    None
                 };
-                let target = reference
-                    .and_then(|reference| self.threads.lock().unwrap().get(&reference).cloned());
                 target.map(Some).ok_or_else(|| {
                     EmoError::InvalidInput(
                         "email reply thread is unknown; provide explicit recipients".into(),

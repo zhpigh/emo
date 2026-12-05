@@ -344,6 +344,152 @@ fn inbound_parse_maps_metadata_without_body_leak() {
 }
 
 #[test]
+fn inbound_decodes_quoted_printable_text() {
+    let (channel, _) = mock_channel(single_account_config());
+    let raw = raw_mime_with_headers(
+        "INBOX",
+        31,
+        "friend@example.test",
+        "owner@example.test",
+        "qp",
+        "qp-1@example.test",
+        "Hello=20world=21\r\nSecond=3Dline=\r\ncontinued\r\n",
+        &[
+            ("Content-Type", "text/plain; charset=utf-8"),
+            ("Content-Transfer-Encoding", "quoted-printable"),
+        ],
+        "",
+    );
+    let (message, metadata) = channel.parse_inbound("acct_a1", &raw, 1).unwrap();
+    assert_eq!(
+        message.body.as_bytes(),
+        b"Hello world!\r\nSecond=linecontinued"
+    );
+    assert_eq!(message.envelope.kind, MessageKind::Text);
+    assert!(!metadata.has_attachments);
+}
+
+#[test]
+fn inbound_decodes_folded_base64_text() {
+    let (channel, _) = mock_channel(single_account_config());
+    let encoded = BASE64.encode(b"base64 body\nwith two lines");
+    let folded = format!("{}\r\n {}", &encoded[..8], &encoded[8..]);
+    let raw = raw_mime_with_headers(
+        "INBOX",
+        32,
+        "friend@example.test",
+        "owner@example.test",
+        "base64",
+        "base64-1@example.test",
+        &folded,
+        &[
+            ("Content-Type", "text/plain; charset=utf-8"),
+            ("Content-Transfer-Encoding", "base64"),
+        ],
+        "",
+    );
+    let (message, _) = channel.parse_inbound("acct_a1", &raw, 1).unwrap();
+    assert_eq!(message.body.as_bytes(), b"base64 body\nwith two lines");
+}
+
+#[test]
+fn inbound_parses_multipart_text_and_attachment_metadata() {
+    let (channel, _) = mock_channel(single_account_config());
+    let encoded = BASE64.encode(b"multipart body");
+    let body = format!(
+        "--emo-boundary\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\n{encoded}\r\n--emo-boundary\r\nContent-Type: application/octet-stream\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment; filename=\"report.bin\"\r\n\r\nAAEC\r\n--emo-boundary--\r\n"
+    );
+    let raw = raw_mime_with_headers(
+        "INBOX",
+        33,
+        "friend@example.test",
+        "owner@example.test",
+        "multipart",
+        "multipart-1@example.test",
+        &body,
+        &[("Content-Type", "multipart/mixed; boundary=\"emo-boundary\"")],
+        "",
+    );
+    let (message, metadata) = channel.parse_inbound("acct_a1", &raw, 1).unwrap();
+    assert_eq!(message.body.as_bytes(), b"multipart body");
+    assert_eq!(message.envelope.kind, MessageKind::File);
+    assert!(metadata.has_attachments);
+    assert_eq!(metadata.attachment_names, vec!["report.bin"]);
+    assert_eq!(message.attachments.len(), 1);
+    assert_eq!(
+        message.attachments[0].file_name.as_deref(),
+        Some("report.bin")
+    );
+    assert!(
+        !message
+            .body
+            .as_bytes()
+            .windows(4)
+            .any(|window| window == b"AAEC")
+    );
+}
+
+#[test]
+fn inbound_multipart_alternative_prefers_plain_text() {
+    let (channel, _) = mock_channel(single_account_config());
+    let body = "--alternative\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\nplain=20text\r\n--alternative\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<p>html text</p>\r\n--alternative--\r\n";
+    let raw = raw_mime_with_headers(
+        "INBOX",
+        34,
+        "friend@example.test",
+        "owner@example.test",
+        "alternative",
+        "alternative-1@example.test",
+        body,
+        &[(
+            "Content-Type",
+            "multipart/alternative; boundary=alternative",
+        )],
+        "",
+    );
+    let (message, metadata) = channel.parse_inbound("acct_a1", &raw, 1).unwrap();
+    assert_eq!(message.body.as_bytes(), b"plain text");
+    assert!(!metadata.has_attachments);
+}
+
+#[test]
+fn inbound_rejects_invalid_transfer_encoding_and_multipart() {
+    let (channel, _) = mock_channel(single_account_config());
+    let invalid_base64 = raw_mime_with_headers(
+        "INBOX",
+        35,
+        "friend@example.test",
+        "owner@example.test",
+        "bad base64",
+        "bad-base64@example.test",
+        "%%%not-base64%%%",
+        &[("Content-Transfer-Encoding", "base64")],
+        "",
+    );
+    assert!(
+        channel
+            .parse_inbound("acct_a1", &invalid_base64, 1)
+            .is_err()
+    );
+    let invalid_multipart = raw_mime_with_headers(
+        "INBOX",
+        36,
+        "friend@example.test",
+        "owner@example.test",
+        "bad multipart",
+        "bad-multipart@example.test",
+        "--missing-close\r\nContent-Type: text/plain\r\n\r\nbody\r\n",
+        &[("Content-Type", "multipart/mixed; boundary=missing-close")],
+        "",
+    );
+    assert!(
+        channel
+            .parse_inbound("acct_a1", &invalid_multipart, 1)
+            .is_err()
+    );
+}
+
+#[test]
 fn dedupe_and_uidvalidity_keys() {
     let (channel, _) = mock_channel(single_account_config());
     let raw = raw_mime(
@@ -968,6 +1114,61 @@ async fn reply_without_reply_to_uses_non_self_from_and_not_reply_all() {
     assert!(!wire.contains("team@example.test"));
     assert!(!wire.contains("other@example.test"));
     assert!(!wire.contains("lunch-9@example.test>\r\nTo:"));
+}
+
+#[tokio::test]
+async fn reply_to_old_message_keeps_its_original_thread_target() {
+    let (channel, smtp) = mock_channel(single_account_config());
+    let old = raw_mime(
+        "INBOX",
+        41,
+        "old-sender@example.test",
+        "owner@example.test",
+        "old",
+        "old-message@example.test",
+        "old body",
+    );
+    let (old_message, old_metadata) = channel.parse_inbound("acct_a1", &old, 12).unwrap();
+    let newest = raw_mime_with_headers(
+        "INBOX",
+        42,
+        "new-sender@example.test",
+        "owner@example.test",
+        "new",
+        "new-message@example.test",
+        "new body",
+        &[("References", "<old-message@example.test>")],
+        "",
+    );
+    let (new_message, new_metadata) = channel.parse_inbound("acct_a1", &newest, 12).unwrap();
+    assert_eq!(old_metadata.thread_id, new_metadata.thread_id);
+    assert_ne!(
+        old_message.envelope.message_id,
+        new_message.envelope.message_id
+    );
+
+    let mut email = request(Some("owner@example.test"), &[]);
+    email.thread = Some(old_message.envelope.message_id);
+    let body = SecretBytes::from_text("reply to old");
+    let prepared = channel
+        .prepare_email(&request_json(&email), &body, None)
+        .await
+        .unwrap();
+    channel
+        .send_email_prepared(
+            &prepared.conversation_id,
+            &prepared.confirmation,
+            &body,
+            None,
+        )
+        .await
+        .unwrap();
+
+    let wire = wire_text(&smtp.lock().unwrap());
+    assert!(wire.contains("To: old-sender@example.test\r\n"));
+    assert!(wire.contains("In-Reply-To: <old-message@example.test>\r\n"));
+    assert!(!wire.contains("new-sender@example.test"));
+    assert!(!wire.contains("In-Reply-To: <new-message@example.test>"));
 }
 
 #[tokio::test]

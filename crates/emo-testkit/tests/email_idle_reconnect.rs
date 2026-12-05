@@ -36,6 +36,7 @@ fn config() -> EmailConfig {
             default_identity: false,
             external_recipients: BTreeSet::new(),
         }],
+        poll_interval: Duration::from_millis(250),
         ..EmailConfig::default()
     }
 }

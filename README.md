@@ -193,6 +193,7 @@ emo send --channel qq --to 'user:<user_openid>' --text '你好'
 emo send --channel qq --to 'group:<group_openid>' --text '你好'
 emo send --channel wecom --to 'user:<userid>' --text '你好'
 emo send --channel wecom --to 'group:<chatid>' --text '你好'
+emo send --channel email --to email:prepare --text '你好' --email-json '{"from":"me@example.com","to":["friend@example.com"],"subject":"主题"}'
 emo recv --conversation '<chat_id>'
 emo recv --conversation '<chat_id>' --wait --timeout 30
 emo recv --conversation '<chat_id>' --json

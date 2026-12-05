@@ -324,6 +324,61 @@ impl ImapConnector for FailFirstConnector {
     }
 }
 
+struct IntervalConnector {
+    attempts: Arc<Mutex<Vec<Instant>>>,
+    mail: Arc<Mutex<mock::MockImapState>>,
+}
+
+#[async_trait]
+impl ImapConnector for IntervalConnector {
+    async fn connect(&self, _endpoint: &Endpoint) -> EmoResult<Box<dyn ImapSession>> {
+        self.attempts.lock().unwrap().push(Instant::now());
+        Ok(Box::new(mock::MockImapSession::new(Arc::clone(&self.mail))))
+    }
+}
+
+#[tokio::test]
+async fn poller_uses_configured_success_interval() {
+    let attempts = Arc::new(Mutex::new(Vec::new()));
+    let connector = IntervalConnector {
+        attempts: Arc::clone(&attempts),
+        mail: Arc::new(Mutex::new(mock::MockImapState {
+            folders: std::collections::BTreeMap::from([("INBOX".into(), Vec::new())]),
+            uidvalidity: 1,
+            idle_supported: false,
+            ..mock::MockImapState::default()
+        })),
+    };
+    let channel = emo_channel_email::EmailChannel::with_transports(
+        EmailConfig {
+            accounts: vec![account("interval", false)],
+            poll_interval: Duration::from_millis(250),
+            ..EmailConfig::default()
+        },
+        Arc::new(connector),
+        Arc::new(mock::MockSmtpConnector::default()),
+        Duration::from_millis(1),
+    )
+    .unwrap();
+    channel.connect().await.unwrap();
+    tokio::time::timeout(Duration::from_secs(4), async {
+        while attempts.lock().unwrap().len() < 3 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("poller did not perform three polls");
+    let elapsed = {
+        let attempts = attempts.lock().unwrap();
+        attempts[2].duration_since(attempts[0])
+    };
+    assert!(
+        elapsed >= Duration::from_millis(500),
+        "successful polls must wait for EMO_EMAIL_POLL_MS rather than the retry backoff"
+    );
+    channel.shutdown().await;
+}
+
 #[tokio::test]
 async fn poller_reconnects_after_transport_failure() {
     let connector = FailFirstConnector {
