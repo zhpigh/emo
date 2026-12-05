@@ -51,22 +51,21 @@ audit-guard:
 worker-recovery:
     ./scripts/dev/test-worker-recovery.sh
 
-
-# Offline benchmark (CI: recorded; SLO violations are reported but not blocking).
+# Offline benchmark (local/operator-run; not currently enforced by CI).
 bench:
     cargo run -p emo-bench -- --mode offline --samples 1000 --out docs/performance/benchmark.json
 
-# Guard-threshold comparison against perf-guard.json (CI: blocking).
+# Offline guard-threshold comparison against perf-guard.json (local/operator-run; not currently enforced by CI).
 bench-guard:
     cargo run -p emo-bench -- --mode offline --samples 1000 --guard docs/performance/perf-guard.json
 
-# Online mode: fixture-only skeleton; no real accounts/networks; real sends rejected.
+# Fixture-only online skeleton smoke path (status scenario); no live send/e2e support.
 bench-online:
-    cargo run -p emo-bench -- --mode online --samples 200 --out docs/performance/benchmark-online.json
+    cargo run -p emo-bench -- --mode online --scenario status --samples 200 --out docs/performance/benchmark-online.json
 
-# End-to-end mode: fixture-only skeleton; no real Harness/accounts/networks; real sends rejected.
+# Fixture-only e2e skeleton smoke path (status scenario); no live send/e2e support.
 bench-e2e:
-    cargo run -p emo-bench -- --mode e2e --samples 20 --out docs/performance/benchmark-e2e.json
+    cargo run -p emo-bench -- --mode e2e --scenario status --samples 20 --out docs/performance/benchmark-e2e.json
 
 # Performance PR completion gate.
 perf: check bench-guard

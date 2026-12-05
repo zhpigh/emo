@@ -152,7 +152,7 @@ async fn run() -> anyhow::Result<()> {
     }
     if args.mode != BenchMode::Offline {
         println!(
-            "note: {} mode is observation-only in this slice; it uses the credential-free fixture and does not touch real accounts or networks",
+            "note: {} mode is a fixture-only skeleton; it uses the credential-free fixture, does not touch real accounts or networks, and does not support live send/e2e observation",
             match args.mode {
                 BenchMode::Online => "online",
                 BenchMode::E2e => "e2e",
@@ -322,8 +322,7 @@ async fn run() -> anyhow::Result<()> {
     output.emit();
 
     // Explicit guard and baseline/candidate modes are gates by default. The
-    // compatibility flag only makes an otherwise observation-only SLO run
-    // blocking.
+    // compatibility flag only makes an otherwise non-blocking SLO run blocking.
     if (guard_requested || comparison_requested || args.fail_on_regression)
         && (!result.violations.is_empty() || !result.regressions.is_empty())
     {

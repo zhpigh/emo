@@ -4,9 +4,10 @@
 //! JSON-RPC into `emo-mcp::serve` over an in-memory duplex stream. Timing
 //! starts before request construction/encoding and ends after response decoding,
 //! JSON parsing, and tool-result extraction, so it includes the complete MCP
-//! request/response path but excludes model reasoning. Online and e2e modes are skeleton-only in
-//! this slice: they use the same credential-free fixture and are marked as
-//! observation-only; they never touch real accounts or networks.
+//! request/response path but excludes model reasoning. Online and e2e modes are
+//! fixture-only skeletons in this slice: they use the same credential-free
+//! fixture, never touch real accounts or networks, and do not support live
+//! send/e2e observation.
 
 use std::io;
 use std::sync::Arc;
@@ -261,7 +262,7 @@ pub async fn measure(
             "send_message" => {
                 if mode != BenchMode::Offline {
                     anyhow::bail!(
-                        "real send is observation-only in this slice; use --mode offline"
+                        "send_message is unsupported in online/e2e fixture-only skeleton modes; use --scenario status or --mode offline"
                     );
                 }
                 json!({

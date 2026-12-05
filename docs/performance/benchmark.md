@@ -33,9 +33,9 @@ no-body-in-artifacts gate on every run.
 
 | Mode | What it does | Where it runs |
 | --- | --- | --- |
-| offline | fixture daemon, credential-free | CI, every PR |
-| online | skeleton-only; same credential-free fixture as offline, no real accounts or networks, real sends rejected | manual compatibility path |
-| e2e | skeleton-only; same credential-free fixture as offline, no real Harness, accounts or networks, real sends rejected | manual compatibility path |
+| offline | fixture daemon, credential-free | local/operator-run; not currently enforced by CI |
+| online | fixture-only skeleton; same credential-free fixture as offline, no real accounts or networks, real sends unsupported | manual/local; `just` recipe uses `status` scenario |
+| e2e | fixture-only skeleton; same credential-free fixture as offline, no real Harness, accounts or networks, real sends unsupported | manual/local; `just` recipe uses `status` scenario |
 
 ## Entry points
 
@@ -59,8 +59,9 @@ remains as a compatibility flag for SLO-only runs.
   sizes only. The canary scanner fails the run otherwise.
 - Each run owns a unique temporary `EMO_HOME`; the user's daemon and accounts
   are untouched, and the home is deleted after the run.
-- Offline send benchmarks are dry-run only, against a fake channel. `online` and
-  `e2e` reject `send_message`; live send/e2e observation is unverified and
-  unsupported, not recorded without thresholds.
+- `just bench-online` and `just bench-e2e` select `--scenario status`; direct
+  `five-tools` runs in those modes fail closed at `send_message`. Offline send
+  benchmarks are dry-run only, against a fake channel. Live send/e2e observation
+  is unverified and unsupported, not recorded without thresholds.
 - Thresholds follow the ratchet rule in
   [ADR 0007](../adr/0007-perf-slo-and-canary.md): tighten or hold only.
