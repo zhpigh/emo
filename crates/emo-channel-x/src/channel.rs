@@ -1210,10 +1210,12 @@ mod tests {
         seen_newest.data = vec![event("101", "newer"), event("100", "boundary")];
         let mut overflow = page(Some("OVERFLOW"));
         overflow.data = vec![event("100", "boundary"), event("99", "overflow")];
+        let mut drained = page(None);
+        drained.data = vec![event("100", "boundary")];
         let transport = PollingTransport::new(vec![
-            Ok((seen_newest, RateLimitSnapshot::default())),
-            Ok((page(None), RateLimitSnapshot::default())),
             Ok((seen_newest.clone(), RateLimitSnapshot::default())),
+            Ok((drained, RateLimitSnapshot::default())),
+            Ok((seen_newest, RateLimitSnapshot::default())),
             Ok((overflow, RateLimitSnapshot::default())),
         ]);
         let (task, stop, receiver) = polling_task(
