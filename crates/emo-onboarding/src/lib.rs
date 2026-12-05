@@ -50,6 +50,8 @@ pub enum FieldValidation {
     VersionPrefix,
     PollMillis,
     Boolean,
+    GoogleChatSpaces,
+    GoogleChatPollMillis,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -325,6 +327,27 @@ const TELEGRAM_FIELDS: &[ConfigField] = &[ConfigField {
     validation: None,
 }];
 
+const GOOGLECHAT_FIELDS: &[ConfigField] = &[
+    ConfigField {
+        name: "EMO_GOOGLE_CHAT_SERVICE_ACCOUNT_FILE",
+        required: true,
+        secret: false,
+        validation: Some(FieldValidation::NonEmpty),
+    },
+    ConfigField {
+        name: "EMO_GOOGLE_CHAT_SPACES",
+        required: false,
+        secret: false,
+        validation: Some(FieldValidation::GoogleChatSpaces),
+    },
+    ConfigField {
+        name: "EMO_GOOGLE_CHAT_POLL_INTERVAL_MS",
+        required: false,
+        secret: false,
+        validation: Some(FieldValidation::GoogleChatPollMillis),
+    },
+];
+
 const SLACK_FIELDS: &[ConfigField] = &[
     ConfigField {
         name: "EMO_SLACK_APP_TOKEN",
@@ -397,6 +420,21 @@ const TELEGRAM_ENDPOINTS: &[EndpointProfile] = &[EndpointProfile {
     override_var: None,
     policy: None,
 }];
+
+const GOOGLECHAT_ENDPOINTS: &[EndpointProfile] = &[
+    EndpointProfile {
+        id: "google-chat-rest",
+        official_endpoint: "https://chat.googleapis.com",
+        override_var: None,
+        policy: None,
+    },
+    EndpointProfile {
+        id: "google-oauth",
+        official_endpoint: "https://oauth2.googleapis.com/token",
+        override_var: None,
+        policy: None,
+    },
+];
 
 const SLACK_ENDPOINTS: &[EndpointProfile] = &[EndpointProfile {
     id: "slack",
@@ -569,6 +607,29 @@ pub const CHANNELS: &[ChannelDescriptor] = &[
         default_mode: "receive_only",
         target_format: "chat:<numeric_chat_id>[:topic:<topic_id>]",
         docs_path: "docs/subsystems/emo-channel-telegram.md",
+        reasons: REASON_METADATA,
+    },
+    ChannelDescriptor {
+        id: "googlechat",
+        display_name: "Google Chat",
+        official_api: true,
+        capabilities: Capabilities {
+            receive: true,
+            send_text: true,
+            send_file: false,
+            download: false,
+        },
+        fields: GOOGLECHAT_FIELDS,
+        credential_pairs: &[],
+        endpoints: GOOGLECHAT_ENDPOINTS,
+        authorizations: &[
+            "Google Workspace Chat app configured for service-account authentication",
+            "chat.bot and chat.app.messages.readonly scopes",
+            "Space resource names explicitly configured",
+        ],
+        default_mode: "receive_only",
+        target_format: "spaces/{space_id}",
+        docs_path: "docs/subsystems/emo-channel-googlechat.md",
         reasons: REASON_METADATA,
     },
     ChannelDescriptor {
@@ -770,6 +831,21 @@ fn validate_field(
         // The connector clamps any parsed integer into its supported range.
         FieldValidation::PollMillis => emo_core::config::parse_wechat_poll_ms(value).is_some(),
         FieldValidation::Boolean => emo_core::config::parse_config_bool(value).is_some(),
+        FieldValidation::GoogleChatSpaces => {
+            value.trim().is_empty()
+                || (value.split(',').count() <= 64
+                    && value.split(',').all(|space| {
+                        let space = space.trim().strip_prefix("spaces/").unwrap_or(space.trim());
+                        !space.is_empty()
+                            && space.len() <= 128
+                            && space.bytes().all(|byte| {
+                                byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-')
+                            })
+                    }))
+        }
+        FieldValidation::GoogleChatPollMillis => value
+            .parse::<u64>()
+            .is_ok_and(|millis| (1_000..=60_000).contains(&millis)),
     };
     if !valid {
         issues.push(DiagnosticReason::new(
@@ -805,10 +881,9 @@ fn diagnose_channel(
                 .and_then(emo_core::config::parse_config_bool)
                 == Some(true)
     } else {
-        descriptor
-            .fields
-            .iter()
-            .any(|field| field.required && environment.present(field.name))
+        descriptor.fields.iter().any(|field| {
+            environment.present(field.name) && (field.required || descriptor.id == "googlechat")
+        })
     };
     let credential_refs = descriptor
         .fields
@@ -1196,7 +1271,15 @@ mod tests {
         assert_eq!(
             channel_ids(),
             [
-                "feishu", "dingtalk", "qq", "discord", "wecom", "wechat", "telegram", "slack"
+                "feishu",
+                "dingtalk",
+                "qq",
+                "discord",
+                "wecom",
+                "wechat",
+                "telegram",
+                "googlechat",
+                "slack"
             ]
         );
         assert!(channel("email").is_none());
@@ -1211,6 +1294,35 @@ mod tests {
                     .any(|item| item.code == "authorization_not_checked")
             );
         }
+    }
+
+    #[test]
+    fn googlechat_offline_validates_settings_without_opening_key_file() {
+        let descriptor = channel("googlechat").unwrap();
+        let partial = FakeEnvironment::new(&[("EMO_GOOGLE_CHAT_SPACES", "spaces/AAA")]);
+        let report = diagnose_channel(descriptor, &partial);
+        assert_eq!(report.configured, ConfiguredState::Invalid);
+        assert_eq!(
+            report.reasons[0].fields,
+            ["EMO_GOOGLE_CHAT_SERVICE_ACCOUNT_FILE"]
+        );
+
+        let keyed = FakeEnvironment::new(&[
+            (
+                "EMO_GOOGLE_CHAT_SERVICE_ACCOUNT_FILE",
+                "/nonexistent/private-key-canary.json",
+            ),
+            ("EMO_GOOGLE_CHAT_SPACES", "spaces/AAA"),
+            ("EMO_GOOGLE_CHAT_POLL_INTERVAL_MS", "5000"),
+        ]);
+        let report = diagnose_channel(descriptor, &keyed);
+        assert_eq!(report.configured, ConfiguredState::Configured);
+        assert_eq!(report.authorized, "not_checked");
+        assert!(
+            !serde_json::to_string(&report)
+                .unwrap()
+                .contains("private-key-canary")
+        );
     }
 
     #[test]
@@ -1375,8 +1487,8 @@ mod tests {
             ]
         );
         assert_eq!(value["schema_version"], 2);
-        assert_eq!(value["summary"]["implemented"], 8);
-        assert_eq!(value["summary"]["registry_total"], 8);
+        assert_eq!(value["summary"]["implemented"], 9);
+        assert_eq!(value["summary"]["registry_total"], 9);
         assert_eq!(value["mode"], "offline");
         assert_eq!(value["status"], "warn");
         assert_eq!(value["exit_code"], 2);
@@ -1663,7 +1775,7 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(ids, ["feishu", "slack", "email"]);
         assert_eq!(report.summary.implemented, 2);
-        assert_eq!(report.summary.registry_total, 8);
+        assert_eq!(report.summary.registry_total, 9);
         assert_eq!(
             report.summary.implemented,
             report

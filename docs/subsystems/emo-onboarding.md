@@ -98,12 +98,12 @@ remediation ids are stable; schema changes require incrementing
   "status": "warn",
   "exit_code": 2,
   "summary": {
-    "implemented": 8,
-    "registry_total": 8,
+    "implemented": 9,
+    "registry_total": 9,
     "enabled": 0,
     "configured": 0,
     "invalid": 0,
-    "not_configured": 8
+    "not_configured": 9
   },
   "checks": [
     {
@@ -151,7 +151,7 @@ remediation ids are stable; schema changes require incrementing
 ```
 
 The example is abbreviated to one channel; the real all-channel report contains
-all eight in registry order. Check evidence contains fixed labels and counts,
+all nine in registry order. Check evidence contains fixed labels and counts,
 not credential values, configuration values, row data, or schema column names.
 Unknown channels have `implemented: false`, `configured: "invalid"`, and an
 `unknown_channel` reason.
