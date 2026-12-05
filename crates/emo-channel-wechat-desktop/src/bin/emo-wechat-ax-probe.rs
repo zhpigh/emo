@@ -32,6 +32,11 @@ fn main() -> ExitCode {
             }
         }
     }
+    if !emo_channel_wechat_desktop::readiness::valid_supported_version_prefix(&version_prefix) {
+        eprintln!("--version-prefix must be a non-empty, non-wildcard tested prefix");
+        return ExitCode::FAILURE;
+    }
+    version_prefix = version_prefix.trim().to_owned();
 
     #[cfg(target_os = "macos")]
     {

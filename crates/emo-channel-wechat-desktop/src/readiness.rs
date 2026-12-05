@@ -127,10 +127,19 @@ pub struct AxReadinessInput<'a> {
     pub send_controls: usize,
 }
 
+/// Validate a probe-supplied version prefix before any platform observation.
+pub fn valid_supported_version_prefix(prefix: &str) -> bool {
+    !prefix.trim().is_empty() && prefix.trim() != "*"
+}
+
 pub fn evaluate(input: AxReadinessInput<'_>) -> AxReadiness {
-    let version_supported = input
-        .app_version
-        .map(|version| version.starts_with(input.supported_version_prefix));
+    let version_supported = if valid_supported_version_prefix(input.supported_version_prefix) {
+        input
+            .app_version
+            .map(|version| version.starts_with(input.supported_version_prefix.trim()))
+    } else {
+        None
+    };
     let gates = vec![
         gate("session_unlocked", !input.locked),
         gate("accessibility_trusted", input.trusted),
@@ -231,6 +240,40 @@ mod tests {
         .unwrap();
         let expected = blocked.expected_send_structure_ready;
         assert_eq!(evaluate_fixture(blocked).send_structure_ready, expected);
+    }
+
+    #[test]
+    fn blank_or_wildcard_version_prefix_is_rejected_and_fails_closed() {
+        assert!(!valid_supported_version_prefix(""));
+        assert!(!valid_supported_version_prefix("   \t"));
+        assert!(!valid_supported_version_prefix("*"));
+        assert!(valid_supported_version_prefix("4.2.1"));
+
+        let input = AxReadinessInput {
+            state_ready: true,
+            locked: false,
+            trusted: true,
+            app_running: true,
+            app_version: Some("4.2.1.0"),
+            supported_version_prefix: "   ",
+            node_count: 10,
+            conversation_count: 2,
+            identity_count: 2,
+            selected_count: 1,
+            draft_len: 0,
+            send_controls: 1,
+        };
+        let readiness = evaluate(input);
+        assert!(!readiness.send_structure_ready);
+        assert_eq!(
+            readiness
+                .gates
+                .iter()
+                .find(|gate| gate.name == "client_version_supported")
+                .unwrap()
+                .status,
+            GateStatus::Unverified
+        );
     }
 
     #[test]
