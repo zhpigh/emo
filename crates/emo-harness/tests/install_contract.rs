@@ -312,6 +312,9 @@ fn ambiguous_or_jsonc_only_installation_evidence_is_not_detected() {
         fs::write(&exe, b"").unwrap();
         fs::set_permissions(exe, fs::Permissions::from_mode(0o700)).unwrap();
         assert!(adapter.detect(&ctx).is_empty(), "{id}");
+    }
+    for id in ["github-copilot-cli", "kilocode", "openclaw", "hermes-agent"] {
+        let adapter = ADAPTERS.iter().find(|a| a.id == id).unwrap();
         let default_path = adapter.config_path(&ctx);
         fs::create_dir_all(default_path.parent().unwrap()).unwrap();
         assert!(adapter.detect(&ctx).is_empty(), "{id} directory-only");
