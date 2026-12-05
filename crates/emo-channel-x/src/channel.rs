@@ -1139,10 +1139,12 @@ mod tests {
         let path = temp.path().join("x-poll-cursor.json");
         let mut overflow = page(Some("OVERFLOW"));
         overflow.data = vec![event("102", "two"), event("101", "one")];
+        let mut initial = page(Some("OLDER-1"));
+        initial.data = vec![self_event("100")];
         let mut drained = page(None);
         drained.data = vec![self_event("100")];
         let transport = PollingTransport::new(vec![
-            Ok((page(Some("OLDER-1")), RateLimitSnapshot::default())),
+            Ok((initial, RateLimitSnapshot::default())),
             Ok((page(Some("OLDER-2")), RateLimitSnapshot::default())),
             Ok((page(Some("IGNORED")), RateLimitSnapshot::default())),
             Ok((drained, RateLimitSnapshot::default())),
