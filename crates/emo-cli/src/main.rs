@@ -27,6 +27,11 @@ enum Command {
         #[arg(long)]
         dry_run: bool,
     },
+    /// List fixture-verified local stdio adapters, or check one adapter id.
+    Harness {
+        #[command(subcommand)]
+        action: HarnessAction,
+    },
     /// Send a text message or local file.
     Send(SendArgs),
     /// Read messages from the daemon's in-memory ring.
@@ -89,6 +94,12 @@ struct IsolationArgs {
     /// Gate even without a guard or baseline.
     #[arg(long)]
     fail_on_violation: bool,
+}
+
+#[derive(Debug, Subcommand)]
+enum HarnessAction {
+    List,
+    Show { id: String },
 }
 
 #[derive(Debug, Args)]
@@ -165,9 +176,9 @@ async fn run() -> anyhow::Result<()> {
 
             // The daemon owns the exclusive home lock and initializes the
             // task-fact store before Harness config may be written.
-            let client = ensure_running(&paths).await.map_err(|error| {
+            let client = ensure_running(&paths).await.map_err(|_| {
                 anyhow::anyhow!(
-                    "daemon startup failed: {error:#}. Build the workspace and ensure \
+                    "daemon startup failed. Build the workspace and ensure \
                      emo-daemon is on PATH or set EMO_DAEMON_BIN. No Harness config was written."
                 )
             })?;
@@ -175,14 +186,38 @@ async fn run() -> anyhow::Result<()> {
                 .await
                 .map_err(|error| {
                     anyhow::anyhow!(
-                        "MCP verification failed: {error:#}. The emo-mcp binary did not answer \
-                         initialize. No Harness config was written."
+                        "MCP verification failed: {error:#}. The emo-mcp binary failed the \
+                         initialize/tools-list contract. No Harness config was written."
                     )
                 })?;
             setup::apply(&mut report)?;
             setup::print_report(&report);
-            println!("daemon ready at {}", paths.socket().display());
+            println!("daemon ready (local Unix socket)");
             print_channel_summary(&client).await?;
+            Ok(())
+        }
+        Command::Harness { action } => {
+            let adapters = emo_harness::ADAPTERS;
+            match action {
+                HarnessAction::List => {
+                    for a in adapters {
+                        println!("{}: {} (local stdio, user scope)", a.id, a.label);
+                    }
+                    println!("All other adapters: unsupported by setup.");
+                }
+                HarnessAction::Show { id } => {
+                    let a = adapters.iter().find(|a| a.id == id).ok_or_else(|| {
+                        anyhow::anyhow!("unsupported Harness adapter; see `emo harness list`")
+                    })?;
+                    println!(
+                        "{}: local stdio, user scope\ndefault: ~/{}\nofficial docs: {}",
+                        a.label, a.file, a.docs_url
+                    );
+                    if let Some(name) = a.location_override {
+                        println!("location override: {name}");
+                    }
+                }
+            }
             Ok(())
         }
         Command::Send(args) => {

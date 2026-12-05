@@ -75,7 +75,7 @@ Prerequisite checks:
   after the daemon has initialized the task-fact store.
 
 The binary also starts the resident daemon, waits for the store, and requires
-that `emo-mcp` answers an MCP `initialize` request before applying config. A
+that `emo-mcp` answers MCP `initialize` and `tools/list` requests before applying config. A
 daemon or MCP failure exits nonzero and writes no Harness config.
 
 Automated Harness integrations, all written atomically (`0600` for config,
@@ -93,11 +93,7 @@ canonicalized so the real target is updated and the link survives:
   atomic write path.
 - Every setup also writes `$EMO_HOME/GUIDE.md`.
 
-Detection uses config locations (including explicit `CLAUDE_CONFIG_DIR` and
-`CODEX_HOME`) and `claude`/`codex` binaries on `PATH`. Only these two surfaces
-are automated; an unknown Harness gets no guessed configuration, only a
-manual, Harness-specific generic MCP stdio recipe (`mcpServers.emo` with
-`command`, empty `args`, and `env.EMO_HOME`) and the CLI fallback commands.
+The [Harness registry](emo-harness.md) also installs user-scope MCP entries for Gemini CLI, Qwen Code, current Kimi Code CLI, Cline CLI, and the JSON-based OpenHands CLI, without skills. See [detection rules and fallback](../install.md). Unknown tools are unsupported; no config is guessed.
 
 After writing, setup prints the configured channel ids. It also prints manual
 steps for restarting each Harness, setting channel environment variables, and
