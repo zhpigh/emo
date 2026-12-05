@@ -458,6 +458,8 @@ mod tests {
         // The old id was present before the window filled and has now been
         // evicted, so only the durable high-water mark suppresses its replay.
         assert!(!seen.contains("100"));
+        restarted.save(&path).unwrap();
+        let mut restarted = PollCursor::load(&path, "42").unwrap();
         assert_eq!(restarted.next_poll(), PollKind::Newest);
         for _ in 0..4 {
             restarted
