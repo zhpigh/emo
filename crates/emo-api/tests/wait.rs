@@ -59,6 +59,37 @@ async fn wait_for_waiters(paths: &EmoPaths, expected: usize) {
     panic!("waiter count never reached {expected}");
 }
 
+async fn wait_for_message(paths: &EmoPaths, message_id: &str) {
+    for _ in 0..1_000 {
+        let messages = app(paths).read(&ReadRequest::default()).await.unwrap();
+        if messages
+            .iter()
+            .any(|message| message.envelope.message_id == message_id)
+        {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("message {message_id} was not accepted");
+}
+
+async fn wait_for_ring_messages(paths: &EmoPaths, expected: usize) {
+    for _ in 0..1_000 {
+        let response = IpcClient::new(paths)
+            .request(Command::Status)
+            .await
+            .unwrap();
+        let ResponseBody::Status { ring, .. } = response else {
+            panic!("expected status response");
+        };
+        if ring.messages >= expected {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("ring never reached {expected} messages");
+}
+
 #[tokio::test]
 async fn wait_returns_an_immediate_match_without_polling() {
     let (_temp, paths, _channel, injector, handle) = fixture().await;
@@ -308,6 +339,7 @@ async fn waiters_are_bounded() {
 async fn subscribe_is_bounded_and_reports_an_overflow_cursor() {
     let (_temp, paths, _channel, injector, handle) = fixture().await;
     injector.inject_text("conv", "seed", "seed").unwrap();
+    wait_for_message(&paths, "seed").await;
 
     let token = tokio::fs::read_to_string(paths.token()).await.unwrap();
     let stream = UnixStream::connect(paths.socket()).await.unwrap();
@@ -363,6 +395,10 @@ async fn subscribe_is_bounded_and_reports_an_overflow_cursor() {
             .inject_text("conv", &format!("flood-{index}"), "x")
             .unwrap();
     }
+    // Keep the subscription socket unread until the flood has been accepted.
+    // Otherwise a fast reader can drain the bounded queues as quickly as the
+    // publisher fills them, making overflow depend on socket buffering.
+    wait_for_ring_messages(&paths, 512).await;
     let overflow = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             let line = lines.next_line().await.unwrap().unwrap();

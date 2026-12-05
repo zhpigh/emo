@@ -49,6 +49,8 @@ enum Command {
         #[arg(long)]
         wait_id: String,
     },
+    /// Report webhook connection readiness and effective capabilities as JSON.
+    Connections(ConnectionArgs),
     /// Report desktop connector state without reading any message content.
     DesktopStatus {
         #[arg(long, default_value = "wechat")]
@@ -162,6 +164,12 @@ struct SendArgs {
 }
 
 #[derive(Debug, Args)]
+struct ConnectionArgs {
+    #[arg(long)]
+    connection: Option<String>,
+}
+
+#[derive(Debug, Args)]
 struct RecvArgs {
     #[arg(long)]
     conversation: Option<String>,
@@ -261,6 +269,7 @@ fn operation_for(command: &Command) -> Operation {
         Command::Recv(args) if args.wait => Operation::MessagesWait,
         Command::Recv(_) => Operation::MessagesRead,
         Command::CancelWait { .. } => Operation::MessagesCancel,
+        Command::Connections(_) => Operation::Unknown,
         Command::Doctor { .. } => Operation::Doctor,
         Command::Audit(_) | Command::Email { .. } => Operation::Unknown,
         Command::DesktopStatus { .. } => Operation::DesktopStatus,
@@ -423,6 +432,32 @@ async fn run(cli: Cli, operation: Operation, request_id: &str) -> Result<ExitCod
             } else {
                 println!("wait {wait_id} is not active");
             }
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Connections(args) => {
+            let client = ensure_running(&paths).await?;
+            let response = match args.connection {
+                Some(connection_id) => {
+                    client
+                        .request(DaemonCommand::ConnectionStatus { connection_id })
+                        .await?
+                }
+                None => client.request(DaemonCommand::ListConnections).await?,
+            };
+            let value = match response {
+                ResponseBody::Connections { connections } => serde_json::json!({
+                    "connections": connections
+                }),
+                ResponseBody::Connection { connection } => serde_json::json!({
+                    "connection": connection
+                }),
+                _ => {
+                    return Err(EmoError::Ipc(
+                        "unexpected connection status response".into(),
+                    ));
+                }
+            };
+            println!("{}", serde_json::to_string_pretty(&value)?);
             Ok(ExitCode::SUCCESS)
         }
         Command::DesktopStatus { connector } => {

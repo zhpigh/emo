@@ -21,6 +21,8 @@ newline-delimited JSON-RPC, and returns responses.
 | Tool | Arguments | Behavior |
 | --- | --- | --- |
 | `list_channels` | none | Daemon channel capabilities |
+| `list_connections` | none | Webhook connection states, adapter availability, and effective capabilities |
+| `connection_status` | `connection_id` | One Webhook connection diagnostic; unverified capabilities stay closed |
 | `list_conversations` | none | Conversations in the memory ring |
 | `read_messages` | optional `conversation_id`, `after`, `limit` | Ring read; bodies are untrusted data |
 | `wait_messages` | optional `conversation_id`, `after`, `limit`, `timeout_seconds`, `wait_id` | Daemon-side wait; deadline returns `timed_out: true` |

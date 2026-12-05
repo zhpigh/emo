@@ -14,12 +14,18 @@ connections.
 5. Bind `run/emo.sock` with mode `0600`.
 6. Call each channel's `connect` hook to open its outbound connection, now that
    the lock proves this process owns the home.
-7. Start one pump per configured channel and accept IPC connections.
+7. If Webhook ingress is configured, bind the private `0600` Unix-domain socket
+   `run/webhook.sock` and start its bounded in-memory event pump. No TCP host or
+   port is configurable.
+8. Start one pump per configured channel and accept IPC connections.
 
 The lock guarantees a socket left by an earlier process is stale, so it is
-removed before binding. Shutdown removes the socket and token. If channel
-connection fails, every channel is shut down and the socket/token are removed
-before `start` returns the error.
+removed before binding. Shutdown removes the IPC socket, token, and Webhook
+socket. If the Webhook listener closes unexpectedly, the daemon marks it
+unavailable, stops the Webhook pump, shuts down channel connections, removes
+runtime socket state, and degrades connection diagnostics. If channel connection
+fails, every channel is shut down and the socket/token are removed before
+`start` returns the error.
 
 `emo-daemon run` also reads the send policy from the environment at startup:
 
@@ -51,8 +57,9 @@ Newline-delimited JSON over a Unix domain socket. Every request carries
 `protocol: 1` and the capability token. The token comparison is constant time.
 A wrong token or protocol receives `unauthorized` and the connection closes.
 
-Commands: `ping`, `status`, `stop`, `list_channels`, `list_conversations`,
-`read_messages`, `wait_messages`, `cancel_wait`, `send_message`, `subscribe`.
+Commands: `ping`, `status`, `stop`, `list_channels`, `list_connections`,
+`connection_status`, `list_conversations`, `read_messages`, `wait_messages`,
+`cancel_wait`, `send_message`, `subscribe`.
 
 `wait_messages` checks the ring first, then waits on a message-generation watch
 for a matching event or deadline. Conversation, `after`, and limit filters are
@@ -76,12 +83,21 @@ history replay request. Disconnected subscribers are pruned.
 
 Inbound:
 
-1. Channel pump receives plaintext in `SecretBytes`.
+1. Channel pump receives plaintext in `SecretBytes`, or the private Unix-socket
+   Webhook pump receives a verified, normalized in-memory event.
 2. Validate size against policy.
 3. Persist a task fact (no body).
 4. Push into the memory ring.
 5. Publish to matching subscribers.
 6. Log message id, conversation id, channel, size, and retention only.
+
+Webhook ACK is returned after verification and successful daemon acceptance,
+including task-fact storage, ring retention, and subscriber publication. The
+dedup entry is committed only for that accepted result; rejection, downstream
+failure, or timeout rolls it back for a safe retry. Queue full returns `429`;
+policy rejection returns `403`; and unavailable daemon, listener, profile,
+adapter, verifier, or acceptance path returns `503`. The gateway must not
+translate any failure into platform success.
 
 Outbound:
 
@@ -93,11 +109,13 @@ Outbound:
 
 ## Shutdown
 
-`stop` or SIGTERM triggers the watch channel. The accept loop stops, channel
-`shutdown` hooks run, and connection tasks get a bounded grace period to abort
-their in-flight requests, subscriptions, and writer tasks. Slow clients that do
-not finish are aborted before the lock/socket/token are released. The ring is
-dropped with the process.
+`stop` or SIGTERM triggers the watch channel. The accept loop stops, the
+Webhook listener and pump stop, channel `shutdown` hooks run, and connection
+tasks get a bounded grace period to abort their in-flight requests,
+subscriptions, and writer tasks. Slow clients that do not finish are aborted
+before the lock/socket/token are released. Pending blocking store work finishes
+before runtime files are released. The Webhook queue and ring are dropped with
+the process; neither is spooled to disk.
 
 ## Tests
 
@@ -106,4 +124,6 @@ restart behavior, token rejection, subscription filtering, and token rotation.
 `emo-api/tests/wait.rs` covers server-side wait matching, timeout, cancellation,
 client disconnect, daemon restart, waiter limits, and bounded subscription
 overflow/cursor behavior. `canary.rs` scans the isolated home and log files for
-plaintext.
+plaintext. `crates/emo-testkit/tests/webhook_canary.rs` sends a unique body
+through HTTP over the private Webhook Unix socket, verifies memory-ring delivery,
+restarts the daemon, and scans the isolated home and captured logs for the canary.

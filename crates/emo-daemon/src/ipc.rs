@@ -5,6 +5,7 @@ use emo_core::{
     ChannelInfo, ConversationInfo, DesktopConversation, DesktopConversationView, DesktopFailure,
     DesktopStatus, MessageView, PROTOCOL_VERSION, SentRef,
 };
+use emo_webhook::ConnectionDiagnostic;
 
 pub const MAX_WAITERS: usize = 64;
 pub const MAX_WAIT_TIMEOUT_MS: u64 = 300_000;
@@ -21,6 +22,10 @@ pub enum Command {
     Status,
     Stop,
     ListChannels,
+    ListConnections,
+    ConnectionStatus {
+        connection_id: String,
+    },
     ListConversations,
     ReadMessages {
         conversation_id: Option<String>,
@@ -85,6 +90,12 @@ pub enum ResponseBody {
     Stopping,
     Channels {
         channels: Vec<ChannelInfo>,
+    },
+    Connections {
+        connections: Vec<ConnectionDiagnostic>,
+    },
+    Connection {
+        connection: ConnectionDiagnostic,
     },
     Conversations {
         conversations: Vec<ConversationInfo>,

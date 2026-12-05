@@ -128,6 +128,23 @@ pub fn tool_definitions() -> Vec<Value> {
             "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
         }),
         json!({
+            "name": "list_connections",
+            "description": "List webhook connection diagnostics, including disabled, needs_ingress, needs_permission, ready, and degraded states with effective capabilities. No credentials or message content are returned.",
+            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+        }),
+        json!({
+            "name": "connection_status",
+            "description": "Report one webhook connection's readiness and effective capabilities without claiming unverified platform behavior works.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "connection_id": { "type": "string" }
+                },
+                "required": ["connection_id"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
             "name": "list_conversations",
             "description": "List conversations currently held in the daemon's bounded in-memory ring.",
             "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
@@ -265,6 +282,41 @@ async fn call_tool(client: &IpcClient, params: &Value) -> Result<String, ToolErr
             let app = Application::with_client(client_for(client), Operation::ChannelsList);
             let channels = app.channels().await?;
             json!({ "channels": channels })
+        }
+        "list_connections" => {
+            let response = client
+                .request(emo_daemon::Command::ListConnections)
+                .await
+                .map_err(ToolError::from)?;
+            match response {
+                emo_daemon::ResponseBody::Connections { connections } => {
+                    json!({ "connections": connections })
+                }
+                _ => {
+                    return Err(ToolError::new(
+                        "ipc_error",
+                        "unexpected connections response",
+                    ));
+                }
+            }
+        }
+        "connection_status" => {
+            let connection_id = required_string(&arguments, "connection_id")?;
+            let response = client
+                .request(emo_daemon::Command::ConnectionStatus { connection_id })
+                .await
+                .map_err(ToolError::from)?;
+            match response {
+                emo_daemon::ResponseBody::Connection { connection } => {
+                    json!({ "connection": connection })
+                }
+                _ => {
+                    return Err(ToolError::new(
+                        "ipc_error",
+                        "unexpected connection response",
+                    ));
+                }
+            }
         }
         "list_conversations" => {
             let response = client
@@ -518,6 +570,8 @@ mod tests {
             .collect();
         for required in [
             "list_channels",
+            "list_connections",
+            "connection_status",
             "list_conversations",
             "read_messages",
             "wait_messages",
