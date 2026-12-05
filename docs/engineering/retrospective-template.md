@@ -37,6 +37,10 @@ size and evidence; write “not measurable” instead of guessing.
 | Flaky rate | | | | |
 | Human approval dependency | | | | |
 | Guard coverage | | | | |
+| Worker interruption / hostFault count | | | | |
+| Automatic recovery success rate | | | | |
+| Retry-chain breaker count | | | | |
+| Disk-caused failure count | | | | |
 
 ## Confirmed findings
 

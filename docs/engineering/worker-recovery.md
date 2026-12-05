@@ -36,8 +36,9 @@ Confirm, from the evidence rather than assumptions:
 it is not permission to invent progress or to retry blindly.
 
 The repository helper performs a read-only inspection and reports disk and
-retry-chain evidence. It only suggests continuation or release when the
-snapshot supports it:
+retry-chain evidence. It probes the CLI filesystem before querying Orca, so disk
+evidence is still available when Orca is unavailable. It only suggests
+continuation or release when the snapshot supports it:
 
 ```sh
 scripts/dev/worker-recovery.sh --dispatch <dispatch-id>
@@ -47,8 +48,10 @@ scripts/dev/worker-recovery.sh --help
 It prints worker state, liveness, terminal state, `dispatch.hostScope`,
 `failureCount`, `retryOfDispatchId`, and an error category such as `ENOSPC`.
 Raw Orca errors and transcripts may contain credentials, so the helper never
-prints them. It probes `worker-read` availability with a one-row limit and
-discards both output streams. It reports `df -Pk` space for the CLI's current
+prints them. Worker and Dispatch lifecycle evidence must agree; a ready worker
+on a failed Dispatch is escalation-only. The ready/dispatched naming pair is the
+normal active-assignment exception. It probes `worker-read` availability with a
+one-row limit and discards both output streams. It reports `df -Pk` space for the CLI's current
 filesystem; for a remote dispatch, check the failing filesystem on that host.
 
 The helper never prints `worker-start`: one Dispatch snapshot cannot establish
@@ -71,7 +74,9 @@ For `hostFault`, `ENOSPC`, or “No space left on device”, run `df -h` first a
 identify the filesystem that is full. Report available space and mount point
 before proposing recovery.
 
-If space is insufficient, tell the owner before cleanup. Cleanup is limited to
+If space is insufficient, report the available space and mount point, then wait
+for explicit owner approval before any cleanup. Without that approval, stop and
+report; notification alone is not approval. Cleanup is limited to
 emo-generated, confirmed-idle Rust `target` directories or temporary review
 build caches whose owner and contents are known. Never delete source,
 credentials, chat records, Orca coordination state, user data, or an active
@@ -85,7 +90,8 @@ read-only triage after the cause changes.
 
 | Confirmed state | Next action | Guard |
 | --- | --- | --- |
-| `state=ready`, liveness `exited` | Continue the original task with `orca orchestration send --to dispatch:<id>` | Read recent output first; do not start a duplicate or repeat completed work. |
+| Consistent active assignment (`state=ready`, Dispatch `dispatched`), liveness `exited` | Continue the original task with `orca orchestration send --to dispatch:<id>` | Read recent output first; do not start a duplicate or repeat completed work. |
+| Worker/Dispatch lifecycle conflict or unknown evidence | Stop and report; use escalation only | A ready worker on a failed Dispatch is not a recoverable active assignment. |
 | Settled failed start, confirmed exit, `terminalState=reclaimable` | Use `orca orchestration worker-release --dispatch <id>` on the owning Orca before replacing resources | Verify ownership and that the worker is not live or ready; follow `release_pending` / `release_unknown` receipts exactly. Never substitute `terminal close`. |
 | Failed start, resources released, cause changed, breaker not open | Coordinator retries the **same Task** with `worker-start --retry-of` | Verify the newest failed Dispatch and repeat the original host, worktree placement, and agent. If any are unknown, stop and report. |
 | Liveness `unverifiable`, silence, or timeout | Report uncertainty and gather more evidence | Do not infer exit or perform automatic recovery. |

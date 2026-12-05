@@ -106,7 +106,8 @@ confirmed, plausible, or rejected and prioritized P0–P3:
 - [ ] Current `master` is merged into the PR branch before final review.
 - [ ] `just check` passes after the merge.
 - [ ] `cargo build --workspace` passes after the merge.
-- [ ] CI is green on the exact final head commit.
+- [ ] CI is green on the exact final head commit, with an explicit `head.sha`
+      checkout rather than only the synthetic merge result.
 - [ ] Cross-channel, setup, store architecture, and docs tests still pass.
 - [ ] Any conflict resolution that changes behavior receives focused review.
 
@@ -126,8 +127,9 @@ confirmed, plausible, or rejected and prioritized P0–P3:
 - [ ] Recovery changes are read-only by default and do not add polling or claim a
       worker-stopped event/webhook.
 - [ ] Silence or `unverifiable` liveness is not treated as confirmed exit.
-- [ ] ENOSPC handling checks `df -h` first; any cleanup is owner-approved,
-      emo-generated, and confirmed idle.
+- [ ] ENOSPC handling checks `df -h` first; no cache is cleaned or deleted
+      until explicit owner approval is received, and absent approval the operator
+      stops and reports. Any approved cleanup is emo-generated and confirmed idle.
 - [ ] Retries keep the same Task and placement, happen only after the cause
       changes, and never bypass the three-failed-start breaker.
 

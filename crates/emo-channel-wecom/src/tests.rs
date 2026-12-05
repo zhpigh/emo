@@ -12,7 +12,7 @@ use emo_core::{
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, mpsc};
 use tokio_tungstenite::{accept_async, tungstenite::Message};
 
 use super::channel::{MAX_MARKDOWN_BYTES, WecomChannel, parse_callback};
@@ -500,12 +500,20 @@ async fn construction_does_not_connect_and_connect_starts_gateway() {
 /// client still exercises the real outbound connector (including subscribe,
 /// ping, reply, and reconnect); the server exists only so tests need no
 /// network credentials or public endpoint.
+enum ScriptedFrame {
+    Json(Value),
+    Text(String),
+}
+
 struct LoopbackServer {
     listener: TcpListener,
     frames: Arc<Mutex<Vec<Value>>>,
-    script: Arc<Mutex<VecDeque<Message>>>,
+    script: Arc<Mutex<VecDeque<ScriptedFrame>>>,
     connections: Arc<AtomicUsize>,
-    fail_subscribe: Arc<AtomicBool>,
+    fail_subscribe: Arc<AtomicUsize>,
+    subscribe_acks: Arc<AtomicUsize>,
+    gate_subscribe_ack: Arc<AtomicUsize>,
+    release_subscribe_ack: Arc<Notify>,
 }
 
 impl LoopbackServer {
@@ -514,13 +522,13 @@ impl LoopbackServer {
             listener: TcpListener::bind("127.0.0.1:0").await.unwrap(),
             frames: Arc::new(Mutex::new(Vec::new())),
             script: Arc::new(Mutex::new(
-                script
-                    .into_iter()
-                    .map(|value| Message::Text(value.to_string().into()))
-                    .collect(),
+                script.into_iter().map(ScriptedFrame::Json).collect(),
             )),
             connections: Arc::new(AtomicUsize::new(0)),
-            fail_subscribe: Arc::new(AtomicBool::new(false)),
+            fail_subscribe: Arc::new(AtomicUsize::new(0)),
+            subscribe_acks: Arc::new(AtomicUsize::new(0)),
+            gate_subscribe_ack: Arc::new(AtomicUsize::new(0)),
+            release_subscribe_ack: Arc::new(Notify::new()),
         }
     }
 
@@ -535,8 +543,20 @@ impl LoopbackServer {
                 let frames = Arc::clone(&server.frames);
                 let script = Arc::clone(&server.script);
                 let fail_subscribe = Arc::clone(&server.fail_subscribe);
+                let subscribe_acks = Arc::clone(&server.subscribe_acks);
+                let gate_subscribe_ack = Arc::clone(&server.gate_subscribe_ack);
+                let release_subscribe_ack = Arc::clone(&server.release_subscribe_ack);
                 tokio::spawn(async move {
-                    let _ = serve_loopback(stream, frames, script, fail_subscribe).await;
+                    let _ = serve_loopback(
+                        stream,
+                        frames,
+                        script,
+                        fail_subscribe,
+                        subscribe_acks,
+                        gate_subscribe_ack,
+                        release_subscribe_ack,
+                    )
+                    .await;
                 });
             }
         })
@@ -545,13 +565,36 @@ impl LoopbackServer {
     fn url(&self) -> String {
         format!("ws://{}", self.listener.local_addr().unwrap())
     }
+
+    async fn wait_for_subscribe_ack(&self, count: usize) {
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while self.subscribe_acks.load(Ordering::SeqCst) < count {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the expected subscribe acknowledgement must arrive");
+    }
+
+    async fn wait_for_gated_subscribe(&self, count: usize) {
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while self.gate_subscribe_ack.load(Ordering::SeqCst) != count {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the expected subscribe must reach the acknowledgement gate");
+    }
 }
 
 async fn serve_loopback(
     stream: TcpStream,
     frames: Arc<Mutex<Vec<Value>>>,
-    script: Arc<Mutex<VecDeque<Message>>>,
-    fail_subscribe: Arc<AtomicBool>,
+    script: Arc<Mutex<VecDeque<ScriptedFrame>>>,
+    fail_subscribe: Arc<AtomicUsize>,
+    subscribe_acks: Arc<AtomicUsize>,
+    gate_subscribe_ack: Arc<AtomicUsize>,
+    release_subscribe_ack: Arc<Notify>,
 ) -> EmoResult<()> {
     let mut socket = accept_async(stream)
         .await
@@ -586,7 +629,11 @@ async fn serve_loopback(
                     "aibot_subscribe" | "ping" | "aibot_respond_msg" | "aibot_send_msg"
                 ) {
                     let errcode = if cmd == "aibot_subscribe"
-                        && fail_subscribe.swap(false, Ordering::SeqCst)
+                        && fail_subscribe
+                            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |count| {
+                                count.checked_sub(1)
+                            })
+                            .is_ok()
                     {
                         40001
                     } else {
@@ -597,6 +644,12 @@ async fn serve_loopback(
                         "errcode": errcode,
                         "errmsg": "ok",
                     });
+                    if cmd == "aibot_subscribe" {
+                        let count = subscribe_acks.fetch_add(1, Ordering::SeqCst) + 1;
+                        if count == gate_subscribe_ack.load(Ordering::SeqCst) {
+                            release_subscribe_ack.notified().await;
+                        }
+                    }
                     socket
                         .send(Message::Text(
                             serde_json::to_string(&response).unwrap().into(),
@@ -606,8 +659,12 @@ async fn serve_loopback(
                 }
                 let scripted = script.lock().unwrap().pop_front();
                 if let Some(scripted) = scripted {
+                    let text = match scripted {
+                        ScriptedFrame::Json(value) => serde_json::to_string(&value).unwrap(),
+                        ScriptedFrame::Text(text) => text,
+                    };
                     socket
-                        .send(scripted)
+                        .send(Message::Text(text.into()))
                         .await
                         .map_err(|_| EmoError::Channel("loopback send failed".into()))?;
                 }
@@ -869,31 +926,41 @@ async fn malformed_frame_does_not_leave_a_stale_connected_state() {
     let channel = WecomChannel::with_gateway_connector(config(), connector).unwrap();
     channel.connect().await.unwrap();
 
-    // TCP accept precedes WebSocket subscribe. Wait for the actual channel
-    // state before injecting a frame into the established session.
+    // Gate the second subscribe acknowledgement so the disconnected interval
+    // cannot be skipped by the test. TCP accept alone does not mean subscribed.
+    server.gate_subscribe_ack.store(2, Ordering::SeqCst);
+    server.wait_for_subscribe_ack(1).await;
+    assert!(channel.info().connected);
+
+    // A malformed frame makes the session fail; the gateway reconnects.
+    server
+        .script
+        .lock()
+        .unwrap()
+        .push_back(ScriptedFrame::Text("{not-json".into()));
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while server.connections.load(Ordering::SeqCst) < 2 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the replacement TCP session must connect");
+    server.wait_for_gated_subscribe(2).await;
+    assert!(
+        !channel.info().connected,
+        "the malformed session must clear connected before the replacement subscribes"
+    );
+
+    server.release_subscribe_ack.notify_one();
+    server.wait_for_subscribe_ack(2).await;
     tokio::time::timeout(Duration::from_secs(2), async {
         while !channel.info().connected {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
     .await
-    .expect("the subscribed session must become connected");
+    .expect("the replacement subscribed session must become connected");
     assert!(channel.info().connected);
-
-    // Send invalid JSON on the next ping. A valid but unrecognized JSON
-    // object would be ignored and would not exercise the reconnect path.
-    server
-        .script
-        .lock()
-        .unwrap()
-        .push_back(Message::Text("{not-json".into()));
-    tokio::time::timeout(Duration::from_secs(2), async {
-        while server.connections.load(Ordering::SeqCst) < 2 || !channel.info().connected {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .expect("a malformed frame must trigger a new subscribed session");
     channel.shutdown().await;
     assert!(!channel.info().connected);
 }
@@ -966,7 +1033,7 @@ async fn a_panicking_session_clears_the_connected_state() {
 #[tokio::test]
 async fn loopback_wss_resubscribes_after_a_failed_subscribe() {
     let server = Arc::new(LoopbackServer::start(Vec::new()).await);
-    server.fail_subscribe.store(true, Ordering::SeqCst);
+    server.fail_subscribe.store(1, Ordering::SeqCst);
     let connector: Arc<dyn WecomGatewayConnector> =
         Arc::new(LoopbackConnector::new(Arc::clone(&server)));
     let channel = WecomChannel::with_gateway_connector(config(), connector).unwrap();
