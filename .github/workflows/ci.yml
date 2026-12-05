@@ -31,7 +31,7 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          MERGE_CANDIDATE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
+          MERGE_CANDIDATE_SHA: ${{ github.sha }}
           EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail

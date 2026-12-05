@@ -628,17 +628,28 @@ async fn serve_loopback(
                     cmd.as_str(),
                     "aibot_subscribe" | "ping" | "aibot_respond_msg" | "aibot_send_msg"
                 ) {
-                    let errcode = if cmd == "aibot_subscribe"
-                        && fail_subscribe
-                            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |count| {
-                                count.checked_sub(1)
-                            })
-                            .is_ok()
-                    {
-                        40001
+                    let should_fail_subscribe = if cmd == "aibot_subscribe" {
+                        loop {
+                            let remaining = fail_subscribe.load(Ordering::SeqCst);
+                            if remaining == 0 {
+                                break false;
+                            }
+                            if fail_subscribe
+                                .compare_exchange(
+                                    remaining,
+                                    remaining - 1,
+                                    Ordering::SeqCst,
+                                    Ordering::SeqCst,
+                                )
+                                .is_ok()
+                            {
+                                break true;
+                            }
+                        }
                     } else {
-                        0
+                        false
                     };
+                    let errcode = if should_fail_subscribe { 40001 } else { 0 };
                     let response = json!({
                         "headers": { "req_id": req_id },
                         "errcode": errcode,
