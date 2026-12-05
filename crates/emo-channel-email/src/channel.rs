@@ -643,20 +643,21 @@ impl EmailChannel {
 
     fn approval_review(&self, draft_id: &str) -> Option<EmailApprovalReview> {
         self.prune_pending(now_unix_ms());
-        let pending = self.pending.lock().unwrap().get(draft_id)?;
-        if pending.attachments.is_empty() {
+        let pending = self.pending.lock().unwrap();
+        let send = pending.get(draft_id)?;
+        if send.attachments.is_empty() {
             return None;
         }
         Some(EmailApprovalReview {
-            account_id: pending.account_id.clone(),
-            from: pending.request.from.clone().unwrap_or_default(),
-            to: pending.request.to.clone(),
-            cc: pending.request.cc.clone(),
-            bcc: pending.request.bcc.clone(),
-            subject: pending.request.subject.clone(),
-            body_sha256: pending.body_hash.clone(),
-            attachments: pending.attachments.clone(),
-            expires_at_ms: pending.expires_at_ms,
+            account_id: send.account_id.clone(),
+            from: send.request.from.clone().unwrap_or_default(),
+            to: send.request.to.clone(),
+            cc: send.request.cc.clone(),
+            bcc: send.request.bcc.clone(),
+            subject: send.request.subject.clone(),
+            body_sha256: send.body_hash.clone(),
+            attachments: send.attachments.clone(),
+            expires_at_ms: send.expires_at_ms,
         })
     }
 
@@ -687,15 +688,11 @@ impl EmailChannel {
         let now_ms = now_unix_ms();
         self.prune_pending(now_ms);
         {
-            let pending = self
-                .pending
-                .lock()
-                .unwrap()
-                .get(draft_id)
-                .ok_or(EmoError::NotPermitted)?;
+            let pending = self.pending.lock().unwrap();
+            let send = pending.get(draft_id).ok_or(EmoError::NotPermitted)?;
             // An unapproved attachment intent remains pending so the owner can
             // review it. Text-only sends retain the existing allowlist policy.
-            if !pending.attachments.is_empty() && pending.approval.is_none() {
+            if !send.attachments.is_empty() && send.approval.is_none() {
                 return Err(EmoError::NotPermitted);
             }
         }
