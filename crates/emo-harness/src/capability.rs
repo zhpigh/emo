@@ -17,6 +17,10 @@ pub enum Format {
     FactoryDroidJson,
     AmpJson,
     OpenCodeJson,
+    ContinueYaml,
+    ZedJson,
+    DevinJson,
+    RooJson,
 }
 
 #[derive(Debug)]
@@ -57,20 +61,51 @@ impl HarnessAdapter {
             .and_then(|name| context.overrides.get(name))
     }
 
+    /// Default user-scope path for the current Unix platform. Most adapters use
+    /// the registry spelling directly; Linux-only official locations are
+    /// selected here rather than guessed by the caller.
+    pub fn default_file(&self) -> &'static str {
+        #[cfg(target_os = "linux")]
+        {
+            match self.format {
+                Format::RooJson => {
+                    ".config/Code/User/globalStorage/rooveterinaryinc.roo-cline/settings/mcp_settings.json"
+                }
+                _ => self.file,
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            self.file
+        }
+    }
+
     pub fn config_path(&self, context: &InstallContext) -> PathBuf {
         if let Some(path) = self.custom_path(context) {
             if self.location_override == Some("GEMINI_CLI_HOME") {
-                return path.join(self.file);
+                return path.join(self.default_file());
             }
-            if matches!(self.format, Format::ClineJson | Format::CursorJson) {
+            if matches!(
+                self.format,
+                Format::ClineJson
+                    | Format::CursorJson
+                    | Format::ContinueYaml
+                    | Format::ZedJson
+                    | Format::DevinJson
+                    | Format::RooJson
+            ) {
                 return path.clone();
             }
             if self.location_override == Some("EMO_OPENCODE_CONFIG_DIR") {
                 return path.join("opencode.json");
             }
-            return path.join(Path::new(self.file).file_name().expect("registry filename"));
+            return path.join(
+                Path::new(self.default_file())
+                    .file_name()
+                    .expect("registry filename"),
+            );
         }
-        context.user_home.join(self.file)
+        context.user_home.join(self.default_file())
     }
 
     pub fn skill_path(&self, context: &InstallContext) -> Option<PathBuf> {
@@ -83,6 +118,10 @@ impl HarnessAdapter {
             | Format::FactoryDroidJson
             | Format::AmpJson
             | Format::OpenCodeJson
+            | Format::ContinueYaml
+            | Format::ZedJson
+            | Format::DevinJson
+            | Format::RooJson
             | Format::IncludeToolsJson
             | Format::KimiJson
             | Format::ClineJson => return None,
@@ -105,10 +144,16 @@ impl HarnessAdapter {
 
     /// Detect using local file metadata, never by executing a discovered CLI.
     pub fn detect(&self, context: &InstallContext) -> Vec<&'static str> {
+        let file = self.config_path(context);
+        // Continue's YAML schema requires user-owned metadata, and Roo Code's
+        // global storage can be redirected by the editor. Neither contract is
+        // safe to create at a merely inferred path, even with an override.
+        if matches!(self.format, Format::ContinueYaml | Format::RooJson) && !file.is_file() {
+            return vec![];
+        }
         if self.custom_path(context).is_some() {
             return vec!["official location override set"];
         }
-        let file = self.config_path(context);
         if file.is_file() {
             return vec!["user config present"];
         }
@@ -134,7 +179,11 @@ impl HarnessAdapter {
         }
         if !matches!(
             self.format,
-            Format::KimiJson | Format::AmpJson | Format::OpenCodeJson
+            Format::KimiJson
+                | Format::AmpJson
+                | Format::OpenCodeJson
+                | Format::ContinueYaml
+                | Format::RooJson
         ) && context.path_entries.iter().any(|d| {
             use std::os::unix::fs::PermissionsExt;
             d.join(self.binary)

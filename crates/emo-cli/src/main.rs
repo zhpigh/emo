@@ -248,7 +248,7 @@ async fn run() -> anyhow::Result<ExitCode> {
                     println!(
                         "{}: local stdio, user scope\ndefault: ~/{}\nofficial docs: {}\nadapter version: {}\napi/protocol: {}/{}\ncore compatibility: {}..={}\ncapabilities: {}\nverification: {}",
                         a.label,
-                        a.file,
+                        a.default_file(),
                         a.docs_url,
                         a.adapter_version,
                         a.api_version,
@@ -267,6 +267,18 @@ async fn run() -> anyhow::Result<ExitCode> {
                         ),
                         emo_harness::Format::OpenCodeJson => println!(
                             "configuration: default detection requires an existing strict-JSON file; EMO_OPENCODE_CONFIG_DIR may create opencode.json in an empty override directory; JSONC is unsupported and fails closed"
+                        ),
+                        emo_harness::Format::ContinueYaml => println!(
+                            "configuration: existing YAML with name, version and schema: v1 required; comments are preserved; EMO_CONTINUE_CONFIG_PATH is an exact file override"
+                        ),
+                        emo_harness::Format::ZedJson => println!(
+                            "configuration: strict JSON only; JSONC is unsupported and fails closed; EMO_ZED_SETTINGS_PATH is an exact file override and is required for nonstandard Linux XDG_CONFIG_HOME locations"
+                        ),
+                        emo_harness::Format::DevinJson => println!(
+                            "configuration: current Local 3.6 / v3000.3 path; strict JSON only; EMO_DEVIN_MCP_PATH is an exact file override"
+                        ),
+                        emo_harness::Format::RooJson => println!(
+                            "configuration: existing editor-globalStorage-specific file required; use EMO_ROO_MCP_SETTINGS_PATH for custom storage; strict JSON only"
                         ),
                         _ => {}
                     }
