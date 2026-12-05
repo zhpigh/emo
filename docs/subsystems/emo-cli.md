@@ -34,19 +34,43 @@ the adapter can choose the correct OpenAPI. A bare id is rejected.
 
 ## setup
 
-Detection and writes are modeled on ego-lite's thin install:
+`emo setup` is the one-command onboarding path. It is non-interactive and
+idempotent: unchanged files are not rewritten, unrelated JSON/TOML is
+preserved, and comments in Codex TOML survive through `toml_edit`.
+
+Prerequisite checks:
+
+- Unix platform (emo uses Unix domain sockets).
+- `emo-mcp` resolves from `EMO_MCP_BIN`, a sibling of the running `emo`, or
+  `PATH`, and is executable. If not, a non-dry-run setup fails before writing a
+  Harness config that could never start.
+- `emo-daemon` resolves from `EMO_DAEMON_BIN`, a sibling, or `PATH`. A missing
+  daemon is reported with a remedy; config writes can still succeed.
+- `$EMO_HOME` is creatable and writable (checked without leaving a probe file).
+
+Automated Harness integrations, both written atomically (`0600` for config,
+`0644` for guides) via a temporary file and rename:
 
 - Claude Code: `~/.claude.json` gets `mcpServers.emo`; the skill is written to
   `~/.claude/skills/emo/SKILL.md`.
-- Codex: `~/.codex/config.toml` gets `[mcp_servers.emo]`; the skill is written
-  to `~/.codex/skills/emo/SKILL.md`.
+- Codex: `$CODEX_HOME/config.toml` (default `~/.codex/config.toml`) gets
+  `[mcp_servers.emo]`; the guide is written to
+  `$CODEX_HOME/skills/emo/SKILL.md`.
 - Every setup also writes `$EMO_HOME/GUIDE.md`.
-- Unknown Harness: no guessed configuration; prints exact CLI fallback
-  commands and leaves the shared guide.
-- `--dry-run` reports what would be written without touching files.
-- Existing JSON/TOML is parsed and preserved. Writes are atomic with mode
-  `0600`; comments in Codex TOML survive through `toml_edit`.
-- Configs contain the `emo-mcp` command and `EMO_HOME`, never app secrets.
+
+Detection uses config locations and `claude`/`codex` binaries on `PATH`. Only
+these two surfaces are automated; an unknown Harness gets no guessed
+configuration, only the exact generic MCP stdio recipe (`mcpServers.emo` with
+`command`, empty `args`, and `env.EMO_HOME`) and the CLI fallback commands.
+
+After writing, setup starts the resident daemon if needed and prints the
+configured channel ids. It also prints manual steps for restarting each
+Harness, setting channel environment variables, and restarting the daemon after
+credentials change. Configs contain the `emo-mcp` command and `EMO_HOME`,
+never app secrets or message content.
+
+`--dry-run` performs the same detection and prerequisite reporting without
+touching files or starting the daemon.
 
 ## doctor
 
@@ -63,5 +87,10 @@ not print message bodies.
 
 ## Tests
 
-Unit tests verify Claude and Codex config writes, comment preservation, absence
-of secrets, dry-run behavior, and unknown-Harness fallback.
+Unit tests verify detection, Claude and Codex config writes, comment
+preservation, absence of secrets, dry-run behavior, unknown-Harness fallback,
+the missing-`emo-mcp` failure path, `CODEX_HOME` handling, setup idempotence
+(byte-identical files across a second run), and that generated Harness configs
+carry only `command`, `args`, and `EMO_HOME` with no message-content fields and
+no message store. The no-persistence invariant is also covered by the
+`emo-store` architecture tests and the `emo-testkit` canary test.

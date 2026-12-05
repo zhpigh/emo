@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use clap::{Args, Parser, Subcommand};
 use emo_core::{MessageView, OutboundMessage};
-use emo_daemon::{Command as DaemonCommand, EmoPaths, ResponseBody, ensure_running};
+use emo_daemon::{Command as DaemonCommand, EmoPaths, IpcClient, ResponseBody, ensure_running};
 use emo_store::FactStore;
 
 #[derive(Debug, Parser)]
@@ -87,29 +87,40 @@ async fn run() -> anyhow::Result<()> {
         Command::Setup { dry_run } => {
             let home = dirs::home_dir()
                 .ok_or_else(|| anyhow::anyhow!("could not determine the user home directory"))?;
-            let report = setup::setup(&home, &paths.root, &setup::mcp_command(), dry_run)?;
+            let path_entries = setup::path_entries_from_env();
+            let codex_home = std::env::var_os("CODEX_HOME")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| home.join(".codex"));
+            let mcp_command = setup::resolve_mcp_command(&path_entries).unwrap_or_else(|| {
+                PathBuf::from(format!("emo-mcp{}", std::env::consts::EXE_SUFFIX))
+            });
+            let options = setup::SetupOptions {
+                user_home: home,
+                codex_home,
+                emo_home: paths.root.clone(),
+                mcp_command,
+                daemon_command: setup::resolve_daemon_command(&path_entries),
+                path_entries,
+                dry_run,
+            };
+            let report = setup::setup(&options)?;
             if dry_run {
                 println!("dry run: no files written");
             }
-            for harness in report.configured {
-                println!("configured {harness}");
-            }
-            if report.unknown_harness {
-                println!("unknown Harness: no Claude Code or Codex installation detected");
-                println!(
-                    "fallback: emo send --channel <feishu|dingtalk|qq> --to <conversation-id> --text <text>"
-                );
-                println!("fallback: emo recv --conversation <conversation-id>");
-            }
-            for guide in report.guide_paths {
-                println!("guide {}", guide.display());
-            }
+            setup::print_report(&report);
             if !dry_run {
                 match ensure_running(&paths).await {
-                    Ok(_) => println!("daemon ready"),
-                    Err(_) => println!(
-                        "warning: daemon could not start; build the workspace and ensure emo-daemon is on PATH"
-                    ),
+                    Ok(client) => {
+                        println!("daemon ready at {}", paths.socket().display());
+                        print_channel_summary(&client).await?;
+                    }
+                    Err(error) => {
+                        println!("warning: daemon did not start: {error}");
+                        println!(
+                            "manual: build the workspace and ensure emo-daemon is on PATH, \
+                             then run `emo setup` again"
+                        );
+                    }
                 }
             }
             Ok(())
@@ -297,6 +308,24 @@ async fn doctor(paths: &EmoPaths) -> anyhow::Result<()> {
         }
     }
     println!("promise: emo 客户端不持久化消息（平台自身行为不属于此承诺）");
+    Ok(())
+}
+
+async fn print_channel_summary(client: &IpcClient) -> anyhow::Result<()> {
+    let ResponseBody::Channels { channels } = client.request(DaemonCommand::ListChannels).await?
+    else {
+        return Ok(());
+    };
+    if channels.is_empty() {
+        println!("channels: none configured");
+        println!(
+            "manual: set EMO_FEISHU_*, EMO_DINGTALK_*, or EMO_QQ_* in the environment that \
+             starts emo-daemon, then run `emo-daemon stop` and `emo setup` again"
+        );
+    } else {
+        let ids: Vec<&str> = channels.iter().map(|channel| channel.id.as_str()).collect();
+        println!("channels: {}", ids.join(", "));
+    }
     Ok(())
 }
 

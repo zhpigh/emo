@@ -5,8 +5,13 @@ These are reviewable copies of the thin instructions installed by
 
 - `claude-code/`: Claude Code plugin manifest and emo skill.
 - `codex/`: Codex skill/guide layout.
-- `generic/`: Harness-independent fallback guide.
+- `generic/`: Harness-independent MCP stdio and CLI fallback guide.
 
-The setup command detects actual installations and writes equivalent files
-under the user's home. It does not read this directory at runtime. Channel
-credentials remain environment variables and are never copied into a plugin.
+The setup command detects actual Claude Code and Codex installations and writes
+equivalent files under the user's home. It does not read this directory at
+runtime. Unknown Harnesses receive the generic recipe printed by setup rather
+than a guessed config. Channel credentials remain environment variables and are
+never copied into a plugin.
+
+Supported surfaces and manual fallback steps are documented in
+[`docs/install.md`](../docs/install.md).

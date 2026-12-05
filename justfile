@@ -1,6 +1,11 @@
 default:
     @just --list
 
+# Build release binaries and run the one-command Harness onboarding.
+install:
+    cargo build --release --workspace
+    ./target/release/emo setup
+
 # The single completion gate.
 check: fmt clippy test architecture docs
 

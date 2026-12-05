@@ -48,15 +48,25 @@ just check
 
 ## 安装到本机
 
+从源码检出后用一条命令完成构建、Harness 注册与 daemon 启动：
+
 ```sh
-cargo build --release --workspace
-export PATH="$PWD/target/release:$PATH"
-emo setup --dry-run
-emo setup
-emo doctor
+just install
 ```
 
-`emo setup` 会检测 Claude Code 和 Codex，原子写入 MCP 配置与精简 skill，并写入 `$EMO_HOME/GUIDE.md`。未知 Harness 不会写入猜测配置，而是打印 CLI 使用方法。
+它等价于构建 release 后运行 `emo setup`：
+
+```sh
+cargo build --release --workspace
+./target/release/emo setup
+```
+
+`emo setup` 会检查 `emo-mcp`、`emo-daemon` 与 `EMO_HOME` 可写性，检测
+Claude Code 和 Codex，原子写入 MCP 配置与精简 skill，启动唯一的常驻
+daemon，并为无法自动化的部分打印确切的手工步骤。它是幂等的；先用
+`emo setup --dry-run` 预览。未知 Harness 不会写入猜测配置，而是打印通用的
+MCP stdio 配方与 CLI 用法。支持的 Harness、版本、手工回退和卸载步骤见
+[安装与 Harness 接入](docs/install.md)。
 
 `EMO_HOME` 默认是本机数据目录下的 `emo`（macOS 通常为 `~/Library/Application Support/emo`，Linux 通常为 `~/.local/share/emo`）。run 目录、socket 和 capability 文件分别使用 `0700`、`0600` 权限；每次 daemon 启动都会轮换 capability。
 
