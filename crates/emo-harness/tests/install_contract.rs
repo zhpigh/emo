@@ -166,12 +166,8 @@ fn ambiguous_or_jsonc_only_installation_evidence_is_not_detected() {
         assert!(adapter.detect(&ctx).is_empty(), "{id}");
     }
     for (id, var, expected) in [
-        (
-            "gemini-cli",
-            "GEMINI_CLI_HOME",
-            "custom/.gemini/settings.json",
-        ),
-        ("cline", "CLINE_MCP_SETTINGS_PATH", "custom"),
+        ("gemini-cli", "GEMINI_CLI_HOME", ".gemini/settings.json"),
+        ("cline", "CLINE_MCP_SETTINGS_PATH", "custom-cline.json"),
         ("kimi-code-cli", "KIMI_CODE_HOME", "custom/mcp.json"),
         ("cursor", "EMO_CURSOR_MCP_PATH", "custom/mcp.json"),
         (
@@ -180,20 +176,25 @@ fn ambiguous_or_jsonc_only_installation_evidence_is_not_detected() {
             "custom/opencode.json",
         ),
     ] {
-        ctx.overrides
-            .insert(var, root.path().join("custom").join(id));
+        let custom = root.path().join("custom").join(id);
+        let override_value = if id == "cline" {
+            custom.join("custom-cline.json")
+        } else {
+            custom.clone()
+        };
+        ctx.overrides.insert(var, override_value);
         let adapter = ADAPTERS.iter().find(|a| a.id == id).unwrap();
-        assert_eq!(adapter.config_path(&ctx), root.path().join(expected));
+        assert_eq!(adapter.config_path(&ctx), custom.join(expected));
         assert_eq!(adapter.detect(&ctx), ["official location override set"]);
     }
 }
 
 #[test]
 fn jsonc_ambiguity_is_checked_against_the_effective_config_path() {
-    let root = tempfile::tempdir().unwrap();
-    let custom = root.path().join("custom");
+    let isolated = tempfile::tempdir().unwrap();
+    let custom = isolated.path().join("custom");
     let ctx = InstallContext {
-        user_home: root.path().join("default-home"),
+        user_home: isolated.path().join("default-home"),
         overrides: [("EMO_OPENCODE_CONFIG_DIR", custom.clone())].into(),
         ..Default::default()
     };
