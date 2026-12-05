@@ -1,4 +1,4 @@
-# ADR 0004: Plugins are independent executables
+# ADR 0013: Plugins are independent executables
 
 - Status: Accepted for the first vertical slice
 - Date: 2026-12-06
@@ -29,12 +29,20 @@ The boundaries are:
 | `emo-plugin-host` | Manifest validation, integrity, local installation, lifecycle, bounded process protocol | Statically link channel or Harness adapters |
 | Channel plugin | Own one adapter and translate its events/sends to the protocol | Open a second daemon, persist bodies, choose host policy |
 | Harness plugin | Return declarative setup write plans | Write files directly or execute commands |
-| `emo-daemon` | Own channel plugin processes, memory ring, IPC, routing, send policy | Link channel crates or trust plugin self-authorization |
+| `emo-daemon` | Own channel plugin processes, memory ring, IPC, routing, send policy | Link plugin-backed channel crates or trust plugin self-authorization |
 | `emo-cli` | Install/manage packages, authorize Harness plans, invoke transactional writes | Give a Harness plugin arbitrary filesystem access |
 
-`emo-daemon` depends on `emo-core`, `emo-plugin-host`, and daemon support
-crates. It has no dependency on `emo-channel-*`. A channel plugin depends on
-one adapter plus the small protocol types from `emo-plugin-host`.
+For plugin-backed channels, `emo-daemon` depends on `emo-core`,
+`emo-plugin-host`, and daemon support crates, not on their `emo-channel-*`
+crates. A channel plugin depends on one adapter plus the small protocol types
+from `emo-plugin-host`.
+
+Email is the explicit migration exception. Its host-native draft binding,
+explicit per-send attachment approval, and dynamic
+`EMO_EMAIL_ACCOUNT_<PREFIX>_*` credential resolution cannot be represented by
+plugin contract v1 without weakening the unified-email security boundary. Email
+therefore remains host-native until a future contract version can carry those
+semantics equivalently; it is not a v1 channel plugin.
 
 The first reference plugins are:
 
@@ -102,6 +110,8 @@ Costs and limitations:
 - Process startup, JSON serialization, and separate RSS have a measurable cost.
 - The portable host does not yet provide an OS network sandbox. Declared
   network domains are review metadata, not an enforced firewall.
-- Initial channel plugins support text only. Attachments fail closed.
+- Initial channel plugins support text only. Attachments fail closed. Email
+  remains host-native until a future plugin contract preserves its draft,
+  per-send attachment approval, and dynamic credential semantics.
 - Restart-based enable/disable is simpler and safer than hot reload; hot reload
   is not part of this slice.

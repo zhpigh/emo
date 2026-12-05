@@ -118,6 +118,39 @@ daemon policy unless the operator sets `EMO_ALLOW_SEND=1` and any desired
 channel/conversation allowlists. Attachment send and download are rejected by
 the v1 host.
 
+### Host-native email migration exception
+
+Email is an explicit host-native exception while channel adapters move to
+plugins. Its unified-email contract includes a two-step, in-memory draft flow:
+the first send prepares an opaque `email:draft:` handle, and delivery reuses
+that handle with identical content. The draft binds the resolved account and
+identity, recipients, subject, thread parent, exact body digest, and attachment
+names and hashes. It is a binding/replay-control mechanism, not an approval
+capability. Attachment delivery additionally requires owner enablement,
+`EMO_SEND_ROOT`, and a daemon-owned, short-lived, single-use approval created
+only after interactive `emo email approve --draft <handle>` review and the
+exact confirmation phrase. Neither MCP nor a plugin can mint or satisfy that
+approval.
+
+Plugin contract v1 cannot represent those semantics: `channel.send_text` is a
+single text-only operation, `attachments` must be `false`, and the protocol has
+no draft, review, or approval method. Email therefore remains host-native and
+must not be registered or advertised as a v1 channel plugin. A v1 plugin must
+not claim draft support, attachment send/download, or owner approval, and it
+must not treat a draft handle or caller-supplied flag as approval.
+
+Email credentials are also resolved by the host from dynamic
+`EMO_EMAIL_ACCOUNT_<PREFIX>_*` names, where `<PREFIX>` is the uppercase account
+id with non-alphanumeric characters replaced by underscores; prefix collisions
+fail closed. V1 manifests require literal, unique variable names and have no
+dynamic-name pattern support. These host account variables must not be copied
+into plugin manifests or exposed to plugin children. Migrating email to a
+plugin requires a new contract version that preserves equivalent draft binding
+and replay denial, recipient allowlists, explicit per-send attachment approval,
+and host-owned dynamic credential resolution (or opaque host-mediated
+credentials) without weakening the unified-email security boundary. Until that
+contract exists, the host-native email path remains authoritative.
+
 ## Process protocol
 
 One UTF-8 JSON object per line on stdin/stdout. A frame, including its newline,

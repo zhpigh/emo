@@ -70,6 +70,30 @@ The host rejects all plugin attachment send/download operations in v1. Parsing
 capability; the plugin protocol remains text-only unless a future contract
 version adds a separately authorized attachment surface.
 
+### Email remains host-native during migration
+
+The plugin boundary must not silently weaken the unified email channel's
+host-native controls. Email drafts are bounded, in-memory, single-use binding
+handles, not approval. Attachment sends require owner enablement,
+`EMO_SEND_ROOT`, and a separate daemon-owned approval produced by interactive
+`emo email approve --draft <handle>` review with the exact confirmation phrase.
+That approval is bound to the exact draft, identity, recipients, subject, body
+digest, attachment names and hashes, parent metadata, and expiry. MCP exposes no
+approval field, and a v1 plugin has no draft or approval method; plugin code,
+Harness output, or a draft handle must never be treated as owner approval.
+
+Email account secrets use host-resolved dynamic names of the form
+`EMO_EMAIL_ACCOUNT_<PREFIX>_*`. The host derives `<PREFIX>` from the internal
+account id, rejects sanitized-prefix collisions, and reads the values only in
+the daemon environment. V1 plugin manifests support only literal unique names,
+so these variables must not be expanded into a manifest, forwarded wholesale,
+or logged. A future email plugin contract must carry equivalent or stronger
+draft/replay protection and explicit per-send attachment approval, and must
+keep dynamic credential resolution host-owned or expose only opaque
+host-mediated credentials. Until then, email remains a host-native exception;
+v1 plugins remain text-only and must not claim email draft, attachment, or
+approval capabilities.
+
 ## Harness plans are not filesystem authority
 
 Harness plugins return data. They do not receive a writable filesystem handle

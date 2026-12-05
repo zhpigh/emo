@@ -60,7 +60,7 @@ Claude Code / Codex / other Harness
 只实现官方小程序客服 GET 握手验签；加密 POST、发送与附件保持关闭，且运行时注册等待
 对应插件包装，不能把握手通过描述为生产客服消息已接通。详见
 [小红书子系统](docs/subsystems/emo-channel-xiaohongshu.md)。插件机制、契约和默认配置见
-[插件架构](docs/plugins/README.md)与 [ADR 0004](docs/adr/0004-plugin-process-architecture.md)。
+[插件架构](docs/plugins/README.md)与 [ADR 0013](docs/adr/0013-plugin-process-architecture.md)。
 
 ## 构建与检查
 
