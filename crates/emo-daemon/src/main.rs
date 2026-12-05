@@ -3,6 +3,7 @@ use std::io;
 use clap::{Parser, Subcommand};
 use emo_core::Policy;
 use emo_daemon::{EmoPaths, IpcClient, ServerConfig, start};
+use emo_webhook::WebhookConfig;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -177,6 +178,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             let config = ServerConfig {
                 policy: policy_from_env()?,
+                webhook: WebhookConfig::from_env()?,
                 ..ServerConfig::default()
             };
             let handle = start(paths, config, channels)

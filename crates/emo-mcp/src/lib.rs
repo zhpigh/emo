@@ -85,6 +85,23 @@ pub fn tool_definitions() -> Vec<Value> {
             "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
         }),
         json!({
+            "name": "list_connections",
+            "description": "List webhook connection diagnostics, including disabled, needs_ingress, needs_permission, ready, and degraded states with effective capabilities. No credentials or message content are returned.",
+            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+        }),
+        json!({
+            "name": "connection_status",
+            "description": "Report one webhook connection's readiness and effective capabilities without claiming unverified platform behavior works.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "connection_id": { "type": "string" }
+                },
+                "required": ["connection_id"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
             "name": "list_conversations",
             "description": "List conversations currently held in the daemon's bounded in-memory ring.",
             "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
@@ -170,6 +187,17 @@ async fn call_tool(client: &IpcClient, params: &Value) -> Result<String, String>
             .request(Command::ListChannels)
             .await
             .map_err(|error| error.to_string())?,
+        "list_connections" => client
+            .request(Command::ListConnections)
+            .await
+            .map_err(|error| error.to_string())?,
+        "connection_status" => {
+            let connection_id = required_string(&arguments, "connection_id")?;
+            client
+                .request(Command::ConnectionStatus { connection_id })
+                .await
+                .map_err(|error| error.to_string())?
+        }
         "list_conversations" => client
             .request(Command::ListConversations)
             .await
@@ -276,6 +304,8 @@ async fn call_tool(client: &IpcClient, params: &Value) -> Result<String, String>
     };
     let value = match response {
         ResponseBody::Channels { channels } => json!({ "channels": channels }),
+        ResponseBody::Connections { connections } => json!({ "connections": connections }),
+        ResponseBody::Connection { connection } => json!({ "connection": connection }),
         ResponseBody::Conversations { conversations } => {
             json!({ "conversations": conversations })
         }
@@ -354,6 +384,8 @@ mod tests {
             .collect();
         for required in [
             "list_channels",
+            "list_connections",
+            "connection_status",
             "list_conversations",
             "read_messages",
             "send_message",
