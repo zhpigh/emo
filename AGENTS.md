@@ -40,6 +40,22 @@ change pass.
 - Never put credentials in the repository. Environment-variable names only.
 - Tests must not require real channel credentials or network access.
 
+## Performance Work
+
+- A performance PR must include: what changed, which latency stage it targets,
+  and a benchmark delta (`cargo run -p emo-bench -- --mode offline
+  --baseline docs/performance/benchmark.baseline.json`).
+- The completion gate for performance work is `just perf` (`just check` plus
+  `bench-guard`), not a pile of one-off commands.
+- Guard thresholds in `docs/performance/perf-guard.json` follow a ratchet:
+  tighten or hold only. Loosening requires owner review recorded in
+  [ADR 0007](docs/adr/0007-perf-slo-and-canary.md).
+- Every performance PR description must state that the security invariants
+  above were not bypassed; reviewers check the PR against them.
+- Benchmark artifacts never contain message bodies; the canary scan
+  ([ADR 0006](docs/adr/0006-no-body-persistence-in-bench-artifacts.md)) fails
+  the run on one hit.
+
 ## Where to work
 
 - Build/tests: `cargo build --workspace`, `just check`.
