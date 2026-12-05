@@ -14,6 +14,7 @@ members = [
     "crates/emo-channel-email",
     "crates/emo-channel-slack",
     "crates/emo-channel-telegram",
+    "crates/emo-email-onboarding",
     "crates/emo-mcp",
     "crates/emo-harness",
     "crates/emo-cli",
@@ -40,6 +41,7 @@ emo-channel-wecom = { path = "crates/emo-channel-wecom" }
 emo-channel-email = { path = "crates/emo-channel-email" }
 emo-channel-slack = { path = "crates/emo-channel-slack" }
 emo-channel-telegram = { path = "crates/emo-channel-telegram" }
+emo-email-onboarding = { path = "crates/emo-email-onboarding" }
 emo-testkit = { path = "crates/emo-testkit" }
 emo-mcp = { path = "crates/emo-mcp" }
 emo-harness = { path = "crates/emo-harness" }
