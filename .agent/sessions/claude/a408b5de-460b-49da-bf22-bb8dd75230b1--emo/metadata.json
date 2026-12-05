@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "tool": "claude",
+  "session_id": "a408b5de-460b-49da-bf22-bb8dd75230b1",
+  "projection_id": "a408b5de-460b-49da-bf22-bb8dd75230b1--emo",
+  "project_id": "emo",
+  "repository": {
+    "remote": "https://github.com/zhpigh/emo.git",
+    "branch": "zhpigh/feat-domestic-channel-foundation"
+  },
+  "scope_paths": [
+    "crates/emo-webhook/src/lib.rs",
+    "crates/emo-webhook/src/model.rs",
+    "crates/emo-webhook/src/domestic.rs",
+    "crates/emo-webhook/tests/architecture.rs",
+    "docs/channels/README.md",
+    "docs/channels/douyin.md",
+    "docs/channels/kuaishou.md",
+    "docs/channels/local-webhook-gateway.md",
+    "docs/channels/xiaohongshu.md",
+    "docs/subsystems/README.md",
+    "docs/subsystems/emo-webhook.md"
+  ],
+  "redacted": true,
+  "title": "Item 28: Domestic channel fail-closed foundation",
+  "work_items": ["28"],
+  "summary": "Added an internal-only fail-closed readiness model for Douyin, Kuaishou, and Xiaohongshu that exposes no effective capabilities and never reports production ready; added attachment capability flags that default off and require parent capabilities; updated channel and webhook documentation to distinguish the merged private Unix-socket foundation from paused production ingress. No provider adapter, public listener, cloud relay, or body persistence was added. Platform qualifications, scopes, fees, and real providers remain unverified.",
+  "updated_at": "2026-12-05T16:32:22Z",
+  "last_commit": "ca7c811d259aebc7e316a5b53bdb7f5a6ea8964e",
+  "device_id": "zhanpingdemacbook-pro.local"
+}

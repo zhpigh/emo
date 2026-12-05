@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "tool": "claude",
+  "session_id": "bootstrap-5b6d2e5e0739",
+  "projection_id": "bootstrap-5b6d2e5e0739--emo",
+  "project_id": "emo",
+  "repository": {
+    "remote": "https://github.com/zhpigh/emo.git",
+    "branch": "zhpigh/feat-official-douyin-kuaishou"
+  },
+  "scope_paths": [],
+  "redacted": true,
+  "title": "未命名 claude 会话 (bootstrap-5b6d2e5e0739)",
+  "work_items": [],
+  "summary": "",
+  "updated_at": "2026-12-05T13:03:29.433792Z",
+  "last_commit": "424c36ddbb27e87633ee2c661f297595de227173",
+  "device_id": "zhanpingdemacbook-pro.local"
+}

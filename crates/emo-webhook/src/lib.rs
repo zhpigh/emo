@@ -1,9 +1,11 @@
 //! Unified private Unix-socket Webhook ingress and connection capability model.
 //!
 //! This crate contains no platform sending adapter and no disk spool. Platform
-//! adapters verify untouched request bytes and produce memory-only events.
+//! adapters verify untouched request bytes and produce memory-only events. The
+//! domestic readiness model is internal-only and marks production ingress paused.
 
 pub mod config;
+pub mod domestic;
 pub mod model;
 pub mod queue;
 pub mod registry;
@@ -11,6 +13,10 @@ pub mod server;
 pub mod signature;
 
 pub use config::{WebhookConfig, WebhookListenerConfig};
+pub use domestic::{
+    DOMESTIC_CHANNELS, DOMESTIC_PRODUCTION_INGRESS, DomesticChannelState, OwnerAuthorization,
+    ProductionIngress,
+};
 pub use model::{
     AckResponse, CapabilityManifest, ConnectionDiagnostic, ConnectionProfile, ConnectionReasonCode,
     ConnectionStatus, ContentScope, IngressConfig, PermissionManifest, RawWebhookRequest,

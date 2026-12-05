@@ -43,7 +43,7 @@
 | 一个常驻 daemon 独占连接 | `douyin` 只作为一个渠道；一个连接 profile 对应一个小程序/经营账号；多 account 不拆产品渠道 |
 | 客户端无状态、走本地 IPC | CLI/MCP 只发命令；不持有平台连接或凭证 |
 | 正文不落盘 | Webhook body 只在内存验签/解密/标准化；持久化仅限 emo-store 当前任务事实字段，不新增消息引用、收件人记录或发送台账 |
-| 禁云中继 | 生产公网 Webhook 当前 **blocked**；只允许同机/隔离私网合成 fixture，不使用 VPS 反代或第三方隧道（见[暂停边界](local-webhook-gateway.md)） |
+| 禁云中继 | 生产公网 Webhook 当前 **blocked**；只允许同机合成 fixture，不使用 VPS 反代或第三方隧道（见[暂停边界](local-webhook-gateway.md)） |
 | 出站官方 API | 发送/撤回/群消息都走官方 OpenAPI；每次须显式确认或命中主人预授权的窄范围策略 |
 | fail-closed 能力 | 未授予 scope、缺少确认/有效策略或生产 ingress 被暂停时，不开放真实发送/入站能力 |
 | 附件默认关闭 | `attachment_receive = false`、`attachment_send = false`；单独能力、平台权限与主人确认后才可启用 |
@@ -51,7 +51,7 @@
 
 ## 5. 最小验收标准
 
-1. 用同机/隔离私网合成 fixture 验证 `verify_webhook` challenge 在验签通过后原样回显；签名错误的请求被拒且**不**回成功。报告只能写 fixture 验证，不能写生产 Webhook 已接通。
+1. 用同机合成 fixture 验证 `verify_webhook` challenge 在验签通过后原样回显；签名错误的请求被拒且**不**回成功。报告只能写 fixture 验证，不能写生产 Webhook 已接通。
 2. 收到一条合成 `im_receive_msg` 文本事件，能标准化事件类型；正文只进内存，持久化仅使用 emo-store 现有任务事实字段。
 3. 无本次主人确认且无有效窄范围策略时，`send_in_session`、主动发送、群消息和附件发送全部拒绝；有确认或有效策略时才可在官方窗口内发送。
 4. 主人撤销/过期自动回复策略、改变 scope 或关闭开关后，后续发送立即 fail-closed；入站正文不能扩大策略范围。
@@ -79,8 +79,8 @@ PoC 不限于 1:1：可在官方窗口内做逐条编排，但必须满足[出�
 | 无法确认能力是否已开通 | 主人登录抖音开放平台，提供已上线小程序、同主体企业机构账号绑定、`im.direct_message`/`im.recall_message`（及群聊 scope）授予状态的**截图或文字确认**；不需要交出密码 |
 | 无法确认当前发送接口/额度/费用 | 控制台中“发送私信消息”文档当前页与 scene/额度/费用说明；新增应用是否可开通的结论 |
 | 工作台/服务私信 | 后台是否仍内测、是否允许新建配置、历史模板状态；公开页面或索引不等于当前授权 |
-| 公网入站 | **blocked**：主人须先作出新的 ingress 授权与架构决策；当前仅允许同机/隔离私网合成 fixture，不提供 VPS 反代或第三方隧道（见[暂停边界](local-webhook-gateway.md)） |
+| 公网入站 | **blocked**：主人须先作出新的 ingress 授权与架构决策；当前仅允许同机合成 fixture，不提供 VPS 反代或第三方隧道（见[暂停边界](local-webhook-gateway.md)） |
 | 发送确认 | 主人批准逐次确认流程，或提供默认关闭的窄范围自动回复策略模板、撤销责任与运行期审计要求 |
 | 附件 | 默认保持关闭；如确需启用，主人另行批准附件能力、平台权限和确认流程 |
 | 真实收发 | 测试企业与测试 C 端账号；首次验证不用真实用户私信 |
-| 实施前置 | 主人批准 `AGENTS.md` webhook 例外与新的 ingress 架构；PR #12 合并后按公开契约绑定本地 ingress（本切片不依赖其接口） |
+| 实施前置 | 私有 Unix-socket webhook 基础已合并；生产公网 ingress 决策、真实 provider、scope/资质/费用与平台适配器仍未验证 |

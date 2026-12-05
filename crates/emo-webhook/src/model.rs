@@ -49,6 +49,8 @@ pub enum WebhookCapability {
     SendInSession,
     Recall,
     LeadNotification,
+    AttachmentReceive,
+    AttachmentSend,
 }
 
 /// Every capability is opt-in and every manifest is unverified by default.
@@ -62,6 +64,8 @@ pub struct CapabilityManifest {
     pub send_in_session: bool,
     pub recall: bool,
     pub lead_notification: bool,
+    pub attachment_receive: bool,
+    pub attachment_send: bool,
 }
 
 impl CapabilityManifest {
@@ -81,6 +85,12 @@ impl CapabilityManifest {
         }
         if self.lead_notification {
             capabilities.push(WebhookCapability::LeadNotification);
+        }
+        if self.attachment_receive {
+            capabilities.push(WebhookCapability::AttachmentReceive);
+        }
+        if self.attachment_send {
+            capabilities.push(WebhookCapability::AttachmentSend);
         }
         capabilities
     }
@@ -189,6 +199,16 @@ impl ConnectionProfile {
         if let Some(name) = &self.signing_secret_env {
             validate_identifier("signing_secret_env", name)?;
         }
+        if self.capabilities.attachment_receive && !self.capabilities.inbound_event {
+            return Err(EmoError::InvalidInput(
+                "attachment_receive requires inbound_event".into(),
+            ));
+        }
+        if self.capabilities.attachment_send && !self.capabilities.send_in_session {
+            return Err(EmoError::InvalidInput(
+                "attachment_send requires send_in_session".into(),
+            ));
+        }
         Ok(())
     }
 
@@ -206,7 +226,9 @@ impl ConnectionProfile {
                 ConnectionReasonCode::NoCapabilities,
             );
         }
-        let needs_ingress = self.capabilities.challenge || self.capabilities.inbound_event;
+        let needs_ingress = self.capabilities.challenge
+            || self.capabilities.inbound_event
+            || self.capabilities.attachment_receive;
         if needs_ingress && !self.ingress.configured {
             return (
                 ConnectionStatus::NeedsIngress,
@@ -528,7 +550,7 @@ pub enum VerifiedRequest {
 #[async_trait]
 pub trait WebhookAdapter: Send + Sync {
     /// Operations this adapter actually implements. Verification-only adapters
-    /// must not advertise sending, recall, or notifications as effective.
+    /// must not advertise sending, attachments, recall, or notifications as effective.
     fn implemented_capabilities(&self) -> Vec<WebhookCapability>;
 
     async fn verify(
@@ -561,13 +583,23 @@ mod tests {
         let mut profile = ready_profile();
         profile.capabilities.send_in_session = true;
         profile.capabilities.recall = true;
+        profile.capabilities.attachment_receive = true;
+        profile.capabilities.attachment_send = true;
         profile.permissions = PermissionManifest::default();
-        let implemented = [WebhookCapability::InboundEvent];
+        let implemented = [
+            WebhookCapability::InboundEvent,
+            WebhookCapability::AttachmentReceive,
+            WebhookCapability::AttachmentSend,
+        ];
         assert_eq!(
             profile
                 .capabilities
                 .effective(&profile.permissions, &implemented),
-            vec![WebhookCapability::InboundEvent]
+            vec![
+                WebhookCapability::InboundEvent,
+                WebhookCapability::AttachmentReceive,
+                WebhookCapability::AttachmentSend,
+            ]
         );
         assert!(
             profile
@@ -575,6 +607,24 @@ mod tests {
                 .requested()
                 .contains(&WebhookCapability::Recall)
         );
+    }
+
+    #[test]
+    fn attachments_default_off_and_require_their_parent_capability() {
+        let mut profile = ready_profile();
+        assert!(!profile.capabilities.attachment_receive);
+        assert!(!profile.capabilities.attachment_send);
+
+        profile.capabilities.attachment_receive = true;
+        profile.capabilities.inbound_event = false;
+        assert!(profile.validate().is_err());
+
+        profile.capabilities.inbound_event = true;
+        profile.capabilities.attachment_send = true;
+        assert!(profile.validate().is_err());
+
+        profile.capabilities.send_in_session = true;
+        profile.validate().unwrap();
     }
 
     #[test]
@@ -594,6 +644,8 @@ mod tests {
     fn default_capabilities_are_closed_and_status_is_disabled() {
         let profile = ConnectionProfile::new("conn-1", "douyin", "enterprise", "mini_app");
         assert_eq!(profile.capabilities, CapabilityManifest::default());
+        assert!(!profile.capabilities.attachment_receive);
+        assert!(!profile.capabilities.attachment_send);
         assert!(
             profile
                 .capabilities
