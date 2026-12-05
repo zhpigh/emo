@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "commit": "424c36ddbb27e87633ee2c661f297595de227173",
+  "date": "2026-12-05",
+  "mode": "offline",
+  "machine": "macos-aarch64",
+  "samples": 200,
+  "scenario": "five-tools",
+  "metrics": {
+    "desktop_status(hot)": { "p50_micros": 198.0, "p95_micros": 397.0, "p99_micros": 569.0, "max_micros": 905.0, "samples": 200, "body_bytes": 51200 },
+    "list_channels(hot)": { "p50_micros": 200.0, "p95_micros": 266.0, "p99_micros": 337.0, "max_micros": 516.0, "samples": 200, "body_bytes": 79400 },
+    "list_conversations(20)": { "p50_micros": 191.0, "p95_micros": 226.0, "p99_micros": 248.0, "max_micros": 438.0, "samples": 200, "body_bytes": 35200 },
+    "read_messages(1)": { "p50_micros": 243.0, "p95_micros": 348.0, "p99_micros": 658.0, "max_micros": 1206.0, "samples": 200, "body_bytes": 89600 },
+    "read_messages(20)": { "p50_micros": 1129.0, "p95_micros": 1223.0, "p99_micros": 1384.0, "max_micros": 1922.0, "samples": 200, "body_bytes": 1627000 },
+    "send_message(dry-run)": { "p50_micros": 283.0, "p95_micros": 358.0, "p99_micros": 475.0, "max_micros": 531.0, "samples": 200, "body_bytes": 0 }
+  },
+  "canary_hits": 0,
+  "canary_disk_scan": "pass",
+  "notes": [
+    "First-slice measured baseline (debug build, macos-aarch64, 200 samples). Compare like-for-like builds and machine classes when using A/B guardrails.",
+    "First-slice smoke measurements (200 samples, debug build, 2026-12-05) were far inside guard SLOs: desktop_status p95 ~0.4 ms, read_messages(1) p95 ~0.35 ms, list_conversations(20) p95 ~0.23 ms.",
+    "send_message real sends and e2e canary round trip are recorded-only in this slice; no thresholds."
+  ]
+}

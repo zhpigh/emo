@@ -1,0 +1,70 @@
+# ADR 0004: Performance benchmark harness and ratchet
+
+- Status: accepted
+- Date: 2026-12-05
+
+## Context
+
+"emo feels fast" is not a measurable goal. Harness-perceived latency is the sum
+of model decision time, tool-call overhead, IPC, daemon routing, channel
+transport, and response parsing. Without a repeatable harness that measures the
+same surface a real Harness uses, any optimization is anecdotal, and any
+regression is invisible until a user notices.
+
+The performance RSI report proposed a closed loop: baseline → locate bottleneck
+→ hypothesis → controlled experiment → keep only provable gains → update
+baseline and guard thresholds (ratchet: tighten or hold only). The first slice
+needs the measurement loop itself, not deep optimizations.
+
+## Decision
+
+1. A dedicated crate, `emo-bench`, benchmarks the five unified tools
+   (`list_channels`, `list_conversations`, `read_messages`, `send_message`,
+   `desktop_status`) through the same MCP/CLI call path a Harness uses. It
+   never calls daemon internals directly: what is measured is what a Harness
+   experiences.
+2. `emo-bench` depends only on `emo-core`, `emo-testkit`, `emo-mcp`, and
+   `emo-daemon` for the in-process fixture. Offline mode runs without
+   credentials, accounts, or network access and is the only mode CI guards.
+3. Modes: `offline` (fixture daemon, CI), `online` (real test accounts; owner
+   decision pending), `e2e` (real Harness; owner decision pending). Online and
+   e2e are observation-only in this slice.
+4. Reports record p50/p95/p99/max per tool/path/limit variant in microseconds,
+   plus commit SHA, OS/arch, sample count, and scenario. They contain no
+   message bodies: the canary scanner fails a run whose artifacts contain the
+   fixture canary or a body-shaped JSON key.
+5. `docs/performance/benchmark.baseline.json` and
+   `docs/performance/perf-guard.json` live in the repository. Guard thresholds
+   follow a ratchet: they may tighten or hold; loosening requires owner review
+   recorded in [ADR 0006](0006-perf-slo-and-canary.md).
+6. Deep optimizations (`emo.batch`, reference handles, incremental event
+   streams) are deliberately out of scope and tracked in
+   `docs/performance/perf-backlog.md`.
+
+## Alternatives considered
+
+- **Benchmark inside `emo-daemon` tests:** measures internal calls, not the
+  MCP surface a Harness uses, so the numbers would not reflect real latency.
+- **External benchmark service:** adds a third-party dependency and data
+  egress; unnecessary for an offline loop.
+- **Statistics crate for quantiles:** nearest-rank percentiles are simple and
+  deterministic; the dependency is not justified yet.
+
+## Consequences
+
+- CI gains a regression gate (`just bench-guard`) that fails on SLO violations
+  or canary hits.
+- Baselines are machine-dependent: cross-machine comparisons need care; the
+  ratchet compares within a machine class recorded in the report.
+- The harness itself consumes budget (socket round trips per call); its cost is
+  included in every measured number, which is honest for Harness-perceived
+  latency but means the SLOs already account for benchmark overhead.
+
+## Security implications
+
+- No new surface: the benchmark speaks the same authenticated IPC as any
+  client, in an isolated per-run home with a unique capability token.
+- Message bodies exist only inside the daemon ring and measured responses;
+  reports, logs, and fixtures carry references, sizes, and hashes only. The
+  canary scan enforces this on every run and in tests.
+- Send benchmarks never touch real recipients: dry-run only, on a fake channel.

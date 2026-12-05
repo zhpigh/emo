@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "crates/emo-core",
+    "crates/emo-bench",
     "crates/emo-store",
     "crates/emo-testkit",
     "crates/emo-daemon",
@@ -31,6 +32,7 @@ emo-channel-qq = { path = "crates/emo-channel-qq" }
 emo-channel-wechat-desktop = { path = "crates/emo-channel-wechat-desktop" }
 emo-channel-wecom = { path = "crates/emo-channel-wecom" }
 emo-testkit = { path = "crates/emo-testkit" }
+emo-mcp = { path = "crates/emo-mcp" }
 anyhow = "1"
 async-trait = "0.1"
 base64 = "0.22"

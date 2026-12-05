@@ -41,6 +41,8 @@ fn subsystem_index_covers_every_page_and_crate() {
         "emo-mcp",
         "emo-store",
         "emo-testkit",
+        "benchmark",
+        "perf-observability",
     ]
     .into_iter()
     .map(str::to_owned)
