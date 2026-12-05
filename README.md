@@ -55,14 +55,14 @@ Optional owner-approved Webhook channels:
 
 ## 构建与检查
 
-需要 Rust 1.89+ 和 `just`。
+需要 Rust 1.89+、`just` 和 `jq`（用于只读 worker 恢复脚本测试）。
 
 ```sh
 cargo build --workspace
 just check
 ```
 
-`just check` 是唯一完成门槛：格式检查、clippy `-D warnings`、全部测试、存储与 Webhook 架构测试、文档索引与链接检查。所有测试都不需要真实飞书、钉钉、QQ、Discord、企业微信、Slack、Telegram、小红书或 Webhook 凭据或外部网络；Webhook 测试只使用合成请求和本机私有 Unix socket。
+`just check` 是唯一完成门槛：格式检查、clippy `-D warnings`、工作区全部 feature 测试、存储/Webhook/小红书架构测试、文档索引与链接测试、开发速度采集器测试、静态隔离 `audit-guard`、只读 worker 恢复脚本测试。所有测试都不需要真实飞书、钉钉、QQ、Discord、企业微信、Slack、Telegram、小红书或 Webhook 凭据或外部网络；Webhook 测试只使用合成请求和本机私有 Unix socket。GitHub Actions 复用同一门禁并额外执行 `cargo build --workspace`，另用 Rust 1.89 构建工作区并运行企业微信测试，防止最低版本兼容性回归。开发过程改进循环、指标与复核清单见 [Development RSI](docs/engineering/development-rsi.md)。
 
 ## 安装到本机
 

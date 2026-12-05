@@ -8,8 +8,13 @@ CLI channel summary use this registry instead of maintaining separate lists.
 
 `CHANNELS` has a stable order and contains only adapters implemented on this
 branch: `feishu`, `dingtalk`, `qq`, `discord`, `wecom`, `wechat`, `telegram`,
-`slack`. The planned `email` adapter is deliberately absent; requesting it
-produces an `unknown_channel` diagnostic.
+`googlechat`, `slack`. The planned `email` adapter is deliberately absent;
+requesting it produces an `unknown_channel` diagnostic.
+
+`googlechat` is an official Google Chat API channel with receive polling and
+text sends. File send and download are unsupported. Its registry entry records
+implementation capability only: live Workspace authorization, Chat app
+deployment, and real delivery remain **未验证** until owner evidence exists.
 
 Each descriptor records:
 
@@ -24,8 +29,8 @@ Each descriptor records:
 `official_api: false` is explicit for personal WeChat (`wechat`, 微信). WeCom
 (`wecom`, 企业微信) remains a separate official API channel and shares no
 configuration, credentials, destination syntax, or status semantics with it.
-Telegram and Slack use official outbound APIs; no webhook or public relay is
-introduced.
+Telegram, Slack, and Google Chat use official outbound APIs; no webhook or
+public relay is introduced. Google Chat pins its OAuth and Chat API hosts.
 
 The registry describes implementation, not live authorization. The
 `receive_only` field is onboarding metadata for this slice: it does not change
@@ -98,12 +103,12 @@ remediation ids are stable; schema changes require incrementing
   "status": "warn",
   "exit_code": 2,
   "summary": {
-    "implemented": 8,
-    "registry_total": 8,
+    "implemented": 9,
+    "registry_total": 9,
     "enabled": 0,
     "configured": 0,
     "invalid": 0,
-    "not_configured": 8
+    "not_configured": 9
   },
   "checks": [
     {
@@ -151,7 +156,7 @@ remediation ids are stable; schema changes require incrementing
 ```
 
 The example is abbreviated to one channel; the real all-channel report contains
-all eight in registry order. Check evidence contains fixed labels and counts,
+all nine in registry order. Check evidence contains fixed labels and counts,
 not credential values, configuration values, row data, or schema column names.
 Unknown channels have `implemented: false`, `configured: "invalid"`, and an
 `unknown_channel` reason.

@@ -17,6 +17,7 @@ and the [no-persistence decision](../adr/0002-no-message-storage.md).
 | [emo-channel-slack](emo-channel-slack.md) | Official Slack Socket Mode channel and Web API text sender |
 | [emo-channel-telegram](emo-channel-telegram.md) | Official Telegram Bot API outbound long polling and text sends |
 | [emo-channel-xiaohongshu](emo-channel-xiaohongshu.md) | Official GET challenge plus memory-only customer-service parser/send contracts; callback transport, sending, and media remain blocked |
+| [emo-channel-googlechat](emo-channel-googlechat.md) | Official Google Chat API polling and text sends |
 | [emo-cli](emo-cli.md) | `setup`, `send`, `recv`, `connections`, `doctor`, offline email discovery fallback |
 | [emo-email-onboarding](emo-email-onboarding.md) | Offline email provider registry, discovery policies, read-only preflight contracts |
 | [emo-harness](emo-harness.md) | Official local stdio install contracts |
@@ -28,6 +29,7 @@ and the [no-persistence decision](../adr/0002-no-message-storage.md).
 
 Cross-cutting material:
 
+- [System architecture and staged evolution](../architecture-and-evolution.md)
 - [Domestic official channel designs: Douyin, Kuaishou, Xiaohongshu](../channels/README.md)
 - [Install and onboard local Harnesses](../install.md)
 - [Security and untrusted content](../security.md)
@@ -41,7 +43,13 @@ Cross-cutting material:
 - [Slack owner checklist](emo-channel-slack.md#owner-supplied-requirements)
 - [Telegram owner checklist](emo-channel-telegram.md#owner-supplied-requirements)
 - [Xiaohongshu owner checklist](emo-channel-xiaohongshu.md#official-facts-and-missing-facts)
+- [Google Chat owner checklist](emo-channel-googlechat.md#owner-supplied-requirements)
 - [Isolated runtime host ADR](../adr/0003-isolated-runtime-host.md)
+- [Development RSI loop and metrics](../engineering/development-rsi.md)
+- [Read-only Orca worker recovery](../engineering/worker-recovery.md)
+- [Independent review checklist](../engineering/review-checklist.md)
+- [Retrospective template](../engineering/retrospective-template.md)
+- [Round 1 retrospective: PR #4–#12](../engineering/2026-12-05-retrospective.md)
 - [Isolation audit and guard](../isolation/README.md)
 - [Isolation findings ledger](../isolation/findings.md)
 - [Isolation audit ADR](../adr/0011-isolation-audit-and-guard.md)

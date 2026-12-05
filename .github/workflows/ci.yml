@@ -2,46 +2,152 @@ name: CI
 
 on:
   push:
+    branches:
+      - master
   pull_request:
 
 permissions:
   contents: read
 
-jobs:
-  check:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
-      - name: Install Rust 1.89 with rustfmt and clippy
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  head-check:
+    name: Completion gate on exact PR head
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out and prove the exact PR head SHA
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Record and verify checkout identity
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          MERGE_CANDIDATE_SHA: ${{ github.sha }}
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$EVENT_NAME" == pull_request ]]
+          [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$MERGE_CANDIDATE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$EXPECTED_SHA" == "$HEAD_SHA" ]]
+          actual=$(git rev-parse HEAD)
+          printf 'event=%s\nhead_sha=%s\nmerge_candidate_sha=%s\nactual_checkout_sha=%s\n' \
+            "$EVENT_NAME" "$HEAD_SHA" "$MERGE_CANDIDATE_SHA" "$actual"
+          [[ "$actual" == "$EXPECTED_SHA" ]]
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: extractions/setup-just@v4
+      - uses: Swatinem/rust-cache@v2
+      - name: Run completion gate on the exact head
+        run: just check
+      - name: Build workspace on the exact head
+        run: cargo build --workspace
+      - name: Install Rust 1.89
         uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.89.0
-          components: rustfmt, clippy
+      - name: Build workspace with Rust 1.89 on the exact head
+        run: cargo +1.89.0 build --workspace --locked
+      - name: Test WeCom with Rust 1.89 on the exact head
+        run: cargo +1.89.0 test -p emo-channel-wecom --all-targets --all-features --locked
 
-      - uses: Swatinem/rust-cache@v2
-
-      - uses: extractions/setup-just@v2
+  integration-check:
+    name: Completion gate on current base plus PR head
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out and prove the synthetic merge candidate
+        uses: actions/checkout@v7
         with:
-          just-version: 1.36.0
+          ref: refs/pull/${{ github.event.pull_request.number }}/merge
+          fetch-depth: 2
+      - name: Record and verify checkout identity
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          MERGE_CANDIDATE_SHA: ${{ github.sha }}
+          EXPECTED_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$EVENT_NAME" == pull_request ]]
+          [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$MERGE_CANDIDATE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$EXPECTED_SHA" == "$MERGE_CANDIDATE_SHA" ]]
+          actual=$(git rev-parse HEAD)
+          printf 'event=%s\nhead_sha=%s\nmerge_candidate_sha=%s\nactual_checkout_sha=%s\n' \
+            "$EVENT_NAME" "$HEAD_SHA" "$MERGE_CANDIDATE_SHA" "$actual"
+          [[ "$actual" == "$EXPECTED_SHA" ]]
+          test "$(git rev-parse HEAD^1)" = "${{ github.event.pull_request.base.sha }}"
+          test "$(git rev-parse HEAD^2)" = "$HEAD_SHA"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: extractions/setup-just@v4
+      - uses: Swatinem/rust-cache@v2
+      - name: Run completion gate on the merge candidate
+        run: just check
+      - name: Build workspace on the merge candidate
+        run: cargo build --workspace
+      - name: Install Rust 1.89
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.89.0
+      - name: Build workspace with Rust 1.89 on the merge candidate
+        run: cargo +1.89.0 build --workspace --locked
+      - name: Test WeCom with Rust 1.89 on the merge candidate
+        run: cargo +1.89.0 test -p emo-channel-wecom --all-targets --all-features --locked
 
-      - name: Format
-        run: just fmt
-
-      - name: Clippy (-D warnings)
-        run: just clippy
-
+  master-check:
+    name: Completion gate on master push
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out and prove the master SHA
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+      - name: Record and verify checkout identity
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          HEAD_SHA: ${{ github.sha }}
+          MERGE_CANDIDATE_SHA: ${{ github.sha }}
+          EXPECTED_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$EVENT_NAME" == push ]]
+          [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$MERGE_CANDIDATE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$EXPECTED_SHA" == "$HEAD_SHA" ]]
+          actual=$(git rev-parse HEAD)
+          printf 'event=%s\nhead_sha=%s\nmerge_candidate_sha=%s\nactual_checkout_sha=%s\n' \
+            "$EVENT_NAME" "$HEAD_SHA" "$MERGE_CANDIDATE_SHA" "$actual"
+          [[ "$actual" == "$EXPECTED_SHA" ]]
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: extractions/setup-just@v4
+      - uses: Swatinem/rust-cache@v2
+      - name: Run completion gate
+        run: just check
       - name: Build workspace
         run: cargo build --workspace
-
-      - name: All-features tests
-        run: just test
-
-      - name: Store architecture tests
-        run: just architecture
-
-      - name: Docs index and link tests
-        run: just docs
-
-      - name: Static isolation audit guard
-        run: just audit-guard
+      - name: Install Rust 1.89
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.89.0
+      - name: Build workspace with Rust 1.89
+        run: cargo +1.89.0 build --workspace --locked
+      - name: Test WeCom with Rust 1.89
+        run: cargo +1.89.0 test -p emo-channel-wecom --all-targets --all-features --locked

@@ -7,7 +7,7 @@ install:
     ./target/release/emo setup
 
 # The single completion gate.
-check: fmt clippy test architecture docs audit-guard
+check: fmt clippy test architecture docs dev-speed-test audit-guard worker-recovery
 
 fmt:
     cargo fmt --all -- --check
@@ -26,6 +26,10 @@ architecture:
 docs:
     cargo test -p emo-core --test docs_index
 
+# Offline regression tests for the read-only development-speed collector.
+dev-speed-test:
+    scripts/dev/test-dev-speed.sh
+
 # Offline, read-only isolation audit (prints metadata-only JSON).
 audit:
     cargo run -q -p emo-cli -- audit isolation --source-root .
@@ -43,21 +47,25 @@ audit-guard:
         --guard docs/isolation/isolation-guard.json \
         --baseline docs/isolation/isolation.baseline.json
 
-# Offline benchmark (CI: recorded; SLO violations are reported but not blocking).
+# Hermetic contract tests for the read-only Orca recovery helper.
+worker-recovery:
+    ./scripts/dev/test-worker-recovery.sh
+
+# Offline benchmark (local/operator-run; not currently enforced by CI).
 bench:
     cargo run -p emo-bench -- --mode offline --samples 1000 --out docs/performance/benchmark.json
 
-# Guard-threshold comparison against perf-guard.json (CI: blocking).
+# Offline guard-threshold comparison against perf-guard.json (local/operator-run; not currently enforced by CI).
 bench-guard:
     cargo run -p emo-bench -- --mode offline --samples 1000 --guard docs/performance/perf-guard.json
 
-# Online mode: real channels with owner test accounts (manual; observation-only).
+# Fixture-only online skeleton smoke path (status scenario skips the default full guard); no live send/e2e support.
 bench-online:
-    cargo run -p emo-bench -- --mode online --samples 200 --out docs/performance/benchmark-online.json
+    cargo run -p emo-bench -- --mode online --scenario status --samples 200 --out docs/performance/benchmark-online.json
 
-# End-to-end with a real Harness (manual; observation-only in this slice).
+# Fixture-only e2e skeleton smoke path (status scenario skips the default full guard); no live send/e2e support.
 bench-e2e:
-    cargo run -p emo-bench -- --mode e2e --samples 20 --out docs/performance/benchmark-e2e.json
+    cargo run -p emo-bench -- --mode e2e --scenario status --samples 20 --out docs/performance/benchmark-e2e.json
 
 # Performance PR completion gate.
 perf: check bench-guard
