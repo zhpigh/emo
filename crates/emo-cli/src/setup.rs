@@ -442,7 +442,7 @@ pub async fn plan_with_plugins(
         .skill_path(&context)
         .ok_or_else(|| anyhow!("Codex Harness adapter does not declare a skill path"))?;
 
-    let mut params = json!({
+    let params = json!({
         "user_home": options.user_home,
         "emo_home": options.emo_home,
         "mcp_command": options.mcp_command,
@@ -450,7 +450,7 @@ pub async fn plan_with_plugins(
         "codex_home_explicit": options.config_overrides.contains_key("CODEX_HOME"),
         "path_entries": options.path_entries,
     });
-    let mut value =
+    let value =
         ZeroizeJsonOnDrop(invoke_harness_plugin(manager, &plugin.manifest.id, params).await?);
     if value.get("plugin_id").and_then(Value::as_str) != Some("codex") {
         bail!("Codex Harness plugin returned the wrong plugin id");
@@ -690,6 +690,17 @@ struct ResolvedWrite {
     bytes: Zeroizing<Vec<u8>>,
     mode: u32,
     backup: Option<(Zeroizing<Vec<u8>>, u32)>,
+}
+
+impl std::fmt::Debug for ResolvedWrite {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ResolvedWrite")
+            .field("real_path", &self.real_path)
+            .field("mode", &self.mode)
+            .field("has_backup", &self.backup.is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 impl ResolvedWrite {
