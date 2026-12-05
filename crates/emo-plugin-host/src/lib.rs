@@ -492,7 +492,7 @@ fn validate_manifest(
             return Err(PluginError::InvalidPackage);
         }
     }
-    let digest = sha256_file(path)?;
+    let digest = sha256_file(&path)?;
     if hex::encode(digest.as_bytes()) != manifest.integrity.sha256 {
         return Err(PluginError::InvalidPackage);
     }

@@ -295,6 +295,13 @@ pub fn plan(options: &SetupOptions) -> Result<SetupReport> {
         if !report.detected {
             continue;
         }
+        if report.harness.has_ambiguous_jsonc(&context) {
+            bail!(
+                "{} config is ambiguous: both strict JSON and JSONC files are present; \
+                 remove or rename one before running setup",
+                report.harness.label
+            );
+        }
         let existing_bytes = if report.config_path.exists() {
             Some(Zeroizing::new(
                 std::fs::read(&report.config_path).with_context(|| {

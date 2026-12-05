@@ -270,11 +270,29 @@ async fn run() -> anyhow::Result<ExitCode> {
                         anyhow::anyhow!("unsupported Harness adapter; see `emo harness list`")
                     })?;
                     println!(
-                        "{}: local stdio, user scope\ndefault: ~/{}\nofficial docs: {}",
-                        a.label, a.file, a.docs_url
+                        "{}: local stdio, user scope\ndefault: ~/{}\nofficial docs: {}\nadapter version: {}\napi/protocol: {}/{}\ncore compatibility: {}..={}\ncapabilities: {}\nverification: {}",
+                        a.label,
+                        a.file,
+                        a.docs_url,
+                        a.adapter_version,
+                        a.api_version,
+                        a.protocol_version,
+                        a.core_min_version,
+                        a.core_max_version,
+                        a.capabilities.join(", "),
+                        a.verification
                     );
                     if let Some(name) = a.location_override {
                         println!("location override: {name}");
+                    }
+                    match a.format {
+                        emo_harness::Format::AmpJson => println!(
+                            "configuration: existing strict-JSON file required; JSONC is unsupported and fails closed"
+                        ),
+                        emo_harness::Format::OpenCodeJson => println!(
+                            "configuration: default detection requires an existing strict-JSON file; EMO_OPENCODE_CONFIG_DIR may create opencode.json in an empty override directory; JSONC is unsupported and fails closed"
+                        ),
+                        _ => {}
                     }
                 }
             }

@@ -21,6 +21,12 @@ recipe printed by setup rather than a guessed config.
 Channel credentials remain environment variables and are never copied into a
 package or Harness artifact. Runtime package layout, permissions, and lifecycle
 are documented in [`docs/plugins/contract.md`](../docs/plugins/contract.md) and
-[`docs/plugins/lifecycle.md`](../docs/plugins/lifecycle.md). Supported Harness
-surfaces and manual fallback steps are in
+[`docs/plugins/lifecycle.md`](../docs/plugins/lifecycle.md).
+
+Batch-51 Harness planning descriptors live under
+[`packaging/harness-adapters`](../packaging/harness-adapters/README.md). They
+mirror the five new registry contracts using plugin-v1 metadata and remain
+disabled/not executable; they do not add a second setup runtime.
+
+Supported Harness surfaces and manual fallback steps are documented in
 [`docs/install.md`](../docs/install.md).
