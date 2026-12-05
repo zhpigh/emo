@@ -8,7 +8,7 @@
 
 ## 本切片的边界（先读）
 
-- **私有 Webhook 基础已合并，但生产公网 ingress 仍暂停。** PR #12 已并入 `master`：当前实现只有 daemon 私有的 `0600` Unix-domain socket（`run/webhook.sock`），位于 `0700` run directory 内，没有 TCP/public listener。新增的 `DomesticChannelState` 只是**内部状态模型**，不是平台适配器；三个渠道默认全部未验证、关闭，且没有平台适配器或真实联网能力。同机合成 fixture 可以验证传输与隐私边界，但不能写成“平台已接通”。
+- **私有 Webhook 基础已合并，但生产公网 ingress 仍暂停。** PR #12 已并入 `master`：当前实现只有 daemon 私有的 `0600` Unix-domain socket（`run/webhook.sock`），位于 `0700` run directory 内，没有 TCP/public listener。`DomesticChannelState` 仍是**内部状态模型**，不是平台适配器。小红书现有 `emo-channel-xiaohongshu` 只实现官方 GET 握手验签；抖音、快手没有平台适配器，三个渠道的 POST 入站、发送、附件与生产联网能力仍关闭。同机合成 fixture 可以验证传输与隐私边界，但不能写成“平台已接通”。
 - **公网 Webhook 当前暂停。** 主人的约束是“所有渠道暂时不做云中继”，这不只排除 emo 自营服务，也排除用户自有 VPS 公网反代、第三方隧道和任何把公网请求转发到运行 emo 机器的云端路径。抖音、快手、小红书当前依赖的公网 HTTPS 回调因此全部 blocked，直到主人作出新的授权与架构决策；本切片不自行批准该例外。
 - **当前只允许同机合成 fixture 测试。** 合成 fixture 通过 daemon 的私有 Unix socket 验证握手、验签、ACK 和隐私边界；当前没有隔离私网入口。该测试入口不得暴露公网，也不得经云端转发。它不能替代平台生产回调，也不得被描述为“已接通”。
 - 渠道只有 `douyin`、`kuaishou`、`xiaohongshu` 三个产品渠道。**不按“企业主体 / 个人主体”拆渠道**；主体、资质、应用类型、专业号、客服类目、scope、ingress 都是内部 connection profile 的连接条件与诊断项，不是新的用户可见渠道，也不是“这个渠道能不能接”的前置结论。
@@ -20,10 +20,11 @@
 
 ## 当前实现切片
 
-- 已合并的 `emo-webhook` 提供私有 Unix-socket ingress、gateway token、能力交集、有界内存队列、去重和 fail-closed ACK；它**没有平台适配器**。
+- 已合并的 `emo-webhook` 提供私有 Unix-socket ingress、gateway token、能力交集、有界内存队列、去重和 fail-closed ACK；基础 crate 本身仍不包含平台适配器。
+- `emo-channel-xiaohongshu` 已注册到 daemon，但只实现官方 GET challenge 验签，`implemented_capabilities()` 仅返回 `Challenge`；POST 密文在解析/解密/ACK 前返回 `400`。
 - 新增的 `DomesticChannelState` 为三个渠道提供默认关闭的内部状态模型，并固定 `DOMESTIC_PRODUCTION_INGRESS = Paused`。它不注册到 daemon，不发起网络请求，不暴露有效平台能力。
 - `CapabilityManifest` 的 `attachment_receive` 与 `attachment_send` 默认均为 `false`，且分别要求 `inbound_event` 与 `send_in_session`。
-- 尚未实现：抖音/快手/小红书官方验签与事件标准化、真实 provider、console scope/资质/费用核验、生产发送、附件处理、群发。生产入站仍受禁云中继约束阻塞。
+- 尚未实现：抖音/快手平台适配器、小红书 POST 官方验签/解密与事件标准化、真实 provider、console scope/资质/费用核验、生产发送、附件处理、群发。生产入站仍受禁云中继约束阻塞。
 
 ## 文档导航
 
@@ -49,7 +50,7 @@
 | --- | --- | --- | --- | --- |
 | 抖音 | 小程序私信 OpenAPI 收发；群聊 `group_ref` 单列；授权私信/工作台按额度编排 | HTTPS Webhook（`im_receive_msg` 等） | 已上线企业主体小程序、同主体企业机构账号、`im.direct_message` 等 scope、Webhook 配置权限、信用分/能力状态 | 官方文档最完整；**公网 Webhook 在禁云中继约束下 blocked**；数值额度与费用需控制台核验；真实联调未做 |
 | 快手 | 官方 Webhook 传输 + 客服/电商客服官方发送能力 | HTTPS POST Webhook（`kwaisign`） | 企业开发者入驻审核、应用与 Webhook 配置权限、客服/电商客服类目、生产发送接口与会话接收事件 | **通用会话接收事件未验证**；公网 Webhook blocked；不能伪装双向已打通 |
-| 小红书 | **小程序客服消息闭环**（接收 Webhook + 48h 官方发送）；三方客服授权作为扩展；聚光线索只作通知 | 加密 Webhook（GET 握手 + POST 密文） | 小程序客服消息推送配置、发送接口沙箱/权限、商家/专业号与三方客服授权状态、聚光主账户（仅线索） | 公网 Webhook blocked；三方客服授权与生产发送权限需控制台核验；真实联调未做 |
+| 小红书 | **小程序客服消息闭环**（接收 Webhook + 48h 官方发送）；三方客服授权作为扩展；聚光线索只作通知 | 加密 Webhook（GET 握手 + POST 密文） | 小程序客服消息推送配置、发送接口沙箱/权限、商家/专业号与三方客服授权状态、聚光主账户（仅线索） | GET 握手验签已实现；POST 解密/发送未实现；公网 Webhook blocked；三方客服授权与生产发送权限需控制台核验；真实联调未做 |
 
 三渠道共同点：**生产入站都得有公网可达 URL**，而当前没有任何不构成云端转发的公网入口方案，因此生产入站全部暂停；**出站仍只能走官方 OpenAPI**，并且每次发送都受确认或窄范围授权策略约束。emo 自己不监听公网、不终结公网 TLS、不运营中继。
 
@@ -71,8 +72,8 @@ Channel: douyin | kuaishou | xiaohongshu
 ## 实施顺序（本切片之后）
 
 1. 主人先决定是否重新授权公网 ingress 架构；在书面决策前，公网 Webhook 保持暂停，不部署 VPS 反代或第三方隧道。
-2. 用已合并的私有 Unix-socket 基础与合成 fixture 完成握手、验签、快速 ACK、失败不假 ACK、附件默认关闭和正文不落盘测试；不接入真实平台。
-3. 按各渠道文档的最小条件开通权限并取得官方证据，再实现对应平台适配器；未核验 provider、scope、资质、费用和接口维持关闭。
+2. 用已合并的私有 Unix-socket 基础与合成 fixture 完成握手、验签、快速 ACK、失败不假 ACK、附件默认关闭和正文不落盘测试；不接入真实平台。小红书 GET 握手已有实现，POST 仍 fail-closed。
+3. 按各渠道文档的最小条件开通权限并取得官方证据，再实现对应平台能力；未核验 provider、scope、资质、费用和接口维持关闭。
 4. 所有出站发送先实现“显式确认或既有窄范围 policy/allowlist”；群发能力还要在 [合规群发设计](compliance-bulk-send.md) 的批次确认、额度、审计和开关全部落地前保持关闭。
 
 相关架构：[进程模型](../adr/0001-process-model.md)、[不持久化消息](../adr/0002-no-message-storage.md)、[安全边界](../security.md)、[子系统索引](../subsystems/README.md)。

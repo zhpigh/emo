@@ -176,9 +176,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .into());
                 }
             }
+            let mut webhook = WebhookConfig::from_env()?;
+            emo_channel_xiaohongshu::register(&mut webhook.registry)?;
             let config = ServerConfig {
                 policy: policy_from_env()?,
-                webhook: WebhookConfig::from_env()?,
+                webhook,
                 ..ServerConfig::default()
             };
             let handle = start(paths, config, channels)

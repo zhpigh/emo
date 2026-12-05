@@ -1,8 +1,10 @@
 # emo-webhook
 
 `crates/emo-webhook` is the shared foundation for Webhook-based channels such as
-Douyin, Kuaishou, Xiaohongshu, and future official platform integrations. It does
-not implement a platform adapter, sending, media handling, or a hosted relay.
+Douyin, Kuaishou, Xiaohongshu, and future official platform integrations. The
+foundation itself does not implement a platform adapter, sending, media
+handling, or a hosted relay. The separate `emo-channel-xiaohongshu` crate adds
+only the officially documented GET challenge verifier.
 
 Product channel ids remain `douyin`, `kuaishou`, and `xiaohongshu`; these are the
 only channel ids accepted by this foundation today. Subject type, application
@@ -101,8 +103,9 @@ A profile can be configured as ready only when its named signing-secret
 environment variable is present and non-empty. The value is never serialized or
 included in diagnostics. A runtime adapter must also be registered, and daemon
 diagnostics require the listener to be accepting. The foundation registers no
-real platform adapter, so unverified platform behavior is never presented as
-working.
+adapter by itself; the daemon currently registers the challenge-only
+Xiaohongshu adapter. Unverified or unimplemented platform behavior is never
+presented as working.
 
 ## Domestic readiness model
 
@@ -118,9 +121,9 @@ The model exposes no effective capabilities and therefore never reports a
 production `ready` state. Its send gate additionally requires a verified provider,
 granted scope, verified legal recipient relationship, a concrete adapter, an
 enabled send capability, and either explicit owner confirmation or a narrow
-pre-authorized policy. Attachments remain separately opt-in. This slice therefore adds no Douyin, Kuaishou, or Xiaohongshu production
-connectivity, and production public ingress remains paused under the no-cloud-relay
-decision.
+pre-authorized policy. Attachments remain separately opt-in. The separate
+Xiaohongshu challenge adapter adds no production message connectivity, and
+production public ingress remains paused under the no-cloud-relay decision.
 
 ## Listener configuration
 

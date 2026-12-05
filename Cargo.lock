@@ -546,6 +546,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "emo-channel-xiaohongshu"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "emo-core",
+ "emo-webhook",
+ "hex",
+ "sha1",
+ "subtle",
+ "tempfile",
+ "tokio",
+ "zeroize",
+]
+
+[[package]]
 name = "emo-cli"
 version = "0.1.0"
 dependencies = [
@@ -602,6 +617,7 @@ dependencies = [
  "emo-channel-telegram",
  "emo-channel-wechat-desktop",
  "emo-channel-wecom",
+ "emo-channel-xiaohongshu",
  "emo-core",
  "emo-store",
  "emo-webhook",

@@ -49,7 +49,9 @@ Optional owner-approved Webhook channels:
 只有一个 daemon 拥有渠道连接。直接渠道保持出站连接；Webhook 例外仅允许用户自己的
 网关把平台请求转发到私有 `0600` Unix socket（位于 `0700` run 目录），不监听 TCP 或
 公网地址。emo 不提供公网监听、public relay、云中继或托管回调服务，也不会在 daemon
-接受请求前替平台报告成功。
+接受请求前替平台报告成功。小红书目前只实现官方小程序客服 GET 握手验签；加密 POST、
+发送与附件保持关闭，不能把握手通过描述为生产客服消息已接通。详见
+[小红书子系统](docs/subsystems/emo-channel-xiaohongshu.md)。
 
 ## 构建与检查
 
@@ -60,7 +62,7 @@ cargo build --workspace
 just check
 ```
 
-`just check` 是唯一完成门槛：格式检查、clippy `-D warnings`、全部测试、存储与 Webhook 架构测试、文档索引与链接检查。所有测试都不需要真实飞书、钉钉、QQ、Discord、企业微信、Slack、Telegram 或 Webhook 凭据或外部网络；Webhook 测试只使用合成请求和本机私有 Unix socket。
+`just check` 是唯一完成门槛：格式检查、clippy `-D warnings`、全部测试、存储与 Webhook 架构测试、文档索引与链接检查。所有测试都不需要真实飞书、钉钉、QQ、Discord、企业微信、Slack、Telegram、小红书或 Webhook 凭据或外部网络；Webhook 测试只使用合成请求和本机私有 Unix socket。
 
 ## 安装到本机
 
