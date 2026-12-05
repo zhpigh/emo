@@ -9,9 +9,9 @@ just check
 ```
 
 This is the single completion gate: formatting, clippy with `-D warnings`, all
-tests, store architecture tests, and docs index/link tests must all pass.
-Report the exact command and result. Do not weaken or skip a gate to make a
-change pass.
+tests, store architecture tests, docs index/link tests, and the static
+isolation audit/guard (`just audit-guard`) must all pass. Report the exact
+command and result. Do not weaken or skip a gate to make a change pass.
 
 ## Non-negotiable product invariants
 
@@ -55,6 +55,21 @@ change pass.
 - Benchmark artifacts never contain message bodies; the canary scan
   ([ADR 0006](docs/adr/0006-no-body-persistence-in-bench-artifacts.md)) fails
   the run on one hit.
+
+## Isolation Work
+
+- The completion gate is `just check`; it includes `just audit-guard`. Isolation
+  is a quality dimension: never relax a guard or a privacy boundary to make a
+  performance or resource change pass.
+- `docs/isolation/isolation-guard.json` follows a tighten-or-hold ratchet.
+  Loosening a threshold requires owner review recorded in
+  [ADR 0011](docs/adr/0011-isolation-audit-and-guard.md) and a baseline
+  regeneration in the same commit. Hard-zero metrics are not SLOs.
+- The audit is read-only: no lock/login bypass, injection, hooks, focus grabs,
+  screenshots/clipboard reads, or message-body persistence.
+- A static pass is not a real GUI host pass. Host readiness, runtime
+  zero-occupancy, and recovery stay **未验证** until owner evidence exists;
+  record experiments in [the findings ledger](docs/isolation/findings.md).
 
 ## Where to work
 
