@@ -40,10 +40,12 @@ always require user confirmation before any future account setup. Use
 `emo email discover - [--json]` or omit the address to read one line from stdin.
 Stdin accepts up to 254 address bytes (the SMTP path limit minus its enclosing
 angle brackets), excluding an LF or CRLF line ending. Discovery completes after
-Enter without waiting for EOF; an unterminated line is accepted at EOF. Embedded
-controls and trailing data already readable from stdin are rejected. Data sent
-later is not read. Stdin keeps the address out of `emo`'s argument
-vector. Supplying the address as a positional argument may expose it through
+Enter without waiting for EOF; an unterminated line is accepted at EOF. An open
+producer that supplies no complete line fails after five seconds. Embedded
+controls and trailing data in the same read or queued before/during the
+nonblocking trailing-data drain are rejected; bytes delivered only after that
+drain reaches EAGAIN are not inspected. Stdin keeps the address out of `emo`'s
+argument vector. Supplying the address as a positional argument may expose it through
 local process listings, shell history, or auditing tools. The process that
 supplies stdin may have its own exposure.
 

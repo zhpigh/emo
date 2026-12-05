@@ -10,6 +10,7 @@ fn cli(home: &Path, args: &[&str]) -> Command {
 }
 
 fn cli_with_open_stdin(home: &Path, args: &[&str], input: &str) -> std::process::Output {
+    let deadline = Instant::now() + Duration::from_secs(7);
     let mut child = cli(home, args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -20,20 +21,43 @@ fn cli_with_open_stdin(home: &Path, args: &[&str], input: &str) -> std::process:
     stdin
         .write_all(input.as_bytes())
         .expect("write address to stdin");
+    let output = wait_with_open_stdin(&mut child, deadline);
+    drop(stdin);
+    output
+}
 
-    // Keep the writer open until the process exits. Waiting with a deadline
-    // lets this test fail cleanly if the CLI regresses to waiting for EOF.
-    let deadline = Instant::now() + Duration::from_secs(5);
+fn wait_with_open_stdin(
+    child: &mut std::process::Child,
+    deadline: Instant,
+) -> std::process::Output {
     while child.try_wait().expect("check emo CLI status").is_none() {
         if Instant::now() >= deadline {
             let _ = child.kill();
             child.wait().expect("reap emo CLI after timeout");
-            panic!("emo CLI did not exit while stdin remained open");
+            panic!("emo CLI did not exit before the test deadline");
         }
         std::thread::sleep(Duration::from_millis(10));
     }
-    drop(stdin);
-    child.wait_with_output().expect("collect emo CLI output")
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
+    use std::io::Read;
+    child
+        .stdout
+        .take()
+        .expect("stdout pipe")
+        .read_to_end(&mut stdout)
+        .expect("collect emo CLI stdout");
+    child
+        .stderr
+        .take()
+        .expect("stderr pipe")
+        .read_to_end(&mut stderr)
+        .expect("collect emo CLI stderr");
+    std::process::Output {
+        status: child.wait().expect("reap emo CLI"),
+        stdout,
+        stderr,
+    }
 }
 
 #[test]
@@ -108,6 +132,37 @@ fn email_discover_reads_stdin_when_positional_is_omitted() {
     assert!(stdout.contains("\"potential_read_imap\": false"));
     assert!(stdout.contains("\"potential_send_smtp\": false"));
     assert!(stdout.contains("\"supported\": false"));
+}
+
+#[test]
+fn email_discover_times_out_on_open_stdin_without_a_complete_line() {
+    for input in ["", "alice@example.com"] {
+        let home = tempfile::tempdir().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(7);
+        let mut child = cli(home.path(), &["email", "discover", "-", "--json"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("run emo CLI");
+        let mut stdin = child.stdin.take().expect("stdin pipe");
+
+        // Include startup and the write attempt in the deadline. Keep the writer
+        // open without sending LF so the CLI must fail on its read timeout.
+        if !input.is_empty() {
+            stdin
+                .write_all(input.as_bytes())
+                .expect("write incomplete address to stdin");
+        }
+        let output = wait_with_open_stdin(&mut child, deadline);
+        drop(stdin);
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(stderr.contains("timed out waiting for one email address line"));
+        assert!(!stderr.contains("alice@example.com"));
+        assert!(!stderr.contains("secret"));
+    }
 }
 
 fn stdin_address_at_byte_limit() -> String {

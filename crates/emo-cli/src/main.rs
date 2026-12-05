@@ -1,3 +1,4 @@
+use std::os::fd::AsFd;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
@@ -472,7 +473,7 @@ async fn run() -> anyhow::Result<ExitCode> {
 }
 
 fn read_discovery_address(address: Option<String>) -> anyhow::Result<String> {
-    use rustix::io::{ioctl_fionread, read, retry_on_intr};
+    use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
 
     if let Some(address) = address.filter(|address| address != "-") {
         return Ok(address);
@@ -481,40 +482,107 @@ fn read_discovery_address(address: Option<String>) -> anyhow::Result<String> {
     // RFC 5321's SMTP path limit is 256 octets including the angle brackets.
     // Leave room for CRLF separately; this is a stdin bound, not validation.
     const MAX_ADDRESS_BYTES: usize = 254;
+    // A producer that opens the pipe and stalls must not own CLI liveness.
+    const STDIN_TIMEOUT: Duration = Duration::from_secs(5);
+    let deadline = Instant::now() + STDIN_TIMEOUT;
     let stdin = std::io::stdin().lock();
-    let mut input = [0; MAX_ADDRESS_BYTES + 2];
+    let original_flags = fcntl_getfl(&stdin)?;
+    fcntl_setfl(&stdin, original_flags | OFlags::NONBLOCK)?;
+    let result = read_stdin_line(&stdin, MAX_ADDRESS_BYTES, deadline);
+    // Restore the inherited descriptor flags even when input is rejected.
+    fcntl_setfl(&stdin, original_flags)?;
+    result
+}
+
+fn read_stdin_line(
+    stdin: &impl AsFd,
+    max_address_bytes: usize,
+    deadline: Instant,
+) -> anyhow::Result<String> {
+    use rustix::io::{Errno, read};
+
+    const MAX_STDIN_BYTES: usize = 256;
+    let mut input = [0; MAX_STDIN_BYTES];
     let mut filled = 0;
     let line = loop {
         anyhow::ensure!(
-            filled <= MAX_ADDRESS_BYTES
-                || (filled == MAX_ADDRESS_BYTES + 1 && input[filled - 1] == b'\r'),
-            "email address exceeds the stdin limit of {MAX_ADDRESS_BYTES} bytes"
+            Instant::now() < deadline,
+            "timed out waiting for one email address line on stdin"
         );
-        let count = retry_on_intr(|| read(&stdin, &mut input[filled..]))?;
+        anyhow::ensure!(
+            filled <= max_address_bytes
+                || (filled == max_address_bytes + 1 && input[filled - 1] == b'\r'),
+            "email address exceeds the stdin limit of {max_address_bytes} bytes"
+        );
+        let count = match read(stdin, &mut input[filled..]) {
+            Ok(count) => count,
+            Err(Errno::AGAIN) => {
+                wait_until_readable(stdin, deadline)?;
+                continue;
+            }
+            Err(Errno::INTR) => continue,
+            Err(error) => return Err(error.into()),
+        };
         if count == 0 {
             break &input[..filled];
         }
         let end = filled + count;
         if let Some(newline) = input[filled..end].iter().position(|&byte| byte == b'\n') {
             let newline = filled + newline;
-            // Reject trailing bytes in this read or already queued in stdin,
-            // without waiting for the producer to write again or close it.
             anyhow::ensure!(
-                newline + 1 == end && retry_on_intr(|| ioctl_fionread(&stdin))? == 0,
+                newline + 1 == end,
                 "invalid email address: extra stdin data"
             );
+            // Nonblocking reads drain bytes queued before or during this read.
+            // Draining also catches bytes beyond the fixed read buffer; bytes
+            // delivered only after EAGAIN are outside this one-line contract.
+            let mut extra = [0; 1];
+            loop {
+                anyhow::ensure!(
+                    Instant::now() < deadline,
+                    "timed out draining trailing stdin data"
+                );
+                match read(stdin, &mut extra) {
+                    Ok(0) | Err(Errno::AGAIN) => break,
+                    Err(Errno::INTR) => continue,
+                    Ok(_) => anyhow::bail!("invalid email address: extra stdin data"),
+                    Err(error) => return Err(error.into()),
+                }
+            }
             let line = &input[..newline];
             break line.strip_suffix(b"\r").unwrap_or(line);
         }
         filled = end;
     };
     anyhow::ensure!(
-        line.len() <= MAX_ADDRESS_BYTES,
-        "email address exceeds the stdin limit of {MAX_ADDRESS_BYTES} bytes"
+        line.len() <= max_address_bytes,
+        "email address exceeds the stdin limit of {max_address_bytes} bytes"
     );
     Ok(std::str::from_utf8(line)
         .map_err(|_| anyhow::anyhow!("invalid email address: stdin is not UTF-8"))?
         .to_owned())
+}
+
+fn wait_until_readable(stdin: &impl AsFd, deadline: Instant) -> anyhow::Result<()> {
+    use rustix::event::{PollFd, PollFlags, Timespec, poll};
+    use rustix::io::Errno;
+
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        anyhow::ensure!(
+            !remaining.is_zero(),
+            "timed out waiting for one email address line on stdin"
+        );
+        let timeout =
+            Timespec::try_from(remaining).map_err(|_| anyhow::anyhow!("invalid stdin timeout"))?;
+        let mut fds = [PollFd::new(stdin, PollFlags::IN)];
+        match poll(&mut fds, Some(&timeout)) {
+            Ok(0) => anyhow::bail!("timed out waiting for one email address line on stdin"),
+            Ok(_) => return Ok(()),
+            Err(Errno::INTR) => continue,
+            Err(error) => return Err(error.into()),
+        }
+    }
 }
 
 fn print_messages(
