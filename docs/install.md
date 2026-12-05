@@ -52,13 +52,10 @@ report the Harnesses as configured and writes no Harness config.
    executable `emo-daemon`, and a usable `EMO_HOME`. A detected Harness is not
    given a broken config when `emo-mcp` is missing; setup fails with the exact
    remedy instead.
-3. **Detects only documented Harnesses** — Claude Code and Codex. Detection
-   uses their real config locations (including `CLAUDE_CONFIG_DIR` and
-   `CODEX_HOME`) and binaries on `PATH`; setup never guesses a configuration
-   for an unknown tool.
+3. **Detects documented user-scope adapters** — uses the evidence below, never a guessed config or an executable probe.
 4. **Starts the daemon and verifies MCP** — starts `emo-daemon` if it is not
    already reachable, waits for it to initialize the task-fact store, then
-   spawns `emo-mcp` once and requires a valid MCP `initialize` response. Only
+   spawns `emo-mcp` once and requires a valid MCP `initialize` response and the four standard tools from `tools/list`. Only
    the daemon opens channel connections, and only after it owns the exclusive
    home lock.
 5. **Applies transactionally** — takes a cross-process lock, re-checks that the
@@ -79,13 +76,12 @@ It also writes `$EMO_HOME/GUIDE.md`, the Harness-independent fallback guide.
 | --- | --- | --- | --- |
 | Claude Code | `CLAUDE_CONFIG_DIR`, `~/.claude.json`, `~/.claude/`, or `claude` on `PATH` | `mcpServers.emo` in the user config (`$CLAUDE_CONFIG_DIR/.claude.json` when set); skill at `$CLAUDE_CONFIG_DIR/skills/emo/SKILL.md` (default `~/.claude/skills/emo/SKILL.md`) | Claude Code 2.1.336, MCP protocol `2025-06-18` |
 | Codex CLI | `CODEX_HOME` (created when missing), default `~/.codex/`, or `codex` on `PATH` | `[mcp_servers.emo]` in `$CODEX_HOME/config.toml`; guide at `$CODEX_HOME/skills/emo/SKILL.md` | codex-cli 0.174.0, MCP protocol `2025-06-18` |
-| Any MCP-capable Harness | manual | launch `emo-mcp` over stdio with `EMO_HOME` set | MCP protocol `2025-06-18` |
+| Gemini CLI / Qwen Code | `~/.gemini/` / `~/.qwen/` or `gemini` / `qwen` on `PATH` | `mcpServers.emo` in user `settings.json` (Gemini: `$GEMINI_CLI_HOME/.gemini/settings.json` if set); four standard tools, no trust bypass | Official schema + offline fixtures |
+| Kimi Code CLI | `~/.kimi-code/` or explicit `KIMI_CODE_HOME` | `mcpServers.emo` in `mcp.json` there; four standard tools | Current CLI schema + offline fixture, not legacy Python Kimi CLI |
+| Cline CLI | `~/.cline/data/settings/`, `cline` on `PATH`, or `CLINE_MCP_SETTINGS_PATH` | User `cline_mcp_settings.json` in that directory, or the exact override file; no auto-approvals | CLI schema + offline fixture, not IDE profiles |
+| OpenHands CLI | Existing `~/.openhands/mcp.json` | `mcpServers.emo` in that file | CLI 1.0+ JSON schema + offline fixture, not legacy TOML |
 
-Only Claude Code and Codex have integration surfaces this repository can write
-safely without version-specific assumptions. Other tools are supported through
-the same stateless MCP/CLI entry point by a manual, Harness-specific recipe;
-setup does not write their configs. A Harness that only runs shell commands can
-use `emo send`, `emo recv`, and `emo doctor` directly.
+`emo harness list` and `emo harness show <id>` work offline. See the [support matrix](harness-matrix.md) for official sources and deferred tools, including Goose. Other clients are **unsupported by setup**; consult their official configuration docs before using the generic recipe. New adapters do not overwrite conflicting `emo` entries, bypass approvals, or add skills. Use a trusted local path and confirm the target and content before sending. Reported paths are placeholders; the private MCP configuration uses real absolute paths so clients can launch the binary. No channel credential is passed in the generated server entry.
 
 Do not configure a Harness to run `emo-daemon` or to open a channel connection.
 Every Harness connects to the same resident daemon over the local Unix socket.
@@ -258,7 +254,7 @@ no message persistence: PASS
 
 To verify the Harness wiring itself, ask the Harness to call `list_channels`
 through MCP. If it reports no emo tools, rerun `emo setup --dry-run`, confirm
-the config path it prints, and restart the Harness.
+the documented user config location for your client, and restart the Harness.
 
 ## Custom paths and uninstall
 
@@ -267,7 +263,7 @@ the config path it prints, and restart the Harness.
 pins `EMO_HOME` explicitly.
 
 To uninstall, remove the `emo` server entry from the Harness config and delete
-the skill/guide files listed by `emo setup --dry-run`. Stop the daemon with
+the Claude/Codex skills listed above and `$EMO_HOME/GUIDE.md`. Stop the daemon with
 `emo-daemon stop`; runtime files live under `$EMO_HOME/run`. Removing the
 Harness config does not delete channel credentials or platform-side apps.
 
