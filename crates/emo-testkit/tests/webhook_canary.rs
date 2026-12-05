@@ -82,7 +82,7 @@ fn ready_profile() -> ConnectionProfile {
     profile
 }
 
-fn webhook_config(port: u16) -> WebhookConfig {
+fn webhook_config() -> WebhookConfig {
     let mut registry = WebhookRegistry::from_profiles(vec![ready_profile()]).unwrap();
     registry
         .register_adapter("canary-conn", Arc::new(CanaryAdapter))
@@ -90,7 +90,6 @@ fn webhook_config(port: u16) -> WebhookConfig {
     WebhookConfig {
         registry,
         listener: Some(WebhookListenerConfig {
-            port,
             gateway_token: SecretBytes::from_text(GATEWAY_TOKEN),
             queue_capacity: 8,
             max_body_bytes: 64 * 1024,
@@ -147,22 +146,21 @@ async fn webhook_listener_waits_for_the_exclusive_daemon_lock() {
     let handle = start(
         paths.clone(),
         ServerConfig {
-            webhook: webhook_config(0),
+            webhook: webhook_config(),
             ..ServerConfig::default()
         },
         Vec::new(),
     )
     .await
     .unwrap();
-    let port = handle
-        .webhook_addr
-        .expect("webhook listener address")
-        .port();
+    let address = handle.webhook_addr.expect("webhook listener address");
+    assert_eq!(address.ip().to_string(), "127.0.0.1");
+    assert_ne!(address.port(), 0);
 
     let error = match start(
         paths,
         ServerConfig {
-            webhook: webhook_config(port),
+            webhook: webhook_config(),
             ..ServerConfig::default()
         },
         Vec::new(),
@@ -177,6 +175,42 @@ async fn webhook_listener_waits_for_the_exclusive_daemon_lock() {
         "the home lock must fail before a competing listener bind"
     );
     handle.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn webhook_port_is_published_privately_and_removed_on_shutdown() {
+    let temp = tempfile::tempdir().unwrap();
+    let paths = EmoPaths::from_home(temp.path().join("emo"));
+    paths.prepare().unwrap();
+    std::fs::write(paths.webhook_port(), b"stale-port").unwrap();
+
+    let handle = start(
+        paths.clone(),
+        ServerConfig {
+            webhook: webhook_config(),
+            ..ServerConfig::default()
+        },
+        Vec::new(),
+    )
+    .await
+    .unwrap();
+    let address = handle.webhook_addr.expect("webhook listener address");
+    let published = std::fs::read_to_string(&handle.webhook_port_path).unwrap();
+    assert_eq!(published.parse::<u16>().unwrap(), address.port());
+    assert_ne!(address.port(), 0);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&handle.webhook_port_path)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+
+    handle.shutdown().await.unwrap();
+    assert!(!paths.webhook_port().exists());
 }
 
 #[tokio::test]
@@ -204,7 +238,7 @@ async fn webhook_canary_stays_in_memory_through_daemon_and_restart() {
     let handle = start(
         paths.clone(),
         ServerConfig {
-            webhook: webhook_config(0),
+            webhook: webhook_config(),
             ..ServerConfig::default()
         },
         Vec::new(),

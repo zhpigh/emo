@@ -214,8 +214,9 @@ MCP Harness 使用 `list_channels`、`list_connections`、`connection_status`、
 - 微信桌面连接器不使用非官方协议、注入、hook、登录态伪造、加密缓存读取、
   截图 OCR 或 AppleScript；AX 文本与消息正文不写入日志或文件。
 - 不实现 telemetry，也不在仓库中保存凭据。
-- Webhook 入口只监听回环地址；用户网关必须保留原始 body 和签名头，不得记录正文、
-  token、cookie 或完整 query，也不得在 daemon 接受前报告成功。详见
+- Webhook 入口只监听由系统分配的回环地址端口，并通过私有 run 目录发布当前端口；
+  用户网关必须保留原始 body 和签名头，不得记录正文、token、cookie 或完整
+  query，也不得在 daemon 接受前报告成功。详见
   [Webhook 子系统](docs/subsystems/emo-webhook.md)。
 - prompt-injection 当前只有占位测试集，不是完整防御。
 

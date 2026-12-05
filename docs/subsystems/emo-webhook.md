@@ -13,10 +13,13 @@ Webhook profiles.
 
 ## Security boundary
 
-- The only listener is hard-coded to `127.0.0.1`. There is no host option and no
-  `0.0.0.0` path.
+- The only listener uses an OS-selected ephemeral port on `127.0.0.1`. There is
+  no host or port option and no `0.0.0.0` or well-known-port path.
 - The daemon starts the listener only after it owns the exclusive `EMO_HOME`
   lock and all configured channel connectors have connected.
+- The selected port is published as decimal text in `run/webhook-port` with
+  mode `0600` inside the `0700` run directory. This prevents another local OS
+  user from pre-binding a predictable port and capturing gateway payloads.
 - A user-owned gateway restricts the source and injects `X-Emo-Gateway-Token`.
   Platform forwarding headers are never authentication.
 - The gateway token is compared in constant time and remains in `SecretBytes`.
@@ -86,11 +89,19 @@ behavior is never presented as working.
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `EMO_WEBHOOK_GATEWAY_TOKEN` | required when ingress is configured | Token injected by the user-owned gateway |
-| `EMO_WEBHOOK_BIND_PORT` | `18787` | Loopback TCP port; host is not configurable |
 | `EMO_WEBHOOK_QUEUE_CAPACITY` | `1024` | Bounded in-memory event queue capacity |
 | `EMO_WEBHOOK_MAX_BODY_BYTES` | `1048576` | Maximum raw request body size |
 | `EMO_WEBHOOK_DEDUP_CAPACITY` | `4096` | Bounded HMAC-keyed dedup entries |
 | `EMO_WEBHOOK_DEDUP_TTL_SECONDS` | `600` | Dedup retention window |
+
+The listener port is deliberately not configurable. The daemon publishes the
+current port to `<emo-run-dir>/webhook-port`; the run directory is `$EMO_HOME/run`
+when `EMO_HOME` is set, otherwise the platform-local data directory's `emo/run`.
+The file contains only the decimal port, is replaced on every daemon start, and
+is removed on clean shutdown. The gateway must read it for the current daemon
+instance, must not cache it across a restart, and must fail closed if it is
+missing or the connection is refused rather than falling back to an old or
+fixed port.
 
 Requests use:
 
@@ -108,14 +119,16 @@ platform adapters verify those untouched bytes.
 A compliant user-owned gateway must:
 
 1. Restrict ingress to the expected platform source and reject unrelated traffic.
-2. Preserve the original body bytes and all platform signature/challenge headers.
-3. Inject `X-Emo-Gateway-Token` over the loopback hop.
-4. Never log the body, token, cookie, signature secret, or full query string.
-5. Return platform success only after emo returns a 2xx response.
-6. Treat `429` and `503` as retryable, use bounded backoff, and preserve the
+2. Read the current daemon's private `run/webhook-port` file and connect only to
+   that `127.0.0.1` port; never use a fixed, guessed, or stale port.
+3. Preserve the original body bytes and all platform signature/challenge headers.
+4. Inject `X-Emo-Gateway-Token` over the loopback hop.
+5. Never log the body, token, cookie, signature secret, or full query string.
+6. Return platform success only after emo returns a 2xx response.
+7. Treat `429` and `503` as retryable, use bounded backoff, and preserve the
    platform event id so emo can deduplicate retries.
-7. Never translate a loopback refusal, timeout, full queue, or daemon outage into
-   a false platform success.
+8. Never translate a missing port file, loopback refusal, timeout, full queue, or
+   daemon outage into a false platform success.
 
 The gateway may terminate public TLS if the owner requires it, but emo itself
 provides no public listener, certificate management, relay, or cloud service.

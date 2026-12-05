@@ -37,11 +37,15 @@ values. Tests use synthetic fixtures.
 
 ## User-owned Webhook ingress
 
-The optional Webhook foundation is loopback-only. `emo-daemon` binds
-`127.0.0.1` after taking the exclusive home lock; there is no `0.0.0.0` option,
-public relay, or hosted callback service. A user-owned gateway is responsible
-for source restriction, public TLS if needed, and injecting
-`X-Emo-Gateway-Token`. Forwarding headers from a platform are never accepted as
+The optional Webhook foundation is loopback-only. After taking the exclusive
+home lock, `emo-daemon` binds an OS-selected ephemeral port on `127.0.0.1` and
+publishes it through the private `0700` run directory as a `0600`
+`run/webhook-port` file. There is no configurable host or fixed port, no
+`0.0.0.0` option, no public relay, and no hosted callback service. A user-owned
+gateway reads the current port file, restricts the platform source, handles
+public TLS if needed, and injects `X-Emo-Gateway-Token`. It must fail closed when
+the file is absent or the connection is refused instead of using a stale or
+well-known port. Forwarding headers from a platform are never accepted as
 authentication.
 
 The gateway must preserve the original body and signature headers, and must not

@@ -35,7 +35,10 @@ struct Shared {
 }
 
 /// The only listener in emo's webhook foundation. Its listen address is always
-/// `127.0.0.1`; there is no host override and no `0.0.0.0` code path.
+/// an OS-selected ephemeral port on `127.0.0.1`; there is no host or port
+/// override and no `0.0.0.0` code path. Publishing the unpredictable port only
+/// through the daemon's private run directory prevents other local OS users
+/// from squatting a well-known port and capturing gateway payloads.
 pub struct WebhookServer {
     local_addr: SocketAddr,
     shutdown_tx: watch::Sender<bool>,
@@ -80,11 +83,8 @@ impl WebhookServer {
                 "webhook listener limits are outside their allowed range",
             ));
         }
-        let listener = TcpListener::bind(SocketAddr::new(
-            IpAddr::V4(Ipv4Addr::LOCALHOST),
-            config.port,
-        ))
-        .await?;
+        let listener =
+            TcpListener::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0)).await?;
         let local_addr = listener.local_addr()?;
         let (queue, inbound) = EventQueue::new(config.queue_capacity);
         let dedup = BoundedDedup::new(
