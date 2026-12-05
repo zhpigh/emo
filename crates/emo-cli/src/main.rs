@@ -26,15 +26,15 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// Report resident daemon status.
-    Status,
-    /// List configured channel capabilities.
-    Channels,
     /// Detect local Harnesses and install emo MCP configuration and guide.
     Setup {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Report resident daemon status.
+    Status,
+    /// List configured channel capabilities.
+    Channels,
     /// List fixture-verified local stdio adapters, or check one adapter id.
     Harness {
         #[command(subcommand)]
@@ -148,6 +148,8 @@ struct SendArgs {
     channel: String,
     #[arg(long = "to")]
     conversation_id: String,
+    /// Legacy: the message body. Prefer --text-stdin so the body never
+    /// reaches argv or shell history.
     #[arg(long, conflicts_with_all = ["file", "text_stdin"])]
     text: Option<String>,
     #[arg(long, conflicts_with_all = ["text", "text_stdin"])]
@@ -167,33 +169,21 @@ struct RecvArgs {
     after: Option<String>,
     #[arg(long, default_value_t = 50)]
     limit: usize,
+    /// Wait server-side for a matching message instead of returning at once.
     #[arg(long)]
     wait: bool,
+    /// Wait deadline in seconds. Requires --wait.
     #[arg(long, default_value_t = 0, requires = "wait")]
     timeout: u64,
     /// Caller-supplied wait id, so another `emo cancel-wait` call can cancel it.
     #[arg(long, requires = "wait")]
     wait_id: Option<String>,
     #[arg(long)]
-    json: bool,
-    #[arg(long, conflicts_with = "json")]
     ids_only: bool,
 }
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    match run().await {
-        Ok(code) => code,
-        Err(error) => {
-            eprintln!("emo: {error:#}");
-            ExitCode::FAILURE
-        }
-    }
-}
-
-/// Parse once so global `--json`, typed operations, and request ids are
-/// available for both success and failure paths.
-fn parse_cli() -> (Cli, Operation, String, bool) {
     let json = std::env::args_os().skip(1).any(|arg| arg == "--json");
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
@@ -218,12 +208,36 @@ fn parse_cli() -> (Cli, Operation, String, bool) {
             } else {
                 let _ = error.print();
             }
-            std::process::exit(emo_api::exit::USAGE as i32);
+            return ExitCode::from(emo_api::exit::USAGE);
         }
     };
+    if let Command::Doctor {
+        offline: true,
+        json: offline_json,
+        channel,
+    } = &cli.command
+    {
+        let paths = cli
+            .home
+            .as_ref()
+            .map_or_else(EmoPaths::discover, |home| EmoPaths::from_home(home.clone()));
+        return match doctor_offline(&paths.root, *offline_json || cli.json, channel) {
+            Ok(code) => code,
+            Err(error) => {
+                eprintln!("emo doctor --offline: {error:#}");
+                ExitCode::from(1)
+            }
+        };
+    }
     let operation = operation_for(&cli.command);
     let request_id = emo_api::new_request_id(operation);
-    (cli, operation, request_id, json)
+    match run(cli, operation, &request_id).await {
+        Ok(code) => code,
+        Err(error) => {
+            report_failure(json, operation, &request_id, &error);
+            ExitCode::from(emo_api::exit_code(&error))
+        }
+    }
 }
 
 /// Human and machine output never share a stream: JSON successes go to stdout,
@@ -255,16 +269,19 @@ fn operation_for(command: &Command) -> Operation {
     }
 }
 
-async fn run() -> anyhow::Result<ExitCode> {
-    let (cli, operation, request_id, json) = parse_cli();
+async fn run(cli: Cli, operation: Operation, request_id: &str) -> Result<ExitCode, EmoError> {
+    let json = cli.json;
     let paths = cli
         .home
         .clone()
         .map_or_else(EmoPaths::discover, EmoPaths::from_home);
     match cli.command {
+        Command::Setup { dry_run } => {
+            setup_command(&paths, dry_run).await?;
+            Ok(ExitCode::SUCCESS)
+        }
         Command::Status => {
-            let app =
-                Application::connect_with_request_id(&paths, operation, request_id.clone()).await?;
+            let app = Application::connect_with_request_id(&paths, operation, request_id).await?;
             let status = app.status().await?;
             let data = Data::Status(status);
             if json {
@@ -278,8 +295,7 @@ async fn run() -> anyhow::Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         Command::Channels => {
-            let app =
-                Application::connect_with_request_id(&paths, operation, request_id.clone()).await?;
+            let app = Application::connect_with_request_id(&paths, operation, request_id).await?;
             let channels = app.channels().await?;
             if json {
                 let data = Data::Channels { channels };
@@ -290,50 +306,6 @@ async fn run() -> anyhow::Result<ExitCode> {
             } else {
                 print_channels(&channels);
             }
-            Ok(ExitCode::SUCCESS)
-        }
-        Command::Setup { dry_run } => {
-            let home = dirs::home_dir()
-                .ok_or_else(|| anyhow::anyhow!("could not determine the user home directory"))?;
-            let path_entries = setup::path_entries_from_env();
-            let mcp_command = setup::resolve_mcp_command(&path_entries).unwrap_or_else(|| {
-                PathBuf::from(format!("emo-mcp{}", std::env::consts::EXE_SUFFIX))
-            });
-            let options = setup::SetupOptions::from_env(
-                home,
-                paths.root.clone(),
-                mcp_command,
-                setup::resolve_daemon_command(&path_entries),
-                path_entries,
-                dry_run,
-            );
-            let mut report = setup::plan(&options)?;
-            if dry_run {
-                println!("dry run: no files written; EMO_HOME and the daemon were not probed");
-                setup::print_report(&report);
-                return Ok(ExitCode::SUCCESS);
-            }
-
-            // The daemon owns the exclusive home lock and initializes the
-            // task-fact store before Harness config may be written.
-            let client = ensure_running(&paths).await.map_err(|_| {
-                anyhow::anyhow!(
-                    "daemon startup failed. Build the workspace and ensure \
-                     emo-daemon is on PATH or set EMO_DAEMON_BIN. No Harness config was written."
-                )
-            })?;
-            setup::verify_mcp_surface(&options.mcp_command, &options.emo_home)
-                .await
-                .map_err(|error| {
-                    anyhow::anyhow!(
-                        "MCP verification failed: {error:#}. The emo-mcp binary failed the \
-                         initialize/tools-list contract. No Harness config was written."
-                    )
-                })?;
-            setup::apply(&mut report)?;
-            setup::print_report(&report);
-            println!("daemon ready (local Unix socket)");
-            print_channel_summary(&client).await?;
             Ok(ExitCode::SUCCESS)
         }
         Command::Harness { action } => {
@@ -347,7 +319,9 @@ async fn run() -> anyhow::Result<ExitCode> {
                 }
                 HarnessAction::Show { id } => {
                     let a = adapters.iter().find(|a| a.id == id).ok_or_else(|| {
-                        anyhow::anyhow!("unsupported Harness adapter; see `emo harness list`")
+                        EmoError::InvalidInput(
+                            "unsupported Harness adapter; see `emo harness list`".into(),
+                        )
                     })?;
                     println!(
                         "{}: local stdio, user scope\ndefault: ~/{}\nofficial docs: {}",
@@ -361,8 +335,7 @@ async fn run() -> anyhow::Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         Command::Send(args) => {
-            let app =
-                Application::connect_with_request_id(&paths, operation, request_id.clone()).await?;
+            let app = Application::connect_with_request_id(&paths, operation, request_id).await?;
             let outbound = if args.text_stdin {
                 Outbound::Text(read_stdin_text()?)
             } else if let Some(text) = args.text {
@@ -371,7 +344,9 @@ async fn run() -> anyhow::Result<ExitCode> {
                 let (_, file_name) = emo_api::resolve_outbound_file(&path)?;
                 Outbound::File { path, file_name }
             } else {
-                anyhow::bail!("provide exactly one of --text, --text-stdin, or --file");
+                return Err(EmoError::InvalidInput(
+                    "provide exactly one of --text, --text-stdin, or --file".into(),
+                ));
             };
             let request = SendRequest {
                 channel: args.channel,
@@ -387,13 +362,13 @@ async fn run() -> anyhow::Result<ExitCode> {
                     serde_json::to_string(&success(operation, data, request_id))?
                 );
             } else {
+                // Preserve the pre-Phase-1 human send representation.
                 println!("{}", serde_json::to_string_pretty(&sent)?);
             }
             Ok(ExitCode::SUCCESS)
         }
         Command::Recv(args) => {
-            let app =
-                Application::connect_with_request_id(&paths, operation, request_id.clone()).await?;
+            let app = Application::connect_with_request_id(&paths, operation, request_id).await?;
             let request = ReadRequest {
                 conversation_id: args.conversation.clone(),
                 after: args.after.clone(),
@@ -415,7 +390,7 @@ async fn run() -> anyhow::Result<ExitCode> {
                         serde_json::to_string(&success(operation, data, request_id))?
                     );
                 } else {
-                    print_messages(&outcome.messages, args.json, args.ids_only)?;
+                    print_messages(&outcome.messages, args.ids_only);
                     if outcome.timed_out {
                         eprintln!("emo: wait timed out without a matching message");
                     }
@@ -429,14 +404,13 @@ async fn run() -> anyhow::Result<ExitCode> {
                         serde_json::to_string(&success(operation, data, request_id))?
                     );
                 } else {
-                    print_messages(&messages, args.json, args.ids_only)?;
+                    print_messages(&messages, args.ids_only);
                 }
             }
             Ok(ExitCode::SUCCESS)
         }
         Command::CancelWait { wait_id } => {
-            let app =
-                Application::connect_with_request_id(&paths, operation, request_id.clone()).await?;
+            let app = Application::connect_with_request_id(&paths, operation, request_id).await?;
             let cancelled = app.cancel(&wait_id).await?;
             if json {
                 let data = Data::WaitCancelled { wait_id, cancelled };
@@ -454,10 +428,10 @@ async fn run() -> anyhow::Result<ExitCode> {
         Command::DesktopStatus { connector } => {
             let client = ensure_running(&paths).await?;
             let response = client
-                .request(DaemonCommand::DesktopStatus { connector })
+                .request(emo_daemon::Command::DesktopStatus { connector })
                 .await?;
             let ResponseBody::DesktopStatus { status } = response else {
-                anyhow::bail!("unexpected desktop status response");
+                return Err(EmoError::Ipc("unexpected desktop status response".into()));
             };
             println!("{}", serde_json::to_string_pretty(&status)?);
             Ok(ExitCode::SUCCESS)
@@ -465,7 +439,7 @@ async fn run() -> anyhow::Result<ExitCode> {
         Command::DesktopConversations { connector } => {
             let client = ensure_running(&paths).await?;
             let response = client
-                .request(DaemonCommand::ListDesktopConversations { connector })
+                .request(emo_daemon::Command::ListDesktopConversations { connector })
                 .await?;
             let ResponseBody::DesktopConversations {
                 status,
@@ -473,7 +447,9 @@ async fn run() -> anyhow::Result<ExitCode> {
                 error,
             } = response
             else {
-                anyhow::bail!("unexpected desktop conversations response");
+                return Err(EmoError::Ipc(
+                    "unexpected desktop conversations response".into(),
+                ));
             };
             println!(
                 "{}",
@@ -488,7 +464,7 @@ async fn run() -> anyhow::Result<ExitCode> {
         Command::DesktopConversation { connector, target } => {
             let client = ensure_running(&paths).await?;
             let response = client
-                .request(DaemonCommand::ReadDesktopConversation {
+                .request(emo_daemon::Command::ReadDesktopConversation {
                     connector,
                     target_id: target,
                 })
@@ -499,7 +475,9 @@ async fn run() -> anyhow::Result<ExitCode> {
                 error,
             } = response
             else {
-                anyhow::bail!("unexpected desktop conversation response");
+                return Err(EmoError::Ipc(
+                    "unexpected desktop conversation response".into(),
+                ));
             };
             println!(
                 "{}",
@@ -517,14 +495,16 @@ async fn run() -> anyhow::Result<ExitCode> {
             channel,
         } => {
             if offline {
-                return doctor_offline(&paths.root, json, &channel);
+                return doctor_offline(&paths.root, json, &channel)
+                    .map_err(|error| EmoError::InvalidInput(error.to_string()));
             }
             for id in &channel {
-                anyhow::ensure!(
-                    emo_onboarding::channel(id).is_some(),
-                    "unknown channel `{id}`; implemented channels: {}",
-                    emo_onboarding::channel_ids().join(", ")
-                );
+                if emo_onboarding::channel(id).is_none() {
+                    return Err(EmoError::InvalidInput(format!(
+                        "unknown channel `{id}`; implemented channels: {}",
+                        emo_onboarding::channel_ids().join(", ")
+                    )));
+                }
             }
             doctor(&paths).await?;
             Ok(ExitCode::SUCCESS)
@@ -540,21 +520,22 @@ async fn run() -> anyhow::Result<ExitCode> {
                     baseline: options.baseline,
                     out: options.out,
                     fail_on_violation: options.fail_on_violation,
-                })?;
-                let rendered = serde_json::to_string_pretty(&outcome.report)
-                    .map_err(|_| anyhow::anyhow!("could not serialize audit report"))?;
+                })
+                .map_err(|error| EmoError::InvalidInput(error.to_string()))?;
+                let rendered = serde_json::to_string_pretty(&outcome.report)?;
                 println!("{rendered}");
                 if outcome.blocking {
-                    anyhow::bail!("isolation guard failed");
+                    return Err(EmoError::InvalidInput("isolation guard failed".into()));
                 }
                 Ok(ExitCode::SUCCESS)
             }
         },
         Command::Email { command } => match command {
             EmailCommand::Discover { address, json } => {
-                let address = read_discovery_address(address)?;
+                let address = read_discovery_address(address)
+                    .map_err(|error| EmoError::InvalidInput(error.to_string()))?;
                 let result = emo_email_onboarding::discover_email(&address)
-                    .map_err(|error| anyhow::anyhow!("{error}"))?;
+                    .map_err(|error| EmoError::InvalidInput(error.to_string()))?;
                 if json {
                     println!("{}", serde_json::to_string_pretty(&result)?);
                 } else {
@@ -622,44 +603,6 @@ fn read_discovery_address(address: Option<String>) -> anyhow::Result<String> {
     }
 }
 
-fn print_messages(
-    messages: &[MessageView],
-    json_output: bool,
-    ids_only: bool,
-) -> anyhow::Result<()> {
-    if json_output {
-        println!("{}", serde_json::to_string_pretty(messages)?);
-        return Ok(());
-    }
-    for message in messages {
-        let envelope = &message.envelope;
-        if ids_only {
-            println!("{}", serde_json::to_string(envelope)?);
-            continue;
-        }
-        println!(
-            "[{}] {} {} {}",
-            envelope.timestamp, envelope.source, envelope.conversation_id, envelope.message_id
-        );
-        if let Some(text) = &message.text {
-            println!("{}", safe_terminal_text(text));
-        }
-    }
-    Ok(())
-}
-
-fn safe_terminal_text(text: &str) -> String {
-    let mut output = String::with_capacity(text.len());
-    for character in text.chars() {
-        if character.is_control() && character != '\n' && character != '\t' {
-            output.extend(character.escape_default());
-        } else {
-            output.push(character);
-        }
-    }
-    output
-}
-
 /// Read the whole stdin as the message body. The body never reaches argv.
 fn read_stdin_text() -> Result<String, EmoError> {
     let max_bytes = emo_core::DEFAULT_MAX_MESSAGE_BYTES;
@@ -713,6 +656,81 @@ fn print_channels(channels: &[emo_core::ChannelInfo]) {
     }
 }
 
+fn print_messages(messages: &[MessageView], ids_only: bool) {
+    for message in messages {
+        let envelope = &message.envelope;
+        if ids_only {
+            println!("{}", serde_json::to_string(envelope).unwrap_or_default());
+            continue;
+        }
+        println!(
+            "[{}] {} {} {}",
+            envelope.timestamp, envelope.source, envelope.conversation_id, envelope.message_id
+        );
+        if let Some(text) = &message.text {
+            println!("{}", safe_terminal_text(text));
+        }
+    }
+}
+
+fn safe_terminal_text(text: &str) -> String {
+    let mut output = String::with_capacity(text.len());
+    for character in text.chars() {
+        if character.is_control() && character != '\n' && character != '\t' {
+            output.extend(character.escape_default());
+        } else {
+            output.push(character);
+        }
+    }
+    output
+}
+
+async fn setup_command(paths: &EmoPaths, dry_run: bool) -> Result<(), EmoError> {
+    let home = dirs::home_dir().ok_or_else(|| {
+        EmoError::InvalidInput("could not determine the user home directory".into())
+    })?;
+    let path_entries = setup::path_entries_from_env();
+    let mcp_command = setup::resolve_mcp_command(&path_entries)
+        .unwrap_or_else(|| PathBuf::from(format!("emo-mcp{}", std::env::consts::EXE_SUFFIX)));
+    let options = setup::SetupOptions::from_env(
+        home,
+        paths.root.clone(),
+        mcp_command,
+        setup::resolve_daemon_command(&path_entries),
+        path_entries,
+        dry_run,
+    );
+    let mut report =
+        setup::plan(&options).map_err(|error| EmoError::Channel(format!("{error:#}")))?;
+    if dry_run {
+        println!("dry run: no files written; EMO_HOME and the daemon were not probed");
+        setup::print_report(&report);
+        return Ok(());
+    }
+
+    // The daemon owns the exclusive home lock and initializes the
+    // task-fact store before Harness config may be written.
+    let client = ensure_running(paths).await.map_err(|error| {
+        EmoError::Channel(format!(
+            "daemon startup failed: {error}. Build the workspace and ensure \
+             emo-daemon is on PATH or set EMO_DAEMON_BIN. No Harness config was written."
+        ))
+    })?;
+    setup::verify_mcp_surface(&options.mcp_command, &options.emo_home)
+        .await
+        .map_err(|error| {
+            EmoError::Channel(format!(
+                "MCP verification failed: {error}. The emo-mcp binary did not answer \
+                 initialize. No Harness config was written."
+            ))
+        })?;
+    setup::apply(&mut report).map_err(|error| EmoError::Channel(format!("{error:#}")))?;
+    setup::print_report(&report);
+    println!("daemon ready at {}", paths.socket().display());
+    print_channel_summary(&client).await?;
+    Ok(())
+}
+
 fn doctor_offline(
     root: &std::path::Path,
     json: bool,
@@ -760,7 +778,7 @@ fn doctor_offline(
                     "  reason: {}; fields: {}; remediation: {}",
                     reason.code,
                     reason.fields.join(", "),
-                    reason.remediation,
+                    reason.remediation
                 );
             }
         }
@@ -769,28 +787,30 @@ fn doctor_offline(
     Ok(ExitCode::from(report.exit_code))
 }
 
-async fn doctor(paths: &EmoPaths) -> anyhow::Result<()> {
+async fn doctor(paths: &EmoPaths) -> Result<(), EmoError> {
     let client = ensure_running(paths).await?;
     // Include the running daemon's WAL here. The offline path instead opens
     // an immutable snapshot and skips when a pending WAL is present.
-    let store = FactStore::open_existing(paths.database())?;
+    let store = FactStore::open_existing(paths.database())
+        .map_err(|error| EmoError::Channel(error.to_string()))?;
     let schema = emo_onboarding::audit_store_schema(&store);
-    anyhow::ensure!(
-        schema.status == emo_onboarding::CheckStatus::Pass,
-        "no message persistence: FAIL ({})",
-        schema
-            .reason
-            .map_or("schema_unreadable", |reason| reason.code),
-    );
+    if schema.status != emo_onboarding::CheckStatus::Pass {
+        return Err(EmoError::Channel(format!(
+            "no message persistence: FAIL ({})",
+            schema
+                .reason
+                .map_or("schema_unreadable", |reason| reason.code)
+        )));
+    }
     let ResponseBody::Status {
         ring, task_facts, ..
     } = client.request(DaemonCommand::Status).await?
     else {
-        anyhow::bail!("unexpected status response");
+        return Err(EmoError::Ipc("unexpected status response".into()));
     };
     let ResponseBody::Channels { channels } = client.request(DaemonCommand::ListChannels).await?
     else {
-        anyhow::bail!("unexpected channels response");
+        return Err(EmoError::Ipc("unexpected channels response".into()));
     };
     let token_private = token_is_private(&paths.token())?;
     println!("no message persistence: PASS");
@@ -823,10 +843,10 @@ async fn doctor(paths: &EmoPaths) -> anyhow::Result<()> {
     Ok(())
 }
 
-async fn print_channel_summary(client: &IpcClient) -> anyhow::Result<()> {
+async fn print_channel_summary(client: &IpcClient) -> Result<(), EmoError> {
     let ResponseBody::Channels { channels } = client.request(DaemonCommand::ListChannels).await?
     else {
-        return Ok(());
+        return Err(EmoError::Ipc("unexpected channels response".into()));
     };
     if channels.is_empty() {
         println!("channels: none configured");
@@ -857,7 +877,7 @@ async fn print_channel_summary(client: &IpcClient) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn token_is_private(path: &std::path::Path) -> anyhow::Result<bool> {
+fn token_is_private(path: &std::path::Path) -> Result<bool, EmoError> {
     let metadata = std::fs::metadata(path)?;
     #[cfg(unix)]
     {
