@@ -432,7 +432,7 @@ fn validate_manifest(
             .permissions
             .network_domains
             .iter()
-            .all(valid_domain)
+            .all(|domain| valid_domain(domain))
         || !manifest
             .permissions
             .credential_variables
@@ -466,7 +466,7 @@ fn validate_manifest(
     let components: Vec<_> = relative.components().collect();
     if components.first().is_some_and(|component| {
         matches!(component, Component::Normal(name)
-            if name == OsStr::new("enabled") || name == OsStr::new(MANIFEST_FILE))
+            if *name == OsStr::new("enabled") || *name == OsStr::new(MANIFEST_FILE))
     }) {
         return Err(PluginError::InvalidPackage);
     }
