@@ -92,6 +92,7 @@ impl BenchDaemon {
             emo_daemon::ServerConfig {
                 ring: emo_daemon::RingConfig::default(),
                 policy,
+                ..emo_daemon::ServerConfig::default()
             },
             vec![
                 channel.clone() as Arc<dyn emo_core::Channel>,
