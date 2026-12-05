@@ -435,6 +435,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "emo-channel-wecom"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "emo-core",
+ "futures-util",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-tungstenite",
+ "tracing",
+ "url",
+ "zeroize",
+]
+
+[[package]]
 name = "emo-cli"
 version = "0.1.0"
 dependencies = [
@@ -479,6 +495,7 @@ dependencies = [
  "emo-channel-dingtalk",
  "emo-channel-feishu",
  "emo-channel-qq",
+ "emo-channel-wecom",
  "emo-core",
  "emo-store",
  "fs2",
@@ -532,6 +549,7 @@ dependencies = [
  "base64 0.22.1",
  "emo-channel-dingtalk",
  "emo-channel-qq",
+ "emo-channel-wecom",
  "emo-core",
  "emo-daemon",
  "emo-store",

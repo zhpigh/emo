@@ -7,7 +7,7 @@
 
 Every Harness (Claude Code, Codex, a terminal, or a future integration) needs
 access to the same channel connections. If each Harness opened its own Feishu,
-DingTalk, or QQ WebSocket, the platform would see duplicate consumers, retries
+DingTalk, QQ, or WeCom WebSocket, the platform would see duplicate consumers, retries
 would be uncoordinated, and message bodies would be copied into every client
 process.
 The product promise also says the emo client does not persist message content,
@@ -31,11 +31,13 @@ domain, TLS certificate, or relay.
 6. An exclusive lock file makes a second daemon for the same home fail instead
    of competing for the socket.
 7. Feishu uses the official long-connection WebSocket protocol, DingTalk uses
-   Stream mode with a single-use gateway ticket, and QQ uses the official Bot
-   WebSocket gateway discovered from its OpenAPI. All keep channel traffic
-   outbound, so no callback server is needed. DingTalk re-registers before every
-   reconnect because its ticket cannot be reused; QQ resumes with its session id
-   and sequence when the platform allows it.
+   Stream mode with a single-use gateway ticket, QQ uses the official Bot
+   WebSocket gateway discovered from its OpenAPI, and WeCom uses the official
+   Intelligent Bot long connection. All keep channel traffic outbound, so no
+   callback server is needed. DingTalk re-registers before every reconnect
+   because its ticket cannot be reused; QQ resumes with its session id and
+   sequence when the platform allows it; WeCom re-subscribes after every
+   reconnect because the long connection has no resume primitive.
 
 ## Consequences
 
