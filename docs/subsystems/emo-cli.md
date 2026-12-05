@@ -24,6 +24,9 @@ emo doctor [--offline [--json] [--channel <id> ...]]
 emo email discover <address> [--json]
 emo email discover - [--json]
 emo email discover [--json]
+emo audit isolation [--mode static|host] [--source-root <path>] [--trace-dir <path>] \
+                    [--guard <path>] [--baseline <path>] [--out <path>] \
+                    [--fail-on-violation]
 ```
 
 All commands accept global `--home <path>` or `EMO_HOME`. Daemon-backed
@@ -119,6 +122,18 @@ command and `EMO_HOME`, never app secrets or message content.
 `--dry-run` performs the same detection and prerequisite reporting without
 touching files or starting the daemon. It marks `EMO_HOME` `UNVERIFIED` and
 labels a generic recipe as a candidate rather than a usable recipe.
+
+## audit isolation
+
+`emo audit isolation` runs the read-only
+[isolation audit](../isolation/README.md). It does not start the daemon,
+contact a channel, change TCC state, unlock a session, take focus, or write
+message content. Static mode is the default and produces a metadata-only JSON
+report. `--mode host` adds explicit read-only probes and always fails closed
+when required owner evidence is unverified, even without a guard or baseline;
+the metadata report is still emitted before the nonzero exit. An explicit
+`--guard` or `--baseline` makes the command blocking; `--fail-on-violation`
+gates an ungated static run.
 
 ## doctor
 

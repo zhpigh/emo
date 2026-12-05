@@ -3,6 +3,7 @@ members = [
     "crates/emo-core",
     "crates/emo-bench",
     "crates/emo-store",
+    "crates/emo-audit",
     "crates/emo-testkit",
     "crates/emo-onboarding",
     "crates/emo-daemon",
@@ -31,6 +32,7 @@ repository = "https://github.com/zhpigh/emo"
 [workspace.dependencies]
 emo-core = { path = "crates/emo-core" }
 emo-store = { path = "crates/emo-store" }
+emo-audit = { path = "crates/emo-audit" }
 emo-daemon = { path = "crates/emo-daemon" }
 emo-channel-feishu = { path = "crates/emo-channel-feishu" }
 emo-channel-dingtalk = { path = "crates/emo-channel-dingtalk" }

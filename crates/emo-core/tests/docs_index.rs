@@ -46,6 +46,7 @@ fn subsystem_index_covers_every_page_and_crate() {
         "emo-mcp",
         "emo-store",
         "emo-onboarding",
+        "emo-audit",
         "emo-testkit",
     ]
     .into_iter()
@@ -109,6 +110,44 @@ fn readme_uses_the_precise_client_promise() {
     let readme = fs::read_to_string(root.join("README.md")).unwrap();
     assert!(readme.contains("emo 客户端不持久化消息"));
     assert!(!readme.contains("平台不存储消息"));
+}
+
+#[test]
+fn isolation_docs_index_covers_audit_pages() {
+    let root = workspace_root();
+    let index = fs::read_to_string(root.join("docs/isolation/README.md")).unwrap();
+    for page in [
+        "findings.md",
+        "isolation-backlog.md",
+        "isolation-guard.json",
+        "isolation.baseline.json",
+        "../adr/0011-isolation-audit-and-guard.md",
+    ] {
+        assert!(
+            index.contains(page),
+            "docs/isolation/README.md does not index {page}"
+        );
+        assert!(
+            root.join("docs/isolation").join(page).exists(),
+            "docs/isolation/{page} is missing"
+        );
+    }
+    let findings = fs::read_to_string(root.join("docs/isolation/findings.md")).unwrap();
+    for grade in [
+        "code",
+        "config",
+        "filesystem",
+        "observation",
+        "owner-attestation",
+        "not-verified",
+        "not-executed",
+    ] {
+        assert!(
+            findings.contains(grade),
+            "findings.md does not define {grade}"
+        );
+    }
+    assert!(findings.contains("未验证"));
 }
 
 #[test]

@@ -21,6 +21,7 @@ and the [no-persistence decision](../adr/0002-no-message-storage.md).
 | [emo-mcp](emo-mcp.md) | Stateless stdio MCP proxy |
 | [emo-store](emo-store.md) | Task facts only; no message body |
 | [emo-onboarding](emo-onboarding.md) | Implemented-channel registry and side-effect-free offline diagnostics |
+| [emo-audit](emo-audit.md) | Read-only isolation audit and ratchet guard |
 | [emo-testkit](emo-testkit.md) | Fake channel, canary, injection fixtures |
 
 Cross-cutting material:
@@ -37,4 +38,7 @@ Cross-cutting material:
 - [Slack owner checklist](emo-channel-slack.md#owner-supplied-requirements)
 - [Telegram owner checklist](emo-channel-telegram.md#owner-supplied-requirements)
 - [Isolated runtime host ADR](../adr/0003-isolated-runtime-host.md)
+- [Isolation audit and guard](../isolation/README.md)
+- [Isolation findings ledger](../isolation/findings.md)
+- [Isolation audit ADR](../adr/0011-isolation-audit-and-guard.md)
 - [Lessons](../../LESSONS.md)
