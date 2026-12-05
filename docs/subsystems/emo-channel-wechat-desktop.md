@@ -76,6 +76,24 @@ The daemon homes of the main desktop and the isolated host must be separate
 socket/capability; for a VM, use the hypervisor's private channel or a
 loopback-bound SSH forward. No public endpoint is required.
 
+## UI-structure assumptions and send behavior
+
+This first slice uses conservative AX heuristics and fails closed when they no
+longer match:
+
+- The conversation list is a set of `AXRow`/`AXOutlineRow` elements in the left
+  portion of the main window. A row's first non-empty sanitized text is its
+  label; a selected row is the active conversation.
+- The composer is the largest `AXTextArea`/`AXTextField` in the lower-right
+  portion of the window.
+- Exactly one enabled `AXButton` whose text is exactly `Send` or `发送` is
+  accepted. Zero or multiple candidates is `error`.
+- Duplicate visible labels collapse to the same target hash; that ambiguity is
+  rejected rather than guessed.
+- The adapter does **not** click conversation rows to change the target. The
+  caller must first make the requested conversation active; otherwise the send
+  fails with `active_target_mismatch`. This avoids automating the wrong chat.
+
 ## Privacy and logging contract
 
 - AX labels, contact names, group names, message bodies, drafts, filenames,
