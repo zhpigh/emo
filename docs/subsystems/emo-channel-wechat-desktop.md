@@ -259,9 +259,10 @@ the reference migration test:
   `entrypoint`, SHA-256 `integrity`, closed `config_schema` (empty in v1),
   `permissions`, and `lifecycle`. Unknown fields or incompatible versions fail
   closed.
-- Declare only `channel.receive_text`; `channel.send_text` additionally requires
-  `send_scope: conversation` and explicit daemon authorization. These are
-  capability declarations, not grants. v1 rejects attachments.
+- `channel.receive_text` is mandatory. `channel.send_text` is optional; if
+  declared, it requires `send_scope: conversation` and explicit daemon
+  authorization. These are capability declarations, not grants. v1 rejects
+  attachments.
 - Keep `network_domains` as review metadata, never as a firewall claim. Express
   secrets solely as `credential_variables` containing environment-variable
   names; non-secret settings use `environment_variables`. Never include
