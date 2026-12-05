@@ -85,11 +85,14 @@ impl Challenge {
         };
         let mut values = [token, self.timestamp.as_str(), self.nonce.as_str()];
         values.sort_unstable();
-        let mut signed = String::new();
-        signed.push_str(values[0]);
-        signed.push_str(values[1]);
-        signed.push_str(values[2]);
-        let expected = Sha1::digest(signed.as_bytes());
+        // Hash each sorted component directly: building a concatenated String
+        // would create another heap copy of the configured Token outside its
+        // Zeroizing owner.
+        let mut hasher = Sha1::new();
+        for value in values {
+            hasher.update(value.as_bytes());
+        }
+        let expected = hasher.finalize();
         expected.as_slice().ct_eq(&self.signature).into()
     }
 

@@ -22,7 +22,8 @@ fn adapter_implements_only_the_official_get_challenge() {
 
     // The official formula: sort, concatenate without a separator, SHA-1.
     assert!(challenge.contains("values.sort_unstable()"));
-    assert!(challenge.contains("Sha1::digest(signed.as_bytes())"));
+    assert!(challenge.contains("hasher.update(value.as_bytes())"));
+    assert!(!challenge.contains("let mut signed = String::new()"));
     assert!(challenge.contains("ct_eq(&self.signature)"));
     assert!(challenge.contains("AckResponse::text(200, self.echostr.clone())"));
 }

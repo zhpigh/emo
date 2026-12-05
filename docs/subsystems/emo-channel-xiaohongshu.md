@@ -92,9 +92,11 @@ stateless GET challenges.
   a false `success` response.
 - There is no access-token acquisition, token refresh, HTTP sender, media
   download, attachment upload, auto-reply, or public ingress implementation.
-- The Token is read from the daemon environment only while verifying a request,
-  kept in a zeroizing `String`, compared through a constant-time digest
-  comparison, and never logged or serialized.
+- The Token is read from the daemon environment only while verifying a request
+  and kept in a zeroizing `String`. Sorted Token/timestamp/nonce components are
+  fed directly into SHA-1, avoiding an additional concatenated heap copy of the
+  Token; the digest comparison is constant-time. The Token is never logged or
+  serialized.
 - Raw queries, Tokens, signatures, ciphertext, and challenge values are not
   logged or persisted. The only response body is the verified `echostr`.
 
