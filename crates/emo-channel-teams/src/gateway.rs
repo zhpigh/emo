@@ -469,6 +469,15 @@ async fn deliver(
     session.acknowledge(&activity, status).await
 }
 
+async fn wait_for_stop(stop: &mut watch::Receiver<bool>) {
+    loop {
+        let stopped = { *stop.borrow() };
+        if stopped || stop.changed().await.is_err() {
+            return;
+        }
+    }
+}
+
 pub(crate) async fn run_gateway(
     connector: Arc<dyn TeamsConnector>,
     sender: mpsc::Sender<InboundMessage>,
@@ -499,7 +508,7 @@ pub(crate) async fn run_gateway(
         loop {
             tokio::select! {
                 biased;
-                _ = stop.wait_for(|stop| *stop) => {
+                _ = wait_for_stop(&mut stop) => {
                     connected.store(false, Ordering::SeqCst);
                     if let Some(mut socket) = current { socket.close().await; }
                     if let Some((mut socket, _)) = retired { TeamsSocketSession::close(&mut *socket).await; }
