@@ -599,15 +599,10 @@ async fn serve_connection(
                         let tx = request_out.clone();
                         loop {
                             tokio::select! {
-                                event = receiver.recv() => {
-                                    let Some(event) = event else { break };
-                                    let body = match event {
-                                        SubscriberEvent::Message(message) => ResponseBody::Event { message },
-                                    };
-                                    if tx.send(Response::new(id, body)).await.is_err() {
-                                        break;
-                                    }
-                                }
+                                biased;
+                                // Overflow closes the subscription queue. Poll it first so
+                                // a ready recv() returning None cannot win the select and
+                                // discard the pending out-of-band notification.
                                 _ = overflow.notify.notified() => {
                                     // Drain every event that was successfully enqueued before
                                     // overflow. The advertised cursor must not skip events the
@@ -630,6 +625,15 @@ async fn serve_connection(
                                         ResponseBody::SubscriptionOverflow { cursor },
                                     )).await;
                                     break;
+                                }
+                                event = receiver.recv() => {
+                                    let Some(event) = event else { break };
+                                    let body = match event {
+                                        SubscriberEvent::Message(message) => ResponseBody::Event { message },
+                                    };
+                                    if tx.send(Response::new(id, body)).await.is_err() {
+                                        break;
+                                    }
                                 }
                             }
                         }
