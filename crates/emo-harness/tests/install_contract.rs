@@ -2,6 +2,7 @@ use std::{collections::BTreeSet, fs, path::Path};
 
 use emo_harness::{ADAPTERS, Format, InstallContext, McpServerSpec};
 use serde_json::{Value, json};
+use yaml_edit::yaml_eq;
 
 const CONTINUE_YAML_BEFORE: &str = r#"# keep this user comment
 name: fixture-project
@@ -132,9 +133,9 @@ fn every_registered_adapter_has_a_local_install_contract() {
             assert!(rendered.contains("command: other"));
             let file = yaml_edit::YamlFile::parse(&rendered).to_result().unwrap();
             let root = file.document().unwrap().as_mapping().unwrap();
-            assert!(root.get("name").unwrap().yaml_eq("fixture-project"));
-            assert!(root.get("version").unwrap().yaml_eq("1.0.0"));
-            assert!(root.get("schema").unwrap().yaml_eq("v1"));
+            assert!(yaml_eq(&root.get("name").unwrap(), &"fixture-project"));
+            assert!(yaml_eq(&root.get("version").unwrap(), &"1.0.0"));
+            assert!(yaml_eq(&root.get("schema").unwrap(), &"v1"));
             let servers = root.get_sequence("mcpServers").unwrap();
             let emo = servers
                 .values()
@@ -142,19 +143,17 @@ fn every_registered_adapter_has_a_local_install_contract() {
                     value
                         .as_mapping()
                         .and_then(|mapping| mapping.get("name"))
-                        .is_some_and(|name| name.yaml_eq("emo"))
+                        .is_some_and(|name| yaml_eq(&name, &"emo"))
                 })
                 .unwrap();
             let entry = emo.as_mapping().unwrap();
-            assert!(
-                entry
-                    .get("command")
-                    .unwrap()
-                    .yaml_eq("/fixture/bin/emo-mcp")
-            );
+            assert!(yaml_eq(
+                &entry.get("command").unwrap(),
+                &"/fixture/bin/emo-mcp"
+            ));
             assert!(entry.get_sequence("args").unwrap().is_empty());
             let env = entry.get_mapping("env").unwrap();
-            assert!(env.get("EMO_HOME").unwrap().yaml_eq("/fixture/data dir"));
+            assert!(yaml_eq(&env.get("EMO_HOME").unwrap(), &"/fixture/data dir"));
             let conflict = r#"name: fixture-project
 version: 1.0.0
 schema: v1
