@@ -377,6 +377,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
 
 [[package]]
+name = "emo-audit"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "clap",
+ "emo-daemon",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "toml_edit",
+]
+
+[[package]]
 name = "emo-bench"
 version = "0.1.0"
 dependencies = [
@@ -538,6 +552,7 @@ dependencies = [
  "base64 0.22.1",
  "clap",
  "dirs",
+ "emo-audit",
  "emo-channel-wechat-desktop",
  "emo-core",
  "emo-daemon",
