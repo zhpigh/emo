@@ -12,6 +12,11 @@ pub enum Format {
     KimiJson,
     ClineJson,
     OpenHandsJson,
+    CursorJson,
+    JunieJson,
+    FactoryDroidJson,
+    AmpJson,
+    OpenCodeJson,
 }
 
 #[derive(Debug)]
@@ -24,6 +29,14 @@ pub struct HarnessAdapter {
     pub format: Format,
     pub docs_url: &'static str,
     pub location_override: Option<&'static str>,
+    /// Adapter artifact and plugin contract versions are deliberately separate.
+    pub adapter_version: &'static str,
+    pub api_version: u32,
+    pub protocol_version: u32,
+    pub core_min_version: &'static str,
+    pub core_max_version: &'static str,
+    pub capabilities: &'static [&'static str],
+    pub verification: &'static str,
 }
 
 #[derive(Default, Debug, Clone)]
@@ -45,19 +58,34 @@ impl HarnessAdapter {
     }
 
     pub fn config_path(&self, context: &InstallContext) -> PathBuf {
-        match self.custom_path(context) {
-            Some(home) if self.location_override == Some("GEMINI_CLI_HOME") => home.join(self.file),
-            Some(path) if self.format == Format::ClineJson => path.clone(),
-            Some(dir) => dir.join(Path::new(self.file).file_name().expect("registry filename")),
-            None => context.user_home.join(self.file),
+        if let Some(path) = self.custom_path(context) {
+            if self.location_override == Some("GEMINI_CLI_HOME") {
+                return path.join(self.file);
+            }
+            if matches!(self.format, Format::ClineJson | Format::CursorJson) {
+                return path.clone();
+            }
+            if self.location_override == Some("EMO_OPENCODE_CONFIG_DIR") {
+                return path.join("opencode.json");
+            }
+            return path.join(Path::new(self.file).file_name().expect("registry filename"));
         }
+        context.user_home.join(self.file)
     }
 
     pub fn skill_path(&self, context: &InstallContext) -> Option<PathBuf> {
         let directory = match self.format {
             Format::ClaudeJson => ".claude",
             Format::CodexToml => ".codex",
-            _ => return None,
+            Format::OpenHandsJson
+            | Format::CursorJson
+            | Format::JunieJson
+            | Format::FactoryDroidJson
+            | Format::AmpJson
+            | Format::OpenCodeJson
+            | Format::IncludeToolsJson
+            | Format::KimiJson
+            | Format::ClineJson => return None,
         };
         Some(
             self.custom_path(context)
@@ -65,6 +93,14 @@ impl HarnessAdapter {
                 .unwrap_or_else(|| context.user_home.join(directory))
                 .join("skills/emo/SKILL.md"),
         )
+    }
+
+    /// JSONC-capable clients are ambiguous when both strict JSON and JSONC
+    /// files exist. Setup must not guess which file the client will read.
+    pub fn has_ambiguous_jsonc(&self, context: &InstallContext) -> bool {
+        matches!(self.format, Format::AmpJson | Format::OpenCodeJson)
+            && self.config_path(context).exists()
+            && self.config_path(context).with_extension("jsonc").exists()
     }
 
     /// Detect using local file metadata, never by executing a discovered CLI.
@@ -79,7 +115,13 @@ impl HarnessAdapter {
         // `kimi` and `openhands` are also binary names of incompatible legacy
         // clients. Neither their presence nor a shared OpenHands home proves
         // support for the JSON contract.
-        if self.format == Format::OpenHandsJson {
+        if matches!(
+            self.format,
+            Format::OpenHandsJson | Format::AmpJson | Format::OpenCodeJson
+        ) {
+            // Legacy OpenHands binaries are ambiguous. Amp and OpenCode also
+            // accept JSONC: a directory or executable alone proves neither
+            // that a strict-JSON adapter can safely edit the user's real file.
             return vec![];
         }
         let dir = if self.format == Format::ClaudeJson {
@@ -90,14 +132,15 @@ impl HarnessAdapter {
         if dir.is_dir() {
             return vec!["user settings directory present"];
         }
-        if self.format != Format::KimiJson
-            && context.path_entries.iter().any(|d| {
-                use std::os::unix::fs::PermissionsExt;
-                d.join(self.binary)
-                    .metadata()
-                    .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-            })
-        {
+        if !matches!(
+            self.format,
+            Format::KimiJson | Format::AmpJson | Format::OpenCodeJson
+        ) && context.path_entries.iter().any(|d| {
+            use std::os::unix::fs::PermissionsExt;
+            d.join(self.binary)
+                .metadata()
+                .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        }) {
             return vec!["binary present on PATH"];
         }
         vec![]
