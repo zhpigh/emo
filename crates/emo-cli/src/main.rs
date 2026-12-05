@@ -1,3 +1,4 @@
+use std::io::Read;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
@@ -65,7 +66,8 @@ enum Command {
 enum EmailCommand {
     /// Discover a provider using only the local, reviewed registry.
     Discover {
-        address: String,
+        /// Address, `-`, or omitted to read one line from stdin.
+        address: Option<String>,
         #[arg(long)]
         json: bool,
     },
@@ -330,6 +332,7 @@ async fn run() -> anyhow::Result<()> {
         }
         Command::Email { command } => match command {
             EmailCommand::Discover { address, json } => {
+                let address = read_discovery_address(address)?;
                 let result = emo_email_onboarding::discover_email(&address)
                     .map_err(|error| anyhow::anyhow!("{error}"))?;
                 if json {
@@ -338,6 +341,9 @@ async fn run() -> anyhow::Result<()> {
                     println!(
                         "local-only discovery for {} (no network, no daemon)",
                         result.address
+                    );
+                    println!(
+                        "verification: static registry only; not live verified; requires user confirmation"
                     );
                     if let Some(profile) = &result.profile {
                         println!(
@@ -358,12 +364,41 @@ async fn run() -> anyhow::Result<()> {
                             }
                         }
                         println!("onboarding: {}", profile.onboarding);
+                        if let Some(compatibility) = &result.transport_compatibility {
+                            let status = if compatibility.supported {
+                                "representable"
+                            } else {
+                                "unsupported"
+                            };
+                            println!(
+                                "current transport mapping: {status}; no mapping is implemented"
+                            );
+                            if !compatibility.supported {
+                                println!("transport mapping issues: {:?}", compatibility.issues);
+                            }
+                        }
                         println!("remote autodiscover/SRV/ISPDB: not implemented in this slice");
                     }
                 }
                 Ok(())
             }
         },
+    }
+}
+
+fn read_discovery_address(address: Option<String>) -> anyhow::Result<String> {
+    match address.as_deref() {
+        Some("-") | None => {
+            let mut input = String::new();
+            std::io::stdin().read_to_string(&mut input)?;
+            // A terminal or pipe normally delivers one trailing line ending.
+            // Strip only that delimiter; embedded controls still fail in the
+            // address parser and are never echoed.
+            let input = input.strip_suffix('\n').unwrap_or(&input);
+            let input = input.strip_suffix('\r').unwrap_or(input);
+            Ok(input.to_owned())
+        }
+        Some(address) => Ok(address.to_owned()),
     }
 }
 

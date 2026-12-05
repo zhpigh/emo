@@ -24,7 +24,10 @@ discovery, CLI arguments, IPC, task facts, or logs.
 2. Store provider profiles as versioned, non-secret, compiled-in data with
    source references and a level that never claims live account verification.
    Personal QQ/163 and their enterprise variants, including NetEase Enterprise
-   and Tencent Exmail, stay separate profiles.
+   and Tencent Exmail, stay separate profiles. Uncertain or secondary sources
+   are explicitly labeled and require user confirmation. Potential endpoint
+   capabilities are separate from implementation flags; no transport or probe
+   executor is claimed by registry metadata.
 3. Implement `discover_email` as a pure local function. Its address type masks
    the local part in `Debug`, `Display`, and serialization; malformed addresses
    fail without echoing the input.
@@ -37,12 +40,21 @@ discovery, CLI arguments, IPC, task facts, or logs.
    existing `SecretBytes` daemon boundary; no OAuth or Keychain writer is added.
 6. Provide `emo email discover <address>` as an offline CLI that never starts a
    daemon, uses no network, writes nothing to `EMO_HOME`, and prints only masked
-   addresses.
+   addresses. Accept `-` or an omitted positional address for stdin input to
+   avoid argv exposure; direct positional input remains a documented residual
+   privacy risk. Human output explicitly states that results are static registry
+   hints, not live verified, and require user confirmation.
+7. Do not convert provider profiles directly into transport configuration.
+   Expose a fail-closed compatibility contract for the reviewed pre-integration
+   transport model. `AuthorizationCode`, StartTLS on 587, port 994, and Proton
+   Bridge local endpoints/TLS are unsupported until a later integration change
+   implements explicit mappings and tests.
 
 ## Consequences
 
 Users get local static provider hints immediately. True automatic discovery,
-one-click OAuth, Keychain storage, and live read-only probes need separate
-reviewed slices with real TLS/schema/redirect validation. Tests are synthetic,
-network-free, and credential-free; they do not prove any provider account
-works.
+one-click OAuth, Keychain storage, transport mapping, and live read-only probes
+need separate reviewed slices with real TLS/schema/redirect validation. Tests
+are synthetic, network-free, and credential-free; they do not prove any provider
+account works. Unsupported transport combinations fail closed rather than being
+silently coerced into the current endpoint/auth model.
