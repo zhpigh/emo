@@ -397,7 +397,7 @@ async fn run_polling(task: PollingTask) {
                 Ok((page, snapshot)) => {
                     connected.store(true, Ordering::SeqCst);
                     let page_full = page.data.len() >= max_results;
-                    let oldest_event_id = page.data.last().map(|event| event.id.as_str());
+                    let oldest_event_id = page.data.last().map(|event| event.id.clone());
                     // Results are reverse chronological. Deliver them oldest first
                     // so the daemon sees a conversation in reading order.
                     for event in page.data.into_iter().rev() {
@@ -421,11 +421,13 @@ async fn run_polling(task: PollingTask) {
                         }
                     }
                     let advance = match poll_kind {
-                        PollKind::Newest => {
-                            cursor.after_newest(page.meta.next_token, page_full, oldest_event_id)
-                        }
+                        PollKind::Newest => cursor.after_newest(
+                            page.meta.next_token,
+                            page_full,
+                            oldest_event_id.as_deref(),
+                        ),
                         PollKind::Backlog => {
-                            cursor.after_backlog(page.meta.next_token, oldest_event_id)
+                            cursor.after_backlog(page.meta.next_token, oldest_event_id.as_deref())
                         }
                     };
                     if let Err(error) = advance {

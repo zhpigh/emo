@@ -163,10 +163,10 @@ impl PollCursor {
         validate_token(next_token.as_deref())?;
         validate_event_id(oldest_event_id)?;
         self.backlog_initialized = true;
-        self.backlog_token = next_token;
         if next_token.is_none() {
             self.drained_through_event_id = oldest_event_id.map(str::to_owned);
         }
+        self.backlog_token = next_token;
         self.next_poll = PollKind::Newest;
         Ok(())
     }
