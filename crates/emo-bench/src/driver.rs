@@ -158,8 +158,7 @@ pub struct McpClient {
     writer: tokio::io::WriteHalf<tokio::io::DuplexStream>,
     reader: tokio::io::BufReader<tokio::io::ReadHalf<tokio::io::DuplexStream>>,
     id: u64,
-    server_log: Arc<std::sync::Mutex<Option<String>>>,
-    _server: JoinHandle<()>,
+    _server: JoinHandle<anyhow::Result<()>>,
 }
 
 impl McpClient {
@@ -169,33 +168,38 @@ impl McpClient {
         let (harness_side, server_side) = duplex(1 << 20);
         let (server_reader, server_writer) = tokio::io::split(server_side);
         let (client_reader, client_writer) = tokio::io::split(harness_side);
-        let server_log = Arc::new(std::sync::Mutex::new(None));
-        let task_log = server_log.clone();
-        let server = tokio::spawn(async move {
-            if let Err(error) = serve(server_reader, server_writer, client).await {
-                // Keep server diagnostics in memory so the canary gate can scan
-                // them before anything reaches a log file or stderr.
-                *task_log.lock().unwrap() = Some(error.to_string());
-            }
-        });
+        let server = tokio::spawn(serve(server_reader, server_writer, client));
         Ok(Self {
             writer: client_writer,
             reader: tokio::io::BufReader::new(client_reader),
             id: 0,
-            server_log,
             _server: server,
         })
     }
 
-    pub fn server_log(&self) -> Option<String> {
-        self.server_log.lock().unwrap().clone()
-    }
-
-    pub async fn shutdown(self) -> Option<String> {
-        let log = self.server_log();
-        self._server.abort();
-        let _ = self._server.await;
-        log
+    /// Close the in-memory transport and inspect the server task's exit. A
+    /// normal EOF is success; a returned error is kept in memory for the canary
+    /// scan, while a panic or cancellation is an abnormal benchmark failure.
+    pub async fn shutdown(self) -> anyhow::Result<Option<String>> {
+        let Self {
+            writer,
+            reader,
+            _server,
+            ..
+        } = self;
+        drop(writer);
+        drop(reader);
+        match _server.await {
+            Ok(Ok(())) => Ok(None),
+            Ok(Err(error)) => Ok(Some(error.to_string())),
+            Err(error) if error.is_cancelled() => {
+                anyhow::bail!("MCP server task was cancelled")
+            }
+            Err(error) if error.is_panic() => {
+                anyhow::bail!("MCP server task panicked")
+            }
+            Err(_) => anyhow::bail!("MCP server task exited abnormally"),
+        }
     }
 
     pub async fn call(&mut self, tool: &str, arguments: Value) -> anyhow::Result<(String, u128)> {
@@ -283,4 +287,63 @@ pub async fn measure(
 /// Body used for dry-run-only accounting; it is never logged or persisted.
 pub fn dry_run_body(text: &str) -> SecretBytes {
     SecretBytes::from_text(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    #[tokio::test]
+    async fn shutdown_propagates_a_server_error_after_the_last_response() {
+        let (harness_side, server_side) = duplex(1 << 20);
+        let (server_reader, server_writer) = tokio::io::split(server_side);
+        let (client_reader, client_writer) = tokio::io::split(harness_side);
+        let server: JoinHandle<anyhow::Result<()>> = tokio::spawn(async move {
+            let mut reader = BufReader::new(server_reader);
+            let mut line = String::new();
+            reader.read_line(&mut line).await?;
+            let mut writer = server_writer;
+            writer
+                .write_all(
+                    br#"{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"ok"}],"isError":false}}
+"#,
+                )
+                .await?;
+            writer.flush().await?;
+            Err::<(), _>(anyhow::anyhow!("late server failure"))
+        });
+        let mut client = McpClient {
+            writer: client_writer,
+            reader: BufReader::new(client_reader),
+            id: 0,
+            _server: server,
+        };
+
+        let (text, _) = client.call("ping", json!({})).await.unwrap();
+        assert_eq!(text, "ok");
+        let log = client.shutdown().await.unwrap();
+        assert_eq!(log.as_deref(), Some("late server failure"));
+    }
+
+    #[tokio::test]
+    async fn shutdown_rejects_a_panicked_server_task() {
+        let (harness_side, server_side) = duplex(1 << 20);
+        let (server_reader, server_writer) = tokio::io::split(server_side);
+        let (client_reader, client_writer) = tokio::io::split(harness_side);
+        let server: JoinHandle<anyhow::Result<()>> = tokio::spawn(async move {
+            drop(server_reader);
+            drop(server_writer);
+            panic!("server panic after last response");
+        });
+        let client = McpClient {
+            writer: client_writer,
+            reader: BufReader::new(client_reader),
+            id: 0,
+            _server: server,
+        };
+
+        let error = client.shutdown().await.unwrap_err();
+        assert!(error.to_string().contains("MCP server task panicked"));
+    }
 }

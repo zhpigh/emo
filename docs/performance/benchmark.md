@@ -9,18 +9,20 @@ no-body-in-artifacts gate on every run.
 - Drive `list_channels`, `list_conversations`, `read_messages`,
   `send_message` (dry-run), and `desktop_status` through newline-delimited
   JSON-RPC `tools/call` into `emo-mcp::serve`, backed by an isolated
-  fixture daemon ([emo-daemon](emo-daemon.md)) and the in-memory fake
-  channels of [emo-testkit](emo-testkit.md).
+  fixture daemon ([emo-daemon](../subsystems/emo-daemon.md)) and the in-memory
+  fake channels of [emo-testkit](../subsystems/emo-testkit.md).
 - Produce p50/p95/p99/max per tool/path/limit variant, plus commit, OS/arch,
   sample count, and scenario. Output contains timings and metadata only.
-- Compare runs against [docs/performance/perf-guard.json](../performance/perf-guard.json)
-  SLOs and against a baseline/candidate pair for A/B deltas.
+- Compare runs against [perf-guard.json](perf-guard.json) SLOs and against a
+  baseline/candidate pair for A/B deltas.
 - Measure the full MCP request/response path, including JSON encoding, decoding,
   and parsing; SLOs use only this full-path timing.
-- Fail closed on unknown/missing SLO keys and baseline/candidate schema, key, or
-  p95 errors.
-- Scan report JSON, temporary daemon artifacts, captured stdout/stderr, server
-  logs, and baseline/candidate JSON for the canary and body-shaped keys. Send
+- Fail closed on unknown/missing SLO keys, empty metric maps, non-passing
+  canary states, and baseline/candidate schema, key, or p95 errors. A/B
+  regressions block by default.
+- Scan report JSON, temporary daemon artifact names and contents, captured
+  stdout/stderr, server logs, and baseline/candidate JSON for raw and base64
+  canaries plus body-shaped keys. Missing artifact roots fail closed. Send
   bodies stay in memory and their canary is scanned everywhere; one hit fails
   the run ([ADR 0006](../adr/0006-no-body-persistence-in-bench-artifacts.md)).
 
@@ -36,12 +38,14 @@ no-body-in-artifacts gate on every run.
 
 - `cargo run -p emo-bench -- --mode offline --samples 1000 --out docs/performance/benchmark.json`
 - `just bench`, `just bench-guard`, `just bench-online`, `just bench-e2e`,
-  `just perf` (see [docs/performance/README.md](../performance/README.md)).
+  `just perf` (see [README.md](README.md)).
 
 ## CLI options
 
 `--mode`, `--samples`, `--out`, `--guard`, `--baseline`, `--candidate`,
 `--scenario` (`five-tools` | `status` | `channels`), `--fail-on-regression`.
+Baseline/candidate mode always exits non-zero on regression;
+`--fail-on-regression` remains as a compatibility flag for SLO-only runs.
 
 ## Guarantees
 

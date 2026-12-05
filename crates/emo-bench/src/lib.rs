@@ -47,7 +47,8 @@ pub struct BenchArgs {
     /// Only run one scenario: five-tools, status, or channels.
     #[arg(long, default_value = "five-tools")]
     pub scenario: String,
-    /// Exit non-zero when SLOs or the canary disk scan fail.
+    /// Compatibility flag: exit non-zero on SLO failures. A/B baseline
+    /// regressions always fail closed, with or without this flag.
     #[arg(long)]
     pub fail_on_regression: bool,
 }

@@ -14,7 +14,9 @@ renumbering each other.
 | File | Purpose |
 | --- | --- |
 | `perf-guard.json` | Authoritative guard thresholds (ratchet: tighten or hold only) |
-| `benchmark.baseline.json` | Current baseline (commit SHA + measured quantiles; first-slice values) |
+| `benchmark.baseline.json` | Current schema-2 full-path baseline (commit SHA + measured quantiles) |
+| `benchmark.md` | `emo-bench` responsibilities, modes, CLI, and guarantees |
+| `perf-observability.md` | Latency segmentation and content-free timing rules |
 | `perf-backlog.md` | Ranked next-slice optimization candidates; deep work recorded, not started |
 
 ## Commands
@@ -36,8 +38,8 @@ Direct invocation:
 
 ```sh
 cargo run -p emo-bench -- --mode offline --samples 1000 --out docs/performance/benchmark.json
-cargo run -p emo-bench -- --mode offline --guard docs/performance/perf-guard.json --fail-on-regression
-cargo run -p emo-bench -- --mode offline --baseline docs/performance/benchmark.baseline.json --fail-on-regression
+cargo run -p emo-bench -- --mode offline --guard docs/performance/perf-guard.json
+cargo run -p emo-bench -- --mode offline --baseline docs/performance/benchmark.baseline.json
 ```
 
 ## Reading a report
@@ -49,11 +51,21 @@ cargo run -p emo-bench -- --mode offline --baseline docs/performance/benchmark.b
 - p95 is the guard metric; p50 shows typical, p99/max show tail behavior.
 - `canary disk scan: pass` is required. The scan covers report JSON, the
   isolated temporary daemon home, captured stdout/stderr, in-memory server
-  logs, and baseline/candidate JSON. Send request bodies stay in memory; their
-  canary is scanned in every artifact, so any copied body fails the run.
-- Guard keys and baseline/candidate metric keys fail closed. An unknown SLO,
-  missing metric, missing/null p95, malformed report, or key mismatch exits
-  non-zero instead of printing a pass.
+  logs, and baseline/candidate JSON. It checks both file contents and names,
+  recognizes the raw canary plus padded/unpadded base64 forms, does not follow
+  symlinks, and fails if the artifact root is missing or unreadable. Send
+  request bodies stay in memory; their canary is scanned in every artifact, so
+  any copied body fails the run.
+- Guard keys and baseline/candidate metric keys fail closed. Empty metric maps,
+  any canary failure/hit or scan-not-executed state, an unknown SLO, missing
+  metric, missing/null p95, malformed report, or key mismatch exits non-zero
+  instead of printing a pass.
+- A/B comparison is blocking by default: a candidate p95 more than 10% above
+  its baseline fails even without `--fail-on-regression`. That flag remains
+  accepted for compatibility and is only needed to make SLO-only runs blocking.
+- Report schema 2 is the full-path MCP timing format. Schema 1 measured an
+  inner path and is rejected explicitly; regenerate the baseline rather than
+  comparing silently mixed timings.
 
 ## Updating the baseline
 

@@ -2,11 +2,13 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
-use clap::Parser;
+use clap::{Parser, error::ErrorKind};
 use emo_bench::canary::{self, TextOutput};
 use emo_bench::driver::{self, BenchDaemon, FIVE_TOOLS, McpClient, VariantKey};
 use emo_bench::guard::{self, PerfGuard};
-use emo_bench::report::{BenchReport, Metric, git_commit, load_report, machine_label};
+use emo_bench::report::{
+    BenchReport, Metric, REPORT_SCHEMA_VERSION, git_commit, load_report, machine_label,
+};
 use emo_bench::stats::quantiles;
 use emo_bench::{BENCH_CANARY_TEXT, BenchArgs, BenchMode, canonical_tool};
 
@@ -79,7 +81,7 @@ fn variants(scenario: &str, samples: usize) -> anyhow::Result<Vec<(VariantKey, u
             },
             count,
         )],
-        other => bail!("unknown scenario: {other} (use five-tools, status, or channels)"),
+        _ => bail!("unknown scenario (use five-tools, status, or channels)"),
     })
 }
 
@@ -101,19 +103,36 @@ fn scan_file(path: &Path) -> anyhow::Result<Vec<canary::CanaryFinding>> {
     )?)
 }
 
+fn parse_args() -> anyhow::Result<BenchArgs> {
+    match BenchArgs::try_parse() {
+        Ok(args) => Ok(args),
+        Err(error)
+            if matches!(
+                error.kind(),
+                ErrorKind::DisplayHelp | ErrorKind::DisplayVersion
+            ) =>
+        {
+            error.exit()
+        }
+        // Clap's default error renders the invalid raw value. Command-line
+        // values are untrusted, so emit only a fixed category.
+        Err(_) => bail!("invalid command line; use --help for usage"),
+    }
+}
+
 #[tokio::main]
 async fn main() {
     if let Err(error) = run().await {
-        // Never echo the fixture body, even if an untrusted report key or path
-        // contains it and is included in an error message.
-        let message = format!("{error:#}").replace(BENCH_CANARY_TEXT, "<redacted-canary>");
+        // Never echo the fixture body in any recognized encoding, even if an
+        // untrusted path or diagnostic contains it.
+        let message = canary::redact_sensitive(&format!("{error:#}"), BENCH_CANARY_TEXT);
         eprintln!("error: {message}");
         std::process::exit(1);
     }
 }
 
 async fn run() -> anyhow::Result<()> {
-    let args = BenchArgs::parse();
+    let args = parse_args()?;
     for tool in FIVE_TOOLS {
         let _ = canonical_tool(tool);
     }
@@ -136,9 +155,8 @@ async fn run() -> anyhow::Result<()> {
 
     let guard = load_guard(args.guard.as_ref())?;
     let mut findings = Vec::new();
-    if let Some(path) = &args.guard {
-        findings.extend(scan_file(path)?);
-    }
+    let guard_path = args.guard.clone().unwrap_or_else(default_guard_path);
+    findings.extend(scan_file(&guard_path)?);
     if let Some(path) = &args.baseline {
         findings.extend(scan_file(path)?);
     }
@@ -178,19 +196,21 @@ async fn run() -> anyhow::Result<()> {
         };
         metrics.insert(key.label(), metric);
     }
-    let server_log = client.shutdown().await;
-    findings.extend(canary::scan_directory_recursive(
-        daemon.artifact_root(),
-        BENCH_CANARY_TEXT,
-    )?);
-    daemon.shutdown().await?;
+    let server_shutdown = client.shutdown().await;
+    let artifact_findings =
+        canary::scan_directory_recursive(daemon.artifact_root(), BENCH_CANARY_TEXT);
+    let daemon_shutdown = daemon.shutdown().await;
+    findings.extend(artifact_findings?);
+    daemon_shutdown?;
+    let server_log = server_shutdown?;
+    let server_failed = server_log.is_some();
 
     let mut notes = vec![
         "All timings are full-path microseconds: MCP request construction/encoding, transport, response decoding, JSON parsing, and tool-result extraction.".into(),
         "Message bodies, including send request bodies, are held in memory only; reports contain no message content.".into(),
     ];
     let mut report = BenchReport {
-        schema_version: 1,
+        schema_version: REPORT_SCHEMA_VERSION,
         commit: git_commit(),
         date: "2026-12-05".into(),
         mode: match args.mode {
@@ -222,11 +242,12 @@ async fn run() -> anyhow::Result<()> {
         ));
     }
 
-    if let Some(path) = &args.out {
-        report.write_json(path)?;
-        findings.extend(scan_file(path)?);
+    // A server error is a failed benchmark even when its diagnostic is clean.
+    // Canary findings take precedence so a leaked body is never hidden by the
+    // generic server-exit error.
+    if findings.is_empty() && server_failed {
+        bail!("MCP server exited with an error");
     }
-
     if !findings.is_empty() {
         report.canary_hits = findings.len();
         report.canary_disk_scan = "fail".into();
@@ -239,10 +260,29 @@ async fn run() -> anyhow::Result<()> {
         );
     }
 
+    if let Some(path) = &args.out {
+        report.write_json(path)?;
+        findings.extend(scan_file(path)?);
+        if !findings.is_empty() {
+            report.canary_hits = findings.len();
+            report.canary_disk_scan = "fail".into();
+            report.write_json(path)?;
+            bail!(
+                "canary body hit in benchmark artifact: {} (details withheld to avoid echoing the body)",
+                findings[0].kind
+            );
+        }
+    }
+
+    let comparison_requested = baseline_report.is_some();
+    let guard_requested = args.guard.is_some();
     let mut result = guard::evaluate(&report, &guard)?;
     if let Some(baseline) = baseline_report {
         let candidate = candidate_report.unwrap_or_else(|| report.clone());
         result.regressions = guard::compare(&baseline, &candidate, 0.10)?;
+        if !result.regressions.is_empty() {
+            result.decision = guard::GuardDecision::Fail;
+        }
     }
 
     let mut output = TextOutput::default();
@@ -251,8 +291,8 @@ async fn run() -> anyhow::Result<()> {
         output.push_stdout(&format!("guard decision: {:?}", result.decision));
         for violation in &result.violations {
             output.push_stderr(&format!(
-                "SLO regression: {} observed {}us > limit {}us",
-                violation.metric, violation.observed_p95_micros, violation.limit_micros
+                "SLO regression: metric at index {} observed {}us > limit {}us",
+                violation.metric_index, violation.observed_p95_micros, violation.limit_micros
             ));
         }
         for regression in &result.regressions {
@@ -272,7 +312,11 @@ async fn run() -> anyhow::Result<()> {
     }
     output.emit();
 
-    if args.fail_on_regression && (!result.violations.is_empty() || !result.regressions.is_empty())
+    // Explicit guard and baseline/candidate modes are gates by default. The
+    // compatibility flag only makes an otherwise observation-only SLO run
+    // blocking.
+    if (guard_requested || comparison_requested || args.fail_on_regression)
+        && (!result.violations.is_empty() || !result.regressions.is_empty())
     {
         bail!("performance guard failed");
     }

@@ -49,11 +49,11 @@ change pass.
   `bench-guard`), not a pile of one-off commands.
 - Guard thresholds in `docs/performance/perf-guard.json` follow a ratchet:
   tighten or hold only. Loosening requires owner review recorded in
-  [ADR 0006](docs/adr/0006-perf-slo-and-canary.md).
+  [ADR 0007](docs/adr/0007-perf-slo-and-canary.md).
 - Every performance PR description must state that the security invariants
   above were not bypassed; reviewers check the PR against them.
 - Benchmark artifacts never contain message bodies; the canary scan
-  ([ADR 0005](docs/adr/0005-no-body-persistence-in-bench-artifacts.md)) fails
+  ([ADR 0006](docs/adr/0006-no-body-persistence-in-bench-artifacts.md)) fails
   the run on one hit.
 
 ## Where to work

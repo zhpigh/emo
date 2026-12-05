@@ -5,6 +5,10 @@ use std::collections::BTreeMap;
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
 
+/// Schema 2 records full-path MCP timings. Schema 1 measured an inner path and
+/// is rejected so old and new numbers can never be silently compared.
+pub const REPORT_SCHEMA_VERSION: u32 = 2;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Metric {
     // Framework-first baselines may ship before measured values exist.
@@ -87,12 +91,22 @@ impl BenchReport {
     }
 }
 
-/// Load a benchmark report with a clear, fail-closed error for missing or
-/// malformed JSON. Metric-key and value validation happens in `guard::compare`.
+/// Load a benchmark report with a clear, fail-closed error for missing,
+/// malformed, or old-schema JSON. Metric-key and value validation happens in
+/// `guard::compare`.
 pub fn load_report(path: &std::path::Path) -> anyhow::Result<BenchReport> {
     let text = std::fs::read_to_string(path)
         .with_context(|| format!("could not read report {}", path.display()))?;
-    serde_json::from_str(&text).with_context(|| format!("invalid report {}", path.display()))
+    let report: BenchReport = serde_json::from_str(&text)
+        .with_context(|| format!("invalid report {}", path.display()))?;
+    if report.schema_version != REPORT_SCHEMA_VERSION {
+        anyhow::bail!(
+            "unsupported report schema version {}; expected schema {} and a regenerated full-path baseline",
+            report.schema_version,
+            REPORT_SCHEMA_VERSION
+        );
+    }
+    Ok(report)
 }
 
 pub fn git_commit() -> String {
@@ -108,4 +122,47 @@ pub fn git_commit() -> String {
 
 pub fn machine_label() -> String {
     format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn loader_rejects_schema_one_without_comparing_inner_path_timings() {
+        let temp = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(
+            temp.path(),
+            r#"{
+                "schema_version": 1,
+                "commit": "old",
+                "date": "2026-12-05",
+                "mode": "offline",
+                "machine": "test",
+                "samples": 1,
+                "scenario": "status",
+                "metrics": {
+                    "desktop_status(hot)": {
+                        "p50_micros": 1.0,
+                        "p95_micros": 2.0,
+                        "p99_micros": 3.0,
+                        "max_micros": 4.0,
+                        "samples": 1,
+                        "body_bytes": 0
+                    }
+                },
+                "canary_hits": 0,
+                "canary_disk_scan": "pass",
+                "notes": []
+            }"#,
+        )
+        .unwrap();
+        let error = load_report(temp.path()).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("unsupported report schema version 1")
+        );
+        assert!(error.to_string().contains("regenerated full-path baseline"));
+    }
 }

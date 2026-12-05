@@ -50,6 +50,7 @@ async fn five_tool_variants_answer_through_mcp_tools_call() {
             assert!(sample.full_path_micros > 0);
         }
     }
+    client.shutdown().await.unwrap();
     daemon.shutdown().await.unwrap();
 }
 
@@ -68,6 +69,7 @@ async fn measured_read_responses_carry_fixture_metadata_not_canary_leaks() {
         text.contains("bench-message-"),
         "the fixture must be reachable through read_messages"
     );
+    client.shutdown().await.unwrap();
     daemon.shutdown().await.unwrap();
 }
 
@@ -76,7 +78,7 @@ async fn canary_marker_stays_out_of_any_report() {
     // The canary text must never appear in a serialized report, and a report
     // containing a forbidden body key must be rejected by the scanner.
     let report = emo_bench::report::BenchReport {
-        schema_version: 1,
+        schema_version: emo_bench::report::REPORT_SCHEMA_VERSION,
         commit: "test".into(),
         date: "2026-12-05".into(),
         mode: "offline".into(),

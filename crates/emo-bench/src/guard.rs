@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 
-use crate::report::{BenchReport, Metric};
+use crate::report::{BenchReport, Metric, REPORT_SCHEMA_VERSION};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -37,7 +37,7 @@ pub struct PerfGuard {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GuardViolation {
-    pub metric: String,
+    pub metric_index: usize,
     pub observed_p95_micros: u128,
     pub limit_micros: u128,
 }
@@ -49,6 +49,13 @@ pub struct GuardResult {
     pub regressions: Vec<String>,
 }
 
+fn validate_canary_state(report: &BenchReport) -> Result<()> {
+    if report.canary_disk_scan != "pass" || report.canary_hits != 0 {
+        bail!("canary disk scan did not pass");
+    }
+    Ok(())
+}
+
 /// Compare a measured report with explicit SLOs.
 ///
 /// Every configured SLO key must exist in the report and carry a finite p95.
@@ -57,26 +64,26 @@ pub struct GuardResult {
 /// recorded only, never blocked: real sends and e2e canary round trips belong
 /// to that category in the first slice.
 pub fn evaluate(report: &BenchReport, guard: &PerfGuard) -> Result<GuardResult> {
-    if report.canary_disk_scan != "pass" || report.canary_hits != 0 {
-        bail!("canary disk scan did not pass");
+    validate_canary_state(report)?;
+    if report.metrics.is_empty() {
+        bail!("benchmark report metric map must not be empty");
     }
 
     let mut violations = Vec::new();
-    for (metric, slo) in &guard.slo {
-        let measured = report
-            .metrics
-            .get(metric)
-            .ok_or_else(|| anyhow::anyhow!("SLO metric {metric} is missing from the report"))?;
+    for (index, (metric, slo)) in guard.slo.iter().enumerate() {
+        let measured = report.metrics.get(metric).ok_or_else(|| {
+            anyhow::anyhow!("SLO metric at index {index} is missing from the report")
+        })?;
         let value = measured
             .p95_micros
-            .ok_or_else(|| anyhow::anyhow!("SLO metric {metric} has no p95 value"))?;
+            .ok_or_else(|| anyhow::anyhow!("SLO metric at index {index} has no p95 value"))?;
         if !value.is_finite() || value < 0.0 {
-            bail!("SLO metric {metric} has an invalid p95 value");
+            bail!("SLO metric at index {index} has an invalid p95 value");
         }
         let observed = value.round() as u128;
         if observed > slo.max_p95_micros {
             violations.push(GuardViolation {
-                metric: metric.clone(),
+                metric_index: index,
                 observed_p95_micros: observed,
                 limit_micros: slo.max_p95_micros,
             });
@@ -107,46 +114,56 @@ pub fn compare(
     candidate: &BenchReport,
     tolerance: f64,
 ) -> Result<Vec<String>> {
-    if baseline.schema_version != candidate.schema_version {
+    if baseline.schema_version != REPORT_SCHEMA_VERSION
+        || candidate.schema_version != REPORT_SCHEMA_VERSION
+    {
         bail!(
-            "baseline/candidate schema version mismatch: {} != {}",
-            baseline.schema_version,
-            candidate.schema_version
+            "unsupported report schema version; expected schema {}",
+            REPORT_SCHEMA_VERSION
         );
     }
+    validate_canary_state(baseline)?;
+    validate_canary_state(candidate)?;
     if baseline.scenario != candidate.scenario {
-        bail!(
-            "baseline/candidate scenario mismatch: {} != {}",
-            baseline.scenario,
-            candidate.scenario
-        );
+        bail!("baseline/candidate scenario mismatch");
     }
     if !tolerance.is_finite() || tolerance < 0.0 {
         bail!("baseline tolerance must be a finite non-negative number");
+    }
+    if baseline.metrics.is_empty() || candidate.metrics.is_empty() {
+        bail!("baseline/candidate metric maps must not be empty");
     }
 
     let baseline_keys: BTreeSet<&String> = baseline.metrics.keys().collect();
     let candidate_keys: BTreeSet<&String> = candidate.metrics.keys().collect();
     if baseline_keys != candidate_keys {
-        let missing: Vec<&String> = baseline_keys.difference(&candidate_keys).copied().collect();
-        let extra: Vec<&String> = candidate_keys.difference(&baseline_keys).copied().collect();
+        let missing: Vec<usize> = baseline_keys
+            .difference(&candidate_keys)
+            .enumerate()
+            .map(|(index, _)| index)
+            .collect();
+        let extra: Vec<usize> = candidate_keys
+            .difference(&baseline_keys)
+            .enumerate()
+            .map(|(index, _)| index)
+            .collect();
         let mut details = Vec::new();
         if !missing.is_empty() {
             details.push(format!(
-                "missing candidate metrics: {}",
+                "missing candidate metric indexes: {}",
                 missing
                     .iter()
-                    .map(|name| name.as_str())
+                    .map(usize::to_string)
                     .collect::<Vec<_>>()
                     .join(", ")
             ));
         }
         if !extra.is_empty() {
             details.push(format!(
-                "extra candidate metrics: {}",
+                "extra candidate metric indexes: {}",
                 extra
                     .iter()
-                    .map(|name| name.as_str())
+                    .map(usize::to_string)
                     .collect::<Vec<_>>()
                     .join(", ")
             ));
@@ -158,24 +175,24 @@ pub fn compare(
     }
 
     let mut regressions = Vec::new();
-    for (name, base) in &baseline.metrics {
+    for (index, (name, base)) in baseline.metrics.iter().enumerate() {
         let base_p95 = base
             .p95_micros
-            .ok_or_else(|| anyhow::anyhow!("baseline metric {name} has no p95 value"))?;
+            .ok_or_else(|| anyhow::anyhow!("baseline metric at index {index} has no p95 value"))?;
         let candidate_p95 = candidate
             .metrics
             .get(name)
             .and_then(|metric| metric.p95_micros)
-            .ok_or_else(|| anyhow::anyhow!("candidate metric {name} has no p95 value"))?;
+            .ok_or_else(|| anyhow::anyhow!("candidate metric at index {index} has no p95 value"))?;
         if !base_p95.is_finite() || base_p95 < 0.0 {
-            bail!("baseline metric {name} has an invalid p95 value");
+            bail!("baseline metric at index {index} has an invalid p95 value");
         }
         if !candidate_p95.is_finite() || candidate_p95 < 0.0 {
-            bail!("candidate metric {name} has an invalid p95 value");
+            bail!("candidate metric at index {index} has an invalid p95 value");
         }
         let allowed = base_p95 * (1.0 + tolerance);
         if candidate_p95 > allowed {
-            regressions.push(name.clone());
+            regressions.push(format!("metric at index {index}"));
         }
     }
     regressions.sort();
@@ -208,7 +225,7 @@ mod tests {
             },
         );
         BenchReport {
-            schema_version: 1,
+            schema_version: crate::report::REPORT_SCHEMA_VERSION,
             commit: "test-commit".into(),
             date: "2026-12-05".into(),
             mode: "offline".into(),
@@ -250,9 +267,31 @@ mod tests {
     }
 
     #[test]
-    fn guard_rejects_unknown_slo_keys() {
-        let error = evaluate(&report(1_000), &guard_with("typo(hot)", 5_000)).unwrap_err();
-        assert!(error.to_string().contains("missing from the report"));
+    fn guard_rejects_unknown_slo_keys_without_echoing_them() {
+        let secret_key = "private-message-body";
+        let error = evaluate(&report(1_000), &guard_with(secret_key, 5_000)).unwrap_err();
+        let message = error.to_string();
+        assert!(message.contains("missing from the report"));
+        assert!(!message.contains(secret_key));
+    }
+
+    #[test]
+    fn guard_rejects_empty_metric_maps() {
+        let mut empty = report(1_000);
+        empty.metrics.clear();
+        let error = evaluate(&empty, &PerfGuard::default()).unwrap_err();
+        assert!(error.to_string().contains("must not be empty"));
+    }
+
+    #[test]
+    fn guard_rejects_every_non_passing_canary_state() {
+        for (state, hits) in [("fail", 0), ("pass", 1), ("not-scanned", 0)] {
+            let mut report = report(1_000);
+            report.canary_disk_scan = state.into();
+            report.canary_hits = hits;
+            let error = evaluate(&report, &PerfGuard::default()).unwrap_err();
+            assert!(error.to_string().contains("canary disk scan did not pass"));
+        }
     }
 
     #[test]
@@ -277,25 +316,60 @@ mod tests {
     }
 
     #[test]
-    fn comparison_rejects_missing_candidate_metrics() {
+    fn comparison_rejects_missing_candidate_metrics_without_echoing_keys() {
         let baseline = report(1_000);
         let mut candidate = report(900);
+        let secret_key = "private-message-body";
         candidate.metrics.clear();
+        candidate.metrics.insert(
+            secret_key.into(),
+            Metric {
+                p50_micros: Some(1.0),
+                p95_micros: Some(1.0),
+                p99_micros: Some(1.0),
+                max_micros: Some(1.0),
+                samples: 1,
+                body_bytes: 0,
+            },
+        );
         let error = compare(&baseline, &candidate, 0.1).unwrap_err();
-        assert!(error.to_string().contains("metric key mismatch"));
-        assert!(error.to_string().contains("missing candidate metrics"));
+        let message = error.to_string();
+        assert!(message.contains("metric key mismatch"));
+        assert!(message.contains("missing candidate metric indexes"));
+        assert!(!message.contains(secret_key));
     }
 
     #[test]
-    fn comparison_rejects_extra_candidate_metrics() {
+    fn comparison_rejects_extra_candidate_metrics_without_echoing_keys() {
         let baseline = report(1_000);
         let mut candidate = report(900);
+        let secret_key = "private-message-body";
         candidate.metrics.insert(
-            "extra(hot)".into(),
+            secret_key.into(),
             candidate.metrics["desktop_status(hot)"].clone(),
         );
         let error = compare(&baseline, &candidate, 0.1).unwrap_err();
-        assert!(error.to_string().contains("extra candidate metrics"));
+        let message = error.to_string();
+        assert!(message.contains("extra candidate metric indexes"));
+        assert!(!message.contains(secret_key));
+    }
+
+    #[test]
+    fn comparison_rejects_empty_metric_maps() {
+        let mut empty = report(1_000);
+        empty.metrics.clear();
+        assert!(compare(&empty, &empty, 0.1).is_err());
+    }
+
+    #[test]
+    fn comparison_rejects_non_passing_canary_states() {
+        let baseline = report(1_000);
+        let mut candidate = report(900);
+        candidate.canary_disk_scan = "not-scanned".into();
+        assert!(compare(&baseline, &candidate, 0.1).is_err());
+        candidate.canary_disk_scan = "pass".into();
+        candidate.canary_hits = 1;
+        assert!(compare(&baseline, &candidate, 0.1).is_err());
     }
 
     #[test]

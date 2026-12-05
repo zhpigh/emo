@@ -24,10 +24,10 @@ Current guard values (offline mode, hot path, full-path p95 in microseconds):
 | canary body-on-disk scan | 0 hits (hard gate) |
 | `send_message` real send, e2e canary round trip | recorded, no threshold (first slice) |
 
-First-slice offline measurements (macos-aarch64, 200 samples, 2026-12-05) were
-well inside these targets: `desktop_status` ~0.4 ms, `read_messages(1)`
-~0.35 ms, `list_conversations(20)` ~0.23 ms p95. The headroom is intentional:
-the loop must catch regressions, not celebrate margin.
+First schema-2 full-path offline measurements (macos-aarch64, 1000 samples,
+2026-12-05) were well inside these targets: `desktop_status` ~2.6 ms,
+`read_messages(1)` ~1.7 ms, and `list_conversations(20)` ~1.4 ms p95. The
+headroom is intentional: the loop must catch regressions, not celebrate margin.
 
 Rules:
 
@@ -39,15 +39,27 @@ Rules:
    decisions and never block.
 4. New SLOs are added when a measurement exists, not before.
 5. Every shipped SLO key is validated on every guarded run. Unknown keys,
-   missing report metrics, and missing/null p95 values fail closed.
+   missing report metrics, missing/null p95 values, and empty metric maps fail
+   closed. A report passes only with an explicit passing canary scan and zero
+   canary hits; failed or unexecuted scans never print a pass.
 6. Baseline/candidate comparison fails closed on missing or malformed files,
-   metric-key mismatch, and missing/null p95 values. It never prints a pass
-   after a comparison error.
+   schema-1 reports, metric-key mismatch, empty metric maps, non-passing canary
+   states, and missing/null p95 values. It never prints a pass after a
+   comparison error.
+7. A/B comparison is blocking by default. A candidate p95 more than 10% above
+   its baseline exits non-zero without requiring `--fail-on-regression`; that
+   compatibility flag is needed only to make an SLO-only run blocking.
+8. A benchmark fails if its in-process MCP server returns an error, panics, is
+   cancelled, or exits abnormally during shutdown, including after the final
+   response.
 
 ## Revision log
 
 - 2026-12-05: initial values from the performance RSI report §3.3; first-slice
   offline fixture measurements recorded, no threshold changes.
+- 2026-12-05: regenerated schema-2 full-path measurements and tightened
+  fail-closed behavior for canaries, empty reports, A/B comparisons, schema
+  migration, and MCP server shutdown; no threshold changes.
 
 ## Consequences
 

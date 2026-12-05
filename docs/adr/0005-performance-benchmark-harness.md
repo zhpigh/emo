@@ -29,20 +29,27 @@ needs the measurement loop itself, not deep optimizations.
 3. Modes: `offline` (fixture daemon, CI), `online` (real test accounts; owner
    decision pending), `e2e` (real Harness; owner decision pending). Online and
    e2e are observation-only in this slice.
-4. Reports record p50/p95/p99/max per tool/path/limit variant in microseconds,
-   plus commit SHA, OS/arch, sample count, and scenario. Timing is full-path:
-   request construction/encoding, transport, response decoding, JSON parsing,
-   and tool-result extraction. SLOs use only this full-path measurement.
-   Reports contain no message bodies: the canary scanner fails a run whose
-   artifacts contain the fixture canary or a body-shaped JSON key.
+4. Reports use schema 2 and record p50/p95/p99/max per tool/path/limit variant
+   in microseconds, plus commit SHA, OS/arch, sample count, and scenario. Timing
+   is full-path: request construction/encoding, transport, response decoding,
+   JSON parsing, and tool-result extraction. SLOs use only this full-path
+   measurement. Schema 1 measured an inner path and is rejected explicitly so
+   old and new numbers are never silently compared. Reports contain no message
+   bodies: the canary scanner fails a run whose artifact names or contents
+   contain the raw or base64 fixture canary or a body-shaped JSON key.
 5. `docs/performance/benchmark.baseline.json` and
    `docs/performance/perf-guard.json` live in the repository. Guard thresholds
    follow a ratchet: they may tighten or hold; loosening requires owner review
    recorded in [ADR 0007](0007-perf-slo-and-canary.md). Every configured SLO key
-   must exist in the report with a p95 value; unknown or missing keys fail
-   closed. Baseline/candidate reports must have identical metric key sets and
-   valid p95 values.
-6. Deep optimizations (`emo.batch`, reference handles, incremental event
+   must exist in the report with a p95 value; unknown or missing keys, empty
+   metric maps, and non-passing canary states fail closed. Baseline/candidate
+   reports must use schema 2, have identical non-empty metric key sets, and
+   contain valid p95 values. A/B comparison is blocking by default; a candidate
+   p95 more than 10% above baseline fails without requiring an extra flag.
+6. The MCP server task is joined during shutdown. A returned error, panic,
+   cancellation, or other abnormal exit fails the benchmark even when it
+   happens after the final response.
+7. Deep optimizations (`emo.batch`, reference handles, incremental event
    streams) are deliberately out of scope and tracked in
    `docs/performance/perf-backlog.md`.
 

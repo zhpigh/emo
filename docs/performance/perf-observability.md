@@ -10,9 +10,10 @@ How emo measures where time goes without ever recording a message body.
   response parse); per-stage spans are added as instrumentation lands.
 - Set the logging rules for timing data: ids, sizes, hashes, and error codes
   only — never bodies, credentials, or full payloads (same rules as
-  [emo-daemon](emo-daemon.md), [ADR 0002](../adr/0002-no-message-storage.md)).
-- Feed [docs/performance/perf-backlog.md](../performance/perf-backlog.md):
-  candidates are ranked by stage cost × call frequency.
+  [emo-daemon](../subsystems/emo-daemon.md),
+  [ADR 0002](../adr/0002-no-message-storage.md)).
+- Feed [perf-backlog.md](perf-backlog.md): candidates are ranked by stage cost ×
+  call frequency.
 
 ## Rules
 
@@ -33,5 +34,5 @@ How emo measures where time goes without ever recording a message body.
 
 This slice ships the measurement loop and artifact gate. Per-stage spans and
 flame-graph generation are next-slice work tracked in
-[perf-backlog.md](../performance/perf-backlog.md); until they exist, bottleneck
+[perf-backlog.md](perf-backlog.md); until they exist, bottleneck
 ranking uses whole-call p95/p99 from benchmark reports.

@@ -112,7 +112,7 @@ fn every_shipped_slo_key_is_actually_compared() {
         );
     }
     let mut report = emo_bench::report::BenchReport {
-        schema_version: 1,
+        schema_version: emo_bench::report::REPORT_SCHEMA_VERSION,
         commit: "test".into(),
         date: "2026-12-05".into(),
         mode: "offline".into(),
@@ -136,7 +136,7 @@ fn every_shipped_slo_key_is_actually_compared() {
 }
 
 #[tokio::test]
-async fn guard_blocks_a_slow_candidate_when_fail_on_regression_is_set() {
+async fn guard_blocks_a_slow_candidate_against_the_shipped_slo() {
     use emo_bench::guard::{PerfGuard, Slo, evaluate};
     use std::collections::BTreeMap;
 
@@ -153,7 +153,7 @@ async fn guard_blocks_a_slow_candidate_when_fail_on_regression_is_set() {
         },
     );
     let report = emo_bench::report::BenchReport {
-        schema_version: 1,
+        schema_version: emo_bench::report::REPORT_SCHEMA_VERSION,
         commit: "slow".into(),
         date: "2026-12-05".into(),
         mode: "offline".into(),

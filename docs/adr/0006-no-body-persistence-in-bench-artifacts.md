@@ -16,14 +16,17 @@ not ship.
 1. Benchmark scenarios use a unique in-memory canary string. It travels through
    the same paths a message body would (ring reads, send bodies) but is never
    written to disk by the harness itself.
-2. After every benchmark run, and in dedicated tests, artifacts are scanned for
-   the canary string and for body-shaped JSON keys (`body`, `text`, `content`,
-   `payload`). The scan boundary includes report JSON, the isolated temporary
-   daemon home, captured stdout/stderr, in-memory server logs, and
-   baseline/candidate JSON. Send request bodies remain in memory; their canary
-   is included in every artifact scan, so a copied send body is detected. Zero
-   hits is a hard gate: one hit fails the run with a non-zero exit code. The
-   scanner reports paths and finding kinds, never body content.
+2. After every benchmark run, and in dedicated tests, artifact names and file
+   contents are scanned for the raw canary, padded/unpadded base64 forms, and
+   body-shaped JSON keys (`body`, `text`, `content`, `payload`). The scan
+   boundary includes report JSON, the isolated temporary daemon home, captured
+   stdout/stderr, in-memory server logs, and baseline/candidate JSON. Recursive
+   scans do not follow symlinks; a missing, non-directory, or unreadable artifact
+   root fails closed rather than being treated as clean. Send request bodies
+   remain in memory; their canary is included in every artifact scan, so a
+   copied send body is detected. Zero hits is a hard gate: one hit fails the run
+   with a non-zero exit code. The scanner reports paths and finding kinds, never
+   body content, and redacts a canary embedded in a reported path.
 3. `perf-guard.json` records `canary_disk_scan_max_hits: 0`. It is a gate, not
    an SLO; it is never loosened.
 4. Scenario files contain no credentials; online-mode tokens come only from

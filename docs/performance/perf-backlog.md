@@ -23,8 +23,8 @@ of the build until their ADR and owner decision exist.
 1. `emo.batch` action whitelist: which tools may be composed (ADR for batch
    mechanism pending owner input).
 2. `REF_EXPIRED` handling: is automatic remapping allowed, or must every
-   expired ref return an explicit error (ADR 0004's "no silent re-lookup"
-   boundary)?
+   expired ref return an explicit error under the proposed "no silent
+   re-lookup" boundary (no ADR accepted yet)?
 3. Online-mode test accounts: ownership and quota for Feishu, DingTalk, QQ,
    WeCom test credentials.
 4. GUI/AX channel in first-round benchmarks: which clients, and does the
@@ -35,7 +35,7 @@ of the build until their ADR and owner decision exist.
 ## How this file is maintained
 
 Candidates are ranked by stage cost × call frequency once per-stage spans land
-(see [perf-observability](../subsystems/perf-observability.md)). Until then,
+(see [perf-observability](perf-observability.md)). Until then,
 whole-call p95/p99 deltas from benchmark reports drive ordering. An entry
 leaves this list when its slice starts with its own ADR, and the ADR links
 back here.
