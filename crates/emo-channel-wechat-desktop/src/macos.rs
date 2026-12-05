@@ -394,18 +394,37 @@ fn build_node(element: CfOwned, depth: usize, remaining: &mut usize) -> Node {
     node
 }
 
-fn screen_is_locked() -> bool {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LockState {
+    Locked,
+    Unlocked,
+    Unknown,
+}
+
+/// Reports `Unknown` when the session dictionary cannot be read, and `evaluate`
+/// treats that as blocked. A missing `CGSSessionScreenIsLocked` key means the
+/// screen is not locked: macOS only populates it while locked. A key that is
+/// present but not a boolean is also unknown rather than assumed unlocked.
+fn screen_lock_state() -> LockState {
     let dictionary = unsafe { CGSessionCopyCurrentDictionary() };
-    let dictionary = match CfOwned::owned(dictionary) {
-        Some(value) => value,
-        None => return false,
+    let Some(dictionary) = CfOwned::owned(dictionary) else {
+        return LockState::Unknown;
     };
-    let key = match CfString::new("CGSSessionScreenIsLocked") {
-        Some(value) => value,
-        None => return false,
+    let Some(key) = CfString::new("CGSSessionScreenIsLocked") else {
+        return LockState::Unknown;
     };
     let value = unsafe { CFDictionaryGetValue(dictionary.as_ref(), key.as_ref()) };
-    cf_is(value, CFBooleanGetTypeID) && unsafe { CFBooleanGetValue(value) != 0 }
+    if value.is_null() {
+        return LockState::Unlocked;
+    }
+    if !cf_is(value, CFBooleanGetTypeID) {
+        return LockState::Unknown;
+    }
+    if unsafe { CFBooleanGetValue(value) != 0 } {
+        LockState::Locked
+    } else {
+        LockState::Unlocked
+    }
 }
 
 fn running_pid(app_path: &Path) -> Option<c_int> {
@@ -726,16 +745,20 @@ impl MacDesktopUi {
     }
 
     fn evaluate(&self) -> Evaluated {
-        let locked = screen_is_locked();
-        if locked {
+        let lock = screen_lock_state();
+        if lock != LockState::Unlocked {
+            let reason = if lock == LockState::Locked {
+                DesktopReasonCode::ScreenLocked
+            } else {
+                // Fail closed: an unreadable lock state must not be treated as
+                // an unlocked session.
+                DesktopReasonCode::LockStateUnknown
+            };
             return Evaluated {
-                observation: UiObservation::blocked(
-                    DesktopConnectorState::Locked,
-                    DesktopReasonCode::ScreenLocked,
-                ),
+                observation: UiObservation::blocked(DesktopConnectorState::Locked, reason),
                 window: None,
                 pid: None,
-                locked,
+                locked: true,
                 trusted: false,
             };
         }
@@ -750,7 +773,7 @@ impl MacDesktopUi {
                 observation: UiObservation::blocked(DesktopConnectorState::NeedsPermission, reason),
                 window: None,
                 pid: None,
-                locked,
+                locked: false,
                 trusted: trust == TrustStatus::Trusted,
             };
         }
@@ -762,7 +785,7 @@ impl MacDesktopUi {
                 ),
                 window: None,
                 pid: None,
-                locked,
+                locked: false,
                 trusted: true,
             };
         };
@@ -775,7 +798,7 @@ impl MacDesktopUi {
                 ),
                 window: None,
                 pid: Some(pid),
-                locked,
+                locked: false,
                 trusted: true,
             };
         };
@@ -787,7 +810,7 @@ impl MacDesktopUi {
                 ),
                 window: None,
                 pid: Some(pid),
-                locked,
+                locked: false,
                 trusted: true,
             };
         }
@@ -808,7 +831,7 @@ impl MacDesktopUi {
                 observation,
                 window: Some(window),
                 pid: Some(pid),
-                locked,
+                locked: false,
                 trusted: true,
             },
             Err(failure) => Evaluated {
@@ -821,7 +844,7 @@ impl MacDesktopUi {
                 },
                 window: None,
                 pid: Some(pid),
-                locked,
+                locked: false,
                 trusted: true,
             },
         }

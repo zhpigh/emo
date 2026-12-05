@@ -30,7 +30,9 @@ converted into an empty conversation list or an empty message list.
   daemon process. The reason code distinguishes a confirmed denial from an
   unknown grant state.
 - `app_not_running`: the configured WeChat app has no running process.
-- `locked`: the macOS console session is locked; AX content is unavailable.
+- `locked`: the macOS console session is locked or its lock state cannot be
+  determined; AX content is unavailable. Reason codes distinguish
+  `screen_locked` from `lock_state_unknown`.
 - `unsupported_version`: WeChat version is unknown or outside the tested prefix.
 - `error`: permission/lock passed but AX tree or UI structure was not
   recognizable, a send target/draft/control failed verification, a target had
@@ -39,7 +41,10 @@ converted into an empty conversation list or an empty message list.
 
 The daemon calls `connect()` only after acquiring the exclusive per-home lock.
 Every AX operation re-checks lock, permission, app version, active conversation,
-and UI structure. There is no network connection in this adapter.
+and UI structure. There is no network connection in this adapter. Desktop IPC
+reads and sends share the daemon's sliding-window request budget, so an
+untrusted harness cannot poll the AX tree in an unbounded loop. Sends run their
+AX verification on a blocking worker rather than a Tokio runtime thread.
 
 ## Owner setup
 
@@ -122,8 +127,9 @@ longer match:
 
 ## Lock behavior
 
-The adapter refuses to act while the session is locked and reports `locked`.
-Messages that arrive during lock may be missed; emo does not replay them. After
+The adapter refuses to act while the session is locked or the lock state is
+unreadable, and reports `locked` in both cases. Messages that arrive during
+lock may be missed; emo does not replay them. After
 unlock, the next observation re-checks permission, app version, active
 conversation, and UI structure before any read or send.
 

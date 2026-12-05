@@ -492,7 +492,7 @@ async fn dispatch(shared: &Shared, request: Request) -> DispatchOutcome {
         },
         Command::DesktopStatus { connector } => match desktop_status(shared, &connector).await {
             Ok(status) => Response::new(request.id, ResponseBody::DesktopStatus { status }),
-            Err(message) => Response::error(request.id, "desktop_not_found", message),
+            Err(error) => Response::error(request.id, error.code, &error.message),
         },
         Command::ListDesktopConversations { connector } => {
             match desktop_conversations(shared, &connector).await {
@@ -504,7 +504,7 @@ async fn dispatch(shared: &Shared, request: Request) -> DispatchOutcome {
                         error,
                     },
                 ),
-                Err(message) => Response::error(request.id, "desktop_not_found", message),
+                Err(error) => Response::error(request.id, error.code, &error.message),
             }
         }
         Command::ReadDesktopConversation {
@@ -519,7 +519,7 @@ async fn dispatch(shared: &Shared, request: Request) -> DispatchOutcome {
                     error,
                 },
             ),
-            Err(message) => Response::error(request.id, "desktop_not_found", message),
+            Err(error) => Response::error(request.id, error.code, &error.message),
         },
         Command::Subscribe { conversation_id } => {
             let (sender, receiver) = mpsc::unbounded_channel();
@@ -543,17 +543,66 @@ fn desktop_channel(shared: &Shared, connector: &str) -> Option<Arc<dyn Channel>>
     shared.channels.read().unwrap().get(connector).cloned()
 }
 
-async fn desktop_status(shared: &Shared, connector: &str) -> Result<DesktopStatus, String> {
-    let channel = desktop_channel(shared, connector)
-        .ok_or_else(|| format!("desktop connector {connector} is not configured"))?;
+struct DesktopCommandError {
+    code: &'static str,
+    message: String,
+}
+
+impl DesktopCommandError {
+    fn not_found(message: impl Into<String>) -> Self {
+        Self {
+            code: "desktop_not_found",
+            message: message.into(),
+        }
+    }
+
+    fn budget(message: impl Into<String>) -> Self {
+        Self {
+            code: "budget_exceeded",
+            message: message.into(),
+        }
+    }
+
+    fn internal(message: impl Into<String>) -> Self {
+        Self {
+            code: "desktop_internal",
+            message: message.into(),
+        }
+    }
+}
+
+/// Desktop commands walk the whole WeChat accessibility tree on a blocking
+/// thread, so they consume the same sliding-window budget as sends. Without
+/// this an authorized client (including an agent acting on injected text)
+/// could poll them in a tight loop and starve every other IPC client.
+fn charge_desktop_budget(shared: &Shared) -> Result<(), DesktopCommandError> {
+    shared
+        .budget
+        .lock()
+        .unwrap()
+        .check_and_record(shared.policy.rate, now_unix_ms())
+        .map_err(|error| DesktopCommandError::budget(error.to_string()))
+}
+
+async fn desktop_status(
+    shared: &Shared,
+    connector: &str,
+) -> Result<DesktopStatus, DesktopCommandError> {
+    charge_desktop_budget(shared)?;
+    let channel = desktop_channel(shared, connector).ok_or_else(|| {
+        DesktopCommandError::not_found(format!("desktop connector {connector} is not configured"))
+    })?;
     tokio::task::spawn_blocking(move || {
-        let desktop = channel
-            .desktop_connector()
-            .ok_or_else(|| format!("channel {} is not a desktop connector", channel.id()))?;
-        Ok::<_, String>(desktop.status())
+        let desktop = channel.desktop_connector().ok_or_else(|| {
+            DesktopCommandError::not_found(format!(
+                "channel {} is not a desktop connector",
+                channel.id()
+            ))
+        })?;
+        Ok::<_, DesktopCommandError>(desktop.status())
     })
     .await
-    .map_err(|_| "desktop status task failed".to_owned())?
+    .map_err(|_| DesktopCommandError::internal("desktop status task failed"))?
 }
 
 async fn desktop_conversations(
@@ -565,14 +614,19 @@ async fn desktop_conversations(
         Vec<DesktopConversation>,
         Option<DesktopFailure>,
     ),
-    String,
+    DesktopCommandError,
 > {
-    let channel = desktop_channel(shared, connector)
-        .ok_or_else(|| format!("desktop connector {connector} is not configured"))?;
+    charge_desktop_budget(shared)?;
+    let channel = desktop_channel(shared, connector).ok_or_else(|| {
+        DesktopCommandError::not_found(format!("desktop connector {connector} is not configured"))
+    })?;
     tokio::task::spawn_blocking(move || {
-        let desktop = channel
-            .desktop_connector()
-            .ok_or_else(|| format!("channel {} is not a desktop connector", channel.id()))?;
+        let desktop = channel.desktop_connector().ok_or_else(|| {
+            DesktopCommandError::not_found(format!(
+                "channel {} is not a desktop connector",
+                channel.id()
+            ))
+        })?;
         let status = desktop.status();
         match desktop.list_visible_conversations() {
             Ok(conversations) => Ok((status, conversations, None)),
@@ -580,7 +634,7 @@ async fn desktop_conversations(
         }
     })
     .await
-    .map_err(|_| "desktop conversation task failed".to_owned())?
+    .map_err(|_| DesktopCommandError::internal("desktop conversation task failed"))?
 }
 
 async fn desktop_conversation(
@@ -593,15 +647,20 @@ async fn desktop_conversation(
         Option<DesktopConversationView>,
         Option<DesktopFailure>,
     ),
-    String,
+    DesktopCommandError,
 > {
-    let channel = desktop_channel(shared, connector)
-        .ok_or_else(|| format!("desktop connector {connector} is not configured"))?;
+    charge_desktop_budget(shared)?;
+    let channel = desktop_channel(shared, connector).ok_or_else(|| {
+        DesktopCommandError::not_found(format!("desktop connector {connector} is not configured"))
+    })?;
     let target_id = target_id.to_owned();
     tokio::task::spawn_blocking(move || {
-        let desktop: &dyn DesktopConnector = channel
-            .desktop_connector()
-            .ok_or_else(|| format!("channel {} is not a desktop connector", channel.id()))?;
+        let desktop: &dyn DesktopConnector = channel.desktop_connector().ok_or_else(|| {
+            DesktopCommandError::not_found(format!(
+                "channel {} is not a desktop connector",
+                channel.id()
+            ))
+        })?;
         let status = desktop.status();
         match desktop.read_visible_conversation() {
             Ok(conversation) => {
@@ -621,7 +680,7 @@ async fn desktop_conversation(
         }
     })
     .await
-    .map_err(|_| "desktop conversation task failed".to_owned())?
+    .map_err(|_| DesktopCommandError::internal("desktop conversation task failed"))?
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -50,10 +50,10 @@ impl SeenIds {
 pub struct WeChatDesktopChannel {
     config: WeChatDesktopConfig,
     ui: Arc<dyn DesktopUi>,
-    connected: AtomicBool,
+    connected: Arc<AtomicBool>,
     stop: watch::Sender<bool>,
     seen: Mutex<SeenIds>,
-    last_state: Mutex<Option<(DesktopConnectorState, DesktopReasonCode)>>,
+    last_state: Arc<Mutex<Option<(DesktopConnectorState, DesktopReasonCode)>>>,
 }
 
 impl WeChatDesktopChannel {
@@ -61,10 +61,10 @@ impl WeChatDesktopChannel {
         Arc::new(Self {
             config,
             ui,
-            connected: AtomicBool::new(false),
+            connected: Arc::new(AtomicBool::new(false)),
             stop: watch::channel(false).0,
             seen: Mutex::new(SeenIds::new()),
-            last_state: Mutex::new(None),
+            last_state: Arc::new(Mutex::new(None)),
         })
     }
 
@@ -79,13 +79,25 @@ impl WeChatDesktopChannel {
     }
 
     fn observe(&self) -> UiObservation {
-        let observation = self.ui.observe();
+        Self::observe_with(
+            self.ui.as_ref(),
+            self.connected.as_ref(),
+            self.last_state.as_ref(),
+        )
+    }
+
+    fn observe_with(
+        ui: &dyn DesktopUi,
+        connected: &AtomicBool,
+        last_state: &Mutex<Option<(DesktopConnectorState, DesktopReasonCode)>>,
+    ) -> UiObservation {
+        let observation = ui.observe();
         if matches!(observation.state, DesktopConnectorState::Ready) {
-            self.connected.store(true, Ordering::SeqCst);
+            connected.store(true, Ordering::SeqCst);
         } else {
-            self.connected.store(false, Ordering::SeqCst);
+            connected.store(false, Ordering::SeqCst);
         }
-        let mut last = self.last_state.lock().unwrap();
+        let mut last = last_state.lock().unwrap();
         let current = (observation.state, observation.reason);
         if last.as_ref() != Some(&current) {
             *last = Some(current);
@@ -99,7 +111,7 @@ impl WeChatDesktopChannel {
         observation
     }
 
-    fn require_ready(&self, observation: &UiObservation) -> Result<(), DesktopFailure> {
+    fn require_ready(observation: &UiObservation) -> Result<(), DesktopFailure> {
         if observation.state == DesktopConnectorState::Ready {
             Ok(())
         } else {
@@ -107,10 +119,9 @@ impl WeChatDesktopChannel {
         }
     }
 
-    fn active_conversation<'a>(
-        &self,
-        observation: &'a UiObservation,
-    ) -> Result<&'a VisibleConversation, DesktopFailure> {
+    fn active_conversation(
+        observation: &UiObservation,
+    ) -> Result<&VisibleConversation, DesktopFailure> {
         observation.active.as_ref().ok_or(DesktopFailure::new(
             DesktopConnectorState::Error,
             DesktopReasonCode::NoActiveConversation,
@@ -118,11 +129,10 @@ impl WeChatDesktopChannel {
     }
 
     fn verify_active_target(
-        &self,
         observation: &UiObservation,
         target_id: &str,
     ) -> Result<(), DesktopFailure> {
-        let active = self.active_conversation(observation)?;
+        let active = Self::active_conversation(observation)?;
         if active.target_id != target_id {
             return Err(DesktopFailure::new(
                 DesktopConnectorState::Error,
@@ -132,10 +142,10 @@ impl WeChatDesktopChannel {
         Ok(())
     }
 
-    fn clear_draft_best_effort(&self, target_id: &str) {
+    fn clear_draft_best_effort(ui: &dyn DesktopUi, target_id: &str) {
         // The implementation re-checks the active target before writing, so a
         // user who switched conversations keeps their own draft.
-        let _ = self.ui.clear_draft(target_id);
+        let _ = ui.clear_draft(target_id);
     }
 
     fn message_envelope(target_id: &str, index: usize, body: &SecretBytes) -> Envelope {
@@ -233,11 +243,38 @@ impl ChannelSender for WeChatDesktopChannel {
         text: &SecretBytes,
         _reply_to: Option<&str>,
     ) -> emo_core::EmoResult<SentRef> {
-        self.send_text_verified(conversation_id, text)
-            .map_err(|failure| emo_core::EmoError::Desktop {
+        // AX calls block until WeChat responds and the verification loop
+        // intentionally sleeps while waiting for the composer to settle.
+        // Keep the whole sequence on the blocking pool so a send cannot pin a
+        // runtime worker and stall the daemon's accept loop.
+        let ui = Arc::clone(&self.ui);
+        let connected = Arc::clone(&self.connected);
+        let last_state = Arc::clone(&self.last_state);
+        let allowed = self.config.allows_target(conversation_id);
+        let target_id = conversation_id.to_owned();
+        let body = text.clone();
+        let result = tokio::task::spawn_blocking(move || {
+            Self::send_verified(
+                ui.as_ref(),
+                &connected,
+                &last_state,
+                allowed,
+                &target_id,
+                &body,
+            )
+        })
+        .await;
+        match result {
+            Ok(Ok(sent)) => Ok(sent),
+            Ok(Err(failure)) => Err(emo_core::EmoError::Desktop {
                 state: failure.state,
                 reason: failure.reason,
-            })
+            }),
+            Err(_) => Err(emo_core::EmoError::Desktop {
+                state: DesktopConnectorState::Error,
+                reason: DesktopReasonCode::InternalError,
+            }),
+        }
     }
 
     async fn send_file(
@@ -279,14 +316,14 @@ impl DesktopConnector for WeChatDesktopChannel {
 
     fn list_visible_conversations(&self) -> Result<Vec<DesktopConversation>, DesktopFailure> {
         let observation = self.observe();
-        self.require_ready(&observation)?;
+        Self::require_ready(&observation)?;
         Ok(Self::visible_targets(&observation))
     }
 
     fn read_visible_conversation(&self) -> Result<DesktopConversationView, DesktopFailure> {
         let observation = self.observe();
-        self.require_ready(&observation)?;
-        let active = self.active_conversation(&observation)?;
+        Self::require_ready(&observation)?;
+        let active = Self::active_conversation(&observation)?;
         let messages = active
             .messages
             .iter()
@@ -300,19 +337,44 @@ impl DesktopConnector for WeChatDesktopChannel {
         })
     }
 
-    /// The caller must already have the requested conversation active. This
-    /// method writes the exact body into the composer, re-reads it, checks the
-    /// active target again, and asks the UI layer to re-verify target and
-    /// draft inside the same accessibility snapshot that supplies the send
-    /// button. Any mismatch fails closed before send, and an unverified
-    /// post-send state is reported as an error. Targets without a stable
-    /// client identity are rejected even when their label is allowlisted.
+    fn send_text_verified(
+        &self,
+        target_id: &str,
+        text: &SecretBytes,
+    ) -> Result<SentRef, DesktopFailure> {
+        WeChatDesktopChannel::send_text_verified(self, target_id, text)
+    }
+}
+
+/// Synchronous verified-send implementation.
+impl WeChatDesktopChannel {
     fn send_text_verified(
         &self,
         target_id: &str,
         body: &SecretBytes,
     ) -> Result<SentRef, DesktopFailure> {
-        if !self.config.allows_target(target_id) {
+        Self::send_verified(
+            self.ui.as_ref(),
+            self.connected.as_ref(),
+            self.last_state.as_ref(),
+            self.config.allows_target(target_id),
+            target_id,
+            body,
+        )
+    }
+
+    /// Synchronous, fail-closed verified send. Every accessibility call here
+    /// blocks until WeChat answers, so async callers must run it on the
+    /// blocking pool instead of a runtime worker.
+    fn send_verified(
+        ui: &dyn DesktopUi,
+        connected: &AtomicBool,
+        last_state: &Mutex<Option<(DesktopConnectorState, DesktopReasonCode)>>,
+        allowed: bool,
+        target_id: &str,
+        body: &SecretBytes,
+    ) -> Result<SentRef, DesktopFailure> {
+        if !allowed {
             return Err(DesktopFailure::new(
                 DesktopConnectorState::Error,
                 DesktopReasonCode::SendTargetNotAllowed,
@@ -331,10 +393,10 @@ impl DesktopConnector for WeChatDesktopChannel {
             )
         })?;
 
-        let observation = self.observe();
-        self.require_ready(&observation)?;
-        self.verify_active_target(&observation, target_id)?;
-        let active = self.active_conversation(&observation)?;
+        let observation = Self::observe_with(ui, connected, last_state);
+        Self::require_ready(&observation)?;
+        Self::verify_active_target(&observation, target_id)?;
+        let active = Self::active_conversation(&observation)?;
         if active.identity.is_none() {
             // A display label can be spoofed. Without a client-supplied
             // identity that a lookalike cannot copy, sending is unsafe.
@@ -356,15 +418,15 @@ impl DesktopConnector for WeChatDesktopChannel {
             ));
         }
 
-        self.ui.set_draft(target_id, body)?;
+        ui.set_draft(target_id, body)?;
         let mut observed_exact = false;
         for _ in 0..DRAFT_SETTLE_ATTEMPTS {
-            let current = self.observe();
-            self.require_ready(&current)?;
-            if self.verify_active_target(&current, target_id).is_err() {
+            let current = Self::observe_with(ui, connected, last_state);
+            Self::require_ready(&current)?;
+            if Self::verify_active_target(&current, target_id).is_err() {
                 break;
             }
-            let active = self.active_conversation(&current)?;
+            let active = Self::active_conversation(&current)?;
             if active.draft.as_bytes() == body.as_bytes() {
                 observed_exact = true;
                 break;
@@ -372,25 +434,25 @@ impl DesktopConnector for WeChatDesktopChannel {
             std::thread::sleep(Duration::from_millis(40));
         }
         if !observed_exact {
-            self.clear_draft_best_effort(target_id);
+            Self::clear_draft_best_effort(ui, target_id);
             return Err(DesktopFailure::new(
                 DesktopConnectorState::Error,
                 DesktopReasonCode::DraftMismatch,
             ));
         }
 
-        self.ui.click_send(target_id, body)?;
+        ui.click_send(target_id, body)?;
         for _ in 0..SEND_SETTLE_ATTEMPTS {
             std::thread::sleep(Duration::from_millis(100));
-            let current = self.observe();
+            let current = Self::observe_with(ui, connected, last_state);
             if current.state != DesktopConnectorState::Ready {
                 return Err(DesktopFailure::new(
                     DesktopConnectorState::Error,
                     DesktopReasonCode::SendUnverified,
                 ));
             }
-            self.verify_active_target(&current, target_id)?;
-            let active = self.active_conversation(&current)?;
+            Self::verify_active_target(&current, target_id)?;
+            let active = Self::active_conversation(&current)?;
             if active.draft.is_empty() {
                 let timestamp = now_unix_ms();
                 let mut material = Vec::with_capacity(body.len() + 16);
