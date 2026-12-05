@@ -180,13 +180,36 @@ Set these in the environment that starts `emo-daemon`, never in the repository:
   `EMO_QQ_TOKEN_URL`.
 - WeCom (`wecom`, 企业微信): `EMO_WECOM_BOT_ID`, `EMO_WECOM_BOT_SECRET`, optional
   `EMO_WECOM_WS_URL` (official WSS host only).
-- Email (`email`, 邮件): `EMO_EMAIL_ACCOUNTS` (internal account ids) plus per
-  account `EMO_EMAIL_ACCOUNT_<PREFIX>_IMAP_HOST`, `..._SMTP_HOST`, `..._AUTH_MODE`
-  (`oauth2` or `app_password`), `..._CREDENTIAL`, `..._FROM`, and optional
-  `..._WATCH_FOLDERS` / `..._EXTERNAL_RECIPIENTS`. Multiple mailboxes are
-  internal accounts; the user-visible channel is always the single `email`.
-  OAuth2 is preferred; app passwords are an explicit opt-in. See
-  [the email subsystem page](subsystems/emo-channel-email.md).
+- Email (`email`, 邮件): `EMO_EMAIL_ACCOUNTS` (comma-separated internal account
+  ids). For each account, with `<PREFIX>` equal to the uppercase account id and
+  non-alphanumeric characters replaced by underscores, set
+  `EMO_EMAIL_ACCOUNT_<PREFIX>_IMAP_HOST`,
+  `EMO_EMAIL_ACCOUNT_<PREFIX>_SMTP_HOST`,
+  `EMO_EMAIL_ACCOUNT_<PREFIX>_AUTH_MODE` (`oauth2` or explicit `app_password`),
+  `EMO_EMAIL_ACCOUNT_<PREFIX>_CREDENTIAL`, and
+  `EMO_EMAIL_ACCOUNT_<PREFIX>_FROM`. Optional variables are
+  `EMO_EMAIL_ACCOUNT_<PREFIX>_DEFAULT_IDENTITY` (`0/1`, default `0`; at most one
+  account may be the default), `EMO_EMAIL_ACCOUNT_<PREFIX>_WATCH_FOLDERS`
+  (default `INBOX`), and `EMO_EMAIL_ACCOUNT_<PREFIX>_EXTERNAL_RECIPIENTS`
+  (when nonempty, every To/Cc/Bcc address must appear in this allowlist; empty
+  means no recipient allowlist; it never waives approval).
+  Channel-wide variables are `EMO_EMAIL_ALLOW_ATTACHMENTS` (default `0`),
+  `EMO_EMAIL_ALLOW_BCC` (default `0`), `EMO_EMAIL_CONFIRM_TTL_SECONDS` (1–300,
+  default 120), and `EMO_EMAIL_POLL_MS` (250–300000, default 30000).
+  Authentication also requires `EMO_EMAIL_IMAP_USERNAME` and
+  `EMO_EMAIL_SMTP_USERNAME`. Optional OAuth2 refresh uses
+  `EMO_EMAIL_OAUTH_TOKEN_URL` (HTTPS), `EMO_EMAIL_OAUTH_CLIENT_ID`,
+  `EMO_EMAIL_OAUTH_CLIENT_SECRET`, and `EMO_EMAIL_OAUTH_SCOPE`; when the token URL
+  is set, each account credential is a refresh token rather than an access token.
+  Production uses real rustls implicit-TLS IMAP/SMTP on ports 993/465; mocks are
+  test-only. Multiple mailboxes remain internal accounts of the single `email`
+  channel. Sending requires two `send_message` calls: prepare the intent, review
+  the returned draft/approval handles, then call again with identical
+  text/file bytes and `email {draft, confirm}`. OAuth2 is preferred; app
+  passwords are explicit opt-in. No live provider credentials or live-provider
+  integration test was available. See
+  [the email subsystem page](subsystems/emo-channel-email.md) for the complete
+  environment-only configuration and unverified deployment items.
 
 Platform-side app creation, event subscription, permissions, and bot
 invitations are manual administrator work and cannot be automated by emo:

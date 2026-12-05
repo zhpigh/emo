@@ -1,8 +1,8 @@
 //! Internal IMAP/SMTP transport seams for the unified `email` channel.
 //!
-//! No concrete socket implementation lives here in the first version. Every
-//! session is injected, so tests use mocks and no credential, MIME byte, or
-//! attachment byte is written to disk or logs.
+//! Production sessions use verified implicit TLS only. Mocks remain available
+//! for deterministic tests. Protocol failures never include server text,
+//! addresses, credentials, or MIME bytes.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -84,7 +84,19 @@ pub trait ImapSession: Send {
     /// Fetch one message by UID without setting \Seen.
     async fn fetch_peek(&mut self, folder: &str, uid: u64) -> EmoResult<RawEnvelope>;
     async fn idle(&mut self, folder: &str, timeout: Duration) -> EmoResult<bool>;
+    /// Optional cooperative cancellation handle for a real IDLE. Owners should
+    /// obtain it before awaiting `idle`, then select it against shutdown.
+    fn idle_control(&self) -> Option<Box<dyn IdleControl>> {
+        None
+    }
     async fn logout(&mut self) -> EmoResult<()>;
+}
+
+/// Cancels an in-progress IDLE with DONE, allowing a clean tagged response.
+/// Dropping the idle future instead closes the TLS connection on drop.
+#[async_trait]
+pub trait IdleControl: Send + Sync {
+    async fn cancel(&self) -> EmoResult<()>;
 }
 
 /// Connector that opens a new session per folder/account.
@@ -97,8 +109,14 @@ pub trait ImapConnector: Send + Sync {
 #[async_trait]
 pub trait SmtpSession: Send {
     async fn authenticate(&mut self, credentials: &AuthCredentials) -> EmoResult<()>;
-    /// Submit a fully built RFC 5322 message. The session must not log bytes.
-    async fn submit(&mut self, message: &SecretBytes) -> EmoResult<String>;
+    /// Submit a fully built RFC 5322 message. `recipients` is the explicit
+    /// envelope list (To + Cc + Bcc); recipients are never parsed from MIME.
+    async fn submit(
+        &mut self,
+        message: &SecretBytes,
+        envelope_sender: &str,
+        recipients: &[String],
+    ) -> EmoResult<String>;
     async fn quit(&mut self) -> EmoResult<()>;
 }
 
@@ -107,8 +125,20 @@ pub trait SmtpConnector: Send + Sync {
     async fn connect(&self, endpoint: &Endpoint) -> EmoResult<Box<dyn SmtpSession>>;
 }
 
-/// Mock sessions are intentionally in-memory and credential-free. They are
-/// the only transport used by the first-version tests.
+mod imap;
+pub mod oauth;
+mod smtp;
+mod tls;
+mod wire;
+
+pub use imap::{TlsImapConnector, TlsImapSession};
+pub use oauth::{EnvOAuthTokenProvider, OAuthTokenProvider, StaticOAuthTokenProvider};
+pub use smtp::{TlsSmtpConnector, TlsSmtpSession};
+
+#[cfg(test)]
+mod tests;
+
+/// Mock sessions are intentionally in-memory and credential-free.
 pub mod mock {
     use std::sync::{Arc, Mutex};
 
@@ -231,7 +261,12 @@ pub mod mock {
             Ok(())
         }
 
-        async fn submit(&mut self, message: &SecretBytes) -> EmoResult<String> {
+        async fn submit(
+            &mut self,
+            message: &SecretBytes,
+            _envelope_sender: &str,
+            _recipients: &[String],
+        ) -> EmoResult<String> {
             if self.state.lock().unwrap().fail {
                 return Err(EmoError::Channel("email SMTP submit failed".into()));
             }

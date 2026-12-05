@@ -303,6 +303,23 @@ pub struct SentRef {
     pub size: usize,
 }
 
+/// Opaque server-issued references for a prepared email. Neither field contains
+/// mail semantics, addresses, subjects, attachment labels, or body data.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EmailPreparation {
+    pub conversation_id: String,
+    pub confirmation: String,
+}
+
+impl std::fmt::Debug for EmailPreparation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EmailPreparation")
+            .field("conversation_id", &self.conversation_id)
+            .field("confirmation", &"<redacted>")
+            .finish()
+    }
+}
+
 /// Receive side of a channel. Implementations must not log event payloads.
 #[async_trait::async_trait]
 pub trait EventSource: Send + Sync {
@@ -345,6 +362,28 @@ pub trait Channel: EventSource + ChannelSender {
     /// tokens, or secrets.
     fn email_metadata(&self, _message_id: &str) -> Option<serde_json::Value> {
         None
+    }
+
+    /// Bind an outbound request and body to a short-lived, server-owned pending
+    /// send. Non-email channels reject preparation.
+    async fn prepare_email(
+        &self,
+        _request: &serde_json::Value,
+        _body: &SecretBytes,
+        _file_name: Option<&str>,
+    ) -> EmoResult<EmailPreparation> {
+        Err(EmoError::NotPermitted)
+    }
+
+    /// Deliver only a server-issued pending send after explicit approval.
+    async fn send_email_prepared(
+        &self,
+        _conversation_id: &str,
+        _confirmation: &str,
+        _body: &SecretBytes,
+        _file_name: Option<&str>,
+    ) -> EmoResult<SentRef> {
+        Err(EmoError::NotPermitted)
     }
 
     /// Connect outbound network resources. The daemon calls this only after it

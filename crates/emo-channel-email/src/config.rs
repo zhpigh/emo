@@ -46,7 +46,7 @@ impl fmt::Debug for EmailAccount {
             .field("imap", &self.imap)
             .field("smtp", &self.smtp)
             .field("credentials", &"<redacted>")
-            .field("from", &self.from)
+            .field("from", &"<redacted>")
             .field("watched_folders", &self.watched_folders)
             .field("default_identity", &self.default_identity)
             .finish_non_exhaustive()
@@ -55,7 +55,10 @@ impl fmt::Debug for EmailAccount {
 
 impl EmailAccount {
     pub fn validate(&self) -> EmoResult<()> {
-        if self.account_id.is_empty() || self.account_id.contains(':') || !is_address(&self.from) {
+        if self.account_id.is_empty()
+            || self.account_id.contains(':')
+            || !crate::model::is_valid_address(&self.from)
+        {
             return Err(EmoError::InvalidInput(
                 "email account id and from identity are invalid".into(),
             ));
@@ -85,8 +88,8 @@ impl EmailAccount {
     }
 }
 
-/// Channel configuration. `accounts` can be empty for an unconfigured daemon;
-/// the channel is still registered as one `email` channel with `connected=false`.
+/// Channel configuration. `accounts` can be empty for an unconfigured channel;
+/// it has no connected mailbox and cannot send.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EmailConfig {
     pub accounts: Vec<EmailAccount>,
@@ -157,9 +160,17 @@ impl EmailConfig {
         if self.accounts.len() == 1 {
             return Ok(&self.accounts[0]);
         }
-        // Multiple accounts and no explicit selector: the request is ambiguous
-        // even if one account is marked default. Fail closed.
-        Err(EmoError::NotPermitted)
+        // Exactly one explicitly configured default is unambiguous. With no
+        // default, multiple accounts always require an explicit identity.
+        let mut defaults = self
+            .accounts
+            .iter()
+            .filter(|account| account.default_identity);
+        let account = defaults.next().ok_or(EmoError::NotPermitted)?;
+        if defaults.next().is_some() {
+            return Err(EmoError::NotPermitted);
+        }
+        Ok(account)
     }
 
     /// No network I/O; only environment variable names are read.
@@ -173,16 +184,17 @@ impl EmailConfig {
         let mut config = Self {
             allow_attachments: env_flag(ENV_ALLOW_ATTACHMENTS)?,
             allow_bcc: env_flag(ENV_ALLOW_BCC)?,
-            confirmation_ttl: env_duration(ENV_CONFIRM_TTL, 120, 1, 300)?,
-            poll_interval: env_duration(ENV_POLL_MS, 30_000, 250, 300_000)?,
+            confirmation_ttl: env_duration(ENV_CONFIRM_TTL, 120, 1, 300, Duration::from_secs(1))?,
+            poll_interval: env_duration(
+                ENV_POLL_MS,
+                30_000,
+                250,
+                300_000,
+                Duration::from_millis(1),
+            )?,
             ..Self::default()
         };
-        for (index, token) in spec
-            .split(',')
-            .map(str::trim)
-            .filter(|id| !id.is_empty())
-            .enumerate()
-        {
+        for token in spec.split(',').map(str::trim).filter(|id| !id.is_empty()) {
             let prefix = format!("EMO_EMAIL_ACCOUNT_{}", sanitize_env_id(token));
             let names = AccountEnvNames {
                 imap_host: format!("{prefix}_IMAP_HOST"),
@@ -238,7 +250,7 @@ impl EmailConfig {
                 credentials,
                 from,
                 watched_folders,
-                default_identity: index == 0,
+                default_identity: env_flag(&format!("{prefix}_DEFAULT_IDENTITY"))?,
                 external_recipients,
             });
         }
@@ -282,30 +294,29 @@ fn env_flag(name: &str) -> EmoResult<bool> {
     }
 }
 
-fn env_duration(name: &str, default_ms: u64, min_ms: u64, max_ms: u64) -> EmoResult<Duration> {
+fn env_duration(
+    name: &str,
+    default: u64,
+    min: u64,
+    max: u64,
+    unit: Duration,
+) -> EmoResult<Duration> {
     match std::env::var(name) {
         Ok(value) => {
-            let millis: u64 = value
-                .parse()
-                .map_err(|_| EmoError::InvalidInput(format!("{name} must be milliseconds")))?;
-            if !(min_ms..=max_ms).contains(&millis) {
+            let count: u64 = value.parse().map_err(|_| {
+                EmoError::InvalidInput(format!("{name} must be an unsigned integer"))
+            })?;
+            if !(min..=max).contains(&count) {
                 return Err(EmoError::InvalidInput(format!(
-                    "{name} must be between {min_ms} and {max_ms} milliseconds"
+                    "{name} must be between {min} and {max}"
                 )));
             }
-            Ok(Duration::from_millis(millis))
+            Ok(unit.saturating_mul(
+                u32::try_from(count)
+                    .map_err(|_| EmoError::InvalidInput(format!("{name} is too large")))?,
+            ))
         }
-        Err(std::env::VarError::NotPresent) => Ok(Duration::from_millis(default_ms)),
+        Err(std::env::VarError::NotPresent) => Ok(unit.saturating_mul(default as u32)),
         Err(error) => Err(EmoError::InvalidInput(error.to_string())),
     }
-}
-
-fn is_address(value: &str) -> bool {
-    let trimmed = value.trim();
-    !trimmed.is_empty()
-        && !trimmed.contains('\n')
-        && !trimmed.contains('\r')
-        && trimmed.split_once('@').is_some_and(|(local, domain)| {
-            !local.is_empty() && !domain.is_empty() && !domain.contains('@')
-        })
 }

@@ -1,8 +1,6 @@
 //! In-memory email model. No raw MIME, body, snippet, token, or attachment
 //! bytes are retained after normalization.
 
-use std::fmt::Write as _;
-
 use emo_core::{AttachmentRef, EmoError, EmoResult, MessageKind, SecretBytes, hash_bytes};
 
 /// Bounded raw envelope supplied by an IMAP transport. `raw` is consumed
@@ -43,92 +41,95 @@ pub struct EmailMessageMetadata {
     pub identity_hint: Option<String>,
 }
 
-/// Structured email send request, carried as namespaced IPC metadata.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+/// Structured email send intent. Preparation fields are used only by the
+/// daemon's ephemeral prepare command; delivery references only server-issued
+/// opaque handles. `Debug` never prints recipient, subject, or approval data.
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct EmailSendRequest {
     pub from: Option<String>,
+    #[serde(default)]
     pub to: Vec<String>,
+    #[serde(default)]
     pub cc: Vec<String>,
+    #[serde(default)]
     pub bcc: Vec<String>,
     pub subject: Option<String>,
-    /// Thread reference (`email:conv:<hash>`) for replies; covered by the
-    /// confirmation digest so a Harness cannot swap the reply target.
+    /// Opaque inbound thread reference (`email:conv:<hash>`).
     #[serde(default)]
     pub thread: Option<String>,
-    /// Attachment names and hashes, in `name:sha256` form. The bytes are
-    /// never present in the request.
+    /// Attachment labels claimed by the caller; delivery binds actual bytes.
     #[serde(default)]
     pub attachments: Vec<String>,
+    /// Opaque single-use approval capability, never computed by the caller.
+    #[serde(default)]
     pub confirm: Option<String>,
+    /// Opaque pending-send reference returned by prepare_email.
+    #[serde(default)]
+    pub draft: Option<String>,
+}
+
+impl std::fmt::Debug for EmailSendRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EmailSendRequest")
+            .field("from", &self.from.as_ref().map(|_| "<redacted>"))
+            .field(
+                "to",
+                &self.to.iter().map(|_| "<redacted>").collect::<Vec<_>>(),
+            )
+            .field(
+                "cc",
+                &self.cc.iter().map(|_| "<redacted>").collect::<Vec<_>>(),
+            )
+            .field(
+                "bcc",
+                &self.bcc.iter().map(|_| "<redacted>").collect::<Vec<_>>(),
+            )
+            .field("subject", &self.subject.as_ref().map(|_| "<redacted>"))
+            .field("thread", &self.thread.as_ref().map(|_| "<opaque>"))
+            .field(
+                "attachments",
+                &self
+                    .attachments
+                    .iter()
+                    .map(|_| "<redacted>")
+                    .collect::<Vec<_>>(),
+            )
+            .field("confirm", &self.confirm.as_ref().map(|_| "<redacted>"))
+            .field("draft", &self.draft.as_ref().map(|_| "<opaque>"))
+            .finish()
+    }
 }
 
 impl EmailSendRequest {
-    /// Every destination is external unless the owner explicitly configured it
-    /// as an account exception, so confirmation fails closed by default.
+    /// All recipients are external to the account: a domain match is never an
+    /// authorization decision. Even configured exceptions require approval.
     pub fn external(&self) -> bool {
-        true
+        !self.to.is_empty() || !self.cc.is_empty() || !self.bcc.is_empty()
     }
 }
 
-/// An address is treated as internal only when it is explicitly configured as
-/// an external-send exception for an account. Nothing is implied by domain.
+/// Only a bare addr-spec is accepted. Display names, lists, controls and
+/// header delimiters are rejected so one approved string is one recipient.
 pub fn is_valid_address(address: &str) -> bool {
-    let trimmed = address.trim();
-    !trimmed.is_empty()
-        && !trimmed.contains(['\n', '\r', ' ', '<', '>'])
-        && trimmed.split_once('@').is_some_and(|(local, domain)| {
-            !local.is_empty() && !domain.is_empty() && !domain.contains('@')
+    let Some((local, domain)) = address.split_once('@') else {
+        return false;
+    };
+    !local.is_empty()
+        && local.len() <= 64
+        && !domain.is_empty()
+        && domain.len() <= 253
+        && !domain.contains('@')
+        && local
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b".!#$%&'*+/=?^_`{|}~-".contains(&byte))
+        && domain.split('.').all(|label| {
+            !label.is_empty()
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
         })
-}
-
-/// Stable digest for an explicit external-send confirmation. In production the
-/// daemon adds a short-lived timestamp before hashing.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ConfirmationDigest {
-    pub token: String,
-}
-
-impl ConfirmationDigest {
-    pub fn compute(request: &EmailSendRequest, body: &SecretBytes, expires_at_ms: i64) -> Self {
-        let mut material = String::new();
-        let _ = writeln!(
-            material,
-            "expires_at_ms={expires_at_ms}\nfrom={}\nsubject={}",
-            request
-                .from
-                .as_deref()
-                .unwrap_or("<default>")
-                .to_ascii_lowercase(),
-            request.subject.as_deref().unwrap_or("").trim()
-        );
-        for field in [
-            ("to", &request.to),
-            ("cc", &request.cc),
-            ("bcc", &request.bcc),
-        ] {
-            let mut values: Vec<String> = field
-                .1
-                .iter()
-                .map(|address| address.trim().to_ascii_lowercase())
-                .collect();
-            values.sort();
-            let _ = writeln!(material, "{}={}", field.0, values.join(","));
-        }
-        let _ = writeln!(material, "body_hash={}", hash_bytes(body.as_bytes()));
-        let _ = writeln!(
-            material,
-            "thread={}",
-            request.thread.as_deref().unwrap_or("<new>")
-        );
-        let mut attachments = request.attachments.clone();
-        attachments.sort();
-        for attachment in &attachments {
-            let _ = writeln!(material, "attachment={}", sanitize_name(attachment));
-        }
-        Self {
-            token: format!("email-send:{}", &hash_bytes(material.as_bytes())[..32]),
-        }
-    }
 }
 
 /// Normalize one raw envelope. Oversize and malformed messages fail closed;
@@ -284,14 +285,16 @@ pub fn parse_raw_envelope(
 }
 
 fn normalize_message_id(value: &str) -> String {
+    // Message-ID local parts are case-sensitive. Preserve the identifier exactly
+    // apart from surrounding whitespace and angle brackets.
     value
         .trim()
         .trim_start_matches('<')
         .trim_end_matches('>')
-        .to_ascii_lowercase()
+        .to_owned()
 }
 
-fn address_list(value: Option<&str>) -> Vec<String> {
+pub(crate) fn address_list(value: Option<&str>) -> Vec<String> {
     value
         .map(|value| {
             value
@@ -317,7 +320,7 @@ pub fn sanitize_name(value: &str) -> String {
     value
         .chars()
         .map(|character| {
-            if character.is_control() || matches!(character, '/' | '\\' | ':' | '\0') {
+            if character.is_control() || matches!(character, '/' | '\\' | ':' | '"' | '\0') {
                 '_'
             } else {
                 character

@@ -1,20 +1,18 @@
-//! Email channel canary: a unique string traverses inbound parse, the daemon
-//! ring, and an outbound send, and then must not be found anywhere on disk.
+//! Privacy canary for the two-stage email IPC flow. Sensitive mail data is
+//! allowed in process memory and the mock wire, but never in SQLite, runtime
+//! capability files, or logs, including after a daemon restart.
 
+use std::collections::BTreeSet;
 use std::io::Write;
-use std::sync::Arc;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use async_trait::async_trait;
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use emo_channel_email::transport::{Endpoint, mock};
-use emo_channel_email::{EmailChannel, EmailConfig, confirmation_token, encode_conversation};
-use emo_core::{EmoResult, SecretBytes};
+use emo_channel_email::{AuthCredentials, EmailChannel, EmailConfig, RawEnvelope};
+use emo_core::SecretBytes;
 use emo_daemon::{Command, EmoPaths, IpcClient, ResponseBody, ServerConfig, start};
 use serde_json::json;
-use std::collections::BTreeSet;
 
 #[derive(Clone, Default)]
 struct LogCapture(Arc<Mutex<Vec<u8>>>);
@@ -30,35 +28,50 @@ impl Write for LogCapture {
     }
 }
 
-struct CountingSmtp {
-    state: Arc<Mutex<mock::MockSmtpState>>,
-    submissions: AtomicUsize,
+fn channel(
+    config: EmailConfig,
+    imap_state: Arc<Mutex<mock::MockImapState>>,
+    smtp_state: Arc<Mutex<mock::MockSmtpState>>,
+) -> Arc<EmailChannel> {
+    let smtp: Arc<dyn emo_channel_email::SmtpConnector> = Arc::new(mock::MockSmtpConnector {
+        state: Arc::clone(&smtp_state),
+    });
+    EmailChannel::with_transports(
+        config,
+        Arc::new(mock::MockImapConnector { state: imap_state }),
+        smtp,
+        Duration::from_millis(10),
+    )
+    .unwrap()
 }
 
-impl CountingSmtp {
-    fn new(state: Arc<Mutex<mock::MockSmtpState>>) -> Self {
-        Self {
-            state,
-            submissions: AtomicUsize::new(0),
+fn assert_absent(bytes: &[u8], canaries: &[String], location: &str) {
+    for canary in canaries {
+        assert!(
+            !bytes
+                .windows(canary.len())
+                .any(|window| window == canary.as_bytes()),
+            "email privacy canary persisted in {location}"
+        );
+    }
+}
+
+fn scan_tree(root: &std::path::Path, canaries: &[String]) -> usize {
+    let mut scanned = 0;
+    for entry in walkdir::WalkDir::new(root) {
+        let entry = entry.unwrap();
+        if !entry.file_type().is_file() {
+            continue;
         }
+        scanned += 1;
+        let bytes = std::fs::read(entry.path()).unwrap();
+        assert_absent(&bytes, canaries, &entry.path().display().to_string());
     }
-}
-
-#[async_trait]
-impl emo_channel_email::SmtpConnector for CountingSmtp {
-    async fn connect(
-        &self,
-        _endpoint: &Endpoint,
-    ) -> EmoResult<Box<dyn emo_channel_email::SmtpSession>> {
-        self.submissions.fetch_add(1, Ordering::SeqCst);
-        Ok(Box::new(mock::MockSmtpSession {
-            state: Arc::clone(&self.state),
-        }))
-    }
+    scanned
 }
 
 #[tokio::test]
-async fn email_canary_does_not_reach_disk_after_send_receive_and_restart() {
+async fn email_canary_does_not_reach_disk_after_prepare_send_and_restart() {
     let capture = LogCapture::default();
     let make_writer = capture.clone();
     let _ = tracing_subscriber::fmt()
@@ -69,28 +82,34 @@ async fn email_canary_does_not_reach_disk_after_send_receive_and_restart() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
     let paths = EmoPaths::from_home(root.join("user").join(".local/share/emo"));
-    let canary = format!(
-        "emo-email-canary-{}-{}",
+    let nonce = format!(
+        "{}-{}",
         std::process::id(),
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos()
     );
+    let inbound_body = format!("emo-email-inbound-body-{nonce}");
+    let inbound_subject = format!("emo-email-inbound-subject-{nonce}");
+    let recipient = format!("emo-email-recipient-{nonce}@example.test");
+    let subject = format!("emo-email-outbound-subject-{nonce}");
+    let file_name = format!("emo-email-attachment-{nonce}.bin");
+    let outbound_body = format!("emo-email-outbound-body-{nonce}");
 
     let imap_state = Arc::new(Mutex::new(mock::MockImapState {
         folders: std::collections::BTreeMap::from([(
             "INBOX".to_owned(),
-            vec![emo_channel_email::RawEnvelope {
+            vec![RawEnvelope {
                 folder: "INBOX".to_owned(),
                 uid: 1,
                 raw: SecretBytes::from_text(format!(
-                    "From: friend@example.test\r\nTo: owner@example.test\r\nSubject: canary-subject\r\nMessage-ID: <canary-1@example.test>\r\n\r\n{canary}\r\n"
+                    "From: friend@example.test\r\nTo: owner@example.test\r\nSubject: {inbound_subject}\r\nMessage-ID: <canary-1@example.test>\r\n\r\n{inbound_body}\r\n"
                 )),
             }],
         )]),
         uidvalidity: 7,
-        idle_supported: true,
+        idle_supported: false,
         ..mock::MockImapState::default()
     }));
     let smtp_state = Arc::new(Mutex::new(mock::MockSmtpState::default()));
@@ -108,32 +127,20 @@ async fn email_canary_does_not_reach_disk_after_send_receive_and_restart() {
                 port: 465,
                 implicit_tls: true,
             },
-            credentials: emo_channel_email::AuthCredentials::OAuth2(SecretBytes::from_text(
-                "token",
-            )),
+            credentials: AuthCredentials::OAuth2(SecretBytes::from_text("token")),
             from: "owner@example.test".into(),
             watched_folders: vec!["INBOX".into()],
             default_identity: true,
             external_recipients: BTreeSet::new(),
         }],
+        allow_attachments: true,
         ..EmailConfig::default()
     };
-    let smtp: Arc<dyn emo_channel_email::SmtpConnector> =
-        Arc::new(CountingSmtp::new(Arc::clone(&smtp_state)));
-    let channel = EmailChannel::with_transports(
-        config.clone(),
-        Arc::new(mock::MockImapConnector {
-            state: Arc::clone(&imap_state),
-        }),
-        smtp,
-        Duration::from_millis(10),
-    )
-    .unwrap();
-
+    let email_channel = channel(config, Arc::clone(&imap_state), Arc::clone(&smtp_state));
     let handle = start(
         paths.clone(),
         ServerConfig::default(),
-        vec![channel.clone() as Arc<dyn emo_core::Channel>],
+        vec![email_channel.clone() as Arc<dyn emo_core::Channel>],
     )
     .await
     .unwrap();
@@ -159,51 +166,120 @@ async fn email_canary_does_not_reach_disk_after_send_receive_and_restart() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert_eq!(
-        read_body, canary,
-        "the canary must traverse the email channel"
+        read_body, inbound_body,
+        "canary must traverse inbound email"
     );
 
-    // Outbound send with an explicit confirmation for the external recipient.
-    let request = emo_channel_email::EmailSendRequest {
-        from: Some("owner@example.test".into()),
-        to: vec!["stranger@example.test".into()],
-        cc: Vec::new(),
-        bcc: Vec::new(),
-        subject: Some("canary-subject".into()),
-        thread: None,
-        attachments: Vec::new(),
-        confirm: None,
+    let ResponseBody::EmailPrepared { prepared } = client
+        .request(Command::PrepareEmail {
+            email: json!({
+                "from": "owner@example.test",
+                "to": [recipient],
+                "subject": subject,
+                "attachments": []
+            }),
+            body_base64: BASE64.encode(outbound_body.as_bytes()),
+            file_name: Some(file_name.clone()),
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("expected email preparation");
     };
-    let outbound = format!("{canary}-outbound");
-    let confirmed = emo_channel_email::EmailSendRequest {
-        confirm: Some(confirmation_token(
-            &request,
-            &SecretBytes::from_text(outbound.clone()),
-            config.confirmation_ttl,
-        )),
-        ..request
-    };
-    let conversation = encode_conversation(&confirmed).unwrap();
-    let ResponseBody::Sent { .. } = client
+    assert!(prepared.conversation_id.starts_with("email:draft:"));
+    assert!(!prepared.conversation_id.contains("eyJ"));
+
+    // A send without the server-owned approval must fail before transport.
+    let missing = client
         .request(Command::SendMessage {
             channel: "email".into(),
-            conversation_id: conversation,
-            body_base64: BASE64.encode(outbound.as_bytes()),
-            file_name: None,
+            conversation_id: prepared.conversation_id.clone(),
+            body_base64: BASE64.encode(outbound_body.as_bytes()),
+            file_name: Some(file_name.clone()),
             reply_to: None,
-            email: Some(json!({})),
+            email: Some(json!({ "draft": prepared.conversation_id })),
+        })
+        .await;
+    assert!(missing.is_err());
+    assert_eq!(smtp_state.lock().unwrap().submissions.len(), 0);
+
+    let ResponseBody::Sent { sent } = client
+        .request(Command::SendMessage {
+            channel: "email".into(),
+            conversation_id: prepared.conversation_id.clone(),
+            body_base64: BASE64.encode(outbound_body.as_bytes()),
+            file_name: Some(file_name.clone()),
+            reply_to: None,
+            email: Some(json!({
+                "draft": prepared.conversation_id,
+                "confirm": prepared.confirmation
+            })),
         })
         .await
         .unwrap()
     else {
         panic!("expected sent");
     };
-    assert_eq!(Arc::clone(&smtp_state).lock().unwrap().submissions.len(), 1);
+    assert_eq!(sent.conversation_id, prepared.conversation_id);
+    assert_eq!(smtp_state.lock().unwrap().submissions.len(), 1);
+
+    let wire = String::from_utf8(
+        smtp_state.lock().unwrap().submissions[0]
+            .as_bytes()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(wire.contains(&recipient));
+    assert!(wire.contains(&subject));
+    assert!(wire.contains(&file_name));
+    assert!(wire.contains(&BASE64.encode(outbound_body.as_bytes())));
+
+    // Replay through IPC is denied after the single successful delivery.
+    assert!(
+        client
+            .request(Command::SendMessage {
+                channel: "email".into(),
+                conversation_id: prepared.conversation_id.clone(),
+                body_base64: BASE64.encode(outbound_body.as_bytes()),
+                file_name: Some(file_name.clone()),
+                reply_to: None,
+                email: Some(json!({
+                    "draft": prepared.conversation_id,
+                    "confirm": prepared.confirmation
+                })),
+            })
+            .await
+            .is_err()
+    );
+    assert_eq!(smtp_state.lock().unwrap().submissions.len(), 1);
+
+    let canaries = vec![
+        inbound_body,
+        inbound_subject,
+        recipient,
+        subject,
+        file_name,
+        outbound_body,
+        prepared.confirmation,
+    ];
+
+    // Scan while the daemon is live so SQLite, lock, socket, and capability
+    // token paths are all represented. Socket contents are not regular files.
+    assert!(
+        paths.token().is_file(),
+        "runtime token must exist during scan"
+    );
+    assert!(scan_tree(root, &canaries) >= 2);
+    assert_absent(&capture.0.lock().unwrap(), &canaries, "captured logs");
     handle.shutdown().await.unwrap();
 
-    // Restart with no configured accounts; runtime files must still contain
-    // no canary text.
-    let restarted = EmailChannel::new(EmailConfig::default()).unwrap();
+    // Restart with empty in-memory transports. No production constructor is
+    // used, so even an accidental connection attempt cannot reach the network.
+    let restarted = channel(
+        EmailConfig::default(),
+        Arc::new(Mutex::new(mock::MockImapState::default())),
+        Arc::new(Mutex::new(mock::MockSmtpState::default())),
+    );
     let handle = start(
         paths,
         ServerConfig::default(),
@@ -211,30 +287,14 @@ async fn email_canary_does_not_reach_disk_after_send_receive_and_restart() {
     )
     .await
     .unwrap();
+    assert!(scan_tree(root, &canaries) >= 2);
     handle.shutdown().await.unwrap();
 
     std::fs::create_dir_all(root.join("logs")).unwrap();
     let log_path = root.join("logs/daemon.log");
     std::fs::write(&log_path, capture.0.lock().unwrap().as_slice()).unwrap();
-
-    let mut scanned = 0;
-    for entry in walkdir::WalkDir::new(root) {
-        let entry = entry.unwrap();
-        if !entry.file_type().is_file() {
-            continue;
-        }
-        scanned += 1;
-        let bytes = std::fs::read(entry.path()).unwrap();
-        assert!(
-            !bytes
-                .windows(canary.len())
-                .any(|window| window == canary.as_bytes()),
-            "email canary content persisted in {}",
-            entry.path().display()
-        );
-    }
     assert!(
-        scanned >= 2,
-        "scan must include the database and captured log"
+        scan_tree(root, &canaries) >= 3,
+        "scan includes captured log"
     );
 }

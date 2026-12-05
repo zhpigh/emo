@@ -50,12 +50,23 @@ recompiling:
   `user:user_openid,group:group_openid`; WeCom destinations use
   `user:userid,group:chatid`.
 
-Email sends are additionally fail-closed: with more than one configured
-mailbox an explicit sending identity is required, and every send needs a
-short-lived confirmation digest covering recipients, subject, body hash, and
-attachment names. Attachments and `bcc` are disabled unless the owner enables
-them (`EMO_EMAIL_ALLOW_ATTACHMENTS=1` / `EMO_EMAIL_ALLOW_BCC=1`). See
-[ADR 0004](adr/0004-unified-email-channel.md) and
+Email sends use a two-step reviewed flow. The first `send_message` prepares the
+intent without contacting SMTP; after review, a second call with the same
+text/file bytes and the returned `email {draft, confirm}` handles submits it.
+Approval is random, server-owned, single-use, short-lived, and bound to the
+resolved account, actual recipients, subject, thread parent, body hash, and
+actual attachment names and hashes. It cannot be minted from request content.
+Every external recipient requires approval; a recipient allowlist or matching
+domain never waives it. Email's random draft handles are not pre-listable in
+`EMO_ALLOWED_CONVERSATIONS`, so email delivery uses the channel allowlist plus
+the bound per-account recipient allowlist and approval instead. With multiple
+accounts, omission of `from` is allowed only when exactly one explicit default
+identity exists; ambiguous identities fail closed. Attachments and `bcc` are
+disabled unless the owner enables them (`EMO_EMAIL_ALLOW_ATTACHMENTS=1` /
+`EMO_EMAIL_ALLOW_BCC=1`). Allowed file bytes are encoded as MIME in memory and
+never extracted to disk. Task facts retain opaque handles and status metadata,
+never mail fields or approval handles. See
+[ADR 0007](adr/0007-unified-email-channel.md) and
 [the email subsystem page](subsystems/emo-channel-email.md).
 
 These are read by `emo-daemon run` at startup; empty allowlists mean no

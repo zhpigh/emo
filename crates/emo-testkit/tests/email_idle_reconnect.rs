@@ -1,12 +1,16 @@
-//! IDLE/reconnect and bounded dedupe behavior, exercised only through mocks.
+//! UIDVALIDITY, IDLE fallback, and reconnect behavior through in-memory IMAP
+//! sessions. No test opens a socket.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use async_trait::async_trait;
 use emo_channel_email::config::{EmailAccount, EmailConfig};
-use emo_channel_email::transport::{AuthCredentials, Endpoint, ImapConnector, mock};
-use emo_core::{Channel, SecretBytes};
+use emo_channel_email::transport::{
+    AuthCredentials, Endpoint, ImapConnector, ImapSession, PollResult, mock,
+};
+use emo_core::{Channel, EmoResult, EventSource, SecretBytes};
 
 fn endpoint() -> Endpoint {
     Endpoint {
@@ -29,7 +33,7 @@ fn config() -> EmailConfig {
             credentials: AuthCredentials::OAuth2(SecretBytes::from_text("token")),
             from: "owner@example.test".into(),
             watched_folders: vec!["INBOX".into()],
-            default_identity: true,
+            default_identity: false,
             external_recipients: BTreeSet::new(),
         }],
         ..EmailConfig::default()
@@ -82,25 +86,138 @@ async fn idle_supported_and_poll_fallback_are_reported_by_mock() {
     assert_eq!(poll.envelopes[0].uid, 2);
 }
 
+struct TransitionState {
+    mail: Mutex<mock::MockImapState>,
+    since_uid: Mutex<Vec<u64>>,
+    mutated: Mutex<bool>,
+}
+
+struct TransitionSession {
+    state: Arc<TransitionState>,
+}
+
+struct TransitionConnector {
+    state: Arc<TransitionState>,
+}
+
+#[async_trait]
+impl ImapSession for TransitionSession {
+    async fn authenticate(&mut self, _credentials: &AuthCredentials) -> EmoResult<()> {
+        Ok(())
+    }
+
+    async fn select(&mut self, folder: &str) -> EmoResult<Option<u64>> {
+        let mail = self.state.mail.lock().unwrap();
+        if !mail.folders.contains_key(folder) {
+            return Ok(None);
+        }
+        Ok(Some(mail.uidvalidity))
+    }
+
+    async fn poll_new(&mut self, folder: &str, since_uid: u64) -> EmoResult<PollResult> {
+        self.state.since_uid.lock().unwrap().push(since_uid);
+        let mail = self.state.mail.lock().unwrap();
+        let envelopes = mail
+            .folders
+            .get(folder)
+            .map(|messages| {
+                messages
+                    .iter()
+                    .filter(|message| message.uid > since_uid)
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        Ok(PollResult {
+            uidvalidity: mail.uidvalidity,
+            envelopes,
+            idle_supported: mail.idle_supported,
+        })
+    }
+
+    async fn fetch_peek(
+        &mut self,
+        folder: &str,
+        uid: u64,
+    ) -> EmoResult<emo_channel_email::RawEnvelope> {
+        self.state
+            .mail
+            .lock()
+            .unwrap()
+            .folders
+            .get(folder)
+            .and_then(|messages| messages.iter().find(|message| message.uid == uid))
+            .cloned()
+            .ok_or(emo_core::EmoError::NotFound)
+    }
+
+    async fn idle(&mut self, _folder: &str, _timeout: Duration) -> EmoResult<bool> {
+        {
+            let mut mutated = self.state.mutated.lock().unwrap();
+            if !*mutated {
+                *mutated = true;
+                let mut mail = self.state.mail.lock().unwrap();
+                mail.uidvalidity = 44;
+                mail.folders.insert("INBOX".into(), vec![raw(1), raw(2)]);
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        Ok(true)
+    }
+
+    async fn logout(&mut self) -> EmoResult<()> {
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl ImapConnector for TransitionConnector {
+    async fn connect(&self, _endpoint: &Endpoint) -> EmoResult<Box<dyn ImapSession>> {
+        Ok(Box::new(TransitionSession {
+            state: Arc::clone(&self.state),
+        }))
+    }
+}
+
 #[tokio::test]
-async fn uidvalidity_change_restarts_state_and_dedupe_prevents_replay() {
+async fn uidvalidity_change_polls_from_zero_before_using_old_state() {
+    let state = Arc::new(TransitionState {
+        mail: Mutex::new(mock::MockImapState {
+            folders: BTreeMap::from([("INBOX".into(), vec![raw(1)])]),
+            uidvalidity: 43,
+            idle_supported: true,
+            ..mock::MockImapState::default()
+        }),
+        since_uid: Mutex::new(Vec::new()),
+        mutated: Mutex::new(false),
+    });
     let channel = emo_channel_email::EmailChannel::with_transports(
         config(),
-        Arc::new(mock::MockImapConnector::default()),
+        Arc::new(TransitionConnector {
+            state: Arc::clone(&state),
+        }),
         Arc::new(mock::MockSmtpConnector::default()),
-        Duration::from_millis(5),
+        Duration::from_millis(1),
     )
     .unwrap();
-    let first = channel.parse_inbound("acct_a1", &raw(1), 10).unwrap();
-    let repeat = channel.parse_inbound("acct_a1", &raw(1), 10).unwrap();
-    assert_eq!(first.0.envelope.message_id, repeat.0.envelope.message_id);
-    // A new UIDVALIDITY with the same UID is a different mailbox generation.
-    let after_reset = channel.parse_inbound("acct_a1", &raw(1), 11).unwrap();
-    assert_eq!(
-        first.0.envelope.message_id,
-        after_reset.0.envelope.message_id
-    );
-    assert_eq!(channel.info().id, "email");
+    channel.connect().await.unwrap();
+
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while state.since_uid.lock().unwrap().len() < 2 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("poller did not observe UIDVALIDITY transition");
+    {
+        let calls = state.since_uid.lock().unwrap();
+        assert_eq!(calls[0], 0, "initial baseline starts at zero");
+        assert_eq!(
+            calls[1], 0,
+            "new UIDVALIDITY must reset before old UID state can be reused"
+        );
+    }
+    channel.shutdown().await;
 }
 
 #[tokio::test]

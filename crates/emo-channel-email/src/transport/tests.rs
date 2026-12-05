@@ -1,0 +1,529 @@
+//! Offline protocol tests and loopback-only TLS connector tests. Certificates
+//! and account values are generated fixtures, never real credentials.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use base64::Engine as _;
+use emo_core::SecretBytes;
+use rcgen::{BasicConstraints, CertificateParams, IsCa, KeyPair, KeyUsagePurpose};
+use tokio::io::{AsyncWriteExt, BufReader};
+use tokio::net::TcpListener;
+use tokio::sync::{Mutex, Notify};
+use tokio_rustls::TlsAcceptor;
+use tokio_rustls::rustls::pki_types::PrivateKeyDer;
+
+use super::imap::{
+    parse_fetch_literal, parse_fetch_uid, parse_uid_search, parse_uidvalidity, quote,
+};
+use super::oauth::{EnvOAuthTokenProvider, OAuthTokenProvider, StaticOAuthTokenProvider};
+use super::smtp::{dot_stuff, has_bcc_header, parse_capabilities};
+use super::wire::{self, ImapResponse, ImapStatus, Part, SmtpResponse};
+use crate::transport::{AuthCredentials, Endpoint, TlsImapConnector, TlsSmtpConnector};
+
+static TLS_TEST_LOCK: Mutex<()> = Mutex::const_new(());
+
+fn endpoint(host: &str, port: u16) -> Endpoint {
+    Endpoint {
+        host: host.to_owned(),
+        port,
+        implicit_tls: true,
+    }
+}
+
+async fn line<R: tokio::io::AsyncBufRead + Unpin>(reader: &mut R) -> Vec<u8> {
+    tokio::time::timeout(Duration::from_secs(10), wire::read_line(reader))
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+async fn write_line<W: tokio::io::AsyncWrite + Unpin>(writer: &mut W, value: &[u8]) {
+    tokio::time::timeout(Duration::from_secs(5), wire::write_line(writer, value))
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+macro_rules! expect {
+    ($reader:expr, $expected:expr $(,)?) => {{
+        let caller = std::panic::Location::caller();
+        let actual = tokio::time::timeout(Duration::from_secs(5), line($reader))
+            .await
+            .unwrap_or_else(|_| panic!("fixture timeout at {}:{}", caller.file(), caller.line()));
+        assert_eq!(actual, $expected);
+    }};
+}
+
+struct Identity {
+    roots: rustls::RootCertStore,
+    acceptor: TlsAcceptor,
+}
+
+fn identity(subject_alt_name: &str) -> Identity {
+    let ca_key = KeyPair::generate().unwrap();
+    let mut ca_params = CertificateParams::new(Vec::<String>::new()).unwrap();
+    ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    ca_params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+    let mut names = ca_params.distinguished_name.clone();
+    names.push(rcgen::DnType::CommonName, "emo offline test CA");
+    ca_params.distinguished_name = names;
+    let ca = ca_params.self_signed(&ca_key).unwrap();
+    let server_key = KeyPair::generate().unwrap();
+    let mut server_params = CertificateParams::new(vec![subject_alt_name.to_owned()]).unwrap();
+    let mut names = server_params.distinguished_name.clone();
+    names.push(rcgen::DnType::CommonName, subject_alt_name);
+    server_params.distinguished_name = names;
+    let server = server_params.signed_by(&server_key, &ca, &ca_key).unwrap();
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add(ca.der().clone()).unwrap();
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let config = rustls::ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![server.der().clone()],
+            PrivateKeyDer::try_from(server_key.serialize_der()).unwrap(),
+        )
+        .unwrap();
+    Identity {
+        roots,
+        acceptor: TlsAcceptor::from(Arc::new(config)),
+    }
+}
+
+async fn imap_server(
+    listener: TcpListener,
+    identity: Identity,
+) -> (Arc<Notify>, tokio::task::JoinHandle<()>) {
+    let started = Arc::new(Notify::new());
+    let server_started = Arc::clone(&started);
+    let server = tokio::spawn(async move {
+        let (tcp, _) = listener.accept().await.unwrap();
+        let stream = identity.acceptor.accept(tcp).await.unwrap();
+        let (reader, mut writer) = tokio::io::split(stream);
+        let mut reader = BufReader::new(reader);
+        write_line(&mut writer, b"* OK offline IMAP ready").await;
+        expect!(&mut reader, b"A2 CAPABILITY");
+        write_line(&mut writer, b"* CAPABILITY IMAP4rev1 LOGIN IDLE").await;
+        write_line(&mut writer, b"A2 OK capability complete").await;
+        expect!(
+            &mut reader,
+            b"A3 LOGIN \"b3duZXJAZXhhbXBsZS50ZXN0\" YXBwLXNlY3JldA==",
+        );
+        write_line(&mut writer, b"A3 OK authenticated").await;
+        for tag in ["A4", "A5"] {
+            expect!(&mut reader, format!("{tag} SELECT \"INBOX\"").as_bytes());
+            write_line(&mut writer, b"* 2 EXISTS").await;
+            write_line(
+                &mut writer,
+                format!("{tag} OK [UIDVALIDITY 42] selected").as_bytes(),
+            )
+            .await;
+        }
+        expect!(&mut reader, b"A6 UID SEARCH UID 1:*");
+        write_line(&mut writer, b"* SEARCH 7").await;
+        write_line(&mut writer, b"A6 OK search complete").await;
+        expect!(&mut reader, b"A7 UID FETCH 7 (UID BODY.PEEK[])");
+        let mime = b"From: sender@example.test\r\nTo: owner@example.test\r\nSubject: fixture\r\n\r\nhello\r\n";
+        write_line(
+            &mut writer,
+            format!("* 5 FETCH (UID 7 BODY[] {{{}}}", mime.len()).as_bytes(),
+        )
+        .await;
+        writer.write_all(mime).await.unwrap();
+        write_line(&mut writer, b")").await;
+        write_line(&mut writer, b"A7 OK fetch complete").await;
+        let select = line(&mut reader).await;
+        let (select_tag, select_command) =
+            select.split_at(select.iter().position(|byte| *byte == b' ').unwrap());
+        assert_eq!(select_command, b" SELECT \"INBOX\"");
+        let select_tag = String::from_utf8(select_tag.to_vec()).unwrap();
+        write_line(&mut writer, b"* 2 EXISTS").await;
+        write_line(
+            &mut writer,
+            format!("{select_tag} OK [UIDVALIDITY 42] selected").as_bytes(),
+        )
+        .await;
+        let idle = line(&mut reader).await;
+        let (idle_tag, idle_command) =
+            idle.split_at(idle.iter().position(|byte| *byte == b' ').unwrap());
+        assert_eq!(idle_command, b" IDLE");
+        let idle_tag = String::from_utf8(idle_tag.to_vec()).unwrap();
+        write_line(&mut writer, b"+ idling").await;
+        server_started.notify_one();
+        expect!(&mut reader, b"DONE");
+        write_line(&mut writer, b"* 1 EXISTS").await;
+        write_line(
+            &mut writer,
+            format!("{idle_tag} OK idle complete").as_bytes(),
+        )
+        .await;
+        let logout = line(&mut reader).await;
+        let (logout_tag, logout_command) =
+            logout.split_at(logout.iter().position(|byte| *byte == b' ').unwrap());
+        assert_eq!(logout_command, b" LOGOUT");
+        let logout_tag = String::from_utf8(logout_tag.to_vec()).unwrap();
+        write_line(&mut writer, b"* BYE logging out").await;
+        write_line(&mut writer, format!("{logout_tag} OK logout").as_bytes()).await;
+    });
+    (started, server)
+}
+
+#[tokio::test]
+async fn tls_imap_authenticates_selects_polls_and_cancels_idle() {
+    let _guard = TLS_TEST_LOCK.lock().await;
+    let identity = identity("localhost");
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (started, mut server) = imap_server(
+        listener,
+        Identity {
+            roots: identity.roots.clone(),
+            acceptor: identity.acceptor,
+        },
+    )
+    .await;
+    let connector = TlsImapConnector::with_oauth_and_roots(
+        "owner@example.test",
+        Arc::new(StaticOAuthTokenProvider),
+        identity.roots,
+    );
+    let mut session = connector
+        .connect_test(&endpoint("localhost", port))
+        .await
+        .unwrap();
+    session
+        .authenticate(&AuthCredentials::AppPassword(SecretBytes::from_text(
+            "app-secret",
+        )))
+        .await
+        .unwrap();
+    assert_eq!(session.select("INBOX").await.unwrap(), Some(42));
+    let poll = session.poll_new("INBOX", 0).await.unwrap();
+    assert_eq!(poll.uidvalidity, 42);
+    assert!(poll.idle_supported);
+    assert_eq!(poll.envelopes.len(), 1);
+    assert_eq!(poll.envelopes[0].uid, 7);
+    assert_eq!(
+        poll.envelopes[0].raw.as_bytes(),
+        b"From: sender@example.test\r\nTo: owner@example.test\r\nSubject: fixture\r\n\r\nhello\r\n"
+    );
+    let control = session.idle_control().unwrap();
+    {
+        let idle = session.idle("INBOX", Duration::from_secs(2));
+        tokio::pin!(idle);
+        tokio::select! {
+            _ = started.notified() => {}
+            result = &mut idle => panic!("IMAP IDLE ended before continuation: {result:?}"),
+            result = &mut server => panic!("IMAP fixture ended before IDLE: {result:?}"),
+        }
+        control.cancel().await.unwrap();
+        assert!(
+            !tokio::time::timeout(Duration::from_secs(5), &mut idle)
+                .await
+                .unwrap()
+                .unwrap()
+        );
+    }
+    // Cancellation consumed DONE and the tagged result, so LOGOUT stays aligned.
+    session.logout().await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), server)
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+async fn smtp_server(listener: TcpListener, identity: Identity) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let (tcp, _) = listener.accept().await.unwrap();
+        let stream = identity.acceptor.accept(tcp).await.unwrap();
+        let (reader, mut writer) = tokio::io::split(stream);
+        let mut reader = BufReader::new(reader);
+        write_line(&mut writer, b"220 offline SMTP ready").await;
+        expect!(&mut reader, b"EHLO localhost");
+        write_line(&mut writer, b"250-offline SMTP").await;
+        write_line(&mut writer, b"250-AUTH PLAIN XOAUTH2").await;
+        write_line(&mut writer, b"250 8BITMIME").await;
+        let auth = line(&mut reader).await;
+        assert!(auth.starts_with(b"AUTH PLAIN "));
+        let decoded = base64::engine::general_purpose::STANDARD
+            .decode(&auth[11..])
+            .unwrap();
+        assert_eq!(decoded, b"\0owner@example.test\0app-secret");
+        write_line(&mut writer, b"235 authenticated").await;
+        expect!(&mut reader, b"MAIL FROM:<approved@example.test>");
+        write_line(&mut writer, b"250 sender accepted").await;
+        expect!(&mut reader, b"RCPT TO:<visible@example.test>");
+        write_line(&mut writer, b"250 recipient accepted").await;
+        expect!(&mut reader, b"RCPT TO:<hidden@example.test>");
+        write_line(&mut writer, b"250 recipient accepted").await;
+        expect!(&mut reader, b"DATA");
+        write_line(&mut writer, b"354 send data").await;
+        let mut received = Vec::new();
+        loop {
+            let current = line(&mut reader).await;
+            if current == b"." {
+                break;
+            }
+            received.extend_from_slice(&current);
+            received.extend_from_slice(b"\r\n");
+        }
+        assert_eq!(received, b"From: approved@example.test\r\nTo: visible@example.test\r\nSubject: fixture\r\n\r\n..dot\r\nlast\r\n");
+        write_line(&mut writer, b"250 queued").await;
+        expect!(&mut reader, b"QUIT");
+        write_line(&mut writer, b"221 bye").await;
+    })
+}
+
+#[tokio::test]
+async fn tls_smtp_uses_explicit_envelope_and_dot_stuffs_data() {
+    let _guard = TLS_TEST_LOCK.lock().await;
+    let identity = identity("localhost");
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = smtp_server(
+        listener,
+        Identity {
+            roots: identity.roots.clone(),
+            acceptor: identity.acceptor,
+        },
+    )
+    .await;
+    let connector = TlsSmtpConnector::with_oauth_and_roots(
+        "owner@example.test",
+        Arc::new(StaticOAuthTokenProvider),
+        identity.roots,
+    );
+    let mut session = connector
+        .connect_test(&endpoint("localhost", port))
+        .await
+        .unwrap();
+    session
+        .authenticate(&AuthCredentials::AppPassword(SecretBytes::from_text(
+            "app-secret",
+        )))
+        .await
+        .unwrap();
+    let message = SecretBytes::from_text(
+        "From: approved@example.test\nTo: visible@example.test\nSubject: fixture\n\n.dot\nlast",
+    );
+    let recipients = vec![
+        "visible@example.test".to_owned(),
+        "hidden@example.test".to_owned(),
+    ];
+    assert_eq!(
+        session
+            .submit(&message, "approved@example.test", &recipients)
+            .await
+            .unwrap(),
+        "smtp-250"
+    );
+    session.quit().await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), server)
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+async fn rejected_handshake() -> (Endpoint, tokio::task::JoinHandle<()>) {
+    let identity = identity("localhost");
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = tokio::spawn(async move {
+        let (tcp, _) = listener.accept().await.unwrap();
+        assert!(identity.acceptor.accept(tcp).await.is_err());
+    });
+    (endpoint("localhost", port), server)
+}
+
+#[tokio::test]
+async fn tls_rejects_untrusted_and_hostname_mismatched_certificates() {
+    let _guard = TLS_TEST_LOCK.lock().await;
+    for host in ["localhost", "127.0.0.1"] {
+        let trusted = identity("localhost");
+        let other = identity("other.example.test");
+        let imap = TlsImapConnector::with_oauth_and_roots(
+            "owner@example.test",
+            Arc::new(StaticOAuthTokenProvider),
+            other.roots,
+        );
+        let (target, server) = rejected_handshake().await;
+        assert!(
+            imap.connect_test(&Endpoint {
+                host: host.to_owned(),
+                ..target
+            })
+            .await
+            .is_err()
+        );
+        tokio::time::timeout(Duration::from_secs(5), server)
+            .await
+            .unwrap()
+            .unwrap();
+        let smtp = TlsSmtpConnector::with_oauth_and_roots(
+            "owner@example.test",
+            Arc::new(StaticOAuthTokenProvider),
+            trusted.roots,
+        );
+        let (target, server) = rejected_handshake().await;
+        assert!(
+            smtp.connect_test(&Endpoint {
+                host: host.to_owned(),
+                ..target
+            })
+            .await
+            .is_err()
+        );
+        tokio::time::timeout(Duration::from_secs(5), server)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+}
+
+#[test]
+fn imap_command_encoding_rejects_injection() {
+    assert_eq!(quote("INBOX").unwrap(), "\"INBOX\"");
+    assert_eq!(quote("a\"b\\c").unwrap(), "\"a\\\"b\\\\c\"");
+    for invalid in ["", "INBOX\r\nA1 LOGOUT", "bad\0name"] {
+        assert!(quote(invalid).is_err());
+    }
+    assert!(endpoint("mail.example.test", 993).validate().is_ok());
+    assert!(endpoint("mail.example.test", 143).validate().is_err());
+    assert!(
+        Endpoint {
+            host: "mail.example.test".into(),
+            port: 993,
+            implicit_tls: false
+        }
+        .validate()
+        .is_err()
+    );
+}
+
+#[tokio::test]
+async fn imap_parser_preserves_literal_and_rejects_ambiguous_results() {
+    let mime = b"Subject: fixture\r\n\r\n.body\r\n";
+    let mut input = format!("* 5 FETCH (UID 7 BODY[] {{{}}}\r\n", mime.len()).into_bytes();
+    input.extend_from_slice(mime);
+    input.extend_from_slice(b")\r\nA1 OK complete\r\n");
+    let mut reader = BufReader::new(input.as_slice());
+    let response = wire::read_imap_response(&mut reader, Some("A1"), None)
+        .await
+        .unwrap();
+    assert_eq!(parse_fetch_uid(&response).unwrap(), Some(7));
+    assert_eq!(parse_fetch_literal(response).unwrap().as_bytes(), mime);
+    let search = ImapResponse {
+        tag: Some("A6".into()),
+        status: ImapStatus::Ok,
+        parts: vec![Part::Text(b"* SEARCH 7".to_vec())],
+    };
+    assert_eq!(parse_uid_search(&search, 0).unwrap(), vec![7]);
+    let malformed = ImapResponse {
+        tag: Some("A1".into()),
+        status: ImapStatus::Ok,
+        parts: vec![Part::Text(b"* SEARCH 1 bad".to_vec())],
+    };
+    assert!(parse_uid_search(&malformed, 0).is_err());
+    let missing = ImapResponse {
+        tag: Some("A1".into()),
+        status: ImapStatus::Ok,
+        parts: vec![Part::Text(b"* 1 EXISTS".to_vec())],
+    };
+    assert!(parse_uidvalidity(&missing).is_err());
+    let valid = ImapResponse {
+        tag: Some("A1".into()),
+        status: ImapStatus::Ok,
+        parts: vec![
+            Part::Text(b"* 1 EXISTS".to_vec()),
+            Part::Text(b"A1 OK [UIDVALIDITY 99] selected".to_vec()),
+        ],
+    };
+    assert_eq!(parse_uidvalidity(&valid).unwrap(), 99);
+}
+
+#[tokio::test]
+async fn wire_bounds_lines_literals_and_multiline_smtp() {
+    let oversized = format!("{}\r\n", "x".repeat(wire::MAX_LINE_BYTES));
+    assert_eq!(
+        wire::read_line(&mut BufReader::new(oversized.as_bytes())).await,
+        Err(wire::WireError::TooLarge)
+    );
+    assert!(wire::literal_size(b"* FETCH (BODY[] {12})").is_err());
+    assert_eq!(
+        wire::literal_size(b"* FETCH (BODY[] {12}").unwrap(),
+        Some(12)
+    );
+    let input = b"250-SMTP\r\n250-AUTH PLAIN XOAUTH2\r\n250 8BITMIME\r\n";
+    let response = wire::read_smtp_response(&mut BufReader::new(input.as_slice()))
+        .await
+        .unwrap();
+    assert_eq!(
+        parse_capabilities(&response),
+        vec![
+            "8BITMIME".to_owned(),
+            "AUTH PLAIN".to_owned(),
+            "AUTH XOAUTH2".to_owned(),
+            "SMTP".to_owned()
+        ]
+    );
+    let mixed = SmtpResponse {
+        code: 250,
+        lines: vec![b"250-one".to_vec(), b"251-two".to_vec()],
+    };
+    assert_eq!(
+        parse_capabilities(&mixed),
+        vec!["ONE".to_owned(), "TWO".to_owned()]
+    );
+}
+
+#[test]
+fn smtp_dot_stuffing_and_bcc_rejection_are_deterministic() {
+    assert_eq!(
+        dot_stuff(b"a\n.leading\r\nlast").unwrap(),
+        b"a\r\n..leading\r\nlast\r\n"
+    );
+    assert_eq!(dot_stuff(b"").unwrap(), b"");
+    assert!(has_bcc_header(
+        b"To: visible@example.test\r\nBcc: hidden@example.test\r\n\r\nbody"
+    ));
+    assert!(has_bcc_header(b"Bcc : hidden@example.test\r\n\r\nbody"));
+    assert!(!has_bcc_header(
+        b"To: visible@example.test\r\n\r\nBcc: not-a-header"
+    ));
+    assert!(dot_stuff(&vec![b'x'; 25 * 1024 * 1024 + 1]).is_err());
+}
+
+#[tokio::test]
+async fn oauth_static_provider_rejects_invalid_tokens() {
+    let provider = StaticOAuthTokenProvider;
+    let token = SecretBytes::from_text("fixture-token");
+    assert_eq!(provider.access_token(&token).await.unwrap(), token);
+    assert!(
+        provider
+            .access_token(&SecretBytes::from_text("bad\ntoken"))
+            .await
+            .is_err()
+    );
+    assert!(
+        EnvOAuthTokenProvider::new(
+            "http://insecure.example.test/token".parse().unwrap(),
+            "id".into(),
+            None,
+            None
+        )
+        .is_err()
+    );
+    let provider = EnvOAuthTokenProvider::new(
+        "https://oauth.example.test/token".parse().unwrap(),
+        "id".into(),
+        None,
+        None,
+    )
+    .unwrap();
+    let rendered = format!("{provider:?}");
+    assert!(!rendered.contains("oauth.example.test"));
+    assert!(!rendered.contains("client_secret\":\"id"));
+}

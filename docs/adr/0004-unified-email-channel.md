@@ -1,74 +1,100 @@
-# ADR 0004: Unified email channel with internal account adapters
+# ADR 0007: Unified email channel with reviewed sends
 
-- Status: Accepted (first-version implementation with injected IMAP/SMTP transports)
+- Status: Accepted
 - Date: 2026-12-05
 
 ## Context
 
-Email is a traditional cross-domain communication channel used for both personal
-and work coordination. It maps cleanly onto emo's resident-daemon,
-outbound-only, no-persistence architecture, and it needs no GUI automation,
-webhook, public relay, or desktop focus.
+Email is a cross-domain communication channel for personal and work
+coordination. It fits emo's resident-daemon, bounded-memory,
+no-message-persistence architecture without GUI automation, webhooks, public
+relays, or desktop focus.
 
-Providers differ (Gmail, Outlook, generic IMAP providers), but users think in
-terms of one channel: their mail. Splitting personal, enterprise, Gmail, and
-Outlook mail into separate top-level channels would leak provider plumbing into
-the product surface and multiply Harness-visible channels.
+Providers differ, but users think in terms of one mail channel. Splitting
+personal, enterprise, Gmail, and Outlook mail into top-level channels would leak
+provider plumbing into the product surface. Mail sends also carry a distinct
+risk: a Harness can be steered by untrusted content to disclose information or
+send it to a new recipient. A digest that a caller can compute from request
+fields does not establish that a person reviewed the actual resolved message.
 
 ## Decision
 
 1. **One user-visible channel.** emo exposes exactly one email channel: id
-   `email`, display name “邮件”, `Envelope.source = "email"`. Personal email,
-   enterprise email, Gmail, Outlook, IMAP, SMTP, and future provider APIs are
+   `email`, display name “邮件”, and `Envelope.source = "email"`. Mailboxes,
+   sending identities, IMAP/SMTP endpoints, and future provider APIs are
    internal account/transport details. `email:personal` and similar strings are
-   never user-visible channel instances. `list_channels` returns at most one
-   `email` entry.
-2. **Internal accounts.** Each configured mailbox is an internal account record
-   (endpoints, auth mode, allowed/from identity, watched folders, external
-   recipient policy) inside the daemon. Harnesses see email conversations and
-   identities, not vendor channels or account ids as selectors.
-3. **Fail-closed identity.** With one configured account it is the implicit
-   identity. With several, a send without an explicit `from` identity is
-   denied; a mismatched identity is denied.
-4. **Generic transports first.** The first version uses IMAP for inbound and
-   SMTP submission for outbound behind injected session traits. TLS is
-   mandatory (implicit TLS on IMAP 993 / submission 465; no cleartext
-   fallback). OAuth2 is preferred; owner-provisioned app passwords are an
-   explicit opt-in; an account's primary password (basic auth) is never
-   supported. Gmail API and Microsoft Graph adapters may be added later behind
-   the same channel.
-5. **Inbound without side effects.** Inbound uses IMAP IDLE when advertised
-   with a bounded polling fallback; only explicitly watched folders (default
-   INBOX) are scanned; fetch uses `BODY.PEEK` and never sets `\Seen`;
-   UIDVALIDITY/UID state stays in memory; duplicates dedupe by normalized RFC
-   `Message-ID` (primary) and account+folder+UIDVALIDITY+UID (delivery key).
-   Oversize or malformed messages fail closed.
-6. **No persistence.** Message bodies, HTML, MIME bytes, attachment bytes,
-   snippets, tokens, and secrets live only in daemon-process memory
-   (`SecretBytes`, bounded ring). Nothing new is added to `emo-store`, logs, or
-   test artifacts. Logs carry identifiers, hashes, sizes, and categories only.
-7. **Bounded outbound surface.** Text send is enabled by default; attachments
-   are disabled unless `EMO_EMAIL_ALLOW_ATTACHMENTS=1` and a send root are
-   configured. Reply sets `In-Reply-To`/`References` from the in-memory thread.
-   No auto-reply, auto-forward, auto-archive, auto-mark-as-read, reply-all, or
-   forward in the first version. `bcc` is denied unless explicitly enabled.
-8. **Explicit external confirmation.** Any send to an external recipient
-   requires a short-TTL confirmation digest covering from, sorted to/cc/bcc,
-   subject, reply target, body hash, and attachment names/hashes. Missing or
-   mismatched confirmation denies. Failed sends record only a task fact with
-   status `failed`.
-9. **No desktop automation.** Email is a pure network channel. It never takes
-   mouse, keyboard, focus, or the active window, and shares none of the
-   desktop-connector machinery used by GUI channels.
+   never channel instances.
+2. **Real production transports.** `EmailChannel::new` uses rustls TLS IMAP and
+   SMTP connectors. Implicit TLS with certificate and hostname validation is
+   mandatory on IMAP 993 and submission 465; there is no cleartext fallback.
+   Injected session traits remain test seams, and mocks are test-only. OAuth2 is
+   preferred; app passwords are explicit opt-in; primary-password/basic auth is
+   unsupported. OAuth refresh belongs behind the transport boundary with
+   daemon-only environment configuration (`EMO_EMAIL_OAUTH_TOKEN_URL`,
+   `EMO_EMAIL_OAUTH_CLIENT_ID`, optional `EMO_EMAIL_OAUTH_CLIENT_SECRET`, and
+   optional `EMO_EMAIL_OAUTH_SCOPE`). Refresh endpoints must be HTTPS, redirects
+   are disabled, and token-bearing buffers are zeroized.
+3. **Fail-closed identity.** One account is implicit. With multiple accounts,
+   `from` may be omitted only when exactly one explicit default identity exists;
+   otherwise it is required. Unknown, mismatched, duplicate, or ambiguous
+   identities are denied. Internal account ids are not Harness selectors.
+4. **Prepare, then deliver after approval.** The first `send_message` call
+   contains the mail intent and prepares it without contacting SMTP. The daemon
+   returns `EmailPreparation { conversation_id: "email:draft:<random>",
+   confirmation: "email:approval:<random>" }`. After review, a second call uses
+   the same text/file bytes and only `email { draft, confirm }`, with
+   `conversation_id` equal to the draft handle. This is the only path that
+   submits mail.
+5. **Server-owned, bound, single-use approval.** Approval handles contain
+   cryptographically random values and cannot be minted from request content.
+   They expire after a short TTL (default 120 seconds, maximum 300), are
+   consumed before network submission, and bind the resolved account, actual
+   recipients, subject, thread parent, exact body hash, and actual attachment
+   names and hashes. Missing, expired, reused, or mismatched approval fails
+   closed. Every external recipient requires approval. A nonempty configured
+   recipient allowlist must contain every actual To/Cc/Bcc address; an empty
+   allowlist imposes no recipient restriction. Allowlists and matching domains
+   never waive approval.
+6. **Opaque references and no mail fields in task facts.** Conversation, message,
+   and draft ids are opaque and irreversible. Harness-visible `MessageView.email`
+   is metadata only. SQLite task facts retain only normal opaque handles,
+   sender hash, size, kind, timestamps, direction, and status, never mail fields,
+   body, attachments, credentials, or approval handles. Bodies, MIME, and pending
+   intents remain in daemon-process memory.
+7. **Bounded, side-effect-free inbound.** Only explicitly watched folders are
+   scanned, defaulting to `INBOX`. Fetch uses `BODY.PEEK` and never sets `\Seen`.
+   A UIDVALIDITY change invalidates old UID/dedupe state before issuing UID
+   commands in the new space. IDLE waits are bounded to 25 seconds with a
+   bounded polling fallback. At most four folder workers run concurrently, each
+   with independent reconnect/backoff, and shutdown signals and joins workers.
+   Metadata, thread, and dedupe caches are each capped at 2048 entries. Oversize
+   or malformed mail fails closed.
+8. **Constrained replies and attachments.** Replies use only the in-memory
+   thread parent for `In-Reply-To`/`References`; caller-supplied RFC Message-IDs
+   are not reply targets. Recipients come from `Reply-To`, otherwise non-self
+   `From`; there is no implicit To/Cc reply-all, and explicit To/Cc are preserved.
+   Attachments and Bcc default off. Allowed file sends are confined to
+   `EMO_SEND_ROOT`, encoded as base64 MIME in memory, and never extracted to
+   disk. There is no inbound attachment download.
+9. **No desktop automation or automatic mail actions.** Email never takes mouse,
+   keyboard, focus, or the active window. It does not auto-reply, auto-forward,
+   auto-archive, auto-mark-as-read, or change labels.
 
 ## Consequences
 
-- Harnesses address email through the common `list_channels`,
-  `list_conversations`, `read_messages`, and `send_message` surface; email
-  specifics live under a namespaced request object.
-- Provider-specific capabilities that IMAP/SMTP cannot represent honestly are
-  marked unsupported rather than approximated.
-- Provider retention of mail on their servers is outside emo's promise, as in
-  [ADR 0002](0002-no-message-storage.md).
-- A future provider API adapter that needs push/webhook notifications would
-  require a new ADR because it conflicts with the outbound-only rule.
+- Harnesses use the common `list_channels`, `list_conversations`,
+  `read_messages`, and two-step `send_message` surface. Email-specific fields
+  live under the `email` request object.
+- A failed or uncertain SMTP submission cannot be retried with the consumed
+  approval; the caller must prepare and review a fresh intent.
+- Provider-specific behavior that IMAP/SMTP cannot represent honestly is marked
+  unsupported rather than approximated. Provider retention remains outside
+  emo's promise, as in [ADR 0002](0002-no-message-storage.md).
+- Automated tests require no provider credentials or external network. Mock
+  transports cover deterministic channel behavior; loopback TLS tests exercise
+  the real rustls IMAP/SMTP connectors and certificate validation. No live
+  provider credentials or live-provider integration test was available, so
+  provider-specific SASL/OAuth refresh, IDLE behavior, Sent-folder side effects,
+  and provider limits remain unverified deployment items.
+- A future provider API adapter requiring push/webhook notifications would need
+  a new ADR because it conflicts with the outbound-only architecture.

@@ -1,0 +1,368 @@
+//! Poller fairness, bounded concurrency, prompt shutdown, and reconnect tests.
+//! Every IMAP/SMTP implementation below is an in-memory test double.
+
+use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use async_trait::async_trait;
+use emo_channel_email::config::{EmailAccount, EmailConfig};
+use emo_channel_email::transport::{
+    AuthCredentials, Endpoint, ImapConnector, ImapSession, PollResult, mock,
+};
+use emo_core::{Channel, EmoError, EmoResult, EventSource, SecretBytes};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mode {
+    SlowIdle,
+    FastPoll,
+}
+
+struct Tracker {
+    active: AtomicUsize,
+    max_active: AtomicUsize,
+}
+
+impl Tracker {
+    fn new() -> Self {
+        Self {
+            active: AtomicUsize::new(0),
+            max_active: AtomicUsize::new(0),
+        }
+    }
+
+    fn entered(&self) {
+        let active = self.active.fetch_add(1, Ordering::SeqCst) + 1;
+        self.max_active.fetch_max(active, Ordering::SeqCst);
+    }
+
+    fn left(&self) {
+        self.active.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+struct ControlledSession {
+    mode: Mode,
+    mail: Arc<Mutex<mock::MockImapState>>,
+    tracker: Arc<Tracker>,
+    slow_idle: Arc<tokio::sync::Notify>,
+}
+
+impl Drop for ControlledSession {
+    fn drop(&mut self) {
+        self.tracker.left();
+    }
+}
+
+#[async_trait]
+impl ImapSession for ControlledSession {
+    async fn authenticate(&mut self, _credentials: &AuthCredentials) -> EmoResult<()> {
+        Ok(())
+    }
+
+    async fn select(&mut self, folder: &str) -> EmoResult<Option<u64>> {
+        let mail = self.mail.lock().unwrap();
+        if !mail.folders.contains_key(folder) {
+            return Ok(None);
+        }
+        Ok(Some(mail.uidvalidity))
+    }
+
+    async fn poll_new(&mut self, folder: &str, since_uid: u64) -> EmoResult<PollResult> {
+        let mail = self.mail.lock().unwrap();
+        let envelopes = mail
+            .folders
+            .get(folder)
+            .map(|messages| {
+                messages
+                    .iter()
+                    .filter(|message| message.uid > since_uid)
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        Ok(PollResult {
+            uidvalidity: mail.uidvalidity,
+            envelopes,
+            idle_supported: self.mode == Mode::SlowIdle,
+        })
+    }
+
+    async fn fetch_peek(
+        &mut self,
+        folder: &str,
+        uid: u64,
+    ) -> EmoResult<emo_channel_email::RawEnvelope> {
+        self.mail
+            .lock()
+            .unwrap()
+            .folders
+            .get(folder)
+            .and_then(|messages| messages.iter().find(|message| message.uid == uid))
+            .cloned()
+            .ok_or(EmoError::NotFound)
+    }
+
+    async fn idle(&mut self, _folder: &str, _timeout: Duration) -> EmoResult<bool> {
+        if self.mode == Mode::SlowIdle {
+            self.slow_idle.notify_one();
+            std::future::pending::<()>().await;
+        }
+        Ok(false)
+    }
+
+    async fn logout(&mut self) -> EmoResult<()> {
+        Ok(())
+    }
+}
+
+struct ControlledConnector {
+    fallback: Mode,
+    fast_mail: Arc<Mutex<mock::MockImapState>>,
+    tracker: Arc<Tracker>,
+    slow_idle: Arc<tokio::sync::Notify>,
+}
+
+#[async_trait]
+impl ImapConnector for ControlledConnector {
+    async fn connect(&self, endpoint: &Endpoint) -> EmoResult<Box<dyn ImapSession>> {
+        self.tracker.entered();
+        let slow = endpoint.host.starts_with("slow");
+        let mode = if slow { Mode::SlowIdle } else { self.fallback };
+        let mail = if slow {
+            Arc::new(Mutex::new(mock::MockImapState {
+                folders: std::collections::BTreeMap::from([("INBOX".into(), Vec::new())]),
+                uidvalidity: 1,
+                ..mock::MockImapState::default()
+            }))
+        } else {
+            Arc::clone(&self.fast_mail)
+        };
+        Ok(Box::new(ControlledSession {
+            mode,
+            mail,
+            tracker: Arc::clone(&self.tracker),
+            slow_idle: Arc::clone(&self.slow_idle),
+        }))
+    }
+}
+
+fn account(account_id: &str, default: bool) -> EmailAccount {
+    EmailAccount {
+        account_id: account_id.into(),
+        imap: Endpoint {
+            host: format!("slow-{account_id}.test"),
+            port: 993,
+            implicit_tls: true,
+        },
+        smtp: Endpoint {
+            host: format!("smtp-{account_id}.test"),
+            port: 465,
+            implicit_tls: true,
+        },
+        credentials: AuthCredentials::OAuth2(SecretBytes::from_text("token")),
+        from: format!("{account_id}@example.test"),
+        watched_folders: vec!["INBOX".into()],
+        default_identity: default,
+        external_recipients: BTreeSet::new(),
+    }
+}
+
+fn fast_mail() -> Arc<Mutex<mock::MockImapState>> {
+    Arc::new(Mutex::new(mock::MockImapState {
+        folders: std::collections::BTreeMap::from([(
+            "INBOX".into(),
+            vec![emo_channel_email::RawEnvelope {
+                folder: "INBOX".into(),
+                uid: 1,
+                raw: SecretBytes::from_text(
+                    "From: friend@example.test\r\nTo: fast@example.test\r\nSubject: fast\r\nMessage-ID: <fast-1@example.test>\r\n\r\nfast body\r\n",
+                ),
+            }],
+        )]),
+        uidvalidity: 1,
+        idle_supported: false,
+        ..mock::MockImapState::default()
+    }))
+}
+
+fn controlled_channel(
+    config: EmailConfig,
+    fallback: Mode,
+) -> (
+    Arc<emo_channel_email::EmailChannel>,
+    Arc<Tracker>,
+    Arc<tokio::sync::Notify>,
+) {
+    let tracker = Arc::new(Tracker::new());
+    let slow_idle = Arc::new(tokio::sync::Notify::new());
+    let channel = emo_channel_email::EmailChannel::with_transports(
+        config,
+        Arc::new(ControlledConnector {
+            fallback,
+            fast_mail: fast_mail(),
+            tracker: Arc::clone(&tracker),
+            slow_idle: Arc::clone(&slow_idle),
+        }),
+        Arc::new(mock::MockSmtpConnector::default()),
+        Duration::from_millis(1),
+    )
+    .unwrap();
+    (channel, tracker, slow_idle)
+}
+
+#[tokio::test]
+async fn one_slow_idle_does_not_block_another_account_and_shutdown_is_prompt() {
+    let mut slow = account("slow", true);
+    slow.imap.host = "slow-imap.test".into();
+    let mut fast = account("fast", false);
+    fast.imap.host = "fast-imap.test".into();
+    let config = EmailConfig {
+        accounts: vec![slow, fast],
+        ..EmailConfig::default()
+    };
+    let (channel, _, slow_idle) = controlled_channel(config, Mode::FastPoll);
+    channel.connect().await.unwrap();
+    tokio::time::timeout(Duration::from_secs(2), slow_idle.notified())
+        .await
+        .expect("slow account never entered IDLE");
+
+    let message = tokio::time::timeout(Duration::from_secs(2), channel.next_event())
+        .await
+        .expect("slow IDLE blocked the other account")
+        .expect("fast account ended");
+    assert_eq!(message.envelope.source, "email");
+    assert_eq!(message.body.as_bytes(), b"fast body");
+
+    let started = Instant::now();
+    tokio::time::timeout(Duration::from_secs(3), channel.shutdown())
+        .await
+        .expect("shutdown waited for a stalled IDLE session");
+    assert!(started.elapsed() < Duration::from_secs(3));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_connect_starts_one_poller_and_shutdown_joins_it() {
+    let config = EmailConfig {
+        accounts: vec![account("acct", true)],
+        ..EmailConfig::default()
+    };
+    let (channel, tracker, _) = controlled_channel(config, Mode::SlowIdle);
+    let barrier = Arc::new(tokio::sync::Barrier::new(32));
+    let mut connects = Vec::new();
+    for _ in 0..32 {
+        let channel = Arc::clone(&channel);
+        let barrier = Arc::clone(&barrier);
+        connects.push(tokio::spawn(async move {
+            barrier.wait().await;
+            channel.connect().await.unwrap();
+        }));
+    }
+    for connect in connects {
+        connect.await.unwrap();
+    }
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while tracker.active.load(Ordering::SeqCst) == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("poller did not start");
+    assert_eq!(
+        tracker.active.load(Ordering::SeqCst),
+        1,
+        "concurrent connect must not start duplicate folder workers"
+    );
+
+    tokio::time::timeout(Duration::from_secs(3), channel.shutdown())
+        .await
+        .expect("shutdown did not join the sole poller");
+    assert_eq!(
+        tracker.active.load(Ordering::SeqCst),
+        0,
+        "shutdown left an untracked worker alive"
+    );
+}
+
+#[tokio::test]
+async fn folder_workers_are_bounded_across_accounts() {
+    let accounts = (0..6)
+        .map(|index| account(&format!("acct_{index}"), index == 0))
+        .collect();
+    let config = EmailConfig {
+        accounts,
+        ..EmailConfig::default()
+    };
+    let (channel, tracker, _) = controlled_channel(config, Mode::SlowIdle);
+    channel.connect().await.unwrap();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while tracker.active.load(Ordering::SeqCst) < 4 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("four folder workers did not start");
+    assert!(tracker.max_active.load(Ordering::SeqCst) <= 4);
+    tokio::time::timeout(Duration::from_secs(3), channel.shutdown())
+        .await
+        .expect("bounded workers prevented prompt shutdown");
+}
+
+struct FailFirstConnector {
+    attempts: AtomicUsize,
+    mail: Arc<Mutex<mock::MockImapState>>,
+}
+
+#[async_trait]
+impl ImapConnector for FailFirstConnector {
+    async fn connect(&self, _endpoint: &Endpoint) -> EmoResult<Box<dyn ImapSession>> {
+        if self.attempts.fetch_add(1, Ordering::SeqCst) == 0 {
+            return Err(EmoError::Channel("injected connect failure".into()));
+        }
+        Ok(Box::new(mock::MockImapSession::new(Arc::clone(&self.mail))))
+    }
+}
+
+#[tokio::test]
+async fn poller_reconnects_after_transport_failure() {
+    let connector = FailFirstConnector {
+        attempts: AtomicUsize::new(0),
+        mail: fast_mail(),
+    };
+    let attempts = Arc::new(AtomicUsize::new(0));
+    // Keep a second handle to the same counter through a tiny connector wrapper.
+    struct SharedFailFirst {
+        inner: FailFirstConnector,
+        attempts: Arc<AtomicUsize>,
+    }
+    #[async_trait]
+    impl ImapConnector for SharedFailFirst {
+        async fn connect(&self, endpoint: &Endpoint) -> EmoResult<Box<dyn ImapSession>> {
+            self.attempts.fetch_add(1, Ordering::SeqCst);
+            self.inner.connect(endpoint).await
+        }
+    }
+    let shared = SharedFailFirst {
+        inner: connector,
+        attempts: Arc::clone(&attempts),
+    };
+    let channel = emo_channel_email::EmailChannel::with_transports(
+        EmailConfig {
+            accounts: vec![account("reconnect", false)],
+            ..EmailConfig::default()
+        },
+        Arc::new(shared),
+        Arc::new(mock::MockSmtpConnector::default()),
+        Duration::from_millis(1),
+    )
+    .unwrap();
+    channel.connect().await.unwrap();
+    let message = tokio::time::timeout(Duration::from_secs(2), channel.next_event())
+        .await
+        .expect("poller did not reconnect after failure")
+        .expect("channel ended");
+    assert_eq!(message.body.as_bytes(), b"fast body");
+    assert!(attempts.load(Ordering::SeqCst) >= 2);
+    channel.shutdown().await;
+}

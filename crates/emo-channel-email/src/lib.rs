@@ -15,15 +15,11 @@ use std::sync::Arc;
 
 use emo_core::{Channel, EmoError};
 
-pub use channel::{
-    CHANNEL_ID, DISPLAY_NAME, EmailChannel, confirmation_token, encode_conversation,
-};
+pub use channel::{CHANNEL_ID, DISPLAY_NAME, EmailChannel};
 pub use config::{
     ENV_ACCOUNTS, ENV_ALLOW_ATTACHMENTS, ENV_ALLOW_BCC, ENV_CONFIRM_TTL, ENV_POLL_MS, EmailConfig,
 };
-pub use model::{
-    ConfirmationDigest, EmailMessageMetadata, EmailSendRequest, RawEnvelope, sanitize_name,
-};
+pub use model::{EmailMessageMetadata, EmailSendRequest, RawEnvelope, sanitize_name};
 pub use transport::{
     AuthCredentials, Endpoint, ImapConnector, ImapSession, PollResult, SmtpConnector, SmtpSession,
     mock,

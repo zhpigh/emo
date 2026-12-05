@@ -128,6 +128,7 @@ fn response_kind(body: &ResponseBody) -> &'static str {
         ResponseBody::Conversations { .. } => "conversations",
         ResponseBody::Messages { .. } => "messages",
         ResponseBody::Sent { .. } => "sent",
+        ResponseBody::EmailPrepared { .. } => "email_prepared",
         ResponseBody::Subscribed => "subscribed",
         ResponseBody::Event { .. } => "event",
         ResponseBody::DesktopStatus { .. } => "desktop_status",

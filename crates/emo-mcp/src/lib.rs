@@ -146,13 +146,13 @@ pub fn tool_definitions() -> Vec<Value> {
                 "type": "object",
                 "properties": {
                     "channel": { "type": "string", "description": "Channel id, for example feishu, dingtalk, qq, wechat (WeChat), wecom (Enterprise WeChat), or email." },
-                    "conversation_id": { "type": "string", "description": "Feishu chat id; DingTalk, QQ, or WeCom user:<id> / group:<id>; email thread id or to:<base64url-json> request." },
+                    "conversation_id": { "type": "string", "description": "Feishu chat id; DingTalk, QQ, or WeCom user:<id> / group:<id>; opaque email:draft:<random> handle returned by email preparation." },
                     "text": { "type": "string" },
                     "file_path": { "type": "string", "description": "Path inside EMO_SEND_ROOT; arbitrary local paths are rejected" },
                     "reply_to": { "type": "string" },
                     "email": {
                         "type": "object",
-                        "description": "Email-only namespaced request. Multiple mailboxes are internal accounts, not channels. Use from only to select an identity when several are configured; external sends need confirm.",
+                        "description": "Email-only namespaced request. Multiple mailboxes are internal accounts, not channels. Use from only to select an identity when several are configured; first call prepares a short-lived approval handle; call again with draft and confirm to send.",
                         "properties": {
                             "from": { "type": "string", "description": "Sending identity address; required when multiple accounts are configured." },
                             "to": { "type": "array", "items": { "type": "string" } },
@@ -161,7 +161,8 @@ pub fn tool_definitions() -> Vec<Value> {
                             "subject": { "type": "string" },
                             "thread": { "type": "string", "description": "Opaque email:conv:<hash> thread id for replies." },
                             "attachments": { "type": "array", "items": { "type": "string" }, "description": "name:sha256 labels; requires EMO_EMAIL_ALLOW_ATTACHMENTS=1." },
-                            "confirm": { "type": "string", "description": "Short-lived confirmation token for external sends." }
+                            "confirm": { "type": "string", "description": "Server-issued short-lived approval handle." },
+                            "draft": { "type": "string", "description": "Server-issued pending-send handle from the first call." }
                         },
                         "additionalProperties": false
                     }
@@ -248,29 +249,7 @@ async fn call_tool(client: &IpcClient, params: &Value) -> Result<String, String>
             let channel = required_string(&arguments, "channel")?;
             let mut conversation_id = required_string(&arguments, "conversation_id")?;
             let reply_to = optional_string(&arguments, "reply_to")?;
-            let email = arguments.get("email").cloned();
-            if channel == "email" {
-                let Some(request) = email.as_ref() else {
-                    return Err("email send requires an email request object".into());
-                };
-                // Normalize namespaced fields into a single opaque conversation
-                // reference. No provider or internal account id is exposed.
-                let mut normalized = request.clone();
-                if reply_to.is_some()
-                    && normalized.get("thread").is_none()
-                    && let Some(object) = normalized.as_object_mut()
-                {
-                    object.insert("thread".into(), json!(reply_to));
-                }
-                let bytes = serde_json::to_vec(&normalized).map_err(|error| error.to_string())?;
-                conversation_id = format!(
-                    "to:{}",
-                    base64::Engine::encode(
-                        &base64::engine::general_purpose::URL_SAFE_NO_PAD,
-                        bytes
-                    )
-                );
-            }
+            let mut email = arguments.get("email").cloned();
             let text = arguments.get("text").and_then(Value::as_str);
             let file_path = arguments.get("file_path").and_then(Value::as_str);
             let (body_base64, file_name) = match (text, file_path) {
@@ -287,7 +266,7 @@ async fn call_tool(client: &IpcClient, params: &Value) -> Result<String, String>
                         })?;
                     let outbound = OutboundMessage::file_with_root(
                         &channel,
-                        &conversation_id,
+                        "email:prepare",
                         path,
                         Some(&root),
                     )
@@ -301,6 +280,54 @@ async fn call_tool(client: &IpcClient, params: &Value) -> Result<String, String>
                 }
                 (None, None) => return Err("provide text or file_path".into()),
             };
+            if channel == "email" {
+                let mut request = email
+                    .clone()
+                    .ok_or("email send requires an email request object")?;
+                let is_draft = request.get("draft").and_then(Value::as_str).is_some();
+                if !is_draft {
+                    if let Some(reply_to) = &reply_to {
+                        let mut normalized = request.clone();
+                        if normalized.get("thread").is_none()
+                            && let Some(object) = normalized.as_object_mut()
+                        {
+                            object.insert("thread".into(), json!(reply_to));
+                        }
+                        request = normalized;
+                    }
+                    email = Some(request.clone());
+                    // Preparation retains the actual intent only in daemon
+                    // memory. IPC/task facts receive random opaque handles.
+                    match client
+                        .request(Command::PrepareEmail {
+                            email: email.clone().ok_or("email request missing")?,
+                            body_base64,
+                            file_name,
+                        })
+                        .await
+                        .map_err(|error| error.to_string())?
+                    {
+                        ResponseBody::EmailPrepared { prepared } => {
+                            return Ok(serde_json::to_string_pretty(&json!({
+                                "prepared": prepared,
+                                "next": "Review the intent, then call send_message with the same text/file and email {draft, confirm}."
+                            })).unwrap_or_else(|_| "{}".into()));
+                        }
+                        _ => return Err("email preparation failed".into()),
+                    }
+                }
+                let request = email.as_ref().unwrap();
+                let draft = request
+                    .get("draft")
+                    .and_then(Value::as_str)
+                    .ok_or("email draft is missing")?;
+                let confirm = request
+                    .get("confirm")
+                    .and_then(Value::as_str)
+                    .ok_or("email confirmation is missing")?;
+                conversation_id = draft.to_owned();
+                email = Some(json!({"draft": draft, "confirm": confirm}));
+            }
             client
                 .request(Command::SendMessage {
                     channel,
