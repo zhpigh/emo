@@ -22,7 +22,7 @@ fn fixture_before(fixture: &Value) -> String {
     }
 }
 
-fn server_entry(root: &Value, container: Option<&str>) -> &Value {
+fn server_entry<'a>(root: &'a Value, container: Option<&str>) -> &'a Value {
     match container {
         Some("amp.mcpServers") => &root["amp.mcpServers"]["emo"],
         Some("mcp.servers") => &root["mcp"]["servers"]["emo"],
@@ -243,16 +243,29 @@ fn batch_51_packaging_descriptors_match_registry_metadata_and_closed_contract() 
     ]
     .into_iter()
     .collect();
-    for id in ["cursor", "junie-cli", "factory-droid", "amp", "opencode"] {
-        let descriptor: Value = serde_json::from_str(&format!(
-            "{}",
-            include_str!(concat!(
-                "../../../packaging/harness-adapters/",
-                id,
-                "/plugin.json.in"
-            ))
-        ))
-        .unwrap();
+    for (id, descriptor_json) in [
+        (
+            "cursor",
+            include_str!("../../../packaging/harness-adapters/cursor/plugin.json.in"),
+        ),
+        (
+            "junie-cli",
+            include_str!("../../../packaging/harness-adapters/junie-cli/plugin.json.in"),
+        ),
+        (
+            "factory-droid",
+            include_str!("../../../packaging/harness-adapters/factory-droid/plugin.json.in"),
+        ),
+        (
+            "amp",
+            include_str!("../../../packaging/harness-adapters/amp/plugin.json.in"),
+        ),
+        (
+            "opencode",
+            include_str!("../../../packaging/harness-adapters/opencode/plugin.json.in"),
+        ),
+    ] {
+        let descriptor: Value = serde_json::from_str(descriptor_json).unwrap();
         let object = descriptor.as_object().unwrap();
         assert_eq!(
             object.keys().map(String::as_str).collect::<BTreeSet<_>>(),
