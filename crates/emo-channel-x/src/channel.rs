@@ -1129,11 +1129,13 @@ mod tests {
         let path = temp.path().join("x-poll-cursor.json");
         let mut overflow = page(Some("OVERFLOW"));
         overflow.data = vec![event("99", "one"), event("100", "two")];
+        let mut drained = page(None);
+        drained.data = vec![self_event("100")];
         let transport = PollingTransport::new(vec![
             Ok((page(Some("OLDER-1")), RateLimitSnapshot::default())),
             Ok((page(Some("OLDER-2")), RateLimitSnapshot::default())),
             Ok((page(Some("IGNORED")), RateLimitSnapshot::default())),
-            Ok((page(None), RateLimitSnapshot::default())),
+            Ok((drained, RateLimitSnapshot::default())),
             Ok((page(Some("HISTORY")), RateLimitSnapshot::default())),
             Ok((overflow, RateLimitSnapshot::default())),
             Ok((page(None), RateLimitSnapshot::default())),
@@ -1201,7 +1203,7 @@ mod tests {
 
         assert_eq!(
             transport.tokens(),
-            vec![None, Some("BACKLOG".into()), None, None, None,]
+            vec![None, Some("OLD-HISTORY".into()), None, None, None,]
         );
         let cursor = PollCursor::load(&path, "99").unwrap();
         assert_eq!(cursor.next_poll(), PollKind::Newest);
@@ -1240,7 +1242,12 @@ mod tests {
 
         assert_eq!(
             transport.tokens(),
-            vec![None, Some("BACKLOG".into()), None, Some("OVERFLOW".into()),]
+            vec![
+                None,
+                Some("OLD-HISTORY".into()),
+                None,
+                Some("OVERFLOW".into()),
+            ]
         );
         let cursor = PollCursor::load(&path, "99").unwrap();
         assert_eq!(cursor.next_poll(), PollKind::Newest);
