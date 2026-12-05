@@ -78,8 +78,10 @@ cargo build --workspace
 ```
 
 `just check` is the completion gate: formatting, clippy with `-D warnings`,
-workspace all-features tests, store architecture tests, and docs index/link
-tests. CI must run this gate rather than maintaining a weaker duplicate.
+workspace all-features tests, store/Webhook/Xiaohongshu architecture tests,
+docs index/link tests, development-speed collector tests, the static isolation
+`audit-guard`, and worker-recovery helper tests. CI must run this gate rather
+than maintaining a weaker duplicate.
 
 Verification evidence in the PR must include the exact command, result, and any
 intentional limitation. Tests must remain hermetic and must not require real

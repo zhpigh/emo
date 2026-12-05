@@ -103,6 +103,23 @@ argument_failure() {
     check_sanitized
 }
 
+missing_orca_failure() {
+    local no_orca_bin="$tmp/no-orca-bin"
+    local command_name actual=0
+    mkdir -p "$no_orca_bin"
+    for command_name in bash jq awk; do
+        ln -s "$(command -v "$command_name")" "$no_orca_bin/$command_name"
+    done
+    ln -s "$tmp/bin/df" "$no_orca_bin/df"
+
+    PATH="$no_orca_bin" /bin/bash "$helper" ctx_test >"$tmp/output" 2>"$tmp/error" || actual=$?
+    [[ "$actual" == 1 ]]
+    grep -Fxq 'disk available (CLI cwd): 1023000 KiB (capacity 1%, mount /work)' "$tmp/output"
+    grep -Fxq 'worker-recovery: required command not found: orca' "$tmp/error"
+    [[ ! -e "$ORCA_CALL_LOG" ]]
+    check_sanitized
+}
+
 command_failure() {
     : >"$ORCA_CALL_LOG"
     actual=0
@@ -125,6 +142,7 @@ argument_failure 2 ctx_test extra
 argument_failure 2 --dispatch ctx_test extra
 argument_failure 2 --help extra
 [[ ! -e "$ORCA_CALL_LOG" ]]
+missing_orca_failure
 
 ORCA_READ_EXIT=1 inspect '
     .result.worker.lastError = "token=TEST_LAST_ERROR: startup failed" |

@@ -114,6 +114,12 @@ is explicit opt-in.
 - Slack uses only official app/bot credentials and outbound Socket Mode. The
   signed AppsNet URL, tokens, frame payloads, and bodies are never logged or
   persisted. There is no personal-account access or history import.
+- Xiaohongshu uses only the official mini-program customer-service GET challenge
+  in the current slice. The Token is read from the daemon environment only for
+  verification and zeroized afterward. Encrypted POST callbacks, sending, and
+  attachments are not implemented; POST fails closed without a false `success`.
+  Production public ingress remains paused, and challenge success is not evidence
+  of production messaging connectivity.
 - The WeChat desktop connector reads accessibility text from an
   unlocked isolated session. Labels, drafts, message bodies, and contact names
   are never logged or persisted. Sending requires an explicit target allowlist

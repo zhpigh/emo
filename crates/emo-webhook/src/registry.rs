@@ -188,6 +188,103 @@ mod tests {
         assert!(unavailable.effective_capabilities.is_empty());
     }
 
+    #[test]
+    fn attachment_diagnostics_require_effective_parents() {
+        let mut registry = WebhookRegistry::from_profiles(vec![
+            attachment_profile("send-child-only", true, false),
+            attachment_profile("receive-child-only", false, true),
+        ])
+        .unwrap();
+        registry
+            .register_adapter(
+                "send-child-only",
+                Arc::new(CapabilityAdapter(vec![
+                    crate::model::WebhookCapability::AttachmentSend,
+                ])),
+            )
+            .unwrap();
+        registry
+            .register_adapter(
+                "receive-child-only",
+                Arc::new(CapabilityAdapter(vec![
+                    crate::model::WebhookCapability::AttachmentReceive,
+                ])),
+            )
+            .unwrap();
+
+        for connection_id in ["send-child-only", "receive-child-only"] {
+            let diagnostic = registry.diagnostic(connection_id).unwrap();
+            assert_eq!(diagnostic.status, crate::model::ConnectionStatus::Ready);
+            assert!(diagnostic.effective_capabilities.is_empty());
+        }
+    }
+
+    #[test]
+    fn attachment_diagnostics_include_effective_parent_and_child() {
+        let mut registry =
+            WebhookRegistry::from_profiles(vec![attachment_profile("attachments", true, true)])
+                .unwrap();
+        registry
+            .register_adapter(
+                "attachments",
+                Arc::new(CapabilityAdapter(vec![
+                    crate::model::WebhookCapability::InboundEvent,
+                    crate::model::WebhookCapability::SendInSession,
+                    crate::model::WebhookCapability::AttachmentReceive,
+                    crate::model::WebhookCapability::AttachmentSend,
+                ])),
+            )
+            .unwrap();
+
+        let diagnostic = registry.diagnostic("attachments").unwrap();
+        assert_eq!(diagnostic.status, crate::model::ConnectionStatus::Ready);
+        assert_eq!(
+            diagnostic.effective_capabilities,
+            vec![
+                crate::model::WebhookCapability::InboundEvent,
+                crate::model::WebhookCapability::SendInSession,
+                crate::model::WebhookCapability::AttachmentReceive,
+                crate::model::WebhookCapability::AttachmentSend,
+            ]
+        );
+    }
+
+    fn attachment_profile(connection_id: &str, send: bool, receive: bool) -> ConnectionProfile {
+        const SECRET_ENV: &str = "EMO_WEBHOOK_REGISTRY_ATTACHMENT_TEST_SIGNING_SECRET";
+        unsafe { std::env::set_var(SECRET_ENV, "synthetic") };
+        let mut profile = ConnectionProfile::new(connection_id, "douyin", "enterprise", "mini_app");
+        profile.enabled = true;
+        profile.ingress.configured = true;
+        profile.capabilities.verified = true;
+        profile.signing_secret_env = Some(SECRET_ENV.into());
+        if send {
+            profile.capabilities.send_in_session = true;
+            profile.capabilities.attachment_send = true;
+        }
+        if receive {
+            profile.capabilities.inbound_event = true;
+            profile.capabilities.attachment_receive = true;
+        }
+        profile
+    }
+
+    struct CapabilityAdapter(Vec<crate::model::WebhookCapability>);
+
+    #[async_trait::async_trait]
+    impl WebhookAdapter for CapabilityAdapter {
+        fn implemented_capabilities(&self) -> Vec<crate::model::WebhookCapability> {
+            self.0.clone()
+        }
+
+        async fn verify(
+            &self,
+            _request: &crate::model::RawWebhookRequest,
+            _profile: &ConnectionProfile,
+        ) -> Result<crate::model::VerifiedRequest, crate::model::WebhookReject> {
+            unreachable!()
+        }
+    }
+
     struct NoAdapter;
 
     #[async_trait::async_trait]

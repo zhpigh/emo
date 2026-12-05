@@ -36,9 +36,10 @@ Confirm, from the evidence rather than assumptions:
 it is not permission to invent progress or to retry blindly.
 
 The repository helper performs a read-only inspection and reports disk and
-retry-chain evidence. It probes the CLI filesystem before querying Orca, so disk
-evidence is still available when Orca is unavailable. It only suggests
-continuation or release when the snapshot supports it:
+retry-chain evidence. It probes the CLI filesystem before checking for the
+`orca` executable or requiring `jq`, so local disk evidence is still printed
+when the Orca CLI is unavailable; it then exits nonzero without querying Orca.
+It only suggests continuation or release when the snapshot supports it:
 
 ```sh
 scripts/dev/worker-recovery.sh --dispatch <dispatch-id>
@@ -62,7 +63,9 @@ conditions separately. A release suggestion is limited to a locally owned,
 settled failed start with confirmed exit and a reclaimable terminal. Remote or
 ambiguous release cases go back to the coordinator. No suggested command is
 executed. The contract tests verify that only the read-only `worker-show` and
-`worker-read` Orca commands are invoked:
+`worker-read` Orca commands are invoked, and include a hermetic `PATH` fixture
+with no `orca` executable that still requires local disk evidence and a safe
+nonzero exit:
 
 ```sh
 scripts/dev/test-worker-recovery.sh

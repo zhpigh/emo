@@ -192,6 +192,13 @@ Set these in the environment that starts `emo-daemon`, never in the repository:
 - Telegram (`telegram`): `EMO_TELEGRAM_BOT_TOKEN`; text targets use
   `chat:<numeric_chat_id>` or `chat:<numeric_chat_id>:topic:<topic_id>` for forum
   topics, and no webhook or public callback is required.
+- Xiaohongshu (`xiaohongshu`): `XIAOHONGSHU_WEBHOOK_TOKEN` holds the official
+  mini-program customer-service `Token` used only to verify the GET callback
+  challenge; `EMO_WEBHOOK_CONNECTIONS_JSON` describes the connection profiles
+  and `EMO_WEBHOOK_GATEWAY_TOKEN` authenticates the user-owned gateway to the
+  daemon's private socket. Encrypted POST callbacks, sending, and attachments
+  are not implemented. See
+  [emo-channel-xiaohongshu](subsystems/emo-channel-xiaohongshu.md).
 
 Platform-side app creation, event subscription, permissions, and bot
 invitations are manual administrator work and cannot be automated by emo:
@@ -204,6 +211,7 @@ invitations are manual administrator work and cannot be automated by emo:
 - [WeChat owner checklist](subsystems/emo-channel-wechat-desktop.md#owner-setup)
 - [Slack owner checklist](subsystems/emo-channel-slack.md#owner-supplied-requirements)
 - [Telegram owner checklist](subsystems/emo-channel-telegram.md#owner-supplied-requirements)
+- [Xiaohongshu owner checklist](subsystems/emo-channel-xiaohongshu.md#official-facts-and-missing-facts)
 
 After adding credentials, restart the daemon so it reads them:
 

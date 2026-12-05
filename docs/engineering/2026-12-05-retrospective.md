@@ -8,7 +8,16 @@
   Telegram, Slack, and loopback webhook work
 - Evidence: GitHub PR/review metadata, merged fix commits, local review
   artifacts, and the repository completion gate
-- Current `master` at snapshot: `424c36d`
+- Reproducible cohort range: `424c36ddbb27e87633ee2c661f297595de227173` (PR #5
+  merge, 2026-12-05 09:21:18 UTC) through
+  `2eaa8ededefc84427a082b909880389ea76ddcef` (PR #9 merge, 2026-12-05
+  12:25:59 UTC); PR #10 and #11 merge timestamps are included in the cycle-time
+  sample, while #7–#9 and #12 were still open at the snapshot
+- Snapshot provenance: the original exact `master` ref value and collection
+  time were not retained. The range is bounded by the reflog entry updated at
+  2026-12-05 12:08:04 UTC (`80cb1edf5017e165b8803229536a1a401c3461e4`, PR #11)
+  and the next update at 12:26:26 UTC (`2eaa8ededefc84427a082b909880389ea76ddcef`,
+  PR #9), rather than inferred from the PR timeline alone.
 
 ## Outcome
 
@@ -49,10 +58,10 @@ from cycle-time statistics.
 | Flaky rate | Not measurable | No retained CI run history for the cohort |
 | Human approval dependency | 5/5 merges performed by `zhpigh` | Human merge dependency is clear; whether a separate approval was required is not captured |
 | Guard coverage | Not yet numeric | Canary/no-persistence guards exist; benchmark guard is in open PR #7; no complete finding-class inventory existed |
-| Worker interruption / hostFault count | 1 | ENOSPC interrupted this meta-RSI worker on 2026-12-05; same Task was resumed |
-| Automatic recovery success rate | Not yet measurable | The same Task resumed, but there is not yet a completed attempt cohort with verified outcomes |
+| Worker interruption / hostFault count | 4 | Item 48 event `e444`: the Data-volume incident caused three worker `hostFault`s (PR #8, PR #9, and RSI) plus one onboarding worker failed start at `dispatch_input` |
+| Automatic recovery success rate | Not yet measurable | Work continued after disk recovery, but there is not yet a completed eligible escalation-triggered attempt cohort with verified outcomes |
 | Retry-chain breaker count | 0 observed for this event | No new Task/Run or breaker bypass was used |
-| Disk-caused failure count | 1 | ENOSPC evidence plus `df -h`; no unsafe cleanup was performed |
+| Disk-caused failure count | 4 | The same item 48 event `e444` cohort: three disk-caused worker host faults and one onboarding failed start |
 
 These numbers are a baseline, not a performance claim. The first target is to
 make the next cohort measurable with the same definitions.
@@ -93,16 +102,20 @@ make the next cohort measurable with the same definitions.
 
 ### Worker interruption: ENOSPC on 2026-12-05
 
-- **Failure kind:** disk-caused worker interruption (`ENOSPC` / no space left on
-  device) during the meta-RSI task.
-- **Evidence:** native escalation and Orca worker inspection; `df -h` reported
-  `/dev/disk3s1` with **94Gi available, 79% capacity**, mounted at
-  `/System/Volumes/Data` at the recovery check.
-- **Action:** resumed the original Task after inspecting worker state and disk
-  evidence. No source, credentials, chat records, active workspace, or non-emo
-  data was deleted. No cache cleanup was needed at the observed free space.
-- **Result:** work continued on the same item and branch. The interruption
-  exposed a missing process contract rather than a product-runtime defect.
+- **Failure kind:** disk-caused worker interruptions (`ENOSPC` / no space left on
+  device) across the Data-volume incident recorded in item 48 event `e444`.
+- **Failure-state evidence:** event `e444` records three worker `hostFault`s
+  (PR #8, PR #9, and RSI) and one onboarding worker failed start at
+  `dispatch_input`; Data free space was approximately **2.5 GiB**.
+- **Action:** with owner approval, cleaned only emo-generated idle Rust `target`
+  directories and temporary review build caches whose ownership and idle state
+  were confirmed. No source, credentials, chat records, active workspace, or
+  non-emo data was deleted; work then continued from the verified state.
+- **Post-cleanup evidence:** Data free space recovered to approximately
+  **94 GiB**; this is a post-cleanup observation, not the failure-state reading.
+- **Result:** the incident affected four Dispatches, not only the meta-RSI worker.
+  The interruption exposed a missing process contract rather than a
+  product-runtime defect.
 - **Durable response:** [worker-recovery.md](worker-recovery.md), a read-only
   helper, and hermetic helper tests make triage evidence and breaker limits
   explicit without polling or a fictitious worker-failure webhook.

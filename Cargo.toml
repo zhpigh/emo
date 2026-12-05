@@ -16,6 +16,7 @@ members = [
     "crates/emo-channel-wecom",
     "crates/emo-channel-slack",
     "crates/emo-channel-telegram",
+    "crates/emo-channel-xiaohongshu",
     "crates/emo-email-onboarding",
     "crates/emo-mcp",
     "crates/emo-harness",
@@ -44,6 +45,7 @@ emo-channel-wechat-desktop = { path = "crates/emo-channel-wechat-desktop" }
 emo-channel-wecom = { path = "crates/emo-channel-wecom" }
 emo-channel-slack = { path = "crates/emo-channel-slack" }
 emo-channel-telegram = { path = "crates/emo-channel-telegram" }
+emo-channel-xiaohongshu = { path = "crates/emo-channel-xiaohongshu" }
 emo-email-onboarding = { path = "crates/emo-email-onboarding" }
 emo-testkit = { path = "crates/emo-testkit" }
 emo-mcp = { path = "crates/emo-mcp" }
@@ -63,6 +65,7 @@ reqwest = { version = "0.13", default-features = false, features = ["json", "mul
 rusqlite = { version = "0.43", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha1 = "0.11"
 sha2 = "0.10"
 subtle = "2"
 tempfile = "3"

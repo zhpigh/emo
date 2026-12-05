@@ -7,7 +7,7 @@ install:
     ./target/release/emo setup
 
 # The single completion gate.
-check: fmt clippy test architecture docs audit-guard worker-recovery
+check: fmt clippy test architecture docs dev-speed-test audit-guard worker-recovery
 
 fmt:
     cargo fmt --all -- --check
@@ -21,9 +21,14 @@ test:
 architecture:
     cargo test -p emo-store --test architecture
     cargo test -p emo-webhook --test architecture
+    cargo test -p emo-channel-xiaohongshu --test architecture
 
 docs:
     cargo test -p emo-core --test docs_index
+
+# Offline regression tests for the read-only development-speed collector.
+dev-speed-test:
+    scripts/dev/test-dev-speed.sh
 
 # Offline, read-only isolation audit (prints metadata-only JSON).
 audit:

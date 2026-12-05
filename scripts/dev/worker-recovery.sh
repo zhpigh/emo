@@ -9,7 +9,7 @@ usage() {
         '' \
         'Read-only inspection of one Orca worker dispatch: print recovery evidence' \
         'and, when justified, a next command. Retry commands are never generated.' \
-        'Suggested commands are never executed. Requires orca and jq.' \
+        'Suggested commands are never executed. Uses df for disk evidence; Orca inspection requires orca and jq.' \
         '' \
         'Options:' \
         '  --dispatch <id>  Dispatch to inspect (for example, ctx_123)' \
@@ -54,17 +54,18 @@ case "${1:-}" in
 esac
 valid_id "$dispatch" || fail_usage 'dispatch id contains unsupported characters'
 
-for dependency in orca jq df; do
-    command -v "$dependency" >/dev/null 2>&1 || {
-        printf 'worker-recovery: required command not found: %s\n' "$dependency" >&2
-        exit 1
-    }
-done
+# Local disk evidence is independent of Orca and jq. Require only the disk
+# probe itself before collecting it, so a missing Orca executable does not hide
+# filesystem state during triage.
+command -v df >/dev/null 2>&1 || {
+    printf 'worker-recovery: required command not found: df\n' >&2
+    exit 1
+}
 
 # Collect local disk evidence first: a full filesystem can prevent Orca from
-# answering, and the probe is independent of worker-show. POSIX format drops
-# macOS inode columns; preserve the full mount path, including spaces. Negative
-# Available is valid when reserved blocks are exhausted.
+# answering. POSIX format drops macOS inode columns; preserve the full mount
+# path, including spaces. Negative Available is valid when reserved blocks are
+# exhausted.
 disk_available='unavailable'
 if disk_row=$(LC_ALL=C df -Pk . 2>/dev/null); then
     if disk_summary=$(printf '%s\n' "$disk_row" | awk '
@@ -80,6 +81,13 @@ if disk_row=$(LC_ALL=C df -Pk . 2>/dev/null); then
     fi
 fi
 printf 'disk available (CLI cwd): %s\n' "$disk_available"
+
+for dependency in orca jq; do
+    command -v "$dependency" >/dev/null 2>&1 || {
+        printf 'worker-recovery: required command not found: %s\n' "$dependency" >&2
+        exit 1
+    }
+done
 
 if ! show_json=$(orca orchestration worker-show --dispatch "$dispatch" --full --json 2>/dev/null); then
     printf 'worker-recovery: worker-show failed for %s\n' "$dispatch" >&2
