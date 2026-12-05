@@ -384,6 +384,7 @@ dependencies = [
  "base64 0.22.1",
  "clap",
  "emo-daemon",
+ "libc",
  "serde",
  "serde_json",
  "tempfile",

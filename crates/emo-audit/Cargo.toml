@@ -20,4 +20,5 @@ serde_json.workspace = true
 toml_edit.workspace = true
 
 [dev-dependencies]
+libc = "0.2"
 tempfile.workspace = true

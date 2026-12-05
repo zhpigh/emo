@@ -23,23 +23,26 @@ pub struct PermissionFindings {
     pub unsafe_trace_dirs: u64,
 }
 
-#[cfg(unix)]
 fn private_mode(path: &Path, is_directory: bool) -> bool {
     let Ok(metadata) = fs::symlink_metadata(path) else {
         return false;
     };
-    if metadata.file_type().is_symlink() {
+    let file_type = metadata.file_type();
+    if file_type.is_symlink()
+        || (is_directory && !file_type.is_dir())
+        || (!is_directory && !file_type.is_file())
+    {
         return false;
     }
-    if is_directory && !metadata.is_dir() {
-        return false;
-    }
-    metadata.permissions().mode() & 0o077 == 0
-}
 
-#[cfg(not(unix))]
-fn private_mode(_path: &Path, _is_directory: bool) -> bool {
-    true
+    #[cfg(unix)]
+    {
+        metadata.permissions().mode() & 0o077 == 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
 }
 
 fn scan_tree(root: &Path, budget: &mut usize) -> bool {
@@ -170,6 +173,10 @@ impl PermissionFindings {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    use std::os::unix::ffi::OsStrExt;
+    #[cfg(unix)]
+    use std::path::PathBuf;
 
     #[cfg(unix)]
     #[test]
@@ -189,5 +196,109 @@ mod tests {
         let missing = temp.path().join("absent-trace");
         let findings = inspect(Some(temp.path()), Some(&missing));
         assert_eq!(findings.unsafe_trace_dirs, 1);
+    }
+
+    #[cfg(unix)]
+    fn private_directory(root: &Path) -> PathBuf {
+        let directory = root.join("p");
+        fs::create_dir_all(&directory).unwrap();
+        fs::set_permissions(&directory, fs::Permissions::from_mode(0o700)).unwrap();
+        directory
+    }
+
+    #[cfg(unix)]
+    fn assert_private_scan_rejects(root: &Path, create_entry: impl FnOnce(&Path)) {
+        let directory = private_directory(root);
+        create_entry(&directory);
+        let mut budget = MAX_ENTRIES;
+        assert!(!scan_tree(&directory, &mut budget));
+    }
+
+    #[cfg(unix)]
+    fn create_fifo(path: &Path) {
+        let path = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn nested_fifo_is_rejected_in_default_and_explicit_directories() {
+        let default = tempfile::tempdir().unwrap();
+        let default_home = private_directory(default.path());
+        create_fifo(&default_home.join("nested-fifo"));
+        let findings = inspect(Some(&default_home), None);
+        assert_eq!(findings.unsafe_log_dirs, 1);
+
+        let explicit = tempfile::tempdir().unwrap();
+        let explicit_home = private_directory(&explicit.path().join("home"));
+        let explicit_trace = private_directory(&explicit.path().join("trace"));
+        create_fifo(&explicit_trace.join("nested-fifo"));
+        let findings = inspect(Some(&explicit_home), Some(&explicit_trace));
+        assert_eq!(findings.unsafe_log_dirs, 0);
+        assert_eq!(findings.unsafe_trace_dirs, 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn nested_socket_is_rejected_in_default_and_explicit_directories() {
+        let default = tempfile::tempdir().unwrap();
+        let default_home = private_directory(default.path());
+        let _socket =
+            std::os::unix::net::UnixListener::bind(default_home.join("nested-socket")).unwrap();
+        let findings = inspect(Some(&default_home), None);
+        assert_eq!(findings.unsafe_log_dirs, 1);
+
+        let explicit = tempfile::tempdir().unwrap();
+        let explicit_home = private_directory(&explicit.path().join("home"));
+        let explicit_trace = private_directory(&explicit.path().join("trace"));
+        let _socket =
+            std::os::unix::net::UnixListener::bind(explicit_trace.join("nested-socket")).unwrap();
+        let findings = inspect(Some(&explicit_home), Some(&explicit_trace));
+        assert_eq!(findings.unsafe_log_dirs, 0);
+        assert_eq!(findings.unsafe_trace_dirs, 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn nested_symlink_is_rejected_in_default_and_explicit_directories() {
+        let default = tempfile::tempdir().unwrap();
+        let default_home = private_directory(default.path());
+        let target = default.path().join("regular");
+        fs::File::create(&target).unwrap();
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).unwrap();
+        std::os::unix::fs::symlink(&target, default_home.join("nested-link")).unwrap();
+        let findings = inspect(Some(&default_home), None);
+        assert_eq!(findings.unsafe_log_dirs, 1);
+
+        let explicit = tempfile::tempdir().unwrap();
+        let explicit_home = private_directory(&explicit.path().join("home"));
+        let explicit_trace = private_directory(&explicit.path().join("trace"));
+        fs::File::create(&target).unwrap();
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).unwrap();
+        std::os::unix::fs::symlink(&target, explicit_trace.join("nested-link")).unwrap();
+        let findings = inspect(Some(&explicit_home), Some(&explicit_trace));
+        assert_eq!(findings.unsafe_log_dirs, 0);
+        assert_eq!(findings.unsafe_trace_dirs, 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn scan_tree_rejects_non_directory_special_entries() {
+        let temp = tempfile::tempdir().unwrap();
+        assert_private_scan_rejects(temp.path(), |directory| {
+            create_fifo(&directory.join("special-fifo"));
+        });
+
+        let socket = tempfile::tempdir().unwrap();
+        assert_private_scan_rejects(socket.path(), |directory| {
+            let _listener =
+                std::os::unix::net::UnixListener::bind(directory.join("special-socket")).unwrap();
+        });
+
+        let symlink = tempfile::tempdir().unwrap();
+        assert_private_scan_rejects(symlink.path(), |directory| {
+            std::os::unix::fs::symlink(directory.join("target"), directory.join("special-link"))
+                .unwrap();
+        });
     }
 }
