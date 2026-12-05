@@ -105,6 +105,54 @@ fn cli_output_files_and_report_are_canary_clean() {
 }
 
 #[test]
+fn cli_skeleton_send_rejection_precedes_benchmark_setup() {
+    for mode in ["online", "e2e"] {
+        let temp = tempfile::tempdir().unwrap();
+        let temporary_root = temp.path().join("temporary-root");
+        std::fs::create_dir(&temporary_root).unwrap();
+        let stdout = temp.path().join("stdout.txt");
+        let stderr = temp.path().join("stderr.txt");
+        let guard = temp.path().join("guard.json");
+        std::fs::write(&guard, b"{not-json").unwrap();
+        let stdout_file = File::create(&stdout).unwrap();
+        let stderr_file = File::create(&stderr).unwrap();
+        let output = Command::new(binary())
+            .args([
+                "--mode",
+                mode,
+                "--samples",
+                "1000",
+                "--scenario",
+                "five-tools",
+                "--guard",
+            ])
+            .arg(&guard)
+            .env("TMPDIR", &temporary_root)
+            .stdout(Stdio::from(stdout_file))
+            .stderr(Stdio::from(stderr_file))
+            .output()
+            .unwrap();
+
+        assert!(
+            !output.status.success(),
+            "{mode} skeleton mode unexpectedly accepted send_message"
+        );
+        let stderr_text = read(&stderr);
+        assert!(
+            stderr_text
+                .contains("send_message is unsupported in online/e2e fixture-only skeleton modes"),
+            "{mode} did not provide an actionable rejection: {stderr_text}"
+        );
+        assert!(!stderr_text.contains(BENCH_CANARY_TEXT), "{stderr_text}");
+        assert!(read(&stdout).is_empty(), "rejection wrote benchmark output");
+        assert!(
+            std::fs::read_dir(&temporary_root).unwrap().next().is_none(),
+            "{mode} skeleton rejection left a temporary benchmark home"
+        );
+    }
+}
+
+#[test]
 fn cli_rejects_missing_malformed_and_mismatched_baselines() {
     let temp = tempfile::tempdir().unwrap();
     let guard = temp.path().join("guard.json");
