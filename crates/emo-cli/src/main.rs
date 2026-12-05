@@ -53,6 +53,22 @@ enum Command {
     },
     /// Audit daemon state and the no-message-persistence invariant.
     Doctor,
+    /// Offline email onboarding helpers. These never start the daemon or use
+    /// the network; providers remain internal details of the single email channel.
+    Email {
+        #[command(subcommand)]
+        command: EmailCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum EmailCommand {
+    /// Discover a provider using only the local, reviewed registry.
+    Discover {
+        address: String,
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -312,6 +328,42 @@ async fn run() -> anyhow::Result<()> {
             doctor(&paths).await?;
             Ok(())
         }
+        Command::Email { command } => match command {
+            EmailCommand::Discover { address, json } => {
+                let result = emo_email_onboarding::discover_email(&address)
+                    .map_err(|error| anyhow::anyhow!("{error}"))?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&result)?);
+                } else {
+                    println!(
+                        "local-only discovery for {} (no network, no daemon)",
+                        result.address
+                    );
+                    if let Some(profile) = &result.profile {
+                        println!(
+                            "provider: {} ({:?}); source: {:?}",
+                            profile.display_name, result.provider, result.source
+                        );
+                        for (label, endpoint) in [
+                            ("IMAP", profile.incoming.as_ref()),
+                            ("SMTP", profile.outgoing.as_ref()),
+                        ] {
+                            if let Some(endpoint) = endpoint {
+                                println!(
+                                    "{label}: {}:{} {:?}",
+                                    endpoint.host, endpoint.port, endpoint.security
+                                );
+                            } else {
+                                println!("{label}: manual configuration required");
+                            }
+                        }
+                        println!("onboarding: {}", profile.onboarding);
+                        println!("remote autodiscover/SRV/ISPDB: not implemented in this slice");
+                    }
+                }
+                Ok(())
+            }
+        },
     }
 }
 

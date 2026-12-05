@@ -542,6 +542,7 @@ dependencies = [
  "emo-core",
  "emo-daemon",
  "emo-harness",
+ "emo-email-onboarding",
  "emo-store",
  "emo-testkit",
  "fs2",
@@ -597,6 +598,16 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "zeroize",
+]
+
+[[package]]
+name = "emo-email-onboarding"
+version = "0.1.0"
+dependencies = [
+ "emo-core",
+ "serde",
+ "serde_json",
+ "thiserror",
 ]
 
 [[package]]
