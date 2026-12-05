@@ -66,7 +66,7 @@ disabled unless the owner enables them (`EMO_EMAIL_ALLOW_ATTACHMENTS=1` /
 `EMO_EMAIL_ALLOW_BCC=1`). Allowed file bytes are encoded as MIME in memory and
 never extracted to disk. Task facts retain opaque handles and status metadata,
 never mail fields or approval handles. See
-[ADR 0007](adr/0007-unified-email-channel.md) and
+[ADR 0004](adr/0004-unified-email-channel.md) and
 [the email subsystem page](subsystems/emo-channel-email.md).
 
 These are read by `emo-daemon run` at startup; empty allowlists mean no

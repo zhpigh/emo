@@ -4,7 +4,7 @@ The unified **email** channel has exactly one user-visible channel id, `email`,
 and display name “邮件”. Gmail, Outlook, personal mail, enterprise mail, IMAP,
 SMTP, and provider APIs are internal account/transport details, never separate
 top-level channels. Strings such as `email:personal` are not channel instances.
-See [ADR 0007](../adr/0007-unified-email-channel.md).
+See [ADR 0004](../adr/0004-unified-email-channel.md).
 
 Email is a pure network channel. It never uses mouse, keyboard, focus, active
 windows, or any GUI-channel desktop-connector machinery.

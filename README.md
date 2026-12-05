@@ -231,5 +231,5 @@ MCP Harness 使用 `list_channels`、`list_conversations`、`read_messages`、`s
 架构决策见 [ADR 0001](docs/adr/0001-process-model.md)、
 [ADR 0002](docs/adr/0002-no-message-storage.md) 与
 [ADR 0003](docs/adr/0003-isolated-runtime-host.md)（隔离宿主）与
-[ADR 0007](docs/adr/0007-unified-email-channel.md)（统一邮件渠道）。全部子系统文档见
+[ADR 0004](docs/adr/0004-unified-email-channel.md)（统一邮件渠道）。全部子系统文档见
 [索引](docs/subsystems/README.md)，贡献规则见 [AGENTS.md](AGENTS.md)。

@@ -1,4 +1,4 @@
-# ADR 0007: Unified email channel with reviewed sends
+# ADR 0004: Unified email channel with reviewed sends
 
 - Status: Accepted
 - Date: 2026-12-05

@@ -12,7 +12,8 @@ and the [no-persistence decision](../adr/0002-no-message-storage.md).
 | [emo-channel-qq](emo-channel-qq.md) | Official QQ Bot gateway and OpenAPI v2 transport |
 | [emo-channel-wechat-desktop](emo-channel-wechat-desktop.md) | Opt-in WeChat channel `wechat` / `微信` desktop AX connector |
 | [emo-channel-wecom](emo-channel-wecom.md) | Official WeCom Intelligent Bot channel `wecom` / `企业微信` |
-| [emo-channel-email](emo-channel-email.md) | Unified email channel over injected IMAP/SMTP transports || [emo-cli](emo-cli.md) | `setup`, `send`, `recv`, `doctor` fallback |
+| [emo-channel-email](emo-channel-email.md) | Unified email channel over rustls IMAP/SMTP transports |
+| [emo-cli](emo-cli.md) | `setup`, `send`, `recv`, `doctor` fallback |
 | [emo-mcp](emo-mcp.md) | Stateless stdio MCP proxy |
 | [emo-store](emo-store.md) | Task facts only; no message body |
 | [emo-testkit](emo-testkit.md) | Fake channel, canary, injection fixtures |
@@ -27,4 +28,6 @@ Cross-cutting material:
 - [WeChat owner checklist](emo-channel-wechat-desktop.md#owner-setup)
 - [WeCom owner checklist](emo-channel-wecom.md#owner-supplied-requirements)
 - [Isolated runtime host ADR](../adr/0003-isolated-runtime-host.md)
-- [Unified email channel](emo-channel-email.md)- [Lessons](../../LESSONS.md)
+- [Unified email channel](emo-channel-email.md)
+- [Unified email channel ADR](../adr/0004-unified-email-channel.md)
+- [Lessons](../../LESSONS.md)
