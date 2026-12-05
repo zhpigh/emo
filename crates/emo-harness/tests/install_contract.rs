@@ -180,7 +180,8 @@ fn ambiguous_or_jsonc_only_installation_evidence_is_not_detected() {
             "custom/opencode.json",
         ),
     ] {
-        ctx.overrides.insert(var, root.path().join("custom"));
+        ctx.overrides
+            .insert(var, root.path().join("custom").join(id));
         let adapter = ADAPTERS.iter().find(|a| a.id == id).unwrap();
         assert_eq!(adapter.config_path(&ctx), root.path().join(expected));
         assert_eq!(adapter.detect(&ctx), ["official location override set"]);
@@ -217,6 +218,7 @@ fn jsonc_ambiguity_is_checked_against_the_effective_config_path() {
         assert!(!adapter.has_ambiguous_jsonc(&ctx));
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path.with_extension("jsonc"), b"{}").unwrap();
+        assert!(adapter.detect(&ctx).is_empty(), "{id}");
         assert!(!adapter.has_ambiguous_jsonc(&ctx), "{id}");
         fs::write(&path, b"{}").unwrap();
         assert!(adapter.has_ambiguous_jsonc(&ctx), "{id}");
