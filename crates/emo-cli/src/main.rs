@@ -1,13 +1,12 @@
-mod setup;
-
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use clap::{Args, Parser, Subcommand};
+use emo_cli::setup;
 use emo_core::{MessageView, OutboundMessage};
-use emo_daemon::{Command as DaemonCommand, EmoPaths, ResponseBody, ensure_running};
+use emo_daemon::{Command as DaemonCommand, EmoPaths, IpcClient, ResponseBody, ensure_running};
 use emo_store::FactStore;
 
 #[derive(Debug, Parser)]
@@ -71,7 +70,7 @@ async fn main() -> ExitCode {
     match run().await {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("emo: {error}");
+            eprintln!("emo: {error:#}");
             ExitCode::FAILURE
         }
     }
@@ -87,31 +86,45 @@ async fn run() -> anyhow::Result<()> {
         Command::Setup { dry_run } => {
             let home = dirs::home_dir()
                 .ok_or_else(|| anyhow::anyhow!("could not determine the user home directory"))?;
-            let report = setup::setup(&home, &paths.root, &setup::mcp_command(), dry_run)?;
+            let path_entries = setup::path_entries_from_env();
+            let mcp_command = setup::resolve_mcp_command(&path_entries).unwrap_or_else(|| {
+                PathBuf::from(format!("emo-mcp{}", std::env::consts::EXE_SUFFIX))
+            });
+            let options = setup::SetupOptions::from_env(
+                home,
+                paths.root.clone(),
+                mcp_command,
+                setup::resolve_daemon_command(&path_entries),
+                path_entries,
+                dry_run,
+            );
+            let mut report = setup::plan(&options)?;
             if dry_run {
-                println!("dry run: no files written");
+                println!("dry run: no files written; EMO_HOME and the daemon were not probed");
+                setup::print_report(&report);
+                return Ok(());
             }
-            for harness in report.configured {
-                println!("configured {harness}");
-            }
-            if report.unknown_harness {
-                println!("unknown Harness: no Claude Code or Codex installation detected");
-                println!(
-                    "fallback: emo send --channel <feishu|dingtalk|qq> --to <conversation-id> --text <text>"
-                );
-                println!("fallback: emo recv --conversation <conversation-id>");
-            }
-            for guide in report.guide_paths {
-                println!("guide {}", guide.display());
-            }
-            if !dry_run {
-                match ensure_running(&paths).await {
-                    Ok(_) => println!("daemon ready"),
-                    Err(_) => println!(
-                        "warning: daemon could not start; build the workspace and ensure emo-daemon is on PATH"
-                    ),
-                }
-            }
+
+            // The daemon owns the exclusive home lock and initializes the
+            // task-fact store before Harness config may be written.
+            let client = ensure_running(&paths).await.map_err(|error| {
+                anyhow::anyhow!(
+                    "daemon startup failed: {error:#}. Build the workspace and ensure \
+                     emo-daemon is on PATH or set EMO_DAEMON_BIN. No Harness config was written."
+                )
+            })?;
+            setup::verify_mcp_surface(&options.mcp_command, &options.emo_home)
+                .await
+                .map_err(|error| {
+                    anyhow::anyhow!(
+                        "MCP verification failed: {error:#}. The emo-mcp binary did not answer \
+                         initialize. No Harness config was written."
+                    )
+                })?;
+            setup::apply(&mut report)?;
+            setup::print_report(&report);
+            println!("daemon ready at {}", paths.socket().display());
+            print_channel_summary(&client).await?;
             Ok(())
         }
         Command::Send(args) => {
@@ -297,6 +310,24 @@ async fn doctor(paths: &EmoPaths) -> anyhow::Result<()> {
         }
     }
     println!("promise: emo 客户端不持久化消息（平台自身行为不属于此承诺）");
+    Ok(())
+}
+
+async fn print_channel_summary(client: &IpcClient) -> anyhow::Result<()> {
+    let ResponseBody::Channels { channels } = client.request(DaemonCommand::ListChannels).await?
+    else {
+        return Ok(());
+    };
+    if channels.is_empty() {
+        println!("channels: none configured");
+        println!(
+            "manual: set EMO_FEISHU_*, EMO_DINGTALK_*, or EMO_QQ_* in the environment that \
+             starts emo-daemon, then run `emo-daemon stop` and `emo setup` again"
+        );
+    } else {
+        let ids: Vec<&str> = channels.iter().map(|channel| channel.id.as_str()).collect();
+        println!("channels: {}", ids.join(", "));
+    }
     Ok(())
 }
 
