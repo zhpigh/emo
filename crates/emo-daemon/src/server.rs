@@ -39,22 +39,25 @@ enum SubscriberEvent {
     Message(MessageView),
 }
 
-/// Out-of-band overflow signal. It cannot be dropped by the full event queue
-/// and carries the cursor of the last message successfully enqueued.
-#[derive(Clone, Default)]
+#[derive(Clone)]
+struct OverflowState {
+    cursor: Option<String>,
+}
+
+/// Out-of-band overflow state. It cannot be dropped by the full event queue,
+/// and watch retains the latest cursor until the subscriber observes it.
 struct OverflowSignal {
-    notify: Arc<tokio::sync::Notify>,
-    cursor: Arc<Mutex<Option<String>>>,
+    sender: watch::Sender<Option<OverflowState>>,
 }
 
 impl OverflowSignal {
-    fn signal(&self, cursor: Option<String>) {
-        *self.cursor.lock().unwrap() = cursor;
-        self.notify.notify_one();
+    fn channel() -> (Self, watch::Receiver<Option<OverflowState>>) {
+        let (sender, receiver) = watch::channel(None);
+        (Self { sender }, receiver)
     }
 
-    fn cursor(&self) -> Option<String> {
-        self.cursor.lock().unwrap().clone()
+    fn signal(&self, cursor: Option<String>) {
+        self.sender.send_replace(Some(OverflowState { cursor }));
     }
 }
 
@@ -274,7 +277,12 @@ impl Drop for DaemonHandle {
 
 struct DispatchOutcome {
     response: Option<Response>,
-    subscription: Option<(u64, u64, mpsc::Receiver<SubscriberEvent>, OverflowSignal)>,
+    subscription: Option<(
+        u64,
+        u64,
+        mpsc::Receiver<SubscriberEvent>,
+        watch::Receiver<Option<OverflowState>>,
+    )>,
     task: Option<Pin<Box<dyn Future<Output = ()> + Send>>>,
 }
 
@@ -595,15 +603,23 @@ async fn serve_connection(
                     {
                         return;
                     }
-                    if let Some((id, _subscription_id, mut receiver, overflow)) = subscription {
+                    if let Some((id, _subscription_id, mut receiver, mut overflow)) = subscription {
                         let tx = request_out.clone();
                         loop {
                             tokio::select! {
                                 biased;
                                 // Overflow closes the subscription queue. Poll it first so
                                 // a ready recv() returning None cannot win the select and
-                                // discard the pending out-of-band notification.
-                                _ = overflow.notify.notified() => {
+                                // discard the pending out-of-band notification. The watch
+                                // value persists until this loop observes it.
+                                changed = overflow.changed() => {
+                                    if changed.is_err() {
+                                        break;
+                                    }
+                                    let Some(state) = overflow.borrow_and_update().clone() else {
+                                        continue;
+                                    };
+                                    let cursor = state.cursor;
                                     // Drain every event that was successfully enqueued before
                                     // overflow. The advertised cursor must not skip events the
                                     // client has not yet received.
@@ -619,7 +635,6 @@ async fn serve_connection(
                                             break;
                                         }
                                     }
-                                    let cursor = overflow.cursor();
                                     let _ = tx.send(Response::new(
                                         id,
                                         ResponseBody::SubscriptionOverflow { cursor },
@@ -882,13 +897,13 @@ async fn dispatch(
             after,
         } => {
             let (sender, receiver) = mpsc::channel(SUBSCRIPTION_CAPACITY);
-            let overflow = OverflowSignal::default();
+            let (overflow, overflow_receiver) = OverflowSignal::channel();
             let Some(subscription_id) = shared.register_subscriber(Subscriber {
                 id: 0,
                 conversation_id,
                 last_cursor: after,
                 sender,
-                overflow: overflow.clone(),
+                overflow,
             }) else {
                 return DispatchOutcome {
                     response: Some(Response::error(
@@ -902,7 +917,7 @@ async fn dispatch(
             };
             return DispatchOutcome {
                 response: Some(Response::new(request.id, ResponseBody::Subscribed)),
-                subscription: Some((request.id, subscription_id, receiver, overflow)),
+                subscription: Some((request.id, subscription_id, receiver, overflow_receiver)),
                 task: None,
             };
         }
