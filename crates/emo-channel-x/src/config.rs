@@ -345,7 +345,7 @@ mod tests {
 
     #[test]
     fn api_base_must_be_https_and_credential_free() {
-        let mut config = XConfig::new("token");
+        let config = XConfig::new("token");
         assert!(config.validate().is_ok());
 
         let config = XConfig::new("token").with_api_base("http://api.x.com");

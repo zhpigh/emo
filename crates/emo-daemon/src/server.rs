@@ -913,7 +913,7 @@ async fn send_message_confirmed(
     shared
         .store
         .lock()
-        .unwrap()
+        .await
         .record_outbound(&sent, TaskStatus::Sent)
         .map_err(|_| EmoError::Channel("task fact storage failed".into()))?;
     tracing::info!(

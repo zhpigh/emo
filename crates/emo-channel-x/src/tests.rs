@@ -8,9 +8,9 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
-use emo_core::{EmoError, SecretBytes};
+use emo_core::{ChannelSender, EmoError, SecretBytes, SendApprovalChannel};
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 
 use crate::channel::XChannel;
@@ -81,16 +81,22 @@ async fn serve(
     script: Arc<Mutex<VecDeque<Scripted>>>,
 ) -> std::io::Result<()> {
     let (reader, mut writer) = stream.into_split();
-    let mut lines = BufReader::new(reader).lines();
-    let Some(request_line) = lines.next_line().await? else {
+    let mut reader = BufReader::new(reader);
+    let mut request_line = String::new();
+    if reader.read_line(&mut request_line).await? == 0 {
         return Ok(());
-    };
+    }
     let mut parts = request_line.split_whitespace();
     let method = parts.next().unwrap_or_default().to_owned();
     let target = parts.next().unwrap_or_default().to_owned();
 
     let mut headers = Vec::new();
-    while let Some(line) = lines.next_line().await? {
+    loop {
+        let mut line = String::new();
+        if reader.read_line(&mut line).await? == 0 {
+            break;
+        }
+        let line = line.trim_end_matches(['\r', '\n']);
         if line.is_empty() {
             break;
         }
@@ -106,7 +112,7 @@ async fn serve(
         .unwrap_or(0);
     let mut raw_body = vec![0_u8; content_length];
     if content_length > 0 {
-        tokio::io::AsyncReadExt::read_exact(&mut reader, &mut raw_body).await?;
+        reader.read_exact(&mut raw_body).await?;
     }
     let body = if raw_body.is_empty() {
         None
