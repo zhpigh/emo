@@ -2,8 +2,10 @@
 
 WeCom adapter using only the official **企业微信智能机器人 (WeCom Intelligent
 Bot)** long connection. This is an enterprise WeCom bot, **not** consumer or
-personal WeChat. No personal-account protocol, Official Account callback, public
-URL, webhook, relay, or inbound listener is implemented.
+personal WeChat. A separate personal WeChat desktop connector (macOS
+Accessibility with user consent) is planned but not implemented here. No
+personal-account protocol, Official Account callback, public URL, webhook,
+relay, or inbound listener is implemented.
 
 ## Connection model
 

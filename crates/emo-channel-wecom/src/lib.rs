@@ -3,7 +3,7 @@
 //!
 //! The daemon opens a single outbound WSS connection to
 //! `wss://openws.work.weixin.qq.com` after it owns the exclusive per-home lock.
-//! There is no callback URL, public address, relay, or personal-WeChat
+//! There is no callback URL, public address, relay, or WeChat personal-account
 //! protocol. Messages, events, and replies share that one socket.
 //!
 //! [`from_env`] performs no network I/O. Plaintext content is held only in
