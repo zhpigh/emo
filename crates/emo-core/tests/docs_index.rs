@@ -37,6 +37,7 @@ fn subsystem_index_covers_every_page_and_crate() {
         "emo-channel-qq",
         "emo-channel-wechat-desktop",
         "emo-channel-wecom",
+        "emo-channel-telegram",
         "emo-cli",
         "emo-mcp",
         "emo-store",
