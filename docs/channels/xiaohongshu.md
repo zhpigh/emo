@@ -54,7 +54,7 @@
 | --- | --- |
 | 一个常驻 daemon 独占连接 | `xiaohongshu` 单渠道；小程序客服、三方客服、聚光线索是 connection profile 下的不同 capability，不是三个渠道 |
 | 客户端无状态、本地 IPC | CLI/MCP 只发命令，不持有平台凭证 |
-| 禁云中继 | 生产公网 Webhook 当前 **blocked**；只允许同机/隔离私网合成 fixture，不使用 VPS 反代或第三方隧道（见[暂停边界](local-webhook-gateway.md)） |
+| 禁云中继 | 生产公网 Webhook 当前 **blocked**；只允许同机合成 fixture，不使用 VPS 反代或第三方隧道（见[暂停边界](local-webhook-gateway.md)） |
 | 正文不落盘 | 密文/解密 body/媒体只在内存；持久化仅限 emo-store 当前任务事实字段，不新增 opaque 引用、收件人记录或发送台账 |
 | 出站确认 | 每次发送须主人显式确认或命中预授权窄范围策略；自动回复默认关闭，策略可撤销、可审计 |
 | 附件默认关闭 | `attachment_receive = false`、`attachment_send = false`；单独能力、平台权限和主人确认后才可启用 |
@@ -63,7 +63,7 @@
 
 ## 5. 最小验收标准
 
-1. 用同机/隔离私网合成 fixture 验证 GET `echostr` 握手在 SHA-1 校验通过后原样回显；错误 `signature`/过期 timestamp 被拒绝。报告不得把 fixture 通过写成生产 Webhook 已接通。
+1. 用同机合成 fixture 验证 GET `echostr` 握手在 SHA-1 校验通过后原样回显；错误 `signature`/过期 timestamp 被拒绝。报告不得把 fixture 通过写成生产 Webhook 已接通。
 2. 收到合成加密 `text` 客服 POST，能在内存解密并标准化事件类型；快速回 `success`；正文和 `MsgId`/`FromOpenId` 不新增到存储白名单之外。
 3. 无本次主人确认且无有效窄范围策略时发送被拒；确认或策略有效时才在官方 48h 窗口内调用发送接口。重复 `MsgId` 不重复处理。
 4. 自动回复策略默认关闭；未配置、过期、撤销、越界、权限变化或关闭开关后立即停止，入站正文不能扩大策略范围。
@@ -92,7 +92,7 @@
 | 无法确认主体/商家资质 | 后台资质/专业号/商家认证状态与客服入口是否可用的截图或文字确认 |
 | “最彻底”三方客服 | 主人登录商业开放平台，提供三方客服授权入口、scope、可授权账号范围、会话窗口与生产发送接口官方文档 |
 | 聚光扩展（可选） | 聚光**主账户**登录权限；「工具 → 私信 API 对接」入口、Token、签名与测试消息规格；只作线索通知 |
-| 公网入站 | **blocked**：主人须先作出新的 ingress 授权与架构决策；当前仅允许同机/隔离私网合成 fixture，不提供 VPS 反代或第三方隧道（见[暂停边界](local-webhook-gateway.md)） |
+| 公网入站 | **blocked**：主人须先作出新的 ingress 授权与架构决策；当前仅允许同机合成 fixture，不提供 VPS 反代或第三方隧道（见[暂停边界](local-webhook-gateway.md)） |
 | 发送确认 | 主人批准逐次确认流程，或提供默认关闭的窄范围自动回复策略模板、撤销责任与运行期审计要求 |
 | 附件 | 默认保持关闭；如确需启用，主人另行批准附件能力、平台权限和确认流程 |
-| 实施前置 | 主人批准 `AGENTS.md` webhook 例外与新的 ingress 架构；PR #12 合并后按公开契约绑定本地 ingress（本切片不依赖其接口） |
+| 实施前置 | 私有 Unix-socket webhook 基础已合并；生产公网 ingress 决策、真实 provider、三方客服/生产发送权限与平台适配器仍未验证 |
