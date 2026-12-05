@@ -22,12 +22,12 @@ fn recipe_args(recipe: &str) -> Vec<String> {
         "just --dry-run {recipe} failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let stdout = String::from_utf8(output.stdout).unwrap();
-    let command = stdout
+    let dry_run = String::from_utf8([output.stdout, output.stderr].concat()).unwrap();
+    let command = dry_run
         .lines()
         .map(str::trim)
         .find_map(|line| line.strip_prefix("cargo run -p emo-bench -- "))
-        .unwrap_or_else(|| panic!("could not find emo-bench command for {recipe}: {stdout}"));
+        .unwrap_or_else(|| panic!("could not find emo-bench command for {recipe}: {dry_run}"));
     assert!(
         !command.contains("--guard"),
         "{recipe} must not request the full five-tools guard for a status scenario"
