@@ -100,7 +100,7 @@ trait CacheValue {
     fn heap_bytes(&self) -> usize;
 }
 
-fn string_heap_bytes(value: &str) -> usize {
+fn string_heap_bytes(value: &String) -> usize {
     value.capacity()
 }
 
@@ -108,7 +108,7 @@ fn option_string_heap_bytes(value: Option<&String>) -> usize {
     value.map(|value| string_heap_bytes(value)).unwrap_or(0)
 }
 
-fn string_vec_heap_bytes(values: &[String]) -> usize {
+fn string_vec_heap_bytes(values: &Vec<String>) -> usize {
     values.capacity() * std::mem::size_of::<String>()
         + values
             .iter()
@@ -239,10 +239,10 @@ impl<V: CacheValue> ByteBoundedCache<V> {
     }
 
     fn refresh(&mut self, key: &str) {
-        let Some(entry) = self.entries.get(key) else {
+        let Some((stored_key, entry)) = self.entries.get_key_value(key) else {
             return;
         };
-        let bytes = Self::entry_bytes(key, &entry.value);
+        let bytes = Self::entry_bytes(stored_key, &entry.value);
         if bytes > self.max_bytes {
             self.remove(key);
             return;
@@ -276,7 +276,7 @@ impl<V: CacheValue> ByteBoundedCache<V> {
         }
     }
 
-    fn entry_bytes(key: &str, value: &V) -> usize {
+    fn entry_bytes(key: &String, value: &V) -> usize {
         key.capacity()
             .saturating_mul(2)
             // One inline String in each live container, plus slack for the
