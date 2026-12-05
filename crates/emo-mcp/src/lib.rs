@@ -141,12 +141,12 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "send_message",
-            "description": "Send a text message or a local file through a connected channel, including the unified email channel. Use wechat for WeChat and wecom for Enterprise WeChat; they are separate channels.",
+            "description": "Send a text message or a local file through a connected channel, including the unified email channel. Use wechat for WeChat, wecom for Enterprise WeChat, and slack for Slack; these are separate channels.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "channel": { "type": "string", "description": "Channel id, for example feishu, dingtalk, qq, wechat (WeChat), wecom (Enterprise WeChat), or email." },
-                    "conversation_id": { "type": "string", "description": "Feishu chat id; DingTalk, QQ, or WeCom user:<id> / group:<id>; opaque email:draft:<random> handle returned by email preparation." },
+                    "channel": { "type": "string", "description": "Channel id, for example feishu, dingtalk, qq, slack, wechat (WeChat), wecom (Enterprise WeChat), email, or telegram (Telegram Bot API)." },
+                    "conversation_id": { "type": "string", "description": "Feishu chat id; DingTalk, QQ, or WeCom user:<id> / group:<id>; Slack channel:<channel_id> / dm:<app_dm_id>; Telegram chat:<numeric_chat_id> or chat:<numeric_chat_id>:topic:<topic_id>; opaque email:draft:<random> handle returned by email preparation." },
                     "text": { "type": "string" },
                     "file_path": { "type": "string", "description": "Path inside EMO_SEND_ROOT; arbitrary local paths are rejected" },
                     "reply_to": { "type": "string" },
@@ -454,7 +454,14 @@ mod tests {
         let description = send["description"].as_str().unwrap();
         assert!(description.contains("wechat"));
         assert!(description.contains("wecom"));
+        assert!(description.contains("slack"));
         assert!(description.contains("separate channels"));
+        assert!(
+            send["inputSchema"]["properties"]["conversation_id"]["description"]
+                .as_str()
+                .unwrap()
+                .contains("channel:<channel_id>")
+        );
     }
 
     #[test]
