@@ -37,7 +37,7 @@ async fn main() -> io::Result<()> {
     let mut shutting_down = false;
 
     while let Some(mut frame) = read_protocol_frame(&mut stdin).await? {
-        let mut request: ProtocolRequest = match serde_json::from_slice(&frame) {
+        let mut request: ProtocolRequest = match serde_json::from_slice::<ProtocolRequest>(&frame) {
             Ok(request) if request.protocol_version == 1 => request,
             _ => {
                 frame.zeroize();
