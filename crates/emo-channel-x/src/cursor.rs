@@ -427,6 +427,7 @@ mod tests {
         // old history is no longer deduplicated in memory; only the durable
         // boundary still prevents another crawl from re-emitting it.
         let mut seen = crate::channel::SeenIds::new();
+        assert!(!seen.insert("100"));
         for id in 201..=(200 + crate::channel::SEEN_CAPACITY) {
             let id = id.to_string();
             assert!(!seen.insert(&id));
@@ -434,6 +435,10 @@ mod tests {
                 .after_newest(Some("NEWEST".into()), false, Some(&id))
                 .unwrap();
         }
+        // The boundary id was present before the window filled and has now
+        // been evicted, so only the durable cursor can suppress its replay.
+        assert!(!seen.insert("100"));
+        drop(seen);
         assert_eq!(restarted.next_poll(), PollKind::Newest);
         for _ in 0..4 {
             restarted

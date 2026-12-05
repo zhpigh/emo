@@ -905,6 +905,12 @@ mod tests {
         }
     }
 
+    fn self_event(id: &str) -> DmEvent {
+        let mut event = event(id, "self");
+        event.sender_id = Some("99".into());
+        event
+    }
+
     fn channel(transport: Arc<dyn XTransport>) -> Arc<XChannel> {
         let config = XConfig::new("token").with_user_id("99");
         XChannel::new(config, transport).unwrap()
@@ -1171,7 +1177,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("x-poll-cursor.json");
         let mut newest = page(Some("OLD-HISTORY"));
-        newest.data = vec![event("101", "newer"), event("100", "boundary")];
+        newest.data = vec![self_event("101"), self_event("100")];
         let transport = PollingTransport::new(vec![
             Ok((newest.clone(), RateLimitSnapshot::default())),
             Ok((page(None), RateLimitSnapshot::default())),
@@ -1207,11 +1213,11 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("x-poll-cursor.json");
         let mut seen_newest = page(Some("OLD-HISTORY"));
-        seen_newest.data = vec![event("101", "newer"), event("100", "boundary")];
+        seen_newest.data = vec![self_event("101"), self_event("100")];
         let mut overflow = page(Some("OVERFLOW"));
-        overflow.data = vec![event("100", "boundary"), event("99", "overflow")];
+        overflow.data = vec![self_event("100"), self_event("99")];
         let mut drained = page(None);
-        drained.data = vec![event("100", "boundary")];
+        drained.data = vec![self_event("100")];
         let transport = PollingTransport::new(vec![
             Ok((seen_newest.clone(), RateLimitSnapshot::default())),
             Ok((drained, RateLimitSnapshot::default())),
