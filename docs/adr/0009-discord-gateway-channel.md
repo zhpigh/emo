@@ -1,4 +1,4 @@
-# ADR 0007: Official Discord Bot Gateway and REST channel
+# ADR 0009: Official Discord Bot Gateway and REST channel
 
 - Status: accepted
 - Date: 2026-12-05
@@ -20,11 +20,16 @@ a Gateway WebSocket and authenticated REST requests.
 2. Read `EMO_DISCORD_BOT_TOKEN` and optional `EMO_DISCORD_MESSAGE_CONTENT` only.
    Missing token disables the channel; malformed values fail startup. There is
    no endpoint override, so configuration cannot redirect credentials.
-3. Connect only to `wss://gateway.discord.gg` and send through
-   `https://discord.com/api/v10`. Use `HELLO`, `IDENTIFY`, heartbeat `op 1`,
-   heartbeat ACK `op 11`, dispatch sequence tracking, `RESUME`, and `op 7`
-   reconnect. Use shard `[0, 1]`, `GUILDS`, `GUILD_MESSAGES`, `DIRECT_MESSAGES`,
-   and, by default, the privileged `MESSAGE_CONTENT` intent.
+3. Start at `wss://gateway.discord.gg` and send through
+   `https://discord.com/api/v10`. Validate READY's `resume_gateway_url` against
+   official Discord Gateway hosts, retain it for RESUME with `v=10` and
+   `encoding=json`, and never accept userinfo, custom paths, or config overrides.
+   Use `HELLO`, `IDENTIFY`, heartbeat `op 1`, heartbeat ACK `op 11`, dispatch
+   sequence tracking, `RESUME`, and `op 7` reconnect. Use shard `[0, 1]`, `GUILDS`,
+   `GUILD_MESSAGES`, `DIRECT_MESSAGES`, and, by default, the privileged
+   `MESSAGE_CONTENT` intent. Commit a dispatch sequence only after queue insertion;
+   transport/handshake failures retain resume state unless Discord explicitly
+   requires a new session.
 4. Start networking only in `Channel::connect`, after the daemon acquires its
    exclusive per-home lock. A losing daemon must never open a Discord socket.
 5. Normalize only ordinary user-authored `MESSAGE_CREATE` text in guilds and
@@ -35,7 +40,8 @@ a Gateway WebSocket and authenticated REST requests.
    channels and DMs. Reject raw ids and cross-conversation replies. Send plain
    text with `POST /channels/{channel_id}/messages`, including
    `message_reference` only for an authorized reply and disabling automatic
-   mentions. Enforce Discord's 2,000-byte text limit.
+   mentions. Enforce Discord's 2,000-Unicode-character text limit, not a UTF-8
+   byte limit.
 7. Never persist or log bodies, complete event payloads, tokens, or URLs from
    errors. Sanitize HTTP failures to status and numeric Discord error codes.
    Discord permission failures remain permission failures; do not bypass them.

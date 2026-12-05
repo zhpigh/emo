@@ -7,7 +7,7 @@ use async_trait::async_trait;
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use emo_channel_discord::{
     DiscordChannel, DiscordConfig, DiscordGatewayConnector, DiscordGatewaySession,
-    DiscordTransport, ResumeState,
+    DiscordTransport, GatewayConnectError, ResumeState,
 };
 use emo_core::{EmoResult, hash_bytes};
 use emo_daemon::{Command, EmoPaths, IpcClient, ResponseBody, ServerConfig, start};
@@ -57,8 +57,10 @@ impl DiscordGatewayConnector for NoopConnector {
     async fn connect(
         &self,
         _resume: Option<&ResumeState>,
-    ) -> EmoResult<Box<dyn DiscordGatewaySession>> {
-        Err(emo_core::EmoError::Channel("no network in tests".into()))
+    ) -> Result<Box<dyn DiscordGatewaySession>, GatewayConnectError> {
+        Err(GatewayConnectError::Recoverable(
+            emo_core::EmoError::Channel("no network in tests".into()),
+        ))
     }
 }
 

@@ -19,8 +19,8 @@ use emo_core::{Channel, EmoError};
 pub use channel::{DiscordChannel, parse_message};
 pub use config::{BASE_INTENTS, DiscordConfig, MESSAGE_CONTENT_INTENT};
 pub use gateway::{
-    DiscordGatewayConnector, DiscordGatewaySession, DiscordStreamEvent, GatewayEvent,
-    HttpGatewayConnector, ResumeState, connect_session, run_gateway,
+    DiscordGatewayConnector, DiscordGatewaySession, DiscordStreamEvent, GatewayConnectError,
+    GatewayEvent, HttpGatewayConnector, ResumeState, connect_session, run_gateway,
 };
 pub use transport::{DiscordTransport, HttpTransport, parse_destination};
 

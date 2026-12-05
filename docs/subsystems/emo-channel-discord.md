@@ -5,7 +5,7 @@ It has no personal-account, self-bot, reverse-engineered, or third-party
 protocol. The daemon connects outbound; there is no webhook mode, public
 address, relay, telemetry, or desktop control.
 
-See [ADR 0007](../adr/0007-discord-gateway-channel.md) for the design decision.
+See [ADR 0009](../adr/0009-discord-gateway-channel.md) for the design decision.
 
 ## Connection model
 
@@ -20,13 +20,17 @@ The connector opens `wss://gateway.discord.gg` and completes this handshake:
 2. Send `IDENTIFY` (`op 2`) with the bot token, shard `[0, 1]`, and intents:
    `GUILDS` (`1 << 0`), `GUILD_MESSAGES` (`1 << 9`), `DIRECT_MESSAGES`
    (`1 << 12`), and normally `MESSAGE_CONTENT` (`1 << 15`).
-3. Receive `READY` with a non-empty `session_id`.
-4. Track every dispatch sequence before handing the event to the channel.
+3. Receive `READY` with a non-empty `session_id` and validate its
+   `resume_gateway_url` as an official Discord Gateway endpoint.
+4. Track every dispatch sequence, committing it to resume state only after the
+   event is successfully inserted into the bounded channel queue.
 
 Configuration never accepts a Gateway or API URL override. The public
 `connect_session` function is a test seam for loopback WebSockets; production
-configuration cannot reach it with an alternate endpoint. WebSocket handshakes
-and waiting for READY have 20-second deadlines; frames are capped at 2 MiB.
+configuration cannot reach it with an alternate endpoint. Socket establishment,
+WebSocket upgrade, HELLO, and READY share one 20-second deadline; frames are
+capped at 2 MiB. RESUME uses the validated READY endpoint with `v=10` and
+`encoding=json` query parameters.
 
 ## Intents and scope
 
@@ -79,8 +83,10 @@ redact payloads.
   or intents). Codes 4006, 4007, and 4009 require a fresh identify. Other closes
   attempt resume.
 - Connection/session errors retry with exponential backoff from one second up
-  to 30 seconds. A failed RESUME falls back to fresh IDENTIFY. Latest sequence
-  and session state survive disconnect and panic paths.
+  to 30 seconds. DNS/TCP/TLS/WebSocket failures and handshake `op 9 d=true` retain
+  session, sequence, and resume endpoint for the next RESUME. Only explicit
+  new-session-required responses clear that state. The latest successfully
+  enqueued sequence and session state survive disconnect and panic paths.
 - Ping frames receive pong responses. Shutdown stops the gateway and clears
   connected status.
 
@@ -109,8 +115,8 @@ not make a missing referenced message fatal. Automatic mentions are disabled so
 untrusted text cannot ping arbitrary users; mention behavior must be reviewed
 before enabling it in a future design.
 
-Text is limited to 2,000 UTF-8 bytes; longer messages are rejected rather than
-split or silently truncated. Outbound file sends and inbound media downloads
+Text is limited to 2,000 Unicode characters; longer messages are rejected rather
+than split or silently truncated. Outbound file sends and inbound media downloads
 are not implemented in this slice and return explicit errors. Threads, message
 edits, reactions, member history, voice, and presence are not used.
 

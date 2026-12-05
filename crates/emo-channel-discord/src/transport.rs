@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use crate::config::{DISCORD_API_BASE, DiscordConfig};
 
-pub const MAX_DISCORD_MESSAGE_BYTES: usize = 2_000;
+pub const MAX_DISCORD_MESSAGE_CHARS: usize = 2_000;
 
 /// Validate a Discord snowflake as a canonical ASCII decimal identifier.
 pub fn parse_snowflake(value: &str, label: &str) -> EmoResult<String> {
@@ -15,9 +15,10 @@ pub fn parse_snowflake(value: &str, label: &str) -> EmoResult<String> {
         || value.len() > 20
         || !value.bytes().all(|byte| byte.is_ascii_digit())
         || (value.len() > 1 && value.starts_with('0'))
+        || value.parse::<u64>().map_or(true, |id| id == 0)
     {
         return Err(EmoError::InvalidInput(format!(
-            "Discord {label} must be a decimal snowflake"
+            "Discord {label} must be a positive decimal snowflake in the u64 range"
         )));
     }
     Ok(value.to_owned())
@@ -164,9 +165,22 @@ mod tests {
             "channel:abc",
             "channel:01",
             "channel:１２３",
+            "channel:0",
+            "channel:18446744073709551616",
             "channel:123456789012345678901",
         ] {
             assert!(parse_destination(invalid).is_err(), "accepted {invalid}");
+        }
+    }
+
+    #[test]
+    fn snowflake_u64_boundaries_are_enforced() {
+        assert_eq!(
+            parse_snowflake("18446744073709551615", "message id").unwrap(),
+            "18446744073709551615"
+        );
+        for invalid in ["0", "18446744073709551616", "999999999999999999999"] {
+            assert!(parse_snowflake(invalid, "message id").is_err());
         }
     }
 

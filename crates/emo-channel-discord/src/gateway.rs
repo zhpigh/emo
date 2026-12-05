@@ -31,6 +31,22 @@ type GatewaySocket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 pub struct ResumeState {
     pub session_id: String,
     pub seq: Option<i64>,
+    pub resume_gateway_url: Option<String>,
+}
+
+/// Connection failures are recoverable unless Discord explicitly rejects the
+/// session. Losing a resume state on a DNS/TCP/TLS timeout drops events.
+#[derive(Debug)]
+pub enum GatewayConnectError {
+    Recoverable(EmoError),
+    SessionRejected(EmoError),
+    Fatal(EmoError),
+}
+
+impl From<EmoError> for GatewayConnectError {
+    fn from(error: EmoError) -> Self {
+        Self::Recoverable(error)
+    }
 }
 
 /// Payload is deliberately redacted in `Debug`: it can contain message text.
@@ -60,6 +76,9 @@ pub enum DiscordStreamEvent {
 pub trait DiscordGatewaySession: Send {
     fn session_id(&self) -> &str;
     fn last_seq(&self) -> Option<i64>;
+    fn resume_gateway_url(&self) -> Option<&str> {
+        None
+    }
     async fn next(&mut self) -> EmoResult<DiscordStreamEvent>;
 }
 
@@ -68,7 +87,7 @@ pub trait DiscordGatewayConnector: Send + Sync {
     async fn connect(
         &self,
         resume: Option<&ResumeState>,
-    ) -> EmoResult<Box<dyn DiscordGatewaySession>>;
+    ) -> Result<Box<dyn DiscordGatewaySession>, GatewayConnectError>;
 }
 
 pub struct HttpGatewayConnector {
@@ -86,12 +105,22 @@ impl DiscordGatewayConnector for HttpGatewayConnector {
     async fn connect(
         &self,
         resume: Option<&ResumeState>,
-    ) -> EmoResult<Box<dyn DiscordGatewaySession>> {
-        connect_session(
-            DISCORD_GATEWAY_URL,
+    ) -> Result<Box<dyn DiscordGatewaySession>, GatewayConnectError> {
+        let url = match Url::parse(DISCORD_GATEWAY_URL) {
+            Ok(url) => url,
+            Err(_) => {
+                return Err(GatewayConnectError::Recoverable(EmoError::Channel(
+                    "Discord gateway URL is invalid".into(),
+                )));
+            }
+        };
+        connect_session_at(
+            &url,
             self.config.token(),
             self.config.intents(),
             resume,
+            false,
+            HANDSHAKE_TIMEOUT,
         )
         .await
     }
@@ -107,34 +136,133 @@ pub async fn connect_session(
     intents: u64,
     resume: Option<&ResumeState>,
 ) -> EmoResult<Box<dyn DiscordGatewaySession>> {
-    let url = Url::parse(gateway_url)
+    connect_session_with_timeout(gateway_url, token, intents, resume, HANDSHAKE_TIMEOUT).await
+}
+
+#[doc(hidden)]
+pub async fn connect_session_with_timeout(
+    gateway_url: &str,
+    token: &str,
+    intents: u64,
+    resume: Option<&ResumeState>,
+    handshake_timeout: Duration,
+) -> EmoResult<Box<dyn DiscordGatewaySession>> {
+    connect_session_typed(gateway_url, token, intents, resume, handshake_timeout)
+        .await
+        .map_err(|error| match error {
+            GatewayConnectError::Recoverable(error)
+            | GatewayConnectError::SessionRejected(error)
+            | GatewayConnectError::Fatal(error) => error,
+        })
+}
+
+#[doc(hidden)]
+pub async fn connect_session_typed(
+    gateway_url: &str,
+    token: &str,
+    intents: u64,
+    resume: Option<&ResumeState>,
+    handshake_timeout: Duration,
+) -> Result<Box<dyn DiscordGatewaySession>, GatewayConnectError> {
+    let url = parse_gateway_url(gateway_url, true).map_err(GatewayConnectError::Recoverable)?;
+    connect_session_at(&url, token, intents, resume, true, handshake_timeout).await
+}
+
+async fn connect_session_at(
+    url: &Url,
+    token: &str,
+    intents: u64,
+    resume: Option<&ResumeState>,
+    test_endpoint: bool,
+    handshake_timeout: Duration,
+) -> Result<Box<dyn DiscordGatewaySession>, GatewayConnectError> {
+    let url = if resuming_target(resume).is_some() {
+        match resume.and_then(|state| state.resume_gateway_url.as_deref()) {
+            Some(target) => parse_gateway_url(target, test_endpoint)
+                .map_err(GatewayConnectError::Recoverable)?,
+            None => url.clone(),
+        }
+    } else {
+        url.clone()
+    };
+    timeout(
+        handshake_timeout,
+        establish_session(url, token, intents, resume, test_endpoint),
+    )
+    .await
+    .map_err(|_| {
+        GatewayConnectError::Recoverable(EmoError::Channel(
+            "Discord gateway connection or handshake timed out".into(),
+        ))
+    })?
+    .map(|session| session as Box<dyn DiscordGatewaySession>)
+}
+
+fn resuming_target(resume: Option<&ResumeState>) -> Option<&ResumeState> {
+    resume.filter(|state| !state.session_id.is_empty())
+}
+
+fn parse_gateway_url(value: &str, test_endpoint: bool) -> EmoResult<Url> {
+    let url = Url::parse(value)
         .map_err(|_| EmoError::Channel("Discord gateway URL is invalid".into()))?;
-    if !matches!(url.scheme(), "wss" | "ws")
-        || url.host_str().is_none()
+    let allowed = if test_endpoint {
+        (url.scheme() == "ws"
+            && matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "[::1]")))
+            || (url.scheme() == "wss"
+                && (url.host_str() == Some("gateway.discord.gg")
+                    || url.host_str().is_some_and(|host| {
+                        host.starts_with("gateway-") && host.ends_with(".discord.gg")
+                    })))
+    } else {
+        url.scheme() == "wss"
+            && (url.host_str() == Some("gateway.discord.gg")
+                || url.host_str().is_some_and(|host| {
+                    host.starts_with("gateway-") && host.ends_with(".discord.gg")
+                }))
+    };
+    if !allowed
         || !url.username().is_empty()
         || url.password().is_some()
+        || !matches!(url.path(), "" | "/")
+        || url.fragment().is_some()
+        || url
+            .query_pairs()
+            .any(|(key, _)| !matches!(key.as_ref(), "v" | "encoding" | "compress"))
     {
         return Err(EmoError::Channel(
-            "Discord gateway URL must be an absolute WebSocket URL".into(),
+            "Discord gateway URL is not an allowed endpoint".into(),
         ));
     }
+    Ok(url)
+}
+
+async fn establish_session(
+    mut url: Url,
+    token: &str,
+    intents: u64,
+    resume: Option<&ResumeState>,
+    test_endpoint: bool,
+) -> Result<Box<HttpGatewaySession>, GatewayConnectError> {
+    let resuming = resuming_target(resume);
     let websocket_config = WebSocketConfig::default()
         .max_message_size(Some(MAX_GATEWAY_FRAME_BYTES))
         .max_frame_size(Some(MAX_GATEWAY_FRAME_BYTES));
     let (mut socket, _) = connect_async_with_config(url.as_str(), Some(websocket_config), false)
         .await
-        .map_err(|_| EmoError::Channel("Discord gateway connection failed".into()))?;
-    let heartbeat_ms = timeout(HANDSHAKE_TIMEOUT, wait_for_hello(&mut socket))
-        .await
-        .map_err(|_| EmoError::Channel("Discord gateway HELLO timed out".into()))??;
+        .map_err(|_| {
+            GatewayConnectError::Recoverable(EmoError::Channel(
+                "Discord gateway connection failed".into(),
+            ))
+        })?;
+    let heartbeat_ms = wait_for_hello(&mut socket).await?;
     let heartbeat = Duration::from_millis(heartbeat_ms.clamp(MIN_HEARTBEAT_MS, MAX_HEARTBEAT_MS));
-    let resuming = resume.filter(|state| !state.session_id.is_empty());
     if let Some(state) = resuming {
         send_json(
             &mut socket,
             &json!({"op": 6, "d": {"token": token, "session_id": state.session_id, "seq": state.seq}}),
         )
-        .await?;
+        .await
+        .map_err(GatewayConnectError::Recoverable)?;
     } else {
         send_json(
             &mut socket,
@@ -150,26 +278,42 @@ pub async fn connect_session(
                 }
             }),
         )
-        .await?;
+        .await
+        .map_err(GatewayConnectError::Recoverable)?;
     }
 
-    let (event_type, data, seq) = timeout(HANDSHAKE_TIMEOUT, wait_for_ready(&mut socket))
-        .await
-        .map_err(|_| EmoError::Channel("Discord gateway ready timed out".into()))??;
+    let (event_type, data, seq, resume_gateway_url) = wait_for_ready(&mut socket, resuming).await?;
     let session_id = match (resuming, event_type.as_str()) {
         (Some(state), "RESUMED") => state.session_id.to_owned(),
         (None, "READY") => data
             .get("session_id")
             .and_then(Value::as_str)
             .filter(|value| !value.is_empty())
-            .ok_or_else(|| EmoError::Channel("Discord READY omitted its session id".into()))?
+            .ok_or_else(|| {
+                GatewayConnectError::Recoverable(EmoError::Channel(
+                    "Discord READY omitted its session id".into(),
+                ))
+            })?
             .to_owned(),
         _ => {
-            return Err(EmoError::Channel(
+            return Err(GatewayConnectError::SessionRejected(EmoError::Channel(
                 "Discord gateway rejected IDENTIFY or RESUME".into(),
-            ));
+            )));
         }
     };
+    if resuming.is_none() {
+        url = parse_gateway_url(&resume_gateway_url, test_endpoint)
+            .map_err(GatewayConnectError::Recoverable)?;
+    }
+    // Keep the endpoint and negotiated query options, overriding server values
+    // with the versions this adapter actually understands.
+    {
+        let mut pairs = url.query_pairs_mut();
+        pairs
+            .clear()
+            .append_pair("v", "10")
+            .append_pair("encoding", "json");
+    }
     let seq = if resuming.is_some() {
         resume.and_then(|state| state.seq).or(seq)
     } else {
@@ -179,6 +323,7 @@ pub async fn connect_session(
         socket,
         session_id,
         last_seq: seq,
+        resume_gateway_url: url.to_string(),
         heartbeat,
         next_heartbeat: Instant::now() + heartbeat,
         ack_deadline: None,
@@ -211,54 +356,84 @@ async fn read_frame(socket: &mut GatewaySocket) -> EmoResult<DecodedFrame> {
                     .map_err(|_| EmoError::Channel("Discord pong failed".into()))?;
             }
             Message::Close(frame) => {
-                return Err(EmoError::Channel(format!(
-                    "Discord gateway closed during handshake with code {}",
-                    frame.map_or(0, |frame| u16::from(frame.code))
-                )));
+                return Ok(DecodedFrame::Closed(
+                    frame.map_or(0, |frame| u16::from(frame.code)),
+                ));
             }
             _ => {}
         }
     }
 }
 
-async fn wait_for_hello(socket: &mut GatewaySocket) -> EmoResult<u64> {
+async fn wait_for_hello(socket: &mut GatewaySocket) -> Result<u64, GatewayConnectError> {
     loop {
-        match read_frame(socket).await? {
+        match read_frame(socket)
+            .await
+            .map_err(GatewayConnectError::Recoverable)?
+        {
             DecodedFrame::Hello { interval_ms } => return Ok(interval_ms),
             DecodedFrame::Ignore => {}
+            DecodedFrame::Closed(code) => return Err(handshake_close_error(code)),
             _ => {
-                return Err(EmoError::Channel(
+                return Err(GatewayConnectError::Recoverable(EmoError::Channel(
                     "Discord gateway expected HELLO before any other frame".into(),
-                ));
+                )));
             }
         }
     }
 }
 
-async fn wait_for_ready(socket: &mut GatewaySocket) -> EmoResult<(String, Value, Option<i64>)> {
+async fn wait_for_ready(
+    socket: &mut GatewaySocket,
+    resuming: Option<&ResumeState>,
+) -> Result<(String, Value, Option<i64>, String), GatewayConnectError> {
     loop {
-        match read_frame(socket).await? {
+        match read_frame(socket)
+            .await
+            .map_err(GatewayConnectError::Recoverable)?
+        {
             DecodedFrame::Dispatch {
                 event_type,
                 data,
                 seq,
             } if event_type == "READY" || event_type == "RESUMED" => {
-                return Ok((event_type, data, seq));
+                let resume_gateway_url = if resuming.is_some() {
+                    String::new()
+                } else {
+                    data.get("resume_gateway_url")
+                        .and_then(Value::as_str)
+                        .filter(|value| !value.is_empty())
+                        .ok_or_else(|| {
+                            GatewayConnectError::Recoverable(EmoError::Channel(
+                                "Discord READY omitted its resume gateway URL".into(),
+                            ))
+                        })?
+                        .to_owned()
+                };
+                return Ok((event_type, data, seq, resume_gateway_url));
             }
             DecodedFrame::Dispatch { .. } => {
-                return Err(EmoError::Channel(
+                return Err(GatewayConnectError::Recoverable(EmoError::Channel(
                     "Discord gateway sent a dispatch before READY".into(),
-                ));
+                )));
             }
             DecodedFrame::Heartbeat => {
-                send_json(socket, &json!({"op": 1, "d": null})).await?;
+                send_json(socket, &json!({"op": 1, "d": null}))
+                    .await
+                    .map_err(GatewayConnectError::Recoverable)?;
             }
             DecodedFrame::HeartbeatAck | DecodedFrame::Hello { .. } | DecodedFrame::Ignore => {}
-            DecodedFrame::Reconnect { .. } | DecodedFrame::InvalidSession { .. } => {
-                return Err(EmoError::Channel(
-                    "Discord gateway rejected the session during handshake".into(),
-                ));
+            DecodedFrame::InvalidSession { resumable: true } | DecodedFrame::Reconnect { .. } => {
+                return Err(GatewayConnectError::Recoverable(EmoError::Channel(
+                    "Discord gateway handshake was interrupted; resume state retained".into(),
+                )));
             }
+            DecodedFrame::InvalidSession { resumable: false } => {
+                return Err(GatewayConnectError::SessionRejected(EmoError::Channel(
+                    "Discord gateway rejected the session during handshake".into(),
+                )));
+            }
+            DecodedFrame::Closed(code) => return Err(handshake_close_error(code)),
         }
     }
 }
@@ -267,6 +442,7 @@ struct HttpGatewaySession {
     socket: GatewaySocket,
     session_id: String,
     last_seq: Option<i64>,
+    resume_gateway_url: String,
     heartbeat: Duration,
     next_heartbeat: Instant,
     ack_deadline: Option<Instant>,
@@ -287,6 +463,10 @@ impl DiscordGatewaySession for HttpGatewaySession {
 
     fn last_seq(&self) -> Option<i64> {
         self.last_seq
+    }
+
+    fn resume_gateway_url(&self) -> Option<&str> {
+        Some(&self.resume_gateway_url)
     }
 
     async fn next(&mut self) -> EmoResult<DiscordStreamEvent> {
@@ -368,6 +548,7 @@ impl DiscordGatewaySession for HttpGatewaySession {
                         DecodedFrame::InvalidSession { resumable } => {
                             return Ok(DiscordStreamEvent::Reconnect { resume: resumable });
                         }
+                        DecodedFrame::Closed(_) => {}
                         DecodedFrame::Ignore => {}
                     },
                     Message::Ping(payload) => {
@@ -410,6 +591,7 @@ pub(crate) enum DecodedFrame {
     InvalidSession {
         resumable: bool,
     },
+    Closed(u16),
     Ignore,
 }
 
@@ -451,19 +633,39 @@ pub(crate) fn decode_frame(text: &str) -> EmoResult<DecodedFrame> {
     }
 }
 
+fn requires_new_session(code: u16) -> bool {
+    matches!(code, 4006 | 4007 | 4009)
+}
+
+fn requires_fatal_handshake(code: u16) -> bool {
+    matches!(code, 4004 | 4010..=4014)
+}
+
+fn handshake_close_error(code: u16) -> GatewayConnectError {
+    let error = EmoError::Channel(format!("Discord gateway closed with code {code}"));
+    if requires_fatal_handshake(code) {
+        GatewayConnectError::Fatal(error)
+    } else if requires_new_session(code) {
+        GatewayConnectError::SessionRejected(error)
+    } else {
+        GatewayConnectError::Recoverable(error)
+    }
+}
+
 fn close_event(code: u16) -> DiscordStreamEvent {
     match code {
-        4004 | 4010..=4014 => DiscordStreamEvent::Fatal(format!(
+        code if requires_fatal_handshake(code) => DiscordStreamEvent::Fatal(format!(
             "Discord gateway rejected authentication, sharding, version, or intents with code {code}"
         )),
-        4006 | 4007 | 4009 => DiscordStreamEvent::Reconnect { resume: false },
+        code if requires_new_session(code) => DiscordStreamEvent::Reconnect { resume: false },
         _ => DiscordStreamEvent::Reconnect { resume: true },
     }
 }
 
-/// Reconnect with bounded exponential backoff. The latest dispatch sequence is
-/// retained before queue delivery; a full bounded queue forces a resumable
-/// reconnect rather than silently losing an event while heartbeats continue.
+/// Reconnect with bounded exponential backoff. A dispatch sequence is committed
+/// only after queue delivery; a full bounded queue forces a resumable reconnect
+/// so Discord replays the undelivered event. Transport failures retain resume
+/// state; only explicit new-session-required responses clear it.
 pub async fn run_gateway(
     connector: Arc<dyn DiscordGatewayConnector>,
     sender: mpsc::Sender<GatewayEvent>,
@@ -489,6 +691,12 @@ pub async fn run_gateway(
                 connected.store(true, Ordering::SeqCst);
                 failures = 0;
                 let session_id = session.session_id().to_owned();
+                let resume_gateway_url = session.resume_gateway_url().map(str::to_owned);
+                resume = Some(ResumeState {
+                    session_id: session_id.clone(),
+                    seq: session.last_seq(),
+                    resume_gateway_url: resume_gateway_url.clone(),
+                });
                 loop {
                     let event = tokio::select! {
                         changed = stop.changed() => {
@@ -502,11 +710,13 @@ pub async fn run_gateway(
                     };
                     match event {
                         Ok(DiscordStreamEvent::Dispatch(event)) => {
-                            resume = Some(ResumeState {
-                                session_id: session_id.clone(),
-                                seq: session.last_seq(),
-                            });
-                            if sender.try_send(event).is_err() {
+                            if sender.try_send(event).is_ok() {
+                                resume = Some(ResumeState {
+                                    session_id: session_id.clone(),
+                                    seq: session.last_seq(),
+                                    resume_gateway_url: resume_gateway_url.clone(),
+                                });
+                            } else {
                                 tracing::warn!(
                                     "Discord event queue is full; reconnecting to replay missed events"
                                 );
@@ -516,8 +726,9 @@ pub async fn run_gateway(
                         Ok(DiscordStreamEvent::Reconnect { resume: keep }) => {
                             if keep {
                                 resume = Some(ResumeState {
-                                    session_id,
+                                    session_id: session_id.clone(),
                                     seq: session.last_seq(),
+                                    resume_gateway_url: resume_gateway_url.clone(),
                                 });
                             } else {
                                 resume = None;
@@ -532,20 +743,26 @@ pub async fn run_gateway(
                         Err(error) => {
                             tracing::warn!(error = %error, "Discord gateway session failed");
                             resume = Some(ResumeState {
-                                session_id,
+                                session_id: session_id.clone(),
                                 seq: session.last_seq(),
+                                resume_gateway_url: resume_gateway_url.clone(),
                             });
                             break;
                         }
                     }
                 }
             }
-            Err(error) => {
-                tracing::warn!(error = %error, "Discord gateway connection failed");
-                // A failed RESUME must be followed by a fresh IDENTIFY.
-                if resume.take().is_some() {
-                    failures = 0;
-                }
+            Err(GatewayConnectError::Recoverable(error)) => {
+                tracing::warn!(error = %error, "Discord gateway connection failed; will retry with retained resume state");
+            }
+            Err(GatewayConnectError::Fatal(error)) => {
+                tracing::error!(error = %error, "Discord gateway connection failed fatally");
+                break;
+            }
+            Err(GatewayConnectError::SessionRejected(error)) => {
+                tracing::warn!(error = %error, "Discord gateway session was rejected; starting a new session");
+                resume = None;
+                failures = 0;
             }
         }
         connected.store(false, Ordering::SeqCst);
@@ -570,16 +787,16 @@ pub async fn run_gateway(
 async fn panic_safe_connect(
     connector: &Arc<dyn DiscordGatewayConnector>,
     resume: Option<&ResumeState>,
-) -> EmoResult<Box<dyn DiscordGatewaySession>> {
+) -> Result<Box<dyn DiscordGatewaySession>, GatewayConnectError> {
     match std::panic::AssertUnwindSafe(connector.connect(resume))
         .catch_unwind()
         .await
     {
         Ok(Ok(session)) => Ok(session),
         Ok(Err(error)) => Err(error),
-        Err(_) => Err(EmoError::Channel(
+        Err(_) => Err(GatewayConnectError::Recoverable(EmoError::Channel(
             "Discord gateway connector panicked".into(),
-        )),
+        ))),
     }
 }
 
@@ -637,6 +854,30 @@ mod tests {
     }
 
     #[test]
+    fn production_gateway_urls_are_limited_to_official_discord_hosts() {
+        for allowed in [
+            "wss://gateway.discord.gg",
+            "wss://gateway-us-east1-b.discord.gg/?v=10&encoding=json",
+        ] {
+            assert!(parse_gateway_url(allowed, false).is_ok());
+        }
+        for rejected in [
+            "ws://gateway.discord.gg",
+            "wss://example.invalid",
+            "wss://gateway.discord.gg.example.invalid",
+            "wss://user:secret@gateway.discord.gg",
+            "wss://gateway.discord.gg/custom",
+            "wss://gateway.discord.gg/#fragment",
+            "wss://gateway.discord.gg/?token=secret",
+        ] {
+            assert!(
+                parse_gateway_url(rejected, false).is_err(),
+                "accepted {rejected}"
+            );
+        }
+    }
+
+    #[test]
     fn close_codes_choose_resume_or_terminal() {
         assert!(matches!(
             close_event(4009),
@@ -648,5 +889,27 @@ mod tests {
         ));
         assert!(matches!(close_event(4004), DiscordStreamEvent::Fatal(_)));
         assert!(matches!(close_event(4014), DiscordStreamEvent::Fatal(_)));
+    }
+
+    #[test]
+    fn handshake_close_codes_distinguish_retry_rejection_and_fatal() {
+        for code in [4006, 4007, 4009] {
+            assert!(matches!(
+                handshake_close_error(code),
+                GatewayConnectError::SessionRejected(_)
+            ));
+        }
+        for code in [4000, 4001, 4008, 4015] {
+            assert!(matches!(
+                handshake_close_error(code),
+                GatewayConnectError::Recoverable(_)
+            ));
+        }
+        for code in [4004, 4010, 4014] {
+            assert!(matches!(
+                handshake_close_error(code),
+                GatewayConnectError::Fatal(_)
+            ));
+        }
     }
 }

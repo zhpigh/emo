@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
@@ -13,8 +14,9 @@ use tokio_tungstenite::tungstenite::Message;
 
 use crate::config::DiscordConfig;
 use crate::gateway::{
-    DiscordGatewayConnector, DiscordGatewaySession, DiscordStreamEvent, GatewayEvent, ResumeState,
-    connect_session, run_gateway,
+    DiscordGatewayConnector, DiscordGatewaySession, DiscordStreamEvent, GatewayConnectError,
+    GatewayEvent, ResumeState, connect_session, connect_session_typed,
+    connect_session_with_timeout, run_gateway,
 };
 use crate::parse_message;
 
@@ -23,6 +25,8 @@ const TOKEN: &str = "synthetic-discord-token-1234567890";
 async fn loopback_url() -> (String, tokio::task::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
+    let url = format!("ws://{address}");
+    let task_url = url.clone();
     let task = tokio::spawn(async move {
         let (stream, _) = listener.accept().await.unwrap();
         let mut socket = accept_async(stream).await.unwrap();
@@ -46,7 +50,9 @@ async fn loopback_url() -> (String, tokio::task::JoinHandle<()>) {
         socket
             .send(Message::Text(
                 json!({
-                    "op": 0, "s": 7, "t": "READY", "d": {"session_id": "session-1"}
+                    "op": 0, "s": 7, "t": "READY", "d": {
+                        "session_id": "session-1", "resume_gateway_url": task_url
+                    }
                 })
                 .to_string()
                 .into(),
@@ -68,7 +74,7 @@ async fn loopback_url() -> (String, tokio::task::JoinHandle<()>) {
         // second dispatch was fabricated.
         tokio::time::sleep(Duration::from_millis(300)).await;
     });
-    (format!("ws://{address}"), task)
+    (url, task)
 }
 
 #[tokio::test]
@@ -123,6 +129,7 @@ async fn resume_sends_opcode_six_and_accepts_resumed() {
     let resume = ResumeState {
         session_id: "old-session".into(),
         seq: Some(99),
+        resume_gateway_url: None,
     };
     let session = connect_session(&format!("ws://{address}"), TOKEN, 37377, Some(&resume))
         .await
@@ -130,6 +137,150 @@ async fn resume_sends_opcode_six_and_accepts_resumed() {
     assert_eq!(session.session_id(), "old-session");
     assert_eq!(session.last_seq(), Some(99));
     server.await.unwrap();
+}
+
+#[tokio::test]
+async fn ready_resume_url_is_used_for_resume_with_negotiated_query() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let resume_url = format!("ws://{}?v=9&encoding=json", listener.local_addr().unwrap());
+    let first_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let initial_url = format!("ws://{}", first_listener.local_addr().unwrap());
+    let target = resume_url.clone();
+    let first = tokio::spawn(async move {
+        let (stream, _) = first_listener.accept().await.unwrap();
+        let mut socket = accept_async(stream).await.unwrap();
+        socket
+            .send(Message::Text(
+                json!({"op": 10, "d": {"heartbeat_interval": 60000}})
+                    .to_string()
+                    .into(),
+            ))
+            .await
+            .unwrap();
+        let _identify = socket.next().await.unwrap().unwrap();
+        socket
+            .send(Message::Text(
+                json!({"op": 0, "s": 7, "t": "READY", "d": {
+                    "session_id": "resume-url-session", "resume_gateway_url": target
+                }})
+                .to_string()
+                .into(),
+            ))
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    });
+    let second = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut socket = accept_async(stream).await.unwrap();
+        socket
+            .send(Message::Text(
+                json!({"op": 10, "d": {"heartbeat_interval": 60000}})
+                    .to_string()
+                    .into(),
+            ))
+            .await
+            .unwrap();
+        let frame = socket.next().await.unwrap().unwrap();
+        let frame: Value = serde_json::from_str(frame.to_text().unwrap()).unwrap();
+        assert_eq!(frame["op"], 6);
+        assert_eq!(frame["d"]["session_id"], "resume-url-session");
+        assert_eq!(frame["d"]["seq"], 7);
+        socket
+            .send(Message::Text(
+                json!({"op": 0, "t": "RESUMED", "d": {}}).to_string().into(),
+            ))
+            .await
+            .unwrap();
+    });
+    let session = connect_session(&initial_url, TOKEN, 37377, None)
+        .await
+        .unwrap();
+    let saved = session.resume_gateway_url().unwrap();
+    let parsed = url::Url::parse(saved).unwrap();
+    let mut query = parsed.query_pairs();
+    assert_eq!(query.next(), Some(("v".into(), "10".into())));
+    assert_eq!(query.next(), Some(("encoding".into(), "json".into())));
+    let resume = ResumeState {
+        session_id: session.session_id().into(),
+        seq: session.last_seq(),
+        resume_gateway_url: Some(saved.into()),
+    };
+    let _resumed = tokio::time::timeout(
+        Duration::from_secs(2),
+        connect_session(&initial_url, TOKEN, 37377, Some(&resume)),
+    )
+    .await
+    .expect("RESUME must use the saved endpoint, not the initial URL")
+    .unwrap();
+    first.await.unwrap();
+    second.await.unwrap();
+}
+
+#[tokio::test]
+async fn resumable_invalid_session_during_handshake_retains_resume_state() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut socket = accept_async(stream).await.unwrap();
+        socket
+            .send(Message::Text(
+                json!({"op": 10, "d": {"heartbeat_interval": 60000}})
+                    .to_string()
+                    .into(),
+            ))
+            .await
+            .unwrap();
+        let frame = socket.next().await.unwrap().unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(frame.to_text().unwrap()).unwrap()["op"],
+            6
+        );
+        socket
+            .send(Message::Text(
+                json!({"op": 9, "d": true}).to_string().into(),
+            ))
+            .await
+            .unwrap();
+    });
+    let resume = ResumeState {
+        session_id: "old-session".into(),
+        seq: Some(99),
+        resume_gateway_url: None,
+    };
+    let result = connect_session_typed(
+        &format!("ws://{address}"),
+        TOKEN,
+        37377,
+        Some(&resume),
+        Duration::from_secs(1),
+    )
+    .await;
+    assert!(matches!(result, Err(GatewayConnectError::Recoverable(_))));
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn handshake_deadline_covers_a_socket_that_never_sends_hello() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (_stream, _) = listener.accept().await.unwrap();
+        tokio::time::sleep(Duration::from_secs(5)).await;
+    });
+    let started = tokio::time::Instant::now();
+    let result = connect_session_with_timeout(
+        &format!("ws://{address}"),
+        TOKEN,
+        37377,
+        None,
+        Duration::from_millis(50),
+    )
+    .await;
+    assert!(result.is_err());
+    assert!(started.elapsed() < Duration::from_secs(1));
+    server.abort();
 }
 
 struct ScriptedSession {
@@ -156,6 +307,7 @@ impl DiscordGatewaySession for ScriptedSession {
 
 struct ScriptedConnector {
     attempts: AtomicUsize,
+    established: AtomicUsize,
     panic_first: bool,
 }
 
@@ -164,18 +316,23 @@ impl DiscordGatewayConnector for ScriptedConnector {
     async fn connect(
         &self,
         resume: Option<&ResumeState>,
-    ) -> EmoResult<Box<dyn DiscordGatewaySession>> {
+    ) -> Result<Box<dyn DiscordGatewaySession>, GatewayConnectError> {
         let attempt = self.attempts.fetch_add(1, Ordering::SeqCst);
         if self.panic_first && attempt == 0 {
             panic!("intentional connector panic");
         }
-        assert_eq!(attempt > 0, resume.is_some(), "recovery must RESUME");
+        let established = self.established.fetch_add(1, Ordering::SeqCst);
+        assert_eq!(
+            established > 0,
+            resume.is_some(),
+            "recovery must RESUME after an established session"
+        );
         if let Some(state) = resume {
             assert_eq!(state.session_id, "session-1");
             assert_eq!(state.seq, Some(8));
         }
         let (sender, receiver) = mpsc::channel(4);
-        if attempt == 0 {
+        if (self.panic_first && attempt == 1) || (!self.panic_first && attempt == 0) {
             sender
                 .send(DiscordStreamEvent::Dispatch(GatewayEvent {
                     event_type: "MESSAGE_CREATE".into(),
@@ -201,6 +358,7 @@ async fn recovery_events(
 ) -> (mpsc::Receiver<GatewayEvent>, Arc<ScriptedConnector>) {
     let connector = Arc::new(ScriptedConnector {
         attempts: AtomicUsize::new(0),
+        established: AtomicUsize::new(0),
         panic_first,
     });
     let (sender, receiver) = mpsc::channel(4);
@@ -239,30 +397,92 @@ async fn reconnect_resumes_latest_session_and_sequence() {
 
 #[tokio::test]
 async fn connector_panic_reconnects_instead_of_killing_gateway() {
-    let (_events, connector) = recovery_events(true).await;
-    tokio::time::timeout(Duration::from_secs(2), async {
-        while connector.attempts.load(Ordering::SeqCst) < 2 {
-            tokio::task::yield_now().await;
+    let (mut events, connector) = recovery_events(true).await;
+    let event = tokio::time::timeout(Duration::from_secs(2), events.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(event.event_type, "MESSAGE_CREATE");
+    assert!(connector.established.load(Ordering::SeqCst) >= 1);
+}
+
+struct SequenceSession {
+    seq: Option<i64>,
+    events: mpsc::Receiver<(Option<i64>, DiscordStreamEvent)>,
+}
+
+#[async_trait]
+impl DiscordGatewaySession for SequenceSession {
+    fn session_id(&self) -> &str {
+        "queue-session"
+    }
+    fn last_seq(&self) -> Option<i64> {
+        self.seq
+    }
+    async fn next(&mut self) -> EmoResult<DiscordStreamEvent> {
+        let (seq, event) = self
+            .events
+            .recv()
+            .await
+            .ok_or_else(|| EmoError::Channel("sequence exhausted".into()))?;
+        self.seq = seq;
+        Ok(event)
+    }
+}
+
+struct QueueConnector {
+    resumes: Mutex<Vec<Option<ResumeState>>>,
+}
+
+#[async_trait]
+impl DiscordGatewayConnector for QueueConnector {
+    async fn connect(
+        &self,
+        resume: Option<&ResumeState>,
+    ) -> Result<Box<dyn DiscordGatewaySession>, GatewayConnectError> {
+        self.resumes.lock().unwrap().push(resume.cloned());
+        let (sender, receiver) = mpsc::channel(4);
+        if resume.is_none() {
+            for (seq, event_type) in [(4, "FIRST"), (5, "UNDELIVERED")] {
+                sender
+                    .send((
+                        Some(seq),
+                        DiscordStreamEvent::Dispatch(GatewayEvent {
+                            event_type: event_type.into(),
+                            data: Value::Null,
+                        }),
+                    ))
+                    .await
+                    .unwrap();
+            }
+        } else {
+            sender
+                .send((None, DiscordStreamEvent::Reconnect { resume: true }))
+                .await
+                .unwrap();
         }
-    })
-    .await
-    .unwrap();
+        Ok(Box::new(SequenceSession {
+            seq: None,
+            events: receiver,
+        }))
+    }
 }
 
 #[tokio::test]
-async fn full_queue_forces_resume_instead_of_silent_loss() {
-    let connector = Arc::new(ScriptedConnector {
-        attempts: AtomicUsize::new(0),
-        panic_first: false,
+async fn full_queue_forces_resume_at_last_successfully_enqueued_sequence() {
+    let connector = Arc::new(QueueConnector {
+        resumes: Mutex::new(Vec::new()),
     });
-    let (sender, _receiver) = mpsc::channel(1);
-    sender
-        .send(GatewayEvent {
-            event_type: "FILL".into(),
-            data: Value::Null,
-        })
-        .await
-        .unwrap();
+    let (sender, mut receiver) = mpsc::channel(3);
+    for _ in 0..2 {
+        sender
+            .send(GatewayEvent {
+                event_type: "FILL".into(),
+                data: Value::Null,
+            })
+            .await
+            .unwrap();
+    }
     let connected = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let (_, stop) = watch::channel(false);
     let task_connector = Arc::clone(&connector) as Arc<dyn DiscordGatewayConnector>;
@@ -277,13 +497,128 @@ async fn full_queue_forces_resume_instead_of_silent_loss() {
         .await;
     });
     tokio::time::timeout(Duration::from_secs(2), async {
-        while connector.attempts.load(Ordering::SeqCst) < 2 {
+        while {
+            let resumes = connector.resumes.lock().unwrap();
+            resumes.len() < 2
+        } {
             tokio::task::yield_now().await;
         }
     })
     .await
     .unwrap();
+    let (first, second) = {
+        let resumes = connector.resumes.lock().unwrap();
+        assert!(resumes[0].is_none());
+        let second = resumes[1].as_ref().unwrap().clone();
+        (resumes[0].clone(), second)
+    };
+    assert!(first.is_none());
+    assert_eq!(second.session_id, "queue-session");
+    assert_eq!(second.seq, Some(4), "must replay the undelivered seq 5");
+    for expected in ["FILL", "FILL", "FIRST"] {
+        assert_eq!(receiver.recv().await.unwrap().event_type, expected);
+    }
     task.abort();
+}
+
+struct FailureConnector {
+    rejected: bool,
+    resumes: Mutex<Vec<Option<ResumeState>>>,
+}
+
+#[async_trait]
+impl DiscordGatewayConnector for FailureConnector {
+    async fn connect(
+        &self,
+        resume: Option<&ResumeState>,
+    ) -> Result<Box<dyn DiscordGatewaySession>, GatewayConnectError> {
+        let attempt = self.resumes.lock().unwrap().len();
+        self.resumes.lock().unwrap().push(resume.cloned());
+        if attempt == 1 {
+            let error = EmoError::Channel("synthetic connection failure".into());
+            return Err(if self.rejected {
+                GatewayConnectError::SessionRejected(error)
+            } else {
+                GatewayConnectError::Recoverable(error)
+            });
+        }
+        let (sender, receiver) = mpsc::channel(2);
+        sender
+            .send(DiscordStreamEvent::Dispatch(GatewayEvent {
+                event_type: "AFTER_RECOVERY".into(),
+                data: Value::Null,
+            }))
+            .await
+            .unwrap();
+        if attempt == 0 {
+            sender
+                .send(DiscordStreamEvent::Reconnect { resume: true })
+                .await
+                .unwrap();
+        }
+        Ok(Box::new(ScriptedSession {
+            id: "session-1",
+            seq: Some(8),
+            events: receiver,
+        }))
+    }
+}
+
+async fn assert_failure_recovery_policy(rejected: bool) {
+    let connector = Arc::new(FailureConnector {
+        rejected,
+        resumes: Mutex::new(Vec::new()),
+    });
+    let (sender, mut events) = mpsc::channel(4);
+    let connected = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (stop_tx, stop) = watch::channel(false);
+    let task_connector = Arc::clone(&connector) as Arc<dyn DiscordGatewayConnector>;
+    let task = tokio::spawn(async move {
+        run_gateway(
+            task_connector,
+            sender,
+            connected,
+            stop,
+            Duration::from_millis(1),
+        )
+        .await;
+    });
+    for _ in 0..2 {
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(5), events.recv())
+                .await
+                .unwrap()
+                .unwrap()
+                .event_type,
+            "AFTER_RECOVERY"
+        );
+    }
+    let resumes = connector.resumes.lock().unwrap();
+    assert!(resumes.len() >= 3);
+    assert_eq!(resumes[1].as_ref().unwrap().seq, Some(8));
+    if rejected {
+        assert!(
+            resumes[2].is_none(),
+            "explicit rejection must start a new session"
+        );
+    } else {
+        let resumed = resumes[2].as_ref().unwrap();
+        assert_eq!(resumed.session_id, "session-1");
+        assert_eq!(resumed.seq, Some(8), "transient failure must RESUME");
+    }
+    drop(resumes);
+    stop_tx.send(true).unwrap();
+    task.abort();
+}
+
+#[tokio::test]
+async fn transient_connection_failure_retains_session_and_sequence_for_resume() {
+    assert_failure_recovery_policy(false).await;
+}
+
+#[tokio::test]
+async fn explicit_session_rejection_clears_resume_state() {
+    assert_failure_recovery_policy(true).await;
 }
 
 #[tokio::test]
@@ -321,9 +656,12 @@ async fn heartbeat_ack_keeps_session_alive_and_tracks_later_sequence() {
         let _identify = socket.next().await.unwrap().unwrap();
         socket
             .send(Message::Text(
-                json!({"op": 0, "s": 5, "t": "READY", "d": {"session_id": "acked"}})
-                    .to_string()
-                    .into(),
+                json!({"op": 0, "s": 5, "t": "READY", "d": {
+                    "session_id": "acked",
+                    "resume_gateway_url": "wss://gateway.discord.gg"
+                }})
+                .to_string()
+                .into(),
             ))
             .await
             .unwrap();
@@ -378,9 +716,12 @@ async fn heartbeat_missing_ack_reconnects_resumably() {
         let _identify = socket.next().await.unwrap().unwrap();
         socket
             .send(Message::Text(
-                json!({"op": 0, "t": "READY", "d": {"session_id": "no-ack"}})
-                    .to_string()
-                    .into(),
+                json!({"op": 0, "t": "READY", "d": {
+                    "session_id": "no-ack",
+                    "resume_gateway_url": "wss://gateway.discord.gg"
+                }})
+                .to_string()
+                .into(),
             ))
             .await
             .unwrap();

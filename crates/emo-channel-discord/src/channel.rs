@@ -17,7 +17,7 @@ use crate::gateway::{
     DiscordGatewayConnector, EVENT_QUEUE_CAPACITY, GatewayEvent, HttpGatewayConnector, run_gateway,
 };
 use crate::transport::{
-    DiscordTransport, HttpTransport, MAX_DISCORD_MESSAGE_BYTES, parse_destination, parse_snowflake,
+    DiscordTransport, HttpTransport, MAX_DISCORD_MESSAGE_CHARS, parse_destination, parse_snowflake,
 };
 
 const SEEN_CAPACITY: usize = 2_048;
@@ -250,9 +250,9 @@ impl ChannelSender for DiscordChannel {
         if text.is_empty() {
             return Err(EmoError::InvalidInput("Discord text is empty".into()));
         }
-        if text.len() > MAX_DISCORD_MESSAGE_BYTES {
+        if text.chars().count() > MAX_DISCORD_MESSAGE_CHARS {
             return Err(EmoError::InvalidInput(format!(
-                "Discord text is limited to {MAX_DISCORD_MESSAGE_BYTES} bytes"
+                "Discord text is limited to {MAX_DISCORD_MESSAGE_CHARS} Unicode characters"
             )));
         }
         if let Some(message_id) = reply_to {
@@ -406,8 +406,8 @@ pub fn parse_message(event_type: &str, data: &Value) -> Option<InboundMessage> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gateway::{DiscordGatewaySession, ResumeState};
-    use crate::transport::MAX_DISCORD_MESSAGE_BYTES;
+    use crate::gateway::{DiscordGatewaySession, GatewayConnectError, ResumeState};
+    use crate::transport::MAX_DISCORD_MESSAGE_CHARS;
     use serde_json::json;
 
     struct NoopConnector;
@@ -417,8 +417,10 @@ mod tests {
         async fn connect(
             &self,
             _resume: Option<&ResumeState>,
-        ) -> EmoResult<Box<dyn DiscordGatewaySession>> {
-            Err(EmoError::Channel("no network in tests".into()))
+        ) -> Result<Box<dyn DiscordGatewaySession>, GatewayConnectError> {
+            Err(GatewayConnectError::Recoverable(EmoError::Channel(
+                "no network in tests".into(),
+            )))
         }
     }
 
@@ -535,12 +537,38 @@ mod tests {
             channel
                 .send_text(
                     "channel:456",
-                    &SecretBytes::from_text("x".repeat(MAX_DISCORD_MESSAGE_BYTES + 1)),
+                    &SecretBytes::from_text("x".repeat(MAX_DISCORD_MESSAGE_CHARS + 1)),
                     None
                 )
                 .await
                 .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn text_limit_counts_unicode_characters_not_utf8_bytes() {
+        let channel = channel();
+        for text in [
+            "中".repeat(1_000),
+            "中".repeat(MAX_DISCORD_MESSAGE_CHARS),
+            "😀".repeat(MAX_DISCORD_MESSAGE_CHARS),
+        ] {
+            let sent = channel
+                .send_text("channel:456", &SecretBytes::from_text(text.clone()), None)
+                .await
+                .unwrap();
+            assert_eq!(sent.size, text.len());
+        }
+        for text in [
+            "中".repeat(MAX_DISCORD_MESSAGE_CHARS + 1),
+            "😀".repeat(MAX_DISCORD_MESSAGE_CHARS + 1),
+        ] {
+            let error = channel
+                .send_text("channel:456", &SecretBytes::from_text(text), None)
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains("Unicode characters"));
+        }
     }
 
     #[tokio::test]

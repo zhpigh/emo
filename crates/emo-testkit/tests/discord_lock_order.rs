@@ -5,7 +5,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use emo_channel_discord::{
     DiscordChannel, DiscordConfig, DiscordGatewayConnector, DiscordGatewaySession,
-    DiscordStreamEvent, DiscordTransport, ResumeState,
+    DiscordStreamEvent, DiscordTransport, GatewayConnectError, ResumeState,
 };
 use emo_core::EmoResult;
 use emo_daemon::{EmoPaths, ServerConfig, start};
@@ -50,7 +50,7 @@ impl DiscordGatewayConnector for CountingConnector {
     async fn connect(
         &self,
         _resume: Option<&ResumeState>,
-    ) -> EmoResult<Box<dyn DiscordGatewaySession>> {
+    ) -> Result<Box<dyn DiscordGatewaySession>, GatewayConnectError> {
         self.connects.fetch_add(1, Ordering::SeqCst);
         Ok(Box::new(ConnectedSession))
     }
