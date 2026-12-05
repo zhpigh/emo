@@ -34,6 +34,41 @@ fn webhook_transport_is_a_private_unix_socket_not_tcp() {
 }
 
 #[test]
+fn domestic_readiness_is_internal_fail_closed_and_has_no_provider_transport() {
+    let domestic = include_str!("../src/domestic.rs");
+    let model = include_str!("../src/model.rs");
+    let channels = include_str!("../../../docs/channels/README.md");
+    let subsystem = include_str!("../../../docs/subsystems/emo-webhook.md");
+
+    assert!(domestic.contains(
+        "pub const DOMESTIC_PRODUCTION_INGRESS: ProductionIngress = ProductionIngress::Paused;"
+    ));
+    assert!(domestic.contains("pub fn inbound_available(&self) -> bool {\n        false\n    }"));
+    assert!(domestic.contains("pub fn effective_capabilities(&self) -> Vec<WebhookCapability> {\n        Vec::new()\n    }"));
+    for forbidden in [
+        "TcpListener",
+        "tokio::net",
+        "reqwest",
+        "std::fs",
+        "pub body:",
+        "pub text:",
+        "pub content:",
+        "pub payload:",
+    ] {
+        assert!(
+            !domestic.contains(forbidden),
+            "forbidden domestic surface: {forbidden}"
+        );
+    }
+    assert!(model.contains("pub attachment_receive: bool"));
+    assert!(model.contains("pub attachment_send: bool"));
+    assert!(channels.contains("内部状态模型"));
+    assert!(channels.contains("没有平台适配器"));
+    assert!(subsystem.contains("DomesticChannelState"));
+    assert!(subsystem.contains("production public ingress remains paused"));
+}
+
+#[test]
 fn webhook_success_is_bound_to_daemon_acceptance() {
     let server = include_str!("../src/server.rs");
     let subsystem = include_str!("../../../docs/subsystems/emo-webhook.md");
