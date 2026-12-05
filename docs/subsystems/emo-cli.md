@@ -110,9 +110,11 @@ labels a generic recipe as a candidate rather than a usable recipe.
 [isolation audit](../isolation/README.md). It does not start the daemon,
 contact a channel, change TCC state, unlock a session, take focus, or write
 message content. Static mode is the default and produces a metadata-only JSON
-report. `--mode host` adds explicit read-only probes and fails closed when
-owner evidence is missing. An explicit `--guard` or `--baseline` makes the
-command blocking; `--fail-on-violation` gates an ungated static run.
+report. `--mode host` adds explicit read-only probes and always fails closed
+when required owner evidence is unverified, even without a guard or baseline;
+the metadata report is still emitted before the nonzero exit. An explicit
+`--guard` or `--baseline` makes the command blocking; `--fail-on-violation`
+gates an ungated static run.
 
 ## doctor
 

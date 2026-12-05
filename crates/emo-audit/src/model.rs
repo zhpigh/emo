@@ -197,6 +197,15 @@ impl IsolationReport {
             .any(|check| check.status == CheckStatus::Violation)
     }
 
+    /// Missing host evidence must never be consumed as a successful host audit.
+    pub fn has_unverified_host_checks(&self) -> bool {
+        self.mode == AuditMode::Host
+            && self
+                .checks
+                .values()
+                .any(|check| check.status == CheckStatus::Unverified)
+    }
+
     pub fn write_json(&self, path: &std::path::Path) -> anyhow::Result<()> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)

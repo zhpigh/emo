@@ -34,7 +34,8 @@ pub struct AuditOptions {
     pub guard: Option<PathBuf>,
     pub baseline: Option<PathBuf>,
     pub out: Option<PathBuf>,
-    /// Make a run without `--guard`/`--baseline` blocking on violations.
+    /// Make an ungated static run blocking on violations. Host mode always
+    /// blocks when required host evidence is unverified.
     pub fail_on_violation: bool,
 }
 
@@ -247,7 +248,8 @@ pub fn execute(options: AuditOptions) -> Result<AuditOutcome> {
     let gating = options.guard.is_some()
         || options.baseline.is_some()
         || options.fail_on_violation
-        || report.has_violation();
+        || report.has_violation()
+        || report.has_unverified_host_checks();
 
     if let Some(path) = options.guard.as_deref() {
         let guard = guard::load_guard(path)?;
@@ -260,7 +262,7 @@ pub fn execute(options: AuditOptions) -> Result<AuditOutcome> {
     if !result.violations.is_empty() || !result.regressions.is_empty() {
         result.decision = GuardDecision::Fail;
     }
-    if gating && report.has_violation() {
+    if gating && (report.has_violation() || report.has_unverified_host_checks()) {
         result.decision = GuardDecision::Fail;
     }
     report.guard_decision = gating.then(|| result.decision.as_str().to_owned());
@@ -282,8 +284,6 @@ pub fn execute(options: AuditOptions) -> Result<AuditOutcome> {
         }
     }
 
-    Ok(AuditOutcome {
-        report,
-        blocking: gating && result.decision == GuardDecision::Fail,
-    })
+    let blocking = gating && result.decision == GuardDecision::Fail;
+    Ok(AuditOutcome { report, blocking })
 }

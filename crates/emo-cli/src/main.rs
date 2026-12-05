@@ -73,7 +73,8 @@ enum AuditCommand {
 
 #[derive(Debug, Args)]
 struct IsolationArgs {
-    /// Static inspects source and directory metadata; host adds read-only probes.
+    /// Static inspects source and directory metadata; host adds read-only probes
+    /// and fails closed when host evidence is unverified.
     #[arg(long, default_value = "static", value_enum)]
     mode: AuditMode,
     /// Repository root to inspect (defaults to the workspace that built emo).
@@ -91,7 +92,8 @@ struct IsolationArgs {
     /// Write the metadata-only JSON report to a file.
     #[arg(long, value_name = "PATH")]
     out: Option<PathBuf>,
-    /// Gate even without a guard or baseline.
+    /// Gate an ungated static run on violations; host mode always gates
+    /// unverified evidence.
     #[arg(long)]
     fail_on_violation: bool,
 }

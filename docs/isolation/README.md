@@ -49,8 +49,10 @@ emo audit isolation --mode host --guard docs/isolation/isolation-guard.json
 - **host** adds read-only macOS probes for session presence, owner unlock
   attestation, Accessibility grant scope, session-boundary attestation, host
   readiness, and recovery state. Missing evidence becomes `unverified`, and
-  the host guard fails closed. emo never unlocks a session, changes TCC state,
-  takes focus, injects input, hooks a process, or reads a screenshot/clipboard.
+  host mode fails closed by default, even without `--guard`, `--baseline`, or
+  `--fail-on-violation`; the metadata report is still emitted before the
+  nonzero exit. emo never unlocks a session, changes TCC state, takes focus,
+  injects input, hooks a process, or reads a screenshot/clipboard.
 
 Host readiness and recovery are **未验证 (not verified)** in this repository.
 Running the command on a machine without owner-supplied evidence is an

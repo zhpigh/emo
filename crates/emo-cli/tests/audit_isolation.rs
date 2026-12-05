@@ -155,10 +155,13 @@ fn host_mode_fails_closed_without_owner_evidence() {
         .env_remove("EMO_ISOLATION_HOST_RECOVERY")
         .output()
         .unwrap();
-    assert!(observation.status.success());
+    assert!(!observation.status.success());
+    let stderr = String::from_utf8_lossy(&observation.stderr);
+    assert!(stderr.contains("isolation guard failed"), "{stderr}");
+    assert!(!stderr.contains(source_root.to_str().unwrap()));
     let report: Value = serde_json::from_slice(&observation.stdout).unwrap();
     assert_eq!(report["mode"], "host");
-    assert_eq!(report["guard_decision"], Value::Null);
+    assert_eq!(report["guard_decision"], "fail");
     assert!(
         report["metrics"]["unverified_host_checks"]
             .as_u64()
