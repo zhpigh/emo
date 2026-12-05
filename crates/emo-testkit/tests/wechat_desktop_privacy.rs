@@ -13,13 +13,16 @@ use emo_core::{
 use emo_daemon::{Command, EmoPaths, IpcClient, ResponseBody, ServerConfig, start};
 use tokio::time::timeout;
 
+const IDENTITY: &str = "contact-identity";
+
 struct FakeDesktopUi {
     observation: UiObservation,
 }
 
 impl FakeDesktopUi {
     fn ready_with_body(label: &str, body: &str) -> Self {
-        let target_id = target_id_for(label);
+        let target_id = target_id_for(label, Some(IDENTITY));
+        let identity = Some(IDENTITY.to_owned());
         Self {
             observation: UiObservation {
                 state: DesktopConnectorState::Ready,
@@ -28,10 +31,12 @@ impl FakeDesktopUi {
                 conversations: vec![VisibleTarget {
                     target_id: target_id.clone(),
                     label: label.to_owned(),
+                    identity: identity.clone(),
                 }],
                 active: Some(VisibleConversation {
                     target_id,
                     label: label.to_owned(),
+                    identity,
                     messages: vec![SecretBytes::from_text(body)],
                     draft: SecretBytes::from_text(""),
                     send_control_available: false,
@@ -47,14 +52,25 @@ impl DesktopUi for FakeDesktopUi {
         self.observation.clone()
     }
 
-    fn set_draft(&self, _body: &SecretBytes) -> Result<(), DesktopFailure> {
+    fn set_draft(&self, _target_id: &str, _body: &SecretBytes) -> Result<(), DesktopFailure> {
         Err(DesktopFailure::new(
             DesktopConnectorState::Error,
             DesktopReasonCode::SendControlUnavailable,
         ))
     }
 
-    fn click_send(&self) -> Result<(), DesktopFailure> {
+    fn click_send(
+        &self,
+        _target_id: &str,
+        _expected_draft: &SecretBytes,
+    ) -> Result<(), DesktopFailure> {
+        Err(DesktopFailure::new(
+            DesktopConnectorState::Error,
+            DesktopReasonCode::SendControlUnavailable,
+        ))
+    }
+
+    fn clear_draft(&self, _target_id: &str) -> Result<(), DesktopFailure> {
         Err(DesktopFailure::new(
             DesktopConnectorState::Error,
             DesktopReasonCode::SendControlUnavailable,
@@ -138,7 +154,7 @@ fn channel_with_body(label: &str, body: &str) -> Arc<WeChatDesktopChannel> {
 async fn desktop_ipc_reports_state_and_target_mismatch_without_history() {
     let temp = tempfile::tempdir().unwrap();
     let paths = EmoPaths::from_home(temp.path().join("emo"));
-    let target = target_id_for("Secret Contact");
+    let target = target_id_for("Secret Contact", Some(IDENTITY));
     let handle = start(
         paths.clone(),
         ServerConfig::default(),
@@ -214,7 +230,7 @@ async fn visible_wechat_body_is_read_but_never_persisted() {
             .as_nanos()
     );
     let label = format!("contact-{canary}");
-    let target = target_id_for(&label);
+    let target = target_id_for(&label, Some(IDENTITY));
     let handle = start(
         paths.clone(),
         ServerConfig::default(),
@@ -279,7 +295,7 @@ async fn wechat_desktop_send_is_blocked_without_explicit_allowlist() {
         Duration::from_secs(1),
         ChannelSender::send_text(
             channel.as_ref(),
-            &target_id_for("Alice"),
+            &target_id_for("Alice", Some(IDENTITY)),
             &SecretBytes::from_text("not sent"),
             None,
         ),

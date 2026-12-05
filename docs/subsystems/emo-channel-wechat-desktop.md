@@ -12,7 +12,7 @@ owner explicitly sets `EMO_WECHAT_DESKTOP=1`.
 | Connector state | Always reported: `needs_permission`, `app_not_running`, `locked`, `ready`, `unsupported_version`, `error` |
 | List visible conversations | AX conversation rows currently visible in the active WeChat window |
 | Read visible conversation | Only the currently selected conversation; no history export |
-| Send text | Explicit target id, owner allowlist, exact draft verification, one recognized Send control, post-send draft-cleared verification |
+| Send text | Explicit target id (label plus stable client AX identity), owner allowlist, same-snapshot target/selection/draft re-verification, one recognized Send control, post-send draft-cleared verification |
 | Send file / download | Unsupported (explicit error) |
 | Persistence | None; bodies remain in memory and IPC responses only |
 
@@ -33,7 +33,8 @@ converted into an empty conversation list or an empty message list.
 - `locked`: the macOS console session is locked; AX content is unavailable.
 - `unsupported_version`: WeChat version is unknown or outside the tested prefix.
 - `error`: permission/lock passed but AX tree or UI structure was not
-  recognizable, a send target/draft/control failed verification, or the host is
+  recognizable, a send target/draft/control failed verification, a target had
+  no stable client identity (`unstable_target_identity`), or the host is
   unsupported.
 
 The daemon calls `connect()` only after acquiring the exclusive per-home lock.
@@ -61,8 +62,12 @@ and UI structure. There is no network connection in this adapter.
    ```
 
    No send allowlist means no sends are permitted. Target ids come from
-   `list_desktop_conversations` and are stable hashes of trimmed UI labels.
-   Never put credentials or message bodies in environment variables.
+   `list_desktop_conversations`; each id commits to the trimmed label and the
+   client-supplied `AXIdentifier`. A display label alone can be copied by a
+   lookalike contact or renamed group, so conversations whose rows expose no
+   distinct identifier are still listed but cannot be sent to
+   (`unstable_target_identity`). Never put credentials or message bodies in
+   environment variables.
 
 5. From an authorized Harness, call `desktop_status`. It must be `ready` before
    reads or sends. Use `list_desktop_conversations` to choose a target, then
@@ -89,10 +94,19 @@ longer match:
 - Exactly one enabled `AXButton` whose text is exactly `Send` or `发送` is
   accepted. Zero or multiple candidates is `error`.
 - Duplicate visible labels collapse to the same target hash; that ambiguity is
-  rejected rather than guessed.
+  rejected rather than guessed. Visible rows that share an `AXIdentifier` are
+  also rejected, because a shared identifier is a role name rather than a
+  conversation identity.
 - The adapter does **not** click conversation rows to change the target. The
   caller must first make the requested conversation active; otherwise the send
   fails with `active_target_mismatch`. This avoids automating the wrong chat.
+- Immediately before writing the composer and again before pressing Send, the
+  adapter re-reads live selection and the live composer from the same retained
+  AX tree that supplied the element it acts on. A switch to another
+  conversation, or any draft drift, fails closed before the write or press. AX
+  offers no atomic compare-and-act, so this narrows the race window rather than
+  eliminating it; the isolated-host ADR exists to remove the human switching
+  that creates the race.
 
 ## Privacy and logging contract
 
@@ -125,8 +139,10 @@ cargo run -p emo-channel-wechat-desktop --bin emo-wechat-ax-probe
 
 A non-zero exit means blocked or unverified, not success. Under a locked screen
 it reports `locked` and exits 2. The probe's `trusted: false` under lock means
- AX trust could not be verified in that session, not that the permission was
- denied.
+AX trust could not be verified in that session, not that the permission was
+denied. `identity_count` reports how many visible conversation rows exposed a
+distinct `AXIdentifier`; when it is zero, listing works but sending is refused
+as `unstable_target_identity`.
 
 Tencent's terms prohibit third-party automation of WeChat-family software.
 Account warnings, feature restrictions, or bans are possible. This connector is

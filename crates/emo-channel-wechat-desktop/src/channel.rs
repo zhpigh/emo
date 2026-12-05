@@ -132,8 +132,10 @@ impl WeChatDesktopChannel {
         Ok(())
     }
 
-    fn clear_draft_best_effort(&self) {
-        let _ = self.ui.set_draft(&SecretBytes::from_text(""));
+    fn clear_draft_best_effort(&self, target_id: &str) {
+        // The implementation re-checks the active target before writing, so a
+        // user who switched conversations keeps their own draft.
+        let _ = self.ui.clear_draft(target_id);
     }
 
     fn message_envelope(target_id: &str, index: usize, body: &SecretBytes) -> Envelope {
@@ -264,10 +266,14 @@ impl DesktopConnector for WeChatDesktopChannel {
 
     fn status(&self) -> emo_core::DesktopStatus {
         let observation = self.observe();
+        let stable_identity = observation
+            .conversations
+            .iter()
+            .any(|target| target.identity.is_some());
         status_from(
             CONNECTOR_ID,
             &observation,
-            self.config.send_allowlist_configured(),
+            self.config.send_allowlist_configured() && stable_identity,
         )
     }
 
@@ -296,9 +302,11 @@ impl DesktopConnector for WeChatDesktopChannel {
 
     /// The caller must already have the requested conversation active. This
     /// method writes the exact body into the composer, re-reads it, checks the
-    /// active target again, clicks the single recognized send button, and
-    /// verifies the composer cleared. Any mismatch fails closed before send,
-    /// and an unverified post-send state is reported as an error.
+    /// active target again, and asks the UI layer to re-verify target and
+    /// draft inside the same accessibility snapshot that supplies the send
+    /// button. Any mismatch fails closed before send, and an unverified
+    /// post-send state is reported as an error. Targets without a stable
+    /// client identity are rejected even when their label is allowlisted.
     fn send_text_verified(
         &self,
         target_id: &str,
@@ -327,6 +335,14 @@ impl DesktopConnector for WeChatDesktopChannel {
         self.require_ready(&observation)?;
         self.verify_active_target(&observation, target_id)?;
         let active = self.active_conversation(&observation)?;
+        if active.identity.is_none() {
+            // A display label can be spoofed. Without a client-supplied
+            // identity that a lookalike cannot copy, sending is unsafe.
+            return Err(DesktopFailure::new(
+                DesktopConnectorState::Error,
+                DesktopReasonCode::UnstableTargetIdentity,
+            ));
+        }
         if !active.send_control_available {
             return Err(DesktopFailure::new(
                 DesktopConnectorState::Error,
@@ -340,7 +356,7 @@ impl DesktopConnector for WeChatDesktopChannel {
             ));
         }
 
-        self.ui.set_draft(body)?;
+        self.ui.set_draft(target_id, body)?;
         let mut observed_exact = false;
         for _ in 0..DRAFT_SETTLE_ATTEMPTS {
             let current = self.observe();
@@ -356,14 +372,14 @@ impl DesktopConnector for WeChatDesktopChannel {
             std::thread::sleep(Duration::from_millis(40));
         }
         if !observed_exact {
-            self.clear_draft_best_effort();
+            self.clear_draft_best_effort(target_id);
             return Err(DesktopFailure::new(
                 DesktopConnectorState::Error,
                 DesktopReasonCode::DraftMismatch,
             ));
         }
 
-        self.ui.click_send()?;
+        self.ui.click_send(target_id, body)?;
         for _ in 0..SEND_SETTLE_ATTEMPTS {
             std::thread::sleep(Duration::from_millis(100));
             let current = self.observe();

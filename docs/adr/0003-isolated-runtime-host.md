@@ -46,10 +46,14 @@ setting may be weakened and no unofficial protocol may be introduced.
    an empty success. Messages that arrive during lock are not replayed by emo;
    the client reports the gap via state transitions.
 5. **Target and draft verification.** Sending requires an explicit target id
-   from a fresh AX observation, a target in the owner's local allowlist, an
-   exact composer draft match after writing, a single recognized Send control,
-   and a post-send draft-cleared verification. Any mismatch stops before or is
-   reported after the send as unverified; no retry guess is attempted.
+   derived from both the visible label and the client-supplied AX identity (a
+   label alone is spoofable), a target in the owner's local allowlist, an exact
+   composer draft match after writing, a single recognized Send control, and a
+   post-send draft-cleared verification. The write and the press each re-check
+   the active target, live selection, and exact draft inside the same
+   accessibility snapshot that supplies the composer or button. Any mismatch
+   stops before or is reported after the send as unverified; no retry guess is
+   attempted.
 6. **No message persistence on either side of the boundary.** Message bodies
    live only in the isolated daemon's bounded in-memory ring and the authorized
    IPC response. Task facts contain references only. AX text, labels, drafts,

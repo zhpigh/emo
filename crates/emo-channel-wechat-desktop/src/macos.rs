@@ -258,7 +258,10 @@ fn ax_boolean(element: AXUIElementRef, name: &str) -> Option<bool> {
     }
 }
 
-fn ax_array(element: AXUIElementRef, name: &str) -> Result<Vec<CFTypeRef>, DesktopFailure> {
+/// Copies an AX array into owned references. Every element is retained before
+/// the owning array is released; the previous version returned borrowed
+/// pointers that became invalid when this function returned.
+fn ax_array(element: AXUIElementRef, name: &str) -> Result<Vec<CfOwned>, DesktopFailure> {
     let value = ax_copy(element, name).map_err(|_| tree_unavailable())?;
     if !cf_is(value.as_ref(), CFArrayGetTypeID) {
         return Err(tree_unavailable());
@@ -270,7 +273,7 @@ fn ax_array(element: AXUIElementRef, name: &str) -> Result<Vec<CFTypeRef>, Deskt
     let mut children = Vec::with_capacity(count as usize);
     for index in 0..count {
         let child = unsafe { CFArrayGetValueAtIndex(value.as_ref(), index) };
-        if !child.is_null() {
+        if let Some(child) = CfOwned::retained(child) {
             children.push(child);
         }
     }
@@ -288,6 +291,34 @@ fn ui_structure_unrecognized() -> DesktopFailure {
     DesktopFailure::new(
         DesktopConnectorState::Error,
         DesktopReasonCode::UiStructureUnrecognized,
+    )
+}
+
+fn no_active_conversation() -> DesktopFailure {
+    DesktopFailure::new(
+        DesktopConnectorState::Error,
+        DesktopReasonCode::NoActiveConversation,
+    )
+}
+
+fn active_target_mismatch() -> DesktopFailure {
+    DesktopFailure::new(
+        DesktopConnectorState::Error,
+        DesktopReasonCode::ActiveTargetMismatch,
+    )
+}
+
+fn unstable_target_identity() -> DesktopFailure {
+    DesktopFailure::new(
+        DesktopConnectorState::Error,
+        DesktopReasonCode::UnstableTargetIdentity,
+    )
+}
+
+fn draft_mismatch() -> DesktopFailure {
+    DesktopFailure::new(
+        DesktopConnectorState::Error,
+        DesktopReasonCode::DraftMismatch,
     )
 }
 
@@ -321,35 +352,41 @@ fn ax_frame(element: AXUIElementRef) -> Option<Rect> {
 
 #[derive(Default)]
 struct Node {
-    element: AXUIElementRef,
+    element: Option<CfOwned>,
     role: String,
     title: Option<String>,
     value: Option<String>,
     description: Option<String>,
+    identifier: Option<String>,
     frame: Option<Rect>,
     selected: bool,
     enabled: bool,
     children: Vec<Node>,
 }
 
-fn build_node(element: AXUIElementRef, depth: usize, remaining: &mut usize) -> Node {
+fn build_node(element: CfOwned, depth: usize, remaining: &mut usize) -> Node {
     if depth > MAX_DEPTH || *remaining == 0 {
         return Node::default();
     }
     *remaining -= 1;
-    let role = ax_string(element, "AXRole").unwrap_or_default();
+    let role = ax_string(element.as_ref(), "AXRole").unwrap_or_default();
     let mut node = Node {
-        element,
         role,
-        title: ax_string(element, "AXTitle"),
-        value: ax_string(element, "AXValue"),
-        description: ax_string(element, "AXDescription"),
-        frame: ax_frame(element),
-        selected: ax_boolean(element, "AXSelected").unwrap_or(false),
-        enabled: ax_boolean(element, "AXEnabled").unwrap_or(false),
+        title: ax_string(element.as_ref(), "AXTitle"),
+        value: ax_string(element.as_ref(), "AXValue"),
+        description: ax_string(element.as_ref(), "AXDescription"),
+        identifier: ax_string(element.as_ref(), "AXIdentifier"),
+        frame: ax_frame(element.as_ref()),
+        selected: ax_boolean(element.as_ref(), "AXSelected").unwrap_or(false),
+        enabled: ax_boolean(element.as_ref(), "AXEnabled").unwrap_or(false),
         children: Vec::new(),
+        element: Some(element),
     };
-    if let Ok(children) = ax_array(element, "AXChildren") {
+    let children = node
+        .element
+        .as_ref()
+        .and_then(|owned| ax_array(owned.as_ref(), "AXChildren").ok());
+    if let Some(children) = children {
         for child in children {
             node.children.push(build_node(child, depth + 1, remaining));
         }
@@ -426,6 +463,16 @@ fn bundle_version(app_path: &Path) -> Option<String> {
         (number >> 8) & 0xff,
         number & 0xff
     ))
+}
+
+/// The client-supplied AX identifier, never a display label. Conversations
+/// without one cannot be sent to safely because a lookalike can copy a name.
+fn first_identity(node: &Node) -> Option<String> {
+    // Only the row's own identifier is trusted. Child identifiers are often
+    // shared role names and would make lookalike rows collide again.
+    node.identifier
+        .as_deref()
+        .and_then(|value| sanitize_ui_text(value, 256))
 }
 
 fn first_text(node: &Node) -> Option<String> {
@@ -554,9 +601,11 @@ fn analyze(window: &Node) -> Result<UiObservation, DesktopFailure> {
     let mut targets = Vec::new();
     for row in &rows {
         if let Some(label) = first_text(row) {
+            let identity = first_identity(row);
             targets.push(VisibleTarget {
-                target_id: target_id_for(&label),
+                target_id: target_id_for(&label, identity.as_deref()),
                 label,
+                identity,
             });
         }
     }
@@ -570,12 +619,20 @@ fn analyze(window: &Node) -> Result<UiObservation, DesktopFailure> {
         // closed rather than allowing a send to the wrong conversation.
         return Err(ui_structure_unrecognized());
     }
+    let mut identities = BTreeMap::<&str, usize>::new();
+    for target in &targets {
+        if let Some(identity) = target.identity.as_deref() {
+            *identities.entry(identity).or_insert(0) += 1;
+        }
+    }
+    if identities.values().any(|count| *count > 1) {
+        // An identifier shared by different visible conversations is a role
+        // name, not a stable conversation identity. It cannot defend against
+        // a lookalike, so do not advertise it as safe to send to.
+        return Err(ui_structure_unrecognized());
+    }
 
-    let selected: Vec<_> = rows
-        .iter()
-        .filter(|row| row.selected)
-        .filter_map(|row| first_text(row))
-        .collect();
+    let selected: Vec<_> = rows.iter().filter(|row| row.selected).collect();
     if selected.len() > 1 {
         return Err(ui_structure_unrecognized());
     }
@@ -598,7 +655,11 @@ fn analyze(window: &Node) -> Result<UiObservation, DesktopFailure> {
     collect_send_buttons(window, frame, split_x, &mut send_buttons);
     let send_available = send_buttons.len() == 1;
 
-    let active = if let Some(label) = selected.first() {
+    let active = if let Some(row) = selected.first() {
+        let Some(label) = first_text(row) else {
+            return Err(ui_structure_unrecognized());
+        };
+        let identity = first_identity(row);
         let mut message_items = Vec::new();
         let bottom = input
             .and_then(|node| node.frame)
@@ -614,13 +675,15 @@ fn analyze(window: &Node) -> Result<UiObservation, DesktopFailure> {
         let messages: Vec<_> = message_items
             .into_iter()
             .map(|(_, _, text)| text)
-            .filter(|text| text != label && !matches!(text.trim(), "send" | "发送"))
+            .filter(|text| text != &label && !matches!(text.trim(), "send" | "发送"))
             .take(500)
             .map(SecretBytes::from_text)
             .collect();
+        let target_id = target_id_for(&label, identity.as_deref());
         Some(VisibleConversation {
-            target_id: target_id_for(label),
+            target_id,
             label: label.clone(),
+            identity,
             messages,
             draft: input
                 .and_then(|node| node.value.clone())
@@ -733,7 +796,7 @@ impl MacDesktopUi {
             let application = CfOwned::owned(unsafe { AXUIElementCreateApplication(pid) })
                 .ok_or_else(tree_unavailable)?;
             let windows = ax_array(application.as_ref(), "AXWindows")?;
-            let window_element = *windows.first().ok_or_else(tree_unavailable)?;
+            let window_element = windows.into_iter().next().ok_or_else(tree_unavailable)?;
             let mut remaining = MAX_NODES;
             let window = build_node(window_element, 0, &mut remaining);
             let mut observation = analyze(&window)?;
@@ -764,26 +827,15 @@ impl MacDesktopUi {
         }
     }
 
-    fn active_application(&self) -> Result<(CfOwned, CfOwned), DesktopFailure> {
-        let pid = running_pid(&self.app_path).ok_or(DesktopFailure::new(
-            DesktopConnectorState::AppNotRunning,
-            DesktopReasonCode::AppNotRunning,
-        ))?;
-        let application = CfOwned::owned(unsafe { AXUIElementCreateApplication(pid) })
-            .ok_or_else(tree_unavailable)?;
-        let windows = ax_array(application.as_ref(), "AXWindows")?;
-        let window_element = *windows.first().ok_or_else(tree_unavailable)?;
-        let window = CfOwned::retained(window_element).ok_or_else(tree_unavailable)?;
-        Ok((application, window))
-    }
-
-    fn find_input_element(window: &CfOwned) -> Result<CfOwned, DesktopFailure> {
-        let mut remaining = MAX_NODES;
-        let root = build_node(window.as_ref(), 0, &mut remaining);
+    fn window_geometry(root: &Node) -> Result<(Rect, f64), DesktopFailure> {
         let frame = root.frame.ok_or_else(ui_structure_unrecognized)?;
         let split_x = frame.origin.x + (frame.size.width * 0.42).min(360.0);
+        Ok((frame, split_x))
+    }
+
+    fn find_input_in(root: &Node, frame: Rect, split_x: f64) -> Result<CfOwned, DesktopFailure> {
         let mut inputs = Vec::new();
-        collect_input(&root, frame, split_x, &mut inputs);
+        collect_input(root, frame, split_x, &mut inputs);
         let node = inputs
             .into_iter()
             .max_by(|left, right| {
@@ -799,29 +851,63 @@ impl MacDesktopUi {
                 DesktopConnectorState::Error,
                 DesktopReasonCode::SendControlUnavailable,
             ))?;
-        CfOwned::retained(node.element).ok_or(DesktopFailure::new(
-            DesktopConnectorState::Error,
-            DesktopReasonCode::SendControlUnavailable,
-        ))
+        node.element
+            .as_ref()
+            .and_then(|element| CfOwned::retained(element.as_ref()))
+            .ok_or(DesktopFailure::new(
+                DesktopConnectorState::Error,
+                DesktopReasonCode::SendControlUnavailable,
+            ))
     }
 
-    fn find_send_button_element(window: &CfOwned) -> Result<CfOwned, DesktopFailure> {
-        let mut remaining = MAX_NODES;
-        let root = build_node(window.as_ref(), 0, &mut remaining);
-        let frame = root.frame.ok_or_else(ui_structure_unrecognized)?;
-        let split_x = frame.origin.x + (frame.size.width * 0.42).min(360.0);
+    fn find_send_button_in(
+        root: &Node,
+        frame: Rect,
+        split_x: f64,
+    ) -> Result<CfOwned, DesktopFailure> {
         let mut buttons = Vec::new();
-        collect_send_buttons(&root, frame, split_x, &mut buttons);
+        collect_send_buttons(root, frame, split_x, &mut buttons);
         if buttons.len() != 1 {
             return Err(DesktopFailure::new(
                 DesktopConnectorState::Error,
                 DesktopReasonCode::SendControlUnavailable,
             ));
         }
-        CfOwned::retained(buttons[0].element).ok_or(DesktopFailure::new(
-            DesktopConnectorState::Error,
-            DesktopReasonCode::SendControlUnavailable,
-        ))
+        buttons[0]
+            .element
+            .as_ref()
+            .and_then(|element| CfOwned::retained(element.as_ref()))
+            .ok_or(DesktopFailure::new(
+                DesktopConnectorState::Error,
+                DesktopReasonCode::SendControlUnavailable,
+            ))
+    }
+
+    /// Re-reads live `AXSelected` on the retained row elements and requires
+    /// exactly the expected conversation (label + client identity) to be
+    /// selected. This runs immediately before a write or press so a user
+    /// switching chats between the observation and the action fails closed.
+    fn selection_matches(root: &Node, split_x: f64, label: &str, identity: Option<&str>) -> bool {
+        let mut rows = Vec::new();
+        collect_rows(root, split_x, &mut rows);
+        let selected: Vec<_> = rows
+            .into_iter()
+            .filter(|row| {
+                row.element
+                    .as_ref()
+                    .and_then(|element| ax_boolean(element.as_ref(), "AXSelected"))
+                    .unwrap_or(false)
+            })
+            .collect();
+        if selected.len() != 1 {
+            return false;
+        }
+        let row = selected[0];
+        first_text(row).as_deref() == Some(label) && first_identity(row).as_deref() == identity
+    }
+
+    fn live_draft(input: &CfOwned) -> Option<String> {
+        ax_string(input.as_ref(), "AXValue")
     }
 }
 
@@ -830,85 +916,104 @@ impl DesktopUi for MacDesktopUi {
         self.evaluate().observation
     }
 
-    fn set_draft(&self, body: &SecretBytes) -> Result<(), DesktopFailure> {
-        if screen_is_locked() {
-            return Err(DesktopFailure::new(
-                DesktopConnectorState::Locked,
-                DesktopReasonCode::ScreenLocked,
-            ));
+    fn set_draft(&self, target_id: &str, body: &SecretBytes) -> Result<(), DesktopFailure> {
+        let evaluated = self.evaluate();
+        if evaluated.observation.state != DesktopConnectorState::Ready {
+            return Err(evaluated.observation.failure());
         }
-        match ax_trust_status() {
-            TrustStatus::Trusted => {}
-            TrustStatus::Denied => {
-                return Err(DesktopFailure::new(
-                    DesktopConnectorState::NeedsPermission,
-                    DesktopReasonCode::AccessibilityPermissionDenied,
-                ));
-            }
-            TrustStatus::Unknown => {
-                return Err(DesktopFailure::new(
-                    DesktopConnectorState::NeedsPermission,
-                    DesktopReasonCode::AccessibilityPermissionUnknown,
-                ));
-            }
+        let active = evaluated
+            .observation
+            .active
+            .as_ref()
+            .ok_or_else(no_active_conversation)?;
+        if active.target_id != target_id {
+            return Err(active_target_mismatch());
         }
+        if active.identity.is_none() {
+            return Err(unstable_target_identity());
+        }
+        let window = evaluated.window.as_ref().ok_or_else(tree_unavailable)?;
+        let (frame, split_x) = Self::window_geometry(window)?;
+        if !Self::selection_matches(window, split_x, &active.label, active.identity.as_deref()) {
+            return Err(active_target_mismatch());
+        }
+        let input = Self::find_input_in(window, frame, split_x)?;
         let text = std::str::from_utf8(body.as_bytes()).map_err(|_| {
             DesktopFailure::new(
                 DesktopConnectorState::Error,
                 DesktopReasonCode::InternalError,
             )
         })?;
-        let (_application, window) = self.active_application()?;
-        let input = Self::find_input_element(&window)?;
-        let value = CfString::new(text).ok_or(DesktopFailure::new(
-            DesktopConnectorState::Error,
-            DesktopReasonCode::DraftMismatch,
-        ))?;
-        let attribute = CfString::new("AXValue").ok_or(DesktopFailure::new(
-            DesktopConnectorState::Error,
-            DesktopReasonCode::DraftMismatch,
-        ))?;
+        if let Some(current) = Self::live_draft(&input)
+            && !current.is_empty()
+            && current.as_bytes() != body.as_bytes()
+        {
+            return Err(DesktopFailure::new(
+                DesktopConnectorState::Error,
+                DesktopReasonCode::DraftNotEmpty,
+            ));
+        }
+        let value = CfString::new(text).ok_or_else(draft_mismatch)?;
+        let attribute = CfString::new("AXValue").ok_or_else(draft_mismatch)?;
         let error = unsafe {
             AXUIElementSetAttributeValue(input.as_ref(), attribute.as_ref(), value.as_ref())
         };
         if error == AX_ERROR_SUCCESS {
             Ok(())
         } else {
-            Err(DesktopFailure::new(
-                DesktopConnectorState::Error,
-                DesktopReasonCode::DraftMismatch,
-            ))
+            Err(draft_mismatch())
         }
     }
 
-    fn click_send(&self) -> Result<(), DesktopFailure> {
-        if screen_is_locked() {
+    fn click_send(
+        &self,
+        target_id: &str,
+        expected_draft: &SecretBytes,
+    ) -> Result<(), DesktopFailure> {
+        let evaluated = self.evaluate();
+        if evaluated.observation.state != DesktopConnectorState::Ready {
+            return Err(evaluated.observation.failure());
+        }
+        let active = evaluated
+            .observation
+            .active
+            .as_ref()
+            .ok_or_else(no_active_conversation)?;
+        if active.target_id != target_id {
+            return Err(active_target_mismatch());
+        }
+        if active.identity.is_none() {
+            return Err(unstable_target_identity());
+        }
+        if !active.send_control_available {
             return Err(DesktopFailure::new(
-                DesktopConnectorState::Locked,
-                DesktopReasonCode::ScreenLocked,
+                DesktopConnectorState::Error,
+                DesktopReasonCode::SendControlUnavailable,
             ));
         }
-        match ax_trust_status() {
-            TrustStatus::Trusted => {}
-            TrustStatus::Denied => {
-                return Err(DesktopFailure::new(
-                    DesktopConnectorState::NeedsPermission,
-                    DesktopReasonCode::AccessibilityPermissionDenied,
-                ));
-            }
-            TrustStatus::Unknown => {
-                return Err(DesktopFailure::new(
-                    DesktopConnectorState::NeedsPermission,
-                    DesktopReasonCode::AccessibilityPermissionUnknown,
-                ));
-            }
+        if active.draft.as_bytes() != expected_draft.as_bytes() {
+            return Err(draft_mismatch());
         }
-        let (_application, window) = self.active_application()?;
-        let button = Self::find_send_button_element(&window)?;
-        let action = CfString::new(AX_ACTION_PRESS).ok_or(DesktopFailure::new(
-            DesktopConnectorState::Error,
-            DesktopReasonCode::SendControlUnavailable,
-        ))?;
+        let window = evaluated.window.as_ref().ok_or_else(tree_unavailable)?;
+        let (frame, split_x) = Self::window_geometry(window)?;
+        if !Self::selection_matches(window, split_x, &active.label, active.identity.as_deref()) {
+            return Err(active_target_mismatch());
+        }
+        // Re-read the live composer and bind the button to this same tree.
+        // These checks run immediately before the press, so a conversation
+        // switch between the caller's observation and this action fails closed.
+        let input = Self::find_input_in(window, frame, split_x)?;
+        if Self::live_draft(&input).as_deref().map(str::as_bytes) != Some(expected_draft.as_bytes())
+        {
+            return Err(draft_mismatch());
+        }
+        let button = Self::find_send_button_in(window, frame, split_x)?;
+        let action = CfString::new(AX_ACTION_PRESS).ok_or_else(|| {
+            DesktopFailure::new(
+                DesktopConnectorState::Error,
+                DesktopReasonCode::SendControlUnavailable,
+            )
+        })?;
         let error = unsafe { AXUIElementPerformAction(button.as_ref(), action.as_ref()) };
         if error == AX_ERROR_SUCCESS {
             Ok(())
@@ -917,6 +1022,37 @@ impl DesktopUi for MacDesktopUi {
                 DesktopConnectorState::Error,
                 DesktopReasonCode::SendControlUnavailable,
             ))
+        }
+    }
+
+    fn clear_draft(&self, target_id: &str) -> Result<(), DesktopFailure> {
+        let evaluated = self.evaluate();
+        if evaluated.observation.state != DesktopConnectorState::Ready {
+            return Err(evaluated.observation.failure());
+        }
+        let active = evaluated
+            .observation
+            .active
+            .as_ref()
+            .ok_or_else(no_active_conversation)?;
+        if active.target_id != target_id {
+            return Err(active_target_mismatch());
+        }
+        let window = evaluated.window.as_ref().ok_or_else(tree_unavailable)?;
+        let (frame, split_x) = Self::window_geometry(window)?;
+        if !Self::selection_matches(window, split_x, &active.label, active.identity.as_deref()) {
+            return Err(active_target_mismatch());
+        }
+        let input = Self::find_input_in(window, frame, split_x)?;
+        let value = CfString::new("").ok_or_else(draft_mismatch)?;
+        let attribute = CfString::new("AXValue").ok_or_else(draft_mismatch)?;
+        let error = unsafe {
+            AXUIElementSetAttributeValue(input.as_ref(), attribute.as_ref(), value.as_ref())
+        };
+        if error == AX_ERROR_SUCCESS {
+            Ok(())
+        } else {
+            Err(draft_mismatch())
         }
     }
 }
@@ -936,6 +1072,7 @@ pub struct MacProbeReport {
     pub max_title_len: usize,
     pub max_value_len: usize,
     pub conversation_count: usize,
+    pub identity_count: usize,
     pub selected_count: usize,
     pub active_label_len: usize,
     pub message_count: usize,
@@ -994,6 +1131,11 @@ pub fn probe(config: &WeChatDesktopConfig) -> MacProbeReport {
         max_title_len,
         max_value_len,
         conversation_count: observation.conversations.len(),
+        identity_count: observation
+            .conversations
+            .iter()
+            .filter(|target| target.identity.is_some())
+            .count(),
         selected_count: usize::from(observation.active.is_some()),
         active_label_len: observation
             .active

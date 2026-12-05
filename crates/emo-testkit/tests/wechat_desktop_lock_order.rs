@@ -17,7 +17,8 @@ struct CountingUi {
 impl CountingUi {
     fn new() -> Arc<Self> {
         let label = "lock-order";
-        let target_id = target_id_for(label);
+        let identity = Some("lock-order-identity");
+        let target_id = target_id_for(label, identity);
         Arc::new(Self {
             observes: AtomicUsize::new(0),
             observation: UiObservation {
@@ -27,10 +28,12 @@ impl CountingUi {
                 conversations: vec![VisibleTarget {
                     target_id: target_id.clone(),
                     label: label.into(),
+                    identity: identity.map(str::to_owned),
                 }],
                 active: Some(VisibleConversation {
                     target_id,
                     label: label.into(),
+                    identity: identity.map(str::to_owned),
                     messages: vec![SecretBytes::from_text("visible")],
                     draft: SecretBytes::from_text(""),
                     send_control_available: true,
@@ -50,11 +53,19 @@ impl DesktopUi for CountingUi {
         self.observation.clone()
     }
 
-    fn set_draft(&self, _body: &SecretBytes) -> Result<(), DesktopFailure> {
+    fn set_draft(&self, _target_id: &str, _body: &SecretBytes) -> Result<(), DesktopFailure> {
         Ok(())
     }
 
-    fn click_send(&self) -> Result<(), DesktopFailure> {
+    fn click_send(
+        &self,
+        _target_id: &str,
+        _expected_draft: &SecretBytes,
+    ) -> Result<(), DesktopFailure> {
+        Ok(())
+    }
+
+    fn clear_draft(&self, _target_id: &str) -> Result<(), DesktopFailure> {
         Ok(())
     }
 }
@@ -63,7 +74,7 @@ fn channel(ui: &Arc<CountingUi>) -> Arc<WeChatDesktopChannel> {
     let config = WeChatDesktopConfig::new(
         "/Applications/WeChat.app",
         "4.2.1",
-        vec![target_id_for("lock-order")],
+        vec![target_id_for("lock-order", Some("lock-order-identity"))],
         Duration::from_millis(250),
     );
     WeChatDesktopChannel::with_ui(config, Arc::clone(ui) as Arc<dyn DesktopUi>)

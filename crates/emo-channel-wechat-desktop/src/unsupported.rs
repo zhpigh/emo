@@ -12,11 +12,19 @@ impl DesktopUi for UnsupportedUi {
         )
     }
 
-    fn set_draft(&self, _body: &SecretBytes) -> Result<(), DesktopFailure> {
+    fn set_draft(&self, _target_id: &str, _body: &SecretBytes) -> Result<(), DesktopFailure> {
         Err(unsupported())
     }
 
-    fn click_send(&self) -> Result<(), DesktopFailure> {
+    fn click_send(
+        &self,
+        _target_id: &str,
+        _expected_draft: &SecretBytes,
+    ) -> Result<(), DesktopFailure> {
+        Err(unsupported())
+    }
+
+    fn clear_draft(&self, _target_id: &str) -> Result<(), DesktopFailure> {
         Err(unsupported())
     }
 }
