@@ -1442,8 +1442,15 @@ mod tests {
     async fn mcp_surface_verification_rejects_a_broken_server() {
         let dir = tempfile::tempdir().unwrap();
         let mcp = dir.path().join("emo-mcp");
-        write_executable(&mcp);
+        #[cfg(unix)]
+        use std::os::unix::fs::PermissionsExt;
+
+        // Consume the request before exiting so this tests a missing response,
+        // not a race between writing the request and closing the pipe.
+        std::fs::write(&mcp, b"#!/bin/sh\nIFS= read -r request || exit 1\nexit 0\n").unwrap();
+        #[cfg(unix)]
+        std::fs::set_permissions(&mcp, std::fs::Permissions::from_mode(0o755)).unwrap();
         let error = verify_mcp_surface(&mcp, dir.path()).await.unwrap_err();
-        assert!(error.to_string().contains("initialize"));
+        assert_eq!(error.to_string(), "no response to initialize");
     }
 }
