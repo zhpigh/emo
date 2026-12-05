@@ -2,7 +2,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use emo_core::{Channel, DesktopConnector, DesktopConnectorState, DesktopReasonCode, SecretBytes};
+use emo_core::{
+    Channel, DesktopConnector, DesktopConnectorState, DesktopReasonCode, EventSource, SecretBytes,
+};
+use tokio::time::timeout;
 
 use super::channel::WeChatDesktopChannel;
 use super::config::WeChatDesktopConfig;
@@ -535,6 +538,33 @@ fn target_ids_are_stable_hashes_and_trim_whitespace() {
         "a lookalike label must not share an allowlist id"
     );
     assert!(!target_id_for("Alice", Some(IDENTITY)).contains("Alice"));
+}
+
+#[tokio::test]
+async fn repeated_observations_do_not_redeliver_visible_messages() {
+    let ui = FakeUi::ready("Alice", &["stable body"]);
+    let channel = channel(&ui, &[]);
+
+    let first = timeout(Duration::from_secs(2), channel.next_event())
+        .await
+        .unwrap()
+        .expect("the first visible message must be delivered");
+    assert!(
+        timeout(Duration::from_millis(750), channel.next_event())
+            .await
+            .is_err(),
+        "the same visible message must not redeliver"
+    );
+
+    let mut changed = ui.state.lock().unwrap().observation.clone();
+    changed.active.as_mut().unwrap().messages = vec![SecretBytes::from_text("new body")];
+    ui.set_observation(changed);
+
+    let next = timeout(Duration::from_secs(2), channel.next_event())
+        .await
+        .unwrap()
+        .expect("a changed visible message must be delivered");
+    assert_ne!(next.envelope.message_id, first.envelope.message_id);
 }
 
 #[test]

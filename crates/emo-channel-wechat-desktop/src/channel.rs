@@ -1,4 +1,4 @@
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -19,17 +19,64 @@ pub const CONNECTOR_ID: &str = "wechat";
 const SEEN_CAPACITY: usize = 512;
 const DRAFT_SETTLE_ATTEMPTS: usize = 8;
 const SEND_SETTLE_ATTEMPTS: usize = 25;
-static VISIBLE_EVENT_COUNTER: AtomicUsize = AtomicUsize::new(0);
-static SEND_COUNTER: AtomicUsize = AtomicUsize::new(0);
-
 fn process_nonce() -> u64 {
     // ids never commit to a message body: even a hash of a short body plus
     // nearby metadata would let a later reader confirm guessed content.
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.subsec_nanos() as u64);
-    let address = &VISIBLE_EVENT_COUNTER as *const _ as usize as u64;
+    let address = &SEND_COUNTER as *const _ as usize as u64;
     nanos ^ address.rotate_left(17) ^ (std::process::id() as u64).rotate_left(31)
+}
+
+static SEND_COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+struct VisibleUid {
+    uid: String,
+    body_hash: String,
+}
+
+struct VisibleUids {
+    by_key: HashMap<(String, usize), VisibleUid>,
+    order: VecDeque<(String, usize)>,
+}
+
+impl VisibleUids {
+    fn new() -> Self {
+        Self {
+            by_key: HashMap::new(),
+            order: VecDeque::new(),
+        }
+    }
+
+    fn uid_for(&mut self, key: (String, usize), body_hash: String) -> String {
+        if let Some(entry) = self.by_key.get(&key)
+            && entry.body_hash == body_hash
+        {
+            return entry.uid.clone();
+        }
+        if !self.by_key.contains_key(&key) {
+            self.order.push_back(key.clone());
+        }
+        let uid = format!(
+            "{}-{}",
+            process_nonce(),
+            SEND_COUNTER.fetch_add(1, Ordering::Relaxed)
+        );
+        self.by_key.insert(
+            key,
+            VisibleUid {
+                uid: uid.clone(),
+                body_hash,
+            },
+        );
+        while self.order.len() > SEEN_CAPACITY {
+            if let Some(old) = self.order.pop_front() {
+                self.by_key.remove(&old);
+            }
+        }
+        uid
+    }
 }
 
 struct SeenIds {
@@ -65,6 +112,10 @@ pub struct WeChatDesktopChannel {
     connected: Arc<AtomicBool>,
     stop: watch::Sender<bool>,
     seen: Mutex<SeenIds>,
+    /// In-memory generation ids for visible messages. Keys are target + slot,
+    /// values are opaque process-local UIDs and in-memory text-change tokens.
+    /// No body-derived value is persisted or logged.
+    uids: Mutex<VisibleUids>,
     last_state: Arc<Mutex<Option<(DesktopConnectorState, DesktopReasonCode)>>>,
 }
 
@@ -76,6 +127,7 @@ impl WeChatDesktopChannel {
             connected: Arc::new(AtomicBool::new(false)),
             stop: watch::channel(false).0,
             seen: Mutex::new(SeenIds::new()),
+            uids: Mutex::new(VisibleUids::new()),
             last_state: Arc::new(Mutex::new(None)),
         })
     }
@@ -160,13 +212,15 @@ impl WeChatDesktopChannel {
         let _ = ui.clear_draft(target_id);
     }
 
-    fn message_envelope(target_id: &str, body: &SecretBytes) -> Envelope {
-        let serial = VISIBLE_EVENT_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let message_id = format!("visible-{}-{}", process_nonce(), serial);
+    /// Stable across observations without committing to message content: the
+    /// target hash and the message position among visible AX texts identify a
+    /// visible message while it remains on screen. A UID is kept in memory per
+    /// target/position and replaced only when the observed text changes.
+    fn message_envelope(target_id: &str, body: &SecretBytes, uid: &str) -> Envelope {
         Envelope::new(
             CONNECTOR_ID,
             target_id,
-            message_id,
+            format!("visible-{uid}"),
             "visible-conversation",
             MessageKind::Text,
             body.len(),
@@ -175,9 +229,18 @@ impl WeChatDesktopChannel {
         )
     }
 
-    fn message_view(target_id: &str, body: &SecretBytes) -> MessageView {
+    fn message_view(body: &SecretBytes, uid: &str) -> MessageView {
         MessageView {
-            envelope: Self::message_envelope(target_id, body),
+            envelope: Envelope::new(
+                CONNECTOR_ID,
+                "visible-conversation",
+                format!("visible-{uid}"),
+                "visible-conversation",
+                MessageKind::Text,
+                body.len(),
+                None,
+                Vec::new(),
+            ),
             text: Some(String::from_utf8_lossy(body.as_bytes()).into_owned()),
         }
     }
@@ -236,8 +299,18 @@ impl EventSource for WeChatDesktopChannel {
             let Some(active) = observation.active.as_ref() else {
                 continue;
             };
-            for body in active.messages.iter() {
-                let envelope = Self::message_envelope(&active.target_id, body);
+            for (index, body) in active.messages.iter().enumerate() {
+                // The id is stable while the same text remains in the same
+                // visible slot, so polling does not redeliver it. It is an
+                // opaque in-memory UUID, not a hash of the body.
+                let uid = {
+                    let mut uids = self.uids.lock().unwrap();
+                    uids.uid_for(
+                        (active.target_id.clone(), index),
+                        emo_core::hash_bytes(body.as_bytes()),
+                    )
+                };
+                let envelope = Self::message_envelope(&active.target_id, body, &uid);
                 let is_new = {
                     let mut seen = self.seen.lock().unwrap();
                     seen.insert(envelope.message_id.clone())
@@ -347,7 +420,7 @@ impl DesktopConnector for WeChatDesktopChannel {
         let messages = active
             .messages
             .iter()
-            .map(|body| Self::message_view(&active.target_id, body))
+            .map(|body| Self::message_view(body, "read"))
             .collect();
         Ok(DesktopConversationView {
             target_id: active.target_id.clone(),
