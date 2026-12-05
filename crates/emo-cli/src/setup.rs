@@ -841,7 +841,8 @@ pub async fn verify_mcp_surface(mcp_command: &Path, emo_home: &Path) -> Result<(
     };
     tokio::time::timeout(Duration::from_secs(5), probe)
         .await
-        .context("initialize/catalog verification timed out")??;
+        .context("initialize/catalog verification timed out")?
+        .context("initialize/catalog verification failed")?;
     drop(stdin);
     let _ = tokio::time::timeout(Duration::from_secs(1), child.wait()).await;
     Ok(())

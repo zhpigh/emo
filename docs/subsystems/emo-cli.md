@@ -20,6 +20,7 @@ emo send --channel telegram --to chat:<numeric_chat_id> --text <text>
 emo send --channel slack --to channel:<channel_id> --text <text>
 emo recv [--conversation <id>] [--after <message_id>] [--limit N] \
          [--wait] [--timeout SECONDS] [--json | --ids-only]
+emo connections [--connection <connection_id>]
 emo doctor [--offline [--json] [--channel <id> ...]]
 emo email discover <address> [--json]
 emo email discover - [--json]
@@ -45,6 +46,12 @@ or auditing tools. The process that supplies stdin may have its own exposure.
 `recv` reads the daemon's memory ring only. It cannot replay expired or
 pre-restart messages. Default human output is terminal-escaped text; `--json`
 and `--ids-only` emit references. It does not write received bodies to disk.
+
+`connections` prints daemon-owned Webhook diagnostics as JSON. It reports
+`disabled`, `needs_ingress`, `needs_permission`, `ready`, and `degraded`, plus
+adapter availability and effective capabilities. It never prints credentials or
+message content and never collapses an unverified profile into “connected”. See
+[emo-webhook](emo-webhook.md) for the user-owned gateway contract.
 
 `send --file` requires `EMO_SEND_ROOT` to be set to an allowed directory. The
 path is canonicalized and must stay inside that root; symlink escapes are
