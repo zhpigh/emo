@@ -1481,7 +1481,7 @@ mod tests {
     fn partial_credential_pairs_cover_all_multi_field_channels() {
         for descriptor in CHANNELS
             .iter()
-            .filter(|item| !item.credential_pairs.is_empty())
+            .filter(|item| !item.credential_pairs.is_empty() && item.id != "teams")
         {
             for (identifier, secret) in descriptor.credential_pairs {
                 let identifier_only = FakeEnvironment::new(&[(identifier, "synthetic-id")]);
@@ -1496,6 +1496,32 @@ mod tests {
                 assert_eq!(diagnostic.reasons[0].code, "partial_credential_pair");
                 assert_eq!(diagnostic.reasons[0].fields, [*identifier, *secret]);
             }
+        }
+    }
+
+    #[test]
+    fn teams_partial_credential_sets_are_reported_without_reading_the_secret() {
+        let descriptor = channel("teams").unwrap();
+        for values in [
+            vec![("EMO_TEAMS_CLIENT_ID", "synthetic-id")],
+            vec![("EMO_TEAMS_CLIENT_SECRET", "synthetic-secret")],
+            vec![(
+                "EMO_TEAMS_TENANT_ID",
+                "11111111-1111-1111-1111-111111111111",
+            )],
+        ] {
+            let environment = FakeEnvironment::new(&values);
+            let diagnostic = diagnose_channel(descriptor, &environment);
+            assert_eq!(diagnostic.configured, ConfiguredState::Invalid);
+            assert!(diagnostic.reasons.iter().any(|reason| {
+                reason.code == "missing_field" || reason.code == "partial_credential_pair"
+            }));
+            assert!(
+                diagnostic
+                    .credential_refs
+                    .iter()
+                    .all(|credential| !credential.value_inspected)
+            );
         }
     }
 
