@@ -221,7 +221,7 @@ pub const ADAPTERS: &[HarnessAdapter] = &[
         id: "zed",
         label: "Zed",
         binary: "zed",
-        file: ".zed/settings.json",
+        file: ".config/zed/settings.json",
         format: Format::ZedJson,
         location_override: Some("EMO_ZED_SETTINGS_PATH"),
         docs_url: "https://zed.dev/docs/assistant/model-context-protocol",
@@ -231,7 +231,7 @@ pub const ADAPTERS: &[HarnessAdapter] = &[
         core_min_version: "0.1.0",
         core_max_version: "0.1.0",
         capabilities: &["harness.plan"],
-        verification: "official docs checked 2026-12-06; offline strict-JSON fixtures only; JSONC and live Zed are excluded",
+        verification: "official docs checked 2026-12-06; macOS and normal Linux default to ~/.config/zed/settings.json, nonstandard Linux XDG locations require EMO_ZED_SETTINGS_PATH; offline strict-JSON fixtures only; JSONC and live Zed are excluded",
     },
     HarnessAdapter {
         id: "devin-local",

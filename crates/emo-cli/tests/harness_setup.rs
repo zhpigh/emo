@@ -240,6 +240,13 @@ fn registry_queries_and_setup_preview_are_read_only_and_redacted() {
                 "{text}"
             );
         }
+        if args == ["harness", "show", "zed"] {
+            assert!(
+                text.contains("default: ~/.config/zed/settings.json"),
+                "{text}"
+            );
+            assert!(text.contains("nonstandard Linux XDG_CONFIG_HOME"), "{text}");
+        }
         for (id, diagnostic) in [
             (
                 "continue",

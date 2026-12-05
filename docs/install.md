@@ -86,7 +86,7 @@ It also writes `$EMO_HOME/GUIDE.md`, the Harness-independent fallback guide.
 | Amp | Existing `~/.config/amp/settings.json` | `amp.mcpServers.emo`; JSONC and binary/directory-only detection are excluded | Official docs + offline strict-JSON fixture; no live session |
 | OpenCode | Existing `~/.config/opencode/opencode.json` for default detection, or explicit `EMO_OPENCODE_CONFIG_DIR` (which may create `opencode.json` in an empty override directory) | `mcp.servers.emo` with `type: local`, command array and `environment`; JSONC and binary/directory-only default detection are excluded | Official docs/release v2.4.5 + offline strict-JSON fixture; no live session |
 | Continue | Existing `~/.continue/config.yaml`, or exact `EMO_CONTINUE_CONFIG_PATH` | `mcpServers` sequence entry named `emo`; requires `name`, `version`, `schema: v1`; comments preserved | Official docs + offline YAML fixtures; no live session |
-| Zed | `~/.zed/settings.json` on macOS, `~/.config/zed/settings.json` on Linux, `~/.zed/` / `~/.config/zed/`, `zed` on `PATH`, or exact `EMO_ZED_SETTINGS_PATH` | `context_servers.emo` with `command`/`args`/`env`; strict JSON only | Official docs + offline strict-JSON fixture; JSONC and live session excluded |
+| Zed | `~/.config/zed/settings.json` on macOS and normal Linux, `~/.config/zed/`, `zed` on `PATH`, or exact `EMO_ZED_SETTINGS_PATH` | `context_servers.emo` with `command`/`args`/`env`; strict JSON only | Official docs + offline strict-JSON fixture; JSONC and live session excluded |
 | Devin Local | `~/.config/devin/mcp_config.json`, `~/.config/devin/`, `devin` on `PATH`, or exact `EMO_DEVIN_MCP_PATH` | `mcpServers.emo` with `command`/`args`/`env`; current Local 3.6 / v3000.3 path | Official docs + offline strict-JSON fixture; no live Devin or legacy Windsurf session |
 | Roo Code | Existing VS Code globalStorage `settings/mcp_settings.json`, or exact `EMO_ROO_MCP_SETTINGS_PATH` | `mcpServers.emo` with `command`/`args`/`env`; editor-redirected storage requires the override | Official docs/extension 3.53.0 + offline strict-JSON fixture; no live session |
 
@@ -102,8 +102,10 @@ override directory. `EMO_CURSOR_MCP_PATH`, `EMO_CONTINUE_CONFIG_PATH`,
 `EMO_ZED_SETTINGS_PATH`, `EMO_DEVIN_MCP_PATH` and `EMO_ROO_MCP_SETTINGS_PATH` are
 exact config-file overrides, while `EMO_OPENCODE_CONFIG_DIR` is a directory
 containing `opencode.json`. Continue and Roo Code still require the override file
-to exist. These names are emo-specific overrides, not client environment
-variables.
+to exist. On Linux, emo does not infer a nonstandard `XDG_CONFIG_HOME` for Zed;
+set `EMO_ZED_SETTINGS_PATH` to `$XDG_CONFIG_HOME/zed/settings.json` when it differs
+from the normal `$HOME/.config/zed/settings.json` default. These names are
+emo-specific overrides, not client environment variables.
 
 Do not configure a Harness to run `emo-daemon` or to open a channel connection.
 Every Harness connects to the same resident daemon over the local Unix socket.

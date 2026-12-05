@@ -203,6 +203,21 @@ mcpServers:
 }
 
 #[test]
+fn zed_defaults_to_the_official_user_settings_path_on_macos_and_linux() {
+    let adapter = ADAPTERS.iter().find(|adapter| adapter.id == "zed").unwrap();
+    let expected = ".config/zed/settings.json";
+    assert_eq!(adapter.file, expected);
+    assert_eq!(adapter.default_file(), expected);
+
+    let root = tempfile::tempdir().unwrap();
+    let ctx = InstallContext {
+        user_home: root.path().to_owned(),
+        ..InstallContext::default()
+    };
+    assert_eq!(adapter.config_path(&ctx), root.path().join(expected));
+}
+
+#[test]
 fn adapters_expose_plugin_v1_metadata_without_granting_extra_capabilities() {
     for adapter in ADAPTERS {
         assert_eq!(adapter.adapter_version, "0.1.0", "{}", adapter.id);

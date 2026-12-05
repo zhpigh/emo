@@ -12,7 +12,7 @@
   {"id":"amp", "file":".config/amp/settings.json", "container":"amp.mcpServers", "extra":{}},
   {"id":"opencode", "file":".config/opencode/opencode.json", "container":"mcp.servers", "extra":{"type":"local","command":["/fixture/bin/emo-mcp"],"environment":{"EMO_HOME":"/fixture/data dir"}}},
   {"id":"continue", "file":".continue/config.yaml", "yaml":true},
-  {"id":"zed", "file":".zed/settings.json", "file_linux":".config/zed/settings.json", "container":"context_servers", "extra":{}},
+  {"id":"zed", "file":".config/zed/settings.json", "container":"context_servers", "extra":{}},
   {"id":"devin-local", "file":".config/devin/mcp_config.json", "extra":{}},
   {"id":"roo-code", "file":"Library/Application Support/Code/User/globalStorage/rooveterinaryinc.roo-cline/settings/mcp_settings.json", "file_linux":".config/Code/User/globalStorage/rooveterinaryinc.roo-cline/settings/mcp_settings.json", "extra":{}}
 ]

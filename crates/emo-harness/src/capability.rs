@@ -61,14 +61,13 @@ impl HarnessAdapter {
             .and_then(|name| context.overrides.get(name))
     }
 
-    /// Default user-scope path for the current Unix platform. The registry's
-    /// `file` field remains the macOS spelling; Linux-only official locations
-    /// are selected here rather than guessed by the caller.
+    /// Default user-scope path for the current Unix platform. Most adapters use
+    /// the registry spelling directly; Linux-only official locations are
+    /// selected here rather than guessed by the caller.
     pub fn default_file(&self) -> &'static str {
         #[cfg(target_os = "linux")]
         {
             match self.format {
-                Format::ZedJson => ".config/zed/settings.json",
                 Format::RooJson => {
                     ".config/Code/User/globalStorage/rooveterinaryinc.roo-cline/settings/mcp_settings.json"
                 }
