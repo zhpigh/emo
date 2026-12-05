@@ -1,0 +1,22 @@
+{
+  "slo": {
+    "read_messages(1)": {
+      "max_p95_micros": 25000,
+      "note": "ADR 0007: read_messages(1) hot p95 <= 25 ms via the in-memory ring"
+    },
+    "list_conversations(20)": {
+      "max_p95_micros": 25000,
+      "note": "ADR 0007: list_conversations(20) hot p95 <= 25 ms, metadata only"
+    },
+    "desktop_status(hot)": {
+      "max_p95_micros": 5000,
+      "note": "ADR 0007: desktop_status hot p95 <= 5 ms; the metric already includes the observable instrumentation cost"
+    }
+  },
+  "canary_disk_scan_max_hits": 0,
+  "notes": [
+    "Thresholds may only tighten or stay equal (ratchet); loosening requires owner review recorded in docs/adr/0007-perf-slo-and-canary.md.",
+    "send_message real sends and e2e canary round trips are recorded in this slice; they have no hard threshold.",
+    "canary_disk_scan_max_hits is a hard gate, not an SLO: any body-shaped hit in benchmark artifacts fails the run."
+  ]
+}

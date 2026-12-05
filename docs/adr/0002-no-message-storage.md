@@ -45,6 +45,6 @@ put a body even if a caller supplies one.
 
 ## Explicit non-claims
 
-emo does not claim that Feishu, DingTalk, QQ, WeCom, WeChat, the operating
+emo does not claim that Feishu, DingTalk, QQ, Discord, WeCom, WeChat, the operating
 system, or backups do not retain messages. Those are outside this client's
 control.
