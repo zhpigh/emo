@@ -1133,7 +1133,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("x-poll-cursor.json");
         let mut overflow = page(Some("OVERFLOW"));
-        overflow.data = vec![event("99", "one"), event("100", "two")];
+        overflow.data = vec![event("100", "two"), event("99", "one")];
         let mut drained = page(None);
         drained.data = vec![self_event("100")];
         let transport = PollingTransport::new(vec![
@@ -1222,7 +1222,7 @@ mod tests {
         let mut seen_newest = page(Some("OLD-HISTORY"));
         seen_newest.data = vec![self_event("101"), self_event("100")];
         let mut overflow = page(Some("OVERFLOW"));
-        overflow.data = vec![self_event("100"), self_event("99")];
+        overflow.data = vec![event("100", "two"), event("99", "one")];
         let mut drained = page(None);
         drained.data = vec![self_event("100")];
         let transport = PollingTransport::new(vec![
@@ -1230,6 +1230,7 @@ mod tests {
             Ok((drained, RateLimitSnapshot::default())),
             Ok((seen_newest, RateLimitSnapshot::default())),
             Ok((overflow, RateLimitSnapshot::default())),
+            Ok((page(None), RateLimitSnapshot::default())),
         ]);
         let (task, stop, receiver) = polling_task(
             transport.clone(),
@@ -1237,7 +1238,7 @@ mod tests {
             PollCursor::new("99".into()),
         );
         let handle = tokio::spawn(run_polling(task));
-        wait_for_calls(&transport, 4).await;
+        wait_for_calls(&transport, 5).await;
         let _ = stop.send(true);
         tokio::time::timeout(Duration::from_secs(2), handle)
             .await
@@ -1250,6 +1251,7 @@ mod tests {
             vec![
                 None,
                 Some("OLD-HISTORY".into()),
+                None,
                 None,
                 Some("OVERFLOW".into()),
             ]
