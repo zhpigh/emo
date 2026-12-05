@@ -541,6 +541,7 @@ dependencies = [
  "emo-channel-wechat-desktop",
  "emo-core",
  "emo-daemon",
+ "emo-onboarding",
  "emo-store",
  "emo-testkit",
  "fs2",
@@ -617,6 +618,18 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "walkdir",
+]
+
+[[package]]
+name = "emo-onboarding"
+version = "0.1.0"
+dependencies = [
+ "emo-store",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "url",
 ]
 
 [[package]]

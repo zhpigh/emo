@@ -4,6 +4,7 @@ members = [
     "crates/emo-bench",
     "crates/emo-store",
     "crates/emo-testkit",
+    "crates/emo-onboarding",
     "crates/emo-daemon",
     "crates/emo-channel-feishu",
     "crates/emo-channel-dingtalk",
@@ -39,6 +40,7 @@ emo-channel-slack = { path = "crates/emo-channel-slack" }
 emo-channel-telegram = { path = "crates/emo-channel-telegram" }
 emo-testkit = { path = "crates/emo-testkit" }
 emo-mcp = { path = "crates/emo-mcp" }
+emo-onboarding = { path = "crates/emo-onboarding" }
 anyhow = "1"
 async-trait = "0.1"
 base64 = "0.22"

@@ -17,6 +17,7 @@ clap.workspace = true
 dirs.workspace = true
 emo-core.workspace = true
 emo-daemon.workspace = true
+emo-onboarding.workspace = true
 emo-store.workspace = true
 fs2.workspace = true
 serde.workspace = true

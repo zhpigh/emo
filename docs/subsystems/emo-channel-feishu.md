@@ -2,11 +2,13 @@
 
 Feishu/Lark self-built app adapter. Stage 1 also implements the
 [DingTalk adapter](emo-channel-dingtalk.md), the official
-[QQ Bot adapter](emo-channel-qq.md), and the official
-[WeCom Intelligent Bot adapter](emo-channel-wecom.md). A separate personal
-WeChat desktop connector (macOS Accessibility with user consent) is planned but
-not implemented; unofficial WeChat and QQ personal-account protocols remain out
-of scope.
+[QQ Bot adapter](emo-channel-qq.md), the official
+[Discord Bot adapter](emo-channel-discord.md), the official
+[WeCom Intelligent Bot adapter](emo-channel-wecom.md), and the official
+[Slack](emo-channel-slack.md) and [Telegram](emo-channel-telegram.md) adapters. The separate personal [WeChat desktop connector](emo-channel-wechat-desktop.md)
+(macOS Accessibility with explicit user consent) is opt-in and non-official;
+WeCom and WeChat do not share configuration or credentials. Unofficial WeChat
+and QQ personal-account protocols remain out of scope.
 
 ## Connection model
 

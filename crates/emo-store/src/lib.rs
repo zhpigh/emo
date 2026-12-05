@@ -16,6 +16,21 @@ pub enum StoreError {
 
 pub type StoreResult<T> = Result<T, StoreError>;
 
+/// Exact persisted task-fact columns. Diagnostics use this allowlist rather
+/// than maintaining a second schema definition.
+pub const TASK_FACT_COLUMNS: &[&str] = &[
+    "id",
+    "message_id",
+    "source",
+    "conversation_id",
+    "sender_hash",
+    "direction",
+    "status",
+    "size",
+    "kind",
+    "occurred_at",
+];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Direction {
@@ -78,6 +93,21 @@ impl FactStore {
             path.as_ref(),
             rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
         )?;
+        Ok(Self { connection })
+    }
+
+    /// Open an existing store without creating, migrating, or writing it.
+    /// Offline diagnostics use immutable mode so SQLite cannot create WAL/SHM
+    /// sidecars in EMO_HOME. The caller must check for an uncheckpointed WAL
+    /// before relying on this snapshot for a schema audit.
+    pub fn open_read_only(path: impl AsRef<Path>) -> StoreResult<Self> {
+        let path = path.as_ref();
+        let uri = format!("file:{}?mode=ro&immutable=1", sqlite_file_uri_path(path));
+        let connection = Connection::open_with_flags(
+            uri,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_URI,
+        )?;
+        connection.pragma_update(None, "query_only", "ON")?;
         Ok(Self { connection })
     }
 
@@ -181,6 +211,25 @@ impl FactStore {
     }
 }
 
+fn sqlite_file_uri_path(path: &Path) -> String {
+    let mut escaped = String::new();
+    #[cfg(unix)]
+    let bytes = std::os::unix::ffi::OsStrExt::as_bytes(path.as_os_str()).to_vec();
+    #[cfg(not(unix))]
+    let bytes = path.as_os_str().to_string_lossy().into_bytes();
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    for byte in bytes {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'-' | b'_' | b'.' | b'~' | b':') {
+            escaped.push(byte as char);
+        } else {
+            escaped.push('%');
+            escaped.push(HEX[(byte >> 4) as usize] as char);
+            escaped.push(HEX[(byte & 0x0f) as usize] as char);
+        }
+    }
+    escaped
+}
+
 const SCHEMA: &str = r#"
 PRAGMA journal_mode = WAL;
 PRAGMA foreign_keys = ON;
@@ -246,6 +295,33 @@ mod tests {
         assert_eq!(facts[0].message_id, "message-1");
         assert_eq!(facts[0].size, 12);
         assert_eq!(store.table_columns().unwrap().len(), 10);
+    }
+
+    #[test]
+    fn open_read_only_never_creates_or_migrates() {
+        let directory = tempfile::tempdir().unwrap();
+        let missing = directory.path().join("missing.db");
+        assert!(FactStore::open_read_only(&missing).is_err());
+        assert!(!missing.exists());
+
+        let initialized = directory.path().join("initialized ?#%.db");
+        FactStore::open(&initialized).unwrap();
+        let store = FactStore::open_read_only(&initialized).unwrap();
+        assert_eq!(store.table_columns().unwrap().len(), 10);
+        assert!(
+            store
+                .record_inbound(&Envelope::new(
+                    "fake",
+                    "conversation-1",
+                    "message-1",
+                    "sender-1",
+                    MessageKind::Text,
+                    12,
+                    None,
+                    Vec::new(),
+                ))
+                .is_err()
+        );
     }
 
     #[test]
