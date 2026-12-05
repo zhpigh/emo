@@ -13,8 +13,11 @@ process.
 The product promise also says the emo client does not persist message content,
 so the number and lifetime of copies matter.
 
-Channels must connect outbound only. The design cannot depend on a public IP,
-domain, TLS certificate, or relay.
+The existing Feishu, DingTalk, QQ, WeCom, and WeChat channels connect outbound
+only. The design cannot depend on a public IP, domain, TLS certificate, or relay
+operated by emo. A later Webhook foundation may accept forwarded requests on a
+hard-coded loopback socket behind a user-owned gateway; it must not expose a
+public listener or become a relay.
 
 ## Decision
 
@@ -38,6 +41,12 @@ domain, TLS certificate, or relay.
    because its ticket cannot be reused; QQ resumes with its session id and
    sequence when the platform allows it; WeCom re-subscribes after every
    reconnect because the long connection has no resume primitive.
+8. Optional Webhook channels use an OS-selected ephemeral port on `127.0.0.1`,
+   started after the home lock is held and published only through the private
+   run directory. A user-owned gateway reads that current port, authenticates
+   the platform source, preserves raw bytes and signature headers, and injects
+   `X-Emo-Gateway-Token`. emo verifies before enqueueing into a bounded memory
+   queue and never reports success for a full or unavailable queue.
 
 ## Consequences
 
@@ -57,8 +66,11 @@ domain, TLS certificate, or relay.
 
 - **Channel connection per Harness:** duplicate connections, duplicated
   plaintext, and inconsistent delivery.
-- **Webhook callback server:** requires a reachable public endpoint and
-  certificate management, contrary to the outbound-only constraint.
-- **A local TCP port:** broader exposure than a user-private Unix socket.
+- **Public Webhook callback server:** requires a reachable public endpoint and
+  certificate management, contrary to the no-public-listener constraint.
+- **Public local TCP listener:** broader exposure than a user-private Unix
+  socket. The accepted Webhook foundation avoids this by using only an
+  ephemeral `127.0.0.1` port published through the private run directory behind
+  a user-owned gateway.
 - **Persistent daemon queue:** would recreate message-body persistence under a
   different name.
