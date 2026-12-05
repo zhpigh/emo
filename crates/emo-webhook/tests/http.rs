@@ -13,7 +13,7 @@ use emo_webhook::{
 };
 use serde_json::Value;
 use tempfile::TempDir;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 use tokio::sync::Notify;
 
@@ -111,12 +111,63 @@ async fn send_request(
     stream.write_all(request.as_bytes()).await.unwrap();
     stream.flush().await.unwrap();
 
-    let mut response = Vec::new();
-    tokio::time::timeout(Duration::from_secs(2), stream.read_to_end(&mut response))
+    let mut response = BufReader::new(stream);
+    let mut framed_response = Vec::new();
+    let mut line = Vec::new();
+    tokio::time::timeout(
+        Duration::from_secs(2),
+        response.read_until(b'\n', &mut line),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(
+        !line.is_empty(),
+        "server closed before sending an HTTP status line"
+    );
+    framed_response.extend_from_slice(&line);
+
+    let mut content_length = None;
+    loop {
+        line.clear();
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            response.read_until(b'\n', &mut line),
+        )
         .await
         .unwrap()
         .unwrap();
-    parse_response(&response)
+        assert!(
+            !line.is_empty(),
+            "server closed before completing HTTP headers"
+        );
+        let is_end = line == b"\r\n";
+        if !is_end
+            && let Some((name, value)) = std::str::from_utf8(&line)
+                .unwrap()
+                .trim_end_matches("\r\n")
+                .split_once(':')
+            && name.eq_ignore_ascii_case("content-length")
+        {
+            content_length = Some(value.trim().parse::<usize>().unwrap());
+        }
+        framed_response.extend_from_slice(&line);
+        if is_end {
+            break;
+        }
+    }
+
+    let content_length = content_length.expect("HTTP response must declare Content-Length");
+    let body_start = framed_response.len();
+    framed_response.resize(body_start + content_length, 0);
+    tokio::time::timeout(
+        Duration::from_secs(2),
+        response.read_exact(&mut framed_response[body_start..]),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    parse_response(&framed_response)
 }
 
 fn parse_response(response: &[u8]) -> (u16, HashMap<String, String>, Vec<u8>) {
