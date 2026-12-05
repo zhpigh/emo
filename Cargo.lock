@@ -557,6 +557,7 @@ dependencies = [
  "emo-channel-wechat-desktop",
  "emo-core",
  "emo-daemon",
+ "emo-email-onboarding",
  "emo-harness",
  "emo-store",
  "emo-testkit",
@@ -613,6 +614,16 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "zeroize",
+]
+
+[[package]]
+name = "emo-email-onboarding"
+version = "0.1.0"
+dependencies = [
+ "emo-core",
+ "serde",
+ "serde_json",
+ "thiserror",
 ]
 
 [[package]]

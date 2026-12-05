@@ -18,6 +18,9 @@ emo send --channel wecom --to group:<chatid> --text <text>
 emo send --channel telegram --to chat:<numeric_chat_id> --text <text>
 emo recv [--conversation <id>] [--after <message_id>] [--limit N] \
          [--wait] [--timeout SECONDS] [--json | --ids-only]
+emo email discover <address> [--json]
+emo email discover - [--json]
+emo email discover [--json]
 emo doctor
 emo audit isolation [--mode static|host] [--source-root <path>] [--trace-dir <path>] \
                     [--guard <path>] [--baseline <path>] [--out <path>] \
@@ -26,6 +29,15 @@ emo audit isolation [--mode static|host] [--source-root <path>] [--trace-dir <pa
 
 All commands accept global `--home <path>` or `EMO_HOME`. Daemon-backed
 commands start the daemon if it is not already reachable.
+
+`emo email discover <address> [--json]` is an exception: it uses only the
+compiled-in static provider registry, does not start the daemon, make network
+requests, or write to `EMO_HOME`. Its results are **not live verified** and
+always require user confirmation before any future account setup. Use
+`emo email discover - [--json]` or omit the address to read one line from stdin;
+this keeps the address out of `emo`'s argument vector. Supplying the address as a
+positional argument may expose it through local process listings, shell history,
+or auditing tools. The process that supplies stdin may have its own exposure.
 
 `recv` reads the daemon's memory ring only. It cannot replay expired or
 pre-restart messages. Default human output is terminal-escaped text; `--json`
