@@ -18,14 +18,19 @@ Research snapshot: 2026-12-06. The original 2026-12-05 survey recorded 66 **cand
 | New batch 52 | [Zed](https://zed.dev/docs/assistant/model-context-protocol) | Official `context_servers` with `command`/`args`/`env`; macOS and normal Linux default to `~/.config/zed/settings.json`. `EMO_ZED_SETTINGS_PATH` is an exact file override and is required for nonstandard Linux `XDG_CONFIG_HOME` locations. Strict-JSON offline fixtures only; JSONC and live Zed are excluded. |
 | New batch 52 | [Devin Local](https://docs.devin.ai/desktop/cascade/mcp) | Official user `~/.config/devin/mcp_config.json`, root `mcpServers`, `command`/`args`/`env`; current path documented for Local 3.6 / v3000.3. `EMO_DEVIN_MCP_PATH` is an exact file override. Strict-JSON offline fixtures only; no live Devin or legacy Windsurf session. |
 | New batch 52 | [Roo Code](https://roocodeinc.github.io/Roo-Code/features/mcp/using-mcp-in-roo) | Official extension 3.53.0 global `mcp_settings.json`, root `mcpServers`. Default path follows VS Code globalStorage on macOS/Linux and can be redirected by the editor; an existing file is required and `EMO_ROO_MCP_SETTINGS_PATH` is an exact override. Strict-JSON offline fixtures only; no live Roo Code session. |
+| New batch 53 | [GitHub Copilot CLI](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-config-dir-reference) | Official user `~/.copilot/mcp-config.json`, root `mcpServers`, `type: local`, command string, `args`, `env`, and per-server `tools`. Default detection requires an existing strict-JSON file; `EMO_COPILOT_MCP_PATH` is an exact override. `COPILOT_HOME` replaces the whole config directory, and project `.mcp.json` / `.github/mcp.json` files are not written. Offline fixtures only; no live Copilot session. |
+| New batch 53 | [Amazon Q Developer CLI](https://github.com/aws/amazon-q-developer-cli/blob/main/docs/agent-format.md) | Official built-in default agent still reads legacy global `~/.aws/amazonq/mcp.json` through `useLegacyMcpJson: true`; root `mcpServers` uses `command`, optional `args` and `env`. Custom/user-default agents must opt in explicitly. `EMO_AMAZON_Q_MCP_PATH` is an exact override. Offline fixtures only; no live Amazon Q session. |
+| New batch 53 | [Kilo Code CLI](https://kilo.ai/docs/automate/mcp/using-in-cli) | Official global `~/.config/kilo/kilo.json`, root `mcp`, local `type`, command array, `environment`, and `enabled`. Default detection requires existing strict JSON; `EMO_KILO_CONFIG_PATH` is an exact override. JSONC and live Kilo sessions are excluded. |
+| New batch 53 | [OpenClaw](https://docs.openclaw.ai/tools/mcp) | Official `~/.openclaw/openclaw.json`, `mcp.servers`, stdio `command`/`args`/`env` and optional `enabled`. The normal format is JSON5, so emo only edits strict JSON and fails closed on comments/trailing commas. Default detection requires an existing file; `EMO_OPENCLAW_CONFIG_PATH` is an exact override. On-demand stdio startup is documented, not live-tested; no telemetry setting is added or enabled. |
+| New batch 53 | [Hermes Agent](https://hermes-agent.nousresearch.com/docs/user-guide/features/mcp) | Official `~/.hermes/config.yaml`, root `mcp_servers`, stdio `command`/`args`/`env`. Default detection requires an existing YAML file; `EMO_HERMES_CONFIG_PATH` is an exact override. Comments are preserved and duplicate keys rejected. `lazy: true` requires a prior live schema cache, so it is never enabled from offline evidence. No live Hermes session. |
 | Unsupported by setup | [Goose](https://goose-docs.ai/docs/getting-started/using-extensions/) | Official user-config or `goose configure` stdio extension (`cmd`, `args`, `envs`, `type: stdio`). Use the official interface manually; a safe, comment-preserving merge into shared YAML is not implemented. |
 
 ## Packaging and compatibility
 
-All sixteen registry entries declare adapter/plugin version `0.1.0`, API/protocol
+All twenty-one registry entries declare adapter/plugin version `0.1.0`, API/protocol
 version `1`, inclusive core compatibility `0.1.0`, and only the `harness.plan`
 capability. [Independent packaging descriptors](../packaging/harness-adapters/README.md)
-mirror the nine batch-51/52 adapters using the item-88 plugin-v1 manifest shape.
+mirror the fourteen batch-51/52/53 adapters using the item-88 plugin-v1 manifest shape.
 They are planning artifacts, not executable plugins; no default profile is
 created or modified and they remain disabled. The current CLI registry remains
 the only setup runtime; the host retains path/mode/symlink validation and
@@ -33,22 +38,24 @@ transactional writes.
 
 `emo harness show <id>` prints each adapter's version, compatibility,
 capabilities, official source and honest verification label. No live account or
-client session was used for batch 51 or 52. Amp and OpenCode default detection
-deliberately require an existing strict-JSON config file and refuse a sibling
-`.jsonc` file: directory/binary presence alone does not prove that a
-strict-JSON writer can safely edit a JSONC-capable installation. OpenCode's
-explicit `EMO_OPENCODE_CONFIG_DIR` override is sufficient detection evidence and
-may create `opencode.json` in an empty override directory. Continue and Roo Code
-require an existing config even when an exact-file override is set, because
-Continue needs user-owned metadata and Roo Code storage can be redirected by the
-editor. Zed is strict-JSON only and never edits JSONC.
+client session was used for batch 51, 52 or 53. Amp, OpenCode, Copilot, Kilo,
+OpenClaw and Hermes default detection deliberately requires an existing config
+file: directory/binary presence alone does not prove that emo has found the
+active file when official environment variables, alternate filenames, JSONC,
+JSON5, or a broader YAML config can redirect it. Amp, OpenCode and Kilo refuse a
+sibling `.jsonc` file. OpenCode's explicit `EMO_OPENCODE_CONFIG_DIR` override and
+the batch-53 exact-file overrides are sufficient detection evidence and may
+create a missing file. Continue and Roo Code require an existing config even when
+an exact-file override is set, because Continue needs user-owned metadata and Roo
+Code storage can be redirected by the editor. Zed is strict-JSON only; OpenClaw
+JSON5 fails closed; Hermes preserves YAML comments and omits unverified lazy mode.
 
 ## Remaining candidates (unsupported by this installer)
 
 | Group | Candidates | Evidence needed before enabling writes |
 |---|---|---|
-| IDE, CLI and desktop | OpenClaw, Kilo, Copilot, Amazon Q Developer, JetBrains AI Assistant, CodeBuddy, CodeArts, Qoder, gptme, Open Interpreter, Crush | Crush now prefers Bash-based `crushrc`; legacy `crush.json` is deprecated. Remaining tools need an official local installation scope, release-specific path, permission defaults and fixtures. |
-| Unverified, retired, or platform-dependent | Aider, Void, legacy Windsurf, Warp, DeepSeek Harness, Hermes Agent, Pi, T3 Code, Herdr, Replit Agent, 通义灵码, Trae, 百度 Comate, CodeGeeX, Orca | Aider official docs did not surface MCP support. Current Windsurf MCP documentation redirects to Devin Local, which is supported above; no current legacy Windsurf user path was verified. TRAE global MCP config is UI-managed without a documented global file. Verify a maintained official entry point; do not substitute extension hooks, terminal steering or private APIs. |
+| IDE, CLI and desktop | JetBrains AI Assistant, CodeBuddy, CodeArts, Qoder, gptme, Open Interpreter, Crush | Crush now prefers Bash-based `crushrc`; legacy `crush.json` is deprecated, and no safe comment-preserving renderer for executable Bash configuration exists. Remaining tools need an official local installation scope, release-specific path, permission defaults and fixtures. |
+| Unverified, retired, or platform-dependent | Aider, Void, legacy Windsurf, Warp, DeepSeek Harness, Pi, T3 Code, Herdr, Replit Agent, 通义灵码, Trae, 百度 Comate, CodeGeeX, Orca | Aider official docs did not surface a current MCP host/configuration bridge. Current Windsurf MCP documentation redirects to Devin Local, which is supported above; no current legacy Windsurf user path was verified. Current Trae docs redirect to migration material and no documented global MCP file was verified. Verify a maintained official entry point; do not substitute extension hooks, terminal steering or private APIs. |
 | Runtime / SDK and orchestration | browser-use, Paperclip, AutoGPT, Deer-Flow, OpenAI Agents, Google ADK, smolagents, CLI-Anything, Qwen-Agent, UI-TARS, Trae Agent, ChatDev, AgentScope, MetaGPT, OpenManus, Alibaba Open Code Review, Spring AI Alibaba, AutoGen | SDK/tool integration is a separate contract, not a file to install into a CLI. |
 
 No per-version compatibility promise beyond the named contracts. Setup does not change project-level overrides or enterprise policy. Host/user approval settings still apply: confirm the destination and content before sending; a local stdio configuration alone cannot enforce every client's global policy.

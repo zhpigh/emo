@@ -280,6 +280,21 @@ async fn run() -> anyhow::Result<ExitCode> {
                         emo_harness::Format::RooJson => println!(
                             "configuration: existing editor-globalStorage-specific file required; use EMO_ROO_MCP_SETTINGS_PATH for custom storage; strict JSON only"
                         ),
+                        emo_harness::Format::CopilotJson => println!(
+                            "configuration: default detection requires an existing strict-JSON user config; COPILOT_HOME users set EMO_COPILOT_MCP_PATH; project MCP files are not written"
+                        ),
+                        emo_harness::Format::AmazonQJson => println!(
+                            "configuration: targets the built-in default agent's legacy global mcp.json through useLegacyMcpJson; custom agents must opt in explicitly"
+                        ),
+                        emo_harness::Format::KiloJson => println!(
+                            "configuration: default detection requires an existing kilo.json; EMO_KILO_CONFIG_PATH may create an exact file; JSONC fails closed"
+                        ),
+                        emo_harness::Format::OpenClawJson => println!(
+                            "configuration: default detection requires an existing strict-JSON file; OPENCLAW_CONFIG_PATH users set EMO_OPENCLAW_CONFIG_PATH; normal JSON5 fails closed"
+                        ),
+                        emo_harness::Format::HermesYaml => println!(
+                            "configuration: default detection requires an existing YAML config; EMO_HERMES_CONFIG_PATH may create an exact file; comments are preserved and lazy mode is omitted without a prior live schema cache"
+                        ),
                         _ => {}
                     }
                 }

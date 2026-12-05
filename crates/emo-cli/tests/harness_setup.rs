@@ -42,6 +42,118 @@ fn new_clients_share_the_transaction_without_getting_skills() {
 }
 
 #[test]
+fn batch_53_clients_share_the_transaction_without_getting_skills() {
+    let user = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let copilot = user.path().join("batch53/copilot/mcp-config.json");
+    let amazon_q = user.path().join("batch53/amazon-q/mcp.json");
+    let kilo = user.path().join("batch53/kilo/kilo.json");
+    let openclaw = user.path().join("batch53/openclaw/openclaw.json");
+    let hermes = user.path().join("batch53/hermes/config.yaml");
+    for (path, before) in [
+        (
+            &copilot,
+            r#"{"theme":"dark","mcpServers":{"other":{"command":"other"}}}"#,
+        ),
+        (
+            &amazon_q,
+            r#"{"theme":"dark","mcpServers":{"other":{"command":"other"}}}"#,
+        ),
+        (
+            &kilo,
+            r#"{"theme":"dark","mcp":{"other":{"command":"other"}}}"#,
+        ),
+        (
+            &openclaw,
+            r#"{"theme":"dark","mcp":{"servers":{"other":{"command":"other"}}}}"#,
+        ),
+        (
+            &hermes,
+            "# keep this user comment\nmodel: fixture-model\nmcp_servers:\n  other:\n    command: other\n",
+        ),
+    ] {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, before).unwrap();
+    }
+    let options = SetupOptions {
+        user_home: user.path().into(),
+        config_overrides: [
+            ("EMO_COPILOT_MCP_PATH", copilot.clone()),
+            ("EMO_AMAZON_Q_MCP_PATH", amazon_q.clone()),
+            ("EMO_KILO_CONFIG_PATH", kilo.clone()),
+            ("EMO_OPENCLAW_CONFIG_PATH", openclaw.clone()),
+            ("EMO_HERMES_CONFIG_PATH", hermes.clone()),
+        ]
+        .into(),
+        emo_home: home.path().into(),
+        mcp_command: std::env::current_exe().unwrap(),
+        daemon_command: None,
+        path_entries: vec![],
+        dry_run: false,
+    };
+    emo_store::FactStore::open(home.path().join("facts.db")).unwrap();
+    let mut report = plan(&options).unwrap();
+    assert_eq!(report.detected_count(), 5);
+    apply(&mut report).unwrap();
+    assert_eq!(report.guide_paths, [home.path().join("GUIDE.md")]);
+    assert!(
+        report
+            .harnesses
+            .iter()
+            .all(|item| !item.detected || item.configured)
+    );
+
+    let copilot_json: Value = serde_json::from_slice(&fs::read(&copilot).unwrap()).unwrap();
+    assert_eq!(copilot_json["theme"], "dark");
+    assert_eq!(copilot_json["mcpServers"]["other"]["command"], "other");
+    assert_eq!(copilot_json["mcpServers"]["emo"]["type"], "local");
+    assert_eq!(
+        copilot_json["mcpServers"]["emo"]["tools"],
+        serde_json::json!([
+            "list_channels",
+            "list_conversations",
+            "read_messages",
+            "send_message"
+        ])
+    );
+    let amazon_json: Value = serde_json::from_slice(&fs::read(&amazon_q).unwrap()).unwrap();
+    assert_eq!(amazon_json["mcpServers"]["other"]["command"], "other");
+    assert_eq!(
+        amazon_json["mcpServers"]["emo"]["env"]["EMO_HOME"],
+        home.path().to_str().unwrap()
+    );
+    let kilo_json: Value = serde_json::from_slice(&fs::read(&kilo).unwrap()).unwrap();
+    assert_eq!(kilo_json["mcp"]["other"]["command"], "other");
+    assert_eq!(kilo_json["mcp"]["emo"]["type"], "local");
+    assert_eq!(kilo_json["mcp"]["emo"]["enabled"], true);
+    assert_eq!(
+        kilo_json["mcp"]["emo"]["command"],
+        serde_json::json!([std::env::current_exe().unwrap().to_str().unwrap()])
+    );
+    let openclaw_json: Value = serde_json::from_slice(&fs::read(&openclaw).unwrap()).unwrap();
+    assert_eq!(openclaw_json["mcp"]["servers"]["other"]["command"], "other");
+    assert_eq!(openclaw_json["mcp"]["servers"]["emo"]["enabled"], true);
+    let hermes_yaml = fs::read_to_string(&hermes).unwrap();
+    assert!(hermes_yaml.contains("# keep this user comment"));
+    assert!(hermes_yaml.contains("model: fixture-model"));
+    assert!(hermes_yaml.contains("other:"));
+    assert!(hermes_yaml.contains("emo:"));
+    assert!(!hermes_yaml.contains("lazy:"));
+
+    let paths = [&copilot, &amazon_q, &kilo, &openclaw, &hermes];
+    for path in paths {
+        assert_eq!(
+            fs::metadata(path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+    let first: Vec<Vec<u8>> = paths.iter().map(|path| fs::read(path).unwrap()).collect();
+    apply(&mut plan(&options).unwrap()).unwrap();
+    let second: Vec<Vec<u8>> = paths.iter().map(|path| fs::read(path).unwrap()).collect();
+    assert_eq!(first, second, "batch-53 configs must be byte-idempotent");
+}
+
+#[test]
 fn jsonc_ambiguity_aborts_planning_before_any_write() {
     let user = tempfile::tempdir().unwrap();
     let home = tempfile::tempdir().unwrap();
@@ -71,6 +183,42 @@ fn jsonc_ambiguity_aborts_planning_before_any_write() {
     assert_eq!(fs::read(&qwen).unwrap(), qwen_before.as_bytes());
     assert_eq!(fs::read(&amp).unwrap(), amp_before);
     assert_eq!(fs::read(&amp_jsonc).unwrap(), b"{}");
+    assert_eq!(fs::read_dir(home.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn kilo_jsonc_ambiguity_aborts_planning_before_any_write() {
+    let user = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let kilo = user.path().join("kilo/kilo.json");
+    let kilo_jsonc = kilo.with_extension("jsonc");
+    fs::create_dir_all(kilo.parent().unwrap()).unwrap();
+    let kilo_before = r#"{"mcp":{"other":{"command":"other"}}}"#;
+    fs::write(&kilo, kilo_before).unwrap();
+    fs::write(&kilo_jsonc, b"{}").unwrap();
+    let claude = user.path().join(".claude.json");
+    let claude_before = r#"{"mcpServers":{"other":{"command":"other"}}}"#;
+    fs::write(&claude, claude_before).unwrap();
+    let options = SetupOptions {
+        user_home: user.path().into(),
+        config_overrides: [("EMO_KILO_CONFIG_PATH", kilo.clone())].into(),
+        emo_home: home.path().into(),
+        mcp_command: std::env::current_exe().unwrap(),
+        daemon_command: None,
+        path_entries: vec![],
+        dry_run: false,
+    };
+
+    let error = plan(&options).unwrap_err();
+    let message = format!("{error:#}");
+    assert!(
+        message.contains("Kilo Code CLI config is ambiguous"),
+        "{message}"
+    );
+    assert!(message.contains("strict JSON and JSONC"), "{message}");
+    assert_eq!(fs::read(&kilo).unwrap(), kilo_before.as_bytes());
+    assert_eq!(fs::read(&kilo_jsonc).unwrap(), b"{}");
+    assert_eq!(fs::read(&claude).unwrap(), claude_before.as_bytes());
     assert_eq!(fs::read_dir(home.path()).unwrap().count(), 0);
 }
 
@@ -111,6 +259,30 @@ fn duplicate_json_keys_abort_planning_before_any_write() {
             "roo-code/mcp_settings.json",
             r#"{"mcpServers":{"other":{"disabled":true}},"mcpServers":{"emo":{"command":"shadow"}}}"#,
             Some("EMO_ROO_MCP_SETTINGS_PATH"),
+            true,
+        ),
+        (
+            "copilot/mcp-config.json",
+            r#"{"mcpServers":{"other":{"disabled":true}},"mcpServers":{"emo":{"command":"shadow"}}}"#,
+            Some("EMO_COPILOT_MCP_PATH"),
+            true,
+        ),
+        (
+            "amazon-q/mcp.json",
+            r#"{"mcpServers":{"other":{"disabled":true}},"mcpServers":{"emo":{"command":"shadow"}}}"#,
+            Some("EMO_AMAZON_Q_MCP_PATH"),
+            true,
+        ),
+        (
+            "kilo/kilo.json",
+            r#"{"mcp":{"other":{"disabled":true}},"mcp":{"emo":{"command":"shadow"}}}"#,
+            Some("EMO_KILO_CONFIG_PATH"),
+            true,
+        ),
+        (
+            "openclaw/openclaw.json",
+            r#"{"mcp":{"servers":{"other":{"disabled":true}},"servers":{"emo":{"command":"shadow"}}}}"#,
+            Some("EMO_OPENCLAW_CONFIG_PATH"),
             true,
         ),
     ] {
@@ -187,6 +359,43 @@ fn continue_yaml_errors_abort_planning_before_any_write() {
 }
 
 #[test]
+fn hermes_yaml_errors_abort_planning_before_any_write() {
+    for invalid in [
+        "model: first\nmodel: second\n",
+        "model: [unterminated\n",
+        "mcp_servers: []\n",
+    ] {
+        let user = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let target = user.path().join("hermes/config.yaml");
+        fs::create_dir_all(target.parent().unwrap()).unwrap();
+        fs::write(&target, invalid).unwrap();
+        let claude = user.path().join(".claude.json");
+        let claude_before = r#"{"mcpServers":{"other":{"command":"other"}}}"#;
+        fs::write(&claude, claude_before).unwrap();
+        let options = SetupOptions {
+            user_home: user.path().into(),
+            config_overrides: [("EMO_HERMES_CONFIG_PATH", target.clone())].into(),
+            emo_home: home.path().into(),
+            mcp_command: std::env::current_exe().unwrap(),
+            daemon_command: None,
+            path_entries: vec![],
+            dry_run: false,
+        };
+
+        let error = plan(&options).unwrap_err();
+        let message = format!("{error:#}");
+        assert!(
+            message.contains("YAML") || message.contains("mcp_servers"),
+            "{message}"
+        );
+        assert_eq!(fs::read(&target).unwrap(), invalid.as_bytes());
+        assert_eq!(fs::read(&claude).unwrap(), claude_before.as_bytes());
+        assert_eq!(fs::read_dir(home.path()).unwrap().count(), 0);
+    }
+}
+
+#[test]
 fn registry_queries_and_setup_preview_are_read_only_and_redacted() {
     let root = tempfile::tempdir().unwrap();
     let private = root.path().join("private-location-canary");
@@ -202,6 +411,11 @@ fn registry_queries_and_setup_preview_are_read_only_and_redacted() {
         (&["harness", "show", "zed"], true),
         (&["harness", "show", "devin-local"], true),
         (&["harness", "show", "roo-code"], true),
+        (&["harness", "show", "github-copilot-cli"], true),
+        (&["harness", "show", "amazon-q-developer-cli"], true),
+        (&["harness", "show", "kilocode"], true),
+        (&["harness", "show", "openclaw"], true),
+        (&["harness", "show", "hermes-agent"], true),
         (&["harness", "show", "unknown-input-canary"], false),
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_emo"))
@@ -260,6 +474,23 @@ fn registry_queries_and_setup_preview_are_read_only_and_redacted() {
             (
                 "roo-code",
                 "existing editor-globalStorage-specific file required",
+            ),
+            (
+                "github-copilot-cli",
+                "default detection requires an existing user config",
+            ),
+            (
+                "amazon-q-developer-cli",
+                "built-in default agent uses the legacy global mcp.json",
+            ),
+            (
+                "kilocode",
+                "default detection requires an existing kilo.json",
+            ),
+            ("openclaw", "normal JSON5 fails closed"),
+            (
+                "hermes-agent",
+                "lazy mode is omitted without a prior live schema cache",
             ),
         ] {
             if args == ["harness", "show", id] {

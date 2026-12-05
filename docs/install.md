@@ -39,7 +39,7 @@ the recipe.
 
 `emo setup` is non-interactive and idempotent: rerunning it rewrites only files
 whose content changed, preserves unrelated JSON/TOML settings, and keeps
-comments in the Codex TOML and Continue YAML configs. It exits nonzero with a
+comments in the Codex TOML and Continue/Hermes YAML configs. It exits nonzero with a
 diagnostic when a prerequisite, daemon start, or MCP handshake fails; in that
 case it does not report the Harnesses as configured and writes no Harness config.
 
@@ -89,21 +89,37 @@ It also writes `$EMO_HOME/GUIDE.md`, the Harness-independent fallback guide.
 | Zed | `~/.config/zed/settings.json` on macOS and normal Linux, `~/.config/zed/`, `zed` on `PATH`, or exact `EMO_ZED_SETTINGS_PATH` | `context_servers.emo` with `command`/`args`/`env`; strict JSON only | Official docs + offline strict-JSON fixture; JSONC and live session excluded |
 | Devin Local | `~/.config/devin/mcp_config.json`, `~/.config/devin/`, `devin` on `PATH`, or exact `EMO_DEVIN_MCP_PATH` | `mcpServers.emo` with `command`/`args`/`env`; current Local 3.6 / v3000.3 path | Official docs + offline strict-JSON fixture; no live Devin or legacy Windsurf session |
 | Roo Code | Existing VS Code globalStorage `settings/mcp_settings.json`, or exact `EMO_ROO_MCP_SETTINGS_PATH` | `mcpServers.emo` with `command`/`args`/`env`; editor-redirected storage requires the override | Official docs/extension 3.53.0 + offline strict-JSON fixture; no live session |
+| GitHub Copilot CLI | Existing `~/.copilot/mcp-config.json`, or exact `EMO_COPILOT_MCP_PATH` | `mcpServers.emo` with `type: local`, `command`/`args`/`env`, and a four-tool `tools` allowlist; project `.mcp.json` files are not written | Official docs + offline strict-JSON fixture; no live session |
+| Amazon Q Developer CLI | `~/.aws/amazonq/mcp.json`, `~/.aws/amazonq/`, `q` on `PATH`, or exact `EMO_AMAZON_Q_MCP_PATH` | `mcpServers.emo` with `command`/`args`/`env`; targets the built-in default agent's legacy global config | Official CLI docs + offline strict-JSON fixture; custom agents need `useLegacyMcpJson: true`; no live session |
+| Kilo Code CLI | Existing `~/.config/kilo/kilo.json`, or exact `EMO_KILO_CONFIG_PATH` | Root `mcp.emo` with `type: local`, command array, `environment`, and `enabled: true`; JSONC fails closed | Official docs + offline strict-JSON fixture; no live session |
+| OpenClaw | Existing `~/.openclaw/openclaw.json`, or exact `EMO_OPENCLAW_CONFIG_PATH` | `mcp.servers.emo` with `command`/`args`/`env` and `enabled: true`; normal JSON5 fails closed | Official docs + offline strict-JSON fixture; documented on-demand stdio startup was not live-tested; no telemetry setting is changed |
+| Hermes Agent | Existing `~/.hermes/config.yaml`, or exact `EMO_HERMES_CONFIG_PATH` | Root `mcp_servers.emo` with `command`/`args`/`env`; comments preserved; `lazy` is omitted without a prior live schema cache | Official docs + offline YAML fixture; no live session |
 
 `emo harness list` and `emo harness show <id>` work offline. `show` also prints the adapter version, API/protocol version, inclusive core compatibility, declared capabilities and verification label. See the [support matrix](harness-matrix.md) for official sources and deferred tools, including Goose. Other clients are **unsupported by setup**; consult their official configuration docs before using the generic recipe. New adapters do not overwrite conflicting `emo` entries, bypass approvals, or add skills. Use a trusted local path and confirm the target and content before sending. Reported paths are placeholders; the private MCP configuration uses real absolute paths so clients can launch the binary. No channel credential is passed in the generated server entry.
 
-Amp, OpenCode and Zed can use JSONC, but emo's renderer is intentionally strict
-JSON. For those clients, create or retain a strict-JSON config at the documented
-path; if an Amp or OpenCode sibling `.jsonc` file is present, setup fails closed
-rather than stripping comments or editing an ambiguous file. Zed JSONC is
-unsupported and fails closed. Setting `EMO_OPENCODE_CONFIG_DIR` explicitly is
-sufficient detection evidence and may create `opencode.json` in an empty
-override directory. `EMO_CURSOR_MCP_PATH`, `EMO_CONTINUE_CONFIG_PATH`,
-`EMO_ZED_SETTINGS_PATH`, `EMO_DEVIN_MCP_PATH` and `EMO_ROO_MCP_SETTINGS_PATH` are
-exact config-file overrides, while `EMO_OPENCODE_CONFIG_DIR` is a directory
-containing `opencode.json`. Continue and Roo Code still require the override file
-to exist. On Linux, emo does not infer a nonstandard `XDG_CONFIG_HOME` for Zed;
-set `EMO_ZED_SETTINGS_PATH` to `$XDG_CONFIG_HOME/zed/settings.json` when it differs
+Amp, OpenCode, Kilo and Zed can use JSONC, but emo's renderer is intentionally
+strict JSON. For those clients, create or retain a strict-JSON config at the
+documented path; if an Amp, OpenCode or Kilo sibling `.jsonc` file is present,
+setup fails closed rather than stripping comments or editing an ambiguous file.
+Zed JSONC is unsupported and fails closed. OpenClaw's normal config is JSON5;
+comments and trailing commas therefore fail closed instead of being rewritten.
+Copilot, Kilo, OpenClaw and Hermes default detection require an existing config
+because an official environment variable, alternate filename, or broader config
+format can redirect the active file. Their exact-file overrides are sufficient
+detection evidence and may create a missing file.
+
+Setting `EMO_OPENCODE_CONFIG_DIR` explicitly is sufficient detection evidence and
+may create `opencode.json` in an empty override directory.
+`EMO_CURSOR_MCP_PATH`, `EMO_CONTINUE_CONFIG_PATH`, `EMO_ZED_SETTINGS_PATH`,
+`EMO_DEVIN_MCP_PATH`, `EMO_ROO_MCP_SETTINGS_PATH`, `EMO_COPILOT_MCP_PATH`,
+`EMO_AMAZON_Q_MCP_PATH`, `EMO_KILO_CONFIG_PATH`, `EMO_OPENCLAW_CONFIG_PATH` and
+`EMO_HERMES_CONFIG_PATH` are exact config-file overrides, while
+`EMO_OPENCODE_CONFIG_DIR` is a directory containing `opencode.json`. Continue and
+Roo Code still require the override file to exist. If `COPILOT_HOME`,
+`OPENCLAW_CONFIG_PATH`, or a nonstandard `XDG_CONFIG_HOME` redirects Kilo, set
+the corresponding emo override to the active file explicitly. On Linux, emo does
+not infer a nonstandard `XDG_CONFIG_HOME` for Zed either; set
+`EMO_ZED_SETTINGS_PATH` to `$XDG_CONFIG_HOME/zed/settings.json` when it differs
 from the normal `$HOME/.config/zed/settings.json` default. These names are
 emo-specific overrides, not client environment variables.
 

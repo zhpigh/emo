@@ -179,6 +179,58 @@ fn continue_server_entry(command: &str, home: &str) -> Mapping {
     entry
 }
 
+fn hermes_server_entry(command: &str, home: &str) -> Mapping {
+    let env = Mapping::new();
+    env.set("EMO_HOME", home);
+    let entry = Mapping::new();
+    entry.set("command", command);
+    entry.set("args", Sequence::new_flow());
+    entry.set("env", env);
+    entry
+}
+
+/// Hermes stores MCP servers in a root YAML mapping. Preserve unrelated
+/// comments and settings, reject duplicate keys before mutation, and never set
+/// `lazy: true`: the official client requires a prior live schema cache for it.
+fn render_hermes_yaml(existing: Option<&str>, command: &str, home: &str) -> Result<Vec<u8>> {
+    let file = match existing {
+        Some(existing) => YamlFile::parse(existing)
+            .to_result()
+            .map_err(|_| anyhow!("invalid YAML"))?,
+        None => YamlFile::parse("mcp_servers: {}\n")
+            .to_result()
+            .map_err(|_| anyhow!("invalid YAML"))?,
+    };
+    if file.documents().count() != 1 {
+        bail!("invalid YAML: exactly one document required");
+    }
+    let document = file
+        .document()
+        .ok_or_else(|| anyhow!("invalid YAML: exactly one document required"))?;
+    let root = document
+        .as_mapping()
+        .ok_or_else(|| anyhow!("Hermes YAML config must be a mapping"))?;
+    validate_yaml_mapping(&root)?;
+    let servers = if root.contains_key("mcp_servers") {
+        root.get_mapping("mcp_servers")
+            .ok_or_else(|| anyhow!("mcp_servers must be a mapping"))?
+    } else {
+        root.entry("mcp_servers").or_insert_mapping()
+    };
+    let expected = hermes_server_entry(command, home);
+    if let Some(previous) = servers.get("emo") {
+        ensure!(
+            previous
+                .as_mapping()
+                .is_some_and(|mapping| yaml_eq(mapping, &expected)),
+            "existing emo entry differs; review it manually"
+        );
+    } else {
+        servers.set("emo", expected);
+    }
+    Ok(file.to_string().into_bytes())
+}
+
 /// Continue requires user-owned metadata and accepts a YAML list of MCP
 /// servers. Edit that list losslessly so unrelated comments and layout remain
 /// intact, and reject duplicate mapping keys before making any mutation.
@@ -263,6 +315,9 @@ impl HarnessAdapter {
         if self.format == Format::ContinueYaml {
             return render_continue_yaml(existing, command, home);
         }
+        if self.format == Format::HermesYaml {
+            return render_hermes_yaml(existing, command, home);
+        }
         if self.format == Format::CodexToml {
             let mut doc = existing
                 .unwrap_or("")
@@ -293,7 +348,7 @@ impl HarnessAdapter {
                 .or_insert_with(|| json!({}))
                 .as_object_mut()
                 .ok_or_else(|| anyhow!("amp.mcpServers must be an object"))?
-        } else if self.format == Format::OpenCodeJson {
+        } else if self.format == Format::OpenCodeJson || self.format == Format::OpenClawJson {
             let mcp = root_object
                 .entry("mcp")
                 .or_insert_with(|| json!({}))
@@ -303,6 +358,12 @@ impl HarnessAdapter {
                 .or_insert_with(|| json!({}))
                 .as_object_mut()
                 .ok_or_else(|| anyhow!("mcp.servers must be an object"))?
+        } else if self.format == Format::KiloJson {
+            root_object
+                .entry("mcp")
+                .or_insert_with(|| json!({}))
+                .as_object_mut()
+                .ok_or_else(|| anyhow!("mcp must be an object"))?
         } else if self.format == Format::ZedJson {
             root_object
                 .entry("context_servers")
@@ -325,7 +386,7 @@ impl HarnessAdapter {
             "send_message"
         ]);
         let mut entry = match self.format {
-            Format::OpenCodeJson => json!({
+            Format::OpenCodeJson | Format::KiloJson => json!({
                 "type": "local",
                 "command": [command],
                 "environment": {"EMO_HOME": home}
@@ -347,8 +408,19 @@ impl HarnessAdapter {
                 entry["enabledTools"] = tools;
             }
             Format::AmpJson => (),
+            Format::CopilotJson => {
+                entry["type"] = json!("local");
+                entry["tools"] = tools;
+            }
+            Format::AmazonQJson => (),
+            Format::KiloJson => entry["enabled"] = json!(true),
+            Format::OpenClawJson => entry["enabled"] = json!(true),
             Format::OpenCodeJson | Format::CodexToml => (),
-            Format::ContinueYaml | Format::ZedJson | Format::DevinJson | Format::RooJson => (),
+            Format::ContinueYaml
+            | Format::ZedJson
+            | Format::DevinJson
+            | Format::RooJson
+            | Format::HermesYaml => (),
         }
         // Existing third-party policy (including disabled servers, tool
         // filters and approvals) must not silently be reset by a rerun.

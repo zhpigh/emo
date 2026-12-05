@@ -21,6 +21,11 @@ pub enum Format {
     ZedJson,
     DevinJson,
     RooJson,
+    CopilotJson,
+    AmazonQJson,
+    KiloJson,
+    OpenClawJson,
+    HermesYaml,
 }
 
 #[derive(Debug)]
@@ -93,6 +98,11 @@ impl HarnessAdapter {
                     | Format::ZedJson
                     | Format::DevinJson
                     | Format::RooJson
+                    | Format::CopilotJson
+                    | Format::AmazonQJson
+                    | Format::KiloJson
+                    | Format::OpenClawJson
+                    | Format::HermesYaml
             ) {
                 return path.clone();
             }
@@ -122,6 +132,11 @@ impl HarnessAdapter {
             | Format::ZedJson
             | Format::DevinJson
             | Format::RooJson
+            | Format::CopilotJson
+            | Format::AmazonQJson
+            | Format::KiloJson
+            | Format::OpenClawJson
+            | Format::HermesYaml
             | Format::IncludeToolsJson
             | Format::KimiJson
             | Format::ClineJson => return None,
@@ -137,8 +152,10 @@ impl HarnessAdapter {
     /// JSONC-capable clients are ambiguous when both strict JSON and JSONC
     /// files exist. Setup must not guess which file the client will read.
     pub fn has_ambiguous_jsonc(&self, context: &InstallContext) -> bool {
-        matches!(self.format, Format::AmpJson | Format::OpenCodeJson)
-            && self.config_path(context).exists()
+        matches!(
+            self.format,
+            Format::AmpJson | Format::OpenCodeJson | Format::KiloJson
+        ) && self.config_path(context).exists()
             && self.config_path(context).with_extension("jsonc").exists()
     }
 
@@ -149,6 +166,20 @@ impl HarnessAdapter {
         // global storage can be redirected by the editor. Neither contract is
         // safe to create at a merely inferred path, even with an override.
         if matches!(self.format, Format::ContinueYaml | Format::RooJson) && !file.is_file() {
+            return vec![];
+        }
+        // Copilot and OpenClaw can redirect their config through official
+        // environment variables, Kilo also accepts JSONC/alternate filenames,
+        // and Hermes owns a broader YAML config. Do not infer that the default
+        // path is active from a directory or executable alone. An explicit
+        // emo file override is sufficient evidence and may create the file.
+        if self.custom_path(context).is_none()
+            && matches!(
+                self.format,
+                Format::CopilotJson | Format::KiloJson | Format::OpenClawJson | Format::HermesYaml
+            )
+            && !file.is_file()
+        {
             return vec![];
         }
         if self.custom_path(context).is_some() {
