@@ -155,7 +155,7 @@ impl SendTarget {
 /// Group conversations are addressed through the same `conversation:` prefix
 /// because X uses one conversation id space for one-to-one and group DMs.
 /// Creating a new group is not enabled.
-pub fn parse_target(conversation_id: &str) -> EmoResult<SendTarget, EmoError> {
+pub fn parse_target(conversation_id: &str) -> EmoResult<SendTarget> {
     let (kind, id) = conversation_id.split_once(':').ok_or_else(|| {
         EmoError::InvalidInput("X conversation id must start with user: or conversation:".into())
     })?;
