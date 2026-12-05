@@ -34,6 +34,18 @@ enum Command {
         #[arg(long, default_value = "wechat")]
         connector: String,
     },
+    /// List visible conversations from an unlocked, permitted desktop connector.
+    DesktopConversations {
+        #[arg(long, default_value = "wechat")]
+        connector: String,
+    },
+    /// Read only the active desktop conversation; no history export.
+    DesktopConversation {
+        #[arg(long, default_value = "wechat")]
+        connector: String,
+        #[arg(long)]
+        target: String,
+    },
     /// Audit daemon state and the no-message-persistence invariant.
     Doctor,
 }
@@ -210,6 +222,55 @@ async fn run() -> anyhow::Result<()> {
                 anyhow::bail!("unexpected desktop status response");
             };
             println!("{}", serde_json::to_string_pretty(&status)?);
+            Ok(())
+        }
+        Command::DesktopConversations { connector } => {
+            let client = ensure_running(&paths).await?;
+            let response = client
+                .request(DaemonCommand::ListDesktopConversations { connector })
+                .await?;
+            let ResponseBody::DesktopConversations {
+                status,
+                conversations,
+                error,
+            } = response
+            else {
+                anyhow::bail!("unexpected desktop conversations response");
+            };
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "status": status,
+                    "conversations": conversations,
+                    "error": error,
+                }))?
+            );
+            Ok(())
+        }
+        Command::DesktopConversation { connector, target } => {
+            let client = ensure_running(&paths).await?;
+            let response = client
+                .request(DaemonCommand::ReadDesktopConversation {
+                    connector,
+                    target_id: target,
+                })
+                .await?;
+            let ResponseBody::DesktopConversation {
+                status,
+                conversation,
+                error,
+            } = response
+            else {
+                anyhow::bail!("unexpected desktop conversation response");
+            };
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "status": status,
+                    "conversation": conversation,
+                    "error": error,
+                }))?
+            );
             Ok(())
         }
         Command::Doctor => {

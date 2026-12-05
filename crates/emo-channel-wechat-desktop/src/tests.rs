@@ -567,6 +567,102 @@ async fn repeated_observations_do_not_redeliver_visible_messages() {
     assert_ne!(next.envelope.message_id, first.envelope.message_id);
 }
 
+#[tokio::test]
+async fn visible_reorder_and_drop_from_top_do_not_redeliver() {
+    let ui = FakeUi::ready("Alice", &["A", "B", "C", "D"]);
+    let channel = channel(&ui, &[]);
+    for _ in 0..4 {
+        let event = timeout(Duration::from_secs(2), channel.next_event())
+            .await
+            .unwrap()
+            .expect("A, B, C and D must be delivered once");
+        assert!(event.envelope.message_id.starts_with("visible-"));
+    }
+
+    fn set_messages(ui: &FakeUi, messages: &[&str]) {
+        let mut observation = ui.state.lock().unwrap().observation.clone();
+        observation.active.as_mut().unwrap().messages = messages
+            .iter()
+            .map(|body| SecretBytes::from_text(*body))
+            .collect();
+        ui.set_observation(observation);
+    }
+
+    set_messages(&ui, &["B", "C", "D"]);
+    assert!(
+        timeout(Duration::from_millis(750), channel.next_event())
+            .await
+            .is_err(),
+        "dropping A from the top must not redeliver the rest"
+    );
+
+    set_messages(&ui, &["D", "C", "B"]);
+    assert!(
+        timeout(Duration::from_millis(750), channel.next_event())
+            .await
+            .is_err(),
+        "reordering visible messages must not redeliver them"
+    );
+}
+
+#[tokio::test]
+async fn same_slot_a_to_b_to_a_is_delivered_twice_with_distinct_ids() {
+    let ui = FakeUi::ready("Alice", &["A"]);
+    let channel = channel(&ui, &[]);
+    let first = timeout(Duration::from_secs(2), channel.next_event())
+        .await
+        .unwrap()
+        .unwrap();
+
+    let mut observation = ui.state.lock().unwrap().observation.clone();
+    observation.active.as_mut().unwrap().messages = vec![SecretBytes::from_text("B")];
+    ui.set_observation(observation);
+    let second = timeout(Duration::from_secs(2), channel.next_event())
+        .await
+        .unwrap()
+        .unwrap();
+
+    let mut observation = ui.state.lock().unwrap().observation.clone();
+    observation.active.as_mut().unwrap().messages = vec![SecretBytes::from_text("A")];
+    ui.set_observation(observation);
+    let third = timeout(Duration::from_secs(2), channel.next_event())
+        .await
+        .unwrap()
+        .unwrap();
+
+    let ids = [
+        first.envelope.message_id,
+        second.envelope.message_id,
+        third.envelope.message_id,
+    ];
+    assert_eq!(
+        ids.iter().collect::<std::collections::HashSet<_>>().len(),
+        3
+    );
+}
+
+#[test]
+fn read_view_uses_requested_target_and_distinct_opaque_ids() {
+    let ui = FakeUi::ready("Alice", &["A", "A", "B"]);
+    let channel = channel(&ui, &[]);
+    let target = target_id_for("Alice", Some(IDENTITY));
+    let view = DesktopConnector::read_visible_conversation(channel.as_ref()).unwrap();
+    assert_eq!(view.target_id, target);
+    assert_eq!(view.messages.len(), 3);
+    let ids: Vec<_> = view
+        .messages
+        .iter()
+        .map(|message| &message.envelope.message_id)
+        .collect();
+    assert_eq!(
+        ids.iter().collect::<std::collections::HashSet<_>>().len(),
+        3
+    );
+    for message in &view.messages {
+        assert_eq!(message.envelope.conversation_id, target);
+    }
+}
+
 #[test]
 fn label_only_targets_are_listed_but_cannot_send() {
     let ui = FakeUi::ready_without_identity("Alice", &["hello"]);

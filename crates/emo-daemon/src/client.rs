@@ -94,6 +94,8 @@ impl IpcClient {
             ResponseBody::Error { code, message } => Err(match code.as_str() {
                 "unauthorized" => EmoError::Unauthorized,
                 "send_failed" => EmoError::Channel(message),
+                "desktop_not_found" => EmoError::DesktopNotFound(message),
+                "desktop_internal" => EmoError::DesktopInternal(message),
                 _ => {
                     if let Some(rest) = code.strip_prefix("desktop_") {
                         if let Some((state, reason)) = rest.split_once('_') {

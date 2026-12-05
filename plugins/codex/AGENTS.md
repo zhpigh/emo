@@ -1,7 +1,9 @@
 # emo for Codex
 
 Use the `emo` MCP server for `list_channels`, `list_conversations`,
-`read_messages`, and `send_message`. The MCP server is stateless; one resident
+`read_messages`, `send_message`, and the opt-in personal WeChat (`wechat`)
+desktop tools: `desktop_status`, `list_desktop_conversations`, and
+`read_desktop_conversation`. The MCP server is stateless; one resident
 daemon owns all channel connections. Do not start a second daemon or open a
 channel connection yourself.
 
@@ -9,7 +11,7 @@ Fallback:
 
 ```sh
 emo recv --conversation <conversation-id>
-emo send --channel <feishu|dingtalk|qq> --to <conversation-id> --text <text>
+emo send --channel <feishu|dingtalk|qq|wechat> --to <conversation-id> --text <text>
 emo doctor
 ```
 

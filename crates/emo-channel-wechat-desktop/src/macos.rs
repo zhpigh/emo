@@ -427,9 +427,34 @@ fn screen_lock_state() -> LockState {
     }
 }
 
+fn pid_path(pid: c_int) -> Option<PathBuf> {
+    let mut buffer = [0_u8; 4096];
+    let length = unsafe { proc_pidpath(pid, buffer.as_mut_ptr().cast(), buffer.len() as u32) };
+    if length <= 0 {
+        return None;
+    }
+    let path = unsafe { std::ffi::CStr::from_ptr(buffer.as_ptr().cast::<c_char>()) };
+    path.to_str().ok().map(PathBuf::from)
+}
+
+fn main_process_command(app_path: &Path) -> Option<&'static str> {
+    let name = app_path.file_stem()?.to_str()?;
+    if name.eq_ignore_ascii_case("WeChatAppEx") {
+        Some("WeChatAppEx")
+    } else if name.eq_ignore_ascii_case("WeChat") {
+        Some("WeChat")
+    } else {
+        None
+    }
+}
+
+/// Return only the principal app executable. WeChat also launches nested
+/// helpers under `Contents/MacOS`; they must never be confused with the main
+/// app because only the main process owns the AX conversation window.
 fn running_pid(app_path: &Path) -> Option<c_int> {
     let canonical = app_path.canonicalize().ok()?;
     let executable_root = canonical.join("Contents/MacOS");
+    let main_command = main_process_command(app_path)?;
     let count = unsafe { proc_listallpids(ptr::null_mut(), 0) };
     if count <= 0 {
         return None;
@@ -440,16 +465,15 @@ fn running_pid(app_path: &Path) -> Option<c_int> {
         if pid <= 0 {
             continue;
         }
-        let mut buffer = [0_u8; 4096];
-        let length = unsafe { proc_pidpath(pid, buffer.as_mut_ptr().cast(), buffer.len() as u32) };
-        if length <= 0 {
-            continue;
-        }
-        let path = unsafe { std::ffi::CStr::from_ptr(buffer.as_ptr().cast::<c_char>()) };
-        let Ok(path) = path.to_str() else {
+        let Some(path) = pid_path(pid) else {
             continue;
         };
-        if Path::new(path).starts_with(&executable_root) {
+        if path.parent() == Some(executable_root.as_path())
+            && path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.eq_ignore_ascii_case(main_command))
+        {
             return Some(pid);
         }
     }
@@ -757,6 +781,28 @@ impl MacDesktopUi {
         }
     }
 
+    fn active_window(application: AXUIElementRef) -> Result<CfOwned, DesktopFailure> {
+        let windows = ax_array(application, "AXWindows")?;
+        let mut candidates = Vec::new();
+        for window in windows {
+            if ax_boolean(window.as_ref(), "AXMinimized").unwrap_or(false) {
+                continue;
+            }
+            let role = ax_string(window.as_ref(), "AXRole");
+            if role.as_deref() != Some("AXWindow") {
+                continue;
+            }
+            candidates.push(window);
+        }
+        match candidates.len() {
+            1 => Ok(candidates.pop().unwrap()),
+            0 => Err(tree_unavailable()),
+            // More than one live window is ambiguous: do not guess which one
+            // owns the conversation list or composer.
+            _ => Err(ui_structure_unrecognized()),
+        }
+    }
+
     fn evaluate(&self) -> Evaluated {
         let lock = screen_lock_state();
         if lock != LockState::Unlocked {
@@ -831,8 +877,7 @@ impl MacDesktopUi {
         let result = (|| -> Result<(UiObservation, Node), DesktopFailure> {
             let application = CfOwned::owned(unsafe { AXUIElementCreateApplication(pid) })
                 .ok_or_else(tree_unavailable)?;
-            let windows = ax_array(application.as_ref(), "AXWindows")?;
-            let window_element = windows.into_iter().next().ok_or_else(tree_unavailable)?;
+            let window_element = Self::active_window(application.as_ref())?;
             let mut remaining = MAX_NODES;
             let window = build_node(window_element, 0, &mut remaining);
             let mut observation = analyze(&window)?;
@@ -1101,7 +1146,10 @@ pub struct MacProbeReport {
     pub locked: bool,
     pub trusted: bool,
     pub app_running: bool,
+    /// PID of the principal app process selected for AX access. This is not a
+    /// nested helper PID.
     pub pid: Option<i32>,
+    pub process_selection: String,
     pub app_version: Option<String>,
     pub node_count: usize,
     pub roles: BTreeMap<String, usize>,
@@ -1161,6 +1209,10 @@ pub fn probe(config: &WeChatDesktopConfig) -> MacProbeReport {
         trusted: evaluated.trusted,
         app_running: evaluated.pid.is_some(),
         pid: evaluated.pid,
+        process_selection: format!(
+            "principal_executable:{}",
+            main_process_command(config.app_path()).unwrap_or("unknown")
+        ),
         app_version: observation.app_version,
         node_count,
         roles,

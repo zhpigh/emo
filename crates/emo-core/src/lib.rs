@@ -30,6 +30,10 @@ pub enum EmoError {
     },
     #[error("desktop connector operation is unsupported")]
     DesktopUnsupported,
+    #[error("desktop connector was not found: {0}")]
+    DesktopNotFound(String),
+    #[error("desktop connector internal error: {0}")]
+    DesktopInternal(String),
     #[error("channel operation failed: {0}")]
     Channel(String),
     #[error("daemon IPC failed: {0}")]

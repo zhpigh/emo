@@ -2,6 +2,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use base64::Engine as _;
 use emo_channel_wechat_desktop::{
     DesktopUi, UiObservation, VisibleConversation, VisibleTarget, WeChatDesktopChannel,
     config::WeChatDesktopConfig, target_id_for,
@@ -138,10 +139,18 @@ fn channel(label: &str) -> Arc<WeChatDesktopChannel> {
 }
 
 fn channel_with_body(label: &str, body: &str) -> Arc<WeChatDesktopChannel> {
+    channel_with_body_and_allowlist(label, body, Vec::new())
+}
+
+fn channel_with_body_and_allowlist(
+    label: &str,
+    body: &str,
+    allowed: Vec<String>,
+) -> Arc<WeChatDesktopChannel> {
     let config = WeChatDesktopConfig::new(
         "/Applications/WeChat.app",
         "4.2.1",
-        Vec::new(),
+        allowed,
         Duration::from_millis(250),
     );
     WeChatDesktopChannel::with_ui(
@@ -282,6 +291,63 @@ async fn visible_wechat_body_is_read_but_never_persisted() {
                     .windows(needle.len())
                     .any(|window| window == needle.as_bytes()),
                 "UI content persisted in {}",
+                entry.path().display()
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn desktop_send_path_never_persists_the_outbound_body() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let paths = EmoPaths::from_home(root.join("emo"));
+    let label = format!("send-contact-{}", std::process::id());
+    let target = target_id_for(&label, Some(IDENTITY));
+    let body = "desktop-send-canary-that-must-not-persist";
+    let handle = start(
+        paths.clone(),
+        ServerConfig::default(),
+        vec![channel_with_body_and_allowlist(
+            &label,
+            body,
+            vec![target.clone()],
+        )],
+    )
+    .await
+    .unwrap();
+    let client = IpcClient::new(&paths);
+    let error = client
+        .request(Command::SendMessage {
+            channel: "wechat".into(),
+            conversation_id: target,
+            body_base64: base64::engine::general_purpose::STANDARD.encode(body.as_bytes()),
+            file_name: None,
+            reply_to: None,
+        })
+        .await
+        .unwrap_err();
+
+    // The fake UI refuses the draft write, so the verified send must fail
+    // closed and the outbound body must never reach disk.
+    assert!(
+        error.to_string().contains("SendControlUnavailable"),
+        "{error}"
+    );
+    handle.shutdown().await.unwrap();
+
+    for entry in walkdir::WalkDir::new(root) {
+        let entry = entry.unwrap();
+        if !entry.file_type().is_file() {
+            continue;
+        }
+        let bytes = std::fs::read(entry.path()).unwrap();
+        for needle in [body, label.as_str()] {
+            assert!(
+                !bytes
+                    .windows(needle.len())
+                    .any(|window| window == needle.as_bytes()),
+                "outbound UI content persisted in {}",
                 entry.path().display()
             );
         }

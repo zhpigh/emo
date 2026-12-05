@@ -6,9 +6,8 @@ unofficial automation surface, not a WeChat API, and it is disabled unless the
 owner explicitly sets `EMO_WECHAT_DESKTOP=1`.
 
 The channel id is `wechat` and the display name is `个人微信`. Enterprise WeChat
-(企业微信) uses the separate `wecom` channel implemented in PR #6; it has no
-shared config, credentials, state, target ids, docs, or status semantics with
-this connector.
+(企业微信) uses the separate `wecom` channel; it has no shared config,
+credentials, state, target ids, docs, or status semantics with this connector.
 
 ## What this slice supports
 

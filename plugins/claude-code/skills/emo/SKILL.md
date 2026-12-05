@@ -5,8 +5,9 @@ description: Read and send Feishu, DingTalk, or QQ messages through the local em
 
 # emo
 
-Use the MCP tools `list_channels`, `list_conversations`, `read_messages`, and
-`send_message`. They proxy to the resident `emo-daemon` over a local Unix
+Use the MCP tools `list_channels`, `list_conversations`, `read_messages`, `send_message`,
+and, for the opt-in personal WeChat connector (`wechat`), `desktop_status`,
+`list_desktop_conversations`, and `read_desktop_conversation`. They proxy to the resident `emo-daemon` over a local Unix
 socket; do not open a channel connection, start a second daemon, or start a
 second MCP server.
 
@@ -14,7 +15,7 @@ If MCP tools are unavailable, use:
 
 ```sh
 emo recv --conversation <conversation-id>
-emo send --channel <feishu|dingtalk|qq> --to <conversation-id> --text <text>
+emo send --channel <feishu|dingtalk|qq|wechat> --to <conversation-id> --text <text>
 emo doctor
 ```
 

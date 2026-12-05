@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashSet, VecDeque};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -16,7 +16,6 @@ use crate::config::WeChatDesktopConfig;
 use crate::model::{DesktopUi, UiObservation, VisibleConversation, status_from};
 
 pub const CONNECTOR_ID: &str = "wechat";
-const SEEN_CAPACITY: usize = 512;
 const DRAFT_SETTLE_ATTEMPTS: usize = 8;
 const SEND_SETTLE_ATTEMPTS: usize = 25;
 fn process_nonce() -> u64 {
@@ -31,78 +30,103 @@ fn process_nonce() -> u64 {
 
 static SEND_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
-struct VisibleUid {
-    uid: String,
-    body_hash: String,
+const VISIBLE_MESSAGE_CAPACITY: usize = 512;
+
+/// One opaque, process-local id for a visible message. Bodies stay in memory
+/// only; no body-derived value is logged or persisted.
+struct VisibleMessage {
+    message_id: String,
+    is_new: bool,
+    emitted: bool,
 }
 
-struct VisibleUids {
-    by_key: HashMap<(String, usize), VisibleUid>,
-    order: VecDeque<(String, usize)>,
+struct VisibleId {
+    message_id: String,
+    is_new: bool,
 }
 
-impl VisibleUids {
+/// Bounded, reorder-aware dedupe over the visible AX text window. AX exposes
+/// no stable message ids, so when the cap is reached this process stops
+/// emitting new inbound events instead of guessing whether a reappearing body
+/// is new. Read views continue to receive stable opaque ids for visible text.
+struct VisibleMessages {
+    entries: VecDeque<VisibleMessage>,
+    previous: Vec<(String, (usize, SecretBytes))>,
+    delivered_ids: HashSet<String>,
+    closed: bool,
+}
+
+impl VisibleMessages {
     fn new() -> Self {
         Self {
-            by_key: HashMap::new(),
-            order: VecDeque::new(),
+            entries: VecDeque::new(),
+            previous: Vec::new(),
+            delivered_ids: std::collections::HashSet::new(),
+            closed: false,
         }
     }
 
-    fn uid_for(&mut self, key: (String, usize), body_hash: String) -> String {
-        if let Some(entry) = self.by_key.get(&key)
-            && entry.body_hash == body_hash
+    fn ids_for(&mut self, bodies: &[SecretBytes]) -> Vec<VisibleId> {
+        let mut ids = Vec::with_capacity(bodies.len());
+        let previous = self.previous.clone();
+        let mut current = Vec::with_capacity(bodies.len());
+        for (index, body) in bodies.iter().enumerate() {
+            let occurrence = bodies[..index]
+                .iter()
+                .filter(|prior| prior.as_bytes() == body.as_bytes())
+                .count();
+            let key = (occurrence, body.clone());
+            let existing = previous
+                .iter()
+                .rev()
+                .find(|(_, old_key)| old_key.0 == key.0 && old_key.1.as_bytes() == key.1.as_bytes())
+                .map(|(id, _)| id.clone());
+            let (message_id, is_new) = match existing {
+                Some(id) => {
+                    let is_new = !self.delivered_ids.contains(&id);
+                    (id, is_new)
+                }
+                None => {
+                    let id = format!(
+                        "visible-{}-{}",
+                        process_nonce(),
+                        SEND_COUNTER.fetch_add(1, Ordering::Relaxed)
+                    );
+                    self.entries.push_back(VisibleMessage {
+                        message_id: id.clone(),
+                        is_new: true,
+                        emitted: false,
+                    });
+                    while self.entries.len() > VISIBLE_MESSAGE_CAPACITY {
+                        self.entries.pop_front();
+                        self.closed = true;
+                    }
+                    (id, !self.closed)
+                }
+            };
+            if !is_new {
+                self.delivered_ids.insert(message_id.clone());
+            }
+            current.push((message_id.clone(), key));
+            ids.push(VisibleId { message_id, is_new });
+        }
+        self.previous = current;
+        ids
+    }
+
+    fn next_pending(&mut self, current: &[VisibleId]) -> Option<String> {
+        let id = current.iter().find(|id| id.is_new)?.message_id.clone();
+        if let Some(entry) = self
+            .entries
+            .iter_mut()
+            .rev()
+            .find(|entry| entry.message_id == id)
         {
-            return entry.uid.clone();
+            entry.emitted = true;
+            entry.is_new = false;
         }
-        if !self.by_key.contains_key(&key) {
-            self.order.push_back(key.clone());
-        }
-        let uid = format!(
-            "{}-{}",
-            process_nonce(),
-            SEND_COUNTER.fetch_add(1, Ordering::Relaxed)
-        );
-        self.by_key.insert(
-            key,
-            VisibleUid {
-                uid: uid.clone(),
-                body_hash,
-            },
-        );
-        while self.order.len() > SEEN_CAPACITY {
-            if let Some(old) = self.order.pop_front() {
-                self.by_key.remove(&old);
-            }
-        }
-        uid
-    }
-}
-
-struct SeenIds {
-    ids: HashSet<String>,
-    order: VecDeque<String>,
-}
-
-impl SeenIds {
-    fn new() -> Self {
-        Self {
-            ids: HashSet::new(),
-            order: VecDeque::new(),
-        }
-    }
-
-    fn insert(&mut self, id: String) -> bool {
-        if !self.ids.insert(id.clone()) {
-            return false;
-        }
-        self.order.push_back(id);
-        while self.order.len() > SEEN_CAPACITY {
-            if let Some(old) = self.order.pop_front() {
-                self.ids.remove(&old);
-            }
-        }
-        true
+        self.delivered_ids.insert(id.clone());
+        Some(id)
     }
 }
 
@@ -111,11 +135,9 @@ pub struct WeChatDesktopChannel {
     ui: Arc<dyn DesktopUi>,
     connected: Arc<AtomicBool>,
     stop: watch::Sender<bool>,
-    seen: Mutex<SeenIds>,
-    /// In-memory generation ids for visible messages. Keys are target + slot,
-    /// values are opaque process-local UIDs and in-memory text-change tokens.
-    /// No body-derived value is persisted or logged.
-    uids: Mutex<VisibleUids>,
+    /// Bounded in-memory ids for visible messages. No body-derived value is
+    /// logged or persisted, and there is no second eviction window.
+    messages: Mutex<VisibleMessages>,
     last_state: Arc<Mutex<Option<(DesktopConnectorState, DesktopReasonCode)>>>,
 }
 
@@ -126,8 +148,7 @@ impl WeChatDesktopChannel {
             ui,
             connected: Arc::new(AtomicBool::new(false)),
             stop: watch::channel(false).0,
-            seen: Mutex::new(SeenIds::new()),
-            uids: Mutex::new(VisibleUids::new()),
+            messages: Mutex::new(VisibleMessages::new()),
             last_state: Arc::new(Mutex::new(None)),
         })
     }
@@ -212,15 +233,11 @@ impl WeChatDesktopChannel {
         let _ = ui.clear_draft(target_id);
     }
 
-    /// Stable across observations without committing to message content: the
-    /// target hash and the message position among visible AX texts identify a
-    /// visible message while it remains on screen. A UID is kept in memory per
-    /// target/position and replaced only when the observed text changes.
-    fn message_envelope(target_id: &str, body: &SecretBytes, uid: &str) -> Envelope {
+    fn message_envelope(target_id: &str, body: &SecretBytes, message_id: &str) -> Envelope {
         Envelope::new(
             CONNECTOR_ID,
             target_id,
-            format!("visible-{uid}"),
+            message_id,
             "visible-conversation",
             MessageKind::Text,
             body.len(),
@@ -229,18 +246,9 @@ impl WeChatDesktopChannel {
         )
     }
 
-    fn message_view(body: &SecretBytes, uid: &str) -> MessageView {
+    fn message_view(target_id: &str, body: &SecretBytes, message_id: &str) -> MessageView {
         MessageView {
-            envelope: Envelope::new(
-                CONNECTOR_ID,
-                "visible-conversation",
-                format!("visible-{uid}"),
-                "visible-conversation",
-                MessageKind::Text,
-                body.len(),
-                None,
-                Vec::new(),
-            ),
+            envelope: Self::message_envelope(target_id, body, message_id),
             text: Some(String::from_utf8_lossy(body.as_bytes()).into_owned()),
         }
     }
@@ -299,26 +307,26 @@ impl EventSource for WeChatDesktopChannel {
             let Some(active) = observation.active.as_ref() else {
                 continue;
             };
-            for (index, body) in active.messages.iter().enumerate() {
-                // The id is stable while the same text remains in the same
-                // visible slot, so polling does not redeliver it. It is an
-                // opaque in-memory UUID, not a hash of the body.
-                let uid = {
-                    let mut uids = self.uids.lock().unwrap();
-                    uids.uid_for(
-                        (active.target_id.clone(), index),
-                        emo_core::hash_bytes(body.as_bytes()),
-                    )
-                };
-                let envelope = Self::message_envelope(&active.target_id, body, &uid);
-                let is_new = {
-                    let mut seen = self.seen.lock().unwrap();
-                    seen.insert(envelope.message_id.clone())
-                };
-                if is_new {
-                    return Some(InboundMessage::new(envelope, body.clone()));
-                }
-            }
+            let (message_ids, pending) = {
+                let mut messages = self.messages.lock().unwrap();
+                let ids = messages.ids_for(&active.messages);
+                let pending = messages.next_pending(&ids);
+                (
+                    ids.into_iter()
+                        .map(|entry| entry.message_id)
+                        .collect::<Vec<_>>(),
+                    pending,
+                )
+            };
+            let Some(message_id) = pending else {
+                continue;
+            };
+            let Some(index) = message_ids.iter().position(|id| id == &message_id) else {
+                continue;
+            };
+            let body = active.messages[index].clone();
+            let envelope = Self::message_envelope(&active.target_id, &body, &message_id);
+            return Some(InboundMessage::new(envelope, body));
         }
     }
 
@@ -396,10 +404,13 @@ impl DesktopConnector for WeChatDesktopChannel {
 
     fn status(&self) -> emo_core::DesktopStatus {
         let observation = self.observe();
+        // Advertising send from any visible row would mislead callers when a
+        // different, unidentifiable conversation is currently active.
         let stable_identity = observation
-            .conversations
-            .iter()
-            .any(|target| target.identity.is_some());
+            .active
+            .as_ref()
+            .and_then(|active| active.identity.as_deref())
+            .is_some_and(|identity| !identity.trim().is_empty());
         status_from(
             CONNECTOR_ID,
             &observation,
@@ -417,10 +428,15 @@ impl DesktopConnector for WeChatDesktopChannel {
         let observation = self.observe();
         Self::require_ready(&observation)?;
         let active = Self::active_conversation(&observation)?;
+        let message_ids = {
+            let mut messages = self.messages.lock().unwrap();
+            messages.ids_for(&active.messages)
+        };
         let messages = active
             .messages
             .iter()
-            .map(|body| Self::message_view(body, "read"))
+            .zip(message_ids)
+            .map(|(body, id)| Self::message_view(&active.target_id, body, &id.message_id))
             .collect();
         Ok(DesktopConversationView {
             target_id: active.target_id.clone(),

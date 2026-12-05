@@ -453,12 +453,15 @@ name = "emo-cli"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-trait",
  "base64 0.22.1",
  "clap",
  "dirs",
+ "emo-channel-wechat-desktop",
  "emo-core",
  "emo-daemon",
  "emo-store",
+ "emo-testkit",
  "fs2",
  "serde",
  "serde_json",
@@ -516,7 +519,9 @@ name = "emo-mcp"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-trait",
  "base64 0.22.1",
+ "emo-channel-wechat-desktop",
  "emo-core",
  "emo-daemon",
  "emo-testkit",
@@ -526,6 +531,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "walkdir",
 ]
 
 [[package]]
