@@ -1,11 +1,12 @@
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
 use clap::Parser;
+use emo_bench::canary::{self, TextOutput};
 use emo_bench::driver::{self, BenchDaemon, FIVE_TOOLS, McpClient, VariantKey};
 use emo_bench::guard::{self, PerfGuard};
-use emo_bench::report::{BenchReport, Metric, git_commit, machine_label};
+use emo_bench::report::{BenchReport, Metric, git_commit, load_report, machine_label};
 use emo_bench::stats::quantiles;
 use emo_bench::{BENCH_CANARY_TEXT, BenchArgs, BenchMode, canonical_tool};
 
@@ -93,20 +94,34 @@ fn load_guard(path: Option<&PathBuf>) -> anyhow::Result<PerfGuard> {
     serde_json::from_str(&text).with_context(|| format!("invalid guard file {}", path.display()))
 }
 
-fn load_report(path: &PathBuf) -> anyhow::Result<BenchReport> {
-    let text = std::fs::read_to_string(path)
-        .with_context(|| format!("could not read report {}", path.display()))?;
-    serde_json::from_str(&text).with_context(|| format!("invalid report {}", path.display()))
+fn scan_file(path: &Path) -> anyhow::Result<Vec<canary::CanaryFinding>> {
+    Ok(canary::scan_with_canaries(
+        &[path.to_path_buf()],
+        &[BENCH_CANARY_TEXT.to_owned()],
+    )?)
 }
 
 #[tokio::main]
-async fn main() -> anyhow::Result<()> {
+async fn main() {
+    if let Err(error) = run().await {
+        // Never echo the fixture body, even if an untrusted report key or path
+        // contains it and is included in an error message.
+        let message = format!("{error:#}").replace(BENCH_CANARY_TEXT, "<redacted-canary>");
+        eprintln!("error: {message}");
+        std::process::exit(1);
+    }
+}
+
+async fn run() -> anyhow::Result<()> {
     let args = BenchArgs::parse();
     for tool in FIVE_TOOLS {
         let _ = canonical_tool(tool);
     }
     if args.samples == 0 {
         bail!("--samples must be greater than zero");
+    }
+    if args.candidate.is_some() && args.baseline.is_none() {
+        bail!("--candidate requires --baseline");
     }
     if args.mode != BenchMode::Offline {
         println!(
@@ -119,12 +134,40 @@ async fn main() -> anyhow::Result<()> {
         );
     }
 
+    let guard = load_guard(args.guard.as_ref())?;
+    let mut findings = Vec::new();
+    if let Some(path) = &args.guard {
+        findings.extend(scan_file(path)?);
+    }
+    if let Some(path) = &args.baseline {
+        findings.extend(scan_file(path)?);
+    }
+    if let Some(path) = &args.candidate {
+        findings.extend(scan_file(path)?);
+    }
+    if !findings.is_empty() {
+        bail!(
+            "canary body hit in benchmark input artifact: {} (details withheld to avoid echoing the body)",
+            findings[0].kind
+        );
+    }
+    let baseline_report = args
+        .baseline
+        .as_ref()
+        .map(|path| load_report(path))
+        .transpose()?;
+    let candidate_report = args
+        .candidate
+        .as_ref()
+        .map(|path| load_report(path))
+        .transpose()?;
+
     let daemon = BenchDaemon::start_offline().await?;
     let mut client = McpClient::connect(&daemon).await?;
     let mut metrics = BTreeMap::new();
     for (key, samples) in variants(&args.scenario, args.samples)? {
         let timed = driver::measure(&mut client, &key, samples, 5, args.mode).await?;
-        let summary = quantiles(timed.iter().map(|sample| sample.micros).collect());
+        let summary = quantiles(timed.iter().map(|sample| sample.full_path_micros).collect());
         let metric = Metric {
             p50_micros: Some(summary.p50),
             p95_micros: Some(summary.p95),
@@ -135,12 +178,16 @@ async fn main() -> anyhow::Result<()> {
         };
         metrics.insert(key.label(), metric);
     }
+    let server_log = client.shutdown().await;
+    findings.extend(canary::scan_directory_recursive(
+        daemon.artifact_root(),
+        BENCH_CANARY_TEXT,
+    )?);
     daemon.shutdown().await?;
 
     let mut notes = vec![
-        "All timings are microseconds measured through MCP tools/call over the CLI/IPC path."
-            .into(),
-        "Message bodies are held in memory only; reports contain no message content.".into(),
+        "All timings are full-path microseconds: MCP request construction/encoding, transport, response decoding, JSON parsing, and tool-result extraction.".into(),
+        "Message bodies, including send request bodies, are held in memory only; reports contain no message content.".into(),
     ];
     let mut report = BenchReport {
         schema_version: 1,
@@ -160,61 +207,74 @@ async fn main() -> anyhow::Result<()> {
         notes: std::mem::take(&mut notes),
     };
 
-    // The canary marker is injected into the in-memory fixture only. A report
-    // containing it would be a privacy failure.
     if !emo_bench::canary::report_is_clean(&report, BENCH_CANARY_TEXT)? {
-        report.canary_hits = 1;
-        report.canary_disk_scan = "fail".into();
+        findings.push(canary::CanaryFinding {
+            path: PathBuf::from("<serialized-report>"),
+            kind: "body-shaped-key".into(),
+        });
+    }
+    if let Some(log) = server_log {
+        findings.extend(canary::scan_bytes(
+            Path::new("<mcp-server-log>"),
+            log.as_bytes(),
+            &[BENCH_CANARY_TEXT.to_owned()],
+            true,
+        ));
     }
 
     if let Some(path) = &args.out {
         report.write_json(path)?;
-        let findings = emo_bench::canary::scan(std::slice::from_ref(path), BENCH_CANARY_TEXT)?;
-        if !findings.is_empty() {
-            report.canary_hits = findings.len();
-            report.canary_disk_scan = "fail".into();
-            report.write_json(path)?;
-            bail!(
-                "canary body hit in benchmark artifact: {} (details withheld to avoid echoing the body)",
-                findings[0].kind
-            );
-        }
+        findings.extend(scan_file(path)?);
     }
 
-    let guard = load_guard(args.guard.as_ref())?;
-    let mut result = guard::evaluate(&report, &guard);
-    if let Some(baseline_path) = &args.baseline {
-        let baseline = load_report(baseline_path)?;
-        let candidate = match &args.candidate {
-            Some(path) => load_report(path)?,
-            None => report.clone(),
-        };
-        result.regressions = guard::compare(&baseline, &candidate, 0.10);
-    }
-    if report.canary_hits > guard.canary_disk_scan_max_hits {
+    if !findings.is_empty() {
+        report.canary_hits = findings.len();
+        report.canary_disk_scan = "fail".into();
+        if let Some(path) = &args.out {
+            report.write_json(path)?;
+        }
         bail!(
-            "canary disk scan failed: {} hit(s) in benchmark artifacts",
-            report.canary_hits
+            "canary body hit in benchmark artifact: {} (details withheld to avoid echoing the body)",
+            findings[0].kind
         );
     }
+
+    let mut result = guard::evaluate(&report, &guard)?;
+    if let Some(baseline) = baseline_report {
+        let candidate = candidate_report.unwrap_or_else(|| report.clone());
+        result.regressions = guard::compare(&baseline, &candidate, 0.10)?;
+    }
+
+    let mut output = TextOutput::default();
     if !result.violations.is_empty() || !result.regressions.is_empty() {
-        println!("{}", report.markdown());
-        println!("guard decision: {:?}", result.decision);
+        output.push_stdout(&report.markdown());
+        output.push_stdout(&format!("guard decision: {:?}", result.decision));
         for violation in &result.violations {
-            eprintln!(
+            output.push_stderr(&format!(
                 "SLO regression: {} observed {}us > limit {}us",
                 violation.metric, violation.observed_p95_micros, violation.limit_micros
-            );
+            ));
         }
         for regression in &result.regressions {
-            eprintln!("baseline regression: {regression}");
-        }
-        if args.fail_on_regression {
-            bail!("performance guard failed");
+            output.push_stderr(&format!("baseline regression: {regression}"));
         }
     } else {
-        println!("{}", report.markdown());
-        println!("guard decision: {:?}", result.decision);
+        output.push_stdout(&report.markdown());
+        output.push_stdout(&format!("guard decision: {:?}", result.decision));
+    }
+
+    let output_findings = output.findings(BENCH_CANARY_TEXT);
+    if !output_findings.is_empty() {
+        bail!(
+            "canary body hit in benchmark output: {} (details withheld to avoid echoing the body)",
+            output_findings[0].kind
+        );
+    }
+    output.emit();
+
+    if args.fail_on_regression && (!result.violations.is_empty() || !result.regressions.is_empty())
+    {
+        bail!("performance guard failed");
     }
     Ok(())
 }

@@ -2,9 +2,9 @@
 //!
 //! All modes use the same wire path as a real Harness: newline-delimited
 //! JSON-RPC into `emo-mcp::serve` over an in-memory duplex stream. Timing
-//! starts immediately before the request line and ends after the
-//! newline-terminated response is parsed, so it includes MCP serialization and
-//! IPC, but excludes model reasoning. Online and e2e modes are skeleton-only in
+//! starts before request construction/encoding and ends after response decoding,
+//! JSON parsing, and tool-result extraction, so it includes the complete MCP
+//! request/response path but excludes model reasoning. Online and e2e modes are skeleton-only in
 //! this slice: they use the same credential-free fixture and are marked as
 //! observation-only; they never touch real accounts or networks.
 
@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::duplex;
 
-use crate::{BENCH_CANARY_PREFIX, BENCH_CANARY_TEXT, BenchMode};
+use crate::{BENCH_CANARY_TEXT, BenchMode};
 
 pub const FIVE_TOOLS: [&str; 5] = [
     "list_channels",
@@ -48,7 +48,8 @@ impl VariantKey {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TimedSample {
-    pub micros: u128,
+    /// Complete MCP request encoding through response parsing, in microseconds.
+    pub full_path_micros: u128,
     pub body_bytes: usize,
 }
 
@@ -136,6 +137,12 @@ impl BenchDaemon {
         emo_daemon::EmoPaths::from_home(run.parent().unwrap())
     }
 
+    /// Root of the isolated per-run artifact directory. It must be scanned
+    /// before `shutdown` removes it.
+    pub fn artifact_root(&self) -> &std::path::Path {
+        &self.home
+    }
+
     pub async fn shutdown(self) -> io::Result<()> {
         self.handle.shutdown().await?;
         // Remove the per-run home; the daemon's own Drop already removed the
@@ -151,6 +158,7 @@ pub struct McpClient {
     writer: tokio::io::WriteHalf<tokio::io::DuplexStream>,
     reader: tokio::io::BufReader<tokio::io::ReadHalf<tokio::io::DuplexStream>>,
     id: u64,
+    server_log: Arc<std::sync::Mutex<Option<String>>>,
     _server: JoinHandle<()>,
 }
 
@@ -161,20 +169,39 @@ impl McpClient {
         let (harness_side, server_side) = duplex(1 << 20);
         let (server_reader, server_writer) = tokio::io::split(server_side);
         let (client_reader, client_writer) = tokio::io::split(harness_side);
+        let server_log = Arc::new(std::sync::Mutex::new(None));
+        let task_log = server_log.clone();
         let server = tokio::spawn(async move {
             if let Err(error) = serve(server_reader, server_writer, client).await {
-                eprintln!("emo-bench mcp server ended: {error}");
+                // Keep server diagnostics in memory so the canary gate can scan
+                // them before anything reaches a log file or stderr.
+                *task_log.lock().unwrap() = Some(error.to_string());
             }
         });
         Ok(Self {
             writer: client_writer,
             reader: tokio::io::BufReader::new(client_reader),
             id: 0,
+            server_log,
             _server: server,
         })
     }
 
+    pub fn server_log(&self) -> Option<String> {
+        self.server_log.lock().unwrap().clone()
+    }
+
+    pub async fn shutdown(self) -> Option<String> {
+        let log = self.server_log();
+        self._server.abort();
+        let _ = self._server.await;
+        log
+    }
+
     pub async fn call(&mut self, tool: &str, arguments: Value) -> anyhow::Result<(String, u128)> {
+        // Full-path timing starts before request construction and JSON encoding,
+        // and stops only after response decoding, parsing, and result extraction.
+        let start = Instant::now();
         self.id += 1;
         let request = json!({
             "jsonrpc": "2.0",
@@ -185,12 +212,10 @@ impl McpClient {
         let mut line = serde_json::to_string(&request)?;
         line.push('\n');
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
-        let start = Instant::now();
         self.writer.write_all(line.as_bytes()).await?;
         self.writer.flush().await?;
         let mut response = String::new();
         self.reader.read_line(&mut response).await?;
-        let elapsed = start.elapsed().as_micros();
         if response.is_empty() {
             anyhow::bail!("MCP server closed the connection");
         }
@@ -205,7 +230,8 @@ impl McpClient {
         if value["result"]["isError"].as_bool().unwrap_or(false) {
             anyhow::bail!("tool error: {text}");
         }
-        Ok((text, elapsed))
+        let full_path_micros = start.elapsed().as_micros();
+        Ok((text, full_path_micros))
     }
 }
 
@@ -235,16 +261,18 @@ pub async fn measure(
                 json!({
                     "channel": "fake",
                     "conversation_id": "bench-conversation",
-                    "text": format!("{BENCH_CANARY_PREFIX}{}", now_unix_ms())
+                    // This body stays in memory. The same marker is scanned in
+                    // every artifact, so any persisted copy fails the run.
+                    "text": BENCH_CANARY_TEXT
                 })
             }
             "desktop_status" => json!({ "connector": "wechat" }),
             other => anyhow::bail!("unknown benchmark tool: {other}"),
         };
-        let (text, micros) = client.call(&key.tool, arguments).await?;
+        let (text, full_path_micros) = client.call(&key.tool, arguments).await?;
         if index >= warmup {
             results.push(TimedSample {
-                micros,
+                full_path_micros,
                 body_bytes: text.len(),
             });
         }

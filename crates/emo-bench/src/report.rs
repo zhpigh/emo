@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use anyhow::Context;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -84,6 +85,14 @@ impl BenchReport {
         serde_json::to_writer_pretty(file, self)?;
         Ok(())
     }
+}
+
+/// Load a benchmark report with a clear, fail-closed error for missing or
+/// malformed JSON. Metric-key and value validation happens in `guard::compare`.
+pub fn load_report(path: &std::path::Path) -> anyhow::Result<BenchReport> {
+    let text = std::fs::read_to_string(path)
+        .with_context(|| format!("could not read report {}", path.display()))?;
+    serde_json::from_str(&text).with_context(|| format!("invalid report {}", path.display()))
 }
 
 pub fn git_commit() -> String {

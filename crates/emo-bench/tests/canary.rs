@@ -82,14 +82,57 @@ fn real_guard_file_loads_and_keeps_the_hard_gate() {
     let guard: emo_bench::guard::PerfGuard = serde_json::from_str(&text).unwrap();
     assert_eq!(guard.canary_disk_scan_max_hits, 0);
     assert!(guard.slo.contains_key("desktop_status(hot)"));
-    assert!(guard.slo.contains_key("read_messages(1)(hot)"));
-    assert!(guard.slo.contains_key("list_conversations(20)(hot)"));
+    assert!(guard.slo.contains_key("read_messages(1)"));
+    assert!(guard.slo.contains_key("list_conversations(20)"));
     assert_eq!(guard.slo["desktop_status(hot)"].max_p95_micros, 5_000);
-    assert_eq!(guard.slo["read_messages(1)(hot)"].max_p95_micros, 25_000);
+    assert_eq!(guard.slo["read_messages(1)"].max_p95_micros, 25_000);
+    assert_eq!(guard.slo["list_conversations(20)"].max_p95_micros, 25_000);
+}
+
+#[test]
+fn every_shipped_slo_key_is_actually_compared() {
+    use emo_bench::guard::{PerfGuard, evaluate};
+    use std::collections::BTreeMap;
+
+    let path =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../docs/performance/perf-guard.json");
+    let guard: PerfGuard = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let mut metrics = BTreeMap::new();
+    for name in guard.slo.keys() {
+        metrics.insert(
+            name.clone(),
+            emo_bench::report::Metric {
+                p50_micros: Some(1.0),
+                p95_micros: Some(1.0),
+                p99_micros: Some(1.0),
+                max_micros: Some(1.0),
+                samples: 1,
+                body_bytes: 0,
+            },
+        );
+    }
+    let mut report = emo_bench::report::BenchReport {
+        schema_version: 1,
+        commit: "test".into(),
+        date: "2026-12-05".into(),
+        mode: "offline".into(),
+        machine: "test".into(),
+        samples: 1,
+        scenario: "five-tools".into(),
+        metrics,
+        canary_hits: 0,
+        canary_disk_scan: "pass".into(),
+        notes: Vec::new(),
+    };
     assert_eq!(
-        guard.slo["list_conversations(20)(hot)"].max_p95_micros,
-        25_000
+        evaluate(&report, &guard).unwrap().decision,
+        emo_bench::guard::GuardDecision::Pass
     );
+
+    let missing = guard.slo.keys().next().unwrap().clone();
+    report.metrics.remove(&missing);
+    let error = evaluate(&report, &guard).unwrap_err();
+    assert!(error.to_string().contains("missing from the report"));
 }
 
 #[tokio::test]
@@ -130,7 +173,7 @@ async fn guard_blocks_a_slow_candidate_when_fail_on_regression_is_set() {
             note: None,
         },
     );
-    let result = evaluate(&report, &guard);
+    let result = evaluate(&report, &guard).unwrap();
     assert_eq!(result.violations.len(), 1);
     assert_eq!(
         result.violations[0].observed_p95_micros, 20_000,

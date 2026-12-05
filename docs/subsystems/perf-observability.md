@@ -19,7 +19,7 @@ How emo measures where time goes without ever recording a message body.
 1. Every timing span carries a stable, content-free name
    (`tool`, `path`, `limit`); log lines use ids and byte counts only.
 2. Instrumentation cost counts against the SLO it inflates:
-   [desktop_status](../adr/0006-perf-slo-and-canary.md) has a 5 ms hot p95
+   [desktop_status](../adr/0007-perf-slo-and-canary.md) has a 5 ms hot p95
    budget that already includes observable overhead, so instrumentation there
    must stay far below budget.
 3. Quantiles come from [emo-bench](benchmark.md) runs, not ad-hoc timing in

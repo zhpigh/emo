@@ -2,8 +2,12 @@
 
 The RSI loop: measure → locate the bottleneck → hypothesize → A/B → keep only
 provable gains → update baseline and guard (tighten or hold only). See
-[ADR 0004](../adr/0004-performance-benchmark-harness.md) for the decision and
-[ADR 0006](../adr/0006-perf-slo-and-canary.md) for the current SLOs.
+[ADR 0005](../adr/0005-performance-benchmark-harness.md) for the decision and
+[ADR 0007](../adr/0007-perf-slo-and-canary.md) for the current SLOs.
+
+ADR 0004 is reserved for the unified email channel. The performance ADRs start
+at 0005 so both decisions remain independently reviewable and merge without
+renumbering each other.
 
 ## Files
 
@@ -39,11 +43,17 @@ cargo run -p emo-bench -- --mode offline --baseline docs/performance/benchmark.b
 ## Reading a report
 
 - Each row is one variant: tool, path (`hot`, `dry-run`), and limit. Values are
-  microseconds measured through the MCP `tools/call` surface, so they include
-  serialization and IPC, exactly what a Harness experiences.
+  full-path microseconds measured through the MCP `tools/call` surface: request
+  construction/JSON encoding, transport, response decoding, JSON parsing, and
+  tool-result extraction. SLOs use these full-path values, not an inner timer.
 - p95 is the guard metric; p50 shows typical, p99/max show tail behavior.
-- `canary disk scan: pass` is required. `fail` means a body-shaped value
-  reached an artifact: fix the leak, never re-run to make it pass.
+- `canary disk scan: pass` is required. The scan covers report JSON, the
+  isolated temporary daemon home, captured stdout/stderr, in-memory server
+  logs, and baseline/candidate JSON. Send request bodies stay in memory; their
+  canary is scanned in every artifact, so any copied body fails the run.
+- Guard keys and baseline/candidate metric keys fail closed. An unknown SLO,
+  missing metric, missing/null p95, malformed report, or key mismatch exits
+  non-zero instead of printing a pass.
 
 ## Updating the baseline
 
@@ -51,7 +61,7 @@ cargo run -p emo-bench -- --mode offline --baseline docs/performance/benchmark.b
 2. If the new run improves on `benchmark.baseline.json`, replace it (commit SHA
    and values together).
 3. Guard thresholds move only with owner review, recorded in
-   [ADR 0006](../adr/0006-perf-slo-and-canary.md)'s revision log, in the same
+   [ADR 0007](../adr/0007-perf-slo-and-canary.md)'s revision log, in the same
    commit as the JSON change.
 4. Never hand-edit measured values; rerun the benchmark instead.
 
@@ -60,4 +70,4 @@ cargo run -p emo-bench -- --mode offline --baseline docs/performance/benchmark.b
 Benchmarks run on a fixture daemon in an isolated temporary home. Message
 bodies exist only in memory; reports, logs, fixtures, and the fact store carry
 references, sizes, and hashes only. A canary scan runs on every run and in
-tests ([ADR 0005](../adr/0005-no-body-persistence-in-bench-artifacts.md)).
+tests ([ADR 0006](../adr/0006-no-body-persistence-in-bench-artifacts.md)).

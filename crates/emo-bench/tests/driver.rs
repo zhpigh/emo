@@ -47,7 +47,7 @@ async fn five_tool_variants_answer_through_mcp_tools_call() {
             .unwrap_or_else(|error| panic!("{key:?} failed: {error}"));
         assert_eq!(timed.len(), 3, "{key:?} produced too few samples");
         for sample in timed {
-            assert!(sample.micros > 0);
+            assert!(sample.full_path_micros > 0);
         }
     }
     daemon.shutdown().await.unwrap();

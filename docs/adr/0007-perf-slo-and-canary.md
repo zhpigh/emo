@@ -1,11 +1,11 @@
-# ADR 0006: Initial performance SLOs and the canary gate
+# ADR 0007: Initial performance SLOs and the canary gate
 
 - Status: accepted
 - Date: 2026-12-05
 
 ## Context
 
-The benchmark harness ([ADR 0004](0004-performance-benchmark-harness.md)) needs
+The benchmark harness ([ADR 0005](0005-performance-benchmark-harness.md)) needs
 initial thresholds to guard against regressions before a measured baseline
 exists. These are starting targets to open the RSI loop, not claims about
 current performance. The authoritative numeric values live in
@@ -14,7 +14,7 @@ they may change.
 
 ## Decision
 
-Current guard values (offline mode, hot path, p95 in microseconds):
+Current guard values (offline mode, hot path, full-path p95 in microseconds):
 
 | Metric | Initial SLO |
 | --- | --- |
@@ -38,6 +38,11 @@ Rules:
 3. CI guards offline mode only. Online and e2e modes report baselines for later
    decisions and never block.
 4. New SLOs are added when a measurement exists, not before.
+5. Every shipped SLO key is validated on every guarded run. Unknown keys,
+   missing report metrics, and missing/null p95 values fail closed.
+6. Baseline/candidate comparison fails closed on missing or malformed files,
+   metric-key mismatch, and missing/null p95 values. It never prints a pass
+   after a comparison error.
 
 ## Revision log
 
@@ -54,6 +59,6 @@ Rules:
 
 ## Security implications
 
-The canary gate is part of the SLO set and inherits ADR 0005's rules: zero
+The canary gate is part of the SLO set and inherits ADR 0006's rules: zero
 tolerance for bodies in artifacts, enforced by the same run that measures
 latency.

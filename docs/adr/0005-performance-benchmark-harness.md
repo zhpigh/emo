@@ -1,4 +1,4 @@
-# ADR 0004: Performance benchmark harness and ratchet
+# ADR 0005: Performance benchmark harness and ratchet
 
 - Status: accepted
 - Date: 2026-12-05
@@ -30,13 +30,18 @@ needs the measurement loop itself, not deep optimizations.
    decision pending), `e2e` (real Harness; owner decision pending). Online and
    e2e are observation-only in this slice.
 4. Reports record p50/p95/p99/max per tool/path/limit variant in microseconds,
-   plus commit SHA, OS/arch, sample count, and scenario. They contain no
-   message bodies: the canary scanner fails a run whose artifacts contain the
-   fixture canary or a body-shaped JSON key.
+   plus commit SHA, OS/arch, sample count, and scenario. Timing is full-path:
+   request construction/encoding, transport, response decoding, JSON parsing,
+   and tool-result extraction. SLOs use only this full-path measurement.
+   Reports contain no message bodies: the canary scanner fails a run whose
+   artifacts contain the fixture canary or a body-shaped JSON key.
 5. `docs/performance/benchmark.baseline.json` and
    `docs/performance/perf-guard.json` live in the repository. Guard thresholds
    follow a ratchet: they may tighten or hold; loosening requires owner review
-   recorded in [ADR 0006](0006-perf-slo-and-canary.md).
+   recorded in [ADR 0007](0007-perf-slo-and-canary.md). Every configured SLO key
+   must exist in the report with a p95 value; unknown or missing keys fail
+   closed. Baseline/candidate reports must have identical metric key sets and
+   valid p95 values.
 6. Deep optimizations (`emo.batch`, reference handles, incremental event
    streams) are deliberately out of scope and tracked in
    `docs/performance/perf-backlog.md`.

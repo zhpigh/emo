@@ -1,4 +1,4 @@
-# ADR 0005: No message bodies in benchmark artifacts
+# ADR 0006: No message bodies in benchmark artifacts
 
 - Status: accepted
 - Date: 2026-12-05
@@ -18,8 +18,12 @@ not ship.
    written to disk by the harness itself.
 2. After every benchmark run, and in dedicated tests, artifacts are scanned for
    the canary string and for body-shaped JSON keys (`body`, `text`, `content`,
-   `payload`). Zero hits is a hard gate: one hit fails the run with a non-zero
-   exit code. The scanner reports paths and finding kinds, never body content.
+   `payload`). The scan boundary includes report JSON, the isolated temporary
+   daemon home, captured stdout/stderr, in-memory server logs, and
+   baseline/candidate JSON. Send request bodies remain in memory; their canary
+   is included in every artifact scan, so a copied send body is detected. Zero
+   hits is a hard gate: one hit fails the run with a non-zero exit code. The
+   scanner reports paths and finding kinds, never body content.
 3. `perf-guard.json` records `canary_disk_scan_max_hits: 0`. It is a gate, not
    an SLO; it is never loosened.
 4. Scenario files contain no credentials; online-mode tokens come only from

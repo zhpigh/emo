@@ -23,30 +23,31 @@ fn markdown_files(directory: &Path) -> Vec<PathBuf> {
     files
 }
 
+fn crate_subsystem_pages(root: &Path) -> BTreeSet<String> {
+    let mut pages = BTreeSet::new();
+    for entry in fs::read_dir(root.join("crates")).unwrap() {
+        let entry = entry.unwrap();
+        if !entry.file_type().unwrap().is_dir() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        // The benchmark crate's page is intentionally cross-cutting rather
+        // than crate-named. Every other crate uses its directory name.
+        pages.insert(if name == "emo-bench" {
+            "benchmark".to_owned()
+        } else {
+            name
+        });
+    }
+    pages
+}
+
 #[test]
 fn subsystem_index_covers_every_page_and_crate() {
     let root = workspace_root();
     let directory = root.join("docs/subsystems");
     let index_path = directory.join("README.md");
     let index = fs::read_to_string(index_path).unwrap().to_ascii_lowercase();
-    let expected_pages: BTreeSet<String> = [
-        "emo-core",
-        "emo-daemon",
-        "emo-channel-feishu",
-        "emo-channel-dingtalk",
-        "emo-channel-qq",
-        "emo-channel-wechat-desktop",
-        "emo-channel-wecom",
-        "emo-cli",
-        "emo-mcp",
-        "emo-store",
-        "emo-testkit",
-        "benchmark",
-        "perf-observability",
-    ]
-    .into_iter()
-    .map(str::to_owned)
-    .collect();
 
     let mut indexed = BTreeSet::new();
     for file in markdown_files(&directory) {
@@ -65,7 +66,19 @@ fn subsystem_index_covers_every_page_and_crate() {
         );
         indexed.insert(name);
     }
-    assert_eq!(indexed, expected_pages);
+
+    let mut expected_pages = crate_subsystem_pages(&root);
+    expected_pages.insert("perf-observability".to_owned());
+    let missing: Vec<&String> = expected_pages.difference(&indexed).collect();
+    assert!(
+        missing.is_empty(),
+        "docs/subsystems/README.md does not index required pages: {}",
+        missing
+            .iter()
+            .map(|page| page.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
 }
 
 #[test]

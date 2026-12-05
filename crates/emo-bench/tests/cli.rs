@@ -1,0 +1,336 @@
+//! CLI fail-closed tests. These exercise the real binary so a bad guard,
+//! baseline, candidate, or canary artifact cannot accidentally exit zero.
+
+use std::fs::File;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+
+use emo_bench::BENCH_CANARY_TEXT;
+use emo_bench::canary;
+use serde_json::{Value, json};
+
+fn binary() -> &'static str {
+    env!("CARGO_BIN_EXE_emo-bench")
+}
+
+fn run(args: &[String], stdout_path: &Path, stderr_path: &Path) -> Output {
+    let stdout = File::create(stdout_path).unwrap();
+    let stderr = File::create(stderr_path).unwrap();
+    Command::new(binary())
+        .args(args)
+        .stdout(Stdio::from(stdout))
+        .stderr(Stdio::from(stderr))
+        .output()
+        .unwrap()
+}
+
+fn read(path: &Path) -> String {
+    let mut text = String::new();
+    File::open(path).unwrap().read_to_string(&mut text).unwrap();
+    text
+}
+
+fn strings(values: &[&str]) -> Vec<String> {
+    values.iter().map(|value| (*value).to_owned()).collect()
+}
+
+fn write_guard(path: &Path, value: Value) {
+    std::fs::write(path, serde_json::to_vec(&value).unwrap()).unwrap();
+}
+
+fn valid_status_report() -> Value {
+    json!({
+        "schema_version": 1,
+        "commit": "baseline",
+        "date": "2026-12-05",
+        "mode": "offline",
+        "machine": "test",
+        "samples": 1,
+        "scenario": "status",
+        "metrics": {
+            "desktop_status(hot)": {
+                "p50_micros": 1.0,
+                "p95_micros": 2.0,
+                "p99_micros": 3.0,
+                "max_micros": 4.0,
+                "samples": 1,
+                "body_bytes": 0
+            }
+        },
+        "canary_hits": 0,
+        "canary_disk_scan": "pass",
+        "notes": []
+    })
+}
+
+#[test]
+fn cli_output_files_and_report_are_canary_clean() {
+    let temp = tempfile::tempdir().unwrap();
+    let guard = temp.path().join("guard.json");
+    let report = temp.path().join("report.json");
+    let stdout = temp.path().join("stdout.txt");
+    let stderr = temp.path().join("stderr.txt");
+    write_guard(&guard, json!({}));
+
+    let output = run(
+        &strings(&[
+            "--mode",
+            "offline",
+            "--samples",
+            "1",
+            "--scenario",
+            "status",
+            "--guard",
+            guard.to_str().unwrap(),
+            "--out",
+            report.to_str().unwrap(),
+        ]),
+        &stdout,
+        &stderr,
+    );
+    assert!(
+        output.status.success(),
+        "offline status benchmark failed: {}",
+        read(&stderr)
+    );
+    for path in [&report, &stdout, &stderr] {
+        let findings = canary::scan(std::slice::from_ref(path), BENCH_CANARY_TEXT).unwrap();
+        assert!(findings.is_empty(), "unclean artifact: {}", path.display());
+    }
+    let report: Value = serde_json::from_slice(&std::fs::read(&report).unwrap()).unwrap();
+    assert_eq!(report["mode"], "offline");
+    assert!(report["metrics"]["desktop_status(hot)"]["p95_micros"].is_number());
+    assert!(read(&stdout).contains("full-path"));
+}
+
+#[test]
+fn cli_rejects_missing_malformed_and_mismatched_baselines() {
+    let temp = tempfile::tempdir().unwrap();
+    let guard = temp.path().join("guard.json");
+    let stdout = temp.path().join("stdout.txt");
+    let stderr = temp.path().join("stderr.txt");
+    write_guard(&guard, json!({}));
+    let base_args = strings(&[
+        "--samples",
+        "1",
+        "--scenario",
+        "status",
+        "--guard",
+        guard.to_str().unwrap(),
+    ]);
+
+    let missing = temp.path().join("missing.json");
+    let mut args = base_args.clone();
+    args.extend(strings(&["--baseline", missing.to_str().unwrap()]));
+    let output = run(&args, &stdout, &stderr);
+    assert!(!output.status.success());
+    assert!(read(&stderr).contains("could not read report"));
+
+    let malformed = temp.path().join("malformed.json");
+    std::fs::write(&malformed, b"{not-json").unwrap();
+    let mut args = base_args.clone();
+    args.extend(strings(&["--baseline", malformed.to_str().unwrap()]));
+    let output = run(&args, &stdout, &stderr);
+    assert!(!output.status.success());
+    assert!(read(&stderr).contains("invalid report"));
+
+    let mismatched = temp.path().join("mismatched.json");
+    let mut value = valid_status_report();
+    value["metrics"] = json!({});
+    std::fs::write(&mismatched, serde_json::to_vec(&value).unwrap()).unwrap();
+    let mut args = base_args.clone();
+    args.extend(strings(&["--baseline", mismatched.to_str().unwrap()]));
+    let output = run(&args, &stdout, &stderr);
+    assert!(!output.status.success());
+    assert!(read(&stderr).contains("metric key mismatch"));
+}
+
+#[test]
+fn cli_rejects_missing_and_malformed_candidates() {
+    let temp = tempfile::tempdir().unwrap();
+    let guard = temp.path().join("guard.json");
+    let baseline = temp.path().join("baseline.json");
+    let stdout = temp.path().join("stdout.txt");
+    let stderr = temp.path().join("stderr.txt");
+    write_guard(&guard, json!({}));
+    std::fs::write(
+        &baseline,
+        serde_json::to_vec(&valid_status_report()).unwrap(),
+    )
+    .unwrap();
+    let base_args = strings(&[
+        "--samples",
+        "1",
+        "--scenario",
+        "status",
+        "--guard",
+        guard.to_str().unwrap(),
+        "--baseline",
+        baseline.to_str().unwrap(),
+    ]);
+
+    let missing = temp.path().join("missing-candidate.json");
+    let mut args = base_args.clone();
+    args.extend(strings(&["--candidate", missing.to_str().unwrap()]));
+    let output = run(&args, &stdout, &stderr);
+    assert!(!output.status.success());
+    assert!(read(&stderr).contains("could not read report"));
+
+    let malformed = temp.path().join("malformed-candidate.json");
+    std::fs::write(&malformed, b"{not-json").unwrap();
+    let mut args = base_args;
+    args.extend(strings(&["--candidate", malformed.to_str().unwrap()]));
+    let output = run(&args, &stdout, &stderr);
+    assert!(!output.status.success());
+    assert!(read(&stderr).contains("invalid report"));
+}
+
+#[test]
+fn cli_rejects_candidate_without_baseline() {
+    let temp = tempfile::tempdir().unwrap();
+    let guard = temp.path().join("guard.json");
+    let candidate = temp.path().join("candidate.json");
+    let stdout = temp.path().join("stdout.txt");
+    let stderr = temp.path().join("stderr.txt");
+    write_guard(&guard, json!({}));
+    std::fs::write(
+        &candidate,
+        serde_json::to_vec(&valid_status_report()).unwrap(),
+    )
+    .unwrap();
+    let output = run(
+        &strings(&[
+            "--guard",
+            guard.to_str().unwrap(),
+            "--candidate",
+            candidate.to_str().unwrap(),
+        ]),
+        &stdout,
+        &stderr,
+    );
+    assert!(!output.status.success());
+    assert!(read(&stderr).contains("--candidate requires --baseline"));
+}
+
+#[test]
+fn cli_canary_hit_in_benchmark_json_exits_nonzero_without_echoing_body() {
+    let temp = tempfile::tempdir().unwrap();
+    let guard = temp.path().join("guard.json");
+    let baseline = temp.path().join("baseline.json");
+    let stdout = temp.path().join("stdout.txt");
+    let stderr = temp.path().join("stderr.txt");
+    write_guard(&guard, json!({}));
+    let mut value = valid_status_report();
+    value["notes"] = json!([BENCH_CANARY_TEXT]);
+    std::fs::write(&baseline, serde_json::to_vec(&value).unwrap()).unwrap();
+
+    let output = run(
+        &strings(&[
+            "--samples",
+            "1",
+            "--scenario",
+            "status",
+            "--guard",
+            guard.to_str().unwrap(),
+            "--baseline",
+            baseline.to_str().unwrap(),
+        ]),
+        &stdout,
+        &stderr,
+    );
+    assert!(!output.status.success());
+    let stderr = read(&stderr);
+    assert!(stderr.contains("canary body hit"));
+    assert!(
+        !stderr.contains(BENCH_CANARY_TEXT),
+        "error must redact the body"
+    );
+}
+
+#[test]
+fn cli_unknown_and_missing_slo_keys_fail_closed() {
+    let temp = tempfile::tempdir().unwrap();
+    let guard = temp.path().join("guard.json");
+    let stdout = temp.path().join("stdout.txt");
+    let stderr = temp.path().join("stderr.txt");
+    write_guard(
+        &guard,
+        json!({
+            "slo": {
+                "typo(hot)": { "max_p95_micros": 5000 }
+            }
+        }),
+    );
+    let output = run(
+        &strings(&[
+            "--samples",
+            "1",
+            "--scenario",
+            "status",
+            "--guard",
+            guard.to_str().unwrap(),
+        ]),
+        &stdout,
+        &stderr,
+    );
+    assert!(!output.status.success());
+    assert!(read(&stderr).contains("missing from the report"));
+
+    let shipped_guard =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../docs/performance/perf-guard.json");
+    let output = run(
+        &strings(&[
+            "--samples",
+            "1",
+            "--scenario",
+            "status",
+            "--guard",
+            shipped_guard.to_str().unwrap(),
+        ]),
+        &stdout,
+        &stderr,
+    );
+    assert!(!output.status.success());
+    assert!(read(&stderr).contains("missing from the report"));
+}
+
+#[test]
+fn cli_slow_candidate_fails_when_regression_gate_is_enabled() {
+    let temp = tempfile::tempdir().unwrap();
+    let guard = temp.path().join("guard.json");
+    let baseline = temp.path().join("baseline.json");
+    let candidate = temp.path().join("candidate.json");
+    let stdout = temp.path().join("stdout.txt");
+    let stderr = temp.path().join("stderr.txt");
+    write_guard(&guard, json!({}));
+
+    let baseline_report = valid_status_report();
+    let mut candidate_report = valid_status_report();
+    candidate_report["metrics"]["desktop_status(hot)"]["p95_micros"] = json!(1_000_000.0);
+    std::fs::write(&baseline, serde_json::to_vec(&baseline_report).unwrap()).unwrap();
+    std::fs::write(&candidate, serde_json::to_vec(&candidate_report).unwrap()).unwrap();
+
+    let output = run(
+        &strings(&[
+            "--samples",
+            "1",
+            "--scenario",
+            "status",
+            "--guard",
+            guard.to_str().unwrap(),
+            "--baseline",
+            baseline.to_str().unwrap(),
+            "--candidate",
+            candidate.to_str().unwrap(),
+            "--fail-on-regression",
+        ]),
+        &stdout,
+        &stderr,
+    );
+    assert!(!output.status.success());
+    assert!(
+        read(&stderr).contains("baseline regression: desktop_status(hot)"),
+        "the explicit slow candidate must fail the regression gate"
+    );
+}
