@@ -60,11 +60,11 @@ bench:
 bench-guard:
     cargo run -p emo-bench -- --mode offline --samples 1000 --guard docs/performance/perf-guard.json
 
-# Online mode: real channels with owner test accounts (manual; observation-only).
+# Online mode: fixture-only skeleton; no real accounts/networks; real sends rejected.
 bench-online:
     cargo run -p emo-bench -- --mode online --samples 200 --out docs/performance/benchmark-online.json
 
-# End-to-end with a real Harness (manual; observation-only in this slice).
+# End-to-end mode: fixture-only skeleton; no real Harness/accounts/networks; real sends rejected.
 bench-e2e:
     cargo run -p emo-bench -- --mode e2e --samples 20 --out docs/performance/benchmark-e2e.json
 

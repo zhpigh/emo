@@ -65,8 +65,8 @@ fn validate_canary_state(report: &BenchReport) -> Result<()> {
 /// Every configured SLO key must exist in the report and carry a finite p95.
 /// Unknown keys, missing metrics, and missing values are configuration/report
 /// errors and fail closed instead of being skipped. Metrics without an SLO are
-/// recorded only, never blocked: real sends and e2e canary round trips belong
-/// to that category in the first slice.
+/// recorded only, never blocked; live send/e2e observations are not implemented
+/// in this slice and remain future owner-approved studies.
 pub fn evaluate(report: &BenchReport, guard: &PerfGuard) -> Result<GuardResult> {
     validate_canary_state(report)?;
     if report.metrics.is_empty() {

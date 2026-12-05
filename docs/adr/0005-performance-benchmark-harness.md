@@ -24,11 +24,13 @@ needs the measurement loop itself, not deep optimizations.
    never calls daemon internals directly: what is measured is what a Harness
    experiences.
 2. `emo-bench` depends only on `emo-core`, `emo-testkit`, `emo-mcp`, and
-   `emo-daemon` for the in-process fixture. Offline mode runs without
-   credentials, accounts, or network access and is the only mode CI guards.
-3. Modes: `offline` (fixture daemon, CI), `online` (real test accounts; owner
-   decision pending), `e2e` (real Harness; owner decision pending). Online and
-   e2e are observation-only in this slice.
+   `emo-daemon` for the in-process fixture. Every mode runs without credentials,
+   accounts, or network access; offline mode is the only mode CI guards.
+3. Modes: `offline` (fixture daemon, CI), `online` (fixture-only skeleton), and
+   `e2e` (fixture-only skeleton). Online and e2e reuse the same credential-free
+   fixture, do not contact real accounts or networks or run a real Harness, and
+   reject real sends. Live send/e2e observation remains unverified and
+   unsupported.
 4. Reports use schema 2 and record p50/p95/p99/max per tool/path/limit variant
    in microseconds, plus commit SHA, OS/arch, sample count, and scenario. Timing
    is full-path: request construction/encoding, transport, response decoding,
@@ -81,4 +83,6 @@ needs the measurement loop itself, not deep optimizations.
 - Message bodies exist only inside the daemon ring and measured responses;
   reports, logs, and fixtures carry references, sizes, and hashes only. The
   canary scan enforces this on every run and in tests.
-- Send benchmarks never touch real recipients: dry-run only, on a fake channel.
+- Offline send benchmarks never touch real recipients: dry-run only, on a fake
+  channel. Online and e2e reject `send_message`; no live send/e2e observation is
+  implemented.
