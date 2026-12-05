@@ -429,15 +429,35 @@ async fn dispatch(shared: &Shared, request: Request) -> DispatchOutcome {
             Response::new(request.id, ResponseBody::Stopping)
         }
         Command::ListChannels => {
-            let mut channels: Vec<_> = shared
-                .channels
-                .read()
-                .unwrap()
-                .values()
-                .map(|channel| channel.info())
-                .collect();
-            channels.sort_by(|a, b| a.id.cmp(&b.id));
-            Response::new(request.id, ResponseBody::Channels { channels })
+            // `info()` may walk an accessibility tree (wechat-desktop), so
+            // keep it off the runtime worker and bound how often it runs.
+            match charge_desktop_budget(shared) {
+                Err(error) => Response::error(request.id, error.code, &error.message),
+                Ok(()) => {
+                    let channels = shared
+                        .channels
+                        .read()
+                        .unwrap()
+                        .values()
+                        .cloned()
+                        .collect::<Vec<_>>();
+                    match tokio::task::spawn_blocking(move || {
+                        let mut infos: Vec<_> =
+                            channels.iter().map(|channel| channel.info()).collect();
+                        infos.sort_by(|a, b| a.id.cmp(&b.id));
+                        infos
+                    })
+                    .await
+                    {
+                        Ok(infos) => {
+                            Response::new(request.id, ResponseBody::Channels { channels: infos })
+                        }
+                        Err(_) => {
+                            Response::error(request.id, "desktop_internal", "info task failed")
+                        }
+                    }
+                }
+            }
         }
         Command::ListConversations => Response::new(
             request.id,

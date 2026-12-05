@@ -209,7 +209,19 @@ impl EventSource for WeChatDesktopChannel {
                 }
                 _ = tokio::time::sleep(self.config.poll_interval()) => {}
             }
-            let observation = self.observe();
+            // AX observation walks the whole tree and blocks until WeChat
+            // answers; keep it off the runtime worker driving the pump.
+            let ui = Arc::clone(&self.ui);
+            let connected = Arc::clone(&self.connected);
+            let last_state = Arc::clone(&self.last_state);
+            let observation = match tokio::task::spawn_blocking(move || {
+                Self::observe_with(ui.as_ref(), &connected, &last_state)
+            })
+            .await
+            {
+                Ok(observation) => observation,
+                Err(_) => return None,
+            };
             if observation.state != DesktopConnectorState::Ready {
                 continue;
             }
