@@ -139,12 +139,12 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "send_message",
-            "description": "Send a text message or a local file through a connected channel. Use wechat for WeChat and wecom for Enterprise WeChat; they are separate channels.",
+            "description": "Send a text message or a local file through a connected channel. Use wechat for WeChat, wecom for Enterprise WeChat, and slack for Slack; these are separate channels.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "channel": { "type": "string", "description": "Channel id, for example feishu, dingtalk, qq, wechat (WeChat), or wecom (Enterprise WeChat)." },
-                    "conversation_id": { "type": "string", "description": "Feishu chat id; DingTalk, QQ, or WeCom user:<id> / group:<id>" },
+                    "channel": { "type": "string", "description": "Channel id, for example feishu, dingtalk, qq, discord, slack, wechat (WeChat), wecom (Enterprise WeChat), or telegram (Telegram Bot API)." },
+                    "conversation_id": { "type": "string", "description": "Feishu chat id; DingTalk, QQ, or WeCom user:<id> / group:<id>; Discord channel:<channel_id>; Slack channel:<channel_id> / dm:<app_dm_id>; Telegram chat:<numeric_chat_id> or chat:<numeric_chat_id>:topic:<topic_id>" },
                     "text": { "type": "string" },
                     "file_path": { "type": "string", "description": "Path inside EMO_SEND_ROOT; arbitrary local paths are rejected" },
                     "reply_to": { "type": "string" }
@@ -386,7 +386,14 @@ mod tests {
         let description = send["description"].as_str().unwrap();
         assert!(description.contains("wechat"));
         assert!(description.contains("wecom"));
+        assert!(description.contains("slack"));
         assert!(description.contains("separate channels"));
+        assert!(
+            send["inputSchema"]["properties"]["conversation_id"]["description"]
+                .as_str()
+                .unwrap()
+                .contains("channel:<channel_id>")
+        );
     }
 
     #[test]

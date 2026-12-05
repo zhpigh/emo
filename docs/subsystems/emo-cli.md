@@ -12,8 +12,10 @@ emo send --channel dingtalk --to user:<staff_id> --text <text>
 emo send --channel dingtalk --to group:<open_conversation_id> --text <text>
 emo send --channel qq --to user:<user_openid> --text <text>
 emo send --channel qq --to group:<group_openid> --text <text>
+emo send --channel discord --to channel:<channel_id> --text <text>
 emo send --channel wecom --to user:<userid> --text <text>
 emo send --channel wecom --to group:<chatid> --text <text>
+emo send --channel telegram --to chat:<numeric_chat_id> --text <text>
 emo recv [--conversation <id>] [--after <message_id>] [--limit N] \
          [--wait] [--timeout SECONDS] [--json | --ids-only]
 emo doctor
@@ -32,9 +34,14 @@ rejected. It reads the file into `SecretBytes` and sends base64 over IPC. The
 daemon does not write outbound bodies to disk.
 
 DingTalk, QQ, and WeCom send targets require an explicit `user:` or `group:`
-prefix so the adapter can choose the correct API. A bare id is rejected. WeCom
+prefix so the adapter can choose the correct API. Discord requires
+`channel:<channel_id>` for both guild text channels and DMs; a bare id is
+rejected. Discord file sends are not implemented. WeCom
 is the `wecom` / 企业微信 channel; WeChat (`wechat` / `微信`) is a
 separate opt-in desktop channel provided by `emo-channel-wechat-desktop`.
+Telegram text targets use `chat:<numeric_chat_id>`; forum topics use
+`chat:<numeric_chat_id>:topic:<topic_id>`. Replies append `:<message_id>` to
+the exact conversation id, so cross-topic replies are rejected.
 
 ## setup
 

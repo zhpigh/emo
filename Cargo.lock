@@ -413,6 +413,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "emo-channel-discord"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "emo-core",
+ "futures-util",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-tungstenite",
+ "tracing",
+ "url",
+ "zeroize",
+]
+
+[[package]]
 name = "emo-channel-feishu"
 version = "0.1.0"
 dependencies = [
@@ -448,6 +466,36 @@ dependencies = [
  "tokio-tungstenite",
  "tracing",
  "url",
+ "zeroize",
+]
+
+[[package]]
+name = "emo-channel-slack"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "emo-core",
+ "futures-util",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-tungstenite",
+ "zeroize",
+]
+
+[[package]]
+name = "emo-channel-telegram"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "emo-core",
+ "futures-util",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
  "zeroize",
 ]
 
@@ -527,8 +575,11 @@ dependencies = [
  "clap",
  "dirs",
  "emo-channel-dingtalk",
+ "emo-channel-discord",
  "emo-channel-feishu",
  "emo-channel-qq",
+ "emo-channel-slack",
+ "emo-channel-telegram",
  "emo-channel-wechat-desktop",
  "emo-channel-wecom",
  "emo-core",
@@ -586,7 +637,10 @@ dependencies = [
  "async-trait",
  "base64 0.22.1",
  "emo-channel-dingtalk",
+ "emo-channel-discord",
  "emo-channel-qq",
+ "emo-channel-slack",
+ "emo-channel-telegram",
  "emo-channel-wechat-desktop",
  "emo-channel-wecom",
  "emo-core",
