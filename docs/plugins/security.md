@@ -12,7 +12,8 @@ The host reduces accidental privilege and data exposure:
 - only explicit local package directories are accepted;
 - manifests cannot execute commands or download code;
 - the entrypoint must be one regular file with no symlink in its parent path,
-  cannot occupy the reserved package root, and must have a matching SHA-256;
+  cannot occupy the reserved package root, and must have a matching SHA-256
+  computed through a fixed-size buffer;
 - the child environment is cleared and rebuilt from a small base allowlist plus
   declared credential and non-secret configuration names;
 - stderr is discarded, stdout is parsed as bounded protocol data, and plugin
@@ -85,10 +86,18 @@ before a write is applied.
 ## Failure and diagnostic rules
 
 Plugins must return stable error categories such as `bad_request`,
-`missing_config`, `not_permitted`, or `send_failed`. They must not put
-credentials, message bodies, platform payloads, local paths containing personal
-data, or hostnames in errors. The host deliberately collapses child failures to
-generic categories before they reach IPC callers or logs.
+`invalid_credential`, `invalid_config`, `missing_config`, `connect_failed`,
+`not_permitted`, or `send_failed`. They must not put credentials, message
+bodies, platform payloads, local paths containing personal data, or hostnames
+in errors. The host deliberately collapses child failures to generic categories
+before they reach IPC callers or logs.
+
+Invalid credential/config categories are terminal for a channel runtime.
+`connect_failed` and other channel-operation failures use a bounded retry budget
+and exponential backoff; they never turn process existence into a connected
+status. Startup validation and spawn failures are charged before expensive work,
+and permanent package failures are terminal so a damaged entrypoint cannot
+trigger repeated whole-file hashing.
 
 A corrupt, incompatible, or tampered package is an availability event, not a
 reason to fall back to static linking or execute an unverified entrypoint.

@@ -7,13 +7,16 @@ Harness adapters.
 ## Responsibilities
 
 - Parse and validate manifest/API/protocol/core versions.
-- Verify a regular, non-symlink entrypoint and its SHA-256.
+- Verify a regular, non-symlink entrypoint and its SHA-256 through a fixed-size
+  buffer.
 - Install from an explicit local directory into a private staging path and leave
   the package disabled.
 - Construct enabled channel objects lazily without spawning children.
 - Start children with a cleared environment and declared credential names only.
 - Bound frames, serialize requests, enforce timeouts, isolate crashes, and
   deduplicate inbound message ids across restarts.
+- Keep process existence separate from confirmed platform connectivity and
+  charge startup/operation failures to a bounded backoff budget.
 - Invoke one-shot Harness planning plugins.
 
 ## Public surface
@@ -37,6 +40,8 @@ sandbox. See [plugin security](../plugins/security.md).
 ## Tests
 
 Package tests cover install/enable/disable/remove, duplicate behavior, tampered
-executables, shell entrypoints, incompatible versions, and symlinked
-entrypoints. Runtime tests cover lazy startup, protocol bounds, timeouts,
-restarts, deduplication, environment filtering, and redacted failures.
+executables, shell entrypoints, incompatible versions, symlinked entrypoints,
+and bounded-memory executable hashing. Runtime tests cover lazy startup,
+truthful connectivity, protocol bounds, timeouts, bounded spawn/validation
+failures, credential/connect failures, restarts, deduplication, environment
+filtering, and redacted failures.

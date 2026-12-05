@@ -54,6 +54,9 @@ only then publishes the replacement. File watching alone is not sufficient.
   and valid enabled Harness plugins cannot block channel construction.
 - `PluginChannel::connect` revalidates the package and required credentials but
   does not spawn. The first `next_event` or `send_text` request spawns the child.
+- Process existence and platform connectivity are separate. A newly spawned
+  child is not reported as connected; only a successful channel response marks
+  the channel connected.
 - A disabled plugin has no child process and no significant retained runtime
   memory.
 - Shutdown first interrupts in-flight I/O, then sends a best-effort `shutdown`
@@ -71,20 +74,25 @@ only then publishes the replacement. File watching alone is not sufficient.
 | SHA-256 mismatch or modified installed executable | Rejected before install, listing, or spawn |
 | Symlinked, non-regular, or reserved-root entrypoint | Rejected |
 | Duplicate installed id | Rejected; existing package is not overwritten |
-| Missing required credential variable | Spawn fails with the variable name only; no value is logged |
+| Missing required credential variable | Terminal runtime failure with the variable name only; no value is logged |
+| Invalid credential/config response | Terminal runtime failure; child stopped and channel remains non-connected |
+| `connect_failed` response | Channel remains non-connected; bounded exponential-backoff retry |
 | Oversized request | Request fails before spawn/write; an existing child is left healthy |
 | Oversized or malformed response | Child is stopped; caller receives a generic error |
 | Timeout or malformed response | Child is stopped; caller receives a generic error. A malformed inbound message restarts the channel pump instead of terminating it |
 | Child crash | Isolated from daemon and other plugins; bounded restart budget applies |
-| Repeated restart beyond budget | Channel fails closed until daemon restart or package repair |
+| Validation or spawn failure | Charged before validation/spawn; permanent package failures are terminal |
+| Repeated restart beyond budget | Channel fails closed until the daemon restarts after any needed repair |
 | Duplicate inbound message id after restart | Dropped by host-side bounded deduplication |
 | Enable/disable/remove while daemon runs | Rejected by the daemon lock |
 
 Requests are serialized per plugin, providing backpressure instead of an
 unbounded queue. The daemon's existing size, rate, and destination policies
 remain in force. The v1 host caps frames at 2 MiB, including the newline, and
-process starts at three within a 60-second window (the initial start plus at
-most two replacements).
+charges every startup validation/spawn attempt plus bounded channel-operation
+failure to three attempts within a 60-second window. Retries use exponential
+backoff from 100 ms, capped at 1 second. Permanent package and credential
+failures become terminal immediately rather than rehashing or respawning.
 
 ### Staged adapters
 

@@ -16,6 +16,7 @@ pub use runtime::{
 use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::fs;
+use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -26,6 +27,7 @@ pub const MANIFEST_FILE: &str = "plugin.json";
 pub const HOST_API_VERSION: u32 = 1;
 pub const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
 pub const MAX_EXECUTABLE_BYTES: u64 = 256 * 1024 * 1024;
+const HASH_BUFFER_BYTES: usize = 64 * 1024;
 
 #[derive(Debug, thiserror::Error)]
 pub enum PluginError {
@@ -490,11 +492,31 @@ fn validate_manifest(
             return Err(PluginError::InvalidPackage);
         }
     }
-    let digest = Sha256::digest(fs::read(path)?);
-    if hex::encode(digest) != manifest.integrity.sha256 {
+    let digest = sha256_file(path)?;
+    if hex::encode(digest.as_bytes()) != manifest.integrity.sha256 {
         return Err(PluginError::InvalidPackage);
     }
     Ok(())
+}
+
+/// Hash an executable through a fixed-size buffer so package validation memory
+/// stays bounded even at the maximum allowed executable size.
+fn sha256_file(path: &Path) -> Result<String> {
+    sha256_reader(fs::File::open(path)?)
+}
+
+fn sha256_reader(reader: impl Read) -> Result<String> {
+    let mut reader = reader;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0_u8; HASH_BUFFER_BYTES];
+    loop {
+        let count = reader.read(&mut buffer)?;
+        if count == 0 {
+            break;
+        }
+        hasher.update(&buffer[..count]);
+    }
+    Ok(hex::encode(hasher.finalize()))
 }
 
 fn capabilities_match_type(manifest: &PluginManifest) -> bool {
@@ -718,6 +740,44 @@ mod tests {
         )
         .unwrap();
         source
+    }
+
+    #[test]
+    fn executable_hash_streams_through_a_fixed_size_buffer() {
+        struct BoundedReader<R> {
+            inner: R,
+        }
+
+        impl<R: Read> Read for BoundedReader<R> {
+            fn read(&mut self, output: &mut [u8]) -> std::io::Result<usize> {
+                assert!(
+                    output.len() <= HASH_BUFFER_BYTES,
+                    "executable hashing must not request an unbounded buffer"
+                );
+                self.inner.read(output)
+            }
+        }
+
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("large-executable");
+        let file = fs::File::create(&path).unwrap();
+        let size = 32 * 1024 * 1024;
+        file.set_len(size).unwrap();
+
+        let expected = {
+            let mut hasher = Sha256::new();
+            let zeros = [0_u8; 8 * 1024];
+            for _ in 0..(size as usize / zeros.len()) {
+                hasher.update(zeros);
+            }
+            hex::encode(hasher.finalize())
+        };
+        let streamed = sha256_reader(BoundedReader {
+            inner: fs::File::open(&path).unwrap(),
+        })
+        .unwrap();
+        assert_eq!(streamed, expected);
+        assert_eq!(sha256_file(&path).unwrap(), expected);
     }
 
     #[test]

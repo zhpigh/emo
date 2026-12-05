@@ -76,7 +76,9 @@ Validation is fail-closed:
   component, and non-regular files are rejected. The reserved root names
   `enabled` and `plugin.json` cannot be entrypoint path components at the root.
 - The entrypoint is at most 256 MiB and its SHA-256 must match. Integrity is
-  checked at install/list/info and again immediately before spawn.
+  checked at install/list/info and again immediately before spawn. Hashing reads
+  through a fixed-size 64 KiB buffer rather than loading the executable into
+  memory.
 - `startup` must be `on_demand`, `shutdown` must be
   `graceful_then_terminate`, and `crash_policy` must be `bounded_restart`.
 - Timeout is 1–60,000 ms. `max_in_flight` is 1–1024; the v1 runtime serializes
@@ -160,6 +162,16 @@ The host checks protocol version and matching request id. Plugin error strings
 are not forwarded to callers or logs; the host returns a generic category such
 as `plugin request timed out` or `plugin process failed`.
 
+Stable `error_code` values have host-side lifecycle semantics:
+
+- `invalid_credential`, `invalid_config`, and `missing_config` are terminal for
+  the channel runtime. The child is stopped and the channel remains unavailable
+  until the daemon restarts after repair.
+- `connect_failed` leaves the channel non-connected and is retried with bounded
+  exponential backoff.
+- Other `channel.next_event` failures consume the same bounded runtime budget.
+  Other send failures are ordinary request rejections.
+
 ### Channel methods
 
 | Method | Params | Result |
@@ -172,6 +184,12 @@ The envelope contains references and metadata only. It must not contain a body,
 text, content, payload, raw platform event, credential, or attachment key. The
 base64 field is the only body carrier and exists only for the lifetime of the
 request/response exchange. v1 channel plugins drop non-text events.
+
+Process existence is not platform connectivity. The host keeps those states
+separate and reports `connected=true` only after a successful channel response:
+a null poll, a validated inbound message, or a validated send reference. Spawn,
+package validation, and unrelated protocol successes never mark a channel
+connected.
 
 ### Harness methods
 

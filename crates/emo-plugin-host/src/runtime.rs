@@ -28,8 +28,10 @@ use zeroize::{Zeroize, Zeroizing};
 use crate::{InstalledPlugin, PluginError, PluginManager, PluginType};
 
 pub const MAX_FRAME_BYTES: usize = 2 * 1024 * 1024;
-const MAX_RESTARTS: usize = 3;
-const RESTART_WINDOW: Duration = Duration::from_secs(60);
+const MAX_ATTEMPTS: usize = 3;
+const ATTEMPT_WINDOW: Duration = Duration::from_secs(60);
+const RETRY_BASE: Duration = Duration::from_millis(100);
+const RETRY_MAX: Duration = Duration::from_secs(1);
 const DEDUPE_CAPACITY: usize = 2_048;
 const BASE_ENVIRONMENT: [&str; 7] = [
     "PATH",
@@ -63,8 +65,15 @@ pub struct ProtocolResponse {
     pub error_code: Option<String>,
 }
 
+#[derive(Clone, Copy)]
+enum ApplicationError {
+    InvalidCredentials,
+    ConnectFailed,
+    Other,
+}
+
 enum ResponseError {
-    Application,
+    Application(ApplicationError),
     Protocol,
 }
 
@@ -77,7 +86,39 @@ struct ChildIo {
 
 struct RuntimeState {
     process: Option<ChildIo>,
-    restarts: VecDeque<Instant>,
+    /// Every process-start attempt and bounded channel-operation failure is
+    /// charged here before expensive validation or process creation.
+    attempts: VecDeque<Instant>,
+    terminal: bool,
+}
+
+fn prune_attempts(state: &mut RuntimeState) {
+    let now = Instant::now();
+    while state
+        .attempts
+        .front()
+        .is_some_and(|attempt| now.duration_since(*attempt) >= ATTEMPT_WINDOW)
+    {
+        state.attempts.pop_front();
+    }
+}
+
+/// Charge one bounded runtime failure. Returns true when the runtime must fail
+/// closed instead of retrying again.
+fn record_failure(state: &mut RuntimeState) -> bool {
+    prune_attempts(state);
+    state.attempts.push_back(Instant::now());
+    if state.attempts.len() >= MAX_ATTEMPTS {
+        state.terminal = true;
+        true
+    } else {
+        false
+    }
+}
+
+fn retry_delay(attempts: usize) -> Duration {
+    let shift = attempts.saturating_sub(1).min(4);
+    (RETRY_BASE * (1_u32 << shift)).min(RETRY_MAX)
 }
 
 struct ZeroizeOnDrop<'a> {
@@ -106,7 +147,10 @@ pub struct PluginChannel {
     spawn_gate: AsyncMutex<()>,
     shutdown_notify: Notify,
     stopped: AtomicBool,
+    /// Process existence is runtime state, not platform connectivity.
     running: AtomicBool,
+    /// Set only after a successful channel response confirms platform access.
+    connected: AtomicBool,
     child_handle: Mutex<Option<Arc<AsyncMutex<Child>>>>,
     seen: Mutex<(HashSet<String>, VecDeque<String>)>,
     timeout: Duration,
@@ -131,12 +175,14 @@ impl PluginChannel {
             manager,
             state: AsyncMutex::new(RuntimeState {
                 process: None,
-                restarts: VecDeque::new(),
+                attempts: VecDeque::new(),
+                terminal: false,
             }),
             spawn_gate: AsyncMutex::new(()),
             shutdown_notify: Notify::new(),
             stopped: AtomicBool::new(false),
             running: AtomicBool::new(false),
+            connected: AtomicBool::new(false),
             child_handle: Mutex::new(None),
             seen: Mutex::new((HashSet::new(), VecDeque::new())),
         }))
@@ -144,6 +190,15 @@ impl PluginChannel {
 
     fn channel_id(&self) -> &str {
         &self.installed.manifest.id
+    }
+
+    async fn backoff_delay(&self) -> Duration {
+        let state = self.state.lock().await;
+        retry_delay(state.attempts.len())
+    }
+
+    async fn is_terminal(&self) -> bool {
+        self.state.lock().await.terminal
     }
 
     async fn request(&self, method: &str, mut params: Value) -> EmoResult<Value> {
@@ -162,7 +217,7 @@ impl PluginChannel {
         drop(zeroize_on_drop);
         // Shutdown may have won the race while this request waited for the
         // runtime lock. Never start a child after shutdown has begun.
-        if self.stopped.load(Ordering::SeqCst) {
+        if self.stopped.load(Ordering::SeqCst) || state.terminal {
             zeroize_json_strings(&mut params);
             return Err(EmoError::Unavailable);
         }
@@ -210,17 +265,46 @@ impl PluginChannel {
         };
         match result {
             Ok(Ok(result)) => Ok(result),
-            Ok(Err(ResponseError::Application)) => {
-                Err(EmoError::Channel("plugin request rejected".into()))
-            }
+            Ok(Err(ResponseError::Application(error))) => match error {
+                ApplicationError::InvalidCredentials => {
+                    state.terminal = true;
+                    self.stop_process(&mut state).await;
+                    Err(EmoError::Channel("plugin credentials were rejected".into()))
+                }
+                ApplicationError::ConnectFailed => {
+                    self.connected.store(false, Ordering::SeqCst);
+                    if record_failure(&mut state) {
+                        self.stop_process(&mut state).await;
+                        Err(EmoError::Unavailable)
+                    } else {
+                        Err(EmoError::Channel("plugin connection failed".into()))
+                    }
+                }
+                ApplicationError::Other => {
+                    if method == "channel.next_event" && record_failure(&mut state) {
+                        self.stop_process(&mut state).await;
+                        Err(EmoError::Unavailable)
+                    } else {
+                        Err(EmoError::Channel("plugin request rejected".into()))
+                    }
+                }
+            },
             Ok(Err(ResponseError::Protocol)) => {
                 self.stop_process(&mut state).await;
+                prune_attempts(&mut state);
+                if state.attempts.len() >= MAX_ATTEMPTS {
+                    state.terminal = true;
+                }
                 Err(EmoError::Channel(
                     "plugin process failed or returned an invalid frame".into(),
                 ))
             }
             Err(_) => {
                 self.stop_process(&mut state).await;
+                prune_attempts(&mut state);
+                if state.attempts.len() >= MAX_ATTEMPTS {
+                    state.terminal = true;
+                }
                 Err(EmoError::Channel("plugin request timed out".into()))
             }
         }
@@ -230,31 +314,42 @@ impl PluginChannel {
         if state.process.is_some() {
             return Ok(());
         }
-        if self.stopped.load(Ordering::SeqCst) {
+        if self.stopped.load(Ordering::SeqCst) || state.terminal {
             return Err(EmoError::Unavailable);
         }
-        while state
-            .restarts
-            .front()
-            .is_some_and(|time| time.elapsed() > RESTART_WINDOW)
-        {
-            state.restarts.pop_front();
-        }
-        if state.restarts.len() >= MAX_RESTARTS {
+        prune_attempts(state);
+        if state.attempts.len() >= MAX_ATTEMPTS {
+            state.terminal = true;
             return Err(EmoError::Unavailable);
         }
+        // Charge before validation or spawn. Missing/tampered entrypoints and
+        // spawn failures must not create an unaccounted retry loop.
+        state.attempts.push_back(Instant::now());
+
         // Revalidate integrity and compatibility immediately before execution.
-        let current = self
-            .manager
-            .info(self.channel_id())
-            .map_err(|_| EmoError::Channel("plugin package validation failed".into()))?;
+        // Package validation failures are terminal for this runtime because
+        // retrying would repeatedly hash the same untrusted executable.
+        let current = match self.manager.info(self.channel_id()) {
+            Ok(current) => current,
+            Err(_) => {
+                state.terminal = true;
+                return Err(EmoError::Channel("plugin package validation failed".into()));
+            }
+        };
         if !current.enabled || current.manifest != self.installed.manifest {
+            state.terminal = true;
             return Err(EmoError::NotPermitted);
         }
-        validate_required_credentials(&current.manifest)?;
+        if let Err(error) = validate_required_credentials(&current.manifest) {
+            state.terminal = true;
+            return Err(error);
+        }
         let entrypoint = self.package_dir.join(&current.manifest.entrypoint);
         let mut command = Command::new(entrypoint);
-        configure_command(&mut command, &self.package_dir, &current.manifest)?;
+        if let Err(error) = configure_command(&mut command, &self.package_dir, &current.manifest) {
+            state.terminal = true;
+            return Err(error);
+        }
 
         // The final stopped check and handle publication are one critical
         // section with respect to shutdown's lock-timeout fallback.
@@ -262,9 +357,15 @@ impl PluginChannel {
         if self.stopped.load(Ordering::SeqCst) {
             return Err(EmoError::Unavailable);
         }
-        let child = command
-            .spawn()
-            .map_err(|_| EmoError::Channel("plugin process could not start".into()))?;
+        let child = match command.spawn() {
+            Ok(child) => child,
+            Err(_) => {
+                if state.attempts.len() >= MAX_ATTEMPTS {
+                    state.terminal = true;
+                }
+                return Err(EmoError::Channel("plugin process could not start".into()));
+            }
+        };
         let child = Arc::new(AsyncMutex::new(child));
         *self
             .child_handle
@@ -284,6 +385,9 @@ impl PluginChannel {
         let Some(stdin) = stdin else {
             kill_and_reap(&child).await;
             self.clear_child_handle();
+            if state.attempts.len() >= MAX_ATTEMPTS {
+                state.terminal = true;
+            }
             return Err(EmoError::Channel("plugin stdin unavailable".into()));
         };
         let stdout = {
@@ -294,6 +398,9 @@ impl PluginChannel {
             drop(stdin);
             kill_and_reap(&child).await;
             self.clear_child_handle();
+            if state.attempts.len() >= MAX_ATTEMPTS {
+                state.terminal = true;
+            }
             return Err(EmoError::Channel("plugin stdout unavailable".into()));
         };
         if self.stopped.load(Ordering::SeqCst) {
@@ -303,7 +410,6 @@ impl PluginChannel {
             self.clear_child_handle();
             return Err(EmoError::Unavailable);
         }
-        state.restarts.push_back(Instant::now());
         state.process = Some(ChildIo {
             child,
             stdin,
@@ -311,10 +417,12 @@ impl PluginChannel {
             next_id: 1,
         });
         self.running.store(true, Ordering::SeqCst);
+        self.connected.store(false, Ordering::SeqCst);
         Ok(())
     }
 
     async fn stop_process(&self, state: &mut RuntimeState) {
+        self.connected.store(false, Ordering::SeqCst);
         if let Some(process) = state.process.take() {
             self.running.store(false, Ordering::SeqCst);
             kill_and_reap(&process.child).await;
@@ -326,6 +434,7 @@ impl PluginChannel {
     }
 
     async fn graceful_stop_process(&self, state: &mut RuntimeState) {
+        self.connected.store(false, Ordering::SeqCst);
         let Some(process) = state.process.take() else {
             self.running.store(false, Ordering::SeqCst);
             self.clear_child_handle();
@@ -376,6 +485,10 @@ impl PluginChannel {
     async fn stop_for_protocol_failure(&self) {
         let mut state = self.state.lock().await;
         self.stop_process(&mut state).await;
+        prune_attempts(&mut state);
+        if state.attempts.len() >= MAX_ATTEMPTS {
+            state.terminal = true;
+        }
     }
 
     fn remember(&self, id: &str) -> bool {
@@ -407,6 +520,10 @@ impl emo_core::EventSource for PluginChannel {
                 .await;
             match result {
                 Ok(Value::Null) => {
+                    // A successful poll is the plugin's confirmation that its
+                    // platform connection completed. Process existence alone is
+                    // never reported as connected.
+                    self.connected.store(true, Ordering::SeqCst);
                     // `null` is the normal timeout/non-text result. A small
                     // delay prevents a hostile plugin from creating a tight
                     // local loop without treating healthy idle polls as crashes.
@@ -419,7 +536,7 @@ impl emo_core::EventSource for PluginChannel {
                             "plugin returned an invalid inbound message; restarting child"
                         );
                         self.stop_for_protocol_failure().await;
-                        tokio::time::sleep(Duration::from_millis(250)).await;
+                        tokio::time::sleep(self.backoff_delay().await).await;
                         continue;
                     };
                     if message.validate().is_err()
@@ -431,9 +548,10 @@ impl emo_core::EventSource for PluginChannel {
                             "plugin returned an invalid inbound envelope; restarting child"
                         );
                         self.stop_for_protocol_failure().await;
-                        tokio::time::sleep(Duration::from_millis(250)).await;
+                        tokio::time::sleep(self.backoff_delay().await).await;
                         continue;
                     }
+                    self.connected.store(true, Ordering::SeqCst);
                     if !self.remember(&message.envelope.message_id) {
                         // Duplicates are expected after reconnects. Suppress them
                         // without consuming the crash-restart budget or creating
@@ -447,11 +565,14 @@ impl emo_core::EventSource for PluginChannel {
                     if self.stopped.load(Ordering::SeqCst) {
                         return None;
                     }
-                    warn!(channel_id = self.channel_id(), error = %error, "channel plugin operation failed");
                     if matches!(error, EmoError::Unavailable) {
                         return None;
                     }
-                    tokio::time::sleep(Duration::from_millis(250)).await;
+                    warn!(channel_id = self.channel_id(), error = %error, "channel plugin operation failed");
+                    if self.is_terminal().await {
+                        return None;
+                    }
+                    tokio::time::sleep(self.backoff_delay().await).await;
                 }
             }
         }
@@ -478,6 +599,8 @@ impl emo_core::EventSource for PluginChannel {
             if let Some(child) = child {
                 kill_and_reap(&child).await;
             }
+            self.running.store(false, Ordering::SeqCst);
+            self.connected.store(false, Ordering::SeqCst);
             warn!(
                 channel_id = self.channel_id(),
                 "plugin runtime lock did not drain before shutdown"
@@ -524,6 +647,7 @@ impl ChannelSender for PluginChannel {
                 "plugin returned a send reference outside the authorized request".into(),
             ));
         }
+        self.connected.store(true, Ordering::SeqCst);
         Ok(sent)
     }
 
@@ -552,7 +676,7 @@ impl Channel for PluginChannel {
         ChannelInfo {
             id: self.channel_id().to_owned(),
             display_name: self.installed.manifest.display_name.clone(),
-            connected: self.running.load(Ordering::SeqCst),
+            connected: self.running.load(Ordering::SeqCst) && self.connected.load(Ordering::SeqCst),
             can_send_text: self.installed.manifest.permissions.send_scope.is_some(),
             can_send_file: false,
             can_download: false,
@@ -693,7 +817,7 @@ pub async fn invoke_harness_plugin(
     let _ = tokio::time::timeout(Duration::from_secs(1), child.wait()).await;
     match result {
         Ok(Ok(value)) => Ok(value),
-        Ok(Err(ResponseError::Application)) => {
+        Ok(Err(ResponseError::Application(_))) => {
             Err(EmoError::Channel("harness plugin rejected request".into()))
         }
         Ok(Err(ResponseError::Protocol)) => {
@@ -818,11 +942,18 @@ where
         return Err(ResponseError::Protocol);
     }
     if !response.ok {
+        let error = match response.error_code.as_deref() {
+            Some("invalid_credential" | "invalid_config" | "missing_config") => {
+                ApplicationError::InvalidCredentials
+            }
+            Some("connect_failed") => ApplicationError::ConnectFailed,
+            _ => ApplicationError::Other,
+        };
         zeroize_json_strings(&mut response.result);
         if let Some(error_code) = &mut response.error_code {
             error_code.zeroize();
         }
-        return Err(ResponseError::Application);
+        return Err(ResponseError::Application(error));
     }
     if let Some(error_code) = &mut response.error_code {
         error_code.zeroize();
@@ -972,6 +1103,17 @@ mod tests {
         )
     }
 
+    fn correlated_error_script(error_code: &str) -> String {
+        format!(
+            "#!/bin/sh\nprintf 'x\\n' >> starts\nwhile IFS= read -r line; do\n\
+               printf 'x\\n' >> requests\n\
+               id=${{line#*\\\"request_id\\\":}}\n\
+               id=${{id%%,*}}\n\
+               printf '%s\\n' \"{{\\\"protocol_version\\\":1,\\\"request_id\\\":$id,\\\"ok\\\":false,\\\"result\\\":null,\\\"error_code\\\":\\\"{error_code}\\\"}}\"\n\
+             done\n"
+        )
+    }
+
     fn null_response() -> String {
         serde_json::to_string(&ProtocolResponse {
             protocol_version: 1,
@@ -1035,8 +1177,14 @@ mod tests {
 
         channel.connect().await.unwrap();
         assert!(!directory.join("starts").exists());
+        assert!(!channel.info().connected);
         channel.request("noop", json!({})).await.unwrap();
         assert_eq!(fs::read_to_string(directory.join("starts")).unwrap(), "x\n");
+        assert!(channel.running.load(Ordering::SeqCst));
+        assert!(
+            !channel.info().connected,
+            "process existence alone must not report platform connectivity"
+        );
         channel.shutdown().await;
 
         let disabled = PluginChannel::new(installed, directory.clone(), manager.clone()).unwrap();
@@ -1063,8 +1211,198 @@ mod tests {
             1,
             "normal empty polls must not exhaust the restart budget"
         );
+        assert!(channel.info().connected);
         channel.shutdown().await;
+        assert!(!channel.info().connected);
         assert!(pump.await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn connect_failed_stays_non_connected_and_retries_with_a_bounded_budget() {
+        let temp = tempfile::tempdir().unwrap();
+        let script = correlated_error_script("connect_failed");
+        let (manager, installed, directory) = install_script(
+            temp.path(),
+            "connect-failed",
+            &script,
+            1_000,
+            false,
+            &[],
+            &[],
+        );
+        let channel = PluginChannel::new(installed, directory.clone(), manager).unwrap();
+
+        let started = Instant::now();
+        let message = tokio::time::timeout(Duration::from_secs(2), channel.next_event())
+            .await
+            .unwrap();
+        assert!(message.is_none());
+        assert!(started.elapsed() >= RETRY_BASE);
+        assert!(!channel.info().connected);
+        assert_eq!(
+            fs::read_to_string(directory.join("starts"))
+                .unwrap()
+                .lines()
+                .count(),
+            1
+        );
+        assert_eq!(
+            fs::read_to_string(directory.join("requests"))
+                .unwrap()
+                .lines()
+                .count(),
+            MAX_ATTEMPTS - 1
+        );
+        {
+            let state = channel.state.lock().await;
+            assert_eq!(state.attempts.len(), MAX_ATTEMPTS);
+            assert!(state.terminal);
+        }
+
+        assert!(channel.next_event().await.is_none());
+        assert_eq!(
+            fs::read_to_string(directory.join("requests"))
+                .unwrap()
+                .lines()
+                .count(),
+            MAX_ATTEMPTS - 1
+        );
+        channel.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn invalid_credentials_are_terminal_and_never_report_connected() {
+        let temp = tempfile::tempdir().unwrap();
+        let script = correlated_error_script("invalid_credential");
+        let (manager, installed, directory) = install_script(
+            temp.path(),
+            "invalid-credential",
+            &script,
+            1_000,
+            false,
+            &[],
+            &[],
+        );
+        let channel = PluginChannel::new(installed, directory.clone(), manager).unwrap();
+
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), channel.next_event())
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(!channel.info().connected);
+        assert_eq!(
+            fs::read_to_string(directory.join("starts"))
+                .unwrap()
+                .lines()
+                .count(),
+            1
+        );
+        assert_eq!(
+            fs::read_to_string(directory.join("requests"))
+                .unwrap()
+                .lines()
+                .count(),
+            1
+        );
+        {
+            let state = channel.state.lock().await;
+            assert_eq!(state.attempts.len(), 1);
+            assert!(state.terminal);
+        }
+
+        assert!(matches!(
+            channel
+                .request("channel.next_event", json!({"wait_ms": 1_000}))
+                .await,
+            Err(EmoError::Unavailable)
+        ));
+        assert_eq!(
+            fs::read_to_string(directory.join("requests"))
+                .unwrap()
+                .lines()
+                .count(),
+            1
+        );
+        channel.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn repeated_spawn_failures_are_charged_and_backed_off() {
+        let temp = tempfile::tempdir().unwrap();
+        let script = "#!/definitely/missing/emo-plugin-interpreter\n";
+        let (manager, installed, directory) =
+            install_script(temp.path(), "spawn-failure", script, 1_000, false, &[], &[]);
+        let channel = PluginChannel::new(installed, directory.clone(), manager).unwrap();
+
+        let started = Instant::now();
+        let message = tokio::time::timeout(Duration::from_secs(2), channel.next_event())
+            .await
+            .unwrap();
+        assert!(message.is_none());
+        assert!(started.elapsed() >= RETRY_BASE + (RETRY_BASE * 2));
+        assert!(!channel.info().connected);
+        {
+            let state = channel.state.lock().await;
+            assert_eq!(state.attempts.len(), MAX_ATTEMPTS);
+            assert!(state.terminal);
+        }
+        assert!(matches!(
+            channel.request("noop", json!({})).await,
+            Err(EmoError::Unavailable)
+        ));
+        channel.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn package_validation_failures_are_terminal_without_repeated_hashing() {
+        for remove_entrypoint in [false, true] {
+            let temp = tempfile::tempdir().unwrap();
+            let id = if remove_entrypoint {
+                "missing-entrypoint"
+            } else {
+                "tampered-entrypoint"
+            };
+            let (manager, installed, directory) = install_script(
+                temp.path(),
+                id,
+                "#!/bin/sh\nexit 0\n",
+                1_000,
+                false,
+                &[],
+                &[],
+            );
+            let entrypoint = directory.join(&installed.manifest.entrypoint);
+            if remove_entrypoint {
+                fs::remove_file(&entrypoint).unwrap();
+            } else {
+                fs::write(&entrypoint, b"tampered executable").unwrap();
+            }
+            let channel = PluginChannel::new(installed, directory.clone(), manager).unwrap();
+
+            assert!(
+                tokio::time::timeout(Duration::from_secs(1), channel.next_event())
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+            assert!(!channel.info().connected);
+            {
+                let state = channel.state.lock().await;
+                assert_eq!(state.attempts.len(), 1);
+                assert!(state.terminal);
+            }
+            assert!(matches!(
+                channel.request("noop", json!({})).await,
+                Err(EmoError::Unavailable)
+            ));
+            {
+                let state = channel.state.lock().await;
+                assert_eq!(state.attempts.len(), 1);
+            }
+            channel.shutdown().await;
+        }
     }
 
     #[tokio::test]
@@ -1088,7 +1426,7 @@ mod tests {
         let (manager, installed, directory) =
             install_script(temp.path(), "crash", script, 1_000, false, &[], &[]);
         let channel = PluginChannel::new(installed, directory.clone(), manager).unwrap();
-        for _ in 0..MAX_RESTARTS {
+        for _ in 0..MAX_ATTEMPTS {
             assert!(channel.request("noop", json!({})).await.is_err());
         }
         assert!(matches!(
@@ -1100,7 +1438,7 @@ mod tests {
                 .unwrap()
                 .lines()
                 .count(),
-            MAX_RESTARTS
+            MAX_ATTEMPTS
         );
         channel.shutdown().await;
     }
@@ -1177,6 +1515,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn successful_send_confirms_platform_connectivity() {
+        let temp = tempfile::tempdir().unwrap();
+        let result = json!({
+            "channel": "send-connected",
+            "conversation_id": "conversation",
+            "message_id": "message-1",
+            "timestamp": 1,
+            "size": 1
+        })
+        .to_string();
+        let (manager, installed, directory) = install_script(
+            temp.path(),
+            "send-connected",
+            &correlated_response_script(&result),
+            1_000,
+            true,
+            &[],
+            &[],
+        );
+        let channel = PluginChannel::new(installed, directory, manager).unwrap();
+        assert!(!channel.info().connected);
+        channel
+            .send_text("conversation", &SecretBytes::from_text("x"), None)
+            .await
+            .unwrap();
+        assert!(channel.info().connected);
+        channel.shutdown().await;
+        assert!(!channel.info().connected);
+    }
+
+    #[tokio::test]
     async fn child_environment_contains_only_base_and_declared_variables() {
         const CREDENTIAL: &str = "EMO_PLUGIN_HOST_TEST_CREDENTIAL";
         const CONFIG: &str = "EMO_PLUGIN_HOST_TEST_CONFIG";
@@ -1240,7 +1609,7 @@ mod tests {
             .await
             .unwrap_err();
         assert!(!error.to_string().contains("sensitive-fixture"));
-        assert!(channel.info().connected);
+        assert!(!channel.info().connected);
         assert_eq!(
             fs::read_to_string(directory.join("starts"))
                 .unwrap()
@@ -1298,6 +1667,7 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(message.body.as_bytes(), b"x");
+        assert!(channel.info().connected);
         assert_eq!(
             fs::read_to_string(directory.join("starts")).unwrap().trim(),
             "2"
@@ -1407,6 +1777,7 @@ mod tests {
         );
         let channel = PluginChannel::new(installed, directory.clone(), manager).unwrap();
         channel.request("noop", json!({})).await.unwrap();
+        channel.connected.store(true, Ordering::SeqCst);
         let pid = fs::read_to_string(directory.join("pid")).unwrap();
         let state = channel.state.lock().await;
         channel.shutdown().await;
@@ -1418,6 +1789,7 @@ mod tests {
             .unwrap()
             .success();
         assert!(!alive, "shutdown fallback must not orphan a plugin child");
+        assert!(!channel.info().connected);
         channel.stop_for_protocol_failure().await;
     }
 }
