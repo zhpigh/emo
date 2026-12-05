@@ -612,7 +612,11 @@ async fn serve_connection(
                                     // Drain every event that was successfully enqueued before
                                     // overflow. The advertised cursor must not skip events the
                                     // client has not yet received.
-                                    while let Some(event) = receiver.recv().await {
+                                    // The subscriber was removed when overflow
+                                    // was signalled, so its queue is closed and
+                                    // recv() drains the already-enqueued events
+                                    // without waiting for new publishes.
+                                    while let Ok(event) = receiver.try_recv() {
                                         let body = match event {
                                             SubscriberEvent::Message(message) => ResponseBody::Event { message },
                                         };

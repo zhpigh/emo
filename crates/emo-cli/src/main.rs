@@ -4,10 +4,10 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use clap::{Args, Parser, Subcommand, error::ErrorKind};
+use emo_api::{Application, Data, Operation, Outbound, ReadRequest, SendRequest, failure, success};
 use emo_audit::AuditOptions;
 use emo_audit::model::AuditMode;
 use emo_cli::setup;
-use emo_api::{Application, Data, Operation, Outbound, ReadRequest, SendRequest, failure, success};
 use emo_core::{EmoError, MessageView};
 use emo_daemon::{Command as DaemonCommand, EmoPaths, IpcClient, ResponseBody, ensure_running};
 use emo_store::FactStore;
@@ -263,7 +263,8 @@ async fn run() -> anyhow::Result<ExitCode> {
         .map_or_else(EmoPaths::discover, EmoPaths::from_home);
     match cli.command {
         Command::Status => {
-            let app = Application::connect_with_request_id(&paths, operation, request_id.clone()).await?;
+            let app =
+                Application::connect_with_request_id(&paths, operation, request_id.clone()).await?;
             let status = app.status().await?;
             let data = Data::Status(status);
             if json {
@@ -277,7 +278,8 @@ async fn run() -> anyhow::Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         Command::Channels => {
-            let app = Application::connect_with_request_id(&paths, operation, request_id.clone()).await?;
+            let app =
+                Application::connect_with_request_id(&paths, operation, request_id.clone()).await?;
             let channels = app.channels().await?;
             if json {
                 let data = Data::Channels { channels };
@@ -359,7 +361,8 @@ async fn run() -> anyhow::Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         Command::Send(args) => {
-            let app = Application::connect_with_request_id(&paths, operation, request_id.clone()).await?;
+            let app =
+                Application::connect_with_request_id(&paths, operation, request_id.clone()).await?;
             let outbound = if args.text_stdin {
                 Outbound::Text(read_stdin_text()?)
             } else if let Some(text) = args.text {
@@ -389,7 +392,8 @@ async fn run() -> anyhow::Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         Command::Recv(args) => {
-            let app = Application::connect_with_request_id(&paths, operation, request_id.clone()).await?;
+            let app =
+                Application::connect_with_request_id(&paths, operation, request_id.clone()).await?;
             let request = ReadRequest {
                 conversation_id: args.conversation.clone(),
                 after: args.after.clone(),
@@ -431,7 +435,8 @@ async fn run() -> anyhow::Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         Command::CancelWait { wait_id } => {
-            let app = Application::connect_with_request_id(&paths, operation, request_id.clone()).await?;
+            let app =
+                Application::connect_with_request_id(&paths, operation, request_id.clone()).await?;
             let cancelled = app.cancel(&wait_id).await?;
             if json {
                 let data = Data::WaitCancelled { wait_id, cancelled };
