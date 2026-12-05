@@ -11,11 +11,13 @@
 
 use std::fmt;
 
-use emo_core::{EmoError, Envelope, InboundMessage, MessageKind, SecretBytes, now_unix_ms};
+use emo_core::{
+    EmoError, EmoResult, Envelope, InboundMessage, MessageKind, SecretBytes, now_unix_ms,
+};
 use serde::Deserialize;
 
 /// One DM event as returned by the read endpoints.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct DmEvent {
     pub id: String,
     #[serde(default)]
@@ -34,7 +36,7 @@ pub struct DmEvent {
     pub attachments: Vec<DmAttachment>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct DmAttachment {
     #[serde(default)]
     pub media_id: Option<String>,
@@ -332,6 +334,32 @@ mod tests {
         assert!(!is_valid_conversation_id("-456"));
         assert!(!is_valid_conversation_id("1-2-3"));
         assert!(!is_valid_conversation_id("12345678901234567890"));
+    }
+
+    #[test]
+    fn debug_output_redacts_bodies_and_attachment_keys() {
+        let attachment = DmAttachment {
+            media_id: Some("media-1".into()),
+            media_key: Some("private-media-key".into()),
+            attachment_id: None,
+        };
+        let rendered = format!("{attachment:?}");
+        assert!(!rendered.contains("private-media-key"));
+        assert!(rendered.contains("<redacted>"));
+
+        let event = DmEvent {
+            id: "3".into(),
+            created_at: None,
+            dm_conversation_id: Some("123456789012345".into()),
+            event_type: Some(EVENT_TYPE_MESSAGE_CREATE.into()),
+            sender_id: Some("4".into()),
+            participant_ids: vec!["4".into()],
+            text: Some("private-message-body".into()),
+            attachments: vec![attachment],
+        };
+        let rendered = format!("{event:?}");
+        assert!(!rendered.contains("private-message-body"));
+        assert!(rendered.contains("<redacted>"));
     }
 
     #[test]
