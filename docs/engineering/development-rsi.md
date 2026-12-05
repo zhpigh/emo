@@ -141,6 +141,9 @@ After each meaningful PR or at least weekly, complete a short
 - carry unfinished work into an explicit backlog.
 
 The first sample is [the PR #4–#12 retrospective](2026-12-05-retrospective.md).
+Worker interruptions follow the separate
+[read-only recovery contract](worker-recovery.md); they are process evidence,
+not a new runtime event stream.
 
 ## Metrics
 
@@ -155,6 +158,10 @@ without the same definition and cohort.
 | Flaky rate | CI runs with a non-deterministic failure ÷ completed CI runs. | GitHub Actions run history | ≤ 1%; every quarantine has an owner and expiry |
 | Human approval dependency | Required manual approvals or manual gate-copying steps per PR. | Branch protection, PR timeline, retrospective | 100% required checks plus one independent review; zero avoidable manual gate copying |
 | Guard coverage | Repeated finding classes with an automated guard ÷ repeated finding classes in the inventory. | Review checklist, tests, CI, ADR links | 100%; non-automatable classes need an ADR/checklist owner |
+| Worker interruption / hostFault count | Dispatches with a confirmed unexpected stop, lost assignment, host fault, or start failure in the cohort; count each Dispatch once and classify the cause. | Native escalation, Orca dispatch metadata, retrospective | Establish a baseline; every event has triage evidence and an owner |
+| Automatic recovery success rate | Escalation-triggered recoveries that resume or retry the same Task with verified progress ÷ recovery attempts. “Automatic” means no new owner prompt after the native escalation; it does not mean polling. | Recovery action/result records and subsequent `worker-show` / `worker-read` evidence | ≥ 90%; unknown outcomes are failures, not successes |
+| Retry-chain breaker count | `--retry-of` chains that open the three-failed-start breaker in the cohort. | Orca dispatch failure history | 0 bypasses; every opening stops automatic retries and is reported |
+| Disk-caused failure count | Worker interruptions or failed starts whose evidence identifies a full filesystem, ENOSPC, or disk-caused host fault. | Error metadata, `df -h` evidence, retrospective | 0; any occurrence gets a disk-capacity backlog item |
 
 Additional diagnostic metrics may be added when they change a decision. Keep
 raw data bounded and metadata-only; never add per-user or per-message tracking.

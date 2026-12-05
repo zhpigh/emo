@@ -7,7 +7,7 @@ install:
     ./target/release/emo setup
 
 # The single completion gate.
-check: fmt clippy test architecture docs
+check: fmt clippy test architecture docs worker-recovery
 
 fmt:
     cargo fmt --all -- --check
@@ -23,3 +23,7 @@ architecture:
 
 docs:
     cargo test -p emo-core --test docs_index
+
+# Hermetic contract tests for the read-only Orca recovery helper.
+worker-recovery:
+    ./scripts/dev/test-worker-recovery.sh

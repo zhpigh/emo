@@ -32,6 +32,7 @@ Cross-cutting material:
 - [Telegram owner checklist](emo-channel-telegram.md#owner-supplied-requirements)
 - [Isolated runtime host ADR](../adr/0003-isolated-runtime-host.md)
 - [Development RSI loop and metrics](../engineering/development-rsi.md)
+- [Read-only Orca worker recovery](../engineering/worker-recovery.md)
 - [Independent review checklist](../engineering/review-checklist.md)
 - [Retrospective template](../engineering/retrospective-template.md)
 - [Round 1 retrospective: PR #4–#12](../engineering/2026-12-05-retrospective.md)

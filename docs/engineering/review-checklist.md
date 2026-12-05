@@ -121,7 +121,17 @@ confirmed, plausible, or rejected and prioritized P0–P3:
 - [ ] WeChat and WeCom remain separate channel ids, configs, credentials,
       destinations, docs, and status semantics.
 
-## 11. Review evidence
+## 11. Worker interruption recovery
+
+- [ ] Recovery changes are read-only by default and do not add polling or claim a
+      worker-stopped event/webhook.
+- [ ] Silence or `unverifiable` liveness is not treated as confirmed exit.
+- [ ] ENOSPC handling checks `df -h` first; any cleanup is owner-approved,
+      emo-generated, and confirmed idle.
+- [ ] Retries keep the same Task and placement, happen only after the cause
+      changes, and never bypass the three-failed-start breaker.
+
+## 12. Review evidence
 
 - [ ] The PR states exact verification commands and results.
 - [ ] Negative and boundary tests are linked to the failure class they prevent.

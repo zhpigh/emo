@@ -49,6 +49,10 @@ from cycle-time statistics.
 | Flaky rate | Not measurable | No retained CI run history for the cohort |
 | Human approval dependency | 5/5 merges performed by `zhpigh` | Human merge dependency is clear; whether a separate approval was required is not captured |
 | Guard coverage | Not yet numeric | Canary/no-persistence guards exist; benchmark guard is in open PR #7; no complete finding-class inventory existed |
+| Worker interruption / hostFault count | 1 | ENOSPC interrupted this meta-RSI worker on 2026-12-05; same Task was resumed |
+| Automatic recovery success rate | Not yet measurable | The same Task resumed, but there is not yet a completed attempt cohort with verified outcomes |
+| Retry-chain breaker count | 0 observed for this event | No new Task/Run or breaker bypass was used |
+| Disk-caused failure count | 1 | ENOSPC evidence plus `df -h`; no unsafe cleanup was performed |
 
 These numbers are a baseline, not a performance claim. The first target is to
 make the next cohort measurable with the same definitions.
@@ -87,6 +91,22 @@ make the next cohort measurable with the same definitions.
 - Large channel PRs mixed implementation, transport, docs, and review fixes,
   increasing cycle time and review surface.
 
+### Worker interruption: ENOSPC on 2026-12-05
+
+- **Failure kind:** disk-caused worker interruption (`ENOSPC` / no space left on
+  device) during the meta-RSI task.
+- **Evidence:** native escalation and Orca worker inspection; `df -h` reported
+  `/dev/disk3s1` with **94Gi available, 79% capacity**, mounted at
+  `/System/Volumes/Data` at the recovery check.
+- **Action:** resumed the original Task after inspecting worker state and disk
+  evidence. No source, credentials, chat records, active workspace, or non-emo
+  data was deleted. No cache cleanup was needed at the observed free space.
+- **Result:** work continued on the same item and branch. The interruption
+  exposed a missing process contract rather than a product-runtime defect.
+- **Durable response:** [worker-recovery.md](worker-recovery.md), a read-only
+  helper, and hermetic helper tests make triage evidence and breaker limits
+  explicit without polling or a fictitious worker-failure webhook.
+
 ## Improvements installed by this PR
 
 | Action | Verification |
@@ -97,6 +117,8 @@ make the next cohort measurable with the same definitions.
 | Add a reusable retrospective template | [retrospective-template.md](retrospective-template.md) |
 | Restore CI around `just check` and `cargo build --workspace` | [.github/workflows/ci.yml](../../.github/workflows/ci.yml) |
 | Index engineering process docs from the subsystem map | [docs index](../subsystems/README.md) |
+| Codify read-only worker interruption triage, ENOSPC handling, and retry-chain limits | [worker-recovery.md](worker-recovery.md) |
+| Provide read-only recovery evidence output with no mutating action path | `scripts/dev/worker-recovery.sh <dispatch-id>` and `scripts/dev/test-worker-recovery.sh` |
 
 ## Backlog
 
@@ -109,6 +131,8 @@ make the next cohort measurable with the same definitions.
 | P2 | Revisit WeChat AX identity stability and last-millisecond wrong-conversation race. | Documented evidence or an enforced isolated-session guard closes the accepted risk. |
 | P2 | Add CI flake ownership, quarantine expiry, and review-escape tracking. | Next retrospective reports both rates with run/PR evidence. |
 | P2 | Require CI and independent review in branch protection. | A PR cannot merge with missing checks or unresolved confirmed P0/P1 findings. |
+| P2 | Track disk-caused worker failures and review build-cache ownership. | Each ENOSPC has `df -h` evidence; any cleanup is owner-approved, emo-generated, and confirmed idle. |
+| P2 | Turn repeated worker-recovery failures into a checklist or guard. | The next retrospective links each repeated failure class to its durable response. |
 
 ## Decisions
 
@@ -117,6 +141,10 @@ make the next cohort measurable with the same definitions.
 - Keep RSI metadata-only and manual/CI-derived; do not add telemetry.
 - Treat review escape rate and flaky rate as unknown until evidence exists,
   rather than reporting a misleading zero.
+- Use native escalation as the worker-recovery hook. Orca has no worker-stopped
+  event, so do not add polling automation or claim a worker-failure webhook.
+- Never infer exit from silence or `unverifiable` liveness, and never bypass the
+  three-failed-start retry-chain breaker with a new Task or Run.
 
 ## Next-round focus
 

@@ -46,7 +46,7 @@ Claude Code / Codex / other Harness
 
 ## 构建与检查
 
-需要 Rust 1.89+ 和 `just`。
+需要 Rust 1.89+、`just` 和 `jq`（用于只读 worker 恢复脚本测试）。
 
 ```sh
 cargo build --workspace
