@@ -45,13 +45,18 @@ rerun both commands and update this section. -->
 
 - [ ] `just check`
 - [ ] `cargo build --workspace`
-- [ ] CI green on the final head commit
-- [ ] Current `master` merged and non-regression gate rerun
+- [ ] `Completion gate and workspace build` green on the exact current head SHA
+- [ ] Current `master` merged, not behind or conflicting, and non-regression gate rerun
+- [ ] No unresolved review threads; approval belongs to the current head
+- [ ] Read-only `scripts/dev/check-merge-readiness.sh <pr-number>` result recorded
 
 ## Independent review focus
 
-<!-- Name the reviewer and the highest-risk paths. Link findings and responses.
-Do not mark your own review as independent. -->
+<!-- Name the independent reviewer and the highest-risk paths. A named reviewer
+is required for security boundaries, credentials, store schema, channel
+transports, and CI/gate changes. A push invalidates old review evidence; request
+fresh review on the new head. Do not mark your own review as independent. Link
+findings and responses. -->
 
 ## Docs, guards, and rollout
 

@@ -17,6 +17,11 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # This job name is the required status-check context for pull requests.
+  # It is part of the current-HEAD merge contract: do not rename it without a
+  # coordinated owner update to branch protection/rulesets (see
+  # docs/engineering/branch-protection.md). scripts/dev/test-merge-readiness.sh
+  # asserts this exact context; `just check` runs that test.
   check:
     name: Completion gate and workspace build
     runs-on: ubuntu-latest

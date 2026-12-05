@@ -174,20 +174,79 @@ raw data bounded and metadata-only; never add per-user or per-message tracking.
 - **Weekly:** coordinator reviews metrics, flaky tests, escaped defects, and
   overdue backlog items.
 - **Before ready-to-merge:** merge current `master`, rerun `just check` and
-  `cargo build --workspace`, and confirm CI on the exact head commit.
+  `cargo build --workspace`, and confirm CI on the exact head commit. Record the
+  head SHA and the named independent reviewer in the PR.
+
+## Current-HEAD merge gate (hard invariant)
+
+The merge unit is the **current PR head SHA**, not "a green run somewhere in the
+PR". The following rules are non-negotiable and are repeated in the
+[review checklist](review-checklist.md):
+
+1. **Current HEAD only.** Required checks must be green on the exact SHA being
+   merged. A result from an earlier commit does not count. After any push, the
+   prior verification and review evidence is invalid: rerun `just check`,
+   `cargo build --workspace`, and CI on the new head, and obtain a fresh review.
+2. **Never merge behind or conflicting.** If the branch is behind `master` or
+   GitHub reports `CONFLICTING`, `BEHIND`, or `DIRTY`, stop: merge/rebase the
+   current base, resolve conflicts, and rerun the full gate. A strict
+   up-to-date policy must be configured in GitHub, not inferred from a local
+   merge.
+3. **Pinned required context.** The `pull_request` job name
+   `Completion gate and workspace build` in
+   [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml) is a status-check
+   context, not a display label. Do not rename or split it without a
+   coordinated owner update to branch protection/rulesets. CI locally asserts
+   the exact name through `scripts/dev/test-merge-readiness.sh` inside
+   `just check`.
+4. **No unresolved review work.** Unresolved review threads block merge. An
+   approval attached to an older commit is stale and requires re-review after
+   the new head is pushed. A confirming review must follow substantive fixes;
+   an author reply is not reviewer confirmation.
+5. **Named reviewer for high-risk work.** Security boundaries, credentials,
+   channel transports, store schema, and CI/gate changes require an explicitly
+   named independent reviewer in the PR's "Independent review focus" section.
+   Self-review does not satisfy this rule.
+
+Use the read-only inspector before claiming readiness:
+
+```sh
+scripts/dev/check-merge-readiness.sh <pr-number>
+```
+
+Run it from the base repository with authenticated `gh`; no PR checkout is
+needed. It reports the remote head/base SHAs, behind count, mergeability,
+aggregate required checks, unresolved threads, and approval freshness. Compare
+the reported head to your local verification and review evidence yourself.
+Exit `0` means the observed gates pass, `1` means blocked, and `2` means usage
+error or unverifiable evidence (including a moving head/base or an incomplete
+100-item page). It uses only `gh` read queries, never merges or writes. A
+snapshot cannot authorize a merge or identify the designated risk reviewer;
+verify that reviewer and recheck the head immediately before merge.
+
+GitHub-side enforcement (required checks, strictness, stale-approval dismissal,
+conversation resolution, administrator coverage) is **owner action**, not a
+file change. The exact steps and the current measured gap are in
+[branch protection settings](branch-protection.md). Do not write "protected" or
+"enforced" in a PR until that verification has been performed.
 
 ## Ready-to-merge contract
 
 A PR is ready only when all of the following are true:
 
-1. Required CI is green on the current head.
+1. Required CI is green on the exact current head SHA, and the branch is not
+   behind or conflicting.
 2. `just check` and `cargo build --workspace` pass after merging current
    `master`.
 3. The PR template and review checklist are complete; N/A entries explain why.
-4. Independent review has no unresolved confirmed P0/P1 finding.
-5. Repeated findings have a guard, ADR, baseline, or owned checklist item.
-6. Docs/index/operator contracts match the implementation.
-7. No message content, credential, or telemetry was introduced.
+4. Independent review has no unresolved confirmed P0/P1 finding, no unresolved
+   review thread, and any approval is fresh for the current head.
+5. A named independent reviewer is recorded for high-risk changes.
+6. Repeated findings have a guard, ADR, baseline, or owned checklist item.
+7. Docs/index/operator contracts match the implementation.
+8. No message content, credential, or telemetry was introduced.
+9. GitHub branch protection/ruleset owner actions are verified rather than
+   assumed; see [branch protection settings](branch-protection.md).
 
 RSI improves the process by making this contract executable and by measuring
 where it still fails.

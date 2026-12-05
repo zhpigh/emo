@@ -7,7 +7,7 @@ install:
     ./target/release/emo setup
 
 # The single completion gate.
-check: fmt clippy test architecture docs worker-recovery
+check: fmt clippy test architecture docs worker-recovery merge-readiness
 
 fmt:
     cargo fmt --all -- --check
@@ -27,6 +27,10 @@ docs:
 # Hermetic contract tests for the read-only Orca recovery helper.
 worker-recovery:
     ./scripts/dev/test-worker-recovery.sh
+
+# Hermetic contract tests for the read-only merge gate helper and pinned CI context.
+merge-readiness:
+    ./scripts/dev/test-merge-readiness.sh
 
 # Offline benchmark (CI: recorded; SLO violations are reported but not blocking).
 bench:

@@ -101,14 +101,32 @@ confirmed, plausible, or rejected and prioritized P0–P3:
 - [ ] A single canary hit fails the run and redacts the canary from diagnostics.
 - [ ] New channels and new output surfaces extend the canary inventory.
 
-## 9. Merge `master` and prove non-regression
+## 9. Current-HEAD merge gate and non-regression
 
-- [ ] Current `master` is merged into the PR branch before final review.
+- [ ] The PR head SHA being merged is recorded; local HEAD and CI refer to that
+      exact SHA.
+- [ ] Current `master` is merged into the PR branch before final review; the PR
+      is not behind and GitHub reports `MERGEABLE` / `CLEAN`.
+- [ ] A branch that is behind, `CONFLICTING`, or `DIRTY` is not merged; resolve
+      the base first and rerun the gate.
 - [ ] `just check` passes after the merge.
 - [ ] `cargo build --workspace` passes after the merge.
-- [ ] CI is green on the exact final head commit.
+- [ ] The required status check `Completion gate and workspace build` is green
+      on the current head, not merely green on an earlier commit.
 - [ ] Cross-channel, setup, store architecture, and docs tests still pass.
 - [ ] Any conflict resolution that changes behavior receives focused review.
+- [ ] Pushing a new commit invalidates old CI/review evidence; all required
+      checks and independent review are rerun on the new head.
+- [ ] Any approval on an older head is treated as stale and re-reviewed (and
+      stale approvals are dismissed by GitHub when the owner action is enabled).
+- [ ] Unresolved review threads are zero before merge.
+- [ ] High-risk changes name an independent reviewer in the PR; self-review is
+      not sufficient.
+- [ ] The read-only readiness inspector was run, or its N/A reason is recorded:
+      [`scripts/dev/check-merge-readiness.sh`](../../scripts/dev/check-merge-readiness.sh).
+- [ ] GitHub ruleset/branch-protection enforcement is verified, not assumed;
+      pending administrator steps are tracked in
+      [branch-protection.md](branch-protection.md).
 
 ## 10. Product invariants and data handling
 
