@@ -8,7 +8,8 @@ usage() {
         '       worker-recovery.sh --dispatch <dispatch-id>' \
         '' \
         'Read-only inspection of one Orca worker dispatch: print recovery evidence' \
-        'plus a suggested next command. The command is never executed. Requires orca and jq.' \
+        'and, when justified, a next command. Retry commands are never generated.' \
+        'Suggested commands are never executed. Requires orca and jq.' \
         '' \
         'Options:' \
         '  --dispatch <id>  Dispatch to inspect (for example, ctx_123)' \
@@ -44,7 +45,7 @@ case "${1:-}" in
         fail_usage 'a dispatch id is required'
         ;;
     -*)
-        fail_usage "unknown option: $1"
+        fail_usage 'unknown option'
         ;;
     *)
         [[ $# -eq 1 ]] || fail_usage 'expected exactly one dispatch id'
@@ -60,41 +61,72 @@ for dependency in orca jq df; do
     }
 done
 
-if ! show_json=$(orca orchestration worker-show --dispatch "$dispatch" --full --json); then
+if ! show_json=$(orca orchestration worker-show --dispatch "$dispatch" --full --json 2>/dev/null); then
     printf 'worker-recovery: worker-show failed for %s\n' "$dispatch" >&2
-    printf '%s\n' "$show_json" >&2
     exit 1
 fi
-if ! printf '%s\n' "$show_json" | jq -e '.ok == true and (.result | type == "object")' >/dev/null 2>&1; then
+if ! facts=$(printf '%s\n' "$show_json" | jq -ser --arg dispatch "$dispatch" '
+    def safe_label: if type == "string" and test("^[A-Za-z0-9][A-Za-z0-9_.-]*\\z") then . else "unknown" end;
+    if length != 1 or (.[0].ok != true or (.[0].result | type) != "object") then
+        error("unexpected response")
+    else .[0].result end
+    | (.worker // {}) as $worker
+    | (.dispatch // {}) as $d
+    | (.projection.resource // {}) as $resource
+    | ($d.hostScope // {}) as $host
+    | ($d.failureCount | if type == "number" and . >= 0 and floor == . then
+        if . >= 3 then "open" else "below-limit" end
+      else "unknown" end) as $breaker
+    | [
+        (($worker.state // $d.status) | safe_label),
+        (($worker.stage // .stage.detail) | safe_label),
+        ((.projection.liveness.verdict // .liveness) | safe_label),
+        (($resource.terminalState // .terminalState // "none") | safe_label),
+        (($worker.taskId // $d.taskId // .taskId) | safe_label),
+        (($d.runId // .runId) | safe_label),
+        ($host.kind | safe_label),
+        ($host.hostId | safe_label),
+        ($d.failureCount | if $breaker == "unknown" then "unknown" else tostring end),
+        (if ($d | has("retryOfDispatchId")) and $d.retryOfDispatchId == null then "none"
+         else ($d.retryOfDispatchId | safe_label) end),
+        $breaker,
+        (if ([ $worker.lastError, $d.lastFailure ] | any(type == "string" and
+             test("\\bENOSPC\\b|No space left on device"; "i"))) then "ENOSPC"
+         elif $worker.lastError != null or $d.lastFailure != null then "reported (details withheld)"
+         else "none" end),
+        (($d.status == "failed" and ($d.completedAt | type == "string" and length > 0) and
+          $resource.ownerDispatchId == $dispatch) | tostring)
+    ] | @tsv' 2>/dev/null); then
     printf 'worker-recovery: worker-show returned an unexpected response for %s\n' "$dispatch" >&2
     exit 1
 fi
+unset show_json
+IFS=$'\t' read -r state stage liveness terminal_state task_id run_id host_kind host_id \
+    failure_count retry_of breaker failure_kind settled_owner <<<"$facts"
 
-json_field() {
-    printf '%s\n' "$show_json" | jq -r "$1 // \"unknown\""
-}
-
-state=$(json_field '.result.worker.state // .result.dispatch.status')
-stage=$(json_field '.result.worker.stage // .result.stage.detail')
-liveness=$(json_field '.result.projection.liveness.verdict // .result.liveness')
-terminal_state=$(json_field '.result.projection.resource.terminalState // .result.terminalState // "none"')
-task_id=$(json_field '.result.worker.taskId // .result.dispatch.taskId // .result.taskId')
-run_id=$(json_field '.result.dispatch.runId // .result.runId')
-workspace=$(json_field '.result.worker.worktreeId // .result.workspace')
-agent=$(json_field '.result.worker.startOptions.launch.effective.agent // .result.worker.startOptions.agent // "unknown"')
-last_error=$(printf '%s\n' "$show_json" | jq -r '.result.worker.lastError // .result.dispatch.lastFailure // "" | @json')
-
-if worker_read=$(orca orchestration worker-read --dispatch "$dispatch" --source auto --limit 40 --json 2>&1); then
+# Only the exit status is needed. Never retain or print transcript or service-error text.
+if orca orchestration worker-read --dispatch "$dispatch" --source auto --limit 1 --json >/dev/null 2>&1; then
     worker_read_status='available'
 else
     worker_read_status='unavailable'
-    worker_read_error=$(printf '%s\n' "$worker_read" | jq -Rrs 'split("\n")[0] | @json')
 fi
 
-disk_row=$(df -h .)
-disk_available=$(printf '%s\n' "$disk_row" | awk 'NR == 2 { print $4 }')
-disk_capacity=$(printf '%s\n' "$disk_row" | awk 'NR == 2 { print $5 }')
-disk_mount=$(printf '%s\n' "$disk_row" | awk 'NR == 2 { print $9 }')
+# POSIX format drops macOS inode columns and keeps the mount in the final column.
+# Preserve the whole mount path, including spaces. This is the CLI host's cwd,
+# not necessarily the filesystem on which the worker ran.
+if disk_row=$(LC_ALL=C df -Pk . 2>/dev/null) && disk_summary=$(printf '%s\n' "$disk_row" | awk '
+    NR == 2 && $4 ~ /^[0-9]+$/ && $5 ~ /^[0-9]+%$/ && NF >= 6 {
+        available = $4; capacity = $5
+        for (i = 1; i <= 5; i++) sub(/^[[:space:]]*[^[:space:]]+/, "")
+        sub(/^[[:space:]]+/, "")
+        printf "%s KiB (capacity %s, mount %s)", available, capacity, $0
+        found = 1
+    }
+    END { if (!found) exit 1 }'); then
+    printf 'disk available (CLI cwd): %s\n' "$disk_summary"
+else
+    printf 'disk available (CLI cwd): unavailable\n'
+fi
 
 printf 'dispatch: %s\n' "$dispatch"
 printf 'task: %s\n' "$task_id"
@@ -103,37 +135,47 @@ printf 'state: %s\n' "$state"
 printf 'stage: %s\n' "$stage"
 printf 'liveness: %s\n' "$liveness"
 printf 'terminalState: %s\n' "$terminal_state"
-printf 'lastError: %s\n' "$last_error"
-printf 'worker-read: %s' "$worker_read_status"
-if [[ "$worker_read_status" == unavailable ]]; then
-    printf ' (%s)' "$worker_read_error"
-fi
-printf '\n'
-printf 'disk available: %s (capacity %s, mount %s; cwd %s)\n' \
-    "$disk_available" "$disk_capacity" "$disk_mount" "$PWD"
+printf 'hostScope: kind=%s hostId=%s\n' "$host_kind" "$host_id"
+printf 'failureCount: %s\n' "$failure_count"
+printf 'retryOfDispatchId: %s\n' "$retry_of"
+printf 'retry-chain breaker: %s\n' "$breaker"
+printf 'lastError: %s\n' "$failure_kind"
+printf 'worker-read: %s\n' "$worker_read_status"
 printf 'mode: read-only; no recovery action was executed\n'
 
 suggestion=''
-reason='No automatic action is justified by this state; inspect the full dispatch record and ask the owner.'
-if [[ "$state" == ready && "$liveness" == exited ]]; then
-    suggestion=$(printf 'orca orchestration send --to dispatch:%q --subject %q --body %q' \
-        "$dispatch" 'Continue interrupted task' 'Continue the original task from the last verified state; do not repeat completed work.')
-    reason='Confirmed exited dispatch can continue the original task. Verify evidence before sending.'
-elif [[ "$terminal_state" == reclaimable ]]; then
-    suggestion=$(printf 'orca orchestration worker-release --dispatch %q' "$dispatch")
-    reason='Failed start has reclaimable resources. Inspect ownership, then release before retrying.'
-elif [[ "$state" == failed && "$liveness" == exited && "$terminal_state" == released ]]; then
-    suggestion=$(printf 'orca orchestration worker-start --task %q --retry-of %q --worktree %q --agent %q --environment local' \
-        "$task_id" "$dispatch" "$workspace" "$agent")
-    reason='Retry the same Task only after its failure cause changes and the retry-chain breaker is not open.'
-elif [[ "$liveness" == unverifiable || "$liveness" == unknown ]]; then
-    reason='Silence or unverifiable liveness does not prove exit; do not stop, release, or retry automatically.'
-elif [[ "$liveness" == live || "$state" == ready ]]; then
-    reason='Worker is live or ready; do not start a duplicate. Read its evidence and use escalation if intervention is needed.'
+reason='No action is justified by this state; inspect the dispatch record and report uncertainty.'
+if [[ "$liveness" == live ]]; then
+    reason='Worker is live; do not release or duplicate it. Use escalation if intervention is needed.'
+elif [[ "$liveness" != exited ]]; then
+    reason='Silence or unverified liveness does not prove exit; do not stop, release, or retry.'
+elif [[ "$state" == ready ]]; then
+    if [[ "$worker_read_status" == available && "$terminal_state" != reclaimable ]]; then
+        suggestion=$(printf 'orca orchestration send --to dispatch:%q --subject %q --body %q' \
+            "$dispatch" 'Continue interrupted task' 'Continue the original task from the last verified state; do not repeat completed work.')
+        reason='Confirmed exited assignment; review its recent evidence before sending a continuation.'
+    else
+        reason='Ready assignment has unavailable or conflicting evidence; use escalation, not release or retry.'
+    fi
+elif [[ "$state" == failed && "$breaker" == open ]]; then
+    reason='Stop and report: the retry-chain breaker is open.'
+elif [[ "$state" == failed && "$terminal_state" == reclaimable ]]; then
+    # Only known startup stages qualify; a failed task report is not a failed start.
+    if [[ "$settled_owner" == true && "$host_kind" == local && "$host_id" == local ]] &&
+        [[ "$stage" == terminal_create || "$stage" == dispatch_input ]]; then
+        suggestion=$(printf 'orca orchestration worker-release --dispatch %q' "$dispatch")
+        reason='Settled failed start owns reclaimable resources. Verify ownership again before releasing.'
+    else
+        reason='Stop and report: a settled, locally owned failed start was not verified for release.'
+    fi
+elif [[ "$state" == failed && "$terminal_state" == released ]]; then
+    # A single snapshot cannot prove the failure cause changed or this is the
+    # newest attempt. Neither a low failure count nor free space here proves it.
+    reason='Stop and report: coordinator must verify the cause changed, the newest attempt and the breaker, and the original host/worktree/agent before retrying the same Task.'
 fi
 printf 'suggested next command (not executed): %s\n' "${suggestion:-none}"
 printf 'reason: %s\n' "$reason"
 printf 'breaker guard: one --retry-of chain permits at most three failed starts; after it opens, stop and report.\n'
-if [[ "$last_error" == *ENOSPC* || "$last_error" == *"No space left on device"* ]]; then
-    printf 'disk warning: ENOSPC reported; inspect df -h before any owner-approved emo-generated cache cleanup.\n'
+if [[ "$failure_kind" == ENOSPC ]]; then
+    printf 'disk warning: ENOSPC reported; check space on the failing host and filesystem before any owner-approved emo-generated cache cleanup.\n'
 fi

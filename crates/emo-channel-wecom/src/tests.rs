@@ -503,7 +503,7 @@ async fn construction_does_not_connect_and_connect_starts_gateway() {
 struct LoopbackServer {
     listener: TcpListener,
     frames: Arc<Mutex<Vec<Value>>>,
-    script: Arc<Mutex<VecDeque<Value>>>,
+    script: Arc<Mutex<VecDeque<Message>>>,
     connections: Arc<AtomicUsize>,
     fail_subscribe: Arc<AtomicBool>,
 }
@@ -513,7 +513,12 @@ impl LoopbackServer {
         Self {
             listener: TcpListener::bind("127.0.0.1:0").await.unwrap(),
             frames: Arc::new(Mutex::new(Vec::new())),
-            script: Arc::new(Mutex::new(script.into())),
+            script: Arc::new(Mutex::new(
+                script
+                    .into_iter()
+                    .map(|value| Message::Text(value.to_string().into()))
+                    .collect(),
+            )),
             connections: Arc::new(AtomicUsize::new(0)),
             fail_subscribe: Arc::new(AtomicBool::new(false)),
         }
@@ -545,7 +550,7 @@ impl LoopbackServer {
 async fn serve_loopback(
     stream: TcpStream,
     frames: Arc<Mutex<Vec<Value>>>,
-    script: Arc<Mutex<VecDeque<Value>>>,
+    script: Arc<Mutex<VecDeque<Message>>>,
     fail_subscribe: Arc<AtomicBool>,
 ) -> EmoResult<()> {
     let mut socket = accept_async(stream)
@@ -602,9 +607,7 @@ async fn serve_loopback(
                 let scripted = script.lock().unwrap().pop_front();
                 if let Some(scripted) = scripted {
                     socket
-                        .send(Message::Text(
-                            serde_json::to_string(&scripted).unwrap().into(),
-                        ))
+                        .send(scripted)
                         .await
                         .map_err(|_| EmoError::Channel("loopback send failed".into()))?;
                 }
@@ -866,21 +869,31 @@ async fn malformed_frame_does_not_leave_a_stale_connected_state() {
     let channel = WecomChannel::with_gateway_connector(config(), connector).unwrap();
     channel.connect().await.unwrap();
 
-    for _ in 0..400 {
-        if server.connections.load(Ordering::SeqCst) >= 1 {
-            break;
+    // TCP accept precedes WebSocket subscribe. Wait for the actual channel
+    // state before injecting a frame into the established session.
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while !channel.info().connected {
+            tokio::time::sleep(Duration::from_millis(5)).await;
         }
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
+    })
+    .await
+    .expect("the subscribed session must become connected");
     assert!(channel.info().connected);
 
-    // A malformed frame makes the session fail; the gateway reconnects.
+    // Send invalid JSON on the next ping. A valid but unrecognized JSON
+    // object would be ignored and would not exercise the reconnect path.
     server
         .script
         .lock()
         .unwrap()
-        .push_back(json!({ "not": "a frame" }));
-    let _ = channel.info();
+        .push_back(Message::Text("{not-json".into()));
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while server.connections.load(Ordering::SeqCst) < 2 || !channel.info().connected {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("a malformed frame must trigger a new subscribed session");
     channel.shutdown().await;
     assert!(!channel.info().connected);
 }

@@ -41,3 +41,25 @@ jobs:
 
       - name: Build workspace
         run: cargo build --workspace
+
+  msrv:
+    name: Rust 1.89 workspace build and WeCom tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Install minimum supported Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.89.0
+
+      - name: Cache Cargo build
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build workspace
+        run: cargo +1.89.0 build --workspace --locked
+
+      - name: Test WeCom
+        run: cargo +1.89.0 test -p emo-channel-wecom --all-targets --all-features --locked

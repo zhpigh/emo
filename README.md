@@ -54,7 +54,7 @@ cargo build --workspace
 just check
 ```
 
-`just check` 是唯一完成门槛：格式检查、clippy `-D warnings`、全部测试、存储架构测试、文档索引与链接检查、只读 worker 恢复脚本测试。所有测试都不需要真实飞书、钉钉、QQ、Discord、企业微信、Slack 或 Telegram 凭据或网络。GitHub Actions 复用同一门禁并额外执行 `cargo build --workspace`；开发过程改进循环、指标与复核清单见 [Development RSI](docs/engineering/development-rsi.md)。
+`just check` 是唯一完成门槛：格式检查、clippy `-D warnings`、全部测试、存储架构测试、文档索引与链接检查、只读 worker 恢复脚本测试。所有测试都不需要真实飞书、钉钉、QQ、Discord、企业微信、Slack 或 Telegram 凭据或网络。GitHub Actions 复用同一门禁并额外执行 `cargo build --workspace`，另用 Rust 1.89 构建工作区并运行企业微信测试，防止最低版本兼容性回归。开发过程改进循环、指标与复核清单见 [Development RSI](docs/engineering/development-rsi.md)。
 
 ## 安装到本机
 

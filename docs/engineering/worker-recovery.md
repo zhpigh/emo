@@ -35,20 +35,31 @@ Confirm, from the evidence rather than assumptions:
 `worker-read` may fail for a Dispatch that never started. Record that result;
 it is not permission to invent progress or to retry blindly.
 
-The repository helper performs the same bounded read-only inspection and adds
-disk evidence and a suggested next command:
+The repository helper performs a read-only inspection and reports disk and
+retry-chain evidence. It only suggests continuation or release when the
+snapshot supports it:
 
 ```sh
 scripts/dev/worker-recovery.sh --dispatch <dispatch-id>
 scripts/dev/worker-recovery.sh --help
 ```
 
-It prints `state`, `liveness`, `terminalState`, `lastError`, worker-read
-availability, `df -h` space for the current filesystem, and one suggested
-command. The suggestion is **never executed**. The helper has no delete,
-cleanup, retry, release, stop, or send option. Its contract tests use a mock
-Orca command and prove that only the read-only `worker-show` and `worker-read`
-Orca commands are invoked:
+It prints worker state, liveness, terminal state, `dispatch.hostScope`,
+`failureCount`, `retryOfDispatchId`, and an error category such as `ENOSPC`.
+Raw Orca errors and transcripts may contain credentials, so the helper never
+prints them. It probes `worker-read` availability with a one-row limit and
+discards both output streams. It reports `df -Pk` space for the CLI's current
+filesystem; for a remote dispatch, check the failing filesystem on that host.
+
+The helper never prints `worker-start`: one Dispatch snapshot cannot establish
+that the cause changed, that the attempt is the newest in its chain, or that
+its original placement is still usable. `below-limit` describes only the
+reported count, not permission to retry. The coordinator verifies these
+conditions separately. A release suggestion is limited to a locally owned,
+settled failed start with confirmed exit and a reclaimable terminal. Remote or
+ambiguous release cases go back to the coordinator. No suggested command is
+executed. The contract tests verify that only the read-only `worker-show` and
+`worker-read` Orca commands are invoked:
 
 ```sh
 scripts/dev/test-worker-recovery.sh
@@ -75,8 +86,8 @@ read-only triage after the cause changes.
 | Confirmed state | Next action | Guard |
 | --- | --- | --- |
 | `state=ready`, liveness `exited` | Continue the original task with `orca orchestration send --to dispatch:<id>` | Read recent output first; do not start a duplicate or repeat completed work. |
-| Failed start with `terminalState=reclaimable` | Run `orca orchestration worker-release --dispatch <id>` first | Confirm the failed start and ownership; follow `release_pending` / `release_unknown` receipts exactly. Never substitute `terminal close`. |
-| Failed start, resources released, cause changed | Retry the **same Task** with `worker-start --retry-of` | Use the newest failed Dispatch and repeat the original placement and agent. |
+| Settled failed start, confirmed exit, `terminalState=reclaimable` | Use `orca orchestration worker-release --dispatch <id>` on the owning Orca before replacing resources | Verify ownership and that the worker is not live or ready; follow `release_pending` / `release_unknown` receipts exactly. Never substitute `terminal close`. |
+| Failed start, resources released, cause changed, breaker not open | Coordinator retries the **same Task** with `worker-start --retry-of` | Verify the newest failed Dispatch and repeat the original host, worktree placement, and agent. If any are unknown, stop and report. |
 | Liveness `unverifiable`, silence, or timeout | Report uncertainty and gather more evidence | Do not infer exit or perform automatic recovery. |
 | Worker `live` or still `ready` | Do not duplicate it | Use native escalation or coordinator mail when intervention is needed. |
 | Retry-chain breaker open | Stop automatic retries and report | Only an explicit owner request may reopen the same Task; never create a new Task/Run to bypass the breaker. |
@@ -96,20 +107,20 @@ For a reclaimable failed start, release before replacing its resources:
 orca orchestration worker-release --dispatch <failed-dispatch-id>
 ```
 
-After the failure cause changes, retry the same Task:
+After the coordinator verifies that the cause changed and the breaker is not
+open, retry the same Task from its Run home. Use `--environment local` only
+for a verified local placement, or `--on <original-paired-server>` for a
+verified paired-server placement:
 
-```sh
-orca orchestration worker-start \
-  --task <same-task-id> \
-  --retry-of <newest-failed-dispatch-id> \
-  --worktree <same-placement> \
-  --agent <same-agent> \
-  --environment local
+```text
+orca orchestration worker-start --task <same-task-id> --retry-of <newest-failed-dispatch-id> --worktree <same-placement> --agent <same-agent> --environment local
+orca orchestration worker-start --task <same-task-id> --retry-of <newest-failed-dispatch-id> --worktree <same-placement> --agent <same-agent> --on <original-paired-server>
 ```
 
-`--retry-of` requires `--task` and does not inherit placement. Repeat the
-original worktree selector and agent; do not silently move the work. A retry
-against an unchanged cause is not recovery.
+`--retry-of` does not inherit placement. Verify `dispatch.hostScope` and the
+original start options or receipt, including any repo selector needed for a
+new worktree. If placement, cause change, or retry-chain evidence cannot be
+verified, stop and report rather than falling back to the local host.
 
 ## Breaker and ownership
 
