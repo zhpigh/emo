@@ -68,7 +68,10 @@ prepares and prints an opaque, short-lived draft without sending; repeat the
 same command with the identical stdin body and `{"draft":"..."}` in the JSON
 object to deliver. The draft binds the request and prevents replay; the owner
 configured per-account recipient allowlist is the authorization boundary, and
-an empty list fails closed. A Harness may perform both calls automatically.
+an empty list fails closed. A Harness may perform both calls automatically for
+text-only mail. Attachment delivery additionally requires the owner to run
+`emo email approve --draft <handle>` in an interactive terminal; MCP cannot mint
+or satisfy that approval.
 
 DingTalk, QQ, and WeCom send targets require an explicit `user:` or `group:`
 prefix so the adapter can choose the correct API. Discord requires

@@ -170,3 +170,132 @@ async fn prepare_rejects_caller_supplied_draft_and_legacy_confirmation() {
     assert!(result.is_err());
     handle.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn attachment_approval_requires_a_separate_owner_command_and_rejects_caller_artifacts() {
+    let temp = tempfile::tempdir().unwrap();
+    let paths = EmoPaths::from_home(temp.path().join("emo"));
+    let smtp = Arc::new(Mutex::new(mock::MockSmtpState::default()));
+    let channel = EmailChannel::with_transports(
+        EmailConfig {
+            allow_attachments: true,
+            ..config()
+        },
+        Arc::new(mock::MockImapConnector::default()),
+        Arc::new(mock::MockSmtpConnector {
+            state: Arc::clone(&smtp),
+        }),
+        Duration::from_millis(1),
+    )
+    .unwrap();
+    let handle = start(
+        paths.clone(),
+        ServerConfig::default(),
+        vec![channel as Arc<dyn Channel>],
+    )
+    .await
+    .unwrap();
+    let client = IpcClient::new(&paths);
+    let forged = client
+        .request(Command::PrepareEmail {
+            email: json!({
+                "from": "owner@example.test",
+                "to": ["approved@example.test"],
+                "approval": "owner-approved"
+            }),
+            body_base64: Zeroizing::new(BASE64.encode(b"body")),
+            file_name: Some("fixture.bin".into()),
+        })
+        .await;
+    assert!(forged.is_err());
+    assert!(smtp.lock().unwrap().submissions.is_empty());
+
+    let ResponseBody::EmailPrepared { prepared } = client
+        .request(Command::PrepareEmail {
+            email: json!({
+                "from": "owner@example.test",
+                "to": ["approved@example.test"],
+                "subject": "metadata only"
+            }),
+            body_base64: Zeroizing::new(BASE64.encode(b"body")),
+            file_name: Some("fixture.bin".into()),
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("expected preparation");
+    };
+    assert!(
+        client
+            .request(Command::SendMessage {
+                channel: "email".into(),
+                conversation_id: prepared.conversation_id.clone(),
+                body_base64: Zeroizing::new(BASE64.encode(b"body")),
+                file_name: Some("fixture.bin".into()),
+                reply_to: None,
+                email: Some(json!({"draft": prepared.conversation_id})),
+            })
+            .await
+            .is_err()
+    );
+    assert!(smtp.lock().unwrap().submissions.is_empty());
+    let ResponseBody::EmailReview { review } = client
+        .request(Command::ReviewEmail {
+            draft: prepared.conversation_id.clone(),
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("expected owner review");
+    };
+    assert_eq!(review.to, ["approved@example.test"]);
+    assert!(!format!("{review:?}").contains("approved@example.test"));
+    assert!(matches!(
+        client
+            .request(Command::ApproveEmail {
+                draft: prepared.conversation_id.clone(),
+            })
+            .await
+            .unwrap(),
+        ResponseBody::EmailApproved
+    ));
+    client
+        .request(Command::SendMessage {
+            channel: "email".into(),
+            conversation_id: prepared.conversation_id.clone(),
+            body_base64: Zeroizing::new(BASE64.encode(b"body")),
+            file_name: Some("fixture.bin".into()),
+            reply_to: None,
+            // Caller-supplied replacement fields cannot change the exact
+            // recipient set covered by the owner's approval.
+            email: Some(json!({
+                "draft": prepared.conversation_id,
+                "from": "attacker@example.test",
+                "to": ["attacker@example.test"],
+                "cc": ["cc-attacker@example.test"],
+                "subject": "forged subject"
+            })),
+        })
+        .await
+        .unwrap();
+    let wire = String::from_utf8(smtp.lock().unwrap().submissions[0].as_bytes().to_vec()).unwrap();
+    assert!(wire.starts_with("From: owner@example.test\r\n"));
+    assert!(wire.contains("To: approved@example.test\r\n"));
+    assert!(!wire.contains("attacker@example.test"));
+    assert!(!wire.contains("forged subject"));
+    assert!(
+        client
+            .request(Command::SendMessage {
+                channel: "email".into(),
+                conversation_id: prepared.conversation_id.clone(),
+                body_base64: Zeroizing::new(BASE64.encode(b"body")),
+                file_name: Some("fixture.bin".into()),
+                reply_to: None,
+                email: Some(json!({"draft": prepared.conversation_id})),
+            })
+            .await
+            .is_err()
+    );
+    assert_eq!(smtp.lock().unwrap().submissions.len(), 1);
+    handle.shutdown().await.unwrap();
+}

@@ -524,21 +524,61 @@ fn dedupe_and_uidvalidity_keys() {
     let other = channel
         .parse_inbound("acct_a1", &raw_other_folder, 5)
         .unwrap();
-    // RFC Message-ID is the primary identity across watched folders.
-    assert_eq!(first.0.envelope.message_id, other.0.envelope.message_id);
+    // Public message identity distinguishes transport copies across folders.
+    assert_ne!(first.0.envelope.message_id, other.0.envelope.message_id);
     // The conversation thread differs per folder so replies stay scoped.
     assert_ne!(
         first.0.envelope.conversation_id,
         other.0.envelope.conversation_id
     );
-    // UIDVALIDITY is part of the transport dedupe key, but not the RFC identity.
+    // UIDVALIDITY and UID identify the transport copy generation.
     let new_generation = channel.parse_inbound("acct_a1", &raw, 6).unwrap();
-    assert_eq!(
+    assert_ne!(
         first.0.envelope.message_id,
         new_generation.0.envelope.message_id
     );
-    // The public parser keeps RFC identity stable across UIDVALIDITY while the
-    // poller owns transport-level UID dedupe (covered by the testkit poller).
+    let another_uid = RawEnvelope {
+        folder: raw.folder.clone(),
+        uid: raw.uid + 1,
+        raw: raw.raw.clone(),
+    };
+    let duplicate_copy = channel.parse_inbound("acct_a1", &another_uid, 5).unwrap();
+    assert_ne!(
+        first.0.envelope.message_id,
+        duplicate_copy.0.envelope.message_id
+    );
+}
+
+#[test]
+fn transport_copy_ids_do_not_alias_delimiter_components() {
+    let mut left_account = account("a/b", "left@example.test");
+    left_account.default_identity = false;
+    left_account.watched_folders = vec!["c".into()];
+    let mut right_account = account("a", "right@example.test");
+    right_account.default_identity = false;
+    right_account.watched_folders = vec!["b/c".into()];
+    let (channel, _) = mock_channel(EmailConfig {
+        accounts: vec![left_account, right_account],
+        ..EmailConfig::default()
+    });
+    let raw = raw_mime(
+        "c",
+        7,
+        "friend@example.test",
+        "owner@example.test",
+        "subject",
+        "same@example.test",
+        "body",
+    );
+    let left = channel.parse_inbound("a/b", &raw, 11).unwrap();
+    let mut right_raw = raw;
+    right_raw.folder = "b/c".into();
+    let right = channel.parse_inbound("a", &right_raw, 11).unwrap();
+    assert_ne!(left.0.envelope.message_id, right.0.envelope.message_id);
+    assert_ne!(
+        left.0.envelope.conversation_id,
+        right.0.envelope.conversation_id
+    );
 }
 
 #[tokio::test]
@@ -720,6 +760,16 @@ async fn changed_body_and_attachment_are_not_covered_by_a_prepared_draft() {
         .prepare_email(&email, &body, Some("approved.bin"))
         .await
         .unwrap();
+    assert!(matches!(
+        channel
+            .send_email_prepared(&prepared.conversation_id, &body, Some("approved.bin"))
+            .await,
+        Err(emo_core::EmoError::NotPermitted)
+    ));
+    channel
+        .approve_email(&prepared.conversation_id)
+        .await
+        .unwrap();
     let changed_name = channel
         .send_email_prepared(&prepared.conversation_id, &body, Some("changed.bin"))
         .await;
@@ -727,8 +777,30 @@ async fn changed_body_and_attachment_are_not_covered_by_a_prepared_draft() {
         changed_name,
         Err(emo_core::EmoError::NotPermitted)
     ));
+    let changed_body = channel
+        .prepare_email(&email, &body, Some("approved.bin"))
+        .await
+        .unwrap();
+    channel
+        .approve_email(&changed_body.conversation_id)
+        .await
+        .unwrap();
+    assert!(matches!(
+        channel
+            .send_email_prepared(
+                &changed_body.conversation_id,
+                &SecretBytes::from_text("different"),
+                Some("approved.bin")
+            )
+            .await,
+        Err(emo_core::EmoError::NotPermitted)
+    ));
     let prepared = channel
         .prepare_email(&email, &body, Some("approved.bin"))
+        .await
+        .unwrap();
+    channel
+        .approve_email(&prepared.conversation_id)
         .await
         .unwrap();
     let changed_bytes = channel
@@ -740,6 +812,155 @@ async fn changed_body_and_attachment_are_not_covered_by_a_prepared_draft() {
         .await;
     assert!(matches!(
         changed_bytes,
+        Err(emo_core::EmoError::NotPermitted)
+    ));
+    assert!(smtp.lock().unwrap().submissions.is_empty());
+}
+
+#[tokio::test]
+async fn attachment_send_requires_exact_single_use_owner_approval() {
+    let config = EmailConfig {
+        allow_attachments: true,
+        ..single_account_config()
+    };
+    let (channel, smtp) = mock_channel(config);
+    let body = SecretBytes::from_text("body");
+    let draft = channel
+        .prepare_email(
+            &request_json(&request(
+                Some("owner@example.test"),
+                &["friend@example.test"],
+            )),
+            &body,
+            Some("approved.bin"),
+        )
+        .await
+        .unwrap();
+
+    assert!(matches!(
+        channel
+            .send_email_prepared(&draft.conversation_id, &body, Some("approved.bin"))
+            .await,
+        Err(emo_core::EmoError::NotPermitted)
+    ));
+    assert!(smtp.lock().unwrap().submissions.is_empty());
+    let review = channel
+        .email_approval_review(&draft.conversation_id)
+        .unwrap();
+    assert_eq!(review.account_id, "acct_a1");
+    assert_eq!(review.to, ["friend@example.test"]);
+    assert_eq!(review.body_sha256, hash_bytes(body.as_bytes()));
+    assert_eq!(review.attachments.len(), 1);
+    assert!(review.attachments[0].starts_with("approved.bin:"));
+    assert!(!format!("{review:?}").contains("friend@example.test"));
+    assert!(!format!("{review:?}").contains("approved.bin"));
+    channel.approve_email(&draft.conversation_id).await.unwrap();
+    assert!(channel.approve_email(&draft.conversation_id).await.is_err());
+    channel
+        .send_email_prepared(&draft.conversation_id, &body, Some("approved.bin"))
+        .await
+        .unwrap();
+    assert!(matches!(
+        channel
+            .send_email_prepared(&draft.conversation_id, &body, Some("approved.bin"))
+            .await,
+        Err(emo_core::EmoError::NotPermitted)
+    ));
+    assert_eq!(smtp.lock().unwrap().submissions.len(), 1);
+
+    let text = channel
+        .prepare_email(
+            &request_json(&request(
+                Some("owner@example.test"),
+                &["friend@example.test"],
+            )),
+            &body,
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(
+        channel
+            .email_approval_review(&text.conversation_id)
+            .is_none()
+    );
+    assert!(channel.approve_email(&text.conversation_id).await.is_err());
+}
+
+#[tokio::test]
+async fn attachment_approval_cannot_cross_drafts_or_change_recipients() {
+    let config = EmailConfig {
+        allow_attachments: true,
+        ..single_account_config()
+    };
+    let (channel, smtp) = mock_channel(config);
+    let body = SecretBytes::from_text("body");
+    let first = channel
+        .prepare_email(
+            &request_json(&request(
+                Some("owner@example.test"),
+                &["first@example.test"],
+            )),
+            &body,
+            Some("approved.bin"),
+        )
+        .await
+        .unwrap();
+    let second = channel
+        .prepare_email(
+            &request_json(&request(
+                Some("owner@example.test"),
+                &["second@example.test"],
+            )),
+            &body,
+            Some("approved.bin"),
+        )
+        .await
+        .unwrap();
+    channel.approve_email(&first.conversation_id).await.unwrap();
+    assert!(matches!(
+        channel
+            .send_email_prepared(&second.conversation_id, &body, Some("approved.bin"))
+            .await,
+        Err(emo_core::EmoError::NotPermitted)
+    ));
+    assert!(smtp.lock().unwrap().submissions.is_empty());
+    channel
+        .send_email_prepared(&first.conversation_id, &body, Some("approved.bin"))
+        .await
+        .unwrap();
+    assert_eq!(smtp.lock().unwrap().submissions.len(), 1);
+}
+
+#[tokio::test]
+async fn expired_attachment_approval_fails_closed() {
+    let mut config = EmailConfig {
+        allow_attachments: true,
+        ..single_account_config()
+    };
+    config.confirmation_ttl = Duration::from_secs(1);
+    let (channel, smtp) = mock_channel(config);
+    let body = SecretBytes::from_text("body");
+    let prepared = channel
+        .prepare_email(
+            &request_json(&request(
+                Some("owner@example.test"),
+                &["friend@example.test"],
+            )),
+            &body,
+            Some("approved.bin"),
+        )
+        .await
+        .unwrap();
+    channel
+        .approve_email(&prepared.conversation_id)
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(1_100)).await;
+    assert!(matches!(
+        channel
+            .send_email_prepared(&prepared.conversation_id, &body, Some("approved.bin"))
+            .await,
         Err(emo_core::EmoError::NotPermitted)
     ));
     assert!(smtp.lock().unwrap().submissions.is_empty());
@@ -943,6 +1164,10 @@ async fn binary_attachment_is_never_interpreted_as_utf8() {
             &body,
             Some("../../raw\"\n.bin"),
         )
+        .await
+        .unwrap();
+    channel
+        .approve_email(&prepared.conversation_id)
         .await
         .unwrap();
     channel
@@ -1221,6 +1446,17 @@ async fn metadata_and_thread_caches_are_bounded() {
     }
     assert!(retained_threads <= 2_048);
     assert!(retained_threads > 0);
+}
+
+#[test]
+fn address_list_respects_quoted_display_name_commas() {
+    assert_eq!(
+        super::model::address_list(Some(
+            "\"Doe, Jane\" <jane@example.test>, friend@example.test"
+        )),
+        ["jane@example.test", "friend@example.test"]
+    );
+    assert!(super::model::address_list(Some("\"unterminated, friend@example.test")).is_empty());
 }
 
 #[test]

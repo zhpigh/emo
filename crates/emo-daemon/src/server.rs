@@ -792,6 +792,48 @@ async fn dispatch(shared: &Shared, request: Request) -> DispatchOutcome {
             Ok(prepared) => Response::new(request.id, ResponseBody::EmailPrepared { prepared }),
             Err(error) => Response::error(request.id, "prepare_failed", error.to_string()),
         },
+        Command::ReviewEmail { draft } => {
+            if !shared.policy.permits_channel("email") || !is_email_draft_handle(&draft) {
+                Response::error(request.id, "review_failed", "email review is not permitted")
+            } else {
+                let review = shared
+                    .channels
+                    .read()
+                    .unwrap()
+                    .get("email")
+                    .and_then(|channel| channel.email_approval_review(&draft));
+                match review {
+                    Some(review) => Response::new(request.id, ResponseBody::EmailReview { review }),
+                    None => Response::error(
+                        request.id,
+                        "review_failed",
+                        "email attachment draft is unknown, expired, or already consumed",
+                    ),
+                }
+            }
+        }
+        Command::ApproveEmail { draft } => {
+            if !shared.policy.permits_channel("email") || !is_email_draft_handle(&draft) {
+                Response::error(
+                    request.id,
+                    "approve_failed",
+                    "email approval is not permitted",
+                )
+            } else {
+                let channel = shared.channels.read().unwrap().get("email").cloned();
+                match channel {
+                    Some(channel) => match channel.approve_email(&draft).await {
+                        Ok(()) => Response::new(request.id, ResponseBody::EmailApproved),
+                        Err(error) => {
+                            Response::error(request.id, "approve_failed", error.to_string())
+                        }
+                    },
+                    None => {
+                        Response::error(request.id, "approve_failed", "email is not configured")
+                    }
+                }
+            }
+        }
         Command::SendMessage {
             channel,
             conversation_id,

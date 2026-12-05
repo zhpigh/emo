@@ -4,9 +4,13 @@
 use std::ffi::OsString;
 use std::time::Duration;
 
+use emo_channel_email::config::EmailAccount;
+use emo_channel_email::transport::{AuthCredentials, Endpoint};
 use emo_channel_email::{
-    ENV_ACCOUNTS, ENV_ALLOW_ATTACHMENTS, ENV_ALLOW_BCC, ENV_CONFIRM_TTL, ENV_POLL_MS, EmailConfig,
+    ENV_ACCOUNTS, ENV_ALLOW_ATTACHMENTS, ENV_ALLOW_BCC, ENV_CONFIRM_TTL, ENV_POLL_MS, EmailChannel,
+    EmailConfig,
 };
+use emo_core::SecretBytes;
 
 struct EnvGuard(Vec<(String, Option<OsString>)>);
 
@@ -18,6 +22,14 @@ impl EnvGuard {
         // SAFETY: this binary has exactly one test and does not spawn threads
         // that read the environment while these values are installed.
         unsafe { std::env::set_var(name, value) };
+    }
+
+    fn remove(&mut self, name: impl Into<String>) {
+        let name = name.into();
+        let previous = std::env::var_os(&name);
+        self.0.push((name.clone(), previous));
+        // SAFETY: same single-test constraints as `set`.
+        unsafe { std::env::remove_var(name) };
     }
 }
 
@@ -33,7 +45,7 @@ impl Drop for EnvGuard {
 }
 
 #[test]
-fn confirm_ttl_is_seconds_and_poll_interval_is_milliseconds() {
+fn email_environment_validation_is_fail_closed() {
     let account = format!("envtest{}", std::process::id());
     let prefix = format!("EMO_EMAIL_ACCOUNT_{}", account.to_ascii_uppercase());
     let mut env = EnvGuard(Vec::new());
@@ -83,4 +95,71 @@ fn confirm_ttl_is_seconds_and_poll_interval_is_milliseconds() {
     env.set(ENV_ACCOUNTS, &colliding);
     let error = EmailConfig::from_env().unwrap_err();
     assert!(error.to_string().contains("colliding environment prefixes"));
+
+    for (left, right) in [("a-b", "a_b"), ("a.b", "a_b"), ("foo", "FOO")] {
+        env.set(ENV_ACCOUNTS, &format!("{left},{right}"));
+        let error = EmailConfig::from_env().unwrap_err();
+        assert!(
+            error.to_string().contains("colliding environment prefixes"),
+            "expected collision for {left}/{right}"
+        );
+    }
+
+    let oauth_account = EmailAccount {
+        account_id: "startup".into(),
+        imap: Endpoint {
+            host: "imap.example.test".into(),
+            port: 993,
+            implicit_tls: true,
+        },
+        smtp: Endpoint {
+            host: "smtp.example.test".into(),
+            port: 465,
+            implicit_tls: true,
+        },
+        credentials: AuthCredentials::OAuth2(SecretBytes::from_text("fixture-token")),
+        from: "owner@example.test".into(),
+        watched_folders: vec!["INBOX".into()],
+        default_identity: false,
+        external_recipients: Default::default(),
+    };
+    let oauth_config = EmailConfig {
+        accounts: vec![oauth_account.clone()],
+        ..EmailConfig::default()
+    };
+    env.remove("EMO_EMAIL_IMAP_USERNAME");
+    env.set("EMO_EMAIL_SMTP_USERNAME", "owner@example.test");
+    let error = EmailChannel::new(oauth_config.clone())
+        .err()
+        .expect("missing IMAP username must fail startup");
+    assert!(error.to_string().contains("IMAP username is required"));
+
+    env.set("EMO_EMAIL_IMAP_USERNAME", "owner@example.test");
+    env.remove("EMO_EMAIL_SMTP_USERNAME");
+    let error = EmailChannel::new(oauth_config.clone())
+        .err()
+        .expect("missing SMTP username must fail startup");
+    assert!(error.to_string().contains("SMTP username is required"));
+
+    env.set("EMO_EMAIL_SMTP_USERNAME", "owner@example.test");
+    env.set(
+        "EMO_EMAIL_OAUTH_TOKEN_URL",
+        "http://private:secret@oauth.example.test/token",
+    );
+    let error = EmailChannel::new(oauth_config)
+        .err()
+        .expect("invalid selected OAuth settings must fail startup");
+    assert!(error.to_string().contains("HTTPS"));
+    assert!(!error.to_string().contains("secret"));
+
+    let mut app_password_account = oauth_account;
+    app_password_account.credentials =
+        AuthCredentials::AppPassword(SecretBytes::from_text("fixture-app-password"));
+    assert!(
+        EmailChannel::new(EmailConfig {
+            accounts: vec![app_password_account],
+            ..EmailConfig::default()
+        })
+        .is_ok()
+    );
 }

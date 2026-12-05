@@ -11,8 +11,9 @@ use std::time::Duration;
 use async_trait::async_trait;
 use base64::Engine as _;
 use emo_core::{
-    AttachmentRef, Channel, ChannelInfo, ChannelSender, EmailPreparation, EmoError, EmoResult,
-    EventSource, InboundMessage, SecretBytes, SentRef, hash_bytes, now_unix_ms,
+    AttachmentRef, Channel, ChannelInfo, ChannelSender, EmailApprovalReview, EmailPreparation,
+    EmoError, EmoResult, EventSource, InboundMessage, SecretBytes, SentRef, hash_bytes,
+    now_unix_ms,
 };
 use rand::RngCore;
 use subtle::ConstantTimeEq;
@@ -23,7 +24,7 @@ use zeroize::Zeroizing;
 use crate::config::{EmailAccount, EmailConfig};
 use crate::model::{
     EmailMessageMetadata, EmailSendRequest, RawEnvelope, address_list, parse_raw_envelope,
-    sanitize_name,
+    sanitize_name, transport_copy_key, transport_space_key,
 };
 use crate::transport::{ImapConnector, SmtpConnector};
 
@@ -71,7 +72,8 @@ impl ThreadTarget {
 }
 
 /// The body is deliberately not retained: SHA-256 binds it to the pending
-/// intent. Delivery is authorized only by the owner's explicit recipient list.
+/// intent. Text delivery uses the owner's explicit recipient list; attachment
+/// delivery additionally requires a host-issued, exact-binding approval artifact.
 struct PendingSend {
     account_id: String,
     request: EmailSendRequest,
@@ -79,7 +81,17 @@ struct PendingSend {
     body_hash: String,
     attachments: Vec<String>,
     expires_at_ms: i64,
+    approval: Option<EmailApprovalArtifact>,
     sequence: u64,
+}
+
+/// Host/daemon-owned proof of one owner approval. It is never accepted from an
+/// IPC request and is consumed by the first delivery attempt.
+#[derive(Debug, Clone)]
+struct EmailApprovalArtifact {
+    binding: String,
+    approved_at_ms: i64,
+    expires_at_ms: i64,
 }
 
 pub struct EmailChannel {
@@ -106,10 +118,29 @@ impl EmailChannel {
     /// Production constructor: every connection uses the real TLS transport.
     pub fn new(config: EmailConfig) -> EmoResult<Arc<Self>> {
         config.validate()?;
+        if config.accounts.is_empty() {
+            return Self::with_transports(
+                config,
+                Arc::new(crate::transport::mock::MockImapConnector::default()),
+                Arc::new(crate::transport::mock::MockSmtpConnector::default()),
+                Duration::from_secs(1),
+            );
+        }
+        // OAuth settings are global process configuration. Validate them at
+        // startup whenever any configured account selects OAuth2; app-password
+        // accounts never consume or silently degrade an invalid OAuth provider.
+        let oauth_selected = config.accounts.iter().any(|account| {
+            matches!(
+                &account.credentials,
+                crate::transport::AuthCredentials::OAuth2(_)
+            )
+        });
+        let imap = crate::transport::TlsImapConnector::from_env(oauth_selected)?;
+        let smtp = crate::transport::TlsSmtpConnector::from_env(oauth_selected)?;
         Self::with_transports(
             config,
-            Arc::new(crate::transport::TlsImapConnector::default()),
-            Arc::new(crate::transport::TlsSmtpConnector::default()),
+            Arc::new(imap),
+            Arc::new(smtp),
             Duration::from_secs(1),
         )
     }
@@ -213,7 +244,7 @@ impl EmailChannel {
     }
 
     fn invalidate_uid_space(&self, account_id: &str, folder: &str) {
-        let prefix = format!("{account_id}:{folder}:");
+        let prefix = format!("{}:", transport_space_key(account_id, folder));
         let mut order = self.dedupe_order.lock().unwrap();
         order.retain(|key| !key.starts_with(&prefix));
         drop(order);
@@ -355,7 +386,7 @@ impl EmailChannel {
                 ) {
                     Ok((envelope, body, attachments, metadata)) => {
                         let dedupe_key =
-                            format!("{}:{}:{}:{}", account.account_id, folder, selected, raw.uid);
+                            transport_copy_key(&account.account_id, folder, selected, raw.uid);
                         if self.is_duplicate(&dedupe_key) {
                             continue;
                         }
@@ -559,9 +590,9 @@ impl EmailChannel {
             });
         }
         let draft_id = format!("email:draft:{}", random_handle());
-        let expires_at_ms =
-            now_unix_ms().saturating_add(self.config.confirmation_ttl.as_millis() as i64);
-        self.prune_pending(now_unix_ms());
+        let now_ms = now_unix_ms();
+        let expires_at_ms = now_ms.saturating_add(self.config.confirmation_ttl.as_millis() as i64);
+        self.prune_pending(now_ms);
         self.pending.lock().unwrap().insert(
             draft_id.clone(),
             PendingSend {
@@ -571,6 +602,7 @@ impl EmailChannel {
                 body_hash: hash_bytes(body.as_bytes()),
                 attachments: labels,
                 expires_at_ms,
+                approval: None,
                 sequence: self.pending_sequence.fetch_add(1, Ordering::Relaxed),
             },
         );
@@ -609,26 +641,86 @@ impl EmailChannel {
         }
     }
 
+    fn approval_review(&self, draft_id: &str) -> Option<EmailApprovalReview> {
+        self.prune_pending(now_unix_ms());
+        let pending = self.pending.lock().unwrap().get(draft_id)?;
+        if pending.attachments.is_empty() {
+            return None;
+        }
+        Some(EmailApprovalReview {
+            account_id: pending.account_id.clone(),
+            from: pending.request.from.clone().unwrap_or_default(),
+            to: pending.request.to.clone(),
+            cc: pending.request.cc.clone(),
+            bcc: pending.request.bcc.clone(),
+            subject: pending.request.subject.clone(),
+            body_sha256: pending.body_hash.clone(),
+            attachments: pending.attachments.clone(),
+            expires_at_ms: pending.expires_at_ms,
+        })
+    }
+
+    async fn approve_email(&self, draft_id: &str) -> EmoResult<()> {
+        let now_ms = now_unix_ms();
+        self.prune_pending(now_ms);
+        let mut pending = self.pending.lock().unwrap();
+        let send = pending.get_mut(draft_id).ok_or(EmoError::NotPermitted)?;
+        if send.attachments.is_empty() || send.approval.is_some() || send.expires_at_ms <= now_ms {
+            return Err(EmoError::NotPermitted);
+        }
+        let binding = approval_binding(draft_id, send);
+        let expires_at_ms = send.expires_at_ms;
+        send.approval = Some(EmailApprovalArtifact {
+            binding,
+            approved_at_ms: now_ms,
+            expires_at_ms,
+        });
+        Ok(())
+    }
+
     async fn deliver_prepared(
         &self,
         draft_id: &str,
         body: &SecretBytes,
         attachments: Vec<(String, SecretBytes)>,
     ) -> EmoResult<SentRef> {
-        self.prune_pending(now_unix_ms());
+        let now_ms = now_unix_ms();
+        self.prune_pending(now_ms);
+        {
+            let pending = self
+                .pending
+                .lock()
+                .unwrap()
+                .get(draft_id)
+                .ok_or(EmoError::NotPermitted)?;
+            // An unapproved attachment intent remains pending so the owner can
+            // review it. Text-only sends retain the existing allowlist policy.
+            if !pending.attachments.is_empty() && pending.approval.is_none() {
+                return Err(EmoError::NotPermitted);
+            }
+        }
         let pending = self
             .pending
             .lock()
             .unwrap()
             .remove(draft_id)
             .ok_or(EmoError::NotPermitted)?;
+        if !pending.attachments.is_empty() {
+            let approval = pending.approval.as_ref().ok_or(EmoError::NotPermitted)?;
+            if approval.binding != approval_binding(draft_id, &pending)
+                || approval.expires_at_ms <= now_ms
+                || approval.approved_at_ms > now_ms
+            {
+                return Err(EmoError::NotPermitted);
+            }
+        }
         let actual = attachments
             .iter()
             .map(|(name, bytes)| {
                 format!("{}:{}", sanitize_name(name), hash_bytes(bytes.as_bytes()))
             })
             .collect::<Vec<_>>();
-        if pending.expires_at_ms <= now_unix_ms()
+        if pending.expires_at_ms <= now_ms
             || !bool::from(
                 pending
                     .body_hash
@@ -670,6 +762,44 @@ impl EmailChannel {
             size,
         }
     }
+}
+
+fn approval_binding(draft_id: &str, pending: &PendingSend) -> String {
+    let mut binding = Zeroizing::new(String::from("email-approval-v1\n"));
+    let mut append = |label: &str, value: &str| {
+        binding.push_str(label);
+        binding.push_str(&hash_bytes(value.as_bytes()));
+        binding.push('\n');
+    };
+    append("draft:", draft_id);
+    append("account:", &pending.account_id);
+    append("from:", pending.request.from.as_deref().unwrap_or_default());
+    append(
+        "subject:",
+        pending.request.subject.as_deref().unwrap_or_default(),
+    );
+    append("body:", &pending.body_hash);
+    append("expires:", &pending.expires_at_ms.to_string());
+    for (kind, addresses) in [
+        ("to", &pending.request.to),
+        ("cc", &pending.request.cc),
+        ("bcc", &pending.request.bcc),
+    ] {
+        for address in addresses {
+            append(&format!("{kind}:"), address);
+        }
+    }
+    for label in &pending.attachments {
+        append("attachment:", label);
+    }
+    if let Some(parent) = &pending.parent {
+        append("parent-account:", &parent.account_id);
+        append("parent-message:", &parent.rfc_message_id);
+        for reference in &parent.references {
+            append("parent-reference:", reference);
+        }
+    }
+    binding.as_str().to_owned()
 }
 
 fn trim_map<K: Clone + Eq + std::hash::Hash, V>(map: &mut HashMap<K, V>) {
@@ -960,6 +1090,12 @@ impl Channel for EmailChannel {
             .map(|name| vec![(sanitize_name(name), body.clone())])
             .unwrap_or_default();
         self.prepare_email(request, body, attachments).await
+    }
+    fn email_approval_review(&self, conversation_id: &str) -> Option<EmailApprovalReview> {
+        self.approval_review(conversation_id)
+    }
+    async fn approve_email(&self, conversation_id: &str) -> EmoResult<()> {
+        self.approve_email(conversation_id).await
     }
     async fn send_email_prepared(
         &self,

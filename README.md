@@ -15,8 +15,12 @@ rustls TLS IMAP/SMTP（993/465，证书与主机名校验，无明文回退）�
 `send_message` 只准备意图，daemon 返回随机、单次、短时效的 `email:draft:` 句柄；
 再次以相同正文/文件和 `email {draft}` 调用，`conversation_id` 使用该 draft。
 授权边界是 owner 为账号配置的收件人 allowlist：所有 To/Cc/Bcc 都必须在列表中，
-空列表拒绝投递，不存在 Harness 可见的 approval/confirm 能力。草稿绑定账号、
-实际收件人、主题、线程父级、正文哈希与真实附件名称/哈希。身份歧义即拒绝；附件与
+空列表拒绝投递。纯正文发送沿用 allowlist；附件发送还必须由 owner 在交互终端运行
+`emo email approve --draft <handle>`，在仅含元数据的复核后生成 daemon 内部、
+绑定精确草稿且单次使用的审批凭证，MCP/Harness 不能自签或满足审批。草稿绑定账号、
+实际收件人、主题、线程父级、正文哈希与真实附件名称/哈希；公开 `email:msg:` 按
+账号、目录、UIDVALIDITY、UID 区分传输副本，不再让相同 Message-ID 的副本共享 ID。
+身份歧义即拒绝；附件与
 bcc 默认关闭，二进制文件仅以内存中的 base64 MIME 发送，不落盘。email 是纯网络通道，
 不使用任何桌面自动化。尚无真实 provider 凭据或 live-provider 集成测试，TLS/SASL、
 OAuth refresh、IDLE 与 Sent 目录副作用仍是部署待验证项。
@@ -287,8 +291,10 @@ MCP Harness 使用 `list_channels`、`list_connections`、`connection_status`、
 `needs_ingress`、`needs_permission` 和 `degraded` 不会被伪装成已连接。
 邮件发送先 prepare 再 deliver：首次携带 `email` 意图获得短时效 draft；随后以相同
 正文/文件及 `email {draft}` 调用，`conversation_id` 使用返回的 draft。实际收件人
-必须全部在 owner 配置的 allowlist 内，空 allowlist 拒绝；自动 prepare/deliver 不能
-绕过该策略，draft 不是人工审批令牌。CLI 邮件正文从 stdin 读取，不进入 argv。
+必须全部在 owner 配置的 allowlist 内，空 allowlist 拒绝。纯正文发送沿用 allowlist；
+附件发送还必须在交互终端执行 `emo email approve --draft <handle>`，MCP 不能铸造或
+满足该审批。draft 与审批都绑定精确内容、时效和单次投递。CLI 邮件正文从 stdin 读取，
+不进入 argv。
 完整字段、身份与回复规则、环境变量见
 [邮件子系统文档](docs/subsystems/emo-channel-email.md)。
 微信通道 `wechat` 还提供 `desktop_status`、`list_desktop_conversations`、

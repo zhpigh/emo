@@ -90,16 +90,28 @@ impl TlsImapConnector {
     }
 }
 
-impl Default for TlsImapConnector {
-    fn default() -> Self {
-        let username = super::oauth::optional_secret_env(ENV_IMAP_USERNAME)
-            .ok()
-            .flatten()
-            .unwrap_or_default();
-        // Invalid refresh settings never degrade to a static-token provider.
-        let oauth =
-            EnvOAuthTokenProvider::from_env().unwrap_or_else(|_| super::oauth::unavailable());
-        Self::with_wiping_username(username, Arc::new(oauth), wire_roots())
+impl TlsImapConnector {
+    /// Fail-closed environment construction for production. Missing usernames
+    /// and malformed selected OAuth settings are startup errors, not deferred
+    /// authentication failures, and diagnostics contain no secret values.
+    pub fn from_env(validate_oauth: bool) -> EmoResult<Self> {
+        let username = super::oauth::optional_secret_env(ENV_IMAP_USERNAME)?
+            .ok_or_else(|| EmoError::InvalidInput("email IMAP username is required".into()))?;
+        if username.is_empty() || username.len() > 1024 || username.contains(['\r', '\n', '\0']) {
+            return Err(EmoError::InvalidInput(
+                "email IMAP username is invalid".into(),
+            ));
+        }
+        let oauth = if validate_oauth {
+            EnvOAuthTokenProvider::from_env()?
+        } else {
+            EnvOAuthTokenProvider::from_env().unwrap_or_else(|_| super::oauth::unavailable())
+        };
+        Ok(Self::with_wiping_username(
+            username,
+            Arc::new(oauth),
+            wire_roots(),
+        ))
     }
 }
 
@@ -282,15 +294,11 @@ impl TlsImapSession {
             uidvalidity: validity,
         });
 
-        let snapshot_upper = if let Some(uidnext) = parse_uidnext(&response)? {
-            u64::from(uidnext - 1)
-        } else {
-            let response = self.command("UID FETCH * (UID)").await?;
-            parse_fetch_uids(&response)?
-                .into_iter()
-                .max()
-                .unwrap_or_default()
-        };
+        // UIDNEXT is required for a bounded snapshot. Never fall back to an
+        // unbounded `UID FETCH *`; a server omitting it fails this poll closed.
+        let snapshot_upper = parse_uidnext(&response)?
+            .map(|uidnext| u64::from(uidnext - 1))
+            .ok_or_else(|| EmoError::Channel("email IMAP UIDNEXT is missing".into()))?;
         Ok((validity, snapshot_upper))
     }
 }
@@ -855,28 +863,6 @@ pub(super) fn parse_uid_search(
         result = Some(uids);
     }
     result.ok_or_else(|| EmoError::Channel("email IMAP search result is missing".into()))
-}
-
-pub(super) fn parse_fetch_uids(response: &ImapResponse) -> EmoResult<Vec<u64>> {
-    let mut uids = Vec::new();
-    for part in &response.parts {
-        let Part::Text(line) = part else {
-            continue;
-        };
-        if !line.starts_with(b"* ") {
-            continue;
-        }
-        let upper = Zeroizing::new(line.to_ascii_uppercase());
-        if !upper.windows(6).any(|window| window == b"FETCH ") {
-            continue;
-        }
-        let uid = parse_fetch_uid_line(&upper)?
-            .ok_or_else(|| EmoError::Channel("email IMAP fetch UID is missing".into()))?;
-        uids.push(uid);
-    }
-    uids.sort_unstable();
-    uids.dedup();
-    Ok(uids)
 }
 
 fn parse_fetch_uid_line(line: &[u8]) -> EmoResult<Option<u64>> {

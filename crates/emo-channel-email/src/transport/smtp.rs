@@ -80,15 +80,24 @@ impl TlsSmtpConnector {
     }
 }
 
-impl Default for TlsSmtpConnector {
-    fn default() -> Self {
-        let username = super::oauth::optional_secret_env(ENV_SMTP_USERNAME)
-            .ok()
-            .flatten()
-            .unwrap_or_default();
-        let oauth =
-            EnvOAuthTokenProvider::from_env().unwrap_or_else(|_| super::oauth::unavailable());
-        Self::with_wiping_username(username, Arc::new(oauth), super::tls::production_roots())
+impl TlsSmtpConnector {
+    /// Fail-closed environment construction for production. Missing usernames
+    /// and malformed selected OAuth settings are startup errors, not deferred
+    /// authentication failures, and diagnostics contain no secret values.
+    pub fn from_env(validate_oauth: bool) -> EmoResult<Self> {
+        let username = super::oauth::optional_secret_env(ENV_SMTP_USERNAME)?
+            .ok_or_else(|| EmoError::InvalidInput("email SMTP username is required".into()))?;
+        validate_username(&username)?;
+        let oauth = if validate_oauth {
+            EnvOAuthTokenProvider::from_env()?
+        } else {
+            EnvOAuthTokenProvider::from_env().unwrap_or_else(|_| super::oauth::unavailable())
+        };
+        Ok(Self::with_wiping_username(
+            username,
+            Arc::new(oauth),
+            super::tls::production_roots(),
+        ))
     }
 }
 

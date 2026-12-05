@@ -125,6 +125,12 @@ enum EmailCommand {
         #[arg(long)]
         json: bool,
     },
+    /// Review and approve one prepared attachment send from an owner terminal.
+    Approve {
+        /// Opaque handle returned by email preparation.
+        #[arg(long)]
+        draft: String,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -326,7 +332,7 @@ async fn run() -> anyhow::Result<ExitCode> {
                         "{}",
                         serde_json::to_string_pretty(&serde_json::json!({
                             "prepared": prepared,
-                            "next": "Review the intent, then rerun with --email-json containing the returned draft. Delivery is limited by the owner's configured recipient allowlist; this is not per-message human approval."
+                            "next": "Review the intent, then rerun with --email-json containing the returned draft. Text-only delivery is limited by the owner's configured recipient allowlist. Attachment delivery first requires `emo email approve --draft <handle>` in an interactive owner terminal."
                         }))?
                     );
                     return Ok(ExitCode::SUCCESS);
@@ -554,8 +560,46 @@ async fn run() -> anyhow::Result<ExitCode> {
                 }
                 Ok(ExitCode::SUCCESS)
             }
+            EmailCommand::Approve { draft } => {
+                approve_email_draft(&paths, &draft).await?;
+                Ok(ExitCode::SUCCESS)
+            }
         },
     }
+}
+
+async fn approve_email_draft(paths: &emo_daemon::EmoPaths, draft: &str) -> anyhow::Result<()> {
+    let stdin = std::io::stdin();
+    anyhow::ensure!(
+        stdin.is_terminal(),
+        "email approval requires an interactive owner terminal"
+    );
+    let client = ensure_running(paths).await?;
+    let response = client
+        .request(DaemonCommand::ReviewEmail {
+            draft: draft.to_owned(),
+        })
+        .await?;
+    let ResponseBody::EmailReview { review } = response else {
+        anyhow::bail!("unexpected email review response");
+    };
+    println!("{}", serde_json::to_string_pretty(&review)?);
+    let expected = format!("APPROVE {draft}");
+    eprintln!("Type `{expected}` to approve this exact attachment send:");
+    let mut confirmation = String::new();
+    stdin.read_line(&mut confirmation)?;
+    anyhow::ensure!(confirmation.trim() == expected, "email approval cancelled");
+    let response = client
+        .request(DaemonCommand::ApproveEmail {
+            draft: draft.to_owned(),
+        })
+        .await?;
+    anyhow::ensure!(
+        matches!(response, ResponseBody::EmailApproved),
+        "unexpected email approval response"
+    );
+    println!("email attachment send approved; the draft is now single-use");
+    Ok(())
 }
 
 fn read_email_body() -> anyhow::Result<emo_core::SecretBytes> {

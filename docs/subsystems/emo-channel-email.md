@@ -44,11 +44,21 @@ Delivery uses the returned handle as both `conversation_id` and `email.draft`.
 It does not resubmit email fields; the daemon consumes the single-use draft
 before sending. The owner-configured recipient allowlist is the authorization
 boundary: every To/Cc/Bcc recipient must be explicitly allowlisted. An empty
-allowlist fails closed and denies delivery. Harness-visible approval or
-confirmation tokens are not part of the protocol. The Harness may prepare and
-request delivery automatically, so the allowlist must contain only recipients
-the owner has authorized for unattended sends. Human review in a Harness UI is
-not a security boundary enforced by emo.
+allowlist fails closed and denies delivery. Text-only sends use this policy
+without a per-send human step. Attachment sends additionally require an approval
+artifact created only by the daemon after the local owner reviews metadata and
+runs `emo email approve --draft <handle>` in an interactive terminal. MCP and
+email request JSON have no approval field; the Harness cannot mint, transfer, or
+satisfy approval. Harness UI confirmation is not a security boundary enforced by emo.
+
+The owner-only IPC review returns account, From/To/Cc/Bcc, subject, body SHA-256,
+sanitized attachment names/content hashes, and expiry, but never body, MIME, or
+attachment bytes. Its `Debug` representation is redacted. Approval is bound to
+the exact draft, account/identity, recipients, subject, body digest, attachment
+labels/hashes, thread parent, expiry, and one delivery attempt. Changed content,
+changed recipients, cross-draft approval, expiry, replay, and self-approval fail
+closed. An unapproved attachment attempt does not consume the draft; the first
+approved delivery attempt consumes it even if submission fails.
 
 Drafts are short-lived (default 120 seconds, maximum 300), in-memory, and
 single-use. They bind the resolved account and identity, actual recipients,
@@ -109,13 +119,23 @@ metadata only.
   has independent reconnect/backoff, so one silent mailbox cannot starve the
   others. Shutdown signals every worker, logs out, and waits briefly for tasks
   to finish.
-- A normalized RFC `Message-ID`, when present, determines message identity;
-  otherwise account/folder/UIDVALIDITY/UID is used. Delivery suppression uses
-  account + folder + UIDVALIDITY + UID.
+- Public `email:msg:<hash>` identity is derived from account + folder +
+  UIDVALIDITY + UID, so duplicate RFC `Message-ID` copies in different folders or
+  UID slots remain distinct for rings and exact reply resolution. RFC
+  `Message-ID` remains thread metadata only. Delivery suppression uses the same
+  transport-copy coordinates.
+- Each bounded snapshot requires a valid `UIDNEXT`; missing or malformed
+  `UIDNEXT` fails the poll closed. There is no unbounded `UID FETCH *` fallback.
 - Inbound MIME is parsed in memory: quoted-printable and base64 text bodies are
   decoded, multipart bodies are walked with bounded depth/part counts, and
   attachment disposition/name metadata is retained without extracting bytes.
 - Oversize mail (over emo's 1 MiB policy limit) and malformed MIME fail closed.
+  Address-list splitting respects quoted display names containing commas and
+  rejects an unterminated quoted name rather than inventing recipients. Raw MIME
+  must be UTF-8; valid non-UTF-8 8-bit MIME is currently rejected before transfer
+  decoding rather than mis-decoded. Supporting that encoding requires a bounded
+  byte-oriented MIME parser and is deferred; this is a compatibility limit, not
+  a relaxation of the fail-closed boundary.
 - There are no auto-replies, auto-forwards, auto-archives, auto-mark-as-read, or
   label changes.
 
@@ -161,8 +181,8 @@ environment only.
 | `EMO_EMAIL_ALLOW_BCC` | `0/1`; default `0`. |
 | `EMO_EMAIL_CONFIRM_TTL_SECONDS` | Draft TTL, 1–300 seconds; default 120. The environment variable retains its legacy name. |
 | `EMO_EMAIL_POLL_MS` | Polling interval, 250–300000 ms; default 30000. |
-| `EMO_EMAIL_IMAP_USERNAME` | Required IMAP login username for OAuth2 or app-password authentication. |
-| `EMO_EMAIL_SMTP_USERNAME` | Required SMTP authentication username. |
+| `EMO_EMAIL_IMAP_USERNAME` | Required IMAP login username for OAuth2 or app-password authentication; missing or invalid values fail startup. |
+| `EMO_EMAIL_SMTP_USERNAME` | Required SMTP authentication username; missing or invalid values fail startup. |
 | `EMO_EMAIL_OAUTH_TOKEN_URL` | Optional HTTPS OAuth2 refresh-token endpoint. When set, account credentials are treated as refresh tokens. Redirects, URL credentials, query strings, and fragments are rejected. |
 | `EMO_EMAIL_OAUTH_CLIENT_ID` | Required when the refresh endpoint is set. |
 | `EMO_EMAIL_OAUTH_CLIENT_SECRET` | Optional confidential-client secret for the refresh grant. |
@@ -175,7 +195,9 @@ credential or identity. The current account schema has no custom-port variable: 
 production transport uses the validated implicit-TLS ports above. OAuth settings
 are global daemon-only environment configuration because the production
 connectors are shared by all internal accounts; use accounts whose authentication
-is compatible with that shared provider configuration. Without
+is compatible with that shared provider configuration. When any account selects
+OAuth2, invalid global OAuth settings fail production startup with redacted
+errors instead of silently degrading to an unavailable provider. Without
 `EMO_EMAIL_OAUTH_TOKEN_URL`, the OAuth2 credential must already be a valid access
 token. Refresh responses are bounded; emo-owned form, response accumulator, and
 parsed-token buffers wipe on release. This does not guarantee wiping inside

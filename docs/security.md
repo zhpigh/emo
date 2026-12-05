@@ -72,7 +72,7 @@ be steered by a malicious message body. The owner can narrow sending without
 recompiling:
 
 - `EMO_ALLOW_SEND=0` is the global kill switch (`1`, `true`, `false`, and `0` are accepted).
-- `EMO_ALLOWED_CHANNELS=feishu,dingtalk,qq,discord,wecom,slack,telegram,googlechat` is a comma-separated channel
+- `EMO_ALLOWED_CHANNELS=feishu,dingtalk,qq,discord,wecom,slack,telegram,googlechat,email` is a comma-separated channel
   allowlist.
 - `EMO_ALLOWED_CONVERSATIONS` is a comma-separated destination allowlist. Feishu
   examples are `oc_one,oc_two`; DingTalk destinations use
@@ -89,24 +89,33 @@ recompiling:
   never logged, redirects are disabled, and no personal-account history or
   webhook is used.
 
-Email uses a two-step draft flow, not a human-approval security boundary. The
-first `send_message` prepares the intent without contacting SMTP; a subsequent
-call uses the returned opaque `email:draft:` handle and identical text/file bytes.
-The Harness is untrusted and may prepare and request delivery automatically, so
-review UI or prompt instructions cannot authorize a send. The owner's
-per-account recipient allowlist is the authorization boundary: every To/Cc/Bcc
-recipient must be listed, and an empty list denies all external delivery. The
-single-use, short-lived draft is bound to the resolved account, actual
-recipients, subject, thread parent, body hash, and actual attachment names and
-hashes; it is a binding/replay-control mechanism, not an approval capability.
-Email's random draft handles are not pre-listable in `EMO_ALLOWED_CONVERSATIONS`.
-With multiple accounts, omission of `from` is allowed only when exactly one
-explicit default identity exists; ambiguous identities fail closed. Attachments
-and `bcc` are disabled unless the owner enables them
-(`EMO_EMAIL_ALLOW_ATTACHMENTS=1` / `EMO_EMAIL_ALLOW_BCC=1`). Allowed file bytes
-are encoded as MIME in memory and never extracted to disk. Task facts retain
-opaque handles and status metadata, never mail fields or credentials. As with
-all channels, the global send switch and channel policy also apply. See
+Email uses a two-step draft flow. The first `send_message` prepares the intent
+without contacting SMTP; a subsequent call uses the returned opaque
+`email:draft:` handle and identical text/file bytes. The owner's per-account
+recipient allowlist remains mandatory for every To/Cc/Bcc recipient, and an
+empty list denies all external delivery. Text-only sends need no additional
+per-send approval. Attachment sends additionally require a daemon-owned,
+short-lived, single-use approval artifact created only after the owner reviews
+the metadata-only draft through `emo email approve --draft <handle>` in an
+interactive terminal and types the exact confirmation phrase. MCP exposes no
+review/approval tool or caller-supplied approval field, so an untrusted Harness
+cannot mint or satisfy this approval through the Harness-facing API. The
+artifact binds the exact draft, account/identity, recipients, subject, body
+digest, sanitized attachment names/content hashes, parent metadata, and expiry;
+no body or attachment bytes are retained in the review artifact. A changed
+recipient, body, attachment, expired draft, or replay fails closed.
+
+The underlying draft is a binding/replay-control mechanism, not itself an
+approval capability. Email's random draft handles are not pre-listable in
+`EMO_ALLOWED_CONVERSATIONS`. With multiple accounts, omission of `from` is
+allowed only when exactly one explicit default identity exists; ambiguous
+identities fail closed. Attachments and `bcc` are disabled unless the owner
+enables them (`EMO_EMAIL_ALLOW_ATTACHMENTS=1` / `EMO_EMAIL_ALLOW_BCC=1`). Allowed
+file bytes are encoded as MIME in memory and never extracted to disk. Task facts
+retain opaque handles and status metadata, never mail fields or credentials. As
+with all channels, the global send switch and channel policy also apply. The
+local IPC capability remains a same-user trust boundary: a process that can use
+the daemon socket is trusted to invoke its authorized commands. See
 [ADR 0004](adr/0004-unified-email-channel.md) and
 [the email subsystem page](subsystems/emo-channel-email.md).
 

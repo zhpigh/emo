@@ -385,6 +385,27 @@ pub struct EmailPreparation {
     pub conversation_id: String,
 }
 
+/// Metadata-only owner review of one pending attachment send. It contains no
+/// body, MIME bytes, or attachment bytes. Debug output is redacted.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EmailApprovalReview {
+    pub account_id: String,
+    pub from: String,
+    pub to: Vec<String>,
+    pub cc: Vec<String>,
+    pub bcc: Vec<String>,
+    pub subject: Option<String>,
+    pub body_sha256: String,
+    pub attachments: Vec<String>,
+    pub expires_at_ms: i64,
+}
+
+impl std::fmt::Debug for EmailApprovalReview {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("EmailApprovalReview(<redacted>)")
+    }
+}
+
 /// Receive side of a channel. Implementations must not log event payloads.
 #[async_trait::async_trait]
 pub trait EventSource: Send + Sync {
@@ -437,6 +458,18 @@ pub trait Channel: EventSource + ChannelSender {
         _body: &SecretBytes,
         _file_name: Option<&str>,
     ) -> EmoResult<EmailPreparation> {
+        Err(EmoError::NotPermitted)
+    }
+
+    /// Metadata-only owner review for a pending attachment send. This operation
+    /// is not exposed through the MCP surface.
+    fn email_approval_review(&self, _conversation_id: &str) -> Option<EmailApprovalReview> {
+        None
+    }
+
+    /// Mark an exact prepared attachment send as approved by the local owner.
+    /// This operation is not exposed through the MCP surface.
+    async fn approve_email(&self, _conversation_id: &str) -> EmoResult<()> {
         Err(EmoError::NotPermitted)
     }
 

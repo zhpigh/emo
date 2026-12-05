@@ -4,7 +4,7 @@ use zeroize::Zeroizing;
 use crate::ring::RingStats;
 use emo_core::{
     ChannelInfo, ConversationInfo, DesktopConversation, DesktopConversationView, DesktopFailure,
-    DesktopStatus, EmailPreparation, MessageView, PROTOCOL_VERSION, SentRef,
+    DesktopStatus, EmailApprovalReview, EmailPreparation, MessageView, PROTOCOL_VERSION, SentRef,
 };
 use emo_webhook::ConnectionDiagnostic;
 
@@ -29,6 +29,14 @@ pub enum Command {
         email: serde_json::Value,
         body_base64: zeroize::Zeroizing<String>,
         file_name: Option<String>,
+    },
+    /// Owner-only CLI review path; never exposed by emo-mcp.
+    ReviewEmail {
+        draft: String,
+    },
+    /// Owner-only CLI approval path; never exposed by emo-mcp.
+    ApproveEmail {
+        draft: String,
     },
     SendMessage {
         channel: String,
@@ -69,6 +77,8 @@ impl std::fmt::Debug for Command {
             Self::ListConversations => "list_conversations",
             Self::ReadMessages { .. } => "read_messages",
             Self::PrepareEmail { .. } => "prepare_email",
+            Self::ReviewEmail { .. } => "review_email",
+            Self::ApproveEmail { .. } => "approve_email",
             Self::SendMessage { .. } => "send_message",
             Self::Subscribe { .. } => "subscribe",
             Self::DesktopStatus { .. } => "desktop_status",
@@ -131,6 +141,10 @@ pub enum ResponseBody {
     EmailPrepared {
         prepared: EmailPreparation,
     },
+    EmailReview {
+        review: EmailApprovalReview,
+    },
+    EmailApproved,
     Subscribed,
     Event {
         message: MessageView,

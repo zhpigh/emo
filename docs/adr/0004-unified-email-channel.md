@@ -45,12 +45,22 @@ fields does not establish that a person reviewed the actual resolved message.
    short TTL (default 120 seconds, maximum 300), are consumed before network
    submission, and bind the resolved account, actual recipients, subject, thread
    parent, exact body hash, and actual attachment names and hashes. Missing,
-   expired, reused, or mismatched drafts fail closed.
-5. **The owner authorizes recipients.** A Harness may call both steps without
-   human intervention. No Harness-visible token proves human approval. The
-   daemon checks every resolved To/Cc/Bcc address against the sending account's
-   owner-configured allowlist. An empty list denies all sends. A draft binds
-   content and prevents replay; it does not grant additional recipient rights.
+   expired, reused, or mismatched drafts fail closed. The draft is a
+   binding/replay-control mechanism, not an approval capability.
+5. **The owner authorizes recipients and attachment sends.** The daemon checks
+   every resolved To/Cc/Bcc address against the sending account's owner-configured
+   allowlist. An empty list denies all sends. Text-only sends may proceed through
+   the Harness once prepared and allowlisted. Attachment sends additionally
+   require the owner to review metadata through the interactive
+   `emo email approve --draft <handle>` CLI and type the exact confirmation
+   phrase. The daemon stores a short-lived, single-use approval artifact bound to
+   the exact draft, account/identity, recipients, subject, body digest, sanitized
+   attachment names/content hashes, parent metadata, and expiry. MCP exposes no
+   approval tool or caller-supplied approval field; untrusted mail content cannot
+   satisfy approval through the Harness-facing API. Changed content/recipients,
+   expiry, cross-draft use, and replay fail closed. The local IPC capability is
+   a same-user trust boundary, not protection from arbitrary code already
+   authorized to use the daemon socket.
 6. **Opaque references and no mail fields in task facts.** Conversation, message,
    and draft ids are opaque and irreversible. Harness-visible `MessageView.email`
    is metadata only. SQLite task facts retain only normal opaque handles,
@@ -71,7 +81,8 @@ fields does not establish that a person reviewed the actual resolved message.
    `From`; there is no implicit To/Cc reply-all, and explicit To/Cc are preserved.
    Attachments and Bcc default off. Allowed file sends are confined to
    `EMO_SEND_ROOT`, encoded as base64 MIME in memory, and never extracted to
-   disk. There is no inbound attachment download.
+   disk. Attachment sends also require the per-send owner approval in decision 5.
+   There is no inbound attachment download.
 9. **No desktop automation or automatic mail actions.** Email never takes mouse,
    keyboard, focus, or the active window. It does not auto-reply, auto-forward,
    auto-archive, auto-mark-as-read, or change labels.

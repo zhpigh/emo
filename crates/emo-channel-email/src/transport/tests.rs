@@ -799,6 +799,14 @@ async fn imap_parser_preserves_literal_and_rejects_ambiguous_results() {
     };
     assert_eq!(parse_uidvalidity(&valid).unwrap(), 99);
     assert_eq!(parse_uidnext(&valid).unwrap(), Some(100));
+    let missing_uidnext = ImapResponse {
+        tag: Some("A1".into()),
+        status: ImapStatus::Ok,
+        parts: vec![Part::Text(
+            b"A1 OK [UIDVALIDITY 99] selected".to_vec().into(),
+        )],
+    };
+    assert_eq!(parse_uidnext(&missing_uidnext).unwrap(), None);
     let invalid_uidnext = ImapResponse {
         tag: Some("A1".into()),
         status: ImapStatus::Ok,

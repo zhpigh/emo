@@ -172,6 +172,10 @@ async fn check_email_buffers() {
         .await
         .unwrap();
     channel
+        .approve_email(&prepared.conversation_id)
+        .await
+        .unwrap();
+    channel
         .send_email_prepared(&prepared.conversation_id, &attachment, Some("fixture.bin"))
         .await
         .unwrap();
@@ -405,12 +409,30 @@ async fn check_daemon_buffers() {
     };
     let draft = prepare_draft().await;
     assert!(matches!(
+        client
+            .request(Command::ApproveEmail {
+                draft: draft.clone(),
+            })
+            .await
+            .unwrap(),
+        ResponseBody::EmailApproved
+    ));
+    assert!(matches!(
         client.request(send(encoded, &draft)).await.unwrap(),
         ResponseBody::Sent { .. }
     ));
     assert_eq!(smtp.lock().unwrap().submissions.len(), 1);
     smtp.lock().unwrap().fail = true;
     let draft = prepare_draft().await;
+    assert!(matches!(
+        client
+            .request(Command::ApproveEmail {
+                draft: draft.clone(),
+            })
+            .await
+            .unwrap(),
+        ResponseBody::EmailApproved
+    ));
     assert!(client.request(send(encoded, &draft)).await.is_err());
 
     // These malformed requests never get as far as authorization. Put the

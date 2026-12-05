@@ -187,6 +187,22 @@ async fn email_canary_does_not_reach_disk_after_prepare_send_and_restart() {
     };
     assert!(prepared.conversation_id.starts_with("email:draft:"));
     assert!(!prepared.conversation_id.contains("eyJ"));
+    let ResponseBody::EmailReview { review } = client
+        .request(Command::ReviewEmail {
+            draft: prepared.conversation_id.clone(),
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("expected metadata-only email review");
+    };
+    assert!(review.attachments.len() == 1);
+    client
+        .request(Command::ApproveEmail {
+            draft: prepared.conversation_id.clone(),
+        })
+        .await
+        .unwrap();
 
     let ResponseBody::Sent { sent } = client
         .request(Command::SendMessage {

@@ -168,7 +168,10 @@ Set `EMO_SEND_ROOT` to enable file sends; arbitrary local paths are rejected.
 Email sends additionally require `--email-json '<request-object>'`; the body is
 read from stdin, the first call returns an opaque draft, then repeat the send
 with the same stdin body and `{"draft":"..."}` in the JSON object. The draft
-is a single-use binding handle, not a human-approval capability.
+is a single-use binding handle. Text-only delivery still requires the owner-configured
+recipient allowlist. Attachment delivery additionally requires the owner to run
+`emo email approve --draft <handle>` in an interactive terminal; MCP cannot mint or
+satisfy that approval.
 
 ## Channel credentials
 
@@ -203,16 +206,21 @@ Set these in the environment that starts `emo-daemon`, never in the repository:
   name for the draft lifetime in seconds, 1–300, default 120), and
   `EMO_EMAIL_POLL_MS` (250–300000, default 30000).
   Authentication also requires `EMO_EMAIL_IMAP_USERNAME` and
-  `EMO_EMAIL_SMTP_USERNAME`. Optional OAuth2 refresh uses
+  `EMO_EMAIL_SMTP_USERNAME`; missing usernames fail daemon startup. When any account
+  selects OAuth2, malformed global OAuth settings also fail startup with redacted
+  diagnostics. Optional OAuth2 refresh uses
   `EMO_EMAIL_OAUTH_TOKEN_URL` (HTTPS), `EMO_EMAIL_OAUTH_CLIENT_ID`,
   `EMO_EMAIL_OAUTH_CLIENT_SECRET`, and `EMO_EMAIL_OAUTH_SCOPE`; when the token URL
   is set, each account credential is a refresh token rather than an access token.
   Production uses real rustls implicit-TLS IMAP/SMTP on ports 993/465; mocks are
   test-only. Multiple mailboxes remain internal accounts of the single `email`
   channel. Sending requires two `send_message` calls: prepare the intent, then
-  call again with identical text/file bytes and `email {draft}`. This does not
-  enforce human review; only allowlist recipients authorized for unattended sends.
-  OAuth2 is preferred; app
+  call again with identical text/file bytes and `email {draft}`. Text-only sends
+  require allowlist recipients. Attachment sends additionally require owner-only
+  `emo email approve --draft <handle>` after a metadata-only review; the daemon
+  binds approval to the exact draft, account, recipients, subject, body digest,
+  attachment names/hashes, parent, expiry, and single use. The Harness cannot
+  approve its own attachment send. OAuth2 is preferred; app
   passwords are explicit opt-in. No live provider credentials or live-provider
   integration test was available. See
   [the email subsystem page](subsystems/emo-channel-email.md) for the complete

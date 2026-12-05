@@ -51,6 +51,7 @@ pub struct EmailMessageMetadata {
 /// opaque draft handles. The legacy `confirm` field is rejected and never
 /// represents an owner approval. `Debug` never prints recipient or subject data.
 #[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct EmailSendRequest {
     pub from: Option<String>,
     #[serde(default)]
@@ -139,6 +140,33 @@ pub fn is_valid_address(address: &str) -> bool {
         })
 }
 
+/// Unambiguous identity for one account/folder transport space. Length prefixes
+/// keep delimiters inside account ids or folder names from aliasing another pair.
+pub(crate) fn transport_space_key(account_id: &str, folder: &str) -> String {
+    format!(
+        "{}:{}:{}:{}",
+        account_id.len(),
+        account_id,
+        folder.len(),
+        folder
+    )
+}
+
+/// Unambiguous identity for one IMAP transport copy.
+pub(crate) fn transport_copy_key(
+    account_id: &str,
+    folder: &str,
+    uidvalidity: u64,
+    uid: u64,
+) -> String {
+    format!(
+        "{}:{}:{}",
+        transport_space_key(account_id, folder),
+        uidvalidity,
+        uid
+    )
+}
+
 /// Normalize one raw envelope. Oversize and malformed messages fail closed;
 /// only decoded plain-text body bytes are returned as `SecretBytes`.
 #[allow(clippy::too_many_arguments)]
@@ -165,21 +193,23 @@ pub fn parse_raw_envelope(
     let (headers, _) = parse_headers_and_body(source)?;
     let get = |name: &str| -> Option<String> { header_value(&headers, name).map(str::to_owned) };
     let rfc_message_id = get("message-id");
-    let message_key = rfc_message_id
+    // Public message references identify a transport copy, not just the RFC
+    // message. Copies can share Message-ID while occupying distinct UID slots.
+    let message_key = transport_copy_key(account_id, &raw.folder, uidvalidity, raw.uid);
+    let thread_message_key = rfc_message_id
         .as_deref()
         .map(normalize_message_id)
-        .unwrap_or_else(|| format!("{account_id}/{}/{}/{}", raw.folder, uidvalidity, raw.uid));
+        .unwrap_or_else(|| message_key.clone());
     let message_id = format!("email:msg:{}", &hash_bytes(message_key.as_bytes())[..24]);
     let thread_key = format!(
-        "{}/{}/{}",
-        account_id,
-        raw.folder,
+        "{}:{}",
+        transport_space_key(account_id, &raw.folder),
         get("references")
             .as_deref()
             .and_then(|value| value.split('<').nth(1))
             .and_then(|value| value.split('>').next())
             .map(normalize_message_id)
-            .unwrap_or(message_key.clone())
+            .unwrap_or(thread_message_key)
     );
     let thread_id = format!("email:conv:{}", &hash_bytes(thread_key.as_bytes())[..24]);
     let from = get("from");
@@ -568,8 +598,8 @@ fn normalize_message_id(value: &str) -> String {
 pub(crate) fn address_list(value: Option<&str>) -> Vec<String> {
     value
         .map(|value| {
-            value
-                .split(',')
+            split_address_list(value)
+                .into_iter()
                 .map(str::trim)
                 .filter(|address| !address.is_empty())
                 .map(|address| {
@@ -583,6 +613,32 @@ pub(crate) fn address_list(value: Option<&str>) -> Vec<String> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+fn split_address_list(value: &str) -> Vec<&str> {
+    let mut addresses = Vec::new();
+    let mut start = 0;
+    let mut quoted = false;
+    let mut escaped = false;
+    for (index, character) in value.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if quoted && character == '\\' {
+            escaped = true;
+        } else if character == '"' {
+            quoted = !quoted;
+        } else if character == ',' && !quoted {
+            addresses.push(&value[start..index]);
+            start = index + 1;
+        }
+    }
+    // An unterminated quoted display name is ambiguous, not a new recipient.
+    if !quoted {
+        addresses.push(&value[start..]);
+    }
+    addresses
 }
 
 /// Attachment names are untrusted metadata. Strip path separators and control
