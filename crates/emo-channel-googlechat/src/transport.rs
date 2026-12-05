@@ -15,6 +15,8 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TransportError {
     RateLimited { retry_after: Duration },
+    InvalidPageToken,
+    ResponseTooLarge,
     Permission,
     NotFound,
     Http { status: u16 },
@@ -32,6 +34,11 @@ impl std::fmt::Display for TransportError {
                 formatter,
                 "Google Chat rate limited; retry after {retry_after:?}"
             ),
+            Self::InvalidPageToken => {
+                formatter.write_str("Google Chat page token expired or invalid; restarting polling")
+            }
+            Self::ResponseTooLarge => formatter
+                .write_str("Google Chat response exceeds the 4 MiB safety limit; polling paused"),
             Self::Permission => formatter.write_str("Google Chat permission denied"),
             Self::NotFound => formatter.write_str("Google Chat resource not found"),
             Self::Http { status } => write!(formatter, "Google Chat HTTP status {status}"),
@@ -184,6 +191,27 @@ impl HttpTransport {
     }
 }
 
+fn message_list_request(
+    client: &reqwest::Client,
+    space: &str,
+    after: &str,
+    page_token: Option<&str>,
+) -> Result<reqwest::RequestBuilder, TransportError> {
+    let url = format!("{API_BASE}/v1/{space}/messages");
+    let mut query = vec![
+        ("pageSize", "100".to_owned()),
+        ("orderBy", "ASC".to_owned()),
+        ("filter", format!("createTime > \"{after}\"")),
+    ];
+    if let Some(page) = page_token {
+        if page.is_empty() || page.len() > 4096 {
+            return Err(TransportError::Malformed);
+        }
+        query.push(("pageToken", page.to_owned()));
+    }
+    Ok(client.get(url).query(&query))
+}
+
 #[async_trait]
 impl GoogleChatTransport for HttpTransport {
     async fn list_messages(
@@ -193,19 +221,7 @@ impl GoogleChatTransport for HttpTransport {
         page_token: Option<&str>,
     ) -> Result<MessagePage, TransportError> {
         let token = self.tokens.receive_token().await?;
-        let url = format!("{API_BASE}/v1/{space}/messages");
-        let mut query = vec![
-            ("pageSize", "100".to_owned()),
-            ("orderBy", "createTime ASC".to_owned()),
-            ("filter", format!("createTime > \"{after}\"")),
-        ];
-        if let Some(page) = page_token {
-            if page.is_empty() || page.len() > 4096 {
-                return Err(TransportError::Malformed);
-            }
-            query.push(("pageToken", page.to_owned()));
-        }
-        let request = self.client.get(url).query(&query);
+        let request = message_list_request(&self.client, space, after, page_token)?;
         let value = self.response_json(request, token.as_str()).await?;
         parse_message_page(&value, space)
     }
@@ -248,7 +264,7 @@ pub(crate) async fn read_limited(
     while let Some(chunk) = stream.next().await {
         let chunk = chunk.map_err(|_| TransportError::Network)?;
         if bytes.len().saturating_add(chunk.len()) > MAX_RESPONSE_BYTES {
-            return Err(TransportError::Malformed);
+            return Err(TransportError::ResponseTooLarge);
         }
         bytes.extend_from_slice(&chunk);
     }
@@ -261,12 +277,15 @@ pub(crate) fn parse_json_response(
     body: &[u8],
 ) -> Result<ZeroizingJson, TransportError> {
     if body.len() > MAX_RESPONSE_BYTES {
-        return Err(TransportError::Malformed);
+        return Err(TransportError::ResponseTooLarge);
     }
     if status == 429 {
         return Err(TransportError::RateLimited {
             retry_after: retry_after.unwrap_or(Duration::from_secs(1)),
         });
+    }
+    if status == 400 && invalid_page_token_response(body) {
+        return Err(TransportError::InvalidPageToken);
     }
     if status == 401 || status == 403 {
         return Err(TransportError::Permission);
@@ -280,6 +299,25 @@ pub(crate) fn parse_json_response(
     serde_json::from_slice(body)
         .map(ZeroizingJson)
         .map_err(|_| TransportError::Malformed)
+}
+
+fn invalid_page_token_response(body: &[u8]) -> bool {
+    let Ok(value) = serde_json::from_slice::<Value>(body).map(ZeroizingJson) else {
+        return false;
+    };
+    if value.pointer("/error/status").and_then(Value::as_str) != Some("INVALID_ARGUMENT") {
+        return false;
+    }
+    value
+        .pointer("/error/message")
+        .and_then(Value::as_str)
+        .is_some_and(|message| {
+            let mut message = message.to_ascii_lowercase();
+            let invalid = message.contains("page token")
+                && (message.contains("invalid") || message.contains("expired"));
+            message.zeroize();
+            invalid
+        })
 }
 
 fn parse_message_page(value: &Value, space: &str) -> Result<MessagePage, TransportError> {
@@ -395,6 +433,58 @@ fn bounded_resource(value: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn list_request_uses_the_documented_ascending_order() {
+        let client = reqwest::Client::new();
+        let request =
+            message_list_request(&client, "spaces/AAA", "2026-01-01T00:00:00Z", Some("next"))
+                .unwrap()
+                .build()
+                .unwrap();
+        let pairs: Vec<_> = request
+            .url()
+            .query_pairs()
+            .map(|(key, value)| (key.into_owned(), value.into_owned()))
+            .collect();
+        assert!(pairs.contains(&("orderBy".into(), "ASC".into())));
+        assert!(pairs.contains(&("pageSize".into(), "100".into())));
+        assert!(pairs.contains(&(
+            "filter".into(),
+            "createTime > \"2026-01-01T00:00:00Z\"".into()
+        )));
+        assert!(pairs.contains(&("pageToken".into(), "next".into())));
+    }
+
+    #[test]
+    fn invalid_page_tokens_are_classified_without_response_details() {
+        let error = parse_json_response(
+            400,
+            None,
+            br#"{"error":{"code":400,"status":"INVALID_ARGUMENT","message":"Invalid page token server-detail"}}"#,
+        )
+        .unwrap_err();
+        assert_eq!(error, TransportError::InvalidPageToken);
+        assert!(!error.to_string().contains("server-detail"));
+        assert_eq!(
+            parse_json_response(
+                400,
+                None,
+                br#"{"error":{"code":400,"status":"INVALID_ARGUMENT","message":"Invalid filter"}}"#,
+            )
+            .unwrap_err(),
+            TransportError::Http { status: 400 }
+        );
+    }
+
+    #[test]
+    fn oversized_responses_are_distinct_from_malformed_json() {
+        let body = vec![b'x'; MAX_RESPONSE_BYTES + 1];
+        assert_eq!(
+            parse_json_response(200, None, &body).unwrap_err(),
+            TransportError::ResponseTooLarge
+        );
+    }
 
     #[test]
     fn empty_pages_are_valid_but_malformed_page_tokens_are_not() {

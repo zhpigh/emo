@@ -6,10 +6,13 @@ Official Google Chat API adapter (`googlechat`, display name `Google Chat`) usin
 
 - `from_env` reads only local configuration and validates a private service-account JSON key before the channel is enabled. It performs no network access until daemon `connect` after the daemon acquires its home lock.
 - Authentication exchanges a signed JWT assertion at the fixed official `https://oauth2.googleapis.com/token` endpoint. Separate least-privilege token caches are used for `chat.bot` sends and `chat.app.messages.readonly` polling.
-- Polling is enabled only for explicitly configured `spaces/{space_id}` values. Each per-space polling pass is bounded to two pages / 200 messages, and the in-memory cursor advances without saving message bodies or history to disk.
+- Polling is enabled only for explicitly configured `spaces/{space_id}` values. Each per-space polling pass is bounded to two pages / 200 messages, and the in-memory cursor advances without saving message bodies or history to disk. `spaces.messages.list` uses the documented `orderBy=ASC` value.
+- Because the API's `createTime >` filter is exclusive, each completed pass resumes one nanosecond before the accepted timestamp. This bounded overlap catches later messages with the same `createTime`; a 2,048-entry in-memory message-ID set suppresses replays. Only references and timestamps are retained, never bodies.
+- An expired or invalid page token is discarded and polling restarts from the safe timestamp cursor. Two restarts are allowed; a third consecutive invalid-token failure pauses that space with a redacted diagnostic until the daemon is restarted. A response over 4 MiB also pauses polling rather than retrying the same oversized page forever; restart after reducing load or investigating API access.
 - The adapter filters bot senders, validates message/thread references, drops unsupported or oversized text, and holds text only in memory in the bounded queue and daemon ring. Malformed pages fail closed instead of advancing the cursor. Envelope metadata contains references only.
-- Sends use official `spaces.messages.create`; success is returned only after the API provides a valid message resource. Reply targets must be threads in the destination space. File sends and downloads are unsupported.
+- Sends use official `spaces.messages.create`; success is returned only after the API provides a valid message resource. Reply targets must be threads in the destination space. File sends and downloads are unsupported, including MCP `file_path` calls for `googlechat`.
 - Requests use fixed Google hosts, redirects are disabled, timeouts and response sizes are bounded, and transport errors redact URLs, response content, credentials, and message text. Authorization/configuration failures fail closed.
+- HTTP 429 `Retry-After` is honored without the ordinary 30-second local backoff cap. The daemon shutdown signal cancels both in-flight requests and retry sleeps, so a long server-requested delay does not block shutdown. A delay outside the supported clock range pauses polling fail closed.
 
 ## Configuration
 

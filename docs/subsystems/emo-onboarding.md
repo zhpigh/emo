@@ -8,8 +8,13 @@ CLI channel summary use this registry instead of maintaining separate lists.
 
 `CHANNELS` has a stable order and contains only adapters implemented on this
 branch: `feishu`, `dingtalk`, `qq`, `discord`, `wecom`, `wechat`, `telegram`,
-`slack`. The planned `email` adapter is deliberately absent; requesting it
-produces an `unknown_channel` diagnostic.
+`googlechat`, `slack`. The planned `email` adapter is deliberately absent;
+requesting it produces an `unknown_channel` diagnostic.
+
+`googlechat` is an official Google Chat API channel with receive polling and
+text sends. File send and download are unsupported. Its registry entry records
+implementation capability only: live Workspace authorization, Chat app
+deployment, and real delivery remain **未验证** until owner evidence exists.
 
 Each descriptor records:
 
@@ -24,8 +29,8 @@ Each descriptor records:
 `official_api: false` is explicit for personal WeChat (`wechat`, 微信). WeCom
 (`wecom`, 企业微信) remains a separate official API channel and shares no
 configuration, credentials, destination syntax, or status semantics with it.
-Telegram and Slack use official outbound APIs; no webhook or public relay is
-introduced.
+Telegram, Slack, and Google Chat use official outbound APIs; no webhook or
+public relay is introduced. Google Chat pins its OAuth and Chat API hosts.
 
 The registry describes implementation, not live authorization. The
 `receive_only` field is onboarding metadata for this slice: it does not change

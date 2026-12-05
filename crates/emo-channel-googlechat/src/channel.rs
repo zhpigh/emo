@@ -24,6 +24,8 @@ pub const SEEN_CAPACITY: usize = 2_048;
 const INITIAL_BACKOFF: Duration = Duration::from_secs(1);
 const MAX_BACKOFF: Duration = Duration::from_secs(30);
 const MAX_PAGES_PER_POLL: usize = 2;
+const CURSOR_OVERLAP_NANOS: i64 = 1;
+const MAX_INVALID_TOKEN_RESTARTS: u8 = 2;
 
 struct SeenIds {
     ids: HashSet<String>,
@@ -38,6 +40,10 @@ impl SeenIds {
         }
     }
 
+    fn contains(&self, id: &str) -> bool {
+        self.ids.contains(id)
+    }
+
     fn insert(&mut self, id: &str) -> bool {
         if !self.ids.insert(id.to_owned()) {
             return true;
@@ -49,6 +55,12 @@ impl SeenIds {
             }
         }
         false
+    }
+
+    fn remove(&mut self, id: &str) {
+        if self.ids.remove(id) {
+            self.order.retain(|seen| seen != id);
+        }
     }
 }
 
@@ -99,18 +111,29 @@ impl GoogleChatChannel {
         let transport = Arc::clone(&self.transport);
         let sender = self.sender.clone();
         let connected = Arc::clone(&self.connected);
+        let seen = Arc::clone(&self.seen);
         let spaces = self.config.spaces().to_vec();
         let interval = self.config.poll_interval();
         let stop = self.stop.subscribe();
         *task = Some(tokio::spawn(async move {
-            run_poll_loop(transport, sender, connected, spaces, interval, stop).await;
+            run_poll_loop(transport, sender, connected, seen, spaces, interval, stop).await;
         }));
         Ok(())
     }
 
     #[doc(hidden)]
     pub fn enqueue_message(&self, message: ChatMessage) -> bool {
-        self.sender.try_send(message).is_ok()
+        let name = message.name.clone();
+        let mut seen = self.seen.lock().unwrap();
+        if seen.contains(&name) {
+            return false;
+        }
+        if self.sender.try_send(message).is_ok() {
+            seen.insert(&name);
+            true
+        } else {
+            false
+        }
     }
 }
 
@@ -134,9 +157,6 @@ impl EventSource for GoogleChatChannel {
                 continue;
             }
             if !valid_message_reference(&message.name, &message.space) {
-                continue;
-            }
-            if self.seen.lock().unwrap().insert(&message.name) {
                 continue;
             }
             let body = SecretBytes::from_text(text);
@@ -274,6 +294,7 @@ async fn run_poll_loop(
     transport: Arc<dyn GoogleChatTransport>,
     sender: mpsc::Sender<ChatMessage>,
     connected: Arc<AtomicBool>,
+    seen: Arc<Mutex<SeenIds>>,
     spaces: Vec<String>,
     interval: Duration,
     mut stop: watch::Receiver<bool>,
@@ -287,7 +308,7 @@ async fn run_poll_loop(
         let mut delay = interval;
         let mut healthy = true;
         for (space, cursor) in &mut cursors {
-            if cursor.retry_at > tokio::time::Instant::now() {
+            if cursor.paused || cursor.retry_at > tokio::time::Instant::now() {
                 healthy = false;
                 continue;
             }
@@ -297,19 +318,21 @@ async fn run_poll_loop(
                     connected.store(false, Ordering::SeqCst);
                     return;
                 }
-                result = poll_space(transport.as_ref(), &sender, space, cursor) => result,
+                result = poll_space(transport.as_ref(), &sender, &seen, space, cursor) => result,
             };
             match result {
                 Ok(()) => cursor.failures = 0,
                 Err(error) => {
                     healthy = false;
-                    let retry = retry_delay(&error, cursor.failures);
-                    cursor.failures = cursor.failures.saturating_add(1);
-                    cursor.retry_at = tokio::time::Instant::now() + retry;
-                    delay = delay.min(retry);
-                    tracing::warn!(error = %error, retry_after_ms = retry.as_millis(), "Google Chat polling failed; retrying");
-                    if matches!(error, TransportError::RateLimited { .. }) {
-                        delay = retry;
+                    let rate_limited = matches!(error, TransportError::RateLimited { .. });
+                    if let Some(retry) = handle_poll_error(cursor, &error) {
+                        delay = if rate_limited {
+                            retry
+                        } else {
+                            delay.min(retry)
+                        };
+                    }
+                    if rate_limited {
                         break;
                     }
                 }
@@ -324,8 +347,11 @@ async fn run_poll_loop(
 struct PollCursor {
     after: i64,
     newest: i64,
+    query_after: i64,
     page_token: Option<String>,
     failures: u32,
+    invalid_token_restarts: u8,
+    paused: bool,
     retry_at: tokio::time::Instant,
 }
 
@@ -334,9 +360,57 @@ impl PollCursor {
         Self {
             after: now,
             newest: now,
+            query_after: now.saturating_sub(CURSOR_OVERLAP_NANOS),
             page_token: None,
             failures: 0,
+            invalid_token_restarts: 0,
+            paused: false,
             retry_at: tokio::time::Instant::now(),
+        }
+    }
+}
+
+fn handle_poll_error(cursor: &mut PollCursor, error: &TransportError) -> Option<Duration> {
+    match error {
+        TransportError::InvalidPageToken => {
+            cursor.page_token = None;
+            cursor.invalid_token_restarts = cursor.invalid_token_restarts.saturating_add(1);
+            if cursor.invalid_token_restarts > MAX_INVALID_TOKEN_RESTARTS {
+                cursor.paused = true;
+                tracing::error!(
+                    "Google Chat polling paused after repeated invalid page tokens; restart the daemon after checking API access"
+                );
+                None
+            } else {
+                let retry = INITIAL_BACKOFF;
+                cursor.retry_at = tokio::time::Instant::now() + retry;
+                tracing::warn!(
+                    "Google Chat page token invalid; restarting from the safe timestamp cursor"
+                );
+                Some(retry)
+            }
+        }
+        TransportError::ResponseTooLarge => {
+            cursor.paused = true;
+            tracing::error!(
+                "Google Chat polling paused because an API response exceeded the 4 MiB safety limit; reduce space activity or restart the daemon later"
+            );
+            None
+        }
+        error => {
+            let retry = retry_delay(error, cursor.failures);
+            cursor.failures = cursor.failures.saturating_add(1);
+            if let Some(retry_at) = tokio::time::Instant::now().checked_add(retry) {
+                cursor.retry_at = retry_at;
+                tracing::warn!(error = %error, retry_after_ms = retry.as_millis(), "Google Chat polling failed; retrying");
+                Some(retry)
+            } else {
+                cursor.paused = true;
+                tracing::error!(
+                    "Google Chat polling paused because the server retry delay is outside the supported clock range"
+                );
+                None
+            }
         }
     }
 }
@@ -344,35 +418,52 @@ impl PollCursor {
 async fn poll_space(
     transport: &dyn GoogleChatTransport,
     sender: &mpsc::Sender<ChatMessage>,
+    seen: &Arc<Mutex<SeenIds>>,
     space: &str,
     cursor: &mut PollCursor,
 ) -> Result<(), TransportError> {
     // Keep the filter unchanged while a Google page token is in use. Resume
     // at that token on the next poll if the per-space page budget runs out.
-    let after = format_rfc3339_nanos(cursor.after);
+    // Google's timestamp filter is exclusive, so poll from one nanosecond
+    // before the accepted watermark. This bounded overlap catches messages
+    // that later appear with the same createTime; IDs suppress the replay.
+    let after = format_rfc3339_nanos(cursor.query_after);
     for _ in 0..MAX_PAGES_PER_POLL {
         let page = transport
             .list_messages(space, &after, cursor.page_token.as_deref())
             .await?;
         if page.next_page_token.is_some() && page.next_page_token == cursor.page_token {
-            return Err(TransportError::Malformed);
+            return Err(TransportError::InvalidPageToken);
         }
         for message in page.messages {
             let Some(timestamp) = message.create_time.as_deref().and_then(parse_rfc3339_nanos)
             else {
-                continue;
+                return Err(TransportError::Malformed);
             };
+            if !valid_message_reference(&message.name, space) || message.space != space {
+                return Err(TransportError::Malformed);
+            }
             cursor.newest = cursor.newest.max(timestamp);
-            if !message.sender_is_bot && timestamp >= cursor.after && message.text.is_some() {
-                sender
-                    .send(message)
-                    .await
-                    .map_err(|_| TransportError::Network)?;
+            if timestamp < cursor.after {
+                continue;
+            }
+            let message_id = message.name.clone();
+            if seen.lock().unwrap().insert(&message_id) {
+                continue;
+            }
+            if !message.sender_is_bot
+                && message.text.is_some()
+                && sender.send(message).await.is_err()
+            {
+                seen.lock().unwrap().remove(&message_id);
+                return Err(TransportError::Network);
             }
         }
         cursor.page_token = page.next_page_token;
         if cursor.page_token.is_none() {
-            cursor.after = cursor.newest;
+            cursor.after = cursor.after.max(cursor.newest);
+            cursor.query_after = cursor.newest.saturating_sub(CURSOR_OVERLAP_NANOS);
+            cursor.invalid_token_restarts = 0;
             break;
         }
     }
@@ -381,7 +472,7 @@ async fn poll_space(
 
 fn retry_delay(error: &TransportError, failures: u32) -> Duration {
     match error {
-        TransportError::RateLimited { retry_after } => (*retry_after).min(MAX_BACKOFF),
+        TransportError::RateLimited { retry_after } => *retry_after,
         _ => INITIAL_BACKOFF
             .saturating_mul(1_u32.checked_shl(failures.min(16)).unwrap_or(u32::MAX))
             .min(MAX_BACKOFF),
@@ -418,6 +509,7 @@ mod tests {
 
     struct FakeTransport {
         pages: Mutex<VecDeque<MessagePage>>,
+        errors: Mutex<VecDeque<TransportError>>,
         requests: Mutex<Vec<(String, Option<String>)>>,
         sent: Mutex<Vec<SentMessage>>,
     }
@@ -433,6 +525,9 @@ mod tests {
                 .lock()
                 .unwrap()
                 .push((after.to_owned(), page_token.map(str::to_owned)));
+            if let Some(error) = self.errors.lock().unwrap().pop_front() {
+                return Err(error);
+            }
             Ok(self
                 .pages
                 .lock()
@@ -470,6 +565,7 @@ mod tests {
                 messages,
                 next_page_token: None,
             }])),
+            errors: Mutex::new(VecDeque::new()),
             requests: Mutex::new(Vec::new()),
             sent: Mutex::new(Vec::new()),
         })
@@ -508,15 +604,29 @@ mod tests {
             },
         ]);
         let (sender, mut receiver) = mpsc::channel(1);
+        let seen = Arc::new(Mutex::new(SeenIds::new()));
         let mut cursor = PollCursor::new(timestamp - 1_000);
-        let original_filter = format_rfc3339_nanos(cursor.after);
-        poll_space(transport.as_ref(), &sender, "spaces/AAA", &mut cursor)
-            .await
-            .unwrap();
+        let original_filter =
+            format_rfc3339_nanos(cursor.after.saturating_sub(CURSOR_OVERLAP_NANOS));
+        poll_space(
+            transport.as_ref(),
+            &sender,
+            &seen,
+            "spaces/AAA",
+            &mut cursor,
+        )
+        .await
+        .unwrap();
         assert_eq!(cursor.page_token.as_deref(), Some("second"));
-        poll_space(transport.as_ref(), &sender, "spaces/AAA", &mut cursor)
-            .await
-            .unwrap();
+        poll_space(
+            transport.as_ref(),
+            &sender,
+            &seen,
+            "spaces/AAA",
+            &mut cursor,
+        )
+        .await
+        .unwrap();
         assert_eq!(cursor.after, timestamp);
         assert_eq!(cursor.page_token, None);
         assert!(receiver.try_recv().is_err());
@@ -528,6 +638,188 @@ mod tests {
                 (original_filter, Some("second".into())),
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn equal_timestamp_arrivals_are_replayed_once() {
+        let first = message("spaces/AAA/messages/m1", "synthetic first", false);
+        let second = message("spaces/AAA/messages/m2", "synthetic second", false);
+        let timestamp = parse_rfc3339_nanos(first.create_time.as_deref().unwrap()).unwrap();
+        let transport = fake(vec![]);
+        *transport.pages.lock().unwrap() = VecDeque::from([
+            MessagePage {
+                messages: vec![first],
+                next_page_token: None,
+            },
+            MessagePage {
+                messages: vec![
+                    message("spaces/AAA/messages/m1", "synthetic first", false),
+                    second,
+                ],
+                next_page_token: None,
+            },
+        ]);
+        let (sender, mut receiver) = mpsc::channel(2);
+        let seen = Arc::new(Mutex::new(SeenIds::new()));
+        let mut cursor = PollCursor::new(timestamp - 1_000);
+        poll_space(
+            transport.as_ref(),
+            &sender,
+            &seen,
+            "spaces/AAA",
+            &mut cursor,
+        )
+        .await
+        .unwrap();
+        assert_eq!(receiver.try_recv().unwrap().name, "spaces/AAA/messages/m1");
+        assert_eq!(cursor.after, timestamp);
+        poll_space(
+            transport.as_ref(),
+            &sender,
+            &seen,
+            "spaces/AAA",
+            &mut cursor,
+        )
+        .await
+        .unwrap();
+        assert_eq!(receiver.try_recv().unwrap().name, "spaces/AAA/messages/m2");
+        assert!(receiver.try_recv().is_err());
+        assert_eq!(cursor.query_after, timestamp - CURSOR_OVERLAP_NANOS);
+        let requests = transport.requests.lock().unwrap();
+        assert_eq!(
+            parse_rfc3339_nanos(&requests[1].0),
+            Some(timestamp - CURSOR_OVERLAP_NANOS)
+        );
+    }
+
+    #[test]
+    fn invalid_page_token_recovery_is_bounded() {
+        let mut cursor = PollCursor::new(0);
+        cursor.page_token = Some("bad-token".into());
+        for _ in 0..MAX_INVALID_TOKEN_RESTARTS {
+            assert_eq!(
+                handle_poll_error(&mut cursor, &TransportError::InvalidPageToken),
+                Some(INITIAL_BACKOFF)
+            );
+            assert_eq!(cursor.page_token, None);
+            assert!(!cursor.paused);
+        }
+        assert_eq!(
+            handle_poll_error(&mut cursor, &TransportError::InvalidPageToken),
+            None
+        );
+        assert!(cursor.paused);
+        assert_eq!(cursor.page_token, None);
+    }
+
+    #[tokio::test]
+    async fn invalid_token_restarts_reset_only_after_a_complete_pass() {
+        let timestamp = parse_rfc3339_nanos("2026-01-01T00:00:00Z").unwrap();
+        let transport = fake(vec![]);
+        *transport.pages.lock().unwrap() = VecDeque::from([
+            MessagePage {
+                messages: vec![],
+                next_page_token: Some("first".into()),
+            },
+            MessagePage {
+                messages: vec![],
+                next_page_token: Some("second".into()),
+            },
+        ]);
+        let (sender, _receiver) = mpsc::channel(1);
+        let seen = Arc::new(Mutex::new(SeenIds::new()));
+        let mut cursor = PollCursor::new(timestamp);
+        cursor.invalid_token_restarts = 1;
+        poll_space(
+            transport.as_ref(),
+            &sender,
+            &seen,
+            "spaces/AAA",
+            &mut cursor,
+        )
+        .await
+        .unwrap();
+        assert_eq!(cursor.page_token.as_deref(), Some("second"));
+        assert_eq!(cursor.invalid_token_restarts, 1);
+
+        *transport.pages.lock().unwrap() = VecDeque::from([MessagePage {
+            messages: vec![],
+            next_page_token: None,
+        }]);
+        poll_space(
+            transport.as_ref(),
+            &sender,
+            &seen,
+            "spaces/AAA",
+            &mut cursor,
+        )
+        .await
+        .unwrap();
+        assert_eq!(cursor.page_token, None);
+        assert_eq!(cursor.invalid_token_restarts, 0);
+    }
+
+    #[test]
+    fn oversized_pages_pause_instead_of_retrying_forever() {
+        let mut cursor = PollCursor::new(0);
+        cursor.page_token = Some("unfinished".into());
+        assert_eq!(
+            handle_poll_error(&mut cursor, &TransportError::ResponseTooLarge),
+            None
+        );
+        assert!(cursor.paused);
+        assert_eq!(cursor.page_token.as_deref(), Some("unfinished"));
+    }
+
+    #[test]
+    fn server_retry_after_is_not_capped_at_the_local_backoff() {
+        let requested = Duration::from_secs(45);
+        assert_eq!(
+            retry_delay(
+                &TransportError::RateLimited {
+                    retry_after: requested
+                },
+                0
+            ),
+            requested
+        );
+    }
+
+    #[tokio::test]
+    async fn long_server_retry_delay_is_cancellable_on_shutdown() {
+        let transport = fake(vec![]);
+        *transport.errors.lock().unwrap() = VecDeque::from([TransportError::RateLimited {
+            retry_after: Duration::from_secs(45),
+        }]);
+        let (sender, _receiver) = mpsc::channel(1);
+        let connected = Arc::new(AtomicBool::new(false));
+        let seen = Arc::new(Mutex::new(SeenIds::new()));
+        let (stop, stop_receiver) = watch::channel(false);
+        let mut task = tokio::spawn(run_poll_loop(
+            transport.clone(),
+            sender,
+            Arc::clone(&connected),
+            seen,
+            vec!["spaces/AAA".into()],
+            Duration::from_millis(5),
+            stop_receiver,
+        ));
+        tokio::time::timeout(Duration::from_secs(1), async {
+            loop {
+                if !transport.requests.lock().unwrap().is_empty() {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        stop.send(true).unwrap();
+        tokio::time::timeout(Duration::from_secs(1), &mut task)
+            .await
+            .expect("shutdown must not wait for the server retry delay")
+            .unwrap();
+        assert!(!connected.load(Ordering::SeqCst));
     }
 
     #[tokio::test]

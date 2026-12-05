@@ -156,14 +156,14 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "send_message",
-            "description": "Send a text message or a local file through a connected channel. Use wechat for WeChat, wecom for Enterprise WeChat, slack for Slack, and googlechat for Google Chat; these are separate channels.",
+            "description": "Send a text message or a local file through a connected channel. Google Chat is text-only; file_path is unsupported for googlechat. Use wechat for WeChat, wecom for Enterprise WeChat, slack for Slack, and googlechat for Google Chat; these are separate channels.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "channel": { "type": "string", "description": "Channel id, for example feishu, dingtalk, qq, discord, slack, telegram, googlechat (official Google Chat API), wechat (WeChat), or wecom (Enterprise WeChat)." },
                     "conversation_id": { "type": "string", "description": "Feishu chat id; DingTalk, QQ, or WeCom user:<id> / group:<id>; Discord channel:<channel_id>; Slack channel:<channel_id> / dm:<app_dm_id>; Telegram chat:<numeric_chat_id> or chat:<numeric_chat_id>:topic:<topic_id>; Google Chat spaces/{space_id}" },
                     "text": { "type": "string" },
-                    "file_path": { "type": "string", "description": "Path inside EMO_SEND_ROOT; arbitrary local paths are rejected" },
+                    "file_path": { "type": "string", "description": "Path inside EMO_SEND_ROOT for channels that support file sends; arbitrary local paths are rejected. Google Chat (googlechat) is text-only and rejects file_path." },
                     "reply_to": { "type": "string" }
                 },
                 "required": ["channel", "conversation_id"],
@@ -267,6 +267,11 @@ async fn call_tool(client: &IpcClient, params: &Value) -> Result<String, String>
                 }
                 (Some(text), None) => (BASE64.encode(text.as_bytes()), None),
                 (None, Some(path)) => {
+                    if channel == "googlechat" {
+                        return Err(
+                            "Google Chat supports text sends only; file_path is unsupported".into(),
+                        );
+                    }
                     let root = std::env::var_os("EMO_SEND_ROOT")
                         .map(std::path::PathBuf::from)
                         .ok_or_else(|| {
@@ -425,6 +430,21 @@ mod tests {
                 .as_str()
                 .unwrap()
                 .contains("channel:<channel_id>")
+        );
+    }
+
+    #[test]
+    fn googlechat_is_advertised_as_text_only() {
+        let send = tool_definitions()
+            .into_iter()
+            .find(|tool| tool["name"] == "send_message")
+            .unwrap();
+        assert!(send["description"].as_str().unwrap().contains("text-only"));
+        assert!(
+            send["inputSchema"]["properties"]["file_path"]["description"]
+                .as_str()
+                .unwrap()
+                .contains("rejects file_path")
         );
     }
 

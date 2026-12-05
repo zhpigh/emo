@@ -1297,6 +1297,21 @@ mod tests {
     }
 
     #[test]
+    fn googlechat_registry_capabilities_match_the_adapter() {
+        let descriptor = channel("googlechat").unwrap();
+        assert!(descriptor.official_api);
+        assert_eq!(
+            descriptor.capabilities,
+            Capabilities {
+                receive: true,
+                send_text: true,
+                send_file: false,
+                download: false,
+            }
+        );
+    }
+
+    #[test]
     fn googlechat_offline_validates_settings_without_opening_key_file() {
         let descriptor = channel("googlechat").unwrap();
         let partial = FakeEnvironment::new(&[("EMO_GOOGLE_CHAT_SPACES", "spaces/AAA")]);
