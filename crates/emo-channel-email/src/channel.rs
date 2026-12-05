@@ -105,15 +105,12 @@ fn string_heap_bytes(value: &String) -> usize {
 }
 
 fn option_string_heap_bytes(value: Option<&String>) -> usize {
-    value.map(|value| string_heap_bytes(value)).unwrap_or(0)
+    value.map(string_heap_bytes).unwrap_or(0)
 }
 
 fn string_vec_heap_bytes(values: &Vec<String>) -> usize {
     values.capacity() * std::mem::size_of::<String>()
-        + values
-            .iter()
-            .map(|value| string_heap_bytes(value))
-            .sum::<usize>()
+        + values.iter().map(string_heap_bytes).sum::<usize>()
 }
 
 impl CacheValue for EmailMessageMetadata {
