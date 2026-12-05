@@ -77,4 +77,10 @@ fn confirm_ttl_is_seconds_and_poll_interval_is_milliseconds() {
         EmailConfig::from_env().unwrap().unwrap().confirmation_ttl,
         Duration::from_secs(300)
     );
+
+    let colliding = format!("{account}-a,{account}_a");
+    env.set(format!("{prefix}_DEFAULT_IDENTITY"), "0");
+    env.set(ENV_ACCOUNTS, &colliding);
+    let error = EmailConfig::from_env().unwrap_err();
+    assert!(error.to_string().contains("colliding environment prefixes"));
 }

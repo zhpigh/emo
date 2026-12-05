@@ -157,7 +157,7 @@ Enterprise WeChat channel. It owns no channel connection; see
 emo doctor --offline --json
 emo doctor
 emo recv --conversation <conversation-id>
-emo send --channel <feishu|dingtalk|qq|discord|wechat|wecom|slack|telegram> --to <conversation-id> --text <text>
+emo send --channel <feishu|dingtalk|qq|discord|wechat|wecom|slack|telegram|googlechat> --to <conversation-id> --text <text>
 emo send --channel email --to email:prepare --email-json '<request-object>' # reads stdin
 emo desktop-status
 emo desktop-conversations
@@ -196,7 +196,8 @@ Set these in the environment that starts `emo-daemon`, never in the repository:
   account may be the default), `EMO_EMAIL_ACCOUNT_<PREFIX>_WATCH_FOLDERS`
   (default `INBOX`), and `EMO_EMAIL_ACCOUNT_<PREFIX>_EXTERNAL_RECIPIENTS`
   (every To/Cc/Bcc address must appear in this owner-controlled allowlist;
-  unset or empty denies all sends).
+  unset or empty denies all sends). Account ids that sanitize to the same prefix
+  are rejected before account configuration is read.
   Channel-wide variables are `EMO_EMAIL_ALLOW_ATTACHMENTS` (default `0`),
   `EMO_EMAIL_ALLOW_BCC` (default `0`), `EMO_EMAIL_CONFIRM_TTL_SECONDS` (legacy
   name for the draft lifetime in seconds, 1–300, default 120), and
@@ -229,6 +230,18 @@ Set these in the environment that starts `emo-daemon`, never in the repository:
 - Telegram (`telegram`): `EMO_TELEGRAM_BOT_TOKEN`; text targets use
   `chat:<numeric_chat_id>` or `chat:<numeric_chat_id>:topic:<topic_id>` for forum
   topics, and no webhook or public callback is required.
+- Xiaohongshu (`xiaohongshu`): `XIAOHONGSHU_WEBHOOK_TOKEN` holds the official
+  mini-program customer-service `Token` used only to verify the GET callback
+  challenge; `EMO_WEBHOOK_CONNECTIONS_JSON` describes the connection profiles
+  and `EMO_WEBHOOK_GATEWAY_TOKEN` authenticates the user-owned gateway to the
+  daemon's private socket. Encrypted POST callbacks, sending, and attachments
+  are not implemented. See
+  [emo-channel-xiaohongshu](subsystems/emo-channel-xiaohongshu.md).
+- Google Chat (`googlechat`): `EMO_GOOGLE_CHAT_SERVICE_ACCOUNT_FILE` points to a
+  private (`0600` or stricter) service-account JSON key; optionally set
+  `EMO_GOOGLE_CHAT_SPACES` to a comma-separated list of `spaces/{space_id}`
+  resources and `EMO_GOOGLE_CHAT_POLL_INTERVAL_MS` (1000–60000, default 5000).
+  Text targets use `spaces/{space_id}`; file send/download are unsupported.
 
 Platform-side app creation, event subscription, permissions, and bot
 invitations are manual administrator work and cannot be automated by emo:
@@ -241,6 +254,8 @@ invitations are manual administrator work and cannot be automated by emo:
 - [WeChat owner checklist](subsystems/emo-channel-wechat-desktop.md#owner-setup)
 - [Slack owner checklist](subsystems/emo-channel-slack.md#owner-supplied-requirements)
 - [Telegram owner checklist](subsystems/emo-channel-telegram.md#owner-supplied-requirements)
+- [Xiaohongshu owner checklist](subsystems/emo-channel-xiaohongshu.md#official-facts-and-missing-facts)
+- [Google Chat owner checklist](subsystems/emo-channel-googlechat.md#owner-supplied-requirements)
 
 After adding credentials, restart the daemon so it reads them:
 

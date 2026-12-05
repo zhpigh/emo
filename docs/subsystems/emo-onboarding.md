@@ -7,12 +7,18 @@ CLI channel summary use this registry instead of maintaining separate lists.
 ## Registry contract
 
 `CHANNELS` is the offline doctor's supported adapter registry, in stable order:
-`feishu`, `dingtalk`, `qq`, `discord`, `wecom`, `wechat`, `telegram`, `slack`.
-The unified email transport is available in the daemon, but its dynamic
-per-account configuration is not checked by this offline doctor. Selecting
-`--channel email` in offline mode returns `unknown_channel`; use
-[`emo email discover`](emo-email-onboarding.md) for offline provider discovery
-or the [email subsystem guide](emo-channel-email.md) for transport setup.
+`feishu`, `dingtalk`, `qq`, `discord`, `wecom`, `wechat`, `telegram`,
+`googlechat`, `slack`. The unified email transport is available in the daemon,
+but its dynamic per-account configuration is not checked by this offline
+doctor. Selecting `--channel email` in offline mode returns `unknown_channel`;
+use [`emo email discover`](emo-email-onboarding.md) for offline provider
+discovery or the [email subsystem guide](emo-channel-email.md) for transport
+setup.
+
+`googlechat` is an official Google Chat API channel with receive polling and
+text sends. File send and download are unsupported. Its registry entry records
+implementation capability only: live Workspace authorization, Chat app
+deployment, and real delivery remain **未验证** until owner evidence exists.
 
 Each descriptor records:
 
@@ -27,8 +33,8 @@ Each descriptor records:
 `official_api: false` is explicit for personal WeChat (`wechat`, 微信). WeCom
 (`wecom`, 企业微信) remains a separate official API channel and shares no
 configuration, credentials, destination syntax, or status semantics with it.
-Telegram and Slack use official outbound APIs; no webhook or public relay is
-introduced.
+Telegram, Slack, and Google Chat use official outbound APIs; no webhook or
+public relay is introduced. Google Chat pins its OAuth and Chat API hosts.
 
 The registry describes implementation, not live authorization. The
 `receive_only` field is onboarding metadata for this slice: it does not change
@@ -101,12 +107,12 @@ remediation ids are stable; schema changes require incrementing
   "status": "warn",
   "exit_code": 2,
   "summary": {
-    "implemented": 8,
-    "registry_total": 8,
+    "implemented": 9,
+    "registry_total": 9,
     "enabled": 0,
     "configured": 0,
     "invalid": 0,
-    "not_configured": 8
+    "not_configured": 9
   },
   "checks": [
     {
@@ -154,7 +160,7 @@ remediation ids are stable; schema changes require incrementing
 ```
 
 The example is abbreviated to one channel; the real all-channel report contains
-all eight in registry order. Check evidence contains fixed labels and counts,
+all nine in registry order. Check evidence contains fixed labels and counts,
 not credential values, configuration values, row data, or schema column names.
 Unknown channels have `implemented: false`, `configured: "invalid"`, and an
 `unknown_channel` reason.

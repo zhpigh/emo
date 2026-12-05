@@ -24,11 +24,19 @@ needs the measurement loop itself, not deep optimizations.
    never calls daemon internals directly: what is measured is what a Harness
    experiences.
 2. `emo-bench` depends only on `emo-core`, `emo-testkit`, `emo-mcp`, and
-   `emo-daemon` for the in-process fixture. Offline mode runs without
-   credentials, accounts, or network access and is the only mode CI guards.
-3. Modes: `offline` (fixture daemon, CI), `online` (real test accounts; owner
-   decision pending), `e2e` (real Harness; owner decision pending). Online and
-   e2e are observation-only in this slice.
+   `emo-daemon` for the in-process fixture. Every mode runs without credentials,
+   accounts, or network access. Offline mode is the only guarded mode; benchmark
+   guards are local/operator-run and not currently enforced by CI. The default
+   full guard applies to `five-tools`; partial scenarios skip it unless `--guard`
+   is explicit, and explicit guards still fail closed on missing metrics.
+3. Modes: `offline` (fixture daemon, local/operator-run), `online` (fixture-only
+   skeleton), and `e2e` (fixture-only skeleton). The `just bench-online` and
+   `just bench-e2e` recipes select `--scenario status`; direct default
+   `five-tools` runs in those modes reject `send_message` before any benchmark
+   calls run. Online and e2e reuse the same credential-free fixture, do not
+   contact real accounts or
+   networks or run a real Harness, and do not support real sends. Live send/e2e
+   observation remains unverified and unsupported.
 4. Reports use schema 2 and record p50/p95/p99/max per tool/path/limit variant
    in microseconds, plus commit SHA, OS/arch, sample count, and scenario. Timing
    is full-path: request construction/encoding, transport, response decoding,
@@ -66,8 +74,8 @@ needs the measurement loop itself, not deep optimizations.
 
 ## Consequences
 
-- CI gains a regression gate (`just bench-guard`) that fails on SLO violations
-  or canary hits.
+- Operators gain a local regression gate (`just bench-guard`) that fails on SLO
+  violations or canary hits; it is not currently enforced by CI.
 - Baselines are machine-dependent: cross-machine comparisons need care; the
   ratchet compares within a machine class recorded in the report.
 - The harness itself consumes budget (socket round trips per call); its cost is
@@ -81,4 +89,6 @@ needs the measurement loop itself, not deep optimizations.
 - Message bodies exist only inside the daemon ring and measured responses;
   reports, logs, and fixtures carry references, sizes, and hashes only. The
   canary scan enforces this on every run and in tests.
-- Send benchmarks never touch real recipients: dry-run only, on a fake channel.
+- Offline send benchmarks never touch real recipients: dry-run only, on a fake
+  channel. Online and e2e reject `send_message`; no live send/e2e observation is
+  implemented.

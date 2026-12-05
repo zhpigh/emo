@@ -169,7 +169,9 @@ environment only.
 | `EMO_EMAIL_OAUTH_SCOPE` | Optional OAuth2 scope sent with the refresh grant. |
 
 `<PREFIX>` is the uppercase account id with non-alphanumeric characters replaced
-by underscores. The current account schema has no custom-port variable: the
+by underscores. Account ids that sanitize to the same prefix are rejected before
+any account environment is read, so two mailboxes can never silently share one
+credential or identity. The current account schema has no custom-port variable: the
 production transport uses the validated implicit-TLS ports above. OAuth settings
 are global daemon-only environment configuration because the production
 connectors are shared by all internal accounts; use accounts whose authentication

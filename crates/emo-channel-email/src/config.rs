@@ -182,6 +182,22 @@ impl EmailConfig {
         else {
             return Ok(None);
         };
+        let tokens: Vec<_> = spec
+            .split(',')
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .collect();
+        let mut prefixes = BTreeSet::new();
+        let mut accounts = Vec::with_capacity(tokens.len());
+        for token in tokens {
+            let sanitized = sanitize_env_id(token);
+            if !prefixes.insert(sanitized.clone()) {
+                return Err(EmoError::InvalidInput(
+                    "email account ids produce colliding environment prefixes".into(),
+                ));
+            }
+            accounts.push((token, format!("EMO_EMAIL_ACCOUNT_{sanitized}")));
+        }
         let mut config = Self {
             allow_attachments: env_flag(ENV_ALLOW_ATTACHMENTS)?,
             allow_bcc: env_flag(ENV_ALLOW_BCC)?,
@@ -195,8 +211,7 @@ impl EmailConfig {
             )?,
             ..Self::default()
         };
-        for token in spec.split(',').map(str::trim).filter(|id| !id.is_empty()) {
-            let prefix = format!("EMO_EMAIL_ACCOUNT_{}", sanitize_env_id(token));
+        for (token, prefix) in accounts {
             let names = AccountEnvNames {
                 imap_host: format!("{prefix}_IMAP_HOST"),
                 smtp_host: format!("{prefix}_SMTP_HOST"),
