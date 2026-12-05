@@ -1678,7 +1678,7 @@ mod tests {
         );
         assert_eq!(std::fs::read_link(&link).unwrap(), real);
         let merged: Value = serde_json::from_slice(&std::fs::read(&real).unwrap()).unwrap();
-        assert_eq!(merged["keep"], true);
+        assert!(merged["keep"].as_bool().unwrap());
         assert_eq!(
             merged["mcpServers"]["emo"]["command"].as_str().unwrap(),
             mcp.to_string_lossy()
@@ -1825,7 +1825,7 @@ mod tests {
         let merged: Value =
             serde_json::from_slice(&std::fs::read(user.path().join(".claude.json")).unwrap())
                 .unwrap();
-        assert_eq!(merged["keep"], true);
+        assert!(merged["keep"].as_bool().unwrap());
         assert_eq!(
             merged["mcpServers"]["emo"]["command"].as_str().unwrap(),
             mcp.to_string_lossy().as_ref()

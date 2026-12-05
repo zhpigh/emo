@@ -238,7 +238,7 @@ mod tests {
             "path_entries": []
         }))
         .unwrap();
-        assert_eq!(value["detected"], true);
+        assert!(value["detected"].as_bool().unwrap());
         let writes = value["writes"].as_array().unwrap();
         assert_eq!(writes.len(), 2);
         let config = BASE64
@@ -284,7 +284,7 @@ mod tests {
             "path_entries": []
         }))
         .unwrap();
-        assert_eq!(value["detected"], false);
+        assert!(!value["detected"].as_bool().unwrap());
         assert_eq!(value["writes"].as_array().unwrap().len(), 0);
     }
 }
