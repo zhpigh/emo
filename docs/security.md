@@ -65,14 +65,15 @@ profile is not `ready` unless its named signing-secret environment variable is
 present and non-empty; the value is never returned in diagnostics. The full
 contract is in [emo-webhook](subsystems/emo-webhook.md#gateway-contract).
 
-## Optimistic send policy and send-file root
+## Send authorization and send-file root
 
-Text send is allowed by default so the CLI works immediately, but a Harness can
-be steered by a malicious message body. The owner can narrow sending without
-recompiling:
+Text send is denied by default. The daemon owner must explicitly set
+`EMO_ALLOW_SEND=1` (or `true`) to authorize sending; set it to `0` (or `false`)
+to deny sending. A Harness can still be steered by a malicious message body, so
+use narrow channel and destination allowlists when enabling sends:
 
-- `EMO_ALLOW_SEND=0` is the global kill switch (`1`, `true`, `false`, and `0` are accepted).
-- `EMO_ALLOWED_CHANNELS=feishu,dingtalk,qq,discord,wecom,slack,telegram,googlechat` is a comma-separated channel
+- `EMO_ALLOW_SEND` is the global send authorization (`1`/`true` enables; `0`/`false` disables).
+- `EMO_ALLOWED_CHANNELS=feishu,dingtalk,qq,discord,wecom,slack,telegram,googlechat,teams` is a comma-separated channel
   allowlist.
 - `EMO_ALLOWED_CONVERSATIONS` is a comma-separated destination allowlist. Feishu
   examples are `oc_one,oc_two`; DingTalk destinations use
@@ -87,7 +88,11 @@ recompiling:
   pins requests to official Google OAuth and Chat API endpoints.
   Telegram uses only the official Bot API; its token-bearing request URLs are
   never logged, redirects are disabled, and no personal-account history or
-  webhook is used.
+  webhook is used. Microsoft Teams destinations use the full
+  `<official-service-url>|conversation:<conversation-id>` reference. Teams
+  accepts only the documented public Connector host on HTTPS port 443, disables
+  redirects, and does not read or download attachments. Its ACS/SignalR URLs,
+  bearer tokens, and raw frames are never logged or persisted.
 
 These are read by `emo-daemon run` at startup; empty allowlists mean no
 restriction. Deny-by-default deployment should set explicit allowlists before

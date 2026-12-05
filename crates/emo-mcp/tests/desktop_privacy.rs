@@ -122,9 +122,19 @@ async fn mcp_desktop_read_returns_opaque_ids_without_persisting_the_body() {
             observation: observation.clone(),
         }) as Arc<dyn DesktopUi>,
     );
-    let handle = start(paths.clone(), ServerConfig::default(), vec![channel])
-        .await
-        .unwrap();
+    let handle = start(
+        paths.clone(),
+        ServerConfig {
+            policy: emo_core::Policy {
+                allow_send: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        vec![channel],
+    )
+    .await
+    .unwrap();
 
     let (client_reader, server_writer) = duplex(64 * 1024);
     let (server_reader, mut client_writer) = duplex(64 * 1024);

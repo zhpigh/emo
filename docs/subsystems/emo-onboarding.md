@@ -103,12 +103,12 @@ remediation ids are stable; schema changes require incrementing
   "status": "warn",
   "exit_code": 2,
   "summary": {
-    "implemented": 9,
-    "registry_total": 9,
+    "implemented": 10,
+    "registry_total": 10,
     "enabled": 0,
     "configured": 0,
     "invalid": 0,
-    "not_configured": 9
+    "not_configured": 10
   },
   "checks": [
     {

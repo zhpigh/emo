@@ -31,7 +31,7 @@ fails, every channel is shut down and the socket/token are removed before
 
 | Variable | Meaning |
 | --- | --- |
-| `EMO_ALLOW_SEND` | `1`/`true` (default) or `0`/`false` global send switch |
+| `EMO_ALLOW_SEND` | `1`/`true` to explicitly enable sending; `0`/`false` or unset (default) denies sending |
 | `EMO_ALLOWED_CHANNELS` | Optional comma-separated channel allowlist |
 | `EMO_ALLOWED_CONVERSATIONS` | Optional comma-separated destination allowlist |
 

@@ -108,7 +108,7 @@ fn offline_json_starts_no_daemon_writes_nothing_and_never_prints_secrets() {
     assert_eq!(json["schema_version"], 2);
     assert_eq!(json["mode"], "offline");
     assert_eq!(json["exit_code"], 0);
-    assert_eq!(json["channels"].as_array().unwrap().len(), 9);
+    assert_eq!(json["channels"].as_array().unwrap().len(), 10);
     assert_eq!(
         json["channels"][0]["credential_refs"][0]["value_inspected"],
         false
@@ -223,6 +223,42 @@ fn offline_json_distinguishes_partial_config_and_missing_store() {
 }
 
 #[test]
+fn teams_offline_doctor_checks_config_without_reading_the_secret() {
+    let home = private_tempdir();
+    emo_store::FactStore::open(home.path().join("facts.db")).unwrap();
+    let secret = "synthetic-teams-secret";
+    let configured = [
+        ("EMO_TEAMS_TENANT_ID", Path::new("botframework.com")),
+        (
+            "EMO_TEAMS_CLIENT_ID",
+            Path::new("22222222-2222-2222-2222-222222222222"),
+        ),
+        ("EMO_TEAMS_CLIENT_SECRET", Path::new(secret)),
+        ("EMO_TEAMS_REGION", Path::new("emea")),
+    ];
+    let mut tenant_path = configured.to_vec();
+    tenant_path.push(("EMO_TEAMS_TENANT_IN_PATH", Path::new("1")));
+    for (env, state, code) in [
+        (&configured[..], "configured", 0),
+        (&configured[3..], "invalid", 1),
+        (&tenant_path[..], "invalid", 1),
+    ] {
+        let output = isolated_command(home.path(), env)
+            .args(["--channel", "teams"])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(code));
+        assert_secret_free(&output, &[secret]);
+        let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let channel = &json["channels"][0];
+        assert_eq!(channel["configured"], state);
+        assert_eq!(channel["authorized"], "not_checked");
+        assert_eq!(channel["credential_refs"][0]["value_inspected"], false);
+        assert_eq!(channel["capabilities"]["send_file"], false);
+    }
+}
+
+#[test]
 fn wechat_opt_out_and_optional_only_settings_are_disabled() {
     let home = private_tempdir();
     emo_store::FactStore::open(home.path().join("facts.db")).unwrap();
@@ -303,7 +339,7 @@ fn selected_summary_and_partial_pairs_are_selection_scoped() {
         assert_eq!(output.status.code(), Some(1));
         let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(json["summary"]["implemented"], 1);
-        assert_eq!(json["summary"]["registry_total"], 9);
+        assert_eq!(json["summary"]["registry_total"], 10);
         assert_eq!(json["summary"]["invalid"], 1);
         assert_eq!(
             json["channels"][0]["reasons"][0]["code"],

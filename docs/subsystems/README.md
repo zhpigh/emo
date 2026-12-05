@@ -15,6 +15,7 @@ and the [no-persistence decision](../adr/0002-no-message-storage.md).
 | [emo-channel-wechat-desktop](emo-channel-wechat-desktop.md) | Opt-in WeChat channel `wechat` / `微信` desktop AX connector |
 | [emo-channel-wecom](emo-channel-wecom.md) | Official WeCom Intelligent Bot channel `wecom` / `企业微信` |
 | [emo-channel-slack](emo-channel-slack.md) | Official Slack Socket Mode channel and Web API text sender |
+| [emo-channel-teams](emo-channel-teams.md) | Microsoft Teams ACS Socket Mode preview and Connector REST text sends |
 | [emo-channel-telegram](emo-channel-telegram.md) | Official Telegram Bot API outbound long polling and text sends |
 | [emo-channel-xiaohongshu](emo-channel-xiaohongshu.md) | Official Xiaohongshu mini-program customer-service GET challenge only; POST/send/media fail closed |
 | [emo-channel-googlechat](emo-channel-googlechat.md) | Official Google Chat API polling and text sends |
@@ -41,6 +42,8 @@ Cross-cutting material:
 - [WeChat owner checklist](emo-channel-wechat-desktop.md#owner-setup)
 - [WeCom owner checklist](emo-channel-wecom.md#owner-supplied-requirements)
 - [Slack owner checklist](emo-channel-slack.md#owner-supplied-requirements)
+- [Microsoft Teams owner checklist](emo-channel-teams.md#owner-supplied-requirements)
+- [Microsoft Teams Socket Mode ADR](../adr/0012-microsoft-teams-acs-socket-mode.md)
 - [Telegram owner checklist](emo-channel-telegram.md#owner-supplied-requirements)
 - [Xiaohongshu owner checklist](emo-channel-xiaohongshu.md#official-facts-and-missing-facts)
 - [Google Chat owner checklist](emo-channel-googlechat.md#owner-supplied-requirements)

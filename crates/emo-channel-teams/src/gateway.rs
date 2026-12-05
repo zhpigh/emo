@@ -1,0 +1,668 @@
+use std::collections::VecDeque;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use emo_core::{EmoError, EmoResult, InboundMessage};
+use futures_util::{SinkExt, StreamExt};
+use serde::Deserialize;
+use tokio::net::TcpStream;
+use tokio::sync::{mpsc, watch};
+use tokio::time::{Instant, sleep_until, timeout};
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async_with_config};
+
+use crate::auth::{AccessToken, EntraTokenClient, HTTP_TIMEOUT, bounded_response};
+use crate::channel::parse_activity;
+use crate::config::TeamsConfig;
+use crate::endpoint::SignalREndpoint;
+use crate::protocol::{
+    ActivityFrame, HubFrame, MAX_SIGNALR_FRAME_BYTES, RECORD_SEPARATOR, encode_client_result,
+    encode_ping, handshake, parse_frames,
+};
+
+pub(crate) const EVENT_QUEUE_CAPACITY: usize = 32;
+const OPEN_TIMEOUT: Duration = Duration::from_secs(85);
+const READY_TIMEOUT: Duration = Duration::from_secs(30);
+const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
+const PING_INTERVAL: Duration = Duration::from_secs(15);
+const SERVER_TIMEOUT: Duration = Duration::from_secs(30);
+const DRAIN_TIME: Duration = Duration::from_secs(5);
+const MAX_BACKOFF: Duration = Duration::from_secs(15);
+
+type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConnectError {
+    Unauthorized,
+    Forbidden,
+    RateLimited(Option<Duration>),
+    Protocol,
+    Transport,
+}
+
+impl ConnectError {
+    pub(crate) fn check_response(
+        response: &reqwest::Response,
+        invalid_client_is_fatal: bool,
+    ) -> Result<(), Self> {
+        match response.status().as_u16() {
+            200..=299 => Ok(()),
+            400 if invalid_client_is_fatal => Err(Self::Unauthorized),
+            401 => Err(Self::Unauthorized),
+            403 => Err(Self::Forbidden),
+            429 => Err(Self::RateLimited(retry_after(response.headers()))),
+            _ => Err(Self::Transport),
+        }
+    }
+
+    fn is_fatal(self) -> bool {
+        matches!(self, Self::Unauthorized | Self::Forbidden)
+    }
+}
+
+impl std::fmt::Display for ConnectError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Unauthorized => "Teams rejected the bot credentials",
+            Self::Forbidden => "Teams denied the operation (403)",
+            Self::RateLimited(_) => "Teams rate limited the request (429)",
+            Self::Protocol => "Teams returned an invalid or unsupported response",
+            Self::Transport => "Teams connection or request failed",
+        })
+    }
+}
+
+impl From<ConnectError> for EmoError {
+    fn from(value: ConnectError) -> Self {
+        Self::Channel(value.to_string())
+    }
+}
+
+fn retry_after(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
+    headers
+        .get(reqwest::header::RETRY_AFTER)?
+        .to_str()
+        .ok()?
+        .parse::<u64>()
+        .ok()
+        .map(|seconds| Duration::from_secs(seconds.clamp(1, 86_400)))
+}
+
+#[async_trait]
+pub trait TeamsSocketSession: Send {
+    async fn next_activity(&mut self) -> EmoResult<Option<ActivityFrame>>;
+    async fn acknowledge(&mut self, activity: &ActivityFrame, status: u16) -> EmoResult<()>;
+    fn refresh(&self) -> Option<(Instant, String)> {
+        None
+    }
+    fn terminal_close(&self) -> bool {
+        false
+    }
+    async fn close(&mut self) {}
+}
+
+#[async_trait]
+pub trait TeamsConnector: Send + Sync {
+    /// Returns only after the authenticated SocketReady signal.
+    async fn connect(
+        &self,
+        replaces: Option<&str>,
+    ) -> Result<Box<dyn TeamsSocketSession>, ConnectError>;
+}
+
+pub(crate) struct AcsConnector {
+    config: TeamsConfig,
+    tokens: Arc<EntraTokenClient>,
+    client: reqwest::Client,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AcsResponse {
+    url: String,
+    access_token: String,
+    expires_in: u64,
+    protocol_version: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SignalRResponse {
+    connection_token: String,
+    negotiate_version: u64,
+    available_transports: Vec<SignalRTransport>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SignalRTransport {
+    transport: String,
+    transfer_formats: Vec<String>,
+}
+
+impl AcsConnector {
+    pub(crate) fn new(
+        config: TeamsConfig,
+        tokens: Arc<EntraTokenClient>,
+        client: reqwest::Client,
+    ) -> Self {
+        Self {
+            config,
+            tokens,
+            client,
+        }
+    }
+
+    async fn open(&self, replaces: Option<&str>) -> Result<AcsSession, ConnectError> {
+        let token = self.tokens.acquire().await?;
+        let mut request = self
+            .client
+            .post(
+                self.config
+                    .connect_endpoint()
+                    .map_err(|_| ConnectError::Protocol)?,
+            )
+            .bearer_auth(token.expose())
+            .header(reqwest::header::CONTENT_LENGTH, "0");
+        if let Some(id) = replaces {
+            request = request.header("x-ms-socket-replaces-connection-id", id);
+        }
+        let response = request.send().await.map_err(|_| ConnectError::Transport)?;
+        let negotiated_at = Instant::now();
+        ConnectError::check_response(&response, false)?;
+        let AcsResponse {
+            url,
+            access_token,
+            expires_in,
+            protocol_version,
+        } = serde_json::from_slice(&bounded_response(response).await?)
+            .map_err(|_| ConnectError::Protocol)?;
+        let access_token = AccessToken::new(access_token).ok_or(ConnectError::Protocol)?;
+        if protocol_version != 1 || !(10..=86_400).contains(&expires_in) {
+            return Err(ConnectError::Protocol);
+        }
+        let endpoint = SignalREndpoint::parse(&url).map_err(|_| ConnectError::Protocol)?;
+        let mut negotiate_url = endpoint.url().clone();
+        negotiate_url.set_path("/client/negotiate");
+        negotiate_url
+            .query_pairs_mut()
+            .append_pair("negotiateVersion", "1");
+        let response = self
+            .client
+            .post(negotiate_url)
+            .bearer_auth(access_token.expose())
+            .header(reqwest::header::CONTENT_LENGTH, "0")
+            .send()
+            .await
+            .map_err(|_| ConnectError::Transport)?;
+        // A failed one-socket token is retried with a fresh ACS negotiation, not
+        // interpreted as an owner credential failure.
+        if !response.status().is_success() {
+            return Err(ConnectError::Transport);
+        }
+        let hub: SignalRResponse = serde_json::from_slice(&bounded_response(response).await?)
+            .map_err(|_| ConnectError::Protocol)?;
+        if hub.negotiate_version != 1
+            || !valid_connection_id(&hub.connection_token)
+            || !hub.available_transports.iter().any(|t| {
+                t.transport == "WebSockets" && t.transfer_formats.iter().any(|f| f == "Text")
+            })
+        {
+            return Err(ConnectError::Protocol);
+        }
+        let mut url = endpoint.url().clone();
+        url.set_scheme("wss").map_err(|_| ConnectError::Protocol)?;
+        url.query_pairs_mut()
+            .append_pair("id", &hub.connection_token);
+        let mut request = url
+            .as_str()
+            .into_client_request()
+            .map_err(|_| ConnectError::Protocol)?;
+        let mut authorization = format!("Bearer {}", access_token.expose())
+            .parse::<reqwest::header::HeaderValue>()
+            .map_err(|_| ConnectError::Protocol)?;
+        authorization.set_sensitive(true);
+        request
+            .headers_mut()
+            .insert(reqwest::header::AUTHORIZATION, authorization);
+        let config = WebSocketConfig::default()
+            .max_message_size(Some(MAX_SIGNALR_FRAME_BYTES))
+            .max_frame_size(Some(MAX_SIGNALR_FRAME_BYTES));
+        let (socket, _) = timeout(
+            HTTP_TIMEOUT,
+            connect_async_with_config(request, Some(config), false),
+        )
+        .await
+        .map_err(|_| ConnectError::Transport)?
+        .map_err(|_| ConnectError::Transport)?;
+        let mut session = AcsSession {
+            socket,
+            buffer: String::new(),
+            pending: VecDeque::new(),
+            last_read: Instant::now(),
+            next_ping: Instant::now() + PING_INTERVAL,
+            bot_key: self.config.client_id().to_owned(),
+            connection_id: String::new(),
+            refresh_at: negotiated_at + Duration::from_secs(expires_in - 60.min(expires_in / 2)),
+            terminal_close: false,
+        };
+        timeout(HTTP_TIMEOUT, session.handshake())
+            .await
+            .map_err(|_| ConnectError::Transport)??;
+        timeout(READY_TIMEOUT, session.wait_ready())
+            .await
+            .map_err(|_| ConnectError::Transport)??;
+        Ok(session)
+    }
+}
+
+#[async_trait]
+impl TeamsConnector for AcsConnector {
+    async fn connect(
+        &self,
+        replaces: Option<&str>,
+    ) -> Result<Box<dyn TeamsSocketSession>, ConnectError> {
+        Ok(Box::new(self.open(replaces).await?))
+    }
+}
+
+fn valid_connection_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 512
+        && id.bytes().all(|b| {
+            b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'=' | b'+' | b'/')
+        })
+}
+
+fn ready_id<'a>(frame: &'a serde_json::Value, bot_key: &str) -> Option<&'a str> {
+    if frame.get("protocolVersion")?.as_u64()? != 1
+        || !frame.get("botKey")?.as_str()?.eq_ignore_ascii_case(bot_key)
+    {
+        return None;
+    }
+    frame
+        .get("connectionId")?
+        .as_str()
+        .filter(|id| valid_connection_id(id))
+}
+
+struct AcsSession {
+    socket: Socket,
+    buffer: String,
+    pending: VecDeque<HubFrame>,
+    last_read: Instant,
+    next_ping: Instant,
+    bot_key: String,
+    connection_id: String,
+    refresh_at: Instant,
+    terminal_close: bool,
+}
+
+impl AcsSession {
+    async fn handshake(&mut self) -> Result<(), ConnectError> {
+        self.write(Message::Text(handshake().into()))
+            .await
+            .map_err(|_| ConnectError::Transport)?;
+        loop {
+            let message = self
+                .socket
+                .next()
+                .await
+                .ok_or(ConnectError::Transport)?
+                .map_err(|_| ConnectError::Transport)?;
+            match message {
+                Message::Text(text) => {
+                    if self.buffer.len() + text.len() > MAX_SIGNALR_FRAME_BYTES {
+                        return Err(ConnectError::Protocol);
+                    }
+                    self.buffer.push_str(&text);
+                    if let Some(index) = self.buffer.find(RECORD_SEPARATOR) {
+                        let reply: serde_json::Value = serde_json::from_str(&self.buffer[..index])
+                            .map_err(|_| ConnectError::Protocol)?;
+                        if !reply.as_object().is_some_and(serde_json::Map::is_empty) {
+                            return Err(ConnectError::Protocol);
+                        }
+                        self.buffer.drain(..=index);
+                        self.pending.extend(
+                            parse_frames(&mut self.buffer, "")
+                                .map_err(|_| ConnectError::Protocol)?,
+                        );
+                        self.last_read = Instant::now();
+                        return Ok(());
+                    }
+                }
+                Message::Close(_) => return Err(ConnectError::Transport),
+                _ => {}
+            }
+        }
+    }
+
+    async fn wait_ready(&mut self) -> Result<(), ConnectError> {
+        loop {
+            match self
+                .read_frame()
+                .await
+                .map_err(|_| ConnectError::Transport)?
+            {
+                HubFrame::Invocation {
+                    target, arguments, ..
+                } if target == "SocketReady" => {
+                    self.connection_id = arguments
+                        .first()
+                        .and_then(|frame| ready_id(frame, &self.bot_key))
+                        .ok_or(ConnectError::Protocol)?
+                        .to_owned();
+                    return Ok(());
+                }
+                HubFrame::Close => return Err(ConnectError::Transport),
+                _ => {}
+            }
+        }
+    }
+
+    async fn write(&mut self, message: Message) -> EmoResult<()> {
+        timeout(WRITE_TIMEOUT, self.socket.send(message))
+            .await
+            .map_err(|_| EmoError::from(ConnectError::Transport))?
+            .map_err(|_| ConnectError::Transport.into())
+    }
+
+    async fn read_frame(&mut self) -> EmoResult<HubFrame> {
+        loop {
+            if let Some(frame) = self.pending.pop_front() {
+                return Ok(frame);
+            }
+            let message = tokio::select! {
+                biased;
+                _ = sleep_until(self.last_read + SERVER_TIMEOUT) => return Err(ConnectError::Transport.into()),
+                _ = sleep_until(self.next_ping) => {
+                    self.write(Message::Text(encode_ping().into())).await?;
+                    self.next_ping = Instant::now() + PING_INTERVAL;
+                    continue;
+                }
+                item = self.socket.next() => item.ok_or(ConnectError::Transport)?.map_err(|_| ConnectError::Transport)?,
+            };
+            match message {
+                Message::Text(text) => {
+                    self.last_read = Instant::now();
+                    self.pending.extend(parse_frames(&mut self.buffer, &text)?);
+                }
+                Message::Close(_) => return Ok(HubFrame::Close),
+                _ => {} // Tungstenite queues WebSocket pongs automatically.
+            }
+        }
+    }
+}
+
+#[async_trait]
+impl TeamsSocketSession for AcsSession {
+    async fn next_activity(&mut self) -> EmoResult<Option<ActivityFrame>> {
+        loop {
+            match self.read_frame().await? {
+                HubFrame::Invocation {
+                    invocation_id,
+                    target,
+                    arguments,
+                } if target == "Activity" => {
+                    let activity = arguments.into_iter().next().ok_or(ConnectError::Protocol)?;
+                    let frame = ActivityFrame::new(activity, invocation_id);
+                    frame.validate(&self.bot_key)?;
+                    return Ok(Some(frame));
+                }
+                HubFrame::Invocation {
+                    target, arguments, ..
+                } if target == "SocketClosing" => {
+                    self.terminal_close = arguments.first().is_some_and(terminal_notice);
+                    return Ok(None);
+                }
+                HubFrame::Close => return Ok(None),
+                _ => {}
+            }
+        }
+    }
+
+    async fn acknowledge(&mut self, activity: &ActivityFrame, status: u16) -> EmoResult<()> {
+        let id = activity.invocation_id().ok_or(ConnectError::Protocol)?;
+        let text = encode_client_result(id, activity.reply_frame(status, None)?)?;
+        self.write(Message::Text(text.into())).await
+    }
+
+    fn refresh(&self) -> Option<(Instant, String)> {
+        Some((self.refresh_at, self.connection_id.clone()))
+    }
+    fn terminal_close(&self) -> bool {
+        self.terminal_close
+    }
+    async fn close(&mut self) {
+        let _ = timeout(WRITE_TIMEOUT, self.socket.close(None)).await;
+    }
+}
+
+fn terminal_notice(notice: &serde_json::Value) -> bool {
+    match notice.get("code").and_then(serde_json::Value::as_str) {
+        Some("SocketModeDisabled") => true,
+        Some("TokenReused" | "NoIdentity" | "Replaced") => false,
+        _ => notice.get("reconnect").and_then(serde_json::Value::as_bool) == Some(false),
+    }
+}
+
+async fn deliver(
+    session: &mut dyn TeamsSocketSession,
+    activity: ActivityFrame,
+    sender: &mpsc::Sender<InboundMessage>,
+) -> EmoResult<()> {
+    let status = if activity.is_invoke() {
+        501 // The text-only connector does not handle interactive actions.
+    } else if activity.has_text_message() {
+        if parse_activity(&activity).is_some_and(|message| sender.try_send(message).is_ok()) {
+            200
+        } else {
+            500 // Invalid references and backpressure are not delivery success.
+        }
+    } else {
+        200 // Deliberately ignored unsupported activity; no side effects.
+    };
+    session.acknowledge(&activity, status).await
+}
+
+pub(crate) async fn run_gateway(
+    connector: Arc<dyn TeamsConnector>,
+    sender: mpsc::Sender<InboundMessage>,
+    connected: Arc<AtomicBool>,
+    mut stop: watch::Receiver<bool>,
+) {
+    let mut backoff = Duration::from_secs(1);
+    let mut current: Option<Box<dyn TeamsSocketSession>> = None;
+    let mut retired: Option<(Box<dyn TeamsSocketSession>, Instant)> = None;
+    let mut retry_at = Instant::now();
+    loop {
+        let refresh = current.as_ref().and_then(|socket| socket.refresh());
+        let replaces = refresh.as_ref().map(|(_, id)| id.as_str());
+        let open_at = if retired.is_some() {
+            None // Do not start a third socket during the bounded drain.
+        } else if current.is_some() {
+            refresh.as_ref().map(|(when, _)| retry_at.max(*when))
+        } else {
+            Some(retry_at)
+        };
+        let reopen = async {
+            sleep_until(open_at.expect("enabled only when opening is planned")).await;
+            timeout(OPEN_TIMEOUT, connector.connect(replaces))
+                .await
+                .unwrap_or(Err(ConnectError::Transport))
+        };
+        tokio::pin!(reopen);
+        loop {
+            tokio::select! {
+                biased;
+                _ = stop.wait_for(|stop| *stop) => {
+                    connected.store(false, Ordering::SeqCst);
+                    if let Some(mut socket) = current { socket.close().await; }
+                    if let Some((mut socket, _)) = retired { TeamsSocketSession::close(&mut *socket).await; }
+                    return;
+                }
+                result = &mut reopen, if open_at.is_some() => {
+                    match result {
+                        Ok(socket) => {
+                            if let Some(old) = current.replace(socket) {
+                                retired = Some((old, Instant::now() + DRAIN_TIME));
+                            }
+                            connected.store(true, Ordering::SeqCst);
+                            backoff = Duration::from_secs(1);
+                            retry_at = Instant::now();
+                        }
+                        Err(error) if error.is_fatal() => {
+                            connected.store(false, Ordering::SeqCst);
+                            tracing::warn!(channel = "teams", %error, "Teams connection stopped; check registration and restart");
+                            return;
+                        }
+                        Err(error) => {
+                            retry_at = Instant::now() + retry_delay(error, backoff);
+                            backoff = (backoff * 2).min(MAX_BACKOFF);
+                        }
+                    }
+                    break;
+                }
+                outcome = drain_next(&mut retired), if retired.is_some() => {
+                    if let Some(activity) = outcome {
+                        let (socket, _) = retired.as_mut().expect("enabled only with a retired socket");
+                        if deliver(&mut **socket, activity, &sender).await.is_ok() { continue; }
+                    }
+                    // Dropping the retired socket never blocks the active one.
+                    retired = None;
+                    break;
+                }
+                outcome = next(&mut current), if current.is_some() => {
+                    let socket = current.as_mut().expect("enabled only with a current socket");
+                    if let Ok(Some(activity)) = outcome
+                        && deliver(&mut **socket, activity, &sender).await.is_ok()
+                    {
+                        continue;
+                    }
+                    connected.store(false, Ordering::SeqCst);
+                    if socket.terminal_close() { return; }
+                    current = None;
+                    retry_at = retry_at.max(Instant::now() + retry_delay(ConnectError::Transport, backoff));
+                    backoff = (backoff * 2).min(MAX_BACKOFF);
+                    break;
+                }
+            }
+        }
+    }
+}
+
+async fn next(
+    socket: &mut Option<Box<dyn TeamsSocketSession>>,
+) -> EmoResult<Option<ActivityFrame>> {
+    socket
+        .as_mut()
+        .expect("enabled only with a socket")
+        .next_activity()
+        .await
+}
+
+async fn drain_next(
+    retired: &mut Option<(Box<dyn TeamsSocketSession>, Instant)>,
+) -> Option<ActivityFrame> {
+    let (socket, deadline) = retired
+        .as_mut()
+        .expect("enabled only with a retired socket");
+    tokio::select! {
+        biased;
+        _ = sleep_until(*deadline) => None,
+        activity = socket.next_activity() => activity.ok()?,
+    }
+}
+
+fn retry_delay(error: ConnectError, backoff: Duration) -> Duration {
+    if let ConnectError::RateLimited(Some(delay)) = error {
+        return delay;
+    }
+    backoff.mul_f64(rand::random_range(0.8..=1.2))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    struct VerifyingAck {
+        receiver: mpsc::Receiver<InboundMessage>,
+        expected: u16,
+    }
+
+    #[async_trait]
+    impl TeamsSocketSession for VerifyingAck {
+        async fn next_activity(&mut self) -> EmoResult<Option<ActivityFrame>> {
+            std::future::pending().await
+        }
+        async fn acknowledge(&mut self, _: &ActivityFrame, status: u16) -> EmoResult<()> {
+            assert_eq!(status, self.expected);
+            let queued = self.receiver.try_recv().unwrap();
+            if status == 200 {
+                assert_eq!(queued.envelope.message_id, "message-id");
+            }
+            assert!(self.receiver.try_recv().is_err());
+            Ok(())
+        }
+    }
+
+    fn message() -> ActivityFrame {
+        ActivityFrame::new(
+            json!({"type":"activity","payload":{
+                "type":"message", "from":{"id":"29:sender"}, "id":"message-id", "text":"fixture",
+                "serviceUrl":"https://smba.trafficmanager.net/amer/", "conversation":{"id":"19:test@thread.tacv2"}
+            }}),
+            None,
+        )
+    }
+
+    #[tokio::test]
+    async fn delivery_result_follows_queue_acceptance_and_full_queue_is_not_success() {
+        for expected in [200, 500] {
+            let (sender, receiver) = mpsc::channel(1);
+            if expected == 500 {
+                sender
+                    .try_send(parse_activity(&message()).unwrap())
+                    .unwrap();
+            }
+            deliver(&mut VerifyingAck { receiver, expected }, message(), &sender)
+                .await
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn ready_validates_bot_protocol_and_connection_id() {
+        let frame = json!({"protocolVersion":1,"botKey":"AbC","connectionId":"xyz-12"});
+        assert_eq!(ready_id(&frame, "abc"), Some("xyz-12"));
+        assert_eq!(ready_id(&frame, "other"), None);
+        assert_eq!(
+            ready_id(
+                &json!({"protocolVersion":2,"botKey":"abc","connectionId":"xyz"}),
+                "abc"
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn retry_after_and_fatal_statuses_are_structured() {
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert("retry-after", "42".parse().unwrap());
+        let delay = retry_after(&headers);
+        assert_eq!(
+            retry_delay(ConnectError::RateLimited(delay), Duration::from_secs(1)),
+            Duration::from_secs(42)
+        );
+        headers.insert("retry-after", "soon".parse().unwrap());
+        assert_eq!(retry_after(&headers), None);
+        assert!(ConnectError::Unauthorized.is_fatal());
+        assert!(ConnectError::Forbidden.is_fatal());
+        assert!(!ConnectError::Transport.is_fatal());
+    }
+}

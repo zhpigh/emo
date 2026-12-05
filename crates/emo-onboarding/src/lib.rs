@@ -52,6 +52,9 @@ pub enum FieldValidation {
     Boolean,
     GoogleChatSpaces,
     GoogleChatPollMillis,
+    EntraGuid,
+    TeamsTenant,
+    TeamsRegion,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -363,6 +366,39 @@ const SLACK_FIELDS: &[ConfigField] = &[
     },
 ];
 
+const TEAMS_FIELDS: &[ConfigField] = &[
+    ConfigField {
+        name: "EMO_TEAMS_TENANT_ID",
+        required: true,
+        secret: false,
+        validation: Some(FieldValidation::TeamsTenant),
+    },
+    ConfigField {
+        name: "EMO_TEAMS_CLIENT_ID",
+        required: true,
+        secret: false,
+        validation: Some(FieldValidation::EntraGuid),
+    },
+    ConfigField {
+        name: "EMO_TEAMS_CLIENT_SECRET",
+        required: true,
+        secret: true,
+        validation: None,
+    },
+    ConfigField {
+        name: "EMO_TEAMS_REGION",
+        required: false,
+        secret: false,
+        validation: Some(FieldValidation::TeamsRegion),
+    },
+    ConfigField {
+        name: "EMO_TEAMS_TENANT_IN_PATH",
+        required: false,
+        secret: false,
+        validation: Some(FieldValidation::Boolean),
+    },
+];
+
 const FEISHU_ENDPOINTS: &[EndpointProfile] = &[EndpointProfile {
     id: "feishu",
     official_endpoint: FEISHU_ENDPOINT.default,
@@ -442,6 +478,33 @@ const SLACK_ENDPOINTS: &[EndpointProfile] = &[EndpointProfile {
     override_var: None,
     policy: None,
 }];
+
+const TEAMS_ENDPOINTS: &[EndpointProfile] = &[
+    EndpointProfile {
+        id: "teams-entra",
+        official_endpoint: "https://login.microsoftonline.com",
+        override_var: None,
+        policy: None,
+    },
+    EndpointProfile {
+        id: "teams-acs",
+        official_endpoint: "https://amer.botapi.skype.com",
+        override_var: None,
+        policy: None,
+    },
+    EndpointProfile {
+        id: "teams-signalr",
+        official_endpoint: "wss://<instance>.service.signalr.net",
+        override_var: None,
+        policy: None,
+    },
+    EndpointProfile {
+        id: "teams-rest",
+        official_endpoint: "https://smba.trafficmanager.net",
+        override_var: None,
+        policy: None,
+    },
+];
 
 /// Stable order is part of the CLI and JSON contract. Only channels present on
 /// the implementation branch belong here; the planned email adapter does not.
@@ -656,6 +719,29 @@ pub const CHANNELS: &[ChannelDescriptor] = &[
         docs_path: "docs/subsystems/emo-channel-slack.md",
         reasons: REASON_METADATA,
     },
+    ChannelDescriptor {
+        id: "teams",
+        display_name: "Microsoft Teams",
+        official_api: true,
+        capabilities: Capabilities {
+            receive: true,
+            send_text: true,
+            send_file: false,
+            download: false,
+        },
+        fields: TEAMS_FIELDS,
+        credential_pairs: &[("EMO_TEAMS_CLIENT_ID", "EMO_TEAMS_CLIENT_SECRET")],
+        endpoints: TEAMS_ENDPOINTS,
+        authorizations: &[
+            "Microsoft Entra app with client credentials and api.botframework.com/.default",
+            "Teams agent/bot registration with ACS Socket Mode enabled (public preview)",
+            "Tenant/team installation and bot permission to send messages",
+        ],
+        default_mode: "receive_only",
+        target_format: "<official-service-url>|conversation:<conversation-id>",
+        docs_path: "docs/subsystems/emo-channel-teams.md",
+        reasons: REASON_METADATA,
+    },
 ];
 
 pub fn channel(id: &str) -> Option<&'static ChannelDescriptor> {
@@ -846,6 +932,9 @@ fn validate_field(
         FieldValidation::GoogleChatPollMillis => value
             .parse::<u64>()
             .is_ok_and(|millis| (1_000..=60_000).contains(&millis)),
+        FieldValidation::EntraGuid => emo_core::config::is_entra_guid(value),
+        FieldValidation::TeamsTenant => emo_core::config::is_teams_tenant(value),
+        FieldValidation::TeamsRegion => emo_core::config::TEAMS_REGIONS.contains(&value),
     };
     if !valid {
         issues.push(DiagnosticReason::new(
@@ -882,7 +971,8 @@ fn diagnose_channel(
                 == Some(true)
     } else {
         descriptor.fields.iter().any(|field| {
-            environment.present(field.name) && (field.required || descriptor.id == "googlechat")
+            environment.present(field.name)
+                && (field.required || matches!(descriptor.id, "googlechat" | "teams"))
         })
     };
     let credential_refs = descriptor
@@ -928,6 +1018,25 @@ fn diagnose_channel(
         }
         for field in descriptor.fields {
             validate_field(environment, descriptor, field, &mut reasons);
+        }
+        if descriptor.id == "teams" {
+            let value = |field| {
+                environment
+                    .value(field)
+                    .and_then(|value| value.into_string().ok())
+            };
+            if value("EMO_TEAMS_TENANT_IN_PATH")
+                .as_deref()
+                .and_then(emo_core::config::parse_config_bool)
+                == Some(true)
+                && value("EMO_TEAMS_TENANT_ID")
+                    .is_some_and(|tenant| tenant.eq_ignore_ascii_case("botframework.com"))
+            {
+                reasons.push(DiagnosticReason::new(
+                    reason("invalid_value"),
+                    vec!["EMO_TEAMS_TENANT_IN_PATH", "EMO_TEAMS_TENANT_ID"],
+                ));
+            }
         }
     }
     let configured = if !enabled {
@@ -1279,7 +1388,8 @@ mod tests {
                 "wechat",
                 "telegram",
                 "googlechat",
-                "slack"
+                "slack",
+                "teams"
             ]
         );
         assert!(channel("email").is_none());
@@ -1502,8 +1612,8 @@ mod tests {
             ]
         );
         assert_eq!(value["schema_version"], 2);
-        assert_eq!(value["summary"]["implemented"], 9);
-        assert_eq!(value["summary"]["registry_total"], 9);
+        assert_eq!(value["summary"]["implemented"], 10);
+        assert_eq!(value["summary"]["registry_total"], 10);
         assert_eq!(value["mode"], "offline");
         assert_eq!(value["status"], "warn");
         assert_eq!(value["exit_code"], 2);
@@ -1790,7 +1900,7 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(ids, ["feishu", "slack", "email"]);
         assert_eq!(report.summary.implemented, 2);
-        assert_eq!(report.summary.registry_total, 9);
+        assert_eq!(report.summary.registry_total, 10);
         assert_eq!(
             report.summary.implemented,
             report
