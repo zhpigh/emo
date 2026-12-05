@@ -345,7 +345,7 @@ async fn run() -> anyhow::Result<ExitCode> {
                 _ => anyhow::bail!("unexpected connection status response"),
             };
             println!("{}", serde_json::to_string_pretty(&value)?);
-            Ok(())
+            Ok(ExitCode::SUCCESS)
         }
         Command::DesktopStatus { connector } => {
             let client = ensure_running(&paths).await?;
