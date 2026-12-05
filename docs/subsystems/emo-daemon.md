@@ -14,12 +14,14 @@ connections.
 5. Bind `run/emo.sock` with mode `0600`.
 6. Call each channel's `connect` hook to open its outbound connection, now that
    the lock proves this process owns the home.
-7. If Webhook ingress is configured, bind the hard-coded `127.0.0.1` listener and
-   start its bounded in-memory event pump. No public host is configurable.
+7. If Webhook ingress is configured, bind an OS-selected ephemeral port on
+   `127.0.0.1`, publish it in private `run/webhook-port`, and start its bounded
+   in-memory event pump. No public host or fixed port is configurable.
 8. Start one pump per configured channel and accept IPC connections.
 
 The lock guarantees a socket left by an earlier process is stale, so it is
-removed before binding. Shutdown removes the socket and token. If channel
+removed before binding. Shutdown removes the socket, token, and Webhook port
+file. If channel
 connection fails, every channel is shut down and the socket/token are removed
 before `start` returns the error.
 

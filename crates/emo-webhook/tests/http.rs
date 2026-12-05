@@ -31,7 +31,6 @@ fn ready_profile() -> ConnectionProfile {
 
 fn listener_config(queue_capacity: usize) -> WebhookListenerConfig {
     WebhookListenerConfig {
-        port: 0,
         gateway_token: SecretBytes::from_text(GATEWAY_TOKEN),
         queue_capacity,
         max_body_bytes: 64 * 1024,
@@ -229,6 +228,7 @@ async fn listener_is_loopback_only_and_ack_follows_enqueue() {
     let (mut server, address) = start_with_adapter(4).await;
     assert_eq!(address.ip().to_string(), "127.0.0.1");
     assert!(address.ip().is_loopback());
+    assert_ne!(address.port(), 0, "the OS must select an ephemeral port");
 
     let (status, _, body) = signed_request(address, "event-1").await;
     assert_eq!(status, 200);

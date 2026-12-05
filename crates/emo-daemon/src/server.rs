@@ -92,12 +92,14 @@ impl Drop for RuntimeFiles {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(self.paths.socket());
         let _ = std::fs::remove_file(self.paths.token());
+        let _ = std::fs::remove_file(self.paths.webhook_port());
     }
 }
 
 pub struct DaemonHandle {
     pub socket_path: std::path::PathBuf,
     pub token_path: std::path::PathBuf,
+    pub webhook_port_path: std::path::PathBuf,
     pub webhook_addr: Option<std::net::SocketAddr>,
     shutdown_tx: watch::Sender<bool>,
     join: Option<JoinHandle<io::Result<()>>>,
@@ -172,6 +174,9 @@ pub async fn start(
     if paths.token().exists() {
         std::fs::remove_file(paths.token())?;
     }
+    if paths.webhook_port().exists() {
+        std::fs::remove_file(paths.webhook_port())?;
+    }
 
     let store = FactStore::open(paths.database())
         .map_err(|_| EmoError::Channel("could not open task-fact store".into()))?;
@@ -220,7 +225,21 @@ pub async fn start(
     let mut webhook = match webhook_listener {
         Some(listener) => match WebhookServer::start(listener, webhook_registry).await {
             Ok(server) => {
-                tracing::info!(address = %server.local_addr(), "loopback webhook ingress ready");
+                let address = server.local_addr();
+                if let Err(error) =
+                    write_private_file(&paths.webhook_port(), address.port().to_string().as_bytes())
+                {
+                    let _ = server.shutdown().await;
+                    let channels: Vec<_> =
+                        shared.channels.read().unwrap().values().cloned().collect();
+                    for channel in channels {
+                        channel.shutdown().await;
+                    }
+                    return Err(EmoError::Channel(format!(
+                        "could not publish loopback webhook address: {error}"
+                    )));
+                }
+                tracing::info!(address = %address, "loopback webhook ingress ready");
                 Some(server)
             }
             Err(error) => {
@@ -302,6 +321,7 @@ pub async fn start(
     Ok(DaemonHandle {
         socket_path: paths.socket(),
         token_path: paths.token(),
+        webhook_port_path: paths.webhook_port(),
         webhook_addr,
         shutdown_tx,
         join: Some(join),
@@ -317,6 +337,10 @@ fn generate_token() -> io::Result<String> {
 }
 
 fn write_token(path: &std::path::Path, token: &str) -> io::Result<()> {
+    write_private_file(path, token.as_bytes())
+}
+
+fn write_private_file(path: &std::path::Path, bytes: &[u8]) -> io::Result<()> {
     use std::io::Write;
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
@@ -326,7 +350,7 @@ fn write_token(path: &std::path::Path, token: &str) -> io::Result<()> {
         options.mode(0o600);
     }
     let mut file = options.open(path)?;
-    file.write_all(token.as_bytes())?;
+    file.write_all(bytes)?;
     file.sync_all()?;
     set_file_private_permissions(path)
 }

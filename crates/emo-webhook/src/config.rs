@@ -5,7 +5,6 @@ use emo_core::{EmoError, EmoResult, SecretBytes};
 use crate::registry::WebhookRegistry;
 
 pub const ENV_GATEWAY_TOKEN: &str = "EMO_WEBHOOK_GATEWAY_TOKEN";
-pub const ENV_BIND_PORT: &str = "EMO_WEBHOOK_BIND_PORT";
 pub const ENV_QUEUE_CAPACITY: &str = "EMO_WEBHOOK_QUEUE_CAPACITY";
 pub const ENV_MAX_BODY_BYTES: &str = "EMO_WEBHOOK_MAX_BODY_BYTES";
 pub const ENV_DEDUP_CAPACITY: &str = "EMO_WEBHOOK_DEDUP_CAPACITY";
@@ -13,9 +12,9 @@ pub const ENV_DEDUP_TTL_SECONDS: &str = "EMO_WEBHOOK_DEDUP_TTL_SECONDS";
 
 #[derive(Debug, Clone)]
 pub struct WebhookListenerConfig {
-    /// The host is intentionally not configurable. The server always binds
-    /// `127.0.0.1`, never `0.0.0.0`.
-    pub port: u16,
+    /// Neither host nor port is configurable. The server always asks the OS for
+    /// an ephemeral port on `127.0.0.1`, never `0.0.0.0` or a predictable port.
+    /// The daemon publishes the selected port through its private run directory.
     pub gateway_token: SecretBytes,
     pub queue_capacity: usize,
     pub max_body_bytes: usize,
@@ -27,7 +26,6 @@ pub struct WebhookListenerConfig {
 impl Default for WebhookListenerConfig {
     fn default() -> Self {
         Self {
-            port: 18_787,
             gateway_token: SecretBytes::from_text(""),
             queue_capacity: 1_024,
             max_body_bytes: 1024 * 1024,
@@ -65,7 +63,6 @@ impl WebhookConfig {
             gateway_token: SecretBytes::from_text(token),
             ..WebhookListenerConfig::default()
         };
-        listener.port = env_number(ENV_BIND_PORT, listener.port, 1, u16::MAX as u64)?;
         listener.queue_capacity =
             env_number(ENV_QUEUE_CAPACITY, listener.queue_capacity, 1, 65_536)? as usize;
         listener.max_body_bytes = env_number(
