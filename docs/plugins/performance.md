@@ -16,7 +16,7 @@ commits have identical lockfiles.
 
 | Arm | Source | Channel loading |
 | --- | --- | --- |
-| Static baseline | Base commit `424c36ddbb27e87633ee2c661f297595de227173` in a separate clean worktree | Channel adapters linked into `emo-daemon` |
+| Static baseline | PR base `e9f58181abb287f9823ac441e5e13b157113867f` (`master`) in a separate clean worktree | Channel adapters linked into `emo-daemon` |
 | Process plugins | This branch | `emo-daemon` plus independently built `emo-plugin-*` executables |
 
 Do not reuse or delete another active worktree. Create a new temporary worktree
