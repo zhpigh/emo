@@ -3,6 +3,7 @@ use std::io;
 use clap::{Parser, Subcommand};
 use emo_core::Policy;
 use emo_daemon::{EmoPaths, IpcClient, ServerConfig, start};
+use emo_webhook::WebhookConfig;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -177,6 +178,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             let config = ServerConfig {
                 policy: policy_from_env()?,
+                webhook: WebhookConfig::from_env()?,
                 ..ServerConfig::default()
             };
             let handle = start(paths, config, channels)
@@ -186,9 +188,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "emo-daemon ready at {} (no message persistence)",
                 handle.socket_path.display()
             );
-            wait_for_shutdown_signal().await?;
-            eprintln!("emo-daemon stopping");
-            handle.shutdown().await?;
+            let mut handle = handle;
+            tokio::select! {
+                signal = wait_for_shutdown_signal() => {
+                    signal?;
+                    eprintln!("emo-daemon stopping");
+                    handle.shutdown().await?;
+                }
+                result = handle.wait_closed() => {
+                    return Err(io::Error::other(format!(
+                        "emo-daemon stopped unexpectedly: {}",
+                        result.err().map_or_else(|| "listener closed".to_owned(), |error| error.to_string())
+                    )).into());
+                }
+            }
         }
         Command::Stop { home } => {
             let paths = home.map_or_else(EmoPaths::discover, EmoPaths::from_home);
