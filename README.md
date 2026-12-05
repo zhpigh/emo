@@ -2,8 +2,15 @@
 
 emo 是一个开源的本机 Harness 消息桥：一次安装，让 Claude Code、Codex、其他 Harness 和终端都能通过同一套本地服务收发渠道消息。
 
-当前阶段实现 **飞书、钉钉与 QQ 机器人纵向切片** 与基础架构；微信和 QQ
-个人号非官方协议不在范围内。QQ 仅使用官方 QQ 机器人网关与 OpenAPI。
+当前阶段实现 **飞书、钉钉、QQ 机器人与企业微信智能机器人纵向切片** 与基础架构；
+QQ 仅使用官方 QQ 机器人网关与 OpenAPI。企业微信是独立渠道 `wecom`（显示名“企业微信”），
+仅使用官方智能机器人长连接，渠道 id、配置、凭据、状态与发送目标均不与个人微信共用。
+
+**个人微信桌面连接器** 是另一条独立规划中的渠道，计划 id 为 `wechat`、显示名“个人微信”，
+尚未实现：它计划通过 macOS 辅助功能（Accessibility）在用户明确授权下操作隔离主机中本人
+已登录的桌面微信客户端。emo 不实现微信个人号非官方协议、注入、Hook、缓存提取、遥测或
+锁定/登录绕过。个人微信自动化存在违反平台条款和账号被封的风险，并要求在已解锁的隔离
+运行环境中使用；emo 不声称其在锁屏状态下可用。QQ 个人号非官方协议不在范围内。
 
 ## 承诺边界
 
@@ -30,7 +37,7 @@ Claude Code / Codex / other Harness
                     |        |
              memory ring   SQLite task facts only
                     |
-   Feishu / DingTalk / QQ WebSocket + HTTPS (outbound only)
+   Feishu / DingTalk / QQ / WeCom WebSocket + HTTPS (outbound only)
 ```
 
 只有一个 daemon 拥有渠道连接。没有公网 IP、域名、证书或中继要求，也不使用 webhook。
@@ -44,7 +51,7 @@ cargo build --workspace
 just check
 ```
 
-`just check` 是唯一完成门槛：格式检查、clippy `-D warnings`、全部测试、存储架构测试、文档索引与链接检查。所有测试都不需要真实飞书、钉钉或 QQ 凭据或网络。
+`just check` 是唯一完成门槛：格式检查、clippy `-D warnings`、全部测试、存储架构测试、文档索引与链接检查。所有测试都不需要真实飞书、钉钉、QQ 或企业微信凭据或网络。
 
 ## 安装到本机
 
@@ -127,8 +134,30 @@ emo-daemon run
 [QQ 子系统文档](docs/subsystems/emo-channel-qq.md#owner-supplied-requirements)。
 仓库内尚未使用真实 QQ 租户凭据做端到端验证。
 
-没有飞书、钉钉或 QQ 凭据也可以运行 `emo doctor` 和所有测试；此时 daemon 显示
-`channels: none configured`。
+## 企业微信配置
+
+企业微信接收使用官方**智能机器人长连接**，发送也走同一条出站 WebSocket，不使用
+webhook、公网地址、回调 URL 或微信个人号非官方协议。这是企业微信机器人，不是个人微信
+桌面连接器（后者是另一条规划中的渠道）：
+
+```sh
+export EMO_WECOM_BOT_ID='...'
+export EMO_WECOM_BOT_SECRET='...'
+# 可选；默认 wss://openws.work.weixin.qq.com；仅允许官方 WSS 主机
+# export EMO_WECOM_WS_URL='wss://openws.work.weixin.qq.com'
+emo-daemon run
+```
+
+管理员需要在企业微信管理后台创建智能机器人、启用「API 模式 → 长连接」，并复制
+`BotID` 与长连接 `Secret`（不是回调模式的 `Token`/`EncodingAESKey`）。企业微信单聊
+发送使用 `user:<userid>`，群发送使用 `group:<chatid>`。当前实现只发送 markdown
+文本；文件发送、媒体下载解密、流式回复和模板卡片尚未实现。平台上每个机器人只有
+一条有效长连接，这也与 emo 的单一 daemon 模型一致。完整权限清单、配额与未验证项见
+[企业微信子系统文档](docs/subsystems/emo-channel-wecom.md#owner-supplied-requirements)。
+仓库内尚未使用真实企业微信租户凭据做端到端验证。
+
+没有飞书、钉钉、QQ 或企业微信凭据也可以运行 `emo doctor` 和所有测试；此时 daemon
+显示 `channels: none configured`。
 
 ## 使用
 
@@ -139,6 +168,8 @@ emo send --channel dingtalk --to 'user:<staff_id>' --text '你好'
 emo send --channel dingtalk --to 'group:<open_conversation_id>' --text '你好'
 emo send --channel qq --to 'user:<user_openid>' --text '你好'
 emo send --channel qq --to 'group:<group_openid>' --text '你好'
+emo send --channel wecom --to 'user:<userid>' --text '你好'
+emo send --channel wecom --to 'group:<chatid>' --text '你好'
 emo recv --conversation '<chat_id>'
 emo recv --conversation '<chat_id>' --wait --timeout 30
 emo recv --conversation '<chat_id>' --json
@@ -146,9 +177,10 @@ emo recv --conversation '<chat_id>' --ids-only
 emo doctor
 ```
 
-钉钉和 QQ 发送目标必须带显式前缀：钉钉 `user:` 表示单聊员工 id，`group:` 表示群
-`openConversationId`；QQ `user:` 表示 C2C `user_openid`，`group:` 表示
-`group_openid`。裸 id 会被拒绝，避免把目标路由到错误的发送接口。
+钉钉、QQ 和企业微信发送目标必须带显式前缀：钉钉 `user:` 表示单聊员工 id，`group:`
+表示群 `openConversationId`；QQ `user:` 表示 C2C `user_openid`，`group:` 表示
+`group_openid`；企业微信 `user:` 表示单聊 `userid`，`group:` 表示群 `chatid`。
+裸 id 会被拒绝，避免把目标路由到错误的发送接口。
 
 MCP Harness 使用 `list_channels`、`list_conversations`、`read_messages`、`send_message`。
 
