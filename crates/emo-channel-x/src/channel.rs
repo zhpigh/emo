@@ -391,7 +391,11 @@ async fn run_polling(task: PollingTask) {
                 }
             };
             let result = transport
-                .fetch_events(&query, pagination_token.as_deref(), max_results)
+                .fetch_events(
+                    &query,
+                    pagination_token.as_ref().map(String::as_str),
+                    max_results,
+                )
                 .await;
             match result {
                 Ok((page, snapshot)) => {
