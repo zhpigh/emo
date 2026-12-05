@@ -46,6 +46,7 @@ fn subsystem_index_covers_every_page_and_crate() {
         "emo-harness",
         "emo-mcp",
         "emo-store",
+        "emo-onboarding",
         "emo-audit",
         "emo-testkit",
     ]

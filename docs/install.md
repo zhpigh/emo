@@ -155,6 +155,7 @@ Enterprise WeChat channel. It owns no channel connection; see
 ### CLI-only Harness
 
 ```sh
+emo doctor --offline --json
 emo doctor
 emo status
 emo channels
@@ -178,11 +179,19 @@ Set these in the environment that starts `emo-daemon`, never in the repository:
 - DingTalk: `EMO_DINGTALK_CLIENT_ID`, `EMO_DINGTALK_CLIENT_SECRET`, optional
   `EMO_DINGTALK_ROBOT_CODE`.
 - QQ: `EMO_QQ_APP_ID`, `EMO_QQ_CLIENT_SECRET`, optional `EMO_QQ_API_BASE` and
-  `EMO_QQ_TOKEN_URL`.
+  `EMO_QQ_TOKEN_URL` (official hosts/paths only).
 - Discord: `EMO_DISCORD_BOT_TOKEN`, optional `EMO_DISCORD_MESSAGE_CONTENT`
   (defaults to true; enable Message Content Intent in the Developer Portal).
 - WeCom (`wecom`, 企业微信): `EMO_WECOM_BOT_ID`, `EMO_WECOM_BOT_SECRET`, optional
   `EMO_WECOM_WS_URL` (official WSS host only).
+- Personal WeChat (`wechat`, 微信): only `EMO_WECHAT_DESKTOP=1` explicitly
+  enables this opt-in non-official desktop connector. Optional
+  `EMO_WECHAT_DESKTOP_APP_PATH`, `EMO_WECHAT_DESKTOP_ALLOWED_TARGETS`,
+  `EMO_WECHAT_DESKTOP_SUPPORTED_VERSION_PREFIX`, and
+  `EMO_WECHAT_DESKTOP_POLL_MS` tune the connector; an empty target allowlist
+  forbids sends. It requires an isolated unlocked macOS host, Accessibility
+  permission for the exact daemon, manual login, and acceptance of ToS and
+  account-ban risk. WeCom and WeChat credentials are never shared.
 - Slack (`slack`): `EMO_SLACK_APP_TOKEN` (`xapp-`), `EMO_SLACK_BOT_TOKEN`
   (`xoxb-`); both are required to enable official Socket Mode.
 - Telegram (`telegram`): `EMO_TELEGRAM_BOT_TOKEN`; text targets use
@@ -197,6 +206,7 @@ invitations are manual administrator work and cannot be automated by emo:
 - [QQ owner checklist](subsystems/emo-channel-qq.md#owner-supplied-requirements)
 - [Discord owner checklist](subsystems/emo-channel-discord.md#owner-supplied-requirements)
 - [WeCom owner checklist](subsystems/emo-channel-wecom.md#owner-supplied-requirements)
+- [WeChat owner checklist](subsystems/emo-channel-wechat-desktop.md#owner-setup)
 - [Slack owner checklist](subsystems/emo-channel-slack.md#owner-supplied-requirements)
 - [Telegram owner checklist](subsystems/emo-channel-telegram.md#owner-supplied-requirements)
 
@@ -208,10 +218,30 @@ emo setup
 ```
 
 `emo setup` reports `channels: none configured` until at least one channel's
-credentials are present. No credentials are needed for tests, `emo doctor`, or
-`emo setup --dry-run`.
+credentials are present. Its manual credential names and guide come from the
+single [implemented-channel registry](subsystems/emo-onboarding.md), not a
+separate hard-coded list. No credentials are needed for tests,
+`emo doctor --offline`, or `emo setup --dry-run`.
 
 ## Verify
+
+For a read-only local preflight that cannot start a daemon or access the
+network:
+
+```sh
+emo doctor --offline --json
+```
+
+This checks configuration completeness, credential-reference presence without
+reading secret values, non-secret endpoint constraints, local permissions, and
+the task-fact schema. It separates `implemented`, `configured`, and
+`authorized`; offline authorization is always `not_checked`. Exit codes are
+`0` healthy, `1` invalid enabled/unknown channel, `2` incomplete offline
+evidence, and `3` local privacy/schema/permission failure. A missing store or
+uncheckpointed WAL is reported as skipped, never as a privacy pass. See the
+[stable schema and registry contract](subsystems/emo-onboarding.md).
+
+For a live daemon-backed audit:
 
 ```sh
 emo doctor

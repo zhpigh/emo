@@ -20,6 +20,7 @@ emo-core.workspace = true
 emo-audit.workspace = true
 emo-daemon.workspace = true
 emo-harness.workspace = true
+emo-onboarding.workspace = true
 emo-email-onboarding.workspace = true
 emo-store.workspace = true
 fs2.workspace = true
@@ -31,6 +32,7 @@ tokio = { workspace = true, features = ["process"] }
 async-trait.workspace = true
 emo-channel-wechat-desktop.workspace = true
 emo-testkit.workspace = true
+rusqlite.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
 tokio.workspace = true
