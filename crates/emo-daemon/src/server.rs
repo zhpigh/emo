@@ -371,8 +371,8 @@ async fn start_with_accept_failure(
         if let Some(pump) = webhook_pump.take() {
             let _ = pump.await;
         }
-        shutdown_channels(channels).await;
         while pump_join.join_next().await.is_some() {}
+        shutdown_channels(channels).await;
         connections.shutdown().await;
         // An aborted IPC task may already have handed its guard to a blocking
         // store operation. Wait for that operation before releasing the home.
