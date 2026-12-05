@@ -22,6 +22,7 @@ emo-channel-qq.workspace = true
 emo-channel-wechat-desktop.workspace = true
 emo-channel-wecom.workspace = true
 emo-channel-slack.workspace = true
+emo-channel-telegram.workspace = true
 emo-core.workspace = true
 emo-store.workspace = true
 fs2.workspace = true

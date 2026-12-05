@@ -160,7 +160,7 @@ Enterprise WeChat channel. It owns no channel connection; see
 ```sh
 emo doctor
 emo recv --conversation <conversation-id>
-emo send --channel <feishu|dingtalk|qq|wechat|wecom> --to <conversation-id> --text <text>
+emo send --channel <feishu|dingtalk|qq|wechat|wecom|slack|telegram> --to <conversation-id> --text <text>
 emo desktop-status
 emo desktop-conversations
 emo desktop-conversation --target <desktop-target-id>
@@ -182,6 +182,9 @@ Set these in the environment that starts `emo-daemon`, never in the repository:
   `EMO_WECOM_WS_URL` (official WSS host only).
 - Slack (`slack`): `EMO_SLACK_APP_TOKEN` (`xapp-`), `EMO_SLACK_BOT_TOKEN`
   (`xoxb-`); both are required to enable official Socket Mode.
+- Telegram (`telegram`): `EMO_TELEGRAM_BOT_TOKEN`; text targets use
+  `chat:<numeric_chat_id>` or `chat:<numeric_chat_id>:topic:<topic_id>` for forum
+  topics, and no webhook or public callback is required.
 
 Platform-side app creation, event subscription, permissions, and bot
 invitations are manual administrator work and cannot be automated by emo:
@@ -191,6 +194,7 @@ invitations are manual administrator work and cannot be automated by emo:
 - [QQ owner checklist](subsystems/emo-channel-qq.md#owner-supplied-requirements)
 - [WeCom owner checklist](subsystems/emo-channel-wecom.md#owner-supplied-requirements)
 - [Slack owner checklist](subsystems/emo-channel-slack.md#owner-supplied-requirements)
+- [Telegram owner checklist](subsystems/emo-channel-telegram.md#owner-supplied-requirements)
 
 After adding credentials, restart the daemon so it reads them:
 

@@ -42,14 +42,19 @@ be steered by a malicious message body. The owner can narrow sending without
 recompiling:
 
 - `EMO_ALLOW_SEND=0` is the global kill switch (`1`, `true`, `false`, and `0` are accepted).
-- `EMO_ALLOWED_CHANNELS=feishu,dingtalk,qq,wecom,slack` is a comma-separated channel
+- `EMO_ALLOWED_CHANNELS=feishu,dingtalk,qq,wecom,slack,telegram` is a comma-separated channel
   allowlist.
 - `EMO_ALLOWED_CONVERSATIONS` is a comma-separated destination allowlist. Feishu
   examples are `oc_one,oc_two`; DingTalk destinations use
   `user:staff_one,group:cid_one`; QQ destinations use
   `user:user_openid,group:group_openid`; WeCom destinations use
   `user:userid,group:chatid`; Slack destinations use
-  `channel:C012ABC,dm:D012ABC`, where `dm:` is Slack's app-DM conversation id.
+  `channel:C012ABC,dm:D012ABC`, where `dm:` is Slack's app-DM conversation id;
+  Telegram destinations use `chat:<numeric_chat_id>` or
+  `chat:<numeric_chat_id>:topic:<topic_id>` for forum topics.
+  Telegram uses only the official Bot API; its token-bearing request URLs are
+  never logged, redirects are disabled, and no personal-account history or
+  webhook is used.
 
 These are read by `emo-daemon run` at startup; empty allowlists mean no
 restriction. Deny-by-default deployment should set explicit allowlists before
@@ -73,7 +78,7 @@ is explicit opt-in.
 - Any same-user process that reads the token can use the daemon.
 - Plaintext exists in process memory while being handled and in responses to
   authorized Harnesses.
-- Feishu, DingTalk, QQ, WeCom, Slack, WeChat, and other platforms retain messages
+- Feishu, DingTalk, QQ, WeCom, Slack, Telegram, WeChat, and other platforms retain messages
   independently.
 - Slack uses only official app/bot credentials and outbound Socket Mode. The
   signed AppsNet URL, tokens, frame payloads, and bodies are never logged or
