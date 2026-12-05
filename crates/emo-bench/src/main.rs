@@ -197,11 +197,8 @@ async fn run() -> anyhow::Result<()> {
         metrics.insert(key.label(), metric);
     }
     let server_shutdown = client.shutdown().await;
-    let artifact_findings =
-        canary::scan_directory_recursive(daemon.artifact_root(), BENCH_CANARY_TEXT);
-    let daemon_shutdown = daemon.shutdown().await;
-    findings.extend(artifact_findings?);
-    daemon_shutdown?;
+    let artifact_findings = daemon.shutdown().await?;
+    findings.extend(artifact_findings);
     let server_log = server_shutdown?;
     let server_failed = server_log.is_some();
 
@@ -260,13 +257,17 @@ async fn run() -> anyhow::Result<()> {
         );
     }
 
+    // An explicit candidate is the report being gated and rendered. The fresh
+    // benchmark still proves the local MCP path is healthy and canary-clean,
+    // but it must not mask a candidate that violates an explicit SLO.
+    let mut effective_report = candidate_report.clone().unwrap_or_else(|| report.clone());
     if let Some(path) = &args.out {
-        report.write_json(path)?;
+        effective_report.write_json(path)?;
         findings.extend(scan_file(path)?);
         if !findings.is_empty() {
-            report.canary_hits = findings.len();
-            report.canary_disk_scan = "fail".into();
-            report.write_json(path)?;
+            effective_report.canary_hits = findings.len();
+            effective_report.canary_disk_scan = "fail".into();
+            effective_report.write_json(path)?;
             bail!(
                 "canary body hit in benchmark artifact: {} (details withheld to avoid echoing the body)",
                 findings[0].kind
@@ -276,7 +277,7 @@ async fn run() -> anyhow::Result<()> {
 
     let comparison_requested = baseline_report.is_some();
     let guard_requested = args.guard.is_some();
-    let mut result = guard::evaluate(&report, &guard)?;
+    let mut result = guard::evaluate(&effective_report, &guard)?;
     if let Some(baseline) = baseline_report {
         let candidate = candidate_report.unwrap_or_else(|| report.clone());
         result.regressions = guard::compare(&baseline, &candidate, 0.10)?;
@@ -287,7 +288,7 @@ async fn run() -> anyhow::Result<()> {
 
     let mut output = TextOutput::default();
     if !result.violations.is_empty() || !result.regressions.is_empty() {
-        output.push_stdout(&report.markdown());
+        output.push_stdout(&effective_report.markdown());
         output.push_stdout(&format!("guard decision: {:?}", result.decision));
         for violation in &result.violations {
             output.push_stderr(&format!(
@@ -299,7 +300,7 @@ async fn run() -> anyhow::Result<()> {
             output.push_stderr(&format!("baseline regression: {regression}"));
         }
     } else {
-        output.push_stdout(&report.markdown());
+        output.push_stdout(&effective_report.markdown());
         output.push_stdout(&format!("guard decision: {:?}", result.decision));
     }
 

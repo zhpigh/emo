@@ -137,19 +137,20 @@ impl BenchDaemon {
         emo_daemon::EmoPaths::from_home(run.parent().unwrap())
     }
 
-    /// Root of the isolated per-run artifact directory. It must be scanned
-    /// before `shutdown` removes it.
+    /// Root of the isolated per-run artifact directory.
     pub fn artifact_root(&self) -> &std::path::Path {
         &self.home
     }
 
-    pub async fn shutdown(self) -> io::Result<()> {
+    pub async fn shutdown(self) -> io::Result<Vec<crate::canary::CanaryFinding>> {
         self.handle.shutdown().await?;
-        // Remove the per-run home; the daemon's own Drop already removed the
-        // socket and capability token. Task facts there are metadata-only, but
-        // a benchmark run leaves nothing behind.
+        // The daemon owns the only expected special file (its Unix socket).
+        // Stop it before scanning so a leftover socket is a real failure rather
+        // than a routine artifact, then remove the per-run home even when the
+        // scan reports an error.
+        let findings = crate::canary::scan_directory_recursive(&self.home, BENCH_CANARY_TEXT);
         let _ = std::fs::remove_dir_all(&self.home);
-        Ok(())
+        findings
     }
 }
 

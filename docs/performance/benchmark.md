@@ -17,14 +17,17 @@ no-body-in-artifacts gate on every run.
   baseline/candidate pair for A/B deltas.
 - Measure the full MCP request/response path, including JSON encoding, decoding,
   and parsing; SLOs use only this full-path timing.
-- Fail closed on unknown/missing SLO keys, empty metric maps, non-passing
-  canary states, and baseline/candidate schema, key, or p95 errors. A/B
-  regressions block by default.
+- Fail closed on unknown guard/SLO fields, unknown/missing SLO keys, empty
+  metric maps, non-passing canary states, and baseline/candidate schema, key, or
+  p95 errors. An explicit `--candidate` is the report checked against SLOs,
+  rendered, and written to `--out`; A/B regressions also block by default.
 - Scan report JSON, temporary daemon artifact names and contents, captured
   stdout/stderr, server logs, and baseline/candidate JSON for raw and base64
-  canaries plus body-shaped keys. Missing artifact roots fail closed. Send
-  bodies stay in memory and their canary is scanned everywhere; one hit fails
-  the run ([ADR 0006](../adr/0006-no-body-persistence-in-bench-artifacts.md)).
+  canaries plus body-shaped keys. Directory names are scanned too; symlinks and
+  special files fail closed without being followed, and missing artifact roots
+  fail closed. Send bodies stay in memory and their canary is scanned everywhere;
+  one hit fails the run
+  ([ADR 0006](../adr/0006-no-body-persistence-in-bench-artifacts.md)).
 
 ## Modes
 
@@ -44,8 +47,9 @@ no-body-in-artifacts gate on every run.
 
 `--mode`, `--samples`, `--out`, `--guard`, `--baseline`, `--candidate`,
 `--scenario` (`five-tools` | `status` | `channels`), `--fail-on-regression`.
-Baseline/candidate mode always exits non-zero on regression;
-`--fail-on-regression` remains as a compatibility flag for SLO-only runs.
+Baseline/candidate mode always exits non-zero on regression, and an explicit
+candidate is also checked against every configured SLO; `--fail-on-regression`
+remains as a compatibility flag for SLO-only runs.
 
 ## Guarantees
 

@@ -38,15 +38,18 @@ Rules:
 3. CI guards offline mode only. Online and e2e modes report baselines for later
    decisions and never block.
 4. New SLOs are added when a measurement exists, not before.
-5. Every shipped SLO key is validated on every guarded run. Unknown keys,
-   missing report metrics, missing/null p95 values, and empty metric maps fail
-   closed. A report passes only with an explicit passing canary scan and zero
-   canary hits; failed or unexecuted scans never print a pass.
+5. Every shipped SLO key is validated on every guarded run. Unknown guard or
+   SLO fields, unknown keys, missing report metrics, missing/null p95 values,
+   and empty metric maps fail closed. A report passes only with an explicit
+   passing canary scan and zero canary hits; failed or unexecuted scans never
+   print a pass.
 6. Baseline/candidate comparison fails closed on missing or malformed files,
    schema-1 reports, metric-key mismatch, empty metric maps, non-passing canary
    states, and missing/null p95 values. It never prints a pass after a
    comparison error.
-7. A/B comparison is blocking by default. A candidate p95 more than 10% above
+7. An explicit `--candidate` is the effective report for SLO evaluation,
+   rendering, and `--out`; a fresh passing run cannot mask its SLO violation.
+   A/B comparison is blocking by default. A candidate p95 more than 10% above
    its baseline exits non-zero without requiring `--fail-on-regression`; that
    compatibility flag is needed only to make an SLO-only run blocking.
 8. A benchmark fails if its in-process MCP server returns an error, panics, is
@@ -60,6 +63,8 @@ Rules:
 - 2026-12-05: regenerated schema-2 full-path measurements and tightened
   fail-closed behavior for canaries, empty reports, A/B comparisons, schema
   migration, and MCP server shutdown; no threshold changes.
+- 2026-12-05: reject unknown guard/SLO fields and apply explicit SLOs to an
+  explicit candidate; no threshold changes.
 
 ## Consequences
 

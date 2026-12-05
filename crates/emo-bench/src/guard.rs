@@ -18,6 +18,7 @@ pub enum GuardDecision {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Slo {
     /// Maximum acceptable p95 in microseconds.
     pub max_p95_micros: u128,
@@ -26,6 +27,7 @@ pub struct Slo {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PerfGuard {
     #[serde(default)]
     pub slo: BTreeMap<String, Slo>,
@@ -33,6 +35,8 @@ pub struct PerfGuard {
     /// The hard gate is 0; anything above it fails the run.
     #[serde(default)]
     pub canary_disk_scan_max_hits: usize,
+    #[serde(default)]
+    pub notes: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -264,6 +268,21 @@ mod tests {
         let result = evaluate(&report(6_000), &guard).unwrap();
         assert_eq!(result.decision, GuardDecision::Fail);
         assert_eq!(result.violations.len(), 1);
+    }
+
+    #[test]
+    fn guard_config_rejects_unknown_top_level_fields() {
+        let error = serde_json::from_str::<PerfGuard>(r#"{"slos":{}}"#).unwrap_err();
+        assert!(error.to_string().contains("unknown field `slos`"));
+    }
+
+    #[test]
+    fn guard_config_rejects_unknown_slo_fields() {
+        let error = serde_json::from_str::<PerfGuard>(
+            r#"{"slo":{"desktop_status(hot)":{"max_p95_micros":5000,"max_p95_micro":5000}}}"#,
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("unknown field `max_p95_micro`"));
     }
 
     #[test]

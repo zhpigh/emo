@@ -281,6 +281,109 @@ fn cli_explicit_guard_blocks_slo_without_compatibility_flag() {
 }
 
 #[test]
+fn cli_explicit_candidate_is_checked_against_slo_and_rendered() {
+    let temp = tempfile::tempdir().unwrap();
+    let guard = temp.path().join("guard.json");
+    let baseline = temp.path().join("baseline.json");
+    let candidate = temp.path().join("candidate.json");
+    let output_report = temp.path().join("report.json");
+    let stdout = temp.path().join("stdout.txt");
+    let stderr = temp.path().join("stderr.txt");
+    write_guard(
+        &guard,
+        json!({
+            "slo": {
+                "desktop_status(hot)": { "max_p95_micros": 5000 }
+            }
+        }),
+    );
+
+    let mut baseline_report = valid_status_report();
+    baseline_report["commit"] = json!("baseline");
+    baseline_report["metrics"]["desktop_status(hot)"]["p95_micros"] = json!(9_000.0);
+    let mut candidate_report = valid_status_report();
+    candidate_report["commit"] = json!("candidate");
+    candidate_report["metrics"]["desktop_status(hot)"]["p95_micros"] = json!(9_500.0);
+    std::fs::write(&baseline, serde_json::to_vec(&baseline_report).unwrap()).unwrap();
+    std::fs::write(&candidate, serde_json::to_vec(&candidate_report).unwrap()).unwrap();
+
+    let output = run(
+        &strings(&[
+            "--samples",
+            "1",
+            "--scenario",
+            "status",
+            "--guard",
+            guard.to_str().unwrap(),
+            "--baseline",
+            baseline.to_str().unwrap(),
+            "--candidate",
+            candidate.to_str().unwrap(),
+            "--out",
+            output_report.to_str().unwrap(),
+        ]),
+        &stdout,
+        &stderr,
+    );
+    assert!(!output.status.success());
+    let stderr = read(&stderr);
+    assert!(stderr.contains("SLO regression: metric at index 0 observed 9500us > limit 5000us"));
+    assert!(!stderr.contains("baseline regression"));
+    let stdout = read(&stdout);
+    assert!(stdout.contains("- commit: `candidate`"));
+    assert!(stdout.contains("guard decision: Fail"));
+    let rendered: Value = serde_json::from_slice(&std::fs::read(&output_report).unwrap()).unwrap();
+    assert_eq!(rendered["commit"], "candidate");
+    assert_eq!(
+        rendered["metrics"]["desktop_status(hot)"]["p95_micros"],
+        9_500.0
+    );
+}
+
+#[test]
+fn cli_guard_rejects_unknown_top_level_and_slo_fields() {
+    let temp = tempfile::tempdir().unwrap();
+    let guard = temp.path().join("guard.json");
+    let stdout = temp.path().join("stdout.txt");
+    let stderr = temp.path().join("stderr.txt");
+    let base_args = strings(&[
+        "--samples",
+        "1",
+        "--scenario",
+        "status",
+        "--guard",
+        guard.to_str().unwrap(),
+    ]);
+
+    write_guard(
+        &guard,
+        json!({
+            "slos": {
+                "desktop_status(hot)": { "max_p95_micros": 0 }
+            }
+        }),
+    );
+    let output = run(&base_args, &stdout, &stderr);
+    assert!(!output.status.success());
+    assert!(read(&stderr).contains("unknown field `slos`"));
+
+    write_guard(
+        &guard,
+        json!({
+            "slo": {
+                "desktop_status(hot)": {
+                    "max_p95_micros": 5000,
+                    "max_p95_micro": 5000
+                }
+            }
+        }),
+    );
+    let output = run(&base_args, &stdout, &stderr);
+    assert!(!output.status.success());
+    assert!(read(&stderr).contains("unknown field `max_p95_micro`"));
+}
+
+#[test]
 fn cli_unknown_and_missing_slo_keys_fail_closed() {
     let temp = tempfile::tempdir().unwrap();
     let guard = temp.path().join("guard.json");
@@ -578,5 +681,5 @@ fn cli_rejects_empty_candidate_metric_map() {
         &stderr,
     );
     assert!(!output.status.success());
-    assert!(read(&stderr).contains("metric maps must not be empty"));
+    assert!(read(&stderr).contains("metric map must not be empty"));
 }

@@ -169,10 +169,11 @@ fn scan_root_error(error: io::Error) -> io::Error {
     io::Error::new(error.kind(), "could not scan benchmark artifact root")
 }
 
-/// Validate that every regular file under a benchmark artifact root is clean.
-/// The walk is recursive, checks file names as well as contents, and
-/// deliberately does not follow symlinks. A missing or unreadable root fails
-/// closed instead of being treated as an empty clean directory.
+/// Validate every directory entry under a benchmark artifact root. The walk is
+/// recursive, checks directory and file names as well as file contents, and
+/// deliberately does not follow symlinks. Symlinks and special files fail
+/// closed because their contents cannot be inspected safely. A missing or
+/// unreadable root also fails instead of being treated as an empty clean tree.
 pub fn scan_directory_recursive(root: &Path, canary: &str) -> io::Result<Vec<CanaryFinding>> {
     scan_directory_with_canaries(root, &[canary.to_owned()])
 }
@@ -181,6 +182,21 @@ pub fn scan_directory_with_canaries(
     root: &Path,
     canaries: &[String],
 ) -> io::Result<Vec<CanaryFinding>> {
+    fn scan_name(
+        path: &Path,
+        relative: &Path,
+        canaries: &[String],
+        findings: &mut Vec<CanaryFinding>,
+    ) {
+        if let Some(name) = path.file_name() {
+            let mut name_findings = scan_bytes(relative, name.as_encoded_bytes(), canaries, false);
+            for finding in &mut name_findings {
+                finding.kind = "canary-filename".into();
+            }
+            findings.extend(name_findings);
+        }
+    }
+
     fn visit(
         root: &Path,
         directory: &Path,
@@ -193,22 +209,19 @@ pub fn scan_directory_with_canaries(
             let path = entry.path();
             let file_type = entry.file_type().map_err(scan_root_error)?;
             let relative = path.strip_prefix(root).unwrap_or(&path);
+            scan_name(&path, relative, canaries, findings);
+
             if file_type.is_dir() {
                 visit(root, &path, canaries, findings)?;
                 continue;
             }
             if !file_type.is_file() {
-                // Symlinks and special files are intentionally not followed.
-                continue;
-            }
-
-            if let Some(name) = path.file_name() {
-                let mut name_findings =
-                    scan_bytes(relative, name.as_encoded_bytes(), canaries, false);
-                for finding in &mut name_findings {
-                    finding.kind = "canary-filename".into();
-                }
-                findings.extend(name_findings);
+                // Never follow symlinks or read special files, but do not treat
+                // an entry type we cannot inspect as clean either.
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "unsupported benchmark artifact entry type",
+                ));
             }
 
             let bytes = std::fs::read(&path).map_err(|error| {
@@ -224,6 +237,12 @@ pub fn scan_directory_with_canaries(
         return Err(missing_root_error());
     }
     let mut findings = Vec::new();
+    scan_name(
+        root,
+        root.file_name().map(Path::new).unwrap_or(root),
+        canaries,
+        &mut findings,
+    );
     visit(root, root, canaries, &mut findings)?;
     Ok(findings)
 }
@@ -373,6 +392,17 @@ mod tests {
     }
 
     #[test]
+    fn recursive_scan_checks_directory_names_and_redacts_them() {
+        let temp = tempfile::tempdir().unwrap();
+        let canary = "UNIQUE-CANARY";
+        std::fs::create_dir(temp.path().join(format!("{canary}-dir"))).unwrap();
+        let findings = scan_directory_recursive(temp.path(), canary).unwrap();
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].kind, "canary-filename");
+        assert!(!format!("{findings:?}").contains(canary));
+    }
+
+    #[test]
     fn recursive_scan_fails_when_root_is_missing() {
         let temp = tempfile::tempdir().unwrap();
         let error =
@@ -383,19 +413,61 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn recursive_scan_does_not_follow_symlinks() {
+    fn recursive_scan_fails_closed_on_symlinks_without_following_them() {
         use std::os::unix::fs::symlink;
 
         let temp = tempfile::tempdir().unwrap();
         let outside = tempfile::tempdir().unwrap();
         std::fs::write(outside.path().join("body.log"), "UNIQUE-CANARY").unwrap();
-        symlink(outside.path(), temp.path().join("linked")).unwrap();
-        let findings = scan_directory_recursive(temp.path(), "UNIQUE-CANARY").unwrap();
-        assert!(findings.is_empty());
+        symlink(outside.path().join("body.log"), temp.path().join("linked")).unwrap();
+        let error = scan_directory_recursive(temp.path(), "UNIQUE-CANARY").unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert!(
+            error
+                .to_string()
+                .contains("unsupported benchmark artifact entry type")
+        );
+        assert!(!error.to_string().contains("UNIQUE-CANARY"));
 
         let root_link = temp.path().join("root-link");
         symlink(outside.path(), &root_link).unwrap();
         assert!(scan_directory_recursive(&root_link, "UNIQUE-CANARY").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn recursive_scan_fails_closed_on_a_canary_named_symlink() {
+        use std::os::unix::fs::symlink;
+
+        let temp = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("clean.log"), "clean").unwrap();
+        symlink(
+            outside.path().join("clean.log"),
+            temp.path().join("UNIQUE-CANARY-link"),
+        )
+        .unwrap();
+        let error = scan_directory_recursive(temp.path(), "UNIQUE-CANARY").unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert!(!error.to_string().contains("UNIQUE-CANARY"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn recursive_scan_fails_closed_on_special_files() {
+        let temp = tempfile::tempdir().unwrap();
+        let status = std::process::Command::new("mkfifo")
+            .arg(temp.path().join("pipe"))
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let error = scan_directory_recursive(temp.path(), "UNIQUE-CANARY").unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert!(
+            error
+                .to_string()
+                .contains("unsupported benchmark artifact entry type")
+        );
     }
 
     #[test]

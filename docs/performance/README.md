@@ -51,18 +51,21 @@ cargo run -p emo-bench -- --mode offline --baseline docs/performance/benchmark.b
 - p95 is the guard metric; p50 shows typical, p99/max show tail behavior.
 - `canary disk scan: pass` is required. The scan covers report JSON, the
   isolated temporary daemon home, captured stdout/stderr, in-memory server
-  logs, and baseline/candidate JSON. It checks both file contents and names,
-  recognizes the raw canary plus padded/unpadded base64 forms, does not follow
-  symlinks, and fails if the artifact root is missing or unreadable. Send
-  request bodies stay in memory; their canary is scanned in every artifact, so
-  any copied body fails the run.
-- Guard keys and baseline/candidate metric keys fail closed. Empty metric maps,
-  any canary failure/hit or scan-not-executed state, an unknown SLO, missing
-  metric, missing/null p95, malformed report, or key mismatch exits non-zero
-  instead of printing a pass.
-- A/B comparison is blocking by default: a candidate p95 more than 10% above
-  its baseline fails even without `--fail-on-regression`. That flag remains
-  accepted for compatibility and is only needed to make SLO-only runs blocking.
+  logs, and baseline/candidate JSON. It checks directory/file names and file
+  contents, recognizes the raw canary plus padded/unpadded base64 forms, and
+  fails if the artifact root is missing or unreadable. Symlinks and special
+  files fail closed without being followed. Send request bodies stay in memory;
+  their canary is scanned in every artifact, so any copied body fails the run.
+- Guard configuration rejects unknown top-level and SLO fields. Guard keys and
+  baseline/candidate metric keys fail closed. Empty metric maps, any canary
+  failure/hit or scan-not-executed state, an unknown SLO, missing metric,
+  missing/null p95, malformed report, or key mismatch exits non-zero instead of
+  printing a pass.
+- An explicit `--candidate` is checked against every configured SLO and is the
+  report rendered and written to `--out`. A/B comparison is also blocking by
+  default: a candidate p95 more than 10% above its baseline fails even without
+  `--fail-on-regression`. That flag remains accepted for compatibility and is
+  only needed to make SLO-only runs blocking.
 - Report schema 2 is the full-path MCP timing format. Schema 1 measured an
   inner path and is rejected explicitly; regenerate the baseline rather than
   comparing silently mixed timings.
