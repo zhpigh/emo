@@ -8,7 +8,7 @@
 
 | 入口 | 内容 | 证据 |
 | --- | --- | --- |
-| [接收消息与发送消息](https://miniapp.xiaohongshu.com/doc/DC897608) | 客服消息/事件推送；`MsgId`/`FromOpenId`/`ToAppId`/`MsgType`/`CreateTime`；`text`/`image`/`video`/`item`/`order`；收到请求后 48h 内回复 | **官方文档已确认** |
+| [接收消息与发送消息](https://miniapp.xiaohongshu.com/doc/DC897608) | 客服消息/事件推送；`MsgId`/`FromOpenId`/`ToAppId`/`MsgType`/`CreateTime`；`text`/`image`/`video`/`item`/`order`；收到请求后 48h 内回复 | **官方文档已确认**；平台列出媒体类型不等于 emo 默认启用附件，`attachment_receive` / `attachment_send` 默认关闭 |
 | [消息推送配置](https://miniapp.xiaohongshu.com/doc/DC577113) | URL/Token/EncodingAESKey；GET 握手 `signature`/`timestamp`/`nonce`/`echostr`；字典序拼接 SHA-1；POST 密文；推荐回 `success`；5s 超时、重试 3 次 | **官方文档已确认** |
 | [发送客服消息](https://miniapp.xiaohongshu.com/doc/DC234367) | 客服发送接口、消息类型、第三方/沙箱支持 | 能力=**官方文档已确认**；当前公开页正文不可读，精确 endpoint/参数/沙箱状态=**需登录控制台核验** |
 | [客服消息概述](https://miniapp.xiaohongshu.com/doc/DC186586) | 小程序 `open-type="contact"` 入口；开发者自行调用接口收发 | **官方文档已确认** |
@@ -54,29 +54,34 @@
 | --- | --- |
 | 一个常驻 daemon 独占连接 | `xiaohongshu` 单渠道；小程序客服、三方客服、聚光线索是 connection profile 下的不同 capability，不是三个渠道 |
 | 客户端无状态、本地 IPC | CLI/MCP 只发命令，不持有平台凭证 |
-| 不自营云中继 | 公网入口由主人自部署（见 [本地网关](local-webhook-gateway.md)）；daemon 只接本机私有 ingress |
-| 正文不落盘 | 密文/解密 body/媒体只在内存；磁盘仅 opaque 引用、任务事实、去重/发送台账 |
-| fail-closed | 发送接口未确认时 `send_in_session` 关闭；聚光只开 `lead_notification`；三方客服未授权时 `degraded` |
-| 最彻底路径 | 主路径做小程序客服入站+48h 出站；三方客服授权核验后再扩展，不能以线索通知冒充 DM |
+| 禁云中继 | 生产公网 Webhook 当前 **blocked**；只允许同机/隔离私网合成 fixture，不使用 VPS 反代或第三方隧道（见[暂停边界](local-webhook-gateway.md)） |
+| 正文不落盘 | 密文/解密 body/媒体只在内存；持久化仅限 emo-store 当前任务事实字段，不新增 opaque 引用、收件人记录或发送台账 |
+| 出站确认 | 每次发送须主人显式确认或命中预授权窄范围策略；自动回复默认关闭，策略可撤销、可审计 |
+| 附件默认关闭 | `attachment_receive = false`、`attachment_send = false`；单独能力、平台权限和主人确认后才可启用 |
+| fail-closed | 发送接口/确认策略未就绪时 `send_in_session` 关闭；聚光只开 `lead_notification`；三方客服未授权时 `degraded`；生产公网 ingress 被暂停时不开放真实入站 |
+| 最彻底路径 | 主路径设计为小程序客服入站+48h 出站；当前受公网 ingress 与生产权限阻塞，三方客服授权核验后再扩展，不能以线索通知冒充 DM |
 
 ## 5. 最小验收标准
 
-1. GET `echostr` 握手在 SHA-1 校验通过后原样回显；错误 `signature`/过期 timestamp 被拒绝。
-2. 收到合成加密 `text` 客服 POST，能在内存解密并标准化 `MsgId`、opaque `FromOpenId`、事件类型；快速回 `success`。
-3. 48h 内调用官方发送接口成功（以控制台返回码为准）；重复 `MsgId` 不重复处理。
-4. 小程序客服密钥/Token 只从环境变量读；磁盘、日志、trace、store 中搜不到合成正文或密文明文对照。
-5. 聚光线索测试返回 200 且签名校验通过（若主人选择该扩展），但 UI 明确显示“线索通知，不是 DM”。
-6. 三方客服未授权时，不出现通用 DM 发送入口；渠道列表仍只有 `xiaohongshu`。
+1. 用同机/隔离私网合成 fixture 验证 GET `echostr` 握手在 SHA-1 校验通过后原样回显；错误 `signature`/过期 timestamp 被拒绝。报告不得把 fixture 通过写成生产 Webhook 已接通。
+2. 收到合成加密 `text` 客服 POST，能在内存解密并标准化事件类型；快速回 `success`；正文和 `MsgId`/`FromOpenId` 不新增到存储白名单之外。
+3. 无本次主人确认且无有效窄范围策略时发送被拒；确认或策略有效时才在官方 48h 窗口内调用发送接口。重复 `MsgId` 不重复处理。
+4. 自动回复策略默认关闭；未配置、过期、撤销、越界、权限变化或关闭开关后立即停止，入站正文不能扩大策略范围。
+5. `attachment_receive` 与 `attachment_send` 默认均为 `false`；`image`/`video` 等事件只识别为内存元数据并忽略，不下载、不解码、不落盘、不发送；缺少单独能力/权限/确认时仍拒绝。
+6. 小程序客服密钥/Token 只从环境变量读；磁盘、日志、trace、store 中搜不到合成正文、附件或密文明文对照；批次、收件人集合、确认令牌和发送记录不落盘，持久化仅限现有任务事实。
+7. 聚光线索 fixture 返回 200 且签名校验通过（若主人选择该扩展），但 UI 明确显示“线索通知，不是 DM”，且不能据此获得 DM 发送许可。
+8. 三方客服未授权或生产发送权限未核验时，不出现通用 DM 发送入口；渠道列表仍只有 `xiaohongshu`。
+9. 公网 Webhook 在主人作出新授权与架构决策前保持 blocked；不提供 VPS 反代或第三方隧道入口。
 
 ## 6. 合规群发衔接
 
 - 当前官方公开证据只支持**用户发起会话后的 48h 回复**；没有通用 DM 群发证据。**未验证**（群发额度/审核）。
-- 聚光线索只作通知，不能作为发送许可；三方客服批量能力须在后台确认窗口、额度与内容审核后按 [合规群发设计](compliance-bulk-send.md) 实现。**需登录控制台核验**。
+- 聚光线索只作通知，不能作为发送许可；三方客服批量能力须在后台确认窗口、额度与内容审核后按[出站确认与合规群发设计](compliance-bulk-send.md)实现。**需登录控制台核验**。
 - 禁止用个人号协议、爬取私信、客服外挂或导流灰产补齐。
 
 ## 7. 风险与复杂度
 
-- 风险：客服加密与握手实现复杂，错误配置会导致重试/订阅失败；公开页未给完整发送规格；三方客服/聚光入口与字段变动；内容风控与导流审核严格。
+- 风险：客服加密与握手实现复杂，错误配置会导致重试/订阅失败；公开页未给完整发送规格；三方客服生产权限、额度/费用与聚光字段待核；公网 Webhook 在禁云中继约束下 blocked；内容风控与导流审核严格。
 - 复杂度估计（设计估算）：小程序客服 PoC 3–5 人日；聚光线索适配 2–3 人日（权限已具备时）；平台侧 1–3 周。三方客服扩展取决于后台开放范围，不作时间承诺。
 
 ## 8. 阻塞与需要主人提供的最小条件
@@ -86,6 +91,8 @@
 | 小程序客服未配置 | 主人提供 `app_id` 对应的客服消息推送配置权限（URL/Token/EncodingAESKey）、发送接口沙箱/权限、测试商家入口；不需要交出密钥值 |
 | 无法确认主体/商家资质 | 后台资质/专业号/商家认证状态与客服入口是否可用的截图或文字确认 |
 | “最彻底”三方客服 | 主人登录商业开放平台，提供三方客服授权入口、scope、可授权账号范围、会话窗口与生产发送接口官方文档 |
-| 聚光扩展（可选） | 聚光**主账户**登录权限；「工具 → 私信 API 对接」入口、Token、签名与测试消息规格 |
-| 入站联调 | 用户自部署公网入口 + 消息推送 URL 配置权限（见 [本地网关](local-webhook-gateway.md)） |
-| 实施前置 | 主人批准 `AGENTS.md` webhook 例外；PR #12 合并后按公开契约绑定本地 ingress（本切片不依赖其接口） |
+| 聚光扩展（可选） | 聚光**主账户**登录权限；「工具 → 私信 API 对接」入口、Token、签名与测试消息规格；只作线索通知 |
+| 公网入站 | **blocked**：主人须先作出新的 ingress 授权与架构决策；当前仅允许同机/隔离私网合成 fixture，不提供 VPS 反代或第三方隧道（见[暂停边界](local-webhook-gateway.md)） |
+| 发送确认 | 主人批准逐次确认流程，或提供默认关闭的窄范围自动回复策略模板、撤销责任与运行期审计要求 |
+| 附件 | 默认保持关闭；如确需启用，主人另行批准附件能力、平台权限和确认流程 |
+| 实施前置 | 主人批准 `AGENTS.md` webhook 例外与新的 ingress 架构；PR #12 合并后按公开契约绑定本地 ingress（本切片不依赖其接口） |

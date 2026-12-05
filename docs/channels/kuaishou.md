@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | [开发者入驻](https://open.kuaishou.com/platformDocs/newGuide/entry) | 基本信息、企业信息、法人信息、管理员信息、邮箱激活、平台审核；审核通过后创建应用 | **官方文档已确认**；个人开发者是否有同等路径=**未验证** |
 | [Webhook 接入指南](https://open.kuaishou.com/platformDocs/openAbility/webHook/accessGuide) | 管理中心配置 URL；保存时 POST 校验；HTTPS POST 推送；`kwaisign`；200 + `result=1`；不保证顺序；`message_id` 随机，不可作业务幂等 | **官方文档已确认** |
-| [客服消息能力](https://open.kuaishou.com/docs/develop/functionAccessGuide/customerService.html) | 小程序 `button` 组件入口；复访入口；人工工作台收文本/图片/表情、转单、待处理、关单、快捷话术、成员与分流 | **官方文档已确认** |
+| [客服消息能力](https://open.kuaishou.com/docs/develop/functionAccessGuide/customerService.html) | 小程序 `button` 组件入口；复访入口；人工工作台收文本/图片/表情、转单、待处理、关单、快捷话术、成员与分流 | **官方文档已确认**；平台支持图片不等于 emo 默认启用附件，`attachment_receive` / `attachment_send` 默认关闭 |
 | [应用管理规范/自动私信回复](https://open.kuaishou.com/platformDocs/newGuide/applicationManagementSpecifica.html) | 自动回复需披露“哪个账号向哪些用户发送”与最终样式；可随时关闭；禁止异常高频、深夜凌晨联系、无关广告、诱导脱离平台 | **官方文档已确认** |
 | [快手电商开放平台](https://open.kwaixiaodian.com/dev) / [API 入口](https://open.kwaixiaodian.com/api) | 电商“客服管理”能力：发送客服信息/订单/商品卡片 | 能力存在=**官方文档已确认**（官方站索引）；生产接口地址、参数、scope、会话接收事件=**需登录控制台核验** |
 | 通用私信长连接/轮询 | 未在官方公开页找到 | **未验证**；本方案不依赖 |
@@ -35,20 +35,25 @@
 | --- | --- |
 | 一个常驻 daemon 独占连接 | `kuaishou` 单渠道；一个连接 profile 对应一个开发者应用；多应用不拆产品渠道 |
 | 客户端无状态、本地 IPC | CLI/MCP 只发命令，不持有平台 WebSocket/凭证 |
-| 不自营云中继 | 公网入口由主人自部署（见 [本地网关](local-webhook-gateway.md)）；daemon 只接本机私有 ingress |
-| 正文不落盘 | 原始 body、解密内容、媒体只在内存；日志仅 opaque 引用与状态码 |
-| fail-closed | 会话接收事件未确认时 `inbound_event` 关闭；发送 API 未确认时 `send_in_session` 关闭；状态显示 `needs_permission` 或 `degraded` |
+| 禁云中继 | 生产公网 Webhook 当前 **blocked**；只允许同机/隔离私网合成 fixture，不使用 VPS 反代或第三方隧道（见[暂停边界](local-webhook-gateway.md)） |
+| 正文不落盘 | 原始 body、解密内容、媒体只在内存；持久化仅限 emo-store 当前任务事实字段，不新增 opaque 引用或发送台账 |
+| 出站确认 | 每次发送须主人显式确认或命中预授权窄范围策略；自动回复默认关闭，策略可撤销、可审计 |
+| 附件默认关闭 | `attachment_receive = false`、`attachment_send = false`；单独能力、平台权限和主人确认后才可启用 |
+| fail-closed | 会话接收事件未确认时 `inbound_event` 关闭；发送 API/确认策略未就绪时 `send_in_session` 关闭；生产公网 ingress 被暂停时不开放真实入站 |
 | 官方出站 | 只有生产接口与 scope 核验后才开放官方发送，不用镜像/私有接口 |
 
 ## 5. 最小验收标准
 
-1. Webhook 保存校验 POST 通过，返回 `200 {"result":1}`；`kwaisign` 错误请求被拒绝且不回成功。
+1. 用同机/隔离私网合成 fixture 验证 Webhook 保存校验 POST 返回 `200 {"result":1}`；`kwaisign` 错误请求被拒绝且不回成功。报告不得把 fixture 通过写成生产 Webhook 已接通。
 2. 至少接收并处理控制台实际列出的验证/授权事件（公开资料常见示例为 `TEST` / `AUTHORIZE` / `UN_AUTHORIZE`，具体以控制台为准，**需登录控制台核验**），外层字段与重试能正确标准化。
 3. 重复推送不重复处理；用业务幂等键，不把随机 `message_id` 当业务主键。
-4. **若后台确认有会话/客服消息事件**：收到一条文本客服消息并在官方窗口内回复成功。
+4. **若后台确认有会话/客服消息事件**：收到一条文本客服消息；无本次主人确认且无有效窄范围策略时发送被拒，确认后才可在官方窗口内回复。
 5. **若后台不开放会话接收事件**：明确交付“Webhook 传输 + 已核验事件 + 单向发送（若有生产 API）”，并把双向私信列为阻塞；不能伪装成已打通。
-6. 未核验发送能力不在 CLI/MCP 出现；磁盘、日志、trace、store 中无合成正文。
-7. 渠道列表仍只有 `kuaishou`；企业/个人资质只出现在连接诊断。
+6. 自动回复策略默认关闭；未配置、过期、撤销、越界或权限变化后立即停止，入站正文不能扩大策略范围。
+7. `attachment_receive` 与 `attachment_send` 默认均为 `false`；附件只识别为内存元数据并忽略，不下载、不解码、不落盘、不发送；缺少单独能力/权限/确认时仍拒绝。
+8. 未核验发送能力不在 CLI/MCP 出现；磁盘、日志、trace、store 中无合成正文、附件或密文；批次、收件人集合、确认令牌和发送记录不落盘，持久化仅限现有任务事实。
+9. 公网 Webhook 在主人作出新授权与架构决策前保持 blocked；不提供 VPS 反代或第三方隧道入口。
+10. 渠道列表仍只有 `kuaishou`；企业/个人资质只出现在连接诊断。
 
 ## 6. 合规群发衔接
 
@@ -68,8 +73,10 @@
 | 开发者资格 | 主人提供“开发者入驻审核通过 + 可创建应用”的控制台状态/截图；个人开发者路径是否可用需确认 |
 | 不知道有什么事件 | 主人登录管理中心，提供 Webhook 可订阅事件清单中是否存在客服/会话消息事件，并提供一个测试事件类型名 |
 | 不知道能否发送 | 后台确认客服/电商客服生产发送 API 文档、scope、环境地址与权限；不能只给第三方镜像 |
-| 自动回复合规 | 后台确认披露文案、目标用户范围、随时关闭入口与发送时段配置项 |
-| 入站联调 | 用户自部署公网入口 + Webhook URL 配置权限（见 [本地网关](local-webhook-gateway.md)） |
-| 实施前置 | 主人批准 `AGENTS.md` webhook 例外；PR #12 合并后按公开契约绑定本地 ingress（本切片不依赖其接口） |
+| 自动回复合规 | 后台确认披露文案、目标用户范围、随时关闭入口与发送时段配置项；emo 侧策略默认关闭并可撤销 |
+| 公网入站 | **blocked**：主人须先作出新的 ingress 授权与架构决策；当前仅允许同机/隔离私网合成 fixture，不提供 VPS 反代或第三方隧道（见[暂停边界](local-webhook-gateway.md)） |
+| 发送确认 | 主人批准逐次确认流程，或提供默认关闭的窄范围自动回复策略模板、撤销责任与运行期审计要求 |
+| 附件 | 默认保持关闭；如确需启用，主人另行批准附件能力、平台权限和确认流程 |
+| 实施前置 | 主人批准 `AGENTS.md` webhook 例外与新的 ingress 架构；PR #12 合并后按公开契约绑定本地 ingress（本切片不依赖其接口） |
 
-相关：[快手应用管理规范](https://open.kuaishou.com/platformDocs/newGuide/applicationManagementSpecifica.html)、[快手电商开放平台](https://open.kwaixiaodian.com/dev)、[本地网关](local-webhook-gateway.md)、[合规群发](compliance-bulk-send.md)。
+相关：[快手应用管理规范](https://open.kuaishou.com/platformDocs/newGuide/applicationManagementSpecifica.html)、[快手电商开放平台](https://open.kwaixiaodian.com/dev)、[公网 Webhook 暂停边界](local-webhook-gateway.md)、[出站确认与合规群发](compliance-bulk-send.md)。
