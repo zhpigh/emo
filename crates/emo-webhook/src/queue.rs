@@ -1,5 +1,6 @@
-use std::collections::{HashMap, VecDeque};
-use std::sync::Mutex;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use hmac::{Hmac, Mac};
@@ -25,16 +26,19 @@ impl Default for DedupConfig {
 }
 
 struct DedupEntry {
-    inserted_at: Instant,
     generation: u64,
-    accepted: bool,
+    state: DedupEntryState,
     waiters: Vec<tokio::sync::oneshot::Sender<EventAcceptance>>,
 }
 
-/// Bounded, memory-only deduplication. Keys are HMACs of connection/event ids;
-/// raw event ids are not retained. Reservations commit only after daemon
-/// acceptance and roll back on rejection, failure, or timeout so retries are not
-/// falsely acknowledged as duplicates.
+enum DedupEntryState {
+    Pending,
+    Committed { committed_at: Instant },
+}
+
+/// Bounded, memory-only deduplication. Pending reservations are never evicted;
+/// committed entries expire from their true commit time. Raw event ids are not
+/// retained.
 pub struct BoundedDedup {
     config: DedupConfig,
     key: Zeroizing<Vec<u8>>,
@@ -44,7 +48,6 @@ pub struct BoundedDedup {
 #[derive(Default)]
 struct DedupState {
     by_key: HashMap<[u8; 32], DedupEntry>,
-    order: VecDeque<[u8; 32]>,
     next_generation: u64,
 }
 
@@ -58,6 +61,7 @@ pub enum DedupReservation {
     Reserved(DedupToken),
     Duplicate,
     InFlight(tokio::sync::oneshot::Receiver<EventAcceptance>),
+    Backpressure,
 }
 
 impl BoundedDedup {
@@ -80,48 +84,49 @@ impl BoundedDedup {
         let key: [u8; 32] = mac.finalize().into_bytes().into();
         let mut state = self.entries.lock().unwrap();
         let now = Instant::now();
-        while let Some(front) = state.order.front().copied() {
-            let expired = state
-                .by_key
-                .get(&front)
-                .is_some_and(|entry| now.duration_since(entry.inserted_at) >= self.config.ttl);
-            if !expired {
-                break;
+
+        // Expire each committed key against its own commit timestamp; pending
+        // work remains pinned until the daemon pump resolves its reservation.
+        state.by_key.retain(|_, entry| match entry.state {
+            DedupEntryState::Pending => true,
+            DedupEntryState::Committed { committed_at } => {
+                now.duration_since(committed_at) < self.config.ttl
             }
-            state.order.pop_front();
-            if let Some(expired) = state.by_key.remove(&front) {
-                for waiter in expired.waiters {
-                    let _ = waiter.send(EventAcceptance::Failed);
-                }
-            }
-        }
+        });
+
         if let Some(entry) = state.by_key.get_mut(&key) {
-            if entry.accepted {
+            if matches!(entry.state, DedupEntryState::Committed { .. }) {
                 return DedupReservation::Duplicate;
             }
             let (sender, receiver) = tokio::sync::oneshot::channel();
             entry.waiters.push(sender);
             return DedupReservation::InFlight(receiver);
         }
-        while state.order.len() >= self.config.capacity {
-            let Some(oldest) = state.order.pop_front() else {
-                break;
-            };
-            if let Some(evicted) = state.by_key.remove(&oldest) {
-                for waiter in evicted.waiters {
-                    let _ = waiter.send(EventAcceptance::Failed);
-                }
+
+        if state.by_key.len() >= self.config.capacity {
+            let oldest_committed = state
+                .by_key
+                .iter()
+                .filter_map(|(key, entry)| match entry.state {
+                    DedupEntryState::Pending => None,
+                    DedupEntryState::Committed { committed_at } => Some((*key, committed_at)),
+                })
+                .min_by_key(|(_, committed_at)| *committed_at)
+                .map(|(key, _)| key);
+            if let Some(oldest) = oldest_committed {
+                state.by_key.remove(&oldest);
+            } else {
+                return DedupReservation::Backpressure;
             }
         }
+
         let generation = state.next_generation;
         state.next_generation = state.next_generation.wrapping_add(1);
-        state.order.push_back(key);
         state.by_key.insert(
             key,
             DedupEntry {
-                inserted_at: now,
                 generation,
-                accepted: false,
+                state: DedupEntryState::Pending,
                 waiters: Vec::new(),
             },
         );
@@ -136,14 +141,15 @@ impl BoundedDedup {
         if entry.generation != token.generation {
             return;
         }
-        entry.accepted = true;
-        entry.inserted_at = Instant::now();
+        entry.state = DedupEntryState::Committed {
+            committed_at: Instant::now(),
+        };
         for waiter in entry.waiters.drain(..) {
             let _ = waiter.send(EventAcceptance::Accepted);
         }
     }
 
-    pub fn rollback(&self, token: DedupToken) {
+    pub fn rollback(&self, token: DedupToken, outcome: EventAcceptance) {
         let mut state = self.entries.lock().unwrap();
         if !state
             .by_key
@@ -152,12 +158,11 @@ impl BoundedDedup {
         {
             return;
         }
-        if let Some(evicted) = state.by_key.remove(&token.key) {
-            for waiter in evicted.waiters {
-                let _ = waiter.send(EventAcceptance::Rejected);
+        if let Some(entry) = state.by_key.remove(&token.key) {
+            for waiter in entry.waiters {
+                let _ = waiter.send(outcome);
             }
         }
-        state.order.retain(|key| *key != token.key);
     }
 
     pub fn len(&self) -> usize {
@@ -175,12 +180,134 @@ pub enum QueuePushError {
     Closed,
 }
 
-/// A queued event is not acknowledged until the daemon reports that it passed
-/// validation, policy, task-fact storage, ring retention, and subscriber fanout.
+/// Shared cancellation and finalization state for one reserved event. The HTTP
+/// task may cancel only before the daemon pump claims it; after that, the pump
+/// alone resolves the dedup reservation.
+#[derive(Clone)]
+pub struct EventAcceptanceHandle(Arc<AcceptanceInner>);
+
+impl std::fmt::Debug for EventAcceptanceHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EventAcceptanceHandle")
+            .field("state", &self.0.state.load(Ordering::Acquire))
+            .finish()
+    }
+}
+
+struct AcceptanceInner {
+    state: AtomicU8, // pending=0, started=1, cancelled=2, resolved=3
+    dedup: Arc<BoundedDedup>,
+    token: DedupToken,
+    completion: Mutex<Option<tokio::sync::oneshot::Sender<EventAcceptance>>>,
+}
+
+impl EventAcceptanceHandle {
+    pub fn new(
+        dedup: Arc<BoundedDedup>,
+        token: DedupToken,
+    ) -> (Self, tokio::sync::oneshot::Receiver<EventAcceptance>) {
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        (
+            Self(Arc::new(AcceptanceInner {
+                state: AtomicU8::new(0),
+                dedup,
+                token,
+                completion: Mutex::new(Some(sender)),
+            })),
+            receiver,
+        )
+    }
+
+    /// Claims processing. False means HTTP already cancelled before work began.
+    pub fn try_start(&self) -> bool {
+        self.0
+            .state
+            .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+    }
+
+    /// Cancel only work which the pump has not started. The pump later observes
+    /// this state and rolls back the reservation before discarding the event.
+    pub fn cancel_if_pending(&self) -> bool {
+        if self
+            .0
+            .state
+            .compare_exchange(0, 2, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return false;
+        }
+        self.finish(EventAcceptance::Failed);
+        true
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.0.state.load(Ordering::Acquire) == 2
+    }
+
+    pub fn finish(&self, outcome: EventAcceptance) {
+        loop {
+            let state = self.0.state.load(Ordering::Acquire);
+            if state == 3 || ((state == 0 || state == 2) && outcome != EventAcceptance::Failed) {
+                return;
+            }
+            if self
+                .0
+                .state
+                .compare_exchange(state, 3, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+            {
+                break;
+            }
+        }
+        if outcome == EventAcceptance::Accepted {
+            self.0.dedup.commit(self.0.token);
+        } else {
+            self.0.dedup.rollback(self.0.token, outcome);
+        }
+        if let Some(sender) = self.0.completion.lock().unwrap().take() {
+            let _ = sender.send(outcome);
+        }
+    }
+}
+
+/// A queued event is not acknowledged until the daemon reports acceptance.
 #[derive(Debug)]
 pub struct PendingWebhookEvent {
-    pub event: WebhookEvent,
-    pub completion: tokio::sync::oneshot::Sender<EventAcceptance>,
+    event: Option<WebhookEvent>,
+    acceptance: Option<EventAcceptanceHandle>,
+}
+
+impl PendingWebhookEvent {
+    pub fn new(event: WebhookEvent, acceptance: EventAcceptanceHandle) -> Self {
+        Self {
+            event: Some(event),
+            acceptance: Some(acceptance),
+        }
+    }
+
+    pub fn acceptance(&self) -> &EventAcceptanceHandle {
+        self.acceptance
+            .as_ref()
+            .expect("pending acceptance is present")
+    }
+
+    pub fn into_parts(mut self) -> (WebhookEvent, EventAcceptanceHandle) {
+        (
+            self.event.take().expect("pending event is present"),
+            self.acceptance
+                .take()
+                .expect("pending acceptance is present"),
+        )
+    }
+}
+
+impl Drop for PendingWebhookEvent {
+    fn drop(&mut self) {
+        if let Some(acceptance) = self.acceptance.take() {
+            acceptance.finish(EventAcceptance::Failed);
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -205,10 +332,10 @@ impl EventQueue {
     pub fn try_push(
         &self,
         event: WebhookEvent,
-        completion: tokio::sync::oneshot::Sender<EventAcceptance>,
+        acceptance: EventAcceptanceHandle,
     ) -> Result<(), QueuePushError> {
         self.sender
-            .try_send(PendingWebhookEvent { event, completion })
+            .try_send(PendingWebhookEvent::new(event, acceptance))
             .map_err(|error| match error {
                 tokio::sync::mpsc::error::TrySendError::Full(_) => QueuePushError::Full,
                 tokio::sync::mpsc::error::TrySendError::Closed(_) => QueuePushError::Closed,
@@ -254,10 +381,14 @@ mod tests {
         let DedupReservation::Reserved(token) = dedup.reserve("conn-1", "event-1") else {
             panic!("first event must reserve");
         };
+        dedup.rollback(token, EventAcceptance::Failed);
+        let DedupReservation::Reserved(stale) = dedup.reserve("conn-1", "event-1") else {
+            panic!("first event must reserve");
+        };
         let DedupReservation::InFlight(waiter) = dedup.reserve("conn-1", "event-1") else {
             panic!("pending duplicate must wait");
         };
-        dedup.commit(token);
+        dedup.commit(stale);
         assert_eq!(waiter.await, Ok(EventAcceptance::Accepted));
         assert!(matches!(
             dedup.reserve("conn-1", "event-1"),
@@ -266,7 +397,7 @@ mod tests {
         let DedupReservation::Reserved(retry) = dedup.reserve("conn-2", "event-1") else {
             panic!("scoped event must reserve");
         };
-        dedup.rollback(retry);
+        dedup.rollback(retry, EventAcceptance::Failed);
         assert!(matches!(
             dedup.reserve("conn-2", "event-1"),
             DedupReservation::Reserved(_)
@@ -286,17 +417,9 @@ mod tests {
         let DedupReservation::Reserved(stale) = dedup.reserve("conn-1", "event-1") else {
             panic!("first event must reserve");
         };
-        dedup
-            .entries
-            .lock()
-            .unwrap()
-            .by_key
-            .values_mut()
-            .for_each(|entry| {
-                entry.inserted_at = Instant::now() - Duration::from_secs(61);
-            });
+        dedup.rollback(stale, EventAcceptance::Failed);
         let DedupReservation::Reserved(replacement) = dedup.reserve("conn-1", "event-1") else {
-            panic!("expired event must reserve again");
+            panic!("rolled-back event must be reservable again");
         };
 
         dedup.commit(stale);
@@ -304,13 +427,13 @@ mod tests {
             dedup.reserve("conn-1", "event-1"),
             DedupReservation::InFlight(_)
         ));
-        dedup.rollback(stale);
+        dedup.rollback(stale, EventAcceptance::Failed);
         assert!(matches!(
             dedup.reserve("conn-1", "event-1"),
             DedupReservation::InFlight(_)
         ));
 
-        dedup.rollback(replacement);
+        dedup.rollback(replacement, EventAcceptance::Failed);
         assert!(matches!(
             dedup.reserve("conn-1", "event-1"),
             DedupReservation::Reserved(_)
@@ -318,20 +441,137 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn in_flight_entries_are_pinned_and_capacity_backpressures_new_ids() {
+        let dedup = BoundedDedup::new(
+            DedupConfig {
+                capacity: 1,
+                ttl: Duration::from_millis(1),
+            },
+            b"gateway-token",
+        );
+        let DedupReservation::Reserved(a) = dedup.reserve("conn-1", "A") else {
+            panic!("A must reserve");
+        };
+        tokio::time::sleep(Duration::from_millis(5)).await;
+
+        assert!(matches!(
+            dedup.reserve("conn-1", "B"),
+            DedupReservation::Backpressure
+        ));
+        assert!(matches!(
+            dedup.reserve("conn-1", "A"),
+            DedupReservation::InFlight(_)
+        ));
+
+        dedup.commit(a);
+        assert!(matches!(
+            dedup.reserve("conn-1", "A"),
+            DedupReservation::Duplicate
+        ));
+    }
+
+    #[tokio::test]
+    async fn committed_ttl_starts_at_each_actual_commit_time() {
+        let dedup = BoundedDedup::new(
+            DedupConfig {
+                capacity: 2,
+                ttl: Duration::from_millis(350),
+            },
+            b"gateway-token",
+        );
+        let DedupReservation::Reserved(a) = dedup.reserve("conn-1", "A") else {
+            panic!("A must reserve");
+        };
+        let DedupReservation::Reserved(b) = dedup.reserve("conn-1", "B") else {
+            panic!("B must reserve");
+        };
+
+        dedup.commit(b);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        dedup.commit(a);
+        tokio::time::sleep(Duration::from_millis(150)).await;
+
+        assert!(matches!(
+            dedup.reserve("conn-1", "B"),
+            DedupReservation::Reserved(_)
+        ));
+        assert!(matches!(
+            dedup.reserve("conn-1", "A"),
+            DedupReservation::Duplicate
+        ));
+    }
+
+    #[tokio::test]
+    async fn pending_timeout_cancels_but_started_work_stays_reserved() {
+        let dedup = Arc::new(BoundedDedup::new(
+            DedupConfig {
+                capacity: 2,
+                ttl: Duration::from_secs(60),
+            },
+            b"gateway-token",
+        ));
+        let DedupReservation::Reserved(pending_token) = dedup.reserve("conn-1", "pending") else {
+            panic!("pending event must reserve");
+        };
+        let (pending, _) = EventAcceptanceHandle::new(Arc::clone(&dedup), pending_token);
+        assert!(pending.cancel_if_pending());
+        assert!(matches!(
+            dedup.reserve("conn-1", "pending"),
+            DedupReservation::Reserved(_)
+        ));
+
+        let DedupReservation::Reserved(started_token) = dedup.reserve("conn-1", "started") else {
+            panic!("started event must reserve");
+        };
+        let (started, _) = EventAcceptanceHandle::new(Arc::clone(&dedup), started_token);
+        assert!(started.try_start());
+        assert!(!started.cancel_if_pending());
+        assert!(matches!(
+            dedup.reserve("conn-1", "started"),
+            DedupReservation::InFlight(_)
+        ));
+        started.finish(EventAcceptance::Failed);
+    }
+
+    #[tokio::test]
+    async fn dropping_queued_event_rolls_back_its_reservation() {
+        let dedup = Arc::new(BoundedDedup::new(DedupConfig::default(), b"gateway-token"));
+        let DedupReservation::Reserved(token) = dedup.reserve("conn-1", "drop-me") else {
+            panic!("event must reserve");
+        };
+        let (acceptance, _) = EventAcceptanceHandle::new(Arc::clone(&dedup), token);
+        drop(PendingWebhookEvent::new(event("drop-me"), acceptance));
+        assert!(matches!(
+            dedup.reserve("conn-1", "drop-me"),
+            DedupReservation::Reserved(_)
+        ));
+    }
+
+    #[tokio::test]
     async fn queue_reports_full_and_closed_without_disk_spool() {
         let (queue, mut receiver) = EventQueue::new(1);
-        let (completion, _) = tokio::sync::oneshot::channel();
-        assert!(queue.try_push(event("1"), completion).is_ok());
-        let (completion, _) = tokio::sync::oneshot::channel();
+        let dedup = Arc::new(BoundedDedup::new(DedupConfig::default(), b"queue-test"));
+        let DedupReservation::Reserved(first) = dedup.reserve("conn-1", "event-1") else {
+            panic!("first event must reserve");
+        };
+        let (acceptance, _) = EventAcceptanceHandle::new(Arc::clone(&dedup), first);
+        assert!(queue.try_push(event("1"), acceptance).is_ok());
+        let DedupReservation::Reserved(second) = dedup.reserve("conn-1", "event-2") else {
+            panic!("second event must reserve");
+        };
+        let (acceptance, _) = EventAcceptanceHandle::new(Arc::clone(&dedup), second);
         assert_eq!(
-            queue.try_push(event("2"), completion),
+            queue.try_push(event("2"), acceptance),
             Err(QueuePushError::Full)
         );
         assert!(receiver.recv().await.is_some());
         receiver.close();
-        let (completion, _) = tokio::sync::oneshot::channel();
+        let DedupReservation::Reserved(third) = dedup.reserve("conn-1", "event-3") else {
+            panic!("third event must reserve");
+        };
+        let (acceptance, _) = EventAcceptanceHandle::new(Arc::clone(&dedup), third);
         assert_eq!(
-            queue.try_push(event("3"), completion),
+            queue.try_push(event("3"), acceptance),
             Err(QueuePushError::Closed)
         );
     }

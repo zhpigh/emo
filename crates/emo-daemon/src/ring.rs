@@ -46,6 +46,12 @@ impl BoundedRing {
         }
     }
 
+    /// Returns whether one message can fit in the configured byte budget.
+    /// `push` may evict older entries, so this is the only non-retainable case.
+    pub fn can_retain(&self, size: usize) -> bool {
+        size <= self.config.max_bytes
+    }
+
     /// Returns false when one message alone exceeds the byte budget.
     pub fn push(&mut self, message: InboundMessage) -> bool {
         self.prune();

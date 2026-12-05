@@ -72,8 +72,12 @@ an adapter has verified them):
 ```
 
 `CapabilityManifest` defaults every flag to `false`. Effective capabilities are
-empty until both `verified` is true and all required scopes are granted. The
-foundation intentionally has no generic broadcast or bulk-send capability.
+empty until both `verified` is true and all required scopes are granted, and are
+then intersected with operations the registered adapter actually implements.
+A verification-only adapter therefore cannot advertise sending, recall, or
+notifications as effective. Requested capabilities remain configuration
+metadata. The foundation intentionally has no generic broadcast or bulk-send
+capability.
 Ingress requests are rejected unless their effective capability set contains
 `challenge` or `inbound_event` as appropriate; an event envelope cannot claim a
 capability outside that effective set.
@@ -111,9 +115,11 @@ The listener has no configurable TCP address or port. The daemon uses
 `<emo-run-dir>/webhook.sock`; the run directory is `$EMO_HOME/run` when
 `EMO_HOME` is set, otherwise the platform-local data directory's `emo/run`.
 The socket is replaced on every daemon start after the exclusive lock is
-acquired, and removed on clean shutdown or listener failure. There is no
-`webhook-port` file. The gateway must connect to the current socket and fail
-closed if it is absent or the connection is refused.
+acquired. Cleanup verifies the bound socket identity; dropping a listener never
+unlinks a path that may already belong to its replacement. The daemon's runtime
+file guard is tied to the exclusive home lock. There is no `webhook-port` file.
+The gateway must connect to the current socket and fail closed if it is absent or
+the connection is refused.
 
 Requests use HTTP/1.1 over the Unix socket:
 
@@ -173,13 +179,17 @@ effective capability set contains `challenge`.
 | Verified event accepted by the daemon | Adapter-controlled 2xx | Platform success is now allowed |
 
 A 2xx event ACK is sent only after daemon validation, policy checks, task-fact
-storage, memory-ring retention, and subscriber publication succeed. Dedup is
-committed only for that accepted result. Rejected, failed, timed-out, or
-unqueueable events roll back their reservation so a retry is not falsely
-reported as a duplicate. A duplicate arriving while the original is still in
-flight waits for the original acceptance outcome rather than receiving a
-premature 2xx. Unrelated event ids remain concurrent and observable through the
-bounded queue's `429` behavior.
+storage, memory-ring retention, and subscriber publication succeed. A payload
+that cannot fit the ring is rejected before its task fact is recorded. Dedup is
+committed only for that accepted result, with the TTL measured from commit time;
+in-flight entries are pinned and capacity exhaustion returns retryable `429`
+backpressure. Rejected, failed, timed-out, or unqueueable events roll back their
+reservation so a retry is not falsely reported as a duplicate. A duplicate
+arriving while the original is still in flight waits for the original
+acceptance outcome rather than receiving a premature 2xx. HTTP uses one absolute
+acceptance deadline; pending work can be cancelled, but already-started work
+remains reserved until the pump reports its final outcome. Unrelated event ids
+remain concurrent and observable through the bounded queue's `429` behavior.
 
 ## Normalized event and privacy
 

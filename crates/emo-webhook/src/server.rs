@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{UnixListener, UnixStream};
-use tokio::sync::{Semaphore, mpsc, oneshot, watch};
+use tokio::sync::{Semaphore, mpsc, watch};
 use tokio::task::{JoinHandle, JoinSet};
 
 use emo_core::SecretBytes;
@@ -18,8 +18,8 @@ use crate::model::{
     AckResponse, ContentScope, RawWebhookRequest, VerifiedRequest, WebhookCapability, WebhookReject,
 };
 use crate::queue::{
-    BoundedDedup, DedupConfig, DedupReservation, EventAcceptance, EventQueue, PendingWebhookEvent,
-    QueuePushError,
+    BoundedDedup, DedupConfig, DedupReservation, EventAcceptance, EventAcceptanceHandle,
+    EventQueue, PendingWebhookEvent, QueuePushError,
 };
 use crate::registry::WebhookRegistry;
 
@@ -30,7 +30,7 @@ struct Shared {
     registry: WebhookRegistry,
     token: SecretBytes,
     queue: EventQueue,
-    dedup: BoundedDedup,
+    dedup: Arc<BoundedDedup>,
     max_body_bytes: usize,
     verify_timeout: Duration,
     accept_timeout: Duration,
@@ -55,6 +55,7 @@ impl Drop for ListenerStateGuard {
 /// to the same OS user as the daemon.
 pub struct WebhookServer {
     socket_path: PathBuf,
+    socket_identity: (u64, u64),
     shutdown_tx: watch::Sender<bool>,
     closed_rx: watch::Receiver<bool>,
     join: Option<JoinHandle<io::Result<()>>>,
@@ -109,14 +110,21 @@ impl WebhookServer {
         }
         let listener = UnixListener::bind(&socket_path)?;
         set_socket_permissions(&socket_path)?;
+        let socket_identity = socket_identity(&socket_path)?;
+        if Instant::now().checked_add(config.accept_timeout).is_none() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "webhook acceptance timeout overflows the clock",
+            ));
+        }
         let (queue, inbound) = EventQueue::new(config.queue_capacity);
-        let dedup = BoundedDedup::new(
+        let dedup = Arc::new(BoundedDedup::new(
             DedupConfig {
                 capacity: config.dedup_capacity,
                 ttl: config.dedup_ttl,
             },
             config.gateway_token.as_bytes(),
-        );
+        ));
         let accepting = Arc::new(AtomicBool::new(true));
         let shared = Arc::new(Shared {
             registry,
@@ -176,6 +184,7 @@ impl WebhookServer {
         });
         Ok(Self {
             socket_path,
+            socket_identity,
             shutdown_tx,
             closed_rx,
             join: Some(join),
@@ -210,9 +219,30 @@ impl WebhookServer {
         let _ = self.shutdown_tx.send(true);
         let join = self.join.take().expect("webhook task is present");
         join.await.map_err(io::Error::other)??;
-        let _ = std::fs::remove_file(&self.socket_path);
+        remove_owned_socket(&self.socket_path, self.socket_identity);
         Ok(())
     }
+}
+
+#[cfg(unix)]
+fn socket_identity(path: &Path) -> io::Result<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let metadata = std::fs::metadata(path)?;
+    Ok((metadata.dev(), metadata.ino()))
+}
+
+#[cfg(not(unix))]
+fn socket_identity(_path: &Path) -> io::Result<(u64, u64)> {
+    Ok((0, 0))
+}
+
+fn remove_owned_socket(path: &Path, identity: (u64, u64)) {
+    #[cfg(unix)]
+    if socket_identity(path).is_ok_and(|current| current == identity) {
+        let _ = std::fs::remove_file(path);
+    }
+    #[cfg(not(unix))]
+    let _ = (path, identity);
 }
 
 impl Drop for WebhookServer {
@@ -222,7 +252,8 @@ impl Drop for WebhookServer {
         if let Some(join) = self.join.take() {
             join.abort();
         }
-        let _ = std::fs::remove_file(&self.socket_path);
+        // Do not unlink by path from Drop: the daemon's home-lock owner handles
+        // cleanup. A replacement listener may already own this pathname.
     }
 }
 
@@ -284,10 +315,12 @@ async fn dispatch(shared: &Shared, request: RawWebhookRequest) -> AckResponse {
     if profile.configured_status().0 != crate::model::ConnectionStatus::Ready {
         return unavailable();
     }
-    let effective = profile.capabilities.effective(&profile.permissions);
     let Some(adapter) = shared.registry.adapter(connection_id) else {
         return unavailable();
     };
+    let effective = profile
+        .capabilities
+        .effective(&profile.permissions, &adapter.implemented_capabilities());
     let verified = match tokio::time::timeout(
         shared.verify_timeout,
         adapter.verify(&request, profile),
@@ -333,10 +366,9 @@ async fn dispatch(shared: &Shared, request: RawWebhookRequest) -> AckResponse {
                     bad_request()
                 };
             }
-            // A duplicate waits for the original daemon-acceptance result. A
-            // rejected event rolls back its reservation so the same event can
-            // be retried; different event ids remain concurrent and observable
-            // through the bounded queue's 429 behavior.
+            // One absolute deadline covers the complete acceptance wait. The
+            // pump owns final dedup commit/rollback; HTTP can cancel only work
+            // that the pump has not started.
             let deadline = Instant::now() + shared.accept_timeout;
             loop {
                 match shared
@@ -344,46 +376,50 @@ async fn dispatch(shared: &Shared, request: RawWebhookRequest) -> AckResponse {
                     .reserve(connection_id, &event.envelope.event_id)
                 {
                     DedupReservation::Duplicate => return ack,
+                    DedupReservation::Backpressure => {
+                        return AckResponse::json(429, "{\"error\":\"dedup_busy\"}");
+                    }
                     DedupReservation::InFlight(accepted) => {
-                        let remaining = deadline.saturating_duration_since(Instant::now());
-                        if remaining.is_zero() {
-                            return unavailable();
-                        }
-                        match tokio::time::timeout(remaining, accepted).await {
-                            Ok(Ok(EventAcceptance::Accepted)) => return ack,
-                            Ok(Ok(_)) | Ok(Err(_)) | Err(_) => continue,
+                        match tokio::time::timeout_at(deadline.into(), accepted).await {
+                            Ok(Ok(EventAcceptance::Accepted)) if Instant::now() < deadline => {
+                                return ack;
+                            }
+                            Ok(Ok(EventAcceptance::Accepted)) => return unavailable(),
+                            Ok(Ok(_)) | Ok(Err(_)) => continue,
+                            Err(_) => return unavailable(),
                         }
                     }
                     DedupReservation::Reserved(reservation) => {
-                        let (completion, accepted) = oneshot::channel();
-                        match shared.queue.try_push(*event, completion) {
+                        let (acceptance, accepted) =
+                            EventAcceptanceHandle::new(Arc::clone(&shared.dedup), reservation);
+                        let cancellation = acceptance.clone();
+                        match shared.queue.try_push(*event, acceptance) {
                             Ok(()) => {
-                                let remaining = deadline.saturating_duration_since(Instant::now());
-                                if remaining.is_zero() {
-                                    shared.dedup.rollback(reservation);
-                                    return unavailable();
-                                }
-                                match tokio::time::timeout(remaining, accepted).await {
-                                    Ok(Ok(EventAcceptance::Accepted)) => {
-                                        shared.dedup.commit(reservation);
+                                match tokio::time::timeout_at(deadline.into(), accepted).await {
+                                    Ok(Ok(EventAcceptance::Accepted))
+                                        if Instant::now() < deadline =>
+                                    {
                                         return ack;
                                     }
-                                    Ok(Ok(EventAcceptance::Rejected)) => {
-                                        shared.dedup.rollback(reservation);
-                                        return policy_rejected();
+                                    Ok(Ok(EventAcceptance::Accepted)) => return unavailable(),
+                                    Ok(Ok(EventAcceptance::Rejected)) => return policy_rejected(),
+                                    Ok(Ok(EventAcceptance::Failed)) | Ok(Err(_)) => {
+                                        return unavailable();
                                     }
-                                    Ok(Ok(EventAcceptance::Failed)) | Ok(Err(_)) | Err(_) => {
-                                        shared.dedup.rollback(reservation);
+                                    Err(_) => {
+                                        cancellation.cancel_if_pending();
                                         return unavailable();
                                     }
                                 }
                             }
                             Err(QueuePushError::Full) => {
-                                shared.dedup.rollback(reservation);
+                                cancellation.cancel_if_pending();
+                                cancellation.finish(EventAcceptance::Failed);
                                 return AckResponse::json(429, "{\"error\":\"queue_full\"}");
                             }
                             Err(QueuePushError::Closed) => {
-                                shared.dedup.rollback(reservation);
+                                cancellation.cancel_if_pending();
+                                cancellation.finish(EventAcceptance::Failed);
                                 return unavailable();
                             }
                         }

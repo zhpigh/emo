@@ -40,8 +40,11 @@ fn webhook_success_is_bound_to_daemon_acceptance() {
     let normalized = subsystem.split_whitespace().collect::<Vec<_>>().join(" ");
 
     assert!(server.contains("EventAcceptance::Accepted"));
-    assert!(server.contains("shared.dedup.commit(reservation)"));
-    assert!(server.contains("shared.dedup.rollback(reservation)"));
+    assert!(server.contains("DedupReservation::Reserved(reservation)"));
+    assert!(server.contains("EventAcceptanceHandle::new("));
+    let queue = include_str!("../src/queue.rs");
+    assert!(queue.contains("self.0.dedup.commit(self.0.token)"));
+    assert!(queue.contains("self.0.dedup.rollback(self.0.token, outcome)"));
     assert!(normalized.contains("A 2xx event ACK is sent only after daemon validation"));
     assert!(normalized.contains("Dedup is committed only for that accepted result"));
 }

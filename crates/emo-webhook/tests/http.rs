@@ -37,7 +37,7 @@ fn ready_profile() -> ConnectionProfile {
     profile.capabilities.challenge = true;
     profile.capabilities.inbound_event = true;
     profile.signing_secret_env = Some(SECRET_ENV.into());
-    profile.validate_and_normalize().unwrap();
+    profile.validate().unwrap();
     profile
 }
 
@@ -161,7 +161,8 @@ async fn signed_request(path: &Path, event_id: &str) -> (u16, HashMap<String, St
 
 async fn accept_one(server: &mut WebhookServer, acceptance: EventAcceptance) {
     let pending = server.inbound.recv().await.unwrap();
-    pending.completion.send(acceptance).unwrap();
+    assert!(pending.acceptance().try_start());
+    pending.acceptance().finish(acceptance);
 }
 
 async fn accepted_request(
@@ -182,6 +183,13 @@ struct SyntheticAdapter;
 
 #[async_trait]
 impl WebhookAdapter for SyntheticAdapter {
+    fn implemented_capabilities(&self) -> Vec<WebhookCapability> {
+        vec![
+            WebhookCapability::Challenge,
+            WebhookCapability::InboundEvent,
+        ]
+    }
+
     async fn verify(
         &self,
         request: &RawWebhookRequest,
@@ -250,6 +258,10 @@ struct HungAdapter {
 
 #[async_trait]
 impl WebhookAdapter for HungAdapter {
+    fn implemented_capabilities(&self) -> Vec<WebhookCapability> {
+        SyntheticAdapter.implemented_capabilities()
+    }
+
     async fn verify(
         &self,
         request: &RawWebhookRequest,
@@ -480,7 +492,8 @@ async fn rejected_event_is_not_acked_and_retry_is_not_falsely_deduplicated() {
     });
     let pending = started.server.inbound.recv().await.unwrap();
     assert!(!first.is_finished(), "ACK must wait for daemon acceptance");
-    pending.completion.send(EventAcceptance::Rejected).unwrap();
+    assert!(pending.acceptance().try_start());
+    pending.acceptance().finish(EventAcceptance::Rejected);
     assert_eq!(first.await.unwrap().0, 403);
 
     let (status, _, body) =
@@ -499,7 +512,8 @@ async fn downstream_failure_is_retryable_and_not_falsely_deduplicated() {
     });
     let pending = started.server.inbound.recv().await.unwrap();
     assert!(!first.is_finished(), "ACK must wait for daemon acceptance");
-    pending.completion.send(EventAcceptance::Failed).unwrap();
+    assert!(pending.acceptance().try_start());
+    pending.acceptance().finish(EventAcceptance::Failed);
     assert_eq!(first.await.unwrap().0, 503);
 
     assert_eq!(
@@ -548,7 +562,8 @@ async fn acceptance_timeout_is_retryable_and_rolls_back_dedup() {
     });
     let pending = server.inbound.recv().await.unwrap();
     assert_eq!(first.await.unwrap().0, 503);
-    let _ = pending.completion.send(EventAcceptance::Accepted);
+    assert!(!pending.acceptance().try_start());
+    pending.acceptance().finish(EventAcceptance::Failed);
 
     let mut started = Started {
         server,
@@ -562,6 +577,73 @@ async fn acceptance_timeout_is_retryable_and_rolls_back_dedup() {
         200
     );
     started.server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn in_flight_capacity_backpressures_new_ids_but_keeps_duplicate_pinned() {
+    let mut registry = WebhookRegistry::from_profiles(vec![ready_profile()]).unwrap();
+    registry
+        .register_adapter("conn-1", Arc::new(SyntheticAdapter))
+        .unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("webhook.sock");
+    let mut config = listener_config(4);
+    config.dedup_capacity = 1;
+    let mut server = WebhookServer::start(config, registry, &path).await.unwrap();
+
+    let first = tokio::spawn({
+        let path = path.clone();
+        async move { signed_request(&path, "event-A").await }
+    });
+    let pending = server.inbound.recv().await.unwrap();
+    let (status, _, body) = signed_request(&path, "event-B").await;
+    assert_eq!(status, 429);
+    assert_eq!(body, b"{\"error\":\"dedup_busy\"}");
+
+    let duplicate = tokio::spawn({
+        let path = path.clone();
+        async move { signed_request(&path, "event-A").await }
+    });
+    tokio::task::yield_now().await;
+    assert!(server.inbound.try_recv().is_err());
+    assert!(!duplicate.is_finished());
+    assert!(pending.acceptance().try_start());
+    pending.acceptance().finish(EventAcceptance::Accepted);
+    assert_eq!(first.await.unwrap().0, 200);
+    assert_eq!(duplicate.await.unwrap().0, 200);
+    assert!(server.inbound.try_recv().is_err());
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn timeout_after_pump_start_keeps_duplicate_in_flight_until_final_result() {
+    let mut registry = WebhookRegistry::from_profiles(vec![ready_profile()]).unwrap();
+    registry
+        .register_adapter("conn-1", Arc::new(SyntheticAdapter))
+        .unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("webhook.sock");
+    let mut config = listener_config(4);
+    config.accept_timeout = Duration::from_millis(50);
+    let mut server = WebhookServer::start(config, registry, &path).await.unwrap();
+    let first = tokio::spawn({
+        let path = path.clone();
+        async move { signed_request(&path, "event-started-timeout").await }
+    });
+    let pending = server.inbound.recv().await.unwrap();
+    assert!(pending.acceptance().try_start());
+    assert_eq!(first.await.unwrap().0, 503);
+
+    let duplicate = tokio::spawn({
+        let path = path.clone();
+        async move { signed_request(&path, "event-started-timeout").await }
+    });
+    tokio::task::yield_now().await;
+    assert!(server.inbound.try_recv().is_err());
+    assert!(!duplicate.is_finished());
+    pending.acceptance().finish(EventAcceptance::Accepted);
+    assert_eq!(duplicate.await.unwrap().0, 200);
+    server.shutdown().await.unwrap();
 }
 
 #[tokio::test]
@@ -581,7 +663,8 @@ async fn concurrent_duplicate_waits_for_original_rejection_before_retrying() {
         !second.is_finished(),
         "duplicate must not ACK an in-flight event"
     );
-    pending.completion.send(EventAcceptance::Rejected).unwrap();
+    assert!(pending.acceptance().try_start());
+    pending.acceptance().finish(EventAcceptance::Rejected);
     assert_eq!(first.await.unwrap().0, 403);
     accept_one(&mut started.server, EventAcceptance::Accepted).await;
     assert_eq!(second.await.unwrap().0, 200);
@@ -607,14 +690,12 @@ async fn queue_full_is_retryable_and_does_not_leave_a_dedup_reservation() {
     assert_eq!(body, b"{\"error\":\"queue_full\"}");
     let second_pending = started.server.inbound.recv().await.unwrap();
 
-    first_pending
-        .completion
-        .send(EventAcceptance::Accepted)
-        .unwrap();
+    assert!(first_pending.acceptance().try_start());
+    first_pending.acceptance().finish(EventAcceptance::Accepted);
+    assert!(second_pending.acceptance().try_start());
     second_pending
-        .completion
-        .send(EventAcceptance::Accepted)
-        .unwrap();
+        .acceptance()
+        .finish(EventAcceptance::Accepted);
     assert_eq!(first.await.unwrap().0, 200);
     assert_eq!(second.await.unwrap().0, 200);
     assert_eq!(
@@ -761,6 +842,47 @@ async fn unavailable_adapter_or_listener_returns_503() {
     assert_eq!(status, 503);
     assert_eq!(headers.get("retry-after").map(String::as_str), Some("1"));
     started.server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn dropping_old_listener_does_not_unlink_replacement_socket() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("webhook.sock");
+    let mut first_registry = WebhookRegistry::from_profiles(vec![ready_profile()]).unwrap();
+    first_registry
+        .register_adapter("conn-1", Arc::new(SyntheticAdapter))
+        .unwrap();
+    let first = WebhookServer::start(listener_config(8), first_registry, &path)
+        .await
+        .unwrap();
+    // Simulate the home-lock owner removing the old pathname before rebinding.
+    std::fs::remove_file(&path).unwrap();
+
+    let mut registry = WebhookRegistry::from_profiles(vec![ready_profile()]).unwrap();
+    registry
+        .register_adapter("conn-1", Arc::new(SyntheticAdapter))
+        .unwrap();
+    let replacement = WebhookServer::start(listener_config(8), registry, &path)
+        .await
+        .unwrap();
+    let replacement_identity = {
+        use std::os::unix::fs::MetadataExt;
+        let metadata = std::fs::metadata(&path).unwrap();
+        (metadata.dev(), metadata.ino())
+    };
+
+    first.shutdown().await.unwrap();
+    assert!(
+        path.exists(),
+        "old listener cleanup must not unlink replacement"
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let metadata = std::fs::metadata(&path).unwrap();
+        assert_eq!((metadata.dev(), metadata.ino()), replacement_identity);
+    }
+    replacement.shutdown().await.unwrap();
 }
 
 #[tokio::test]

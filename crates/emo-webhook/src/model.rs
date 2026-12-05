@@ -85,14 +85,20 @@ impl CapabilityManifest {
         capabilities
     }
 
-    /// Returns only capabilities whose permission and verification gates pass.
-    /// Ingress gates only inbound capabilities; a future verified outbound
-    /// adapter may be usable without pretending inbound is connected.
-    pub fn effective(&self, permissions: &PermissionManifest) -> Vec<WebhookCapability> {
+    /// Returns only capabilities whose permission, verification, and concrete
+    /// implementation gates pass. Requested capabilities remain metadata only.
+    pub fn effective(
+        &self,
+        permissions: &PermissionManifest,
+        implemented: &[WebhookCapability],
+    ) -> Vec<WebhookCapability> {
         if !self.verified || !permissions.satisfied() {
             return Vec::new();
         }
         self.requested()
+            .into_iter()
+            .filter(|capability| implemented.contains(capability))
+            .collect()
     }
 }
 
@@ -143,10 +149,6 @@ pub struct ConnectionProfile {
     /// Environment-variable name only. The secret value is never serialized.
     #[serde(default)]
     pub signing_secret_env: Option<String>,
-    #[serde(skip_deserializing)]
-    pub status: ConnectionStatus,
-    #[serde(skip_deserializing)]
-    pub reason: ConnectionReasonCode,
 }
 
 impl ConnectionProfile {
@@ -166,12 +168,10 @@ impl ConnectionProfile {
             permissions: PermissionManifest::default(),
             capabilities: CapabilityManifest::default(),
             signing_secret_env: None,
-            status: ConnectionStatus::Disabled,
-            reason: ConnectionReasonCode::DisabledByConfig,
         }
     }
 
-    pub fn validate_and_normalize(&mut self) -> EmoResult<()> {
+    pub fn validate(&self) -> EmoResult<()> {
         validate_identifier("connection_id", &self.connection_id)?;
         if !is_known_product_channel(&self.channel) {
             return Err(EmoError::InvalidInput("unknown product channel".into()));
@@ -189,9 +189,6 @@ impl ConnectionProfile {
         if let Some(name) = &self.signing_secret_env {
             validate_identifier("signing_secret_env", name)?;
         }
-        let (status, reason) = self.configured_status();
-        self.status = status;
-        self.reason = reason;
         Ok(())
     }
 
@@ -246,9 +243,12 @@ impl ConnectionProfile {
             .is_some_and(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()))
     }
 
-    pub fn ingress_capabilities(&self) -> Vec<WebhookCapability> {
+    pub fn ingress_capabilities(
+        &self,
+        implemented: &[WebhookCapability],
+    ) -> Vec<WebhookCapability> {
         self.capabilities
-            .effective(&self.permissions)
+            .effective(&self.permissions, implemented)
             .into_iter()
             .filter(|capability| {
                 matches!(
@@ -272,8 +272,9 @@ pub struct ConnectionDiagnostic {
 
 impl ConnectionDiagnostic {
     pub fn new(
-        mut profile: ConnectionProfile,
+        profile: ConnectionProfile,
         adapter_available: bool,
+        implemented: &[WebhookCapability],
         transport: Option<&'static str>,
     ) -> Self {
         let (mut status, mut reason) = profile.configured_status();
@@ -281,10 +282,10 @@ impl ConnectionDiagnostic {
             status = ConnectionStatus::Degraded;
             reason = ConnectionReasonCode::AdapterUnavailable;
         }
-        profile.status = status;
-        profile.reason = reason;
         let effective_capabilities = if status == ConnectionStatus::Ready {
-            profile.capabilities.effective(&profile.permissions)
+            profile
+                .capabilities
+                .effective(&profile.permissions, implemented)
         } else {
             Vec::new()
         };
@@ -526,6 +527,10 @@ pub enum VerifiedRequest {
 /// then either answer a challenge or produce a normalized in-memory event.
 #[async_trait]
 pub trait WebhookAdapter: Send + Sync {
+    /// Operations this adapter actually implements. Verification-only adapters
+    /// must not advertise sending, recall, or notifications as effective.
+    fn implemented_capabilities(&self) -> Vec<WebhookCapability>;
+
     async fn verify(
         &self,
         request: &RawWebhookRequest,
@@ -547,8 +552,42 @@ mod tests {
         profile.capabilities.challenge = true;
         profile.capabilities.inbound_event = true;
         profile.signing_secret_env = Some(SECRET_ENV.into());
-        profile.validate_and_normalize().unwrap();
+        profile.validate().unwrap();
         profile
+    }
+
+    #[test]
+    fn effective_capabilities_are_intersected_with_adapter_implementation() {
+        let mut profile = ready_profile();
+        profile.capabilities.send_in_session = true;
+        profile.capabilities.recall = true;
+        profile.permissions = PermissionManifest::default();
+        let implemented = [WebhookCapability::InboundEvent];
+        assert_eq!(
+            profile
+                .capabilities
+                .effective(&profile.permissions, &implemented),
+            vec![WebhookCapability::InboundEvent]
+        );
+        assert!(
+            profile
+                .capabilities
+                .requested()
+                .contains(&WebhookCapability::Recall)
+        );
+    }
+
+    #[test]
+    fn profile_serialization_contains_no_diagnostic_state() {
+        let value = serde_json::to_value(ConnectionProfile::new(
+            "conn-1",
+            "douyin",
+            "enterprise",
+            "mini_app",
+        ))
+        .unwrap();
+        assert!(value.get("status").is_none());
+        assert!(value.get("reason").is_none());
     }
 
     #[test]
@@ -558,10 +597,10 @@ mod tests {
         assert!(
             profile
                 .capabilities
-                .effective(&profile.permissions)
+                .effective(&profile.permissions, &[])
                 .is_empty()
         );
-        assert_eq!(profile.status, ConnectionStatus::Disabled);
+        assert_eq!(profile.configured_status().0, ConnectionStatus::Disabled);
     }
 
     #[test]
@@ -603,7 +642,7 @@ mod tests {
             profile.configured_status(),
             (ConnectionStatus::Ready, ConnectionReasonCode::None)
         );
-        let diagnostic = ConnectionDiagnostic::new(profile, false, None);
+        let diagnostic = ConnectionDiagnostic::new(profile, false, &[], None);
         assert_eq!(diagnostic.status, ConnectionStatus::Degraded);
         assert_eq!(diagnostic.reason, ConnectionReasonCode::AdapterUnavailable);
         assert!(diagnostic.effective_capabilities.is_empty());
@@ -612,7 +651,7 @@ mod tests {
         needs_ingress.enabled = true;
         needs_ingress.capabilities.verified = true;
         needs_ingress.capabilities.inbound_event = true;
-        let diagnostic = ConnectionDiagnostic::new(needs_ingress, true, None);
+        let diagnostic = ConnectionDiagnostic::new(needs_ingress, true, &[], None);
         assert_eq!(diagnostic.status, ConnectionStatus::NeedsIngress);
         assert!(diagnostic.effective_capabilities.is_empty());
     }
@@ -703,17 +742,16 @@ mod tests {
 
     #[test]
     fn rejects_unknown_product_channel_and_raw_refs() {
-        let mut profile =
-            ConnectionProfile::new("conn-1", "enterprise-douyin", "enterprise", "app");
-        assert!(profile.validate_and_normalize().is_err());
-        assert!(ready_profile().status == ConnectionStatus::Ready);
+        let profile = ConnectionProfile::new("conn-1", "enterprise-douyin", "enterprise", "app");
+        assert!(profile.validate().is_err());
+        assert!(ready_profile().configured_status().0 == ConnectionStatus::Ready);
     }
 
     #[test]
     fn existing_outbound_and_desktop_channels_cannot_become_webhook_profiles() {
         for channel in ["feishu", "dingtalk", "qq", "wecom", "wechat"] {
-            let mut profile = ConnectionProfile::new("conn-1", channel, "enterprise", "app");
-            assert!(profile.validate_and_normalize().is_err());
+            let profile = ConnectionProfile::new("conn-1", channel, "enterprise", "app");
+            assert!(profile.validate().is_err());
         }
     }
 }

@@ -26,8 +26,8 @@ impl fmt::Debug for WebhookRegistry {
 impl WebhookRegistry {
     pub fn from_profiles(profiles: Vec<ConnectionProfile>) -> EmoResult<Self> {
         let mut normalized = BTreeMap::new();
-        for mut profile in profiles {
-            profile.validate_and_normalize()?;
+        for profile in profiles {
+            profile.validate()?;
             if normalized
                 .insert(profile.connection_id.clone(), profile)
                 .is_some()
@@ -109,9 +109,14 @@ impl WebhookRegistry {
         runtime_available: bool,
     ) -> Option<ConnectionDiagnostic> {
         let profile = self.profiles.get(connection_id)?;
+        let adapter = self.adapters.get(connection_id);
+        let implemented = adapter
+            .map(|adapter| adapter.implemented_capabilities())
+            .unwrap_or_default();
         Some(ConnectionDiagnostic::new(
             profile.clone(),
-            runtime_available && self.adapters.contains_key(connection_id),
+            runtime_available && adapter.is_some(),
+            &implemented,
             Some("unix_webhook"),
         ))
     }
@@ -168,6 +173,10 @@ mod tests {
         let ready = registry.diagnostic("a").unwrap();
         assert_eq!(ready.status, crate::model::ConnectionStatus::Ready);
         assert!(ready.adapter_available);
+        assert_eq!(
+            ready.effective_capabilities,
+            vec![crate::model::WebhookCapability::InboundEvent]
+        );
 
         let unavailable = registry.diagnostic_with_runtime("a", false).unwrap();
         assert_eq!(unavailable.status, crate::model::ConnectionStatus::Degraded);
@@ -183,6 +192,10 @@ mod tests {
 
     #[async_trait::async_trait]
     impl WebhookAdapter for NoAdapter {
+        fn implemented_capabilities(&self) -> Vec<crate::model::WebhookCapability> {
+            vec![crate::model::WebhookCapability::InboundEvent]
+        }
+
         async fn verify(
             &self,
             _request: &crate::model::RawWebhookRequest,

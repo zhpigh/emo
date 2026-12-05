@@ -37,6 +37,10 @@ struct CanaryAdapter;
 
 #[async_trait]
 impl WebhookAdapter for CanaryAdapter {
+    fn implemented_capabilities(&self) -> Vec<WebhookCapability> {
+        vec![WebhookCapability::InboundEvent]
+    }
+
     async fn verify(
         &self,
         request: &RawWebhookRequest,
@@ -81,7 +85,7 @@ fn ready_profile() -> ConnectionProfile {
     profile.capabilities.inbound_event = true;
     profile.signing_secret_env = Some("EMO_WEBHOOK_CANARY_SIGNING_SECRET".into());
     unsafe { std::env::set_var("EMO_WEBHOOK_CANARY_SIGNING_SECRET", "synthetic") };
-    profile.validate_and_normalize().unwrap();
+    profile.validate().unwrap();
     profile
 }
 
@@ -228,6 +232,43 @@ async fn webhook_socket_replaces_stale_crash_state_and_is_removed_on_shutdown() 
 }
 
 #[tokio::test]
+async fn ring_capacity_rejection_is_not_acked_stored_or_deduplicated() {
+    let temp = tempfile::tempdir().unwrap();
+    let paths = EmoPaths::from_home(temp.path().join("emo"));
+    let handle = start(
+        paths.clone(),
+        ServerConfig {
+            ring: emo_daemon::RingConfig {
+                max_bytes: 1,
+                ..emo_daemon::RingConfig::default()
+            },
+            webhook: webhook_config(),
+            ..ServerConfig::default()
+        },
+        Vec::new(),
+    )
+    .await
+    .unwrap();
+    let socket = handle.webhook_socket.as_ref().unwrap();
+    assert_eq!(post_canary(socket, b"two").await, 403);
+
+    let client = IpcClient::new(&paths);
+    let ResponseBody::Status {
+        ring, task_facts, ..
+    } = client.request(Command::Status).await.unwrap()
+    else {
+        panic!("expected status");
+    };
+    assert_eq!(ring.messages, 0);
+    assert_eq!(task_facts, 0);
+
+    // The same event id is retried; it must still reach the daemon rejection,
+    // rather than being ACKed from a committed dedup entry.
+    assert_eq!(post_canary(socket, b"two").await, 403);
+    handle.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn daemon_policy_rejection_is_not_acked_or_retained() {
     let temp = tempfile::tempdir().unwrap();
     let paths = EmoPaths::from_home(temp.path().join("emo"));
@@ -339,6 +380,10 @@ async fn webhook_canary_stays_in_memory_through_daemon_and_restart() {
     };
     assert_eq!(connections.len(), 1);
     assert_eq!(connections[0].status, ConnectionStatus::Ready);
+    let diagnostic = serde_json::to_value(&connections[0]).unwrap();
+    assert_eq!(diagnostic["status"], "ready");
+    assert!(diagnostic["profile"].get("status").is_none());
+    assert!(diagnostic["profile"].get("reason").is_none());
     handle.shutdown().await.unwrap();
 
     let restarted = start(paths, ServerConfig::default(), Vec::new())
