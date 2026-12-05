@@ -26,7 +26,7 @@ just bench           # offline benchmark, writes docs/performance/benchmark.json
 just bench-guard     # offline benchmark compared against perf-guard.json (CI: blocking)
 just bench-online    # online mode (manual; observation-only in this slice)
 just bench-e2e       # e2e mode (manual; observation-only in this slice)
-just perf            # just check + bench-guard: the performance PR completion gate
+just perf            # just check (includes audit-guard) + bench-guard: the performance PR completion gate
 ```
 
 `bench-online` and `bench-e2e` are skeletons in this slice: they use the same

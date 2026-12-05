@@ -4,6 +4,7 @@ members = [
     "crates/emo-api",
     "crates/emo-bench",
     "crates/emo-store",
+    "crates/emo-audit",
     "crates/emo-testkit",
     "crates/emo-daemon",
     "crates/emo-channel-feishu",
@@ -14,6 +15,7 @@ members = [
     "crates/emo-channel-wecom",
     "crates/emo-channel-slack",
     "crates/emo-channel-telegram",
+    "crates/emo-email-onboarding",
     "crates/emo-mcp",
     "crates/emo-harness",
     "crates/emo-cli",
@@ -31,6 +33,7 @@ repository = "https://github.com/zhpigh/emo"
 emo-core = { path = "crates/emo-core" }
 emo-api = { path = "crates/emo-api" }
 emo-store = { path = "crates/emo-store" }
+emo-audit = { path = "crates/emo-audit" }
 emo-daemon = { path = "crates/emo-daemon" }
 emo-channel-feishu = { path = "crates/emo-channel-feishu" }
 emo-channel-dingtalk = { path = "crates/emo-channel-dingtalk" }
@@ -40,6 +43,7 @@ emo-channel-wechat-desktop = { path = "crates/emo-channel-wechat-desktop" }
 emo-channel-wecom = { path = "crates/emo-channel-wecom" }
 emo-channel-slack = { path = "crates/emo-channel-slack" }
 emo-channel-telegram = { path = "crates/emo-channel-telegram" }
+emo-email-onboarding = { path = "crates/emo-email-onboarding" }
 emo-testkit = { path = "crates/emo-testkit" }
 emo-mcp = { path = "crates/emo-mcp" }
 emo-harness = { path = "crates/emo-harness" }

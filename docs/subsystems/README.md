@@ -16,10 +16,12 @@ and the [no-persistence decision](../adr/0002-no-message-storage.md).
 | [emo-channel-wecom](emo-channel-wecom.md) | Official WeCom Intelligent Bot channel `wecom` / `企业微信` |
 | [emo-channel-slack](emo-channel-slack.md) | Official Slack Socket Mode channel and Web API text sender |
 | [emo-channel-telegram](emo-channel-telegram.md) | Official Telegram Bot API outbound long polling and text sends |
-| [emo-cli](emo-cli.md) | `setup`, `status`, `channels`, `send`, `recv`, `cancel-wait`, `doctor` fallback |
+| [emo-cli](emo-cli.md) | `setup`, `status`, `channels`, `send`, `recv`, `cancel-wait`, `doctor`, offline email discovery, and audit fallback |
+| [emo-email-onboarding](emo-email-onboarding.md) | Offline email provider registry, discovery policies, read-only preflight contracts |
 | [emo-harness](emo-harness.md) | Official local stdio install contracts |
 | [emo-mcp](emo-mcp.md) | Stateless stdio MCP proxy |
 | [emo-store](emo-store.md) | Task facts only; no message body |
+| [emo-audit](emo-audit.md) | Read-only isolation audit and ratchet guard |
 | [emo-testkit](emo-testkit.md) | Fake channel, canary, injection fixtures |
 
 Cross-cutting material:
@@ -37,4 +39,7 @@ Cross-cutting material:
 - [Telegram owner checklist](emo-channel-telegram.md#owner-supplied-requirements)
 - [Isolated runtime host ADR](../adr/0003-isolated-runtime-host.md)
 - [Shared access layer, JSON, and bounded wait ADR](../adr/0011-shared-access-layer.md)
+- [Isolation audit and guard](../isolation/README.md)
+- [Isolation findings ledger](../isolation/findings.md)
+- [Isolation audit ADR](../adr/0011-isolation-audit-and-guard.md)
 - [Lessons](../../LESSONS.md)

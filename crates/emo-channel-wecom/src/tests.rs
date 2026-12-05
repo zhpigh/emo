@@ -871,7 +871,7 @@ async fn malformed_frame_does_not_leave_a_stale_connected_state() {
     channel.connect().await.unwrap();
 
     for _ in 0..400 {
-        if server.connections.load(Ordering::SeqCst) >= 1 {
+        if channel.info().connected {
             break;
         }
         tokio::time::sleep(Duration::from_millis(5)).await;

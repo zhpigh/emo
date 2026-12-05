@@ -7,7 +7,7 @@ install:
     ./target/release/emo setup
 
 # The single completion gate.
-check: fmt clippy test architecture docs
+check: fmt clippy test architecture docs audit-guard
 
 fmt:
     cargo fmt --all -- --check
@@ -23,6 +23,23 @@ architecture:
 
 docs:
     cargo test -p emo-core --test docs_index
+
+# Offline, read-only isolation audit (prints metadata-only JSON).
+audit:
+    cargo run -q -p emo-cli -- audit isolation --source-root .
+
+# Static isolation guard + baseline comparison; blocking. Uses a private
+# temporary home so ambient desktop state cannot change the CI result.
+audit-guard:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    home="$(mktemp -d)"
+    trap 'rm -rf "$home"' EXIT
+    chmod 700 "$home"
+    cargo run -q -p emo-cli -- --home "$home" audit isolation \
+        --source-root . \
+        --guard docs/isolation/isolation-guard.json \
+        --baseline docs/isolation/isolation.baseline.json
 
 # Offline benchmark (CI: recorded; SLO violations are reported but not blocking).
 bench:

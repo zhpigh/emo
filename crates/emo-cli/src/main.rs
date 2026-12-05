@@ -5,6 +5,8 @@ use std::time::Duration;
 
 use clap::{Args, Parser, Subcommand, error::ErrorKind};
 use emo_api::{Application, Data, Operation, Outbound, ReadRequest, SendRequest, failure, success};
+use emo_audit::AuditOptions;
+use emo_audit::model::AuditMode;
 use emo_cli::setup;
 use emo_core::{EmoError, MessageView};
 use emo_daemon::{EmoPaths, ResponseBody, ensure_running};
@@ -66,6 +68,64 @@ enum Command {
     },
     /// Audit daemon state and the no-message-persistence invariant.
     Doctor,
+    /// Read-only audit command family.
+    Audit(AuditArgs),
+    /// Offline email onboarding helpers. These never start the daemon or use
+    /// the network; providers remain internal details of the single email channel.
+    Email {
+        #[command(subcommand)]
+        command: EmailCommand,
+    },
+}
+
+#[derive(Debug, Args)]
+struct AuditArgs {
+    #[command(subcommand)]
+    command: AuditCommand,
+}
+
+#[derive(Debug, Subcommand)]
+enum AuditCommand {
+    /// Inspect isolation boundaries without changing system state.
+    Isolation(IsolationArgs),
+}
+
+#[derive(Debug, Args)]
+struct IsolationArgs {
+    /// Static inspects source and directory metadata; host adds read-only probes
+    /// and fails closed when host evidence is unverified.
+    #[arg(long, default_value = "static", value_enum)]
+    mode: AuditMode,
+    /// Repository root to inspect (defaults to the workspace that built emo).
+    #[arg(long, value_name = "PATH")]
+    source_root: Option<PathBuf>,
+    /// Explicit trace directory; must exist and be private when supplied.
+    #[arg(long, value_name = "PATH")]
+    trace_dir: Option<PathBuf>,
+    /// Guard file. An explicit guard gates the command.
+    #[arg(long, value_name = "PATH")]
+    guard: Option<PathBuf>,
+    /// Committed baseline report for a strict lower-is-better ratchet.
+    #[arg(long, value_name = "PATH")]
+    baseline: Option<PathBuf>,
+    /// Write the metadata-only JSON report to a file.
+    #[arg(long, value_name = "PATH")]
+    out: Option<PathBuf>,
+    /// Gate an ungated static run on violations; host mode always gates
+    /// unverified evidence.
+    #[arg(long)]
+    fail_on_violation: bool,
+}
+
+#[derive(Debug, Subcommand)]
+enum EmailCommand {
+    /// Discover a provider using only the local, reviewed registry.
+    Discover {
+        /// Address, `-`, or omitted to read one line from stdin.
+        address: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -176,6 +236,7 @@ fn operation_for(command: &Command) -> Operation {
         Command::Recv(_) => Operation::MessagesRead,
         Command::CancelWait { .. } => Operation::MessagesCancel,
         Command::Doctor => Operation::Doctor,
+        Command::Audit(_) | Command::Email { .. } => Operation::Unknown,
         Command::DesktopStatus { .. } => Operation::DesktopStatus,
         Command::DesktopConversations { .. } => Operation::DesktopConversations,
         Command::DesktopConversation { .. } => Operation::DesktopConversation,
@@ -406,6 +467,97 @@ async fn run(cli: Cli, operation: Operation, request_id: &str) -> Result<(), Emo
             doctor(&paths).await?;
             Ok(())
         }
+        Command::Audit(args) => match args.command {
+            AuditCommand::Isolation(options) => {
+                let outcome = emo_audit::execute(AuditOptions {
+                    mode: options.mode,
+                    source_root: options.source_root,
+                    emo_home: cli.home.clone(),
+                    trace_dir: options.trace_dir,
+                    guard: options.guard,
+                    baseline: options.baseline,
+                    out: options.out,
+                    fail_on_violation: options.fail_on_violation,
+                })
+                .map_err(|error| EmoError::InvalidInput(error.to_string()))?;
+                let rendered = serde_json::to_string_pretty(&outcome.report)?;
+                println!("{rendered}");
+                if outcome.blocking {
+                    return Err(EmoError::InvalidInput("isolation guard failed".into()));
+                }
+                Ok(())
+            }
+        },
+        Command::Email { command } => match command {
+            EmailCommand::Discover { address, json } => {
+                let address = read_discovery_address(address)
+                    .map_err(|error| EmoError::InvalidInput(error.to_string()))?;
+                let result = emo_email_onboarding::discover_email(&address)
+                    .map_err(|error| EmoError::InvalidInput(error.to_string()))?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&result)?);
+                } else {
+                    println!(
+                        "local-only discovery for {} (no network, no daemon)",
+                        result.address
+                    );
+                    println!(
+                        "verification: static registry only; not live verified; requires user confirmation"
+                    );
+                    if let Some(profile) = &result.profile {
+                        println!(
+                            "provider: {} ({:?}); source: {:?}",
+                            profile.display_name, result.provider, result.source
+                        );
+                        for (label, endpoint) in [
+                            ("IMAP", profile.incoming.as_ref()),
+                            ("SMTP", profile.outgoing.as_ref()),
+                        ] {
+                            if let Some(endpoint) = endpoint {
+                                println!(
+                                    "{label}: {}:{} {:?}",
+                                    endpoint.host, endpoint.port, endpoint.security
+                                );
+                            } else {
+                                println!("{label}: manual configuration required");
+                            }
+                        }
+                        println!("onboarding: {}", profile.onboarding);
+                        if let Some(compatibility) = &result.transport_compatibility {
+                            let status = if compatibility.supported {
+                                "representable"
+                            } else {
+                                "unsupported"
+                            };
+                            println!(
+                                "current transport mapping: {status}; no mapping is implemented"
+                            );
+                            if !compatibility.supported {
+                                println!("transport mapping issues: {:?}", compatibility.issues);
+                            }
+                        }
+                        println!("remote autodiscover/SRV/ISPDB: not implemented in this slice");
+                    }
+                }
+                Ok(())
+            }
+        },
+    }
+}
+
+fn read_discovery_address(address: Option<String>) -> anyhow::Result<String> {
+    match address.as_deref() {
+        Some("-") | None => {
+            let mut input = String::new();
+            std::io::stdin().read_to_string(&mut input)?;
+            // A terminal or pipe normally delivers one trailing line ending.
+            // Strip only that delimiter; embedded controls still fail in the
+            // address parser and are never echoed.
+            let input = input.strip_suffix('\n').unwrap_or(&input);
+            let input = input.strip_suffix('\r').unwrap_or(input);
+            Ok(input.to_owned())
+        }
+        Some(address) => Ok(address.to_owned()),
     }
 }
 

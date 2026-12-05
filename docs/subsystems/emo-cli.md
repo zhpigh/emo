@@ -22,11 +22,26 @@ emo send --channel telegram --to chat:<numeric_chat_id> --text <text>
 emo recv [--conversation <id>] [--after <message_id>] [--limit N] \
          [--wait] [--timeout SECONDS] [--wait-id ID] [--json | --ids-only]
 emo cancel-wait --wait-id <id>
+emo email discover <address> [--json]
+emo email discover - [--json]
+emo email discover [--json]
 emo doctor
+emo audit isolation [--mode static|host] [--source-root <path>] [--trace-dir <path>] \
+                    [--guard <path>] [--baseline <path>] [--out <path>] \
+                    [--fail-on-violation]
 ```
 
 All commands accept global `--home <path>` or `EMO_HOME`. Daemon-backed
 commands start the daemon if it is not already reachable.
+
+`emo email discover <address> [--json]` is an exception: it uses only the
+compiled-in static provider registry, does not start the daemon, make network
+requests, or write to `EMO_HOME`. Its results are **not live verified** and
+always require user confirmation before any future account setup. Use
+`emo email discover - [--json]` or omit the address to read one line from stdin;
+this keeps the address out of `emo`'s argument vector. Supplying the address as a
+positional argument may expose it through local process listings, shell history,
+or auditing tools. The process that supplies stdin may have its own exposure.
 
 `recv` reads the daemon's memory ring only. It cannot replay expired or
 pre-restart messages. Default human output is terminal-escaped text; `--json`
@@ -131,6 +146,18 @@ command and `EMO_HOME`, never app secrets or message content.
 `--dry-run` performs the same detection and prerequisite reporting without
 touching files or starting the daemon. It marks `EMO_HOME` `UNVERIFIED` and
 labels a generic recipe as a candidate rather than a usable recipe.
+
+## audit isolation
+
+`emo audit isolation` runs the read-only
+[isolation audit](../isolation/README.md). It does not start the daemon,
+contact a channel, change TCC state, unlock a session, take focus, or write
+message content. Static mode is the default and produces a metadata-only JSON
+report. `--mode host` adds explicit read-only probes and always fails closed
+when required owner evidence is unverified, even without a guard or baseline;
+the metadata report is still emitted before the nonzero exit. An explicit
+`--guard` or `--baseline` makes the command blocking; `--fail-on-violation`
+gates an ungated static run.
 
 ## doctor
 

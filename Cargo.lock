@@ -393,6 +393,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "emo-audit"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "clap",
+ "emo-daemon",
+ "libc",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "toml_edit",
+]
+
+[[package]]
 name = "emo-bench"
 version = "0.1.0"
 dependencies = [
@@ -555,9 +570,11 @@ dependencies = [
  "clap",
  "dirs",
  "emo-api",
+ "emo-audit",
  "emo-channel-wechat-desktop",
  "emo-core",
  "emo-daemon",
+ "emo-email-onboarding",
  "emo-harness",
  "emo-store",
  "emo-testkit",
@@ -615,6 +632,16 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "zeroize",
+]
+
+[[package]]
+name = "emo-email-onboarding"
+version = "0.1.0"
+dependencies = [
+ "emo-core",
+ "serde",
+ "serde_json",
+ "thiserror",
 ]
 
 [[package]]
