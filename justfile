@@ -7,7 +7,7 @@ install:
     ./target/release/emo setup
 
 # The single completion gate.
-check: fmt clippy test architecture docs dev-speed-test audit-guard
+check: fmt clippy test architecture docs dev-speed-test audit-guard worker-recovery
 
 fmt:
     cargo fmt --all -- --check
@@ -46,6 +46,11 @@ audit-guard:
         --source-root . \
         --guard docs/isolation/isolation-guard.json \
         --baseline docs/isolation/isolation.baseline.json
+
+# Hermetic contract tests for the read-only Orca recovery helper.
+worker-recovery:
+    ./scripts/dev/test-worker-recovery.sh
+
 
 # Offline benchmark (CI: recorded; SLO violations are reported but not blocking).
 bench:
