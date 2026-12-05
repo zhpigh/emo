@@ -246,6 +246,13 @@ fn duplicate_account_ids_are_rejected() {
 }
 
 #[test]
+fn duplicate_watched_folders_are_rejected() {
+    let mut config = single_account_config();
+    config.accounts[0].watched_folders = vec!["INBOX".into(), "INBOX".into()];
+    assert!(config.validate().is_err());
+}
+
+#[test]
 fn multiple_default_identities_are_rejected() {
     let config = EmailConfig {
         accounts: vec![
@@ -353,6 +360,34 @@ fn inbound_parse_maps_metadata_without_body_leak() {
     assert_eq!(message.body.as_bytes(), b"See you at noon");
     let debug = format!("{:?}", message.envelope);
     assert!(!debug.contains("See you at noon"));
+}
+
+#[test]
+fn inbound_uses_in_reply_to_when_references_is_absent() {
+    let (channel, _) = mock_channel(single_account_config());
+    let parent = raw_mime(
+        "INBOX",
+        4,
+        "friend@example.test",
+        "owner@example.test",
+        "parent",
+        "parent@example.test",
+        "parent body",
+    );
+    let (_, parent_metadata) = channel.parse_inbound("acct_a1", &parent, 11).unwrap();
+    let reply = raw_mime_with_headers(
+        "INBOX",
+        5,
+        "friend@example.test",
+        "owner@example.test",
+        "reply",
+        "reply@example.test",
+        "reply body",
+        &[("In-Reply-To", "<parent@example.test>")],
+        "",
+    );
+    let (_, reply_metadata) = channel.parse_inbound("acct_a1", &reply, 11).unwrap();
+    assert_eq!(reply_metadata.thread_id, parent_metadata.thread_id);
 }
 
 #[test]
@@ -616,6 +651,50 @@ async fn prepared_send_requires_two_steps_and_uses_opaque_handles() {
 }
 
 #[tokio::test]
+async fn successful_sends_return_unique_references_when_transport_repeats_status() {
+    let smtp = Arc::new(EnvelopeSmtpState::default());
+    let channel = EmailChannel::with_transports(
+        single_account_config(),
+        Arc::new(mock::MockImapConnector::default()),
+        Arc::new(EnvelopeSmtpConnector(Arc::clone(&smtp))),
+        Duration::from_millis(1),
+    )
+    .unwrap();
+    let body = SecretBytes::from_text("body");
+    let email = request_json(&request(
+        Some("owner@example.test"),
+        &["friend@example.test"],
+    ));
+    let mut sent = Vec::new();
+    for _ in 0..2 {
+        let prepared = channel.prepare_email(&email, &body, None).await.unwrap();
+        sent.push(
+            channel
+                .send_email_prepared(&prepared.conversation_id, &body, None)
+                .await
+                .unwrap(),
+        );
+    }
+    assert_ne!(sent[0].message_id, sent[1].message_id);
+    assert!(
+        sent.iter()
+            .all(|item| item.message_id.starts_with("email:sent:"))
+    );
+    let submissions = smtp.submissions.lock().unwrap();
+    let first_wire = String::from_utf8(submissions[0].as_bytes().to_vec()).unwrap();
+    let second_wire = String::from_utf8(submissions[1].as_bytes().to_vec()).unwrap();
+    let first_id = first_wire
+        .lines()
+        .find_map(|line| line.strip_prefix("Message-ID: "))
+        .unwrap();
+    let second_id = second_wire
+        .lines()
+        .find_map(|line| line.strip_prefix("Message-ID: "))
+        .unwrap();
+    assert_ne!(first_id, second_id);
+}
+
+#[tokio::test]
 async fn pending_sends_are_bounded_and_evictions_fail_closed() {
     let (channel, smtp) = mock_channel(single_account_config());
     let body = SecretBytes::from_text("body");
@@ -654,6 +733,44 @@ async fn pending_sends_are_bounded_and_evictions_fail_closed() {
     assert_eq!(delivered, 2048);
     assert_eq!(evicted, 0);
     assert_eq!(smtp.lock().unwrap().submissions.len(), 2048);
+}
+
+#[tokio::test]
+async fn pending_byte_bound_evicts_oldest_and_rejects_oversize_drafts() {
+    let (channel, smtp) = mock_channel(single_account_config());
+    let body = SecretBytes::from_text("body");
+    let mut email = request(Some("owner@example.test"), &["friend@example.test"]);
+    email.subject = Some("s".repeat(900_000));
+    let email = request_json(&email);
+    let mut prepared = Vec::new();
+    for _ in 0..10 {
+        prepared.push(channel.prepare_email(&email, &body, None).await.unwrap());
+    }
+    assert!(matches!(
+        channel
+            .send_email_prepared(&prepared[0].conversation_id, &body, None)
+            .await,
+        Err(emo_core::EmoError::NotPermitted)
+    ));
+    let mut delivered = 0;
+    for item in &prepared[1..] {
+        channel
+            .send_email_prepared(&item.conversation_id, &body, None)
+            .await
+            .unwrap();
+        delivered += 1;
+    }
+    assert_eq!(delivered, 9);
+    assert_eq!(smtp.lock().unwrap().submissions.len(), 9);
+
+    let mut oversized = request(Some("owner@example.test"), &["friend@example.test"]);
+    oversized.subject = Some("x".repeat(8 * 1024 * 1024 + 1));
+    assert!(matches!(
+        channel
+            .prepare_email(&request_json(&oversized), &body, None)
+            .await,
+        Err(emo_core::EmoError::MessageTooLarge { .. })
+    ));
 }
 
 #[tokio::test]
@@ -1446,6 +1563,66 @@ async fn metadata_and_thread_caches_are_bounded() {
     }
     assert!(retained_threads <= 2_048);
     assert!(retained_threads > 0);
+}
+
+#[test]
+fn metadata_byte_bound_evicts_oldest_first() {
+    let (channel, _) = mock_channel(single_account_config());
+    let subject = "s".repeat(900_000);
+    let mut message_ids = Vec::new();
+    for uid in 1..=5 {
+        let raw = raw_mime(
+            "INBOX",
+            uid,
+            "friend@example.test",
+            "owner@example.test",
+            &subject,
+            &format!("metadata-{uid}@example.test"),
+            "body",
+        );
+        let (message, _) = channel.parse_inbound("acct_a1", &raw, 1).unwrap();
+        message_ids.push(message.envelope.message_id);
+    }
+    assert!(channel.email_metadata(&message_ids[0]).is_none());
+    for message_id in &message_ids[1..] {
+        assert!(channel.email_metadata(message_id).is_some());
+    }
+}
+
+#[tokio::test]
+async fn thread_byte_bound_evicts_oldest_first() {
+    let (channel, _) = mock_channel(single_account_config());
+    let prefix = "m".repeat(890_000);
+    let mut thread_ids = Vec::new();
+    for uid in 1..=5 {
+        let raw = raw_mime(
+            "INBOX",
+            uid,
+            "friend@example.test",
+            "owner@example.test",
+            "subject",
+            &format!("{prefix}-{uid}@example.test"),
+            "body",
+        );
+        let (_, metadata) = channel.parse_inbound("acct_a1", &raw, 1).unwrap();
+        thread_ids.push(metadata.thread_id);
+    }
+    for (index, thread_id) in thread_ids.iter().enumerate() {
+        let mut email = request(Some("owner@example.test"), &[]);
+        email.thread = Some(thread_id.clone());
+        let result = channel
+            .prepare_email(
+                &request_json(&email),
+                &SecretBytes::from_text("reply"),
+                None,
+            )
+            .await;
+        if index == 0 {
+            assert!(matches!(result, Err(emo_core::EmoError::InvalidInput(_))));
+        } else {
+            assert!(result.is_ok(), "newer thread {index} must remain retained");
+        }
+    }
 }
 
 #[test]

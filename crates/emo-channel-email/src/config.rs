@@ -71,10 +71,11 @@ impl EmailAccount {
                 "email account must watch INBOX or an explicit folder".into(),
             ));
         }
+        let mut seen_folders = BTreeSet::new();
         for folder in &self.watched_folders {
-            if folder.is_empty() || folder.len() > 255 {
+            if folder.is_empty() || folder.len() > 255 || !seen_folders.insert(folder.as_str()) {
                 return Err(EmoError::InvalidInput(
-                    "email watched folder is invalid".into(),
+                    "email watched folder is invalid or duplicated".into(),
                 ));
             }
         }

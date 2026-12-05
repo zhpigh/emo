@@ -201,15 +201,13 @@ pub fn parse_raw_envelope(
         .map(normalize_message_id)
         .unwrap_or_else(|| message_key.clone());
     let message_id = format!("email:msg:{}", &hash_bytes(message_key.as_bytes())[..24]);
+    let thread_message_key = first_message_id(get("references").as_deref())
+        .or_else(|| first_message_id(get("in-reply-to").as_deref()))
+        .unwrap_or(thread_message_key);
     let thread_key = format!(
         "{}:{}",
         transport_space_key(account_id, &raw.folder),
-        get("references")
-            .as_deref()
-            .and_then(|value| value.split('<').nth(1))
-            .and_then(|value| value.split('>').next())
-            .map(normalize_message_id)
-            .unwrap_or(thread_message_key)
+        thread_message_key
     );
     let thread_id = format!("email:conv:{}", &hash_bytes(thread_key.as_bytes())[..24]);
     let from = get("from");
@@ -583,6 +581,15 @@ fn hex_value(byte: Option<u8>) -> Option<u8> {
         b'A'..=b'F' => Some(byte? - b'A' + 10),
         _ => None,
     }
+}
+
+fn first_message_id(value: Option<&str>) -> Option<String> {
+    value?
+        .split_once('<')?
+        .1
+        .split_once('>')
+        .map(|(value, _)| normalize_message_id(value))
+        .filter(|value| !value.is_empty())
 }
 
 fn normalize_message_id(value: &str) -> String {

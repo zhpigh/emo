@@ -113,6 +113,15 @@ impl EnvOAuthTokenProvider {
     ) -> EmoResult<Self> {
         let client_id = Zeroizing::new(client_id);
         let client_secret = client_secret.map(Zeroizing::new);
+        if client_id.trim().is_empty()
+            || client_secret
+                .as_deref()
+                .is_some_and(|secret| secret.trim().is_empty())
+        {
+            return Err(EmoError::InvalidInput(
+                "email OAuth client configuration is invalid".into(),
+            ));
+        }
         if endpoint.scheme() != "https"
             || endpoint.host_str().is_none()
             || !endpoint.username().is_empty()
@@ -318,13 +327,19 @@ fn parse_endpoint(value: &str) -> EmoResult<reqwest::Url> {
 
 pub(super) fn optional_secret_env(name: &str) -> EmoResult<Option<Zeroizing<String>>> {
     match std::env::var(name) {
-        Ok(value) if !value.is_empty() => Ok(Some(Zeroizing::new(value))),
-        Ok(_) => Ok(None),
+        Ok(value) if value.is_empty() => Ok(None),
+        Ok(value) if value.trim().is_empty() => {
+            drop(Zeroizing::new(value));
+            Err(EmoError::InvalidInput(
+                "email credential environment configuration is invalid".into(),
+            ))
+        }
+        Ok(value) => Ok(Some(Zeroizing::new(value))),
         Err(std::env::VarError::NotPresent) => Ok(None),
         Err(std::env::VarError::NotUnicode(value)) => {
             drop(Zeroizing::new(value.into_encoded_bytes()));
             Err(EmoError::InvalidInput(
-                "email OAuth client configuration is invalid".into(),
+                "email credential environment configuration is invalid".into(),
             ))
         }
     }

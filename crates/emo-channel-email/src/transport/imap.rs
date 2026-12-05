@@ -42,7 +42,7 @@ impl std::fmt::Debug for TlsImapConnector {
 impl TlsImapConnector {
     pub fn new(username: impl Into<String>) -> EmoResult<Self> {
         let username = Zeroizing::new(username.into());
-        if username.is_empty() || username.len() > 1024 || username.contains(['\r', '\n', '\0']) {
+        if !valid_username(&username) {
             return Err(EmoError::InvalidInput(
                 "email IMAP username is invalid".into(),
             ));
@@ -59,7 +59,7 @@ impl TlsImapConnector {
         oauth: Arc<dyn OAuthTokenProvider>,
     ) -> EmoResult<Self> {
         let username = Zeroizing::new(username.into());
-        if username.is_empty() || username.len() > 1024 || username.contains(['\r', '\n', '\0']) {
+        if !valid_username(&username) {
             return Err(EmoError::InvalidInput(
                 "email IMAP username is invalid".into(),
             ));
@@ -97,7 +97,7 @@ impl TlsImapConnector {
     pub fn from_env(validate_oauth: bool) -> EmoResult<Self> {
         let username = super::oauth::optional_secret_env(ENV_IMAP_USERNAME)?
             .ok_or_else(|| EmoError::InvalidInput("email IMAP username is required".into()))?;
-        if username.is_empty() || username.len() > 1024 || username.contains(['\r', '\n', '\0']) {
+        if !valid_username(&username) {
             return Err(EmoError::InvalidInput(
                 "email IMAP username is invalid".into(),
             ));
@@ -117,6 +117,10 @@ impl TlsImapConnector {
 
 fn wire_roots() -> RootCertStore {
     super::tls::production_roots()
+}
+
+fn valid_username(username: &str) -> bool {
+    !username.trim().is_empty() && username.len() <= 1024 && !username.chars().any(char::is_control)
 }
 
 impl TlsImapConnector {
@@ -322,10 +326,7 @@ impl ImapSession for TlsImapSession {
         {
             return Err(EmoError::Channel("email IMAP credential is invalid".into()));
         }
-        if self.username.is_empty()
-            || self.username.len() > 1024
-            || self.username.chars().any(char::is_control)
-        {
+        if !valid_username(&self.username) {
             return Err(EmoError::Channel("email IMAP username is invalid".into()));
         }
         // Discover mechanisms before sending any identity or token.

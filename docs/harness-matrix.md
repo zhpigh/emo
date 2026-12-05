@@ -27,6 +27,17 @@ or modified and they remain disabled. The current CLI registry remains the only
 setup runtime; the host retains
 path/mode/symlink validation and transactional writes.
 
+The item-88 plugin-v1 shape is not an email integration contract. Its closed
+empty configuration schema, static empty credential/environment lists,
+`harness.plan`-only capability, and disabled attachments cannot represent
+email's dynamic `EMO_EMAIL_ACCOUNT_<PREFIX>_*` credential names, two-step pending
+drafts, attachment bytes, or daemon-owned single-use owner approval. Email
+remains on the native channel/MCP/CLI/local IPC path described in
+[ADR 0004](adr/0004-unified-email-channel.md); extending plugin-v1 for email must
+preserve those host behaviors rather than narrowing email to fit the descriptor.
+ADR 0004 is reserved for email and the performance ADR sequence starts at 0005,
+so plugin-v1 work must link to it and take the next free ADR number.
+
 `emo harness show <id>` prints each adapter's version, compatibility,
 capabilities, official source and honest verification label. No live account or
 client session was used for batch 51. Amp and OpenCode default detection

@@ -58,7 +58,10 @@ the exact draft, account/identity, recipients, subject, body digest, attachment
 labels/hashes, thread parent, expiry, and one delivery attempt. Changed content,
 changed recipients, cross-draft approval, expiry, replay, and self-approval fail
 closed. An unapproved attachment attempt does not consume the draft; the first
-approved delivery attempt consumes it even if submission fails.
+approved delivery attempt consumes it even if submission fails. Every successful
+SMTP submission returns a unique daemon-generated `email:sent:<random>`
+reference, derived from the generated message identity rather than SMTP status
+text.
 
 Drafts are short-lived (default 120 seconds, maximum 300), in-memory, and
 single-use. They bind the resolved account and identity, actual recipients,
@@ -101,8 +104,9 @@ metadata only.
 
 ## Inbound IMAP
 
-- Only explicitly watched folders are scanned; the default is `INBOX`. Sent,
-  Drafts, and Trash are not watched unless explicitly configured.
+- Only explicitly watched folders are scanned; the default is `INBOX`. Duplicate
+  folder entries are rejected. Sent, Drafts, and Trash are not watched unless
+  explicitly configured.
 - `UID FETCH` uses `BODY.PEEK[...]` and never sets `\Seen`.
 - Production `UID SEARCH` queries at most 256 consecutive UID values at a time,
   bounded by the selected mailbox's high-water mark. Empty windows advance the
@@ -112,13 +116,26 @@ metadata only.
   folder/dedupe state is invalidated **before any UID command in the new UID
   space**, then the recent window is rescanned. A UIDVALIDITY change during a
   poll is treated as an error and reconnects rather than reusing stale state.
+- Transient connect/authentication/select/poll failures preserve the last
+  committed cursor and dedupe state after `SELECT` has proven the UID space. The
+  worker reconnects from that cursor, so already delivered mail is not replayed.
+  A no-progress response while backlog remains also preserves the prior committed
+  state and fails the cycle. The UID 42-delivered/UID 43-failure regression covers
+  this reconnect path.
+- Cursor and dedupe state are deliberately not persisted. After a process restart
+  the channel starts from UID 0 and performs a fresh provider-visible scan;
+  delivery is at-least-once across restarts and an earlier message may appear
+  again. This avoids persisting bodies or cursor history and is the documented
+  restart trade-off.
 - IDLE is used when advertised, with each wait bounded to 25 seconds. Polling
   uses `EMO_EMAIL_POLL_MS` (default 30000 ms). Reconnect backoff starts at one
   second, grows exponentially per folder, and is capped at 60 seconds.
 - At most four folder workers hold IMAP work permits concurrently. Each folder
   has independent reconnect/backoff, so one silent mailbox cannot starve the
-  others. Shutdown signals every worker, logs out, and waits briefly for tasks
-  to finish.
+  others. `connected` is true while at least one watched folder has completed a
+  successful poll cycle; after three consecutive failures a previously healthy
+  folder no longer contributes to connected status. Shutdown signals every
+  worker, logs out, and waits briefly for tasks to finish.
 - Public `email:msg:<hash>` identity is derived from account + folder +
   UIDVALIDITY + UID, so duplicate RFC `Message-ID` copies in different folders or
   UID slots remain distinct for rings and exact reply resolution. RFC
@@ -131,7 +148,9 @@ metadata only.
   attachment disposition/name metadata is retained without extracting bytes.
 - Oversize mail (over emo's 1 MiB policy limit) and malformed MIME fail closed.
   Address-list splitting respects quoted display names containing commas and
-  rejects an unterminated quoted name rather than inventing recipients. Raw MIME
+  rejects an unterminated quoted name rather than inventing recipients. Thread
+  derivation uses the first `References` Message-ID when present and otherwise
+  falls back to `In-Reply-To`, then the message's own RFC Message-ID. Raw MIME
   must be UTF-8; valid non-UTF-8 8-bit MIME is currently rejected before transfer
   decoding rather than mis-decoded. Supporting that encoding requires a bounded
   byte-oriented MIME parser and is deferred; this is a compatibility limit, not
@@ -153,12 +172,39 @@ It never contains body text, HTML, MIME bytes, snippets, attachment bytes, raw
 provider JSON, credentials, or tokens. Every metadata string is untrusted data.
 
 Bodies and MIME bytes remain in `SecretBytes` and the bounded in-memory ring.
-The metadata, thread-target, and delivery-dedupe caches are each bounded to 2048
-entries. Nothing email-specific is added to SQLite. Task facts contain only the
-normal opaque handles, sender hash, size, kind, timestamps, direction, and
-status; they never contain from/to/cc/bcc, subject, thread parent, body,
-attachments, or credentials. Error logs contain categories and identifiers,
-not recipient-list text, subjects, bodies, or tokens.
+Metadata and thread-target caches are each bounded to 2,048 entries and 4 MiB of
+conservatively accounted heap bytes; pending drafts are bounded to 2,048 entries
+and 8 MiB. Accounting includes both key copies, hash/order containers, vector
+capacity, and string capacity. Eviction is deterministic oldest-first;
+replacement refreshes an entry's age, and an individually oversize pending draft
+fails closed with `MessageTooLarge`. Metadata and thread targets are not retained
+when an individual value exceeds the byte cap. The delivery-dedupe set remains
+bounded to 2,048 transport-copy keys.
+
+Subscription events and ring reads share the same metadata-only snapshot captured
+when the daemon accepts the message. Its serialized JSON bytes count toward the
+ring's existing byte budget and are evicted with the message by ring count,
+byte, or TTL eviction; there is no independently retained metadata map. Nothing
+email-specific is added to SQLite. Task facts contain only the normal opaque
+handles, sender hash, size, kind, timestamps, direction, and status; they never
+contain from/to/cc/bcc, subject, thread parent, body, attachments, or
+credentials. Error logs contain categories and identifiers, not recipient-list
+text, subjects, bodies, or tokens.
+
+## Plugin-v1 integration boundary
+
+Email is intentionally not represented by the item-88 plugin-v1 Harness
+packaging descriptors. That manifest has a closed empty configuration schema,
+static empty credential/environment lists, only the `harness.plan` capability,
+and disabled attachments. It cannot represent dynamic
+`EMO_EMAIL_ACCOUNT_<PREFIX>_*` credential names selected at daemon startup,
+two-step pending drafts, attachment bytes, or daemon-owned single-use owner
+approval. Email stays on the native channel, MCP/CLI, and local IPC approval
+path. A future plugin-v1 integration must extend its contract before carrying
+email and must not weaken those host behaviors to fit the current descriptor.
+ADR 0004 is reserved for the email decision (performance ADRs start at 0005);
+plugin work must link to [ADR 0004](../adr/0004-unified-email-channel.md) and take
+the next free ADR number rather than reuse or renumber it.
 
 ## Configuration
 

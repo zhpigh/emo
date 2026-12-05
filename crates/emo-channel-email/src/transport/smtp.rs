@@ -330,7 +330,7 @@ impl SmtpSession for TlsSmtpSession {
 }
 
 fn validate_username(username: &str) -> EmoResult<()> {
-    if username.is_empty()
+    if username.trim().is_empty()
         || username.len() > 1024
         || username
             .chars()

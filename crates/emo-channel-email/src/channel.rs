@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
 use std::path::Path;
 use std::sync::Weak;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -32,7 +32,10 @@ pub const CHANNEL_ID: &str = "email";
 pub const DISPLAY_NAME: &str = "邮件";
 const EVENT_QUEUE_CAPACITY: usize = 256;
 const STATE_CAPACITY: usize = 2_048;
+const METADATA_BYTE_CAPACITY: usize = 4 * 1024 * 1024;
+const PENDING_BYTE_CAPACITY: usize = 8 * 1024 * 1024;
 const MAX_FOLDER_WORKERS: usize = 4;
+const CONNECTED_FAILURE_THRESHOLD: u32 = 3;
 // Bound UID work even if a page contains no messages (expunged or sparse UIDs).
 const MAX_UID_WINDOWS_PER_FOLDER_CYCLE: usize = 16;
 const MAX_IDLE: Duration = Duration::from_secs(25);
@@ -82,7 +85,6 @@ struct PendingSend {
     attachments: Vec<String>,
     expires_at_ms: i64,
     approval: Option<EmailApprovalArtifact>,
-    sequence: u64,
 }
 
 /// Host/daemon-owned proof of one owner approval. It is never accepted from an
@@ -94,6 +96,200 @@ struct EmailApprovalArtifact {
     expires_at_ms: i64,
 }
 
+trait CacheValue {
+    fn heap_bytes(&self) -> usize;
+}
+
+fn string_heap_bytes(value: &str) -> usize {
+    value.capacity()
+}
+
+fn option_string_heap_bytes(value: Option<&String>) -> usize {
+    value.map(|value| string_heap_bytes(value)).unwrap_or(0)
+}
+
+fn string_vec_heap_bytes(values: &[String]) -> usize {
+    values.capacity() * std::mem::size_of::<String>()
+        + values
+            .iter()
+            .map(|value| string_heap_bytes(value))
+            .sum::<usize>()
+}
+
+impl CacheValue for EmailMessageMetadata {
+    fn heap_bytes(&self) -> usize {
+        string_heap_bytes(&self.account_id)
+            + string_heap_bytes(&self.folder)
+            + option_string_heap_bytes(self.rfc_message_id.as_ref())
+            + string_heap_bytes(&self.thread_id)
+            + option_string_heap_bytes(self.from.as_ref())
+            + string_vec_heap_bytes(&self.to)
+            + string_vec_heap_bytes(&self.cc)
+            + string_vec_heap_bytes(&self.reply_to)
+            + option_string_heap_bytes(self.subject.as_ref())
+            + string_vec_heap_bytes(&self.attachment_names)
+            + option_string_heap_bytes(self.identity_hint.as_ref())
+    }
+}
+
+impl CacheValue for ThreadTarget {
+    fn heap_bytes(&self) -> usize {
+        string_heap_bytes(&self.account_id)
+            + string_heap_bytes(&self.rfc_message_id)
+            + string_vec_heap_bytes(&self.references)
+            + option_string_heap_bytes(self.from.as_ref())
+            + string_vec_heap_bytes(&self.reply_to)
+    }
+}
+
+impl CacheValue for EmailSendRequest {
+    fn heap_bytes(&self) -> usize {
+        option_string_heap_bytes(self.from.as_ref())
+            + string_vec_heap_bytes(&self.to)
+            + string_vec_heap_bytes(&self.cc)
+            + string_vec_heap_bytes(&self.bcc)
+            + option_string_heap_bytes(self.subject.as_ref())
+            + option_string_heap_bytes(self.thread.as_ref())
+            + string_vec_heap_bytes(&self.attachments)
+            + option_string_heap_bytes(self.confirm.as_ref())
+            + option_string_heap_bytes(self.draft.as_ref())
+    }
+}
+
+impl CacheValue for PendingSend {
+    fn heap_bytes(&self) -> usize {
+        string_heap_bytes(&self.account_id)
+            + self.request.heap_bytes()
+            + self
+                .parent
+                .as_ref()
+                .map(ThreadTarget::heap_bytes)
+                .unwrap_or(0)
+            + string_heap_bytes(&self.body_hash)
+            + string_vec_heap_bytes(&self.attachments)
+            + self
+                .approval
+                .as_ref()
+                .map(|approval| string_heap_bytes(&approval.binding))
+                .unwrap_or(0)
+    }
+}
+
+struct CacheEntry<V> {
+    value: V,
+    bytes: usize,
+}
+
+/// Count- and byte-bounded in-memory cache with deterministic oldest-first
+/// eviction. Replacing a key refreshes its age. Byte accounting includes both
+/// key copies, value/vector inline storage, container capacity slack, and
+/// conservative string capacities.
+struct ByteBoundedCache<V: CacheValue> {
+    entries: HashMap<String, CacheEntry<V>>,
+    order: VecDeque<String>,
+    bytes: usize,
+    max_bytes: usize,
+}
+
+impl<V: CacheValue> ByteBoundedCache<V> {
+    fn new(max_bytes: usize) -> Self {
+        Self {
+            entries: HashMap::new(),
+            order: VecDeque::new(),
+            bytes: 0,
+            max_bytes,
+        }
+    }
+
+    fn get(&self, key: &str) -> Option<&V> {
+        self.entries.get(key).map(|entry| &entry.value)
+    }
+
+    fn get_mut(&mut self, key: &str) -> Option<&mut V> {
+        self.entries.get_mut(key).map(|entry| &mut entry.value)
+    }
+
+    fn iter(&self) -> impl Iterator<Item = (&String, &V)> {
+        self.entries.iter().map(|(key, entry)| (key, &entry.value))
+    }
+
+    /// Returns false when the value alone exceeds the byte budget. Callers that
+    /// expose a handle must fail closed instead of returning an unusable handle.
+    fn insert(&mut self, key: String, value: V) -> bool {
+        let bytes = Self::entry_bytes(&key, &value);
+        if bytes > self.max_bytes {
+            self.remove(&key);
+            return false;
+        }
+        self.remove(&key);
+        self.bytes = self.bytes.saturating_add(bytes);
+        self.entries
+            .insert(key.clone(), CacheEntry { value, bytes });
+        self.order.push_back(key);
+        self.trim();
+        true
+    }
+
+    fn remove(&mut self, key: &str) -> Option<V> {
+        let position = self.order.iter().position(|candidate| candidate == key)?;
+        self.order.remove(position);
+        let entry = self.entries.remove(key)?;
+        self.bytes = self.bytes.saturating_sub(entry.bytes);
+        Some(entry.value)
+    }
+
+    fn refresh(&mut self, key: &str) {
+        let Some(entry) = self.entries.get(key) else {
+            return;
+        };
+        let bytes = Self::entry_bytes(key, &entry.value);
+        if bytes > self.max_bytes {
+            self.remove(key);
+            return;
+        }
+        let previous = entry.bytes;
+        self.bytes = self.bytes.saturating_sub(previous).saturating_add(bytes);
+        if let Some(entry) = self.entries.get_mut(key) {
+            entry.bytes = bytes;
+        }
+        self.trim();
+    }
+
+    fn contains_key(&self, key: &str) -> bool {
+        self.entries.contains_key(key)
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.order.clear();
+        self.bytes = 0;
+    }
+
+    fn trim(&mut self) {
+        while self.order.len() > STATE_CAPACITY || self.bytes > self.max_bytes {
+            let Some(key) = self.order.pop_front() else {
+                break;
+            };
+            if let Some(entry) = self.entries.remove(&key) {
+                self.bytes = self.bytes.saturating_sub(entry.bytes);
+            }
+        }
+    }
+
+    fn entry_bytes(key: &str, value: &V) -> usize {
+        key.capacity()
+            .saturating_mul(2)
+            // One inline String in each live container, plus slack for the
+            // hash table and deque capacities below the 2,048-entry count cap.
+            .saturating_add(std::mem::size_of::<String>().saturating_mul(3))
+            // One live CacheEntry plus hash-table capacity slack.
+            .saturating_add(std::mem::size_of::<CacheEntry<V>>().saturating_mul(2))
+            // Hash control bytes, alignment, and allocator rounding.
+            .saturating_add(64)
+            .saturating_add(value.heap_bytes())
+    }
+}
+
 pub struct EmailChannel {
     config: EmailConfig,
     imap: Arc<dyn ImapConnector>,
@@ -103,11 +299,11 @@ pub struct EmailChannel {
     state: Mutex<HashMap<(String, String), FolderState>>,
     dedupe: Mutex<HashSet<String>>,
     dedupe_order: Mutex<VecDeque<String>>,
-    threads: Mutex<HashMap<String, ThreadTarget>>,
-    metadata: Mutex<HashMap<String, EmailMessageMetadata>>,
-    pending: Mutex<HashMap<String, PendingSend>>,
-    pending_sequence: AtomicU64,
+    threads: Mutex<ByteBoundedCache<ThreadTarget>>,
+    metadata: Mutex<ByteBoundedCache<EmailMessageMetadata>>,
+    pending: Mutex<ByteBoundedCache<PendingSend>>,
     connected: Arc<AtomicBool>,
+    healthy_folders: Arc<AtomicUsize>,
     stop: watch::Sender<bool>,
     task: tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
     weak: Mutex<Option<Weak<Self>>>,
@@ -164,11 +360,11 @@ impl EmailChannel {
             state: Mutex::new(HashMap::new()),
             dedupe: Mutex::new(HashSet::new()),
             dedupe_order: Mutex::new(VecDeque::new()),
-            threads: Mutex::new(HashMap::new()),
-            metadata: Mutex::new(HashMap::new()),
-            pending: Mutex::new(HashMap::new()),
-            pending_sequence: AtomicU64::new(0),
+            threads: Mutex::new(ByteBoundedCache::new(METADATA_BYTE_CAPACITY)),
+            metadata: Mutex::new(ByteBoundedCache::new(METADATA_BYTE_CAPACITY)),
+            pending: Mutex::new(ByteBoundedCache::new(PENDING_BYTE_CAPACITY)),
             connected: Arc::new(AtomicBool::new(false)),
+            healthy_folders: Arc::new(AtomicUsize::new(0)),
             stop: watch::channel(false).0,
             task: tokio::sync::Mutex::new(None),
             weak: Mutex::new(None),
@@ -219,13 +415,11 @@ impl EmailChannel {
         };
         let mut threads = self.threads.lock().unwrap();
         threads.insert(metadata.thread_id.clone(), target);
-        trim_map(&mut threads);
     }
 
     fn remember_metadata(&self, message_id: String, metadata: EmailMessageMetadata) {
         let mut map = self.metadata.lock().unwrap();
         map.insert(message_id, metadata);
-        trim_map(&mut map);
     }
 
     fn is_duplicate(&self, key: &str) -> bool {
@@ -253,6 +447,8 @@ impl EmailChannel {
     }
 
     async fn run_poller(self: Arc<Self>, stop: watch::Receiver<bool>) {
+        self.healthy_folders.store(0, Ordering::SeqCst);
+        self.connected.store(false, Ordering::SeqCst);
         let semaphore = Arc::new(tokio::sync::Semaphore::new(MAX_FOLDER_WORKERS));
         let mut workers = JoinSet::new();
         for account in self.config.accounts.clone() {
@@ -263,6 +459,7 @@ impl EmailChannel {
                 let mut stopped = stop.clone();
                 workers.spawn(async move {
                     let mut failures = 0_u32;
+                    let mut healthy = false;
                     loop {
                         if *stopped.borrow() {
                             break;
@@ -276,9 +473,26 @@ impl EmailChannel {
                         let result = channel.poll_folder(&account, &folder, &mut stopped).await;
                         drop(_permit);
                         match result {
-                            Ok(true) => failures = 0,
+                            Ok(true) => {
+                                failures = 0;
+                                if !healthy {
+                                    healthy = true;
+                                    channel.healthy_folders.fetch_add(1, Ordering::SeqCst);
+                                    channel.connected.store(true, Ordering::SeqCst);
+                                }
+                            }
                             Ok(false) => break,
-                            Err(_) => failures = failures.saturating_add(1),
+                            Err(_) => {
+                                failures = failures.saturating_add(1);
+                                if healthy && failures >= CONNECTED_FAILURE_THRESHOLD {
+                                    healthy = false;
+                                    channel.healthy_folders.fetch_sub(1, Ordering::SeqCst);
+                                    channel.connected.store(
+                                        channel.healthy_folders.load(Ordering::SeqCst) > 0,
+                                        Ordering::SeqCst,
+                                    );
+                                }
+                            }
                         }
                         let delay = if failures == 0 {
                             channel.config.poll_interval
@@ -295,10 +509,18 @@ impl EmailChannel {
                             }
                         }
                     }
+                    if healthy {
+                        channel.healthy_folders.fetch_sub(1, Ordering::SeqCst);
+                        channel.connected.store(
+                            channel.healthy_folders.load(Ordering::SeqCst) > 0,
+                            Ordering::SeqCst,
+                        );
+                    }
                 });
             }
         }
         while workers.join_next().await.is_some() {}
+        self.healthy_folders.store(0, Ordering::SeqCst);
         self.connected.store(false, Ordering::SeqCst);
     }
 
@@ -346,10 +568,10 @@ impl EmailChannel {
             let poll = match session.poll_new(folder, cursor).await {
                 Ok(poll) => poll,
                 Err(error) => {
-                    // A failed transition must never leave a cursor in an unproven
-                    // UID space. Rebuild from zero on the next successful SELECT.
-                    self.state.lock().unwrap().remove(&key);
-                    self.invalidate_uid_space(&account.account_id, folder);
+                    // SELECT already proved the UID space. A transient poll
+                    // failure does not invalidate the last committed cursor or
+                    // dedupe state; retry from that cursor after reconnecting.
+                    let _ = session.logout().await;
                     return Err(error);
                 }
             };
@@ -360,11 +582,12 @@ impl EmailChannel {
                     "email UIDVALIDITY changed during poll".into(),
                 ));
             }
-            self.connected.store(true, Ordering::SeqCst);
             backlog_remaining = poll.backlog_remaining;
             if poll.search_cursor < cursor || (backlog_remaining && poll.search_cursor == cursor) {
-                self.state.lock().unwrap().remove(&key);
-                self.invalidate_uid_space(&account.account_id, folder);
+                // The server reported no forward progress in an already proven
+                // UID space. Keep the last committed state and fail this cycle
+                // rather than replaying delivered mail from zero.
+                let _ = session.logout().await;
                 return Err(EmoError::Channel(
                     "email IMAP search cursor did not advance".into(),
                 ));
@@ -417,7 +640,7 @@ impl EmailChannel {
             }
         }
         if backlog_remaining {
-            // Yield the permit and resume at the persisted cursor next cycle.
+            // Yield the permit and resume at the committed cursor next cycle.
             let _ = session.logout().await;
             return Ok(true);
         }
@@ -593,40 +816,30 @@ impl EmailChannel {
         let now_ms = now_unix_ms();
         let expires_at_ms = now_ms.saturating_add(self.config.confirmation_ttl.as_millis() as i64);
         self.prune_pending(now_ms);
-        self.pending.lock().unwrap().insert(
-            draft_id.clone(),
-            PendingSend {
-                account_id: account.account_id.clone(),
-                request: bound,
-                parent,
-                body_hash: hash_bytes(body.as_bytes()),
-                attachments: labels,
-                expires_at_ms,
-                approval: None,
-                sequence: self.pending_sequence.fetch_add(1, Ordering::Relaxed),
-            },
-        );
-        self.trim_pending();
+        let pending = PendingSend {
+            account_id: account.account_id.clone(),
+            request: bound,
+            parent,
+            body_hash: hash_bytes(body.as_bytes()),
+            attachments: labels,
+            expires_at_ms,
+            approval: None,
+        };
+        let size = ByteBoundedCache::<PendingSend>::entry_bytes(&draft_id, &pending);
+        if !self
+            .pending
+            .lock()
+            .unwrap()
+            .insert(draft_id.clone(), pending)
+        {
+            return Err(EmoError::MessageTooLarge {
+                size,
+                limit: PENDING_BYTE_CAPACITY,
+            });
+        }
         Ok(EmailPreparation {
             conversation_id: draft_id,
         })
-    }
-
-    fn trim_pending(&self) {
-        loop {
-            let excess = {
-                let pending = self.pending.lock().unwrap();
-                if pending.len() <= STATE_CAPACITY {
-                    break;
-                }
-                pending
-                    .iter()
-                    .min_by_key(|(_, pending)| pending.sequence)
-                    .map(|(draft, _)| draft.clone())
-            };
-            let Some(draft) = excess else { break };
-            self.pending.lock().unwrap().remove(&draft);
-        }
     }
 
     fn prune_pending(&self, now: i64) {
@@ -676,6 +889,10 @@ impl EmailChannel {
             approved_at_ms: now_ms,
             expires_at_ms,
         });
+        pending.refresh(draft_id);
+        if !pending.contains_key(draft_id) {
+            return Err(EmoError::NotPermitted);
+        }
         Ok(())
     }
 
@@ -797,16 +1014,6 @@ fn approval_binding(draft_id: &str, pending: &PendingSend) -> String {
         }
     }
     binding.as_str().to_owned()
-}
-
-fn trim_map<K: Clone + Eq + std::hash::Hash, V>(map: &mut HashMap<K, V>) {
-    if map.len() > STATE_CAPACITY {
-        let excess = map.len() - STATE_CAPACITY;
-        let keys = map.keys().take(excess).cloned().collect::<Vec<_>>();
-        for key in keys {
-            map.remove(&key);
-        }
-    }
 }
 
 fn validate_addresses(request: &EmailSendRequest) -> EmoResult<()> {
@@ -955,7 +1162,8 @@ async fn submit(
         .submit(&wire, account.from.as_str(), &recipients)
         .await;
     let _ = session.quit().await;
-    result
+    result?;
+    Ok(format!("email:sent:{nonce}"))
 }
 
 fn random_handle() -> String {
@@ -1019,6 +1227,7 @@ impl EventSource for EmailChannel {
             let _ = task.await;
         }
         self.connected.store(false, Ordering::SeqCst);
+        self.healthy_folders.store(0, Ordering::SeqCst);
         self.pending.lock().unwrap().clear();
     }
 }

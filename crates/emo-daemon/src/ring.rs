@@ -25,6 +25,8 @@ impl Default for RingConfig {
 struct StoredMessage {
     inserted_at: Instant,
     message: InboundMessage,
+    email_metadata: Option<Value>,
+    email_metadata_bytes: usize,
 }
 
 /// Bounded in-memory ring. Evicted messages are dropped, which zeroizes their
@@ -33,7 +35,6 @@ struct StoredMessage {
 pub struct BoundedRing {
     config: RingConfig,
     messages: VecDeque<StoredMessage>,
-    email_metadata: BTreeMap<String, Value>,
     bytes: usize,
 }
 
@@ -44,32 +45,34 @@ impl BoundedRing {
         Self {
             config,
             messages: VecDeque::new(),
-            email_metadata: BTreeMap::new(),
             bytes: 0,
         }
     }
 
-    /// Attach metadata-only email view. Bodies and attachments are never
-    /// accepted here; callers pass a serialized metadata object only.
-    pub fn set_email_metadata(&mut self, message_id: &str, metadata: Value) {
-        self.email_metadata.insert(message_id.to_owned(), metadata);
-        while self.email_metadata.len() > self.config.max_messages {
-            if let Some(key) = self.email_metadata.keys().next().cloned() {
-                self.email_metadata.remove(&key);
-            }
-        }
-    }
-
-    /// Returns whether one message can fit in the configured byte budget.
-    /// `push` may evict older entries, so this is the only non-retainable case.
-    pub fn can_retain(&self, size: usize) -> bool {
-        size <= self.config.max_bytes
+    /// Returns whether one message and its metadata can fit in the configured
+    /// byte budget. `push_with_email_metadata` may evict older entries, so this
+    /// is the only non-retainable case.
+    pub fn can_retain(&self, body_size: usize, email_metadata: Option<&Value>) -> bool {
+        body_size.saturating_add(email_metadata.map(serialized_bytes).unwrap_or(0))
+            <= self.config.max_bytes
     }
 
     /// Returns false when one message alone exceeds the byte budget.
     pub fn push(&mut self, message: InboundMessage) -> bool {
+        self.push_with_email_metadata(message, None)
+    }
+
+    /// Retain a message with an optional metadata-only email view. Metadata is
+    /// bounded by the same count/byte budget as its message and is evicted with
+    /// it, so no orphaned metadata survives count, byte, or TTL eviction.
+    pub fn push_with_email_metadata(
+        &mut self,
+        message: InboundMessage,
+        email_metadata: Option<Value>,
+    ) -> bool {
         self.prune();
-        let size = message.body.len();
+        let email_metadata_bytes = email_metadata.as_ref().map(serialized_bytes).unwrap_or(0);
+        let size = message.body.len().saturating_add(email_metadata_bytes);
         if size > self.config.max_bytes {
             return false;
         }
@@ -85,6 +88,8 @@ impl BoundedRing {
         self.messages.push_back(StoredMessage {
             inserted_at: Instant::now(),
             message,
+            email_metadata,
+            email_metadata_bytes,
         });
         true
     }
@@ -113,7 +118,7 @@ impl BoundedRing {
             .take(limit)
             .map(|item| {
                 let mut view = MessageView::from(item.message.clone());
-                if let Some(metadata) = self.email_metadata.get(&view.envelope.message_id) {
+                if let Some(metadata) = &item.email_metadata {
                     view.email = Some(metadata.clone());
                 }
                 view
@@ -171,9 +176,18 @@ impl BoundedRing {
         self.bytes = self
             .messages
             .iter()
-            .map(|item| item.message.body.len())
+            .map(|item| {
+                item.message
+                    .body
+                    .len()
+                    .saturating_add(item.email_metadata_bytes)
+            })
             .sum();
     }
+}
+
+fn serialized_bytes(value: &Value) -> usize {
+    serde_json::to_vec(value).map_or(usize::MAX, |bytes| bytes.len())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -189,6 +203,7 @@ pub struct RingStats {
 mod tests {
     use super::*;
     use emo_core::{Envelope, MessageKind, SecretBytes};
+    use serde_json::json;
 
     fn message(id: &str, text: &str) -> InboundMessage {
         let envelope = Envelope::new(
@@ -221,17 +236,68 @@ mod tests {
     }
 
     #[test]
+    fn email_metadata_shares_message_count_and_byte_bounds() {
+        let mut ring = BoundedRing::new(RingConfig {
+            max_messages: 1,
+            max_bytes: 128,
+            ttl: Duration::from_secs(60),
+        });
+        assert!(
+            ring.push_with_email_metadata(message("1", "a"), Some(json!({ "subject": "first" })),)
+        );
+        assert!(
+            ring.push_with_email_metadata(message("2", "b"), Some(json!({ "subject": "second" })),)
+        );
+        let retained = ring.read(None, None, 10);
+        assert_eq!(retained.len(), 1);
+        assert_eq!(retained[0].envelope.message_id, "2");
+        assert_eq!(retained[0].email, Some(json!({ "subject": "second" })));
+
+        let oversized = json!({ "subject": "x".repeat(256) });
+        assert!(!ring.can_retain(1, Some(&oversized)));
+        assert!(!ring.push_with_email_metadata(message("3", "c"), Some(oversized)));
+        let retained = ring.read(None, None, 10);
+        assert_eq!(retained.len(), 1);
+        assert_eq!(retained[0].envelope.message_id, "2");
+        assert_eq!(retained[0].email, Some(json!({ "subject": "second" })));
+    }
+
+    #[test]
+    fn email_metadata_byte_pressure_evicts_oldest_first() {
+        let mut ring = BoundedRing::new(RingConfig {
+            max_messages: 10,
+            max_bytes: 64,
+            ttl: Duration::from_secs(60),
+        });
+        assert!(ring.push_with_email_metadata(message("1", "a"), Some(json!({ "s": "1" }))));
+        assert!(ring.push_with_email_metadata(message("2", "b"), Some(json!({ "s": "2" }))));
+        assert!(
+            ring.push_with_email_metadata(message("3", "c"), Some(json!({ "s": "x".repeat(40) })))
+        );
+        let retained = ring.read(None, None, 10);
+        assert_eq!(
+            retained
+                .iter()
+                .map(|view| view.envelope.message_id.as_str())
+                .collect::<Vec<_>>(),
+            ["2", "3"]
+        );
+        assert!(ring.stats().bytes <= 64);
+    }
+
+    #[test]
     fn prunes_by_ttl() {
         let mut ring = BoundedRing::new(RingConfig {
             max_messages: 10,
             max_bytes: 100,
             ttl: Duration::from_millis(5),
         });
-        ring.push(message("1", "a"));
+        ring.push_with_email_metadata(message("1", "a"), Some(json!({ "subject": "ttl" })));
         std::thread::sleep(Duration::from_millis(10));
         assert_eq!(ring.stats().messages, 1);
         assert!(ring.read(None, None, 10).is_empty());
         assert_eq!(ring.stats().messages, 0);
+        assert_eq!(ring.stats().bytes, 0);
     }
 
     #[test]

@@ -68,13 +68,24 @@ fields does not establish that a person reviewed the actual resolved message.
    body, attachments, or credentials. Bodies, MIME, and pending
    intents remain in daemon-process memory.
 7. **Bounded, side-effect-free inbound.** Only explicitly watched folders are
-   scanned, defaulting to `INBOX`. Fetch uses `BODY.PEEK` and never sets `\Seen`.
-   A UIDVALIDITY change invalidates old UID/dedupe state before issuing UID
-   commands in the new space. IDLE waits are bounded to 25 seconds with a
-   bounded polling fallback. At most four folder workers run concurrently, each
-   with independent reconnect/backoff, and shutdown signals and joins workers.
-   Metadata, thread, and dedupe caches are each capped at 2048 entries. Oversize
-   or malformed mail fails closed.
+   scanned, defaulting to `INBOX`; duplicate folder entries are rejected. Fetch
+   uses `BODY.PEEK` and never sets `\Seen`. A UIDVALIDITY change invalidates old
+   UID/dedupe state before issuing UID commands in the new space. A transient
+   connect, authenticate, select, poll, fetch, or IDLE failure after a successful
+   cycle preserves the last committed UID cursor and delivery-dedupe state; the
+   worker reconnects and retries from that cursor instead of replaying delivered
+   mail. A poll that reports no forward progress while claiming backlog also
+   preserves the prior committed state and fails the cycle. IDLE waits are
+   bounded to 25 seconds with a bounded polling fallback. At most four folder
+   workers run concurrently, each with independent reconnect/backoff, and
+   shutdown signals and joins workers. `connected` means at least one watched
+   folder has completed a successful poll cycle; a previously healthy folder is
+   marked unhealthy after three consecutive failures. Metadata and thread caches
+   are each capped at 2,048 entries and 4 MiB of conservatively accounted heap
+   bytes; pending drafts are capped at 2,048 entries and 8 MiB. Eviction is
+   deterministic oldest-first, replacement refreshes age, and an individually
+   oversize pending draft is rejected rather than returning an unusable handle.
+   Oversize or malformed mail fails closed.
 8. **Constrained replies and attachments.** Replies use only the in-memory
    thread parent for `In-Reply-To`/`References`; caller-supplied RFC Message-IDs
    are not reply targets. Recipients come from `Reply-To`, otherwise non-self
@@ -92,8 +103,16 @@ fields does not establish that a person reviewed the actual resolved message.
 - Harnesses use the common `list_channels`, `list_conversations`,
   `read_messages`, and two-step `send_message` surface. Email-specific fields
   live under the `email` request object.
+- UID cursor, dedupe, metadata, thread, pending-draft, and approval state are
+  memory-only. After a daemon/process restart there is no durable cursor or body
+  history to resume from, so the channel performs a fresh provider-visible scan.
+  Delivery is therefore at-least-once across restarts: a message delivered before
+  the restart may be delivered again. This is the explicit trade-off for never
+  persisting message bodies, MIME, credentials, or cursor/dedupe state.
 - A failed or uncertain SMTP submission cannot be retried with the consumed
   draft; the caller must prepare a fresh intent and consider the risk of a duplicate.
+  Every successful submission returns a unique daemon-generated sent reference,
+  independent of repeated SMTP status text.
 - Provider-specific behavior that IMAP/SMTP cannot represent honestly is marked
   unsupported rather than approximated. Provider retention remains outside
   emo's promise, as in [ADR 0002](0002-no-message-storage.md).
@@ -103,5 +122,14 @@ fields does not establish that a person reviewed the actual resolved message.
   provider credentials or live-provider integration test was available, so
   provider-specific SASL/OAuth refresh, IDLE behavior, Sent-folder side effects,
   and provider limits remain unverified deployment items.
-- A future provider API adapter requiring push/webhook notifications would need
-  a new ADR because it conflicts with the outbound-only architecture.
+- The item-88 plugin-v1 manifest used by the independent Harness packaging
+  descriptors cannot faithfully represent email. Its closed empty config schema,
+  static empty credential/environment lists, `harness.plan`-only capability, and
+  disabled attachments cannot express dynamic `EMO_EMAIL_ACCOUNT_<PREFIX>_*`
+  credential names, two-step pending drafts, attachment bytes, or daemon-owned
+  single-use owner approval. Email therefore remains on the native channel,
+  MCP/CLI, and local IPC approval path; plugin-v1 integration must extend the
+  contract before it can carry email and must not weaken these boundaries to fit
+  the current descriptor. ADR 0004 is reserved for this email decision (the
+  performance ADR sequence starts at 0005), so plugin-v1 work must link to this
+  ADR and take the next free ADR number rather than reuse or renumber 0004.

@@ -590,3 +590,232 @@ async fn sparse_windows_yield_at_the_cycle_cap_and_resume_without_rescanning() {
     );
     channel.shutdown().await;
 }
+
+struct ResumeAfterFailureSession {
+    mail: Arc<Mutex<mock::MockImapState>>,
+    trace: PollTrace,
+    session: usize,
+}
+
+#[async_trait]
+impl ImapSession for ResumeAfterFailureSession {
+    async fn authenticate(&mut self, _credentials: &AuthCredentials) -> EmoResult<()> {
+        Ok(())
+    }
+
+    async fn select(&mut self, folder: &str) -> EmoResult<Option<u64>> {
+        Ok(self
+            .mail
+            .lock()
+            .unwrap()
+            .folders
+            .contains_key(folder)
+            .then_some(42))
+    }
+
+    async fn poll_new(&mut self, folder: &str, since_uid: u64) -> EmoResult<PollResult> {
+        self.trace.lock().unwrap()[self.session].push(since_uid);
+        if self.session == 0 && since_uid == 42 {
+            return Err(EmoError::Channel("injected UID 43 poll failure".into()));
+        }
+        let mail = self.mail.lock().unwrap();
+        let envelope = mail
+            .folders
+            .get(folder)
+            .and_then(|messages| {
+                messages
+                    .iter()
+                    .find(|message| message.uid > since_uid)
+                    .cloned()
+            })
+            .expect("scripted poll must have a new UID");
+        Ok(PollResult {
+            uidvalidity: 42,
+            envelopes: vec![envelope.clone()],
+            search_cursor: envelope.uid,
+            backlog_remaining: self.session == 0,
+            idle_supported: false,
+        })
+    }
+
+    async fn fetch_peek(
+        &mut self,
+        folder: &str,
+        uid: u64,
+    ) -> EmoResult<emo_channel_email::RawEnvelope> {
+        self.mail
+            .lock()
+            .unwrap()
+            .folders
+            .get(folder)
+            .and_then(|messages| messages.iter().find(|message| message.uid == uid))
+            .cloned()
+            .ok_or(EmoError::NotFound)
+    }
+
+    async fn idle(&mut self, _folder: &str, _timeout: Duration) -> EmoResult<bool> {
+        Ok(false)
+    }
+
+    async fn logout(&mut self) -> EmoResult<()> {
+        Ok(())
+    }
+}
+
+struct ResumeAfterFailureConnector {
+    mail: Arc<Mutex<mock::MockImapState>>,
+    trace: PollTrace,
+}
+
+#[async_trait]
+impl ImapConnector for ResumeAfterFailureConnector {
+    async fn connect(&self, _endpoint: &Endpoint) -> EmoResult<Box<dyn ImapSession>> {
+        let mut trace = self.trace.lock().unwrap();
+        let session = trace.len();
+        trace.push(Vec::new());
+        Ok(Box::new(ResumeAfterFailureSession {
+            mail: Arc::clone(&self.mail),
+            trace: self.trace.clone(),
+            session,
+        }))
+    }
+}
+
+#[tokio::test]
+async fn transient_poll_failure_preserves_cursor_and_does_not_replay_delivered_mail() {
+    let messages = [42, 43]
+        .map(|uid| emo_channel_email::RawEnvelope {
+            folder: "INBOX".into(),
+            uid,
+            raw: SecretBytes::from_text(format!(
+                "From: sender@example.test\r\nTo: owner@example.test\r\nSubject: fixture\r\nMessage-ID: <uid-{uid}@example.test>\r\n\r\nbody-{uid}\r\n"
+            )),
+        })
+        .into_iter()
+        .collect();
+    let trace = PollTrace::default();
+    let channel = emo_channel_email::EmailChannel::with_transports(
+        EmailConfig {
+            accounts: vec![account("resume", true)],
+            poll_interval: Duration::from_millis(250),
+            ..EmailConfig::default()
+        },
+        Arc::new(ResumeAfterFailureConnector {
+            mail: Arc::new(Mutex::new(mock::MockImapState {
+                folders: std::collections::BTreeMap::from([("INBOX".into(), messages)]),
+                uidvalidity: 42,
+                idle_supported: false,
+                ..mock::MockImapState::default()
+            })),
+            trace: trace.clone(),
+        }),
+        Arc::new(mock::MockSmtpConnector::default()),
+        Duration::from_millis(1),
+    )
+    .unwrap();
+    channel.connect().await.unwrap();
+    let first = tokio::time::timeout(Duration::from_secs(2), channel.next_event())
+        .await
+        .expect("UID 42 was not delivered before the injected failure")
+        .unwrap();
+    assert_eq!(first.body.as_bytes(), b"body-42");
+    let second = tokio::time::timeout(Duration::from_secs(2), channel.next_event())
+        .await
+        .expect("poller did not resume after the transient failure")
+        .unwrap();
+    assert_eq!(second.body.as_bytes(), b"body-43");
+    assert_eq!(*trace.lock().unwrap(), [vec![0, 42], vec![42]]);
+    channel.shutdown().await;
+}
+
+struct SustainedFailureSession {
+    fail: Arc<std::sync::atomic::AtomicBool>,
+}
+
+#[async_trait]
+impl ImapSession for SustainedFailureSession {
+    async fn authenticate(&mut self, _credentials: &AuthCredentials) -> EmoResult<()> {
+        Ok(())
+    }
+
+    async fn select(&mut self, _folder: &str) -> EmoResult<Option<u64>> {
+        Ok(Some(1))
+    }
+
+    async fn poll_new(&mut self, _folder: &str, since_uid: u64) -> EmoResult<PollResult> {
+        if self.fail.load(Ordering::SeqCst) {
+            return Err(EmoError::Channel("injected sustained poll failure".into()));
+        }
+        Ok(PollResult {
+            uidvalidity: 1,
+            envelopes: Vec::new(),
+            search_cursor: since_uid,
+            backlog_remaining: false,
+            idle_supported: false,
+        })
+    }
+
+    async fn fetch_peek(
+        &mut self,
+        _folder: &str,
+        _uid: u64,
+    ) -> EmoResult<emo_channel_email::RawEnvelope> {
+        Err(EmoError::NotFound)
+    }
+
+    async fn idle(&mut self, _folder: &str, _timeout: Duration) -> EmoResult<bool> {
+        Ok(false)
+    }
+
+    async fn logout(&mut self) -> EmoResult<()> {
+        Ok(())
+    }
+}
+
+struct SustainedFailureConnector {
+    fail: Arc<std::sync::atomic::AtomicBool>,
+}
+
+#[async_trait]
+impl ImapConnector for SustainedFailureConnector {
+    async fn connect(&self, _endpoint: &Endpoint) -> EmoResult<Box<dyn ImapSession>> {
+        Ok(Box::new(SustainedFailureSession {
+            fail: Arc::clone(&self.fail),
+        }))
+    }
+}
+
+#[tokio::test]
+async fn connected_status_degrades_after_sustained_poll_failures() {
+    let fail = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let channel = emo_channel_email::EmailChannel::with_transports(
+        EmailConfig {
+            accounts: vec![account("health", true)],
+            poll_interval: Duration::from_millis(250),
+            ..EmailConfig::default()
+        },
+        Arc::new(SustainedFailureConnector {
+            fail: Arc::clone(&fail),
+        }),
+        Arc::new(mock::MockSmtpConnector::default()),
+        Duration::from_millis(1),
+    )
+    .unwrap();
+    channel.connect().await.unwrap();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while !channel.info().connected {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("a complete successful poll must mark the channel connected");
+    fail.store(true, Ordering::SeqCst);
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while channel.info().connected {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("three sustained poll failures must degrade connected status");
+    channel.shutdown().await;
+}

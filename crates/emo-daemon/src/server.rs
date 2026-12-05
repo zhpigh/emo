@@ -60,8 +60,9 @@ impl Shared {
         supplied.as_bytes().ct_eq(self.token.as_bytes()).into()
     }
 
-    fn publish(&self, message: &InboundMessage) {
-        let view = MessageView::from(message.clone());
+    fn publish(&self, message: &InboundMessage, email_metadata: Option<serde_json::Value>) {
+        let mut view = MessageView::from(message.clone());
+        view.email = email_metadata;
         let mut subscribers = self.subscribers.lock().unwrap();
         subscribers.retain(|subscriber| {
             if subscriber
@@ -525,7 +526,18 @@ async fn accept_inbound(
 ) -> Result<(), InboundAcceptError> {
     message.validate()?;
     shared.policy.check_size(message.envelope.size)?;
-    if !shared.ring.lock().unwrap().can_retain(message.body.len()) {
+    let email_metadata = {
+        let channels = shared.channels.read().unwrap();
+        channels
+            .get(&message.envelope.source)
+            .and_then(|channel| channel.email_metadata(&message.envelope.message_id))
+    };
+    if !shared
+        .ring
+        .lock()
+        .unwrap()
+        .can_retain(message.body.len(), email_metadata.as_ref())
+    {
         return Err(InboundAcceptError::Rejected);
     }
     // SQLite contention must not stall the Tokio worker or make the HTTP
@@ -534,11 +546,15 @@ async fn accept_inbound(
     let stored_id = shared
         .with_store(move |store| store.record_inbound(&envelope))
         .await?;
-    let retained = shared.ring.lock().unwrap().push(message.clone());
+    let retained = shared
+        .ring
+        .lock()
+        .unwrap()
+        .push_with_email_metadata(message.clone(), email_metadata.clone());
     if !retained {
         return Err(InboundAcceptError::Rejected);
     }
-    shared.publish(message);
+    shared.publish(message, email_metadata);
     tracing::info!(
         message_id = %message.envelope.message_id,
         conversation_id = %message.envelope.conversation_id,
@@ -772,17 +788,7 @@ async fn dispatch(shared: &Shared, request: Request) -> DispatchOutcome {
                 after.as_deref(),
                 limit.unwrap_or(50),
             );
-            let channels = shared.channels.read().unwrap();
-            let views: Vec<MessageView> = messages
-                .into_iter()
-                .map(|mut view| {
-                    if let Some(channel) = channels.get(&view.envelope.source) {
-                        view.email = channel.email_metadata(&view.envelope.message_id);
-                    }
-                    view
-                })
-                .collect();
-            Response::new(request.id, ResponseBody::Messages { messages: views })
+            Response::new(request.id, ResponseBody::Messages { messages })
         }
         Command::PrepareEmail {
             email,
