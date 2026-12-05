@@ -29,7 +29,7 @@ intercept prompts, execute hooks, or persist credentials or message content.
 | `junie-cli` | `~/.junie/mcp/mcp.json` | strict JSON; no live session |
 | `factory-droid` | `~/.factory/mcp.json` | strict JSON; no live session |
 | `amp` | `~/.config/amp/settings.json` | existing strict JSON only; JSONC and live session excluded |
-| `opencode` | `~/.config/opencode/opencode.json` | existing strict JSON only; JSONC and live session excluded |
+| `opencode` | `~/.config/opencode/opencode.json` | default detection requires existing strict JSON; `EMO_OPENCODE_CONFIG_DIR` may create `opencode.json` in an empty override directory; JSONC and live session excluded |
 
 Official sources and verification labels are recorded in the Rust registry and
 [the Harness matrix](../../docs/harness-matrix.md). Descriptor values are mirrored

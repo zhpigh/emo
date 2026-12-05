@@ -115,7 +115,7 @@ canonicalized so the real target is updated and the link survives:
   atomic write path.
 - Every setup also writes `$EMO_HOME/GUIDE.md`.
 
-The [Harness registry](emo-harness.md) also installs user-scope MCP entries for Gemini CLI, Qwen Code, current Kimi Code CLI, Cline CLI, the JSON-based OpenHands CLI, Cursor, Junie CLI, Factory Droid, Amp and OpenCode, without skills. Amp and OpenCode require existing strict-JSON configs; their JSONC-capable directory/binary presence is not detection evidence. `emo harness show` reports version/capability metadata and honest verification labels. See [detection rules and fallback](../install.md). Unknown tools are unsupported; no config is guessed.
+The [Harness registry](emo-harness.md) also installs user-scope MCP entries for Gemini CLI, Qwen Code, current Kimi Code CLI, Cline CLI, the JSON-based OpenHands CLI, Cursor, Junie CLI, Factory Droid, Amp and OpenCode, without skills. Amp requires an existing strict-JSON config. OpenCode default detection requires an existing strict-JSON config, while explicit `EMO_OPENCODE_CONFIG_DIR` may create `opencode.json` in an empty override directory. Their JSONC-capable directory/binary presence alone is not default detection evidence. `emo harness show` reports version/capability metadata and honest verification labels. See [detection rules and fallback](../install.md). Unknown tools are unsupported; no config is guessed.
 
 After writing, setup prints the configured channel ids. When none are
 configured it lists the implemented registry and registry-generated credential

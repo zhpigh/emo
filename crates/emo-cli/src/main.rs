@@ -261,13 +261,14 @@ async fn run() -> anyhow::Result<ExitCode> {
                     if let Some(name) = a.location_override {
                         println!("location override: {name}");
                     }
-                    if matches!(
-                        a.format,
-                        emo_harness::Format::AmpJson | emo_harness::Format::OpenCodeJson
-                    ) {
-                        println!(
+                    match a.format {
+                        emo_harness::Format::AmpJson => println!(
                             "configuration: existing strict-JSON file required; JSONC is unsupported and fails closed"
-                        );
+                        ),
+                        emo_harness::Format::OpenCodeJson => println!(
+                            "configuration: default detection requires an existing strict-JSON file; EMO_OPENCODE_CONFIG_DIR may create opencode.json in an empty override directory; JSONC is unsupported and fails closed"
+                        ),
+                        _ => {}
                     }
                 }
             }

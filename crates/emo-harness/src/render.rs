@@ -1,8 +1,130 @@
+use std::fmt;
+
 use anyhow::{Result, anyhow, ensure};
+use serde::{
+    Deserialize, Deserializer,
+    de::{self, MapAccess, SeqAccess, Visitor},
+};
 use serde_json::{Value, json};
 use toml_edit::{Array, DocumentMut, Item, Table, value};
 
 use crate::{Format, HarnessAdapter, McpServerSpec};
+
+struct UniqueJsonValue(Value);
+
+impl<'de> Deserialize<'de> for UniqueJsonValue {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct UniqueJsonVisitor;
+
+        impl<'de> Visitor<'de> for UniqueJsonVisitor {
+            type Value = UniqueJsonValue;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("JSON without duplicate object keys")
+            }
+
+            fn visit_bool<E>(self, value: bool) -> Result<Self::Value, E>
+            where
+                E: de::Error,
+            {
+                Ok(UniqueJsonValue(Value::Bool(value)))
+            }
+
+            fn visit_i64<E>(self, value: i64) -> Result<Self::Value, E>
+            where
+                E: de::Error,
+            {
+                Ok(UniqueJsonValue(Value::Number(value.into())))
+            }
+
+            fn visit_u64<E>(self, value: u64) -> Result<Self::Value, E>
+            where
+                E: de::Error,
+            {
+                Ok(UniqueJsonValue(Value::Number(value.into())))
+            }
+
+            fn visit_f64<E>(self, value: f64) -> Result<Self::Value, E>
+            where
+                E: de::Error,
+            {
+                let number = serde_json::Number::from_f64(value)
+                    .ok_or_else(|| E::custom("invalid JSON number"))?;
+                Ok(UniqueJsonValue(Value::Number(number)))
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: de::Error,
+            {
+                Ok(UniqueJsonValue(Value::String(value.to_owned())))
+            }
+
+            fn visit_string<E>(self, value: String) -> Result<Self::Value, E>
+            where
+                E: de::Error,
+            {
+                Ok(UniqueJsonValue(Value::String(value)))
+            }
+
+            fn visit_none<E>(self) -> Result<Self::Value, E>
+            where
+                E: de::Error,
+            {
+                Ok(UniqueJsonValue(Value::Null))
+            }
+
+            fn visit_unit<E>(self) -> Result<Self::Value, E>
+            where
+                E: de::Error,
+            {
+                Ok(UniqueJsonValue(Value::Null))
+            }
+
+            fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+            where
+                A: SeqAccess<'de>,
+            {
+                let mut values = Vec::new();
+                while let Some(value) = seq.next_element::<UniqueJsonValue>()? {
+                    values.push(value.0);
+                }
+                Ok(UniqueJsonValue(Value::Array(values)))
+            }
+
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: MapAccess<'de>,
+            {
+                let mut values = serde_json::Map::new();
+                while let Some((key, value)) = map.next_entry::<String, UniqueJsonValue>()? {
+                    if values.contains_key(&key) {
+                        return Err(de::Error::custom("duplicate JSON object key"));
+                    }
+                    values.insert(key, value.0);
+                }
+                Ok(UniqueJsonValue(Value::Object(values)))
+            }
+        }
+
+        deserializer.deserialize_any(UniqueJsonVisitor)
+    }
+}
+
+/// Parse strict JSON while rejecting duplicate object keys at every depth.
+/// `serde_json::Value` alone keeps only the last duplicate, which could drop
+/// security-relevant policy before setup decides what to preserve.
+fn parse_unique_json(existing: &str) -> Result<Value> {
+    let mut deserializer = serde_json::Deserializer::from_str(existing);
+    let value = UniqueJsonValue::deserialize(&mut deserializer)
+        .map_err(|_| anyhow!("invalid JSON"))?
+        .0;
+    deserializer.end().map_err(|_| anyhow!("invalid JSON"))?;
+    Ok(value)
+}
 
 impl HarnessAdapter {
     /// Merge a single local server into strict JSON or Codex TOML. Parsing
@@ -40,8 +162,7 @@ impl HarnessAdapter {
             servers["emo"] = Item::Table(emo);
             return Ok(doc.to_string().into_bytes());
         }
-        let mut root: Value =
-            serde_json::from_str(existing.unwrap_or("{}")).map_err(|_| anyhow!("invalid JSON"))?;
+        let mut root = parse_unique_json(existing.unwrap_or("{}"))?;
         let root_object = root
             .as_object_mut()
             .ok_or_else(|| anyhow!("config must be an object"))?;

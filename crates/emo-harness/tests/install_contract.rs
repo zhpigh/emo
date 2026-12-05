@@ -330,6 +330,24 @@ fn batch_51_packaging_descriptors_match_registry_metadata_and_closed_contract() 
 }
 
 #[test]
+fn duplicate_json_keys_are_rejected_at_every_depth() {
+    let adapter = ADAPTERS.iter().find(|a| a.id == "cursor").unwrap();
+    for input in [
+        r#"{"mcpServers":{"other":{"command":"first"}},"mcpServers":{"emo":{"command":"second"}}}"#,
+        r#"{"mcpServers":{"other":{"command":"first","command":"second"}}}"#,
+        r#"{"mcpServers":{"other":[{"command":"first","command":"second"}]}}"#,
+        r#"{"theme":{"mode":"dark","mode":"light"},"mcpServers":{}}"#,
+        r#"{"theme":"dark","theme":"light"}"#,
+    ] {
+        let error = adapter.render(Some(input), &fixture_spec()).unwrap_err();
+        let message = format!("{error:#}");
+        assert_eq!(message, "invalid JSON");
+        assert!(!message.contains("first"));
+        assert!(!message.contains("second"));
+    }
+}
+
+#[test]
 fn new_adapter_renderers_use_the_official_server_containers_and_shapes() {
     let fixtures: Vec<Value> = serde_json::from_str(include_str!("fixtures/install.json")).unwrap();
     for id in ["cursor", "junie-cli", "factory-droid", "amp", "opencode"] {

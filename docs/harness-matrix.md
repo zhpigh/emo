@@ -13,7 +13,7 @@ Research snapshot: 2026-12-06. The original 2026-12-05 survey recorded 66 **cand
 | New batch 51 | [Junie CLI](https://junie.jetbrains.com/docs/junie-cli-mcp-configuration.html) | Official user `~/.junie/mcp/mcp.json`, root `mcpServers`, `command`/`args`/`env`. Strict-JSON offline fixtures only; no live Junie session. |
 | New batch 51 | [Factory Droid](https://docs.factory.com/harness/mcp) | Official user `~/.factory/mcp.json`, root `mcpServers`, stdio `type`, `enabledTools`. Strict-JSON offline fixtures only; no live Droid session. |
 | New batch 51 | [Amp](https://ampcode.com/docs/customize/mcp) | Official user `~/.config/amp/settings.json`, root `amp.mcpServers`, `command`/`args`/`env`. Only an existing strict-JSON settings file is detected; JSONC and live Amp are excluded. |
-| New batch 51 | [OpenCode](https://opencode.ai/docs/mcp-servers/) | Official user `~/.config/opencode/opencode.json`, `mcp.servers`, local `command` array and `environment`. Docs and release v2.4.5 checked. Only an existing strict-JSON config is detected; JSONC and live OpenCode are excluded. |
+| New batch 51 | [OpenCode](https://opencode.ai/docs/mcp-servers/) | Official user `~/.config/opencode/opencode.json`, `mcp.servers`, local `command` array and `environment`. Docs and release v2.4.5 checked. Default detection requires an existing strict-JSON config; explicit `EMO_OPENCODE_CONFIG_DIR` may create `opencode.json` in an empty override directory. JSONC and live OpenCode are excluded. |
 | Unsupported by setup | [Goose](https://goose-docs.ai/docs/getting-started/using-extensions/) | Official user-config or `goose configure` stdio extension (`cmd`, `args`, `envs`, `type: stdio`). Use the official interface manually; a safe, comment-preserving merge into shared YAML is not implemented. |
 
 ## Packaging and compatibility
@@ -29,10 +29,12 @@ path/mode/symlink validation and transactional writes.
 
 `emo harness show <id>` prints each adapter's version, compatibility,
 capabilities, official source and honest verification label. No live account or
-client session was used for batch 51. Amp and OpenCode detection deliberately
-requires an existing config file and refuses a sibling `.jsonc` file: a
-directory/binary presence alone does not prove that a strict-JSON writer can
-safely edit a JSONC-capable installation.
+client session was used for batch 51. Amp and OpenCode default detection
+deliberately require an existing strict-JSON config file and refuse a sibling
+`.jsonc` file: directory/binary presence alone does not prove that a
+strict-JSON writer can safely edit a JSONC-capable installation. OpenCode's
+explicit `EMO_OPENCODE_CONFIG_DIR` override is sufficient detection evidence and
+may create `opencode.json` in an empty override directory.
 
 ## Remaining candidates (unsupported by this installer)
 
