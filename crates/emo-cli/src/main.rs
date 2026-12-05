@@ -308,7 +308,7 @@ async fn run() -> anyhow::Result<ExitCode> {
                     anyhow::bail!("unexpected confirmed send response");
                 };
                 println!("{}", serde_json::to_string_pretty(&sent)?);
-                return Ok(());
+                return Ok(ExitCode::SUCCESS);
             }
             match client
                 .request(DaemonCommand::SendMessage {
@@ -322,7 +322,7 @@ async fn run() -> anyhow::Result<ExitCode> {
             {
                 Ok(ResponseBody::Sent { sent }) => {
                     println!("{}", serde_json::to_string_pretty(&sent)?);
-                    return Ok(());
+                    return Ok(ExitCode::SUCCESS);
                 }
                 Ok(_) => anyhow::bail!("unexpected send response"),
                 Err(EmoError::SendConfirmationRequired) => {
@@ -348,11 +348,10 @@ async fn run() -> anyhow::Result<ExitCode> {
                          --approval-id {} --confirmation-code {}. Both expire after two minutes.",
                         preview.approval_id, preview.confirmation_code
                     );
-                    Ok(())
+                    Ok(ExitCode::SUCCESS)
                 }
                 Err(error) => Err(error.into()),
             }
-            Ok(ExitCode::SUCCESS)
         }
         Command::Recv(args) => {
             let client = ensure_running(&paths).await?;
