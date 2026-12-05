@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use emo_core::{EmoError, EmoResult};
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{FutureExt, SinkExt, StreamExt};
 use serde_json::{Value, json};
 use tokio::net::TcpStream;
 use tokio::sync::{mpsc, oneshot, watch};
@@ -324,12 +324,14 @@ impl WecomGatewaySession for WssGatewaySession {
                         Some(Ok(Message::Text(text))) => {
                             match decode_frame(&text)? {
                                 DecodedFrame::Response { req_id, errcode } => {
-                                    if self
+                                    let matched = self
                                         .pending_command
                                         .as_ref()
-                                        .is_some_and(|pending| pending.req_id == req_id)
-                                    {
-                                        let pending = self.pending_command.take().expect("checked");
+                                        .is_some_and(|pending| pending.req_id == req_id);
+                                    if matched {
+                                        let Some(pending) = self.pending_command.take() else {
+                                            continue;
+                                        };
                                         let result = if errcode == 0 {
                                             Ok(())
                                         } else {
@@ -351,7 +353,7 @@ impl WecomGatewaySession for WssGatewaySession {
                                     // of turning stale traffic into a fatal
                                     // session error.
                                     tracing::warn!(
-                                        req_id_prefix = %&req_id[..req_id.len().min(8)],
+                                        req_id_prefix = %log_prefix(&req_id),
                                         "WeCom gateway response has no matching request"
                                     );
                                 }
@@ -391,6 +393,28 @@ impl WecomGatewaySession for WssGatewaySession {
 
 pub(crate) fn command_error(cmd: &str, errcode: i64) -> EmoError {
     EmoError::Channel(format!("WeCom {cmd} failed with error code {errcode}"))
+}
+
+/// Log-safe prefix of a server-supplied identifier.
+///
+/// The value is untrusted, so it may contain any UTF-8. Byte slicing can land
+/// inside a multi-byte character and panic, which would kill the gateway task
+/// and leave the channel reporting a stale connected state. Truncate on a
+/// character boundary and drop anything that is not printable ASCII, so the
+/// result is always safe to index and to log.
+pub(crate) fn log_prefix(value: &str) -> String {
+    let mut out = String::with_capacity(8);
+    for ch in value.chars() {
+        if out.len() >= 8 {
+            break;
+        }
+        if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
+            out.push(ch);
+        } else {
+            out.push('.');
+        }
+    }
+    out
 }
 
 fn is_disconnect_event(body: &Value) -> bool {
@@ -481,6 +505,10 @@ pub(crate) fn decode_frame(text: &str) -> EmoResult<DecodedFrame> {
 /// Run one reconnecting gateway task. A successful subscribe resets the retry
 /// budget; fatal events stop the task. Queued commands wait for the next
 /// connection and time out in the transport if it never arrives.
+///
+/// Every iteration is panic-safe: a panic in frame handling or in a connector
+/// is caught, the connected state is cleared, and the task reconnects. A
+/// crashed gateway must never leave the channel reporting `connected = true`.
 pub async fn run_gateway(
     connector: Arc<dyn WecomGatewayConnector>,
     sender: mpsc::Sender<GatewayEvent>,
@@ -501,7 +529,7 @@ pub async fn run_gateway(
                 }
                 continue;
             }
-            result = connector.connect(Arc::clone(&commands)) => result,
+            result = panic_safe_connect(&connector, &commands) => result,
         };
         match connection {
             Ok(mut session) => {
@@ -516,7 +544,7 @@ pub async fn run_gateway(
                             }
                             continue;
                         }
-                        event = session.next() => event,
+                        event = panic_safe_next(&mut session) => event,
                     };
                     match event {
                         Ok(WecomStreamEvent::Callback(event)) => {
@@ -563,6 +591,35 @@ pub async fn run_gateway(
         }
     }
     connected.store(false, Ordering::SeqCst);
+}
+
+/// Open a connection without letting a panic in the connector escape.
+async fn panic_safe_connect(
+    connector: &Arc<dyn WecomGatewayConnector>,
+    commands: &Arc<tokio::sync::Mutex<mpsc::Receiver<GatewayCommand>>>,
+) -> EmoResult<Box<dyn WecomGatewaySession>> {
+    let result = std::panic::AssertUnwindSafe(connector.connect(Arc::clone(commands)))
+        .catch_unwind()
+        .await;
+    match result {
+        Ok(Ok(session)) => Ok(session),
+        Ok(Err(error)) => Err(error),
+        Err(_) => Err(EmoError::Channel("WeCom gateway connector panicked".into())),
+    }
+}
+
+/// Read the next session event without letting a panic in frame handling
+/// escape. A panic is treated as a session failure so the caller reconnects.
+async fn panic_safe_next(
+    session: &mut Box<dyn WecomGatewaySession>,
+) -> EmoResult<WecomStreamEvent> {
+    let result = std::panic::AssertUnwindSafe(session.next())
+        .catch_unwind()
+        .await;
+    match result {
+        Ok(event) => event,
+        Err(_) => Err(EmoError::Channel("WeCom gateway session panicked".into())),
+    }
 }
 
 #[cfg(test)]

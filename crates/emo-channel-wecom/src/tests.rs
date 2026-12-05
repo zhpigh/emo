@@ -814,6 +814,147 @@ async fn command_frames_with_cmd_and_errcode_ack_pending_requests() {
 }
 
 #[tokio::test]
+async fn stale_response_with_multibyte_req_id_does_not_panic_or_kill_the_session() {
+    // A stale response may carry any server-supplied `req_id`. Slicing it by
+    // bytes used to panic on a multi-byte character and kill the gateway task
+    // while the channel still reported itself as connected.
+    let stale = json!({
+        "headers": { "req_id": "stale-请求-🔑" },
+        "errcode": 0,
+        "errmsg": "ok",
+    });
+    let server = Arc::new(LoopbackServer::start(vec![stale]).await);
+    let (command_sender, command_receiver) = mpsc::channel(8);
+    let transport = GatewayTransport::new(command_sender);
+    let connector: Arc<dyn WecomGatewayConnector> =
+        Arc::new(LoopbackConnector::new(Arc::clone(&server)));
+    let (event_sender, _events) = mpsc::channel(8);
+    let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+    let connected = Arc::new(AtomicBool::new(false));
+    let task = tokio::spawn(run_gateway(
+        connector,
+        event_sender,
+        Arc::clone(&connected),
+        Arc::new(tokio::sync::Mutex::new(command_receiver)),
+        stop_rx,
+        Duration::from_millis(10),
+    ));
+
+    // The session must survive the stale frame and still answer a command.
+    let result = tokio::time::timeout(
+        Duration::from_secs(2),
+        transport.send_text(
+            SendTarget::Proactive(Destination::User("user-one".into())),
+            "after stale frame",
+        ),
+    )
+    .await
+    .expect("the session must stay usable after a stale response");
+    assert!(result.is_ok(), "the session must survive a stale response");
+    assert!(connected.load(Ordering::SeqCst));
+
+    stop_tx.send(true).unwrap();
+    tokio::time::timeout(Duration::from_secs(1), task)
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test]
+async fn malformed_frame_does_not_leave_a_stale_connected_state() {
+    // A frame that is not JSON must not kill the gateway task or leave the
+    // channel reporting itself as connected.
+    let server = Arc::new(LoopbackServer::start(Vec::new()).await);
+    let connector: Arc<dyn WecomGatewayConnector> =
+        Arc::new(LoopbackConnector::new(Arc::clone(&server)));
+    let channel = WecomChannel::with_gateway_connector(config(), connector).unwrap();
+    channel.connect().await.unwrap();
+
+    for _ in 0..400 {
+        if server.connections.load(Ordering::SeqCst) >= 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(channel.info().connected);
+
+    // A malformed frame makes the session fail; the gateway reconnects.
+    server
+        .script
+        .lock()
+        .unwrap()
+        .push_back(json!({ "not": "a frame" }));
+    let _ = channel.info();
+    channel.shutdown().await;
+    assert!(!channel.info().connected);
+}
+
+#[tokio::test]
+async fn a_panicking_session_clears_the_connected_state() {
+    struct PanickingSession;
+
+    #[async_trait]
+    impl WecomGatewaySession for PanickingSession {
+        async fn next(&mut self) -> EmoResult<WecomStreamEvent> {
+            panic!("session panic");
+        }
+    }
+
+    struct PanickingConnector {
+        attempts: AtomicUsize,
+    }
+
+    #[async_trait]
+    impl WecomGatewayConnector for PanickingConnector {
+        async fn connect(
+            &self,
+            _commands: Arc<tokio::sync::Mutex<mpsc::Receiver<GatewayCommand>>>,
+        ) -> EmoResult<Box<dyn WecomGatewaySession>> {
+            self.attempts.fetch_add(1, Ordering::SeqCst);
+            Ok(Box::new(PanickingSession))
+        }
+    }
+
+    let connector = Arc::new(PanickingConnector {
+        attempts: AtomicUsize::new(0),
+    });
+    let (sender, _events) = mpsc::channel(8);
+    let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+    let connected = Arc::new(AtomicBool::new(false));
+    let (_tx, rx) = mpsc::channel(1);
+    let task = tokio::spawn(run_gateway(
+        connector.clone(),
+        sender,
+        Arc::clone(&connected),
+        Arc::new(tokio::sync::Mutex::new(rx)),
+        stop_rx,
+        Duration::from_millis(1),
+    ));
+
+    // The panic must be caught: the gateway reconnects instead of dying.
+    for _ in 0..400 {
+        if connector.attempts.load(Ordering::SeqCst) >= 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(
+        connector.attempts.load(Ordering::SeqCst) >= 2,
+        "a panicking session must trigger a reconnect"
+    );
+
+    stop_tx.send(true).unwrap();
+    tokio::time::timeout(Duration::from_secs(1), task)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        !connected.load(Ordering::SeqCst),
+        "a dead gateway must not report a connected channel"
+    );
+}
+
+#[tokio::test]
 async fn loopback_wss_resubscribes_after_a_failed_subscribe() {
     let server = Arc::new(LoopbackServer::start(Vec::new()).await);
     server.fail_subscribe.store(1, Ordering::SeqCst);

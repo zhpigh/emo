@@ -232,12 +232,16 @@ impl WecomChannel {
             run_gateway(
                 connector,
                 sender,
-                connected,
+                Arc::clone(&connected),
                 commands,
                 stop,
                 initial_backoff,
             )
             .await;
+            // The task owns the connected flag. Clear it on every exit path,
+            // including an unexpected panic, so the daemon never reports a
+            // dead channel as connected.
+            connected.store(false, Ordering::SeqCst);
         });
         *self.gateway_task.lock().await = Some(task);
         Ok(())
@@ -259,7 +263,7 @@ impl WecomChannel {
     pub fn reply_target(&self, message_id: &str, conversation_id: &str) -> Option<String> {
         self.replies
             .lock()
-            .unwrap()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .get(message_id, conversation_id)
     }
 }
@@ -278,7 +282,10 @@ impl EventSource for WecomChannel {
                 continue;
             };
             let duplicate = {
-                let mut seen = self.seen.lock().unwrap();
+                let mut seen = self
+                    .seen
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
                 seen.insert(&message.envelope.message_id)
             };
             if let Some(count) = duplicate {
@@ -290,11 +297,14 @@ impl EventSource for WecomChannel {
                 continue;
             }
             if !event.req_id.is_empty() {
-                self.replies.lock().unwrap().insert(
-                    &message.envelope.message_id,
-                    &event.req_id,
-                    &message.envelope.conversation_id,
-                );
+                self.replies
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .insert(
+                        &message.envelope.message_id,
+                        &event.req_id,
+                        &message.envelope.conversation_id,
+                    );
             }
             return Some(message);
         }
@@ -345,7 +355,7 @@ impl ChannelSender for WecomChannel {
         let target = match reply_to.and_then(|message_id| {
             self.replies
                 .lock()
-                .unwrap()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .get(message_id, &conversation_key)
         }) {
             Some(req_id) => SendTarget::Reply { req_id },

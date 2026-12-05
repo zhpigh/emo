@@ -155,7 +155,7 @@ owns no channel connection; see [emo-mcp](subsystems/emo-mcp.md).
 ```sh
 emo doctor
 emo recv --conversation <conversation-id>
-emo send --channel <feishu|dingtalk|qq> --to <conversation-id> --text <text>
+emo send --channel <feishu|dingtalk|qq|wecom> --to <conversation-id> --text <text>
 ```
 
 Set `EMO_SEND_ROOT` to enable file sends; arbitrary local paths are rejected.
@@ -170,6 +170,8 @@ Set these in the environment that starts `emo-daemon`, never in the repository:
   `EMO_DINGTALK_ROBOT_CODE`.
 - QQ: `EMO_QQ_APP_ID`, `EMO_QQ_CLIENT_SECRET`, optional `EMO_QQ_API_BASE` and
   `EMO_QQ_TOKEN_URL`.
+- WeCom (`wecom`, 企业微信): `EMO_WECOM_BOT_ID`, `EMO_WECOM_BOT_SECRET`, optional
+  `EMO_WECOM_WS_URL` (official WSS host only).
 
 Platform-side app creation, event subscription, permissions, and bot
 invitations are manual administrator work and cannot be automated by emo:
@@ -177,6 +179,7 @@ invitations are manual administrator work and cannot be automated by emo:
 - [Feishu owner checklist](subsystems/emo-channel-feishu.md#owner-supplied-requirements)
 - [DingTalk owner checklist](subsystems/emo-channel-dingtalk.md#owner-supplied-requirements)
 - [QQ owner checklist](subsystems/emo-channel-qq.md#owner-supplied-requirements)
+- [WeCom owner checklist](subsystems/emo-channel-wecom.md#owner-supplied-requirements)
 
 After adding credentials, restart the daemon so it reads them:
 

@@ -339,7 +339,7 @@ pub fn plan(options: &SetupOptions) -> Result<SetupReport> {
         }
         manual_steps.push(format!(
             "Harness-independent fallback: `{} recv --conversation <id>` and \
-             `{} send --channel <feishu|dingtalk|qq> --to <id> --text <text>`.",
+             `{} send --channel <feishu|dingtalk|qq|wecom> --to <id> --text <text>`.",
             cli_path(&options.mcp_command),
             cli_path(&options.mcp_command)
         ));
@@ -1111,6 +1111,10 @@ mod tests {
         let guide = std::fs::read_to_string(emo.path().join("GUIDE.md")).unwrap();
         assert!(guide.contains("untrusted"));
         assert!(guide.contains("emo 客户端不持久化消息"));
+        assert!(
+            guide.contains("wecom"),
+            "the guide must list the wecom channel"
+        );
 
         let first_user = snapshot(user.path());
         let first_emo = snapshot(emo.path());
@@ -1208,6 +1212,10 @@ mod tests {
         assert!(steps.contains("mcpServers"));
         assert!(steps.contains("does not write unknown Harness configs"));
         assert!(steps.contains("recv --conversation"));
+        assert!(
+            steps.contains("<feishu|dingtalk|qq|wecom>"),
+            "the fallback must list the wecom channel"
+        );
     }
 
     #[test]
