@@ -1213,7 +1213,7 @@ mod tests {
         let transport = PollingTransport::new(vec![
             Ok((seen_newest, RateLimitSnapshot::default())),
             Ok((page(None), RateLimitSnapshot::default())),
-            Ok((seen_newest, RateLimitSnapshot::default())),
+            Ok((seen_newest.clone(), RateLimitSnapshot::default())),
             Ok((overflow, RateLimitSnapshot::default())),
         ]);
         let (task, stop, receiver) = polling_task(
