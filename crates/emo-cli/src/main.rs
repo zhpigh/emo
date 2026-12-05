@@ -168,6 +168,7 @@ fn report_failure(json: bool, operation: Operation, request_id: &str, error: &Em
 fn operation_for(command: &Command) -> Operation {
     match command {
         Command::Setup { .. } => Operation::Setup,
+        Command::Harness { .. } => Operation::Unknown,
         Command::Status => Operation::DaemonStatus,
         Command::Channels => Operation::ChannelsList,
         Command::Send(_) => Operation::MessagesSend,
@@ -231,7 +232,9 @@ async fn run(cli: Cli, operation: Operation, request_id: &str) -> Result<(), Emo
                 }
                 HarnessAction::Show { id } => {
                     let a = adapters.iter().find(|a| a.id == id).ok_or_else(|| {
-                        anyhow::anyhow!("unsupported Harness adapter; see `emo harness list`")
+                        EmoError::InvalidInput(
+                            "unsupported Harness adapter; see `emo harness list`".into(),
+                        )
                     })?;
                     println!(
                         "{}: local stdio, user scope\ndefault: ~/{}\nofficial docs: {}",

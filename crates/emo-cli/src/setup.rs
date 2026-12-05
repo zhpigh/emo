@@ -583,7 +583,7 @@ pub fn guide_text() -> String {
          Use when the user asks about channel messages, inboxes, or replying on Feishu, DingTalk, QQ, Discord, WeCom, Slack, or Telegram.\n---\n\n\
          # emo\n\n\
          emo runs one resident daemon at `$EMO_HOME` and exposes the standard tools through the stateless `emo` MCP server:\n\n\
-         - `list_channels`\n- `list_conversations`\n- `read_messages`\n- `send_message`\n- `desktop_status`\n- `list_desktop_conversations`\n- `read_desktop_conversation`\n\n\
+         - `list_channels`\n- `list_conversations`\n- `read_messages`\n- `wait_messages`\n- `cancel_wait`\n- `send_message`\n- `desktop_status`\n- `list_desktop_conversations`\n- `read_desktop_conversation`\n\n\
          The desktop tools require the opt-in WeChat connector (`wechat`) with \
          `EMO_WECHAT_DESKTOP=1`, an unlocked isolated macOS session, daemon Accessibility \
          permission, and an explicit target allowlist for sends. `wecom` is a separate \
@@ -824,6 +824,8 @@ pub async fn verify_mcp_surface(mcp_command: &Path, emo_home: &Path) -> Result<(
                         "list_channels",
                         "list_conversations",
                         "read_messages",
+                        "wait_messages",
+                        "cancel_wait",
                         "send_message"
                     ]
                     .iter()
