@@ -12,6 +12,8 @@ emo send --channel dingtalk --to user:<staff_id> --text <text>
 emo send --channel dingtalk --to group:<open_conversation_id> --text <text>
 emo send --channel qq --to user:<user_openid> --text <text>
 emo send --channel qq --to group:<group_openid> --text <text>
+emo send --channel wecom --to user:<userid> --text <text>
+emo send --channel wecom --to group:<chatid> --text <text>
 emo recv [--conversation <id>] [--after <message_id>] [--limit N] \
          [--wait] [--timeout SECONDS] [--json | --ids-only]
 emo doctor
@@ -29,8 +31,10 @@ path is canonicalized and must stay inside that root; symlink escapes are
 rejected. It reads the file into `SecretBytes` and sends base64 over IPC. The
 daemon does not write outbound bodies to disk.
 
-DingTalk and QQ send targets require an explicit `user:` or `group:` prefix so
-the adapter can choose the correct OpenAPI. A bare id is rejected.
+DingTalk, QQ, and WeCom send targets require an explicit `user:` or `group:`
+prefix so the adapter can choose the correct API. A bare id is rejected. WeCom
+is the `wecom` / 企业微信 channel; personal WeChat (`wechat` / 个人微信) is a
+separate planned desktop channel and is not implemented.
 
 ## setup
 

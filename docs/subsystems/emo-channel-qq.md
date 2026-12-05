@@ -157,7 +157,8 @@ connectors.
   address and would violate emo's outbound-only process model.
 - Unofficial QQ personal-account protocols are out of scope. Personal WeChat is
   served by the separate opt-in `emo-channel-wechat-desktop` macOS AX connector,
-  not by any QQ adapter.
+  not by any QQ adapter. WeCom is a separate official Intelligent Bot channel.
+  Unofficial WeChat personal-account protocols are never implemented.
 
 ## Tests
 

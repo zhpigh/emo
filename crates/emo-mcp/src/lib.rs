@@ -104,7 +104,7 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "desktop_status",
-            "description": "Report the explicit state of an opt-in desktop connector. Use connector 'wechat' (personal WeChat). States: needs_permission, app_not_running, locked, ready, unsupported_version, error.",
+            "description": "Report the explicit state of an opt-in desktop connector. Use connector 'wechat' (personal WeChat); wecom is a separate channel. States: needs_permission, app_not_running, locked, ready, unsupported_version, error.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -139,12 +139,12 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "send_message",
-            "description": "Send a text message or a local file through a connected channel. Use wechat for personal WeChat; wecom is a separate channel.",
+            "description": "Send a text message or a local file through a connected channel. Use wechat for personal WeChat and wecom for enterprise WeChat; they are separate channels.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "channel": { "type": "string", "description": "Channel id, for example feishu, dingtalk, qq, or wechat (personal WeChat). wecom is a separate channel." },
-                    "conversation_id": { "type": "string", "description": "Feishu chat id; DingTalk or QQ user:<id> / group:<id>" },
+                    "channel": { "type": "string", "description": "Channel id, for example feishu, dingtalk, qq, wechat (personal WeChat), or wecom (enterprise WeChat)." },
+                    "conversation_id": { "type": "string", "description": "Feishu chat id; DingTalk, QQ, or WeCom user:<id> / group:<id>" },
                     "text": { "type": "string" },
                     "file_path": { "type": "string", "description": "Path inside EMO_SEND_ROOT; arbitrary local paths are rejected" },
                     "reply_to": { "type": "string" }
@@ -385,7 +385,8 @@ mod tests {
             .unwrap();
         let description = send["description"].as_str().unwrap();
         assert!(description.contains("wechat"));
-        assert!(description.contains("wecom is a separate channel"));
+        assert!(description.contains("wecom"));
+        assert!(description.contains("separate channels"));
     }
 
     #[test]

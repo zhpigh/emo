@@ -42,12 +42,13 @@ be steered by a malicious message body. The owner can narrow sending without
 recompiling:
 
 - `EMO_ALLOW_SEND=0` is the global kill switch (`1`, `true`, `false`, and `0` are accepted).
-- `EMO_ALLOWED_CHANNELS=feishu,dingtalk,qq` is a comma-separated channel
+- `EMO_ALLOWED_CHANNELS=feishu,dingtalk,qq,wecom` is a comma-separated channel
   allowlist.
 - `EMO_ALLOWED_CONVERSATIONS` is a comma-separated destination allowlist. Feishu
   examples are `oc_one,oc_two`; DingTalk destinations use
   `user:staff_one,group:cid_one`; QQ destinations use
-  `user:user_openid,group:group_openid`.
+  `user:user_openid,group:group_openid`; WeCom destinations use
+  `user:userid,group:chatid`.
 
 These are read by `emo-daemon run` at startup; empty allowlists mean no
 restriction. Deny-by-default deployment should set explicit allowlists before
@@ -71,13 +72,16 @@ is explicit opt-in.
 - Any same-user process that reads the token can use the daemon.
 - Plaintext exists in process memory while being handled and in responses to
   authorized Harnesses.
-- Feishu, DingTalk, QQ, WeChat, and other platforms retain messages independently.
+- Feishu, DingTalk, QQ, WeCom, WeChat, and other platforms retain messages
+  independently.
 - The personal WeChat desktop connector reads accessibility text from an
   unlocked isolated session. Labels, drafts, message bodies, and contact names
   are never logged or persisted. Sending requires an explicit target allowlist
   and exact draft verification; ambiguous UI fails closed. Screen lock is
   detected and reported; messages during lock may be missed and are not
-  replayed by emo. This connector is opt-in, unofficial, subject to Tencent's
+  replayed by emo. WeCom uses only the official Intelligent Bot long connection
+  and remains a separate channel with `wecom` config, credentials, state, and
+  target semantics. Personal WeChat is opt-in, unofficial, subject to Tencent's
   terms, and carries possible account-ban risk.
 - Crash dumps or swap may contain process memory; emo does not control the OS.
 - File downloads requested by a caller are written wherever the caller asks;
