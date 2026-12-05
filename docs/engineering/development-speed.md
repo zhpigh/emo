@@ -97,7 +97,20 @@ handoff/review timing. This is not evidence that those stages took zero time.
    waiting do lightweight checks or review. Run `just check` for the final
    candidate and report its actual result; release the slot on completion or
    yield. Never make a second heavy job the fallback.
-4. **Watch, don't serially poll.** Assign the PR owner to an existing CI/review
+4. **One base cutoff; classify re-review.** In the PR Verification section,
+   record `base_sha` and `head_sha` for the first reviewable head, then record one
+   final base cutoff SHA before final validation. Sync at most once to that cutoff;
+   if the base advances afterward, assess once rather than chasing it indefinitely.
+   Classify each new head as `substantive`, `pure base sync`, or `unclassified`.
+   Substantive PR changes or changed risk boundaries require a full independent
+   review and both CI gates again. For a claimed pure base sync, compute stable
+   patch IDs for `git diff --binary <old-base> <old-head>` and
+   `git diff --binary <new-base> <new-head>`; only equal IDs support equivalence.
+   Otherwise classify as substantive. Even when equivalent, a named independent
+   reviewer must inspect the base delta, overlapping files, and conflict
+   resolution. Exact-head CI, integration CI, `just check`, unresolved-thread
+   checks, and named independent review for high-risk work are never waived.
+5. **Watch, don't serially poll.** Assign the PR owner to an existing CI/review
    notification route or a bounded `gh pr checks <number> --watch` process while
    useful work continues. On wake, re-read the current head with
    `gh pr view <number> --json headRefOid,reviewDecision,mergeStateStatus` and
@@ -116,12 +129,25 @@ handoff/review timing. This is not evidence that those stages took zero time.
   largest confirmed avoidable wait, cause, owner and experiment. Check that any
   improvement didn't come from scope shifting, weaker review, or skipped gates.
 
-**Next cycle experiment:** For the next 10 consecutive eligible pilot PRs
-(independent slices, enrolled at dispatch, not selected by outcome), require a
-spec card and a named exact-head reviewer at handoff. Reserve the heavy slot
-separately so review can start while CI is queued. Measure the merged cohort over
-its fixed two-week enrollment window and report enrolled PRs still open at the
-cutoff. Aim for ≥8/10 first-review observations and p50 ≤30 minutes; aim for
-merge lead p50 ≤60 minutes versus 78 minutes here, with the required gate and
-exact-head review intact. Treat a shortfall in coverage as inconclusive rather
-than evidence of a speedup. Compare lead time and rework at similar scope.
+**Next experiment — five-PR pilot:** Enroll the next five consecutive eligible
+PRs at dispatch, without outcome-based selection. Eligible means an independent,
+non-stacked slice whose scope is classifiable as docs, code, or security/CI; list
+still-open enrolled PRs at the cutoff. Reuse this worker timing card, PR template,
+and collector; do not create a second ledger. Record `review_started_at`,
+`first_review_pass`, `rework_rounds`, `base_sync_count`, and
+`base_sync_equivalence` only when observed; unknown values remain missing, never
+zero or inferred. Keep acceptance-trap prose in task/PR records, not the exported
+numeric ledger. Report ready-to-merge p50/p90, first-review coverage, rework,
+overlapping waits as a union, and base-sync evidence. Hard gates are exact-head
+CI, integration CI, `just check`, and targeted review for equivalent pure base
+syncs, all 5/5; high-risk work retains a named independent reviewer.
+
+**Keep/revert:** Keep the pilot only if all five hard gates hold, there are no
+P0/P1 escapes or privacy/invariant regressions, first-review coverage is at
+least 4/5, rework does not worsen, ready-to-merge p50 is at most 3,087.6 seconds
+(20% below the report's descriptive 3,859.5-second ten-PR baseline), and p90 is
+no worse than 10,314 seconds. Revert only the added process steps if p50 exceeds
+3,859.5 seconds, a hard gate is bypassed, or a review/security/privacy escape
+occurs. Treat the result as inconclusive if coverage is below 4/5, PRs remain
+unmerged, or scope mix is materially incomparable; missing data is not zero.
+The ten-PR experiment remains the longer-term criterion.

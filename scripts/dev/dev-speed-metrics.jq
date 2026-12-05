@@ -21,8 +21,14 @@ def valid_events:
     type == "array" and all(.[];
         type == "object" and (.number | valid_number)
         and all(keys[]; IN("number", "requested_at", "spec_ready_at", "queued_at", "worker_started_at",
-            "first_handoff_at", "reviewed_at", "fix_requested_at", "fix_ready_at", "review_cycle_complete", "blocked"))
-        and all(to_entries[] | select(.key != "number" and .key != "blocked" and .key != "review_cycle_complete"); .value | utc)
+            "first_handoff_at", "review_started_at", "first_review_pass", "rework_rounds", "base_sync_count",
+            "base_sync_equivalence", "reviewed_at", "fix_requested_at", "fix_ready_at", "review_cycle_complete", "blocked"))
+        and all(to_entries[] | select(.key | IN("requested_at", "spec_ready_at", "queued_at", "worker_started_at",
+            "first_handoff_at", "review_started_at", "reviewed_at", "fix_requested_at", "fix_ready_at")); .value | utc)
+        and (if has("first_review_pass") then .first_review_pass | type == "boolean" else true end)
+        and (if has("rework_rounds") then .rework_rounds | type == "number" and . >= 0 and floor == . else true end)
+        and (if has("base_sync_count") then .base_sync_count | type == "number" and . >= 0 and floor == . else true end)
+        and (if has("base_sync_equivalence") then .base_sync_equivalence | type == "boolean" else true end)
         and (if has("review_cycle_complete") then .review_cycle_complete | type == "boolean" else true end)
         and (if has("blocked") then .blocked | type == "array" and all(.[];
             type == "object" and keys == ["end", "start"] and (.start | utc) and (.end | utc)
@@ -33,6 +39,8 @@ def valid_events:
         and ordered(.spec_ready_at; .queued_at)
         and ordered(.queued_at; .worker_started_at)
         and ordered(.worker_started_at; .first_handoff_at)
+        and ordered(.first_handoff_at; .review_started_at)
+        and ordered(.review_started_at; .reviewed_at)
         and ordered(.first_handoff_at; .reviewed_at)
         and ordered(.reviewed_at; .fix_requested_at)
         and ordered(.fix_requested_at; .fix_ready_at))
@@ -43,6 +51,8 @@ def valid_event_for_pr($pr):
       and ordered($event.spec_ready_at; $event.queued_at)
       and ordered($event.queued_at; $event.worker_started_at)
       and ordered($event.worker_started_at; $event.first_handoff_at)
+      and ordered($event.first_handoff_at; $event.review_started_at)
+      and ordered($event.review_started_at; $event.reviewed_at)
       and ordered($event.first_handoff_at; $event.reviewed_at)
       and ordered($event.reviewed_at; $event.fix_requested_at)
       and ordered($event.fix_requested_at; $event.fix_ready_at)
@@ -77,6 +87,9 @@ def pr_metrics($event):
         number, head_sha, created_at, merged_at,
         first_commit_at: $commits[0], last_commit_at: $commits[-1], non_merge_commit_count: ($commits | length),
         first_review_at: $review, ci_run_id: $ci.id,
+        pilot: (reduce ["review_started_at", "first_review_pass", "rework_rounds", "base_sync_count",
+                "base_sync_equivalence"][] as $field ({};
+                if $event | has($field) then . + {($field): $event[$field]} else . end)),
         metrics: {
             request_to_spec_seconds: elapsed($event.requested_at; $event.spec_ready_at),
             worker_queue_wait_seconds: elapsed($event.queued_at; $event.worker_started_at),

@@ -106,6 +106,8 @@ report=$(jq -n '[
     {number:1, requested_at:"not-a-date", unexpected:true},
     {number:91, requested_at:"2026-12-01T09:00:00Z", spec_ready_at:"2026-12-01T09:10:00Z",
      queued_at:"2026-12-01T09:10:00Z", worker_started_at:"2026-12-01T09:20:00Z", first_handoff_at:"2026-12-01T10:00:00Z",
+     review_started_at:"2026-12-01T10:05:00Z", first_review_pass:false, rework_rounds:1,
+     base_sync_count:0, base_sync_equivalence:true,
      reviewed_at:"2026-12-01T10:10:00Z", fix_ready_at:"2026-12-01T10:40:00Z",
      blocked:[{start:"2026-12-01T10:25:00Z", end:"2026-12-01T10:26:00Z"}]}]' \
     | bash -c 'exec 3<&0; exec "$@" /dev/fd/3' bash "$collector" "${window[@]}")
@@ -115,15 +117,18 @@ printf '%s\n' "$report" | jq -e '
     and .summary.throughput_merged_prs_per_utc_day == 1
     and .summary.rework == {classified:1, requested_changes:1, rate:1}
     and .prs[0].ci_run_id == 4 and .prs[0].number == 91
+    and .prs[0].pilot == {review_started_at:"2026-12-01T10:05:00Z", first_review_pass:false,
+        rework_rounds:1, base_sync_count:0, base_sync_equivalence:true}
     and .prs[0].metrics == {
         request_to_spec_seconds:600, worker_queue_wait_seconds:600, implementation_time_seconds:2400,
         first_review_latency_seconds:600, fix_latency_seconds:1200, ci_wait_seconds:180,
         merge_lead_time_seconds:3600, rework:true, blocked_time_seconds:60, commit_span_proxy_seconds:0
     }' >/dev/null
 
-"$collector" "${window[@]}" | jq -e '.prs[0].metrics |
+"$collector" "${window[@]}" | jq -e '
+    .prs[0].pilot == {} and (.prs[0].metrics |
     .request_to_spec_seconds == null and .fix_latency_seconds == null and .blocked_time_seconds == null
-    and .first_review_latency_seconds == 900' >/dev/null
+    and .first_review_latency_seconds == 900)' >/dev/null
 EMPTY_SEARCH=1 "$collector" example/emo 2026-11-01T00:00:00Z 2026-11-02T00:00:00Z \
     | jq -e '.cohort.merged_pr_count == 0 and .summary.throughput_merged_prs_per_utc_day == 0' >/dev/null
 
@@ -179,4 +184,15 @@ if printf '%s\n' '[{"number":91,"worker_started_at":"2026-12-01T09:20:00Z","firs
     printf 'Collector accepted a fix handoff before the first change request\n' >&2
     exit 1
 fi
+for invalid in \
+    '{"first_review_pass":"yes"}' \
+    '{"rework_rounds":-1}' \
+    '{"base_sync_count":1.5}' \
+    '{"base_sync_equivalence":null}'; do
+    if printf '[{"number":91,%s}]\n' "${invalid#\{}" \
+        | bash -c 'exec 3<&0; exec "$@" /dev/fd/3' bash "$collector" "${window[@]}" >/dev/null 2>&1; then
+        printf 'Collector accepted invalid pilot metadata: %s\n' "$invalid" >&2
+        exit 1
+    fi
+done
 printf 'development-speed collector offline test: PASS\n'
