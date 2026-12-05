@@ -582,7 +582,7 @@ async fn serve_loopback(
                 ) {
                     let errcode = if cmd == "aibot_subscribe"
                         && fail_subscribe
-                            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |count| {
+                            .try_update(Ordering::SeqCst, Ordering::SeqCst, |count| {
                                 count.checked_sub(1)
                             })
                             .is_ok()
