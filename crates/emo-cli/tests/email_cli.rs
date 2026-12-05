@@ -134,11 +134,14 @@ async fn cli_prepares_then_delivers_namespaced_email_request() {
     let draft = prepared["prepared"]["conversation_id"].as_str().unwrap();
     assert!(draft.starts_with("email:draft:"));
     assert!(prepared["prepared"].get("confirm").is_none());
+    let next = prepared["next"].as_str().unwrap();
     assert!(
-        prepared["next"]
-            .as_str()
-            .unwrap()
-            .contains("not per-message human approval")
+        next.contains(
+            "Text-only delivery is limited by the owner's configured recipient allowlist"
+        )
+    );
+    assert!(
+        next.contains("Attachment delivery first requires `emo email approve --draft <handle>`")
     );
 
     let delivery_request = serde_json::json!({ "draft": draft }).to_string();
