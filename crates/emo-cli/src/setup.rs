@@ -760,7 +760,7 @@ pub fn guide_text(emo_home: &Path) -> String {
          Send targets: Feishu uses the chat id; DingTalk uses `user:<staff_id>` or \
          `group:<open_conversation_id>`; QQ uses `user:<user_openid>` or `group:<group_openid>`; \
          WeCom (`wecom`, 企业微信) uses `user:<userid>` or `group:<chatid>`; Slack (`slack`) uses \
-         `channel:<channel_id>` or `user:<user_id>` for DMs. Bare DingTalk, QQ, WeCom, and Slack \
+         `channel:<channel_id>` or `dm:<app_dm_id>` for DMs. Bare DingTalk, QQ, WeCom, and Slack \
          ids are rejected. Slack file sends and inbound media download are unsupported. File \
          sends on supported channels require `EMO_SEND_ROOT`.\n\n\
          WeChat (`wechat`, 微信) is a separate opt-in desktop channel for personal

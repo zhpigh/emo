@@ -351,20 +351,11 @@ pub fn parse_event(frame: &Value) -> Option<InboundMessage> {
         return None;
     }
     let conversation_id = if slack_channel.starts_with('D') {
-        format!("user:{user}")
+        format!("dm:{slack_channel}")
     } else {
         format!("channel:{slack_channel}")
     };
-    let mentions = text
-        .split(|ch: char| ch.is_whitespace())
-        .filter_map(|token| {
-            token
-                .strip_prefix("<@")
-                .and_then(|rest| rest.strip_suffix('>'))
-        })
-        .filter(|id| valid_id(id))
-        .map(str::to_owned)
-        .collect();
+    let mentions = extract_mentions(text);
     let text = decode_entities(text);
     Some(InboundMessage::new(
         Envelope::new(
@@ -389,6 +380,23 @@ pub fn parse_event(frame: &Value) -> Option<InboundMessage> {
 
 fn parse_frame(frame: &SlackFrame) -> Option<InboundMessage> {
     parse_event(&frame.0)
+}
+
+fn extract_mentions(text: &str) -> Vec<String> {
+    let mut mentions = Vec::new();
+    let mut remaining = text;
+    while let Some(start) = remaining.find("<@") {
+        let after_prefix = &remaining[start + 2..];
+        let Some(end) = after_prefix.find('>') else {
+            break;
+        };
+        let id = &after_prefix[..end];
+        if valid_id(id) {
+            mentions.push(id.to_owned());
+        }
+        remaining = &after_prefix[end + 1..];
+    }
+    mentions
 }
 
 fn decode_entities(text: &str) -> String {
@@ -451,7 +459,7 @@ mod tests {
         let mut frame = fixture();
         frame["payload"]["event"]["channel"] = json!("D123");
         let message = parse_event(&frame).unwrap();
-        assert_eq!(message.envelope.conversation_id, "user:U123");
+        assert_eq!(message.envelope.conversation_id, "dm:D123");
         for event in [
             json!({"type":"message","user":"U1","channel":"C1","ts":"1.2","text":"x","bot_id":"B1"}),
             json!({"type":"message","user":"U1","channel":"C1","ts":"1.2","text":"x","subtype":"message_changed"}),
@@ -465,6 +473,20 @@ mod tests {
         let mut value = fixture();
         value["envelope_id"] = json!("bad\nid");
         assert!(parse_event(&value).is_none());
+    }
+
+    #[test]
+    fn extracts_mentions_at_punctuation_boundaries_and_rejects_malformed_ids() {
+        for (text, expected) in [
+            ("hello <@U456>!", vec!["U456"]),
+            ("<@U456>,", vec!["U456"]),
+            ("<@U456>! <@U789>?", vec!["U456", "U789"]),
+            ("<@U456|display> <@bad id> <@U789", vec![]),
+        ] {
+            let mut frame = fixture();
+            frame["payload"]["event"]["text"] = json!(text);
+            assert_eq!(parse_event(&frame).unwrap().envelope.mentions, expected);
+        }
     }
 
     struct MockTransport {
@@ -539,6 +561,35 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn inbound_app_dm_id_is_used_for_direct_and_threaded_replies() {
+        let (channel, transport) = make_channel(false);
+        let mut frame = fixture();
+        frame["payload"]["event"]["channel"] = json!("D123");
+        frame["payload"]["event"]["thread_ts"] = json!("1700000000.000001");
+        assert!(channel.enqueue_event(SlackFrame(frame)));
+        let message = channel.next_event().await.unwrap();
+        assert_eq!(message.envelope.conversation_id, "dm:D123");
+
+        channel
+            .send_text("dm:D123", &SecretBytes::from_text("direct reply"), None)
+            .await
+            .unwrap();
+        channel
+            .send_text(
+                "dm:D123",
+                &SecretBytes::from_text("threaded reply"),
+                Some("Ev123"),
+            )
+            .await
+            .unwrap();
+        let calls = transport.calls.lock().unwrap();
+        assert_eq!(calls[0].0, "D123");
+        assert_eq!(calls[0].2, None);
+        assert_eq!(calls[1].0, "D123");
+        assert_eq!(calls[1].2.as_deref(), Some("1700000000.000001"));
     }
 
     #[tokio::test]

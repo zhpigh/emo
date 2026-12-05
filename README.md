@@ -179,7 +179,7 @@ emo-daemon run
 
 管理员需要创建 Slack app、启用 Socket Mode、授予 `connections:write` 与
 `chat:write`、配置消息事件订阅并邀请 bot 加入目标频道。频道发送使用
-`channel:<channel_id>`，私聊使用 `user:<user_id>`；支持文本与线程回复，不支持文件
+`channel:<channel_id>`，私聊使用入站事件中的应用私聊 id `dm:<app_dm_id>`；支持文本与线程回复，不支持文件
 发送和媒体下载。完整清单与未验证项见
 [Slack 子系统文档](docs/subsystems/emo-channel-slack.md#owner-supplied-requirements)。
 仓库内尚未使用真实 Slack workspace 凭据做端到端验证。
@@ -199,7 +199,7 @@ emo send --channel qq --to 'group:<group_openid>' --text '你好'
 emo send --channel wecom --to 'user:<userid>' --text '你好'
 emo send --channel wecom --to 'group:<chatid>' --text '你好'
 emo send --channel slack --to 'channel:<channel_id>' --text '你好'
-emo send --channel slack --to 'user:<user_id>' --text '你好'
+emo send --channel slack --to 'dm:<app_dm_id>' --text '你好'
 emo recv --conversation '<chat_id>'
 emo recv --conversation '<chat_id>' --wait --timeout 30
 emo recv --conversation '<chat_id>' --json
@@ -210,7 +210,7 @@ emo doctor
 钉钉、QQ、企业微信和 Slack 发送目标必须带显式前缀：钉钉 `user:` 表示单聊员工 id，`group:`
 表示群 `openConversationId`；QQ `user:` 表示 C2C `user_openid`，`group:` 表示
 `group_openid`；企业微信 `user:` 表示单聊 `userid`，`group:` 表示群 `chatid`；Slack `channel:` 表示频道，
-`user:` 表示 bot 与用户的私聊。
+`dm:` 表示 bot 与用户的应用私聊（使用 Slack 的 `D...` 会话 id，而不是 `U...` 用户 id）。
 裸 id 会被拒绝，避免把目标路由到错误的发送接口。
 
 MCP Harness 使用 `list_channels`、`list_conversations`、`read_messages`、`send_message`。

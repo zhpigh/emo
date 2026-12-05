@@ -23,16 +23,20 @@ Implement Slack in an independent `emo-channel-slack` crate using the shared
 - Receive only through an official AppsNet WebSocket opened with the app-level
   token. Validate the returned endpoint as `wss://wss.slack.com/ws`; never expose
   its signed query string in logs or errors.
-- Require `hello` before reporting connected. Acknowledge every event envelope
-  before bounded in-memory queueing. Deduplicate by Slack `event_id`.
-- Reconnect after disconnect/read/connect failures with capped exponential
-  backoff, and make shutdown interrupt retries.
+- Require `hello` before reporting connected. Acknowledge an event envelope only
+  after successful bounded in-memory queue insertion. A full queue leaves the
+  event unacknowledged and closes the session so Slack can redeliver it.
+  Deduplicate by Slack `event_id`.
+- Reconnect after disconnect/read/connect/acknowledgement failures with capped
+  exponential backoff. Reset backoff only after a successful event exchange, not
+  on `hello`, and make shutdown interrupt retries and pending writes.
 - Send text through `chat.postMessage` with the bot token. Disable redirects,
   handle rate limits with bounded retries, and report success only after Slack
   returns a valid timestamp.
-- Use typed `channel:<id>` and `user:<id>` destinations. Keep event ID to thread
-  timestamp mappings bounded and metadata-only, and reject cross-conversation
-  reply lookups.
+- Use typed `channel:<id>` and `dm:<app_dm_id>` destinations. Preserve Slack's
+  app-DM `D...` conversation id for both direct and threaded replies; never
+  replace it with the sender's `U...` id. Keep event ID to thread timestamp
+  mappings bounded and metadata-only, and reject cross-conversation reply lookups.
 - Keep credentials in zeroized environment-derived configuration and perform no
   network I/O during construction or parsing. Connect only after the daemon
   acquires its exclusive home lock.

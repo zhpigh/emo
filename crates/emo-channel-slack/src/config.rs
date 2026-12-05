@@ -54,19 +54,28 @@ fn validate_token(token: &str, name: &str, prefix: &str) -> EmoResult<()> {
             "{name} must be an official Slack token with the expected {prefix} prefix"
         )));
     }
-    if token.chars().any(char::is_whitespace) || token.chars().any(char::is_control) {
+    if !token
+        .bytes()
+        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~'))
+    {
         return Err(EmoError::Channel(format!(
-            "{name} must not contain whitespace or control characters"
+            "{name} contains invalid Slack token characters"
         )));
     }
     Ok(())
 }
 
-fn from_values(app: Option<String>, bot: Option<String>) -> EmoResult<Option<SlackConfig>> {
+fn from_values(
+    app: Option<Zeroizing<String>>,
+    bot: Option<Zeroizing<String>>,
+) -> EmoResult<Option<SlackConfig>> {
     match (app, bot) {
         (None, None) => Ok(None),
         (Some(app), Some(bot)) => {
-            let config = SlackConfig::new(app, bot);
+            let config = SlackConfig {
+                app_token: app,
+                bot_token: bot,
+            };
             config.validate()?;
             Ok(Some(config))
         }
@@ -81,9 +90,9 @@ pub fn from_env() -> EmoResult<Option<SlackConfig>> {
     from_values(read_token(ENV_APP_TOKEN)?, read_token(ENV_BOT_TOKEN)?)
 }
 
-fn read_token(name: &str) -> EmoResult<Option<String>> {
+fn read_token(name: &str) -> EmoResult<Option<Zeroizing<String>>> {
     match std::env::var(name) {
-        Ok(value) => Ok(Some(value)),
+        Ok(value) => Ok(Some(Zeroizing::new(value))),
         Err(std::env::VarError::NotPresent) => Ok(None),
         Err(std::env::VarError::NotUnicode(_)) => Err(EmoError::Channel(format!(
             "{name} must contain valid Unicode"
@@ -98,9 +107,23 @@ mod tests {
     #[test]
     fn configuration_is_optional_but_not_partial() {
         assert!(from_values(None, None).unwrap().is_none());
-        assert!(from_values(Some("xapp-test".into()), None).is_err());
-        assert!(from_values(None, Some("xoxb-test".into())).is_err());
-        assert!(from_values(Some("xapp-test".into()), Some("xoxb-test".into())).is_ok());
+        assert!(from_values(Some(Zeroizing::new("xapp-test".into())), None).is_err());
+        assert!(from_values(None, Some(Zeroizing::new("xoxb-test".into()))).is_err());
+        assert!(
+            from_values(
+                Some(Zeroizing::new("xapp-test".into())),
+                Some(Zeroizing::new("xoxb-test".into())),
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn partial_configuration_rejects_zeroized_credentials() {
+        let app = Zeroizing::new("xapp-test-secret".to_owned());
+        let bot = Zeroizing::new("xoxb-test-secret".to_owned());
+        assert!(from_values(Some(app), None).is_err());
+        assert!(from_values(None, Some(bot)).is_err());
     }
 
     #[test]
@@ -115,6 +138,19 @@ mod tests {
                 .validate()
                 .is_err()
         );
+        for token in [
+            "xapp-éxxxx",
+            "xapp-test token",
+            "xapp-test\n",
+            "xapp-test:secret",
+            "xapp-test/secret",
+            "xapp-test=secret",
+        ] {
+            assert!(
+                SlackConfig::new(token, "xoxb-test").validate().is_err(),
+                "{token:?}"
+            );
+        }
         let config = SlackConfig::new("xapp-test-secret", "xoxb-test-secret");
         let debug = format!("{config:?}");
         assert!(debug.contains("redacted"));

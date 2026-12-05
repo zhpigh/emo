@@ -144,7 +144,7 @@ pub fn tool_definitions() -> Vec<Value> {
                 "type": "object",
                 "properties": {
                     "channel": { "type": "string", "description": "Channel id, for example feishu, dingtalk, qq, slack, wechat (WeChat), or wecom (Enterprise WeChat)." },
-                    "conversation_id": { "type": "string", "description": "Feishu chat id; DingTalk, QQ, or WeCom user:<id> / group:<id>; Slack channel:<channel_id> / user:<user_id>" },
+                    "conversation_id": { "type": "string", "description": "Feishu chat id; DingTalk, QQ, or WeCom user:<id> / group:<id>; Slack channel:<channel_id> / dm:<app_dm_id>" },
                     "text": { "type": "string" },
                     "file_path": { "type": "string", "description": "Path inside EMO_SEND_ROOT; arbitrary local paths are rejected" },
                     "reply_to": { "type": "string" }

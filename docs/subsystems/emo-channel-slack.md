@@ -17,11 +17,13 @@ Receive path:
 2. The returned URL must be `wss://wss.slack.com/ws`; signed query strings are
    never logged or included in errors. HTTP redirects are disabled.
 3. The AppsNet socket must deliver `hello` before the channel is marked connected.
-4. Every frame with an `envelope_id` is acknowledged before its event is queued.
-5. `events_api` events enter a bounded in-memory queue; a full queue drops the
-   event after acknowledgement without logging or persisting it.
-6. Socket errors and `disconnect` frames reconnect with capped exponential
-   backoff. Shutdown interrupts backoff and closes the session.
+4. A frame with an `envelope_id` enters a bounded in-memory queue first and is
+   acknowledged only after successful insertion.
+5. A full queue leaves the event unacknowledged and closes the session without
+   logging or persisting it, allowing Slack to redeliver it after capacity frees.
+6. Socket errors, `disconnect` frames, and acknowledgement failures reconnect
+   with capped exponential backoff. Backoff resets only after a successful event
+   exchange, not on `hello`. Shutdown interrupts retries and pending writes.
 
 Send path uses `chat.postMessage` with the bot token. HTTP 429 and Slack
 `ratelimited` responses receive one bounded retry. A `SentRef` is returned only
@@ -40,8 +42,9 @@ startup. Secrets are zeroized on drop and redacted in `Debug`.
 Destinations are explicit and typed:
 
 - Channel: `channel:<channel_id>` (for example `channel:C012ABC`).
-- Direct message: `user:<user_id>` (for example `user:U012ABC`).
-- Bare IDs, names such as `#general`, and URLs are rejected.
+- Direct message: `dm:<app_dm_id>` (for example `dm:D012ABC`). This is Slack's
+  app-DM conversation id from the inbound event, not the sender's `U...` id.
+- Bare IDs, names such as `#general`, `user:<user_id>`, and URLs are rejected.
 
 `reply_to` accepts an inbound event ID known to the same conversation, or a
 valid Slack timestamp. Event IDs are deduplicated and mapped to timestamps in a
@@ -53,8 +56,9 @@ present; replies use it as `thread_ts`.
 Only text-bearing `message` and `app_mention` events are accepted. Bot messages,
 hidden messages, edits, deletions, other subtypes, unsupported event types, and
 malformed payloads are ignored. Slack's `&lt;`, `&gt;`, and `&amp;` entities are
-decoded; `<@U...>` mentions are copied as metadata. DM conversations are
-represented as `user:<sender_id>`, channels as `channel:<channel_id>`.
+decoded; `<@U...>` mentions are copied as metadata even when followed directly
+by punctuation. DM conversations preserve Slack's app-DM id as
+`dm:<app_dm_id>`, channels as `channel:<channel_id>`.
 
 - Text send limit in this adapter: 40,000 UTF-8 bytes.
 - Inbound event queue: 1,024 frames.
@@ -78,7 +82,9 @@ Administrator work in the Slack app dashboard cannot be automated by emo:
    text only at explicit mentions, use `app_mention`; `message.channels` broadens
    delivery to channel messages.
 5. Grant the minimum bot scopes, including `chat:write` for sending and the
-   corresponding read/history scopes required by the chosen event subscription.
+   corresponding read/history scopes required by the chosen event subscription
+   (for example `channels:history`, `groups:history`, or `im:history`). DM replies
+   use the inbound app-DM `D...` id and do not require a user-id lookup.
 6. Invite the bot to the intended channels. Slack's app configuration and
    workspace policies still govern what the app can observe.
 7. Set `EMO_SLACK_APP_TOKEN` and `EMO_SLACK_BOT_TOKEN` for the daemon, restart it,
@@ -92,9 +98,10 @@ credentials in this repository.
 ## Verification
 
 Focused deterministic tests use injected connectors, sessions, and transports:
-configuration redaction, text/thread/mention normalization, DM routing, malformed
-and bot-event rejection, deduplication, send completion, ack ordering, bounded
-queue overflow, `hello` state, disconnect reconnect, and daemon lock ordering.
+configuration redaction and token validation, text/thread/mention normalization,
+app-DM routing, malformed and bot-event rejection, deduplication, send completion,
+post-enqueue ack ordering, queue-overflow redelivery, acknowledgement timeout and
+shutdown, exponential reconnect backoff, `hello` state, and daemon lock ordering.
 The testkit canary exercises receive/send/restart and scans daemon files for the
 plaintext canary. These tests require neither credentials nor network access.
 

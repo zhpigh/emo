@@ -21,6 +21,8 @@ pub const EVENT_QUEUE_CAPACITY: usize = 1_024;
 const MAX_FRAME_BYTES: usize = 2 * 1024 * 1024;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 const HELLO_TIMEOUT: Duration = Duration::from_secs(20);
+const ACK_TIMEOUT: Duration = Duration::from_secs(5);
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
 const MAX_BACKOFF: Duration = Duration::from_secs(60);
 
 type SlackSocket = WebSocketStream<MaybeTlsStream<TcpStream>>;
@@ -245,7 +247,9 @@ pub(crate) fn valid_identifier(value: &str) -> bool {
 }
 
 /// Own the reconnect loop. Bodies are queued in memory only; acknowledgements
-/// happen before bounded queue insertion and are never persisted.
+/// happen after bounded queue insertion and are never persisted. If the queue is
+/// full, the frame remains unacknowledged and the session is closed so Slack can
+/// redeliver it on a later connection.
 pub async fn run_gateway(
     connector: Arc<dyn SlackConnector>,
     sender: mpsc::Sender<SlackFrame>,
@@ -274,7 +278,8 @@ pub async fn run_gateway(
                 biased;
                 changed = stop.changed() => {
                     if changed.is_ok() && *stop.borrow() {
-                        let _ = session.close().await;
+                        connected.store(false, Ordering::SeqCst);
+                        close_session(&mut *session).await;
                         return;
                     }
                     break;
@@ -290,20 +295,31 @@ pub async fn run_gateway(
                 SessionEvent::Hello => {
                     helloing = false;
                     connected.store(true, Ordering::SeqCst);
-                    backoff = initial_backoff.max(Duration::from_millis(10));
                 }
                 SessionEvent::Frame(frame) => {
                     if !helloing
                         && let Some(envelope_id) =
                             frame.0.get("envelope_id").and_then(Value::as_str)
                     {
-                        if session.acknowledge(envelope_id).await.is_err() {
+                        let envelope_id = envelope_id.to_owned();
+                        if sender.try_send(frame).is_err() {
+                            // Do not acknowledge an event that was not handed
+                            // off. Closing the session lets Slack redeliver it.
                             break;
                         }
-                        if frame.0.get("type").and_then(Value::as_str) == Some("events_api") {
-                            // A full queue drops the event after ack, without
-                            // retaining or logging its content.
-                            let _ = sender.try_send(frame);
+                        match acknowledge_with_stop(&mut *session, &envelope_id, &mut stop).await {
+                            AckOutcome::Acknowledged => {
+                                // A successful event exchange is evidence that
+                                // the connection is healthy enough to reset
+                                // exponential backoff. Hello alone is not.
+                                backoff = initial_backoff.max(Duration::from_millis(10));
+                            }
+                            AckOutcome::Failed => break,
+                            AckOutcome::Stopped => {
+                                connected.store(false, Ordering::SeqCst);
+                                close_session(&mut *session).await;
+                                return;
+                            }
                         }
                     }
                 }
@@ -311,13 +327,45 @@ pub async fn run_gateway(
             }
         }
         connected.store(false, Ordering::SeqCst);
-        let _ = session.close().await;
+        close_session(&mut *session).await;
         if wait_for_retry(&mut stop, backoff).await {
             break;
         }
         backoff = (backoff * 2).min(MAX_BACKOFF);
     }
     connected.store(false, Ordering::SeqCst);
+}
+
+enum AckOutcome {
+    Acknowledged,
+    Failed,
+    Stopped,
+}
+
+async fn acknowledge_with_stop(
+    session: &mut dyn SlackSocketSession,
+    envelope_id: &str,
+    stop: &mut watch::Receiver<bool>,
+) -> AckOutcome {
+    let ack = timeout(ACK_TIMEOUT, session.acknowledge(envelope_id));
+    tokio::select! {
+        biased;
+        changed = stop.changed() => {
+            if changed.is_ok() && *stop.borrow() {
+                AckOutcome::Stopped
+            } else {
+                AckOutcome::Failed
+            }
+        }
+        result = ack => match result {
+            Ok(Ok(())) => AckOutcome::Acknowledged,
+            Ok(Err(_)) | Err(_) => AckOutcome::Failed,
+        },
+    }
+}
+
+async fn close_session(session: &mut dyn SlackSocketSession) {
+    let _ = timeout(CLOSE_TIMEOUT, session.close()).await;
 }
 
 async fn wait_for_retry(stop: &mut watch::Receiver<bool>, delay: Duration) -> bool {
@@ -371,8 +419,9 @@ mod tests {
     }
 
     struct MockConnector {
-        sessions: tokio::sync::Mutex<Vec<ScriptedSession>>,
+        sessions: tokio::sync::Mutex<Vec<Box<dyn SlackSocketSession>>>,
         opens: Arc<Mutex<usize>>,
+        opened_at: Arc<Mutex<Vec<Instant>>>,
     }
 
     #[async_trait]
@@ -382,8 +431,58 @@ mod tests {
         }
         async fn connect(&self) -> EmoResult<Box<dyn SlackSocketSession>> {
             *self.opens.lock().unwrap() += 1;
-            let session = self.sessions.lock().await.remove(0);
-            Ok(Box::new(session))
+            self.opened_at.lock().unwrap().push(Instant::now());
+            Ok(self.sessions.lock().await.remove(0))
+        }
+    }
+
+    struct ReplaySession {
+        greeted: bool,
+        released: bool,
+        release: Arc<tokio::sync::Notify>,
+        acks: Arc<Mutex<Vec<String>>>,
+    }
+
+    #[async_trait]
+    impl SlackSocketSession for ReplaySession {
+        async fn next(&mut self) -> EmoResult<SessionEvent> {
+            if !self.greeted {
+                self.greeted = true;
+                Ok(SessionEvent::Hello)
+            } else if !self.released {
+                self.release.notified().await;
+                self.released = true;
+                Ok(SessionEvent::Frame(frame("e2", "body")))
+            } else {
+                std::future::pending().await
+            }
+        }
+
+        async fn acknowledge(&mut self, envelope_id: &str) -> EmoResult<()> {
+            self.acks.lock().unwrap().push(envelope_id.to_owned());
+            Ok(())
+        }
+    }
+
+    struct HangingAckSession {
+        greeted: bool,
+        ack_started: Arc<tokio::sync::Notify>,
+    }
+
+    #[async_trait]
+    impl SlackSocketSession for HangingAckSession {
+        async fn next(&mut self) -> EmoResult<SessionEvent> {
+            if !self.greeted {
+                self.greeted = true;
+                Ok(SessionEvent::Hello)
+            } else {
+                Ok(SessionEvent::Frame(frame("e3", "body")))
+            }
+        }
+
+        async fn acknowledge(&mut self, _envelope_id: &str) -> EmoResult<()> {
+            self.ack_started.notify_one();
+            std::future::pending().await
         }
     }
 
@@ -411,8 +510,9 @@ mod tests {
             acks: Arc::new(Mutex::new(Vec::new())),
         };
         let connector = Arc::new(MockConnector {
-            sessions: tokio::sync::Mutex::new(vec![first, second]),
+            sessions: tokio::sync::Mutex::new(vec![Box::new(first), Box::new(second)]),
             opens: Arc::new(Mutex::new(0)),
+            opened_at: Arc::new(Mutex::new(Vec::new())),
         });
         let opens = Arc::clone(&connector.opens);
         let (sender, mut receiver) = mpsc::channel(2);
@@ -442,23 +542,33 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn queue_overflow_is_dropped_after_ack() {
-        let session = ScriptedSession {
+    async fn queue_overflow_is_not_acked_and_redelivers_after_capacity_frees() {
+        let first = ScriptedSession {
             events: tokio::sync::Mutex::new(vec![
                 SessionEvent::Hello,
                 SessionEvent::Frame(frame("e2", "body")),
             ]),
             acks: Arc::new(Mutex::new(Vec::new())),
         };
-        let acks = Arc::clone(&session.acks);
+        let first_acks = Arc::clone(&first.acks);
+        let release = Arc::new(tokio::sync::Notify::new());
+        let replay_acks = Arc::new(Mutex::new(Vec::new()));
+        let replay = ReplaySession {
+            greeted: false,
+            released: false,
+            release: Arc::clone(&release),
+            acks: Arc::clone(&replay_acks),
+        };
         let connector = Arc::new(MockConnector {
-            sessions: tokio::sync::Mutex::new(vec![session]),
+            sessions: tokio::sync::Mutex::new(vec![Box::new(first), Box::new(replay)]),
             opens: Arc::new(Mutex::new(0)),
+            opened_at: Arc::new(Mutex::new(Vec::new())),
         });
-        let (sender, _receiver) = mpsc::channel(1);
-        let _ = sender.try_send(frame("existing", "existing"));
+        let opens = Arc::clone(&connector.opens);
+        let (sender, mut receiver) = mpsc::channel(1);
+        assert!(sender.try_send(frame("existing", "existing")).is_ok());
         let connected = Arc::new(AtomicBool::new(false));
-        let (_stop, stop) = watch::channel(false);
+        let (stop_tx, stop) = watch::channel(false);
         let task = tokio::spawn(run_gateway(
             connector,
             sender,
@@ -466,15 +576,175 @@ mod tests {
             stop,
             Duration::from_millis(10),
         ));
+
         tokio::time::timeout(Duration::from_secs(2), async {
-            while acks.lock().unwrap().is_empty() {
+            while *opens.lock().unwrap() < 2 || !connected.load(Ordering::SeqCst) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("gateway should reconnect after queue overflow");
+        assert!(first_acks.lock().unwrap().is_empty());
+
+        let existing = receiver.recv().await.unwrap();
+        assert_eq!(existing.0["envelope_id"], "existing");
+        release.notify_one();
+        let redelivered = tokio::time::timeout(Duration::from_secs(2), receiver.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(redelivered.0["envelope_id"], "e2");
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while replay_acks.lock().unwrap().is_empty() {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
         })
         .await
         .unwrap();
-        assert_eq!(&*acks.lock().unwrap(), &["e2".to_owned()]);
-        task.abort();
+        assert_eq!(&*replay_acks.lock().unwrap(), &["e2".to_owned()]);
+
+        stop_tx.send(true).unwrap();
+        tokio::time::timeout(Duration::from_secs(2), task)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn immediate_hello_disconnect_uses_exponential_backoff() {
+        let sessions = (0..6)
+            .map(|_| ScriptedSession {
+                events: tokio::sync::Mutex::new(vec![
+                    SessionEvent::Hello,
+                    SessionEvent::Disconnected,
+                ]),
+                acks: Arc::new(Mutex::new(Vec::new())),
+            })
+            .map(|session| Box::new(session) as Box<dyn SlackSocketSession>)
+            .collect();
+        let connector = Arc::new(MockConnector {
+            sessions: tokio::sync::Mutex::new(sessions),
+            opens: Arc::new(Mutex::new(0)),
+            opened_at: Arc::new(Mutex::new(Vec::new())),
+        });
+        let opens = Arc::clone(&connector.opens);
+        let opened_at = Arc::clone(&connector.opened_at);
+        let initial_backoff = Duration::from_millis(20);
+        let connected = Arc::new(AtomicBool::new(false));
+        let (stop_tx, stop) = watch::channel(false);
+        let task = tokio::spawn(run_gateway(
+            connector,
+            mpsc::channel(1).0,
+            Arc::clone(&connected),
+            stop,
+            initial_backoff,
+        ));
+
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while *opens.lock().unwrap() < 4 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("gateway should keep reconnecting");
+        let gaps = {
+            let opened_at = opened_at.lock().unwrap();
+            (1..4)
+                .map(|index| opened_at[index] - opened_at[index - 1])
+                .collect::<Vec<_>>()
+        };
+        for (index, gap) in gaps.into_iter().enumerate() {
+            assert!(
+                gap >= initial_backoff * (1 << index),
+                "reconnect gap {} was only {gap:?}",
+                index + 1
+            );
+        }
+        stop_tx.send(true).unwrap();
+        tokio::time::timeout(Duration::from_secs(2), task)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn hanging_ack_times_out_and_reconnects() {
+        let ack_started = Arc::new(tokio::sync::Notify::new());
+        let hanging = HangingAckSession {
+            greeted: false,
+            ack_started: Arc::clone(&ack_started),
+        };
+        let idle = ScriptedSession {
+            events: tokio::sync::Mutex::new(Vec::new()),
+            acks: Arc::new(Mutex::new(Vec::new())),
+        };
+        let connector = Arc::new(MockConnector {
+            sessions: tokio::sync::Mutex::new(vec![Box::new(hanging), Box::new(idle)]),
+            opens: Arc::new(Mutex::new(0)),
+            opened_at: Arc::new(Mutex::new(Vec::new())),
+        });
+        let opens = Arc::clone(&connector.opens);
+        let connected = Arc::new(AtomicBool::new(false));
+        let (stop_tx, stop) = watch::channel(false);
+        let (sender, _receiver) = mpsc::channel(1);
+        let task = tokio::spawn(run_gateway(
+            connector,
+            sender,
+            Arc::clone(&connected),
+            stop,
+            Duration::from_millis(10),
+        ));
+
+        tokio::time::timeout(Duration::from_secs(2), ack_started.notified())
+            .await
+            .expect("gateway should start the acknowledgement");
+        tokio::time::timeout(ACK_TIMEOUT + Duration::from_secs(2), async {
+            while *opens.lock().unwrap() < 2 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("ack timeout should trigger reconnect");
+        assert!(!connected.load(Ordering::SeqCst));
+        stop_tx.send(true).unwrap();
+        tokio::time::timeout(Duration::from_secs(2), task)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn stop_interrupts_a_hanging_ack() {
+        let ack_started = Arc::new(tokio::sync::Notify::new());
+        let hanging = HangingAckSession {
+            greeted: false,
+            ack_started: Arc::clone(&ack_started),
+        };
+        let connector = Arc::new(MockConnector {
+            sessions: tokio::sync::Mutex::new(vec![Box::new(hanging)]),
+            opens: Arc::new(Mutex::new(0)),
+            opened_at: Arc::new(Mutex::new(Vec::new())),
+        });
+        let connected = Arc::new(AtomicBool::new(false));
+        let (stop_tx, stop) = watch::channel(false);
+        let (sender, _receiver) = mpsc::channel(1);
+        let task = tokio::spawn(run_gateway(
+            connector,
+            sender,
+            Arc::clone(&connected),
+            stop,
+            Duration::from_millis(10),
+        ));
+
+        tokio::time::timeout(Duration::from_secs(2), ack_started.notified())
+            .await
+            .expect("gateway should start the acknowledgement");
+        stop_tx.send(true).unwrap();
+        tokio::time::timeout(Duration::from_millis(500), task)
+            .await
+            .expect("stop must not wait for the ack timeout")
+            .unwrap();
+        assert!(!connected.load(Ordering::SeqCst));
     }
 
     #[test]

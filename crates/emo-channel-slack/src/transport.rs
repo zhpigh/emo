@@ -10,13 +10,13 @@ use crate::gateway::http_error;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Destination {
     Channel(String),
-    User(String),
+    Dm(String),
 }
 
 impl Destination {
     pub fn as_slack_id(&self) -> &str {
         match self {
-            Self::Channel(id) | Self::User(id) => id,
+            Self::Channel(id) | Self::Dm(id) => id,
         }
     }
 }
@@ -24,22 +24,23 @@ impl Destination {
 /// Only explicit IDs are accepted; names, URLs and arbitrary handles are not.
 pub fn parse_destination(value: &str) -> EmoResult<Destination> {
     let (kind, id) = value.split_once(':').ok_or_else(|| {
-        EmoError::InvalidInput("Slack destination must be channel:<id> or user:<id>".into())
+        EmoError::InvalidInput("Slack destination must be channel:<id> or dm:<id>".into())
     })?;
-    if !matches!(kind, "channel" | "user")
+    if !matches!(kind, "channel" | "dm")
         || id.len() < 2
         || id.len() > 128
         || !id
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+        || (kind == "dm" && !id.starts_with('D'))
     {
         return Err(EmoError::InvalidInput(
-            "Slack destination must be channel:<id> or user:<id>".into(),
+            "Slack destination must be channel:<id> or dm:<app_dm_id>".into(),
         ));
     }
     Ok(match kind {
         "channel" => Destination::Channel(id.to_owned()),
-        _ => Destination::User(id.to_owned()),
+        _ => Destination::Dm(id.to_owned()),
     })
 }
 
@@ -184,14 +185,16 @@ mod tests {
             Destination::Channel("C123".into())
         );
         assert_eq!(
-            parse_destination("user:U123").unwrap(),
-            Destination::User("U123".into())
+            parse_destination("dm:D123").unwrap(),
+            Destination::Dm("D123".into())
         );
         for bad in [
             "C123",
             "#general",
             "channel:",
-            "user:https://evil",
+            "user:U123",
+            "dm:U123",
+            "dm:https://evil",
             "channel:C 1",
         ] {
             assert!(parse_destination(bad).is_err(), "{bad}");

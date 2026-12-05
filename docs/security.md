@@ -49,7 +49,7 @@ recompiling:
   `user:staff_one,group:cid_one`; QQ destinations use
   `user:user_openid,group:group_openid`; WeCom destinations use
   `user:userid,group:chatid`; Slack destinations use
-  `channel:C012ABC,user:U012ABC`.
+  `channel:C012ABC,dm:D012ABC`, where `dm:` is Slack's app-DM conversation id.
 
 These are read by `emo-daemon run` at startup; empty allowlists mean no
 restriction. Deny-by-default deployment should set explicit allowlists before
