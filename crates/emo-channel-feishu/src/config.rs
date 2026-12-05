@@ -1,6 +1,6 @@
 use std::fmt;
 
-use emo_core::EmoError;
+use emo_core::{EmoError, config::FEISHU_ENDPOINT};
 use zeroize::Zeroizing;
 
 pub const ENV_APP_ID: &str = "EMO_FEISHU_APP_ID";
@@ -41,12 +41,12 @@ impl FeishuConfig {
                         "Feishu app id and secret must not be empty".into(),
                     ));
                 }
-                let domain = std::env::var(ENV_DOMAIN)
-                    .unwrap_or_else(|_| feishu_ws::FEISHU_DOMAIN.to_owned());
+                let domain = FEISHU_ENDPOINT.from_env(ENV_DOMAIN)?;
                 let mut config = Self::new(app_id, app_secret, domain);
                 config.bot_open_id = std::env::var(ENV_BOT_OPEN_ID)
                     .ok()
                     .filter(|value| !value.is_empty());
+                config.validate()?;
                 Ok(Some(config))
             }
             _ => Err(EmoError::InvalidInput(format!(
@@ -87,24 +87,10 @@ impl FeishuConfig {
                 "Feishu credentials are empty".into(),
             ));
         }
-        let url = url::Url::parse(&self.domain)
-            .map_err(|_| EmoError::InvalidInput("Feishu domain is not a URL".into()))?;
-        let host = url.host_str().unwrap_or_default();
-        let host_ok = ["open.feishu.cn", "open.larksuite.com"]
-            .iter()
-            .any(|allowed| host.eq_ignore_ascii_case(allowed));
-        if url.scheme() != "https"
-            || !host_ok
-            || !matches!(url.port(), None | Some(443))
-            || !matches!(url.path(), "" | "/")
-            || !url.username().is_empty()
-            || url.password().is_some()
-            || url.query().is_some()
-            || url.fragment().is_some()
-        {
-            return Err(EmoError::InvalidInput(
-                "Feishu domain must use an official HTTPS host without credentials or path".into(),
-            ));
+        if !FEISHU_ENDPOINT.accepts(&self.domain) {
+            return Err(EmoError::InvalidInput(format!(
+                "{ENV_DOMAIN} must select an official endpoint"
+            )));
         }
         Ok(())
     }
@@ -115,7 +101,6 @@ impl fmt::Debug for FeishuConfig {
         f.debug_struct("FeishuConfig")
             .field("app_id", &self.app_id)
             .field("app_secret", &"<redacted>")
-            .field("domain", &self.domain)
             .field("bot_open_id", &self.bot_open_id)
             .finish()
     }

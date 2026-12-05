@@ -25,6 +25,11 @@ enum Command {
         #[arg(long)]
         dry_run: bool,
     },
+    /// List fixture-verified local stdio adapters, or check one adapter id.
+    Harness {
+        #[command(subcommand)]
+        action: HarnessAction,
+    },
     /// Send a text message or local file.
     Send(SendArgs),
     /// Read messages from the daemon's in-memory ring.
@@ -56,6 +61,12 @@ enum Command {
         #[arg(long, value_name = "CHANNEL", requires = "offline")]
         channel: Vec<String>,
     },
+}
+
+#[derive(Debug, Subcommand)]
+enum HarnessAction {
+    List,
+    Show { id: String },
 }
 
 #[derive(Debug, Args)]
@@ -132,9 +143,9 @@ async fn run() -> anyhow::Result<ExitCode> {
 
             // The daemon owns the exclusive home lock and initializes the
             // task-fact store before Harness config may be written.
-            let client = ensure_running(&paths).await.map_err(|error| {
+            let client = ensure_running(&paths).await.map_err(|_| {
                 anyhow::anyhow!(
-                    "daemon startup failed: {error:#}. Build the workspace and ensure \
+                    "daemon startup failed. Build the workspace and ensure \
                      emo-daemon is on PATH or set EMO_DAEMON_BIN. No Harness config was written."
                 )
             })?;
@@ -142,14 +153,38 @@ async fn run() -> anyhow::Result<ExitCode> {
                 .await
                 .map_err(|error| {
                     anyhow::anyhow!(
-                        "MCP verification failed: {error:#}. The emo-mcp binary did not answer \
-                         initialize. No Harness config was written."
+                        "MCP verification failed: {error:#}. The emo-mcp binary failed the \
+                         initialize/tools-list contract. No Harness config was written."
                     )
                 })?;
             setup::apply(&mut report)?;
             setup::print_report(&report);
-            println!("daemon ready at {}", paths.socket().display());
+            println!("daemon ready (local Unix socket)");
             print_channel_summary(&client).await?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Harness { action } => {
+            let adapters = emo_harness::ADAPTERS;
+            match action {
+                HarnessAction::List => {
+                    for a in adapters {
+                        println!("{}: {} (local stdio, user scope)", a.id, a.label);
+                    }
+                    println!("All other adapters: unsupported by setup.");
+                }
+                HarnessAction::Show { id } => {
+                    let a = adapters.iter().find(|a| a.id == id).ok_or_else(|| {
+                        anyhow::anyhow!("unsupported Harness adapter; see `emo harness list`")
+                    })?;
+                    println!(
+                        "{}: local stdio, user scope\ndefault: ~/{}\nofficial docs: {}",
+                        a.label, a.file, a.docs_url
+                    );
+                    if let Some(name) = a.location_override {
+                        println!("location override: {name}");
+                    }
+                }
+            }
             Ok(ExitCode::SUCCESS)
         }
         Command::Send(args) => {
@@ -398,35 +433,17 @@ fn doctor_offline(
 
 async fn doctor(paths: &EmoPaths) -> anyhow::Result<()> {
     let client = ensure_running(paths).await?;
-    let store = FactStore::open(paths.database())?;
-    let columns = store.table_columns()?;
-    let forbidden = [
-        "body",
-        "content",
-        "payload",
-        "text",
-        "raw_message",
-        "message_body",
-    ];
-    let bad: Vec<_> = columns
-        .iter()
-        .filter(|(name, _)| {
-            let lowered = name.to_ascii_lowercase();
-            forbidden
-                .iter()
-                .any(|term| lowered == *term || lowered.ends_with(&format!("_{term}")))
-        })
-        .map(|(name, _)| name)
-        .collect();
-    if !bad.is_empty() {
-        anyhow::bail!(
-            "no message persistence: FAIL (forbidden columns: {})",
-            bad.iter()
-                .map(|name| name.as_str())
-                .collect::<Vec<_>>()
-                .join(", ")
-        );
-    }
+    // Include the running daemon's WAL here. The offline path instead opens
+    // an immutable snapshot and skips when a pending WAL is present.
+    let store = FactStore::open_existing(paths.database())?;
+    let schema = emo_onboarding::audit_store_schema(&store);
+    anyhow::ensure!(
+        schema.status == emo_onboarding::CheckStatus::Pass,
+        "no message persistence: FAIL ({})",
+        schema
+            .reason
+            .map_or("schema_unreadable", |reason| reason.code),
+    );
     let ResponseBody::Status {
         ring, task_facts, ..
     } = client.request(DaemonCommand::Status).await?
@@ -441,7 +458,7 @@ async fn doctor(paths: &EmoPaths) -> anyhow::Result<()> {
     println!("no message persistence: PASS");
     println!(
         "  emo-store schema: references/status only ({} columns)",
-        columns.len()
+        emo_store::TASK_FACT_COLUMNS.len()
     );
     println!("  task facts: {task_facts}");
     println!(

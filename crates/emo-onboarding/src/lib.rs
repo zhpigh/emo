@@ -9,9 +9,13 @@ use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::path::Path;
 
+use emo_core::config::{
+    DINGTALK_ENDPOINT, FEISHU_ENDPOINT, OfficialEndpoint, QQ_API_ENDPOINT, QQ_TOKEN_ENDPOINT,
+    WECOM_ENDPOINT,
+};
 use serde::Serialize;
 
-pub const DOCTOR_SCHEMA_VERSION: u32 = 1;
+pub const DOCTOR_SCHEMA_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -61,8 +65,7 @@ pub struct EndpointProfile {
     pub id: &'static str,
     pub official_endpoint: &'static str,
     pub override_var: Option<&'static str>,
-    pub allowed_hosts: &'static [&'static str],
-    pub allowed_paths: &'static [&'static str],
+    pub policy: Option<OfficialEndpoint>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -79,7 +82,7 @@ pub struct ChannelDescriptor {
     pub official_api: bool,
     pub capabilities: Capabilities,
     pub fields: &'static [ConfigField],
-    /// Explicit credential pairs, in [identifier, secret] order.
+    /// Pairs of required credential field names; the second may also be a token.
     pub credential_pairs: &'static [(&'static str, &'static str)],
     pub endpoints: &'static [EndpointProfile],
     pub authorizations: &'static [&'static str],
@@ -339,34 +342,30 @@ const SLACK_FIELDS: &[ConfigField] = &[
 
 const FEISHU_ENDPOINTS: &[EndpointProfile] = &[EndpointProfile {
     id: "feishu",
-    official_endpoint: "https://open.feishu.cn",
+    official_endpoint: FEISHU_ENDPOINT.default,
     override_var: Some("EMO_FEISHU_DOMAIN"),
-    allowed_hosts: &["open.feishu.cn", "open.larksuite.com"],
-    allowed_paths: &["", "/"],
+    policy: Some(FEISHU_ENDPOINT),
 }];
 
 const DINGTALK_ENDPOINTS: &[EndpointProfile] = &[EndpointProfile {
     id: "dingtalk",
-    official_endpoint: "https://api.dingtalk.com",
+    official_endpoint: DINGTALK_ENDPOINT.default,
     override_var: Some("EMO_DINGTALK_API_BASE"),
-    allowed_hosts: &["api.dingtalk.com"],
-    allowed_paths: &["", "/"],
+    policy: Some(DINGTALK_ENDPOINT),
 }];
 
 const QQ_ENDPOINTS: &[EndpointProfile] = &[
     EndpointProfile {
         id: "qq-api",
-        official_endpoint: "https://api.sgroup.qq.com",
+        official_endpoint: QQ_API_ENDPOINT.default,
         override_var: Some("EMO_QQ_API_BASE"),
-        allowed_hosts: &["api.sgroup.qq.com"],
-        allowed_paths: &["", "/"],
+        policy: Some(QQ_API_ENDPOINT),
     },
     EndpointProfile {
         id: "qq-token",
-        official_endpoint: "https://bots.qq.com/app/getAppAccessToken",
+        official_endpoint: QQ_TOKEN_ENDPOINT.default,
         override_var: Some("EMO_QQ_TOKEN_URL"),
-        allowed_hosts: &["bots.qq.com"],
-        allowed_paths: &["/app/getAppAccessToken"],
+        policy: Some(QQ_TOKEN_ENDPOINT),
     },
 ];
 
@@ -375,40 +374,35 @@ const DISCORD_ENDPOINTS: &[EndpointProfile] = &[
         id: "discord-gateway",
         official_endpoint: "wss://gateway.discord.gg",
         override_var: None,
-        allowed_hosts: &["gateway.discord.gg"],
-        allowed_paths: &["", "/"],
+        policy: None,
     },
     EndpointProfile {
         id: "discord-rest",
         official_endpoint: "https://discord.com/api/v10",
         override_var: None,
-        allowed_hosts: &["discord.com"],
-        allowed_paths: &["/api/v10"],
+        policy: None,
     },
 ];
 
 const WECOM_ENDPOINTS: &[EndpointProfile] = &[EndpointProfile {
     id: "wecom-intelligent-bot",
-    official_endpoint: "wss://openws.work.weixin.qq.com",
+    official_endpoint: WECOM_ENDPOINT.default,
     override_var: Some("EMO_WECOM_WS_URL"),
-    allowed_hosts: &["openws.work.weixin.qq.com"],
-    allowed_paths: &["", "/"],
+    policy: Some(WECOM_ENDPOINT),
 }];
 
 const TELEGRAM_ENDPOINTS: &[EndpointProfile] = &[EndpointProfile {
     id: "telegram-bot-api",
     official_endpoint: "https://api.telegram.org",
     override_var: None,
-    allowed_hosts: &["api.telegram.org"],
-    allowed_paths: &["", "/"],
+    policy: None,
 }];
 
 const SLACK_ENDPOINTS: &[EndpointProfile] = &[EndpointProfile {
     id: "slack",
     official_endpoint: "wss://wss-slack.com",
     override_var: None,
-    allowed_hosts: &["wss-slack.com"],
-    allowed_paths: &["", "/"],
+    policy: None,
 }];
 
 /// Stable order is part of the CLI and JSON contract. Only channels present on
@@ -732,33 +726,6 @@ pub struct DoctorReport {
     pub channels: Vec<ChannelDiagnostic>,
 }
 
-fn endpoint_valid(value: &str, profile: &EndpointProfile) -> bool {
-    let Ok(url) = url::Url::parse(value) else {
-        return false;
-    };
-    if !url.username().is_empty()
-        || url.password().is_some()
-        || url.query().is_some()
-        || url.fragment().is_some()
-    {
-        return false;
-    }
-    let expected_scheme = if profile.official_endpoint.starts_with("wss://") {
-        "wss"
-    } else {
-        "https"
-    };
-    url.scheme() == expected_scheme
-        && url.host_str().is_some_and(|host| {
-            profile
-                .allowed_hosts
-                .iter()
-                .any(|allowed| host.eq_ignore_ascii_case(allowed))
-        })
-        && matches!(url.port(), None | Some(443))
-        && profile.allowed_paths.contains(&url.path())
-}
-
 fn validate_field(
     environment: &dyn Environment,
     descriptor: &ChannelDescriptor,
@@ -779,9 +746,14 @@ fn validate_field(
     let Some(raw) = environment.value(field.name) else {
         return;
     };
+    let invalid_reason = if matches!(validation, FieldValidation::Endpoint(_)) {
+        "invalid_endpoint"
+    } else {
+        "invalid_value"
+    };
     let Some(value) = raw.to_str() else {
         issues.push(DiagnosticReason::new(
-            reason("invalid_value"),
+            reason(invalid_reason),
             vec![field.name],
         ));
         return;
@@ -791,23 +763,19 @@ fn validate_field(
         FieldValidation::Endpoint(index) => descriptor
             .endpoints
             .get(index)
-            .is_some_and(|profile| endpoint_valid(value.trim_end_matches('/'), profile)),
+            .and_then(|profile| profile.policy)
+            .is_some_and(|policy| policy.accepts(value)),
         FieldValidation::WeChatOptIn => emo_core::config::parse_config_bool(value) == Some(true),
         FieldValidation::VersionPrefix => !value.trim().is_empty() && value.trim() != "*",
         // The connector clamps any parsed integer into its supported range.
-        FieldValidation::PollMillis => value
-            .parse::<u64>()
-            .map(emo_core::config::normalize_wechat_poll_ms)
-            .is_ok(),
+        FieldValidation::PollMillis => emo_core::config::parse_wechat_poll_ms(value).is_some(),
         FieldValidation::Boolean => emo_core::config::parse_config_bool(value).is_some(),
     };
     if !valid {
-        let code = match validation {
-            FieldValidation::Endpoint(_) => "invalid_endpoint",
-            FieldValidation::WeChatOptIn => "invalid_value",
-            _ => "invalid_value",
-        };
-        issues.push(DiagnosticReason::new(reason(code), vec![field.name]));
+        issues.push(DiagnosticReason::new(
+            reason(invalid_reason),
+            vec![field.name],
+        ));
     }
     if matches!(validation, FieldValidation::NonEmpty)
         && field.name == "EMO_WECHAT_DESKTOP_APP_PATH"
@@ -824,22 +792,23 @@ fn diagnose_channel(
     descriptor: &ChannelDescriptor,
     environment: &dyn Environment,
 ) -> ChannelDiagnostic {
-    let required_present: Vec<_> = descriptor
+    let enabled = if let Some(opt_in) = descriptor
         .fields
         .iter()
-        .filter(|field| field.required && environment.present(field.name))
-        .collect();
-    let enabled = if descriptor.id == "wechat" {
+        .find(|field| field.validation == Some(FieldValidation::WeChatOptIn))
+    {
+        !opt_in.secret
+            && environment
+                .value(opt_in.name)
+                .as_deref()
+                .and_then(std::ffi::OsStr::to_str)
+                .and_then(emo_core::config::parse_config_bool)
+                == Some(true)
+    } else {
         descriptor
             .fields
             .iter()
-            .find(|field| field.validation == Some(FieldValidation::WeChatOptIn))
-            .and_then(|field| environment.value(field.name))
-            .and_then(|value| value.into_string().ok())
-            .and_then(|value| emo_core::config::parse_config_bool(&value))
-            == Some(true)
-    } else {
-        !required_present.is_empty()
+            .any(|field| field.required && environment.present(field.name))
     };
     let credential_refs = descriptor
         .fields
@@ -991,6 +960,11 @@ fn check_schema(root: &Path) -> Check {
             evidence: vec!["store: unreadable".into()],
         };
     };
+    audit_store_schema(&store)
+}
+
+/// Inspect the schema of an already opened store without querying any rows.
+pub fn audit_store_schema(store: &emo_store::FactStore) -> Check {
     let Ok(tables) = store.schema_tables() else {
         return Check {
             id: "no_message_persistence",
@@ -1023,7 +997,7 @@ fn check_schema(root: &Path) -> Check {
     ];
     let bad_count = tables
         .iter()
-        .flat_map(|(_, columns)| columns)
+        .flat_map(|table| &table.columns)
         .filter(|(name, _)| {
             let lowered = name.to_ascii_lowercase();
             forbidden
@@ -1033,8 +1007,8 @@ fn check_schema(root: &Path) -> Check {
         .count();
     let task_facts = tables
         .iter()
-        .find(|(name, _)| name == "task_facts")
-        .map(|(_, columns)| columns);
+        .find(|table| table.name == "task_facts")
+        .map(|table| &table.columns);
     let actual = task_facts.map(|columns| {
         let mut names = columns
             .iter()
@@ -1071,7 +1045,7 @@ fn check_schema(root: &Path) -> Check {
                 "columns: {}",
                 tables
                     .iter()
-                    .map(|(_, columns)| columns.len())
+                    .map(|table| table.columns.len())
                     .sum::<usize>()
             ),
             format!("forbidden: {bad_count}"),
@@ -1400,7 +1374,7 @@ mod tests {
                 "summary"
             ]
         );
-        assert_eq!(value["schema_version"], 1);
+        assert_eq!(value["schema_version"], 2);
         assert_eq!(value["summary"]["implemented"], 8);
         assert_eq!(value["summary"]["registry_total"], 8);
         assert_eq!(value["mode"], "offline");

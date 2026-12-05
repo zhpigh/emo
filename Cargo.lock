@@ -541,6 +541,7 @@ dependencies = [
  "emo-channel-wechat-desktop",
  "emo-core",
  "emo-daemon",
+ "emo-harness",
  "emo-onboarding",
  "emo-store",
  "emo-testkit",
@@ -550,7 +551,6 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
- "toml_edit",
 ]
 
 [[package]]
@@ -602,6 +602,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "emo-harness"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "serde_json",
+ "tempfile",
+ "toml_edit",
+]
+
+[[package]]
 name = "emo-mcp"
 version = "0.1.0"
 dependencies = [
@@ -631,7 +641,6 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
- "url",
 ]
 
 [[package]]

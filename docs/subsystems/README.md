@@ -16,6 +16,7 @@ and the [no-persistence decision](../adr/0002-no-message-storage.md).
 | [emo-channel-slack](emo-channel-slack.md) | Official Slack Socket Mode channel and Web API text sender |
 | [emo-channel-telegram](emo-channel-telegram.md) | Official Telegram Bot API outbound long polling and text sends |
 | [emo-cli](emo-cli.md) | `setup`, `send`, `recv`, `doctor` fallback |
+| [emo-harness](emo-harness.md) | Official local stdio install contracts |
 | [emo-mcp](emo-mcp.md) | Stateless stdio MCP proxy |
 | [emo-store](emo-store.md) | Task facts only; no message body |
 | [emo-onboarding](emo-onboarding.md) | Implemented-channel registry and side-effect-free offline diagnostics |

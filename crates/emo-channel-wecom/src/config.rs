@@ -1,6 +1,6 @@
 use std::fmt;
 
-use emo_core::EmoError;
+use emo_core::{EmoError, config::WECOM_ENDPOINT};
 use zeroize::Zeroizing;
 
 pub const ENV_BOT_ID: &str = "EMO_WECOM_BOT_ID";
@@ -8,10 +8,7 @@ pub const ENV_BOT_SECRET: &str = "EMO_WECOM_BOT_SECRET";
 pub const ENV_WS_URL: &str = "EMO_WECOM_WS_URL";
 
 /// Official WeCom Intelligent Bot (企业微信智能机器人) long-connection endpoint.
-pub const DEFAULT_WS_URL: &str = "wss://openws.work.weixin.qq.com";
-/// Only this official host is accepted. Sending the bot secret to any other
-/// host would be a credential leak, so overrides are not general-purpose.
-pub(crate) const OFFICIAL_WS_HOST: &str = "openws.work.weixin.qq.com";
+pub const DEFAULT_WS_URL: &str = WECOM_ENDPOINT.default;
 
 #[derive(Clone)]
 pub struct WecomConfig {
@@ -47,8 +44,7 @@ impl WecomConfig {
                         "WeCom bot id and secret must not be empty".into(),
                     ));
                 }
-                let ws_url =
-                    std::env::var(ENV_WS_URL).unwrap_or_else(|_| DEFAULT_WS_URL.to_owned());
+                let ws_url = WECOM_ENDPOINT.from_env(ENV_WS_URL)?;
                 let config = Self::new(bot_id, bot_secret, ws_url);
                 config.validate()?;
                 Ok(Some(config))
@@ -81,23 +77,9 @@ impl WecomConfig {
 }
 
 pub(crate) fn validate_wss_url(value: &str) -> Result<(), EmoError> {
-    let url = url::Url::parse(value)
-        .map_err(|_| EmoError::InvalidInput("WeCom WebSocket URL is not a URL".into()))?;
-    let host = url.host_str().unwrap_or_default();
-    let port_ok = url.port().is_none() || url.port() == Some(443);
-    let path_ok = matches!(url.path(), "" | "/");
-    if url.scheme() != "wss"
-        || !host.eq_ignore_ascii_case(OFFICIAL_WS_HOST)
-        || !port_ok
-        || !path_ok
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.query().is_some()
-        || url.fragment().is_some()
-    {
+    if !WECOM_ENDPOINT.accepts(value) {
         return Err(EmoError::InvalidInput(
-            "WeCom WebSocket URL must be the official WSS endpoint without credentials, query, or fragment"
-                .into(),
+            "WeCom WebSocket URL must select the official WSS endpoint".into(),
         ));
     }
     Ok(())
@@ -108,7 +90,6 @@ impl fmt::Debug for WecomConfig {
         f.debug_struct("WecomConfig")
             .field("bot_id", &self.bot_id)
             .field("bot_secret", &"<redacted>")
-            .field("ws_url", &self.ws_url)
             .finish()
     }
 }

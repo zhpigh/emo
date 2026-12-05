@@ -89,11 +89,11 @@ enumerates every user table and every column, rejects tables outside the
 
 `--json` emits one JSON object on stdout and no human preamble. Diagnostics and
 remediation ids are stable; schema changes require incrementing
-`schema_version` (currently `1`).
+`schema_version` (currently `2`).
 
 ```json
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "mode": "offline",
   "status": "warn",
   "exit_code": 2,

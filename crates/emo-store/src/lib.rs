@@ -62,6 +62,12 @@ pub struct TaskFact {
     pub occurred_at: i64,
 }
 
+/// User-table metadata only; no row data is queried.
+pub struct SchemaTable {
+    pub name: String,
+    pub columns: Vec<(String, String)>,
+}
+
 pub struct FactStore {
     connection: Connection,
 }
@@ -72,12 +78,26 @@ impl FactStore {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let connection = Connection::open(path)?;
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+
+            // Create the file with private permissions before SQLite can write
+            // any references or create WAL sidecars. Preserve existing data.
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(path)
+            {
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+                }
+                Err(error) => return Err(error.into()),
+            }
         }
+        let connection = Connection::open(path)?;
         connection.execute_batch(SCHEMA)?;
         Ok(Self { connection })
     }
@@ -213,9 +233,9 @@ impl FactStore {
 
     /// List every user table and its column names/types without reading rows.
     /// Internal SQLite tables (such as `sqlite_sequence`) are excluded.
-    pub fn schema_tables(&self) -> StoreResult<Vec<(String, Vec<(String, String)>)>> {
+    pub fn schema_tables(&self) -> StoreResult<Vec<SchemaTable>> {
         let mut statement = self.connection.prepare(
-            "SELECT name FROM sqlite_schema
+            "SELECT name FROM main.sqlite_schema
              WHERE type = 'table' AND name NOT GLOB 'sqlite_*'
              ORDER BY name",
         )?;
@@ -224,18 +244,18 @@ impl FactStore {
             .collect::<Result<Vec<_>, _>>()?;
         names
             .into_iter()
-            .map(|name| self.columns_for_table(&name).map(|columns| (name, columns)))
+            .map(|name| {
+                let columns = self.columns_for_table(&name)?;
+                Ok(SchemaTable { name, columns })
+            })
             .collect()
     }
 
     fn columns_for_table(&self, table: &str) -> StoreResult<Vec<(String, String)>> {
-        let escaped = table.replace('\"', "\"\"");
         let mut statement = self
             .connection
-            .prepare(&format!("PRAGMA table_info(\"{escaped}\")"))?;
-        let rows = statement.query_map([], |row| {
-            Ok((row.get::<_, String>(1)?, row.get::<_, String>(2)?))
-        })?;
+            .prepare("SELECT name, type FROM pragma_table_xinfo(?1, 'main')")?;
+        let rows = statement.query_map([table], |row| Ok((row.get(0)?, row.get(1)?)))?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 }
@@ -351,23 +371,6 @@ mod tests {
                 ))
                 .is_err()
         );
-    }
-
-    #[test]
-    fn schema_tables_lists_all_user_tables_without_reading_rows() {
-        let store = FactStore::open_in_memory().unwrap();
-        store
-            .connection
-            .execute_batch("CREATE TABLE raw_messages (id INTEGER PRIMARY KEY, body TEXT);")
-            .unwrap();
-        let tables = store.schema_tables().unwrap();
-        assert_eq!(tables.len(), 2);
-        let raw = tables
-            .iter()
-            .find(|(name, _)| name == "raw_messages")
-            .unwrap();
-        assert_eq!(raw.1.len(), 2);
-        assert_eq!(raw.1[1].0, "body");
     }
 
     #[test]

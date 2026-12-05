@@ -70,10 +70,10 @@ impl WeChatDesktopConfig {
         let allowed_targets = comma_list(ENV_ALLOWED_TARGETS)?;
         let poll_interval = match std::env::var(ENV_POLL_MS) {
             Ok(value) => {
-                let millis: u64 = value.parse().map_err(|_| {
-                    EmoError::InvalidInput(format!("{ENV_POLL_MS} must be an integer"))
+                let millis = emo_core::config::parse_wechat_poll_ms(&value).ok_or_else(|| {
+                    EmoError::InvalidInput(format!("{ENV_POLL_MS} must be an unsigned integer"))
                 })?;
-                Duration::from_millis(emo_core::config::normalize_wechat_poll_ms(millis))
+                Duration::from_millis(millis)
             }
             Err(std::env::VarError::NotPresent) => Duration::from_millis(DEFAULT_POLL_MS),
             Err(error) => {

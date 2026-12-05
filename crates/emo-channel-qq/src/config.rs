@@ -1,6 +1,9 @@
 use std::fmt;
 
-use emo_core::EmoError;
+use emo_core::{
+    EmoError,
+    config::{QQ_API_ENDPOINT, QQ_TOKEN_ENDPOINT},
+};
 use zeroize::Zeroizing;
 
 pub const ENV_APP_ID: &str = "EMO_QQ_APP_ID";
@@ -8,8 +11,8 @@ pub const ENV_CLIENT_SECRET: &str = "EMO_QQ_CLIENT_SECRET";
 pub const ENV_API_BASE: &str = "EMO_QQ_API_BASE";
 pub const ENV_TOKEN_URL: &str = "EMO_QQ_TOKEN_URL";
 
-pub const DEFAULT_API_BASE: &str = "https://api.sgroup.qq.com";
-pub const DEFAULT_TOKEN_URL: &str = "https://bots.qq.com/app/getAppAccessToken";
+pub const DEFAULT_API_BASE: &str = QQ_API_ENDPOINT.default;
+pub const DEFAULT_TOKEN_URL: &str = QQ_TOKEN_ENDPOINT.default;
 
 /// Only `GROUP_AND_C2C_EVENT` is requested. The bot therefore receives
 /// `C2C_MESSAGE_CREATE` and `GROUP_AT_MESSAGE_CREATE` and nothing else.
@@ -49,10 +52,8 @@ impl QqConfig {
                         "QQ app id and client secret must not be empty".into(),
                     ));
                 }
-                let api_base =
-                    std::env::var(ENV_API_BASE).unwrap_or_else(|_| DEFAULT_API_BASE.to_owned());
-                let token_url =
-                    std::env::var(ENV_TOKEN_URL).unwrap_or_else(|_| DEFAULT_TOKEN_URL.to_owned());
+                let api_base = QQ_API_ENDPOINT.from_env(ENV_API_BASE)?;
+                let token_url = QQ_TOKEN_ENDPOINT.from_env(ENV_TOKEN_URL)?;
                 let config = Self::new(app_id, client_secret, api_base, token_url);
                 config.validate()?;
                 Ok(Some(config))
@@ -87,46 +88,18 @@ impl QqConfig {
         if self.app_id.is_empty() || self.client_secret.is_empty() {
             return Err(EmoError::InvalidInput("QQ credentials are empty".into()));
         }
-        validate_https_url(
-            &self.api_base,
-            "QQ API base",
-            "api.sgroup.qq.com",
-            &["", "/"],
-        )?;
-        validate_https_url(
-            &self.token_url,
-            "QQ token URL",
-            "bots.qq.com",
-            &["/app/getAppAccessToken"],
-        )?;
+        for (name, value, policy) in [
+            (ENV_API_BASE, self.api_base.as_str(), QQ_API_ENDPOINT),
+            (ENV_TOKEN_URL, self.token_url.as_str(), QQ_TOKEN_ENDPOINT),
+        ] {
+            if !policy.accepts(value) {
+                return Err(EmoError::InvalidInput(format!(
+                    "{name} must select an official endpoint"
+                )));
+            }
+        }
         Ok(())
     }
-}
-
-pub(crate) fn validate_https_url(
-    value: &str,
-    label: &str,
-    allowed_host: &str,
-    allowed_paths: &[&str],
-) -> Result<(), EmoError> {
-    let url = url::Url::parse(value)
-        .map_err(|_| EmoError::InvalidInput(format!("{label} is not a URL")))?;
-    if url.scheme() != "https"
-        || !url
-            .host_str()
-            .is_some_and(|host| host.eq_ignore_ascii_case(allowed_host))
-        || !matches!(url.port(), None | Some(443))
-        || !allowed_paths.contains(&url.path())
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.query().is_some()
-        || url.fragment().is_some()
-    {
-        return Err(EmoError::InvalidInput(format!(
-            "{label} must be an absolute HTTPS URL without credentials, query, or fragment"
-        )));
-    }
-    Ok(())
 }
 
 /// QQ attachment URLs are provider-signed and can carry query parameters.
@@ -152,8 +125,6 @@ impl fmt::Debug for QqConfig {
         f.debug_struct("QqConfig")
             .field("app_id", &self.app_id)
             .field("client_secret", &"<redacted>")
-            .field("api_base", &self.api_base)
-            .field("token_url", &self.token_url)
             .finish()
     }
 }

@@ -105,7 +105,7 @@ fn offline_json_starts_no_daemon_writes_nothing_and_never_prints_secrets() {
     assert_secret_free(&output, &["feishu-secret-canary", "telegram-secret-canary"]);
 
     let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(json["schema_version"], 1);
+    assert_eq!(json["schema_version"], 2);
     assert_eq!(json["mode"], "offline");
     assert_eq!(json["exit_code"], 0);
     assert_eq!(json["channels"].as_array().unwrap().len(), 8);
