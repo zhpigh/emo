@@ -383,7 +383,7 @@ async fn run_polling(task: PollingTask) {
             // advance past pages that have not been handed to the daemon.
             let checkpoint = cursor.clone();
             let pagination_token = match cursor.request_token() {
-                Ok(token) => token.to_owned(),
+                Ok(token) => token,
                 Err(error) => {
                     connected.store(false, Ordering::SeqCst);
                     tracing::warn!(error = %error, "X polling cursor is invalid; stopping");
@@ -391,11 +391,7 @@ async fn run_polling(task: PollingTask) {
                 }
             };
             let result = transport
-                .fetch_events(
-                    &query,
-                    pagination_token.as_ref().map(String::as_str),
-                    max_results,
-                )
+                .fetch_events(&query, pagination_token, max_results)
                 .await;
             match result {
                 Ok((page, snapshot)) => {
