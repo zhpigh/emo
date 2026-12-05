@@ -41,38 +41,56 @@ if [[ $remote_head != "$head" ]]; then
 fi
 
 # Search merged PRs server-side instead of paginating the changing closed-PR
-# list. Verify the result count and uniqueness so an inconsistent snapshot fails
-# closed rather than silently dropping or duplicating cohort members.
+# list. Search is eventually consistent, so validate each pass and require two
+# consecutive complete sorted-ID passes to match (at most three passes). This
+# fails closed on observed instability but is not a snapshot-consistency guarantee.
 query=$(jq -nr --arg repo "$repo" --arg from "$from" --arg until "$until" \
     '"repo:\($repo) is:pr is:merged merged:\($from)..\($until)" | @uri')
-search_pages=$(gh api --method GET --paginate "search/issues?q=$query&per_page=100" \
-    --jq '{total_count, incomplete_results, items: [.items[] | {number}]}')
-search_rows=$(printf '%s\n' "$search_pages" | jq -sc '
-    def valid_number: type == "number" and . > 0 and floor == .;
-    def valid_count: type == "number" and . >= 0 and floor == .;
-    if (length == 0 or (all(.[];
-        type == "object" and (.total_count | valid_count)
-        and .incomplete_results == false
-        and (.items | type == "array")
-        and all(.items[]; type == "object" and (.number | valid_number))) | not))
-    then error("Invalid merged-PR search response")
+collect_search_pass() {
+    local search_pages
+    search_pages=$(gh api --method GET --paginate "search/issues?q=$query&per_page=100" \
+        --jq '{total_count, incomplete_results, items: [.items[] | {number}]}') || return 1
+    printf '%s\n' "$search_pages" | jq -sc '
+        def valid_number: type == "number" and . > 0 and floor == .;
+        def valid_count: type == "number" and . >= 0 and floor == .;
+        if (length == 0 or (all(.[];
+            type == "object" and (.total_count | valid_count)
+            and .incomplete_results == false
+            and (.items | type == "array")
+            and all(.items[]; type == "object" and (.number | valid_number))) | not))
+        then error("Invalid merged-PR search response")
+        else
+            (map(.total_count) | unique) as $counts
+            | (map(.items[])) as $items
+            | if ($counts | length) != 1 then error("Inconsistent merged-PR search counts")
+              elif ($items | length) != ($items | map(.number) | unique | length)
+              then error("Duplicate merged-PR search results")
+              elif ($items | length) != $counts[0]
+              then error("Incomplete merged-PR search results")
+              else $items | map(.number) | sort
+              end
+        end'
+}
+search_rows=
+for attempt in 1 2 3; do
+    candidate=$(collect_search_pass) || exit 1
+    if [[ -z $search_rows ]]; then
+        search_rows=$candidate
+    elif [[ $candidate == "$search_rows" ]]; then
+        break
+    elif (( attempt == 3 )); then
+        printf '%s\n' 'Merged-PR search did not stabilize after 3 passes; no report produced.' >&2
+        exit 1
     else
-        (map(.total_count) | unique) as $counts
-        | (map(.items[])) as $items
-        | if ($counts | length) != 1 then error("Inconsistent merged-PR search counts")
-          elif ($items | length) != ($items | map(.number) | unique | length)
-          then error("Duplicate merged-PR search results")
-          elif ($items | length) != $counts[0]
-          then error("Incomplete merged-PR search results")
-          else $items | sort_by(.number)
-          end
-    end')
+        search_rows=$candidate
+    fi
+done
 
 collect_prs() {
     local row number pr
     while IFS= read -r row; do
         [[ -n $row ]] || continue
-        number=$(printf '%s\n' "$row" | jq -er '.number | select(type == "number" and . > 0 and floor == .)') || return 1
+        number=$(printf '%s\n' "$row" | jq -er 'select(type == "number" and . > 0 and floor == .)') || return 1
         pr=$(gh api --method GET "repos/$repo/pulls/$number" \
             --jq '{number, created_at, merged_at, head_sha: .head.sha, author_id: .user.id}') || return 1
         if ! printf '%s\n' "$pr" | jq -e --argjson number "$number" --arg from "$from" --arg until "$until" \

@@ -45,13 +45,17 @@ scripts/dev/test-dev-speed.sh
 The first command performs read-only GitHub API/GraphQL queries and local
 `git rev-parse HEAD`.
 It verifies that HEAD resolves in the requested repository before recording
-provenance. The merged cohort comes from GitHub's server-side merged-PR search;
-the collector checks page counts, uniqueness and completeness so a concurrent
-merge cannot silently duplicate or omit a row. A PR at GitHub's 250-commit
-pagination cap fails closed because truncation cannot be distinguished from a
-complete 250-commit PR. CI runs must link to the intended PR through Actions
-metadata or the PR check rollup, and event ledgers are matched to cohort PR
-numbers before validation so malformed unrelated rows do not block a window.
+provenance. The merged cohort comes from GitHub's eventually consistent
+server-side merged-PR search. Each pass checks page counts, `incomplete_results`,
+uniqueness and completeness. The collector compares complete sorted PR-number
+arrays from up to three passes and requires two consecutive passes to match;
+otherwise it fails without a report. This is a bounded best-effort stability
+check, not a snapshot-consistency guarantee: concurrent changes can still produce
+a stable but incomplete view. A PR at GitHub's 250-commit pagination cap fails
+closed because truncation cannot be distinguished from a complete 250-commit PR.
+CI runs must link to the intended PR through Actions metadata or the PR check
+rollup, and event ledgers are matched to cohort PR numbers before validation so
+malformed unrelated rows do not block a window.
 
 It uses existing `gh` access; it does not log in, write files, or access channel credentials.
 GitHub REST returns full objects to `gh` in memory; field projection happens

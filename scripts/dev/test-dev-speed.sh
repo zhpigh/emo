@@ -35,6 +35,12 @@ gh() {
             jq -nc --arg sha "$head" '{sha:$sha}' | jq -r "$filter"
             ;;
         'search/issues?q='*'&per_page=100')
+            if [[ -n ${SEARCH_SEQUENCE_FD:-} ]]; then
+                local response
+                IFS= read -r response <&"$SEARCH_SEQUENCE_FD" || return 2
+                printf '%s\n' "$response" | jq -c "$filter"
+                return
+            fi
             if [[ ${EMPTY_SEARCH:-0} == 1 ]]; then
                 jq -nc '{total_count:0,incomplete_results:false,items:[]}' | jq -c "$filter"
             elif [[ ${DUPLICATE_SEARCH:-0} == 1 ]]; then
@@ -137,6 +143,16 @@ expect_failure 'an unverified local HEAD' env FAIL_HEAD_OWNERSHIP=1 "$collector"
 expect_failure 'an incomplete merged-PR search' env FAIL_SEARCH_COUNT=1 "$collector" "${window[@]}"
 expect_failure 'an incomplete-search response' env INCOMPLETE_SEARCH=1 "$collector" "${window[@]}"
 expect_failure 'duplicate merged-PR search results' env DUPLICATE_SEARCH=1 "$collector" "${window[@]}"
+exec 4< <(printf '%s\n' \
+    '{"total_count":1,"incomplete_results":false,"items":[{"number":91}]}' \
+    '{"total_count":1,"incomplete_results":false,"items":[{"number":92}]}' \
+    '{"total_count":1,"incomplete_results":false,"items":[{"number":91}]}')
+if output=$(SEARCH_SEQUENCE_FD=4 "$collector" "${window[@]}" 2>&1); then
+    printf 'Collector accepted an unstable merged-PR search\n' >&2
+    exit 1
+fi
+[[ $output == *'Merged-PR search did not stabilize after 3 passes'* && $output != *'"schema"'* ]]
+exec 4<&-
 expect_failure 'an invalid PR lifecycle' env INVALID_PR_LIFECYCLE=1 "$collector" "${window[@]}"
 
 if "$collector" example/emo 2026-02-30T00:00:00Z 2026-12-02T00:00:00Z >/dev/null 2>&1; then
