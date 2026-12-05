@@ -1,12 +1,15 @@
-//! Fail-closed Xiaohongshu mini-program customer-service Webhook adapter.
+//! Fail-closed Xiaohongshu mini-program customer-service crate.
 //!
-//! Only the officially documented GET challenge is implemented. The Token is
-//! read from the daemon environment at verification time and never stored in
-//! diagnostics. Encrypted POST callbacks, sending, media, and production public
-//! ingress remain unavailable until their official specifications and owner
-//! approvals are present.
+//! The registered adapter implements only the officially documented GET
+//! challenge. The Token is read from the daemon environment at verification time
+//! and never stored in diagnostics. `customer_service` contains separate
+//! memory-only plaintext and send-plan contracts, not callback
+//! authentication/decryption or sending transport. Encrypted POST callbacks,
+//! actual sending, media, and production public ingress remain unavailable until
+//! their official specifications and owner approvals are present.
 
 mod challenge;
+pub mod customer_service;
 
 use std::sync::Arc;
 

@@ -12,6 +12,8 @@ emo-core.workspace = true
 emo-webhook.workspace = true
 hex.workspace = true
 sha1.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 subtle.workspace = true
 zeroize.workspace = true
 

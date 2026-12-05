@@ -1,7 +1,8 @@
-//! Static invariants for the Xiaohongshu challenge-only adapter.
+//! Static invariants for the Xiaohongshu challenge adapter and its separate,
+//! memory-only customer-service contracts.
 //!
-//! These checks fail the build if the slice grows beyond the officially
-//! documented GET challenge or relaxes a privacy boundary.
+//! These checks fail the build if the registered adapter grows beyond the
+//! documented GET challenge or if the contracts relax a privacy boundary.
 
 #[test]
 fn adapter_implements_only_the_official_get_challenge() {
@@ -89,4 +90,55 @@ fn credentials_stay_environment_only_and_never_reach_diagnostics() {
     assert!(subsystem.contains("not documented platform limits"));
     assert!(normalized.contains("does not invent a five-minute expiry check"));
     assert!(channels.contains("不猜测“五分钟过期”等未文档化条件"));
+}
+
+#[test]
+fn customer_service_contracts_are_memory_only_and_not_platform_transport() {
+    let contract = include_str!("../src/customer_service.rs");
+    let lib = include_str!("../src/lib.rs");
+    let manifest = include_str!("../Cargo.toml");
+    let runtime_dependencies = manifest
+        .split("[dev-dependencies]")
+        .next()
+        .unwrap_or_default();
+
+    // Production registration remains challenge-only even though a separate
+    // crate-local module contains documented plaintext and send-plan contracts.
+    assert!(lib.contains("vec![WebhookCapability::Challenge]"));
+    assert!(!lib.contains("customer_service::"));
+    assert!(contract.contains("pub struct ReplyAuthorization"));
+    assert!(contract.contains("recipient_openid: Zeroizing<String>"));
+    assert!(contract.contains("openid != authorization.recipient_openid.as_str()"));
+    assert!(contract.contains("(0..REPLY_WINDOW_SECS).contains(&elapsed)"));
+    assert!(contract.contains("explicitly_approved: bool"));
+    assert!(contract.contains("emo_webhook::opaque_ref"));
+    assert!(contract.contains("SecretBytes::new(encoded)"));
+    assert!(contract.contains("deny_unknown_fields"));
+    assert!(contract.contains("timestamp: received_at_unix_ms"));
+    assert!(contract.contains("text.len() > emo_core::DEFAULT_MAX_MESSAGE_BYTES"));
+
+    for forbidden in [
+        "TcpListener",
+        "TcpStream",
+        "reqwest",
+        "std::fs",
+        "std::process",
+        "Command::new",
+        "std::env::var",
+        "println!",
+        "eprintln!",
+        "log::",
+        "tracing::",
+    ] {
+        assert!(
+            !contract.contains(forbidden),
+            "forbidden contract surface: {forbidden}"
+        );
+    }
+    assert!(!runtime_dependencies.contains("reqwest"));
+    assert!(!runtime_dependencies.contains("tokio"));
+    assert!(!contract.contains("pub body: String"));
+    assert!(!contract.contains("pub text: String"));
+    assert!(!contract.contains("pub content: String"));
+    assert!(!contract.contains("access_token:"));
 }

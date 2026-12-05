@@ -1,9 +1,11 @@
 # emo-channel-xiaohongshu
 
-Fail-closed Xiaohongshu mini-program customer-service adapter. This crate uses
-only the public official mini-program documentation. It implements the
-documented GET callback challenge and nothing else: encrypted POST callbacks,
-message sending, attachments, and production public ingress remain disabled.
+Fail-closed Xiaohongshu mini-program customer-service crate. This crate uses
+only the public official mini-program documentation. The registered adapter
+implements the documented GET callback challenge. A separate local module adds
+memory-only callback plaintext and send-plan contracts, not transport: encrypted
+POST callbacks, actual sending, attachments, and production public ingress remain
+disabled or blocked.
 
 The adapter is registered by `emo-daemon` for profiles whose channel is
 `xiaohongshu`. It uses the existing private Unix-socket
@@ -82,6 +84,32 @@ not invent a five-minute expiry check. `nonce` uniqueness and replay rules are
 also undocumented; the shared Webhook dedupe applies to accepted events, not to
 stateless GET challenges.
 
+## Customer-service contracts (not transport)
+
+`customer_service` adds crate-local typed contracts only; the daemon still registers
+only the existing challenge adapter. The plaintext callback parser accepts the
+documented text-message fields only after a caller has independently authenticated
+and decrypted them; unknown fields are rejected. It does **not** implement that
+authentication/decryption, does not create webhook events, and is not wired to
+production ingress. The official page defines `CreateTime` only as seconds, not
+its epoch or timezone, so the parser validates but does not reinterpret it. The
+caller supplies a trusted local receipt timestamp for the in-memory envelope.
+Identifier, JSON-input, and content-size bounds are local defensive limits, not
+documented platform quotas. Callback and production-ingress capability therefore
+remain blocked/unverified.
+
+The send-plan builder emits only the documented business JSON for the official
+send URL. It performs no HTTP request and deliberately omits common `app_id` and
+`access_token` parameters because the public send page does not define their
+placement. A local authorization value carries an owner/policy approval decision
+and binds it to one recipient and one initiating-message timestamp; the builder
+rejects another recipient and enforces the documented 48-hour reply window. The
+caller must derive that decision from trusted local state, never message content.
+The builder also applies emo's local defensive text-size limit; it is not a
+documented platform quota. This is a contract check, not a platform permission or
+production send authorization. Text and the serialized request body use zeroizing
+memory wrappers and redacted `Debug`; tests use synthetic values only.
+
 ## Fail-closed boundaries
 
 - `implemented_capabilities()` returns only `WebhookCapability::Challenge`.
@@ -109,21 +137,25 @@ Confirmed by the accessible official pages:
 | Mini-program customer-service entry uses `button open-type="contact"`; base library 3.18.3+ | [客服消息概述](https://miniapp.xiaohongshu.com/doc/DC186586) |
 | GET challenge parameters and SHA-1 sort/concatenate formula; return `echostr` unchanged | [消息推送配置](https://miniapp.xiaohongshu.com/doc/DC577113) and [消息推送](https://miniapp.xiaohongshu.com/doc/DC469488) |
 | POST body is ciphertext JSON; five-second response deadline; three retries; recommended body `success` | Same message-push pages |
+| Callback fields include `MsgId`, `FromOpenId`, `ToAppId`, `MsgType`, `CreateTime`, and type-specific fields; `CreateTime` is documented only as seconds | [接收消息与发送消息](https://miniapp.xiaohongshu.com/doc/DC897608) |
 | Customer-service send endpoint is `POST https://miniapp.xiaohongshu.com/api/rmp/message/custom` | [发送客服消息](https://miniapp.xiaohongshu.com/doc/DC234367) |
 | Send common parameters are `app_id` and `access_token`; business fields are `openid`, `msg_type`, and conditional `content`/`pic_url`/`out_product_id`/`out_order_id`; response has `success`, `msg`, `code` | Same send page |
-| Access tokens last two hours; obtaining a new token invalidates the old one, with a five-minute transition | [获取应用调用凭证](https://miniapp.xiaohongshu.com/doc/DC216918) |
+| General application-token endpoint is `POST https://miniapp.xiaohongshu.com/api/rmp/token`; JSON has `appid`/`secret`, response has `data.access_token`/`expire_in`; token lifetime is two hours | [获取应用调用凭证](https://miniapp.xiaohongshu.com/doc/DC010382) |
+| Reply-window error `410401`, downstream count-limit error `410402`, send-exception `410403`, and request-frequency error `400004` | [发送客服消息](https://miniapp.xiaohongshu.com/doc/DC234367) and [错误码](https://miniapp.xiaohongshu.com/doc/DC270945) |
 
 Not specified by the accessible official pages, and therefore not implemented:
 
 - POST callback signature fields/formula and app-id validation.
-- Callback cipher algorithm/mode/padding, key derivation, IV, envelope schema,
-  and plaintext event validation.
-- Access-token acquisition endpoint, method, credentials, response schema, and
-  scope names.
+- Callback cipher algorithm/mode/padding, key derivation, IV, ciphertext
+  envelope schema, and validation rules for event types beyond documented text
+  messages.
+- The epoch and timezone of callback `CreateTime`; the local parser therefore
+  uses a caller-supplied receipt timestamp instead of guessing.
+- Official scope names, qualification/authorization prerequisites, numerical
+  quotas/backoff, size limits, and detailed error semantics beyond the four
+  documented codes.
 - Whether send `app_id`/`access_token` belong in query, headers, or body, and
   required send headers.
-- Official scope names, qualification steps, quotas, size limits, and detailed
-  error semantics.
 - A production ingress exception. `DOMESTIC_PRODUCTION_INGRESS` remains
   `Paused`; only same-machine synthetic fixtures are allowed in this slice.
 
@@ -138,5 +170,10 @@ the absence of an invented timestamp expiry. A Unix-socket integration test
 proves a valid challenge is echoed, an invalid signature receives `401`, a POST
 ciphertext receives `400` rather than `success`, requested unsupported
 capabilities do not become effective, diagnostics redact the Token, and no
-regular file is left in the isolated test home. No test uses real credentials
-or network access.
+regular file is left in the isolated test home. Contract tests use synthetic
+plaintext to cover metadata normalization, opaque references, redacted debug
+output, malformed/unknown-field/wrong-app/non-text rejection, single-recipient
+approval, invalid text and identifiers, and both sides of the 48-hour boundary.
+Static guards keep the registered adapter challenge-only and the contract module
+free of transport, persistence, logging, and credential access. No test uses real
+credentials or network access.

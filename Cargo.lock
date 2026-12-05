@@ -553,6 +553,8 @@ dependencies = [
  "emo-core",
  "emo-webhook",
  "hex",
+ "serde",
+ "serde_json",
  "sha1",
  "subtle",
  "tempfile",
