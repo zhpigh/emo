@@ -86,13 +86,13 @@ pub struct AmbiguousSend {
 }
 
 /// Bounded, content-free log of seen event ids.
-struct SeenIds {
+pub(crate) struct SeenIds {
     ids: HashSet<String>,
     order: VecDeque<String>,
 }
 
 impl SeenIds {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             ids: HashSet::new(),
             order: VecDeque::new(),
@@ -100,7 +100,7 @@ impl SeenIds {
     }
 
     /// Returns true when the id was already present.
-    fn insert(&mut self, id: &str) -> bool {
+    pub(crate) fn insert(&mut self, id: &str) -> bool {
         if self.ids.contains(id) {
             return true;
         }
@@ -397,6 +397,7 @@ async fn run_polling(task: PollingTask) {
                 Ok((page, snapshot)) => {
                     connected.store(true, Ordering::SeqCst);
                     let page_full = page.data.len() >= max_results;
+                    let oldest_event_id = page.data.last().map(|event| event.id.as_str());
                     // Results are reverse chronological. Deliver them oldest first
                     // so the daemon sees a conversation in reading order.
                     for event in page.data.into_iter().rev() {
@@ -420,8 +421,12 @@ async fn run_polling(task: PollingTask) {
                         }
                     }
                     let advance = match poll_kind {
-                        PollKind::Newest => cursor.after_newest(page.meta.next_token, page_full),
-                        PollKind::Backlog => cursor.after_backlog(page.meta.next_token),
+                        PollKind::Newest => {
+                            cursor.after_newest(page.meta.next_token, page_full, oldest_event_id)
+                        }
+                        PollKind::Backlog => {
+                            cursor.after_backlog(page.meta.next_token, oldest_event_id)
+                        }
                     };
                     if let Err(error) = advance {
                         connected.store(false, Ordering::SeqCst);
@@ -1115,7 +1120,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("x-poll-cursor.json");
         let mut overflow = page(Some("OVERFLOW"));
-        overflow.data = vec![event("evt-1", "one"), event("evt-2", "two")];
+        overflow.data = vec![event("99", "one"), event("100", "two")];
         let transport = PollingTransport::new(vec![
             Ok((page(Some("OLDER-1")), RateLimitSnapshot::default())),
             Ok((page(Some("OLDER-2")), RateLimitSnapshot::default())),
@@ -1160,11 +1165,89 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn polling_does_not_restart_backlog_while_the_newest_page_remains_full() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("x-poll-cursor.json");
+        let mut newest = page(Some("OLD-HISTORY"));
+        newest.data = vec![event("101", "newer"), event("100", "boundary")];
+        let transport = PollingTransport::new(vec![
+            Ok((newest.clone(), RateLimitSnapshot::default())),
+            Ok((page(None), RateLimitSnapshot::default())),
+            Ok((newest.clone(), RateLimitSnapshot::default())),
+            Ok((newest.clone(), RateLimitSnapshot::default())),
+            Ok((newest, RateLimitSnapshot::default())),
+        ]);
+        let (task, stop, receiver) = polling_task(
+            transport.clone(),
+            Some(path.clone()),
+            PollCursor::new("99".into()),
+        );
+        let handle = tokio::spawn(run_polling(task));
+        wait_for_calls(&transport, 5).await;
+        let _ = stop.send(true);
+        tokio::time::timeout(Duration::from_secs(2), handle)
+            .await
+            .unwrap()
+            .unwrap();
+        drop(receiver);
+
+        assert_eq!(
+            transport.tokens(),
+            vec![None, Some("BACKLOG".into()), None, None, None,]
+        );
+        let cursor = PollCursor::load(&path, "99").unwrap();
+        assert_eq!(cursor.next_poll(), PollKind::Newest);
+        assert_eq!(cursor.request_token().unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn polling_restarts_backlog_only_for_unseen_overflow() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("x-poll-cursor.json");
+        let mut seen_newest = page(Some("OLD-HISTORY"));
+        seen_newest.data = vec![event("101", "newer"), event("100", "boundary")];
+        let mut overflow = page(Some("OVERFLOW"));
+        overflow.data = vec![event("100", "boundary"), event("99", "overflow")];
+        let transport = PollingTransport::new(vec![
+            Ok((seen_newest, RateLimitSnapshot::default())),
+            Ok((page(None), RateLimitSnapshot::default())),
+            Ok((seen_newest, RateLimitSnapshot::default())),
+            Ok((overflow, RateLimitSnapshot::default())),
+        ]);
+        let (task, stop, receiver) = polling_task(
+            transport.clone(),
+            Some(path.clone()),
+            PollCursor::new("99".into()),
+        );
+        let handle = tokio::spawn(run_polling(task));
+        wait_for_calls(&transport, 4).await;
+        let _ = stop.send(true);
+        tokio::time::timeout(Duration::from_secs(2), handle)
+            .await
+            .unwrap()
+            .unwrap();
+        drop(receiver);
+
+        assert_eq!(
+            transport.tokens(),
+            vec![None, Some("BACKLOG".into()), None, Some("OVERFLOW".into()),]
+        );
+        let cursor = PollCursor::load(&path, "99").unwrap();
+        assert_eq!(cursor.next_poll(), PollKind::Newest);
+        assert_eq!(cursor.request_token().unwrap(), None);
+        assert!(
+            !std::fs::read_to_string(&path)
+                .unwrap()
+                .contains("drained_through_event_id\":null")
+        );
+    }
+
+    #[tokio::test]
     async fn unconsumed_events_keep_the_previous_durable_checkpoint() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("x-poll-cursor.json");
         let mut backlog = page(Some("OLDER"));
-        backlog.data = vec![event("evt-1", "one")];
+        backlog.data = vec![event("100", "one")];
         let transport = PollingTransport::new(vec![
             Ok((page(Some("BACKLOG")), RateLimitSnapshot::default())),
             Ok((backlog, RateLimitSnapshot::default())),
@@ -1199,7 +1282,9 @@ mod tests {
             Ok((page(None), RateLimitSnapshot::default())),
         ]);
         let mut cursor = PollCursor::new("99".into());
-        cursor.after_newest(Some("BACKLOG".into()), true).unwrap();
+        cursor
+            .after_newest(Some("BACKLOG".into()), true, Some("100"))
+            .unwrap();
         let (task, stop, receiver) = polling_task(transport.clone(), None, cursor);
         let handle = tokio::spawn(run_polling(task));
         wait_for_calls(&transport, 4).await;
@@ -1279,7 +1364,9 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("x-poll-cursor.json");
         let mut cursor = PollCursor::new("99".into());
-        cursor.after_newest(Some("BACKLOG".into()), true).unwrap();
+        cursor
+            .after_newest(Some("BACKLOG".into()), true, Some("100"))
+            .unwrap();
         cursor.save(&path).unwrap();
         let transport = PollingTransport::new(vec![Err(XApiError::Rejected {
             status: 400,

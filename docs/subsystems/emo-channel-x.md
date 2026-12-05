@@ -135,15 +135,19 @@ per cycle, defaults to 180 seconds, caps page size at 100, and alternates a
 newest-page request with one backlog-page request. This prevents a long
 newest-first `next_token` history walk from starving newly arriving DMs. The
 initial newest page starts the backlog; after that backlog drains, another
-backlog starts only when a newest page is full.
+backlog starts only when a full newest page contains an event id older than
+the durable drained-history boundary. A full page made entirely of already
+read history does not restart the crawl, and the boundary does not depend on
+the volatile dedupe window.
 
 The daemon persists a bounded, content-free cursor at
 `$EMO_HOME/run/x-poll-cursor.json` (or the selected home's `run` directory). It
 contains only a schema version, the authenticated user id, the next polling
-lane, an opaque pagination token, and a backlog-initialized flag. The file and
-its atomic temporary file are owner-only (`0600`) inside the private run
-directory. It never contains message bodies, attachment data, sender metadata,
-or a seen-message ledger.
+lane, an opaque pagination token, a backlog-initialized flag, and the oldest
+numeric event id on the last drained backlog page. The file and its atomic
+temporary file are owner-only (`0600`) inside the private run directory. It
+never contains message bodies, attachment data, sender metadata, or a
+seen-message ledger.
 
 Transient failures retain the current lane and token so unread backlog pages are
 not skipped. Corrupt, oversized, user-mismatched, or explicitly rejected cursors
