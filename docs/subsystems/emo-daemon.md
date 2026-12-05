@@ -14,16 +14,18 @@ connections.
 5. Bind `run/emo.sock` with mode `0600`.
 6. Call each channel's `connect` hook to open its outbound connection, now that
    the lock proves this process owns the home.
-7. If Webhook ingress is configured, bind an OS-selected ephemeral port on
-   `127.0.0.1`, publish it in private `run/webhook-port`, and start its bounded
-   in-memory event pump. No public host or fixed port is configurable.
+7. If Webhook ingress is configured, bind the private `0600` Unix-domain socket
+   `run/webhook.sock` and start its bounded in-memory event pump. No TCP host or
+   port is configurable.
 8. Start one pump per configured channel and accept IPC connections.
 
 The lock guarantees a socket left by an earlier process is stale, so it is
-removed before binding. Shutdown removes the socket, token, and Webhook port
-file. If channel
-connection fails, every channel is shut down and the socket/token are removed
-before `start` returns the error.
+removed before binding. Shutdown removes the IPC socket, token, and Webhook
+socket. If the Webhook listener closes unexpectedly, the daemon marks it
+unavailable, stops the Webhook pump, shuts down channel connections, removes
+runtime socket state, and degrades connection diagnostics. If channel connection
+fails, every channel is shut down and the socket/token are removed before
+`start` returns the error.
 
 `emo-daemon run` also reads the send policy from the environment at startup:
 
@@ -67,18 +69,21 @@ without one receives all events. Disconnected subscribers are pruned.
 
 Inbound:
 
-1. Channel pump receives plaintext in `SecretBytes`, or the loopback Webhook
-   pump receives a verified, normalized in-memory event.
+1. Channel pump receives plaintext in `SecretBytes`, or the private Unix-socket
+   Webhook pump receives a verified, normalized in-memory event.
 2. Validate size against policy.
 3. Persist a task fact (no body).
 4. Push into the memory ring.
 5. Publish to matching subscribers.
 6. Log message id, conversation id, channel, size, and retention only.
 
-Webhook ACK is returned after verification and successful bounded-queue enqueue,
-not after ring publication. Queue full returns `429`; unavailable daemon,
-listener, profile, or adapter returns `503`. The gateway must not translate either
-into platform success.
+Webhook ACK is returned after verification and successful daemon acceptance,
+including task-fact storage, ring retention, and subscriber publication. The
+dedup entry is committed only for that accepted result; rejection, downstream
+failure, or timeout rolls it back for a safe retry. Queue full returns `429`;
+policy rejection returns `403`; and unavailable daemon, listener, profile,
+adapter, verifier, or acceptance path returns `503`. The gateway must not
+translate any failure into platform success.
 
 Outbound:
 
@@ -100,6 +105,6 @@ dropped with the process; neither is spooled to disk.
 `crates/emo-testkit/tests/daemon_e2e.rs` exercises the fake channel round trip,
 restart behavior, token rejection, subscription filtering, and token rotation.
 `canary.rs` scans the isolated home and log files for plaintext.
-`crates/emo-testkit/tests/webhook_canary.rs` sends a unique body through the
-loopback Webhook listener, verifies memory-ring delivery, restarts the daemon,
-and scans the isolated home and captured logs for the canary.
+`crates/emo-testkit/tests/webhook_canary.rs` sends a unique body through HTTP
+over the private Webhook Unix socket, verifies memory-ring delivery, restarts the
+daemon, and scans the isolated home and captured logs for the canary.

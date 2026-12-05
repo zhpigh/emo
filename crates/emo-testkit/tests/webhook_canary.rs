@@ -1,4 +1,5 @@
 use std::io::Write;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -13,7 +14,7 @@ use emo_webhook::{
 };
 use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
+use tokio::net::UnixStream;
 
 const GATEWAY_TOKEN: &str = "webhook-canary-gateway-token";
 const SIGNING_SECRET: &[u8] = b"webhook-canary-signing-secret";
@@ -78,6 +79,8 @@ fn ready_profile() -> ConnectionProfile {
     profile.ingress.configured = true;
     profile.capabilities.verified = true;
     profile.capabilities.inbound_event = true;
+    profile.signing_secret_env = Some("EMO_WEBHOOK_CANARY_SIGNING_SECRET".into());
+    unsafe { std::env::set_var("EMO_WEBHOOK_CANARY_SIGNING_SECRET", "synthetic") };
     profile.validate_and_normalize().unwrap();
     profile
 }
@@ -96,6 +99,8 @@ fn webhook_config() -> WebhookConfig {
             dedup_capacity: 32,
             dedup_ttl: Duration::from_secs(60),
             max_concurrent_connections: 4,
+            verify_timeout: Duration::from_secs(1),
+            accept_timeout: Duration::from_secs(1),
         }),
     }
 }
@@ -107,8 +112,8 @@ fn signature(body: &[u8]) -> String {
     hex::encode(mac.finalize().into_bytes())
 }
 
-async fn post_canary(address: std::net::SocketAddr, body: &[u8]) -> u16 {
-    let mut stream = TcpStream::connect(address).await.unwrap();
+async fn post_canary(path: &Path, body: &[u8]) -> u16 {
+    let mut stream = UnixStream::connect(path).await.unwrap();
     let request = format!(
         "POST /v1/webhooks/douyin/canary-conn HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\nX-Emo-Gateway-Token: {GATEWAY_TOKEN}\r\nX-Test-Signature: {}\r\nConnection: close\r\n\r\n",
         body.len(),
@@ -153,9 +158,12 @@ async fn webhook_listener_waits_for_the_exclusive_daemon_lock() {
     )
     .await
     .unwrap();
-    let address = handle.webhook_addr.expect("webhook listener address");
-    assert_eq!(address.ip().to_string(), "127.0.0.1");
-    assert_ne!(address.port(), 0);
+    let socket = handle
+        .webhook_socket
+        .clone()
+        .expect("webhook listener socket");
+    assert_eq!(socket, paths.webhook_socket());
+    assert!(socket.exists());
 
     let error = match start(
         paths,
@@ -178,11 +186,13 @@ async fn webhook_listener_waits_for_the_exclusive_daemon_lock() {
 }
 
 #[tokio::test]
-async fn webhook_port_is_published_privately_and_removed_on_shutdown() {
+async fn webhook_socket_replaces_stale_crash_state_and_is_removed_on_shutdown() {
     let temp = tempfile::tempdir().unwrap();
     let paths = EmoPaths::from_home(temp.path().join("emo"));
     paths.prepare().unwrap();
-    std::fs::write(paths.webhook_port(), b"stale-port").unwrap();
+    let stale = tokio::net::UnixListener::bind(paths.webhook_socket()).unwrap();
+    drop(stale);
+    assert!(paths.webhook_socket().exists());
 
     let handle = start(
         paths.clone(),
@@ -194,23 +204,67 @@ async fn webhook_port_is_published_privately_and_removed_on_shutdown() {
     )
     .await
     .unwrap();
-    let address = handle.webhook_addr.expect("webhook listener address");
-    let published = std::fs::read_to_string(&handle.webhook_port_path).unwrap();
-    assert_eq!(published.parse::<u16>().unwrap(), address.port());
-    assert_ne!(address.port(), 0);
+    let socket = handle
+        .webhook_socket
+        .clone()
+        .expect("webhook listener socket");
+    assert_eq!(socket, paths.webhook_socket());
+    assert!(!paths.run_dir().join("webhook-port").exists());
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(&handle.webhook_port_path)
+        let mode = std::fs::metadata(&socket).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        let run_mode = std::fs::metadata(paths.run_dir())
             .unwrap()
             .permissions()
             .mode()
             & 0o777;
-        assert_eq!(mode, 0o600);
+        assert_eq!(run_mode, 0o700);
     }
 
     handle.shutdown().await.unwrap();
-    assert!(!paths.webhook_port().exists());
+    assert!(!paths.webhook_socket().exists());
+}
+
+#[tokio::test]
+async fn daemon_policy_rejection_is_not_acked_or_retained() {
+    let temp = tempfile::tempdir().unwrap();
+    let paths = EmoPaths::from_home(temp.path().join("emo"));
+    let handle = start(
+        paths.clone(),
+        ServerConfig {
+            policy: emo_core::Policy {
+                max_message_bytes: 1,
+                ..emo_core::Policy::default()
+            },
+            webhook: webhook_config(),
+            ..ServerConfig::default()
+        },
+        Vec::new(),
+    )
+    .await
+    .unwrap();
+    let socket = handle
+        .webhook_socket
+        .as_ref()
+        .expect("webhook listener socket");
+    assert_eq!(post_canary(socket, b"policy-rejected-body").await, 403);
+
+    let client = IpcClient::new(&paths);
+    let ResponseBody::Messages { messages } = client
+        .request(Command::ReadMessages {
+            conversation_id: None,
+            after: None,
+            limit: Some(10),
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("expected messages");
+    };
+    assert!(messages.is_empty());
+    handle.shutdown().await.unwrap();
 }
 
 #[tokio::test]
@@ -245,8 +299,11 @@ async fn webhook_canary_stays_in_memory_through_daemon_and_restart() {
     )
     .await
     .unwrap();
-    let address = handle.webhook_addr.expect("webhook listener address");
-    assert_eq!(post_canary(address, &body).await, 200);
+    let socket = handle
+        .webhook_socket
+        .as_ref()
+        .expect("webhook listener socket");
+    assert_eq!(post_canary(socket, &body).await, 200);
 
     let client = IpcClient::new(&paths);
     let mut traversed = false;

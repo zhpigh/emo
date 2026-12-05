@@ -1,4 +1,4 @@
-//! Unified loopback Webhook ingress and internal connection capability model.
+//! Unified private Unix-socket Webhook ingress and connection capability model.
 //!
 //! This crate contains no platform sending adapter and no disk spool. Platform
 //! adapters verify untouched request bytes and produce memory-only events.
@@ -17,7 +17,9 @@ pub use model::{
     VerifiedRequest, WebhookAdapter, WebhookCapability, WebhookEnvelope, WebhookEvent,
     WebhookReject, is_known_product_channel, opaque_ref,
 };
-pub use queue::{BoundedDedup, DedupConfig, EventQueue, QueuePushError};
+pub use queue::{
+    BoundedDedup, DedupConfig, EventAcceptance, EventQueue, PendingWebhookEvent, QueuePushError,
+};
 pub use registry::{ENV_CONNECTIONS_JSON, WebhookRegistry};
 pub use server::WebhookServer;
 pub use signature::{verify_hmac_sha256_hex, verify_hmac_sha256_raw, verify_timestamp};

@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::io;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -10,7 +11,9 @@ use emo_core::{
     SecretBytes, SentRef, now_unix_ms,
 };
 use emo_store::{FactStore, TaskStatus};
-use emo_webhook::{WebhookConfig, WebhookRegistry, WebhookServer};
+use emo_webhook::{
+    EventAcceptance, PendingWebhookEvent, WebhookConfig, WebhookRegistry, WebhookServer,
+};
 use fs2::FileExt;
 use subtle::ConstantTimeEq;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -41,6 +44,7 @@ struct Shared {
     subscribers: Mutex<Vec<Subscriber>>,
     channels: RwLock<HashMap<String, Arc<dyn Channel>>>,
     webhooks: WebhookRegistry,
+    webhook_listener_ready: AtomicBool,
     policy: Policy,
     budget: Mutex<BudgetTracker>,
     store: Mutex<FactStore>,
@@ -92,15 +96,15 @@ impl Drop for RuntimeFiles {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(self.paths.socket());
         let _ = std::fs::remove_file(self.paths.token());
-        let _ = std::fs::remove_file(self.paths.webhook_port());
+        let _ = std::fs::remove_file(self.paths.webhook_socket());
     }
 }
 
 pub struct DaemonHandle {
     pub socket_path: std::path::PathBuf,
     pub token_path: std::path::PathBuf,
-    pub webhook_port_path: std::path::PathBuf,
-    pub webhook_addr: Option<std::net::SocketAddr>,
+    pub webhook_socket_path: std::path::PathBuf,
+    pub webhook_socket: Option<std::path::PathBuf>,
     shutdown_tx: watch::Sender<bool>,
     join: Option<JoinHandle<io::Result<()>>>,
     files: Option<RuntimeFiles>,
@@ -174,8 +178,8 @@ pub async fn start(
     if paths.token().exists() {
         std::fs::remove_file(paths.token())?;
     }
-    if paths.webhook_port().exists() {
-        std::fs::remove_file(paths.webhook_port())?;
+    if paths.webhook_socket().exists() {
+        std::fs::remove_file(paths.webhook_socket())?;
     }
 
     let store = FactStore::open(paths.database())
@@ -213,6 +217,7 @@ pub async fn start(
         subscribers: Mutex::new(Vec::new()),
         channels: RwLock::new(channel_map),
         webhooks: webhook_registry.clone(),
+        webhook_listener_ready: AtomicBool::new(false),
         policy,
         budget: Mutex::new(BudgetTracker::default()),
         store: Mutex::new(store),
@@ -221,40 +226,34 @@ pub async fn start(
     });
 
     // Webhook ingress is deliberately started only after the exclusive home
-    // lock is held and all channel connectors have connected successfully.
+    // lock is held and all channel connectors have connected successfully. A
+    // private Unix socket prevents a recycled TCP port from receiving gateway
+    // credentials or message bodies after a crash.
     let mut webhook = match webhook_listener {
-        Some(listener) => match WebhookServer::start(listener, webhook_registry).await {
-            Ok(server) => {
-                let address = server.local_addr();
-                if let Err(error) =
-                    write_private_file(&paths.webhook_port(), address.port().to_string().as_bytes())
-                {
-                    let _ = server.shutdown().await;
+        Some(listener) => {
+            match WebhookServer::start(listener, webhook_registry, paths.webhook_socket()).await {
+                Ok(server) => {
+                    shared.webhook_listener_ready.store(true, Ordering::Release);
+                    tracing::info!(path = %server.local_path().display(), "local webhook ingress ready");
+                    Some(server)
+                }
+                Err(error) => {
                     let channels: Vec<_> =
                         shared.channels.read().unwrap().values().cloned().collect();
                     for channel in channels {
                         channel.shutdown().await;
                     }
                     return Err(EmoError::Channel(format!(
-                        "could not publish loopback webhook address: {error}"
+                        "could not start local webhook ingress: {error}"
                     )));
                 }
-                tracing::info!(address = %address, "loopback webhook ingress ready");
-                Some(server)
             }
-            Err(error) => {
-                let channels: Vec<_> = shared.channels.read().unwrap().values().cloned().collect();
-                for channel in channels {
-                    channel.shutdown().await;
-                }
-                return Err(EmoError::Channel(format!(
-                    "could not start loopback webhook ingress: {error}"
-                )));
-            }
-        },
+        }
         None => None,
     };
-    let webhook_addr = webhook.as_ref().map(WebhookServer::local_addr);
+    let webhook_socket = webhook
+        .as_ref()
+        .map(|server| server.local_path().to_path_buf());
     let mut webhook_pump = webhook.as_mut().map(|server| {
         let inbound = server.take_inbound();
         tokio::spawn(spawn_webhook_pump(
@@ -294,6 +293,16 @@ pub async fn start(
                         serve_connection(stream, shared, shutdown).await;
                     });
                 }
+                _ = async {
+                    match webhook.as_mut() {
+                        Some(server) => server.wait_closed().await,
+                        None => std::future::pending::<()>().await,
+                    }
+                }, if webhook.is_some() => {
+                    accept_shared.webhook_listener_ready.store(false, Ordering::Release);
+                    tracing::error!("webhook listener closed; stopping daemon");
+                    break;
+                }
             }
         }
         let channels: Vec<_> = accept_shared
@@ -303,6 +312,9 @@ pub async fn start(
             .values()
             .cloned()
             .collect();
+        accept_shared
+            .webhook_listener_ready
+            .store(false, Ordering::Release);
         if let Some(server) = webhook.take() {
             let _ = server.shutdown().await;
         }
@@ -321,8 +333,8 @@ pub async fn start(
     Ok(DaemonHandle {
         socket_path: paths.socket(),
         token_path: paths.token(),
-        webhook_port_path: paths.webhook_port(),
-        webhook_addr,
+        webhook_socket_path: paths.webhook_socket(),
+        webhook_socket,
         shutdown_tx,
         join: Some(join),
         files: Some(files),
@@ -356,7 +368,7 @@ fn write_private_file(path: &std::path::Path, bytes: &[u8]) -> io::Result<()> {
 }
 
 async fn spawn_webhook_pump(
-    mut inbound: mpsc::Receiver<emo_webhook::WebhookEvent>,
+    mut inbound: mpsc::Receiver<PendingWebhookEvent>,
     shared: Arc<Shared>,
     mut shutdown: watch::Receiver<bool>,
 ) {
@@ -367,20 +379,31 @@ async fn spawn_webhook_pump(
                     break;
                 }
             }
-            event = inbound.recv() => {
-                let Some(event) = event else { break };
+            pending = inbound.recv() => {
+                let Some(pending) = pending else { break };
+                let PendingWebhookEvent { event, completion } = pending;
                 let connection_id = event.envelope.connection_id.clone();
                 let event_id = event.envelope.event_id.clone();
                 let message = event.into_inbound();
-                if let Err(error) = accept_inbound(&shared, &message).await {
+                let deterministic_rejection =
+                    message.validate().is_err() || shared.policy.check_size(message.envelope.size).is_err();
+                let acceptance = if deterministic_rejection {
+                    EventAcceptance::Rejected
+                } else if accept_inbound(&shared, &message).await.is_ok() {
+                    EventAcceptance::Accepted
+                } else {
+                    EventAcceptance::Failed
+                };
+                if acceptance != EventAcceptance::Accepted {
                     tracing::warn!(
                         connection_id = %connection_id,
                         event_id = %event_id,
                         size = message.envelope.size,
-                        error = %error,
+                        acceptance = ?acceptance,
                         "rejected webhook event"
                     );
                 }
+                let _ = completion.send(acceptance);
             }
         }
     }
@@ -561,11 +584,16 @@ async fn dispatch(shared: &Shared, request: Request) -> DispatchOutcome {
         Command::ListConnections => Response::new(
             request.id,
             ResponseBody::Connections {
-                connections: shared.webhooks.diagnostics(),
+                connections: shared.webhooks.diagnostics_with_runtime(
+                    shared.webhook_listener_ready.load(Ordering::Acquire),
+                ),
             },
         ),
         Command::ConnectionStatus { connection_id } => {
-            match shared.webhooks.diagnostic(&connection_id) {
+            match shared.webhooks.diagnostic_with_runtime(
+                &connection_id,
+                shared.webhook_listener_ready.load(Ordering::Acquire),
+            ) {
                 Some(connection) => {
                     Response::new(request.id, ResponseBody::Connection { connection })
                 }

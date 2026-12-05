@@ -9,18 +9,21 @@ pub const ENV_QUEUE_CAPACITY: &str = "EMO_WEBHOOK_QUEUE_CAPACITY";
 pub const ENV_MAX_BODY_BYTES: &str = "EMO_WEBHOOK_MAX_BODY_BYTES";
 pub const ENV_DEDUP_CAPACITY: &str = "EMO_WEBHOOK_DEDUP_CAPACITY";
 pub const ENV_DEDUP_TTL_SECONDS: &str = "EMO_WEBHOOK_DEDUP_TTL_SECONDS";
+pub const ENV_VERIFY_TIMEOUT_SECONDS: &str = "EMO_WEBHOOK_VERIFY_TIMEOUT_SECONDS";
+pub const ENV_ACCEPT_TIMEOUT_SECONDS: &str = "EMO_WEBHOOK_ACCEPT_TIMEOUT_SECONDS";
 
 #[derive(Debug, Clone)]
 pub struct WebhookListenerConfig {
-    /// Neither host nor port is configurable. The server always asks the OS for
-    /// an ephemeral port on `127.0.0.1`, never `0.0.0.0` or a predictable port.
-    /// The daemon publishes the selected port through its private run directory.
+    /// The transport is a Unix domain socket inside the daemon's private run
+    /// directory. There is no TCP host or port option.
     pub gateway_token: SecretBytes,
     pub queue_capacity: usize,
     pub max_body_bytes: usize,
     pub dedup_capacity: usize,
     pub dedup_ttl: Duration,
     pub max_concurrent_connections: usize,
+    pub verify_timeout: Duration,
+    pub accept_timeout: Duration,
 }
 
 impl Default for WebhookListenerConfig {
@@ -32,6 +35,8 @@ impl Default for WebhookListenerConfig {
             dedup_capacity: 4_096,
             dedup_ttl: Duration::from_secs(10 * 60),
             max_concurrent_connections: 64,
+            verify_timeout: Duration::from_secs(5),
+            accept_timeout: Duration::from_secs(5),
         }
     }
 }
@@ -80,6 +85,18 @@ impl WebhookConfig {
             24 * 60 * 60,
         )?;
         listener.dedup_ttl = Duration::from_secs(ttl);
+        listener.verify_timeout = Duration::from_secs(env_number(
+            ENV_VERIFY_TIMEOUT_SECONDS,
+            listener.verify_timeout.as_secs(),
+            1,
+            60,
+        )?);
+        listener.accept_timeout = Duration::from_secs(env_number(
+            ENV_ACCEPT_TIMEOUT_SECONDS,
+            listener.accept_timeout.as_secs(),
+            1,
+            60,
+        )?);
         Ok(Self {
             registry,
             listener: Some(listener),

@@ -86,21 +86,33 @@ impl WebhookRegistry {
     }
 
     pub fn diagnostics(&self) -> Vec<ConnectionDiagnostic> {
+        self.diagnostics_with_runtime(true)
+    }
+
+    pub fn diagnostics_with_runtime(&self, runtime_available: bool) -> Vec<ConnectionDiagnostic> {
         self.profiles
             .values()
             .map(|profile| {
-                self.diagnostic(&profile.connection_id)
+                self.diagnostic_with_runtime(&profile.connection_id, runtime_available)
                     .expect("profile exists")
             })
             .collect()
     }
 
     pub fn diagnostic(&self, connection_id: &str) -> Option<ConnectionDiagnostic> {
+        self.diagnostic_with_runtime(connection_id, true)
+    }
+
+    pub fn diagnostic_with_runtime(
+        &self,
+        connection_id: &str,
+        runtime_available: bool,
+    ) -> Option<ConnectionDiagnostic> {
         let profile = self.profiles.get(connection_id)?;
         Some(ConnectionDiagnostic::new(
             profile.clone(),
-            self.adapters.contains_key(connection_id),
-            Some("loopback_webhook"),
+            runtime_available && self.adapters.contains_key(connection_id),
+            Some("unix_webhook"),
         ))
     }
 
@@ -138,6 +150,33 @@ mod tests {
             ])
             .is_err()
         );
+    }
+
+    #[test]
+    fn listener_unavailability_degrades_ready_diagnostics() {
+        const SECRET_ENV: &str = "EMO_WEBHOOK_REGISTRY_TEST_SIGNING_SECRET";
+        unsafe { std::env::set_var(SECRET_ENV, "synthetic") };
+        let mut profile = ConnectionProfile::new("a", "douyin", "enterprise", "mini_app");
+        profile.enabled = true;
+        profile.ingress.configured = true;
+        profile.capabilities.verified = true;
+        profile.capabilities.inbound_event = true;
+        profile.signing_secret_env = Some(SECRET_ENV.into());
+        let mut registry = WebhookRegistry::from_profiles(vec![profile]).unwrap();
+        registry.register_adapter("a", Arc::new(NoAdapter)).unwrap();
+
+        let ready = registry.diagnostic("a").unwrap();
+        assert_eq!(ready.status, crate::model::ConnectionStatus::Ready);
+        assert!(ready.adapter_available);
+
+        let unavailable = registry.diagnostic_with_runtime("a", false).unwrap();
+        assert_eq!(unavailable.status, crate::model::ConnectionStatus::Degraded);
+        assert_eq!(
+            unavailable.reason,
+            crate::model::ConnectionReasonCode::AdapterUnavailable
+        );
+        assert!(!unavailable.adapter_available);
+        assert!(unavailable.effective_capabilities.is_empty());
     }
 
     struct NoAdapter;

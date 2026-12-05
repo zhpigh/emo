@@ -37,29 +37,32 @@ values. Tests use synthetic fixtures.
 
 ## User-owned Webhook ingress
 
-The optional Webhook foundation is loopback-only. After taking the exclusive
-home lock, `emo-daemon` binds an OS-selected ephemeral port on `127.0.0.1` and
-publishes it through the private `0700` run directory as a `0600`
-`run/webhook-port` file. There is no configurable host or fixed port, no
-`0.0.0.0` option, no public relay, and no hosted callback service. A user-owned
-gateway reads the current port file, restricts the platform source, handles
-public TLS if needed, and injects `X-Emo-Gateway-Token`. It must fail closed when
-the file is absent or the connection is refused instead of using a stale or
-well-known port. Forwarding headers from a platform are never accepted as
-authentication.
+The owner-approved Webhook exception is local-only and does not change the
+outbound-only rule for direct channels. After taking the exclusive home lock,
+`emo-daemon` binds a `0600` Unix-domain socket at `run/webhook.sock` inside the
+private `0700` run directory. This is stricter than loopback TCP: there is no
+TCP host or port option, no `0.0.0.0` path, no public listener, no public relay,
+and no cloud relay. A user-owned gateway restricts the platform source, handles
+any public TLS itself, and injects `X-Emo-Gateway-Token` over the local hop. It
+must fail closed when the socket is absent or the connection is refused.
+Forwarding headers from a platform are never accepted as authentication.
 
-The gateway must preserve the original body and signature headers, and must not
-log bodies, tokens, cookies, signature secrets, or full query strings. It must
-return platform success only after emo verifies the request and accepts it into
-the bounded memory queue. Unknown connections and token/signature failures return
-`401`; payload errors return `400`; a full queue returns retryable `429`; and an
-unavailable daemon, listener, profile, or adapter returns retryable `503`. A
-gateway must never convert timeout, refusal, `429`, or `503` into false success.
+The gateway must preserve the original body, complete request target including
+its query, and signature headers, and must not log bodies, tokens, cookies,
+signature secrets, or full query strings. It may return platform success only
+after emo verifies the request and the daemon accepts the event. Unknown
+connections and token/signature failures return `401`; malformed input returns
+`400`; missing effective capabilities or daemon policy rejection return `403`;
+a full queue returns retryable `429`; and an unavailable daemon, listener,
+profile, adapter, verifier, or acceptance path returns retryable `503`. A
+gateway must never convert timeout, refusal, `403`, `429`, or `503` into false
+success.
 
 Raw bodies exist only in memory. The normalized envelope contains opaque
 references and metadata, and event bodies are neither serialized nor logged.
-There is no disk spool. Unverified platform capabilities default off and are
-reported as `degraded` until an adapter and permissions are present. The full
+There is no disk spool. Unverified platform capabilities default off. An ingress
+profile is not `ready` unless its named signing-secret environment variable is
+present and non-empty; the value is never returned in diagnostics. The full
 contract is in [emo-webhook](subsystems/emo-webhook.md#gateway-contract).
 
 ## Optimistic send policy and send-file root
