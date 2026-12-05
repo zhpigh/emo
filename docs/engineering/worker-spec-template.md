@@ -52,4 +52,6 @@ by start and merge overlaps;
 
 Pass the local ledger as the fourth argument to the collector documented in
 [Development speed](development-speed.md). The report emits derived metrics,
-not the ledger itself. Unmatched PR numbers are ignored for that window.
+not the ledger itself. Unmatched PR numbers are ignored for that window. Matched
+rows must follow lifecycle order and stay within the request-to-merge bounds;
+invalid matched metadata fails collection rather than producing a duration.

@@ -9,9 +9,11 @@ measures, not individual performance scores. Use the
 
 Use UTC wall-clock seconds. Historical evidence comes from GitHub or explicitly
 linked operator timestamps, never inferred from task titles or message text. A
-missing endpoint or inverted duration is `null`, not zero. Report `n`, median
-(mean of the middle two for even `n`), and nearest-rank p90 for durations. Durations
-can overlap; do not sum them into a lead time.
+missing endpoint is `null`, not zero. Invalid lifecycle order, events after merge,
+or malformed rows for a cohort PR fail collection rather than emitting impossible
+durations. Report `n`, median (mean of the middle two for even `n`), and
+nearest-rank p90 for durations. Durations can overlap; do not sum them into a lead
+time.
 
 | Metric | Start → end and source |
 | --- | --- |
@@ -20,7 +22,7 @@ can overlap; do not sum them into a lead time.
 | Implementation time | `worker_started_at` → `first_handoff_at` when the worker publishes the first reviewable head; worker records the handoff timestamp and SHA in the work record. This is elapsed time, not effort. |
 | First-review latency | GitHub PR `created_at` → earliest formal, submitted, non-bot, non-author GitHub review `submitted_at` or independent decision recorded as `reviewed_at`/`fix_requested_at` on the card, within the PR's open-to-merge window. A comment or receipt alone is not a review. Pre-PR review can reduce wait, but is outside this measure. |
 | Fix latency | First `CHANGES_REQUESTED` review or independent `fix_requested_at` → `fix_ready_at` when a candidate addressing that first request is handed back for review, no later than merge. Both endpoints must be known; no request is not a zero-second fix. |
-| CI wait | For the earliest qualifying `ci.yml` Actions run (by `created_at`, then ID), `created_at` → `updated_at`, a completion-time proxy. Require `pull_request`, final PR head SHA, completed, attempt 1, and both endpoints in the open-to-merge window. Includes queue and run time; excludes reruns, push runs, stale heads and checks finishing after merge. It does not prove a green gate. |
+| CI wait | For the earliest qualifying `ci.yml` Actions run (by `created_at`, then ID), `created_at` → `updated_at`, a completion-time proxy. Require `pull_request`, final PR head SHA, completed, attempt 1, association with this PR through the run's `pull_requests` list or the PR check rollup's Actions run links, and both endpoints in the open-to-merge window. Includes queue and run time; excludes reruns, push runs, stale heads, runs for another PR and checks finishing after merge. It does not prove a green gate. |
 | Merge lead time | GitHub PR `created_at` → `merged_at`. |
 | Throughput | PRs with `merged_at` in `[from, until)` divided by the window length in 24-hour days, including quiet time. Count each PR once, regardless of base branch. |
 | Rework rate | PRs with at least one recorded change request / PRs classifiable for the window. A change request is sufficient positive evidence. A PR is a known negative only if an independent review exists and the owner attests `review_cycle_complete`; silent or partial review history is unknown. Report coverage alongside the rate. |
@@ -40,7 +42,17 @@ scripts/dev/collect-dev-speed.sh zhpigh/emo 2026-12-05T00:00:00Z 2026-12-05T19:0
 scripts/dev/test-dev-speed.sh
 ```
 
-The first command performs paginated GitHub GETs and local `git rev-parse HEAD`.
+The first command performs read-only GitHub API/GraphQL queries and local
+`git rev-parse HEAD`.
+It verifies that HEAD resolves in the requested repository before recording
+provenance. The merged cohort comes from GitHub's server-side merged-PR search;
+the collector checks page counts, uniqueness and completeness so a concurrent
+merge cannot silently duplicate or omit a row. A PR at GitHub's 250-commit
+pagination cap fails closed because truncation cannot be distinguished from a
+complete 250-commit PR. CI runs must link to the intended PR through Actions
+metadata or the PR check rollup, and event ledgers are matched to cohort PR
+numbers before validation so malformed unrelated rows do not block a window.
+
 It uses existing `gh` access; it does not log in, write files, or access channel credentials.
 GitHub REST returns full objects to `gh` in memory; field projection happens
 before shell processing. No titles, text, author identities, or credentials are

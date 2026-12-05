@@ -43,5 +43,8 @@ jobs:
       - name: Docs index and link tests
         run: just docs
 
+      - name: Development-speed collector tests
+        run: just dev-speed-test
+
       - name: Static isolation audit guard
         run: just audit-guard
