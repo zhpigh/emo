@@ -36,6 +36,10 @@ impl EmoPaths {
         self.run_dir().join("capability")
     }
 
+    pub fn webhook_socket(&self) -> PathBuf {
+        self.run_dir().join("webhook.sock")
+    }
+
     pub fn lock(&self) -> PathBuf {
         self.run_dir().join("daemon.lock")
     }
@@ -89,5 +93,6 @@ mod tests {
         assert!(paths.socket().starts_with(temp.path()));
         assert!(paths.database().starts_with(temp.path()));
         assert!(paths.token().starts_with(temp.path()));
+        assert!(paths.webhook_socket().starts_with(temp.path()));
     }
 }

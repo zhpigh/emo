@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::io;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -10,6 +11,9 @@ use emo_core::{
     SecretBytes, SentRef, now_unix_ms,
 };
 use emo_store::{FactStore, TaskStatus};
+use emo_webhook::{
+    EventAcceptance, PendingWebhookEvent, WebhookConfig, WebhookRegistry, WebhookServer,
+};
 use fs2::FileExt;
 use serde::Deserialize;
 use serde_json::value::RawValue;
@@ -29,6 +33,7 @@ use crate::ring::{BoundedRing, RingConfig, RingStats};
 pub struct ServerConfig {
     pub ring: RingConfig,
     pub policy: Policy,
+    pub webhook: WebhookConfig,
 }
 
 struct Subscriber {
@@ -41,9 +46,11 @@ struct Shared {
     ring: Mutex<BoundedRing>,
     subscribers: Mutex<Vec<Subscriber>>,
     channels: RwLock<HashMap<String, Arc<dyn Channel>>>,
+    webhooks: WebhookRegistry,
+    webhook_listener_ready: AtomicBool,
     policy: Policy,
     budget: Mutex<BudgetTracker>,
-    store: Mutex<FactStore>,
+    store: Arc<tokio::sync::Mutex<FactStore>>,
     started_unix_ms: i64,
     shutdown: Mutex<Option<watch::Sender<bool>>>,
 }
@@ -72,8 +79,17 @@ impl Shared {
         self.ring.lock().unwrap().stats()
     }
 
-    fn task_fact_count(&self) -> usize {
-        self.store.lock().unwrap().count().unwrap_or(0)
+    async fn with_store<T, F>(&self, operation: F) -> EmoResult<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(&FactStore) -> emo_store::StoreResult<T> + Send + 'static,
+    {
+        let store = Arc::clone(&self.store).lock_owned().await;
+        tokio::task::spawn_blocking(move || {
+            operation(&store).map_err(|_| EmoError::Channel("task fact storage failed".into()))
+        })
+        .await
+        .map_err(|_| EmoError::Channel("task fact storage task failed".into()))?
     }
 
     pub fn shutdown(&self) {
@@ -92,26 +108,37 @@ impl Drop for RuntimeFiles {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(self.paths.socket());
         let _ = std::fs::remove_file(self.paths.token());
+        let _ = std::fs::remove_file(self.paths.webhook_socket());
     }
 }
 
 pub struct DaemonHandle {
     pub socket_path: std::path::PathBuf,
     pub token_path: std::path::PathBuf,
+    pub webhook_socket_path: std::path::PathBuf,
+    pub webhook_socket: Option<std::path::PathBuf>,
     shutdown_tx: watch::Sender<bool>,
     join: Option<JoinHandle<io::Result<()>>>,
     files: Option<RuntimeFiles>,
 }
 
 impl DaemonHandle {
+    pub async fn wait_closed(&mut self) -> io::Result<()> {
+        let join = self.join.as_mut().expect("daemon task is present");
+        let result = join
+            .await
+            .map_err(io::Error::other)
+            .and_then(|result| result);
+        self.join.take();
+        self.files.take();
+        result
+    }
+
     pub async fn shutdown(mut self) -> io::Result<()> {
         let _ = self.shutdown_tx.send(true);
-        let mut join = self.join.take().expect("daemon task is present");
-        let result = tokio::time::timeout(Duration::from_secs(5), &mut join)
+        tokio::time::timeout(Duration::from_secs(5), self.wait_closed())
             .await
-            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "daemon shutdown timed out"))?;
-        self.files.take();
-        result?
+            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "daemon shutdown timed out"))?
     }
 }
 
@@ -135,6 +162,24 @@ pub async fn start(
     config: ServerConfig,
     channels: Vec<Arc<dyn Channel>>,
 ) -> EmoResult<DaemonHandle> {
+    start_with_accept_failure(paths, config, channels, false).await
+}
+
+async fn start_with_accept_failure(
+    paths: EmoPaths,
+    config: ServerConfig,
+    channels: Vec<Arc<dyn Channel>>,
+    inject_accept_failure: bool,
+) -> EmoResult<DaemonHandle> {
+    let ServerConfig {
+        ring,
+        policy,
+        webhook:
+            WebhookConfig {
+                registry: webhook_registry,
+                listener: webhook_listener,
+            },
+    } = config;
     paths.prepare()?;
     let lock_file = std::fs::OpenOptions::new()
         .read(true)
@@ -161,6 +206,9 @@ pub async fn start(
     }
     if paths.token().exists() {
         std::fs::remove_file(paths.token())?;
+    }
+    if paths.webhook_socket().exists() {
+        std::fs::remove_file(paths.webhook_socket())?;
     }
 
     let store = FactStore::open(paths.database())
@@ -193,15 +241,55 @@ pub async fn start(
         .map(|channel| (channel.id().to_owned(), channel))
         .collect();
     let shared = Arc::new(Shared {
-        token,
-        ring: Mutex::new(BoundedRing::new(config.ring)),
+        token: Zeroizing::clone(&token),
+        ring: Mutex::new(BoundedRing::new(ring)),
         subscribers: Mutex::new(Vec::new()),
         channels: RwLock::new(channel_map),
-        policy: config.policy,
+        webhooks: webhook_registry.clone(),
+        webhook_listener_ready: AtomicBool::new(false),
+        policy,
         budget: Mutex::new(BudgetTracker::default()),
-        store: Mutex::new(store),
+        store: Arc::new(tokio::sync::Mutex::new(store)),
         started_unix_ms,
         shutdown: Mutex::new(Some(shutdown_tx.clone())),
+    });
+
+    // Webhook ingress is deliberately started only after the exclusive home
+    // lock is held and all channel connectors have connected successfully. A
+    // private Unix socket prevents a recycled TCP port from receiving gateway
+    // credentials or message bodies after a crash.
+    let mut webhook = match webhook_listener {
+        Some(listener) => {
+            match WebhookServer::start(listener, webhook_registry, paths.webhook_socket()).await {
+                Ok(server) => {
+                    shared.webhook_listener_ready.store(true, Ordering::Release);
+                    tracing::info!(path = %server.local_path().display(), "local webhook ingress ready");
+                    Some(server)
+                }
+                Err(error) => {
+                    let channels: Vec<_> =
+                        shared.channels.read().unwrap().values().cloned().collect();
+                    for channel in channels {
+                        channel.shutdown().await;
+                    }
+                    return Err(EmoError::Channel(format!(
+                        "could not start local webhook ingress: {error}"
+                    )));
+                }
+            }
+        }
+        None => None,
+    };
+    let webhook_socket = webhook
+        .as_ref()
+        .map(|server| server.local_path().to_path_buf());
+    let mut webhook_pump = webhook.as_mut().map(|server| {
+        let inbound = server.take_inbound();
+        tokio::spawn(spawn_webhook_pump(
+            inbound,
+            Arc::clone(&shared),
+            shutdown_rx.clone(),
+        ))
     });
 
     let mut pump_join = JoinSet::new();
@@ -219,6 +307,7 @@ pub async fn start(
     let join = tokio::spawn(async move {
         let mut connections = tokio::task::JoinSet::new();
         let mut pump_join = pump_join;
+        let mut accept_failure = None;
         loop {
             tokio::select! {
                 changed = accept_shutdown.changed() => {
@@ -226,16 +315,43 @@ pub async fn start(
                         break;
                     }
                 }
-                accepted = listener.accept() => {
-                    let (stream, _) = accepted?;
-                    let shared = Arc::clone(&accept_shared);
-                    let shutdown = accept_shutdown.clone();
-                    connections.spawn(async move {
-                        serve_connection(stream, shared, shutdown).await;
-                    });
+                accepted = async {
+                    if inject_accept_failure {
+                        Err(io::Error::other("injected IPC accept failure"))
+                    } else {
+                        listener.accept().await
+                    }
+                } => {
+                    match accepted {
+                        Ok((stream, _)) => {
+                            let shared = Arc::clone(&accept_shared);
+                            let shutdown = accept_shutdown.clone();
+                            connections.spawn(async move {
+                                serve_connection(stream, shared, shutdown).await;
+                            });
+                        }
+                        Err(error) => {
+                            accept_failure = Some(error);
+                            break;
+                        }
+                    }
+                }
+                _ = async {
+                    match webhook.as_mut() {
+                        Some(server) => server.wait_closed().await,
+                        None => std::future::pending::<()>().await,
+                    }
+                }, if webhook.is_some() => {
+                    accept_shared.webhook_listener_ready.store(false, Ordering::Release);
+                    tracing::error!("webhook listener closed; stopping daemon");
+                    break;
                 }
             }
         }
+        // Stop taking new events on every exit path, including listener errors.
+        // Do not abort pumps: a started SQLite write runs to completion even if
+        // its async waiter is aborted, and can otherwise outlive shutdown.
+        accept_shared.shutdown();
         let channels: Vec<_> = accept_shared
             .channels
             .read()
@@ -243,17 +359,34 @@ pub async fn start(
             .values()
             .cloned()
             .collect();
+        accept_shared
+            .webhook_listener_ready
+            .store(false, Ordering::Release);
+        if let Some(server) = webhook.take() {
+            let _ = server.shutdown().await;
+        }
+        if let Some(pump) = webhook_pump.take() {
+            let _ = pump.await;
+        }
+        while pump_join.join_next().await.is_some() {}
         for channel in channels {
             channel.shutdown().await;
         }
-        pump_join.shutdown().await;
         connections.shutdown().await;
+        // An aborted IPC task may already have handed its guard to a blocking
+        // store operation. Wait for that operation before releasing the home.
+        drop(accept_shared.store.lock().await);
+        if let Some(error) = accept_failure {
+            return Err(error);
+        }
         Ok(())
     });
 
     Ok(DaemonHandle {
         socket_path: paths.socket(),
         token_path: paths.token(),
+        webhook_socket_path: paths.webhook_socket(),
+        webhook_socket,
         shutdown_tx,
         join: Some(join),
         files: Some(files),
@@ -268,6 +401,10 @@ fn generate_token() -> Zeroizing<String> {
 }
 
 fn write_token(path: &std::path::Path, token: &str) -> io::Result<()> {
+    write_private_file(path, token.as_bytes())
+}
+
+fn write_private_file(path: &std::path::Path, bytes: &[u8]) -> io::Result<()> {
     use std::io::Write;
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
@@ -277,9 +414,53 @@ fn write_token(path: &std::path::Path, token: &str) -> io::Result<()> {
         options.mode(0o600);
     }
     let mut file = options.open(path)?;
-    file.write_all(token.as_bytes())?;
+    file.write_all(bytes)?;
     file.sync_all()?;
     set_file_private_permissions(path)
+}
+
+async fn spawn_webhook_pump(
+    mut inbound: mpsc::Receiver<PendingWebhookEvent>,
+    shared: Arc<Shared>,
+    mut shutdown: watch::Receiver<bool>,
+) {
+    loop {
+        tokio::select! {
+            biased;
+            changed = shutdown.changed() => {
+                if changed.is_ok() && *shutdown.borrow() {
+                    break;
+                }
+            }
+            pending = inbound.recv() => {
+                let Some(pending) = pending else { break };
+                let (event, acceptance) = pending.into_parts();
+                if !acceptance.try_start() {
+                    acceptance.finish(EventAcceptance::Failed);
+                    continue;
+                }
+                let connection_id = event.envelope.connection_id.clone();
+                let event_id = event.envelope.event_id.clone();
+                let message = event.into_inbound();
+                let result = accept_inbound(&shared, &message).await;
+                let outcome = match result {
+                    Ok(()) => EventAcceptance::Accepted,
+                    Err(InboundAcceptError::Rejected) => EventAcceptance::Rejected,
+                    Err(InboundAcceptError::Failed) => EventAcceptance::Failed,
+                };
+                if outcome != EventAcceptance::Accepted {
+                    tracing::warn!(
+                        connection_id = %connection_id,
+                        event_id = %event_id,
+                        size = message.envelope.size,
+                        acceptance = ?outcome,
+                        "rejected webhook event"
+                    );
+                }
+                acceptance.finish(outcome);
+            }
+        }
+    }
 }
 
 async fn spawn_channel_pump(
@@ -290,6 +471,7 @@ async fn spawn_channel_pump(
 ) {
     loop {
         tokio::select! {
+            biased;
             changed = shutdown.changed() => {
                 if changed.is_ok() && *shutdown.borrow() {
                     break;
@@ -311,16 +493,51 @@ async fn spawn_channel_pump(
     }
 }
 
-async fn accept_inbound(shared: &Shared, message: &InboundMessage) -> EmoResult<()> {
+enum InboundAcceptError {
+    Rejected,
+    Failed,
+}
+
+impl From<EmoError> for InboundAcceptError {
+    fn from(error: EmoError) -> Self {
+        match error {
+            EmoError::InvalidInput(_)
+            | EmoError::MessageTooLarge { .. }
+            | EmoError::NotPermitted
+            | EmoError::BudgetExceeded { .. } => Self::Rejected,
+            _ => Self::Failed,
+        }
+    }
+}
+
+impl std::fmt::Display for InboundAcceptError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Rejected => "inbound message rejected",
+            Self::Failed => "inbound message acceptance failed",
+        })
+    }
+}
+
+async fn accept_inbound(
+    shared: &Shared,
+    message: &InboundMessage,
+) -> Result<(), InboundAcceptError> {
     message.validate()?;
     shared.policy.check_size(message.envelope.size)?;
-    let stored_id = {
-        let store = shared.store.lock().unwrap();
-        store
-            .record_inbound(&message.envelope)
-            .map_err(|_| EmoError::Channel("task fact storage failed".into()))?
-    };
+    if !shared.ring.lock().unwrap().can_retain(message.body.len()) {
+        return Err(InboundAcceptError::Rejected);
+    }
+    // SQLite contention must not stall the Tokio worker or make the HTTP
+    // acceptance deadline cooperative rather than a hard boundary.
+    let envelope = message.envelope.clone();
+    let stored_id = shared
+        .with_store(move |store| store.record_inbound(&envelope))
+        .await?;
     let retained = shared.ring.lock().unwrap().push(message.clone());
+    if !retained {
+        return Err(InboundAcceptError::Rejected);
+    }
     shared.publish(message);
     tracing::info!(
         message_id = %message.envelope.message_id,
@@ -487,7 +704,7 @@ async fn dispatch(shared: &Shared, request: Request) -> DispatchOutcome {
             ResponseBody::Status {
                 started_unix_ms: shared.started_unix_ms,
                 ring: shared.ring_stats(),
-                task_facts: shared.task_fact_count(),
+                task_facts: shared.with_store(FactStore::count).await.unwrap_or(0),
             },
         ),
         Command::Stop => {
@@ -514,6 +731,29 @@ async fn dispatch(shared: &Shared, request: Request) -> DispatchOutcome {
             {
                 Ok(infos) => Response::new(request.id, ResponseBody::Channels { channels: infos }),
                 Err(_) => Response::error(request.id, "desktop_internal", "info task failed"),
+            }
+        }
+        Command::ListConnections => Response::new(
+            request.id,
+            ResponseBody::Connections {
+                connections: shared.webhooks.diagnostics_with_runtime(
+                    shared.webhook_listener_ready.load(Ordering::Acquire),
+                ),
+            },
+        ),
+        Command::ConnectionStatus { connection_id } => {
+            match shared.webhooks.diagnostic_with_runtime(
+                &connection_id,
+                shared.webhook_listener_ready.load(Ordering::Acquire),
+            ) {
+                Some(connection) => {
+                    Response::new(request.id, ResponseBody::Connection { connection })
+                }
+                None => Response::error(
+                    request.id,
+                    "connection_not_found",
+                    "webhook connection is not configured",
+                ),
             }
         }
         Command::ListConversations => Response::new(
@@ -892,12 +1132,10 @@ async fn send_message(
     };
     match result {
         Ok(sent) => {
+            let fact = sent.clone();
             shared
-                .store
-                .lock()
-                .unwrap()
-                .record_outbound(&sent, TaskStatus::Sent)
-                .map_err(|_| EmoError::Channel("task fact storage failed".into()))?;
+                .with_store(move |store| store.record_outbound(&fact, TaskStatus::Sent))
+                .await?;
             tracing::info!(
                 channel = %sent.channel,
                 conversation_id = %sent.conversation_id,
@@ -916,11 +1154,76 @@ async fn send_message(
                 size: body.len(),
             };
             let _ = shared
-                .store
-                .lock()
-                .unwrap()
-                .record_outbound(&failed, TaskStatus::Failed);
+                .with_store(move |store| store.record_outbound(&failed, TaskStatus::Failed))
+                .await;
             Err(error)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn ipc_accept_failure_closes_daemon_and_releases_home_lock() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = EmoPaths::from_home(temp.path().join("emo"));
+        let mut handle =
+            start_with_accept_failure(paths.clone(), ServerConfig::default(), Vec::new(), true)
+                .await
+                .unwrap();
+        let error = tokio::time::timeout(Duration::from_secs(2), handle.wait_closed())
+            .await
+            .expect("daemon must notice the accept failure promptly")
+            .expect_err("accept failure must be returned");
+        assert_eq!(error.to_string(), "injected IPC accept failure");
+        assert!(!paths.socket().exists());
+        assert!(!paths.webhook_socket().exists());
+
+        // The lock must be released when the failed daemon handle is consumed.
+        let replacement = start(paths.clone(), ServerConfig::default(), Vec::new())
+            .await
+            .expect("a replacement daemon can acquire the home");
+        replacement.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn dropping_daemon_then_starting_replacement_preserves_new_webhook_socket() {
+        fn config() -> ServerConfig {
+            ServerConfig {
+                webhook: WebhookConfig {
+                    registry: WebhookRegistry::default(),
+                    listener: Some(emo_webhook::WebhookListenerConfig {
+                        gateway_token: SecretBytes::from_text("synthetic-gateway-token"),
+                        ..Default::default()
+                    }),
+                },
+                ..ServerConfig::default()
+            }
+        }
+
+        let temp = tempfile::tempdir().unwrap();
+        let paths = EmoPaths::from_home(temp.path().join("emo"));
+        let first = start(paths.clone(), config(), Vec::new()).await.unwrap();
+        let old_webhook_path = first.webhook_socket.as_ref().unwrap().clone();
+        drop(first);
+
+        let replacement = start(paths.clone(), config(), Vec::new())
+            .await
+            .expect("replacement must acquire the home immediately after drop");
+        let new_webhook_path = replacement.webhook_socket.as_ref().unwrap();
+        assert_eq!(old_webhook_path, *new_webhook_path);
+        assert!(new_webhook_path.exists());
+        let _stream = UnixStream::connect(new_webhook_path)
+            .await
+            .expect("replacement webhook socket must remain usable");
+
+        let client = crate::IpcClient::new(&paths);
+        let response = client.request(crate::Command::Status).await;
+        assert!(response.is_ok(), "replacement must still serve IPC");
+        replacement.shutdown().await.unwrap();
+        assert!(!paths.socket().exists());
+        assert!(!paths.webhook_socket().exists());
     }
 }

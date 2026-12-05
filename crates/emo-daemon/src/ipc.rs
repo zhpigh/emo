@@ -6,6 +6,7 @@ use emo_core::{
     ChannelInfo, ConversationInfo, DesktopConversation, DesktopConversationView, DesktopFailure,
     DesktopStatus, EmailPreparation, MessageView, PROTOCOL_VERSION, SentRef,
 };
+use emo_webhook::ConnectionDiagnostic;
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(tag = "command", rename_all = "snake_case")]
@@ -14,6 +15,10 @@ pub enum Command {
     Status,
     Stop,
     ListChannels,
+    ListConnections,
+    ConnectionStatus {
+        connection_id: String,
+    },
     ListConversations,
     ReadMessages {
         conversation_id: Option<String>,
@@ -59,6 +64,8 @@ impl std::fmt::Debug for Command {
             Self::Status => "status",
             Self::Stop => "stop",
             Self::ListChannels => "list_channels",
+            Self::ListConnections => "list_connections",
+            Self::ConnectionStatus { .. } => "connection_status",
             Self::ListConversations => "list_conversations",
             Self::ReadMessages { .. } => "read_messages",
             Self::PrepareEmail { .. } => "prepare_email",
@@ -105,6 +112,12 @@ pub enum ResponseBody {
     Stopping,
     Channels {
         channels: Vec<ChannelInfo>,
+    },
+    Connections {
+        connections: Vec<ConnectionDiagnostic>,
+    },
+    Connection {
+        connection: ConnectionDiagnostic,
     },
     Conversations {
         conversations: Vec<ConversationInfo>,

@@ -6,6 +6,7 @@ and the [no-persistence decision](../adr/0002-no-message-storage.md).
 | Crate | Responsibility |
 | --- | --- |
 | [emo-core](emo-core.md) | Domain types, envelope, errors, policy, redaction |
+| [emo-webhook](emo-webhook.md) | Private Unix-socket user-gateway ingress, verification framework, connection capability manifests |
 | [emo-daemon](emo-daemon.md) | Resident process, memory ring, IPC, routing |
 | [emo-channel-feishu](emo-channel-feishu.md) | Feishu long connection and REST transport |
 | [emo-channel-dingtalk](emo-channel-dingtalk.md) | DingTalk Stream callbacks and OpenAPI transport |
@@ -16,7 +17,7 @@ and the [no-persistence decision](../adr/0002-no-message-storage.md).
 | [emo-channel-email](emo-channel-email.md) | Unified email channel over rustls IMAP/SMTP transports |
 | [emo-channel-slack](emo-channel-slack.md) | Official Slack Socket Mode channel and Web API text sender |
 | [emo-channel-telegram](emo-channel-telegram.md) | Official Telegram Bot API outbound long polling and text sends |
-| [emo-cli](emo-cli.md) | `setup`, `send`, `recv`, `doctor`, offline email discovery fallback |
+| [emo-cli](emo-cli.md) | `setup`, `send`, `recv`, `connections`, `doctor`, offline email discovery fallback |
 | [emo-email-onboarding](emo-email-onboarding.md) | Offline email provider registry, discovery policies, read-only preflight contracts |
 | [emo-harness](emo-harness.md) | Official local stdio install contracts |
 | [emo-mcp](emo-mcp.md) | Stateless stdio MCP proxy |
@@ -30,6 +31,7 @@ Cross-cutting material:
 - [Domestic official channel designs: Douyin, Kuaishou, Xiaohongshu](../channels/README.md)
 - [Install and onboard local Harnesses](../install.md)
 - [Security and untrusted content](../security.md)
+- [User-owned Webhook gateway contract](emo-webhook.md#gateway-contract)
 - [Feishu owner checklist](emo-channel-feishu.md#owner-supplied-requirements)
 - [DingTalk owner checklist](emo-channel-dingtalk.md#owner-supplied-requirements)
 - [QQ owner checklist](emo-channel-qq.md#owner-supplied-requirements)

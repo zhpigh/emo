@@ -38,6 +38,8 @@ enum Command {
     Send(SendArgs),
     /// Read messages from the daemon's in-memory ring.
     Recv(RecvArgs),
+    /// Report webhook connection readiness and effective capabilities as JSON.
+    Connections(ConnectionArgs),
     /// Report desktop connector state without reading any message content.
     DesktopStatus {
         #[arg(long, default_value = "wechat")]
@@ -147,6 +149,12 @@ struct SendArgs {
     /// Email-only JSON request passed to the daemon's prepare/send path.
     #[arg(long = "email-json")]
     email_json: Option<String>,
+}
+
+#[derive(Debug, Args)]
+struct ConnectionArgs {
+    #[arg(long)]
+    connection: Option<String>,
 }
 
 #[derive(Debug, Args)]
@@ -372,6 +380,28 @@ async fn run() -> anyhow::Result<ExitCode> {
                 }
                 tokio::time::sleep(Duration::from_millis(200)).await;
             }
+        }
+        Command::Connections(args) => {
+            let client = ensure_running(&paths).await?;
+            let response = match args.connection {
+                Some(connection_id) => {
+                    client
+                        .request(DaemonCommand::ConnectionStatus { connection_id })
+                        .await?
+                }
+                None => client.request(DaemonCommand::ListConnections).await?,
+            };
+            let value = match response {
+                ResponseBody::Connections { connections } => serde_json::json!({
+                    "connections": connections
+                }),
+                ResponseBody::Connection { connection } => serde_json::json!({
+                    "connection": connection
+                }),
+                _ => anyhow::bail!("unexpected connection status response"),
+            };
+            println!("{}", serde_json::to_string_pretty(&value)?);
+            Ok(ExitCode::SUCCESS)
         }
         Command::DesktopStatus { connector } => {
             let client = ensure_running(&paths).await?;
