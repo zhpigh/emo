@@ -72,8 +72,7 @@ cargo build --release --workspace
 ```
 
 `emo setup` 会检查 `emo-mcp`、`emo-daemon` 与 `EMO_HOME`，启动唯一的常驻
-daemon，确认 task-fact store 已初始化并验证 MCP `initialize`，检测
-Claude Code 和 Codex，再以事务方式原子写入 MCP 配置与精简 skill；任何
+daemon，确认 task-fact store 已初始化并验证 MCP `initialize` / `tools/list`，按 `emo harness list` 检测本机适配器，再以事务方式写入 MCP 配置（仅 Claude Code 和 Codex 另装精简 skill）；任何
 daemon/MCP 失败都会非零退出且不写 Harness 配置。它支持 `CLAUDE_CONFIG_DIR`
 与 `CODEX_HOME`，保留 symlink，并为无法自动化的部分打印确切的手工步骤。它是
 幂等的；先用 `emo setup --dry-run` 预览（此时 `EMO_HOME` 标为未验证）。未知
