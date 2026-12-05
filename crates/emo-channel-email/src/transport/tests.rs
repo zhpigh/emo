@@ -14,11 +14,12 @@ use tokio_rustls::TlsAcceptor;
 use tokio_rustls::rustls::pki_types::PrivateKeyDer;
 
 use super::imap::{
-    parse_fetch_literal, parse_fetch_uid, parse_uid_search, parse_uidvalidity, quote,
+    parse_fetch_literal, parse_fetch_uid, parse_uid_search, parse_uidnext, parse_uidvalidity, quote,
 };
 use super::oauth::{EnvOAuthTokenProvider, OAuthTokenProvider, StaticOAuthTokenProvider};
 use super::smtp::{dot_stuff, has_bcc_header, parse_capabilities};
 use super::wire::{self, ImapResponse, ImapStatus, Part, SmtpResponse};
+use crate::transport::ImapSession;
 use crate::transport::{AuthCredentials, Endpoint, TlsImapConnector, TlsSmtpConnector};
 
 static TLS_TEST_LOCK: Mutex<()> = Mutex::const_new(());
@@ -107,23 +108,24 @@ async fn imap_server(
         let mut reader = BufReader::new(reader);
         write_line(&mut writer, b"* OK offline IMAP ready").await;
         expect!(&mut reader, b"A2 CAPABILITY");
-        write_line(&mut writer, b"* CAPABILITY IMAP4rev1 LOGIN IDLE").await;
+        write_line(&mut writer, b"* CAPABILITY IMAP4rev1 IDLE").await;
         write_line(&mut writer, b"A2 OK capability complete").await;
         expect!(
             &mut reader,
-            b"A3 LOGIN \"b3duZXJAZXhhbXBsZS50ZXN0\" YXBwLXNlY3JldA==",
+            b"A3 LOGIN \"owner@example.test\" \"app-secret\"",
         );
         write_line(&mut writer, b"A3 OK authenticated").await;
         for tag in ["A4", "A5"] {
             expect!(&mut reader, format!("{tag} SELECT \"INBOX\"").as_bytes());
             write_line(&mut writer, b"* 2 EXISTS").await;
+            write_line(&mut writer, b"* OK [UIDNEXT 8]").await;
             write_line(
                 &mut writer,
                 format!("{tag} OK [UIDVALIDITY 42] selected").as_bytes(),
             )
             .await;
         }
-        expect!(&mut reader, b"A6 UID SEARCH UID 1:*");
+        expect!(&mut reader, b"A6 UID SEARCH UID 1:7");
         write_line(&mut writer, b"* SEARCH 7").await;
         write_line(&mut writer, b"A6 OK search complete").await;
         expect!(&mut reader, b"A7 UID FETCH 7 (UID BODY.PEEK[])");
@@ -142,6 +144,7 @@ async fn imap_server(
         assert_eq!(select_command, b" SELECT \"INBOX\"");
         let select_tag = String::from_utf8(select_tag.to_vec()).unwrap();
         write_line(&mut writer, b"* 2 EXISTS").await;
+        write_line(&mut writer, b"* OK [UIDNEXT 8]").await;
         write_line(
             &mut writer,
             format!("{select_tag} OK [UIDVALIDITY 42] selected").as_bytes(),
@@ -175,21 +178,21 @@ async fn imap_server(
 #[tokio::test]
 async fn tls_imap_authenticates_selects_polls_and_cancels_idle() {
     let _guard = TLS_TEST_LOCK.lock().await;
-    let identity = identity("localhost");
+    let tls_identity = identity("localhost");
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let (started, mut server) = imap_server(
         listener,
         Identity {
-            roots: identity.roots.clone(),
-            acceptor: identity.acceptor,
+            roots: tls_identity.roots.clone(),
+            acceptor: tls_identity.acceptor,
         },
     )
     .await;
     let connector = TlsImapConnector::with_oauth_and_roots(
         "owner@example.test",
         Arc::new(StaticOAuthTokenProvider),
-        identity.roots,
+        tls_identity.roots,
     );
     let mut session = connector
         .connect_test(&endpoint("localhost", port))
@@ -205,6 +208,8 @@ async fn tls_imap_authenticates_selects_polls_and_cancels_idle() {
     let poll = session.poll_new("INBOX", 0).await.unwrap();
     assert_eq!(poll.uidvalidity, 42);
     assert!(poll.idle_supported);
+    assert_eq!(poll.search_cursor, 7);
+    assert!(!poll.backlog_remaining);
     assert_eq!(poll.envelopes.len(), 1);
     assert_eq!(poll.envelopes[0].uid, 7);
     assert_eq!(
@@ -231,6 +236,321 @@ async fn tls_imap_authenticates_selects_polls_and_cancels_idle() {
     // Cancellation consumed DONE and the tagged result, so LOGOUT stays aligned.
     session.logout().await.unwrap();
     tokio::time::timeout(Duration::from_secs(5), server)
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+async fn bounded_imap_server(
+    listener: TcpListener,
+    identity: Identity,
+    snapshot_upper: u32,
+    existing: Vec<u32>,
+    omitted_fetch: Option<u32>,
+    oversized_search: bool,
+    expected_searches: usize,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let (tcp, _) = listener.accept().await.unwrap();
+        let stream = identity.acceptor.accept(tcp).await.unwrap();
+        let (reader, mut writer) = tokio::io::split(stream);
+        let mut reader = BufReader::new(reader);
+        write_line(&mut writer, b"* OK offline IMAP ready").await;
+        expect!(&mut reader, b"A2 CAPABILITY");
+        write_line(&mut writer, b"* CAPABILITY IMAP4rev1").await;
+        write_line(&mut writer, b"A2 OK capability complete").await;
+        expect!(
+            &mut reader,
+            b"A3 LOGIN \"owner@example.test\" \"app-secret\"",
+        );
+        write_line(&mut writer, b"A3 OK authenticated").await;
+
+        let mut search_count = 0;
+        loop {
+            let command = line(&mut reader).await;
+            let command_text = String::from_utf8(command.clone()).unwrap();
+            let mut tokens = command_text.split_whitespace();
+            let tag = tokens.next().unwrap().to_owned();
+            let verb = tokens.next().unwrap_or_default();
+            match verb {
+                "SELECT" => {
+                    write_line(&mut writer, b"* 0 EXISTS").await;
+                    write_line(
+                        &mut writer,
+                        format!("* OK [UIDNEXT {}]", snapshot_upper.saturating_add(1)).as_bytes(),
+                    )
+                    .await;
+                    write_line(
+                        &mut writer,
+                        format!("{tag} OK [UIDVALIDITY 42] selected").as_bytes(),
+                    )
+                    .await;
+                }
+                "UID" if command_text.contains(" SEARCH UID ") => {
+                    assert_eq!(tokens.next(), Some("SEARCH"));
+                    assert_eq!(tokens.next(), Some("UID"));
+                    let range = tokens.next().unwrap();
+                    let (start, end) = range.split_once(':').unwrap();
+                    let start = start
+                        .parse::<u32>()
+                        .unwrap_or_else(|error| panic!("bad start token {start:?}: {error}"));
+                    let end = end
+                        .parse::<u32>()
+                        .unwrap_or_else(|error| panic!("bad end token {end:?}: {error}"));
+                    assert_eq!(start, search_count as u32 * 256 + 1);
+                    assert_eq!(end, start.saturating_add(255).min(snapshot_upper));
+                    search_count += 1;
+                    if oversized_search {
+                        let mut oversized = b"* SEARCH ".to_vec();
+                        oversized.extend(std::iter::repeat_n(b'1', wire::MAX_LINE_BYTES));
+                        oversized.extend_from_slice(b"\r\n");
+                        writer.write_all(&oversized).await.unwrap();
+                        return;
+                    }
+                    let mut result = b"* SEARCH".to_vec();
+                    for uid in existing
+                        .iter()
+                        .copied()
+                        .filter(|uid| *uid >= start && *uid <= end)
+                    {
+                        result.extend_from_slice(format!(" {uid}").as_bytes());
+                    }
+                    write_line(&mut writer, &result).await;
+                    write_line(&mut writer, format!("{tag} OK search complete").as_bytes()).await;
+                }
+                "UID" if command_text.contains(" FETCH ") => {
+                    assert_eq!(tokens.next(), Some("FETCH"));
+                    let uid = tokens.next().unwrap().parse::<u32>().unwrap();
+                    if omitted_fetch == Some(uid) {
+                        write_line(&mut writer, b"* 0 EXISTS").await;
+                    } else {
+                        write_line(
+                            &mut writer,
+                            format!("* 1 FETCH (UID {uid} BODY[] {{0}}").as_bytes(),
+                        )
+                        .await;
+                        write_line(&mut writer, b")").await;
+                    }
+                    write_line(&mut writer, format!("{tag} OK fetch complete").as_bytes()).await;
+                }
+                "LOGOUT" => {
+                    write_line(&mut writer, b"* BYE logging out").await;
+                    write_line(&mut writer, format!("{tag} OK logout").as_bytes()).await;
+                    assert_eq!(search_count, expected_searches);
+                    return;
+                }
+                _ => panic!("unexpected IMAP command: {command_text}"),
+            }
+        }
+    })
+}
+
+async fn authenticated_test_session(
+    port: u16,
+    roots: rustls::RootCertStore,
+) -> Box<dyn ImapSession> {
+    let connector = TlsImapConnector::with_oauth_and_roots(
+        "owner@example.test",
+        Arc::new(StaticOAuthTokenProvider),
+        roots,
+    );
+    let mut session = connector
+        .connect_test(&endpoint("localhost", port))
+        .await
+        .unwrap();
+    session
+        .authenticate(&AuthCredentials::AppPassword(SecretBytes::from_text(
+            "app-secret",
+        )))
+        .await
+        .unwrap();
+    session
+}
+
+#[tokio::test]
+async fn tls_imap_drains_bounded_pages_and_advances_sparse_windows() {
+    let _guard = TLS_TEST_LOCK.lock().await;
+    let tls_identity = identity("localhost");
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = bounded_imap_server(
+        listener,
+        Identity {
+            roots: tls_identity.roots.clone(),
+            acceptor: tls_identity.acceptor,
+        },
+        400,
+        (1..=400).collect(),
+        None,
+        false,
+        2,
+    )
+    .await;
+    let mut session = authenticated_test_session(port, tls_identity.roots).await;
+    let first = session.poll_new("INBOX", 0).await.unwrap();
+    assert_eq!(first.envelopes.len(), 256);
+    assert_eq!(first.search_cursor, 256);
+    assert!(first.backlog_remaining);
+    let second = session
+        .poll_new("INBOX", first.search_cursor)
+        .await
+        .unwrap();
+    assert_eq!(second.envelopes.len(), 144);
+    assert_eq!(second.search_cursor, 400);
+    assert!(!second.backlog_remaining);
+    session.logout().await.unwrap();
+    tokio::time::timeout(Duration::from_secs(10), server)
+        .await
+        .unwrap()
+        .unwrap();
+
+    let tls_identity = identity("localhost");
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = bounded_imap_server(
+        listener,
+        Identity {
+            roots: tls_identity.roots.clone(),
+            acceptor: tls_identity.acceptor,
+        },
+        1000,
+        vec![900],
+        None,
+        false,
+        4,
+    )
+    .await;
+    let mut session = authenticated_test_session(port, tls_identity.roots).await;
+    let mut cursor = 0;
+    for expected_cursor in [256, 512, 768] {
+        let poll = session.poll_new("INBOX", cursor).await.unwrap();
+        assert!(poll.envelopes.is_empty());
+        assert_eq!(poll.search_cursor, expected_cursor);
+        assert!(poll.backlog_remaining);
+        cursor = poll.search_cursor;
+    }
+    let poll = session.poll_new("INBOX", cursor).await.unwrap();
+    assert_eq!(poll.envelopes.len(), 1);
+    assert_eq!(poll.envelopes[0].uid, 900);
+    assert_eq!(poll.search_cursor, 1000);
+    assert!(!poll.backlog_remaining);
+    session.logout().await.unwrap();
+    tokio::time::timeout(Duration::from_secs(10), server)
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test]
+async fn tls_imap_fails_closed_on_missing_fetch_and_rejects_oversized_search() {
+    let _guard = TLS_TEST_LOCK.lock().await;
+    let tls_identity = identity("localhost");
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = bounded_imap_server(
+        listener,
+        Identity {
+            roots: tls_identity.roots.clone(),
+            acceptor: tls_identity.acceptor,
+        },
+        7,
+        vec![7],
+        Some(7),
+        false,
+        1,
+    )
+    .await;
+    let mut session = authenticated_test_session(port, tls_identity.roots).await;
+    assert!(session.poll_new("INBOX", 0).await.is_err());
+    session.logout().await.unwrap();
+    tokio::time::timeout(Duration::from_secs(10), server)
+        .await
+        .unwrap()
+        .unwrap();
+
+    let tls_identity = identity("localhost");
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = bounded_imap_server(
+        listener,
+        Identity {
+            roots: tls_identity.roots.clone(),
+            acceptor: tls_identity.acceptor,
+        },
+        1,
+        vec![1],
+        None,
+        true,
+        1,
+    )
+    .await;
+    let mut session = authenticated_test_session(port, tls_identity.roots).await;
+    assert!(session.poll_new("INBOX", 0).await.is_err());
+    tokio::time::timeout(Duration::from_secs(10), server)
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test]
+async fn tls_imap_deduplicates_search_uids_and_handles_max_uid_cursor() {
+    let _guard = TLS_TEST_LOCK.lock().await;
+    let tls_identity = identity("localhost");
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = bounded_imap_server(
+        listener,
+        Identity {
+            roots: tls_identity.roots.clone(),
+            acceptor: tls_identity.acceptor,
+        },
+        7,
+        vec![2, 7, 7],
+        None,
+        false,
+        1,
+    )
+    .await;
+    let mut session = authenticated_test_session(port, tls_identity.roots).await;
+    let poll = session.poll_new("INBOX", 0).await.unwrap();
+    assert_eq!(
+        poll.envelopes
+            .iter()
+            .map(|item| item.uid)
+            .collect::<Vec<_>>(),
+        [2, 7]
+    );
+    assert_eq!(poll.search_cursor, 7);
+    assert!(!poll.backlog_remaining);
+    session.logout().await.unwrap();
+    tokio::time::timeout(Duration::from_secs(10), server)
+        .await
+        .unwrap()
+        .unwrap();
+
+    let tls_identity = identity("localhost");
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = bounded_imap_server(
+        listener,
+        Identity {
+            roots: tls_identity.roots.clone(),
+            acceptor: tls_identity.acceptor,
+        },
+        u32::MAX - 1,
+        Vec::new(),
+        None,
+        false,
+        0,
+    )
+    .await;
+    let mut session = authenticated_test_session(port, tls_identity.roots).await;
+    let poll = session.poll_new("INBOX", u32::MAX as u64).await.unwrap();
+    assert!(poll.envelopes.is_empty());
+    assert_eq!(poll.search_cursor, u32::MAX as u64);
+    assert!(!poll.backlog_remaining);
+    session.logout().await.unwrap();
+    tokio::time::timeout(Duration::from_secs(10), server)
         .await
         .unwrap()
         .unwrap();
@@ -281,21 +601,21 @@ async fn smtp_server(listener: TcpListener, identity: Identity) -> tokio::task::
 #[tokio::test]
 async fn tls_smtp_uses_explicit_envelope_and_dot_stuffs_data() {
     let _guard = TLS_TEST_LOCK.lock().await;
-    let identity = identity("localhost");
+    let tls_identity = identity("localhost");
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let server = smtp_server(
         listener,
         Identity {
-            roots: identity.roots.clone(),
-            acceptor: identity.acceptor,
+            roots: tls_identity.roots.clone(),
+            acceptor: tls_identity.acceptor,
         },
     )
     .await;
     let connector = TlsSmtpConnector::with_oauth_and_roots(
         "owner@example.test",
         Arc::new(StaticOAuthTokenProvider),
-        identity.roots,
+        tls_identity.roots,
     );
     let mut session = connector
         .connect_test(&endpoint("localhost", port))
@@ -329,12 +649,12 @@ async fn tls_smtp_uses_explicit_envelope_and_dot_stuffs_data() {
 }
 
 async fn rejected_handshake() -> (Endpoint, tokio::task::JoinHandle<()>) {
-    let identity = identity("localhost");
+    let tls_identity = identity("localhost");
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let server = tokio::spawn(async move {
         let (tcp, _) = listener.accept().await.unwrap();
-        assert!(identity.acceptor.accept(tcp).await.is_err());
+        assert!(tls_identity.acceptor.accept(tcp).await.is_err());
     });
     (endpoint("localhost", port), server)
 }
@@ -421,13 +741,47 @@ async fn imap_parser_preserves_literal_and_rejects_ambiguous_results() {
         status: ImapStatus::Ok,
         parts: vec![Part::Text(b"* SEARCH 7".to_vec().into())],
     };
-    assert_eq!(parse_uid_search(&search, 0).unwrap(), vec![7]);
+    assert_eq!(parse_uid_search(&search, 0, 1, 7).unwrap(), vec![7]);
+    let duplicate_search = ImapResponse {
+        tag: Some("A6".into()),
+        status: ImapStatus::Ok,
+        parts: vec![Part::Text(b"* SEARCH 7 2 7 2".to_vec().into())],
+    };
+    assert_eq!(
+        parse_uid_search(&duplicate_search, 0, 1, 7).unwrap(),
+        vec![2, 7]
+    );
+    let empty_search = ImapResponse {
+        tag: Some("A6".into()),
+        status: ImapStatus::Ok,
+        parts: vec![Part::Text(b"* SEARCH".to_vec().into())],
+    };
+    assert!(parse_uid_search(&empty_search, 0, 1, 7).unwrap().is_empty());
+    let missing_search = ImapResponse {
+        tag: Some("A6".into()),
+        status: ImapStatus::Ok,
+        parts: vec![Part::Text(b"* 1 EXISTS".to_vec().into())],
+    };
+    assert!(parse_uid_search(&missing_search, 0, 1, 7).is_err());
     let malformed = ImapResponse {
         tag: Some("A1".into()),
         status: ImapStatus::Ok,
         parts: vec![Part::Text(b"* SEARCH 1 bad".to_vec().into())],
     };
-    assert!(parse_uid_search(&malformed, 0).is_err());
+    assert!(parse_uid_search(&malformed, 0, 1, 7).is_err());
+    let too_many = format!(
+        "* SEARCH {}",
+        (1..=257)
+            .map(|uid| uid.to_string())
+            .collect::<Vec<_>>()
+            .join(" ")
+    );
+    let too_many = ImapResponse {
+        tag: Some("A6".into()),
+        status: ImapStatus::Ok,
+        parts: vec![Part::Text(too_many.into_bytes().into())],
+    };
+    assert!(parse_uid_search(&too_many, 0, 1, 256).is_err());
     let missing = ImapResponse {
         tag: Some("A1".into()),
         status: ImapStatus::Ok,
@@ -439,10 +793,18 @@ async fn imap_parser_preserves_literal_and_rejects_ambiguous_results() {
         status: ImapStatus::Ok,
         parts: vec![
             Part::Text(b"* 1 EXISTS".to_vec().into()),
+            Part::Text(b"* OK [UIDNEXT 100]".to_vec().into()),
             Part::Text(b"A1 OK [UIDVALIDITY 99] selected".to_vec().into()),
         ],
     };
     assert_eq!(parse_uidvalidity(&valid).unwrap(), 99);
+    assert_eq!(parse_uidnext(&valid).unwrap(), Some(100));
+    let invalid_uidnext = ImapResponse {
+        tag: Some("A1".into()),
+        status: ImapStatus::Ok,
+        parts: vec![Part::Text(b"A1 OK [UIDNEXT 0]".to_vec().into())],
+    };
+    assert!(parse_uidnext(&invalid_uidnext).is_err());
 }
 
 #[tokio::test]

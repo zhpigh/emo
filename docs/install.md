@@ -156,16 +156,18 @@ Enterprise WeChat channel. It owns no channel connection; see
 ```sh
 emo doctor
 emo recv --conversation <conversation-id>
-emo send --channel <feishu|dingtalk|qq|discord|wechat|wecom|email|slack|telegram> --to <conversation-id> --text <text>
+emo send --channel <feishu|dingtalk|qq|discord|wechat|wecom|slack|telegram> --to <conversation-id> --text <text>
+emo send --channel email --to email:prepare --email-json '<request-object>' # reads stdin
 emo desktop-status
 emo desktop-conversations
 emo desktop-conversation --target <desktop-target-id>
 ```
 
 Set `EMO_SEND_ROOT` to enable file sends; arbitrary local paths are rejected.
-Email sends additionally require `--email-json '<request-object>'`; the first
-call returns a draft and confirmation, then repeat the same send with those
-returned handles in the JSON object.
+Email sends additionally require `--email-json '<request-object>'`; the body is
+read from stdin, the first call returns an opaque draft, then repeat the send
+with the same stdin body and `{"draft":"..."}` in the JSON object. The draft
+is a single-use binding handle, not a human-approval capability.
 
 ## Channel credentials
 
@@ -192,11 +194,12 @@ Set these in the environment that starts `emo-daemon`, never in the repository:
   `EMO_EMAIL_ACCOUNT_<PREFIX>_DEFAULT_IDENTITY` (`0/1`, default `0`; at most one
   account may be the default), `EMO_EMAIL_ACCOUNT_<PREFIX>_WATCH_FOLDERS`
   (default `INBOX`), and `EMO_EMAIL_ACCOUNT_<PREFIX>_EXTERNAL_RECIPIENTS`
-  (when nonempty, every To/Cc/Bcc address must appear in this allowlist; empty
-  means no recipient allowlist; it never waives approval).
+  (every To/Cc/Bcc address must appear in this owner-controlled allowlist;
+  unset or empty denies all sends).
   Channel-wide variables are `EMO_EMAIL_ALLOW_ATTACHMENTS` (default `0`),
-  `EMO_EMAIL_ALLOW_BCC` (default `0`), `EMO_EMAIL_CONFIRM_TTL_SECONDS` (1–300,
-  default 120), and `EMO_EMAIL_POLL_MS` (250–300000, default 30000).
+  `EMO_EMAIL_ALLOW_BCC` (default `0`), `EMO_EMAIL_CONFIRM_TTL_SECONDS` (legacy
+  name for the draft lifetime in seconds, 1–300, default 120), and
+  `EMO_EMAIL_POLL_MS` (250–300000, default 30000).
   Authentication also requires `EMO_EMAIL_IMAP_USERNAME` and
   `EMO_EMAIL_SMTP_USERNAME`. Optional OAuth2 refresh uses
   `EMO_EMAIL_OAUTH_TOKEN_URL` (HTTPS), `EMO_EMAIL_OAUTH_CLIENT_ID`,
@@ -204,9 +207,10 @@ Set these in the environment that starts `emo-daemon`, never in the repository:
   is set, each account credential is a refresh token rather than an access token.
   Production uses real rustls implicit-TLS IMAP/SMTP on ports 993/465; mocks are
   test-only. Multiple mailboxes remain internal accounts of the single `email`
-  channel. Sending requires two `send_message` calls: prepare the intent, review
-  the returned draft/approval handles, then call again with identical
-  text/file bytes and `email {draft, confirm}`. OAuth2 is preferred; app
+  channel. Sending requires two `send_message` calls: prepare the intent, then
+  call again with identical text/file bytes and `email {draft}`. This does not
+  enforce human review; only allowlist recipients authorized for unattended sends.
+  OAuth2 is preferred; app
   passwords are explicit opt-in. No live provider credentials or live-provider
   integration test was available. See
   [the email subsystem page](subsystems/emo-channel-email.md) for the complete

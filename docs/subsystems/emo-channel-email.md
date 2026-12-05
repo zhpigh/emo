@@ -27,96 +27,34 @@ refresh credentials, token endpoint, or provider-specific options belong in the
 daemon's environment configuration behind that boundary; they must never enter
 Harness configuration, task facts, logs, or mail metadata.
 
-## Sending is a two-step reviewed operation
+## Owner-policy-bound preparation and delivery
 
-Email uses the common MCP `send_message` tool. A first call **prepares** an
-intent and does not submit mail. The daemon returns an `EmailPreparation`:
+Email uses the common MCP `send_message` tool. A first call prepares an intent
+without contacting SMTP and returns an opaque, short-lived `email:draft:<random>`
+handle. The handle is not an approval capability and cannot authorize delivery
+outside the owner's per-account recipient policy.
 
-```json
-{
-  "conversation_id": "email:draft:<random>",
-  "confirmation": "email:approval:<random>"
-}
-```
+The prepare call supplies the email metadata plus the message body through the
+MCP tool. For files, `file_path` must remain inside `EMO_SEND_ROOT`; each
+`name:sha256` attachment label must match the selected file's actual name and
+bytes. The daemon binds the resolved account and identity, recipients, subject,
+thread parent, body digest, and attachment labels/digests to the pending draft.
 
-The handles are opaque and server-owned. `<random>` is a cryptographically
-random value, not an encoding of the mail fields.
+Delivery uses the returned handle as both `conversation_id` and `email.draft`.
+It does not resubmit email fields; the daemon consumes the single-use draft
+before sending. The owner-configured recipient allowlist is the authorization
+boundary: every To/Cc/Bcc recipient must be explicitly allowlisted. An empty
+allowlist fails closed and denies delivery. Harness-visible approval or
+confirmation tokens are not part of the protocol. The Harness may prepare and
+request delivery automatically, so the allowlist must contain only recipients
+the owner has authorized for unattended sends. Human review in a Harness UI is
+not a security boundary enforced by emo.
 
-### 1. Prepare
-
-Call `send_message` with `channel = "email"`, either `text` or `file_path`, and
-an `email` object. The `conversation_id` argument is required by the shared MCP
-schema but is not a mail destination at this stage.
-
-```json
-{
-  "channel": "email",
-  "conversation_id": "email:prepare",
-  "text": "Review this message before sending.",
-  "email": {
-    "from": "sender@example.invalid",
-    "to": ["recipient@example.invalid"],
-    "cc": [],
-    "bcc": [],
-    "subject": "Example subject",
-    "thread": null,
-    "attachments": []
-  }
-}
-```
-
-For a file, provide `file_path` instead of `text`. The path must remain inside
-`EMO_SEND_ROOT`. If `email.attachments` is supplied, each `name:sha256` label
-must match the actual file name and bytes selected by `file_path`; a caller
-cannot substitute an unbound label.
-
-### 2. Review and deliver
-
-After reviewing the prepared intent, call `send_message` again with the
-**identical** `text` or `file_path`, the returned draft as both
-`conversation_id` and `email.draft`, and the returned approval as
-`email.confirm`. Do not resend the original mail fields.
-
-```json
-{
-  "channel": "email",
-  "conversation_id": "email:draft:<returned-random>",
-  "text": "Review this message before sending.",
-  "email": {
-    "draft": "email:draft:<returned-random>",
-    "confirm": "email:approval:<returned-random>"
-  }
-}
-```
-
-SMTP submission occurs only on this second call. Preparation validates and
-binds the intent; it neither contacts SMTP nor records a sent task fact.
-
-### Approval guarantees
-
-Every external recipient requires approval. In practice every email send has a
-recipient and therefore requires approval. When
-`EMO_EMAIL_ACCOUNT_<PREFIX>_EXTERNAL_RECIPIENTS` is nonempty, every actual
-To/Cc/Bcc address must appear in that allowlist; when it is empty, there is no
-recipient allowlist. A recipient allowlist or matching email domain never waives
-approval. Email's random draft handles are not pre-listable in
-`EMO_ALLOWED_CONVERSATIONS`; email delivery therefore uses the channel allowlist,
-the bound per-account recipient allowlist, and approval instead.
-
-The approval is random, server-owned, short-lived (default 120 seconds, maximum
-300), and single-use. It is consumed before any SMTP network operation; even a
-failed or mismatched delivery attempt requires a fresh preparation and review.
-It is bound to all of the following:
-
-- the resolved internal account and sending identity;
-- the actual resolved To/Cc/Bcc recipients, including reply-derived recipients;
-- the subject and thread parent;
-- a SHA-256 hash of the exact body or file bytes;
-- the actual sanitized attachment name or names and their SHA-256 hashes.
-
-An approval cannot be computed or minted from request content. Missing,
-expired, reused, cross-draft, or mismatched handles fail closed. Pending intents
-and approvals exist only in daemon memory and are cleared on shutdown.
+Drafts are short-lived (default 120 seconds, maximum 300), in-memory, and
+single-use. They bind the resolved account and identity, actual recipients,
+subject and thread parent, exact body SHA-256, and sanitized attachment names
+and SHA-256 hashes. Missing, expired, reused, cross-draft, or mismatched handles
+fail closed. Pending intents are cleared on daemon shutdown.
 
 ## Identity and replies
 
@@ -136,8 +74,8 @@ and approvals exist only in daemon memory and are cleared on shutdown.
   closed and requires an explicit `To`.
 - There is no reply-all. Explicit `To` and `Cc` are preserved; implicit replies
   do not copy the original Cc list.
-- Bcc is denied unless `EMO_EMAIL_ALLOW_BCC=1`, and enabling it never removes
-  approval.
+- Bcc is denied unless `EMO_EMAIL_ALLOW_BCC=1`; even when enabled, every Bcc
+  recipient must be allowlisted and no Bcc header is emitted.
 
 ## Attachments and file handling
 
@@ -156,6 +94,10 @@ metadata only.
 - Only explicitly watched folders are scanned; the default is `INBOX`. Sent,
   Drafts, and Trash are not watched unless explicitly configured.
 - `UID FETCH` uses `BODY.PEEK[...]` and never sets `\Seen`.
+- Production `UID SEARCH` queries at most 256 consecutive UID values at a time,
+  bounded by the selected mailbox's high-water mark. Empty windows advance the
+  in-memory cursor too. A folder yields after at most 16 windows per cycle, then
+  resumes at the next UID. A malformed or oversized response is rejected.
 - UIDVALIDITY and UID state is in memory only. When UIDVALIDITY changes, old
   folder/dedupe state is invalidated **before any UID command in the new UID
   space**, then the recent window is rescanned. A UIDVALIDITY change during a
@@ -195,7 +137,7 @@ The metadata, thread-target, and delivery-dedupe caches are each bounded to 2048
 entries. Nothing email-specific is added to SQLite. Task facts contain only the
 normal opaque handles, sender hash, size, kind, timestamps, direction, and
 status; they never contain from/to/cc/bcc, subject, thread parent, body,
-attachments, or approval handles. Error logs contain categories and identifiers,
+attachments, or credentials. Error logs contain categories and identifiers,
 not recipient-list text, subjects, bodies, or tokens.
 
 ## Configuration
@@ -214,10 +156,10 @@ environment only.
 | `EMO_EMAIL_ACCOUNT_<PREFIX>_FROM` | Required sending identity for the account. |
 | `EMO_EMAIL_ACCOUNT_<PREFIX>_DEFAULT_IDENTITY` | Optional `0/1`; default `0`. At most one account may be the explicit default. A single account is implicit regardless. |
 | `EMO_EMAIL_ACCOUNT_<PREFIX>_WATCH_FOLDERS` | Optional comma-separated folders; default `INBOX`. |
-| `EMO_EMAIL_ACCOUNT_<PREFIX>_EXTERNAL_RECIPIENTS` | Optional comma-separated recipient allowlist. When nonempty, every To/Cc/Bcc address must appear in it; empty means no allowlist. It never waives approval. |
+| `EMO_EMAIL_ACCOUNT_<PREFIX>_EXTERNAL_RECIPIENTS` | Owner-configured, comma-separated recipient allowlist. Every To/Cc/Bcc address must appear in it. Unset or empty denies all sends. |
 | `EMO_EMAIL_ALLOW_ATTACHMENTS` | `0/1`; default `0`. File sends also require `EMO_SEND_ROOT`. |
 | `EMO_EMAIL_ALLOW_BCC` | `0/1`; default `0`. |
-| `EMO_EMAIL_CONFIRM_TTL_SECONDS` | Approval TTL, 1–300 seconds; default 120. |
+| `EMO_EMAIL_CONFIRM_TTL_SECONDS` | Draft TTL, 1–300 seconds; default 120. The environment variable retains its legacy name. |
 | `EMO_EMAIL_POLL_MS` | Polling interval, 250–300000 ms; default 30000. |
 | `EMO_EMAIL_IMAP_USERNAME` | Required IMAP login username for OAuth2 or app-password authentication. |
 | `EMO_EMAIL_SMTP_USERNAME` | Required SMTP authentication username. |
@@ -233,14 +175,16 @@ are global daemon-only environment configuration because the production
 connectors are shared by all internal accounts; use accounts whose authentication
 is compatible with that shared provider configuration. Without
 `EMO_EMAIL_OAUTH_TOKEN_URL`, the OAuth2 credential must already be a valid access
-token. Refresh responses are bounded, token-bearing buffers are zeroized, and
-provider errors never enter emo errors or logs.
+token. Refresh responses are bounded; emo-owned form, response accumulator, and
+parsed-token buffers wipe on release. This does not guarantee wiping inside
+third-party HTTP/TLS, operating system, or provider buffers. Provider error
+responses never enter emo errors or logs.
 
 ## Tests and unverified deployment items
 
 All automated tests require neither provider credentials nor external network.
 In-memory mocks cover one-channel multi-account identity, fail-closed resolution,
-preparation/approval binding, single-use approval, reply derivation,
+draft binding/replay denial, owner allowlist enforcement, reply derivation,
 Bcc/attachment defaults, binary MIME encoding, oversize/malformed envelopes,
 UIDVALIDITY invalidation, bounded scheduling, reconnect/backoff, and end-to-end
 flow. Loopback TLS tests exercise the real rustls IMAP/SMTP connectors, including

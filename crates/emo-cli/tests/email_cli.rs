@@ -1,9 +1,11 @@
-//! The CLI must carry email requests through the daemon's prepare/review/send
-//! boundary instead of dropping them before SendMessage.
+//! The CLI carries email requests through daemon preparation and delivery,
+//! passing the message body through stdin rather than process arguments.
 
-use std::collections::BTreeSet;
+use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+
+use tokio::io::AsyncWriteExt;
 
 use emo_channel_email::config::EmailAccount;
 use emo_channel_email::transport::{Endpoint, mock};
@@ -31,10 +33,54 @@ fn config() -> EmailConfig {
             from: "owner@example.test".into(),
             watched_folders: vec!["INBOX".into()],
             default_identity: false,
-            external_recipients: BTreeSet::new(),
+            external_recipients: ["friend@example.test".to_owned()].into_iter().collect(),
         }],
         ..EmailConfig::default()
     }
+}
+
+const BODY: &[u8] = b"cli-email-stdin-canary-29be54";
+
+fn email_send(home: &std::path::Path, request: &str) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_emo"));
+    command
+        .arg("--home")
+        .arg(home)
+        .args([
+            "send",
+            "--channel",
+            "email",
+            "--to",
+            "email:prepare",
+            "--email-json",
+            request,
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    command
+}
+
+async fn send_body_without_argv(mut child: tokio::process::Child) -> std::process::Output {
+    let mut input = child.stdin.take().unwrap();
+    input.write_all(BODY).await.unwrap();
+    // Keep stdin open so the CLI remains alive after receiving the body.
+    let pid = child.id().unwrap().to_string();
+    let ps = Command::new("ps")
+        .args(["-ww", "-p", &pid, "-o", "args="])
+        .output()
+        .await
+        .unwrap();
+    assert!(ps.status.success());
+    let argv = String::from_utf8(ps.stdout).unwrap();
+    assert!(
+        argv.contains("--email-json"),
+        "OS did not expose the expected CLI argv: {argv:?}"
+    );
+    assert!(!argv.contains(std::str::from_utf8(BODY).unwrap()));
+    assert!(!argv.contains("--text"));
+    drop(input);
+    child.wait_with_output().await.unwrap()
 }
 
 #[tokio::test]
@@ -67,23 +113,17 @@ async fn cli_prepares_then_delivers_namespaced_email_request() {
     let request =
         r#"{"from":"owner@example.test","to":["friend@example.test"],"subject":"CLI subject"}"#;
 
-    let prepared_output = Command::new(env!("CARGO_BIN_EXE_emo"))
-        .arg("--home")
-        .arg(temp.path().join("emo"))
-        .args([
-            "send",
-            "--channel",
-            "email",
-            "--to",
-            "email:prepare",
-            "--text",
-            "CLI body",
-            "--email-json",
-            request,
-        ])
+    let legacy = email_send(&paths.root, request)
+        .arg("--text")
+        .arg("synthetic-legacy-argument")
         .output()
         .await
         .unwrap();
+    assert!(!legacy.status.success());
+    assert!(String::from_utf8_lossy(&legacy.stderr).contains("email does not accept --text"));
+    assert!(!String::from_utf8_lossy(&legacy.stderr).contains("synthetic-legacy-argument"));
+    let prepared_output =
+        send_body_without_argv(email_send(&paths.root, request).spawn().unwrap()).await;
     assert!(
         prepared_output.status.success(),
         "{}",
@@ -92,32 +132,18 @@ async fn cli_prepares_then_delivers_namespaced_email_request() {
     assert_eq!(smtp.lock().unwrap().submissions.len(), 0);
     let prepared: Value = serde_json::from_slice(&prepared_output.stdout).unwrap();
     let draft = prepared["prepared"]["conversation_id"].as_str().unwrap();
-    let confirmation = prepared["prepared"]["confirmation"].as_str().unwrap();
     assert!(draft.starts_with("email:draft:"));
-    assert!(confirmation.starts_with("email:approval:"));
+    assert!(prepared["prepared"].get("confirm").is_none());
+    assert!(
+        prepared["next"]
+            .as_str()
+            .unwrap()
+            .contains("not per-message human approval")
+    );
 
-    let delivery_request = serde_json::json!({
-        "draft": draft,
-        "confirm": confirmation
-    })
-    .to_string();
-    let sent_output = Command::new(env!("CARGO_BIN_EXE_emo"))
-        .arg("--home")
-        .arg(temp.path().join("emo"))
-        .args([
-            "send",
-            "--channel",
-            "email",
-            "--to",
-            "email:prepare",
-            "--text",
-            "CLI body",
-            "--email-json",
-            &delivery_request,
-        ])
-        .output()
-        .await
-        .unwrap();
+    let delivery_request = serde_json::json!({ "draft": draft }).to_string();
+    let sent_output =
+        send_body_without_argv(email_send(&paths.root, &delivery_request).spawn().unwrap()).await;
     assert!(
         sent_output.status.success(),
         "{}",

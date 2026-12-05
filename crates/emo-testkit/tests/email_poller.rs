@@ -71,7 +71,7 @@ impl ImapSession for ControlledSession {
 
     async fn poll_new(&mut self, folder: &str, since_uid: u64) -> EmoResult<PollResult> {
         let mail = self.mail.lock().unwrap();
-        let envelopes = mail
+        let envelopes: Vec<_> = mail
             .folders
             .get(folder)
             .map(|messages| {
@@ -82,9 +82,16 @@ impl ImapSession for ControlledSession {
                     .collect()
             })
             .unwrap_or_default();
+        let search_cursor = envelopes
+            .iter()
+            .map(|envelope| envelope.uid)
+            .max()
+            .unwrap_or(since_uid);
         Ok(PollResult {
             uidvalidity: mail.uidvalidity,
             envelopes,
+            search_cursor,
+            backlog_remaining: false,
             idle_supported: self.mode == Mode::SlowIdle,
         })
     }
@@ -422,9 +429,12 @@ async fn poller_reconnects_after_transport_failure() {
     channel.shutdown().await;
 }
 
+type PollTrace = Arc<Mutex<Vec<Vec<u64>>>>;
+
 struct PagedSession {
     mail: Arc<Mutex<mock::MockImapState>>,
-    poll_calls: Arc<AtomicUsize>,
+    trace: PollTrace,
+    session: usize,
 }
 
 #[async_trait]
@@ -442,23 +452,22 @@ impl ImapSession for PagedSession {
     }
 
     async fn poll_new(&mut self, folder: &str, since_uid: u64) -> EmoResult<PollResult> {
-        self.poll_calls.fetch_add(1, Ordering::SeqCst);
+        self.trace.lock().unwrap()[self.session].push(since_uid);
         let mail = self.mail.lock().unwrap();
-        let envelopes = mail
-            .folders
-            .get(folder)
-            .map(|messages| {
-                messages
-                    .iter()
-                    .filter(|message| message.uid > since_uid)
-                    .take(256)
-                    .cloned()
-                    .collect()
-            })
-            .unwrap_or_default();
+        let messages = &mail.folders[folder];
+        let upper = messages.last().map_or(since_uid, |message| message.uid);
+        let search_cursor = (since_uid + 256).min(upper).max(since_uid);
+        let envelopes = messages
+            .iter()
+            .filter(|message| message.uid > since_uid && message.uid <= search_cursor)
+            .cloned()
+            .collect();
+        let backlog_remaining = search_cursor < upper;
         Ok(PollResult {
             uidvalidity: mail.uidvalidity,
             envelopes,
+            search_cursor,
+            backlog_remaining,
             idle_supported: true,
         })
     }
@@ -489,51 +498,61 @@ impl ImapSession for PagedSession {
 
 struct PagedConnector {
     mail: Arc<Mutex<mock::MockImapState>>,
-    poll_calls: Arc<AtomicUsize>,
+    trace: PollTrace,
 }
 
 #[async_trait]
 impl ImapConnector for PagedConnector {
     async fn connect(&self, _endpoint: &Endpoint) -> EmoResult<Box<dyn ImapSession>> {
+        let mut trace = self.trace.lock().unwrap();
+        let session = trace.len();
+        trace.push(Vec::new());
         Ok(Box::new(PagedSession {
             mail: Arc::clone(&self.mail),
-            poll_calls: Arc::clone(&self.poll_calls),
+            trace: self.trace.clone(),
+            session,
         }))
     }
 }
 
-#[tokio::test]
-async fn more_than_256_new_uids_drain_without_waiting_for_the_next_poll_interval() {
-    let messages = (1..=300)
-        .map(|uid| emo_channel_email::RawEnvelope {
-            folder: "INBOX".into(),
-            uid,
-            raw: SecretBytes::from_text(format!(
-                "From: sender@example.test\r\nTo: owner@example.test\r\nSubject: fixture\r\nMessage-ID: <uid-{uid}@example.test>\r\n\r\nbody-{uid}\r\n"
-            )),
-        })
-        .collect();
+fn paged_channel(
+    uids: impl Iterator<Item = u64>,
+    interval: Duration,
+) -> (Arc<emo_channel_email::EmailChannel>, PollTrace) {
+    let messages = uids.map(|uid| emo_channel_email::RawEnvelope {
+        folder: "INBOX".into(),
+        uid,
+        raw: SecretBytes::from_text(format!(
+            "From: sender@example.test\r\nTo: owner@example.test\r\nSubject: fixture\r\nMessage-ID: <uid-{uid}@example.test>\r\n\r\nbody-{uid}\r\n"
+        )),
+    }).collect();
     let mail = Arc::new(Mutex::new(mock::MockImapState {
         folders: std::collections::BTreeMap::from([("INBOX".into(), messages)]),
         uidvalidity: 42,
         idle_supported: true,
         ..mock::MockImapState::default()
     }));
-    let poll_calls = Arc::new(AtomicUsize::new(0));
+    let trace = PollTrace::default();
     let channel = emo_channel_email::EmailChannel::with_transports(
         EmailConfig {
             accounts: vec![account("paged", true)],
-            poll_interval: Duration::from_secs(30),
+            poll_interval: interval,
             ..EmailConfig::default()
         },
         Arc::new(PagedConnector {
             mail,
-            poll_calls: Arc::clone(&poll_calls),
+            trace: trace.clone(),
         }),
         Arc::new(mock::MockSmtpConnector::default()),
         Duration::from_millis(1),
     )
     .unwrap();
+    (channel, trace)
+}
+
+#[tokio::test]
+async fn more_than_256_new_uids_drain_without_waiting_for_the_next_poll_interval() {
+    let (channel, trace) = paged_channel(1..=300, Duration::from_secs(30));
     channel.connect().await.unwrap();
 
     let mut seen = BTreeSet::new();
@@ -552,6 +571,22 @@ async fn more_than_256_new_uids_drain_without_waiting_for_the_next_poll_interval
     })
     .await
     .expect("bounded pagination stalled before draining all new UIDs");
-    assert!(poll_calls.load(Ordering::SeqCst) >= 2);
+    assert_eq!(*trace.lock().unwrap(), [vec![0, 256]]);
+    channel.shutdown().await;
+}
+
+#[tokio::test]
+async fn sparse_windows_yield_at_the_cycle_cap_and_resume_without_rescanning() {
+    let (channel, trace) = paged_channel(std::iter::once(4_097), Duration::from_millis(250));
+    channel.connect().await.unwrap();
+    let message = tokio::time::timeout(Duration::from_secs(2), channel.next_event())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(message.body.as_bytes(), b"body-4097");
+    assert_eq!(
+        *trace.lock().unwrap(),
+        [(0..4_096).step_by(256).collect::<Vec<_>>(), vec![4_096]]
+    );
     channel.shutdown().await;
 }

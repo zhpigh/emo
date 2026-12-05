@@ -57,28 +57,31 @@ recompiling:
   never logged, redirects are disabled, and no personal-account history or
   webhook is used.
 
-Email sends use a two-step reviewed flow. The first `send_message` prepares the
-intent without contacting SMTP; after review, a second call with the same
-text/file bytes and the returned `email {draft, confirm}` handles submits it.
-Approval is random, server-owned, single-use, short-lived, and bound to the
-resolved account, actual recipients, subject, thread parent, body hash, and
-actual attachment names and hashes. It cannot be minted from request content.
-Every external recipient requires approval; a recipient allowlist or matching
-domain never waives it. Email's random draft handles are not pre-listable in
-`EMO_ALLOWED_CONVERSATIONS`, so email delivery uses the channel allowlist plus
-the bound per-account recipient allowlist and approval instead. With multiple
-accounts, omission of `from` is allowed only when exactly one explicit default
-identity exists; ambiguous identities fail closed. Attachments and `bcc` are
-disabled unless the owner enables them (`EMO_EMAIL_ALLOW_ATTACHMENTS=1` /
-`EMO_EMAIL_ALLOW_BCC=1`). Allowed file bytes are encoded as MIME in memory and
-never extracted to disk. Task facts retain opaque handles and status metadata,
-never mail fields or approval handles. See
+Email uses a two-step draft flow, not a human-approval security boundary. The
+first `send_message` prepares the intent without contacting SMTP; a subsequent
+call uses the returned opaque `email:draft:` handle and identical text/file bytes.
+The Harness is untrusted and may prepare and request delivery automatically, so
+review UI or prompt instructions cannot authorize a send. The owner's
+per-account recipient allowlist is the authorization boundary: every To/Cc/Bcc
+recipient must be listed, and an empty list denies all external delivery. The
+single-use, short-lived draft is bound to the resolved account, actual
+recipients, subject, thread parent, body hash, and actual attachment names and
+hashes; it is a binding/replay-control mechanism, not an approval capability.
+Email's random draft handles are not pre-listable in `EMO_ALLOWED_CONVERSATIONS`.
+With multiple accounts, omission of `from` is allowed only when exactly one
+explicit default identity exists; ambiguous identities fail closed. Attachments
+and `bcc` are disabled unless the owner enables them
+(`EMO_EMAIL_ALLOW_ATTACHMENTS=1` / `EMO_EMAIL_ALLOW_BCC=1`). Allowed file bytes
+are encoded as MIME in memory and never extracted to disk. Task facts retain
+opaque handles and status metadata, never mail fields or credentials. As with
+all channels, the global send switch and channel policy also apply. See
 [ADR 0004](adr/0004-unified-email-channel.md) and
 [the email subsystem page](subsystems/emo-channel-email.md).
 
-These are read by `emo-daemon run` at startup; empty allowlists mean no
-restriction. Deny-by-default deployment should set explicit allowlists before
-accepting untrusted traffic.
+Policies are read by `emo-daemon run` at startup. Empty global channel and
+conversation allowlists impose no restriction; the email recipient allowlist
+is explicitly fail-closed. Set the global allowlists before accepting untrusted
+traffic if those other channels should also be restricted.
 
 File send is deliberately stricter: `emo send --file` and the MCP
 `send_message(file_path=...)` both require `EMO_SEND_ROOT` to name an allowed

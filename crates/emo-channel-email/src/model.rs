@@ -48,7 +48,8 @@ pub struct EmailMessageMetadata {
 
 /// Structured email send intent. Preparation fields are used only by the
 /// daemon's ephemeral prepare command; delivery references only server-issued
-/// opaque handles. `Debug` never prints recipient, subject, or approval data.
+/// opaque draft handles. The legacy `confirm` field is rejected and never
+/// represents an owner approval. `Debug` never prints recipient or subject data.
 #[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct EmailSendRequest {
     pub from: Option<String>,
@@ -65,7 +66,8 @@ pub struct EmailSendRequest {
     /// Attachment labels claimed by the caller; delivery binds actual bytes.
     #[serde(default)]
     pub attachments: Vec<String>,
-    /// Opaque single-use approval capability, never computed by the caller.
+    /// Legacy compatibility field; any caller-supplied value is rejected.
+    /// No per-message approval capability is issued to a Harness.
     #[serde(default)]
     pub confirm: Option<String>,
     /// Opaque pending-send reference returned by prepare_email.
@@ -107,7 +109,7 @@ impl std::fmt::Debug for EmailSendRequest {
 
 impl EmailSendRequest {
     /// All recipients are external to the account: a domain match is never an
-    /// authorization decision. Even configured exceptions require approval.
+    /// authorization decision; every recipient must be allowlisted.
     pub fn external(&self) -> bool {
         !self.to.is_empty() || !self.cc.is_empty() || !self.bcc.is_empty()
     }

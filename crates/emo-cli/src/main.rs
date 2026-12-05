@@ -1,9 +1,9 @@
-use std::io::Read;
+use std::io::{IsTerminal, Read};
+use std::os::fd::AsFd;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use clap::{Args, Parser, Subcommand};
 use emo_audit::AuditOptions;
 use emo_audit::model::AuditMode;
@@ -11,6 +11,7 @@ use emo_cli::setup;
 use emo_core::{MessageView, OutboundMessage};
 use emo_daemon::{Command as DaemonCommand, EmoPaths, IpcClient, ResponseBody, ensure_running};
 use emo_store::FactStore;
+use zeroize::Zeroizing;
 
 #[derive(Debug, Parser)]
 #[command(name = "emo", version, about = "Local Harness channel bridge")]
@@ -128,9 +129,10 @@ struct SendArgs {
     channel: String,
     #[arg(long = "to")]
     conversation_id: String,
+    /// Text for non-email channels only. Email reads the body from stdin.
     #[arg(long, conflicts_with = "file")]
     text: Option<String>,
-    #[arg(long, conflicts_with = "text")]
+    #[arg(long)]
     file: Option<PathBuf>,
     #[arg(long)]
     reply_to: Option<String>,
@@ -244,11 +246,13 @@ async fn run() -> anyhow::Result<()> {
             Ok(())
         }
         Command::Send(args) => {
-            let client = ensure_running(&paths).await?;
+            let text = args.text.map(Zeroizing::new);
+            if args.channel == "email" && text.is_some() {
+                anyhow::bail!("email does not accept --text; provide the body on stdin");
+            }
             let mut email = parse_cli_email_request(&args.channel, args.email_json.as_deref())?;
-            let (body_base64, file_name) = match (args.text, args.file) {
-                (Some(text), None) => (BASE64.encode(text.as_bytes()), None),
-                (None, Some(path)) => {
+            let (body, file_name) = match args.file {
+                Some(path) => {
                     let root = std::env::var_os("EMO_SEND_ROOT")
                         .map(PathBuf::from)
                         .ok_or_else(|| {
@@ -267,10 +271,16 @@ async fn run() -> anyhow::Result<()> {
                         path,
                         Some(&root),
                     )?;
-                    (BASE64.encode(outbound.body.as_bytes()), Some(file_name))
+                    (outbound.body, Some(file_name))
                 }
-                _ => anyhow::bail!("provide exactly one of --text or --file"),
+                None if args.channel == "email" => (read_email_body()?, None),
+                None => {
+                    let text = text.ok_or_else(|| anyhow::anyhow!("provide --text or --file"))?;
+                    (emo_core::SecretBytes::from_zeroizing_text(text), None)
+                }
             };
+            let client = ensure_running(&paths).await?;
+            let body_base64 = body.to_base64_zeroizing();
             let mut conversation_id = args.conversation_id;
             if args.channel == "email" {
                 let request = email
@@ -300,7 +310,7 @@ async fn run() -> anyhow::Result<()> {
                         "{}",
                         serde_json::to_string_pretty(&serde_json::json!({
                             "prepared": prepared,
-                            "next": "Review the intent, then rerun with --email-json containing the returned draft and confirm."
+                            "next": "Review the intent, then rerun with --email-json containing the returned draft. Delivery is limited by the owner's configured recipient allowlist; this is not per-message human approval."
                         }))?
                     );
                     return Ok(());
@@ -309,15 +319,8 @@ async fn run() -> anyhow::Result<()> {
                     .get("draft")
                     .and_then(serde_json::Value::as_str)
                     .ok_or_else(|| anyhow::anyhow!("email draft is missing"))?;
-                let confirmation = request
-                    .get("confirm")
-                    .and_then(serde_json::Value::as_str)
-                    .ok_or_else(|| anyhow::anyhow!("email confirmation is missing"))?;
                 conversation_id = draft.to_owned();
-                email = Some(serde_json::json!({
-                    "draft": draft,
-                    "confirm": confirmation
-                }));
+                email = Some(serde_json::json!({ "draft": draft }));
             }
             let response = client
                 .request(DaemonCommand::SendMessage {
@@ -501,6 +504,38 @@ async fn run() -> anyhow::Result<()> {
             }
         },
     }
+}
+
+fn read_email_body() -> anyhow::Result<emo_core::SecretBytes> {
+    let stdin = std::io::stdin();
+    if stdin.is_terminal() {
+        eprintln!("Enter message body on stdin, then press Ctrl-D:");
+    }
+    // Read directly into wiping storage, without a reallocating Vec or the
+    // standard library's shared, non-wiping Stdin buffer.
+    let limit = emo_core::DEFAULT_MAX_MESSAGE_BYTES;
+    let mut bytes = Zeroizing::new(vec![0; limit + 1]);
+    let mut input = std::fs::File::from(stdin.as_fd().try_clone_to_owned()?);
+    let mut used = 0;
+    while used < bytes.len() {
+        match input.read(&mut bytes[used..]) {
+            Ok(0) => break,
+            Ok(count) => used += count,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error.into()),
+        }
+    }
+    anyhow::ensure!(
+        used <= limit,
+        "email body from stdin exceeds the size limit"
+    );
+    anyhow::ensure!(used != 0, "message body from stdin is empty");
+    anyhow::ensure!(
+        std::str::from_utf8(&bytes[..used]).is_ok(),
+        "email body from stdin is not UTF-8"
+    );
+    bytes.truncate(used);
+    Ok(emo_core::SecretBytes::from_zeroizing(bytes))
 }
 
 fn read_discovery_address(address: Option<String>) -> anyhow::Result<String> {

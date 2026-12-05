@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use base64::Engine as _;
 use emo_core::{EmoError, EmoResult, SecretBytes};
-use tokio::io::{BufReader, ReadHalf, WriteHalf};
+use tokio::io::{ReadHalf, WriteHalf};
 use tokio::sync::Mutex;
 use tokio_rustls::client::TlsStream;
 use tokio_rustls::rustls::{ClientConfig, RootCertStore};
@@ -25,7 +25,7 @@ const MAX_IDLE: Duration = Duration::from_secs(25);
 
 #[derive(Clone)]
 pub struct TlsImapConnector {
-    username: String,
+    username: Zeroizing<String>,
     oauth: Arc<dyn OAuthTokenProvider>,
     config: Arc<ClientConfig>,
 }
@@ -41,13 +41,13 @@ impl std::fmt::Debug for TlsImapConnector {
 
 impl TlsImapConnector {
     pub fn new(username: impl Into<String>) -> EmoResult<Self> {
-        let username = username.into();
+        let username = Zeroizing::new(username.into());
         if username.is_empty() || username.len() > 1024 || username.contains(['\r', '\n', '\0']) {
             return Err(EmoError::InvalidInput(
                 "email IMAP username is invalid".into(),
             ));
         }
-        Ok(Self::with_oauth_and_roots(
+        Ok(Self::with_wiping_username(
             username,
             Arc::new(EnvOAuthTokenProvider::from_env()?),
             wire_roots(),
@@ -58,13 +58,13 @@ impl TlsImapConnector {
         username: impl Into<String>,
         oauth: Arc<dyn OAuthTokenProvider>,
     ) -> EmoResult<Self> {
-        let username = username.into();
+        let username = Zeroizing::new(username.into());
         if username.is_empty() || username.len() > 1024 || username.contains(['\r', '\n', '\0']) {
             return Err(EmoError::InvalidInput(
                 "email IMAP username is invalid".into(),
             ));
         }
-        Ok(Self::with_oauth_and_roots(username, oauth, wire_roots()))
+        Ok(Self::with_wiping_username(username, oauth, wire_roots()))
     }
 
     /// Explicit roots are intended for a pinned private CA. Normal deployment
@@ -74,8 +74,16 @@ impl TlsImapConnector {
         oauth: Arc<dyn OAuthTokenProvider>,
         roots: RootCertStore,
     ) -> Self {
+        Self::with_wiping_username(Zeroizing::new(username.into()), oauth, roots)
+    }
+
+    fn with_wiping_username(
+        username: Zeroizing<String>,
+        oauth: Arc<dyn OAuthTokenProvider>,
+        roots: RootCertStore,
+    ) -> Self {
         Self {
-            username: username.into(),
+            username,
             oauth,
             config: super::tls::client_config(roots),
         }
@@ -84,11 +92,14 @@ impl TlsImapConnector {
 
 impl Default for TlsImapConnector {
     fn default() -> Self {
-        let username = std::env::var(ENV_IMAP_USERNAME).unwrap_or_default();
+        let username = super::oauth::optional_secret_env(ENV_IMAP_USERNAME)
+            .ok()
+            .flatten()
+            .unwrap_or_default();
         // Invalid refresh settings never degrade to a static-token provider.
         let oauth =
             EnvOAuthTokenProvider::from_env().unwrap_or_else(|_| super::oauth::unavailable());
-        Self::with_oauth_and_roots(username, Arc::new(oauth), wire_roots())
+        Self::with_wiping_username(username, Arc::new(oauth), wire_roots())
     }
 }
 
@@ -121,7 +132,7 @@ impl TlsImapConnector {
         let mut session = TlsImapSession {
             username: self.username.clone(),
             oauth: Arc::clone(&self.oauth),
-            reader: BufReader::new(reader),
+            reader: wire::WipingReader::new(reader),
             writer: Arc::new(Mutex::new(writer)),
             idle_state: Arc::new(IdleState::default()),
             tag: 1,
@@ -178,9 +189,9 @@ impl IdleControl for TlsIdleControl {
 }
 
 pub struct TlsImapSession {
-    username: String,
+    username: Zeroizing<String>,
     oauth: Arc<dyn OAuthTokenProvider>,
-    reader: BufReader<ReadHalf<TlsStream<tokio::net::TcpStream>>>,
+    reader: wire::WipingReader<ReadHalf<TlsStream<tokio::net::TcpStream>>>,
     writer: Arc<Mutex<WriteHalf<TlsStream<tokio::net::TcpStream>>>>,
     idle_state: Arc<IdleState>,
     tag: u32,
@@ -215,7 +226,7 @@ impl TlsImapSession {
     async fn command_raw(&mut self, command: &str) -> EmoResult<ImapResponse> {
         self.ensure_open()?;
         let tag = self.next_tag()?;
-        let line = Zeroizing::new(format!("{tag} {command}"));
+        let line = emo_core::join_secret_strings(&[&tag, " ", command]);
         super::tls::command_timeout(write_imap_command(&self.writer, line.as_bytes())).await?;
         super::tls::command_timeout(self.read_response(Some(&tag))).await
     }
@@ -238,15 +249,49 @@ impl TlsImapSession {
         Ok(response)
     }
 
-    async fn select_validity(&mut self, folder: &str) -> EmoResult<u64> {
+    async fn select_response(&mut self, folder: &str) -> EmoResult<ImapResponse> {
         let encoded = quote(folder)?;
-        let response = self.command(&format!("SELECT {encoded}")).await?;
+        self.command(&format!("SELECT {encoded}")).await
+    }
+
+    async fn select_validity(&mut self, folder: &str) -> EmoResult<u64> {
+        let response = self.select_response(folder).await?;
         let validity = parse_uidvalidity(&response)?;
         self.selected = Some(Selection {
             folder: folder.to_owned(),
             uidvalidity: validity,
         });
         Ok(validity)
+    }
+
+    async fn select_snapshot(&mut self, folder: &str, since_uid: u64) -> EmoResult<(u64, u64)> {
+        let response = self.select_response(folder).await?;
+        let validity = parse_uidvalidity(&response)?;
+        if since_uid > u32::MAX as u64
+            || self.selected.as_ref().is_some_and(|selection| {
+                selection.folder != folder || selection.uidvalidity != validity
+            })
+        {
+            // Check before the fallback's first UID command, even at cursor zero.
+            return Err(EmoError::Channel(
+                "email IMAP UID space changed before poll".into(),
+            ));
+        }
+        self.selected = Some(Selection {
+            folder: folder.to_owned(),
+            uidvalidity: validity,
+        });
+
+        let snapshot_upper = if let Some(uidnext) = parse_uidnext(&response)? {
+            u64::from(uidnext - 1)
+        } else {
+            let response = self.command("UID FETCH * (UID)").await?;
+            parse_fetch_uids(&response)?
+                .into_iter()
+                .max()
+                .unwrap_or_default()
+        };
+        Ok((validity, snapshot_upper))
     }
 }
 
@@ -269,24 +314,20 @@ impl ImapSession for TlsImapSession {
         {
             return Err(EmoError::Channel("email IMAP credential is invalid".into()));
         }
-        if self.username.is_empty() {
-            return Err(EmoError::Channel(
-                "email IMAP username is not configured".into(),
-            ));
+        if self.username.is_empty()
+            || self.username.len() > 1024
+            || self.username.chars().any(char::is_control)
+        {
+            return Err(EmoError::Channel("email IMAP username is invalid".into()));
         }
         // Discover mechanisms before sending any identity or token.
         let capabilities = self.command("CAPABILITY").await?;
         let capabilities = parse_capabilities(&capabilities);
         let command: Zeroizing<String> = match credentials {
             AuthCredentials::AppPassword(_) => {
-                let password = Zeroizing::new(
-                    base64::engine::general_purpose::STANDARD.encode(credential.as_bytes()),
-                );
-                Zeroizing::new(format!(
-                    "LOGIN {} {}",
-                    base64_quoted(&self.username)?,
-                    password.as_str()
-                ))
+                let username = quote_login(&self.username);
+                let password = quote_login(credential_text);
+                emo_core::join_secret_strings(&["LOGIN ", &username, " ", &password])
             }
             AuthCredentials::OAuth2(_) => {
                 let token = self.oauth.access_token(credential).await?;
@@ -296,18 +337,24 @@ impl ImapSession for TlsImapSession {
                     if capabilities.iter().any(|item| item == "AUTH=OAUTHBEARER") {
                         (
                             "OAUTHBEARER",
-                            Zeroizing::new(format!(
-                                "n,a={},\x01auth=Bearer {}\x01\x01",
-                                self.username, token
-                            )),
+                            emo_core::join_secret_strings(&[
+                                "n,a=",
+                                &self.username,
+                                ",\x01auth=Bearer ",
+                                token,
+                                "\x01\x01",
+                            ]),
                         )
                     } else if capabilities.iter().any(|item| item == "AUTH=XOAUTH2") {
                         (
                             "XOAUTH2",
-                            Zeroizing::new(format!(
-                                "user={}\x01auth=Bearer {}\x01\x01",
-                                self.username, token
-                            )),
+                            emo_core::join_secret_strings(&[
+                                "user=",
+                                &self.username,
+                                "\x01auth=Bearer ",
+                                token,
+                                "\x01\x01",
+                            ]),
                         )
                     } else {
                         return Err(EmoError::Channel(
@@ -317,13 +364,12 @@ impl ImapSession for TlsImapSession {
                 let encoded = Zeroizing::new(
                     base64::engine::general_purpose::STANDARD.encode(assertion.as_bytes()),
                 );
-                Zeroizing::new(format!("AUTHENTICATE {mechanism} {}", encoded.as_str()))
+                emo_core::join_secret_strings(&["AUTHENTICATE ", mechanism, " ", &encoded])
             }
         };
         let supported = match credentials {
             AuthCredentials::AppPassword(_) => {
-                capabilities.iter().any(|item| item == "LOGIN")
-                    && !capabilities.iter().any(|item| item == "LOGINDISABLED")
+                !capabilities.iter().any(|item| item == "LOGINDISABLED")
             }
             AuthCredentials::OAuth2(_) => capabilities
                 .iter()
@@ -367,41 +413,20 @@ impl ImapSession for TlsImapSession {
     }
 
     async fn poll_new(&mut self, folder: &str, since_uid: u64) -> EmoResult<PollResult> {
-        let previous = self
-            .selected
-            .as_ref()
-            .map(|selection| (selection.folder.clone(), selection.uidvalidity));
-        let validity = self.select_validity(folder).await?;
-        let selected = self.selected.as_ref().ok_or(EmoError::NotFound)?;
-        if selected.folder != folder
-            || selected.uidvalidity != validity
-            || since_uid > u32::MAX as u64
-        {
-            return Err(EmoError::Channel("email IMAP UIDVALIDITY is unsafe".into()));
-        }
-        if since_uid > 0
-            && previous.is_some_and(|(previous_folder, previous_validity)| {
-                previous_folder == folder && previous_validity != validity
-            })
-        {
-            return Err(EmoError::Channel(
-                "email IMAP UIDVALIDITY changed before poll".into(),
-            ));
-        }
-        let mut uids = if since_uid == u32::MAX as u64 {
-            Vec::new()
+        let (validity, snapshot_upper) = self.select_snapshot(folder, since_uid).await?;
+
+        let (search_cursor, uids) = if since_uid >= snapshot_upper {
+            (since_uid, Vec::new())
         } else {
+            let start = since_uid + 1;
+            let end = start
+                .saturating_add(MAX_MESSAGES_PER_POLL as u64 - 1)
+                .min(snapshot_upper);
             let response = self
-                .command(&format!("UID SEARCH UID {}:*", since_uid + 1))
+                .command(&format!("UID SEARCH UID {start}:{end}"))
                 .await?;
-            parse_uid_search(&response, since_uid)?
+            (end, parse_uid_search(&response, since_uid, start, end)?)
         };
-        uids.sort_unstable();
-        uids.dedup();
-        // Fetch one bounded page. The caller advances its cursor to the last
-        // returned UID and immediately requests the next page, so a large
-        // backlog can never turn the per-fetch budget into a permanent stall.
-        uids.truncate(MAX_MESSAGES_PER_POLL);
         let idle_supported = self.capabilities.iter().any(|item| item == "IDLE");
         let mut envelopes = Vec::with_capacity(uids.len());
         for uid in uids {
@@ -429,6 +454,8 @@ impl ImapSession for TlsImapSession {
         Ok(PollResult {
             uidvalidity: validity,
             envelopes,
+            search_cursor,
+            backlog_remaining: search_cursor < snapshot_upper,
             idle_supported,
         })
     }
@@ -595,7 +622,7 @@ impl ImapSession for TlsImapSession {
 fn response_is_event(response: &ImapResponse) -> bool {
     response.parts.iter().any(|part| match part {
         Part::Text(line) => {
-            let upper = line.to_ascii_uppercase();
+            let upper = Zeroizing::new(line.to_ascii_uppercase());
             (upper.starts_with(b"* ") && upper[2..].starts_with(b"EXISTS"))
                 || upper.starts_with(b"* EXPUNGE")
         }
@@ -664,16 +691,26 @@ pub(super) fn quote(value: &str) -> EmoResult<String> {
     ))
 }
 
-fn base64_quoted(value: &str) -> EmoResult<String> {
-    let encoded = base64::engine::general_purpose::STANDARD.encode(value.as_bytes());
-    Ok(format!("\"{encoded}\""))
+// LOGIN takes IMAP quoted strings, not Base64. Reserve the upper bound before
+// writing so escaping never reallocates a partially populated secret.
+fn quote_login(value: &str) -> Zeroizing<String> {
+    let mut quoted = Zeroizing::new(String::with_capacity(value.len() * 2 + 2));
+    quoted.push('"');
+    for character in value.chars() {
+        if matches!(character, '"' | '\\') {
+            quoted.push('\\');
+        }
+        quoted.push(character);
+    }
+    quoted.push('"');
+    quoted
 }
 
 pub(super) fn parse_capabilities(response: &ImapResponse) -> Vec<String> {
     let mut capabilities = Vec::new();
     for part in &response.parts {
         if let Part::Text(line) = part {
-            let upper = line.to_ascii_uppercase();
+            let upper = Zeroizing::new(line.to_ascii_uppercase());
             if upper.starts_with(b"* CAPABILITY ") {
                 capabilities.extend(
                     line[12..]
@@ -693,7 +730,7 @@ pub(super) fn parse_uidvalidity(response: &ImapResponse) -> EmoResult<u64> {
     let mut validity = None;
     for part in &response.parts {
         if let Part::Text(line) = part {
-            let upper = line.to_ascii_uppercase();
+            let upper = Zeroizing::new(line.to_ascii_uppercase());
             let mut remaining = upper.as_slice();
             while let Some(open) = remaining
                 .windows(13)
@@ -731,69 +768,166 @@ pub(super) fn parse_uidvalidity(response: &ImapResponse) -> EmoResult<u64> {
     validity.ok_or_else(|| EmoError::Channel("email IMAP UIDVALIDITY is missing".into()))
 }
 
-pub(super) fn parse_uid_search(response: &ImapResponse, since_uid: u64) -> EmoResult<Vec<u64>> {
-    let mut result = None;
+pub(super) fn parse_uidnext(response: &ImapResponse) -> EmoResult<Option<u32>> {
+    let mut uidnext = None;
     for part in &response.parts {
-        if let Part::Text(line) = part
-            && line.starts_with(b"* SEARCH")
-            && (line.len() == 8 || line[8] == b' ')
+        let Part::Text(line) = part else {
+            continue;
+        };
+        let upper = Zeroizing::new(line.to_ascii_uppercase());
+        let mut remaining = upper.as_slice();
+        while let Some(open) = remaining
+            .windows(9)
+            .position(|window| window == b"[UIDNEXT ")
         {
-            if result.is_some() {
-                return Err(EmoError::Channel(
-                    "email IMAP search result is ambiguous".into(),
-                ));
+            remaining = &remaining[open + 9..];
+            let Some(close) = remaining.iter().position(|byte| *byte == b']') else {
+                return Err(EmoError::Channel("email IMAP UIDNEXT is malformed".into()));
+            };
+            let digits = &remaining[..close];
+            let value = std::str::from_utf8(digits)
+                .ok()
+                .and_then(|value| value.parse::<u64>().ok())
+                .filter(|value| *value > 0 && *value <= u32::MAX as u64)
+                .and_then(|value| u32::try_from(value).ok())
+                .ok_or_else(|| EmoError::Channel("email IMAP UIDNEXT is malformed".into()))?;
+            if uidnext.is_some_and(|previous| previous != value) {
+                return Err(EmoError::Channel("email IMAP UIDNEXT is ambiguous".into()));
             }
-            let mut uids = Vec::new();
-            for item in line[8..].split(|byte| *byte == b' ') {
-                if item.is_empty() {
-                    continue;
-                }
-                let uid = std::str::from_utf8(item)
-                    .ok()
-                    .and_then(|value| value.parse::<u64>().ok())
-                    .filter(|uid| *uid > 0 && *uid > since_uid && *uid <= u32::MAX as u64)
-                    .ok_or_else(|| EmoError::Channel("email IMAP search UID is invalid".into()))?;
-                uids.push(uid);
-            }
-            result = Some(uids);
+            uidnext = Some(value);
+            remaining = &remaining[close + 1..];
         }
     }
+    Ok(uidnext)
+}
+
+pub(super) fn parse_uid_search(
+    response: &ImapResponse,
+    since_uid: u64,
+    start: u64,
+    end: u64,
+) -> EmoResult<Vec<u64>> {
+    if start == 0
+        || start > end
+        || end > u32::MAX as u64
+        || end - start + 1 > MAX_MESSAGES_PER_POLL as u64
+    {
+        return Err(EmoError::Channel(
+            "email IMAP search range is invalid".into(),
+        ));
+    }
+    let mut result = None;
+    for part in &response.parts {
+        let Part::Text(line) = part else {
+            continue;
+        };
+        let is_search = line.len() >= 8
+            && line[..8].eq_ignore_ascii_case(b"* SEARCH")
+            && (line.len() == 8 || line[8] == b' ');
+        if !is_search {
+            continue;
+        }
+        if result.is_some() {
+            return Err(EmoError::Channel(
+                "email IMAP search result is ambiguous".into(),
+            ));
+        }
+        let mut uids = Vec::new();
+        for item in line[8..].split(|byte| *byte == b' ') {
+            if item.is_empty() {
+                continue;
+            }
+            if uids.len() >= MAX_MESSAGES_PER_POLL {
+                return Err(EmoError::Channel(
+                    "email IMAP search result is too large".into(),
+                ));
+            }
+            let uid = std::str::from_utf8(item)
+                .ok()
+                .and_then(|value| value.parse::<u64>().ok())
+                .filter(|uid| *uid > 0 && *uid > since_uid && *uid >= start && *uid <= end)
+                .filter(|uid| *uid <= u32::MAX as u64)
+                .ok_or_else(|| EmoError::Channel("email IMAP search UID is invalid".into()))?;
+            uids.push(uid);
+        }
+        uids.sort_unstable();
+        uids.dedup();
+        result = Some(uids);
+    }
     result.ok_or_else(|| EmoError::Channel("email IMAP search result is missing".into()))
+}
+
+pub(super) fn parse_fetch_uids(response: &ImapResponse) -> EmoResult<Vec<u64>> {
+    let mut uids = Vec::new();
+    for part in &response.parts {
+        let Part::Text(line) = part else {
+            continue;
+        };
+        if !line.starts_with(b"* ") {
+            continue;
+        }
+        let upper = Zeroizing::new(line.to_ascii_uppercase());
+        if !upper.windows(6).any(|window| window == b"FETCH ") {
+            continue;
+        }
+        let uid = parse_fetch_uid_line(&upper)?
+            .ok_or_else(|| EmoError::Channel("email IMAP fetch UID is missing".into()))?;
+        uids.push(uid);
+    }
+    uids.sort_unstable();
+    uids.dedup();
+    Ok(uids)
+}
+
+fn parse_fetch_uid_line(line: &[u8]) -> EmoResult<Option<u64>> {
+    let Some(fetch_start) = line.windows(6).position(|window| window == b"FETCH ") else {
+        return Ok(None);
+    };
+    let tokens = line[fetch_start..]
+        .split(|byte| *byte == b' ')
+        .collect::<Vec<_>>();
+    let mut found = None;
+    for (index, token) in tokens.iter().enumerate() {
+        if token.strip_prefix(b"(").unwrap_or(token) != b"UID" {
+            continue;
+        }
+        let value = tokens
+            .get(index + 1)
+            .and_then(|value| std::str::from_utf8(value).ok())
+            .map(|value| value.trim_end_matches(')'))
+            .filter(|value| !value.is_empty())
+            .and_then(|value| value.parse::<u64>().ok())
+            .filter(|uid| *uid > 0 && *uid <= u32::MAX as u64)
+            .ok_or_else(|| EmoError::Channel("email IMAP fetch UID is invalid".into()))?;
+        if found.is_some_and(|previous| previous != value) {
+            return Err(EmoError::Channel(
+                "email IMAP fetch UID is ambiguous".into(),
+            ));
+        }
+        found = Some(value);
+    }
+    Ok(found)
 }
 
 pub(super) fn parse_fetch_uid(response: &ImapResponse) -> EmoResult<Option<u64>> {
     let mut found = None;
     for part in &response.parts {
-        if let Part::Text(line) = part {
-            let upper = line.to_ascii_uppercase();
-            let Some(fetch_start) = upper.windows(6).position(|window| window == b"FETCH ") else {
-                continue;
-            };
-            if !upper.starts_with(b"* ") {
-                continue;
-            }
-            let tokens = upper[fetch_start..]
-                .split(|byte| *byte == b' ')
-                .collect::<Vec<_>>();
-            for (index, token) in tokens.iter().enumerate() {
-                if token.strip_prefix(b"(").unwrap_or(token) == b"UID" {
-                    let value = tokens
-                        .get(index + 1)
-                        .and_then(|value| std::str::from_utf8(value).ok())
-                        .and_then(|value| value.parse::<u64>().ok())
-                        .filter(|uid| *uid > 0 && *uid <= u32::MAX as u64)
-                        .ok_or_else(|| {
-                            EmoError::Channel("email IMAP fetch UID is invalid".into())
-                        })?;
-                    if found.is_some_and(|previous| previous != value) {
-                        return Err(EmoError::Channel(
-                            "email IMAP fetch UID is ambiguous".into(),
-                        ));
-                    }
-                    found = Some(value);
-                }
-            }
+        let Part::Text(line) = part else {
+            continue;
+        };
+        if !line.starts_with(b"* ") {
+            continue;
         }
+        let upper = Zeroizing::new(line.to_ascii_uppercase());
+        let Some(uid) = parse_fetch_uid_line(&upper)? else {
+            continue;
+        };
+        if found.is_some_and(|previous| previous != uid) {
+            return Err(EmoError::Channel(
+                "email IMAP fetch UID is ambiguous".into(),
+            ));
+        }
+        found = Some(uid);
     }
     Ok(found)
 }

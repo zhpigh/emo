@@ -25,14 +25,15 @@ use crate::model::{
     EmailMessageMetadata, EmailSendRequest, RawEnvelope, address_list, parse_raw_envelope,
     sanitize_name,
 };
-use crate::transport::{ImapConnector, MAX_MESSAGES_PER_POLL, SmtpConnector};
+use crate::transport::{ImapConnector, SmtpConnector};
 
 pub const CHANNEL_ID: &str = "email";
 pub const DISPLAY_NAME: &str = "邮件";
 const EVENT_QUEUE_CAPACITY: usize = 256;
 const STATE_CAPACITY: usize = 2_048;
 const MAX_FOLDER_WORKERS: usize = 4;
-const MAX_MESSAGES_PER_FOLDER_CYCLE: usize = 4_096;
+// Bound UID work even if a page contains no messages (expunged or sparse UIDs).
+const MAX_UID_WINDOWS_PER_FOLDER_CYCLE: usize = 16;
 const MAX_IDLE: Duration = Duration::from_secs(25);
 const MAX_ATTACHMENTS: usize = 16;
 
@@ -70,7 +71,7 @@ impl ThreadTarget {
 }
 
 /// The body is deliberately not retained: SHA-256 binds it to the pending
-/// intent. Approval capabilities live only in this process's memory.
+/// intent. Delivery is authorized only by the owner's explicit recipient list.
 struct PendingSend {
     account_id: String,
     request: EmailSendRequest,
@@ -93,7 +94,6 @@ pub struct EmailChannel {
     threads: Mutex<HashMap<String, ThreadTarget>>,
     metadata: Mutex<HashMap<String, EmailMessageMetadata>>,
     pending: Mutex<HashMap<String, PendingSend>>,
-    approvals: Mutex<HashMap<String, String>>,
     pending_sequence: AtomicU64,
     connected: Arc<AtomicBool>,
     stop: watch::Sender<bool>,
@@ -136,7 +136,6 @@ impl EmailChannel {
             threads: Mutex::new(HashMap::new()),
             metadata: Mutex::new(HashMap::new()),
             pending: Mutex::new(HashMap::new()),
-            approvals: Mutex::new(HashMap::new()),
             pending_sequence: AtomicU64::new(0),
             connected: Arc::new(AtomicBool::new(false)),
             stop: watch::channel(false).0,
@@ -306,10 +305,13 @@ impl EmailChannel {
             None => 0,
         };
         let mut cursor = since_uid;
-        let mut processed = 0_usize;
-        let idle_supported;
-        let backlog_remaining;
-        loop {
+        let mut idle_supported = false;
+        let mut backlog_remaining = false;
+        for _ in 0..MAX_UID_WINDOWS_PER_FOLDER_CYCLE {
+            if *stop.borrow() {
+                let _ = session.logout().await;
+                return Ok(false);
+            }
             let poll = match session.poll_new(folder, cursor).await {
                 Ok(poll) => poll,
                 Err(error) => {
@@ -328,14 +330,15 @@ impl EmailChannel {
                 ));
             }
             self.connected.store(true, Ordering::SeqCst);
-            let page_len = poll.envelopes.len();
-            let page_full = page_len >= MAX_MESSAGES_PER_POLL;
-            cursor = poll
-                .envelopes
-                .iter()
-                .map(|envelope| envelope.uid)
-                .max()
-                .unwrap_or(cursor);
+            backlog_remaining = poll.backlog_remaining;
+            if poll.search_cursor < cursor || (backlog_remaining && poll.search_cursor == cursor) {
+                self.state.lock().unwrap().remove(&key);
+                self.invalidate_uid_space(&account.account_id, folder);
+                return Err(EmoError::Channel(
+                    "email IMAP search cursor did not advance".into(),
+                ));
+            }
+            cursor = poll.search_cursor;
             let mut envelopes = poll.envelopes;
             envelopes.sort_by_key(|envelope| envelope.uid);
             for raw in envelopes {
@@ -377,21 +380,13 @@ impl EmailChannel {
                     last_uid: cursor,
                 },
             );
-            processed = processed.saturating_add(page_len);
-            if !page_full {
+            if !backlog_remaining {
                 idle_supported = poll.idle_supported;
-                backlog_remaining = false;
-                break;
-            }
-            if processed >= MAX_MESSAGES_PER_FOLDER_CYCLE {
-                // Release the folder permit after a bounded burst. The advanced
-                // cursor guarantees the next cycle resumes at the next UID.
-                idle_supported = false;
-                backlog_remaining = true;
                 break;
             }
         }
         if backlog_remaining {
+            // Yield the permit and resume at the persisted cursor next cycle.
             let _ = session.logout().await;
             return Ok(true);
         }
@@ -531,8 +526,8 @@ impl EmailChannel {
         bound.confirm = None;
         bound.draft = None;
         validate_addresses(&bound)?;
-        if !account.external_recipients.is_empty()
-            && bound
+        if account.external_recipients.is_empty()
+            || bound
                 .to
                 .iter()
                 .chain(&bound.cc)
@@ -564,7 +559,6 @@ impl EmailChannel {
             });
         }
         let draft_id = format!("email:draft:{}", random_handle());
-        let confirmation = format!("email:approval:{}", random_handle());
         let expires_at_ms =
             now_unix_ms().saturating_add(self.config.confirmation_ttl.as_millis() as i64);
         self.prune_pending(now_unix_ms());
@@ -580,14 +574,9 @@ impl EmailChannel {
                 sequence: self.pending_sequence.fetch_add(1, Ordering::Relaxed),
             },
         );
-        self.approvals
-            .lock()
-            .unwrap()
-            .insert(confirmation.clone(), draft_id.clone());
         self.trim_pending();
         Ok(EmailPreparation {
             conversation_id: draft_id,
-            confirmation,
         })
     }
 
@@ -605,10 +594,6 @@ impl EmailChannel {
             };
             let Some(draft) = excess else { break };
             self.pending.lock().unwrap().remove(&draft);
-            self.approvals
-                .lock()
-                .unwrap()
-                .retain(|_, target| *target != draft);
         }
     }
 
@@ -621,34 +606,16 @@ impl EmailChannel {
         }
         for draft in expired {
             self.pending.lock().unwrap().remove(&draft);
-            self.approvals
-                .lock()
-                .unwrap()
-                .retain(|_, target| *target != draft);
         }
     }
 
     async fn deliver_prepared(
         &self,
         draft_id: &str,
-        confirmation: Option<&str>,
         body: &SecretBytes,
         attachments: Vec<(String, SecretBytes)>,
     ) -> EmoResult<SentRef> {
         self.prune_pending(now_unix_ms());
-        let confirmation = confirmation.ok_or(EmoError::NotPermitted)?;
-        {
-            let mut approvals = self.approvals.lock().unwrap();
-            let approved_draft = approvals
-                .get(confirmation)
-                .cloned()
-                .ok_or(EmoError::NotPermitted)?;
-            if approved_draft.as_str() != draft_id {
-                return Err(EmoError::NotPermitted);
-            }
-            // Consume before any network operation: retries require a fresh approval.
-            approvals.remove(confirmation);
-        }
         let pending = self
             .pending
             .lock()
@@ -926,7 +893,6 @@ impl EventSource for EmailChannel {
         }
         self.connected.store(false, Ordering::SeqCst);
         self.pending.lock().unwrap().clear();
-        self.approvals.lock().unwrap().clear();
     }
 }
 
@@ -998,14 +964,13 @@ impl Channel for EmailChannel {
     async fn send_email_prepared(
         &self,
         conversation_id: &str,
-        confirmation: &str,
         body: &SecretBytes,
         file_name: Option<&str>,
     ) -> EmoResult<SentRef> {
         let attachments = file_name
             .map(|name| vec![(sanitize_name(name), body.clone())])
             .unwrap_or_default();
-        self.deliver_prepared(conversation_id, Some(confirmation), body, attachments)
+        self.deliver_prepared(conversation_id, body, attachments)
             .await
     }
     async fn connect(&self) -> EmoResult<()> {

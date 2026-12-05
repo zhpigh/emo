@@ -1,4 +1,4 @@
-# ADR 0004: Unified email channel with reviewed sends
+# ADR 0004: Unified email channel with owner-authorized recipients
 
 - Status: Accepted
 - Date: 2026-12-05
@@ -38,28 +38,24 @@ fields does not establish that a person reviewed the actual resolved message.
    `from` may be omitted only when exactly one explicit default identity exists;
    otherwise it is required. Unknown, mismatched, duplicate, or ambiguous
    identities are denied. Internal account ids are not Harness selectors.
-4. **Prepare, then deliver after approval.** The first `send_message` call
-   contains the mail intent and prepares it without contacting SMTP. The daemon
-   returns `EmailPreparation { conversation_id: "email:draft:<random>",
-   confirmation: "email:approval:<random>" }`. After review, a second call uses
-   the same text/file bytes and only `email { draft, confirm }`, with
-   `conversation_id` equal to the draft handle. This is the only path that
-   submits mail.
-5. **Server-owned, bound, single-use approval.** Approval handles contain
-   cryptographically random values and cannot be minted from request content.
-   They expire after a short TTL (default 120 seconds, maximum 300), are
-   consumed before network submission, and bind the resolved account, actual
-   recipients, subject, thread parent, exact body hash, and actual attachment
-   names and hashes. Missing, expired, reused, or mismatched approval fails
-   closed. Every external recipient requires approval. A nonempty configured
-   recipient allowlist must contain every actual To/Cc/Bcc address; an empty
-   allowlist imposes no recipient restriction. Allowlists and matching domains
-   never waive approval.
+4. **Prepare, then deliver with a bound draft.** The first `send_message` call
+   prepares the intent without contacting SMTP. The daemon returns an opaque
+   `email:draft:` handle. A second call uses the same text/file bytes and uses
+   the handle as both `conversation_id` and `email.draft`. Drafts expire after a
+   short TTL (default 120 seconds, maximum 300), are consumed before network
+   submission, and bind the resolved account, actual recipients, subject, thread
+   parent, exact body hash, and actual attachment names and hashes. Missing,
+   expired, reused, or mismatched drafts fail closed.
+5. **The owner authorizes recipients.** A Harness may call both steps without
+   human intervention. No Harness-visible token proves human approval. The
+   daemon checks every resolved To/Cc/Bcc address against the sending account's
+   owner-configured allowlist. An empty list denies all sends. A draft binds
+   content and prevents replay; it does not grant additional recipient rights.
 6. **Opaque references and no mail fields in task facts.** Conversation, message,
    and draft ids are opaque and irreversible. Harness-visible `MessageView.email`
    is metadata only. SQLite task facts retain only normal opaque handles,
    sender hash, size, kind, timestamps, direction, and status, never mail fields,
-   body, attachments, credentials, or approval handles. Bodies, MIME, and pending
+   body, attachments, or credentials. Bodies, MIME, and pending
    intents remain in daemon-process memory.
 7. **Bounded, side-effect-free inbound.** Only explicitly watched folders are
    scanned, defaulting to `INBOX`. Fetch uses `BODY.PEEK` and never sets `\Seen`.
@@ -86,7 +82,7 @@ fields does not establish that a person reviewed the actual resolved message.
   `read_messages`, and two-step `send_message` surface. Email-specific fields
   live under the `email` request object.
 - A failed or uncertain SMTP submission cannot be retried with the consumed
-  approval; the caller must prepare and review a fresh intent.
+  draft; the caller must prepare a fresh intent and consider the risk of a duplicate.
 - Provider-specific behavior that IMAP/SMTP cannot represent honestly is marked
   unsupported rather than approximated. Provider retention remains outside
   emo's promise, as in [ADR 0002](0002-no-message-storage.md).

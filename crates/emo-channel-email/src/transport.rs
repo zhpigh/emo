@@ -73,6 +73,12 @@ pub(crate) const MAX_MESSAGES_PER_POLL: usize = 256;
 pub struct PollResult {
     pub uidvalidity: u64,
     pub envelopes: Vec<RawEnvelope>,
+    /// Highest UID covered by the completed search page. The channel advances
+    /// to this cursor even when the page is sparse, duplicates are present, or
+    /// UIDNEXT reports a smaller server UID space.
+    pub search_cursor: u64,
+    /// True when the bounded search window was full and another page may exist.
+    pub backlog_remaining: bool,
     pub idle_supported: bool,
 }
 
@@ -190,21 +196,46 @@ pub mod mock {
         }
 
         async fn poll_new(&mut self, folder: &str, since_uid: u64) -> EmoResult<PollResult> {
+            if since_uid > u32::MAX as u64 {
+                return Err(EmoError::InvalidInput("email IMAP UID is invalid".into()));
+            }
             let state = self.state.lock().unwrap();
-            let envelopes = state
-                .folders
-                .get(folder)
-                .map(|messages| {
-                    messages
-                        .iter()
-                        .filter(|message| message.uid > since_uid)
-                        .cloned()
-                        .collect()
-                })
+            let Some(messages) = state.folders.get(folder) else {
+                return Ok(PollResult {
+                    uidvalidity: state.uidvalidity,
+                    envelopes: Vec::new(),
+                    search_cursor: since_uid,
+                    backlog_remaining: false,
+                    idle_supported: state.idle_supported,
+                });
+            };
+            let snapshot_upper = messages
+                .iter()
+                .map(|message| message.uid)
+                .filter(|uid| *uid > 0 && *uid <= u32::MAX as u64)
+                .max()
                 .unwrap_or_default();
+            let (search_cursor, mut envelopes) = if since_uid >= snapshot_upper {
+                (since_uid, Vec::new())
+            } else {
+                let start = since_uid + 1;
+                let end = start
+                    .saturating_add(MAX_MESSAGES_PER_POLL as u64 - 1)
+                    .min(snapshot_upper);
+                let envelopes = messages
+                    .iter()
+                    .filter(|message| message.uid >= start && message.uid <= end)
+                    .cloned()
+                    .collect();
+                (end, envelopes)
+            };
+            envelopes.sort_by_key(|message| message.uid);
+            envelopes.dedup_by_key(|message| message.uid);
             Ok(PollResult {
                 uidvalidity: state.uidvalidity,
                 envelopes,
+                search_cursor,
+                backlog_remaining: search_cursor < snapshot_upper,
                 idle_supported: state.idle_supported,
             })
         }

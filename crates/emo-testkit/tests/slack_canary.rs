@@ -121,7 +121,7 @@ async fn slack_canary_does_not_reach_disk_after_receive_send_and_restart() {
         .request(Command::SendMessage {
             channel: "slack".into(),
             conversation_id: "channel:C_CANARY".into(),
-            body_base64: BASE64.encode(outbound.as_bytes()),
+            body_base64: BASE64.encode(outbound.as_bytes()).into(),
             file_name: None,
             reply_to: None,
             email: None,

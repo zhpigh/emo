@@ -149,7 +149,7 @@ async fn discord_canary_does_not_reach_disk_after_send_receive_and_restart() {
         .request(Command::SendMessage {
             channel: "discord".into(),
             conversation_id: "channel:223456789012345678".into(),
-            body_base64: BASE64.encode(outbound.as_bytes()),
+            body_base64: BASE64.encode(outbound.as_bytes()).into(),
             file_name: None,
             reply_to: None,
             email: None,

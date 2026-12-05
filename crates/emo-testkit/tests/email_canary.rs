@@ -1,8 +1,7 @@
-//! Privacy canary for the two-stage email IPC flow. Sensitive mail data is
+//! Privacy canary for the prepared email IPC flow. Sensitive mail data is
 //! allowed in process memory and the mock wire, but never in SQLite, runtime
-//! capability files, or logs, including after a daemon restart.
+//! files, or logs, including after a daemon restart.
 
-use std::collections::BTreeSet;
 use std::io::Write;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -46,12 +45,12 @@ fn channel(
 }
 
 fn assert_absent(bytes: &[u8], canaries: &[String], location: &str) {
-    for canary in canaries {
+    for (index, canary) in canaries.iter().enumerate() {
         assert!(
             !bytes
                 .windows(canary.len())
                 .any(|window| window == canary.as_bytes()),
-            "email privacy canary persisted in {location}"
+            "email privacy canary {index} persisted in {location}"
         );
     }
 }
@@ -131,7 +130,7 @@ async fn email_canary_does_not_reach_disk_after_prepare_send_and_restart() {
             from: "owner@example.test".into(),
             watched_folders: vec!["INBOX".into()],
             default_identity: true,
-            external_recipients: BTreeSet::new(),
+            external_recipients: [recipient.clone()].into_iter().collect(),
         }],
         allow_attachments: true,
         ..EmailConfig::default()
@@ -178,7 +177,7 @@ async fn email_canary_does_not_reach_disk_after_prepare_send_and_restart() {
                 "subject": subject,
                 "attachments": []
             }),
-            body_base64: BASE64.encode(outbound_body.as_bytes()),
+            body_base64: BASE64.encode(outbound_body.as_bytes()).into(),
             file_name: Some(file_name.clone()),
         })
         .await
@@ -189,30 +188,15 @@ async fn email_canary_does_not_reach_disk_after_prepare_send_and_restart() {
     assert!(prepared.conversation_id.starts_with("email:draft:"));
     assert!(!prepared.conversation_id.contains("eyJ"));
 
-    // A send without the server-owned approval must fail before transport.
-    let missing = client
-        .request(Command::SendMessage {
-            channel: "email".into(),
-            conversation_id: prepared.conversation_id.clone(),
-            body_base64: BASE64.encode(outbound_body.as_bytes()),
-            file_name: Some(file_name.clone()),
-            reply_to: None,
-            email: Some(json!({ "draft": prepared.conversation_id })),
-        })
-        .await;
-    assert!(missing.is_err());
-    assert_eq!(smtp_state.lock().unwrap().submissions.len(), 0);
-
     let ResponseBody::Sent { sent } = client
         .request(Command::SendMessage {
             channel: "email".into(),
             conversation_id: prepared.conversation_id.clone(),
-            body_base64: BASE64.encode(outbound_body.as_bytes()),
+            body_base64: BASE64.encode(outbound_body.as_bytes()).into(),
             file_name: Some(file_name.clone()),
             reply_to: None,
             email: Some(json!({
-                "draft": prepared.conversation_id,
-                "confirm": prepared.confirmation
+                "draft": prepared.conversation_id
             })),
         })
         .await
@@ -240,12 +224,11 @@ async fn email_canary_does_not_reach_disk_after_prepare_send_and_restart() {
             .request(Command::SendMessage {
                 channel: "email".into(),
                 conversation_id: prepared.conversation_id.clone(),
-                body_base64: BASE64.encode(outbound_body.as_bytes()),
+                body_base64: BASE64.encode(outbound_body.as_bytes()).into(),
                 file_name: Some(file_name.clone()),
                 reply_to: None,
                 email: Some(json!({
-                    "draft": prepared.conversation_id,
-                    "confirm": prepared.confirmation
+                    "draft": prepared.conversation_id
                 })),
             })
             .await
@@ -260,7 +243,6 @@ async fn email_canary_does_not_reach_disk_after_prepare_send_and_restart() {
         subject,
         file_name,
         outbound_body,
-        prepared.confirmation,
     ];
 
     // Scan while the daemon is live so SQLite, lock, socket, and capability

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use base64::Engine as _;
 use emo_core::{EmoError, EmoResult, SecretBytes};
-use tokio::io::{AsyncWriteExt, BufReader};
+use tokio::io::AsyncWriteExt;
 use tokio_rustls::client::TlsStream;
 use tokio_rustls::rustls::{ClientConfig, RootCertStore};
 use zeroize::Zeroizing;
@@ -21,7 +21,7 @@ const MAX_RECIPIENTS: usize = 100;
 
 #[derive(Clone)]
 pub struct TlsSmtpConnector {
-    username: String,
+    username: Zeroizing<String>,
     oauth: Arc<dyn OAuthTokenProvider>,
     config: Arc<ClientConfig>,
 }
@@ -37,9 +37,9 @@ impl std::fmt::Debug for TlsSmtpConnector {
 
 impl TlsSmtpConnector {
     pub fn new(username: impl Into<String>) -> EmoResult<Self> {
-        let username = username.into();
+        let username = Zeroizing::new(username.into());
         validate_username(&username)?;
-        Ok(Self::with_oauth_and_roots(
+        Ok(Self::with_wiping_username(
             username,
             Arc::new(EnvOAuthTokenProvider::from_env()?),
             super::tls::production_roots(),
@@ -50,9 +50,9 @@ impl TlsSmtpConnector {
         username: impl Into<String>,
         oauth: Arc<dyn OAuthTokenProvider>,
     ) -> EmoResult<Self> {
-        let username = username.into();
+        let username = Zeroizing::new(username.into());
         validate_username(&username)?;
-        Ok(Self::with_oauth_and_roots(
+        Ok(Self::with_wiping_username(
             username,
             oauth,
             super::tls::production_roots(),
@@ -64,8 +64,16 @@ impl TlsSmtpConnector {
         oauth: Arc<dyn OAuthTokenProvider>,
         roots: RootCertStore,
     ) -> Self {
+        Self::with_wiping_username(Zeroizing::new(username.into()), oauth, roots)
+    }
+
+    fn with_wiping_username(
+        username: Zeroizing<String>,
+        oauth: Arc<dyn OAuthTokenProvider>,
+        roots: RootCertStore,
+    ) -> Self {
         Self {
-            username: username.into(),
+            username,
             oauth,
             config: super::tls::client_config(roots),
         }
@@ -74,10 +82,13 @@ impl TlsSmtpConnector {
 
 impl Default for TlsSmtpConnector {
     fn default() -> Self {
-        let username = std::env::var(ENV_SMTP_USERNAME).unwrap_or_default();
+        let username = super::oauth::optional_secret_env(ENV_SMTP_USERNAME)
+            .ok()
+            .flatten()
+            .unwrap_or_default();
         let oauth =
             EnvOAuthTokenProvider::from_env().unwrap_or_else(|_| super::oauth::unavailable());
-        Self::with_oauth_and_roots(username, Arc::new(oauth), super::tls::production_roots())
+        Self::with_wiping_username(username, Arc::new(oauth), super::tls::production_roots())
     }
 }
 
@@ -105,7 +116,7 @@ impl TlsSmtpConnector {
         let mut session = TlsSmtpSession {
             username: self.username.clone(),
             oauth: Arc::clone(&self.oauth),
-            reader: BufReader::new(stream),
+            reader: wire::WipingReader::new(stream),
             authenticated: false,
             closed: false,
         };
@@ -123,9 +134,9 @@ impl SmtpConnector for TlsSmtpConnector {
 }
 
 pub struct TlsSmtpSession {
-    username: String,
+    username: Zeroizing<String>,
     oauth: Arc<dyn OAuthTokenProvider>,
-    reader: BufReader<TlsStream<tokio::net::TcpStream>>,
+    reader: wire::WipingReader<TlsStream<tokio::net::TcpStream>>,
     authenticated: bool,
     closed: bool,
 }
@@ -192,11 +203,11 @@ impl SmtpSession for TlsSmtpSession {
                 if secret.chars().any(|character| character.is_control()) {
                     return Err(EmoError::Channel("email SMTP credential is invalid".into()));
                 }
-                let initial = Zeroizing::new(format!("\0{}\0{}", self.username, secret));
+                let initial = emo_core::join_secret_strings(&["\0", &self.username, "\0", secret]);
                 let encoded = Zeroizing::new(
                     base64::engine::general_purpose::STANDARD.encode(initial.as_bytes()),
                 );
-                Zeroizing::new(format!("AUTH PLAIN {}", encoded.as_str()))
+                emo_core::join_secret_strings(&["AUTH PLAIN ", &encoded])
             }
             AuthCredentials::OAuth2(_) => {
                 if !capabilities.iter().any(|item| item == "AUTH XOAUTH2") {
@@ -207,14 +218,17 @@ impl SmtpSession for TlsSmtpSession {
                 let token = self.oauth.access_token(credential).await?;
                 let token = std::str::from_utf8(token.as_bytes())
                     .map_err(|_| EmoError::Channel("email OAuth token is invalid".into()))?;
-                let initial = Zeroizing::new(format!(
-                    "user={}\x01auth=Bearer {}\x01\x01",
-                    self.username, token
-                ));
+                let initial = emo_core::join_secret_strings(&[
+                    "user=",
+                    &self.username,
+                    "\x01auth=Bearer ",
+                    token,
+                    "\x01\x01",
+                ]);
                 let encoded = Zeroizing::new(
                     base64::engine::general_purpose::STANDARD.encode(initial.as_bytes()),
                 );
-                Zeroizing::new(format!("AUTH XOAUTH2 {}", encoded.as_str()))
+                emo_core::join_secret_strings(&["AUTH XOAUTH2 ", &encoded])
             }
         };
         self.command(command.as_str(), 235).await?;

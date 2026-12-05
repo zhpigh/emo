@@ -63,7 +63,7 @@ async fn fake_channel_round_trip_and_restart() {
         .request(Command::SendMessage {
             channel: "fake".into(),
             conversation_id: "conv-1".into(),
-            body_base64: "b3V0Ym91bmQgYm9keQ==".into(),
+            body_base64: String::from("b3V0Ym91bmQgYm9keQ==").into(),
             file_name: None,
             reply_to: None,
             email: None,

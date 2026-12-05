@@ -126,7 +126,7 @@ async fn telegram_canary_does_not_reach_disk_after_send_receive_and_restart() {
         .request(Command::SendMessage {
             channel: "telegram".into(),
             conversation_id: "chat:424242".into(),
-            body_base64: BASE64.encode(outbound.as_bytes()),
+            body_base64: BASE64.encode(outbound.as_bytes()).into(),
             file_name: None,
             reply_to: None,
             email: None,

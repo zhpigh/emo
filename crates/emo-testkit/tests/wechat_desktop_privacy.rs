@@ -321,7 +321,9 @@ async fn desktop_send_path_never_persists_the_outbound_body() {
         .request(Command::SendMessage {
             channel: "wechat".into(),
             conversation_id: target,
-            body_base64: base64::engine::general_purpose::STANDARD.encode(body.as_bytes()),
+            body_base64: base64::engine::general_purpose::STANDARD
+                .encode(body.as_bytes())
+                .into(),
             file_name: None,
             reply_to: None,
             email: None,

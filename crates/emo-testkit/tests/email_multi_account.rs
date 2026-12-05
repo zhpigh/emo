@@ -1,7 +1,6 @@
 //! Multi-account isolation: several internal mailboxes surface as one `email`
 //! channel. All sessions are in-memory mocks and sends use server preparation.
 
-use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -27,7 +26,7 @@ fn account(account_id: &str, from: &str, default: bool) -> emo_channel_email::co
         from: from.into(),
         watched_folders: vec!["INBOX".into()],
         default_identity: default,
-        external_recipients: BTreeSet::new(),
+        external_recipients: ["colleague@example.test".to_owned()].into_iter().collect(),
     }
 }
 
@@ -134,12 +133,7 @@ async fn send_via_explicit_identity_succeeds() {
         .await
         .unwrap();
     let sent = channel
-        .send_email_prepared(
-            &prepared.conversation_id,
-            &prepared.confirmation,
-            &body,
-            None,
-        )
+        .send_email_prepared(&prepared.conversation_id, &body, None)
         .await
         .unwrap();
     assert_eq!(sent.channel, "email");
@@ -161,12 +155,7 @@ async fn omitted_identity_uses_the_one_marked_default() {
         .await
         .unwrap();
     channel
-        .send_email_prepared(
-            &prepared.conversation_id,
-            &prepared.confirmation,
-            &body,
-            None,
-        )
+        .send_email_prepared(&prepared.conversation_id, &body, None)
         .await
         .unwrap();
     let wire = String::from_utf8(smtp.lock().unwrap().submissions[0].as_bytes().to_vec()).unwrap();
@@ -195,11 +184,14 @@ async fn omitted_identity_without_default_denies_before_transport() {
 }
 
 #[tokio::test]
-async fn external_recipient_allowlist_still_requires_confirmation() {
+async fn owner_allowlist_permits_delivery_but_does_not_issue_approval() {
     let mut config = two_accounts();
     config.accounts[0]
         .external_recipients
         .insert("stranger@example.test".into());
+    config.accounts[1]
+        .external_recipients
+        .insert("colleague@example.test".into());
     let (channel, smtp) = channel(config);
     let body = SecretBytes::from_text("body");
     let prepared = channel
@@ -214,17 +206,8 @@ async fn external_recipient_allowlist_still_requires_confirmation() {
         )
         .await
         .unwrap();
-    let missing = channel
-        .send_email_prepared(&prepared.conversation_id, "", &body, None)
-        .await;
-    assert!(matches!(missing, Err(emo_core::EmoError::NotPermitted)));
     channel
-        .send_email_prepared(
-            &prepared.conversation_id,
-            &prepared.confirmation,
-            &body,
-            None,
-        )
+        .send_email_prepared(&prepared.conversation_id, &body, None)
         .await
         .unwrap();
     assert_eq!(smtp.lock().unwrap().submissions.len(), 1);

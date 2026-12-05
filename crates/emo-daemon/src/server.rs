@@ -11,13 +11,16 @@ use emo_core::{
 };
 use emo_store::{FactStore, TaskStatus};
 use fs2::FileExt;
+use serde::Deserialize;
+use serde_json::value::RawValue;
 use subtle::ConstantTimeEq;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::AsyncWriteExt;
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{mpsc, watch};
 use tokio::task::{JoinHandle, JoinSet};
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
+use crate::client::{IpcLineReader, encode_line};
 use crate::ipc::{Command, Request, Response, ResponseBody};
 use crate::paths::{EmoPaths, set_file_private_permissions};
 use crate::ring::{BoundedRing, RingConfig, RingStats};
@@ -162,7 +165,7 @@ pub async fn start(
 
     let store = FactStore::open(paths.database())
         .map_err(|_| EmoError::Channel("could not open task-fact store".into()))?;
-    let token = Zeroizing::new(generate_token()?);
+    let token = generate_token();
     write_token(&paths.token(), &token)?;
 
     let listener = UnixListener::bind(paths.socket())?;
@@ -190,7 +193,7 @@ pub async fn start(
         .map(|channel| (channel.id().to_owned(), channel))
         .collect();
     let shared = Arc::new(Shared {
-        token: Zeroizing::clone(&token),
+        token,
         ring: Mutex::new(BoundedRing::new(config.ring)),
         subscribers: Mutex::new(Vec::new()),
         channels: RwLock::new(channel_map),
@@ -257,11 +260,11 @@ pub async fn start(
     })
 }
 
-fn generate_token() -> io::Result<String> {
+fn generate_token() -> Zeroizing<String> {
     use rand::RngCore;
-    let mut bytes = [0_u8; 32];
-    rand::rng().fill_bytes(&mut bytes);
-    Ok(hex::encode(bytes))
+    let mut bytes = Zeroizing::new([0_u8; 32]);
+    rand::rng().fill_bytes(&mut *bytes);
+    Zeroizing::new(hex::encode(*bytes))
 }
 
 fn write_token(path: &std::path::Path, token: &str) -> io::Result<()> {
@@ -331,24 +334,83 @@ async fn accept_inbound(shared: &Shared, message: &InboundMessage) -> EmoResult<
     Ok(())
 }
 
+fn decode_request(line: &mut [u8]) -> Option<Request> {
+    #[derive(Deserialize)]
+    struct SensitiveFields<'a> {
+        #[serde(borrow)]
+        token: &'a RawValue,
+        #[serde(borrow)]
+        body_base64: Option<&'a RawValue>,
+    }
+
+    // Flattened/tagged Serde derives can buffer values before seeing the tag.
+    // Locate these fields using borrowed raw JSON, then wipe the values before
+    // handing the rest to Serde. This also keeps invalid value types out of its
+    // type errors and escaped strings out of serde_json's ordinary scratch Vec.
+    if line
+        .iter()
+        .copied()
+        .find(|byte| !byte.is_ascii_whitespace())?
+        != b'{'
+    {
+        return None;
+    }
+    let fields: SensitiveFields<'_> = serde_json::from_slice(line).ok()?;
+    let token = emo_core::decode_secret_json_string(fields.token.get())?;
+    let body = fields
+        .body_base64
+        .and_then(|raw| emo_core::decode_secret_json_string(raw.get()));
+    let line_start = line.as_ptr() as usize;
+    let range = |raw: &RawValue| {
+        let offset = raw.get().as_ptr() as usize - line_start;
+        offset..offset + raw.get().len()
+    };
+    let token_range = range(fields.token);
+    let body_range = fields.body_base64.map(range);
+    for span in std::iter::once(token_range).chain(body_range) {
+        let field = &mut line[span];
+        // Wipe the original wire bytes before clearing them. Failed raw-string
+        // decoding therefore cannot leave the duplicate allocation sensitive.
+        field.zeroize();
+        field.fill(b' ');
+        if field.len() >= 2 {
+            field[..2].copy_from_slice(b"\"\"");
+        } else {
+            // A single-byte raw value can only be a number, not a string.
+            field[0] = b'0';
+        }
+    }
+
+    let mut request: Request = serde_json::from_slice(line).ok()?;
+    request.token = token;
+    match &mut request.command {
+        Command::PrepareEmail { body_base64, .. } | Command::SendMessage { body_base64, .. } => {
+            *body_base64 = body?;
+        }
+        _ => {}
+    }
+    Some(request)
+}
+
 async fn serve_connection(
     stream: UnixStream,
     shared: Arc<Shared>,
     mut shutdown: watch::Receiver<bool>,
 ) {
     let (reader, writer) = stream.into_split();
-    let mut lines = BufReader::new(reader).lines();
+    let mut reader = IpcLineReader::new(reader);
     let (out_tx, mut out_rx) = mpsc::unbounded_channel();
     let writer_task = tokio::spawn(async move {
         let mut writer = writer;
         while let Some(response) = out_rx.recv().await {
-            let Ok(mut encoded) = serde_json::to_vec(&response) else {
+            let Ok(encoded) = encode_line(&response) else {
                 continue;
             };
-            encoded.push(b'\n');
+            drop(response);
             if writer.write_all(&encoded).await.is_err() {
                 break;
             }
+            drop(encoded);
             let _ = writer.flush().await;
         }
     });
@@ -361,15 +423,17 @@ async fn serve_connection(
                     break;
                 }
             }
-            line = lines.next_line() => {
-                let line = match line {
-                    Ok(Some(line)) if !line.trim().is_empty() => line,
+            line = reader.read_line(true) => {
+                let mut line = match line {
+                    Ok(Some(line)) if !line.iter().all(u8::is_ascii_whitespace) => line,
                     Ok(Some(_)) => continue,
                     Ok(None) | Err(_) => break,
                 };
-                let request: Request = match serde_json::from_str(&line) {
-                    Ok(request) => request,
-                    Err(_) => {
+                let request = decode_request(&mut line);
+                drop(line);
+                let mut request = match request {
+                    Some(request) => request,
+                    None => {
                         let _ = out_tx.send(Response::error(0, "bad_request", "invalid IPC request"));
                         break;
                     }
@@ -378,6 +442,7 @@ async fn serve_connection(
                     let _ = out_tx.send(Response::error(request.id, "unauthorized", "invalid capability or protocol"));
                     break;
                 }
+                request.token.zeroize();
                 let is_stop = matches!(&request.command, Command::Stop);
                 let outcome = dispatch(&shared, request).await;
                 let _ = out_tx.send(outcome.response);
@@ -483,7 +548,7 @@ async fn dispatch(shared: &Shared, request: Request) -> DispatchOutcome {
             email,
             body_base64,
             file_name,
-        } => match prepare_email(shared, &email, &body_base64, file_name.as_deref()).await {
+        } => match prepare_email(shared, &email, body_base64, file_name.as_deref()).await {
             Ok(prepared) => Response::new(request.id, ResponseBody::EmailPrepared { prepared }),
             Err(error) => Response::error(request.id, "prepare_failed", error.to_string()),
         },
@@ -498,7 +563,7 @@ async fn dispatch(shared: &Shared, request: Request) -> DispatchOutcome {
             shared,
             &channel,
             &conversation_id,
-            &body_base64,
+            body_base64,
             file_name.as_deref(),
             reply_to.as_deref(),
             email.as_ref(),
@@ -713,20 +778,14 @@ async fn desktop_conversation(
 async fn prepare_email(
     shared: &Shared,
     request: &serde_json::Value,
-    body_base64: &str,
+    body_base64: Zeroizing<String>,
     file_name: Option<&str>,
 ) -> EmoResult<emo_core::EmailPreparation> {
     let channel_id = "email";
     if !shared.policy.permits_channel(channel_id) {
         return Err(EmoError::NotPermitted);
     }
-    let bytes = BASE64
-        .decode(body_base64)
-        .map_err(|_| EmoError::InvalidInput("body_base64 is invalid".into()))?;
-    if bytes.is_empty() {
-        return Err(EmoError::InvalidInput("outbound body is empty".into()));
-    }
-    shared.policy.check_size(bytes.len())?;
+    let body = decode_body(body_base64, &shared.policy)?;
     let channel = shared
         .channels
         .read()
@@ -734,9 +793,31 @@ async fn prepare_email(
         .get(channel_id)
         .cloned()
         .ok_or(EmoError::NotFound)?;
-    channel
-        .prepare_email(request, &SecretBytes::new(bytes), file_name)
-        .await
+    channel.prepare_email(request, &body, file_name).await
+}
+
+fn decode_body(mut encoded: Zeroizing<String>, policy: &Policy) -> EmoResult<SecretBytes> {
+    // Reject obviously oversized input before decoding while keeping the encoded
+    // buffer zeroizing on every policy return path.
+    let estimated_size = base64::decoded_len_estimate(encoded.len());
+    if estimated_size > policy.max_message_bytes {
+        encoded.zeroize();
+        return Err(EmoError::MessageTooLarge {
+            size: estimated_size,
+            limit: policy.max_message_bytes,
+        });
+    }
+    // Even a failed decode may already have written a plaintext prefix.
+    let mut bytes = Zeroizing::new(vec![0; base64::decoded_len_estimate(encoded.len())]);
+    let written = BASE64.decode_slice(encoded.as_bytes(), &mut bytes);
+    encoded.zeroize();
+    let written = written.map_err(|_| EmoError::InvalidInput("body_base64 is invalid".into()))?;
+    if written == 0 {
+        return Err(EmoError::InvalidInput("outbound body is empty".into()));
+    }
+    policy.check_size(written)?;
+    bytes.truncate(written);
+    Ok(SecretBytes::from_zeroizing(bytes))
 }
 
 fn is_email_draft_handle(value: &str) -> bool {
@@ -751,21 +832,15 @@ async fn send_message(
     shared: &Shared,
     channel_id: &str,
     conversation_id: &str,
-    body_base64: &str,
+    body_base64: Zeroizing<String>,
     file_name: Option<&str>,
     reply_to: Option<&str>,
     email: Option<&serde_json::Value>,
 ) -> EmoResult<SentRef> {
-    let bytes = BASE64
-        .decode(body_base64)
-        .map_err(|_| EmoError::InvalidInput("body_base64 is invalid".into()))?;
-    if bytes.is_empty() {
-        return Err(EmoError::InvalidInput("outbound body is empty".into()));
-    }
-    shared.policy.check_size(bytes.len())?;
+    let body = decode_body(body_base64, &shared.policy)?;
     if !shared.policy.permits_channel(channel_id)
-        // Email destinations are governed by the bound recipient allowlist and
-        // approval capability. A random draft handle cannot be meaningfully
+        // Email destinations are governed by the draft binding and the owner's
+        // per-account recipient allowlist. A random draft handle cannot be meaningfully
         // pre-listed in EMO_ALLOWED_CONVERSATIONS.
         || (channel_id != "email" && !shared.policy.permits_conversation(conversation_id))
     {
@@ -785,7 +860,6 @@ async fn send_message(
         .get(channel_id)
         .cloned()
         .ok_or(EmoError::NotFound)?;
-    let body = SecretBytes::new(bytes);
     let result = if channel_id == "email" {
         let request = email.ok_or(EmoError::InvalidInput(
             "email send requires a prepared request".into(),
@@ -799,17 +873,13 @@ async fn send_message(
         if draft != conversation_id {
             return Err(EmoError::NotPermitted);
         }
-        let confirmation = request
-            .get("confirm")
-            .and_then(serde_json::Value::as_str)
-            .ok_or(EmoError::NotPermitted)?;
         // Only a daemon-shaped opaque handle may become task-fact data. Reject
         // caller-selected strings before recording failures or sending them to SQLite.
         if !is_email_draft_handle(conversation_id) {
             return Err(EmoError::NotPermitted);
         }
         channel
-            .send_email_prepared(conversation_id, confirmation, &body, file_name)
+            .send_email_prepared(conversation_id, &body, file_name)
             .await
     } else if let Some(file_name) = file_name {
         channel

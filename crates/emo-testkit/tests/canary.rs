@@ -82,7 +82,9 @@ async fn canary_does_not_reach_disk_after_send_receive_and_restart() {
         .request(Command::SendMessage {
             channel: "fake".into(),
             conversation_id: "canary-conversation".into(),
-            body_base64: BASE64.encode(format!("{canary}-outbound").as_bytes()),
+            body_base64: BASE64
+                .encode(format!("{canary}-outbound").as_bytes())
+                .into(),
             file_name: None,
             reply_to: None,
             email: None,

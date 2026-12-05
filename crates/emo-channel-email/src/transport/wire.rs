@@ -3,7 +3,7 @@
 use std::time::Instant;
 
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 pub(super) const MAX_LINE_BYTES: usize = 64 * 1024;
 pub(super) const MAX_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
@@ -16,6 +16,69 @@ pub(super) enum WireError {
     Io,
     Timeout,
     TooLarge,
+}
+
+// TLS owns its own buffers, but emo's plaintext read-ahead storage must wipe
+// consumed data as well as unread data when the connection drops.
+pub(super) struct WipingReader<R> {
+    inner: R,
+    buffer: Zeroizing<Vec<u8>>,
+    start: usize,
+    end: usize,
+}
+
+impl<R> WipingReader<R> {
+    pub(super) fn new(inner: R) -> Self {
+        Self {
+            inner,
+            buffer: Zeroizing::new(vec![0; 8 * 1024]),
+            start: 0,
+            end: 0,
+        }
+    }
+
+    pub(super) fn get_mut(&mut self) -> &mut R {
+        &mut self.inner
+    }
+}
+
+impl<R: tokio::io::AsyncRead + Unpin> AsyncBufRead for WipingReader<R> {
+    fn poll_fill_buf(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<&[u8]>> {
+        let this = self.get_mut();
+        if this.start == this.end {
+            let mut buffer = tokio::io::ReadBuf::new(&mut this.buffer);
+            std::task::ready!(std::pin::Pin::new(&mut this.inner).poll_read(cx, &mut buffer))?;
+            this.start = 0;
+            this.end = buffer.filled().len();
+        }
+        std::task::Poll::Ready(Ok(&this.buffer[this.start..this.end]))
+    }
+
+    fn consume(mut self: std::pin::Pin<&mut Self>, len: usize) {
+        let end = (self.start + len).min(self.end);
+        let start = self.start;
+        self.buffer[start..end].zeroize();
+        self.start = end;
+    }
+}
+
+impl<R: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for WipingReader<R> {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        output: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        if output.remaining() != 0 {
+            let input = std::task::ready!(self.as_mut().poll_fill_buf(cx))?;
+            let count = input.len().min(output.remaining());
+            output.put_slice(&input[..count]);
+            self.consume(count);
+        }
+        std::task::Poll::Ready(Ok(()))
+    }
 }
 
 pub(super) type WireResult<T> = Result<T, WireError>;

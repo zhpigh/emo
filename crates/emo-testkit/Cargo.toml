@@ -30,3 +30,4 @@ tempfile.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 walkdir.workspace = true
+zeroize.workspace = true

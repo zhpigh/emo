@@ -4,9 +4,11 @@
 use std::time::Duration;
 
 use async_trait::async_trait;
-use emo_core::{EmoError, EmoResult, SecretBytes};
+use bytes::Bytes;
+use emo_core::{EmoError, EmoResult, SecretBytes, decode_secret_json_string};
 use reqwest::Client;
 use serde::Deserialize;
+use serde_json::value::RawValue;
 use zeroize::Zeroizing;
 
 pub const ENV_OAUTH_TOKEN_URL: &str = "EMO_EMAIL_OAUTH_TOKEN_URL";
@@ -109,6 +111,8 @@ impl EnvOAuthTokenProvider {
         client_secret: Option<String>,
         scope: Option<String>,
     ) -> EmoResult<Self> {
+        let client_id = Zeroizing::new(client_id);
+        let client_secret = client_secret.map(Zeroizing::new);
         if endpoint.scheme() != "https"
             || endpoint.host_str().is_none()
             || !endpoint.username().is_empty()
@@ -130,8 +134,8 @@ impl EnvOAuthTokenProvider {
         Ok(Self {
             client,
             endpoint: Some(endpoint),
-            client_id: Some(Zeroizing::new(client_id)),
-            client_secret: client_secret.map(Zeroizing::new),
+            client_id: Some(client_id),
+            client_secret,
             scope,
             invalid: false,
         })
@@ -191,14 +195,20 @@ impl OAuthTokenProvider for EnvOAuthTokenProvider {
         let mut response = self
             .client
             .post(endpoint.clone())
-            .form(&form)
+            .header(
+                reqwest::header::CONTENT_TYPE,
+                "application/x-www-form-urlencoded",
+            )
+            .body(encode_refresh_form(&form)?)
             .send()
             .await
             .map_err(|_| EmoError::Channel("email OAuth refresh request failed".into()))?;
         if response.status() != reqwest::StatusCode::OK {
             return Err(EmoError::Channel("email OAuth refresh was rejected".into()));
         }
-        let mut body = Zeroizing::new(Vec::new());
+        // Reserve the maximum up front; growth must not retire an unwiped
+        // allocation containing response bytes.
+        let mut body = Zeroizing::new(Vec::with_capacity(MAX_RESPONSE_BYTES));
         while let Some(chunk) = response
             .chunk()
             .await
@@ -218,24 +228,64 @@ impl OAuthTokenProvider for EnvOAuthTokenProvider {
                 "email OAuth token type is unsupported".into(),
             ));
         }
-        let token = SecretBytes::new(parsed.access_token.as_bytes());
+        let token = decode_secret_json_string(parsed.access_token.get())
+            .ok_or_else(|| EmoError::Channel("email OAuth refresh response is invalid".into()))?;
         validate_token(token.as_bytes())?;
-        Ok(token)
+        Ok(SecretBytes::from_zeroizing_text(token))
     }
 }
 
-#[derive(Deserialize)]
-struct TokenResponse {
-    access_token: Zeroizing<String>,
-    #[serde(default)]
-    token_type: Option<String>,
+fn encode_refresh_form(fields: &[(&str, &str)]) -> EmoResult<Bytes> {
+    fn encode(text: &str) -> form_urlencoded::ByteSerialize<'_> {
+        form_urlencoded::byte_serialize(text.as_bytes())
+    }
+    let capacity: usize = fields
+        .iter()
+        .map(|(key, value)| {
+            encode(key)
+                .chain(encode(value))
+                .map(str::len)
+                .sum::<usize>()
+                + 2
+        })
+        .sum();
+    if capacity > MAX_RESPONSE_BYTES {
+        return Err(EmoError::InvalidInput(
+            "email OAuth refresh form exceeds limit".into(),
+        ));
+    }
+    let mut encoded = Zeroizing::new(Vec::with_capacity(capacity));
+    for (key, value) in fields {
+        if !encoded.is_empty() {
+            encoded.push(b'&');
+        }
+        for part in encode(key) {
+            encoded.extend_from_slice(part.as_bytes());
+        }
+        encoded.push(b'=');
+        for part in encode(value) {
+            encoded.extend_from_slice(part.as_bytes());
+        }
+    }
+    // HTTP body and retry clones share the wiping owner, rather than turning
+    // a serialized form String into ordinary Bytes storage.
+    Ok(Bytes::from_owner(encoded))
 }
 
-impl TokenResponse {
+#[derive(Deserialize)]
+struct TokenResponse<'a> {
+    #[serde(borrow)]
+    access_token: &'a RawValue,
+    #[serde(default, borrow)]
+    token_type: Option<&'a RawValue>,
+}
+
+impl TokenResponse<'_> {
     fn validate_type(&self) -> bool {
-        self.token_type
-            .as_ref()
-            .is_none_or(|kind| kind.eq_ignore_ascii_case("Bearer"))
+        self.token_type.as_ref().is_none_or(|kind| {
+            decode_secret_json_string(kind.get())
+                .is_some_and(|kind| kind.eq_ignore_ascii_case("Bearer"))
+        })
     }
 }
 
@@ -266,13 +316,33 @@ fn parse_endpoint(value: &str) -> EmoResult<reqwest::Url> {
     Ok(endpoint)
 }
 
-fn optional_secret_env(name: &str) -> EmoResult<Option<Zeroizing<String>>> {
+pub(super) fn optional_secret_env(name: &str) -> EmoResult<Option<Zeroizing<String>>> {
     match std::env::var(name) {
         Ok(value) if !value.is_empty() => Ok(Some(Zeroizing::new(value))),
         Ok(_) => Ok(None),
         Err(std::env::VarError::NotPresent) => Ok(None),
-        Err(std::env::VarError::NotUnicode(_)) => Err(EmoError::InvalidInput(
-            "email OAuth client configuration is invalid".into(),
-        )),
+        Err(std::env::VarError::NotUnicode(value)) => {
+            drop(Zeroizing::new(value.into_encoded_bytes()));
+            Err(EmoError::InvalidInput(
+                "email OAuth client configuration is invalid".into(),
+            ))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn refresh_form_escapes_fields_and_keeps_shared_body_alive() {
+        let form =
+            encode_refresh_form(&[("grant_type", "refresh_token"), ("client_secret", "a+b &é")])
+                .unwrap();
+        let owned_by_http = form.clone();
+        drop(form);
+        assert!(
+            owned_by_http.as_ref() == b"grant_type=refresh_token&client_secret=a%2Bb+%26%C3%A9"
+        );
     }
 }

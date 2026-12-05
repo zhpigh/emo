@@ -118,7 +118,7 @@ impl ImapSession for TransitionSession {
     async fn poll_new(&mut self, folder: &str, since_uid: u64) -> EmoResult<PollResult> {
         self.state.since_uid.lock().unwrap().push(since_uid);
         let mail = self.state.mail.lock().unwrap();
-        let envelopes = mail
+        let envelopes: Vec<_> = mail
             .folders
             .get(folder)
             .map(|messages| {
@@ -129,9 +129,16 @@ impl ImapSession for TransitionSession {
                     .collect()
             })
             .unwrap_or_default();
+        let search_cursor = envelopes
+            .iter()
+            .map(|envelope| envelope.uid)
+            .max()
+            .unwrap_or(since_uid);
         Ok(PollResult {
             uidvalidity: mail.uidvalidity,
             envelopes,
+            search_cursor,
+            backlog_remaining: false,
             idle_supported: mail.idle_supported,
         })
     }

@@ -1,7 +1,6 @@
 //! IPC hardening for prepared email sends: delivery handles, not caller-supplied
 //! mail fields, select the pending intent.
 
-use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -12,6 +11,7 @@ use emo_channel_email::{AuthCredentials, EmailChannel, EmailConfig};
 use emo_core::{Channel, Policy, SecretBytes};
 use emo_daemon::{Command, EmoPaths, IpcClient, ResponseBody, ServerConfig, start};
 use serde_json::json;
+use zeroize::Zeroizing;
 
 fn config() -> EmailConfig {
     EmailConfig {
@@ -31,7 +31,7 @@ fn config() -> EmailConfig {
             from: "owner@example.test".into(),
             watched_folders: vec!["INBOX".into()],
             default_identity: false,
-            external_recipients: BTreeSet::new(),
+            external_recipients: ["approved@example.test".to_owned()].into_iter().collect(),
         }],
         ..EmailConfig::default()
     }
@@ -76,7 +76,7 @@ async fn send_message_cannot_retarget_prepared_email_with_forged_fields() {
                 "to": ["approved@example.test"],
                 "subject": "approved subject"
             }),
-            body_base64: BASE64.encode(body.as_bytes()),
+            body_base64: Zeroizing::new(BASE64.encode(body.as_bytes())),
             file_name: None,
         })
         .await
@@ -85,18 +85,17 @@ async fn send_message_cannot_retarget_prepared_email_with_forged_fields() {
         panic!("expected preparation");
     };
 
-    // SendMessage accepts only the draft/confirm handles for email. Even if a
-    // caller adds replacement mail fields, they cannot retarget the pending send.
+    // SendMessage accepts only the server-issued draft handle for email. Even if
+    // replacement mail fields are supplied, they cannot retarget the pending send.
     let ResponseBody::Sent { sent } = client
         .request(Command::SendMessage {
             channel: "email".into(),
             conversation_id: prepared.conversation_id.clone(),
-            body_base64: BASE64.encode(body.as_bytes()),
+            body_base64: Zeroizing::new(BASE64.encode(body.as_bytes())),
             file_name: None,
             reply_to: Some("email:msg:forged".into()),
             email: Some(json!({
                 "draft": prepared.conversation_id,
-                "confirm": prepared.confirmation,
                 "from": "attacker@example.test",
                 "to": ["attacker@example.test"],
                 "cc": ["cc-attacker@example.test"],
@@ -126,7 +125,7 @@ async fn send_message_cannot_retarget_prepared_email_with_forged_fields() {
             .request(Command::SendMessage {
                 channel: "email".into(),
                 conversation_id: prepared.conversation_id.clone(),
-                body_base64: BASE64.encode(body.as_bytes()),
+                body_base64: Zeroizing::new(BASE64.encode(body.as_bytes())),
                 file_name: None,
                 reply_to: None,
                 email: None,
@@ -138,7 +137,7 @@ async fn send_message_cannot_retarget_prepared_email_with_forged_fields() {
 }
 
 #[tokio::test]
-async fn prepare_rejects_caller_supplied_draft_and_confirmation() {
+async fn prepare_rejects_caller_supplied_draft_and_legacy_confirmation() {
     let temp = tempfile::tempdir().unwrap();
     let paths = EmoPaths::from_home(temp.path().join("emo"));
     let channel = EmailChannel::with_transports(
@@ -164,7 +163,7 @@ async fn prepare_rejects_caller_supplied_draft_and_confirmation() {
                 "draft": "email:draft:forged",
                 "confirm": "email:approval:forged"
             }),
-            body_base64: BASE64.encode(b"body"),
+            body_base64: Zeroizing::new(BASE64.encode(b"body")),
             file_name: None,
         })
         .await;

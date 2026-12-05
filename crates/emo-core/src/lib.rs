@@ -6,6 +6,7 @@
 use std::fmt;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
@@ -70,6 +71,15 @@ impl SecretBytes {
         Self(bytes)
     }
 
+    /// Move text out of a zeroizing owner without making a plaintext copy.
+    pub fn from_zeroizing_text(mut text: Zeroizing<String>) -> Self {
+        Self(Zeroizing::new(std::mem::take(&mut *text).into_bytes()))
+    }
+
+    pub fn to_base64_zeroizing(&self) -> Zeroizing<String> {
+        Zeroizing::new(base64::engine::general_purpose::STANDARD.encode(self.as_bytes()))
+    }
+
     pub fn as_bytes(&self) -> &[u8] {
         &self.0
     }
@@ -96,6 +106,68 @@ impl fmt::Debug for SecretBytes {
             .field("value", &"<redacted>")
             .finish()
     }
+}
+
+/// Join protocol fragments without reallocating a buffer holding credentials.
+pub fn join_secret_strings(parts: &[&str]) -> Zeroizing<String> {
+    let mut joined = Zeroizing::new(String::with_capacity(
+        parts.iter().map(|part| part.len()).sum(),
+    ));
+    for part in parts {
+        joined.push_str(part);
+    }
+    joined
+}
+
+/// Decode a raw JSON string into one wiping allocation. Callers should use a
+/// borrowed raw JSON value so the parser does not unescape into ordinary scratch.
+pub fn decode_secret_json_string(raw: &str) -> Option<Zeroizing<String>> {
+    let mut remaining = raw.strip_prefix('"')?.strip_suffix('"')?;
+    let mut output = Zeroizing::new(String::with_capacity(remaining.len()));
+    while let Some((prefix, escape)) = remaining.split_once('\\') {
+        output.push_str(prefix);
+        let character = match *escape.as_bytes().first()? {
+            b'u' => {
+                let (first, rest) = decode_code_unit(escape)?;
+                remaining = rest;
+                let second = if (0xD800..=0xDBFF).contains(&first) {
+                    let (second, rest) = decode_code_unit(remaining.strip_prefix('\\')?)?;
+                    if !(0xDC00..=0xDFFF).contains(&second) {
+                        return None;
+                    }
+                    remaining = rest;
+                    Some(second)
+                } else {
+                    None
+                };
+                output.push(
+                    char::decode_utf16(std::iter::once(first).chain(second))
+                        .next()?
+                        .ok()?,
+                );
+                continue;
+            }
+            b'"' => '"',
+            b'\\' => '\\',
+            b'/' => '/',
+            b'b' => '\u{8}',
+            b'f' => '\u{c}',
+            b'n' => '\n',
+            b'r' => '\r',
+            b't' => '\t',
+            _ => return None,
+        };
+        output.push(character);
+        remaining = &escape[1..];
+    }
+    output.push_str(remaining);
+    Some(output)
+}
+
+fn decode_code_unit(escape: &str) -> Option<(u16, &str)> {
+    let escape = escape.strip_prefix('u')?;
+    let (hex, rest) = escape.split_at_checked(4)?;
+    Some((u16::from_str_radix(hex, 16).ok()?, rest))
 }
 
 pub fn hash_bytes(bytes: &[u8]) -> String {
@@ -302,21 +374,13 @@ pub struct SentRef {
     pub size: usize,
 }
 
-/// Opaque server-issued references for a prepared email. Neither field contains
-/// mail semantics, addresses, subjects, attachment labels, or body data.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Opaque server-issued reference for a prepared email. It contains no mail
+/// semantics, addresses, subjects, attachment labels, or body data. It is not
+/// an approval token: outbound delivery is constrained by the owner's explicit
+/// per-account recipient allowlist.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EmailPreparation {
     pub conversation_id: String,
-    pub confirmation: String,
-}
-
-impl std::fmt::Debug for EmailPreparation {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("EmailPreparation")
-            .field("conversation_id", &self.conversation_id)
-            .field("confirmation", &"<redacted>")
-            .finish()
-    }
 }
 
 /// Receive side of a channel. Implementations must not log event payloads.
@@ -374,11 +438,10 @@ pub trait Channel: EventSource + ChannelSender {
         Err(EmoError::NotPermitted)
     }
 
-    /// Deliver only a server-issued pending send after explicit approval.
+    /// Deliver a server-issued pending send only to owner-allowlisted recipients.
     async fn send_email_prepared(
         &self,
         _conversation_id: &str,
-        _confirmation: &str,
         _body: &SecretBytes,
         _file_name: Option<&str>,
     ) -> EmoResult<SentRef> {

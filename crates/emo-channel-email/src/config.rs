@@ -5,7 +5,8 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::time::Duration;
 
-use emo_core::{EmoError, EmoResult};
+use emo_core::{EmoError, EmoResult, SecretBytes};
+use zeroize::Zeroizing;
 
 use crate::transport::{AuthCredentials, Endpoint};
 
@@ -206,15 +207,11 @@ impl EmailConfig {
             let imap_host = required_env(&names.imap_host)?;
             let smtp_host = required_env(&names.smtp_host)?;
             let auth_mode = required_env(&names.auth_mode)?;
-            let credential = required_env(&names.credential)?;
+            let credential = required_credential(&names.credential)?;
             let from = required_env(&names.from)?;
             let credentials = match auth_mode.as_str() {
-                "oauth2" => {
-                    AuthCredentials::OAuth2(emo_core::SecretBytes::from_text(credential.as_str()))
-                }
-                "app_password" => AuthCredentials::AppPassword(emo_core::SecretBytes::from_text(
-                    credential.as_str(),
-                )),
+                "oauth2" => AuthCredentials::OAuth2(credential),
+                "app_password" => AuthCredentials::AppPassword(credential),
                 _ => {
                     return Err(EmoError::InvalidInput(
                         "email auth mode must be oauth2 or explicit app_password".into(),
@@ -280,6 +277,24 @@ fn required_env(name: &str) -> EmoResult<String> {
         )));
     }
     Ok(value)
+}
+
+fn required_credential(name: &str) -> EmoResult<SecretBytes> {
+    let missing = || EmoError::InvalidInput(format!("missing email configuration {name}"));
+    let value = match std::env::var(name) {
+        Ok(value) => Zeroizing::new(value),
+        Err(std::env::VarError::NotUnicode(value)) => {
+            drop(Zeroizing::new(value.into_encoded_bytes()));
+            return Err(missing());
+        }
+        Err(std::env::VarError::NotPresent) => return Err(missing()),
+    };
+    if value.trim().is_empty() {
+        return Err(EmoError::InvalidInput(format!(
+            "email configuration {name} must not be empty"
+        )));
+    }
+    Ok(SecretBytes::from_zeroizing_text(value))
 }
 
 fn env_flag(name: &str) -> EmoResult<bool> {

@@ -2,7 +2,6 @@
 //! mock; no credential, MIME byte, attachment byte, approval, or body reaches
 //! disk or logs.
 
-use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -39,7 +38,21 @@ fn account(account_id: &str, from: &str) -> EmailAccount {
         from: from.into(),
         watched_folders: vec!["INBOX".into()],
         default_identity: true,
-        external_recipients: BTreeSet::new(),
+        external_recipients: [
+            "friend@example.test".to_owned(),
+            "first@example.test".to_owned(),
+            "second@example.test".to_owned(),
+            "stranger@example.test".to_owned(),
+            "recipient@example.test".to_owned(),
+            "copy@example.test".to_owned(),
+            "blind@example.test".to_owned(),
+            "replies@example.test".to_owned(),
+            "team@example.test".to_owned(),
+            "other@example.test".to_owned(),
+            "old-sender@example.test".to_owned(),
+        ]
+        .into_iter()
+        .collect(),
     }
 }
 
@@ -267,7 +280,6 @@ async fn identity_resolution_uses_only_one_explicit_default() {
     channel
         .send_email_prepared(
             &prepared.conversation_id,
-            &prepared.confirmation,
             &SecretBytes::from_text("body"),
             None,
         )
@@ -548,20 +560,13 @@ async fn prepared_send_requires_two_steps_and_uses_opaque_handles() {
     assert_eq!(draft_hex.len(), 64);
     assert!(draft_hex.bytes().all(|byte| byte.is_ascii_hexdigit()));
     assert!(!prepared.conversation_id.contains("eyJ"));
-    assert!(prepared.confirmation.starts_with("email:approval:"));
-    assert_ne!(prepared.confirmation, prepared.conversation_id);
-    assert!(!format!("{prepared:?}").contains(&prepared.confirmation));
+    assert!(!format!("{prepared:?}").contains("friend@example.test"));
     let debug_account = format!("{:?}", single_account_config().accounts[0]);
     assert!(!debug_account.contains("owner@example.test"));
     assert!(smtp.lock().unwrap().submissions.is_empty());
 
     let sent = channel
-        .send_email_prepared(
-            &prepared.conversation_id,
-            &prepared.confirmation,
-            &body,
-            None,
-        )
+        .send_email_prepared(&prepared.conversation_id, &body, None)
         .await
         .unwrap();
     assert_eq!(sent.channel, "email");
@@ -571,7 +576,7 @@ async fn prepared_send_requires_two_steps_and_uses_opaque_handles() {
 }
 
 #[tokio::test]
-async fn pending_sends_and_approvals_are_bounded_and_evictions_fail_closed() {
+async fn pending_sends_are_bounded_and_evictions_fail_closed() {
     let (channel, smtp) = mock_channel(single_account_config());
     let body = SecretBytes::from_text("body");
     let email = request_json(&request(
@@ -583,22 +588,22 @@ async fn pending_sends_and_approvals_are_bounded_and_evictions_fail_closed() {
         prepared.push(channel.prepare_email(&email, &body, None).await.unwrap());
     }
 
-    // Overflow evicts the oldest intent and its capability first.
+    // Overflow evicts the oldest pending draft first.
     let oldest = prepared.first().unwrap();
     assert!(matches!(
         channel
-            .send_email_prepared(&oldest.conversation_id, &oldest.confirmation, &body, None)
+            .send_email_prepared(&oldest.conversation_id, &body, None)
             .await,
         Err(emo_core::EmoError::NotPermitted)
     ));
 
-    // Probe every newer capability through the public API. Exactly 2048 must
-    // remain usable; overflow must remove both the pending intent and approval.
+    // Probe every newer draft through the public API. Exactly 2048 must
+    // remain usable; overflow removes the oldest pending intent.
     let mut delivered = 0;
     let mut evicted = 0;
     for item in &prepared[1..] {
         match channel
-            .send_email_prepared(&item.conversation_id, &item.confirmation, &body, None)
+            .send_email_prepared(&item.conversation_id, &body, None)
             .await
         {
             Ok(_) => delivered += 1,
@@ -612,7 +617,7 @@ async fn pending_sends_and_approvals_are_bounded_and_evictions_fail_closed() {
 }
 
 #[tokio::test]
-async fn confirmation_is_random_not_publicly_computable_and_single_use() {
+async fn draft_handles_are_random_and_single_use_without_an_approval_capability() {
     let (channel, smtp) = mock_channel(single_account_config());
     let body = SecretBytes::from_text("body");
     let email = request_json(&request(
@@ -621,39 +626,34 @@ async fn confirmation_is_random_not_publicly_computable_and_single_use() {
     ));
     let first = channel.prepare_email(&email, &body, None).await.unwrap();
     let second = channel.prepare_email(&email, &body, None).await.unwrap();
-    assert_ne!(first.confirmation, second.confirmation);
     assert_ne!(first.conversation_id, second.conversation_id);
+    assert!(!format!("{first:?}").contains("friend@example.test"));
 
-    let caller_digest =
-        hash_bytes(format!("{}{}{}", email, first.conversation_id, "body").as_bytes());
-    assert_ne!(first.confirmation, caller_digest);
-    let result = channel
-        .send_email_prepared(&first.conversation_id, &caller_digest, &body, None)
-        .await;
-    assert!(matches!(result, Err(emo_core::EmoError::NotPermitted)));
-    let random_token = format!("email:approval:{}", "0".repeat(64));
-    let result = channel
-        .send_email_prepared(&first.conversation_id, &random_token, &body, None)
-        .await;
-    assert!(matches!(result, Err(emo_core::EmoError::NotPermitted)));
+    let caller_digest = hash_bytes(first.conversation_id.as_bytes());
+    assert_ne!(first.conversation_id, caller_digest);
+    let forged = format!("email:draft:{caller_digest}");
+    assert!(matches!(
+        channel.send_email_prepared(&forged, &body, None).await,
+        Err(emo_core::EmoError::NotPermitted)
+    ));
     assert!(smtp.lock().unwrap().submissions.is_empty());
 
     channel
-        .send_email_prepared(&first.conversation_id, &first.confirmation, &body, None)
+        .send_email_prepared(&first.conversation_id, &body, None)
         .await
         .unwrap();
     let replay = channel
-        .send_email_prepared(&first.conversation_id, &first.confirmation, &body, None)
+        .send_email_prepared(&first.conversation_id, &body, None)
         .await;
     assert!(matches!(replay, Err(emo_core::EmoError::NotPermitted)));
     assert_eq!(smtp.lock().unwrap().submissions.len(), 1);
 }
 
 #[tokio::test]
-async fn missing_confirmation_and_swapped_drafts_fail_closed() {
+async fn unknown_draft_handles_fail_closed_without_consuming_a_valid_draft() {
     let (channel, smtp) = mock_channel(single_account_config());
     let body = SecretBytes::from_text("body");
-    let first = channel
+    let _first = channel
         .prepare_email(
             &request_json(&request(
                 Some("owner@example.test"),
@@ -675,19 +675,16 @@ async fn missing_confirmation_and_swapped_drafts_fail_closed() {
         )
         .await
         .unwrap();
-    let missing = channel
-        .send_email_prepared(&first.conversation_id, "", &body, None)
-        .await;
-    assert!(matches!(missing, Err(emo_core::EmoError::NotPermitted)));
-    let swapped = channel
-        .send_email_prepared(&first.conversation_id, &second.confirmation, &body, None)
-        .await;
-    assert!(matches!(swapped, Err(emo_core::EmoError::NotPermitted)));
+    assert!(matches!(
+        channel
+            .send_email_prepared("email:draft:not-real", &body, None)
+            .await,
+        Err(emo_core::EmoError::NotPermitted)
+    ));
     assert!(smtp.lock().unwrap().submissions.is_empty());
 
-    // Rejecting a mismatched capability must not destroy the legitimate draft.
     channel
-        .send_email_prepared(&second.conversation_id, &second.confirmation, &body, None)
+        .send_email_prepared(&second.conversation_id, &body, None)
         .await
         .unwrap();
     assert_eq!(smtp.lock().unwrap().submissions.len(), 1);
@@ -697,7 +694,7 @@ async fn missing_confirmation_and_swapped_drafts_fail_closed() {
 }
 
 #[tokio::test]
-async fn changed_body_and_attachment_are_not_covered_by_approval() {
+async fn changed_body_and_attachment_are_not_covered_by_a_prepared_draft() {
     let config = EmailConfig {
         allow_attachments: true,
         ..single_account_config()
@@ -712,7 +709,6 @@ async fn changed_body_and_attachment_are_not_covered_by_approval() {
     let changed = channel
         .send_email_prepared(
             &prepared.conversation_id,
-            &prepared.confirmation,
             &SecretBytes::from_text("changed body"),
             None,
         )
@@ -725,12 +721,7 @@ async fn changed_body_and_attachment_are_not_covered_by_approval() {
         .await
         .unwrap();
     let changed_name = channel
-        .send_email_prepared(
-            &prepared.conversation_id,
-            &prepared.confirmation,
-            &body,
-            Some("changed.bin"),
-        )
+        .send_email_prepared(&prepared.conversation_id, &body, Some("changed.bin"))
         .await;
     assert!(matches!(
         changed_name,
@@ -743,7 +734,6 @@ async fn changed_body_and_attachment_are_not_covered_by_approval() {
     let changed_bytes = channel
         .send_email_prepared(
             &prepared.conversation_id,
-            &prepared.confirmation,
             &SecretBytes::from_text("different"),
             Some("approved.bin"),
         )
@@ -756,7 +746,7 @@ async fn changed_body_and_attachment_are_not_covered_by_approval() {
 }
 
 #[tokio::test]
-async fn expired_confirmation_cannot_send() {
+async fn expired_draft_cannot_send() {
     let mut config = single_account_config();
     config.confirmation_ttl = Duration::from_secs(1);
     let (channel, smtp) = mock_channel(config);
@@ -774,19 +764,14 @@ async fn expired_confirmation_cannot_send() {
         .unwrap();
     tokio::time::sleep(Duration::from_millis(1_100)).await;
     let result = channel
-        .send_email_prepared(
-            &prepared.conversation_id,
-            &prepared.confirmation,
-            &body,
-            None,
-        )
+        .send_email_prepared(&prepared.conversation_id, &body, None)
         .await;
     assert!(matches!(result, Err(emo_core::EmoError::NotPermitted)));
     assert!(smtp.lock().unwrap().submissions.is_empty());
 }
 
 #[tokio::test]
-async fn approval_cannot_cross_channel_instances() {
+async fn draft_cannot_cross_channel_instances() {
     let (first, _) = mock_channel(single_account_config());
     let (second, second_smtp) = mock_channel(single_account_config());
     let body = SecretBytes::from_text("body");
@@ -802,12 +787,7 @@ async fn approval_cannot_cross_channel_instances() {
         .await
         .unwrap();
     let result = second
-        .send_email_prepared(
-            &prepared.conversation_id,
-            &prepared.confirmation,
-            &body,
-            None,
-        )
+        .send_email_prepared(&prepared.conversation_id, &body, None)
         .await;
     assert!(matches!(result, Err(emo_core::EmoError::NotPermitted)));
     assert!(second_smtp.lock().unwrap().submissions.is_empty());
@@ -836,6 +816,26 @@ async fn forged_prepare_fields_and_internal_account_names_fail_closed() {
     let malformed = json!({ "from": null, "to": "not-an-array" });
     let result = channel.prepare_email(&malformed, &body, None).await;
     assert!(matches!(result, Err(emo_core::EmoError::InvalidInput(_))));
+    assert!(smtp.lock().unwrap().submissions.is_empty());
+}
+
+#[tokio::test]
+async fn automatic_prepare_then_delivery_fails_closed_without_owner_allowlist() {
+    let mut config = single_account_config();
+    config.accounts[0].external_recipients.clear();
+    let (channel, smtp) = mock_channel(config);
+    let body = SecretBytes::from_text("harness body");
+    let result = channel
+        .prepare_email(
+            &request_json(&request(
+                Some("owner@example.test"),
+                &["friend@example.test"],
+            )),
+            &body,
+            None,
+        )
+        .await;
+    assert!(matches!(result, Err(emo_core::EmoError::NotPermitted)));
     assert!(smtp.lock().unwrap().submissions.is_empty());
 }
 
@@ -874,12 +874,7 @@ async fn allowed_bcc_is_envelope_only_and_never_in_mime() {
         .await
         .unwrap();
     channel
-        .send_email_prepared(
-            &prepared.conversation_id,
-            &prepared.confirmation,
-            &body,
-            None,
-        )
+        .send_email_prepared(&prepared.conversation_id, &body, None)
         .await
         .unwrap();
 
@@ -951,12 +946,7 @@ async fn binary_attachment_is_never_interpreted_as_utf8() {
         .await
         .unwrap();
     channel
-        .send_email_prepared(
-            &prepared.conversation_id,
-            &prepared.confirmation,
-            &body,
-            Some("../../raw\"\n.bin"),
-        )
+        .send_email_prepared(&prepared.conversation_id, &body, Some("../../raw\"\n.bin"))
         .await
         .unwrap();
 
@@ -971,7 +961,7 @@ async fn binary_attachment_is_never_interpreted_as_utf8() {
 }
 
 #[tokio::test]
-async fn external_allowlist_covers_all_recipients_and_still_requires_approval() {
+async fn external_allowlist_covers_all_recipients_and_empty_allowlist_denies() {
     let mut config = single_account_config();
     config.allow_bcc = true;
     config.accounts[0]
@@ -1011,17 +1001,8 @@ async fn external_allowlist_covers_all_recipients_and_still_requires_approval() 
         &["stranger@example.test"],
     ));
     let prepared = channel.prepare_email(&email, &body, None).await.unwrap();
-    let missing = channel
-        .send_email_prepared(&prepared.conversation_id, "", &body, None)
-        .await;
-    assert!(matches!(missing, Err(emo_core::EmoError::NotPermitted)));
     channel
-        .send_email_prepared(
-            &prepared.conversation_id,
-            &prepared.confirmation,
-            &body,
-            None,
-        )
+        .send_email_prepared(&prepared.conversation_id, &body, None)
         .await
         .unwrap();
     assert_eq!(smtp.lock().unwrap().submissions.len(), 1);
@@ -1051,12 +1032,7 @@ async fn reply_prefers_reply_to_and_never_uses_message_id_as_recipient() {
         .await
         .unwrap();
     channel
-        .send_email_prepared(
-            &prepared.conversation_id,
-            &prepared.confirmation,
-            &body,
-            None,
-        )
+        .send_email_prepared(&prepared.conversation_id, &body, None)
         .await
         .unwrap();
 
@@ -1095,12 +1071,7 @@ async fn reply_without_reply_to_uses_non_self_from_and_not_reply_all() {
         .await
         .unwrap();
     channel
-        .send_email_prepared(
-            &prepared.conversation_id,
-            &prepared.confirmation,
-            &body,
-            None,
-        )
+        .send_email_prepared(&prepared.conversation_id, &body, None)
         .await
         .unwrap();
 
@@ -1155,12 +1126,7 @@ async fn reply_to_old_message_keeps_its_original_thread_target() {
         .await
         .unwrap();
     channel
-        .send_email_prepared(
-            &prepared.conversation_id,
-            &prepared.confirmation,
-            &body,
-            None,
-        )
+        .send_email_prepared(&prepared.conversation_id, &body, None)
         .await
         .unwrap();
 

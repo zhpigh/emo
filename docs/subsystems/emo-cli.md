@@ -15,7 +15,7 @@ emo send --channel qq --to group:<group_openid> --text <text>
 emo send --channel discord --to channel:<channel_id> --text <text>
 emo send --channel wecom --to user:<userid> --text <text>
 emo send --channel wecom --to group:<chatid> --text <text>
-emo send --channel email --to email:prepare --text <text> --email-json '<request-object>'
+printf '%s' '<text>' | emo send --channel email --to email:prepare --email-json '<request-object>'
 emo send --channel slack --to channel:<channel_id> --text <text>
 emo send --channel slack --to dm:<app_dm_id> --text <text>
 emo send --channel telegram --to chat:<numeric_chat_id> --text <text>
@@ -51,10 +51,15 @@ path is canonicalized and must stay inside that root; symlink escapes are
 rejected. It reads the file into `SecretBytes` and sends base64 over IPC. The
 daemon does not write outbound bodies to disk.
 
-Email sends require `--email-json` with the namespaced request object. The
-first call prepares and prints an opaque draft/confirmation pair without
-sending; repeat the same command with those returned handles in the JSON object
-to deliver. This preserves the same server-owned approval boundary as MCP.
+Email sends require `--email-json` with the namespaced request object. The body
+comes from stdin; `--text` is rejected for email but still works on other
+channels. To also keep the body out of shell history, provide it interactively
+or pipe it from another program instead of typing it into a shell command. The first call
+prepares and prints an opaque, short-lived draft without sending; repeat the
+same command with the identical stdin body and `{"draft":"..."}` in the JSON
+object to deliver. The draft binds the request and prevents replay; the owner
+configured per-account recipient allowlist is the authorization boundary, and
+an empty list fails closed. A Harness may perform both calls automatically.
 
 DingTalk, QQ, and WeCom send targets require an explicit `user:` or `group:`
 prefix so the adapter can choose the correct API. Discord requires
