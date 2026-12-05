@@ -25,8 +25,8 @@ Current guard values (offline mode, hot path, full-path p95 in microseconds):
 | `send_message` real send, e2e canary round trip | recorded, no threshold (first slice) |
 
 First schema-2 full-path offline measurements (macos-aarch64, 1000 samples,
-2026-12-05) were well inside these targets: `desktop_status` ~2.6 ms,
-`read_messages(1)` ~1.7 ms, and `list_conversations(20)` ~1.4 ms p95. The
+2026-12-05) were well inside these targets: `desktop_status` ~0.34 ms,
+`read_messages(1)` ~0.30 ms, and `list_conversations(20)` ~0.23 ms p95. The
 headroom is intentional: the loop must catch regressions, not celebrate margin.
 
 Rules:
