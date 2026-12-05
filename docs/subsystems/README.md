@@ -29,6 +29,7 @@ and the [no-persistence decision](../adr/0002-no-message-storage.md).
 
 Cross-cutting material:
 
+- [System architecture and staged evolution](../architecture-and-evolution.md)
 - [Domestic official channel designs: Douyin, Kuaishou, Xiaohongshu](../channels/README.md)
 - [Install and onboard local Harnesses](../install.md)
 - [Security and untrusted content](../security.md)

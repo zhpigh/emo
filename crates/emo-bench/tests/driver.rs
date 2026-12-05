@@ -55,6 +55,52 @@ async fn five_tool_variants_answer_through_mcp_tools_call() {
 }
 
 #[tokio::test]
+async fn unsupported_send_modes_reject_before_any_driver_call() {
+    for mode in [emo_bench::BenchMode::Online, emo_bench::BenchMode::E2e] {
+        let daemon = BenchDaemon::start_offline().await.unwrap();
+        let home = daemon.artifact_root().to_path_buf();
+        let mut client = McpClient::connect(&daemon).await.unwrap();
+        let key = VariantKey {
+            tool: "send_message".into(),
+            path: "dry-run".into(),
+            limit: None,
+        };
+
+        let error = driver::measure(&mut client, &key, 1_000, 5, mode)
+            .await
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("send_message is unsupported in online/e2e fixture-only skeleton modes")
+        );
+        assert!(!error.to_string().contains(BENCH_CANARY_TEXT));
+
+        client.shutdown().await.unwrap();
+        let findings = daemon.shutdown().await.unwrap();
+        assert!(findings.is_empty());
+        assert!(
+            !home.exists(),
+            "{mode:?} send rejection left a temporary home"
+        );
+    }
+}
+
+#[tokio::test]
+async fn dropping_an_unscanned_daemon_removes_its_temporary_home() {
+    let daemon = BenchDaemon::start_offline().await.unwrap();
+    let home = daemon.artifact_root().to_path_buf();
+    assert!(home.exists());
+
+    drop(daemon);
+
+    assert!(
+        !home.exists(),
+        "dropping an unscanned daemon left its temporary home"
+    );
+}
+
+#[tokio::test]
 async fn measured_read_responses_carry_fixture_metadata_not_canary_leaks() {
     let daemon = BenchDaemon::start_offline().await.unwrap();
     let mut client = McpClient::connect(&daemon).await.unwrap();
