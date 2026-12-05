@@ -429,7 +429,7 @@ async fn dispatch(shared: &Shared, request: Request) -> DispatchOutcome {
             Response::new(request.id, ResponseBody::Stopping)
         }
         Command::ListChannels => {
-            // `info()` may walk an accessibility tree (wechat-desktop), so
+            // `info()` may walk an accessibility tree (wechat), so
             // keep it off the runtime worker and bound how often it runs.
             match charge_desktop_budget(shared) {
                 Err(error) => Response::error(request.id, error.code, &error.message),

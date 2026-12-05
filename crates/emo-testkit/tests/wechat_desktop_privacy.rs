@@ -123,7 +123,7 @@ impl emo_core::EventSource for FakeDesktopUi {
 impl Channel for FakeDesktopUi {
     fn info(&self) -> emo_core::ChannelInfo {
         emo_core::ChannelInfo {
-            id: "wechat-desktop".into(),
+            id: "wechat".into(),
             display_name: "fake".into(),
             connected: true,
             can_send_text: false,
@@ -166,7 +166,7 @@ async fn desktop_ipc_reports_state_and_target_mismatch_without_history() {
 
     let ResponseBody::DesktopStatus { status } = client
         .request(Command::DesktopStatus {
-            connector: "wechat-desktop".into(),
+            connector: "wechat".into(),
         })
         .await
         .unwrap()
@@ -182,7 +182,7 @@ async fn desktop_ipc_reports_state_and_target_mismatch_without_history() {
         ..
     } = client
         .request(Command::ListDesktopConversations {
-            connector: "wechat-desktop".into(),
+            connector: "wechat".into(),
         })
         .await
         .unwrap()
@@ -199,8 +199,8 @@ async fn desktop_ipc_reports_state_and_target_mismatch_without_history() {
         ..
     } = client
         .request(Command::ReadDesktopConversation {
-            connector: "wechat-desktop".into(),
-            target_id: "wechat-desktop:wrong".into(),
+            connector: "wechat".into(),
+            target_id: "wechat:wrong".into(),
         })
         .await
         .unwrap()
@@ -245,7 +245,7 @@ async fn visible_wechat_body_is_read_but_never_persisted() {
         ..
     } = client
         .request(Command::ReadDesktopConversation {
-            connector: "wechat-desktop".into(),
+            connector: "wechat".into(),
             target_id: target,
         })
         .await
@@ -286,6 +286,41 @@ async fn visible_wechat_body_is_read_but_never_persisted() {
             );
         }
     }
+}
+
+#[tokio::test]
+async fn wecom_channel_id_is_not_accepted_as_personal_wechat() {
+    let temp = tempfile::tempdir().unwrap();
+    let paths = EmoPaths::from_home(temp.path().join("emo"));
+    let handle = start(
+        paths.clone(),
+        ServerConfig::default(),
+        vec![channel("Alice")],
+    )
+    .await
+    .unwrap();
+    let client = IpcClient::new(&paths);
+
+    let error = client
+        .request(Command::DesktopStatus {
+            connector: "wecom".into(),
+        })
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("desktop connector"), "{error}");
+
+    let ResponseBody::Channels { channels } = client.request(Command::ListChannels).await.unwrap()
+    else {
+        panic!("expected channels");
+    };
+    let wechat = channels
+        .iter()
+        .find(|channel| channel.id == "wechat")
+        .unwrap();
+    assert_eq!(wechat.display_name, "个人微信");
+    assert!(!channels.iter().any(|channel| channel.id == "wecom"));
+
+    handle.shutdown().await.unwrap();
 }
 
 #[tokio::test]

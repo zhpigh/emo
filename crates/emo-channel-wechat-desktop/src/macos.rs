@@ -577,6 +577,18 @@ fn collect_send_buttons<'a>(
     }
 }
 
+fn message_is_send_control(node: &Node) -> bool {
+    if node.role != "AXButton" {
+        return false;
+    }
+    node.title
+        .as_deref()
+        .or(node.value.as_deref())
+        .or(node.description.as_deref())
+        .and_then(|value| sanitize_ui_text(value, 256))
+        .is_some_and(|text| matches!(text.trim().to_ascii_lowercase().as_str(), "send" | "发送"))
+}
+
 fn collect_message_text(
     node: &Node,
     window: Rect,
@@ -585,6 +597,7 @@ fn collect_message_text(
     output: &mut Vec<(f64, f64, String)>,
 ) {
     if node.role == "AXStaticText"
+        && !message_is_send_control(node)
         && let Some(frame) = node.frame
     {
         let text = node

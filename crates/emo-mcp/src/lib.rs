@@ -104,11 +104,11 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "desktop_status",
-            "description": "Report the explicit state of an opt-in desktop connector. Use connector 'wechat-desktop'. States: needs_permission, app_not_running, locked, ready, unsupported_version, error.",
+            "description": "Report the explicit state of an opt-in desktop connector. Use connector 'wechat' (personal WeChat). States: needs_permission, app_not_running, locked, ready, unsupported_version, error.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "connector": { "type": "string", "default": "wechat-desktop" }
+                    "connector": { "type": "string", "default": "wechat" }
                 },
                 "additionalProperties": false
             }
@@ -119,7 +119,7 @@ pub fn tool_definitions() -> Vec<Value> {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "connector": { "type": "string", "default": "wechat-desktop" }
+                    "connector": { "type": "string", "default": "wechat" }
                 },
                 "additionalProperties": false
             }
@@ -130,7 +130,7 @@ pub fn tool_definitions() -> Vec<Value> {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "connector": { "type": "string", "default": "wechat-desktop" },
+                    "connector": { "type": "string", "default": "wechat" },
                     "target_id": { "type": "string", "description": "Target id from list_desktop_conversations" }
                 },
                 "required": ["target_id"],
@@ -139,11 +139,11 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "send_message",
-            "description": "Send a text message or a local file through a connected channel.",
+            "description": "Send a text message or a local file through a connected channel. Use wechat for personal WeChat; wecom is a separate channel.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "channel": { "type": "string", "description": "Channel id, for example feishu, dingtalk, or qq." },
+                    "channel": { "type": "string", "description": "Channel id, for example feishu, dingtalk, qq, or wechat (personal WeChat). wecom is a separate channel." },
                     "conversation_id": { "type": "string", "description": "Feishu chat id; DingTalk or QQ user:<id> / group:<id>" },
                     "text": { "type": "string" },
                     "file_path": { "type": "string", "description": "Path inside EMO_SEND_ROOT; arbitrary local paths are rejected" },
@@ -194,7 +194,7 @@ async fn call_tool(client: &IpcClient, params: &Value) -> Result<String, String>
             let connector = arguments
                 .get("connector")
                 .and_then(Value::as_str)
-                .unwrap_or("wechat-desktop")
+                .unwrap_or("wechat")
                 .to_owned();
             client
                 .request(Command::DesktopStatus { connector })
@@ -205,7 +205,7 @@ async fn call_tool(client: &IpcClient, params: &Value) -> Result<String, String>
             let connector = arguments
                 .get("connector")
                 .and_then(Value::as_str)
-                .unwrap_or("wechat-desktop")
+                .unwrap_or("wechat")
                 .to_owned();
             client
                 .request(Command::ListDesktopConversations { connector })
@@ -216,7 +216,7 @@ async fn call_tool(client: &IpcClient, params: &Value) -> Result<String, String>
             let connector = arguments
                 .get("connector")
                 .and_then(Value::as_str)
-                .unwrap_or("wechat-desktop")
+                .unwrap_or("wechat")
                 .to_owned();
             let target_id = required_string(&arguments, "target_id")?;
             client
@@ -363,6 +363,29 @@ mod tests {
         ] {
             assert!(names.iter().any(|name| name == required));
         }
+    }
+
+    #[test]
+    fn desktop_tools_default_to_personal_wechat_only() {
+        let tools = tool_definitions();
+        for name in [
+            "desktop_status",
+            "list_desktop_conversations",
+            "read_desktop_conversation",
+        ] {
+            let tool = tools.iter().find(|tool| tool["name"] == name).unwrap();
+            assert_eq!(
+                tool["inputSchema"]["properties"]["connector"]["default"],
+                "wechat"
+            );
+        }
+        let send = tools
+            .iter()
+            .find(|tool| tool["name"] == "send_message")
+            .unwrap();
+        let description = send["description"].as_str().unwrap();
+        assert!(description.contains("wechat"));
+        assert!(description.contains("wecom is a separate channel"));
     }
 
     #[test]

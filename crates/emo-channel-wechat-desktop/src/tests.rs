@@ -233,7 +233,7 @@ fn ready_state_exposes_capabilities_but_requires_send_allowlist() {
     assert!(status.capabilities.read_visible_conversation);
     assert!(!status.capabilities.send_text);
 
-    let open = channel(&ui, &["wechat-desktop:any"]);
+    let open = channel(&ui, &["wechat:any"]);
     let status = DesktopConnector::status(open.as_ref());
     assert!(status.capabilities.send_text);
 }
@@ -331,7 +331,7 @@ fn target_verification_is_fail_closed() {
     let sent = channel
         .send_text_verified(&target, &SecretBytes::from_text("reply"))
         .unwrap();
-    assert_eq!(sent.channel, "wechat-desktop");
+    assert_eq!(sent.channel, "wechat");
     assert_eq!(sent.conversation_id, target);
 
     let wrong = target_id_for("Bob", Some(IDENTITY));
@@ -466,7 +466,7 @@ fn list_and_read_expose_hashed_targets_without_debugging_labels() {
     let channel = channel(&ui, &[]);
     let targets = DesktopConnector::list_visible_conversations(channel.as_ref()).unwrap();
     assert_eq!(targets.len(), 1);
-    assert!(targets[0].target_id.starts_with("wechat-desktop:"));
+    assert!(targets[0].target_id.starts_with("wechat:"));
     assert!(!format!("{:?}", targets[0]).contains("Secret Contact"));
 
     let view = DesktopConnector::read_visible_conversation(channel.as_ref()).unwrap();

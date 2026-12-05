@@ -1,9 +1,14 @@
 # emo-channel-wechat-desktop
 
-Opt-in connector for **personal WeChat on macOS** through the macOS
+Opt-in connector for **个人微信 (personal WeChat) on macOS** through the macOS
 Accessibility (AX) API and the official WeChat desktop client. It is an
 unofficial automation surface, not a WeChat API, and it is disabled unless the
 owner explicitly sets `EMO_WECHAT_DESKTOP=1`.
+
+The channel id is `wechat` and the display name is `个人微信`. Enterprise WeChat
+(企业微信) uses the separate `wecom` channel implemented in PR #6; it has no
+shared config, credentials, state, target ids, docs, or status semantics with
+this connector.
 
 ## What this slice supports
 
@@ -58,7 +63,7 @@ AX verification on a blocking worker rather than a Tokio runtime thread.
 
    ```sh
    export EMO_WECHAT_DESKTOP=1
-   export EMO_WECHAT_DESKTOP_ALLOWED_TARGETS='wechat-desktop:<hash-prefix>,wechat-desktop:<hash-prefix2>'
+   export EMO_WECHAT_DESKTOP_ALLOWED_TARGETS='wechat:<hash-prefix>,wechat:<hash-prefix2>'
    # Optional: explicit app path and tested version prefix
    # export EMO_WECHAT_DESKTOP_APP_PATH='/Applications/WeChat.app'
    # export EMO_WECHAT_DESKTOP_SUPPORTED_VERSION_PREFIX='4.2.1'
@@ -71,14 +76,17 @@ AX verification on a blocking worker rather than a Tokio runtime thread.
    client-supplied `AXIdentifier`. A display label alone can be copied by a
    lookalike contact or renamed group, so conversations whose rows expose no
    distinct identifier are still listed but cannot be sent to
-   (`unstable_target_identity`). Never put credentials or message bodies in
-   environment variables.
+   (`unstable_target_identity`). Because the live WeChat tree could not be
+   inspected in this locked development session, treat identifier stability as
+   unverified until the probe succeeds in the isolated host: re-probe after a
+   WeChat update and re-approve target ids before enabling sends. Never put
+   credentials or message bodies in environment variables.
 
 5. From an authorized Harness, call `desktop_status`. It must be `ready` before
    reads or sends. Use `list_desktop_conversations` to choose a target, then
    make that conversation active in the isolated WeChat window. Use
    `read_desktop_conversation` to read only the active conversation. Send with
-   `send_message(channel="wechat-desktop", conversation_id=<target_id>, text=...)`.
+   `send_message(channel="wechat", conversation_id=<target_id>, text=...)`.
    The CLI equivalent is `emo desktop-status`.
 
 The daemon homes of the main desktop and the isolated host must be separate

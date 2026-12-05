@@ -32,7 +32,7 @@ enum Command {
     Recv(RecvArgs),
     /// Report desktop connector state without reading any message content.
     DesktopStatus {
-        #[arg(long, default_value = "wechat-desktop")]
+        #[arg(long, default_value = "wechat")]
         connector: String,
     },
     /// Audit daemon state and the no-message-persistence invariant.
@@ -102,7 +102,7 @@ async fn run() -> anyhow::Result<()> {
             if report.unknown_harness {
                 println!("unknown Harness: no Claude Code or Codex installation detected");
                 println!(
-                    "fallback: emo send --channel <feishu|dingtalk|qq|wechat-desktop> --to <conversation-id> --text <text>"
+                    "fallback: emo send --channel <feishu|dingtalk|qq|wechat> --to <conversation-id> --text <text>"
                 );
                 println!("fallback: emo recv --conversation <conversation-id>");
             }

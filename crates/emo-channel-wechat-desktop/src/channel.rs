@@ -1,6 +1,6 @@
 use std::collections::{HashSet, VecDeque};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -15,10 +15,22 @@ use tokio::sync::watch;
 use crate::config::WeChatDesktopConfig;
 use crate::model::{DesktopUi, UiObservation, VisibleConversation, status_from};
 
-pub const CONNECTOR_ID: &str = "wechat-desktop";
+pub const CONNECTOR_ID: &str = "wechat";
 const SEEN_CAPACITY: usize = 512;
 const DRAFT_SETTLE_ATTEMPTS: usize = 8;
 const SEND_SETTLE_ATTEMPTS: usize = 25;
+static VISIBLE_EVENT_COUNTER: AtomicUsize = AtomicUsize::new(0);
+static SEND_COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+fn process_nonce() -> u64 {
+    // ids never commit to a message body: even a hash of a short body plus
+    // nearby metadata would let a later reader confirm guessed content.
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.subsec_nanos() as u64);
+    let address = &VISIBLE_EVENT_COUNTER as *const _ as usize as u64;
+    nanos ^ address.rotate_left(17) ^ (std::process::id() as u64).rotate_left(31)
+}
 
 struct SeenIds {
     ids: HashSet<String>,
@@ -148,13 +160,9 @@ impl WeChatDesktopChannel {
         let _ = ui.clear_draft(target_id);
     }
 
-    fn message_envelope(target_id: &str, index: usize, body: &SecretBytes) -> Envelope {
-        let mut material = Vec::with_capacity(target_id.len() + body.len() + 8);
-        material.extend_from_slice(target_id.as_bytes());
-        material.extend_from_slice(body.as_bytes());
-        material.extend_from_slice(&index.to_le_bytes());
-        let hash = emo_core::hash_bytes(&material);
-        let message_id = format!("visible-{}-{}", &hash[..24], index);
+    fn message_envelope(target_id: &str, body: &SecretBytes) -> Envelope {
+        let serial = VISIBLE_EVENT_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let message_id = format!("visible-{}-{}", process_nonce(), serial);
         Envelope::new(
             CONNECTOR_ID,
             target_id,
@@ -167,9 +175,9 @@ impl WeChatDesktopChannel {
         )
     }
 
-    fn message_view(target_id: &str, index: usize, body: &SecretBytes) -> MessageView {
+    fn message_view(target_id: &str, body: &SecretBytes) -> MessageView {
         MessageView {
-            envelope: Self::message_envelope(target_id, index, body),
+            envelope: Self::message_envelope(target_id, body),
             text: Some(String::from_utf8_lossy(body.as_bytes()).into_owned()),
         }
     }
@@ -228,8 +236,8 @@ impl EventSource for WeChatDesktopChannel {
             let Some(active) = observation.active.as_ref() else {
                 continue;
             };
-            for (index, body) in active.messages.iter().enumerate() {
-                let envelope = Self::message_envelope(&active.target_id, index, body);
+            for body in active.messages.iter() {
+                let envelope = Self::message_envelope(&active.target_id, body);
                 let is_new = {
                     let mut seen = self.seen.lock().unwrap();
                     seen.insert(envelope.message_id.clone())
@@ -339,8 +347,7 @@ impl DesktopConnector for WeChatDesktopChannel {
         let messages = active
             .messages
             .iter()
-            .enumerate()
-            .map(|(index, body)| Self::message_view(&active.target_id, index, body))
+            .map(|body| Self::message_view(&active.target_id, body))
             .collect();
         Ok(DesktopConversationView {
             target_id: active.target_id.clone(),
@@ -467,14 +474,11 @@ impl WeChatDesktopChannel {
             let active = Self::active_conversation(&current)?;
             if active.draft.is_empty() {
                 let timestamp = now_unix_ms();
-                let mut material = Vec::with_capacity(body.len() + 16);
-                material.extend_from_slice(body.as_bytes());
-                material.extend_from_slice(&timestamp.to_le_bytes());
-                let hash = emo_core::hash_bytes(&material);
+                let serial = SEND_COUNTER.fetch_add(1, Ordering::Relaxed);
                 return Ok(SentRef {
                     channel: CONNECTOR_ID.into(),
                     conversation_id: target_id.to_owned(),
-                    message_id: format!("desktop-{}", &hash[..24]),
+                    message_id: format!("desktop-{}-{}", process_nonce(), serial),
                     timestamp,
                     size: body.len(),
                 });
@@ -493,7 +497,7 @@ impl Channel for WeChatDesktopChannel {
         let status = self.status();
         ChannelInfo {
             id: CONNECTOR_ID.into(),
-            display_name: "Personal WeChat desktop (opt-in accessibility)".into(),
+            display_name: "个人微信".into(),
             connected: status.state == DesktopConnectorState::Ready,
             can_send_text: status.capabilities.send_text,
             can_send_file: false,

@@ -6,7 +6,10 @@
 ## Context
 
 emo's product goal is to let every local Harness read and send social messages
-through one interface. Personal WeChat has no official messaging API. The only
+through one interface. Personal WeChat (`wechat` / `个人微信`) and Enterprise
+WeChat (`wecom` / `企业微信`) are independent channels with separate config,
+credentials, state, target semantics, and docs; this ADR covers only personal
+WeChat. Personal WeChat has no official messaging API. The only
 local path that does not use a private protocol, hooking, injected code, forged
 login state, or encrypted-cache extraction is macOS Accessibility (AX) driving
 the official desktop client.
@@ -76,7 +79,8 @@ reports lock; it never tries to defeat it.
 | --- | --- | --- |
 | AX permission absent/revoked | `needs_permission` | No conversation reads, no sends |
 | WeChat not running in the isolated session | `app_not_running` | No conversation reads, no sends |
-| Isolated console locked | `locked` | Operations blocked; possible missed messages |
+| Isolated console locked or its lock state unreadable | `locked` | Operations blocked; possible missed messages |
+| Client AX identifier reused, absent, or unverified on the real WeChat 4.2.x tree | `error` (`unstable_target_identity` / `ui_structure_unrecognized`) | Sending refused until the structure is re-probed and target ids are re-approved |
 | OS or WeChat update breaks AX | `unsupported_version` / `error` (`ui_structure_unrecognized`) | Fail closed until probe and allowlist are rechecked |
 | Send button/draft ambiguous | `error` (`send_control_unavailable` / `draft_mismatch`) | No send or unverified send reported |
 

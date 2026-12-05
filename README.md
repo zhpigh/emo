@@ -59,7 +59,7 @@ emo setup
 emo doctor
 ```
 
-个人微信桌面连接器位于独立 crate `emo-channel-wechat-desktop`。它默认关闭：
+个人微信通道（`channel="wechat"`，显示名 `个人微信`）桌面连接器位于独立 crate `emo-channel-wechat-desktop`。它默认关闭：
 必须设置 `EMO_WECHAT_DESKTOP=1` 才会启用，并且需要为 daemon 显式授予
 Accessibility 权限、使用保持解锁的隔离 macOS 会话、配置发送目标 allowlist。
 锁定、权限缺失、版本不匹配或 UI 结构无法识别时会报告明确状态与原因，而不是
@@ -150,7 +150,7 @@ emo doctor
 `group_openid`。裸 id 会被拒绝，避免把目标路由到错误的发送接口。
 
 MCP Harness 使用 `list_channels`、`list_conversations`、`read_messages`、`send_message`。
-个人微信桌面连接器还提供 `desktop_status`、`list_desktop_conversations`、
+个人微信通道 `wechat` 还提供 `desktop_status`、`list_desktop_conversations`、
 `read_desktop_conversation`；CLI 可用 `emo desktop-status` 只查看状态，不读取正文。
 
 `emo recv` 只读当前内存环，不能恢复重启前或已过期的消息。终端文本输出会转义危险控制字符；`--json` 和 `--ids-only` 是显式选项。

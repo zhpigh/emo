@@ -150,7 +150,7 @@ pub fn target_id_for(label: &str, identity: Option<&str>) -> String {
         material.extend_from_slice(identity.as_bytes());
     }
     let hash = emo_core::hash_bytes(&material);
-    format!("wechat-desktop:{}", &hash[..24])
+    format!("wechat:{}", &hash[..24])
 }
 
 pub fn sanitize_ui_text(value: &str, max_chars: usize) -> Option<String> {

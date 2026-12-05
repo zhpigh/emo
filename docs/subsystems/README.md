@@ -10,7 +10,7 @@ and the [no-persistence decision](../adr/0002-no-message-storage.md).
 | [emo-channel-feishu](emo-channel-feishu.md) | Feishu long connection and REST transport |
 | [emo-channel-dingtalk](emo-channel-dingtalk.md) | DingTalk Stream callbacks and OpenAPI transport |
 | [emo-channel-qq](emo-channel-qq.md) | Official QQ Bot gateway and OpenAPI v2 transport |
-| [emo-channel-wechat-desktop](emo-channel-wechat-desktop.md) | Opt-in personal WeChat desktop AX connector |
+| [emo-channel-wechat-desktop](emo-channel-wechat-desktop.md) | Opt-in personal WeChat channel `wechat` / `个人微信` desktop AX connector |
 | [emo-cli](emo-cli.md) | `setup`, `send`, `recv`, `doctor` fallback |
 | [emo-mcp](emo-mcp.md) | Stateless stdio MCP proxy |
 | [emo-store](emo-store.md) | Task facts only; no message body |
