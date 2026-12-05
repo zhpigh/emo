@@ -435,6 +435,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "emo-channel-wechat-desktop"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "emo-core",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "zeroize",
+]
+
+[[package]]
 name = "emo-channel-wecom"
 version = "0.1.0"
 dependencies = [
@@ -455,12 +469,15 @@ name = "emo-cli"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-trait",
  "base64 0.22.1",
  "clap",
  "dirs",
+ "emo-channel-wechat-desktop",
  "emo-core",
  "emo-daemon",
  "emo-store",
+ "emo-testkit",
  "fs2",
  "serde",
  "serde_json",
@@ -495,6 +512,7 @@ dependencies = [
  "emo-channel-dingtalk",
  "emo-channel-feishu",
  "emo-channel-qq",
+ "emo-channel-wechat-desktop",
  "emo-channel-wecom",
  "emo-core",
  "emo-store",
@@ -518,7 +536,9 @@ name = "emo-mcp"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-trait",
  "base64 0.22.1",
+ "emo-channel-wechat-desktop",
  "emo-core",
  "emo-daemon",
  "emo-testkit",
@@ -528,6 +548,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "walkdir",
 ]
 
 [[package]]
@@ -549,6 +570,7 @@ dependencies = [
  "base64 0.22.1",
  "emo-channel-dingtalk",
  "emo-channel-qq",
+ "emo-channel-wechat-desktop",
  "emo-channel-wecom",
  "emo-core",
  "emo-daemon",

@@ -7,6 +7,7 @@ members = [
     "crates/emo-channel-feishu",
     "crates/emo-channel-dingtalk",
     "crates/emo-channel-qq",
+    "crates/emo-channel-wechat-desktop",
     "crates/emo-channel-wecom",
     "crates/emo-mcp",
     "crates/emo-cli",
@@ -27,6 +28,7 @@ emo-daemon = { path = "crates/emo-daemon" }
 emo-channel-feishu = { path = "crates/emo-channel-feishu" }
 emo-channel-dingtalk = { path = "crates/emo-channel-dingtalk" }
 emo-channel-qq = { path = "crates/emo-channel-qq" }
+emo-channel-wechat-desktop = { path = "crates/emo-channel-wechat-desktop" }
 emo-channel-wecom = { path = "crates/emo-channel-wecom" }
 emo-testkit = { path = "crates/emo-testkit" }
 anyhow = "1"

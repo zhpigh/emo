@@ -94,7 +94,25 @@ impl IpcClient {
             ResponseBody::Error { code, message } => Err(match code.as_str() {
                 "unauthorized" => EmoError::Unauthorized,
                 "send_failed" => EmoError::Channel(message),
-                _ => EmoError::Ipc(message),
+                "desktop_not_found" => EmoError::DesktopNotFound(message),
+                "desktop_internal" => EmoError::DesktopInternal(message),
+                _ => {
+                    if let Some(rest) = code.strip_prefix("desktop_") {
+                        if let Some((state, reason)) = rest.split_once('_') {
+                            // Codes are `desktop_<state>_<reason>`; states are
+                            // single tokens, reasons may contain underscores.
+                            if let (Some(state), Some(reason)) = (
+                                emo_core::DesktopConnectorState::from_code(state),
+                                emo_core::DesktopReasonCode::from_code(reason),
+                            ) {
+                                return Err(EmoError::Desktop { state, reason });
+                            }
+                        }
+                        EmoError::DesktopUnsupported
+                    } else {
+                        EmoError::Ipc(message)
+                    }
+                }
             }),
             body => Ok(body),
         }
@@ -112,6 +130,9 @@ fn response_kind(body: &ResponseBody) -> &'static str {
         ResponseBody::Sent { .. } => "sent",
         ResponseBody::Subscribed => "subscribed",
         ResponseBody::Event { .. } => "event",
+        ResponseBody::DesktopStatus { .. } => "desktop_status",
+        ResponseBody::DesktopConversations { .. } => "desktop_conversations",
+        ResponseBody::DesktopConversation { .. } => "desktop_conversation",
         ResponseBody::Error { .. } => "error",
     }
 }
