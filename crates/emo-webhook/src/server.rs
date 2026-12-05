@@ -371,11 +371,20 @@ async fn dispatch(shared: &Shared, request: RawWebhookRequest) -> AckResponse {
             // that the pump has not started.
             let deadline = Instant::now() + shared.accept_timeout;
             loop {
+                if Instant::now() >= deadline {
+                    return unavailable();
+                }
                 match shared
                     .dedup
                     .reserve(connection_id, &event.envelope.event_id)
                 {
-                    DedupReservation::Duplicate => return ack,
+                    DedupReservation::Duplicate => {
+                        return if Instant::now() < deadline {
+                            ack
+                        } else {
+                            unavailable()
+                        };
+                    }
                     DedupReservation::Backpressure => {
                         return AckResponse::json(429, "{\"error\":\"dedup_busy\"}");
                     }

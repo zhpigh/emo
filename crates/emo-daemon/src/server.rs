@@ -47,7 +47,7 @@ struct Shared {
     webhook_listener_ready: AtomicBool,
     policy: Policy,
     budget: Mutex<BudgetTracker>,
-    store: Arc<Mutex<FactStore>>,
+    store: Arc<tokio::sync::Mutex<FactStore>>,
     started_unix_ms: i64,
     shutdown: Mutex<Option<watch::Sender<bool>>>,
 }
@@ -76,8 +76,17 @@ impl Shared {
         self.ring.lock().unwrap().stats()
     }
 
-    fn task_fact_count(&self) -> usize {
-        self.store.lock().unwrap().count().unwrap_or(0)
+    async fn with_store<T, F>(&self, operation: F) -> EmoResult<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(&FactStore) -> emo_store::StoreResult<T> + Send + 'static,
+    {
+        let store = Arc::clone(&self.store).lock_owned().await;
+        tokio::task::spawn_blocking(move || {
+            operation(&store).map_err(|_| EmoError::Channel("task fact storage failed".into()))
+        })
+        .await
+        .map_err(|_| EmoError::Channel("task fact storage task failed".into()))?
     }
 
     pub fn shutdown(&self) {
@@ -124,12 +133,9 @@ impl DaemonHandle {
 
     pub async fn shutdown(mut self) -> io::Result<()> {
         let _ = self.shutdown_tx.send(true);
-        let mut join = self.join.take().expect("daemon task is present");
-        let result = tokio::time::timeout(Duration::from_secs(5), &mut join)
+        tokio::time::timeout(Duration::from_secs(5), self.wait_closed())
             .await
-            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "daemon shutdown timed out"))?;
-        self.files.take();
-        result?
+            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "daemon shutdown timed out"))?
     }
 }
 
@@ -240,7 +246,7 @@ async fn start_with_accept_failure(
         webhook_listener_ready: AtomicBool::new(false),
         policy,
         budget: Mutex::new(BudgetTracker::default()),
-        store: Arc::new(Mutex::new(store)),
+        store: Arc::new(tokio::sync::Mutex::new(store)),
         started_unix_ms,
         shutdown: Mutex::new(Some(shutdown_tx.clone())),
     });
@@ -339,6 +345,10 @@ async fn start_with_accept_failure(
                 }
             }
         }
+        // Stop taking new events on every exit path, including listener errors.
+        // Do not abort pumps: a started SQLite write runs to completion even if
+        // its async waiter is aborted, and can otherwise outlive shutdown.
+        accept_shared.shutdown();
         let channels: Vec<_> = accept_shared
             .channels
             .read()
@@ -353,14 +363,16 @@ async fn start_with_accept_failure(
             let _ = server.shutdown().await;
         }
         if let Some(pump) = webhook_pump.take() {
-            pump.abort();
             let _ = pump.await;
         }
+        while pump_join.join_next().await.is_some() {}
         for channel in channels {
             channel.shutdown().await;
         }
-        pump_join.shutdown().await;
         connections.shutdown().await;
+        // An aborted IPC task may already have handed its guard to a blocking
+        // store operation. Wait for that operation before releasing the home.
+        drop(accept_shared.store.lock().await);
         if let Some(error) = accept_failure {
             return Err(error);
         }
@@ -411,6 +423,7 @@ async fn spawn_webhook_pump(
 ) {
     loop {
         tokio::select! {
+            biased;
             changed = shutdown.changed() => {
                 if changed.is_ok() && *shutdown.borrow() {
                     break;
@@ -455,6 +468,7 @@ async fn spawn_channel_pump(
 ) {
     loop {
         tokio::select! {
+            biased;
             changed = shutdown.changed() => {
                 if changed.is_ok() && *shutdown.borrow() {
                     break;
@@ -514,15 +528,9 @@ async fn accept_inbound(
     // SQLite contention must not stall the Tokio worker or make the HTTP
     // acceptance deadline cooperative rather than a hard boundary.
     let envelope = message.envelope.clone();
-    let store = Arc::clone(&shared.store);
-    let stored_id = tokio::task::spawn_blocking(move || {
-        let store = store.lock().unwrap();
-        store
-            .record_inbound(&envelope)
-            .map_err(|_| EmoError::Channel("task fact storage failed".into()))
-    })
-    .await
-    .map_err(|_| EmoError::Channel("task fact storage task failed".into()))??;
+    let stored_id = shared
+        .with_store(move |store| store.record_inbound(&envelope))
+        .await?;
     let retained = shared.ring.lock().unwrap().push(message.clone());
     if !retained {
         return Err(InboundAcceptError::Rejected);
@@ -631,7 +639,7 @@ async fn dispatch(shared: &Shared, request: Request) -> DispatchOutcome {
             ResponseBody::Status {
                 started_unix_ms: shared.started_unix_ms,
                 ring: shared.ring_stats(),
-                task_facts: shared.task_fact_count(),
+                task_facts: shared.with_store(FactStore::count).await.unwrap_or(0),
             },
         ),
         Command::Stop => {
@@ -974,12 +982,10 @@ async fn send_message(
     };
     match result {
         Ok(sent) => {
+            let fact = sent.clone();
             shared
-                .store
-                .lock()
-                .unwrap()
-                .record_outbound(&sent, TaskStatus::Sent)
-                .map_err(|_| EmoError::Channel("task fact storage failed".into()))?;
+                .with_store(move |store| store.record_outbound(&fact, TaskStatus::Sent))
+                .await?;
             tracing::info!(
                 channel = %sent.channel,
                 conversation_id = %sent.conversation_id,
@@ -998,10 +1004,8 @@ async fn send_message(
                 size: body.len(),
             };
             let _ = shared
-                .store
-                .lock()
-                .unwrap()
-                .record_outbound(&failed, TaskStatus::Failed);
+                .with_store(move |store| store.record_outbound(&failed, TaskStatus::Failed))
+                .await;
             Err(error)
         }
     }

@@ -21,3 +21,11 @@ values and logs `Seen {count}× duplicate DingTalk event`; QQ suppresses
 duplicate event `id` values and logs `Seen {count}× duplicate QQ event`; WeCom
 suppresses duplicate `msgid` values and logs `Seen {count}× duplicate WeCom
 event`.
+
+## SQLite shutdown and benchmark scans
+
+Seen 2× or more: benchmark CLI tests failed before guard evaluation when the
+canary scan raced with SQLite sidecar cleanup. Aborting the async waiter does
+not stop a running `spawn_blocking` write. Stop taking new events, wait for
+started writes before releasing the home lock, and keep the canary scan
+fail-closed rather than skipping files that disappear.

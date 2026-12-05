@@ -98,6 +98,9 @@ impl BoundedDedup {
             if matches!(entry.state, DedupEntryState::Committed { .. }) {
                 return DedupReservation::Duplicate;
             }
+            // A timed-out HTTP request drops its receiver. Keep only live
+            // waiters so repeated timeouts cannot accumulate on a pinned key.
+            entry.waiters.retain(|waiter| !waiter.is_closed());
             let (sender, receiver) = tokio::sync::oneshot::channel();
             entry.waiters.push(sender);
             return DedupReservation::InFlight(receiver);
