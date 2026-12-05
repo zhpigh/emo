@@ -42,6 +42,39 @@ fn new_clients_share_the_transaction_without_getting_skills() {
 }
 
 #[test]
+fn jsonc_ambiguity_aborts_planning_before_any_write() {
+    let user = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let qwen = user.path().join(".qwen/settings.json");
+    fs::create_dir_all(qwen.parent().unwrap()).unwrap();
+    let qwen_before = r#"{"mcpServers":{"other":{"command":"other"}}}"#;
+    fs::write(&qwen, qwen_before).unwrap();
+    let amp = user.path().join(".config/amp/settings.json");
+    let amp_jsonc = amp.with_extension("jsonc");
+    fs::create_dir_all(amp.parent().unwrap()).unwrap();
+    let amp_before = br#"{"amp.mcpServers":{"other":{"command":"other"}}}"#;
+    fs::write(&amp, amp_before).unwrap();
+    fs::write(&amp_jsonc, b"{}").unwrap();
+    let options = SetupOptions {
+        user_home: user.path().into(),
+        config_overrides: [].into(),
+        emo_home: home.path().into(),
+        mcp_command: std::env::current_exe().unwrap(),
+        daemon_command: None,
+        path_entries: vec![],
+        dry_run: false,
+    };
+    let error = plan(&options).unwrap_err();
+    let message = format!("{error:#}");
+    assert!(message.contains("Amp config is ambiguous"), "{message}");
+    assert!(message.contains("strict JSON and JSONC"), "{message}");
+    assert_eq!(fs::read(&qwen).unwrap(), qwen_before.as_bytes());
+    assert_eq!(fs::read(&amp).unwrap(), amp_before);
+    assert_eq!(fs::read(&amp_jsonc).unwrap(), b"{}");
+    assert_eq!(fs::read_dir(home.path()).unwrap().count(), 0);
+}
+
+#[test]
 fn registry_queries_and_setup_preview_are_read_only_and_redacted() {
     let root = tempfile::tempdir().unwrap();
     let private = root.path().join("private-location-canary");
@@ -51,6 +84,8 @@ fn registry_queries_and_setup_preview_are_read_only_and_redacted() {
         (&["setup", "--dry-run"][..], true),
         (&["harness", "list"], true),
         (&["harness", "show", "cline"], true),
+        (&["harness", "show", "opencode"], true),
+        (&["harness", "show", "amp"], true),
         (&["harness", "show", "unknown-input-canary"], false),
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_emo"))

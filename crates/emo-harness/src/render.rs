@@ -42,14 +42,32 @@ impl HarnessAdapter {
         }
         let mut root: Value =
             serde_json::from_str(existing.unwrap_or("{}")).map_err(|_| anyhow!("invalid JSON"))?;
-        let servers = root
+        let root_object = root
             .as_object_mut()
-            .ok_or_else(|| anyhow!("config must be an object"))?
-            .entry("mcpServers")
-            .or_insert_with(|| json!({}))
-            .as_object_mut()
-            .ok_or_else(|| anyhow!("mcpServers must be an object"))?;
-        let mut entry = json!({"command": command, "args": [], "env": {"EMO_HOME": home}});
+            .ok_or_else(|| anyhow!("config must be an object"))?;
+        let servers = if self.format == Format::AmpJson {
+            root_object
+                .entry("amp.mcpServers")
+                .or_insert_with(|| json!({}))
+                .as_object_mut()
+                .ok_or_else(|| anyhow!("amp.mcpServers must be an object"))?
+        } else if self.format == Format::OpenCodeJson {
+            let mcp = root_object
+                .entry("mcp")
+                .or_insert_with(|| json!({}))
+                .as_object_mut()
+                .ok_or_else(|| anyhow!("mcp must be an object"))?;
+            mcp.entry("servers")
+                .or_insert_with(|| json!({}))
+                .as_object_mut()
+                .ok_or_else(|| anyhow!("mcp.servers must be an object"))?
+        } else {
+            root_object
+                .entry("mcpServers")
+                .or_insert_with(|| json!({}))
+                .as_object_mut()
+                .ok_or_else(|| anyhow!("mcpServers must be an object"))?
+        };
         // Only expose the standard channel tools where the client supports a
         // per-server allowlist. Never auto-approve tool calls.
         let tools = json!([
@@ -58,6 +76,14 @@ impl HarnessAdapter {
             "read_messages",
             "send_message"
         ]);
+        let mut entry = match self.format {
+            Format::OpenCodeJson => json!({
+                "type": "local",
+                "command": [command],
+                "environment": {"EMO_HOME": home}
+            }),
+            _ => json!({"command": command, "args": [], "env": {"EMO_HOME": home}}),
+        };
         match self.format {
             Format::ClaudeJson => entry["type"] = json!("stdio"),
             Format::IncludeToolsJson => {
@@ -67,7 +93,13 @@ impl HarnessAdapter {
             Format::KimiJson => entry["enabledTools"] = tools,
             Format::ClineJson => entry["autoApprove"] = json!([]),
             Format::OpenHandsJson => (),
-            Format::CodexToml => unreachable!(),
+            Format::CursorJson | Format::JunieJson => (),
+            Format::FactoryDroidJson => {
+                entry["type"] = json!("stdio");
+                entry["enabledTools"] = tools;
+            }
+            Format::AmpJson => (),
+            Format::OpenCodeJson | Format::CodexToml => (),
         }
         // Existing third-party policy (including disabled servers, tool
         // filters and approvals) must not silently be reset by a rerun.

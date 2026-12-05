@@ -1,0 +1,37 @@
+# Harness adapter artifacts
+
+This directory contains packaging planning metadata for the official user-scope
+stdio contracts implemented by `emo-harness`. It is not a second registry and it
+does not contain executable plugins. The Rust registry remains authoritative for
+`emo setup`; the current CLI writes plans through its host-owned transactional
+setup path.
+
+Each descriptor follows the item-88 plugin-v1 manifest shape, including its
+exact field allowlist. Every descriptor uses only `harness.plan`, has an empty
+closed configuration schema, and remains disabled/not installed until a plugin
+host and executable entrypoint exist. The `entrypoint` value is a package-relative
+path to an artifact that must be built and integrity-checked before any future
+installation; a missing artifact is not silently treated as runnable.
+No default profile is created or modified; these adapters remain disabled and
+outside the current runtime. Verification labels live in the registry, this
+README and the matrix rather than unknown manifest fields.
+
+The descriptors do not grant filesystem or network authority. A future host must
+still validate authorized paths, modes and symlinks, then perform transactional
+writes. Current adapters never run a discovered client, bypass approval settings,
+intercept prompts, execute hooks, or persist credentials or message content.
+
+## Descriptors
+
+| id | official config | limitation |
+| --- | --- | --- |
+| `cursor` | `~/.cursor/mcp.json` | strict JSON; no live session |
+| `junie-cli` | `~/.junie/mcp/mcp.json` | strict JSON; no live session |
+| `factory-droid` | `~/.factory/mcp.json` | strict JSON; no live session |
+| `amp` | `~/.config/amp/settings.json` | existing strict JSON only; JSONC and live session excluded |
+| `opencode` | `~/.config/opencode/opencode.json` | existing strict JSON only; JSONC and live session excluded |
+
+Official sources and verification labels are recorded in the Rust registry and
+[the Harness matrix](../../docs/harness-matrix.md). Descriptor values are mirrored
+by the offline fixture contract in `emo-harness`; updating one requires updating
+the other and its offline tests.
