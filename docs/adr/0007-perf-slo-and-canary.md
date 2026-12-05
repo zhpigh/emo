@@ -39,10 +39,12 @@ Rules:
    and not currently enforced by CI. Online and e2e modes are skeleton-only paths
    over the same credential-free fixture; their `just` recipes use the `status`
    scenario, while direct default `five-tools` runs fail closed at `send_message`.
-   They do not contact real accounts or networks, do not run a real Harness, and
-   do not support real sends. Live send/e2e observation remains unverified and
-   unsupported; any future live study needs separate owner approval and verified
-   evidence before it can inform SLOs.
+   Partial scenarios skip the default full guard because it requires the complete
+   `five-tools` metric set; an explicit `--guard` still applies and fails closed on
+   missing metrics. They do not contact real accounts or networks, do not run a
+   real Harness, and do not support real sends. Live send/e2e observation remains
+   unverified and unsupported; any future live study needs separate owner approval
+   and verified evidence before it can inform SLOs.
 4. New SLOs are added when a measurement exists, not before.
 5. Every shipped SLO key is validated on every guarded run. Unknown guard or
    SLO fields, unknown keys, missing report metrics, missing/null p95 values,
@@ -80,6 +82,8 @@ Rules:
 - 2026-12-06: document safe `status` defaults for the skeleton recipes and clarify
   that benchmark guards are operator-run rather than CI-enforced; no threshold
   changes.
+- 2026-12-06: skip the default full guard for partial scenarios unless `--guard`
+  is explicit; explicit guards remain fail-closed and no thresholds change.
 
 ## Consequences
 

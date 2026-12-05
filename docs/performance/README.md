@@ -32,9 +32,11 @@ just perf            # local performance PR completion gate: just check (include
 `bench-online` and `bench-e2e` are fixture-only skeleton smoke paths. Their
 recipes select `--scenario status`, so they run safely without the unsupported
 send variant; direct invocations that keep the default `five-tools` scenario
-fail closed at `send_message`. They use the same credential-free fixture, never
-touch real accounts, networks, or a user's desktop, and do not implement live
-send/e2e observation.
+fail closed at `send_message`. Partial scenarios skip the default full
+`perf-guard.json` because it requires the complete `five-tools` metric set; an
+explicit `--guard` still applies and fails closed on missing metrics. They use
+the same credential-free fixture, never touch real accounts, networks, or a
+user's desktop, and do not implement live send/e2e observation.
 
 Direct invocation:
 

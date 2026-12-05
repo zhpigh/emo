@@ -59,11 +59,11 @@ bench:
 bench-guard:
     cargo run -p emo-bench -- --mode offline --samples 1000 --guard docs/performance/perf-guard.json
 
-# Fixture-only online skeleton smoke path (status scenario); no live send/e2e support.
+# Fixture-only online skeleton smoke path (status scenario skips the default full guard); no live send/e2e support.
 bench-online:
     cargo run -p emo-bench -- --mode online --scenario status --samples 200 --out docs/performance/benchmark-online.json
 
-# Fixture-only e2e skeleton smoke path (status scenario); no live send/e2e support.
+# Fixture-only e2e skeleton smoke path (status scenario skips the default full guard); no live send/e2e support.
 bench-e2e:
     cargo run -p emo-bench -- --mode e2e --scenario status --samples 20 --out docs/performance/benchmark-e2e.json
 

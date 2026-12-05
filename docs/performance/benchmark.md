@@ -49,7 +49,9 @@ no-body-in-artifacts gate on every run.
 `--scenario` (`five-tools` | `status` | `channels`), `--fail-on-regression`.
 Baseline/candidate mode always exits non-zero on regression, and an explicit
 candidate is also checked against every configured SLO; `--fail-on-regression`
-remains as a compatibility flag for SLO-only runs.
+remains as a compatibility flag for SLO-only runs. The default full guard is
+evaluated for `five-tools`; `status` and `channels` skip it unless `--guard` is
+explicit.
 
 ## Guarantees
 
@@ -60,8 +62,11 @@ remains as a compatibility flag for SLO-only runs.
 - Each run owns a unique temporary `EMO_HOME`; the user's daemon and accounts
   are untouched, and the home is deleted after the run.
 - `just bench-online` and `just bench-e2e` select `--scenario status`; direct
-  `five-tools` runs in those modes fail closed at `send_message`. Offline send
-  benchmarks are dry-run only, against a fake channel. Live send/e2e observation
-  is unverified and unsupported, not recorded without thresholds.
+  `five-tools` runs in those modes fail closed at `send_message`. Partial
+  scenarios skip the default full `perf-guard.json` because it requires the
+  complete `five-tools` metric set; an explicit `--guard` still applies and fails
+  closed on missing metrics. Offline send benchmarks are dry-run only, against a
+  fake channel. Live send/e2e observation is unverified and unsupported, not
+  recorded without thresholds.
 - Thresholds follow the ratchet rule in
   [ADR 0007](../adr/0007-perf-slo-and-canary.md): tighten or hold only.

@@ -36,7 +36,8 @@ pub struct BenchArgs {
     /// Write the timing report as JSON.
     #[arg(long, value_name = "PATH")]
     pub out: Option<PathBuf>,
-    /// Guard thresholds JSON. Defaults to docs/performance/perf-guard.json.
+    /// Guard thresholds JSON. The default docs/performance/perf-guard.json is
+    /// evaluated for five-tools; partial scenarios skip it unless explicitly set.
     #[arg(long, value_name = "PATH")]
     pub guard: Option<PathBuf>,
     /// Baseline report for A/B comparison.
@@ -45,7 +46,8 @@ pub struct BenchArgs {
     /// Candidate report for A/B comparison (defaults to this run).
     #[arg(long, value_name = "PATH")]
     pub candidate: Option<PathBuf>,
-    /// Only run one scenario: five-tools, status, or channels. Online/e2e
+    /// Only run one scenario: five-tools, status, or channels. Partial scenarios
+    /// skip the default full guard unless --guard is explicit. Online/e2e
     /// fixture-only modes reject send_message in five-tools.
     #[arg(long, default_value = "five-tools")]
     pub scenario: String,

@@ -5,7 +5,7 @@ use anyhow::bail;
 use clap::{Parser, error::ErrorKind};
 use emo_bench::canary::{self, TextOutput};
 use emo_bench::driver::{self, BenchDaemon, FIVE_TOOLS, McpClient, VariantKey};
-use emo_bench::guard::{self, PerfGuard};
+use emo_bench::guard::{self, GuardResult, PerfGuard};
 use emo_bench::report::{
     BenchReport, Metric, REPORT_SCHEMA_VERSION, git_commit, load_report, machine_label,
 };
@@ -161,10 +161,21 @@ async fn run() -> anyhow::Result<()> {
         );
     }
 
-    let guard = load_guard(args.guard.as_ref())?;
+    // The shipped guard covers the full five-tools metric set. Partial scenarios
+    // skip that default guard rather than inventing or silently dropping metrics;
+    // an explicit guard still applies and fails closed on missing keys.
+    let guard_requested = args.guard.is_some();
+    let use_guard = guard_requested || args.scenario == "five-tools";
+    let guard = if use_guard {
+        Some(load_guard(args.guard.as_ref())?)
+    } else {
+        None
+    };
     let mut findings = Vec::new();
-    let guard_path = args.guard.clone().unwrap_or_else(default_guard_path);
-    findings.extend(scan_file(&guard_path)?);
+    if use_guard {
+        let guard_path = args.guard.clone().unwrap_or_else(default_guard_path);
+        findings.extend(scan_file(&guard_path)?);
+    }
     if let Some(path) = &args.baseline {
         findings.extend(scan_file(path)?);
     }
@@ -284,8 +295,16 @@ async fn run() -> anyhow::Result<()> {
     }
 
     let comparison_requested = baseline_report.is_some();
-    let guard_requested = args.guard.is_some();
-    let mut result = guard::evaluate(&effective_report, &guard)?;
+    let guard_evaluated = guard.is_some();
+    let mut result = if let Some(guard) = &guard {
+        guard::evaluate(&effective_report, guard)?
+    } else {
+        GuardResult {
+            decision: guard::GuardDecision::Pass,
+            violations: Vec::new(),
+            regressions: Vec::new(),
+        }
+    };
     if let Some(baseline) = baseline_report {
         let candidate = candidate_report.unwrap_or_else(|| report.clone());
         result.regressions = guard::compare(&baseline, &candidate, 0.10)?;
@@ -293,11 +312,16 @@ async fn run() -> anyhow::Result<()> {
             result.decision = guard::GuardDecision::Fail;
         }
     }
+    let decision_line = if guard_evaluated || comparison_requested {
+        format!("guard decision: {:?}", result.decision)
+    } else {
+        "guard decision: skipped (partial scenario; no explicit guard)".into()
+    };
 
     let mut output = TextOutput::default();
     if !result.violations.is_empty() || !result.regressions.is_empty() {
         output.push_stdout(&effective_report.markdown());
-        output.push_stdout(&format!("guard decision: {:?}", result.decision));
+        output.push_stdout(&decision_line);
         for violation in &result.violations {
             output.push_stderr(&format!(
                 "SLO regression: metric at index {} observed {}us > limit {}us",
@@ -309,7 +333,7 @@ async fn run() -> anyhow::Result<()> {
         }
     } else {
         output.push_stdout(&effective_report.markdown());
-        output.push_stdout(&format!("guard decision: {:?}", result.decision));
+        output.push_stdout(&decision_line);
     }
 
     let output_findings = output.findings(BENCH_CANARY_TEXT);
@@ -321,8 +345,9 @@ async fn run() -> anyhow::Result<()> {
     }
     output.emit();
 
-    // Explicit guard and baseline/candidate modes are gates by default. The
-    // compatibility flag only makes an otherwise non-blocking SLO run blocking.
+    // Explicit guard and baseline/candidate modes are gates by default. Partial
+    // scenarios skip the default full guard; an explicit guard still fails closed.
+    // The compatibility flag only makes an evaluated SLO-only run blocking.
     if (guard_requested || comparison_requested || args.fail_on_regression)
         && (!result.violations.is_empty() || !result.regressions.is_empty())
     {

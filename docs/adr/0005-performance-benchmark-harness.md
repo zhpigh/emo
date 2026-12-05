@@ -26,7 +26,9 @@ needs the measurement loop itself, not deep optimizations.
 2. `emo-bench` depends only on `emo-core`, `emo-testkit`, `emo-mcp`, and
    `emo-daemon` for the in-process fixture. Every mode runs without credentials,
    accounts, or network access. Offline mode is the only guarded mode; benchmark
-   guards are local/operator-run and not currently enforced by CI.
+   guards are local/operator-run and not currently enforced by CI. The default
+   full guard applies to `five-tools`; partial scenarios skip it unless `--guard`
+   is explicit, and explicit guards still fail closed on missing metrics.
 3. Modes: `offline` (fixture daemon, local/operator-run), `online` (fixture-only
    skeleton), and `e2e` (fixture-only skeleton). The `just bench-online` and
    `just bench-e2e` recipes select `--scenario status`; direct default
