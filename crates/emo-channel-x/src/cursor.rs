@@ -2,7 +2,7 @@
 //!
 //! X DM pages are newest-first and `next_token` walks backward through
 //! history. The cursor therefore stores only an opaque backlog token, the next
-//! polling lane, and a numeric event-id boundary marking drained history.
+//! polling lane, and a numeric high-water mark for event ids already observed.
 //! Message bodies, attachment data, and sender metadata are never written here.
 
 use std::fs::{File, OpenOptions};
@@ -33,7 +33,7 @@ pub(crate) struct PollCursor {
     next_poll: PollKind,
     backlog_token: Option<String>,
     backlog_initialized: bool,
-    drained_through_event_id: Option<String>,
+    seen_through_event_id: Option<String>,
 }
 
 impl PollCursor {
@@ -44,7 +44,7 @@ impl PollCursor {
             next_poll: PollKind::Newest,
             backlog_token: None,
             backlog_initialized: false,
-            drained_through_event_id: None,
+            seen_through_event_id: None,
         }
     }
 
@@ -114,35 +114,40 @@ impl PollCursor {
 
     /// Advance after a newest-page request. Existing backlog work is never
     /// replaced by a newer token. Once the initial backlog is drained, a new
-    /// backlog starts only when the full newest page contains an id older than
-    /// the last drained backlog boundary. A full page made entirely of seen
-    /// history is not overflow and must not restart the crawl.
+    /// backlog starts only when a full newest page is entirely newer than the
+    /// durable high-water mark. A full page made entirely of seen history is
+    /// not overflow and must not restart the crawl.
     pub(crate) fn after_newest(
         &mut self,
         next_token: Option<String>,
         page_full: bool,
         oldest_event_id: Option<&str>,
+        newest_event_id: Option<&str>,
     ) -> EmoResult<()> {
         validate_token(next_token.as_deref())?;
         validate_event_id(oldest_event_id)?;
+        validate_event_id(newest_event_id)?;
         if !self.backlog_initialized {
             self.backlog_initialized = true;
             self.backlog_token = next_token;
         } else if self.backlog_token.is_none()
             && page_full
+            && next_token.is_some()
             && let Some(oldest_event_id) = oldest_event_id
         {
-            let unseen_overflow = match self.drained_through_event_id.as_deref() {
-                Some(boundary) => event_id_is_older_than(oldest_event_id, boundary),
-                // Legacy cursors predate the durable boundary. They have
-                // already initialized and drained a backlog, so do not infer
-                // unseen overflow from a full page whose history is unknown.
+            let unseen_overflow = match self.seen_through_event_id.as_deref() {
+                Some(high_water) => event_id_is_newer_than(oldest_event_id, high_water),
+                // Legacy cursors predate the durable high-water mark. They
+                // have already initialized and drained a backlog, so do not
+                // infer unseen overflow from a full page whose history is
+                // unknown; this page still establishes the mark below.
                 None => false,
             };
             if unseen_overflow {
                 self.backlog_token = next_token;
             }
         }
+        self.observe_event_id(newest_event_id);
         self.next_poll = if self.backlog_token.is_some() {
             PollKind::Backlog
         } else {
@@ -152,23 +157,34 @@ impl PollCursor {
     }
 
     /// Advance after a backlog-page request. The next cycle always checks the
-    /// newest page so a long backlog cannot starve newly arriving DMs. The
-    /// oldest id on the terminal page becomes the durable boundary below which
-    /// a later full newest page represents unseen overflow.
+    /// newest page so a long backlog cannot starve newly arriving DMs. Every
+    /// observed page advances the durable high-water mark without storing a
+    /// seen-message ledger.
     pub(crate) fn after_backlog(
         &mut self,
         next_token: Option<String>,
-        oldest_event_id: Option<&str>,
+        newest_event_id: Option<&str>,
     ) -> EmoResult<()> {
         validate_token(next_token.as_deref())?;
-        validate_event_id(oldest_event_id)?;
+        validate_event_id(newest_event_id)?;
         self.backlog_initialized = true;
-        if next_token.is_none() {
-            self.drained_through_event_id = oldest_event_id.map(str::to_owned);
-        }
+        self.observe_event_id(newest_event_id);
         self.backlog_token = next_token;
         self.next_poll = PollKind::Newest;
         Ok(())
+    }
+
+    fn observe_event_id(&mut self, event_id: Option<&str>) {
+        let Some(event_id) = event_id else {
+            return;
+        };
+        if self
+            .seen_through_event_id
+            .as_deref()
+            .is_none_or(|high_water| event_id_is_newer_than(event_id, high_water))
+        {
+            self.seen_through_event_id = Some(event_id.to_owned());
+        }
     }
 
     fn validate(&self, authenticated_user_id: &str) -> EmoResult<()> {
@@ -185,7 +201,7 @@ impl PollCursor {
             ));
         }
         validate_token(self.backlog_token.as_deref())?;
-        validate_event_id(self.drained_through_event_id.as_deref())?;
+        validate_event_id(self.seen_through_event_id.as_deref())?;
         if self.next_poll == PollKind::Backlog && self.backlog_token.is_none() {
             return Err(EmoError::Channel(
                 "X polling cursor requests a backlog without a token".into(),
@@ -220,10 +236,10 @@ fn validate_event_id(event_id: Option<&str>) -> EmoResult<()> {
 /// Compare validated numeric X event ids without parsing them into a
 /// fixed-width integer: trimming leading zeroes and then comparing digit count
 /// and bytes supports identifiers larger than u128.
-fn event_id_is_older_than(candidate: &str, boundary: &str) -> bool {
+fn event_id_is_newer_than(candidate: &str, high_water: &str) -> bool {
     let candidate = candidate.trim_start_matches('0');
-    let boundary = boundary.trim_start_matches('0');
-    (candidate.len(), candidate) < (boundary.len(), boundary)
+    let high_water = high_water.trim_start_matches('0');
+    (candidate.len(), candidate) > (high_water.len(), high_water)
 }
 
 fn temporary_path(path: &Path) -> PathBuf {
@@ -314,7 +330,7 @@ mod tests {
         let path = temp.path().join("x-poll-cursor.json");
         let mut cursor = PollCursor::new("42".into());
         cursor
-            .after_newest(Some("OPAQUE-TOKEN".into()), true, Some("200"))
+            .after_newest(Some("OPAQUE-TOKEN".into()), true, Some("200"), Some("200"))
             .unwrap();
         cursor.save(&path).unwrap();
 
@@ -350,7 +366,7 @@ mod tests {
     fn backlog_and_newest_lanes_alternate() {
         let mut cursor = PollCursor::new("42".into());
         cursor
-            .after_newest(Some("OLDER-1".into()), true, Some("200"))
+            .after_newest(Some("OLDER-1".into()), true, Some("200"), Some("200"))
             .unwrap();
         assert_eq!(cursor.next_poll(), PollKind::Backlog);
         cursor
@@ -358,16 +374,16 @@ mod tests {
             .unwrap();
         assert_eq!(cursor.next_poll(), PollKind::Newest);
         cursor
-            .after_newest(Some("IGNORED".into()), true, Some("200"))
+            .after_newest(Some("IGNORED".into()), true, Some("200"), Some("200"))
             .unwrap();
         assert_eq!(cursor.request_token().unwrap(), Some("OLDER-2"));
         cursor.after_backlog(None, Some("100")).unwrap();
         cursor
-            .after_newest(Some("HISTORY".into()), false, Some("200"))
+            .after_newest(Some("HISTORY".into()), false, Some("200"), Some("200"))
             .unwrap();
         assert_eq!(cursor.next_poll(), PollKind::Newest);
         cursor
-            .after_newest(Some("OVERFLOW".into()), true, Some("99"))
+            .after_newest(Some("OVERFLOW".into()), true, Some("201"), Some("202"))
             .unwrap();
         assert_eq!(cursor.request_token().unwrap(), Some("OVERFLOW"));
     }
@@ -376,72 +392,76 @@ mod tests {
     fn full_seen_newest_pages_do_not_restart_a_drained_backlog() {
         let mut cursor = PollCursor::new("42".into());
         cursor
-            .after_newest(Some("BACKLOG".into()), true, Some("200"))
+            .after_newest(Some("BACKLOG".into()), true, Some("200"), Some("200"))
             .unwrap();
         cursor.after_backlog(None, Some("100")).unwrap();
 
         // Each newest page still has max_results old events and a token, but
-        // its oldest id is exactly the durable drained boundary.
+        // every id is at or below the durable high-water mark.
         for _ in 0..4 {
             cursor
-                .after_newest(Some("OLD-HISTORY".into()), true, Some("100"))
+                .after_newest(Some("OLD-HISTORY".into()), true, Some("100"), Some("101"))
                 .unwrap();
             assert_eq!(cursor.next_poll(), PollKind::Newest);
             assert_eq!(cursor.request_token().unwrap(), None);
         }
         // Even after the volatile SeenIds window has evicted ids, a full page
-        // ending at the same durable boundary still cannot restart history.
+        // of already observed history still cannot restart the crawl.
         cursor
-            .after_newest(Some("OLD-HISTORY".into()), true, Some("100"))
+            .after_newest(Some("OLD-HISTORY".into()), true, Some("100"), Some("101"))
             .unwrap();
         assert_eq!(cursor.next_poll(), PollKind::Newest);
 
-        // Newer ids alone are just normal new DMs, not backlog overflow.
+        // A full page mixing seen and unseen ids has room for all unseen ids
+        // on the page itself, so its token does not imply hidden overflow.
         cursor
-            .after_newest(Some("NEWER".into()), true, Some("150"))
+            .after_newest(Some("MIXED".into()), true, Some("199"), Some("201"))
             .unwrap();
         assert_eq!(cursor.next_poll(), PollKind::Newest);
+        assert_eq!(cursor.seen_through_event_id.as_deref(), Some("201"));
 
-        // An id below the boundary means unread history overflowed the page.
+        // A full page entirely above the high-water mark means more than
+        // max_results unseen events exist, so walk the older overflow page.
         cursor
-            .after_newest(Some("OVERFLOW".into()), true, Some("99"))
+            .after_newest(Some("OVERFLOW".into()), true, Some("202"), Some("203"))
             .unwrap();
         assert_eq!(cursor.next_poll(), PollKind::Backlog);
         assert_eq!(cursor.request_token().unwrap(), Some("OVERFLOW"));
     }
 
     #[test]
-    fn drained_boundary_survives_restart_after_seen_id_eviction() {
+    fn seen_high_water_survives_restart_after_seen_id_eviction() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("x-poll-cursor.json");
         let mut cursor = PollCursor::new("42".into());
         cursor
-            .after_newest(Some("BACKLOG".into()), true, Some("200"))
+            .after_newest(Some("BACKLOG".into()), true, Some("200"), Some("200"))
             .unwrap();
         cursor.after_backlog(None, Some("100")).unwrap();
         cursor.save(&path).unwrap();
         let mut restarted = PollCursor::load(&path, "42").unwrap();
 
         // Model more than SEEN_CAPACITY distinct ids arriving after the
-        // boundary. They fill the volatile SeenIds window in channel.rs, so
-        // old history is no longer deduplicated in memory; only the durable
-        // boundary still prevents another crawl from re-emitting it.
+        // high-water mark. They fill the volatile SeenIds window in
+        // channel.rs, so old history is no longer deduplicated in memory;
+        // only the durable cursor still prevents another crawl from
+        // re-emitting it.
         let mut seen = crate::channel::SeenIds::new();
         assert!(!seen.insert("100"));
         for id in 201..=(200 + crate::channel::SEEN_CAPACITY) {
             let id = id.to_string();
             assert!(!seen.insert(&id));
             restarted
-                .after_newest(Some("NEWEST".into()), false, Some(&id))
+                .after_newest(Some("NEWEST".into()), false, Some(&id), Some(&id))
                 .unwrap();
         }
-        // The boundary id was present before the window filled and has now
-        // been evicted, so only the durable cursor can suppress its replay.
+        // The old id was present before the window filled and has now been
+        // evicted, so only the durable high-water mark suppresses its replay.
         assert!(!seen.contains("100"));
         assert_eq!(restarted.next_poll(), PollKind::Newest);
         for _ in 0..4 {
             restarted
-                .after_newest(Some("OLD-HISTORY".into()), true, Some("100"))
+                .after_newest(Some("OLD-HISTORY".into()), true, Some("100"), Some("101"))
                 .unwrap();
             assert_eq!(restarted.next_poll(), PollKind::Newest);
             assert_eq!(restarted.request_token().unwrap(), None);
@@ -449,7 +469,7 @@ mod tests {
     }
 
     #[test]
-    fn legacy_cursor_json_without_a_boundary_remains_compatible() {
+    fn legacy_cursor_json_without_a_high_water_mark_remains_compatible() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("x-poll-cursor.json");
         std::fs::write(
@@ -458,40 +478,49 @@ mod tests {
         )
         .unwrap();
         let mut cursor = PollCursor::load(&path, "42").unwrap();
-        assert_eq!(cursor.drained_through_event_id, None);
+        assert_eq!(cursor.seen_through_event_id, None);
         cursor
-            .after_newest(Some("OLD-HISTORY".into()), true, Some("100"))
+            .after_newest(Some("OLD-HISTORY".into()), true, Some("100"), Some("100"))
             .unwrap();
         assert_eq!(cursor.next_poll(), PollKind::Newest);
         assert_eq!(cursor.request_token().unwrap(), None);
+        assert_eq!(cursor.seen_through_event_id.as_deref(), Some("100"));
+
+        // The first legacy page establishes the mark, so later entirely
+        // unseen overflow can still start a backlog.
+        cursor
+            .after_newest(Some("OVERFLOW".into()), true, Some("101"), Some("102"))
+            .unwrap();
+        assert_eq!(cursor.next_poll(), PollKind::Backlog);
+        assert_eq!(cursor.request_token().unwrap(), Some("OVERFLOW"));
     }
 
     #[test]
-    fn legacy_drained_cursor_without_a_boundary_does_not_restart_a_backlog() {
+    fn legacy_drained_cursor_without_a_high_water_mark_does_not_restart_a_backlog() {
         let mut cursor = PollCursor::new("42".into());
         cursor.backlog_initialized = true;
         cursor
-            .after_newest(Some("OLD-HISTORY".into()), true, Some("100"))
+            .after_newest(Some("OLD-HISTORY".into()), true, Some("100"), Some("100"))
             .unwrap();
         assert_eq!(cursor.next_poll(), PollKind::Newest);
         assert_eq!(cursor.request_token().unwrap(), None);
     }
 
     #[test]
-    fn event_id_boundary_comparison_supports_ids_larger_than_u128() {
+    fn event_id_comparison_supports_ids_larger_than_u128() {
         let newer = "340282366920938463463374607431768211456";
         let older = "99999999999999999999999999999999999999";
-        assert!(event_id_is_older_than(older, newer));
-        assert!(!event_id_is_older_than(newer, older));
-        assert!(!event_id_is_older_than(newer, newer));
-        assert!(event_id_is_older_than("00099", newer));
+        assert!(event_id_is_newer_than(newer, older));
+        assert!(!event_id_is_newer_than(older, newer));
+        assert!(!event_id_is_newer_than(newer, newer));
+        assert!(event_id_is_newer_than(newer, "00099"));
     }
 
     #[test]
     fn invalid_event_boundary_fails_closed_without_advancing() {
         let mut cursor = PollCursor::new("42".into());
         cursor
-            .after_newest(Some("BACKLOG".into()), true, Some("100"))
+            .after_newest(Some("BACKLOG".into()), true, Some("100"), Some("100"))
             .unwrap();
         let before = cursor.clone();
         assert!(cursor.after_backlog(None, Some("not-an-id")).is_err());
@@ -500,7 +529,7 @@ mod tests {
         assert_eq!(cursor, before);
 
         cursor.backlog_initialized = true;
-        cursor.drained_through_event_id = Some("not-an-id".into());
+        cursor.seen_through_event_id = Some("not-an-id".into());
         assert!(
             cursor
                 .save(&tempfile::tempdir().unwrap().path().join("cursor"))

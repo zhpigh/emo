@@ -402,6 +402,7 @@ async fn run_polling(task: PollingTask) {
                 Ok((page, snapshot)) => {
                     connected.store(true, Ordering::SeqCst);
                     let page_full = page.data.len() >= max_results;
+                    let newest_event_id = page.data.first().map(|event| event.id.clone());
                     let oldest_event_id = page.data.last().map(|event| event.id.clone());
                     // Results are reverse chronological. Deliver them oldest first
                     // so the daemon sees a conversation in reading order.
@@ -430,9 +431,10 @@ async fn run_polling(task: PollingTask) {
                             page.meta.next_token,
                             page_full,
                             oldest_event_id.as_deref(),
+                            newest_event_id.as_deref(),
                         ),
                         PollKind::Backlog => {
-                            cursor.after_backlog(page.meta.next_token, oldest_event_id.as_deref())
+                            cursor.after_backlog(page.meta.next_token, newest_event_id.as_deref())
                         }
                     };
                     if let Err(error) = advance {
@@ -1133,7 +1135,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("x-poll-cursor.json");
         let mut overflow = page(Some("OVERFLOW"));
-        overflow.data = vec![event("100", "two"), event("99", "one")];
+        overflow.data = vec![event("102", "two"), event("101", "one")];
         let mut drained = page(None);
         drained.data = vec![self_event("100")];
         let transport = PollingTransport::new(vec![
@@ -1222,7 +1224,7 @@ mod tests {
         let mut seen_newest = page(Some("OLD-HISTORY"));
         seen_newest.data = vec![self_event("101"), self_event("100")];
         let mut overflow = page(Some("OVERFLOW"));
-        overflow.data = vec![event("100", "two"), event("99", "one")];
+        overflow.data = vec![event("103", "two"), event("102", "one")];
         let mut drained = page(None);
         drained.data = vec![self_event("100")];
         let transport = PollingTransport::new(vec![
@@ -1262,7 +1264,7 @@ mod tests {
         assert!(
             !std::fs::read_to_string(&path)
                 .unwrap()
-                .contains("drained_through_event_id\":null")
+                .contains("seen_through_event_id\":null")
         );
     }
 
@@ -1307,7 +1309,7 @@ mod tests {
         ]);
         let mut cursor = PollCursor::new("99".into());
         cursor
-            .after_newest(Some("BACKLOG".into()), true, Some("100"))
+            .after_newest(Some("BACKLOG".into()), true, Some("100"), Some("100"))
             .unwrap();
         let (task, stop, receiver) = polling_task(transport.clone(), None, cursor);
         let handle = tokio::spawn(run_polling(task));
@@ -1389,7 +1391,7 @@ mod tests {
         let path = temp.path().join("x-poll-cursor.json");
         let mut cursor = PollCursor::new("99".into());
         cursor
-            .after_newest(Some("BACKLOG".into()), true, Some("100"))
+            .after_newest(Some("BACKLOG".into()), true, Some("100"), Some("100"))
             .unwrap();
         cursor.save(&path).unwrap();
         let transport = PollingTransport::new(vec![Err(XApiError::Rejected {
