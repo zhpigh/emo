@@ -30,6 +30,11 @@ enum Command {
     Send(SendArgs),
     /// Read messages from the daemon's in-memory ring.
     Recv(RecvArgs),
+    /// Report desktop connector state without reading any message content.
+    DesktopStatus {
+        #[arg(long, default_value = "wechat-desktop")]
+        connector: String,
+    },
     /// Audit daemon state and the no-message-persistence invariant.
     Doctor,
 }
@@ -97,7 +102,7 @@ async fn run() -> anyhow::Result<()> {
             if report.unknown_harness {
                 println!("unknown Harness: no Claude Code or Codex installation detected");
                 println!(
-                    "fallback: emo send --channel <feishu|dingtalk|qq> --to <conversation-id> --text <text>"
+                    "fallback: emo send --channel <feishu|dingtalk|qq|wechat-desktop> --to <conversation-id> --text <text>"
                 );
                 println!("fallback: emo recv --conversation <conversation-id>");
             }
@@ -182,6 +187,17 @@ async fn run() -> anyhow::Result<()> {
                 }
                 tokio::time::sleep(Duration::from_millis(200)).await;
             }
+        }
+        Command::DesktopStatus { connector } => {
+            let client = ensure_running(&paths).await?;
+            let response = client
+                .request(DaemonCommand::DesktopStatus { connector })
+                .await?;
+            let ResponseBody::DesktopStatus { status } = response else {
+                anyhow::bail!("unexpected desktop status response");
+            };
+            println!("{}", serde_json::to_string_pretty(&status)?);
+            Ok(())
         }
         Command::Doctor => {
             doctor(&paths).await?;

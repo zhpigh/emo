@@ -1,7 +1,10 @@
 use serde::{Deserialize, Serialize};
 
 use crate::ring::RingStats;
-use emo_core::{ChannelInfo, ConversationInfo, MessageView, PROTOCOL_VERSION, SentRef};
+use emo_core::{
+    ChannelInfo, ConversationInfo, DesktopConversation, DesktopConversationView, DesktopFailure,
+    DesktopStatus, MessageView, PROTOCOL_VERSION, SentRef,
+};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "command", rename_all = "snake_case")]
@@ -25,6 +28,16 @@ pub enum Command {
     },
     Subscribe {
         conversation_id: Option<String>,
+    },
+    DesktopStatus {
+        connector: String,
+    },
+    ListDesktopConversations {
+        connector: String,
+    },
+    ReadDesktopConversation {
+        connector: String,
+        target_id: String,
     },
 }
 
@@ -64,6 +77,19 @@ pub enum ResponseBody {
     Subscribed,
     Event {
         message: MessageView,
+    },
+    DesktopStatus {
+        status: DesktopStatus,
+    },
+    DesktopConversations {
+        status: DesktopStatus,
+        conversations: Vec<DesktopConversation>,
+        error: Option<DesktopFailure>,
+    },
+    DesktopConversation {
+        status: DesktopStatus,
+        conversation: Option<DesktopConversationView>,
+        error: Option<DesktopFailure>,
     },
     Error {
         code: String,

@@ -16,6 +16,7 @@ tracing-subscriber.workspace = true
 base64 = "0.22"
 emo-channel-dingtalk.workspace = true
 emo-channel-qq.workspace = true
+emo-channel-wechat-desktop.workspace = true
 emo-daemon.workspace = true
 emo-store.workspace = true
 serde_json.workspace = true

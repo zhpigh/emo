@@ -71,7 +71,14 @@ is explicit opt-in.
 - Any same-user process that reads the token can use the daemon.
 - Plaintext exists in process memory while being handled and in responses to
   authorized Harnesses.
-- Feishu, DingTalk, QQ, and other platforms retain messages independently.
+- Feishu, DingTalk, QQ, WeChat, and other platforms retain messages independently.
+- The personal WeChat desktop connector reads accessibility text from an
+  unlocked isolated session. Labels, drafts, message bodies, and contact names
+  are never logged or persisted. Sending requires an explicit target allowlist
+  and exact draft verification; ambiguous UI fails closed. Screen lock is
+  detected and reported; messages during lock may be missed and are not
+  replayed by emo. This connector is opt-in, unofficial, subject to Tencent's
+  terms, and carries possible account-ban risk.
 - Crash dumps or swap may contain process memory; emo does not control the OS.
 - File downloads requested by a caller are written wherever the caller asks;
   that is explicit, caller-driven behavior, not daemon persistence.

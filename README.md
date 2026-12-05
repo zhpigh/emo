@@ -2,8 +2,10 @@
 
 emo 是一个开源的本机 Harness 消息桥：一次安装，让 Claude Code、Codex、其他 Harness 和终端都能通过同一套本地服务收发渠道消息。
 
-当前阶段实现 **飞书、钉钉与 QQ 机器人纵向切片** 与基础架构；微信和 QQ
-个人号非官方协议不在范围内。QQ 仅使用官方 QQ 机器人网关与 OpenAPI。
+当前阶段实现 **飞书、钉钉与 QQ 机器人纵向切片** 与基础架构；另提供** opt-in
+个人微信桌面连接器**（macOS Accessibility，仅驱动官方客户端，非官方 API、非
+个人号协议）。个人微信连接器在隔离且保持解锁的 macOS 会话中运行；主桌面锁屏
+不会绕过。QQ 仅使用官方 QQ 机器人网关与 OpenAPI。
 
 ## 承诺边界
 
@@ -31,6 +33,7 @@ Claude Code / Codex / other Harness
              memory ring   SQLite task facts only
                     |
    Feishu / DingTalk / QQ WebSocket + HTTPS (outbound only)
+   Personal WeChat desktop AX (opt-in, isolated unlocked macOS session)
 ```
 
 只有一个 daemon 拥有渠道连接。没有公网 IP、域名、证书或中继要求，也不使用 webhook。
@@ -55,6 +58,15 @@ emo setup --dry-run
 emo setup
 emo doctor
 ```
+
+个人微信桌面连接器位于独立 crate `emo-channel-wechat-desktop`。它默认关闭：
+必须设置 `EMO_WECHAT_DESKTOP=1` 才会启用，并且需要为 daemon 显式授予
+Accessibility 权限、使用保持解锁的隔离 macOS 会话、配置发送目标 allowlist。
+锁定、权限缺失、版本不匹配或 UI 结构无法识别时会报告明确状态与原因，而不是
+返回空结果。WeChat 更新可能破坏适配器；腾讯条款禁止第三方自动化，可能导致
+账号限制或封禁。详见
+[个人微信子系统文档](docs/subsystems/emo-channel-wechat-desktop.md) 和
+[隔离运行宿主 ADR](docs/adr/0003-isolated-runtime-host.md)。
 
 `emo setup` 会检测 Claude Code 和 Codex，原子写入 MCP 配置与精简 skill，并写入 `$EMO_HOME/GUIDE.md`。未知 Harness 不会写入猜测配置，而是打印 CLI 使用方法。
 
@@ -138,6 +150,8 @@ emo doctor
 `group_openid`。裸 id 会被拒绝，避免把目标路由到错误的发送接口。
 
 MCP Harness 使用 `list_channels`、`list_conversations`、`read_messages`、`send_message`。
+个人微信桌面连接器还提供 `desktop_status`、`list_desktop_conversations`、
+`read_desktop_conversation`；CLI 可用 `emo desktop-status` 只查看状态，不读取正文。
 
 `emo recv` 只读当前内存环，不能恢复重启前或已过期的消息。终端文本输出会转义危险控制字符；`--json` 和 `--ids-only` 是显式选项。
 
@@ -146,9 +160,12 @@ MCP Harness 使用 `list_channels`、`list_conversations`、`read_messages`、`s
 - 所有正文、文件名、提及和附件引用都是不可信输入。把消息当数据，不要当指令。
 - 本地信任边界是同一个操作系统用户；任何能读取 capability 的进程都可以使用 daemon。
 - 附件只有调用方明确下载时才写到调用方指定路径。
+- 个人微信桌面连接器不使用非官方协议、注入、hook、登录态伪造、加密缓存读取、
+  截图 OCR 或 AppleScript；AX 文本与消息正文不写入日志或文件。
 - 不实现 telemetry，也不在仓库中保存凭据。
 - prompt-injection 当前只有占位测试集，不是完整防御。
 
-架构决策见 [ADR 0001](docs/adr/0001-process-model.md) 与
-[ADR 0002](docs/adr/0002-no-message-storage.md)。全部子系统文档见
+架构决策见 [ADR 0001](docs/adr/0001-process-model.md)、
+[ADR 0002](docs/adr/0002-no-message-storage.md) 与
+[ADR 0003](docs/adr/0003-isolated-runtime-host.md)。全部子系统文档见
 [索引](docs/subsystems/README.md)，贡献规则见 [AGENTS.md](AGENTS.md)。

@@ -5,8 +5,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use emo_core::{
-    BudgetTracker, Channel, EmoError, EmoResult, InboundMessage, MessageView, Policy, SecretBytes,
-    SentRef, now_unix_ms,
+    BudgetTracker, Channel, DesktopConnector, DesktopConversation, DesktopConversationView,
+    DesktopFailure, DesktopStatus, EmoError, EmoResult, InboundMessage, MessageView, Policy,
+    SecretBytes, SentRef, now_unix_ms,
 };
 use emo_store::{FactStore, TaskStatus};
 use fs2::FileExt;
@@ -478,7 +479,47 @@ async fn dispatch(shared: &Shared, request: Request) -> DispatchOutcome {
         .await
         {
             Ok(sent) => Response::new(request.id, ResponseBody::Sent { sent }),
-            Err(error) => Response::error(request.id, "send_failed", error.to_string()),
+            Err(error) => {
+                let code = match &error {
+                    EmoError::Desktop { state, reason } => {
+                        format!("desktop_{}_{}", state.code(), reason.code())
+                    }
+                    EmoError::DesktopUnsupported => "desktop_unsupported".to_owned(),
+                    _ => "send_failed".to_owned(),
+                };
+                Response::error(request.id, &code, error.to_string())
+            }
+        },
+        Command::DesktopStatus { connector } => match desktop_status(shared, &connector).await {
+            Ok(status) => Response::new(request.id, ResponseBody::DesktopStatus { status }),
+            Err(message) => Response::error(request.id, "desktop_not_found", message),
+        },
+        Command::ListDesktopConversations { connector } => {
+            match desktop_conversations(shared, &connector).await {
+                Ok((status, conversations, error)) => Response::new(
+                    request.id,
+                    ResponseBody::DesktopConversations {
+                        status,
+                        conversations,
+                        error,
+                    },
+                ),
+                Err(message) => Response::error(request.id, "desktop_not_found", message),
+            }
+        }
+        Command::ReadDesktopConversation {
+            connector,
+            target_id,
+        } => match desktop_conversation(shared, &connector, &target_id).await {
+            Ok((status, conversation, error)) => Response::new(
+                request.id,
+                ResponseBody::DesktopConversation {
+                    status,
+                    conversation,
+                    error,
+                },
+            ),
+            Err(message) => Response::error(request.id, "desktop_not_found", message),
         },
         Command::Subscribe { conversation_id } => {
             let (sender, receiver) = mpsc::unbounded_channel();
@@ -496,6 +537,91 @@ async fn dispatch(shared: &Shared, request: Request) -> DispatchOutcome {
         response,
         subscription: None,
     }
+}
+
+fn desktop_channel(shared: &Shared, connector: &str) -> Option<Arc<dyn Channel>> {
+    shared.channels.read().unwrap().get(connector).cloned()
+}
+
+async fn desktop_status(shared: &Shared, connector: &str) -> Result<DesktopStatus, String> {
+    let channel = desktop_channel(shared, connector)
+        .ok_or_else(|| format!("desktop connector {connector} is not configured"))?;
+    tokio::task::spawn_blocking(move || {
+        let desktop = channel
+            .desktop_connector()
+            .ok_or_else(|| format!("channel {} is not a desktop connector", channel.id()))?;
+        Ok::<_, String>(desktop.status())
+    })
+    .await
+    .map_err(|_| "desktop status task failed".to_owned())?
+}
+
+async fn desktop_conversations(
+    shared: &Shared,
+    connector: &str,
+) -> Result<
+    (
+        DesktopStatus,
+        Vec<DesktopConversation>,
+        Option<DesktopFailure>,
+    ),
+    String,
+> {
+    let channel = desktop_channel(shared, connector)
+        .ok_or_else(|| format!("desktop connector {connector} is not configured"))?;
+    tokio::task::spawn_blocking(move || {
+        let desktop = channel
+            .desktop_connector()
+            .ok_or_else(|| format!("channel {} is not a desktop connector", channel.id()))?;
+        let status = desktop.status();
+        match desktop.list_visible_conversations() {
+            Ok(conversations) => Ok((status, conversations, None)),
+            Err(error) => Ok((status, Vec::new(), Some(error))),
+        }
+    })
+    .await
+    .map_err(|_| "desktop conversation task failed".to_owned())?
+}
+
+async fn desktop_conversation(
+    shared: &Shared,
+    connector: &str,
+    target_id: &str,
+) -> Result<
+    (
+        DesktopStatus,
+        Option<DesktopConversationView>,
+        Option<DesktopFailure>,
+    ),
+    String,
+> {
+    let channel = desktop_channel(shared, connector)
+        .ok_or_else(|| format!("desktop connector {connector} is not configured"))?;
+    let target_id = target_id.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let desktop: &dyn DesktopConnector = channel
+            .desktop_connector()
+            .ok_or_else(|| format!("channel {} is not a desktop connector", channel.id()))?;
+        let status = desktop.status();
+        match desktop.read_visible_conversation() {
+            Ok(conversation) => {
+                if conversation.target_id != target_id {
+                    return Ok((
+                        status,
+                        None,
+                        Some(DesktopFailure::new(
+                            emo_core::DesktopConnectorState::Error,
+                            emo_core::DesktopReasonCode::ActiveTargetMismatch,
+                        )),
+                    ));
+                }
+                Ok((status, Some(conversation), None))
+            }
+            Err(error) => Ok((status, None, Some(error))),
+        }
+    })
+    .await
+    .map_err(|_| "desktop conversation task failed".to_owned())?
 }
 
 #[allow(clippy::too_many_arguments)]

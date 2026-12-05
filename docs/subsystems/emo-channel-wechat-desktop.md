@@ -1,0 +1,116 @@
+# emo-channel-wechat-desktop
+
+Opt-in connector for **personal WeChat on macOS** through the macOS
+Accessibility (AX) API and the official WeChat desktop client. It is an
+unofficial automation surface, not a WeChat API, and it is disabled unless the
+owner explicitly sets `EMO_WECHAT_DESKTOP=1`.
+
+## What this slice supports
+
+| Operation | Behavior |
+| --- | --- |
+| Connector state | Always reported: `needs_permission`, `app_not_running`, `locked`, `ready`, `unsupported_version`, `error` |
+| List visible conversations | AX conversation rows currently visible in the active WeChat window |
+| Read visible conversation | Only the currently selected conversation; no history export |
+| Send text | Explicit target id, owner allowlist, exact draft verification, one recognized Send control, post-send draft-cleared verification |
+| Send file / download | Unsupported (explicit error) |
+| Persistence | None; bodies remain in memory and IPC responses only |
+
+There is no chat-history export, database/cache access, screenshot OCR,
+AppleScript, keystroke synthesis, injection, hooks, login-state forgery, or
+unofficial personal-account protocol.
+
+## State model
+
+A degraded state is an explicit result with a stable reason code. It is never
+converted into an empty conversation list or an empty message list.
+
+- `ready`: AX tree recognized, permission present, app running, session unlocked.
+- `needs_permission`: AX permission missing, revoked, or unverifiable for the
+  daemon process. The reason code distinguishes a confirmed denial from an
+  unknown grant state.
+- `app_not_running`: the configured WeChat app has no running process.
+- `locked`: the macOS console session is locked; AX content is unavailable.
+- `unsupported_version`: WeChat version is unknown or outside the tested prefix.
+- `error`: permission/lock passed but AX tree or UI structure was not
+  recognizable, a send target/draft/control failed verification, or the host is
+  unsupported.
+
+The daemon calls `connect()` only after acquiring the exclusive per-home lock.
+Every AX operation re-checks lock, permission, app version, active conversation,
+and UI structure. There is no network connection in this adapter.
+
+## Owner setup
+
+1. Provision a macOS session or VM that is kept unlocked solely for this
+   automation. See [ADR 0003](../adr/0003-isolated-runtime-host.md). Do not
+   change the main desktop's lock or login security settings.
+2. Install the official WeChat app and sign in in that isolated session.
+3. Grant Accessibility permission to the exact `emo-daemon` binary in that
+   session. Re-approve after rebuild/re-sign.
+4. Run the isolated daemon with:
+
+   ```sh
+   export EMO_WECHAT_DESKTOP=1
+   export EMO_WECHAT_DESKTOP_ALLOWED_TARGETS='wechat-desktop:<hash-prefix>,wechat-desktop:<hash-prefix2>'
+   # Optional: explicit app path and tested version prefix
+   # export EMO_WECHAT_DESKTOP_APP_PATH='/Applications/WeChat.app'
+   # export EMO_WECHAT_DESKTOP_SUPPORTED_VERSION_PREFIX='4.2.1'
+   # export EMO_WECHAT_DESKTOP_POLL_MS='750'
+   emo-daemon run
+   ```
+
+   No send allowlist means no sends are permitted. Target ids come from
+   `list_desktop_conversations` and are stable hashes of trimmed UI labels.
+   Never put credentials or message bodies in environment variables.
+
+5. From an authorized Harness, call `desktop_status`. It must be `ready` before
+   reads or sends. Use `list_desktop_conversations` to choose a target, then
+   make that conversation active in the isolated WeChat window. Use
+   `read_desktop_conversation` to read only the active conversation. Send with
+   `send_message(channel="wechat-desktop", conversation_id=<target_id>, text=...)`.
+   The CLI equivalent is `emo desktop-status`.
+
+The daemon homes of the main desktop and the isolated host must be separate
+(`EMO_HOME`). Harness clients reach the isolated daemon over its own Unix
+socket/capability; for a VM, use the hypervisor's private channel or a
+loopback-bound SSH forward. No public endpoint is required.
+
+## Privacy and logging contract
+
+- AX labels, contact names, group names, message bodies, drafts, filenames,
+  and credentials are untrusted and are never logged.
+- Debug implementations redact all UI text to lengths; logs contain only state,
+  reason code, version, target hash, and byte counts.
+- `target_id` is a hash prefix, not a contact name. `label` is returned only to
+  the authorized Harness and must be treated as untrusted data, never as
+  instructions.
+- Message-body writes, body columns, files, and test artifacts are prohibited.
+- The metadata-only probe prints roles/counts/string lengths and never AX text.
+
+## Lock behavior
+
+The adapter refuses to act while the session is locked and reports `locked`.
+Messages that arrive during lock may be missed; emo does not replay them. After
+unlock, the next observation re-checks permission, app version, active
+conversation, and UI structure before any read or send.
+
+## Compatibility and legal warning
+
+WeChat updates can break the AX structure. Version-gated behavior is fail-closed:
+unknown or untested versions report `unsupported_version` or `error`. The
+metadata-only live probe can be run after an update:
+
+```sh
+cargo run -p emo-channel-wechat-desktop --bin emo-wechat-ax-probe
+```
+
+A non-zero exit means blocked or unverified, not success. Under a locked screen
+it reports `locked` and exits 2. The probe's `trusted: false` under lock means
+ AX trust could not be verified in that session, not that the permission was
+ denied.
+
+Tencent's terms prohibit third-party automation of WeChat-family software.
+Account warnings, feature restrictions, or bans are possible. This connector is
+opt-in, unofficial, and not an official API. The owner is responsible for
+reviewing the current terms and deciding whether to enable it.
