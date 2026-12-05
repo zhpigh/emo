@@ -65,6 +65,7 @@ impl ChannelSender for MetadataChannel {
     }
 }
 
+#[async_trait]
 impl Channel for MetadataChannel {
     fn info(&self) -> ChannelInfo {
         self.inner.info()
