@@ -10,26 +10,52 @@ and the [no-persistence decision](../adr/0002-no-message-storage.md).
 | [emo-plugin-feishu](emo-plugin-feishu.md) | Independent Feishu channel executable |
 | [emo-plugin-wecom](emo-plugin-wecom.md) | Independent WeCom channel executable |
 | [emo-plugin-codex](emo-plugin-codex.md) | Independent Codex Harness planning executable |
-| [emo-daemon](emo-daemon.md) | Resident process, memory ring, IPC, routing |
+| [emo-webhook](emo-webhook.md) | Private Unix-socket user-gateway ingress, verification framework, connection capability manifests, fail-closed domestic readiness model |
+| [emo-daemon](emo-daemon.md) | Resident process, memory ring, IPC, routing, lazy plugin host |
 | [emo-channel-feishu](emo-channel-feishu.md) | Feishu long connection and REST transport |
 | [emo-channel-dingtalk](emo-channel-dingtalk.md) | DingTalk Stream callbacks and OpenAPI transport |
 | [emo-channel-qq](emo-channel-qq.md) | Official QQ Bot gateway and OpenAPI v2 transport |
+| [emo-channel-discord](emo-channel-discord.md) | Official Discord Bot Gateway and REST text channel |
 | [emo-channel-wechat-desktop](emo-channel-wechat-desktop.md) | Opt-in WeChat channel `wechat` / `微信` desktop AX connector |
 | [emo-channel-wecom](emo-channel-wecom.md) | Official WeCom Intelligent Bot channel `wecom` / `企业微信` |
-| [emo-cli](emo-cli.md) | `setup`, `send`, `recv`, `doctor` fallback |
+| [emo-channel-slack](emo-channel-slack.md) | Official Slack Socket Mode channel and Web API text sender |
+| [emo-channel-telegram](emo-channel-telegram.md) | Official Telegram Bot API outbound long polling and text sends |
+| [emo-channel-xiaohongshu](emo-channel-xiaohongshu.md) | Official Xiaohongshu mini-program customer-service GET challenge only; POST/send/media fail closed |
+| [emo-channel-googlechat](emo-channel-googlechat.md) | Official Google Chat API polling and text sends |
+| [emo-cli](emo-cli.md) | `setup`, `send`, `recv`, `connections`, `doctor`, offline email discovery fallback |
+| [emo-email-onboarding](emo-email-onboarding.md) | Offline email provider registry, discovery policies, read-only preflight contracts |
+| [emo-harness](emo-harness.md) | Official local stdio install contracts |
 | [emo-mcp](emo-mcp.md) | Stateless stdio MCP proxy |
 | [emo-store](emo-store.md) | Task facts only; no message body |
+| [emo-onboarding](emo-onboarding.md) | Implemented-channel registry and side-effect-free offline diagnostics |
+| [emo-audit](emo-audit.md) | Read-only isolation audit and ratchet guard |
 | [emo-testkit](emo-testkit.md) | Fake channel, canary, injection fixtures |
 
 Cross-cutting material:
 
+- [System architecture and staged evolution](../architecture-and-evolution.md)
+- [Domestic official channel designs: Douyin, Kuaishou, Xiaohongshu](../channels/README.md)
 - [Install and onboard local Harnesses](../install.md)
 - [Plugin architecture and contract](../plugins/README.md)
 - [Security and untrusted content](../security.md)
+- [User-owned Webhook gateway contract](emo-webhook.md#gateway-contract)
 - [Feishu owner checklist](emo-channel-feishu.md#owner-supplied-requirements)
 - [DingTalk owner checklist](emo-channel-dingtalk.md#owner-supplied-requirements)
 - [QQ owner checklist](emo-channel-qq.md#owner-supplied-requirements)
+- [Discord owner checklist](emo-channel-discord.md#owner-supplied-requirements)
 - [WeChat owner checklist](emo-channel-wechat-desktop.md#owner-setup)
 - [WeCom owner checklist](emo-channel-wecom.md#owner-supplied-requirements)
+- [Slack owner checklist](emo-channel-slack.md#owner-supplied-requirements)
+- [Telegram owner checklist](emo-channel-telegram.md#owner-supplied-requirements)
+- [Xiaohongshu owner checklist](emo-channel-xiaohongshu.md#official-facts-and-missing-facts)
+- [Google Chat owner checklist](emo-channel-googlechat.md#owner-supplied-requirements)
 - [Isolated runtime host ADR](../adr/0003-isolated-runtime-host.md)
+- [Development RSI loop and metrics](../engineering/development-rsi.md)
+- [Read-only Orca worker recovery](../engineering/worker-recovery.md)
+- [Independent review checklist](../engineering/review-checklist.md)
+- [Retrospective template](../engineering/retrospective-template.md)
+- [Round 1 retrospective: PR #4–#12](../engineering/2026-12-05-retrospective.md)
+- [Isolation audit and guard](../isolation/README.md)
+- [Isolation findings ledger](../isolation/findings.md)
+- [Isolation audit ADR](../adr/0011-isolation-audit-and-guard.md)
 - [Lessons](../../LESSONS.md)

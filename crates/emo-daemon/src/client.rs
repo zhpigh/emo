@@ -125,6 +125,8 @@ fn response_kind(body: &ResponseBody) -> &'static str {
         ResponseBody::Status { .. } => "status",
         ResponseBody::Stopping => "stopping",
         ResponseBody::Channels { .. } => "channels",
+        ResponseBody::Connections { .. } => "connections",
+        ResponseBody::Connection { .. } => "connection",
         ResponseBody::Conversations { .. } => "conversations",
         ResponseBody::Messages { .. } => "messages",
         ResponseBody::Sent { .. } => "sent",

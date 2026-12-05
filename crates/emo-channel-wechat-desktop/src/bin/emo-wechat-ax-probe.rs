@@ -3,11 +3,8 @@
 
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::time::Duration;
 
-use emo_channel_wechat_desktop::config::{
-    DEFAULT_APP_PATH, DEFAULT_SUPPORTED_VERSION_PREFIX, WeChatDesktopConfig,
-};
+use emo_channel_wechat_desktop::config::{DEFAULT_APP_PATH, DEFAULT_SUPPORTED_VERSION_PREFIX};
 
 fn main() -> ExitCode {
     let mut app_path = PathBuf::from(DEFAULT_APP_PATH);
@@ -38,6 +35,9 @@ fn main() -> ExitCode {
 
     #[cfg(target_os = "macos")]
     {
+        use std::time::Duration;
+
+        use emo_channel_wechat_desktop::config::WeChatDesktopConfig;
         use emo_channel_wechat_desktop::macos::probe;
         let config = WeChatDesktopConfig::new(
             app_path,

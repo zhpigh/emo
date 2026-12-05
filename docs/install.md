@@ -71,13 +71,10 @@ report the Harnesses as configured and writes no Harness config.
    executable `emo-daemon`, and a usable `EMO_HOME`. A detected Harness is not
    given a broken config when `emo-mcp` is missing; setup fails with the exact
    remedy instead.
-3. **Detects only documented Harnesses** — Claude Code and Codex. Detection
-   uses their real config locations (including `CLAUDE_CONFIG_DIR` and
-   `CODEX_HOME`) and binaries on `PATH`; setup never guesses a configuration
-   for an unknown tool.
+3. **Detects documented user-scope adapters** — uses the evidence below, never a guessed config or an executable probe.
 4. **Starts the daemon and verifies MCP** — starts `emo-daemon` if it is not
    already reachable, waits for it to initialize the task-fact store, then
-   spawns `emo-mcp` once and requires a valid MCP `initialize` response. Only
+   spawns `emo-mcp` once and requires a valid MCP `initialize` response and the four standard tools from `tools/list`. Only
    the daemon opens channel connections, and only after it owns the exclusive
    home lock.
 5. **Applies transactionally** — takes a cross-process lock, re-checks that the
@@ -98,13 +95,12 @@ It also writes `$EMO_HOME/GUIDE.md`, the Harness-independent fallback guide.
 | --- | --- | --- | --- |
 | Claude Code | `CLAUDE_CONFIG_DIR`, `~/.claude.json`, `~/.claude/`, or `claude` on `PATH` | `mcpServers.emo` in the user config (`$CLAUDE_CONFIG_DIR/.claude.json` when set); skill at `$CLAUDE_CONFIG_DIR/skills/emo/SKILL.md` (default `~/.claude/skills/emo/SKILL.md`) | Claude Code 2.1.336, MCP protocol `2025-06-18` |
 | Codex CLI | `CODEX_HOME` (created when missing), default `~/.codex/`, or `codex` on `PATH` | `[mcp_servers.emo]` in `$CODEX_HOME/config.toml`; guide at `$CODEX_HOME/skills/emo/SKILL.md` | codex-cli 0.174.0, MCP protocol `2025-06-18` |
-| Any MCP-capable Harness | manual | launch `emo-mcp` over stdio with `EMO_HOME` set | MCP protocol `2025-06-18` |
+| Gemini CLI / Qwen Code | `~/.gemini/` / `~/.qwen/` or `gemini` / `qwen` on `PATH` | `mcpServers.emo` in user `settings.json` (Gemini: `$GEMINI_CLI_HOME/.gemini/settings.json` if set); four standard tools, no trust bypass | Official schema + offline fixtures |
+| Kimi Code CLI | `~/.kimi-code/` or explicit `KIMI_CODE_HOME` | `mcpServers.emo` in `mcp.json` there; four standard tools | Current CLI schema + offline fixture, not legacy Python Kimi CLI |
+| Cline CLI | `~/.cline/data/settings/`, `cline` on `PATH`, or `CLINE_MCP_SETTINGS_PATH` | User `cline_mcp_settings.json` in that directory, or the exact override file; no auto-approvals | CLI schema + offline fixture, not IDE profiles |
+| OpenHands CLI | Existing `~/.openhands/mcp.json` | `mcpServers.emo` in that file | CLI 1.0+ JSON schema + offline fixture, not legacy TOML |
 
-Only Claude Code and Codex have integration surfaces this repository can write
-safely without version-specific assumptions. Other tools are supported through
-the same stateless MCP/CLI entry point by a manual, Harness-specific recipe;
-setup does not write their configs. A Harness that only runs shell commands can
-use `emo send`, `emo recv`, and `emo doctor` directly.
+`emo harness list` and `emo harness show <id>` work offline. See the [support matrix](harness-matrix.md) for official sources and deferred tools, including Goose. Other clients are **unsupported by setup**; consult their official configuration docs before using the generic recipe. New adapters do not overwrite conflicting `emo` entries, bypass approvals, or add skills. Use a trusted local path and confirm the target and content before sending. Reported paths are placeholders; the private MCP configuration uses real absolute paths so clients can launch the binary. No channel credential is passed in the generated server entry.
 
 Do not configure a Harness to run `emo-daemon` or to open a channel connection.
 Every Harness connects to the same resident daemon over the local Unix socket.
@@ -178,10 +174,11 @@ its own plugin; see [emo-mcp](subsystems/emo-mcp.md).
 ### CLI-only Harness
 
 ```sh
+emo doctor --offline --json
 emo doctor
 emo recv --conversation <conversation-id>
 emo send --channel <feishu|wecom> --to <conversation-id> --text <text>
-# dingtalk/qq/wechat adapters are staged for future plugin wrappers
+# Other adapters become available through their future runtime plugin wrappers.
 emo desktop-status
 emo desktop-conversations
 emo desktop-conversation --target <desktop-target-id>
@@ -203,11 +200,41 @@ Set these in the environment that starts `emo-daemon`, never in the repository:
 - DingTalk adapter (staged): `EMO_DINGTALK_CLIENT_ID`, `EMO_DINGTALK_CLIENT_SECRET`,
   optional `EMO_DINGTALK_ROBOT_CODE`.
 - QQ adapter (staged): `EMO_QQ_APP_ID`, `EMO_QQ_CLIENT_SECRET`, optional
-  `EMO_QQ_API_BASE` and `EMO_QQ_TOKEN_URL`.
+  `EMO_QQ_API_BASE` and `EMO_QQ_TOKEN_URL` (official hosts/paths only).
+- Discord adapter (staged): `EMO_DISCORD_BOT_TOKEN`, optional
+  `EMO_DISCORD_MESSAGE_CONTENT` (defaults to true; enable Message Content Intent
+  in the Developer Portal).
+- Personal WeChat adapter (`wechat`, 微信; staged): only
+  `EMO_WECHAT_DESKTOP=1` explicitly enables this opt-in desktop connector.
+  Optional `EMO_WECHAT_DESKTOP_APP_PATH`, `EMO_WECHAT_DESKTOP_ALLOWED_TARGETS`,
+  `EMO_WECHAT_DESKTOP_SUPPORTED_VERSION_PREFIX`, and
+  `EMO_WECHAT_DESKTOP_POLL_MS` tune the connector; an empty target allowlist
+  forbids sends. It requires an isolated unlocked macOS host, Accessibility
+  permission for the exact daemon, manual login, and acceptance of ToS and
+  account-ban risk. WeCom and WeChat credentials are never shared.
+- Slack adapter (staged): `EMO_SLACK_APP_TOKEN` (`xapp-`), `EMO_SLACK_BOT_TOKEN`
+  (`xoxb-`); both are required by the official Socket Mode adapter.
+- Telegram adapter (staged): `EMO_TELEGRAM_BOT_TOKEN`; text targets use
+  `chat:<numeric_chat_id>` or `chat:<numeric_chat_id>:topic:<topic_id>` for forum
+  topics, and no webhook or public callback is required.
+- Xiaohongshu adapter (staged): `XIAOHONGSHU_WEBHOOK_TOKEN` holds the official
+  mini-program customer-service `Token` used only to verify the GET callback
+  challenge; `EMO_WEBHOOK_CONNECTIONS_JSON` describes the connection profiles
+  and `EMO_WEBHOOK_GATEWAY_TOKEN` authenticates the user-owned gateway to the
+  daemon's private socket. Encrypted POST callbacks, sending, attachments, and
+  automatic runtime registration are not implemented. See
+  [emo-channel-xiaohongshu](subsystems/emo-channel-xiaohongshu.md).
+- Google Chat adapter (staged): `EMO_GOOGLE_CHAT_SERVICE_ACCOUNT_FILE` points to
+  a private (`0600` or stricter) service-account JSON key; optionally set
+  `EMO_GOOGLE_CHAT_SPACES` to a comma-separated list of `spaces/{space_id}`
+  resources and `EMO_GOOGLE_CHAT_POLL_INTERVAL_MS` (1000–60000, default 5000).
+  Text targets use `spaces/{space_id}`; file send/download are unsupported.
 
-The Feishu and WeCom manifests explicitly declare their non-secret endpoint
-overrides, so the host forwards them without forwarding unrelated environment
-variables. The official defaults remain in the adapter crates.
+The Feishu and WeCom manifests explicitly declare their credential and
+non-secret endpoint variables, so the host forwards only those names without
+forwarding unrelated environment variables. The official defaults remain in the
+adapter crates. Variables for staged adapters do not cause the daemon to load
+those adapters.
 
 Platform-side app creation, event subscription, permissions, and bot
 invitations are manual administrator work and cannot be automated by emo:
@@ -215,7 +242,13 @@ invitations are manual administrator work and cannot be automated by emo:
 - [Feishu owner checklist](subsystems/emo-channel-feishu.md#owner-supplied-requirements)
 - [DingTalk owner checklist](subsystems/emo-channel-dingtalk.md#owner-supplied-requirements)
 - [QQ owner checklist](subsystems/emo-channel-qq.md#owner-supplied-requirements)
+- [Discord owner checklist](subsystems/emo-channel-discord.md#owner-supplied-requirements)
 - [WeCom owner checklist](subsystems/emo-channel-wecom.md#owner-supplied-requirements)
+- [WeChat owner checklist](subsystems/emo-channel-wechat-desktop.md#owner-setup)
+- [Slack owner checklist](subsystems/emo-channel-slack.md#owner-supplied-requirements)
+- [Telegram owner checklist](subsystems/emo-channel-telegram.md#owner-supplied-requirements)
+- [Xiaohongshu owner checklist](subsystems/emo-channel-xiaohongshu.md#official-facts-and-missing-facts)
+- [Google Chat owner checklist](subsystems/emo-channel-googlechat.md#owner-supplied-requirements)
 
 After adding credentials, restart the daemon so it reads them:
 
@@ -225,10 +258,31 @@ emo setup
 ```
 
 `emo setup` reports `channels: none configured` until at least one channel plugin
-is installed, enabled, and has its required credentials. No credentials are
-needed for tests, `emo doctor`, or `emo setup --dry-run`.
+is installed, enabled, and has its required credentials. Its manual credential
+names and guide still come from the single
+[implemented-channel registry](subsystems/emo-onboarding.md), but the guide
+labels adapters without runtime plugin wrappers as staged. No credentials are
+needed for tests, `emo doctor --offline`, or `emo setup --dry-run`.
 
 ## Verify
+
+For a read-only local preflight that cannot start a daemon or access the
+network:
+
+```sh
+emo doctor --offline --json
+```
+
+This checks configuration completeness, credential-reference presence without
+reading secret values, non-secret endpoint constraints, local permissions, and
+the task-fact schema. It separates `implemented`, `configured`, and
+`authorized`; offline authorization is always `not_checked`. Exit codes are
+`0` healthy, `1` invalid enabled/unknown channel, `2` incomplete offline
+evidence, and `3` local privacy/schema/permission failure. A missing store or
+uncheckpointed WAL is reported as skipped, never as a privacy pass. See the
+[stable schema and registry contract](subsystems/emo-onboarding.md).
+
+For a live daemon-backed audit:
 
 ```sh
 emo doctor
@@ -243,7 +297,7 @@ no message persistence: PASS
 
 To verify the Harness wiring itself, ask the Harness to call `list_channels`
 through MCP. If it reports no emo tools, rerun `emo setup --dry-run`, confirm
-the config path it prints, and restart the Harness.
+the documented user config location for your client, and restart the Harness.
 
 ## Custom paths and uninstall
 
@@ -252,7 +306,7 @@ the config path it prints, and restart the Harness.
 pins `EMO_HOME` explicitly.
 
 To uninstall, remove the `emo` server entry from the Harness config and delete
-the skill/guide files listed by `emo setup --dry-run`. Stop the daemon with
+the Claude/Codex skills listed above and `$EMO_HOME/GUIDE.md`. Stop the daemon with
 `emo-daemon stop`; runtime files live under `$EMO_HOME/run`. Removing the
 Harness config does not delete channel credentials or platform-side apps.
 

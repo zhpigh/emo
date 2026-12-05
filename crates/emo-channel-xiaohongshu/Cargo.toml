@@ -1,0 +1,20 @@
+[package]
+name = "emo-channel-xiaohongshu"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+async-trait.workspace = true
+emo-core.workspace = true
+emo-webhook.workspace = true
+hex.workspace = true
+sha1.workspace = true
+subtle.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio.workspace = true

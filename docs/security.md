@@ -37,19 +37,63 @@ environment-variable names/`EMO_HOME` into Harness configs, never secret values.
 Tests use synthetic fixtures. Plugin children start with a cleared environment;
 see [plugin security](plugins/security.md).
 
+## User-owned Webhook ingress
+
+The owner-approved Webhook exception is local-only and does not change the
+outbound-only rule for direct channels. After taking the exclusive home lock,
+`emo-daemon` binds a `0600` Unix-domain socket at `run/webhook.sock` inside the
+private `0700` run directory when ingress is configured. This is stricter than
+loopback TCP: there is no TCP host or port option, no `0.0.0.0` path, no public
+listener, no public relay, and no cloud relay. A user-owned gateway restricts
+the platform source, handles any public TLS itself, and injects
+`X-Emo-Gateway-Token` over the local hop. It must fail closed when the socket is
+absent or the connection is refused. Forwarding headers from a platform are
+never accepted as authentication.
+
+The gateway must preserve the original body, complete request target including
+its query, and signature headers, and must not log bodies, tokens, cookies,
+signature secrets, or full query strings. It may return platform success only
+after emo verifies the request and the daemon accepts the event. Unknown
+connections and token/signature failures return `401`; malformed input returns
+`400`; missing effective capabilities or daemon policy rejection return `403`;
+a full queue returns retryable `429`; and an unavailable daemon, listener,
+profile, adapter, verifier, or acceptance path returns retryable `503`. A
+gateway must never convert timeout, refusal, `403`, `429`, or `503` into false
+success.
+
+Raw bodies exist only in memory. The normalized envelope contains opaque
+references and metadata, and event bodies are neither serialized nor logged.
+There is no disk spool. Unverified platform capabilities default off. An ingress
+profile is not `ready` unless its named signing-secret environment variable is
+present and non-empty; the value is never returned in diagnostics. The full
+contract is in [emo-webhook](subsystems/emo-webhook.md#gateway-contract).
+Channel-specific Webhook adapters remain independently buildable; adapters
+without a runtime plugin wrapper are not statically registered by the daemon.
+
 ## Default-off send policy and send-file root
 
 A Harness can be steered by a malicious message body, so text send is denied by
 default. The owner must explicitly enable and narrow it without recompiling:
 
-- `EMO_ALLOW_SEND=1` is the explicit global opt-in (`1`, `true`, `false`, and `0` are accepted); unset or `0` denies sending.
-- `EMO_ALLOWED_CHANNELS=feishu,dingtalk,qq,wecom` is a comma-separated channel
-  allowlist.
+- `EMO_ALLOW_SEND=1` is the explicit global opt-in (`1`, `true`, `false`, and
+  `0` are accepted); unset or `0` denies sending.
+- `EMO_ALLOWED_CHANNELS` is a comma-separated channel allowlist. Only channels
+  supplied by installed, enabled runtime plugins can send; listing a staged
+  adapter id does not load it.
 - `EMO_ALLOWED_CONVERSATIONS` is a comma-separated destination allowlist. Feishu
   examples are `oc_one,oc_two`; DingTalk destinations use
   `user:staff_one,group:cid_one`; QQ destinations use
-  `user:user_openid,group:group_openid`; WeCom destinations use
-  `user:userid,group:chatid`.
+  `user:user_openid,group:group_openid`; Discord destinations use
+  `channel:123456789012345678`; WeCom destinations use
+  `user:userid,group:chatid`; Slack destinations use
+  `channel:C012ABC,dm:D012ABC`, where `dm:` is Slack's app-DM conversation id;
+  Telegram destinations use `chat:<numeric_chat_id>` or
+  `chat:<numeric_chat_id>:topic:<topic_id>` for forum topics; Google Chat uses
+  `spaces/{space_id}`. Google Chat uses a local service-account key file and
+  pins requests to official Google OAuth and Chat API endpoints.
+  Telegram uses only the official Bot API; its token-bearing request URLs are
+  never logged, redirects are disabled, and no personal-account history or
+  webhook is used.
 
 These are read by `emo-daemon run` at startup. Empty allowlists impose no
 additional narrowing, but they never enable sending by themselves. Keep the
@@ -73,8 +117,23 @@ is explicit opt-in.
 - Any same-user process that reads the token can use the daemon.
 - Plaintext exists in process memory while being handled and in responses to
   authorized Harnesses.
-- Feishu, DingTalk, QQ, WeCom, WeChat, and other platforms retain messages
+- Feishu, DingTalk, QQ, Discord, WeCom, Slack, Telegram, WeChat, and other platforms retain messages
   independently.
+- Slack uses only official app/bot credentials and outbound Socket Mode. The
+  signed AppsNet URL, tokens, frame payloads, and bodies are never logged or
+  persisted. There is no personal-account access or history import.
+- Xiaohongshu uses only the official mini-program customer-service GET challenge
+  in the current slice. The Token is read from the daemon environment only for
+  verification and zeroized afterward. Encrypted POST callbacks, sending, and
+  attachments are not implemented; POST fails closed without a false `success`.
+  Production public ingress remains paused, and challenge success is not evidence
+  of production messaging connectivity.
+- Google Chat uses only the official Google Chat REST API and Google OAuth
+  service-account JWT flow. Requests are outbound HTTPS, redirects are disabled,
+  and the token endpoint and Chat API host are not configurable. Access tokens,
+  assertions, service-account key bytes, and message bodies are never logged or
+  persisted by emo; the key file must be private. There is no personal-account
+  access, history import, webhook, or public listener.
 - The WeChat desktop connector reads accessibility text from an
   unlocked isolated session. Labels, drafts, message bodies, and contact names
   are never logged or persisted. Sending requires an explicit target allowlist

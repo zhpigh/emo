@@ -1,9 +1,12 @@
+use std::io::Read;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use clap::{Args, Parser, Subcommand};
+use emo_audit::AuditOptions;
+use emo_audit::model::AuditMode;
 use emo_cli::setup;
 use emo_core::{MessageView, OutboundMessage};
 use emo_daemon::{Command as DaemonCommand, EmoPaths, IpcClient, ResponseBody, ensure_running};
@@ -27,10 +30,17 @@ enum Command {
         #[arg(long)]
         dry_run: bool,
     },
+    /// List fixture-verified local stdio adapters, or check one adapter id.
+    Harness {
+        #[command(subcommand)]
+        action: HarnessAction,
+    },
     /// Send a text message or local file.
     Send(SendArgs),
     /// Read messages from the daemon's in-memory ring.
     Recv(RecvArgs),
+    /// Report webhook connection readiness and effective capabilities as JSON.
+    Connections(ConnectionArgs),
     /// Report desktop connector state without reading any message content.
     DesktopStatus {
         #[arg(long, default_value = "wechat")]
@@ -49,11 +59,77 @@ enum Command {
         target: String,
     },
     /// Audit daemon state and the no-message-persistence invariant.
-    Doctor,
+    Doctor {
+        #[arg(long)]
+        offline: bool,
+        #[arg(long, requires = "offline")]
+        json: bool,
+        /// Limit offline diagnostics to an implemented channel (repeatable).
+        #[arg(long, value_name = "CHANNEL", requires = "offline")]
+        channel: Vec<String>,
+    },
     /// Manage local, explicitly trusted plugins.
     Plugin {
         #[command(subcommand)]
         command: PluginCommand,
+    },
+    /// Read-only audit command family.
+    Audit(AuditArgs),
+    /// Offline email onboarding helpers. These never start the daemon or use
+    /// the network; providers remain internal details of the single email channel.
+    Email {
+        #[command(subcommand)]
+        command: EmailCommand,
+    },
+}
+
+#[derive(Debug, Args)]
+struct AuditArgs {
+    #[command(subcommand)]
+    command: AuditCommand,
+}
+
+#[derive(Debug, Subcommand)]
+enum AuditCommand {
+    /// Inspect isolation boundaries without changing system state.
+    Isolation(IsolationArgs),
+}
+
+#[derive(Debug, Args)]
+struct IsolationArgs {
+    /// Static inspects source and directory metadata; host adds read-only probes
+    /// and fails closed when host evidence is unverified.
+    #[arg(long, default_value = "static", value_enum)]
+    mode: AuditMode,
+    /// Repository root to inspect (defaults to the workspace that built emo).
+    #[arg(long, value_name = "PATH")]
+    source_root: Option<PathBuf>,
+    /// Explicit trace directory; must exist and be private when supplied.
+    #[arg(long, value_name = "PATH")]
+    trace_dir: Option<PathBuf>,
+    /// Guard file. An explicit guard gates the command.
+    #[arg(long, value_name = "PATH")]
+    guard: Option<PathBuf>,
+    /// Committed baseline report for a strict lower-is-better ratchet.
+    #[arg(long, value_name = "PATH")]
+    baseline: Option<PathBuf>,
+    /// Write the metadata-only JSON report to a file.
+    #[arg(long, value_name = "PATH")]
+    out: Option<PathBuf>,
+    /// Gate an ungated static run on violations; host mode always gates
+    /// unverified evidence.
+    #[arg(long)]
+    fail_on_violation: bool,
+}
+
+#[derive(Debug, Subcommand)]
+enum EmailCommand {
+    /// Discover a provider using only the local, reviewed registry.
+    Discover {
+        /// Address, `-`, or omitted to read one line from stdin.
+        address: Option<String>,
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -73,6 +149,12 @@ enum PluginCommand {
     Info { id: String },
 }
 
+#[derive(Debug, Subcommand)]
+enum HarnessAction {
+    List,
+    Show { id: String },
+}
+
 #[derive(Debug, Args)]
 struct SendArgs {
     #[arg(long)]
@@ -85,6 +167,12 @@ struct SendArgs {
     file: Option<PathBuf>,
     #[arg(long)]
     reply_to: Option<String>,
+}
+
+#[derive(Debug, Args)]
+struct ConnectionArgs {
+    #[arg(long)]
+    connection: Option<String>,
 }
 
 #[derive(Debug, Args)]
@@ -108,7 +196,7 @@ struct RecvArgs {
 #[tokio::main]
 async fn main() -> ExitCode {
     match run().await {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(code) => code,
         Err(error) => {
             eprintln!("emo: {error:#}");
             ExitCode::FAILURE
@@ -116,7 +204,7 @@ async fn main() -> ExitCode {
     }
 }
 
-async fn run() -> anyhow::Result<()> {
+async fn run() -> anyhow::Result<ExitCode> {
     let cli = Cli::parse();
     let paths = cli
         .home
@@ -143,14 +231,14 @@ async fn run() -> anyhow::Result<()> {
             if dry_run {
                 println!("dry run: no files written; EMO_HOME and the daemon were not probed");
                 setup::print_report(&report);
-                return Ok(());
+                return Ok(ExitCode::SUCCESS);
             }
 
             // The daemon owns the exclusive home lock and initializes the
             // task-fact store before Harness config may be written.
-            let client = ensure_running(&paths).await.map_err(|error| {
+            let client = ensure_running(&paths).await.map_err(|_| {
                 anyhow::anyhow!(
-                    "daemon startup failed: {error:#}. Build the workspace and ensure \
+                    "daemon startup failed. Build the workspace and ensure \
                      emo-daemon is on PATH or set EMO_DAEMON_BIN. No Harness config was written."
                 )
             })?;
@@ -158,15 +246,39 @@ async fn run() -> anyhow::Result<()> {
                 .await
                 .map_err(|error| {
                     anyhow::anyhow!(
-                        "MCP verification failed: {error:#}. The emo-mcp binary did not answer \
-                         initialize. No Harness config was written."
+                        "MCP verification failed: {error:#}. The emo-mcp binary failed the \
+                         initialize/tools-list contract. No Harness config was written."
                     )
                 })?;
             setup::apply(&mut report)?;
             setup::print_report(&report);
-            println!("daemon ready at {}", paths.socket().display());
+            println!("daemon ready (local Unix socket)");
             print_channel_summary(&client).await?;
-            Ok(())
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Harness { action } => {
+            let adapters = emo_harness::ADAPTERS;
+            match action {
+                HarnessAction::List => {
+                    for a in adapters {
+                        println!("{}: {} (local stdio, user scope)", a.id, a.label);
+                    }
+                    println!("All other adapters: unsupported by setup.");
+                }
+                HarnessAction::Show { id } => {
+                    let a = adapters.iter().find(|a| a.id == id).ok_or_else(|| {
+                        anyhow::anyhow!("unsupported Harness adapter; see `emo harness list`")
+                    })?;
+                    println!(
+                        "{}: local stdio, user scope\ndefault: ~/{}\nofficial docs: {}",
+                        a.label, a.file, a.docs_url
+                    );
+                    if let Some(name) = a.location_override {
+                        println!("location override: {name}");
+                    }
+                }
+            }
+            Ok(ExitCode::SUCCESS)
         }
         Command::Send(args) => {
             let client = ensure_running(&paths).await?;
@@ -208,7 +320,7 @@ async fn run() -> anyhow::Result<()> {
                 ResponseBody::Sent { sent } => println!("{}", serde_json::to_string_pretty(&sent)?),
                 _ => anyhow::bail!("unexpected send response"),
             }
-            Ok(())
+            Ok(ExitCode::SUCCESS)
         }
         Command::Recv(args) => {
             let client = ensure_running(&paths).await?;
@@ -227,15 +339,37 @@ async fn run() -> anyhow::Result<()> {
                 };
                 if !messages.is_empty() {
                     print_messages(&messages, args.json, args.ids_only)?;
-                    return Ok(());
+                    return Ok(ExitCode::SUCCESS);
                 }
                 if !args.wait
                     || (args.timeout > 0 && start.elapsed() >= Duration::from_secs(args.timeout))
                 {
-                    return Ok(());
+                    return Ok(ExitCode::SUCCESS);
                 }
                 tokio::time::sleep(Duration::from_millis(200)).await;
             }
+        }
+        Command::Connections(args) => {
+            let client = ensure_running(&paths).await?;
+            let response = match args.connection {
+                Some(connection_id) => {
+                    client
+                        .request(DaemonCommand::ConnectionStatus { connection_id })
+                        .await?
+                }
+                None => client.request(DaemonCommand::ListConnections).await?,
+            };
+            let value = match response {
+                ResponseBody::Connections { connections } => serde_json::json!({
+                    "connections": connections
+                }),
+                ResponseBody::Connection { connection } => serde_json::json!({
+                    "connection": connection
+                }),
+                _ => anyhow::bail!("unexpected connection status response"),
+            };
+            println!("{}", serde_json::to_string_pretty(&value)?);
+            Ok(ExitCode::SUCCESS)
         }
         Command::DesktopStatus { connector } => {
             let client = ensure_running(&paths).await?;
@@ -246,7 +380,7 @@ async fn run() -> anyhow::Result<()> {
                 anyhow::bail!("unexpected desktop status response");
             };
             println!("{}", serde_json::to_string_pretty(&status)?);
-            Ok(())
+            Ok(ExitCode::SUCCESS)
         }
         Command::DesktopConversations { connector } => {
             let client = ensure_running(&paths).await?;
@@ -269,7 +403,7 @@ async fn run() -> anyhow::Result<()> {
                     "error": error,
                 }))?
             );
-            Ok(())
+            Ok(ExitCode::SUCCESS)
         }
         Command::DesktopConversation { connector, target } => {
             let client = ensure_running(&paths).await?;
@@ -295,16 +429,120 @@ async fn run() -> anyhow::Result<()> {
                     "error": error,
                 }))?
             );
-            Ok(())
+            Ok(ExitCode::SUCCESS)
         }
-        Command::Doctor => {
+        Command::Doctor {
+            offline,
+            json,
+            channel,
+        } => {
+            if offline {
+                return doctor_offline(&paths.root, json, &channel);
+            }
+            for id in &channel {
+                anyhow::ensure!(
+                    emo_onboarding::channel(id).is_some(),
+                    "unknown channel `{id}`; implemented channels: {}",
+                    emo_onboarding::channel_ids().join(", ")
+                );
+            }
             doctor(&paths).await?;
-            Ok(())
+            Ok(ExitCode::SUCCESS)
         }
         Command::Plugin { command } => {
             manage_plugin(&paths, command)?;
             Ok(())
         }
+        Command::Audit(args) => match args.command {
+            AuditCommand::Isolation(options) => {
+                let outcome = emo_audit::execute(AuditOptions {
+                    mode: options.mode,
+                    source_root: options.source_root,
+                    emo_home: cli.home.clone(),
+                    trace_dir: options.trace_dir,
+                    guard: options.guard,
+                    baseline: options.baseline,
+                    out: options.out,
+                    fail_on_violation: options.fail_on_violation,
+                })?;
+                let rendered = serde_json::to_string_pretty(&outcome.report)
+                    .map_err(|_| anyhow::anyhow!("could not serialize audit report"))?;
+                println!("{rendered}");
+                if outcome.blocking {
+                    anyhow::bail!("isolation guard failed");
+                }
+                Ok(ExitCode::SUCCESS)
+            }
+        },
+        Command::Email { command } => match command {
+            EmailCommand::Discover { address, json } => {
+                let address = read_discovery_address(address)?;
+                let result = emo_email_onboarding::discover_email(&address)
+                    .map_err(|error| anyhow::anyhow!("{error}"))?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&result)?);
+                } else {
+                    println!(
+                        "local-only discovery for {} (no network, no daemon)",
+                        result.address
+                    );
+                    println!(
+                        "verification: static registry only; not live verified; requires user confirmation"
+                    );
+                    if let Some(profile) = &result.profile {
+                        println!(
+                            "provider: {} ({:?}); source: {:?}",
+                            profile.display_name, result.provider, result.source
+                        );
+                        for (label, endpoint) in [
+                            ("IMAP", profile.incoming.as_ref()),
+                            ("SMTP", profile.outgoing.as_ref()),
+                        ] {
+                            if let Some(endpoint) = endpoint {
+                                println!(
+                                    "{label}: {}:{} {:?}",
+                                    endpoint.host, endpoint.port, endpoint.security
+                                );
+                            } else {
+                                println!("{label}: manual configuration required");
+                            }
+                        }
+                        println!("onboarding: {}", profile.onboarding);
+                        if let Some(compatibility) = &result.transport_compatibility {
+                            let status = if compatibility.supported {
+                                "representable"
+                            } else {
+                                "unsupported"
+                            };
+                            println!(
+                                "current transport mapping: {status}; no mapping is implemented"
+                            );
+                            if !compatibility.supported {
+                                println!("transport mapping issues: {:?}", compatibility.issues);
+                            }
+                        }
+                        println!("remote autodiscover/SRV/ISPDB: not implemented in this slice");
+                    }
+                }
+                Ok(ExitCode::SUCCESS)
+            }
+        },
+    }
+}
+
+fn read_discovery_address(address: Option<String>) -> anyhow::Result<String> {
+    match address.as_deref() {
+        Some("-") | None => {
+            let mut input = String::new();
+            std::io::stdin().read_to_string(&mut input)?;
+            // A terminal or pipe normally delivers one trailing line ending.
+            // Strip only that delimiter; embedded controls still fail in the
+            // address parser and are never echoed.
+            let input = input.strip_suffix('\n').unwrap_or(&input);
+            let input = input.strip_suffix('\r').unwrap_or(input);
+            Ok(input.to_owned())
+        }
+        Some(address) => Ok(address.to_owned()),
     }
 }
 
@@ -412,37 +650,75 @@ fn safe_terminal_text(text: &str) -> String {
     output
 }
 
+fn doctor_offline(
+    root: &std::path::Path,
+    json: bool,
+    selected: &[String],
+) -> anyhow::Result<ExitCode> {
+    let report = emo_onboarding::doctor_offline(root, &emo_onboarding::SystemEnvironment, selected);
+    if json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else {
+        println!("emo doctor — offline local audit (no daemon, network, or secret values)");
+        for check in &report.checks {
+            println!(
+                "{:?} {}: {}",
+                check.status,
+                check.id,
+                check.evidence.join("; ")
+            );
+            if let Some(reason) = &check.reason {
+                println!(
+                    "  reason: {}; remediation: {}",
+                    reason.code, reason.remediation
+                );
+            }
+        }
+        for channel in &report.channels {
+            let status = if !channel.implemented
+                || channel.configured == emo_onboarding::ConfiguredState::Invalid
+            {
+                emo_onboarding::CheckStatus::Fail
+            } else if channel.enabled {
+                emo_onboarding::CheckStatus::Pass
+            } else {
+                emo_onboarding::CheckStatus::Skipped
+            };
+            println!(
+                "{status:?} {}: implemented={} enabled={} configured={:?} authorized={}",
+                channel.id,
+                channel.implemented,
+                channel.enabled,
+                channel.configured,
+                channel.authorized,
+            );
+            for reason in &channel.reasons {
+                println!(
+                    "  reason: {}; fields: {}; remediation: {}",
+                    reason.code,
+                    reason.fields.join(", "),
+                    reason.remediation,
+                );
+            }
+        }
+        println!("exit code: {}", report.exit_code);
+    }
+    Ok(ExitCode::from(report.exit_code))
+}
+
 async fn doctor(paths: &EmoPaths) -> anyhow::Result<()> {
     let client = ensure_running(paths).await?;
-    let store = FactStore::open(paths.database())?;
-    let columns = store.table_columns()?;
-    let forbidden = [
-        "body",
-        "content",
-        "payload",
-        "text",
-        "raw_message",
-        "message_body",
-    ];
-    let bad: Vec<_> = columns
-        .iter()
-        .filter(|(name, _)| {
-            let lowered = name.to_ascii_lowercase();
-            forbidden
-                .iter()
-                .any(|term| lowered == *term || lowered.ends_with(&format!("_{term}")))
-        })
-        .map(|(name, _)| name)
-        .collect();
-    if !bad.is_empty() {
-        anyhow::bail!(
-            "no message persistence: FAIL (forbidden columns: {})",
-            bad.iter()
-                .map(|name| name.as_str())
-                .collect::<Vec<_>>()
-                .join(", ")
-        );
-    }
+    // Include the running daemon's WAL here. The offline path instead opens
+    // an immutable snapshot and skips when a pending WAL is present.
+    let store = FactStore::open_existing(paths.database())?;
+    let schema = emo_onboarding::audit_store_schema(&store);
+    anyhow::ensure!(
+        schema.status == emo_onboarding::CheckStatus::Pass,
+        "no message persistence: FAIL ({})",
+        schema
+            .reason
+            .map_or("schema_unreadable", |reason| reason.code),
+    );
     let ResponseBody::Status {
         ring, task_facts, ..
     } = client.request(DaemonCommand::Status).await?
@@ -457,7 +733,7 @@ async fn doctor(paths: &EmoPaths) -> anyhow::Result<()> {
     println!("no message persistence: PASS");
     println!(
         "  emo-store schema: references/status only ({} columns)",
-        columns.len()
+        emo_store::TASK_FACT_COLUMNS.len()
     );
     println!("  task facts: {task_facts}");
     println!(
@@ -492,12 +768,29 @@ async fn print_channel_summary(client: &IpcClient) -> anyhow::Result<()> {
     if channels.is_empty() {
         println!("channels: none configured");
         println!(
-            "manual: install and enable a channel plugin, set its declared credentials in the \
-             environment that starts emo-daemon, then run `emo-daemon stop` and `emo setup` again"
+            "implemented channels: {}",
+            emo_onboarding::channel_ids().join(", ")
+        );
+        println!("manual channel configuration (names only, never values):");
+        for line in emo_onboarding::credential_guide().lines() {
+            println!("  {line}");
+        }
+        println!(
+            "runtime: install and enable a channel plugin, set only its declared \
+             credentials in the environment that starts emo-daemon, then run \
+             `emo-daemon stop` and `emo setup` again; staged adapters are not loaded"
         );
     } else {
         let ids: Vec<&str> = channels.iter().map(|channel| channel.id.as_str()).collect();
         println!("channels: {}", ids.join(", "));
+        let missing: Vec<&str> = emo_onboarding::CHANNELS
+            .iter()
+            .filter(|descriptor| !ids.contains(&descriptor.id))
+            .map(|descriptor| descriptor.id)
+            .collect();
+        if !missing.is_empty() {
+            println!("implemented but not configured: {}", missing.join(", "));
+        }
     }
     Ok(())
 }

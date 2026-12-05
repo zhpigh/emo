@@ -14,36 +14,73 @@ emo plugin disable <id>
 emo plugin remove <id>
 emo send --channel feishu --to <chat_id> --text <text>
 emo send --channel feishu --to <chat_id> --file <path-inside-EMO_SEND_ROOT>
+emo send --channel dingtalk --to user:<staff_id> --text <text>
+emo send --channel dingtalk --to group:<open_conversation_id> --text <text>
+emo send --channel qq --to user:<user_openid> --text <text>
+emo send --channel qq --to group:<group_openid> --text <text>
+emo send --channel discord --to channel:<channel_id> --text <text>
 emo send --channel wecom --to user:<userid> --text <text>
 emo send --channel wecom --to group:<chatid> --text <text>
+emo send --channel wechat --to <approved-desktop-target-id> --text <text>
+emo send --channel telegram --to chat:<numeric_chat_id> --text <text>
+emo send --channel slack --to channel:<channel_id> --text <text>
 emo recv [--conversation <id>] [--after <message_id>] [--limit N] \
          [--wait] [--timeout SECONDS] [--json | --ids-only]
-emo doctor
+emo connections [--connection <connection_id>]
+emo doctor [--offline [--json] [--channel <id> ...]]
+emo email discover <address> [--json]
+emo email discover - [--json]
+emo email discover [--json]
+emo audit isolation [--mode static|host] [--source-root <path>] [--trace-dir <path>] \
+                    [--guard <path>] [--baseline <path>] [--out <path>] \
+                    [--fail-on-violation]
 ```
 
 All commands accept global `--home <path>` or `EMO_HOME`. Daemon-backed
-commands start the daemon if it is not already reachable. The first runtime
-channel packages are `feishu` and `wecom`; DingTalk, QQ, and WeChat remain staged
-adapters and are not loaded until runtime wrappers are added.
+commands start the daemon if it is not already reachable. The explicit
+`doctor --offline` mode is the exception and never starts or contacts a daemon.
+The first runtime channel packages are `feishu` and `wecom`; the other channel
+adapters remain staged and are not loaded until runtime wrappers are added.
 
 Sending is denied by default. Set `EMO_ALLOW_SEND=1` in the daemon environment
 and configure explicit channel/conversation allowlists before using `send`.
-Installing or enabling a channel plugin does not authorize sending.
+Installing or enabling a channel plugin does not authorize sending. Attachment
+sends remain disabled for v1 channel plugins.
+
+`emo email discover <address> [--json]` is another exception: it uses only the
+compiled-in static provider registry, does not start the daemon, make network
+requests, or write to `EMO_HOME`. Its results are **not live verified** and
+always require user confirmation before any future account setup. Use
+`emo email discover - [--json]` or omit the address to read one line from stdin;
+this keeps the address out of `emo`'s argument vector. Supplying the address as a
+positional argument may expose it through local process listings, shell history,
+or auditing tools. The process that supplies stdin may have its own exposure.
 
 `recv` reads the daemon's memory ring only. It cannot replay expired or
 pre-restart messages. Default human output is terminal-escaped text; `--json`
 and `--ids-only` emit references. It does not write received bodies to disk.
+
+`connections` prints daemon-owned Webhook diagnostics as JSON. It reports
+`disabled`, `needs_ingress`, `needs_permission`, `ready`, and `degraded`, plus
+adapter availability and effective capabilities. It never prints credentials or
+message content and never collapses an unverified profile into “connected”. See
+[emo-webhook](emo-webhook.md) for the user-owned gateway contract.
 
 `send --file` requires `EMO_SEND_ROOT` to be set to an allowed directory. The
 path is canonicalized and must stay inside that root; symlink escapes are
 rejected. It reads the file into `SecretBytes` and sends base64 over IPC. The
 daemon does not write outbound bodies to disk.
 
-WeCom send targets require an explicit `user:` or `group:` prefix so the
-adapter can choose the correct API. A bare id is rejected. WeCom is the
-`wecom` / 企业微信 channel; WeChat (`wechat` / `微信`) is a separate opt-in
-desktop channel provided by `emo-channel-wechat-desktop`. DingTalk and QQ use
-the same target prefixes in their staged adapters.
+DingTalk, QQ, and WeCom send targets require an explicit `user:` or `group:`
+prefix so the adapter can choose the correct API. Discord requires
+`channel:<channel_id>` for both guild text channels and DMs; a bare id is
+rejected. Discord file sends are not implemented. WeCom is the `wecom` / 企业微信
+channel; WeChat (`wechat` / `微信`) is a separate opt-in desktop channel provided
+by `emo-channel-wechat-desktop`. Telegram text targets use
+`chat:<numeric_chat_id>`; forum topics use
+`chat:<numeric_chat_id>:topic:<topic_id>`. Replies append `:<message_id>` to the
+exact conversation id, so cross-topic replies are rejected. Only Feishu and
+WeCom currently have runtime channel plugin wrappers.
 
 ## setup
 
@@ -74,7 +111,7 @@ Prerequisite checks:
   after the daemon has initialized the task-fact store.
 
 The binary also starts the resident daemon, waits for the store, and requires
-that `emo-mcp` answers an MCP `initialize` request before applying config. A
+that `emo-mcp` answers MCP `initialize` and `tools/list` requests before applying config. A
 daemon or MCP failure exits nonzero and writes no Harness config.
 
 Automated Harness integrations, all written atomically (`0600` for config,
@@ -94,14 +131,14 @@ canonicalized so the real target is updated and the link survives:
   only these two exact paths and performs the same transactional writes.
 - Every setup also writes `$EMO_HOME/GUIDE.md`.
 
-Detection uses config locations (including explicit `CLAUDE_CONFIG_DIR` and
-`CODEX_HOME`) and `claude`/`codex` binaries on `PATH`. Only these two surfaces
-are automated; an unknown Harness gets no guessed configuration, only a
-manual, Harness-specific generic MCP stdio recipe (`mcpServers.emo` with
-`command`, empty `args`, and `env.EMO_HOME`) and the CLI fallback commands.
+The [Harness registry](emo-harness.md) also installs user-scope MCP entries for Gemini CLI, Qwen Code, current Kimi Code CLI, Cline CLI, and the JSON-based OpenHands CLI, without skills. See [detection rules and fallback](../install.md). Unknown tools are unsupported; no config is guessed.
 
-After writing, setup prints the configured channel ids. It also prints manual
-steps for restarting each Harness, setting channel environment variables, and
+After writing, setup prints the configured channel ids. When none are
+configured it lists the implemented registry and registry-generated credential
+names; otherwise it lists implemented-but-not-configured ids. The fallback
+send recipe and generated guide also derive their channel lists from
+[emo-onboarding](emo-onboarding.md), including WeCom and the separate opt-in
+WeChat connector. Setup prints manual steps for restarting each Harness and
 restarting the daemon after credentials change. Configs contain the `emo-mcp`
 command and `EMO_HOME`, never app secrets or message content.
 
@@ -118,6 +155,18 @@ therefore require the daemon to be stopped; start it again after enabling.
 There is no registry, downloader, installer hook, or manifest-driven shell
 execution. See [plugin lifecycle](../plugins/lifecycle.md).
 
+## audit isolation
+
+`emo audit isolation` runs the read-only
+[isolation audit](../isolation/README.md). It does not start the daemon,
+contact a channel, change TCC state, unlock a session, take focus, or write
+message content. Static mode is the default and produces a metadata-only JSON
+report. `--mode host` adds explicit read-only probes and always fails closed
+when required owner evidence is unverified, even without a guard or baseline;
+the metadata report is still emitted before the nonzero exit. An explicit
+`--guard` or `--baseline` makes the command blocking; `--fail-on-violation`
+gates an ungated static run.
+
 ## doctor
 
 `emo doctor` ensures the daemon is running, opens the task-fact database, and
@@ -131,6 +180,27 @@ along with schema column count, task-fact count, ring message/byte counts,
 capability-file privacy, channel capabilities, and the precise promise. It does
 not print message bodies.
 
+### Offline diagnostics
+
+```sh
+emo doctor --offline
+emo doctor --offline --json
+emo doctor --offline --json --channel feishu --channel wecom
+```
+
+Offline mode performs no daemon/process startup or network I/O and does not
+request secret values. It checks local configuration completeness, credential
+reference presence, non-secret endpoint/value constraints, file permissions,
+and the read-only task-fact schema invariant. It reports `implemented`,
+`configured`, and `authorized` separately; authorization is always
+`not_checked`. JSON schema version `1`, reason/remediation metadata, and the
+full contract are documented in [emo-onboarding](emo-onboarding.md).
+
+Exit codes are `0` healthy enabled items, `1` invalid enabled/unknown channel,
+`2` incomplete offline evidence (missing store or uncheckpointed WAL), and `3`
+local privacy/schema/permission failure. A missing store is not a privacy pass.
+Offline inspection never creates `EMO_HOME`, sockets, or SQLite sidecars.
+
 ## Tests
 
 Unit tests verify detection, Claude and Codex config writes, comment
@@ -141,7 +211,10 @@ later write fails, refusal to write before the store schema exists (including a
 zero-byte race), concurrent setup serialization, and that generated Harness
 configs carry only `command`, `args`, and `EMO_HOME` with no message-content
 fields and no message store. Binary-level tests prove a daemon-start failure
-exits nonzero and leaves Harness config untouched. When the real `claude` or
+exits nonzero and leaves Harness config untouched. Offline-doctor tests prove a
+fake daemon is never spawned, `EMO_HOME` and database bytes remain unchanged,
+secret canaries never reach stdout/stderr, JSON keys and unknown-channel
+reasons are stable, and partial configuration has field-level reasons. When the real `claude` or
 `codex` CLI is installed, live checks prove `claude mcp get emo` reads a
 non-default `CLAUDE_CONFIG_DIR` and `codex mcp get emo` reads a created missing
 `CODEX_HOME`; otherwise those checks skip. The no-persistence invariant is also

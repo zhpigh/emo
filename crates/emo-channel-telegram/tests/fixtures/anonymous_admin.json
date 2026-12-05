@@ -1,0 +1,11 @@
+{
+  "update_id": 203,
+  "message": {
+    "message_id": 40,
+    "date": 1784599204,
+    "chat": { "id": -1009876543210, "type": "supergroup" },
+    "from": { "id": 1087968824, "is_bot": true, "first_name": "GroupAnonymousBot" },
+    "sender_chat": { "id": -1009876543210, "type": "supergroup", "title": "Fixture Forum" },
+    "text": "anonymous administrator message"
+  }
+}

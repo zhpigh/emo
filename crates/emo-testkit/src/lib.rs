@@ -204,3 +204,129 @@ impl Channel for FakeChannel {
         Ok(())
     }
 }
+
+/// In-memory desktop connector for credential-free benchmarks and tests.
+/// It implements the same capability surface as a real desktop channel:
+/// status reports Ready with no send allowlist, conversation listing returns
+/// an empty metadata list, and reads never expose a body.
+pub struct FakeDesktopChannel {
+    id: String,
+}
+
+impl FakeDesktopChannel {
+    pub fn new() -> Self {
+        Self {
+            id: "wechat".to_owned(),
+        }
+    }
+}
+
+impl Default for FakeDesktopChannel {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[async_trait::async_trait]
+impl EventSource for FakeDesktopChannel {
+    fn id(&self) -> &str {
+        &self.id
+    }
+
+    async fn next_event(&self) -> Option<InboundMessage> {
+        // A desktop connector has no push event source in the benchmark; it
+        // only serves on-demand status and read calls.
+        std::future::pending().await
+    }
+}
+
+#[async_trait::async_trait]
+impl ChannelSender for FakeDesktopChannel {
+    async fn send_text(
+        &self,
+        _conversation_id: &str,
+        _text: &SecretBytes,
+        _reply_to: Option<&str>,
+    ) -> EmoResult<SentRef> {
+        Err(EmoError::NotPermitted)
+    }
+
+    async fn send_file(
+        &self,
+        _conversation_id: &str,
+        _file_name: &str,
+        _bytes: &SecretBytes,
+        _reply_to: Option<&str>,
+    ) -> EmoResult<SentRef> {
+        Err(EmoError::NotPermitted)
+    }
+
+    async fn download_file(
+        &self,
+        _attachment: &AttachmentRef,
+        _destination: &std::path::Path,
+    ) -> EmoResult<u64> {
+        Err(EmoError::NotPermitted)
+    }
+}
+
+impl emo_core::DesktopConnector for FakeDesktopChannel {
+    fn id(&self) -> &str {
+        &self.id
+    }
+
+    fn status(&self) -> emo_core::DesktopStatus {
+        emo_core::DesktopStatus::new(
+            self.id.clone(),
+            emo_core::DesktopConnectorState::Ready,
+            emo_core::DesktopReasonCode::None,
+            emo_core::DesktopCapabilities::ready(false),
+            Some("bench".to_owned()),
+        )
+    }
+
+    fn list_visible_conversations(
+        &self,
+    ) -> Result<Vec<emo_core::DesktopConversation>, emo_core::DesktopFailure> {
+        Ok(Vec::new())
+    }
+
+    fn read_visible_conversation(
+        &self,
+    ) -> Result<emo_core::DesktopConversationView, emo_core::DesktopFailure> {
+        Ok(emo_core::DesktopConversationView {
+            target_id: "bench-target".to_owned(),
+            label: None,
+            messages: Vec::new(),
+        })
+    }
+
+    fn send_text_verified(
+        &self,
+        _target_id: &str,
+        _text: &SecretBytes,
+    ) -> Result<SentRef, emo_core::DesktopFailure> {
+        Err(emo_core::DesktopFailure::new(
+            emo_core::DesktopConnectorState::Error,
+            emo_core::DesktopReasonCode::SendTargetNotAllowed,
+        ))
+    }
+}
+
+#[async_trait::async_trait]
+impl Channel for FakeDesktopChannel {
+    fn info(&self) -> ChannelInfo {
+        ChannelInfo {
+            id: self.id.clone(),
+            display_name: "Fake desktop channel".into(),
+            connected: true,
+            can_send_text: false,
+            can_send_file: false,
+            can_download: false,
+        }
+    }
+
+    fn desktop_connector(&self) -> Option<&dyn emo_core::DesktopConnector> {
+        Some(self)
+    }
+}

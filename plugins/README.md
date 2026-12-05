@@ -13,6 +13,11 @@ This directory contains two different kinds of reviewable inputs:
   installed explicitly with `emo plugin install`. They are independent
   executables, not files in this directory.
 
+Only Claude Code and Codex receive equivalent guides under the user's home.
+Additional verified adapters receive only an official MCP server entry. Setup
+does not read this directory at runtime. Unknown Harnesses receive the generic
+recipe printed by setup rather than a guessed config.
+
 Channel credentials remain environment variables and are never copied into a
 package or Harness artifact. Runtime package layout, permissions, and lifecycle
 are documented in [`docs/plugins/contract.md`](../docs/plugins/contract.md) and
