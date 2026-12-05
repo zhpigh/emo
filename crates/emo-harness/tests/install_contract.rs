@@ -20,7 +20,7 @@ fn fixture_spec() -> McpServerSpec<'static> {
     }
 }
 
-fn fixture_file<'a>(fixture: &'a Value) -> &'a str {
+fn fixture_file(fixture: &Value) -> &str {
     if cfg!(target_os = "linux") {
         fixture["file_linux"]
             .as_str()
