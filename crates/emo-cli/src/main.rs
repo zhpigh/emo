@@ -398,9 +398,10 @@ async fn print_channel_summary(client: &IpcClient) -> anyhow::Result<()> {
     if channels.is_empty() {
         println!("channels: none configured");
         println!(
-            "manual: set EMO_FEISHU_*, EMO_DINGTALK_*, EMO_QQ_*, EMO_WECOM_*, or \
-             EMO_SLACK_APP_TOKEN / EMO_SLACK_BOT_TOKEN in the environment that starts \
-             emo-daemon, then run `emo-daemon stop` and `emo setup` again"
+            "manual: set EMO_FEISHU_*, EMO_DINGTALK_*, EMO_QQ_*, EMO_DISCORD_BOT_TOKEN, \
+             EMO_WECOM_*, EMO_SLACK_APP_TOKEN / EMO_SLACK_BOT_TOKEN, or EMO_TELEGRAM_BOT_TOKEN \
+             in the environment that starts emo-daemon, then run `emo-daemon stop` and \
+             `emo setup` again"
         );
     } else {
         let ids: Vec<&str> = channels.iter().map(|channel| channel.id.as_str()).collect();
