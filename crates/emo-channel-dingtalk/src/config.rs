@@ -1,13 +1,13 @@
 use std::fmt;
 
-use emo_core::EmoError;
+use emo_core::{EmoError, config::DINGTALK_ENDPOINT};
 use zeroize::Zeroizing;
 
 pub const ENV_CLIENT_ID: &str = "EMO_DINGTALK_CLIENT_ID";
 pub const ENV_CLIENT_SECRET: &str = "EMO_DINGTALK_CLIENT_SECRET";
 pub const ENV_ROBOT_CODE: &str = "EMO_DINGTALK_ROBOT_CODE";
 pub const ENV_API_BASE: &str = "EMO_DINGTALK_API_BASE";
-pub const DEFAULT_API_BASE: &str = "https://api.dingtalk.com";
+pub const DEFAULT_API_BASE: &str = DINGTALK_ENDPOINT.default;
 
 #[derive(Clone)]
 pub struct DingTalkConfig {
@@ -42,8 +42,7 @@ impl DingTalkConfig {
                         "DingTalk client id and secret must not be empty".into(),
                     ));
                 }
-                let api_base =
-                    std::env::var(ENV_API_BASE).unwrap_or_else(|_| DEFAULT_API_BASE.to_owned());
+                let api_base = DINGTALK_ENDPOINT.from_env(ENV_API_BASE)?;
                 let robot_code = std::env::var(ENV_ROBOT_CODE)
                     .ok()
                     .filter(|value| !value.is_empty());
@@ -97,17 +96,9 @@ impl DingTalkConfig {
 }
 
 pub(crate) fn validate_https_url(value: &str, label: &str) -> Result<(), EmoError> {
-    let url = url::Url::parse(value)
-        .map_err(|_| EmoError::InvalidInput(format!("{label} is not a URL")))?;
-    if url.scheme() != "https"
-        || url.host_str().is_none()
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.query().is_some()
-        || url.fragment().is_some()
-    {
+    if !DINGTALK_ENDPOINT.accepts(value) {
         return Err(EmoError::InvalidInput(format!(
-            "{label} must be an absolute HTTPS URL without credentials, query, or fragment"
+            "{label} must select the official DingTalk HTTPS endpoint"
         )));
     }
     Ok(())
@@ -137,7 +128,33 @@ impl fmt::Debug for DingTalkConfig {
             .field("client_id", &self.client_id)
             .field("client_secret", &"<redacted>")
             .field("robot_code", &self.robot_code)
-            .field("api_base", &self.api_base)
             .finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn api_base_overrides_are_limited_to_the_official_host() {
+        assert!(
+            DingTalkConfig::new("client", "secret", DEFAULT_API_BASE)
+                .validate()
+                .is_ok()
+        );
+        for api_base in [
+            "https://attacker.example",
+            "https://api.dingtalk.com.attacker.example",
+            "https://api.dingtalk.com/path",
+            "https://user:password@api.dingtalk.com",
+            "http://api.dingtalk.com",
+        ] {
+            assert!(
+                DingTalkConfig::new("client", "secret", api_base)
+                    .validate()
+                    .is_err()
+            );
+        }
     }
 }

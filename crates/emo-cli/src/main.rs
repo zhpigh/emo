@@ -53,8 +53,16 @@ enum Command {
         #[arg(long)]
         target: String,
     },
-    /// Audit daemon state and the no-message-persistence invariant.
-    Doctor,
+    /// Audit local state; --offline never starts a daemon or accesses the network.
+    Doctor {
+        #[arg(long)]
+        offline: bool,
+        #[arg(long, requires = "offline")]
+        json: bool,
+        /// Limit offline diagnostics to an implemented channel (repeatable).
+        #[arg(long, value_name = "CHANNEL", requires = "offline")]
+        channel: Vec<String>,
+    },
     /// Read-only audit command family.
     Audit(AuditArgs),
     /// Offline email onboarding helpers. These never start the daemon or use
@@ -156,7 +164,7 @@ struct RecvArgs {
 #[tokio::main]
 async fn main() -> ExitCode {
     match run().await {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(code) => code,
         Err(error) => {
             eprintln!("emo: {error:#}");
             ExitCode::FAILURE
@@ -164,7 +172,7 @@ async fn main() -> ExitCode {
     }
 }
 
-async fn run() -> anyhow::Result<()> {
+async fn run() -> anyhow::Result<ExitCode> {
     let cli = Cli::parse();
     let paths = cli
         .home
@@ -190,7 +198,7 @@ async fn run() -> anyhow::Result<()> {
             if dry_run {
                 println!("dry run: no files written; EMO_HOME and the daemon were not probed");
                 setup::print_report(&report);
-                return Ok(());
+                return Ok(ExitCode::SUCCESS);
             }
 
             // The daemon owns the exclusive home lock and initializes the
@@ -213,7 +221,7 @@ async fn run() -> anyhow::Result<()> {
             setup::print_report(&report);
             println!("daemon ready (local Unix socket)");
             print_channel_summary(&client).await?;
-            Ok(())
+            Ok(ExitCode::SUCCESS)
         }
         Command::Harness { action } => {
             let adapters = emo_harness::ADAPTERS;
@@ -237,7 +245,7 @@ async fn run() -> anyhow::Result<()> {
                     }
                 }
             }
-            Ok(())
+            Ok(ExitCode::SUCCESS)
         }
         Command::Send(args) => {
             let client = ensure_running(&paths).await?;
@@ -279,7 +287,7 @@ async fn run() -> anyhow::Result<()> {
                 ResponseBody::Sent { sent } => println!("{}", serde_json::to_string_pretty(&sent)?),
                 _ => anyhow::bail!("unexpected send response"),
             }
-            Ok(())
+            Ok(ExitCode::SUCCESS)
         }
         Command::Recv(args) => {
             let client = ensure_running(&paths).await?;
@@ -298,12 +306,12 @@ async fn run() -> anyhow::Result<()> {
                 };
                 if !messages.is_empty() {
                     print_messages(&messages, args.json, args.ids_only)?;
-                    return Ok(());
+                    return Ok(ExitCode::SUCCESS);
                 }
                 if !args.wait
                     || (args.timeout > 0 && start.elapsed() >= Duration::from_secs(args.timeout))
                 {
-                    return Ok(());
+                    return Ok(ExitCode::SUCCESS);
                 }
                 tokio::time::sleep(Duration::from_millis(200)).await;
             }
@@ -317,7 +325,7 @@ async fn run() -> anyhow::Result<()> {
                 anyhow::bail!("unexpected desktop status response");
             };
             println!("{}", serde_json::to_string_pretty(&status)?);
-            Ok(())
+            Ok(ExitCode::SUCCESS)
         }
         Command::DesktopConversations { connector } => {
             let client = ensure_running(&paths).await?;
@@ -340,7 +348,7 @@ async fn run() -> anyhow::Result<()> {
                     "error": error,
                 }))?
             );
-            Ok(())
+            Ok(ExitCode::SUCCESS)
         }
         Command::DesktopConversation { connector, target } => {
             let client = ensure_running(&paths).await?;
@@ -366,11 +374,25 @@ async fn run() -> anyhow::Result<()> {
                     "error": error,
                 }))?
             );
-            Ok(())
+            Ok(ExitCode::SUCCESS)
         }
-        Command::Doctor => {
+        Command::Doctor {
+            offline,
+            json,
+            channel,
+        } => {
+            if offline {
+                return doctor_offline(&paths.root, json, &channel);
+            }
+            for id in &channel {
+                anyhow::ensure!(
+                    emo_onboarding::channel(id).is_some(),
+                    "unknown channel `{id}`; implemented channels: {}",
+                    emo_onboarding::channel_ids().join(", ")
+                );
+            }
             doctor(&paths).await?;
-            Ok(())
+            Ok(ExitCode::SUCCESS)
         }
         Command::Audit(args) => match args.command {
             AuditCommand::Isolation(options) => {
@@ -390,7 +412,7 @@ async fn run() -> anyhow::Result<()> {
                 if outcome.blocking {
                     anyhow::bail!("isolation guard failed");
                 }
-                Ok(())
+                Ok(ExitCode::SUCCESS)
             }
         },
         Command::Email { command } => match command {
@@ -443,7 +465,7 @@ async fn run() -> anyhow::Result<()> {
                         println!("remote autodiscover/SRV/ISPDB: not implemented in this slice");
                     }
                 }
-                Ok(())
+                Ok(ExitCode::SUCCESS)
             }
         },
     }
@@ -533,37 +555,75 @@ fn safe_terminal_text(text: &str) -> String {
     output
 }
 
+fn doctor_offline(
+    root: &std::path::Path,
+    json: bool,
+    selected: &[String],
+) -> anyhow::Result<ExitCode> {
+    let report = emo_onboarding::doctor_offline(root, &emo_onboarding::SystemEnvironment, selected);
+    if json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else {
+        println!("emo doctor — offline local audit (no daemon, network, or secret values)");
+        for check in &report.checks {
+            println!(
+                "{:?} {}: {}",
+                check.status,
+                check.id,
+                check.evidence.join("; ")
+            );
+            if let Some(reason) = &check.reason {
+                println!(
+                    "  reason: {}; remediation: {}",
+                    reason.code, reason.remediation
+                );
+            }
+        }
+        for channel in &report.channels {
+            let status = if !channel.implemented
+                || channel.configured == emo_onboarding::ConfiguredState::Invalid
+            {
+                emo_onboarding::CheckStatus::Fail
+            } else if channel.enabled {
+                emo_onboarding::CheckStatus::Pass
+            } else {
+                emo_onboarding::CheckStatus::Skipped
+            };
+            println!(
+                "{status:?} {}: implemented={} enabled={} configured={:?} authorized={}",
+                channel.id,
+                channel.implemented,
+                channel.enabled,
+                channel.configured,
+                channel.authorized,
+            );
+            for reason in &channel.reasons {
+                println!(
+                    "  reason: {}; fields: {}; remediation: {}",
+                    reason.code,
+                    reason.fields.join(", "),
+                    reason.remediation,
+                );
+            }
+        }
+        println!("exit code: {}", report.exit_code);
+    }
+    Ok(ExitCode::from(report.exit_code))
+}
+
 async fn doctor(paths: &EmoPaths) -> anyhow::Result<()> {
     let client = ensure_running(paths).await?;
-    let store = FactStore::open(paths.database())?;
-    let columns = store.table_columns()?;
-    let forbidden = [
-        "body",
-        "content",
-        "payload",
-        "text",
-        "raw_message",
-        "message_body",
-    ];
-    let bad: Vec<_> = columns
-        .iter()
-        .filter(|(name, _)| {
-            let lowered = name.to_ascii_lowercase();
-            forbidden
-                .iter()
-                .any(|term| lowered == *term || lowered.ends_with(&format!("_{term}")))
-        })
-        .map(|(name, _)| name)
-        .collect();
-    if !bad.is_empty() {
-        anyhow::bail!(
-            "no message persistence: FAIL (forbidden columns: {})",
-            bad.iter()
-                .map(|name| name.as_str())
-                .collect::<Vec<_>>()
-                .join(", ")
-        );
-    }
+    // Include the running daemon's WAL here. The offline path instead opens
+    // an immutable snapshot and skips when a pending WAL is present.
+    let store = FactStore::open_existing(paths.database())?;
+    let schema = emo_onboarding::audit_store_schema(&store);
+    anyhow::ensure!(
+        schema.status == emo_onboarding::CheckStatus::Pass,
+        "no message persistence: FAIL ({})",
+        schema
+            .reason
+            .map_or("schema_unreadable", |reason| reason.code),
+    );
     let ResponseBody::Status {
         ring, task_facts, ..
     } = client.request(DaemonCommand::Status).await?
@@ -578,7 +638,7 @@ async fn doctor(paths: &EmoPaths) -> anyhow::Result<()> {
     println!("no message persistence: PASS");
     println!(
         "  emo-store schema: references/status only ({} columns)",
-        columns.len()
+        emo_store::TASK_FACT_COLUMNS.len()
     );
     println!("  task facts: {task_facts}");
     println!(
@@ -613,14 +673,28 @@ async fn print_channel_summary(client: &IpcClient) -> anyhow::Result<()> {
     if channels.is_empty() {
         println!("channels: none configured");
         println!(
-            "manual: set EMO_FEISHU_*, EMO_DINGTALK_*, EMO_QQ_*, EMO_DISCORD_BOT_TOKEN, \
-             EMO_WECOM_*, EMO_SLACK_APP_TOKEN / EMO_SLACK_BOT_TOKEN, or EMO_TELEGRAM_BOT_TOKEN \
-             in the environment that starts emo-daemon, then run `emo-daemon stop` and \
-             `emo setup` again"
+            "implemented channels: {}",
+            emo_onboarding::channel_ids().join(", ")
+        );
+        println!("manual channel configuration (names only, never values):");
+        for line in emo_onboarding::credential_guide().lines() {
+            println!("  {line}");
+        }
+        println!(
+            "set credentials in the environment that starts emo-daemon, then run \
+             `emo-daemon stop` and `emo setup` again"
         );
     } else {
         let ids: Vec<&str> = channels.iter().map(|channel| channel.id.as_str()).collect();
         println!("channels: {}", ids.join(", "));
+        let missing: Vec<&str> = emo_onboarding::CHANNELS
+            .iter()
+            .filter(|descriptor| !ids.contains(&descriptor.id))
+            .map(|descriptor| descriptor.id)
+            .collect();
+        if !missing.is_empty() {
+            println!("implemented but not configured: {}", missing.join(", "));
+        }
     }
     Ok(())
 }

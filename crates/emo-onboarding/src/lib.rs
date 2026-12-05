@@ -1,0 +1,1762 @@
+//! Single source of truth for implemented channels and side-effect-free local
+//! onboarding diagnostics.
+//!
+//! The registry describes implementation capability, not live authorization.
+//! Offline checks never open a channel, start a process, or inspect credential
+//! values. Secret fields are presence-only; their values are never requested.
+
+use std::collections::BTreeSet;
+use std::ffi::OsString;
+use std::path::Path;
+
+use emo_core::config::{
+    DINGTALK_ENDPOINT, FEISHU_ENDPOINT, OfficialEndpoint, QQ_API_ENDPOINT, QQ_TOKEN_ENDPOINT,
+    WECOM_ENDPOINT,
+};
+use serde::Serialize;
+
+pub const DOCTOR_SCHEMA_VERSION: u32 = 2;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckStatus {
+    Pass,
+    Warn,
+    Fail,
+    Skipped,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConfiguredState {
+    Configured,
+    NotConfigured,
+    Invalid,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Capabilities {
+    pub receive: bool,
+    pub send_text: bool,
+    pub send_file: bool,
+    pub download: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FieldValidation {
+    NonEmpty,
+    Endpoint(usize),
+    WeChatOptIn,
+    VersionPrefix,
+    PollMillis,
+    Boolean,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ConfigField {
+    pub name: &'static str,
+    pub required: bool,
+    pub secret: bool,
+    pub validation: Option<FieldValidation>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct EndpointProfile {
+    pub id: &'static str,
+    pub official_endpoint: &'static str,
+    pub override_var: Option<&'static str>,
+    pub policy: Option<OfficialEndpoint>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ReasonMetadata {
+    pub code: &'static str,
+    pub remediation: &'static str,
+    pub summary: &'static str,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ChannelDescriptor {
+    pub id: &'static str,
+    pub display_name: &'static str,
+    pub official_api: bool,
+    pub capabilities: Capabilities,
+    pub fields: &'static [ConfigField],
+    /// Pairs of required credential field names; the second may also be a token.
+    pub credential_pairs: &'static [(&'static str, &'static str)],
+    pub endpoints: &'static [EndpointProfile],
+    pub authorizations: &'static [&'static str],
+    pub default_mode: &'static str,
+    pub target_format: &'static str,
+    pub docs_path: &'static str,
+    pub reasons: &'static [ReasonMetadata],
+}
+
+const REASON_METADATA: &[ReasonMetadata] = &[
+    ReasonMetadata {
+        code: "unknown_channel",
+        remediation: "select_implemented_channel",
+        summary: "The requested channel is not in the implemented registry.",
+    },
+    ReasonMetadata {
+        code: "partial_credential_pair",
+        remediation: "set_complete_credential_pair",
+        summary: "A credential pair is only partially present.",
+    },
+    ReasonMetadata {
+        code: "missing_field",
+        remediation: "set_required_field",
+        summary: "A required non-secret configuration field is absent or empty.",
+    },
+    ReasonMetadata {
+        code: "invalid_endpoint",
+        remediation: "use_official_endpoint_profile",
+        summary: "An endpoint override does not satisfy its profile policy.",
+    },
+    ReasonMetadata {
+        code: "invalid_value",
+        remediation: "correct_config_field",
+        summary: "A non-secret configuration field has an invalid value.",
+    },
+    ReasonMetadata {
+        code: "app_not_found",
+        remediation: "install_supported_app",
+        summary: "The configured desktop application path does not exist.",
+    },
+    ReasonMetadata {
+        code: "store_missing",
+        remediation: "start_daemon_once",
+        summary: "The local task-fact store has not been initialized.",
+    },
+    ReasonMetadata {
+        code: "schema_unreadable",
+        remediation: "inspect_local_store",
+        summary: "The local task-fact schema could not be inspected read-only.",
+    },
+    ReasonMetadata {
+        code: "store_wal_pending",
+        remediation: "checkpoint_store_before_offline_audit",
+        summary: "An uncheckpointed WAL prevents a side-effect-free schema audit.",
+    },
+    ReasonMetadata {
+        code: "message_persistence_forbidden",
+        remediation: "remove_message_content_storage",
+        summary: "A user table contains a forbidden message-content column.",
+    },
+    ReasonMetadata {
+        code: "schema_mismatch",
+        remediation: "restore_task_fact_schema",
+        summary: "The database schema differs from the references-only table and column allowlist.",
+    },
+    ReasonMetadata {
+        code: "permission_too_open",
+        remediation: "restrict_local_permissions",
+        summary: "A local privacy-sensitive path is accessible by other users.",
+    },
+    ReasonMetadata {
+        code: "authorization_not_checked",
+        remediation: "run_explicit_read_only_probe",
+        summary: "Offline diagnostics cannot prove platform authorization.",
+    },
+];
+
+fn reason(code: &'static str) -> ReasonMetadata {
+    REASON_METADATA
+        .iter()
+        .find(|item| item.code == code)
+        .copied()
+        .unwrap_or(REASON_METADATA[0])
+}
+
+const FEISHU_FIELDS: &[ConfigField] = &[
+    ConfigField {
+        name: "EMO_FEISHU_APP_ID",
+        required: true,
+        secret: false,
+        validation: Some(FieldValidation::NonEmpty),
+    },
+    ConfigField {
+        name: "EMO_FEISHU_APP_SECRET",
+        required: true,
+        secret: true,
+        validation: None,
+    },
+    ConfigField {
+        name: "EMO_FEISHU_BOT_OPEN_ID",
+        required: false,
+        secret: false,
+        validation: Some(FieldValidation::NonEmpty),
+    },
+    ConfigField {
+        name: "EMO_FEISHU_DOMAIN",
+        required: false,
+        secret: false,
+        validation: Some(FieldValidation::Endpoint(0)),
+    },
+];
+
+const DINGTALK_FIELDS: &[ConfigField] = &[
+    ConfigField {
+        name: "EMO_DINGTALK_CLIENT_ID",
+        required: true,
+        secret: false,
+        validation: Some(FieldValidation::NonEmpty),
+    },
+    ConfigField {
+        name: "EMO_DINGTALK_CLIENT_SECRET",
+        required: true,
+        secret: true,
+        validation: None,
+    },
+    ConfigField {
+        name: "EMO_DINGTALK_ROBOT_CODE",
+        required: false,
+        secret: false,
+        validation: Some(FieldValidation::NonEmpty),
+    },
+    ConfigField {
+        name: "EMO_DINGTALK_API_BASE",
+        required: false,
+        secret: false,
+        validation: Some(FieldValidation::Endpoint(0)),
+    },
+];
+
+const QQ_FIELDS: &[ConfigField] = &[
+    ConfigField {
+        name: "EMO_QQ_APP_ID",
+        required: true,
+        secret: false,
+        validation: Some(FieldValidation::NonEmpty),
+    },
+    ConfigField {
+        name: "EMO_QQ_CLIENT_SECRET",
+        required: true,
+        secret: true,
+        validation: None,
+    },
+    ConfigField {
+        name: "EMO_QQ_API_BASE",
+        required: false,
+        secret: false,
+        validation: Some(FieldValidation::Endpoint(0)),
+    },
+    ConfigField {
+        name: "EMO_QQ_TOKEN_URL",
+        required: false,
+        secret: false,
+        validation: Some(FieldValidation::Endpoint(1)),
+    },
+];
+
+const WECOM_FIELDS: &[ConfigField] = &[
+    ConfigField {
+        name: "EMO_WECOM_BOT_ID",
+        required: true,
+        secret: false,
+        validation: Some(FieldValidation::NonEmpty),
+    },
+    ConfigField {
+        name: "EMO_WECOM_BOT_SECRET",
+        required: true,
+        secret: true,
+        validation: None,
+    },
+    ConfigField {
+        name: "EMO_WECOM_WS_URL",
+        required: false,
+        secret: false,
+        validation: Some(FieldValidation::Endpoint(0)),
+    },
+];
+
+const WECHAT_FIELDS: &[ConfigField] = &[
+    ConfigField {
+        name: "EMO_WECHAT_DESKTOP",
+        required: true,
+        secret: false,
+        validation: Some(FieldValidation::WeChatOptIn),
+    },
+    ConfigField {
+        name: "EMO_WECHAT_DESKTOP_APP_PATH",
+        required: false,
+        secret: false,
+        validation: Some(FieldValidation::NonEmpty),
+    },
+    ConfigField {
+        name: "EMO_WECHAT_DESKTOP_ALLOWED_TARGETS",
+        required: false,
+        secret: false,
+        validation: None,
+    },
+    ConfigField {
+        name: "EMO_WECHAT_DESKTOP_SUPPORTED_VERSION_PREFIX",
+        required: false,
+        secret: false,
+        validation: Some(FieldValidation::VersionPrefix),
+    },
+    ConfigField {
+        name: "EMO_WECHAT_DESKTOP_POLL_MS",
+        required: false,
+        secret: false,
+        validation: Some(FieldValidation::PollMillis),
+    },
+];
+
+const DISCORD_FIELDS: &[ConfigField] = &[
+    ConfigField {
+        name: "EMO_DISCORD_BOT_TOKEN",
+        required: true,
+        secret: true,
+        validation: None,
+    },
+    ConfigField {
+        name: "EMO_DISCORD_MESSAGE_CONTENT",
+        required: false,
+        secret: false,
+        validation: Some(FieldValidation::Boolean),
+    },
+];
+
+const TELEGRAM_FIELDS: &[ConfigField] = &[ConfigField {
+    name: "EMO_TELEGRAM_BOT_TOKEN",
+    required: true,
+    secret: true,
+    validation: None,
+}];
+
+const SLACK_FIELDS: &[ConfigField] = &[
+    ConfigField {
+        name: "EMO_SLACK_APP_TOKEN",
+        required: true,
+        secret: true,
+        validation: None,
+    },
+    ConfigField {
+        name: "EMO_SLACK_BOT_TOKEN",
+        required: true,
+        secret: true,
+        validation: None,
+    },
+];
+
+const FEISHU_ENDPOINTS: &[EndpointProfile] = &[EndpointProfile {
+    id: "feishu",
+    official_endpoint: FEISHU_ENDPOINT.default,
+    override_var: Some("EMO_FEISHU_DOMAIN"),
+    policy: Some(FEISHU_ENDPOINT),
+}];
+
+const DINGTALK_ENDPOINTS: &[EndpointProfile] = &[EndpointProfile {
+    id: "dingtalk",
+    official_endpoint: DINGTALK_ENDPOINT.default,
+    override_var: Some("EMO_DINGTALK_API_BASE"),
+    policy: Some(DINGTALK_ENDPOINT),
+}];
+
+const QQ_ENDPOINTS: &[EndpointProfile] = &[
+    EndpointProfile {
+        id: "qq-api",
+        official_endpoint: QQ_API_ENDPOINT.default,
+        override_var: Some("EMO_QQ_API_BASE"),
+        policy: Some(QQ_API_ENDPOINT),
+    },
+    EndpointProfile {
+        id: "qq-token",
+        official_endpoint: QQ_TOKEN_ENDPOINT.default,
+        override_var: Some("EMO_QQ_TOKEN_URL"),
+        policy: Some(QQ_TOKEN_ENDPOINT),
+    },
+];
+
+const DISCORD_ENDPOINTS: &[EndpointProfile] = &[
+    EndpointProfile {
+        id: "discord-gateway",
+        official_endpoint: "wss://gateway.discord.gg",
+        override_var: None,
+        policy: None,
+    },
+    EndpointProfile {
+        id: "discord-rest",
+        official_endpoint: "https://discord.com/api/v10",
+        override_var: None,
+        policy: None,
+    },
+];
+
+const WECOM_ENDPOINTS: &[EndpointProfile] = &[EndpointProfile {
+    id: "wecom-intelligent-bot",
+    official_endpoint: WECOM_ENDPOINT.default,
+    override_var: Some("EMO_WECOM_WS_URL"),
+    policy: Some(WECOM_ENDPOINT),
+}];
+
+const TELEGRAM_ENDPOINTS: &[EndpointProfile] = &[EndpointProfile {
+    id: "telegram-bot-api",
+    official_endpoint: "https://api.telegram.org",
+    override_var: None,
+    policy: None,
+}];
+
+const SLACK_ENDPOINTS: &[EndpointProfile] = &[EndpointProfile {
+    id: "slack",
+    official_endpoint: "wss://wss-slack.com",
+    override_var: None,
+    policy: None,
+}];
+
+/// Stable order is part of the CLI and JSON contract. Only channels present on
+/// the implementation branch belong here; the planned email adapter does not.
+pub const CHANNELS: &[ChannelDescriptor] = &[
+    ChannelDescriptor {
+        id: "feishu",
+        display_name: "飞书",
+        official_api: true,
+        capabilities: Capabilities {
+            receive: true,
+            send_text: true,
+            send_file: true,
+            download: true,
+        },
+        fields: FEISHU_FIELDS,
+        credential_pairs: &[("EMO_FEISHU_APP_ID", "EMO_FEISHU_APP_SECRET")],
+        endpoints: FEISHU_ENDPOINTS,
+        authorizations: &[
+            "im:message.p2p_msg:readonly",
+            "im:message.group_at_msg:readonly",
+            "im:message:send_as_bot",
+            "im:resource",
+        ],
+        default_mode: "receive_only",
+        target_format: "chat:<chat_id>",
+        docs_path: "docs/subsystems/emo-channel-feishu.md",
+        reasons: REASON_METADATA,
+    },
+    ChannelDescriptor {
+        id: "dingtalk",
+        display_name: "钉钉",
+        official_api: true,
+        capabilities: Capabilities {
+            receive: true,
+            send_text: true,
+            send_file: true,
+            download: true,
+        },
+        fields: DINGTALK_FIELDS,
+        credential_pairs: &[("EMO_DINGTALK_CLIENT_ID", "EMO_DINGTALK_CLIENT_SECRET")],
+        endpoints: DINGTALK_ENDPOINTS,
+        authorizations: &[
+            "Stream message receipt",
+            "Robot message send",
+            "Published app and reachable robot",
+        ],
+        default_mode: "receive_only",
+        target_format: "user:<staff_id> | group:<open_conversation_id>",
+        docs_path: "docs/subsystems/emo-channel-dingtalk.md",
+        reasons: REASON_METADATA,
+    },
+    ChannelDescriptor {
+        id: "qq",
+        display_name: "QQ",
+        official_api: true,
+        capabilities: Capabilities {
+            receive: true,
+            send_text: true,
+            send_file: true,
+            download: true,
+        },
+        fields: QQ_FIELDS,
+        credential_pairs: &[("EMO_QQ_APP_ID", "EMO_QQ_CLIENT_SECRET")],
+        endpoints: QQ_ENDPOINTS,
+        authorizations: &[
+            "GROUP_AND_C2C_EVENT",
+            "Group/C2C event permissions",
+            "Published sandbox or production robot",
+        ],
+        default_mode: "receive_only",
+        target_format: "user:<user_openid> | group:<group_openid>",
+        docs_path: "docs/subsystems/emo-channel-qq.md",
+        reasons: REASON_METADATA,
+    },
+    ChannelDescriptor {
+        id: "discord",
+        display_name: "Discord",
+        official_api: true,
+        capabilities: Capabilities {
+            receive: true,
+            send_text: true,
+            send_file: false,
+            download: false,
+        },
+        fields: DISCORD_FIELDS,
+        credential_pairs: &[],
+        endpoints: DISCORD_ENDPOINTS,
+        authorizations: &[
+            "Official bot token and approved guild invitations",
+            "View Channels and Send Messages permissions",
+            "Message Content Intent enabled or withheld-content behavior accepted",
+        ],
+        default_mode: "receive_only",
+        target_format: "channel:<channel_id>",
+        docs_path: "docs/subsystems/emo-channel-discord.md",
+        reasons: REASON_METADATA,
+    },
+    ChannelDescriptor {
+        id: "wecom",
+        display_name: "企业微信",
+        official_api: true,
+        capabilities: Capabilities {
+            receive: true,
+            send_text: true,
+            send_file: false,
+            download: false,
+        },
+        fields: WECOM_FIELDS,
+        credential_pairs: &[("EMO_WECOM_BOT_ID", "EMO_WECOM_BOT_SECRET")],
+        endpoints: WECOM_ENDPOINTS,
+        authorizations: &[
+            "Intelligent Bot long-connection robot id and secret",
+            "Bot available to the intended users or groups",
+        ],
+        default_mode: "receive_only",
+        target_format: "user:<userid> | group:<chatid>",
+        docs_path: "docs/subsystems/emo-channel-wecom.md",
+        reasons: REASON_METADATA,
+    },
+    ChannelDescriptor {
+        id: "wechat",
+        display_name: "微信",
+        official_api: false,
+        capabilities: Capabilities {
+            receive: true,
+            send_text: true,
+            send_file: false,
+            download: false,
+        },
+        fields: WECHAT_FIELDS,
+        credential_pairs: &[],
+        endpoints: &[],
+        authorizations: &[
+            "Explicit owner opt-in",
+            "Isolated unlocked macOS host",
+            "Accessibility permission for the exact emo-daemon",
+            "Manual target approval",
+            "ToS and account-ban risk acceptance",
+        ],
+        default_mode: "receive_only",
+        target_format: "<approved desktop target id>",
+        docs_path: "docs/subsystems/emo-channel-wechat-desktop.md",
+        reasons: REASON_METADATA,
+    },
+    ChannelDescriptor {
+        id: "telegram",
+        display_name: "Telegram",
+        official_api: true,
+        capabilities: Capabilities {
+            receive: true,
+            send_text: true,
+            send_file: false,
+            download: false,
+        },
+        fields: TELEGRAM_FIELDS,
+        credential_pairs: &[],
+        endpoints: TELEGRAM_ENDPOINTS,
+        authorizations: &[
+            "BotFather bot token",
+            "Bot added to the target chat",
+            "Privacy mode and command visibility reviewed",
+        ],
+        default_mode: "receive_only",
+        target_format: "chat:<numeric_chat_id>[:topic:<topic_id>]",
+        docs_path: "docs/subsystems/emo-channel-telegram.md",
+        reasons: REASON_METADATA,
+    },
+    ChannelDescriptor {
+        id: "slack",
+        display_name: "Slack",
+        official_api: true,
+        capabilities: Capabilities {
+            receive: true,
+            send_text: true,
+            send_file: false,
+            download: false,
+        },
+        fields: SLACK_FIELDS,
+        credential_pairs: &[("EMO_SLACK_APP_TOKEN", "EMO_SLACK_BOT_TOKEN")],
+        endpoints: SLACK_ENDPOINTS,
+        authorizations: &[
+            "App-level token with connections:write",
+            "Bot token with event and chat:write scopes",
+            "Socket Mode enabled",
+            "Workspace installation and channel invitation",
+        ],
+        default_mode: "receive_only",
+        target_format: "channel:<channel_id> | dm:<app_dm_id>",
+        docs_path: "docs/subsystems/emo-channel-slack.md",
+        reasons: REASON_METADATA,
+    },
+];
+
+pub fn channel(id: &str) -> Option<&'static ChannelDescriptor> {
+    CHANNELS.iter().find(|descriptor| descriptor.id == id)
+}
+
+pub fn channel_ids() -> Vec<&'static str> {
+    CHANNELS.iter().map(|descriptor| descriptor.id).collect()
+}
+
+pub fn official_channel_ids() -> Vec<&'static str> {
+    CHANNELS
+        .iter()
+        .filter(|descriptor| descriptor.official_api)
+        .map(|descriptor| descriptor.id)
+        .collect()
+}
+
+/// Setup guidance is generated from the same descriptors used by doctor.
+pub fn credential_guide() -> String {
+    let mut lines = Vec::new();
+    for descriptor in CHANNELS {
+        let fields = descriptor
+            .fields
+            .iter()
+            .map(|field| field.name)
+            .collect::<Vec<_>>()
+            .join(", ");
+        lines.push(format!(
+            "{} (`{}`, {}): {fields}. Guide: {}.",
+            descriptor.display_name,
+            descriptor.id,
+            if descriptor.official_api {
+                "official API"
+            } else {
+                "opt-in non-official desktop automation"
+            },
+            descriptor.docs_path,
+        ));
+    }
+    lines.join("\n")
+}
+
+/// Existence-only environment access. Implementations must not call `value`
+/// for fields marked `secret`.
+pub trait Environment {
+    fn present(&self, name: &str) -> bool;
+    fn value(&self, name: &str) -> Option<OsString>;
+}
+
+pub struct SystemEnvironment;
+
+impl Environment for SystemEnvironment {
+    fn present(&self, name: &str) -> bool {
+        std::env::var_os(name).is_some()
+    }
+
+    fn value(&self, name: &str) -> Option<OsString> {
+        std::env::var_os(name)
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DiagnosticReason {
+    pub code: &'static str,
+    pub remediation: &'static str,
+    pub fields: Vec<&'static str>,
+}
+
+impl DiagnosticReason {
+    fn new(metadata: ReasonMetadata, fields: Vec<&'static str>) -> Self {
+        Self {
+            code: metadata.code,
+            remediation: metadata.remediation,
+            fields,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CredentialReference {
+    pub name: &'static str,
+    pub present: bool,
+    pub value_inspected: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ChannelDiagnostic {
+    pub id: String,
+    pub display_name: &'static str,
+    pub implemented: bool,
+    pub enabled: bool,
+    pub configured: ConfiguredState,
+    /// Offline diagnostics never claim platform authorization.
+    pub authorized: &'static str,
+    pub capabilities: Option<Capabilities>,
+    pub credential_refs: Vec<CredentialReference>,
+    pub reasons: Vec<DiagnosticReason>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Check {
+    pub id: &'static str,
+    pub status: CheckStatus,
+    pub reason: Option<DiagnosticReason>,
+    pub evidence: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct Summary {
+    /// Number of implemented channels in this report's selection.
+    pub implemented: usize,
+    /// Total implemented channels in the registry, independent of selection.
+    pub registry_total: usize,
+    pub enabled: usize,
+    pub configured: usize,
+    pub invalid: usize,
+    pub not_configured: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DoctorReport {
+    pub schema_version: u32,
+    pub mode: &'static str,
+    pub status: CheckStatus,
+    pub exit_code: u8,
+    pub summary: Summary,
+    pub checks: Vec<Check>,
+    pub channels: Vec<ChannelDiagnostic>,
+}
+
+fn validate_field(
+    environment: &dyn Environment,
+    descriptor: &ChannelDescriptor,
+    field: &ConfigField,
+    issues: &mut Vec<DiagnosticReason>,
+) {
+    let Some(validation) = field.validation else {
+        return;
+    };
+    if !environment.present(field.name) {
+        return;
+    }
+    // Secret fields have no value validator by construction. In particular,
+    // Telegram and Slack token formats are deliberately not inspected offline.
+    if field.secret {
+        return;
+    }
+    let Some(raw) = environment.value(field.name) else {
+        return;
+    };
+    let invalid_reason = if matches!(validation, FieldValidation::Endpoint(_)) {
+        "invalid_endpoint"
+    } else {
+        "invalid_value"
+    };
+    let Some(value) = raw.to_str() else {
+        issues.push(DiagnosticReason::new(
+            reason(invalid_reason),
+            vec![field.name],
+        ));
+        return;
+    };
+    let valid = match validation {
+        FieldValidation::NonEmpty => !value.trim().is_empty(),
+        FieldValidation::Endpoint(index) => descriptor
+            .endpoints
+            .get(index)
+            .and_then(|profile| profile.policy)
+            .is_some_and(|policy| policy.accepts(value)),
+        FieldValidation::WeChatOptIn => emo_core::config::parse_config_bool(value) == Some(true),
+        FieldValidation::VersionPrefix => !value.trim().is_empty() && value.trim() != "*",
+        // The connector clamps any parsed integer into its supported range.
+        FieldValidation::PollMillis => emo_core::config::parse_wechat_poll_ms(value).is_some(),
+        FieldValidation::Boolean => emo_core::config::parse_config_bool(value).is_some(),
+    };
+    if !valid {
+        issues.push(DiagnosticReason::new(
+            reason(invalid_reason),
+            vec![field.name],
+        ));
+    }
+    if matches!(validation, FieldValidation::NonEmpty)
+        && field.name == "EMO_WECHAT_DESKTOP_APP_PATH"
+        && !Path::new(value).exists()
+    {
+        issues.push(DiagnosticReason::new(
+            reason("app_not_found"),
+            vec![field.name],
+        ));
+    }
+}
+
+fn diagnose_channel(
+    descriptor: &ChannelDescriptor,
+    environment: &dyn Environment,
+) -> ChannelDiagnostic {
+    let enabled = if let Some(opt_in) = descriptor
+        .fields
+        .iter()
+        .find(|field| field.validation == Some(FieldValidation::WeChatOptIn))
+    {
+        !opt_in.secret
+            && environment
+                .value(opt_in.name)
+                .as_deref()
+                .and_then(std::ffi::OsStr::to_str)
+                .and_then(emo_core::config::parse_config_bool)
+                == Some(true)
+    } else {
+        descriptor
+            .fields
+            .iter()
+            .any(|field| field.required && environment.present(field.name))
+    };
+    let credential_refs = descriptor
+        .fields
+        .iter()
+        .filter(|field| field.secret)
+        .map(|field| CredentialReference {
+            name: field.name,
+            present: environment.present(field.name),
+            value_inspected: false,
+        })
+        .collect();
+    let mut reasons = Vec::new();
+    if enabled {
+        for field in descriptor.fields.iter().filter(|field| field.required) {
+            if !environment.present(field.name) {
+                let pair = descriptor
+                    .credential_pairs
+                    .iter()
+                    .find_map(|(left, right)| {
+                        let (missing, present) = if *left == field.name {
+                            (*left, *right)
+                        } else if *right == field.name {
+                            (*right, *left)
+                        } else {
+                            return None;
+                        };
+                        (environment.present(present) && !environment.present(missing))
+                            .then_some((missing, present))
+                    });
+                if let Some((missing, present)) = pair {
+                    reasons.push(DiagnosticReason::new(
+                        reason("partial_credential_pair"),
+                        vec![missing, present],
+                    ));
+                } else {
+                    reasons.push(DiagnosticReason::new(
+                        reason("missing_field"),
+                        vec![field.name],
+                    ));
+                }
+            }
+        }
+        for field in descriptor.fields {
+            validate_field(environment, descriptor, field, &mut reasons);
+        }
+    }
+    let configured = if !enabled {
+        ConfiguredState::NotConfigured
+    } else if reasons.is_empty() {
+        ConfiguredState::Configured
+    } else {
+        ConfiguredState::Invalid
+    };
+    ChannelDiagnostic {
+        id: descriptor.id.to_owned(),
+        display_name: descriptor.display_name,
+        implemented: true,
+        enabled,
+        configured,
+        authorized: "not_checked",
+        capabilities: Some(descriptor.capabilities),
+        credential_refs,
+        reasons,
+    }
+}
+
+fn private_mode(path: &Path) -> Option<bool> {
+    let metadata = std::fs::metadata(path).ok()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        Some(metadata.permissions().mode() & 0o077 == 0)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = metadata;
+        Some(true)
+    }
+}
+
+fn check_permissions(root: &Path) -> Check {
+    let mut evidence = Vec::new();
+    let mut too_open = Vec::new();
+    let paths = [
+        (root.to_path_buf(), "home"),
+        (root.join("run"), "run"),
+        (root.join("run/capability"), "capability"),
+        (root.join("run/daemon.lock"), "daemon_lock"),
+        (root.join("run/emo.sock"), "socket"),
+        (root.join("setup.lock"), "setup_lock"),
+        (root.join("facts.db"), "facts_db"),
+        (root.join("facts.db-wal"), "facts_db_wal"),
+        (root.join("facts.db-shm"), "facts_db_shm"),
+    ];
+    for (path, label) in paths {
+        if !path.exists() {
+            continue;
+        }
+        evidence.push(format!("{label}: checked"));
+        if private_mode(&path) != Some(true) {
+            too_open.push(label);
+        }
+    }
+    let status = if too_open.is_empty() {
+        CheckStatus::Pass
+    } else {
+        CheckStatus::Fail
+    };
+    Check {
+        id: "local_permissions",
+        status,
+        reason: (!too_open.is_empty())
+            .then(|| DiagnosticReason::new(reason("permission_too_open"), Vec::new())),
+        evidence,
+    }
+}
+
+fn check_schema(root: &Path) -> Check {
+    let database = root.join("facts.db");
+    if !database.exists() {
+        return Check {
+            id: "no_message_persistence",
+            status: CheckStatus::Skipped,
+            reason: Some(DiagnosticReason::new(reason("store_missing"), Vec::new())),
+            evidence: vec!["store: absent".into()],
+        };
+    }
+    let wal = root.join("facts.db-wal");
+    if std::fs::metadata(&wal).is_ok_and(|metadata| metadata.len() > 0) {
+        return Check {
+            id: "no_message_persistence",
+            status: CheckStatus::Skipped,
+            reason: Some(DiagnosticReason::new(
+                reason("store_wal_pending"),
+                Vec::new(),
+            )),
+            evidence: vec!["store: uncheckpointed WAL".into()],
+        };
+    }
+    let opened = emo_store::FactStore::open_read_only(&database);
+    let Ok(store) = opened else {
+        return Check {
+            id: "no_message_persistence",
+            status: CheckStatus::Fail,
+            reason: Some(DiagnosticReason::new(
+                reason("schema_unreadable"),
+                Vec::new(),
+            )),
+            evidence: vec!["store: unreadable".into()],
+        };
+    };
+    audit_store_schema(&store)
+}
+
+/// Inspect the schema of an already opened store without querying any rows.
+pub fn audit_store_schema(store: &emo_store::FactStore) -> Check {
+    let Ok(tables) = store.schema_tables() else {
+        return Check {
+            id: "no_message_persistence",
+            status: CheckStatus::Fail,
+            reason: Some(DiagnosticReason::new(
+                reason("schema_unreadable"),
+                Vec::new(),
+            )),
+            evidence: vec!["schema: unreadable".into()],
+        };
+    };
+    if tables.is_empty() {
+        return Check {
+            id: "no_message_persistence",
+            status: CheckStatus::Fail,
+            reason: Some(DiagnosticReason::new(
+                reason("schema_unreadable"),
+                Vec::new(),
+            )),
+            evidence: vec!["task_facts: absent".into()],
+        };
+    }
+    let forbidden = [
+        "body",
+        "content",
+        "payload",
+        "text",
+        "raw_message",
+        "message_body",
+    ];
+    let bad_count = tables
+        .iter()
+        .flat_map(|table| &table.columns)
+        .filter(|(name, _)| {
+            let lowered = name.to_ascii_lowercase();
+            forbidden
+                .iter()
+                .any(|term| lowered == *term || lowered.ends_with(&format!("_{term}")))
+        })
+        .count();
+    let task_facts = tables
+        .iter()
+        .find(|table| table.name == "task_facts")
+        .map(|table| &table.columns);
+    let actual = task_facts.map(|columns| {
+        let mut names = columns
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect::<Vec<_>>();
+        names.sort_unstable();
+        names
+    });
+    let mut expected = emo_store::TASK_FACT_COLUMNS.to_vec();
+    expected.sort_unstable();
+    let schema_matches = tables.len() == 1 && actual.as_deref() == Some(expected.as_slice());
+    let schema_valid = bad_count == 0 && schema_matches;
+    let status = if schema_valid {
+        CheckStatus::Pass
+    } else {
+        CheckStatus::Fail
+    };
+    let reason = if bad_count > 0 {
+        Some(reason("message_persistence_forbidden"))
+    } else if !schema_matches {
+        Some(reason("schema_mismatch"))
+    } else {
+        None
+    };
+    Check {
+        id: "no_message_persistence",
+        status,
+        reason: reason.map(|metadata| DiagnosticReason::new(metadata, Vec::new())),
+        // Column names are schema metadata, never row values. Keep evidence
+        // bounded and omit actual names so malformed schemas cannot smuggle data.
+        evidence: vec![
+            format!("tables: {}", tables.len()),
+            format!(
+                "columns: {}",
+                tables
+                    .iter()
+                    .map(|table| table.columns.len())
+                    .sum::<usize>()
+            ),
+            format!("forbidden: {bad_count}"),
+            format!(
+                "schema: {}",
+                if schema_matches { "match" } else { "mismatch" }
+            ),
+        ],
+    }
+}
+
+pub fn unknown_channel_diagnostic(id: &str) -> ChannelDiagnostic {
+    ChannelDiagnostic {
+        id: id.to_owned(),
+        display_name: "Unknown",
+        implemented: false,
+        enabled: false,
+        configured: ConfiguredState::Invalid,
+        authorized: "not_checked",
+        capabilities: None,
+        credential_refs: Vec::new(),
+        reasons: vec![DiagnosticReason::new(reason("unknown_channel"), Vec::new())],
+    }
+}
+
+/// Build a deterministic offline report. `selected` limits channel diagnostics;
+/// an empty selection includes every implemented channel.
+pub fn doctor_offline(
+    root: &Path,
+    environment: &dyn Environment,
+    selected: &[String],
+) -> DoctorReport {
+    let known: BTreeSet<&str> = selected.iter().map(String::as_str).collect();
+    let mut channels = Vec::new();
+    for id in &known {
+        match channel(id) {
+            Some(descriptor) => channels.push(diagnose_channel(descriptor, environment)),
+            None => channels.push(unknown_channel_diagnostic(id)),
+        }
+    }
+    if selected.is_empty() {
+        channels.extend(
+            CHANNELS
+                .iter()
+                .map(|descriptor| diagnose_channel(descriptor, environment)),
+        );
+    }
+    channels.sort_by(|left, right| {
+        let left_index = CHANNELS.iter().position(|item| item.id == left.id);
+        let right_index = CHANNELS.iter().position(|item| item.id == right.id);
+        left_index
+            .unwrap_or(usize::MAX)
+            .cmp(&right_index.unwrap_or(usize::MAX))
+            .then_with(|| left.id.cmp(&right.id))
+    });
+    let checks = vec![check_permissions(root), check_schema(root)];
+    let summary = Summary {
+        implemented: channels.iter().filter(|item| item.implemented).count(),
+        registry_total: CHANNELS.len(),
+        enabled: channels.iter().filter(|item| item.enabled).count(),
+        configured: channels
+            .iter()
+            .filter(|item| item.configured == ConfiguredState::Configured)
+            .count(),
+        invalid: channels
+            .iter()
+            .filter(|item| item.configured == ConfiguredState::Invalid)
+            .count(),
+        not_configured: channels
+            .iter()
+            .filter(|item| item.configured == ConfiguredState::NotConfigured)
+            .count(),
+    };
+    let local_failure = checks.iter().any(|check| check.status == CheckStatus::Fail);
+    let channel_failure = channels
+        .iter()
+        .any(|item| !item.implemented || item.configured == ConfiguredState::Invalid);
+    let warning = checks
+        .iter()
+        .any(|check| check.status == CheckStatus::Skipped || check.status == CheckStatus::Warn);
+    let exit_code = if local_failure {
+        3
+    } else if channel_failure {
+        1
+    } else if warning {
+        2
+    } else {
+        0
+    };
+    let status = match exit_code {
+        0 => CheckStatus::Pass,
+        2 => CheckStatus::Warn,
+        _ => CheckStatus::Fail,
+    };
+    DoctorReport {
+        schema_version: DOCTOR_SCHEMA_VERSION,
+        mode: "offline",
+        status,
+        exit_code,
+        summary,
+        checks,
+        channels,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use super::*;
+
+    struct FakeEnvironment(BTreeMap<&'static str, OsString>);
+
+    impl FakeEnvironment {
+        fn new(values: &[(&'static str, &str)]) -> Self {
+            Self(
+                values
+                    .iter()
+                    .map(|(name, value)| (*name, OsString::from(value)))
+                    .collect(),
+            )
+        }
+    }
+
+    impl Environment for FakeEnvironment {
+        fn present(&self, name: &str) -> bool {
+            self.0.contains_key(name)
+        }
+
+        fn value(&self, name: &str) -> Option<OsString> {
+            self.0.get(name).cloned()
+        }
+    }
+
+    fn private_tempdir() -> tempfile::TempDir {
+        let directory = tempfile::tempdir().unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700))
+                .unwrap();
+        }
+        directory
+    }
+
+    #[test]
+    fn registry_contains_only_implemented_channels_in_stable_order() {
+        assert_eq!(
+            channel_ids(),
+            [
+                "feishu", "dingtalk", "qq", "discord", "wecom", "wechat", "telegram", "slack"
+            ]
+        );
+        assert!(channel("email").is_none());
+        assert!(channel("discord").is_some());
+        for descriptor in CHANNELS {
+            assert!(!descriptor.fields.is_empty());
+            assert_eq!(descriptor.default_mode, "receive_only");
+            assert!(
+                descriptor
+                    .reasons
+                    .iter()
+                    .any(|item| item.code == "authorization_not_checked")
+            );
+        }
+    }
+
+    #[test]
+    fn partial_pair_has_precise_reason_without_requesting_secret_value() {
+        struct PresenceOnly;
+        impl Environment for PresenceOnly {
+            fn present(&self, name: &str) -> bool {
+                name == "EMO_SLACK_APP_TOKEN"
+            }
+            fn value(&self, name: &str) -> Option<OsString> {
+                panic!("secret value requested for {name}")
+            }
+        }
+        let diagnostic = diagnose_channel(channel("slack").unwrap(), &PresenceOnly);
+        assert_eq!(diagnostic.configured, ConfiguredState::Invalid);
+        assert_eq!(diagnostic.reasons[0].code, "partial_credential_pair");
+        assert_eq!(
+            diagnostic.reasons[0].fields,
+            ["EMO_SLACK_BOT_TOKEN", "EMO_SLACK_APP_TOKEN"]
+        );
+        assert!(diagnostic.credential_refs[0].present);
+        assert!(
+            diagnostic
+                .credential_refs
+                .iter()
+                .all(|item| !item.value_inspected)
+        );
+    }
+
+    #[test]
+    fn partial_credential_pairs_cover_all_multi_field_channels() {
+        for descriptor in CHANNELS
+            .iter()
+            .filter(|item| !item.credential_pairs.is_empty())
+        {
+            for (identifier, secret) in descriptor.credential_pairs {
+                let identifier_only = FakeEnvironment::new(&[(identifier, "synthetic-id")]);
+                let diagnostic = diagnose_channel(descriptor, &identifier_only);
+                assert_eq!(diagnostic.configured, ConfiguredState::Invalid);
+                assert_eq!(diagnostic.reasons[0].code, "partial_credential_pair");
+                assert_eq!(diagnostic.reasons[0].fields, [*secret, *identifier]);
+
+                let secret_only = FakeEnvironment::new(&[(secret, "synthetic-secret")]);
+                let diagnostic = diagnose_channel(descriptor, &secret_only);
+                assert_eq!(diagnostic.configured, ConfiguredState::Invalid);
+                assert_eq!(diagnostic.reasons[0].code, "partial_credential_pair");
+                assert_eq!(diagnostic.reasons[0].fields, [*identifier, *secret]);
+            }
+        }
+    }
+
+    #[test]
+    fn credential_endpoint_overrides_fail_closed_to_official_hosts() {
+        for (channel_id, identifier, secret, override_name) in [
+            (
+                "feishu",
+                "EMO_FEISHU_APP_ID",
+                "EMO_FEISHU_APP_SECRET",
+                "EMO_FEISHU_DOMAIN",
+            ),
+            (
+                "dingtalk",
+                "EMO_DINGTALK_CLIENT_ID",
+                "EMO_DINGTALK_CLIENT_SECRET",
+                "EMO_DINGTALK_API_BASE",
+            ),
+            (
+                "qq",
+                "EMO_QQ_APP_ID",
+                "EMO_QQ_CLIENT_SECRET",
+                "EMO_QQ_API_BASE",
+            ),
+        ] {
+            let env = FakeEnvironment::new(&[
+                (identifier, "synthetic-id"),
+                (secret, "synthetic-secret"),
+                (override_name, "https://attacker.example"),
+            ]);
+            let diagnostic = diagnose_channel(channel(channel_id).unwrap(), &env);
+            assert_eq!(diagnostic.configured, ConfiguredState::Invalid);
+            assert!(
+                diagnostic
+                    .reasons
+                    .iter()
+                    .any(|reason| reason.code == "invalid_endpoint")
+            );
+            let json = serde_json::to_string(&diagnostic).unwrap();
+            assert!(!json.contains("attacker.example"));
+            assert!(!json.contains("synthetic-secret"));
+        }
+        let lark = FakeEnvironment::new(&[
+            ("EMO_FEISHU_APP_ID", "synthetic-id"),
+            ("EMO_FEISHU_APP_SECRET", "synthetic-secret"),
+            ("EMO_FEISHU_DOMAIN", "https://open.larksuite.com"),
+        ]);
+        assert_eq!(
+            diagnose_channel(channel("feishu").unwrap(), &lark).configured,
+            ConfiguredState::Configured
+        );
+    }
+
+    #[test]
+    fn invalid_endpoint_is_reported_without_echoing_its_value() {
+        let env = FakeEnvironment::new(&[
+            ("EMO_WECOM_BOT_ID", "bot"),
+            ("EMO_WECOM_BOT_SECRET", "do-not-read"),
+            (
+                "EMO_WECOM_WS_URL",
+                "wss://attacker.example/path?secret=value",
+            ),
+        ]);
+        let diagnostic = diagnose_channel(channel("wecom").unwrap(), &env);
+        assert_eq!(diagnostic.reasons[0].code, "invalid_endpoint");
+        let json = serde_json::to_string(&diagnostic).unwrap();
+        assert!(!json.contains("attacker.example"));
+        assert!(!json.contains("do-not-read"));
+    }
+
+    #[test]
+    fn report_is_deterministic_and_offline_authorization_is_unknown() {
+        let root = private_tempdir();
+        let env = FakeEnvironment::new(&[]);
+        let first = doctor_offline(root.path(), &env, &[]);
+        let second = doctor_offline(root.path(), &env, &[]);
+        assert_eq!(
+            serde_json::to_vec(&first).unwrap(),
+            serde_json::to_vec(&second).unwrap()
+        );
+        assert_eq!(
+            first.exit_code, 2,
+            "missing store is an explicit offline skip"
+        );
+        assert!(
+            first
+                .channels
+                .iter()
+                .all(|item| item.authorized == "not_checked")
+        );
+    }
+
+    #[test]
+    fn report_json_schema_keys_and_values_are_stable() {
+        fn keys(value: &serde_json::Value) -> Vec<&str> {
+            let object = value.as_object().unwrap();
+            let mut keys = object.keys().map(String::as_str).collect::<Vec<_>>();
+            keys.sort_unstable();
+            keys
+        }
+        let root = private_tempdir();
+        let report = doctor_offline(root.path(), &FakeEnvironment::new(&[]), &[]);
+        let value = serde_json::to_value(report).unwrap();
+        assert_eq!(
+            keys(&value),
+            [
+                "channels",
+                "checks",
+                "exit_code",
+                "mode",
+                "schema_version",
+                "status",
+                "summary"
+            ]
+        );
+        assert_eq!(value["schema_version"], 2);
+        assert_eq!(value["summary"]["implemented"], 8);
+        assert_eq!(value["summary"]["registry_total"], 8);
+        assert_eq!(value["mode"], "offline");
+        assert_eq!(value["status"], "warn");
+        assert_eq!(value["exit_code"], 2);
+        assert_eq!(
+            keys(&value["summary"]),
+            [
+                "configured",
+                "enabled",
+                "implemented",
+                "invalid",
+                "not_configured",
+                "registry_total"
+            ]
+        );
+        assert_eq!(
+            keys(&value["checks"][0]),
+            ["evidence", "id", "reason", "status"]
+        );
+        let channel = &value["channels"][0];
+        assert_eq!(
+            keys(channel),
+            [
+                "authorized",
+                "capabilities",
+                "configured",
+                "credential_refs",
+                "display_name",
+                "enabled",
+                "id",
+                "implemented",
+                "reasons"
+            ]
+        );
+        assert_eq!(
+            keys(&channel["capabilities"]),
+            ["download", "receive", "send_file", "send_text"]
+        );
+        assert_eq!(
+            keys(&channel["credential_refs"][0]),
+            ["name", "present", "value_inspected"]
+        );
+        assert_eq!(channel["credential_refs"][0]["value_inspected"], false);
+        let reason = &value["checks"][1]["reason"];
+        assert_eq!(keys(reason), ["code", "fields", "remediation"]);
+    }
+
+    #[test]
+    fn exit_codes_distinguish_channels_warnings_and_local_invariants() {
+        let root = private_tempdir();
+        let empty = FakeEnvironment::new(&[]);
+        assert_eq!(doctor_offline(root.path(), &empty, &[]).exit_code, 2);
+
+        emo_store::FactStore::open(root.path().join("facts.db")).unwrap();
+        assert_eq!(doctor_offline(root.path(), &empty, &[]).exit_code, 0);
+
+        let partial = FakeEnvironment::new(&[("EMO_FEISHU_APP_ID", "cli_example")]);
+        assert_eq!(doctor_offline(root.path(), &partial, &[]).exit_code, 1);
+
+        let unknown = doctor_offline(root.path(), &empty, &["email".into()]);
+        assert_eq!(unknown.exit_code, 1);
+        assert_eq!(unknown.channels.len(), 1);
+        assert!(!unknown.channels[0].implemented);
+        assert_eq!(unknown.channels[0].reasons[0].code, "unknown_channel");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+            assert_eq!(doctor_offline(root.path(), &empty, &[]).exit_code, 3);
+        }
+    }
+
+    #[test]
+    fn schema_and_permission_failures_have_stable_reasons_without_values() {
+        let root = private_tempdir();
+        let env = FakeEnvironment::new(&[]);
+        let database = root.path().join("facts.db");
+        std::fs::write(&database, []).unwrap();
+        let report = doctor_offline(root.path(), &env, &[]);
+        assert_eq!(report.exit_code, 3);
+        assert_eq!(
+            report.checks[1].reason.as_ref().unwrap().code,
+            "schema_unreadable"
+        );
+        std::fs::remove_file(&database).unwrap();
+
+        let connection = rusqlite::Connection::open(&database).unwrap();
+        connection
+            .execute_batch("CREATE TABLE task_facts (id INTEGER, body TEXT);")
+            .unwrap();
+        drop(connection);
+        let report = doctor_offline(root.path(), &env, &[]);
+        assert_eq!(report.exit_code, 3);
+        assert_eq!(
+            report.checks[1].reason.as_ref().unwrap().code,
+            "message_persistence_forbidden"
+        );
+        assert!(!serde_json::to_string(&report).unwrap().contains("body"));
+        std::fs::remove_file(&database).unwrap();
+
+        let connection = rusqlite::Connection::open(&database).unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE task_facts (
+                    id INTEGER, message_id TEXT, source TEXT, conversation_id TEXT,
+                    sender_hash TEXT, direction TEXT, status TEXT, size INTEGER,
+                    kind TEXT, unexpected_metadata TEXT
+                );",
+            )
+            .unwrap();
+        drop(connection);
+        let report = doctor_offline(root.path(), &env, &[]);
+        assert_eq!(report.exit_code, 3);
+        assert_eq!(
+            report.checks[1].reason.as_ref().unwrap().code,
+            "schema_mismatch"
+        );
+        let json = serde_json::to_string(&report).unwrap();
+        assert!(!json.contains("unexpected_metadata"));
+        assert!(!json.contains("occurred_at"));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::create_dir_all(root.path().join("run")).unwrap();
+            std::fs::set_permissions(
+                root.path().join("run"),
+                std::fs::Permissions::from_mode(0o755),
+            )
+            .unwrap();
+            let report = doctor_offline(root.path(), &env, &[]);
+            assert_eq!(
+                report.checks[0].reason.as_ref().unwrap().code,
+                "permission_too_open"
+            );
+        }
+    }
+
+    #[test]
+    fn schema_audit_rejects_extra_tables_and_forbidden_columns() {
+        let root = private_tempdir();
+        let database = root.path().join("facts.db");
+        drop(emo_store::FactStore::open(&database).unwrap());
+        let connection = rusqlite::Connection::open(&database).unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE raw_messages (id INTEGER PRIMARY KEY, body TEXT);
+                 PRAGMA wal_checkpoint(TRUNCATE);",
+            )
+            .unwrap();
+        drop(connection);
+        let report = doctor_offline(root.path(), &FakeEnvironment::new(&[]), &[]);
+        assert_eq!(report.exit_code, 3);
+        assert_eq!(
+            report.checks[1].reason.as_ref().unwrap().code,
+            "message_persistence_forbidden"
+        );
+        assert!(
+            !serde_json::to_string(&report)
+                .unwrap()
+                .contains("raw_messages")
+        );
+
+        let root = private_tempdir();
+        let database = root.path().join("facts.db");
+        drop(emo_store::FactStore::open(&database).unwrap());
+        let connection = rusqlite::Connection::open(&database).unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE unrelated_metadata (id INTEGER PRIMARY KEY);
+                 PRAGMA wal_checkpoint(TRUNCATE);",
+            )
+            .unwrap();
+        drop(connection);
+        let report = doctor_offline(root.path(), &FakeEnvironment::new(&[]), &[]);
+        assert_eq!(report.exit_code, 3);
+        assert_eq!(
+            report.checks[1].reason.as_ref().unwrap().code,
+            "schema_mismatch"
+        );
+    }
+
+    #[test]
+    fn permissions_audit_checks_database_without_reading_or_mutating_it() {
+        let root = private_tempdir();
+        let database = root.path().join("facts.db");
+        drop(emo_store::FactStore::open(&database).unwrap());
+        let before = std::fs::read(&database).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&database, std::fs::Permissions::from_mode(0o666)).unwrap();
+            let check = check_permissions(root.path());
+            assert_eq!(check.status, CheckStatus::Fail);
+            assert!(
+                check
+                    .evidence
+                    .iter()
+                    .any(|item| item == "facts_db: checked")
+            );
+            assert_eq!(std::fs::read(&database).unwrap(), before);
+        }
+    }
+
+    #[test]
+    fn offline_inspection_does_not_mutate_home_or_database() {
+        let root = private_tempdir();
+        let database = root.path().join("facts.db");
+        emo_store::FactStore::open(&database).unwrap();
+        let before = std::fs::read(&database).unwrap();
+        let entries = || {
+            let mut entries = std::fs::read_dir(root.path())
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name())
+                .collect::<Vec<_>>();
+            entries.sort();
+            entries
+        };
+        let before_entries = entries();
+        let report = doctor_offline(root.path(), &FakeEnvironment::new(&[]), &[]);
+        assert_eq!(report.exit_code, 0);
+        assert_eq!(std::fs::read(&database).unwrap(), before);
+        assert_eq!(entries(), before_entries);
+    }
+
+    #[test]
+    fn uncheckpointed_wal_is_skipped_without_creating_sidecars() {
+        let root = private_tempdir();
+        let database = root.path().join("facts.db");
+        let connection = rusqlite::Connection::open(&database).unwrap();
+        connection
+            .pragma_update(None, "journal_mode", "WAL")
+            .unwrap();
+        connection
+            .execute_batch("CREATE TABLE task_facts (id INTEGER);")
+            .unwrap();
+        assert!(root.path().join("facts.db-wal").exists());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for path in [
+                &database,
+                &root.path().join("facts.db-wal"),
+                &root.path().join("facts.db-shm"),
+            ] {
+                if path.exists() {
+                    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+                }
+            }
+        }
+        let entries = || {
+            let mut entries = std::fs::read_dir(root.path())
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name())
+                .collect::<Vec<_>>();
+            entries.sort();
+            entries
+        };
+        let before = entries();
+        let report = doctor_offline(root.path(), &FakeEnvironment::new(&[]), &[]);
+        assert_eq!(report.exit_code, 2);
+        assert_eq!(report.checks[1].status, CheckStatus::Skipped);
+        assert_eq!(
+            report.checks[1].reason.as_ref().unwrap().code,
+            "store_wal_pending"
+        );
+        assert_eq!(entries(), before);
+    }
+
+    #[test]
+    fn selected_channels_keep_registry_order_and_unknowns_sort_last() {
+        let root = private_tempdir();
+        let selected = vec![
+            "slack".into(),
+            "feishu".into(),
+            "email".into(),
+            "feishu".into(),
+        ];
+        let report = doctor_offline(root.path(), &FakeEnvironment::new(&[]), &selected);
+        let ids = report
+            .channels
+            .iter()
+            .map(|item| item.id.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(ids, ["feishu", "slack", "email"]);
+        assert_eq!(report.summary.implemented, 2);
+        assert_eq!(report.summary.registry_total, 8);
+        assert_eq!(
+            report.summary.implemented,
+            report
+                .channels
+                .iter()
+                .filter(|item| item.implemented)
+                .count()
+        );
+        assert_eq!(report.summary.not_configured, 2);
+    }
+
+    #[test]
+    fn wechat_poll_interval_matches_connector_bounds() {
+        for value in [
+            "0",
+            "100",
+            "249",
+            "250",
+            "60000",
+            "60001",
+            "18446744073709551615",
+        ] {
+            let env = FakeEnvironment::new(&[
+                ("EMO_WECHAT_DESKTOP", "1"),
+                ("EMO_WECHAT_DESKTOP_POLL_MS", value),
+            ]);
+            assert_eq!(
+                diagnose_channel(channel("wechat").unwrap(), &env).configured,
+                ConfiguredState::Configured,
+                "connector clamps parseable poll value {value}"
+            );
+        }
+        for value in ["", "-1", "abc", "1.5"] {
+            let env = FakeEnvironment::new(&[
+                ("EMO_WECHAT_DESKTOP", "1"),
+                ("EMO_WECHAT_DESKTOP_POLL_MS", value),
+            ]);
+            assert_eq!(
+                diagnose_channel(channel("wechat").unwrap(), &env).configured,
+                ConfiguredState::Invalid,
+                "connector rejects unparseable poll value {value}"
+            );
+        }
+    }
+
+    #[test]
+    fn wechat_requires_an_explicit_enable_value() {
+        for value in ["0", "false", "FALSE", "yes", ""] {
+            let env = FakeEnvironment::new(&[("EMO_WECHAT_DESKTOP", value)]);
+            let diagnostic = diagnose_channel(channel("wechat").unwrap(), &env);
+            assert!(
+                !diagnostic.enabled,
+                "connector treats {value:?} as disabled"
+            );
+            assert_eq!(diagnostic.configured, ConfiguredState::NotConfigured);
+            assert!(diagnostic.reasons.is_empty());
+        }
+        let optional_only =
+            FakeEnvironment::new(&[("EMO_WECHAT_DESKTOP_APP_PATH", "/tmp/WeChat.app")]);
+        let diagnostic = diagnose_channel(channel("wechat").unwrap(), &optional_only);
+        assert!(!diagnostic.enabled);
+        assert_eq!(diagnostic.configured, ConfiguredState::NotConfigured);
+        assert!(diagnostic.reasons.is_empty());
+
+        for value in ["1", "true", "TRUE"] {
+            let env = FakeEnvironment::new(&[("EMO_WECHAT_DESKTOP", value)]);
+            let diagnostic = diagnose_channel(channel("wechat").unwrap(), &env);
+            assert!(diagnostic.enabled);
+            assert_eq!(diagnostic.configured, ConfiguredState::Configured);
+        }
+    }
+
+    #[test]
+    fn discord_message_content_flag_matches_connector_values() {
+        for (value, expected) in [
+            ("0", ConfiguredState::Configured),
+            ("1", ConfiguredState::Configured),
+            ("true", ConfiguredState::Configured),
+            ("TRUE", ConfiguredState::Configured),
+            ("false", ConfiguredState::Configured),
+            ("FALSE", ConfiguredState::Configured),
+            ("yes", ConfiguredState::Invalid),
+            ("", ConfiguredState::Invalid),
+        ] {
+            let env = FakeEnvironment::new(&[
+                ("EMO_DISCORD_BOT_TOKEN", "do-not-read"),
+                ("EMO_DISCORD_MESSAGE_CONTENT", value),
+            ]);
+            assert_eq!(
+                diagnose_channel(channel("discord").unwrap(), &env).configured,
+                expected,
+                "unexpected validation for {value:?}"
+            );
+        }
+    }
+}

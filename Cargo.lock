@@ -559,10 +559,12 @@ dependencies = [
  "emo-daemon",
  "emo-email-onboarding",
  "emo-harness",
+ "emo-onboarding",
  "emo-store",
  "emo-testkit",
  "fs2",
  "rustix",
+ "rusqlite",
  "serde",
  "serde_json",
  "tempfile",
@@ -655,6 +657,18 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "walkdir",
+]
+
+[[package]]
+name = "emo-onboarding"
+version = "0.1.0"
+dependencies = [
+ "emo-core",
+ "emo-store",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]
