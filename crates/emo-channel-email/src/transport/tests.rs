@@ -712,7 +712,7 @@ fn whitespace_only_transport_usernames_are_rejected() {
 
 #[test]
 fn whitespace_only_oauth_client_configuration_is_rejected() {
-    let endpoint = "https://oauth.example.test/token".parse().unwrap();
+    let endpoint: reqwest::Url = "https://oauth.example.test/token".parse().unwrap();
     assert!(EnvOAuthTokenProvider::new(endpoint.clone(), " \t".into(), None, None).is_err());
     assert!(
         EnvOAuthTokenProvider::new(endpoint, "client-id".into(), Some(" \t".into()), None).is_err()
