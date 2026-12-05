@@ -5,6 +5,8 @@ use std::time::{Duration, Instant};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use clap::{Args, Parser, Subcommand};
+use emo_audit::AuditOptions;
+use emo_audit::model::AuditMode;
 use emo_cli::setup;
 use emo_core::{MessageView, OutboundMessage};
 use emo_daemon::{Command as DaemonCommand, EmoPaths, IpcClient, ResponseBody, ensure_running};
@@ -54,12 +56,53 @@ enum Command {
     },
     /// Audit daemon state and the no-message-persistence invariant.
     Doctor,
+    /// Read-only audit command family.
+    Audit(AuditArgs),
     /// Offline email onboarding helpers. These never start the daemon or use
     /// the network; providers remain internal details of the single email channel.
     Email {
         #[command(subcommand)]
         command: EmailCommand,
     },
+}
+
+#[derive(Debug, Args)]
+struct AuditArgs {
+    #[command(subcommand)]
+    command: AuditCommand,
+}
+
+#[derive(Debug, Subcommand)]
+enum AuditCommand {
+    /// Inspect isolation boundaries without changing system state.
+    Isolation(IsolationArgs),
+}
+
+#[derive(Debug, Args)]
+struct IsolationArgs {
+    /// Static inspects source and directory metadata; host adds read-only probes
+    /// and fails closed when host evidence is unverified.
+    #[arg(long, default_value = "static", value_enum)]
+    mode: AuditMode,
+    /// Repository root to inspect (defaults to the workspace that built emo).
+    #[arg(long, value_name = "PATH")]
+    source_root: Option<PathBuf>,
+    /// Explicit trace directory; must exist and be private when supplied.
+    #[arg(long, value_name = "PATH")]
+    trace_dir: Option<PathBuf>,
+    /// Guard file. An explicit guard gates the command.
+    #[arg(long, value_name = "PATH")]
+    guard: Option<PathBuf>,
+    /// Committed baseline report for a strict lower-is-better ratchet.
+    #[arg(long, value_name = "PATH")]
+    baseline: Option<PathBuf>,
+    /// Write the metadata-only JSON report to a file.
+    #[arg(long, value_name = "PATH")]
+    out: Option<PathBuf>,
+    /// Gate an ungated static run on violations; host mode always gates
+    /// unverified evidence.
+    #[arg(long)]
+    fail_on_violation: bool,
 }
 
 #[derive(Debug, Subcommand)]
@@ -383,6 +426,27 @@ async fn run() -> anyhow::Result<()> {
             doctor(&paths).await?;
             Ok(())
         }
+        Command::Audit(args) => match args.command {
+            AuditCommand::Isolation(options) => {
+                let outcome = emo_audit::execute(AuditOptions {
+                    mode: options.mode,
+                    source_root: options.source_root,
+                    emo_home: cli.home.clone(),
+                    trace_dir: options.trace_dir,
+                    guard: options.guard,
+                    baseline: options.baseline,
+                    out: options.out,
+                    fail_on_violation: options.fail_on_violation,
+                })?;
+                let rendered = serde_json::to_string_pretty(&outcome.report)
+                    .map_err(|_| anyhow::anyhow!("could not serialize audit report"))?;
+                println!("{rendered}");
+                if outcome.blocking {
+                    anyhow::bail!("isolation guard failed");
+                }
+                Ok(())
+            }
+        },
         Command::Email { command } => match command {
             EmailCommand::Discover { address, json } => {
                 let address = read_discovery_address(address)?;
