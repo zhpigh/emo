@@ -27,4 +27,8 @@ Cross-cutting material:
 - [WeChat owner checklist](emo-channel-wechat-desktop.md#owner-setup)
 - [WeCom owner checklist](emo-channel-wecom.md#owner-supplied-requirements)
 - [Isolated runtime host ADR](../adr/0003-isolated-runtime-host.md)
+- [Development RSI loop and metrics](../engineering/development-rsi.md)
+- [Independent review checklist](../engineering/review-checklist.md)
+- [Retrospective template](../engineering/retrospective-template.md)
+- [Round 1 retrospective: PR #4–#12](../engineering/2026-12-05-retrospective.md)
 - [Lessons](../../LESSONS.md)

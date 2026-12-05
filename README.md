@@ -52,7 +52,7 @@ cargo build --workspace
 just check
 ```
 
-`just check` 是唯一完成门槛：格式检查、clippy `-D warnings`、全部测试、存储架构测试、文档索引与链接检查。所有测试都不需要真实飞书、钉钉、QQ 或企业微信凭据或网络。
+`just check` 是唯一完成门槛：格式检查、clippy `-D warnings`、全部测试、存储架构测试、文档索引与链接检查。所有测试都不需要真实飞书、钉钉、QQ 或企业微信凭据或网络。GitHub Actions 复用同一门禁并额外执行 `cargo build --workspace`；开发过程改进循环、指标与复核清单见 [Development RSI](docs/engineering/development-rsi.md)。
 
 ## 安装到本机
 
