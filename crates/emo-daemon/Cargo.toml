@@ -18,6 +18,7 @@ clap.workspace = true
 dirs.workspace = true
 emo-channel-feishu.workspace = true
 emo-channel-dingtalk.workspace = true
+emo-channel-discord.workspace = true
 emo-channel-qq.workspace = true
 emo-channel-wechat-desktop.workspace = true
 emo-channel-wecom.workspace = true
