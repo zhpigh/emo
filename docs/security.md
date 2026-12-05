@@ -72,7 +72,7 @@ be steered by a malicious message body. The owner can narrow sending without
 recompiling:
 
 - `EMO_ALLOW_SEND=0` is the global kill switch (`1`, `true`, `false`, and `0` are accepted).
-- `EMO_ALLOWED_CHANNELS=feishu,dingtalk,qq,discord,wecom,slack,telegram` is a comma-separated channel
+- `EMO_ALLOWED_CHANNELS=feishu,dingtalk,qq,discord,wecom,slack,telegram,googlechat` is a comma-separated channel
   allowlist.
 - `EMO_ALLOWED_CONVERSATIONS` is a comma-separated destination allowlist. Feishu
   examples are `oc_one,oc_two`; DingTalk destinations use
@@ -82,7 +82,9 @@ recompiling:
   `user:userid,group:chatid`; Slack destinations use
   `channel:C012ABC,dm:D012ABC`, where `dm:` is Slack's app-DM conversation id;
   Telegram destinations use `chat:<numeric_chat_id>` or
-  `chat:<numeric_chat_id>:topic:<topic_id>` for forum topics.
+  `chat:<numeric_chat_id>:topic:<topic_id>` for forum topics; Google Chat uses
+  `spaces/{space_id}`. Google Chat uses a local service-account key file and
+  pins requests to official Google OAuth and Chat API endpoints.
   Telegram uses only the official Bot API; its token-bearing request URLs are
   never logged, redirects are disabled, and no personal-account history or
   webhook is used.
@@ -120,6 +122,12 @@ is explicit opt-in.
   attachments are not implemented; POST fails closed without a false `success`.
   Production public ingress remains paused, and challenge success is not evidence
   of production messaging connectivity.
+- Google Chat uses only the official Google Chat REST API and Google OAuth
+  service-account JWT flow. Requests are outbound HTTPS, redirects are disabled,
+  and the token endpoint and Chat API host are not configurable. Access tokens,
+  assertions, service-account key bytes, and message bodies are never logged or
+  persisted by emo; the key file must be private. There is no personal-account
+  access, history import, webhook, or public listener.
 - The WeChat desktop connector reads accessibility text from an
   unlocked isolated session. Labels, drafts, message bodies, and contact names
   are never logged or persisted. Sending requires an explicit target allowlist
