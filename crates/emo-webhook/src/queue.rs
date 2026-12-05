@@ -154,10 +154,10 @@ impl BoundedDedup {
 
     pub fn rollback(&self, token: DedupToken, outcome: EventAcceptance) {
         let mut state = self.entries.lock().unwrap();
-        if !state
+        if state
             .by_key
             .get(&token.key)
-            .is_some_and(|entry| entry.generation == token.generation)
+            .is_none_or(|entry| entry.generation != token.generation)
         {
             return;
         }
