@@ -1,0 +1,21 @@
+{
+  "update_id": 101,
+  "message": {
+    "message_id": 8,
+    "date": 1784599201,
+    "chat": { "id": -1001234567890, "type": "supergroup" },
+    "from": { "id": 424242, "is_bot": false, "first_name": "Fixture" },
+    "text": "😀 @fixture_bot hello",
+    "entities": [
+      { "type": "mention", "offset": 3, "length": 12 },
+      { "type": "text_mention", "offset": 16, "length": 5, "user": { "id": 515151 } }
+    ],
+    "reply_to_message": {
+      "message_id": 6,
+      "date": 1784599199,
+      "chat": { "id": -1001234567890, "type": "supergroup" },
+      "from": { "id": 999, "is_bot": true },
+      "text": "original bot prompt"
+    }
+  }
+}
