@@ -76,7 +76,7 @@ It also writes `$EMO_HOME/GUIDE.md`, the Harness-independent fallback guide.
 | --- | --- | --- | --- |
 | Claude Code | `CLAUDE_CONFIG_DIR`, `~/.claude.json`, `~/.claude/`, or `claude` on `PATH` | `mcpServers.emo` in the user config (`$CLAUDE_CONFIG_DIR/.claude.json` when set); skill at `$CLAUDE_CONFIG_DIR/skills/emo/SKILL.md` (default `~/.claude/skills/emo/SKILL.md`) | Claude Code 2.1.336, MCP protocol `2025-06-18` |
 | Codex CLI | `CODEX_HOME` (created when missing), default `~/.codex/`, or `codex` on `PATH` | `[mcp_servers.emo]` in `$CODEX_HOME/config.toml`; guide at `$CODEX_HOME/skills/emo/SKILL.md` | codex-cli 0.174.0, MCP protocol `2025-06-18` |
-| Gemini CLI / Qwen Code | `~/.gemini/` / `~/.qwen/` or `gemini` / `qwen` on `PATH` | `mcpServers.emo` in user `settings.json` (Gemini: `$GEMINI_CLI_HOME/.gemini/settings.json` if set); six core tools, no trust bypass | Official schema + offline fixtures |
+| Gemini CLI / Qwen Code | `~/.gemini/` / `~/.qwen/` or `gemini` / `qwen` on `PATH` | `mcpServers.emo` in user `settings.json` (Gemini: `$GEMINI_CLI_HOME/settings.json` if set); six core tools, no trust bypass | Official schema + offline fixtures |
 | Kimi Code CLI | `~/.kimi-code/` or explicit `KIMI_CODE_HOME` | `mcpServers.emo` in `mcp.json` there; six core tools | Current CLI schema + offline fixture, not legacy Python Kimi CLI |
 | Cline CLI | `~/.cline/data/settings/`, `cline` on `PATH`, or `CLINE_MCP_SETTINGS_PATH` | User `cline_mcp_settings.json` in that directory, or the exact override file; no auto-approvals | CLI schema + offline fixture, not IDE profiles |
 | OpenHands CLI | Existing `~/.openhands/mcp.json` | `mcpServers.emo` in that file | CLI 1.0+ JSON schema + offline fixture, not legacy TOML |

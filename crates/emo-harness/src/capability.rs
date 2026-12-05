@@ -46,7 +46,9 @@ impl HarnessAdapter {
 
     pub fn config_path(&self, context: &InstallContext) -> PathBuf {
         match self.custom_path(context) {
-            Some(home) if self.location_override == Some("GEMINI_CLI_HOME") => home.join(self.file),
+            Some(path) if self.location_override == Some("GEMINI_CLI_HOME") => {
+                path.join(Path::new(self.file).file_name().expect("registry filename"))
+            }
             Some(path) if self.format == Format::ClineJson => path.clone(),
             Some(dir) => dir.join(Path::new(self.file).file_name().expect("registry filename")),
             None => context.user_home.join(self.file),

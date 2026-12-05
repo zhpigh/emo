@@ -85,6 +85,32 @@ fn variants(scenario: &str, samples: usize) -> anyhow::Result<Vec<(VariantKey, u
     })
 }
 
+fn utc_date_at(timestamp: std::time::SystemTime) -> String {
+    let days = timestamp
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+        / 86_400;
+    // Gregorian civil date from days since 1970-01-01 (Howard Hinnant's
+    // civil-from-days algorithm), without an additional date dependency.
+    let z = days as i64 + 719_468;
+    let era = z.div_euclid(146_097);
+    let day_of_era = z - era * 146_097;
+    let year_of_era =
+        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let year = year_of_era + era * 400;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_prime = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_prime + 2) / 5 + 1;
+    let month = month_prime + if month_prime < 10 { 3 } else { -9 };
+    let year = year + i64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
+fn report_date_utc() -> String {
+    utc_date_at(std::time::SystemTime::now())
+}
+
 fn default_guard_path() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../docs/performance/perf-guard.json")
 }
@@ -217,7 +243,7 @@ async fn run() -> anyhow::Result<()> {
     let mut report = BenchReport {
         schema_version: REPORT_SCHEMA_VERSION,
         commit: git_commit(),
-        date: "2026-12-05".into(),
+        date: report_date_utc(),
         mode: match args.mode {
             BenchMode::Offline => "offline".into(),
             BenchMode::Online => "online".into(),
@@ -330,4 +356,30 @@ async fn run() -> anyhow::Result<()> {
         bail!("performance guard failed");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn report_date_uses_utc_calendar_boundaries() {
+        for (seconds, expected) in [
+            (0, "1970-01-01"),
+            (86_399, "1970-01-01"),
+            (86_400, "1970-01-02"),
+            (951_782_400, "2000-02-29"),
+            (1_709_164_800, "2024-02-29"),
+            (1_709_251_199, "2024-02-29"),
+            (1_709_251_200, "2024-03-01"),
+        ] {
+            let timestamp = std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds);
+            assert_eq!(utc_date_at(timestamp), expected);
+        }
+        assert!(
+            report_date_utc()
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || byte == b'-')
+        );
+    }
 }

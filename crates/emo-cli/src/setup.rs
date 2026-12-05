@@ -310,10 +310,15 @@ pub fn plan(options: &SetupOptions) -> Result<SetupReport> {
     guide_paths.push(shared_guide);
 
     if harnesses.iter().all(|report| !report.detected) && mcp_ok {
-        let recipe = manual_mcp_recipe(
-            Path::new("/absolute/path/to/emo-mcp"),
-            Path::new("/absolute/path/to/emo-home"),
-        );
+        let (mcp_command, emo_home) = if options.dry_run {
+            (
+                Path::new("/absolute/path/to/emo-mcp"),
+                Path::new("/absolute/path/to/emo-home"),
+            )
+        } else {
+            (options.mcp_command.as_path(), options.emo_home.as_path())
+        };
+        let recipe = manual_mcp_recipe(mcp_command, emo_home);
         if options.dry_run {
             manual_steps.push(format!(
                 "No supported Harness installation was detected (unknown adapters: unsupported). This generic MCP stdio \
@@ -1083,6 +1088,10 @@ mod tests {
         assert!(emo.path().join("GUIDE.md").exists());
         let steps = report.manual_steps.join("\n");
         assert!(steps.contains("mcpServers"));
+        assert!(steps.contains(&mcp.to_string_lossy().to_string()));
+        assert!(steps.contains(&emo.path().to_string_lossy().to_string()));
+        assert!(!steps.contains("/absolute/path/to/emo-mcp"));
+        assert!(!steps.contains("/absolute/path/to/emo-home"));
         assert!(steps.contains("does not write unknown Harness configs"));
         assert!(steps.contains("recv --conversation"));
         assert!(

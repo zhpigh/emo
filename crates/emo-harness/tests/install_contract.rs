@@ -108,11 +108,7 @@ fn ambiguous_legacy_binaries_are_not_evidence_for_current_kimi_or_openhands() {
         assert!(adapter.detect(&ctx).is_empty());
     }
     for (id, var, expected) in [
-        (
-            "gemini-cli",
-            "GEMINI_CLI_HOME",
-            "custom/.gemini/settings.json",
-        ),
+        ("gemini-cli", "GEMINI_CLI_HOME", "custom/settings.json"),
         ("cline", "CLINE_MCP_SETTINGS_PATH", "custom"),
         ("kimi-code-cli", "KIMI_CODE_HOME", "custom/mcp.json"),
     ] {

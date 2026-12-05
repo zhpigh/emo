@@ -22,6 +22,8 @@ use tokio::io::duplex;
 
 use crate::{BENCH_CANARY_TEXT, BenchMode};
 
+const MCP_CALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
 pub const FIVE_TOOLS: [&str; 5] = [
     "list_channels",
     "list_conversations",
@@ -204,6 +206,16 @@ impl McpClient {
     }
 
     pub async fn call(&mut self, tool: &str, arguments: Value) -> anyhow::Result<(String, u128)> {
+        self.call_with_timeout(tool, arguments, MCP_CALL_TIMEOUT)
+            .await
+    }
+
+    async fn call_with_timeout(
+        &mut self,
+        tool: &str,
+        arguments: Value,
+        timeout: std::time::Duration,
+    ) -> anyhow::Result<(String, u128)> {
         // Full-path timing starts before request construction and JSON encoding,
         // and stops only after response decoding, parsing, and result extraction.
         let start = Instant::now();
@@ -217,10 +229,25 @@ impl McpClient {
         let mut line = serde_json::to_string(&request)?;
         line.push('\n');
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
-        self.writer.write_all(line.as_bytes()).await?;
-        self.writer.flush().await?;
-        let mut response = String::new();
-        self.reader.read_line(&mut response).await?;
+        let response = {
+            let writer = &mut self.writer;
+            let reader = &mut self.reader;
+            let request_response = async {
+                writer.write_all(line.as_bytes()).await?;
+                writer.flush().await?;
+                let mut response = String::new();
+                reader.read_line(&mut response).await?;
+                Ok::<_, io::Error>(response)
+            };
+            tokio::time::timeout(timeout, request_response)
+                .await
+                .map_err(|_| {
+                    anyhow::anyhow!(
+                        "MCP tools/call timed out after {} seconds",
+                        timeout.as_secs()
+                    )
+                })??
+        };
         if response.is_empty() {
             anyhow::bail!("MCP server closed the connection");
         }
@@ -325,6 +352,41 @@ mod tests {
         assert_eq!(text, "ok");
         let log = client.shutdown().await.unwrap();
         assert_eq!(log.as_deref(), Some("late server failure"));
+    }
+
+    #[tokio::test]
+    async fn call_times_out_when_the_server_never_responds() {
+        let (harness_side, server_side) = duplex(1 << 20);
+        let (server_reader, server_writer) = tokio::io::split(server_side);
+        let (client_reader, client_writer) = tokio::io::split(harness_side);
+        let server: JoinHandle<anyhow::Result<()>> = tokio::spawn(async move {
+            let mut reader = BufReader::new(server_reader);
+            let mut line = String::new();
+            reader.read_line(&mut line).await?;
+            // Hold the write half and the read half open, never answering.
+            // Shutdown aborts this stalled task after the outer watchdog fires.
+            let _keep_write_half = server_writer;
+            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+            Ok(())
+        });
+        let mut client = McpClient {
+            writer: client_writer,
+            reader: BufReader::new(client_reader),
+            id: 0,
+            _server: server,
+        };
+
+        let timeout = std::time::Duration::from_millis(20);
+        let error = tokio::time::timeout(
+            timeout * 4,
+            client.call_with_timeout("ping", json!({}), timeout),
+        )
+        .await
+        .expect("the outer watchdog must not fire")
+        .unwrap_err();
+        assert!(error.to_string().contains("MCP tools/call timed out"));
+        client._server.abort();
+        let _ = client._server.await;
     }
 
     #[tokio::test]
