@@ -93,6 +93,8 @@ impl IpcClient {
         match response.body {
             ResponseBody::Error { code, message } => Err(match code.as_str() {
                 "unauthorized" => EmoError::Unauthorized,
+                "send_confirmation_required" => EmoError::SendConfirmationRequired,
+                "invalid_send_confirmation" => EmoError::InvalidSendConfirmation,
                 "send_failed" => EmoError::Channel(message),
                 "desktop_not_found" => EmoError::DesktopNotFound(message),
                 "desktop_internal" => EmoError::DesktopInternal(message),
@@ -130,6 +132,7 @@ fn response_kind(body: &ResponseBody) -> &'static str {
         ResponseBody::Conversations { .. } => "conversations",
         ResponseBody::Messages { .. } => "messages",
         ResponseBody::Sent { .. } => "sent",
+        ResponseBody::Prepared { .. } => "prepared",
         ResponseBody::Subscribed => "subscribed",
         ResponseBody::Event { .. } => "event",
         ResponseBody::DesktopStatus { .. } => "desktop_status",

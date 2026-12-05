@@ -8,7 +8,7 @@ use clap::{Args, Parser, Subcommand};
 use emo_audit::AuditOptions;
 use emo_audit::model::AuditMode;
 use emo_cli::setup;
-use emo_core::{MessageView, OutboundMessage};
+use emo_core::{EmoError, MessageView, OutboundMessage};
 use emo_daemon::{Command as DaemonCommand, EmoPaths, IpcClient, ResponseBody, ensure_running};
 use emo_store::FactStore;
 
@@ -33,7 +33,7 @@ enum Command {
         #[command(subcommand)]
         action: HarnessAction,
     },
-    /// Send a text message or local file.
+    /// Send a text message or local file. X requires two-step human confirmation.
     Send(SendArgs),
     /// Read messages from the daemon's in-memory ring.
     Recv(RecvArgs),
@@ -144,6 +144,12 @@ struct SendArgs {
     file: Option<PathBuf>,
     #[arg(long)]
     reply_to: Option<String>,
+    /// Approval id printed by the first X send invocation.
+    #[arg(long, requires = "confirmation_code")]
+    approval_id: Option<String>,
+    /// One-time confirmation code printed for this exact X target and body.
+    #[arg(long, requires = "approval_id")]
+    confirmation_code: Option<String>,
 }
 
 #[derive(Debug, Args)]
@@ -283,18 +289,68 @@ async fn run() -> anyhow::Result<ExitCode> {
                 }
                 _ => anyhow::bail!("provide exactly one of --text or --file"),
             };
-            let response = client
+            if let (Some(approval_id), Some(confirmation_code)) =
+                (args.approval_id, args.confirmation_code)
+            {
+                if args.channel != "x" || file_name.is_some() || args.reply_to.is_some() {
+                    anyhow::bail!("confirmed send is supported only for X text messages");
+                }
+                let response = client
+                    .request(DaemonCommand::SendMessageConfirmed {
+                        channel: args.channel,
+                        conversation_id: args.conversation_id,
+                        body_base64,
+                        approval_id,
+                        confirmation_code,
+                    })
+                    .await?;
+                let ResponseBody::Sent { sent } = response else {
+                    anyhow::bail!("unexpected confirmed send response");
+                };
+                println!("{}", serde_json::to_string_pretty(&sent)?);
+                return Ok(());
+            }
+            match client
                 .request(DaemonCommand::SendMessage {
-                    channel: args.channel,
-                    conversation_id: args.conversation_id,
-                    body_base64,
-                    file_name,
-                    reply_to: args.reply_to,
+                    channel: args.channel.clone(),
+                    conversation_id: args.conversation_id.clone(),
+                    body_base64: body_base64.clone(),
+                    file_name: file_name.clone(),
+                    reply_to: args.reply_to.clone(),
                 })
-                .await?;
-            match response {
-                ResponseBody::Sent { sent } => println!("{}", serde_json::to_string_pretty(&sent)?),
-                _ => anyhow::bail!("unexpected send response"),
+                .await
+            {
+                Ok(ResponseBody::Sent { sent }) => {
+                    println!("{}", serde_json::to_string_pretty(&sent)?);
+                    return Ok(());
+                }
+                Ok(_) => anyhow::bail!("unexpected send response"),
+                Err(EmoError::SendConfirmationRequired) => {
+                    if args.channel != "x" || file_name.is_some() || args.reply_to.is_some() {
+                        anyhow::bail!("this channel requires a different confirmation flow");
+                    }
+                    let response = client
+                        .request(DaemonCommand::PrepareSend {
+                            channel: args.channel,
+                            conversation_id: args.conversation_id,
+                            body_base64,
+                        })
+                        .await?;
+                    let ResponseBody::Prepared { preview } = response else {
+                        anyhow::bail!("unexpected prepare-send response");
+                    };
+                    println!(
+                        "NOT SENT: explicit confirmation required for this exact target and body."
+                    );
+                    println!("{}", serde_json::to_string_pretty(&preview)?);
+                    println!(
+                        "After reviewing the target and body, repeat the exact command with \
+                         --approval-id {} --confirmation-code {}. Both expire after two minutes.",
+                        preview.approval_id, preview.confirmation_code
+                    );
+                    Ok(())
+                }
+                Err(error) => Err(error.into()),
             }
             Ok(ExitCode::SUCCESS)
         }
@@ -653,12 +709,16 @@ async fn doctor(paths: &EmoPaths) -> anyhow::Result<()> {
         println!("  channels:");
         for channel in channels {
             println!(
-                "    {}: connected={} send_text={} send_file={} download={}",
+                "    {}: connected={} send_text={} send_file={} download={} readiness={}",
                 channel.id,
                 channel.connected,
                 channel.can_send_text,
                 channel.can_send_file,
-                channel.can_download
+                channel.can_download,
+                channel.readiness.map_or_else(
+                    || "not_reported".to_owned(),
+                    |value| value.code().to_owned()
+                )
             );
         }
     }

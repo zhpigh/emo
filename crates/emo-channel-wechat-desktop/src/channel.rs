@@ -591,6 +591,7 @@ impl Channel for WeChatDesktopChannel {
             can_send_text: status.capabilities.send_text,
             can_send_file: false,
             can_download: false,
+            readiness: None,
         }
     }
 

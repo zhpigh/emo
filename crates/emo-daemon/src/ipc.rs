@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use crate::ring::RingStats;
 use emo_core::{
     ChannelInfo, ConversationInfo, DesktopConversation, DesktopConversationView, DesktopFailure,
-    DesktopStatus, MessageView, PROTOCOL_VERSION, SentRef,
+    DesktopStatus, MessageView, PROTOCOL_VERSION, SendPreview, SentRef,
 };
 use emo_webhook::ConnectionDiagnostic;
 
@@ -30,6 +30,21 @@ pub enum Command {
         body_base64: String,
         file_name: Option<String>,
         reply_to: Option<String>,
+    },
+    /// Prepare an outbound message that requires an explicit human
+    /// confirmation. Nothing is transmitted.
+    PrepareSend {
+        channel: String,
+        conversation_id: String,
+        body_base64: String,
+    },
+    /// Send a message that was prepared and confirmed by a human.
+    SendMessageConfirmed {
+        channel: String,
+        conversation_id: String,
+        body_base64: String,
+        approval_id: String,
+        confirmation_code: String,
     },
     Subscribe {
         conversation_id: Option<String>,
@@ -84,6 +99,9 @@ pub enum ResponseBody {
     },
     Sent {
         sent: SentRef,
+    },
+    Prepared {
+        preview: SendPreview,
     },
     Subscribed,
     Event {

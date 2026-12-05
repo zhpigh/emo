@@ -1,0 +1,169 @@
+# X Direct Messages (`emo-channel-x`)
+
+## Status and scope
+
+This crate implements a local-only adapter for X Direct Messages using documented
+X API v2 routes at `https://api.x.com`. It uses OAuth 2.0 Authorization Code
+with PKCE and user-context access tokens. Implementation does not imply that a
+particular app, account, subscription, or endpoint entitlement is available.
+
+Enabled locally:
+
+- Bounded polling of `GET /2/dm_events` with the documented pagination token.
+- Reading conversation and participant event routes.
+- Sending text to one participant or an existing conversation, only after a
+  one-time, target-and-body-bound CLI confirmation.
+- Bounded in-memory event-id dedupe and metadata-only ambiguous-send
+  reconciliation. Emo never retries a send whose outcome is uncertain.
+
+Disabled:
+
+- Group creation, media upload/download, delete operations, X Activity API
+  (XAA) streaming, and webhooks. Their semantics, entitlement, or compatibility
+  with emo's constraints are not verified. A public webhook callback would
+  violate the no-public-relay/no-cloud-relay design.
+
+## OAuth and credentials
+
+Configure the daemon environment; do not put secrets in the repository or a
+plain-text config file:
+
+- `EMO_X_ACCESS_TOKEN`: user-context OAuth 2.0 bearer token.
+- `EMO_X_CLIENT_ID`: public client id, needed to construct an authorization URL
+  or exchange a code outside the adapter.
+- `EMO_X_REDIRECT_URI`: exact registered callback URI.
+- `EMO_X_USER_ID`: optional authenticated account id, used to filter the
+  account's own sent events from inbound delivery.
+- `EMO_X_READINESS`: owner-attested readiness marker; see below.
+- `EMO_X_POLL_INTERVAL_SECONDS`: polling interval, 180–3,600 seconds (default
+  180). The adapter issues at most one read request per cycle, so the default
+  cadence is five requests per fifteen minutes before any explicit send.
+- `EMO_X_MAX_RESULTS`: page size, 1–100 (default 50).
+
+The OAuth scopes are exactly `dm.read`, `dm.write`, `tweet.read`, and
+`users.read`. App-only bearer tokens are not sufficient for private DM reads or
+writes. This slice does not request `offline.access`; access tokens expire and
+must be renewed through a separately verified owner-operated authorization
+flow. The helper constructs an RFC 7636 S256 PKCE authorization request and
+code-exchange form, but it does not run a local callback server or store tokens.
+The owner-operated flow is: generate a fresh `PkcePair` and unpredictable
+`state`, open the generated authorization URL, verify the callback's `state`
+exactly before accepting its code, exchange that code at the official token
+endpoint using the generated form, then place the resulting user token into the
+approved daemon environment/secret boundary. Do not paste authorization codes,
+verifiers, or tokens into chat or logs. To revoke a grant, use the current
+official X OAuth revocation procedure at `https://api.x.com/2/oauth2/revoke`;
+emo does not retain or revoke tokens automatically.
+
+## Readiness and live acceptance
+
+`emo doctor` reports `ChannelInfo.readiness` separately from the connection bit:
+
+- `missing_credentials`: no access token is configured.
+- `implemented_but_unverified`: adapter code exists, but live access has not
+  been verified (the default).
+- `missing_entitlement`: the owner has verified credentials but not the
+  required product/API entitlement.
+- `live_verified`: owner-attested only; set `EMO_X_READINESS=live_verified`
+  after completing the acceptance steps below.
+
+The marker is not an automated X entitlement check and must not be used to
+claim support before evidence exists. Exact live acceptance steps:
+
+1. In the X Developer Console, verify an authorized app and user-context OAuth
+   configuration with precisely the four scopes above.
+2. Confirm the account/app product entitlement and current DM read/write
+   pricing, quotas, limits, and any applicable cap in the Console. Documentation
+   has conflicting read-quota descriptions: a current route table lists 15
+   requests per 15 minutes per user, while a migration guide describes a shared
+   300 GET / 15 minutes for three lookup routes. Treat response headers and
+   `429` responses as authoritative; this adapter defaults to one poll every
+   three minutes.
+3. Verify a user-context token can read the expected account's DMs, then send
+   only a harmless test message to an explicitly approved recipient using the
+   two-step CLI flow. Confirm the returned event and reconcile an intentionally
+   interrupted test only if its outcome is ambiguous.
+4. Confirm observed Console billing. Published pricing indicates DM Event Read
+   at $0.010/resource, DM interaction create at $0.015/request, and webhook
+   received DM delivery at $0.010/event; whether “sent DMs are not billed” and
+   the interaction with the 3-million post-read monthly cap are unclear and
+   must be resolved before production use.
+5. Only then may the owner set `EMO_X_READINESS=live_verified` and document the
+   account/app evidence outside this repository. Never commit tokens or evidence
+   containing private account information.
+
+No live account, token, send, entitlement check, or billing check was used to
+build or locally validate this adapter.
+
+## CLI send confirmation
+
+Use `user:<participant_id>` to address a participant and
+`conversation:<dm_conversation_id>` for an existing conversation. For example:
+
+```sh
+emo send --channel x --to user:123456789 --text 'approved test message'
+```
+
+The first invocation does not send. It displays the target, body size, content
+hash, approval id, short-lived confirmation code, and expiry. Review the
+recipient and exact command, then repeat it with `--approval-id` and
+`--confirmation-code` from that preview. The daemon binds the approval to the
+exact target and body hash, consumes it once before network I/O, and expires it
+after two minutes. Do not forward confirmation codes or put them in logs.
+
+The MCP send tool does not expose approval creation or confirmation. X sends
+through MCP fail closed; use the human CLI path. Existing direct-send channels
+retain their current behavior.
+
+## Privacy, polling, and retries
+
+Bodies are held only in bounded volatile memory and the request/response path;
+there is no body persistence, disk spool, payload logging, telemetry, or cloud
+relay. Dedupe ids, opaque pagination cursors (when used), and ambiguous-send
+records are bounded and volatile. Ambiguous records contain only target,
+body hash, body size, timestamp, and eventual event id. The X platform itself
+may retain messages under its own policies.
+
+Polling is outbound HTTPS only. The implementation makes one event-list
+request per cycle, defaults to 180 seconds, caps page size at 100, and carries an
+opaque pagination token across cycles in bounded volatile memory so a backlog is
+drained without exceeding the request budget. The cursor resets when a page has
+no next token or a read fails; event-id dedupe suppresses overlap. The adapter
+honors `retry-after` and pauses only for exhausted rate-limit windows, and does
+not persist cursors. A future XAA stream/webhook mode remains disabled until
+current Console availability, entitlement, pricing, and a design compatible
+with no public callback are verified.
+
+There is no documented idempotency key or exactly-once send guarantee. A
+connection failure known to precede transmission is classified as not sent; a
+timeout or in-flight failure is ambiguous. Emo does not retry it. It records
+metadata and looks for a matching event by target and body hash during polling;
+this is best-effort reconciliation, not proof of exactly-once delivery.
+
+## Plugin v1 migration seam
+
+The X crate currently implements the unified host `Channel` interface, but the
+daemon still statically links and registers the adapter when its environment is
+configured. That is a deliberate interim mismatch with plugin v1: a future
+channel plugin must be an independently installed artifact, disabled by
+default, started on demand as a versioned NDJSON subprocess, and governed by
+the daemon's existing policy and explicit send authorization. This lane does not
+add a plugin runtime or couple `emo-core` to one.
+
+The adapter's future plugin capability mapping is `channel.receive_text` plus
+`channel.send_text` with `send_scope: conversation`; sending remains off unless
+the daemon explicitly authorizes it. The v1 `attachments: false` constraint
+matches this adapter's disabled media support. A future manifest may declare
+only credential environment-variable names (never values) and review metadata
+for `api.x.com` and the OAuth authorization host `x.com`; `network_domains` is
+not an OS firewall. The plugin host must continue to keep bodies transient and
+must not persist or log them. Until that migration is implemented, the crate is
+not an independently installable plugin and must not be described as one.
+
+## Official references
+
+The API base, route paths, scopes, OAuth endpoints, quotas, and pricing above
+were verified against the official X developer documentation for this adapter
+slice on 2026-12-06. Recheck the X Developer Console and current official docs
+before enabling a live integration because availability and commercial terms
+can change.

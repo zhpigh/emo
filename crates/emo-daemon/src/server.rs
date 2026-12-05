@@ -737,6 +737,47 @@ async fn dispatch(shared: &Shared, request: Request) -> DispatchOutcome {
                         format!("desktop_{}_{}", state.code(), reason.code())
                     }
                     EmoError::DesktopUnsupported => "desktop_unsupported".to_owned(),
+                    EmoError::SendConfirmationRequired => "send_confirmation_required".to_owned(),
+                    _ => "send_failed".to_owned(),
+                };
+                Response::error(request.id, &code, error.to_string())
+            }
+        },
+        Command::PrepareSend {
+            channel,
+            conversation_id,
+            body_base64,
+        } => match prepare_send(shared, &channel, &conversation_id, &body_base64).await {
+            Ok(preview) => Response::new(request.id, ResponseBody::Prepared { preview }),
+            Err(error) => {
+                let code = match &error {
+                    EmoError::SendConfirmationRequired => "send_confirmation_required".to_owned(),
+                    _ => "prepare_send_failed".to_owned(),
+                };
+                Response::error(request.id, &code, error.to_string())
+            }
+        },
+        Command::SendMessageConfirmed {
+            channel,
+            conversation_id,
+            body_base64,
+            approval_id,
+            confirmation_code,
+        } => match send_message_confirmed(
+            shared,
+            &channel,
+            &conversation_id,
+            &body_base64,
+            &approval_id,
+            &confirmation_code,
+        )
+        .await
+        {
+            Ok(sent) => Response::new(request.id, ResponseBody::Sent { sent }),
+            Err(error) => {
+                let code = match &error {
+                    EmoError::InvalidSendConfirmation => "invalid_send_confirmation".to_owned(),
+                    EmoError::SendConfirmationRequired => "send_confirmation_required".to_owned(),
                     _ => "send_failed".to_owned(),
                 };
                 Response::error(request.id, &code, error.to_string())
@@ -789,6 +830,100 @@ async fn dispatch(shared: &Shared, request: Request) -> DispatchOutcome {
         response,
         subscription: None,
     }
+}
+
+/// Prepare a send on a channel that requires explicit human confirmation.
+/// No network request is made here.
+async fn prepare_send(
+    shared: &Shared,
+    channel_id: &str,
+    conversation_id: &str,
+    body_base64: &str,
+) -> EmoResult<emo_core::SendPreview> {
+    let bytes = BASE64
+        .decode(body_base64)
+        .map_err(|_| EmoError::InvalidInput("body_base64 is invalid".into()))?;
+    if bytes.is_empty() {
+        return Err(EmoError::InvalidInput("outbound body is empty".into()));
+    }
+    shared.policy.check_size(bytes.len())?;
+    if !shared.policy.permits_channel(channel_id)
+        || !shared.policy.permits_conversation(conversation_id)
+    {
+        return Err(EmoError::NotPermitted);
+    }
+    let channel = shared
+        .channels
+        .read()
+        .unwrap()
+        .get(channel_id)
+        .cloned()
+        .ok_or(EmoError::NotFound)?;
+    let approval = channel
+        .send_approval()
+        .ok_or(EmoError::SendConfirmationRequired)?;
+    approval
+        .prepare_send(conversation_id, &SecretBytes::new(bytes))
+        .await
+}
+
+/// Send a message only after a human copied the one-time confirmation from
+/// the prepare response back to the CLI. The approval implementation checks
+/// the target, body hash, code, and expiry before touching the network.
+async fn send_message_confirmed(
+    shared: &Shared,
+    channel_id: &str,
+    conversation_id: &str,
+    body_base64: &str,
+    approval_id: &str,
+    confirmation_code: &str,
+) -> EmoResult<SentRef> {
+    let bytes = BASE64
+        .decode(body_base64)
+        .map_err(|_| EmoError::InvalidInput("body_base64 is invalid".into()))?;
+    if bytes.is_empty() {
+        return Err(EmoError::InvalidInput("outbound body is empty".into()));
+    }
+    shared.policy.check_size(bytes.len())?;
+    if !shared.policy.permits_channel(channel_id)
+        || !shared.policy.permits_conversation(conversation_id)
+    {
+        return Err(EmoError::NotPermitted);
+    }
+    let channel = shared
+        .channels
+        .read()
+        .unwrap()
+        .get(channel_id)
+        .cloned()
+        .ok_or(EmoError::NotFound)?;
+    let approval = channel
+        .send_approval()
+        .ok_or(EmoError::SendConfirmationRequired)?;
+    let now = now_unix_ms();
+    shared
+        .budget
+        .lock()
+        .unwrap()
+        .check_and_record(shared.policy.rate, now)?;
+    let body = SecretBytes::new(bytes);
+    let sent = approval
+        .send_text_confirmed(conversation_id, &body, approval_id, confirmation_code)
+        .await?;
+    shared
+        .store
+        .lock()
+        .unwrap()
+        .record_outbound(&sent, TaskStatus::Sent)
+        .map_err(|_| EmoError::Channel("task fact storage failed".into()))?;
+    tracing::info!(
+        channel = %sent.channel,
+        conversation_id = %sent.conversation_id,
+        message_id = %sent.message_id,
+        size = sent.size,
+        "sent outbound message after explicit confirmation"
+    );
+    Ok(sent)
 }
 
 fn desktop_channel(shared: &Shared, connector: &str) -> Option<Arc<dyn Channel>> {
@@ -956,13 +1091,6 @@ async fn send_message(
     {
         return Err(EmoError::NotPermitted);
     }
-    let now = now_unix_ms();
-    shared
-        .budget
-        .lock()
-        .unwrap()
-        .check_and_record(shared.policy.rate, now)?;
-
     let channel = shared
         .channels
         .read()
@@ -970,6 +1098,15 @@ async fn send_message(
         .get(channel_id)
         .cloned()
         .ok_or(EmoError::NotFound)?;
+    if channel.send_approval().is_some() {
+        return Err(EmoError::SendConfirmationRequired);
+    }
+    let now = now_unix_ms();
+    shared
+        .budget
+        .lock()
+        .unwrap()
+        .check_and_record(shared.policy.rate, now)?;
     let body = SecretBytes::new(bytes);
     let result = if let Some(file_name) = file_name {
         channel

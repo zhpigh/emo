@@ -188,6 +188,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             let mut webhook = WebhookConfig::from_env()?;
             emo_channel_xiaohongshu::register(&mut webhook.registry)?;
+            match emo_channel_x::from_env() {
+                Ok(Some(channel)) => channels.push(channel),
+                Ok(None) => {}
+                Err(error) => {
+                    return Err(
+                        io::Error::other(format!("X configuration is invalid: {error}")).into(),
+                    );
+                }
+            }
             let config = ServerConfig {
                 policy: policy_from_env()?,
                 webhook,

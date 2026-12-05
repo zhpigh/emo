@@ -72,7 +72,7 @@ be steered by a malicious message body. The owner can narrow sending without
 recompiling:
 
 - `EMO_ALLOW_SEND=0` is the global kill switch (`1`, `true`, `false`, and `0` are accepted).
-- `EMO_ALLOWED_CHANNELS=feishu,dingtalk,qq,discord,wecom,slack,telegram,googlechat` is a comma-separated channel
+- `EMO_ALLOWED_CHANNELS=feishu,dingtalk,qq,discord,wecom,x,slack,telegram,googlechat` is a comma-separated channel
   allowlist.
 - `EMO_ALLOWED_CONVERSATIONS` is a comma-separated destination allowlist. Feishu
   examples are `oc_one,oc_two`; DingTalk destinations use
@@ -83,11 +83,12 @@ recompiling:
   `channel:C012ABC,dm:D012ABC`, where `dm:` is Slack's app-DM conversation id;
   Telegram destinations use `chat:<numeric_chat_id>` or
   `chat:<numeric_chat_id>:topic:<topic_id>` for forum topics; Google Chat uses
-  `spaces/{space_id}`. Google Chat uses a local service-account key file and
-  pins requests to official Google OAuth and Chat API endpoints.
-  Telegram uses only the official Bot API; its token-bearing request URLs are
-  never logged, redirects are disabled, and no personal-account history or
-  webhook is used.
+  `spaces/{space_id}`; X destinations use
+  `user:<participant_id>,conversation:<dm_conversation_id>`. Google Chat uses a
+  local service-account key file and pins requests to official Google OAuth and
+  Chat API endpoints. Telegram uses only the official Bot API; its
+  token-bearing request URLs are never logged, redirects are disabled, and no
+  personal-account history or webhook is used.
 
 These are read by `emo-daemon run` at startup; empty allowlists mean no
 restriction. Deny-by-default deployment should set explicit allowlists before
@@ -99,6 +100,13 @@ directory. The path is canonicalized and must remain inside that root; symlink
 escapes are rejected. This blocks the common injection-to-exfiltration path
 where a Harness is tricked into uploading `~/.ssh/id_rsa` or an `.env` file.
 There is no implicit fallback to arbitrary paths.
+
+X sends have a stronger boundary: direct daemon and MCP sends are refused.
+Only the two-step human CLI flow can prepare a target-and-body-bound approval
+and confirm it once. X tokens enter through daemon environment variables,
+message bodies are never persisted or logged, group creation and attachments
+stay disabled, and ambiguous sends are reconciled rather than retried. See
+[the X subsystem](subsystems/emo-channel-x.md).
 
 ## Terminal output
 

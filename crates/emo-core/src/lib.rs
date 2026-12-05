@@ -25,6 +25,10 @@ pub enum EmoError {
     BudgetExceeded { scope: &'static str },
     #[error("channel or conversation is not permitted by policy")]
     NotPermitted,
+    #[error("explicit per-send confirmation is required")]
+    SendConfirmationRequired,
+    #[error("send confirmation is invalid, expired, or already used")]
+    InvalidSendConfirmation,
     #[error("desktop connector {state:?}: {reason:?}")]
     Desktop {
         state: DesktopConnectorState,
@@ -353,6 +357,86 @@ pub trait Channel: EventSource + ChannelSender {
     fn desktop_connector(&self) -> Option<&dyn DesktopConnector> {
         None
     }
+
+    /// Channels with a human confirmation boundary expose it here. Ordinary
+    /// network channels keep the existing direct [`ChannelSender::send_text`]
+    /// behavior and return `None`.
+    fn send_approval(&self) -> Option<&dyn SendApprovalChannel> {
+        None
+    }
+}
+
+/// Honest operational readiness for adapters whose public API surface and live
+/// account entitlement are separate facts. `None` on [`ChannelInfo`] means a
+/// legacy channel that only exposes its connected bit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChannelReadiness {
+    MissingCredentials,
+    ImplementedButUnverified,
+    MissingEntitlement,
+    LiveVerified,
+}
+
+impl ChannelReadiness {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::MissingCredentials => "missing_credentials",
+            Self::ImplementedButUnverified => "implemented_but_unverified",
+            Self::MissingEntitlement => "missing_entitlement",
+            Self::LiveVerified => "live_verified",
+        }
+    }
+}
+
+/// Content-free preview returned before a confirmed send. The one-time
+/// confirmation code is deliberately redacted from `Debug`; it is displayed
+/// only by the explicit human CLI flow.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SendPreview {
+    pub channel: String,
+    pub conversation_id: String,
+    pub target_display: String,
+    pub body_size: usize,
+    pub body_hash: String,
+    pub approval_id: String,
+    pub confirmation_code: String,
+    pub expires_unix_ms: i64,
+}
+
+impl fmt::Debug for SendPreview {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SendPreview")
+            .field("channel", &self.channel)
+            .field("conversation_id", &self.conversation_id)
+            .field("target_display", &self.target_display)
+            .field("body_size", &self.body_size)
+            .field("body_hash", &"<redacted>")
+            .field("approval_id", &self.approval_id)
+            .field("confirmation_code", &"<redacted>")
+            .field("expires_unix_ms", &self.expires_unix_ms)
+            .finish()
+    }
+}
+
+/// A per-send human confirmation boundary. Implementations keep pending
+/// approvals in bounded volatile memory, bind them to the exact target and
+/// body hash, expire them quickly, and consume them before any network send.
+#[async_trait::async_trait]
+pub trait SendApprovalChannel: Send + Sync {
+    async fn prepare_send(
+        &self,
+        conversation_id: &str,
+        text: &SecretBytes,
+    ) -> EmoResult<SendPreview>;
+
+    async fn send_text_confirmed(
+        &self,
+        conversation_id: &str,
+        text: &SecretBytes,
+        approval_id: &str,
+        confirmation_code: &str,
+    ) -> EmoResult<SentRef>;
 }
 
 /// Explicit operational state for a local desktop connector. A desktop UI is
@@ -622,6 +706,9 @@ pub struct ChannelInfo {
     pub can_send_text: bool,
     pub can_send_file: bool,
     pub can_download: bool,
+    /// Optional honest readiness marker. `None` means the channel does not
+    /// distinguish "implemented" from "verified" and only exposes `connected`.
+    pub readiness: Option<ChannelReadiness>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -130,6 +130,7 @@ impl Channel for FakeDesktopUi {
             can_send_text: false,
             can_send_file: false,
             can_download: false,
+            readiness: None,
         }
     }
 }

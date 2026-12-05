@@ -204,6 +204,10 @@ Set these in the environment that starts `emo-daemon`, never in the repository:
   `EMO_GOOGLE_CHAT_SPACES` to a comma-separated list of `spaces/{space_id}`
   resources and `EMO_GOOGLE_CHAT_POLL_INTERVAL_MS` (1000–60000, default 5000).
   Text targets use `spaces/{space_id}`; file send/download are unsupported.
+- X: `EMO_X_ACCESS_TOKEN`, optional `EMO_X_CLIENT_ID`, `EMO_X_REDIRECT_URI`,
+  `EMO_X_USER_ID`, and the owner-attested `EMO_X_READINESS` marker. X sends
+  require the two-step CLI confirmation flow; see
+  [X Direct Messages](subsystems/emo-channel-x.md).
 
 Platform-side app creation, event subscription, permissions, and bot
 invitations are manual administrator work and cannot be automated by emo:
