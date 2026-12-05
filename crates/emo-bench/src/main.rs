@@ -150,6 +150,16 @@ async fn run() -> anyhow::Result<()> {
     if args.candidate.is_some() && args.baseline.is_none() {
         bail!("--candidate requires --baseline");
     }
+    let benchmark_variants = variants(&args.scenario, args.samples)?;
+    if args.mode != BenchMode::Offline
+        && benchmark_variants
+            .iter()
+            .any(|(key, _)| key.tool == "send_message")
+    {
+        bail!(
+            "send_message is unsupported in online/e2e fixture-only skeleton modes; use --scenario status or --mode offline"
+        );
+    }
     if args.mode != BenchMode::Offline {
         println!(
             "note: {} mode is a fixture-only skeleton; it uses the credential-free fixture, does not touch real accounts or networks, and does not support live send/e2e observation",
@@ -202,7 +212,7 @@ async fn run() -> anyhow::Result<()> {
     let daemon = BenchDaemon::start_offline().await?;
     let mut client = McpClient::connect(&daemon).await?;
     let mut metrics = BTreeMap::new();
-    for (key, samples) in variants(&args.scenario, args.samples)? {
+    for (key, samples) in benchmark_variants {
         let timed = driver::measure(&mut client, &key, samples, 5, args.mode).await?;
         let summary = quantiles(timed.iter().map(|sample| sample.full_path_micros).collect());
         let metric = Metric {

@@ -57,7 +57,15 @@ pub struct TimedSample {
 pub struct BenchDaemon {
     _injector: FakeInjector,
     handle: emo_daemon::DaemonHandle,
-    home: std::path::PathBuf,
+    home: TemporaryHome,
+}
+
+struct TemporaryHome(std::path::PathBuf);
+
+impl Drop for TemporaryHome {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }
 
 impl BenchDaemon {
@@ -74,7 +82,8 @@ impl BenchDaemon {
             now_unix_ms(),
             unique
         ));
-        let paths = emo_daemon::EmoPaths::from_home(&root);
+        let home = TemporaryHome(root);
+        let paths = emo_daemon::EmoPaths::from_home(&home.0);
         // The desktop benchmark charges the daemon's shared send rate budget,
         // so the offline run uses a policy wide enough for thousands of calls
         // while production policy semantics stay unchanged.
@@ -130,7 +139,7 @@ impl BenchDaemon {
         Ok(Self {
             _injector: injector,
             handle,
-            home: root,
+            home,
         })
     }
 
@@ -141,7 +150,7 @@ impl BenchDaemon {
 
     /// Root of the isolated per-run artifact directory.
     pub fn artifact_root(&self) -> &std::path::Path {
-        &self.home
+        &self.home.0
     }
 
     pub async fn shutdown(self) -> io::Result<Vec<crate::canary::CanaryFinding>> {
@@ -150,9 +159,7 @@ impl BenchDaemon {
         // Stop it before scanning so a leftover socket is a real failure rather
         // than a routine artifact, then remove the per-run home even when the
         // scan reports an error.
-        let findings = crate::canary::scan_directory_recursive(&self.home, BENCH_CANARY_TEXT);
-        let _ = std::fs::remove_dir_all(&self.home);
-        findings
+        crate::canary::scan_directory_recursive(&self.home.0, BENCH_CANARY_TEXT)
     }
 }
 
@@ -250,6 +257,11 @@ pub async fn measure(
     warmup: usize,
     mode: BenchMode,
 ) -> anyhow::Result<Vec<TimedSample>> {
+    if mode != BenchMode::Offline && key.tool == "send_message" {
+        anyhow::bail!(
+            "send_message is unsupported in online/e2e fixture-only skeleton modes; use --scenario status or --mode offline"
+        );
+    }
     let mut results = Vec::with_capacity(samples.min(10_000));
     for index in 0..warmup + samples {
         let arguments = match key.tool.as_str() {
@@ -260,11 +272,6 @@ pub async fn measure(
                 "limit": key.limit.unwrap_or(1)
             }),
             "send_message" => {
-                if mode != BenchMode::Offline {
-                    anyhow::bail!(
-                        "send_message is unsupported in online/e2e fixture-only skeleton modes; use --scenario status or --mode offline"
-                    );
-                }
                 json!({
                     "channel": "fake",
                     "conversation_id": "bench-conversation",

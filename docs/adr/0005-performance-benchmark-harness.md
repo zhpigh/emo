@@ -32,8 +32,9 @@ needs the measurement loop itself, not deep optimizations.
 3. Modes: `offline` (fixture daemon, local/operator-run), `online` (fixture-only
    skeleton), and `e2e` (fixture-only skeleton). The `just bench-online` and
    `just bench-e2e` recipes select `--scenario status`; direct default
-   `five-tools` runs in those modes fail closed at `send_message`. Online and
-   e2e reuse the same credential-free fixture, do not contact real accounts or
+   `five-tools` runs in those modes reject `send_message` before any benchmark
+   calls run. Online and e2e reuse the same credential-free fixture, do not
+   contact real accounts or
    networks or run a real Harness, and do not support real sends. Live send/e2e
    observation remains unverified and unsupported.
 4. Reports use schema 2 and record p50/p95/p99/max per tool/path/limit variant

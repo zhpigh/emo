@@ -89,16 +89,23 @@ fn bench_e2e_recipe_skips_full_guard_for_status_scenario() {
 }
 
 #[test]
-fn skeleton_modes_reject_real_send_variants() {
+fn skeleton_modes_reject_real_send_variants_before_creating_a_temporary_home() {
     for mode in ["online", "e2e"] {
-        let output = run(&[
-            "--mode".into(),
-            mode.into(),
-            "--samples".into(),
-            "1".into(),
-            "--scenario".into(),
-            "five-tools".into(),
-        ]);
+        let temp = tempfile::tempdir().unwrap();
+        let output = Command::new(binary())
+            .args([
+                "--mode",
+                mode,
+                "--samples",
+                "1000",
+                "--scenario",
+                "five-tools",
+            ])
+            .env("TMPDIR", temp.path())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .output()
+            .unwrap();
         assert!(
             !output.status.success(),
             "{mode} fixture-only mode unexpectedly accepted send_message"
@@ -110,5 +117,13 @@ fn skeleton_modes_reject_real_send_variants() {
             "{mode} did not explicitly reject send_message: {stderr}"
         );
         assert!(!stderr.contains("observation-only"), "{stderr}");
+        assert!(
+            !stderr.contains("emo-bench-canary-in-memory-only"),
+            "{stderr}"
+        );
+        assert!(
+            std::fs::read_dir(temp.path()).unwrap().next().is_none(),
+            "{mode} skeleton rejection created a temporary benchmark home"
+        );
     }
 }

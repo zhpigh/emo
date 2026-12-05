@@ -38,9 +38,9 @@ Rules:
 3. Offline mode is the only guarded mode. Benchmark guards are local/operator-run
    and not currently enforced by CI. Online and e2e modes are skeleton-only paths
    over the same credential-free fixture; their `just` recipes use the `status`
-   scenario, while direct default `five-tools` runs fail closed at `send_message`.
-   Partial scenarios skip the default full guard because it requires the complete
-   `five-tools` metric set; an explicit `--guard` still applies and fails closed on
+   scenario, while direct default `five-tools` runs reject `send_message` before
+   any benchmark calls run. Partial scenarios skip the default full guard because
+   it requires the complete `five-tools` metric set; an explicit `--guard` still applies and fails closed on
    missing metrics. They do not contact real accounts or networks, do not run a
    real Harness, and do not support real sends. Live send/e2e observation remains
    unverified and unsupported; any future live study needs separate owner approval

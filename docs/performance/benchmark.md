@@ -60,11 +60,12 @@ explicit.
 - Reports never contain message bodies; fixtures carry ids, timestamps, and
   sizes only. The canary scanner fails the run otherwise.
 - Each run owns a unique temporary `EMO_HOME`; the user's daemon and accounts
-  are untouched, and the home is deleted after the run.
+  are untouched. Once created, the home is removed on normal shutdown and on
+  early returns, without scanning or retaining message bodies.
 - `just bench-online` and `just bench-e2e` select `--scenario status`; direct
-  `five-tools` runs in those modes fail closed at `send_message`. Partial
-  scenarios skip the default full `perf-guard.json` because it requires the
-  complete `five-tools` metric set; an explicit `--guard` still applies and fails
+  `five-tools` runs in those modes reject `send_message` before any benchmark
+  calls run. Partial scenarios skip the default full `perf-guard.json` because it
+  requires the complete `five-tools` metric set; an explicit `--guard` still applies and fails
   closed on missing metrics. Offline send benchmarks are dry-run only, against a
   fake channel. Live send/e2e observation is unverified and unsupported, not
   recorded without thresholds.
