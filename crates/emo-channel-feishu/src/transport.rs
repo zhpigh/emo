@@ -106,6 +106,8 @@ impl HttpTransport {
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(20))
             .user_agent(concat!("emo/", env!("CARGO_PKG_VERSION")))
+            // Do not forward app credentials to a redirect target.
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|_| EmoError::Channel("could not build Feishu HTTP client".into()))?;
         Ok(Self {

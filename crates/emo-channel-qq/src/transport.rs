@@ -324,7 +324,7 @@ impl QqTransport for HttpTransport {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::validate_https_url;
+    use emo_core::config::QQ_API_ENDPOINT;
 
     fn transport() -> HttpTransport {
         HttpTransport::new(QqConfig::new(
@@ -363,14 +363,8 @@ mod tests {
 
     #[test]
     fn api_bases_reject_credentials_and_query() {
-        assert!(
-            validate_https_url(
-                "https://api.sgroup.qq.com?clientSecret=secret",
-                "QQ API base"
-            )
-            .is_err()
-        );
-        assert!(validate_https_url("http://api.sgroup.qq.com", "QQ API base").is_err());
+        assert!(!QQ_API_ENDPOINT.accepts("https://api.sgroup.qq.com?clientSecret=secret"));
+        assert!(!QQ_API_ENDPOINT.accepts("http://api.sgroup.qq.com"));
         assert!(
             validate_download_url("https://user:password@example.com/file?signature=secret")
                 .is_err()

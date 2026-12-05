@@ -48,15 +48,9 @@ impl DiscordConfig {
             }
         };
         let message_content = match std::env::var("EMO_DISCORD_MESSAGE_CONTENT") {
-            Ok(value) => match value.as_str() {
-                "1" | "true" | "TRUE" => true,
-                "0" | "false" | "FALSE" => false,
-                _ => {
-                    return Err(EmoError::InvalidInput(
-                        "EMO_DISCORD_MESSAGE_CONTENT must be 0/1/true/false".into(),
-                    ));
-                }
-            },
+            Ok(value) => emo_core::config::parse_config_bool(&value).ok_or_else(|| {
+                EmoError::InvalidInput("EMO_DISCORD_MESSAGE_CONTENT must be 0/1/true/false".into())
+            })?,
             Err(std::env::VarError::NotPresent) => true,
             Err(_) => {
                 return Err(EmoError::InvalidInput(
