@@ -5,6 +5,7 @@
 //! a fixed category so an untrusted path or payload cannot reach the report.
 
 use std::collections::BTreeMap;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
@@ -159,7 +160,7 @@ impl IsolationReport {
         Self {
             schema_version: REPORT_SCHEMA_VERSION,
             commit: git_commit(),
-            date: "2026-12-05".into(),
+            date: current_date(),
             mode,
             host: HostMetadata {
                 os: std::env::consts::OS.into(),
@@ -226,6 +227,31 @@ pub fn load_report(path: &std::path::Path) -> anyhow::Result<IsolationReport> {
     Ok(report)
 }
 
+fn current_date() -> String {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|duration| i64::try_from(duration.as_secs()).ok())
+        .map(date_from_unix_seconds)
+        .unwrap_or_else(|| "unknown".into())
+}
+
+fn date_from_unix_seconds(seconds: i64) -> String {
+    let days = seconds.div_euclid(86_400);
+    let shifted = days + 719_468;
+    let era = shifted.div_euclid(146_097);
+    let day_of_era = shifted.rem_euclid(146_097);
+    let year_of_era =
+        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let year = year_of_era + era * 400;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_prime = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_prime + 2) / 5 + 1;
+    let month = month_prime + if month_prime < 10 { 3 } else { -9 };
+    let year = year + i64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
 fn git_commit() -> String {
     std::process::Command::new("git")
         .args(["rev-parse", "HEAD"])
@@ -240,6 +266,12 @@ fn git_commit() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn date_conversion_uses_the_utc_calendar() {
+        assert_eq!(date_from_unix_seconds(0), "1970-01-01");
+        assert_eq!(date_from_unix_seconds(1_704_067_200), "2024-01-01");
+    }
 
     fn report_value() -> serde_json::Value {
         let mut report = IsolationReport::new(AuditMode::Static);

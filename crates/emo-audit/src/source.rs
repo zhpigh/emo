@@ -229,21 +229,76 @@ fn rust_files(directory: &Path, files: &mut Vec<PathBuf>) -> Result<()> {
     Ok(())
 }
 
-fn runtime_depends_on_gui_adapter(manifest: &Path) -> Result<bool> {
-    let bytes = fs::read(manifest).map_err(|_| anyhow::anyhow!("could not read crate manifest"))?;
-    let text = String::from_utf8(bytes).map_err(|_| anyhow::anyhow!("invalid crate manifest"))?;
-    let document: toml_edit::DocumentMut = text
-        .parse()
-        .map_err(|_| anyhow::anyhow!("invalid crate manifest"))?;
-    let Some(dependencies) = document
+fn parse_manifest(path: &Path) -> Result<toml_edit::DocumentMut> {
+    let bytes = fs::read(path).map_err(|_| anyhow::anyhow!("could not read manifest"))?;
+    let text = String::from_utf8(bytes).map_err(|_| anyhow::anyhow!("invalid manifest"))?;
+    text.parse()
+        .map_err(|_| anyhow::anyhow!("invalid manifest"))
+}
+
+fn declared_package<'a>(name: &'a str, item: &'a toml_edit::Item) -> Option<&'a str> {
+    item.as_table_like()
+        .and_then(|table| table.get("package"))
+        .and_then(|value| value.as_str())
+        .or(Some(name))
+}
+
+fn dependency_table_mentions_adapter(
+    table: &dyn toml_edit::TableLike,
+    workspace_dependencies: Option<&dyn toml_edit::TableLike>,
+    adapter: &str,
+) -> bool {
+    table.iter().any(|(name, item)| {
+        if declared_package(name, item) == Some(adapter) {
+            return true;
+        }
+        let Some(dependency) = item.as_table_like() else {
+            return false;
+        };
+        dependency
+            .get("workspace")
+            .and_then(|value| value.as_bool())
+            == Some(true)
+            && workspace_dependencies
+                .and_then(|workspace| workspace.get(name))
+                .is_some_and(|item| declared_package(name, item) == Some(adapter))
+    })
+}
+
+fn runtime_depends_on_gui_adapter(
+    manifest: &Path,
+    workspace: Option<&toml_edit::DocumentMut>,
+) -> Result<bool> {
+    let document = parse_manifest(manifest)?;
+    let workspace_dependencies = workspace
+        .and_then(|document| document.get("workspace"))
+        .and_then(|item| item.as_table_like())
+        .and_then(|table| table.get("dependencies"))
+        .and_then(|item| item.as_table_like());
+    let mut depends = document
         .get("dependencies")
         .and_then(|item| item.as_table_like())
-    else {
-        return Ok(false);
-    };
-    Ok(GUI_ADAPTERS
-        .iter()
-        .any(|adapter| dependencies.contains_key(adapter)))
+        .is_some_and(|dependencies| {
+            GUI_ADAPTERS.iter().any(|adapter| {
+                dependency_table_mentions_adapter(dependencies, workspace_dependencies, adapter)
+            })
+        });
+    if let Some(targets) = document.get("target").and_then(|item| item.as_table_like()) {
+        for (_, target) in targets.iter() {
+            let Some(target) = target.as_table_like() else {
+                continue;
+            };
+            if let Some(dependencies) = target
+                .get("dependencies")
+                .and_then(|item| item.as_table_like())
+            {
+                depends |= GUI_ADAPTERS.iter().any(|adapter| {
+                    dependency_table_mentions_adapter(dependencies, workspace_dependencies, adapter)
+                });
+            }
+        }
+    }
+    Ok(depends)
 }
 
 /// Inspect a workspace's `crates/` tree. The default source root is the
@@ -252,6 +307,11 @@ pub fn inspect(source_root: &Path) -> Result<SourceFindings> {
     let crates_dir = source_root.join("crates");
     let entries =
         fs::read_dir(&crates_dir).map_err(|_| anyhow::anyhow!("could not read crate directory"))?;
+    let workspace_manifest = source_root.join("Cargo.toml");
+    let workspace = workspace_manifest
+        .is_file()
+        .then(|| parse_manifest(&workspace_manifest))
+        .transpose()?;
     let mut findings = SourceFindings::default();
     let mut ax_crates = 0_u64;
     let mut outside_host = 0_u64;
@@ -295,7 +355,8 @@ pub fn inspect(source_root: &Path) -> Result<SourceFindings> {
             }
         }
         ax_crates += u64::from(ax_here);
-        let gui_dep = runtime_depends_on_gui_adapter(&crate_dir.join("Cargo.toml"))?;
+        let gui_dep =
+            runtime_depends_on_gui_adapter(&crate_dir.join("Cargo.toml"), workspace.as_ref())?;
         if gui_dep && !HOST_CRATES.contains(&crate_name) {
             outside_host += 1;
             if crate_name == DAEMON_CRATE {
@@ -354,6 +415,51 @@ mod tests {
         let source = "let marker = r#\"/* //\"#; CGEventPost();\n";
         let stripped = strip_comments(source);
         assert!(stripped.contains("CGEventPost()"));
+    }
+
+    fn fixture_workspace(root: &Path, workspace: &str, manifest: &str) {
+        let crate_dir = root.join("crates/emo-daemon/src");
+        fs::create_dir_all(&crate_dir).unwrap();
+        fs::write(root.join("Cargo.toml"), workspace).unwrap();
+        fs::write(root.join("crates/emo-daemon/Cargo.toml"), manifest).unwrap();
+        fs::write(crate_dir.join("lib.rs"), "pub fn safe() {}\n").unwrap();
+    }
+
+    #[test]
+    fn workspace_inherited_gui_dependency_is_detected() {
+        let temp = tempfile::tempdir().unwrap();
+        fixture_workspace(
+            temp.path(),
+            "[workspace]\nmembers = [\"crates/emo-daemon\"]\n\n[workspace.dependencies]\nemo-channel-wechat-desktop = { path = \"crates/emo-channel-wechat-desktop\" }\n",
+            "[package]\nname = \"emo-daemon\"\n\n[dependencies]\nemo-channel-wechat-desktop.workspace = true\n",
+        );
+        let findings = inspect(temp.path()).unwrap();
+        assert_eq!(findings.shared_process_adapters, 1);
+        assert_eq!(findings.out_of_bound_session_paths, 1);
+    }
+
+    #[test]
+    fn renamed_gui_dependency_is_detected() {
+        let temp = tempfile::tempdir().unwrap();
+        fixture_workspace(
+            temp.path(),
+            "[workspace]\nmembers = [\"crates/emo-daemon\"]\n",
+            "[package]\nname = \"emo-daemon\"\n\n[dependencies]\nwechat = { package = \"emo-channel-wechat-desktop\", path = \"../emo-channel-wechat-desktop\" }\n",
+        );
+        let findings = inspect(temp.path()).unwrap();
+        assert_eq!(findings.shared_process_adapters, 1);
+    }
+
+    #[test]
+    fn target_specific_gui_dependency_is_detected() {
+        let temp = tempfile::tempdir().unwrap();
+        fixture_workspace(
+            temp.path(),
+            "[workspace]\nmembers = [\"crates/emo-daemon\"]\n",
+            "[package]\nname = \"emo-daemon\"\n\n[target.'cfg(target_os = \"macos\")'.dependencies]\nemo-channel-wechat-desktop = { path = \"../emo-channel-wechat-desktop\" }\n",
+        );
+        let findings = inspect(temp.path()).unwrap();
+        assert_eq!(findings.shared_process_adapters, 1);
     }
 
     #[test]
