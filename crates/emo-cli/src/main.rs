@@ -322,7 +322,7 @@ async fn run() -> anyhow::Result<ExitCode> {
             {
                 Ok(ResponseBody::Sent { sent }) => {
                     println!("{}", serde_json::to_string_pretty(&sent)?);
-                    return Ok(ExitCode::SUCCESS);
+                    Ok(ExitCode::SUCCESS)
                 }
                 Ok(_) => anyhow::bail!("unexpected send response"),
                 Err(EmoError::SendConfirmationRequired) => {
