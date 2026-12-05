@@ -505,7 +505,7 @@ struct LoopbackServer {
     frames: Arc<Mutex<Vec<Value>>>,
     script: Arc<Mutex<VecDeque<Value>>>,
     connections: Arc<AtomicUsize>,
-    fail_subscribe: Arc<AtomicUsize>,
+    fail_subscribe: Arc<AtomicBool>,
 }
 
 impl LoopbackServer {
@@ -515,7 +515,7 @@ impl LoopbackServer {
             frames: Arc::new(Mutex::new(Vec::new())),
             script: Arc::new(Mutex::new(script.into())),
             connections: Arc::new(AtomicUsize::new(0)),
-            fail_subscribe: Arc::new(AtomicUsize::new(0)),
+            fail_subscribe: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -546,7 +546,7 @@ async fn serve_loopback(
     stream: TcpStream,
     frames: Arc<Mutex<Vec<Value>>>,
     script: Arc<Mutex<VecDeque<Value>>>,
-    fail_subscribe: Arc<AtomicUsize>,
+    fail_subscribe: Arc<AtomicBool>,
 ) -> EmoResult<()> {
     let mut socket = accept_async(stream)
         .await
@@ -581,11 +581,7 @@ async fn serve_loopback(
                     "aibot_subscribe" | "ping" | "aibot_respond_msg" | "aibot_send_msg"
                 ) {
                     let errcode = if cmd == "aibot_subscribe"
-                        && fail_subscribe
-                            .try_update(Ordering::SeqCst, Ordering::SeqCst, |count| {
-                                count.checked_sub(1)
-                            })
-                            .is_ok()
+                        && fail_subscribe.swap(false, Ordering::SeqCst)
                     {
                         40001
                     } else {
@@ -957,7 +953,7 @@ async fn a_panicking_session_clears_the_connected_state() {
 #[tokio::test]
 async fn loopback_wss_resubscribes_after_a_failed_subscribe() {
     let server = Arc::new(LoopbackServer::start(Vec::new()).await);
-    server.fail_subscribe.store(1, Ordering::SeqCst);
+    server.fail_subscribe.store(true, Ordering::SeqCst);
     let connector: Arc<dyn WecomGatewayConnector> =
         Arc::new(LoopbackConnector::new(Arc::clone(&server)));
     let channel = WecomChannel::with_gateway_connector(config(), connector).unwrap();
