@@ -130,6 +130,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .into());
                 }
             }
+            match emo_channel_email::from_env() {
+                Ok(Some(channel)) => channels.push(channel),
+                Ok(None) => {}
+                Err(error) => {
+                    return Err(io::Error::other(format!(
+                        "email configuration is invalid: {error}"
+                    ))
+                    .into());
+                }
+            }
             let config = ServerConfig {
                 policy: policy_from_env()?,
                 ..ServerConfig::default()

@@ -6,6 +6,12 @@ emo 是一个开源的本机 Harness 消息桥：一次安装，让 Claude Code�
 QQ 仅使用官方 QQ 机器人网关与 OpenAPI。企业微信是独立渠道 `wecom`（显示名“企业微信”），
 仅使用官方智能机器人长连接，渠道 id、配置、凭据、状态与发送目标均不与个人微信共用。
 
+**邮件** 是统一渠道 `email`（显示名“邮件”）：Gmail、Outlook、个人邮箱、企业邮箱、
+IMAP/SMTP 只是 daemon 内部账号配置，不拆分为多个顶层渠道。收信使用 IMAP IDLE/
+有界轮询（BODY.PEEK，不设置 \Seen），发信使用 SMTP submission；TLS 强制，OAuth2
+优先，app password 仅显式启用。发送身份歧义即拒绝；对外发送需要短时效确认摘要；
+附件与 bcc 默认关闭。email 是纯网络通道，不使用任何桌面自动化。
+
 **个人微信桌面连接器** 是另一条独立规划中的渠道，计划 id 为 `wechat`、显示名“个人微信”，
 尚未实现：它计划通过 macOS 辅助功能（Accessibility）在用户明确授权下操作隔离主机中本人
 已登录的桌面微信客户端。emo 不实现微信个人号非官方协议、注入、Hook、缓存提取、遥测或
@@ -37,7 +43,7 @@ Claude Code / Codex / other Harness
                     |        |
              memory ring   SQLite task facts only
                     |
-   Feishu / DingTalk / QQ / WeCom WebSocket + HTTPS (outbound only)
+   Feishu / DingTalk / QQ / WeCom WebSocket + HTTPS, Email IMAP/SMTP (outbound only)
 ```
 
 只有一个 daemon 拥有渠道连接。没有公网 IP、域名、证书或中继要求，也不使用 webhook。
@@ -194,6 +200,7 @@ MCP Harness 使用 `list_channels`、`list_conversations`、`read_messages`、`s
 - 不实现 telemetry，也不在仓库中保存凭据。
 - prompt-injection 当前只有占位测试集，不是完整防御。
 
-架构决策见 [ADR 0001](docs/adr/0001-process-model.md) 与
-[ADR 0002](docs/adr/0002-no-message-storage.md)。全部子系统文档见
+架构决策见 [ADR 0001](docs/adr/0001-process-model.md)、
+[ADR 0002](docs/adr/0002-no-message-storage.md) 与
+[ADR 0004](docs/adr/0004-unified-email-channel.md)（统一邮件渠道）。全部子系统文档见
 [索引](docs/subsystems/README.md)，贡献规则见 [AGENTS.md](AGENTS.md)。

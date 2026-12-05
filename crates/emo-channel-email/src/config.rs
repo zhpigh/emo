@@ -1,0 +1,311 @@
+//! Environment-only configuration for the unified email channel. Multiple
+//! internal accounts are implementation details; there is exactly one channel.
+
+use std::collections::BTreeSet;
+use std::fmt;
+use std::time::Duration;
+
+use emo_core::{EmoError, EmoResult};
+
+use crate::transport::{AuthCredentials, Endpoint};
+
+pub const ENV_ACCOUNTS: &str = "EMO_EMAIL_ACCOUNTS";
+pub const ENV_ALLOW_ATTACHMENTS: &str = "EMO_EMAIL_ALLOW_ATTACHMENTS";
+pub const ENV_CONFIRM_TTL: &str = "EMO_EMAIL_CONFIRM_TTL_SECONDS";
+pub const ENV_ALLOW_BCC: &str = "EMO_EMAIL_ALLOW_BCC";
+pub const ENV_POLL_MS: &str = "EMO_EMAIL_POLL_MS";
+
+/// Per-account environment-variable *names*. Values are supplied by the owner
+/// only to the daemon process; docs list names, never values.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccountEnvNames {
+    pub imap_host: String,
+    pub smtp_host: String,
+    pub auth_mode: String,
+    pub credential: String,
+    pub from: String,
+}
+
+/// One internal mailbox. Never exposed as a channel or channel instance.
+#[derive(Clone, PartialEq, Eq)]
+pub struct EmailAccount {
+    pub account_id: String,
+    pub imap: Endpoint,
+    pub smtp: Endpoint,
+    pub credentials: AuthCredentials,
+    pub from: String,
+    pub watched_folders: Vec<String>,
+    pub default_identity: bool,
+    pub external_recipients: BTreeSet<String>,
+}
+
+impl fmt::Debug for EmailAccount {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("EmailAccount")
+            .field("account_id", &self.account_id)
+            .field("imap", &self.imap)
+            .field("smtp", &self.smtp)
+            .field("credentials", &"<redacted>")
+            .field("from", &self.from)
+            .field("watched_folders", &self.watched_folders)
+            .field("default_identity", &self.default_identity)
+            .finish_non_exhaustive()
+    }
+}
+
+impl EmailAccount {
+    pub fn validate(&self) -> EmoResult<()> {
+        if self.account_id.is_empty() || self.account_id.contains(':') || !is_address(&self.from) {
+            return Err(EmoError::InvalidInput(
+                "email account id and from identity are invalid".into(),
+            ));
+        }
+        self.imap.validate()?;
+        self.smtp.validate()?;
+        if self.watched_folders.is_empty() {
+            return Err(EmoError::InvalidInput(
+                "email account must watch INBOX or an explicit folder".into(),
+            ));
+        }
+        for folder in &self.watched_folders {
+            if folder.is_empty() || folder.len() > 255 {
+                return Err(EmoError::InvalidInput(
+                    "email watched folder is invalid".into(),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn allows_external_recipient(&self, address: &str) -> bool {
+        let normalized = address.trim().to_ascii_lowercase();
+        self.external_recipients
+            .iter()
+            .any(|allowed| allowed.eq_ignore_ascii_case(&normalized))
+    }
+}
+
+/// Channel configuration. `accounts` can be empty for an unconfigured daemon;
+/// the channel is still registered as one `email` channel with `connected=false`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EmailConfig {
+    pub accounts: Vec<EmailAccount>,
+    pub allow_attachments: bool,
+    pub allow_bcc: bool,
+    pub confirmation_ttl: Duration,
+    pub poll_interval: Duration,
+}
+
+impl Default for EmailConfig {
+    fn default() -> Self {
+        Self {
+            accounts: Vec::new(),
+            allow_attachments: false,
+            allow_bcc: false,
+            confirmation_ttl: Duration::from_secs(120),
+            poll_interval: Duration::from_secs(30),
+        }
+    }
+}
+
+impl EmailConfig {
+    pub fn validate(&self) -> EmoResult<()> {
+        let mut ids = BTreeSet::new();
+        let mut defaults = 0;
+        for account in &self.accounts {
+            account.validate()?;
+            if !ids.insert(account.account_id.clone()) {
+                return Err(EmoError::InvalidInput(
+                    "duplicate internal email account id".into(),
+                ));
+            }
+            defaults += usize::from(account.default_identity);
+        }
+        if defaults > 1 {
+            return Err(EmoError::InvalidInput(
+                "at most one internal email account may be the default identity".into(),
+            ));
+        }
+        if self.confirmation_ttl.is_zero() || self.confirmation_ttl > Duration::from_secs(300) {
+            return Err(EmoError::InvalidInput(
+                "email confirmation TTL must be between 1 and 300 seconds".into(),
+            ));
+        }
+        if self.poll_interval < Duration::from_millis(250)
+            || self.poll_interval > Duration::from_secs(300)
+        {
+            return Err(EmoError::InvalidInput(
+                "email poll interval must be between 250ms and 300s".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn resolve_identity(&self, from: Option<&str>) -> EmoResult<&EmailAccount> {
+        if let Some(requested) = from {
+            let normalized = requested.trim().to_ascii_lowercase();
+            let mut matches = self
+                .accounts
+                .iter()
+                .filter(|account| account.from.to_ascii_lowercase() == normalized);
+            let account = matches.next().ok_or(EmoError::NotPermitted)?;
+            if matches.next().is_some() {
+                return Err(EmoError::NotPermitted);
+            }
+            return Ok(account);
+        }
+        if self.accounts.len() == 1 {
+            return Ok(&self.accounts[0]);
+        }
+        // Multiple accounts and no explicit selector: the request is ambiguous
+        // even if one account is marked default. Fail closed.
+        Err(EmoError::NotPermitted)
+    }
+
+    /// No network I/O; only environment variable names are read.
+    pub fn from_env() -> EmoResult<Option<Self>> {
+        let Some(spec) = std::env::var(ENV_ACCOUNTS)
+            .ok()
+            .filter(|value| !value.trim().is_empty())
+        else {
+            return Ok(None);
+        };
+        let mut config = Self {
+            allow_attachments: env_flag(ENV_ALLOW_ATTACHMENTS)?,
+            allow_bcc: env_flag(ENV_ALLOW_BCC)?,
+            confirmation_ttl: env_duration(ENV_CONFIRM_TTL, 120, 1, 300)?,
+            poll_interval: env_duration(ENV_POLL_MS, 30_000, 250, 300_000)?,
+            ..Self::default()
+        };
+        for (index, token) in spec
+            .split(',')
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .enumerate()
+        {
+            let prefix = format!("EMO_EMAIL_ACCOUNT_{}", sanitize_env_id(token));
+            let names = AccountEnvNames {
+                imap_host: format!("{prefix}_IMAP_HOST"),
+                smtp_host: format!("{prefix}_SMTP_HOST"),
+                auth_mode: format!("{prefix}_AUTH_MODE"),
+                credential: format!("{prefix}_CREDENTIAL"),
+                from: format!("{prefix}_FROM"),
+            };
+            let imap_host = required_env(&names.imap_host)?;
+            let smtp_host = required_env(&names.smtp_host)?;
+            let auth_mode = required_env(&names.auth_mode)?;
+            let credential = required_env(&names.credential)?;
+            let from = required_env(&names.from)?;
+            let credentials = match auth_mode.as_str() {
+                "oauth2" => {
+                    AuthCredentials::OAuth2(emo_core::SecretBytes::from_text(credential.as_str()))
+                }
+                "app_password" => AuthCredentials::AppPassword(emo_core::SecretBytes::from_text(
+                    credential.as_str(),
+                )),
+                _ => {
+                    return Err(EmoError::InvalidInput(
+                        "email auth mode must be oauth2 or explicit app_password".into(),
+                    ));
+                }
+            };
+            let watched_folders = std::env::var(format!("{prefix}_WATCH_FOLDERS"))
+                .unwrap_or_else(|_| "INBOX".to_owned())
+                .split(',')
+                .map(str::trim)
+                .filter(|folder| !folder.is_empty())
+                .map(str::to_owned)
+                .collect();
+            let external_recipients = std::env::var(format!("{prefix}_EXTERNAL_RECIPIENTS"))
+                .unwrap_or_default()
+                .split(',')
+                .map(str::trim)
+                .filter(|address| !address.is_empty())
+                .map(str::to_owned)
+                .collect();
+            config.accounts.push(EmailAccount {
+                account_id: token.to_owned(),
+                imap: Endpoint {
+                    host: imap_host,
+                    port: 993,
+                    implicit_tls: true,
+                },
+                smtp: Endpoint {
+                    host: smtp_host,
+                    port: 465,
+                    implicit_tls: true,
+                },
+                credentials,
+                from,
+                watched_folders,
+                default_identity: index == 0,
+                external_recipients,
+            });
+        }
+        config.validate()?;
+        Ok(Some(config))
+    }
+}
+
+fn sanitize_env_id(id: &str) -> String {
+    id.chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric() {
+                character.to_ascii_uppercase()
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+fn required_env(name: &str) -> EmoResult<String> {
+    let value = std::env::var(name)
+        .map_err(|_| EmoError::InvalidInput(format!("missing email configuration {name}")))?;
+    if value.trim().is_empty() {
+        return Err(EmoError::InvalidInput(format!(
+            "email configuration {name} must not be empty"
+        )));
+    }
+    Ok(value)
+}
+
+fn env_flag(name: &str) -> EmoResult<bool> {
+    match std::env::var(name) {
+        Ok(value) => match value.as_str() {
+            "1" | "true" | "TRUE" => Ok(true),
+            "0" | "false" | "FALSE" | "" => Ok(false),
+            _ => Err(EmoError::InvalidInput(format!("{name} must be 0 or 1"))),
+        },
+        Err(std::env::VarError::NotPresent) => Ok(false),
+        Err(error) => Err(EmoError::InvalidInput(error.to_string())),
+    }
+}
+
+fn env_duration(name: &str, default_ms: u64, min_ms: u64, max_ms: u64) -> EmoResult<Duration> {
+    match std::env::var(name) {
+        Ok(value) => {
+            let millis: u64 = value
+                .parse()
+                .map_err(|_| EmoError::InvalidInput(format!("{name} must be milliseconds")))?;
+            if !(min_ms..=max_ms).contains(&millis) {
+                return Err(EmoError::InvalidInput(format!(
+                    "{name} must be between {min_ms} and {max_ms} milliseconds"
+                )));
+            }
+            Ok(Duration::from_millis(millis))
+        }
+        Err(std::env::VarError::NotPresent) => Ok(Duration::from_millis(default_ms)),
+        Err(error) => Err(EmoError::InvalidInput(error.to_string())),
+    }
+}
+
+fn is_address(value: &str) -> bool {
+    let trimmed = value.trim();
+    !trimmed.is_empty()
+        && !trimmed.contains('\n')
+        && !trimmed.contains('\r')
+        && trimmed.split_once('@').is_some_and(|(local, domain)| {
+            !local.is_empty() && !domain.is_empty() && !domain.contains('@')
+        })
+}

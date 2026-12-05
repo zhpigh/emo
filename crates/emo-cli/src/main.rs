@@ -161,6 +161,7 @@ async fn run() -> anyhow::Result<()> {
                     body_base64,
                     file_name,
                     reply_to: args.reply_to,
+                    email: None,
                 })
                 .await?;
             match response {

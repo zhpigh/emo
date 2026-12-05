@@ -329,6 +329,13 @@ pub trait ChannelSender: Send + Sync {
 pub trait Channel: EventSource + ChannelSender {
     fn info(&self) -> ChannelInfo;
 
+    /// Metadata-only email view for a message id in the ring. Implementations
+    /// must never return bodies, snippets, MIME bytes, attachment bytes,
+    /// tokens, or secrets.
+    fn email_metadata(&self, _message_id: &str) -> Option<serde_json::Value> {
+        None
+    }
+
     /// Connect outbound network resources. The daemon calls this only after it
     /// has acquired the exclusive per-home lock.
     async fn connect(&self) -> EmoResult<()> {
@@ -360,6 +367,20 @@ pub struct ConversationInfo {
 pub struct MessageView {
     pub envelope: Envelope,
     pub text: Option<String>,
+    /// Metadata-only email view. No body, snippet, MIME bytes, attachment
+    /// bytes, token, or secret is allowed here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub email: Option<serde_json::Value>,
+}
+
+impl MessageView {
+    pub fn without_email(envelope: Envelope, text: Option<String>) -> Self {
+        Self {
+            envelope,
+            text,
+            email: None,
+        }
+    }
 }
 
 impl fmt::Debug for MessageView {
@@ -407,6 +428,7 @@ impl From<InboundMessage> for MessageView {
         Self {
             envelope: message.envelope,
             text,
+            email: None,
         }
     }
 }
@@ -538,6 +560,7 @@ mod tests {
         let view = MessageView {
             envelope: envelope(7),
             text: Some("body-that-must-not-appear".into()),
+            email: None,
         };
         let debug = format!("{view:?}");
         assert!(!debug.contains("body-that-must-not-appear"));

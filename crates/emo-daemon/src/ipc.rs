@@ -22,6 +22,10 @@ pub enum Command {
         body_base64: String,
         file_name: Option<String>,
         reply_to: Option<String>,
+        /// Namespaced email request. Internal account ids and provider names
+        /// are never accepted here.
+        #[serde(default)]
+        email: Option<serde_json::Value>,
     },
     Subscribe {
         conversation_id: Option<String>,

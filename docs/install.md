@@ -155,7 +155,7 @@ owns no channel connection; see [emo-mcp](subsystems/emo-mcp.md).
 ```sh
 emo doctor
 emo recv --conversation <conversation-id>
-emo send --channel <feishu|dingtalk|qq|wecom> --to <conversation-id> --text <text>
+emo send --channel <feishu|dingtalk|qq|wecom|email> --to <conversation-id> --text <text>
 ```
 
 Set `EMO_SEND_ROOT` to enable file sends; arbitrary local paths are rejected.
@@ -172,6 +172,13 @@ Set these in the environment that starts `emo-daemon`, never in the repository:
   `EMO_QQ_TOKEN_URL`.
 - WeCom (`wecom`, 企业微信): `EMO_WECOM_BOT_ID`, `EMO_WECOM_BOT_SECRET`, optional
   `EMO_WECOM_WS_URL` (official WSS host only).
+- Email (`email`, 邮件): `EMO_EMAIL_ACCOUNTS` (internal account ids) plus per
+  account `EMO_EMAIL_ACCOUNT_<PREFIX>_IMAP_HOST`, `..._SMTP_HOST`, `..._AUTH_MODE`
+  (`oauth2` or `app_password`), `..._CREDENTIAL`, `..._FROM`, and optional
+  `..._WATCH_FOLDERS` / `..._EXTERNAL_RECIPIENTS`. Multiple mailboxes are
+  internal accounts; the user-visible channel is always the single `email`.
+  OAuth2 is preferred; app passwords are an explicit opt-in. See
+  [the email subsystem page](subsystems/emo-channel-email.md).
 
 Platform-side app creation, event subscription, permissions, and bot
 invitations are manual administrator work and cannot be automated by emo:

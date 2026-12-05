@@ -50,6 +50,14 @@ recompiling:
   `user:user_openid,group:group_openid`; WeCom destinations use
   `user:userid,group:chatid`.
 
+Email sends are additionally fail-closed: with more than one configured
+mailbox an explicit sending identity is required, and every send needs a
+short-lived confirmation digest covering recipients, subject, body hash, and
+attachment names. Attachments and `bcc` are disabled unless the owner enables
+them (`EMO_EMAIL_ALLOW_ATTACHMENTS=1` / `EMO_EMAIL_ALLOW_BCC=1`). See
+[ADR 0004](adr/0004-unified-email-channel.md) and
+[the email subsystem page](subsystems/emo-channel-email.md).
+
 These are read by `emo-daemon run` at startup; empty allowlists mean no
 restriction. Deny-by-default deployment should set explicit allowlists before
 accepting untrusted traffic.

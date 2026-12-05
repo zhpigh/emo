@@ -455,12 +455,17 @@ async fn dispatch(shared: &Shared, request: Request) -> DispatchOutcome {
                 after.as_deref(),
                 limit.unwrap_or(50),
             );
-            Response::new(
-                request.id,
-                ResponseBody::Messages {
-                    messages: messages.into_iter().map(MessageView::from).collect(),
-                },
-            )
+            let channels = shared.channels.read().unwrap();
+            let views: Vec<MessageView> = messages
+                .into_iter()
+                .map(|mut view| {
+                    if let Some(channel) = channels.get(&view.envelope.source) {
+                        view.email = channel.email_metadata(&view.envelope.message_id);
+                    }
+                    view
+                })
+                .collect();
+            Response::new(request.id, ResponseBody::Messages { messages: views })
         }
         Command::SendMessage {
             channel,
@@ -468,6 +473,7 @@ async fn dispatch(shared: &Shared, request: Request) -> DispatchOutcome {
             body_base64,
             file_name,
             reply_to,
+            ..
         } => match send_message(
             shared,
             &channel,
