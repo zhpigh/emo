@@ -16,8 +16,8 @@ use std::sync::Arc;
 use emo_core::{Channel, EmoError};
 
 pub use channel::{
-    EVENT_QUEUE_CAPACITY, SEEN_CAPACITY, TelegramChannel, parse_chat_id, parse_message_ref,
-    parse_update, run_poll_loop,
+    ChatTarget, EVENT_QUEUE_CAPACITY, SEEN_CAPACITY, TelegramChannel, parse_chat_id,
+    parse_chat_target, parse_message_ref, parse_update, run_poll_loop,
 };
 pub use config::{ENV_BOT_TOKEN, TelegramConfig};
 pub use transport::{

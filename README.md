@@ -178,9 +178,11 @@ emo-daemon run
 ```
 
 发送目标使用 `chat:<numeric_chat_id>`，回复引用使用
-`chat:<numeric_chat_id>:<message_id>`。配置阶段不连接网络；只有 daemon 取得独占锁后
-才开始轮询。当前仅支持文本，消息正文只驻留内存，含 token 的 URL 和错误响应不会
-写入日志。真实账号行为仍需 Bot 所有者验证，见
+`chat:<numeric_chat_id>:<message_id>`；forum topic 使用
+`chat:<numeric_chat_id>:topic:<topic_id>`，回复引用再加上 `:<message_id>`，
+发送时传递 `message_thread_id`，不同 topic 不会合并为同一会话。配置阶段不连接网络；
+只有 daemon 取得独占锁后才开始轮询。当前仅支持文本，消息正文只驻留内存，含 token
+的 URL 和错误响应不会写入日志。真实账号行为仍需 Bot 所有者验证，见
 [Telegram 子系统文档](docs/subsystems/emo-channel-telegram.md#owner-supplied-requirements)。
 
 没有飞书、钉钉、QQ、企业微信或 Telegram 凭据也可以运行 `emo doctor` 和所有测试；此时 daemon
@@ -208,7 +210,8 @@ emo doctor
 钉钉、QQ 和企业微信发送目标必须带显式前缀：钉钉 `user:` 表示单聊员工 id，`group:`
 表示群 `openConversationId`；QQ `user:` 表示 C2C `user_openid`，`group:` 表示
 `group_openid`；企业微信 `user:` 表示单聊 `userid`，`group:` 表示群 `chatid`；
-Telegram 使用 `chat:<numeric_chat_id>`。裸 id 会被拒绝，避免把目标路由到错误的发送接口。
+Telegram 使用 `chat:<numeric_chat_id>`，forum topic 使用
+`chat:<numeric_chat_id>:topic:<topic_id>`。裸 id 会被拒绝，避免把目标路由到错误的发送接口。
 
 MCP Harness 使用 `list_channels`、`list_conversations`、`read_messages`、`send_message`。
 微信通道 `wechat` 还提供 `desktop_status`、`list_desktop_conversations`、

@@ -181,7 +181,8 @@ Set these in the environment that starts `emo-daemon`, never in the repository:
 - WeCom (`wecom`, 企业微信): `EMO_WECOM_BOT_ID`, `EMO_WECOM_BOT_SECRET`, optional
   `EMO_WECOM_WS_URL` (official WSS host only).
 - Telegram (`telegram`): `EMO_TELEGRAM_BOT_TOKEN`; text targets use
-  `chat:<numeric_chat_id>` and no webhook or public callback is required.
+  `chat:<numeric_chat_id>` or `chat:<numeric_chat_id>:topic:<topic_id>` for forum
+  topics, and no webhook or public callback is required.
 
 Platform-side app creation, event subscription, permissions, and bot
 invitations are manual administrator work and cannot be automated by emo:

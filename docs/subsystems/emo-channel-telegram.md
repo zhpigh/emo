@@ -30,22 +30,31 @@ zeroizing config value.
 
 ## Inbound rules
 
-Only `message` updates with a non-bot sender, a positive `message_id`, a nonzero
-numeric chat id, and nonempty `text` are normalized. Supported chat types are
-`private`, `group`, and `supergroup`; channel posts, edited messages, media,
-captions, service events, and all other update types are ignored.
+Only `message` updates with a positive `message_id`, a nonzero numeric chat id,
+and nonempty `text` are normalized. A present `sender_chat` is handled first as
+the sender identity; otherwise bot senders are rejected. This accepts anonymous
+administrator messages even when Telegram supplies a synthetic bot-shaped `from`.
+Supported chat types are `private`, `group`, and `supergroup`; channel posts,
+edited messages, media, captions, service events, and all other update types are
+ignored.
 
 | Field | Normalization |
 | --- | --- |
 | `source` | `telegram` |
-| `conversation_id` | `chat:<numeric_chat_id>` |
-| `message_id` | `chat:<numeric_chat_id>:<message_id>` |
-| `reply_to` | `chat:<same_chat_id>:<reply_to_message.message_id>` |
-| sender | Numeric `from.id`, hashed by the envelope |
+| `conversation_id` | `chat:<numeric_chat_id>`, or `chat:<numeric_chat_id>:topic:<topic_id>` when `message_thread_id` is present |
+| `message_id` | Conversation id plus `:<message_id>` |
+| `reply_to` | Exact conversation id plus `:<reply_to_message.message_id>` |
+| sender | Numeric `from.id`, or the namespaced `sender-chat:<id>` when `sender_chat` is present; hashed by the envelope |
 | timestamp | `date` Unix seconds converted to milliseconds; local time if absent |
 | body | UTF-8 text in memory only, at most emo's 1 MiB limit |
 | mentions | `mention` text slices or `text_mention` user ids; Telegram UTF-16 offsets are respected |
 | attachments | None; media is not downloaded |
+
+Forum topic identity is preserved end to end: topics in one supergroup have
+different conversation ids, replies must match the destination topic, and sends
+pass the topic as `message_thread_id`. A malformed element without an integer
+`update_id` is skipped with a metadata-only warning instead of ending the event
+source.
 
 Update IDs are deduplicated in a bounded 2,048-entry in-memory set. Repeated
 suppression logs use the `Seen N×` convention and contain only the numeric update
@@ -59,11 +68,13 @@ that control or request personal-account history.
 ## Outbound
 
 Only text sends are implemented. Conversation targets require the explicit
-`chat:<numeric_chat_id>` form; bare ids and malformed ids are rejected. A reply
-reference must use the same chat as the destination. Requests call the official
-`sendMessage` endpoint with optional
-`reply_parameters: {"message_id": ...}`. A missing reply target is an API error;
-emo does not silently turn it into a new message.
+`chat:<numeric_chat_id>` form, or `chat:<numeric_chat_id>:topic:<topic_id>` for
+forum topics; bare ids and malformed ids are rejected. A reply reference must
+use the exact same conversation as the destination, including its topic.
+Requests call the official `sendMessage` endpoint with optional
+`reply_parameters: {"message_id": ...}` and top-level `message_thread_id` for
+topic sends. A missing reply target is an API error; emo does not silently turn
+it into a new message.
 
 Text must be valid UTF-8 and contain 1..=4,096 Unicode characters, matching
 Telegram's text-message limit. Link previews are disabled. The normal daemon
@@ -100,7 +111,8 @@ Real-account behavior has **not** been verified. The owner must:
    invalid token fails local validation without contacting Telegram.
 3. Ensure the Bot is allowed to receive the intended private/group messages.
    Group privacy mode and Bot visibility are Telegram-side settings.
-4. Confirm private text, group command/reply text, chat-scoped replies, and
+4. Confirm private text, group command/reply text, anonymous-admin text,
+   forum-topic isolation and sends using `chat:<id>:topic:<topic_id>`, and
    proactive sends using `chat:<id>` with the real account.
 5. Confirm token revocation, bot permissions, quota errors, and actual
    `retry_after` values in the owner's environment.
@@ -119,12 +131,13 @@ Telegram-specific formatting, update persistence, or personal-account access.
 
 ## Tests
 
-Deterministic crate tests cover recorded private/group fixtures, UTF-16 mention
-extraction, chat-scoped message and reply ids, bot/media/channel rejection,
-bounded queue behavior, update deduplication, strict destination parsing, send
-validation, offset advancement, 429 delay handling, reconnect, redacted HTTP
-errors, and construction/connect separation. No test requires a token or
-network.
+Deterministic crate tests cover recorded private/group, two-topic forum, and
+anonymous-administrator fixtures, UTF-16 mention extraction, chat/topic-scoped
+message and reply ids, anonymous sender identity, bot/media/channel rejection,
+bounded queue behavior, update deduplication, malformed-update skipping, strict
+destination parsing, topic-aware send parameters, send validation, offset
+advancement, 429 delay handling, reconnect, redacted HTTP errors, and
+construction/connect separation. No test requires a token or network.
 
 `emo-testkit` adds:
 

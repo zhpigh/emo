@@ -48,7 +48,8 @@ recompiling:
   examples are `oc_one,oc_two`; DingTalk destinations use
   `user:staff_one,group:cid_one`; QQ destinations use
   `user:user_openid,group:group_openid`; WeCom destinations use
-  `user:userid,group:chatid`; Telegram destinations use `chat:<numeric_chat_id>`.
+  `user:userid,group:chatid`; Telegram destinations use `chat:<numeric_chat_id>` or
+  `chat:<numeric_chat_id>:topic:<topic_id>` for forum topics.
   Telegram uses only the official Bot API; its token-bearing request URLs are
   never logged, redirects are disabled, and no personal-account history or
   webhook is used.

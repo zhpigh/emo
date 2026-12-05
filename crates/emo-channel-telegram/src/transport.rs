@@ -61,7 +61,28 @@ pub trait TelegramTransport: Send + Sync {
         chat_id: i64,
         text: &str,
         reply_to: Option<i64>,
+        message_thread_id: Option<i64>,
     ) -> Result<String, TransportError>;
+}
+
+fn send_text_body(
+    chat_id: i64,
+    text: &str,
+    reply_to: Option<i64>,
+    message_thread_id: Option<i64>,
+) -> Value {
+    let mut body = json!({
+        "chat_id": chat_id,
+        "text": text,
+        "disable_web_page_preview": true
+    });
+    if let Some(message_id) = reply_to {
+        body["reply_parameters"] = json!({"message_id": message_id});
+    }
+    if let Some(message_thread_id) = message_thread_id {
+        body["message_thread_id"] = json!(message_thread_id);
+    }
+    body
 }
 
 pub struct HttpTransport {
@@ -146,18 +167,12 @@ impl TelegramTransport for HttpTransport {
         chat_id: i64,
         text: &str,
         reply_to: Option<i64>,
+        message_thread_id: Option<i64>,
     ) -> Result<String, TransportError> {
         if text.is_empty() || text.chars().count() > MAX_TEXT_CHARS {
             return Err(TransportError::Api { code: 0 });
         }
-        let mut body = json!({
-            "chat_id": chat_id,
-            "text": text,
-            "disable_web_page_preview": true
-        });
-        if let Some(message_id) = reply_to {
-            body["reply_parameters"] = json!({"message_id": message_id});
-        }
+        let body = send_text_body(chat_id, text, reply_to, message_thread_id);
         let response = self.request("sendMessage", body).await?;
         response
             .get("result")
@@ -246,6 +261,18 @@ mod tests {
             parse_api_response(503, None, b"upstream secret-token").unwrap_err(),
             TransportError::Http { status: 503 }
         );
+    }
+
+    #[test]
+    fn send_message_body_preserves_forum_topic_and_reply() {
+        let topic = send_text_body(-100123, "topic reply", Some(42), Some(17));
+        assert_eq!(topic["chat_id"], json!(-100123));
+        assert_eq!(topic["message_thread_id"], json!(17));
+        assert_eq!(topic["reply_parameters"], json!({"message_id": 42}));
+
+        let general = send_text_body(-100123, "general", None, None);
+        assert!(general.get("message_thread_id").is_none());
+        assert!(general.get("reply_parameters").is_none());
     }
 
     #[test]

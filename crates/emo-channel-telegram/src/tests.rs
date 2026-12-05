@@ -4,29 +4,40 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use emo_core::{Channel, ChannelSender, EventSource, MessageKind, SecretBytes};
+use emo_core::{Channel, ChannelSender, EventSource, MessageKind, SecretBytes, hash_bytes};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, watch};
 
 use super::channel::{
-    EVENT_QUEUE_CAPACITY, TelegramChannel, parse_chat_id, parse_message_ref, parse_update,
-    run_poll_loop,
+    EVENT_QUEUE_CAPACITY, TelegramChannel, parse_chat_id, parse_chat_target, parse_message_ref,
+    parse_update, run_poll_loop,
 };
 use super::config::TelegramConfig;
 use super::transport::{TelegramTransport, TransportError};
 
 const PRIVATE: &str = include_str!("../tests/fixtures/private_text.json");
 const GROUP: &str = include_str!("../tests/fixtures/group_reply_text.json");
+const TOPIC_A: &str = include_str!("../tests/fixtures/forum_topic_a.json");
+const TOPIC_B: &str = include_str!("../tests/fixtures/forum_topic_b.json");
+const ANONYMOUS_ADMIN: &str = include_str!("../tests/fixtures/anonymous_admin.json");
 
 fn fixture(value: &str) -> Value {
     serde_json::from_str(value).unwrap()
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct SentCall {
+    chat_id: i64,
+    text: String,
+    reply_to: Option<i64>,
+    message_thread_id: Option<i64>,
 }
 
 #[derive(Default)]
 struct MockTransport {
     script: Mutex<VecDeque<Result<Vec<Value>, TransportError>>>,
     polls: Mutex<Vec<(Option<i64>, u32)>>,
-    sends: Mutex<Vec<(i64, String, Option<i64>)>>,
+    sends: Mutex<Vec<SentCall>>,
 }
 
 impl MockTransport {
@@ -58,11 +69,14 @@ impl TelegramTransport for MockTransport {
         chat_id: i64,
         text: &str,
         reply_to: Option<i64>,
+        message_thread_id: Option<i64>,
     ) -> Result<String, TransportError> {
-        self.sends
-            .lock()
-            .unwrap()
-            .push((chat_id, text.to_owned(), reply_to));
+        self.sends.lock().unwrap().push(SentCall {
+            chat_id,
+            text: text.to_owned(),
+            reply_to,
+            message_thread_id,
+        });
         Ok("99".into())
     }
 }
@@ -102,11 +116,67 @@ fn parses_group_reply_and_unicode_mentions() {
 }
 
 #[test]
+fn forum_topics_have_isolated_conversation_and_reply_identifiers() {
+    let alpha = parse_update(&fixture(TOPIC_A)).unwrap();
+    let beta = parse_update(&fixture(TOPIC_B)).unwrap();
+    assert_eq!(
+        alpha.envelope.conversation_id,
+        "chat:-1009876543210:topic:11"
+    );
+    assert_eq!(alpha.envelope.message_id, "chat:-1009876543210:topic:11:30");
+    assert_eq!(
+        alpha.envelope.reply_to.as_deref(),
+        Some("chat:-1009876543210:topic:11:29")
+    );
+    assert_eq!(
+        beta.envelope.conversation_id,
+        "chat:-1009876543210:topic:12"
+    );
+    assert_eq!(beta.envelope.message_id, "chat:-1009876543210:topic:12:31");
+    assert_ne!(
+        alpha.envelope.conversation_id,
+        beta.envelope.conversation_id
+    );
+}
+
+#[test]
+fn accepts_anonymous_admin_with_namespaced_sender_chat_identity() {
+    let message = parse_update(&fixture(ANONYMOUS_ADMIN)).unwrap();
+    assert_eq!(
+        message.envelope.sender_hash,
+        hash_bytes(b"sender-chat:-1009876543210")
+    );
+    assert_eq!(message.body.as_bytes(), b"anonymous administrator message");
+
+    let mut changed_from = fixture(ANONYMOUS_ADMIN);
+    changed_from["message"]["from"]["id"] = json!(999999);
+    assert_eq!(
+        parse_update(&changed_from).unwrap().envelope.sender_hash,
+        message.envelope.sender_hash
+    );
+
+    let mut changed_sender_chat = fixture(ANONYMOUS_ADMIN);
+    changed_sender_chat["message"]["sender_chat"]["id"] = json!(-1009876543211_i64);
+    assert_ne!(
+        parse_update(&changed_sender_chat)
+            .unwrap()
+            .envelope
+            .sender_hash,
+        message.envelope.sender_hash
+    );
+}
+
+#[test]
 fn rejects_bots_media_unsupported_chats_and_malformed_ids() {
     let original = fixture(PRIVATE);
     let mut bot = original.clone();
     bot["message"]["from"]["is_bot"] = json!(true);
     assert!(parse_update(&bot).is_none());
+
+    let mut self_message = original.clone();
+    self_message["message"]["from"]["id"] = json!(123456);
+    self_message["message"]["from"]["is_bot"] = json!(true);
+    assert!(parse_update(&self_message).is_none());
 
     let mut media = original.clone();
     media["message"].as_object_mut().unwrap().remove("text");
@@ -144,6 +214,71 @@ async fn deduplicates_retried_updates_and_keeps_a_bounded_queue() {
 }
 
 #[tokio::test]
+async fn malformed_update_does_not_end_the_event_source() {
+    let channel = channel(Arc::new(MockTransport::default()));
+    assert!(channel.enqueue_update(json!({"message": {"text": "no id"}})));
+    assert!(channel.enqueue_update(json!({"update_id": "not-an-integer"})));
+    assert!(channel.enqueue_update(fixture(PRIVATE)));
+    let received = tokio::time::timeout(Duration::from_secs(1), channel.next_event())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(received.envelope.message_id, "chat:424242:7");
+}
+
+#[tokio::test]
+async fn forum_topic_sends_preserve_thread_and_reject_cross_topic_replies() {
+    let transport = Arc::new(MockTransport::default());
+    let channel = channel(Arc::clone(&transport));
+    let alpha = parse_update(&fixture(TOPIC_A)).unwrap();
+    let beta = parse_update(&fixture(TOPIC_B)).unwrap();
+    channel
+        .send_text(
+            &alpha.envelope.conversation_id,
+            &SecretBytes::from_text("alpha reply"),
+            alpha.envelope.reply_to.as_deref(),
+        )
+        .await
+        .unwrap();
+    channel
+        .send_text(
+            &beta.envelope.conversation_id,
+            &SecretBytes::from_text("beta send"),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        *transport.sends.lock().unwrap(),
+        vec![
+            SentCall {
+                chat_id: -1009876543210,
+                text: "alpha reply".into(),
+                reply_to: Some(29),
+                message_thread_id: Some(11),
+            },
+            SentCall {
+                chat_id: -1009876543210,
+                text: "beta send".into(),
+                reply_to: None,
+                message_thread_id: Some(12),
+            },
+        ]
+    );
+    assert!(
+        channel
+            .send_text(
+                &beta.envelope.conversation_id,
+                &SecretBytes::from_text("wrong topic"),
+                alpha.envelope.reply_to.as_deref(),
+            )
+            .await
+            .is_err()
+    );
+    assert_eq!(transport.sends.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
 async fn sends_text_and_scoped_replies_without_accepting_raw_targets() {
     let transport = Arc::new(MockTransport::default());
     let channel = channel(Arc::clone(&transport));
@@ -160,7 +295,12 @@ async fn sends_text_and_scoped_replies_without_accepting_raw_targets() {
     assert_eq!(sent.size, 5);
     assert_eq!(
         *transport.sends.lock().unwrap(),
-        vec![(-1001234567890, "reply".into(), Some(8))]
+        vec![SentCall {
+            chat_id: -1001234567890,
+            text: "reply".into(),
+            reply_to: Some(8),
+            message_thread_id: None,
+        }]
     );
     assert!(
         channel
@@ -193,8 +333,20 @@ async fn sends_text_and_scoped_replies_without_accepting_raw_targets() {
 #[test]
 fn destination_and_reply_parsing_is_strict() {
     assert_eq!(parse_chat_id("chat:-100123").unwrap(), -100123);
-    for invalid in ["-100123", "chat:0", "chat:1:2", "chat:abc", "chat:1\n"] {
-        assert!(parse_chat_id(invalid).is_err());
+    let topic = parse_chat_target("chat:-100123:topic:17").unwrap();
+    assert_eq!(topic.chat_id, -100123);
+    assert_eq!(topic.message_thread_id, Some(17));
+    for invalid in [
+        "-100123",
+        "chat:0",
+        "chat:1:2",
+        "chat:abc",
+        "chat:1\n",
+        "chat:1:topic:0",
+        "chat:1:topic:-2",
+        "chat:1:topic:abc",
+    ] {
+        assert!(parse_chat_target(invalid).is_err());
     }
     assert_eq!(
         parse_message_ref("chat:-100123:8", "chat:-100123").unwrap(),
@@ -202,6 +354,12 @@ fn destination_and_reply_parsing_is_strict() {
     );
     assert!(parse_message_ref("chat:-100123:8", "chat:99").is_err());
     assert!(parse_message_ref("chat:-100123:0", "chat:-100123").is_err());
+    assert_eq!(
+        parse_message_ref("chat:-100123:topic:17:8", "chat:-100123:topic:17").unwrap(),
+        8
+    );
+    assert!(parse_message_ref("chat:-100123:topic:17:8", "chat:-100123:topic:18").is_err());
+    assert!(parse_message_ref("chat:-100123:topic:17:8", "chat:-100123").is_err());
 }
 
 #[tokio::test]
@@ -272,6 +430,7 @@ async fn construction_is_offline_and_connect_starts_one_poller() {
             _chat_id: i64,
             _text: &str,
             _reply_to: Option<i64>,
+            _message_thread_id: Option<i64>,
         ) -> Result<String, TransportError> {
             unreachable!()
         }

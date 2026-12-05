@@ -130,7 +130,10 @@ impl EventSource for TelegramChannel {
         let mut receiver = self.receiver.lock().await;
         loop {
             let update = receiver.recv().await?;
-            let update_id = update.get("update_id").and_then(Value::as_i64)?;
+            let Some(update_id) = update.get("update_id").and_then(Value::as_i64) else {
+                tracing::warn!("Skipping Telegram update without an integer update_id");
+                continue;
+            };
             let duplicate = {
                 let mut seen = self.seen.lock().unwrap();
                 seen.insert(update_id)
@@ -162,7 +165,7 @@ impl ChannelSender for TelegramChannel {
         text: &SecretBytes,
         reply_to: Option<&str>,
     ) -> EmoResult<SentRef> {
-        let chat_id = parse_chat_id(conversation_id)?;
+        let target = parse_chat_target(conversation_id)?;
         let text = std::str::from_utf8(text.as_bytes())
             .map_err(|_| EmoError::InvalidInput("Telegram text must be UTF-8".into()))?;
         if text.is_empty() || text.chars().count() > MAX_TEXT_CHARS {
@@ -173,7 +176,10 @@ impl ChannelSender for TelegramChannel {
         let reply_id = reply_to
             .map(|reference| parse_message_ref(reference, conversation_id))
             .transpose()?;
-        let message_id = self.transport.send_text(chat_id, text, reply_id).await?;
+        let message_id = self
+            .transport
+            .send_text(target.chat_id, text, reply_id, target.message_thread_id)
+            .await?;
         Ok(SentRef {
             channel: self.id().into(),
             conversation_id: conversation_id.into(),
@@ -306,37 +312,67 @@ fn retry_delay(error: &TransportError, failures: u32, initial: Duration) -> Dura
     }
 }
 
-pub fn parse_chat_id(conversation_id: &str) -> EmoResult<i64> {
-    let raw = conversation_id
-        .strip_prefix("chat:")
-        .filter(|value| !value.is_empty() && !value.contains([':', ' ', '\n', '\r', '\t']))
-        .ok_or_else(|| EmoError::InvalidInput("invalid Telegram chat id".into()))?;
-    let chat_id = raw
-        .parse::<i64>()
-        .map_err(|_| EmoError::InvalidInput("invalid Telegram chat id".into()))?;
-    if chat_id == 0 {
-        return Err(EmoError::InvalidInput("invalid Telegram chat id".into()));
-    }
-    Ok(chat_id)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChatTarget {
+    pub chat_id: i64,
+    pub message_thread_id: Option<i64>,
 }
 
-/// A message reference is chat-scoped so ids from different chats can never be
-/// confused. `reply_to` must belong to the destination conversation.
+fn conversation_id(chat_id: i64, message_thread_id: Option<i64>) -> String {
+    match message_thread_id {
+        Some(topic_id) => format!("chat:{chat_id}:topic:{topic_id}"),
+        None => format!("chat:{chat_id}"),
+    }
+}
+
+fn message_reference(chat_id: i64, message_thread_id: Option<i64>, id: i64) -> String {
+    format!("{}:{id}", conversation_id(chat_id, message_thread_id))
+}
+
+pub fn parse_chat_target(conversation_id: &str) -> EmoResult<ChatTarget> {
+    let invalid = || EmoError::InvalidInput("invalid Telegram chat or topic id".into());
+    let rest = conversation_id.strip_prefix("chat:").ok_or_else(invalid)?;
+    let (chat, topic) = match rest.split_once(":topic:") {
+        Some((chat, topic)) => (chat, Some(topic)),
+        None => (rest, None),
+    };
+    if chat.is_empty()
+        || chat.contains([':', ' ', '\n', '\r', '\t'])
+        || topic
+            .is_some_and(|topic| topic.is_empty() || topic.contains([':', ' ', '\n', '\r', '\t']))
+    {
+        return Err(invalid());
+    }
+    let chat_id = chat.parse::<i64>().map_err(|_| invalid())?;
+    let message_thread_id = topic
+        .map(|topic| topic.parse::<i64>().map_err(|_| invalid()))
+        .transpose()?
+        .filter(|topic| *topic > 0);
+    if chat_id == 0 || topic.is_some() != message_thread_id.is_some() {
+        return Err(invalid());
+    }
+    Ok(ChatTarget {
+        chat_id,
+        message_thread_id,
+    })
+}
+
+pub fn parse_chat_id(conversation_id: &str) -> EmoResult<i64> {
+    parse_chat_target(conversation_id).map(|target| target.chat_id)
+}
+
+/// A message reference is conversation-scoped so ids from different chats or
+/// forum topics can never be confused. `reply_to` must match the destination.
 pub fn parse_message_ref(reference: &str, conversation_id: &str) -> EmoResult<i64> {
-    let raw = reference
-        .strip_prefix("chat:")
-        .and_then(|value| value.rsplit_once(':'))
-        .filter(|(chat, _)| format!("chat:{chat}") == conversation_id)
-        .map(|(_, message)| message)
-        .filter(|value| !value.is_empty())
-        .ok_or_else(|| EmoError::InvalidInput("invalid Telegram reply reference".into()))?;
-    let message_id = raw
-        .parse::<i64>()
-        .map_err(|_| EmoError::InvalidInput("invalid Telegram reply reference".into()))?;
+    let invalid = || EmoError::InvalidInput("invalid Telegram reply reference".into());
+    parse_chat_target(conversation_id).map_err(|_| invalid())?;
+    let (prefix, raw) = reference.rsplit_once(':').ok_or_else(invalid)?;
+    if prefix != conversation_id {
+        return Err(invalid());
+    }
+    let message_id = raw.parse::<i64>().map_err(|_| invalid())?;
     if message_id <= 0 {
-        return Err(EmoError::InvalidInput(
-            "invalid Telegram reply reference".into(),
-        ));
+        return Err(invalid());
     }
     Ok(message_id)
 }
@@ -344,9 +380,6 @@ pub fn parse_message_ref(reference: &str, conversation_id: &str) -> EmoResult<i6
 /// Normalize only text messages the Bot API delivered in a `message` update.
 pub fn parse_update(update: &Value) -> Option<InboundMessage> {
     let message = update.get("message")?;
-    if message.pointer("/from/is_bot").and_then(Value::as_bool) == Some(true) {
-        return None;
-    }
     let chat_type = message.pointer("/chat/type").and_then(Value::as_str)?;
     if !matches!(chat_type, "private" | "group" | "supergroup") {
         return None;
@@ -359,10 +392,28 @@ pub fn parse_update(update: &Value) -> Option<InboundMessage> {
     if message_id <= 0 {
         return None;
     }
-    let sender = message
-        .pointer("/from/id")
-        .and_then(Value::as_i64)?
-        .to_string();
+    let message_thread_id = match message.get("message_thread_id") {
+        Some(value) => Some(value.as_i64().filter(|id| *id > 0)?),
+        None => None,
+    };
+    // Anonymous administrators and channel senders have sender_chat even when
+    // Telegram supplies a synthetic bot-shaped `from`; handle that identity
+    // before applying the ordinary bot-sender rejection.
+    let sender = if let Some(sender_chat) = message.get("sender_chat") {
+        let sender_chat_id = sender_chat.get("id").and_then(Value::as_i64)?;
+        if sender_chat_id == 0 {
+            return None;
+        }
+        format!("sender-chat:{sender_chat_id}")
+    } else {
+        if message.pointer("/from/is_bot").and_then(Value::as_bool) == Some(true) {
+            return None;
+        }
+        message
+            .pointer("/from/id")
+            .and_then(Value::as_i64)?
+            .to_string()
+    };
     let text = message.get("text").and_then(Value::as_str)?;
     if text.is_empty() || text.len() > DEFAULT_MAX_MESSAGE_BYTES {
         return None;
@@ -376,13 +427,13 @@ pub fn parse_update(update: &Value) -> Option<InboundMessage> {
         .pointer("/reply_to_message/message_id")
         .and_then(Value::as_i64)
         .filter(|id| *id > 0)
-        .map(|id| format!("chat:{chat_id}:{id}"));
-    let envelope_id = format!("chat:{chat_id}:{message_id}");
+        .map(|id| message_reference(chat_id, message_thread_id, id));
+    let envelope_id = message_reference(chat_id, message_thread_id, message_id);
     let mentions = parse_mentions(text, message.get("entities"));
     let body = SecretBytes::from_text(text);
     let mut envelope = Envelope::new(
         "telegram",
-        format!("chat:{chat_id}"),
+        conversation_id(chat_id, message_thread_id),
         envelope_id,
         &sender,
         MessageKind::Text,

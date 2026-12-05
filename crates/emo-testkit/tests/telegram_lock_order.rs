@@ -27,6 +27,7 @@ impl TelegramTransport for CountingTransport {
         _chat_id: i64,
         _text: &str,
         _reply_to: Option<i64>,
+        _message_thread_id: Option<i64>,
     ) -> Result<String, TransportError> {
         unreachable!("the lock-order test does not send")
     }

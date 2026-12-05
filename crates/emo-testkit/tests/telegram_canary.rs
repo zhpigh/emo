@@ -46,9 +46,11 @@ impl TelegramTransport for RecordingTransport {
         chat_id: i64,
         text: &str,
         reply_to: Option<i64>,
+        message_thread_id: Option<i64>,
     ) -> Result<String, TransportError> {
         assert_eq!(chat_id, 424242);
         assert_eq!(reply_to, None);
+        assert_eq!(message_thread_id, None);
         self.sends.fetch_add(1, Ordering::SeqCst);
         self.last_size.store(text.len(), Ordering::SeqCst);
         *self.last_hash.lock().unwrap() = hash_bytes(text.as_bytes());

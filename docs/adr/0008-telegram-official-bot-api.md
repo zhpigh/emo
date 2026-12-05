@@ -22,7 +22,10 @@ API only:
 - Start polling only from `Channel::connect`, after the daemon owns its
   exclusive per-home lock.
 - Use `chat:<numeric_chat_id>` conversation ids and chat-scoped message/reply
-  references.
+  references. Forum topics use `chat:<numeric_chat_id>:topic:<topic_id>`, and
+  `sendMessage` carries `message_thread_id`; topics are never merged.
+- Derive anonymous administrator identity from `sender_chat` before rejecting
+  ordinary bot senders.
 - Keep bodies only in bounded in-memory structures. Persist no updates, offset,
   bodies, or credentials. Deduplicate redelivered updates in memory.
 - Pin requests to `https://api.telegram.org`, disable redirects, and redact all
