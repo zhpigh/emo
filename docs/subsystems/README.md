@@ -6,7 +6,8 @@ and the [no-persistence decision](../adr/0002-no-message-storage.md).
 | Crate | Responsibility |
 | --- | --- |
 | [emo-core](emo-core.md) | Domain types, envelope, errors, policy, redaction |
-| [emo-daemon](emo-daemon.md) | Resident process, memory ring, IPC, routing |
+| [emo-api](emo-api.md) | Shared typed application layer and stable CLI envelope |
+| [emo-daemon](emo-daemon.md) | Resident process, memory ring, bounded wait/subscribe IPC, routing |
 | [emo-channel-feishu](emo-channel-feishu.md) | Feishu long connection and REST transport |
 | [emo-channel-dingtalk](emo-channel-dingtalk.md) | DingTalk Stream callbacks and OpenAPI transport |
 | [emo-channel-qq](emo-channel-qq.md) | Official QQ Bot gateway and OpenAPI v2 transport |
@@ -15,7 +16,7 @@ and the [no-persistence decision](../adr/0002-no-message-storage.md).
 | [emo-channel-wecom](emo-channel-wecom.md) | Official WeCom Intelligent Bot channel `wecom` / `企业微信` |
 | [emo-channel-slack](emo-channel-slack.md) | Official Slack Socket Mode channel and Web API text sender |
 | [emo-channel-telegram](emo-channel-telegram.md) | Official Telegram Bot API outbound long polling and text sends |
-| [emo-cli](emo-cli.md) | `setup`, `send`, `recv`, `doctor` fallback |
+| [emo-cli](emo-cli.md) | `setup`, `status`, `channels`, `send`, `recv`, `cancel-wait`, `doctor` fallback |
 | [emo-harness](emo-harness.md) | Official local stdio install contracts |
 | [emo-mcp](emo-mcp.md) | Stateless stdio MCP proxy |
 | [emo-store](emo-store.md) | Task facts only; no message body |
@@ -35,4 +36,5 @@ Cross-cutting material:
 - [Slack owner checklist](emo-channel-slack.md#owner-supplied-requirements)
 - [Telegram owner checklist](emo-channel-telegram.md#owner-supplied-requirements)
 - [Isolated runtime host ADR](../adr/0003-isolated-runtime-host.md)
+- [Shared access layer, JSON, and bounded wait ADR](../adr/0011-shared-access-layer.md)
 - [Lessons](../../LESSONS.md)

@@ -13,6 +13,7 @@ path = "src/main.rs"
 [dependencies]
 anyhow.workspace = true
 base64 = "0.22"
+emo-api.workspace = true
 emo-core.workspace = true
 emo-daemon.workspace = true
 serde.workspace = true

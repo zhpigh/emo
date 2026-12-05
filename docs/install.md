@@ -143,8 +143,9 @@ Restart Codex after editing.
 ```
 
 The server speaks newline-delimited JSON-RPC 2.0 on stdio and exposes
-`list_channels`, `list_conversations`, `read_messages`, `send_message`,
-`desktop_status`, `list_desktop_conversations`, and `read_desktop_conversation`.
+`list_channels`, `list_conversations`, `read_messages`, `wait_messages`,
+`cancel_wait`, `send_message`, `desktop_status`, `list_desktop_conversations`,
+and `read_desktop_conversation`.
 The desktop tools require the opt-in WeChat desktop connector (`wechat`):
 `EMO_WECHAT_DESKTOP=1`, an unlocked isolated macOS session, daemon Accessibility
 permission, and an explicit target allowlist for sends. `wecom` is a separate
@@ -155,8 +156,12 @@ Enterprise WeChat channel. It owns no channel connection; see
 
 ```sh
 emo doctor
+emo status
+emo channels
 emo recv --conversation <conversation-id>
-emo send --channel <feishu|dingtalk|qq|discord|wechat|wecom|slack|telegram> --to <conversation-id> --text <text>
+emo recv --conversation <conversation-id> --wait --timeout 30 --wait-id incoming-1
+emo cancel-wait --wait-id incoming-1
+emo send --channel <feishu|dingtalk|qq|discord|wechat|wecom|slack|telegram> --to <conversation-id> --text-stdin
 emo desktop-status
 emo desktop-conversations
 emo desktop-conversation --target <desktop-target-id>

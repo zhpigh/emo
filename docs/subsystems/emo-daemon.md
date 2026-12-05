@@ -52,11 +52,25 @@ Newline-delimited JSON over a Unix domain socket. Every request carries
 A wrong token or protocol receives `unauthorized` and the connection closes.
 
 Commands: `ping`, `status`, `stop`, `list_channels`, `list_conversations`,
-`read_messages`, `send_message`, `subscribe`.
+`read_messages`, `wait_messages`, `cancel_wait`, `send_message`, `subscribe`.
+
+`wait_messages` checks the ring first, then waits on a message-generation watch
+for a matching event or deadline. Conversation, `after`, and limit filters are
+applied by the daemon. At most 64 waiters may be active; wait ids are 1..=128
+bytes and unique while active; deadlines are 1..=300000 ms. A terminal timeout
+returns an empty result with `timed_out: true`. `cancel_wait` returns whether an
+active id was cancelled. Client disconnect and daemon shutdown remove waiters;
+waiter state is never persisted.
 
 `subscribe` registers an in-process subscriber filter. A subscription with a
 conversation id receives only events for that conversation; a subscription
-without one receives all events. Disconnected subscribers are pruned.
+without one receives all events. There are at most 64 subscribers, each with a
+64-event queue, plus a 128-response connection queue. A connection may have at
+most 128 requests in flight. When a subscriber queue fills, the daemon ends the
+subscription and emits an out-of-band
+`subscription_overflow` carrying the cursor of the last successfully enqueued
+event. Clients should resubscribe using that cursor as `after`; `after` is not a
+history replay request. Disconnected subscribers are pruned.
 
 ## Message flow
 
@@ -80,11 +94,16 @@ Outbound:
 ## Shutdown
 
 `stop` or SIGTERM triggers the watch channel. The accept loop stops, channel
-`shutdown` hooks run, subscribers are aborted, and the lock/socket/token are
-released. The ring is dropped with the process.
+`shutdown` hooks run, and connection tasks get a bounded grace period to abort
+their in-flight requests, subscriptions, and writer tasks. Slow clients that do
+not finish are aborted before the lock/socket/token are released. The ring is
+dropped with the process.
 
 ## Tests
 
 `crates/emo-testkit/tests/daemon_e2e.rs` exercises the fake channel round trip,
 restart behavior, token rejection, subscription filtering, and token rotation.
-`canary.rs` scans the isolated home and log files for plaintext.
+`emo-api/tests/wait.rs` covers server-side wait matching, timeout, cancellation,
+client disconnect, daemon restart, waiter limits, and bounded subscription
+overflow/cursor behavior. `canary.rs` scans the isolated home and log files for
+plaintext.

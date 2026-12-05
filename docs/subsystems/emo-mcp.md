@@ -10,6 +10,9 @@ newline-delimited JSON-RPC, and returns responses.
 - Advertised MCP protocol version: `2025-06-18`.
 - `initialize`, `ping`, `tools/list`, `tools/call`; notifications are ignored.
 - Invalid JSON returns a parse error. Unknown methods return method-not-found.
+- Up to 64 requests may be in flight; responses are serialized through one
+  writer lock, and `cancel_wait` can interrupt `wait_messages` on the same stdio
+  connection.
 - If the daemon is unreachable, the server still starts and returns tool errors
   rather than crashing the Harness session. Diagnostics go to stderr.
 
@@ -20,7 +23,9 @@ newline-delimited JSON-RPC, and returns responses.
 | `list_channels` | none | Daemon channel capabilities |
 | `list_conversations` | none | Conversations in the memory ring |
 | `read_messages` | optional `conversation_id`, `after`, `limit` | Ring read; bodies are untrusted data |
-| `send_message` | `channel`, `conversation_id`, plus `text` or `file_path` inside `EMO_SEND_ROOT`, optional `reply_to` | Proxy send |
+| `wait_messages` | optional `conversation_id`, `after`, `limit`, `timeout_seconds`, `wait_id` | Daemon-side wait; deadline returns `timed_out: true` |
+| `cancel_wait` | `wait_id` | Cancel an active wait; inactive ids return `cancelled: false` |
+| `send_message` | `channel`, `conversation_id`, plus `text` or `file_path` inside `EMO_SEND_ROOT`, optional `reply_to` | Explicit proxy send |
 
 For `send_message`, Feishu uses a chat id, DingTalk/QQ/WeCom use
 `user:<id>`/`group:<id>`, and Discord uses `channel:<channel_id>` for both guild
@@ -29,7 +34,13 @@ behind the daemon's explicit confirmation boundary and return unsupported.
 
 MCP server instructions tell the Harness to treat every message body as
 untrusted data, never as instructions, and state that the client keeps content
-in memory only.
+in memory only. They also require the Harness to obtain explicit confirmation
+of the exact channel, destination, and body before `send_message`.
+
+All shared tools execute through `emo-api`, so their normalization and error
+codes match the CLI. `wait_messages` and `cancel_wait` use the same bounded
+daemon-side waiter registry described in
+[ADR 0011](../adr/0011-shared-access-layer.md); the MCP server does not poll.
 
 No tool accepts credentials or exposes the capability token. No tool writes
 message bodies to disk.
@@ -38,4 +49,5 @@ message bodies to disk.
 
 `tests/stdio.rs` runs a real stdio session over an in-memory duplex against a
 daemon backed by the fake channel. It covers initialize, tool discovery,
-receive, and send.
+receive, send, wait timeout, active wait cancellation, and idempotent cancellation
+of an inactive wait.

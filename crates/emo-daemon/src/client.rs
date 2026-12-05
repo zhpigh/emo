@@ -9,11 +9,11 @@ use tokio::net::UnixStream;
 use crate::ipc::{Command, Request, Response, ResponseBody};
 use crate::paths::EmoPaths;
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct IpcClient {
     socket_path: PathBuf,
     token_path: PathBuf,
-    next_id: AtomicU64,
+    next_id: std::sync::Arc<AtomicU64>,
 }
 
 impl IpcClient {
@@ -25,7 +25,7 @@ impl IpcClient {
         Self {
             socket_path,
             token_path,
-            next_id: AtomicU64::new(1),
+            next_id: std::sync::Arc::new(AtomicU64::new(1)),
         }
     }
 
@@ -44,6 +44,15 @@ impl IpcClient {
     }
 
     pub async fn request(&self, command: Command) -> EmoResult<ResponseBody> {
+        self.request_with_timeout(command, Duration::from_secs(15))
+            .await
+    }
+
+    pub async fn request_with_timeout(
+        &self,
+        command: Command,
+        timeout: Duration,
+    ) -> EmoResult<ResponseBody> {
         let token = tokio::fs::read_to_string(&self.token_path)
             .await
             .map_err(|_| EmoError::Unavailable)?;
@@ -68,23 +77,23 @@ impl IpcClient {
         writer
             .write_all(&encoded)
             .await
-            .map_err(|_| EmoError::Ipc("failed to write request".into()))?;
+            .map_err(|_| EmoError::IpcDisconnected)?;
         writer
             .flush()
             .await
-            .map_err(|_| EmoError::Ipc("failed to flush request".into()))?;
+            .map_err(|_| EmoError::IpcDisconnected)?;
 
         let mut line = String::new();
         let mut lines = BufReader::new(reader).lines();
-        let read = tokio::time::timeout(Duration::from_secs(15), lines.next_line())
+        let read = tokio::time::timeout(timeout, lines.next_line())
             .await
-            .map_err(|_| EmoError::Ipc("daemon response timed out".into()))?
-            .map_err(|_| EmoError::Ipc("failed to read daemon response".into()))?;
+            .map_err(|_| EmoError::TimedOut)?
+            .map_err(|_| EmoError::IpcDisconnected)?;
         if let Some(line_ref) = read {
             line.push_str(&line_ref);
         }
         if line.is_empty() {
-            return Err(EmoError::Ipc("daemon closed the connection".into()));
+            return Err(EmoError::IpcDisconnected);
         }
         let response: Response = serde_json::from_str(&line)?;
         if response.id != id {
@@ -93,6 +102,17 @@ impl IpcClient {
         match response.body {
             ResponseBody::Error { code, message } => Err(match code.as_str() {
                 "unauthorized" => EmoError::Unauthorized,
+                // Older daemons used this code before the explicit send call
+                // itself became the confirmation boundary.
+                "confirmation_required" => EmoError::NotPermitted,
+                "timed_out" => EmoError::TimedOut,
+                "cancelled" => EmoError::Cancelled,
+                "waiter_limit" | "subscription_limit" => EmoError::WaiterLimit,
+                "daemon_stopping" => EmoError::DaemonStopping,
+                "not_found" => EmoError::NotFound,
+                "invalid_input" => EmoError::InvalidInput(message),
+                "policy_denied" => EmoError::NotPermitted,
+                "rate_limited" => EmoError::BudgetExceeded { scope: "send" },
                 "send_failed" => EmoError::Channel(message),
                 "desktop_not_found" => EmoError::DesktopNotFound(message),
                 "desktop_internal" => EmoError::DesktopInternal(message),
@@ -127,9 +147,12 @@ fn response_kind(body: &ResponseBody) -> &'static str {
         ResponseBody::Channels { .. } => "channels",
         ResponseBody::Conversations { .. } => "conversations",
         ResponseBody::Messages { .. } => "messages",
+        ResponseBody::WaitResult { .. } => "wait_result",
+        ResponseBody::WaitCancelled { .. } => "wait_cancelled",
         ResponseBody::Sent { .. } => "sent",
         ResponseBody::Subscribed => "subscribed",
         ResponseBody::Event { .. } => "event",
+        ResponseBody::SubscriptionOverflow { .. } => "subscription_overflow",
         ResponseBody::DesktopStatus { .. } => "desktop_status",
         ResponseBody::DesktopConversations { .. } => "desktop_conversations",
         ResponseBody::DesktopConversation { .. } => "desktop_conversation",
