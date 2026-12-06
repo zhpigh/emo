@@ -84,7 +84,7 @@ async fn sends_only_authorized_text_replies() {
 #[tokio::test]
 async fn rejects_unauthorized_or_malformed_targets_before_transport() {
     let (channel, transport) = channel();
-    assert_eq!(
+    assert!(matches!(
         channel
             .send_text(
                 "psid:999999999",
@@ -93,16 +93,15 @@ async fn rejects_unauthorized_or_malformed_targets_before_transport() {
             )
             .await,
         Err(EmoError::NotPermitted)
-    );
+    ));
     for target in ["111222333", "psid:", "psid:abc"] {
-        assert_eq!(
+        assert!(matches!(
             channel
                 .send_text(target, &SecretBytes::from_text("fixture"), Some("mid.1"))
                 .await,
-            Err(EmoError::InvalidInput(
-                "Messenger targets must use psid:<PSID>".into()
-            ))
-        );
+            Err(EmoError::InvalidInput(message))
+                if message == "Messenger targets must use psid:<PSID>"
+        ));
     }
     assert!(transport.calls.lock().unwrap().is_empty());
 }
@@ -142,7 +141,7 @@ async fn requires_reply_and_validates_text_without_network() {
             .await
             .is_err()
     );
-    assert_eq!(
+    assert!(matches!(
         channel
             .send_text(
                 "psid:111222333",
@@ -154,7 +153,7 @@ async fn requires_reply_and_validates_text_without_network() {
             size: DEFAULT_MAX_MESSAGE_BYTES + 1,
             limit: DEFAULT_MAX_MESSAGE_BYTES,
         })
-    );
+    ));
     assert!(transport.calls.lock().unwrap().is_empty());
 }
 
