@@ -119,9 +119,11 @@ official environment variable, alternate filename, agent policy, or broader
 config format can redirect the active file. Their exact-file overrides are
 sufficient detection evidence and may create a missing file, subject to the
 ambiguity checks above. Hermes YAML validates mapping keys throughout the
-document with consumer-equivalent YAML 1.1 identities, so boolean aliases such as
-`yes`/`true` and `no`/`false` collide before mutation; alias, tagged, complex,
-numeric, timestamp, and otherwise unsupported keys fail closed. Hermes YAML
+document with consumer-equivalent YAML 1.1 identities, so the complete boolean
+sets `y`/`Y`/`yes`/`Yes`/`YES`/`true`/`True`/`TRUE`/`on`/`On`/`ON` and
+`n`/`N`/`no`/`No`/`NO`/`false`/`False`/`FALSE`/`off`/`Off`/`OFF` collide before
+mutation; alias, tagged, complex, numeric, timestamp, and otherwise unsupported
+keys fail closed. Hermes YAML
 preserves root merge keys whose mapping or sequence-of-mappings operands,
 including nested merges, cannot contribute `mcp_servers`; the direct
 `mcp_servers` mapping is then updated without changing

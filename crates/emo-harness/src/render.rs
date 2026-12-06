@@ -215,10 +215,10 @@ fn hermes_yaml_key_identity(key: &YamlNode) -> Result<HermesYamlKeyIdentity> {
         return Ok(HermesYamlKeyIdentity::String(value));
     }
     match value.as_str() {
-        "yes" | "Yes" | "YES" | "true" | "True" | "TRUE" | "on" | "On" | "ON" => {
+        "y" | "Y" | "yes" | "Yes" | "YES" | "true" | "True" | "TRUE" | "on" | "On" | "ON" => {
             return Ok(HermesYamlKeyIdentity::Boolean(true));
         }
-        "no" | "No" | "NO" | "false" | "False" | "FALSE" | "off" | "Off" | "OFF" => {
+        "n" | "N" | "no" | "No" | "NO" | "false" | "False" | "FALSE" | "off" | "Off" | "OFF" => {
             return Ok(HermesYamlKeyIdentity::Boolean(false));
         }
         "" | "~" | "null" | "Null" | "NULL" => {

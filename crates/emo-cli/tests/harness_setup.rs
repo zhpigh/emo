@@ -563,6 +563,10 @@ fn hermes_yaml_errors_abort_planning_before_any_write() {
 #[test]
 fn hermes_yaml_11_key_errors_abort_planning_before_any_write() {
     for invalid in [
+        "settings: {y: first, yes: second}\n",
+        "settings: {Y: first, YES: second}\n",
+        "settings: {n: first, no: second}\n",
+        "settings: {N: first, NO: second}\n",
         "settings: {yes: first, true: second}\n",
         "settings:\n  &label theme: first\n  *label : second\n",
     ] {

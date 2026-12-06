@@ -884,6 +884,10 @@ fn hermes_yaml_rejects_duplicate_keys_and_never_guesses_lazy_mode() {
 fn hermes_yaml_duplicate_detection_uses_yaml_11_key_identities() {
     let adapter = ADAPTERS.iter().find(|a| a.id == "hermes-agent").unwrap();
     for input in [
+        "settings: {y: first, yes: second}\n",
+        "settings: {Y: first, YES: second}\n",
+        "settings: {n: first, no: second}\n",
+        "settings: {N: first, NO: second}\n",
         "settings: {yes: first, true: second}\n",
         "settings: {on: first, true: second}\n",
         "settings: {no: first, false: second}\n",
@@ -903,7 +907,7 @@ fn hermes_yaml_duplicate_detection_uses_yaml_11_key_identities() {
 
     for input in [
         "settings: {\"yes\": first, yes: second}\n",
-        "settings: {y: first, yes: second}\n",
+        "settings: {\"y\": first, \"yes\": second}\n",
     ] {
         let output = adapter.render(Some(input), &fixture_spec()).unwrap();
         let rendered = String::from_utf8_lossy(&output);
