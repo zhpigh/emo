@@ -269,6 +269,12 @@ def pr_metrics($event):
 | (if ($roster_rows | length) == 0 then .
    else map(. as $pr | select(any($roster_rows[]; .number == $pr.number)))
    end) as $scoped_prs
+# Still-open cutoff evidence and the merged cohort are mutually exclusive for the
+# same PR. Reject contradictory input rather than reporting both states.
+| (if $open_prs == null then true
+   elif any($scoped_prs[]; .number as $number | ($open_prs | index($number)) != null)
+   then error("Open enrolled-PR evidence overlaps the merged cohort")
+   else true end) as $open_cohort_checked
 | ($scoped_prs | map(. as $pr |
     (if valid_pr then . else error("Invalid PR lifecycle for PR \(.number)") end) as $checked_pr
     | ([$event_rows[] | select(.number == $checked_pr.number)][0]

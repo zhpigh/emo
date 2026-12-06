@@ -222,6 +222,9 @@ expect_failure 'an open PR outside the enrollment roster' \
 printf '%s\n' '[91,91]' > "$tmp/open-duplicate.json"
 expect_failure 'duplicate open-PR evidence' \
     "$collector" "${window[@]}" /dev/null "$fixture_roster" "$tmp/open-duplicate.json"
+printf '%s\n' '[91]' > "$tmp/open-merged.json"
+expect_failure 'open-PR evidence that overlaps the merged cohort' \
+    "$collector" "${window[@]}" /dev/null "$fixture_roster" "$tmp/open-merged.json"
 
 event_json() {
     jq -nc --argjson event "$1" '[$event + {number:91}
@@ -259,7 +262,8 @@ for malformed_author in \
     '{"submitted_at":"2026-12-01T10:55:00Z","state":"CHANGES_REQUESTED","user":{"id":2.5,"type":"User"}}' \
     '{"submitted_at":"2026-12-01T10:55:00Z","state":"CHANGES_REQUESTED","user":{"id":2}}' \
     '{"submitted_at":"2026-12-01T10:55:00Z","state":"CHANGES_REQUESTED","user":{"id":2,"type":null}}' \
-    '{"submitted_at":"2026-12-01T10:55:00Z","state":"CHANGES_REQUESTED","user":{"id":2,"type":""}}'; do
+    '{"submitted_at":"2026-12-01T10:55:00Z","state":"CHANGES_REQUESTED","user":{"id":2,"type":""}}' \
+    '{"submitted_at":"2026-12-01T10:55:00Z","state":"CHANGES_REQUESTED","user":{"id":2,"type":"NotAType"}}'; do
     expect_failure 'malformed raw review author metadata' \
         env MALFORMED_REVIEW_AUTHOR="$malformed_author" "$collector" "${window[@]}"
 done

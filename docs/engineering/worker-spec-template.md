@@ -50,8 +50,9 @@ entries and becomes valid only after all five dispositions are recorded.
 Use `scripts/dev/collect-dev-speed.sh --list-open-enrolled OWNER/REPO` to list
 still-open enrolled PR numbers without collecting merged-cycle metrics. For a
 normal report, optional `OPEN_JSON` is an array of unique enrolled PR numbers
-still open at the cutoff. The report preserves `null` when that evidence was not
-supplied and `[]` when it was supplied and none remain open.
+still open at the cutoff. Evidence that also appears in the merged cohort is
+contradictory and fails collection. The report preserves `null` when that
+evidence was not supplied and `[]` when it was supplied and none remain open.
 
 ### Per-PR record fields
 
@@ -98,9 +99,10 @@ merge. In particular:
   is unavailable and therefore prevents aggregate equivalence.
 - `reviewed_at` and `fix_requested_at` are the first formal review and first change
   request timestamps. Every raw GitHub review row must contain an object `user`,
-  a positive integer `user.id`, and a nonempty string `user.type`; missing,
-  null, or malformed author metadata fails collection before any author/bot
-  exclusion. Only valid non-author `User` rows reach metrics, while valid author
+  a positive integer `user.id`, and a recognized GitHub `user.type` (`User`,
+  `Bot`, `Organization`, or `EnterpriseUserAccount`); missing, null, or malformed
+  author metadata fails collection before any author/bot exclusion. Only valid
+  non-author `User` rows reach metrics, while valid author
   and bot rows are excluded. Submitted independent GitHub `User` reviews are
   authoritative for review state and timing; missing or malformed review
   timestamps fail collection. When both `fix_requested_at` and GitHub

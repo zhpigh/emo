@@ -212,7 +212,7 @@ collect_records() {
                 | if (.[1:] | all(type == "object"
                     and has("user") and (.user | type == "object")
                     and (.user.id | type == "number" and . > 0 and floor == .)
-                    and (.user.type | type == "string" and length > 0)
+                    and (.user.type | IN("User", "Bot", "Organization", "EnterpriseUserAccount"))
                     and (.state | type == "string" and length > 0)
                     and has("at")))
                   then [.[1:][] | select(.user.type == "User" and .user.id != $author) | {at, state}]

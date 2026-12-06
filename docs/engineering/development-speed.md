@@ -83,9 +83,10 @@ a stable but incomplete view. A PR at GitHub's 250-commit pagination cap fails
 closed because truncation cannot be distinguished from a complete 250-commit PR.
 CI runs must link to the intended PR through Actions metadata or the PR check
 rollup. Raw review rows are validated before author/bot exclusion: every row must
-have an object `user`, a positive integer `user.id`, and a nonempty string
-`user.type`. Only valid non-author `User` rows reach metrics; a malformed row
-fails collection instead of disappearing. Event ledgers are validated in full
+have an object `user`, a positive integer `user.id`, and a recognized GitHub
+`user.type` (`User`, `Bot`, `Organization`, or `EnterpriseUserAccount`). Only
+valid non-author `User` rows reach metrics; a malformed row fails collection
+instead of disappearing. Event ledgers are validated in full
 against the enrollment roster, so malformed, partial, duplicate, contradictory,
 or non-roster rows fail collection rather than being silently ignored.
 
@@ -135,7 +136,8 @@ scripts/dev/collect-dev-speed.sh --list-open-enrolled zhpigh/emo
 
 The normal collector accepts optional `EVENTS.json`, `ROSTER.json`, and
 `OPEN_JSON` arguments after the time window. `OPEN_JSON` is an array of unique
-enrolled PR numbers still open at the cutoff. The report stores `null` when this
+enrolled PR numbers still open at the cutoff. Evidence that overlaps the merged
+cohort is contradictory and fails collection. The report stores `null` when this
 evidence is omitted and `[]` when it was supplied and no enrolled PR remains
 open; neither value is inferred from merged-cycle data.
 
