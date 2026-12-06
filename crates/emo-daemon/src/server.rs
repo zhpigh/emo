@@ -505,8 +505,8 @@ async fn await_inbound_acceptance(
                     // Otherwise dedupe could roll back an event the daemon
                     // already retained and accept a duplicate on retry.
                     return match accepted.try_recv() {
-                        Ok(outcome) => outcome,
-                        Err(_) => InboundAcceptance::Failed,
+                        Ok(Some(outcome)) => outcome,
+                        Ok(None) | Err(_) => InboundAcceptance::Failed,
                     };
                 }
             }
@@ -1199,7 +1199,7 @@ mod tests {
         let (shutdown_tx, mut shutdown) = watch::channel(false);
         let wait = await_inbound_acceptance(accepted, &mut shutdown);
         tokio::pin!(wait);
-        assert!(futures_util::poll!(wait).is_pending());
+        assert!(futures_util::poll!(wait.as_mut()).is_pending());
         shutdown_tx.send(true).unwrap();
         assert_eq!(
             tokio::time::timeout(Duration::from_secs(1), wait)
