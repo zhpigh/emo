@@ -5,8 +5,9 @@ use std::time::Duration;
 use emo_core::{EmoError, EmoResult, PROTOCOL_VERSION};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
+use zeroize::{Zeroize, Zeroizing};
 
-use crate::ipc::{Command, Request, Response, ResponseBody};
+use crate::ipc::{Command, Request, Response, ResponseBody, encode_json_line};
 use crate::paths::EmoPaths;
 
 const DEFAULT_RESPONSE_TIMEOUT: Duration = Duration::from_secs(15);
@@ -68,8 +69,7 @@ impl IpcClient {
             id,
             command,
         };
-        let mut encoded = serde_json::to_vec(&request)?;
-        encoded.push(b'\n');
+        let mut encoded = encode_json_line(&request)?;
 
         let stream = tokio::time::timeout(
             Duration::from_secs(5),
@@ -87,20 +87,19 @@ impl IpcClient {
             .flush()
             .await
             .map_err(|_| EmoError::Ipc("failed to flush request".into()))?;
+        encoded.zeroize();
 
-        let mut line = String::new();
-        let mut lines = BufReader::new(reader).lines();
-        let read = tokio::time::timeout(response_timeout, lines.next_line())
+        let mut line = Zeroizing::new(Vec::new());
+        let mut reader = BufReader::new(reader);
+        let read = tokio::time::timeout(response_timeout, reader.read_until(b'\n', &mut *line))
             .await
             .map_err(|_| EmoError::Ipc("daemon response timed out".into()))?
             .map_err(|_| EmoError::Ipc("failed to read daemon response".into()))?;
-        if let Some(line_ref) = read {
-            line.push_str(&line_ref);
-        }
-        if line.is_empty() {
+        if read == 0 {
             return Err(EmoError::Ipc("daemon closed the connection".into()));
         }
-        let response: Response = serde_json::from_str(&line)?;
+        let response: Response = serde_json::from_slice(&line)?;
+        line.zeroize();
         if response.id != id {
             return Err(EmoError::Ipc("daemon response id mismatch".into()));
         }
@@ -147,7 +146,7 @@ fn response_kind(body: &ResponseBody) -> &'static str {
         ResponseBody::Messages { .. } => "messages",
         ResponseBody::Sent { .. } => "sent",
         ResponseBody::SentButRecordingFailed { .. } => "sent_but_recording_failed",
-        ResponseBody::Prepared { .. } => "prepared",
+        ResponseBody::ApprovalPending { .. } => "approval_pending",
         ResponseBody::Subscribed => "subscribed",
         ResponseBody::Event { .. } => "event",
         ResponseBody::DesktopStatus { .. } => "desktop_status",

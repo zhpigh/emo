@@ -20,9 +20,9 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{mpsc, watch};
 use tokio::task::{JoinHandle, JoinSet};
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
-use crate::ipc::{Command, Request, Response, ResponseBody};
+use crate::ipc::{Command, Request, Response, ResponseBody, encode_json_line};
 use crate::paths::{EmoPaths, set_file_private_permissions};
 use crate::ring::{BoundedRing, RingConfig, RingStats};
 
@@ -588,43 +588,49 @@ async fn serve_connection(
     mut shutdown: watch::Receiver<bool>,
 ) {
     let (reader, writer) = stream.into_split();
-    let mut lines = BufReader::new(reader).lines();
+    let mut reader = BufReader::new(reader);
+    let mut line = Zeroizing::new(Vec::new());
     let (out_tx, mut out_rx) = mpsc::unbounded_channel();
     let writer_task = tokio::spawn(async move {
         let mut writer = writer;
         while let Some(response) = out_rx.recv().await {
-            let Ok(mut encoded) = serde_json::to_vec(&response) else {
+            let Ok(mut encoded) = encode_json_line(&response) else {
                 continue;
             };
-            encoded.push(b'\n');
             if writer.write_all(&encoded).await.is_err() {
                 break;
             }
             let _ = writer.flush().await;
+            encoded.zeroize();
         }
     });
     let mut subscription_tasks = Vec::new();
 
     loop {
+        line.zeroize();
         tokio::select! {
             changed = shutdown.changed() => {
                 if changed.is_ok() && *shutdown.borrow() {
                     break;
                 }
             }
-            line = lines.next_line() => {
-                let line = match line {
-                    Ok(Some(line)) if !line.trim().is_empty() => line,
-                    Ok(Some(_)) => continue,
-                    Ok(None) | Err(_) => break,
-                };
-                let request: Request = match serde_json::from_str(&line) {
+            read = reader.read_until(b'\n', &mut *line) => {
+                match read {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {}
+                }
+                if line.iter().all(u8::is_ascii_whitespace) {
+                    continue;
+                }
+                let request: Request = match serde_json::from_slice(&line) {
                     Ok(request) => request,
                     Err(_) => {
+                        line.zeroize();
                         let _ = out_tx.send(Response::error(0, "bad_request", "invalid IPC request"));
                         break;
                     }
                 };
+                line.zeroize();
                 if request.protocol != emo_core::PROTOCOL_VERSION || !shared.authorize(&request.token) {
                     let _ = out_tx.send(Response::error(request.id, "unauthorized", "invalid capability or protocol"));
                     break;
@@ -782,7 +788,7 @@ async fn dispatch(shared: &Shared, request: Request) -> DispatchOutcome {
             conversation_id,
             body_base64,
         } => match prepare_send(shared, &channel, &conversation_id, &body_base64).await {
-            Ok(preview) => Response::new(request.id, ResponseBody::Prepared { preview }),
+            Ok(preview) => Response::new(request.id, ResponseBody::ApprovalPending { preview }),
             Err(error) => {
                 let code = match &error {
                     EmoError::SendConfirmationRequired => "send_confirmation_required".to_owned(),
@@ -803,7 +809,7 @@ async fn dispatch(shared: &Shared, request: Request) -> DispatchOutcome {
             &conversation_id,
             &body_base64,
             &approval_id,
-            &confirmation_code,
+            confirmation_code.as_str(),
         )
         .await
         {
@@ -1497,6 +1503,55 @@ mod tests {
             .unwrap_err();
         assert!(matches!(error, EmoError::SendConfirmationRequired));
         assert_eq!(channel.send_calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn prepare_send_dispatch_returns_typed_pending_without_sending() {
+        let channel = FakeApprovalChannel::new();
+        let shared = shared_for_test(FactStore::open_in_memory().unwrap(), channel.clone());
+        let request = Request {
+            protocol: emo_core::PROTOCOL_VERSION,
+            token: "synthetic-token".into(),
+            id: 7,
+            command: Command::PrepareSend {
+                channel: "x".into(),
+                conversation_id: "user:42".into(),
+                body_base64: BASE64.encode(b"synthetic body"),
+            },
+        };
+
+        let outcome = dispatch(&shared, request).await;
+        assert!(matches!(
+            &outcome.response.body,
+            ResponseBody::ApprovalPending { .. }
+        ));
+        let encoded = serde_json::to_value(outcome.response).unwrap();
+        assert_eq!(encoded["kind"], "approval_pending");
+        assert_eq!(channel.send_calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn confirmed_send_dispatch_returns_sent_after_adapter_success() {
+        let channel = FakeApprovalChannel::new();
+        let shared = shared_for_test(FactStore::open_in_memory().unwrap(), channel.clone());
+        let request = Request {
+            protocol: emo_core::PROTOCOL_VERSION,
+            token: "synthetic-token".into(),
+            id: 8,
+            command: Command::SendMessageConfirmed {
+                channel: "x".into(),
+                conversation_id: "user:42".into(),
+                body_base64: BASE64.encode(b"synthetic body"),
+                approval_id: "synthetic-approval".into(),
+                confirmation_code: "synthetic-code".into(),
+            },
+        };
+
+        let outcome = dispatch(&shared, request).await;
+        assert!(matches!(&outcome.response.body, ResponseBody::Sent { .. }));
+        let encoded = serde_json::to_value(outcome.response).unwrap();
+        assert_eq!(encoded["kind"], "sent");
+        assert_eq!(channel.send_calls.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]

@@ -24,8 +24,8 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use emo_core::{
     AttachmentRef, Channel, ChannelInfo, ChannelReadiness, ChannelSender, EmoError, EmoResult,
-    EventSource, InboundMessage, SecretBytes, SendApprovalChannel, SendPreview, SentRef,
-    now_unix_ms,
+    EventSource, InboundMessage, SecretBytes, SecretString, SendApprovalChannel, SendPreview,
+    SentRef, now_unix_ms,
 };
 use subtle::ConstantTimeEq;
 use tokio::sync::{mpsc, watch};
@@ -69,7 +69,7 @@ pub const MAX_TEXT_BYTES: usize = 10_000;
 struct PendingApproval {
     conversation_id: String,
     body_hash: String,
-    confirmation_code: Zeroizing<String>,
+    confirmation_code: SecretString,
     expires_at: Instant,
 }
 
@@ -932,8 +932,8 @@ impl SendApprovalChannel for XChannel {
             )));
         }
         let body_hash = text.hash();
-        let approval_id = random_hex(16);
-        let confirmation_code = Zeroizing::new(random_hex(4));
+        let approval_id = random_hex(16).as_str().to_owned();
+        let confirmation_code = SecretString::from(random_hex(4));
         let expires_at_ms = now_unix_ms() + i64::try_from(APPROVAL_TTL.as_millis()).unwrap_or(0);
         self.approvals
             .lock()
@@ -943,7 +943,7 @@ impl SendApprovalChannel for XChannel {
                 PendingApproval {
                     conversation_id: conversation_id.to_owned(),
                     body_hash: body_hash.clone(),
-                    confirmation_code: Zeroizing::new(confirmation_code.to_string()),
+                    confirmation_code: confirmation_code.clone(),
                     expires_at: Instant::now() + APPROVAL_TTL,
                 },
             );
@@ -954,7 +954,7 @@ impl SendApprovalChannel for XChannel {
             body_size: text.len(),
             body_hash,
             approval_id,
-            confirmation_code: confirmation_code.to_string(),
+            confirmation_code,
             expires_unix_ms: expires_at_ms,
         })
     }
@@ -1173,11 +1173,23 @@ impl Channel for XChannel {
 }
 
 /// Random lowercase hex of `bytes` bytes.
-fn random_hex(bytes: usize) -> String {
+///
+/// Both the random bytes and the encoded representation are zeroizing. Hex
+/// digits are appended directly to the protected string so no plaintext scratch
+/// copy is produced by a generic encoder.
+fn random_hex(bytes: usize) -> Zeroizing<String> {
     use rand::RngCore;
-    let mut buffer = vec![0_u8; bytes];
-    rand::rng().fill_bytes(&mut buffer);
-    hex::encode(buffer)
+
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+
+    let mut buffer = Zeroizing::new(vec![0_u8; bytes]);
+    rand::rng().fill_bytes(buffer.as_mut_slice());
+    let mut encoded = Zeroizing::new(String::with_capacity(bytes.saturating_mul(2)));
+    for &byte in buffer.iter() {
+        encoded.push(char::from(HEX[usize::from(byte >> 4)]));
+        encoded.push(char::from(HEX[usize::from(byte & 0x0f)]));
+    }
+    encoded
 }
 
 #[cfg(test)]
@@ -1628,6 +1640,59 @@ mod tests {
         XChannel::new(config, transport).unwrap()
     }
 
+    #[test]
+    fn random_hex_is_lowercase_and_keeps_its_buffer_zeroizing() {
+        use zeroize::Zeroize;
+
+        let mut generated = random_hex(4);
+        assert_eq!(generated.len(), 8);
+        assert!(
+            generated
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+        );
+
+        generated.zeroize();
+        assert!(generated.is_empty());
+    }
+
+    #[tokio::test]
+    async fn preparing_an_approval_does_not_send_and_redacts_diagnostics() {
+        let transport = MockTransport::new();
+        let channel = channel(Arc::clone(&transport) as Arc<dyn XTransport>);
+        let text = SecretBytes::from_text("synthetic-body");
+        let preview = channel.prepare_send("user:42", &text).await.unwrap();
+
+        assert!(transport.sends.lock().unwrap().is_empty());
+        assert_eq!(channel.approvals.lock().unwrap().len(), 1);
+        let debug = format!("{preview:?}");
+        for private in [
+            "user:42",
+            "participant 42",
+            "synthetic-body",
+            preview.approval_id.as_str(),
+            preview.confirmation_code.as_str(),
+            preview.body_hash.as_str(),
+        ] {
+            assert!(!debug.contains(private));
+        }
+    }
+
+    #[tokio::test]
+    async fn invalid_approval_preparation_returns_without_approval_or_send() {
+        let transport = MockTransport::new();
+        let channel = channel(Arc::clone(&transport) as Arc<dyn XTransport>);
+        let text = SecretBytes::from_text("synthetic-body");
+
+        let error = channel
+            .prepare_send("not-a-target", &text)
+            .await
+            .unwrap_err();
+        assert!(matches!(error, EmoError::InvalidInput(_)));
+        assert!(channel.approvals.lock().unwrap().is_empty());
+        assert!(transport.sends.lock().unwrap().is_empty());
+    }
+
     #[tokio::test]
     async fn direct_sends_are_refused() {
         let channel = channel(MockTransport::new());
@@ -1807,15 +1872,22 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_wrong_code_is_rejected() {
-        let channel = channel(MockTransport::new());
-        let text = SecretBytes::from_text("hello");
+    async fn a_wrong_code_is_rejected_without_diagnostic_leaks_or_sending() {
+        let transport = MockTransport::new();
+        let channel = channel(Arc::clone(&transport) as Arc<dyn XTransport>);
+        let text = SecretBytes::from_text("synthetic-private-body");
         let preview = channel.prepare_send("user:42", &text).await.unwrap();
         let error = channel
-            .send_text_confirmed("user:42", &text, &preview.approval_id, "00000000")
+            .send_text_confirmed("user:42", &text, &preview.approval_id, "wrong-secret-code")
             .await
             .unwrap_err();
         assert!(matches!(error, EmoError::InvalidSendConfirmation));
+        let diagnostics = error.to_string();
+        assert!(!diagnostics.contains("wrong-secret-code"));
+        assert!(!diagnostics.contains("user:42"));
+        assert!(!diagnostics.contains("synthetic-private-body"));
+        assert!(transport.sends.lock().unwrap().is_empty());
+        assert_eq!(channel.approvals.lock().unwrap().len(), 1);
     }
 
     #[tokio::test]
