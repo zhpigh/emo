@@ -498,8 +498,8 @@ fn spawn_retired_drain(
     socket: Box<dyn TeamsSocketSession>,
     sender: mpsc::Sender<InboundMessage>,
     stop: watch::Receiver<bool>,
-) -> (RetiredDrain, Notify) {
-    let done = Notify::new();
+) -> (RetiredDrain, Arc<Notify>) {
+    let done = Arc::new(Notify::new());
     let finished = done.clone();
     let task = tokio::spawn(async move {
         drain_retired(socket, sender, stop, Instant::now() + DRAIN_IDLE_TIME).await;
@@ -559,7 +559,7 @@ pub(crate) async fn run_gateway(
     let mut backoff = Duration::from_secs(1);
     let mut current: Option<Box<dyn TeamsSocketSession>> = None;
     let mut retired: Option<RetiredDrain> = None;
-    let mut retired_done: Option<Notify> = None;
+    let mut retired_done: Option<Arc<Notify>> = None;
     let mut retry_at = Instant::now();
     loop {
         let refresh = current.as_ref().and_then(|socket| socket.refresh());
@@ -609,7 +609,7 @@ pub(crate) async fn run_gateway(
                         Ok(socket) => {
                             if let Some(old) = current.replace(socket) {
                                 let (drain, done) =
-                                    spawn_retired_drain(old, sender.clone(), stop.subscribe());
+                                    spawn_retired_drain(old, sender.clone(), stop.clone());
                                 retired = Some(drain);
                                 retired_done = Some(done);
                             }
