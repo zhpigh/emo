@@ -72,8 +72,7 @@ be steered by a malicious message body. The owner can narrow sending without
 recompiling:
 
 - `EMO_ALLOW_SEND=0` is the global kill switch (`1`, `true`, `false`, and `0` are accepted).
-- `EMO_ALLOWED_CHANNELS=feishu,dingtalk,qq,discord,wecom,slack,telegram,googlechat,messenger` is a comma-separated channel
-- `EMO_ALLOWED_CHANNELS=feishu,dingtalk,qq,discord,wecom,slack,telegram,googlechat,instagram` is a comma-separated channel
+- `EMO_ALLOWED_CHANNELS=feishu,dingtalk,qq,discord,wecom,slack,telegram,googlechat,messenger,instagram` is a comma-separated channel
   allowlist.
 - `EMO_ALLOWED_CONVERSATIONS` is a comma-separated destination allowlist. Feishu
   examples are `oc_one,oc_two`; DingTalk destinations use
@@ -92,16 +91,13 @@ recompiling:
   Page token, Page ID, PSIDs, URLs, bodies, and raw responses are not logged.
   Telegram uses only the official Bot API; its token-bearing request URLs are
   never logged, redirects are disabled, and no personal-account history or
-  webhook is used.
-  `spaces/{space_id}`; Instagram destinations use `igsid:<IGSID>` and must also
-  appear in `EMO_INSTAGRAM_ALLOWED_RECIPIENTS`. Google Chat uses a local
-  service-account key file and pins requests to official Google OAuth and Chat
-  API endpoints. Telegram uses only the official Bot API. Instagram uses only
-  the official Page-linked Messaging API at fixed `graph.facebook.com`; its
-  access-token and identifier values come from environment variables, redirects
-  are disabled, response reads are bounded, and token-bearing URLs or provider
-  response bodies are never logged. No personal-account history, public
-  listener, tunnel, VPS proxy, or cloud relay is used.
+  webhook is used. Instagram destinations use `igsid:<IGSID>` and must also
+  appear in `EMO_INSTAGRAM_ALLOWED_RECIPIENTS`. Instagram uses only the official
+  Page-linked Messaging API at fixed `graph.facebook.com`; its access-token and
+  identifier values come from environment variables, redirects are disabled,
+  response reads are bounded, and token-bearing URLs or provider response bodies
+  are never logged. No personal-account history, public listener, tunnel, VPS
+  proxy, or cloud relay is used.
 
 These are read by `emo-daemon run` at startup; empty global allowlists mean no
 restriction. Instagram additionally requires a non-empty adapter-level IGSID

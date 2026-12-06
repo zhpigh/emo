@@ -994,7 +994,6 @@ fn validate_field(
                     .iter()
                     .all(|entry| valid_instagram_identifier(entry, 128))
         }
-        }
     };
     if !valid {
         issues.push(DiagnosticReason::new(
@@ -1450,9 +1449,6 @@ mod tests {
                 "instagram" => "send_only",
                 _ => "receive_only",
             };
-            } else {
-                "receive_only"
-            };
             assert_eq!(descriptor.default_mode, expected_mode);
             assert!(
                 descriptor
@@ -1824,8 +1820,8 @@ mod tests {
             ]
         );
         assert_eq!(value["schema_version"], 2);
-        assert_eq!(value["summary"]["implemented"], 10);
-        assert_eq!(value["summary"]["registry_total"], 10);
+        assert_eq!(value["summary"]["implemented"], 11);
+        assert_eq!(value["summary"]["registry_total"], 11);
         assert_eq!(value["mode"], "offline");
         assert_eq!(value["status"], "warn");
         assert_eq!(value["exit_code"], 2);
@@ -2112,7 +2108,7 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(ids, ["feishu", "slack", "email"]);
         assert_eq!(report.summary.implemented, 2);
-        assert_eq!(report.summary.registry_total, 10);
+        assert_eq!(report.summary.registry_total, 11);
         assert_eq!(
             report.summary.implemented,
             report

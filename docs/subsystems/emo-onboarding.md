@@ -8,11 +8,11 @@ CLI channel summary use this registry instead of maintaining separate lists.
 
 `CHANNELS` has a stable order and contains only adapters implemented on this
 branch: `feishu`, `dingtalk`, `qq`, `discord`, `wecom`, `wechat`, `telegram`,
-`googlechat`, `messenger`, `slack`. Messenger is an official outbound-only text
-reply slice; its receive capability is false because the required public webhook
-path is not implemented. The planned `email` adapter is deliberately absent;
-`googlechat`, `slack`, `instagram`. Instagram is explicitly `send_only`; receive is blocked. The planned `email` adapter is deliberately absent;
-requesting it produces an `unknown_channel` diagnostic.
+`googlechat`, `messenger`, `slack`, `instagram`. Messenger is an official
+outbound-only text reply slice; Instagram is explicitly `send_only`. Their receive
+capabilities are false because no approved inbound paths are implemented. The
+planned `email` adapter is deliberately absent; requesting it produces an
+`unknown_channel` diagnostic.
 
 `googlechat` is an official Google Chat API channel with receive polling and
 text sends. File send and download are unsupported. Its registry entry records
@@ -31,27 +31,21 @@ Each descriptor records:
 - explicit credential pairs shared by every multi-field channel;
 - official endpoint profiles and host/path override allowlists;
 - platform-side authorization requirements;
-- recommended onboarding mode (`receive_only`, or `outbound_only` for Messenger), target format, and owner guide;
-- recommended onboarding mode (`receive_only`, or `send_only` for outbound-only Instagram), target format, and owner guide;
+- recommended onboarding mode (`receive_only`, `outbound_only` for Messenger, or `send_only` for outbound-only Instagram), target format, and owner guide;
 - stable reason codes and remediation ids.
 
 `official_api: false` is explicit for personal WeChat (`wechat`, 微信). WeCom
 (`wecom`, 企业微信) remains a separate official API channel and shares no
 configuration, credentials, destination syntax, or status semantics with it.
-Telegram, Slack, Google Chat, and Messenger use official APIs; no public
-webhook or relay is introduced. Messenger advertises `send_text` only; receive,
-file send, and download are false. Google Chat pins its OAuth and Chat API hosts,
-and Messenger pins the Graph API base.
+Telegram, Slack, Google Chat, Messenger, and Instagram use official APIs; no
+public webhook or relay is introduced. Messenger advertises `send_text` only;
+receive, file send, and download are false. Instagram likewise supports only
+outbound text through the Page-linked official Messaging API and keeps receive
+false until an owner-approved inbound path exists. The full Instagram item remains
+blocked; its adapter allowlist does not prove live authorization or per-send
+operator confirmation. Google Chat pins its OAuth and Chat API hosts; Messenger and
+Instagram pin `graph.facebook.com`.
 
-The registry describes implementation, not live authorization. The
-`receive_only` / `outbound_only` field is onboarding metadata for this slice: it
-does not change the existing daemon send policy.
-Telegram, Slack, and Google Chat use official APIs. Instagram supports only
-outbound text through the Page-linked official Messaging API; receive remains
-false until an owner-approved inbound path exists. The full item remains blocked;
-the adapter allowlist does not prove live authorization or per-send operator confirmation. No public listener, tunnel,
-VPS proxy, or cloud relay is introduced. Google Chat pins its OAuth and Chat API
-hosts; Instagram pins `graph.facebook.com`.
 The registry describes implementation, not live authorization. `default_mode`
 is onboarding metadata and does not change the daemon send policy. Instagram's
 `send_only` capability record accurately keeps receive unavailable.
@@ -123,12 +117,12 @@ remediation ids are stable; schema changes require incrementing
   "status": "warn",
   "exit_code": 2,
   "summary": {
-    "implemented": 10,
-    "registry_total": 10,
+    "implemented": 11,
+    "registry_total": 11,
     "enabled": 0,
     "configured": 0,
     "invalid": 0,
-    "not_configured": 10
+    "not_configured": 11
   },
   "checks": [
     {
@@ -176,7 +170,7 @@ remediation ids are stable; schema changes require incrementing
 ```
 
 The example is abbreviated to one channel; the real all-channel report contains
-all ten in registry order. Check evidence contains fixed labels and counts,
+all eleven in registry order. Check evidence contains fixed labels and counts,
 not credential values, configuration values, row data, or schema column names.
 Unknown channels have `implemented: false`, `configured: "invalid"`, and an
 `unknown_channel` reason.
