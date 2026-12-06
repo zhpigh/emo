@@ -1,8 +1,10 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::future::Future;
 use std::io;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use emo_core::{
@@ -22,7 +24,11 @@ use tokio::sync::{mpsc, watch};
 use tokio::task::{JoinHandle, JoinSet};
 use zeroize::Zeroizing;
 
-use crate::ipc::{Command, Request, Response, ResponseBody};
+use crate::ipc::{
+    CONNECTION_QUEUE_CAPACITY, Command, MAX_CONNECTION_REQUESTS, MAX_SUBSCRIBERS,
+    MAX_WAIT_ID_BYTES, MAX_WAIT_TIMEOUT_MS, MAX_WAITERS, Request, Response, ResponseBody,
+    SUBSCRIPTION_CAPACITY,
+};
 use crate::paths::{EmoPaths, set_file_private_permissions};
 use crate::ring::{BoundedRing, RingConfig, RingStats};
 
@@ -33,15 +39,116 @@ pub struct ServerConfig {
     pub webhook: WebhookConfig,
 }
 
+enum SubscriberEvent {
+    Message(MessageView),
+}
+
+type Subscription = (
+    u64,
+    u64,
+    mpsc::Receiver<SubscriberEvent>,
+    watch::Receiver<Option<OverflowState>>,
+);
+
+#[derive(Clone)]
+struct OverflowState {
+    cursor: Option<String>,
+}
+
+/// Out-of-band overflow state. It cannot be dropped by the full event queue,
+/// and watch retains the latest cursor until the subscriber observes it.
+struct OverflowSignal {
+    sender: watch::Sender<Option<OverflowState>>,
+}
+
+impl OverflowSignal {
+    fn channel() -> (Self, watch::Receiver<Option<OverflowState>>) {
+        let (sender, receiver) = watch::channel(None);
+        (Self { sender }, receiver)
+    }
+
+    fn signal(&self, cursor: Option<String>) {
+        self.sender.send_replace(Some(OverflowState { cursor }));
+    }
+}
+
 struct Subscriber {
+    id: u64,
     conversation_id: Option<String>,
-    sender: mpsc::UnboundedSender<MessageView>,
+    last_cursor: Option<String>,
+    sender: mpsc::Sender<SubscriberEvent>,
+    overflow: OverflowSignal,
+}
+
+struct SubscriptionGuard {
+    shared: Arc<Shared>,
+    id: u64,
+}
+
+impl Drop for SubscriptionGuard {
+    fn drop(&mut self) {
+        self.shared
+            .subscribers
+            .lock()
+            .unwrap()
+            .retain(|subscriber| subscriber.id != self.id);
+    }
+}
+
+#[derive(Debug, Default)]
+struct WaiterRegistry {
+    active: HashMap<String, u64>,
+    cancelled: HashSet<(String, u64)>,
+    next_generation: u64,
+}
+
+struct WaiterGuard {
+    id: String,
+    generation: u64,
+    waiters: Arc<Mutex<WaiterRegistry>>,
+    finished: bool,
+}
+
+impl WaiterGuard {
+    fn cancelled(&self) -> bool {
+        self.waiters
+            .lock()
+            .unwrap()
+            .cancelled
+            .contains(&(self.id.clone(), self.generation))
+    }
+
+    /// Atomically choose completion versus cancellation and release this exact
+    /// registration. `true` means cancellation won before terminal completion.
+    fn finish(&mut self) -> bool {
+        if self.finished {
+            return false;
+        }
+        let mut waiters = self.waiters.lock().unwrap();
+        let key = (self.id.clone(), self.generation);
+        let cancelled = waiters.cancelled.remove(&key);
+        if waiters.active.get(&self.id) == Some(&self.generation) {
+            waiters.active.remove(&self.id);
+        }
+        self.finished = true;
+        cancelled
+    }
+}
+
+impl Drop for WaiterGuard {
+    fn drop(&mut self) {
+        self.finish();
+    }
 }
 
 struct Shared {
     token: Zeroizing<String>,
     ring: Mutex<BoundedRing>,
     subscribers: Mutex<Vec<Subscriber>>,
+    next_subscriber_id: AtomicU64,
+    waiters: Arc<Mutex<WaiterRegistry>>,
+    cancel_events: watch::Sender<u64>,
+    message_events: watch::Sender<u64>,
     channels: RwLock<HashMap<String, Arc<dyn Channel>>>,
     webhooks: WebhookRegistry,
     webhook_listener_ready: AtomicBool,
@@ -60,7 +167,7 @@ impl Shared {
     fn publish(&self, message: &InboundMessage) {
         let view = MessageView::from(message.clone());
         let mut subscribers = self.subscribers.lock().unwrap();
-        subscribers.retain(|subscriber| {
+        subscribers.retain_mut(|subscriber| {
             if subscriber
                 .conversation_id
                 .as_ref()
@@ -68,8 +175,70 @@ impl Shared {
             {
                 return true;
             }
-            subscriber.sender.send(view.clone()).is_ok()
+            match subscriber
+                .sender
+                .try_send(SubscriberEvent::Message(view.clone()))
+            {
+                Ok(()) => {
+                    subscriber.last_cursor = Some(message.envelope.message_id.clone());
+                    true
+                }
+                Err(mpsc::error::TrySendError::Full(_)) => {
+                    // The bounded queue is full. Signal overflow out of band so
+                    // the notification cannot itself be dropped by the full
+                    // queue, then remove this subscriber until it resyncs.
+                    subscriber.overflow.signal(subscriber.last_cursor.clone());
+                    false
+                }
+                Err(mpsc::error::TrySendError::Closed(_)) => false,
+            }
         });
+        self.message_events.send_modify(|generation| {
+            *generation = generation.wrapping_add(1);
+        });
+    }
+
+    fn register_waiter(&self, wait_id: &str) -> Option<WaiterGuard> {
+        let mut waiters = self.waiters.lock().unwrap();
+        if waiters.active.len() >= MAX_WAITERS || waiters.active.contains_key(wait_id) {
+            return None;
+        }
+        waiters.next_generation = waiters.next_generation.wrapping_add(1);
+        let generation = waiters.next_generation;
+        waiters.active.insert(wait_id.to_owned(), generation);
+        Some(WaiterGuard {
+            id: wait_id.to_owned(),
+            generation,
+            waiters: Arc::clone(&self.waiters),
+            finished: false,
+        })
+    }
+
+    fn cancel_waiter(&self, wait_id: &str) -> bool {
+        let mut waiters = self.waiters.lock().unwrap();
+        let Some(generation) = waiters.active.get(wait_id).copied() else {
+            return false;
+        };
+        waiters.cancelled.insert((wait_id.to_owned(), generation));
+        drop(waiters);
+        self.cancel_events
+            .send_modify(|version| *version = version.wrapping_add(1));
+        true
+    }
+
+    fn register_subscriber(&self, mut subscriber: Subscriber) -> Option<u64> {
+        let mut subscribers = self.subscribers.lock().unwrap();
+        if subscribers.len() >= MAX_SUBSCRIBERS {
+            return None;
+        }
+        subscriber.id = self.next_subscriber_id.fetch_add(1, Ordering::Relaxed);
+        let id = subscriber.id;
+        subscribers.push(subscriber);
+        Some(id)
+    }
+
+    fn waiter_count(&self) -> usize {
+        self.waiters.lock().unwrap().active.len()
     }
 
     fn ring_stats(&self) -> RingStats {
@@ -150,8 +319,9 @@ impl Drop for DaemonHandle {
 }
 
 struct DispatchOutcome {
-    response: Response,
-    subscription: Option<(u64, Option<String>, mpsc::UnboundedReceiver<MessageView>)>,
+    response: Option<Response>,
+    subscription: Option<Subscription>,
+    task: Option<Pin<Box<dyn Future<Output = ()> + Send>>>,
 }
 
 pub async fn start(
@@ -241,6 +411,10 @@ async fn start_with_accept_failure(
         token: Zeroizing::clone(&token),
         ring: Mutex::new(BoundedRing::new(ring)),
         subscribers: Mutex::new(Vec::new()),
+        next_subscriber_id: AtomicU64::new(1),
+        waiters: Arc::new(Mutex::new(WaiterRegistry::default())),
+        cancel_events: watch::channel(0).0,
+        message_events: watch::channel(0).0,
         channels: RwLock::new(channel_map),
         webhooks: webhook_registry.clone(),
         webhook_listener_ready: AtomicBool::new(false),
@@ -369,7 +543,17 @@ async fn start_with_accept_failure(
         for channel in channels {
             channel.shutdown().await;
         }
-        connections.shutdown().await;
+        // Let connection tasks observe shutdown and abort their own request,
+        // subscription, and writer tasks. Abort only the slow clients that do
+        // not finish within the bounded grace period.
+        if tokio::time::timeout(Duration::from_secs(2), async {
+            while connections.join_next().await.is_some() {}
+        })
+        .await
+        .is_err()
+        {
+            connections.shutdown().await;
+        }
         // An aborted IPC task may already have handed its guard to a blocking
         // store operation. Wait for that operation before releasing the home.
         drop(accept_shared.store.lock().await);
@@ -580,8 +764,8 @@ async fn serve_connection(
 ) {
     let (reader, writer) = stream.into_split();
     let mut lines = BufReader::new(reader).lines();
-    let (out_tx, mut out_rx) = mpsc::unbounded_channel();
-    let writer_task = tokio::spawn(async move {
+    let (out_tx, mut out_rx) = mpsc::channel(CONNECTION_QUEUE_CAPACITY);
+    let mut writer_task = tokio::spawn(async move {
         let mut writer = writer;
         while let Some(response) = out_rx.recv().await {
             let Ok(mut encoded) = serde_json::to_vec(&response) else {
@@ -594,7 +778,9 @@ async fn serve_connection(
             let _ = writer.flush().await;
         }
     });
-    let mut subscription_tasks = Vec::new();
+    let mut request_tasks = JoinSet::new();
+    let mut peer_half_closed = false;
+    let mut drain_deadline = None;
 
     loop {
         tokio::select! {
@@ -603,55 +789,176 @@ async fn serve_connection(
                     break;
                 }
             }
-            line = lines.next_line() => {
+            result = request_tasks.join_next(), if !request_tasks.is_empty() && peer_half_closed => {
+                let _ = result;
+            }
+            _ = async {
+                if let Some(deadline) = drain_deadline {
+                    tokio::time::sleep_until(deadline).await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            }, if peer_half_closed && !request_tasks.is_empty() => {
+                break;
+            }
+            line = lines.next_line(), if !peer_half_closed => {
                 let line = match line {
                     Ok(Some(line)) if !line.trim().is_empty() => line,
                     Ok(Some(_)) => continue,
-                    Ok(None) | Err(_) => break,
+                    Ok(None) => {
+                        peer_half_closed = true;
+                        drain_deadline = Some(tokio::time::Instant::now() + Duration::from_secs(1));
+                        if request_tasks.is_empty() {
+                            break;
+                        }
+                        continue;
+                    }
+                    Err(_) => break,
                 };
                 let request: Request = match serde_json::from_str(&line) {
                     Ok(request) => request,
                     Err(_) => {
-                        let _ = out_tx.send(Response::error(0, "bad_request", "invalid IPC request"));
+                        let _ = out_tx.try_send(Response::error(0, "bad_request", "invalid IPC request"));
                         break;
                     }
                 };
                 if request.protocol != emo_core::PROTOCOL_VERSION || !shared.authorize(&request.token) {
-                    let _ = out_tx.send(Response::error(request.id, "unauthorized", "invalid capability or protocol"));
+                    let _ = out_tx.try_send(Response::error(request.id, "unauthorized", "invalid capability or protocol"));
                     break;
                 }
-                let is_stop = matches!(&request.command, Command::Stop);
-                let outcome = dispatch(&shared, request).await;
-                let _ = out_tx.send(outcome.response);
-                if let Some((id, _conversation_id, mut receiver)) = outcome.subscription {
-                    let tx = out_tx.clone();
-                    let task = tokio::spawn(async move {
-                        while let Some(message) = receiver.recv().await {
-                            let response = Response::new(id, ResponseBody::Event { message });
-                            if tx.send(response).is_err() {
-                                break;
+                if matches!(&request.command, Command::Stop) {
+                    let outcome = dispatch(
+                        Arc::clone(&shared),
+                        request,
+                        shutdown.clone(),
+                        out_tx.clone(),
+                    )
+                    .await;
+                    if let Some(response) = outcome.response {
+                        let _ = out_tx.send(response).await;
+                    }
+                    break;
+                }
+
+                // Reap completed request tasks so a persistent client cannot
+                // accumulate one join handle per sequential request.
+                while let Some(result) = request_tasks.try_join_next() {
+                    let _ = result;
+                }
+                if request_tasks.len() >= MAX_CONNECTION_REQUESTS {
+                    let _ = out_tx.try_send(Response::error(
+                        request.id,
+                        "connection_request_limit",
+                        "too many concurrent requests on one connection",
+                    ));
+                    break;
+                }
+                let request_shared = Arc::clone(&shared);
+                let request_shutdown = shutdown.clone();
+                let request_out = out_tx.clone();
+                request_tasks.spawn(async move {
+                    let outcome = dispatch(
+                        request_shared.clone(),
+                        request,
+                        request_shutdown,
+                        request_out.clone(),
+                    )
+                    .await;
+                    let subscription = outcome.subscription;
+                    // Install cleanup before the acknowledgement await. If the
+                    // request task is cancelled while that send is backpressured,
+                    // the subscriber is still removed.
+                    let _subscription = subscription.as_ref().map(|(_, id, _, _)| SubscriptionGuard {
+                        shared: Arc::clone(&request_shared),
+                        id: *id,
+                    });
+                    if let Some(response) = outcome.response
+                        && request_out.send(response).await.is_err()
+                    {
+                        return;
+                    }
+                    if let Some((id, _subscription_id, mut receiver, mut overflow)) = subscription {
+                        let tx = request_out.clone();
+                        loop {
+                            tokio::select! {
+                                biased;
+                                // Overflow closes the subscription queue. Poll it first so
+                                // a ready recv() returning None cannot win the select and
+                                // discard the pending out-of-band notification. `wait_for`
+                                // observes the persistent state and marks it seen atomically.
+                                overflow_cursor = async {
+                                    overflow
+                                        .wait_for(|state| state.is_some())
+                                        .await
+                                        .ok()
+                                        .and_then(|state| {
+                                            (*state).as_ref().map(|state| state.cursor.clone())
+                                        })
+                                } => {
+                                    let Some(cursor) = overflow_cursor else { break };
+                                    // Drain every event that was successfully enqueued before
+                                    // overflow. The advertised cursor must not skip events the
+                                    // client has not yet received.
+                                    // The subscriber was removed when overflow
+                                    // was signalled, so its queue is closed and
+                                    // recv() drains the already-enqueued events
+                                    // without waiting for new publishes.
+                                    while let Ok(event) = receiver.try_recv() {
+                                        let body = match event {
+                                            SubscriberEvent::Message(message) => ResponseBody::Event { message },
+                                        };
+                                        if tx.send(Response::new(id, body)).await.is_err() {
+                                            break;
+                                        }
+                                    }
+                                    let _ = tx.send(Response::new(
+                                        id,
+                                        ResponseBody::SubscriptionOverflow { cursor },
+                                    )).await;
+                                    break;
+                                }
+                                event = receiver.recv() => {
+                                    let Some(event) = event else { break };
+                                    let body = match event {
+                                        SubscriberEvent::Message(message) => ResponseBody::Event { message },
+                                    };
+                                    if tx.send(Response::new(id, body)).await.is_err() {
+                                        break;
+                                    }
+                                }
                             }
                         }
-                    });
-                    subscription_tasks.push(task);
-                }
-                if is_stop {
-                    // The response writer drains before shutdown. Give it a brief turn.
-                    tokio::task::yield_now().await;
-                    break;
-                }
+                    }
+                    if let Some(task) = outcome.task {
+                        task.await;
+                    }
+                });
             }
+        }
+        if peer_half_closed && request_tasks.is_empty() {
+            break;
         }
     }
 
-    for task in subscription_tasks {
-        task.abort();
-    }
+    // On EOF, accepted finite requests were drained (up to one second); on
+    // shutdown or drain timeout, cancellation releases wait/subscription slots.
+    request_tasks.shutdown().await;
     drop(out_tx);
-    let _ = writer_task.await;
+    if tokio::time::timeout(Duration::from_secs(1), &mut writer_task)
+        .await
+        .is_err()
+    {
+        writer_task.abort();
+        let _ = writer_task.await;
+    }
 }
 
-async fn dispatch(shared: &Shared, request: Request) -> DispatchOutcome {
+async fn dispatch(
+    shared: Arc<Shared>,
+    request: Request,
+    shutdown: watch::Receiver<bool>,
+    out_tx: mpsc::Sender<Response>,
+) -> DispatchOutcome {
     let response = match request.command {
         Command::Ping => Response::new(
             request.id,
@@ -665,6 +972,7 @@ async fn dispatch(shared: &Shared, request: Request) -> DispatchOutcome {
                 started_unix_ms: shared.started_unix_ms,
                 ring: shared.ring_stats(),
                 task_facts: shared.with_store(FactStore::count).await.unwrap_or(0),
+                waiters: shared.waiter_count(),
             },
         ),
         Command::Stop => {
@@ -739,6 +1047,74 @@ async fn dispatch(shared: &Shared, request: Request) -> DispatchOutcome {
                 },
             )
         }
+        Command::WaitMessages {
+            wait_id,
+            conversation_id,
+            after,
+            limit,
+            timeout_ms,
+        } => {
+            if wait_id.is_empty() || wait_id.len() > MAX_WAIT_ID_BYTES {
+                return DispatchOutcome {
+                    response: Some(Response::error(
+                        request.id,
+                        "invalid_input",
+                        "wait_id is outside the supported range",
+                    )),
+                    subscription: None,
+                    task: None,
+                };
+            }
+            if timeout_ms == 0 || timeout_ms > MAX_WAIT_TIMEOUT_MS {
+                return DispatchOutcome {
+                    response: Some(Response::error(
+                        request.id,
+                        "invalid_input",
+                        "timeout_ms is outside the supported range",
+                    )),
+                    subscription: None,
+                    task: None,
+                };
+            }
+            match shared.register_waiter(&wait_id) {
+                Some(guard) => {
+                    let task = spawn_wait(
+                        Arc::clone(&shared),
+                        guard,
+                        request.id,
+                        conversation_id,
+                        after,
+                        limit.unwrap_or(50),
+                        Duration::from_millis(timeout_ms),
+                        shutdown,
+                        out_tx,
+                    );
+                    return DispatchOutcome {
+                        response: None,
+                        subscription: None,
+                        task: Some(Box::pin(task)),
+                    };
+                }
+                None => {
+                    return DispatchOutcome {
+                        response: Some(Response::error(
+                            request.id,
+                            "waiter_limit",
+                            "daemon waiter limit reached",
+                        )),
+                        subscription: None,
+                        task: None,
+                    };
+                }
+            }
+        }
+        Command::CancelWait { wait_id } => {
+            let cancelled = valid_wait_id(&wait_id) && shared.cancel_waiter(&wait_id);
+            Response::new(
+                request.id,
+                ResponseBody::WaitCancelled { wait_id, cancelled },
+            )
+        }
         Command::SendMessage {
             channel,
             conversation_id,
@@ -746,7 +1122,7 @@ async fn dispatch(shared: &Shared, request: Request) -> DispatchOutcome {
             file_name,
             reply_to,
         } => match send_message(
-            shared,
+            &shared,
             &channel,
             &conversation_id,
             &body_base64,
@@ -757,22 +1133,64 @@ async fn dispatch(shared: &Shared, request: Request) -> DispatchOutcome {
         {
             Ok(sent) => Response::new(request.id, ResponseBody::Sent { sent }),
             Err(error) => {
-                let code = match &error {
-                    EmoError::Desktop { state, reason } => {
-                        format!("desktop_{}_{}", state.code(), reason.code())
-                    }
-                    EmoError::DesktopUnsupported => "desktop_unsupported".to_owned(),
-                    _ => "send_failed".to_owned(),
+                let (code, message, size_limit) = match &error {
+                    EmoError::InvalidInput(_) => (
+                        "invalid_input".to_owned(),
+                        "send arguments are invalid".to_owned(),
+                        None,
+                    ),
+                    EmoError::MessageTooLarge { size, limit } => (
+                        "message_too_large".to_owned(),
+                        "message exceeds policy limit".to_owned(),
+                        Some((*size, *limit)),
+                    ),
+                    EmoError::NotPermitted => (
+                        "policy_denied".to_owned(),
+                        "send is not permitted by policy".to_owned(),
+                        None,
+                    ),
+                    EmoError::BudgetExceeded { .. } => (
+                        "rate_limited".to_owned(),
+                        "send rate budget exceeded".to_owned(),
+                        None,
+                    ),
+                    EmoError::NotFound => (
+                        "not_found".to_owned(),
+                        "channel is not configured".to_owned(),
+                        None,
+                    ),
+                    EmoError::Desktop { state, reason } => (
+                        format!("desktop_{}_{}", state.code(), reason.code()),
+                        format!("desktop connector {state:?}: {reason:?}"),
+                        None,
+                    ),
+                    EmoError::DesktopUnsupported => (
+                        "desktop_unsupported".to_owned(),
+                        "desktop send is unsupported".to_owned(),
+                        None,
+                    ),
+                    _ => (
+                        "send_failed".to_owned(),
+                        "channel send failed".to_owned(),
+                        None,
+                    ),
                 };
-                Response::error(request.id, &code, error.to_string())
+                let mut response = Response::error(request.id, &code, message);
+                if let ResponseBody::Error { size, limit, .. } = &mut response.body
+                    && let Some((actual_size, actual_limit)) = size_limit
+                {
+                    *size = Some(actual_size);
+                    *limit = Some(actual_limit);
+                }
+                response
             }
         },
-        Command::DesktopStatus { connector } => match desktop_status(shared, &connector).await {
+        Command::DesktopStatus { connector } => match desktop_status(&shared, &connector).await {
             Ok(status) => Response::new(request.id, ResponseBody::DesktopStatus { status }),
             Err(error) => Response::error(request.id, error.code, &error.message),
         },
         Command::ListDesktopConversations { connector } => {
-            match desktop_conversations(shared, &connector).await {
+            match desktop_conversations(&shared, &connector).await {
                 Ok((status, conversations, error)) => Response::new(
                     request.id,
                     ResponseBody::DesktopConversations {
@@ -787,7 +1205,7 @@ async fn dispatch(shared: &Shared, request: Request) -> DispatchOutcome {
         Command::ReadDesktopConversation {
             connector,
             target_id,
-        } => match desktop_conversation(shared, &connector, &target_id).await {
+        } => match desktop_conversation(&shared, &connector, &target_id).await {
             Ok((status, conversation, error)) => Response::new(
                 request.id,
                 ResponseBody::DesktopConversation {
@@ -798,22 +1216,125 @@ async fn dispatch(shared: &Shared, request: Request) -> DispatchOutcome {
             ),
             Err(error) => Response::error(request.id, error.code, &error.message),
         },
-        Command::Subscribe { conversation_id } => {
-            let (sender, receiver) = mpsc::unbounded_channel();
-            shared.subscribers.lock().unwrap().push(Subscriber {
-                conversation_id: conversation_id.clone(),
+        Command::Subscribe {
+            conversation_id,
+            after,
+        } => {
+            let (sender, receiver) = mpsc::channel(SUBSCRIPTION_CAPACITY);
+            let (overflow, overflow_receiver) = OverflowSignal::channel();
+            let Some(subscription_id) = shared.register_subscriber(Subscriber {
+                id: 0,
+                conversation_id,
+                last_cursor: after,
                 sender,
-            });
+                overflow,
+            }) else {
+                return DispatchOutcome {
+                    response: Some(Response::error(
+                        request.id,
+                        "subscription_limit",
+                        "daemon subscription limit reached",
+                    )),
+                    subscription: None,
+                    task: None,
+                };
+            };
             return DispatchOutcome {
-                response: Response::new(request.id, ResponseBody::Subscribed),
-                subscription: Some((request.id, conversation_id, receiver)),
+                response: Some(Response::new(request.id, ResponseBody::Subscribed)),
+                subscription: Some((request.id, subscription_id, receiver, overflow_receiver)),
+                task: None,
             };
         }
     };
     DispatchOutcome {
-        response,
+        response: Some(response),
         subscription: None,
+        task: None,
     }
+}
+
+fn valid_wait_id(wait_id: &str) -> bool {
+    !wait_id.is_empty() && wait_id.len() <= MAX_WAIT_ID_BYTES
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn spawn_wait(
+    shared: Arc<Shared>,
+    mut guard: WaiterGuard,
+    request_id: u64,
+    conversation_id: Option<String>,
+    after: Option<String>,
+    limit: usize,
+    timeout: Duration,
+    mut shutdown: watch::Receiver<bool>,
+    out_tx: mpsc::Sender<Response>,
+) {
+    let deadline = Instant::now() + timeout;
+    let mut events = shared.message_events.subscribe();
+    // Subscribe before the first cancellation check so a cancel that lands
+    // between the check and the select cannot be missed.
+    let mut cancels = shared.cancel_events.subscribe();
+    let mut response = loop {
+        if guard.cancelled() {
+            break Response::error(request_id, "cancelled", "wait request was cancelled");
+        }
+        let messages =
+            shared
+                .ring
+                .lock()
+                .unwrap()
+                .read(conversation_id.as_deref(), after.as_deref(), limit);
+        if !messages.is_empty() {
+            break Response::new(
+                request_id,
+                ResponseBody::WaitResult {
+                    messages: messages.into_iter().map(MessageView::from).collect(),
+                    timed_out: false,
+                },
+            );
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break Response::new(
+                request_id,
+                ResponseBody::WaitResult {
+                    messages: Vec::new(),
+                    timed_out: true,
+                },
+            );
+        }
+        tokio::select! {
+            changed = shutdown.changed() => {
+                if changed.is_err() || *shutdown.borrow() {
+                    break Response::error(
+                        request_id,
+                        "daemon_stopping",
+                        "daemon is stopping",
+                    );
+                }
+            }
+            changed = events.changed() => {
+                if changed.is_err() {
+                    break Response::error(
+                        request_id,
+                        "daemon_stopping",
+                        "daemon is stopping",
+                    );
+                }
+            }
+            _ = tokio::time::sleep(remaining) => {}
+            _ = cancels.changed() => {}
+            _ = out_tx.closed() => return,
+        }
+    };
+    // Completion, cancellation, and timeout share this terminal decision.
+    // If cancellation acquired the registry first, it wins even when another
+    // wakeup (message/deadline/shutdown) completed the select simultaneously.
+    if guard.finish() {
+        response = Response::error(request_id, "cancelled", "wait request was cancelled");
+    }
+    // Release the bounded waiter slot before a potentially backpressured write.
+    let _ = out_tx.send(response).await;
 }
 
 fn desktop_channel(shared: &Shared, connector: &str) -> Option<Arc<dyn Channel>> {
@@ -969,6 +1490,22 @@ async fn send_message(
     file_name: Option<&str>,
     reply_to: Option<&str>,
 ) -> EmoResult<SentRef> {
+    // Reject impossible wire sizes before allocating the decoded body. Base64
+    // input is untrusted and the daemon remains the final size authority. Use
+    // an upper-bound *wire length* check so malformed base64 is still reported
+    // as invalid input rather than as a size-policy violation.
+    let max_wire_bytes = shared
+        .policy
+        .max_message_bytes
+        .div_ceil(3)
+        .saturating_mul(4)
+        + 4;
+    if body_base64.len() > max_wire_bytes {
+        return Err(EmoError::MessageTooLarge {
+            size: shared.policy.max_message_bytes.saturating_add(1),
+            limit: shared.policy.max_message_bytes,
+        });
+    }
     let bytes = BASE64
         .decode(body_base64)
         .map_err(|_| EmoError::InvalidInput("body_base64 is invalid".into()))?;
@@ -981,13 +1518,6 @@ async fn send_message(
     {
         return Err(EmoError::NotPermitted);
     }
-    let now = now_unix_ms();
-    shared
-        .budget
-        .lock()
-        .unwrap()
-        .check_and_record(shared.policy.rate, now)?;
-
     let channel = shared
         .channels
         .read()
@@ -995,14 +1525,40 @@ async fn send_message(
         .get(channel_id)
         .cloned()
         .ok_or(EmoError::NotFound)?;
+    let file_send = file_name.is_some();
+    let capabilities = channel.info();
+    let desktop_connector = channel.desktop_connector().is_some();
+    // Desktop text capability is target- and readiness-dependent. Its
+    // fail-closed send path owns that decision and returns a structured
+    // `EmoError::Desktop`; rejecting it as generic invalid input here would
+    // hide the actionable reason. Unsupported file sends and generic channel
+    // capability mismatches are still rejected before the shared budget.
+    if (file_send && !capabilities.can_send_file)
+        || (!file_send && !capabilities.can_send_text && !desktop_connector)
+    {
+        return Err(EmoError::InvalidInput(
+            "channel capability does not support this send kind".into(),
+        ));
+    }
+    if !file_send {
+        std::str::from_utf8(&bytes)
+            .map_err(|_| EmoError::InvalidInput("text message is not UTF-8".into()))?;
+    }
+    // Charge only after every local validation and capability rejection. An
+    // unsupported file send must not consume the shared outbound send budget.
+    let now = now_unix_ms();
+    shared
+        .budget
+        .lock()
+        .unwrap()
+        .check_and_record(shared.policy.rate, now)?;
+
     let body = SecretBytes::new(bytes);
     let result = if let Some(file_name) = file_name {
         channel
             .send_file(conversation_id, file_name, &body, reply_to)
             .await
     } else {
-        std::str::from_utf8(body.as_bytes())
-            .map_err(|_| EmoError::InvalidInput("text message is not UTF-8".into()))?;
         channel.send_text(conversation_id, &body, reply_to).await
     };
     match result {
@@ -1042,6 +1598,28 @@ async fn send_message(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stale_waiter_guard_cannot_remove_or_cancel_reused_id() {
+        let waiters = Arc::new(Mutex::new(WaiterRegistry::default()));
+        waiters.lock().unwrap().active.insert("same-id".into(), 2);
+        waiters
+            .lock()
+            .unwrap()
+            .cancelled
+            .insert(("same-id".into(), 2));
+        let mut stale = WaiterGuard {
+            id: "same-id".into(),
+            generation: 1,
+            waiters: Arc::clone(&waiters),
+            finished: false,
+        };
+
+        assert!(!stale.finish());
+        let registry = waiters.lock().unwrap();
+        assert_eq!(registry.active.get("same-id"), Some(&2));
+        assert!(registry.cancelled.contains(&("same-id".into(), 2)));
+    }
 
     #[test]
     fn platform_identifiers_are_redacted_in_daemon_logs() {

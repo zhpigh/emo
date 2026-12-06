@@ -40,8 +40,18 @@ pub enum EmoError {
     Channel(String),
     #[error("daemon IPC failed: {0}")]
     Ipc(String),
+    #[error("daemon IPC connection closed")]
+    IpcDisconnected,
     #[error("daemon authorization failed")]
     Unauthorized,
+    #[error("request timed out")]
+    TimedOut,
+    #[error("request was cancelled")]
+    Cancelled,
+    #[error("daemon waiter limit reached")]
+    WaiterLimit,
+    #[error("daemon is stopping")]
+    DaemonStopping,
     #[error("requested item was not found")]
     NotFound,
     #[error("daemon is unavailable")]

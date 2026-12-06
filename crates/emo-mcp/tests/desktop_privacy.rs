@@ -166,13 +166,13 @@ async fn mcp_desktop_read_returns_opaque_ids_without_persisting_the_body() {
         json!({ "channel": "wechat", "conversation_id": target, "text": BODY }),
     )
     .await;
-    let send_text = if let Some(text) = send["content"][0]["text"].as_str() {
-        text.to_owned()
-    } else {
-        send["text"].as_str().unwrap_or("").to_owned()
-    };
+    assert_eq!(send["ok"], false);
+    assert_eq!(send["error"]["code"], "desktop_error");
     assert!(
-        send_text.contains("SendTargetNotAllowed"),
+        send["error"]["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("SendTargetNotAllowed"),
         "unexpected send result: {send}"
     );
 

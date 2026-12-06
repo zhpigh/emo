@@ -6,7 +6,10 @@
 
 ```text
 emo setup [--dry-run] [--acknowledge-project-overrides]
+emo status
+emo channels
 emo send --channel feishu --to <chat_id> --text <text>
+emo send --channel feishu --to <chat_id> --text-stdin
 emo send --channel feishu --to <chat_id> --file <path-inside-EMO_SEND_ROOT>
 emo send --channel dingtalk --to user:<staff_id> --text <text>
 emo send --channel dingtalk --to group:<open_conversation_id> --text <text>
@@ -21,7 +24,8 @@ emo send --channel telegram --to chat:<numeric_chat_id> --text <text>
 emo send --channel slack --to channel:<channel_id> --text <text>
 emo send --channel viber --to user:<viber_user_id> --text <text>
 emo recv [--conversation <id>] [--after <message_id>] [--limit N] \
-         [--wait] [--timeout SECONDS] [--json | --ids-only]
+         [--wait] [--timeout SECONDS] [--wait-id ID] [--ids-only] [--json]
+emo cancel-wait --wait-id <id>
 emo connections [--connection <connection_id>]
 emo doctor [--offline [--json] [--channel <id> ...]]
 emo email discover <address> [--json]
@@ -46,8 +50,28 @@ positional argument may expose it through local process listings, shell history,
 or auditing tools. The process that supplies stdin may have its own exposure.
 
 `recv` reads the daemon's memory ring only. It cannot replay expired or
-pre-restart messages. Default human output is terminal-escaped text; `--json`
-and `--ids-only` emit references. It does not write received bodies to disk.
+pre-restart messages. Default human output is terminal-escaped text. `--json`
+emits the shared envelope; combining it with `--ids-only` selects a distinct
+reference-only payload with no text-bearing message fields, including when used
+with `--wait`. It does not write received bodies to disk.
+
+With `--wait`, `recv` waits inside the daemon for the next matching message or
+the deadline. `--timeout` is in seconds; a deadline returns success with
+`timed_out: true`. Supply `--wait-id` to make the wait cancellable from another
+process, then run `emo cancel-wait --wait-id <id>`. The daemon bounds active
+waiters, timeout length, and wait-id length; see
+[ADR 0011](../adr/0011-shared-access-layer.md).
+
+Prefer `send --text-stdin` over `--text` so the body never enters argv or shell
+history. Stdin is read before the daemon is contacted, is limited to the default
+maximum message size plus one detection byte, must be valid non-empty UTF-8, and
+must reach EOF within 30 seconds. A pipe that stays open past the deadline fails
+without starting or contacting the daemon; trailing bytes beyond the size limit
+are rejected rather than truncated:
+
+```sh
+printf '%s' 'message body' | emo send --channel feishu --to '<chat_id>' --text-stdin
+```
 
 `connections` prints daemon-owned Webhook diagnostics as JSON. It reports
 `disabled`, `needs_ingress`, `needs_permission`, `ready`, and `degraded`, plus
@@ -74,6 +98,18 @@ targets use `mention:<account_id>` and require a same-account reply reference
 targets use `user:<viber_user_id>` and must exactly match
 `EMO_VIBER_ALLOWED_RECEIVERS`; replies, files, and downloads are unsupported,
 and receive remains blocked pending owner-approved public HTTPS webhook ingress.
+
+## JSON output
+
+`status`, `channels`, `send`, `recv`, `recv --wait`, and `cancel-wait` support a
+stable JSON envelope with `ok`, exactly one of `data`/`error`, and `meta`
+(`protocol`, `operation`, `request_id`). JSON successes are written to stdout;
+JSON failures are written to stderr and leave stdout empty. Human diagnostics
+always use stderr. Error codes and exit codes are defined in
+[ADR 0011](../adr/0011-shared-access-layer.md).
+
+`setup`, `doctor`, and desktop inspection commands retain their existing
+presentation and are outside the Phase 1 shared envelope.
 
 ## setup
 
@@ -222,3 +258,6 @@ reasons are stable, and partial configuration has field-level reasons. When the 
 non-default `CLAUDE_CONFIG_DIR` and `codex mcp get emo` reads a created missing
 `CODEX_HOME`; otherwise those checks skip. The no-persistence invariant is also
 covered by the `emo-store` architecture tests and the `emo-testkit` canary test.
+`tests/json_binary.rs` additionally runs the real `emo` binary against a fake
+channel to verify JSON/human stream separation, stable error codes, stdin sends,
+cross-process wait cancellation, and absence of bodies from the isolated home.

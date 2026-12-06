@@ -6,8 +6,9 @@ and the [no-persistence decision](../adr/0002-no-message-storage.md).
 | Crate | Responsibility |
 | --- | --- |
 | [emo-core](emo-core.md) | Domain types, envelope, errors, policy, redaction |
+| [emo-api](emo-api.md) | Shared typed application layer and stable CLI envelope |
 | [emo-webhook](emo-webhook.md) | Private Unix-socket user-gateway ingress, verification framework, connection capability manifests, fail-closed domestic readiness model |
-| [emo-daemon](emo-daemon.md) | Resident process, memory ring, IPC, routing |
+| [emo-daemon](emo-daemon.md) | Resident process, memory ring, bounded wait/subscribe IPC, routing |
 | [emo-channel-feishu](emo-channel-feishu.md) | Feishu long connection and REST transport |
 | [emo-channel-dingtalk](emo-channel-dingtalk.md) | DingTalk Stream callbacks and OpenAPI transport |
 | [emo-channel-qq](emo-channel-qq.md) | Official QQ Bot gateway and OpenAPI v2 transport |
@@ -24,7 +25,7 @@ and the [no-persistence decision](../adr/0002-no-message-storage.md).
 | [emo-channel-viber](emo-channel-viber.md) | Official Viber Bot API outbound-only text sender; inbound remains blocked |
 | [emo-channel-weibo](emo-channel-weibo.md) | Official Weibo configuration/readiness only; direct-message send and receive remain blocked |
 | [emo-channel-bilibili](emo-channel-bilibili.md) | Corrected Bilibili messaging-adjacent taxonomy; shop chat, program-unverified live danmaku, and separate live WSS remain fail-closed |
-| [emo-cli](emo-cli.md) | `setup`, `send`, `recv`, `connections`, `doctor`, offline email discovery fallback |
+| [emo-cli](emo-cli.md) | `setup`, `status`, `channels`, `send`, `recv`, `cancel-wait`, `connections`, `doctor`, offline email discovery, and audit fallback |
 | [emo-email-onboarding](emo-email-onboarding.md) | Offline email provider registry, discovery policies, read-only preflight contracts |
 | [emo-harness](emo-harness.md) | Official local stdio install contracts |
 | [emo-mcp](emo-mcp.md) | Stateless stdio MCP proxy |
@@ -58,6 +59,7 @@ Cross-cutting material:
 - [Weibo official facts and blockers](emo-channel-weibo.md#official-facts-and-missing-facts)
 - [Bilibili capability blocker](emo-channel-bilibili.md#minimum-owner-approval-before-implementation)
 - [Isolated runtime host ADR](../adr/0003-isolated-runtime-host.md)
+- [Shared access layer, JSON, and bounded wait ADR](../adr/0011-shared-access-layer.md)
 - [Development RSI loop and metrics](../engineering/development-rsi.md)
 - [Read-only Orca worker recovery](../engineering/worker-recovery.md)
 - [Independent review checklist](../engineering/review-checklist.md)

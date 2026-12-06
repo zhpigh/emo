@@ -7,6 +7,14 @@ use emo_core::{
 };
 use emo_webhook::ConnectionDiagnostic;
 
+pub const MAX_WAITERS: usize = 64;
+pub const MAX_WAIT_TIMEOUT_MS: u64 = 300_000;
+pub const MAX_WAIT_ID_BYTES: usize = 128;
+pub const MAX_SUBSCRIBERS: usize = 64;
+pub const SUBSCRIPTION_CAPACITY: usize = 64;
+pub const CONNECTION_QUEUE_CAPACITY: usize = 128;
+pub const MAX_CONNECTION_REQUESTS: usize = 128;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "command", rename_all = "snake_case")]
 pub enum Command {
@@ -24,6 +32,16 @@ pub enum Command {
         after: Option<String>,
         limit: Option<usize>,
     },
+    WaitMessages {
+        wait_id: String,
+        conversation_id: Option<String>,
+        after: Option<String>,
+        limit: Option<usize>,
+        timeout_ms: u64,
+    },
+    CancelWait {
+        wait_id: String,
+    },
     SendMessage {
         channel: String,
         conversation_id: String,
@@ -33,6 +51,7 @@ pub enum Command {
     },
     Subscribe {
         conversation_id: Option<String>,
+        after: Option<String>,
     },
     DesktopStatus {
         connector: String,
@@ -65,6 +84,8 @@ pub enum ResponseBody {
         started_unix_ms: i64,
         ring: RingStats,
         task_facts: usize,
+        #[serde(default)]
+        waiters: usize,
     },
     Stopping,
     Channels {
@@ -82,12 +103,23 @@ pub enum ResponseBody {
     Messages {
         messages: Vec<MessageView>,
     },
+    WaitResult {
+        messages: Vec<MessageView>,
+        timed_out: bool,
+    },
+    WaitCancelled {
+        wait_id: String,
+        cancelled: bool,
+    },
     Sent {
         sent: SentRef,
     },
     Subscribed,
     Event {
         message: MessageView,
+    },
+    SubscriptionOverflow {
+        cursor: Option<String>,
     },
     DesktopStatus {
         status: DesktopStatus,
@@ -105,6 +137,10 @@ pub enum ResponseBody {
     Error {
         code: String,
         message: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        size: Option<usize>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<usize>,
     },
 }
 
@@ -131,6 +167,8 @@ impl Response {
             ResponseBody::Error {
                 code: code.into(),
                 message: message.into(),
+                size: None,
+                limit: None,
             },
         )
     }

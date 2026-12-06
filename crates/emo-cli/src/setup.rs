@@ -454,10 +454,15 @@ pub fn plan(options: &SetupOptions) -> Result<SetupReport> {
 
     let fallback_channels = emo_onboarding::official_channel_ids().join("|");
     if harnesses.iter().all(|report| !report.detected) && mcp_ok {
-        let recipe = manual_mcp_recipe(
-            Path::new("/absolute/path/to/emo-mcp"),
-            Path::new("/absolute/path/to/emo-home"),
-        );
+        let (mcp_command, emo_home) = if options.dry_run {
+            (
+                Path::new("/absolute/path/to/emo-mcp"),
+                Path::new("/absolute/path/to/emo-home"),
+            )
+        } else {
+            (options.mcp_command.as_path(), options.emo_home.as_path())
+        };
+        let recipe = manual_mcp_recipe(mcp_command, emo_home);
         if options.dry_run {
             manual_steps.push(format!(
                 "No supported Harness installation was detected (unknown adapters: unsupported). This generic MCP stdio \
@@ -788,7 +793,7 @@ pub fn guide_text() -> String {
          Official API channels: {official}. Personal WeChat (`wechat`, 微信) is a separate \
          opt-in non-official desktop connector; WeCom (`wecom`, 企业微信) is not WeChat.\n\n\
          emo runs one resident daemon at `$EMO_HOME` and exposes the standard tools through the stateless `emo` MCP server:\n\n\
-         - `list_channels`\n- `list_conversations`\n- `read_messages`\n- `send_message`\n- `desktop_status`\n- `list_desktop_conversations`\n- `read_desktop_conversation`\n\n\
+         - `list_channels`\n- `list_conversations`\n- `read_messages`\n- `wait_messages`\n- `cancel_wait`\n- `send_message`\n- `desktop_status`\n- `list_desktop_conversations`\n- `read_desktop_conversation`\n\n\
          The desktop tools require the opt-in WeChat connector (`wechat`) with \
          `EMO_WECHAT_DESKTOP=1`, an unlocked isolated macOS session, daemon Accessibility \
          permission, and an explicit target allowlist for sends. `wecom` is a separate \
@@ -1039,6 +1044,8 @@ pub async fn verify_mcp_surface(mcp_command: &Path, emo_home: &Path) -> Result<(
                         "list_channels",
                         "list_conversations",
                         "read_messages",
+                        "wait_messages",
+                        "cancel_wait",
                         "send_message"
                     ]
                     .iter()
@@ -1299,6 +1306,10 @@ mod tests {
         assert!(emo.path().join("GUIDE.md").exists());
         let steps = report.manual_steps.join("\n");
         assert!(steps.contains("mcpServers"));
+        assert!(steps.contains(&mcp.to_string_lossy().to_string()));
+        assert!(steps.contains(&emo.path().to_string_lossy().to_string()));
+        assert!(!steps.contains("/absolute/path/to/emo-mcp"));
+        assert!(!steps.contains("/absolute/path/to/emo-home"));
         assert!(steps.contains("does not write unknown Harness configs"));
         assert!(steps.contains("recv --conversation"));
         let official = emo_onboarding::official_channel_ids().join("|");
