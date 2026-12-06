@@ -118,7 +118,7 @@ fn offline_json_starts_no_daemon_writes_nothing_and_never_prints_secrets() {
     assert_eq!(json["schema_version"], 2);
     assert_eq!(json["mode"], "offline");
     assert_eq!(json["exit_code"], 0);
-    assert_eq!(json["channels"].as_array().unwrap().len(), 13);
+    assert_eq!(json["channels"].as_array().unwrap().len(), 14);
     assert_eq!(
         json["channels"][0]["credential_refs"][0]["value_inspected"],
         false
@@ -172,7 +172,7 @@ fn offline_json_has_stable_top_level_schema_and_structured_unknown_channel() {
     let home = private_tempdir();
     emo_store::FactStore::open(home.path().join("facts.db")).unwrap();
     let output = isolated_command(home.path(), &[])
-        .args(["--channel", "slack", "--channel", "email"])
+        .args(["--channel", "slack", "--channel", "not-a-channel"])
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(1));
@@ -199,12 +199,47 @@ fn offline_json_has_stable_top_level_schema_and_structured_unknown_channel() {
         .collect()
     );
     assert_eq!(json["channels"][0]["id"], "slack");
-    assert_eq!(json["channels"][1]["id"], "email");
+    assert_eq!(json["channels"][1]["id"], "not-a-channel");
     assert_eq!(json["channels"][1]["implemented"], false);
     assert_eq!(json["channels"][1]["reasons"][0]["code"], "unknown_channel");
     assert_eq!(
         json["channels"][1]["reasons"][0]["remediation"],
         "select_implemented_channel"
+    );
+}
+
+#[test]
+fn offline_json_reports_email_as_implemented_with_environment_only_guidance() {
+    let home = private_tempdir();
+    emo_store::FactStore::open(home.path().join("facts.db")).unwrap();
+    let output = isolated_command(home.path(), &[])
+        .args(["--channel", "email"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json["channels"][0]["id"], "email");
+    assert_eq!(json["channels"][0]["display_name"], "邮件");
+    assert_eq!(json["channels"][0]["implemented"], true);
+    assert_eq!(json["channels"][0]["configured"], "not_configured");
+    assert_eq!(
+        json["channels"][0]["reasons"][0]["code"],
+        "email_not_configured"
+    );
+    assert_eq!(
+        json["channels"][0]["reasons"][0]["remediation"],
+        "configure_email_account_environment"
+    );
+    assert_eq!(
+        json["channels"][0]["reasons"][0]["fields"],
+        serde_json::json!(["EMO_EMAIL_ACCOUNTS"])
+    );
+    assert!(
+        json["channels"][0]["credential_refs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|reference| reference["value_inspected"] == false)
     );
 }
 
@@ -417,7 +452,7 @@ fn selected_summary_and_partial_pairs_are_selection_scoped() {
         assert_eq!(output.status.code(), Some(1));
         let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(json["summary"]["implemented"], 1);
-        assert_eq!(json["summary"]["registry_total"], 13);
+        assert_eq!(json["summary"]["registry_total"], 14);
         assert_eq!(json["summary"]["invalid"], 1);
         assert_eq!(
             json["channels"][0]["reasons"][0]["code"],

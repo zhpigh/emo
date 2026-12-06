@@ -22,6 +22,7 @@ emo-channel-discord.workspace = true
 emo-channel-qq.workspace = true
 emo-channel-wechat-desktop.workspace = true
 emo-channel-wecom.workspace = true
+emo-channel-email.workspace = true
 emo-channel-slack.workspace = true
 emo-channel-telegram.workspace = true
 emo-channel-viber.workspace = true
@@ -38,7 +39,7 @@ futures-util.workspace = true
 hex.workspace = true
 rand.workspace = true
 serde.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
 subtle.workspace = true
 thiserror.workspace = true
 tokio.workspace = true

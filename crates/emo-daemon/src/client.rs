@@ -1,10 +1,14 @@
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use emo_core::{EmoError, EmoResult, PROTOCOL_VERSION};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use serde::Serialize;
+use serde::ser::Error as _;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::ipc::{Command, Request, Response, ResponseBody};
 use crate::paths::EmoPaths;
@@ -44,18 +48,20 @@ impl IpcClient {
     }
 
     pub async fn request(&self, command: Command) -> EmoResult<ResponseBody> {
-        let token = tokio::fs::read_to_string(&self.token_path)
+        let token_path = self.token_path.clone();
+        let token = tokio::task::spawn_blocking(move || read_token(&token_path))
             .await
+            .map_err(|_| EmoError::Unavailable)?
             .map_err(|_| EmoError::Unavailable)?;
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let request = Request {
             protocol: PROTOCOL_VERSION,
-            token: token.trim().to_owned(),
+            token,
             id,
             command,
         };
-        let mut encoded = serde_json::to_vec(&request)?;
-        encoded.push(b'\n');
+        let encoded = encode_line(&request)?;
+        drop(request);
 
         let stream = tokio::time::timeout(
             Duration::from_secs(5),
@@ -69,31 +75,36 @@ impl IpcClient {
             .write_all(&encoded)
             .await
             .map_err(|_| EmoError::Ipc("failed to write request".into()))?;
+        drop(encoded);
         writer
             .flush()
             .await
             .map_err(|_| EmoError::Ipc("failed to flush request".into()))?;
 
-        let mut line = String::new();
-        let mut lines = BufReader::new(reader).lines();
-        let read = tokio::time::timeout(Duration::from_secs(15), lines.next_line())
+        let mut reader = IpcLineReader::new(reader);
+        let line = tokio::time::timeout(Duration::from_secs(15), reader.read_line(false))
             .await
             .map_err(|_| EmoError::Ipc("daemon response timed out".into()))?
-            .map_err(|_| EmoError::Ipc("failed to read daemon response".into()))?;
-        if let Some(line_ref) = read {
-            line.push_str(&line_ref);
-        }
-        if line.is_empty() {
+            .map_err(|_| EmoError::Ipc("failed to read daemon response".into()))?
+            .ok_or_else(|| EmoError::Ipc("daemon closed the connection".into()))?;
+        drop(reader);
+        if matches!(line.as_slice(), b"\n" | b"\r\n") {
             return Err(EmoError::Ipc("daemon closed the connection".into()));
         }
-        let response: Response = serde_json::from_str(&line)?;
+        let response: Response = serde_json::from_slice(&line)?;
+        drop(line);
         if response.id != id {
             return Err(EmoError::Ipc("daemon response id mismatch".into()));
         }
         match response.body {
             ResponseBody::Error { code, message } => Err(match code.as_str() {
                 "unauthorized" => EmoError::Unauthorized,
+                "human_approval_unavailable" => EmoError::HumanApprovalUnavailable,
                 "send_failed" => EmoError::Channel(message),
+                "response_too_large" => EmoError::MessageTooLarge {
+                    size: MAX_IPC_LINE_BYTES.saturating_add(1),
+                    limit: MAX_IPC_LINE_BYTES,
+                },
                 "desktop_not_found" => EmoError::DesktopNotFound(message),
                 "desktop_internal" => EmoError::DesktopInternal(message),
                 _ => {
@@ -119,6 +130,141 @@ impl IpcClient {
     }
 }
 
+pub(crate) const MAX_IPC_LINE_BYTES: usize = 8 * 1024 * 1024;
+const READ_CHUNK_BYTES: usize = 8 * 1024;
+
+// Reserving on a populated Vec can release the old allocation without wiping
+// it. Move to a new zeroizing allocation instead, before appending bytes.
+fn append_bytes(buffer: &mut Zeroizing<Vec<u8>>, bytes: &[u8]) {
+    let required = buffer.len() + bytes.len();
+    if required > buffer.capacity() {
+        let mut next = Zeroizing::new(Vec::with_capacity(required.max(buffer.capacity() * 2)));
+        next.extend_from_slice(buffer);
+        *buffer = next;
+    }
+    buffer.extend_from_slice(bytes);
+}
+
+#[doc(hidden)]
+pub fn encode_line(value: &impl Serialize) -> serde_json::Result<Zeroizing<Vec<u8>>> {
+    struct WipingWriter(Zeroizing<Vec<u8>>);
+
+    impl Write for WipingWriter {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            append_bytes(&mut self.0, bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let mut writer = WipingWriter(Zeroizing::new(Vec::with_capacity(128)));
+    serde_json::to_writer(&mut writer, value)?;
+    append_bytes(&mut writer.0, b"\n");
+    if writer.0.len() > MAX_IPC_LINE_BYTES {
+        return Err(serde_json::Error::custom("invalid IPC line length"));
+    }
+    Ok(writer.0)
+}
+
+// Unlike a BufReader (or read_line's UTF-8 staging buffer), both the read-ahead
+// storage and the returned line have wiping owners, including on cancellation.
+#[doc(hidden)]
+pub struct IpcLineReader<R> {
+    reader: R,
+    buffer: Zeroizing<Vec<u8>>,
+    start: usize,
+    end: usize,
+}
+
+impl<R: AsyncRead + Unpin> IpcLineReader<R> {
+    pub fn new(reader: R) -> Self {
+        Self {
+            reader,
+            buffer: Zeroizing::new(vec![0; READ_CHUNK_BYTES]),
+            start: 0,
+            end: 0,
+        }
+    }
+
+    pub async fn read_line(
+        &mut self,
+        require_newline: bool,
+    ) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
+        let mut line = Zeroizing::new(Vec::new());
+        loop {
+            if self.start == self.end {
+                self.start = 0;
+                self.end = self.reader.read(&mut self.buffer).await?;
+                if self.end == 0 {
+                    return if line.is_empty() {
+                        Ok(None)
+                    } else if require_newline {
+                        Err(invalid_line())
+                    } else {
+                        Ok(Some(line))
+                    };
+                }
+            }
+            let chunk = &mut self.buffer[self.start..self.end];
+            let newline = chunk.iter().position(|&byte| byte == b'\n');
+            let used = newline.map_or(chunk.len(), |index| index + 1);
+            if used > MAX_IPC_LINE_BYTES - line.len() {
+                return Err(invalid_line());
+            }
+            append_bytes(&mut line, &chunk[..used]);
+            chunk[..used].zeroize();
+            self.start += used;
+            if newline.is_some() {
+                return Ok(Some(line));
+            }
+        }
+    }
+}
+
+fn invalid_line() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, "invalid IPC line length")
+}
+
+fn read_token(path: &Path) -> io::Result<Zeroizing<String>> {
+    // Tokio's async file reader stages data in an ordinary buffer. Read inside
+    // the blocking worker into buffers we own, even for invalid UTF-8 or I/O errors.
+    let mut file = std::fs::File::open(path)?;
+    let mut chunk = Zeroizing::new([0; READ_CHUNK_BYTES]);
+    let mut bytes = Zeroizing::new(Vec::with_capacity(64));
+    loop {
+        let count = match file.read(&mut *chunk) {
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            result => result?,
+        };
+        if count == 0 {
+            break;
+        }
+        if count > MAX_IPC_LINE_BYTES - bytes.len() {
+            return Err(invalid_line());
+        }
+        append_bytes(&mut bytes, &chunk[..count]);
+        chunk[..count].zeroize();
+    }
+    let text = std::str::from_utf8(&bytes).map_err(|_| invalid_line())?;
+    let trimmed = text.trim_start();
+    let start = text.len() - trimmed.len();
+    let len = trimmed.trim_end().len();
+    bytes.copy_within(start..start + len, 0);
+    bytes[len..].zeroize();
+    bytes.truncate(len);
+    // The bytes were validated above and trimming only removes complete chars.
+    match String::from_utf8(std::mem::take(&mut *bytes)) {
+        Ok(token) => Ok(Zeroizing::new(token)),
+        Err(error) => {
+            drop(Zeroizing::new(error.into_bytes()));
+            Err(invalid_line())
+        }
+    }
+}
+
 fn response_kind(body: &ResponseBody) -> &'static str {
     match body {
         ResponseBody::Pong { .. } => "pong",
@@ -130,6 +276,9 @@ fn response_kind(body: &ResponseBody) -> &'static str {
         ResponseBody::Conversations { .. } => "conversations",
         ResponseBody::Messages { .. } => "messages",
         ResponseBody::Sent { .. } => "sent",
+        ResponseBody::EmailPrepared { .. } => "email_prepared",
+        ResponseBody::EmailReview { .. } => "email_review",
+        ResponseBody::EmailApproved => "email_approved",
         ResponseBody::Subscribed => "subscribed",
         ResponseBody::Event { .. } => "event",
         ResponseBody::DesktopStatus { .. } => "desktop_status",
@@ -188,4 +337,28 @@ fn daemon_binary() -> EmoResult<PathBuf> {
         "emo-daemon{}",
         std::env::consts::EXE_SUFFIX
     )))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn ipc_line_boundary_is_exact_and_never_truncates() {
+        let exact_payload = "x".repeat(MAX_IPC_LINE_BYTES - 3);
+        let exact = encode_line(&exact_payload).unwrap();
+        assert_eq!(exact.len(), MAX_IPC_LINE_BYTES);
+        let mut reader = IpcLineReader::new(exact.as_slice());
+        let decoded = reader.read_line(true).await.unwrap().unwrap();
+        assert_eq!(decoded.len(), MAX_IPC_LINE_BYTES);
+        assert_eq!(decoded[0], b'"');
+        assert_eq!(decoded[MAX_IPC_LINE_BYTES - 1], b'\n');
+
+        let oversized_payload = "x".repeat(MAX_IPC_LINE_BYTES - 2);
+        assert!(encode_line(&oversized_payload).is_err());
+        let mut oversized = Zeroizing::new(vec![b'x'; MAX_IPC_LINE_BYTES]);
+        oversized.push(b'\n');
+        let mut reader = IpcLineReader::new(oversized.as_slice());
+        assert!(reader.read_line(true).await.is_err());
+    }
 }

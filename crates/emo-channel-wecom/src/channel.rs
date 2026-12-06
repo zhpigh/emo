@@ -402,6 +402,7 @@ impl Channel for WecomChannel {
             id: self.id().into(),
             display_name: "企业微信".into(),
             connected: self.connected.load(Ordering::SeqCst),
+            degraded: false,
             can_send_text: true,
             can_send_file: false,
             can_download: false,

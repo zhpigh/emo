@@ -129,7 +129,7 @@ impl BenchDaemon {
                     limit: Some(1),
                 })
                 .await?;
-            if let emo_daemon::ResponseBody::Messages { messages } = response
+            if let emo_daemon::ResponseBody::Messages { messages, .. } = response
                 && !messages.is_empty()
             {
                 break;

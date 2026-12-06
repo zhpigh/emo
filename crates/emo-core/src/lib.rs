@@ -6,6 +6,7 @@
 use std::fmt;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
@@ -25,6 +26,8 @@ pub enum EmoError {
     BudgetExceeded { scope: &'static str },
     #[error("channel or conversation is not permitted by policy")]
     NotPermitted,
+    #[error("human approval is unavailable for this operation")]
+    HumanApprovalUnavailable,
     #[error("desktop connector {state:?}: {reason:?}")]
     Desktop {
         state: DesktopConnectorState,
@@ -67,6 +70,20 @@ impl SecretBytes {
         Self::new(text.into().into_bytes())
     }
 
+    /// Takes ownership of an already-zeroizing byte buffer without copying it.
+    pub fn from_zeroizing(bytes: Zeroizing<Vec<u8>>) -> Self {
+        Self(bytes)
+    }
+
+    /// Move text out of a zeroizing owner without making a plaintext copy.
+    pub fn from_zeroizing_text(mut text: Zeroizing<String>) -> Self {
+        Self(Zeroizing::new(std::mem::take(&mut *text).into_bytes()))
+    }
+
+    pub fn to_base64_zeroizing(&self) -> Zeroizing<String> {
+        Zeroizing::new(base64::engine::general_purpose::STANDARD.encode(self.as_bytes()))
+    }
+
     pub fn as_bytes(&self) -> &[u8] {
         &self.0
     }
@@ -84,12 +101,6 @@ impl SecretBytes {
     pub fn hash(&self) -> String {
         hash_bytes(self.as_bytes())
     }
-
-    pub fn into_vec(self) -> Vec<u8> {
-        // The caller takes ownership of a Vec that can no longer be zeroized by
-        // this type. Network/API adapters must keep its lifetime minimal.
-        self.0.to_vec()
-    }
 }
 
 impl fmt::Debug for SecretBytes {
@@ -99,6 +110,68 @@ impl fmt::Debug for SecretBytes {
             .field("value", &"<redacted>")
             .finish()
     }
+}
+
+/// Join protocol fragments without reallocating a buffer holding credentials.
+pub fn join_secret_strings(parts: &[&str]) -> Zeroizing<String> {
+    let mut joined = Zeroizing::new(String::with_capacity(
+        parts.iter().map(|part| part.len()).sum(),
+    ));
+    for part in parts {
+        joined.push_str(part);
+    }
+    joined
+}
+
+/// Decode a raw JSON string into one wiping allocation. Callers should use a
+/// borrowed raw JSON value so the parser does not unescape into ordinary scratch.
+pub fn decode_secret_json_string(raw: &str) -> Option<Zeroizing<String>> {
+    let mut remaining = raw.strip_prefix('"')?.strip_suffix('"')?;
+    let mut output = Zeroizing::new(String::with_capacity(remaining.len()));
+    while let Some((prefix, escape)) = remaining.split_once('\\') {
+        output.push_str(prefix);
+        let character = match *escape.as_bytes().first()? {
+            b'u' => {
+                let (first, rest) = decode_code_unit(escape)?;
+                remaining = rest;
+                let second = if (0xD800..=0xDBFF).contains(&first) {
+                    let (second, rest) = decode_code_unit(remaining.strip_prefix('\\')?)?;
+                    if !(0xDC00..=0xDFFF).contains(&second) {
+                        return None;
+                    }
+                    remaining = rest;
+                    Some(second)
+                } else {
+                    None
+                };
+                output.push(
+                    char::decode_utf16(std::iter::once(first).chain(second))
+                        .next()?
+                        .ok()?,
+                );
+                continue;
+            }
+            b'"' => '"',
+            b'\\' => '\\',
+            b'/' => '/',
+            b'b' => '\u{8}',
+            b'f' => '\u{c}',
+            b'n' => '\n',
+            b'r' => '\r',
+            b't' => '\t',
+            _ => return None,
+        };
+        output.push(character);
+        remaining = &escape[1..];
+    }
+    output.push_str(remaining);
+    Some(output)
+}
+
+fn decode_code_unit(escape: &str) -> Option<(u16, &str)> {
+    let escape = escape.strip_prefix('u')?;
+    let (hex, rest) = escape.split_at_checked(4)?;
+    Some((u16::from_str_radix(hex, 16).ok()?, rest))
 }
 
 pub fn hash_bytes(bytes: &[u8]) -> String {
@@ -305,6 +378,37 @@ pub struct SentRef {
     pub size: usize,
 }
 
+/// Opaque server-issued reference for a prepared email. It contains no mail
+/// semantics, addresses, subjects, attachment labels, or body data. It is not
+/// an approval token: every external send still requires explicit per-send
+/// owner approval in addition to the per-account recipient allowlist.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EmailPreparation {
+    pub conversation_id: String,
+}
+
+/// Metadata-only owner review of one pending external email send. It contains
+/// no body, MIME bytes, attachment bytes, or approval capability. Debug output
+/// is redacted.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EmailApprovalReview {
+    pub account_id: String,
+    pub from: String,
+    pub to: Vec<String>,
+    pub cc: Vec<String>,
+    pub bcc: Vec<String>,
+    pub subject: Option<String>,
+    pub body_sha256: String,
+    pub attachments: Vec<String>,
+    pub expires_at_ms: i64,
+}
+
+impl std::fmt::Debug for EmailApprovalReview {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("EmailApprovalReview(<redacted>)")
+    }
+}
+
 /// Receive side of a channel. Implementations must not log event payloads.
 #[async_trait::async_trait]
 pub trait EventSource: Send + Sync {
@@ -341,6 +445,63 @@ pub trait ChannelSender: Send + Sync {
 #[async_trait::async_trait]
 pub trait Channel: EventSource + ChannelSender {
     fn info(&self) -> ChannelInfo;
+
+    /// Metadata-only email view for a message id in the ring. Implementations
+    /// must never return bodies, snippets, MIME bytes, attachment bytes,
+    /// tokens, or secrets.
+    fn email_metadata(&self, _message_id: &str) -> Option<serde_json::Value> {
+        None
+    }
+
+    /// Bind an outbound request and body to a short-lived, server-owned pending
+    /// send. Non-email channels reject preparation.
+    async fn prepare_email(
+        &self,
+        _request: &serde_json::Value,
+        _body: &SecretBytes,
+        _file_name: Option<&str>,
+    ) -> EmoResult<EmailPreparation> {
+        Err(EmoError::NotPermitted)
+    }
+
+    /// Metadata-only owner review for a pending external email send. This
+    /// operation is not exposed through the MCP surface and returns no approval
+    /// capability or secret.
+    fn email_approval_review(&self, _conversation_id: &str) -> Option<EmailApprovalReview> {
+        None
+    }
+
+    /// Legacy direct approval entry point. Production channels fail closed:
+    /// neither a TTY nor an IPC caller proves human provenance. A future owner
+    /// broker must approve through a separate owner-controlled surface and must
+    /// never expose its capability through this Harness-facing method.
+    async fn approve_email(&self, _conversation_id: &str) -> EmoResult<()> {
+        Err(EmoError::HumanApprovalUnavailable)
+    }
+
+    /// Check all approval, expiry, and exact-content bindings without consuming
+    /// the pending send or charging budget. The daemon uses this immediately
+    /// before budget reservation; delivery repeats the checks atomically with
+    /// single-use consumption.
+    fn authorize_email_send(
+        &self,
+        _conversation_id: &str,
+        _body: &SecretBytes,
+        _file_name: Option<&str>,
+    ) -> EmoResult<()> {
+        Err(EmoError::NotPermitted)
+    }
+
+    /// Deliver a server-issued pending send only to owner-allowlisted recipients
+    /// after explicit per-send owner approval.
+    async fn send_email_prepared(
+        &self,
+        _conversation_id: &str,
+        _body: &SecretBytes,
+        _file_name: Option<&str>,
+    ) -> EmoResult<SentRef> {
+        Err(EmoError::NotPermitted)
+    }
 
     /// Connect outbound network resources. The daemon calls this only after it
     /// has acquired the exclusive per-home lock.
@@ -619,6 +780,9 @@ pub struct ChannelInfo {
     pub id: String,
     pub display_name: String,
     pub connected: bool,
+    /// True when the channel is usable but has quarantined or skipped work.
+    #[serde(default)]
+    pub degraded: bool,
     pub can_send_text: bool,
     pub can_send_file: bool,
     pub can_download: bool,
@@ -638,6 +802,20 @@ pub struct ConversationInfo {
 pub struct MessageView {
     pub envelope: Envelope,
     pub text: Option<String>,
+    /// Metadata-only email view. No body, snippet, MIME bytes, attachment
+    /// bytes, token, or secret is allowed here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub email: Option<serde_json::Value>,
+}
+
+impl MessageView {
+    pub fn without_email(envelope: Envelope, text: Option<String>) -> Self {
+        Self {
+            envelope,
+            text,
+            email: None,
+        }
+    }
 }
 
 impl fmt::Debug for MessageView {
@@ -685,6 +863,7 @@ impl From<InboundMessage> for MessageView {
         Self {
             envelope: message.envelope,
             text,
+            email: None,
         }
     }
 }
@@ -816,6 +995,7 @@ mod tests {
         let view = MessageView {
             envelope: envelope(7),
             text: Some("body-that-must-not-appear".into()),
+            email: None,
         };
         let debug = format!("{view:?}");
         assert!(!debug.contains("body-that-must-not-appear"));

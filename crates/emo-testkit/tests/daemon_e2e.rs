@@ -1,12 +1,95 @@
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use emo_core::SecretBytes;
+use async_trait::async_trait;
+use emo_core::{
+    AttachmentRef, Channel, ChannelInfo, ChannelSender, EmoResult, EventSource, InboundMessage,
+    SecretBytes, SentRef,
+};
 use emo_daemon::{Command, EmoPaths, IpcClient, ResponseBody, ServerConfig, start};
 use emo_testkit::FakeChannel;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
+
+struct MetadataChannel {
+    inner: FakeChannel,
+    metadata_available: Arc<AtomicBool>,
+}
+
+#[async_trait]
+impl EventSource for MetadataChannel {
+    fn id(&self) -> &str {
+        self.inner.id()
+    }
+
+    async fn next_event(&self) -> Option<InboundMessage> {
+        self.inner.next_event().await
+    }
+
+    async fn shutdown(&self) {
+        self.inner.shutdown().await;
+    }
+}
+
+#[async_trait]
+impl ChannelSender for MetadataChannel {
+    async fn send_text(
+        &self,
+        conversation_id: &str,
+        text: &SecretBytes,
+        reply_to: Option<&str>,
+    ) -> EmoResult<SentRef> {
+        self.inner.send_text(conversation_id, text, reply_to).await
+    }
+
+    async fn send_file(
+        &self,
+        conversation_id: &str,
+        file_name: &str,
+        bytes: &SecretBytes,
+        reply_to: Option<&str>,
+    ) -> EmoResult<SentRef> {
+        self.inner
+            .send_file(conversation_id, file_name, bytes, reply_to)
+            .await
+    }
+
+    async fn download_file(
+        &self,
+        attachment: &AttachmentRef,
+        destination: &std::path::Path,
+    ) -> EmoResult<u64> {
+        self.inner.download_file(attachment, destination).await
+    }
+}
+
+#[async_trait]
+impl Channel for MetadataChannel {
+    fn info(&self) -> ChannelInfo {
+        self.inner.info()
+    }
+
+    fn email_metadata(&self, _message_id: &str) -> Option<Value> {
+        self.metadata_available.load(Ordering::SeqCst).then(|| {
+            json!({
+                "account_id": "acct",
+                "folder": "INBOX",
+                "uidvalidity": 1,
+                "uid": 7,
+                "rfc_message_id": "<fixture@example.test>",
+                "thread_id": "email:conv:fixture",
+                "subject": "fixture",
+                "has_attachments": false
+            })
+        })
+    }
+
+    async fn connect(&self) -> EmoResult<()> {
+        self.inner.connect().await
+    }
+}
 
 fn paths(root: &std::path::Path) -> EmoPaths {
     EmoPaths::from_home(root.join("user").join(".local/share/emo"))
@@ -38,7 +121,7 @@ async fn fake_channel_round_trip_and_restart() {
         .unwrap();
     let mut received = Vec::new();
     for _ in 0..50 {
-        let ResponseBody::Messages { messages } = client
+        let ResponseBody::Messages { messages, .. } = client
             .request(Command::ReadMessages {
                 conversation_id: Some("conv-1".into()),
                 after: None,
@@ -63,9 +146,10 @@ async fn fake_channel_round_trip_and_restart() {
         .request(Command::SendMessage {
             channel: "fake".into(),
             conversation_id: "conv-1".into(),
-            body_base64: "b3V0Ym91bmQgYm9keQ==".into(),
+            body_base64: String::from("b3V0Ym91bmQgYm9keQ==").into(),
             file_name: None,
             reply_to: None,
+            email: None,
         })
         .await
         .unwrap()
@@ -100,7 +184,7 @@ async fn fake_channel_round_trip_and_restart() {
         std::fs::read_to_string(&handle2.token_path).unwrap()
     );
     let client2 = IpcClient::new(&paths);
-    let ResponseBody::Messages { messages } = client2
+    let ResponseBody::Messages { messages, .. } = client2
         .request(Command::ReadMessages {
             conversation_id: None,
             after: None,
@@ -228,6 +312,82 @@ async fn subscription_routes_only_the_requested_conversation() {
     assert_eq!(event["message"]["envelope"]["conversation_id"], "wanted");
     assert_eq!(event["message"]["text"], "routed");
     drop(lines);
+    handle.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn subscription_and_ring_share_metadata_only_email_snapshot() {
+    let temp = tempfile::tempdir().unwrap();
+    let paths = paths(temp.path());
+    let (inner, injector) = FakeChannel::new();
+    let metadata_available = Arc::new(AtomicBool::new(true));
+    let channel = Arc::new(MetadataChannel {
+        inner,
+        metadata_available: Arc::clone(&metadata_available),
+    });
+    let handle = start(paths.clone(), ServerConfig::default(), vec![channel])
+        .await
+        .unwrap();
+    let token = std::fs::read_to_string(paths.token()).unwrap();
+    let stream = UnixStream::connect(paths.socket()).await.unwrap();
+    let (reader, mut writer) = stream.into_split();
+    let request = json!({
+        "protocol": 1,
+        "token": token,
+        "id": 78,
+        "command": "subscribe",
+        "conversation_id": "wanted"
+    });
+    let mut encoded = serde_json::to_vec(&request).unwrap();
+    encoded.push(b'\n');
+    writer.write_all(&encoded).await.unwrap();
+    writer.flush().await.unwrap();
+    let mut lines = BufReader::new(reader).lines();
+    let subscribed: Value =
+        serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+    assert_eq!(subscribed["kind"], "subscribed");
+
+    injector
+        .inject_text("wanted", "msg-metadata", "routed body")
+        .unwrap();
+    let event: Value = serde_json::from_str(
+        &tokio::time::timeout(Duration::from_secs(2), lines.next_line())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap(),
+    )
+    .unwrap();
+    let metadata = event["message"]["email"].clone();
+    assert_eq!(metadata["account_id"], "acct");
+    assert_eq!(metadata["subject"], "fixture");
+    assert_eq!(event["message"]["text"], "routed body");
+    let metadata_text = metadata.to_string();
+    for forbidden in ["routed body", "snippet", "mime", "attachment_bytes"] {
+        assert!(
+            !metadata_text.contains(forbidden),
+            "metadata leaked {forbidden}"
+        );
+    }
+    drop(lines);
+
+    // Once the live channel cache would evict this metadata, the ring must
+    // still return the acceptance-time snapshot attached to the message.
+    metadata_available.store(false, Ordering::SeqCst);
+    let client = IpcClient::new(&paths);
+    let ResponseBody::Messages { messages, .. } = client
+        .request(Command::ReadMessages {
+            conversation_id: Some("wanted".into()),
+            after: None,
+            limit: Some(10),
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("expected messages");
+    };
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].email, Some(metadata));
     handle.shutdown().await.unwrap();
 }
 

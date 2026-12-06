@@ -285,6 +285,7 @@ impl Channel for FeishuChannel {
             id: self.id().into(),
             display_name: "Feishu / Lark".into(),
             connected: self.connected.load(Ordering::SeqCst),
+            degraded: false,
             can_send_text: true,
             can_send_file: true,
             can_download: true,

@@ -252,12 +252,24 @@ emo doctor --offline --json
 emo doctor
 emo recv --conversation <conversation-id>
 emo send --channel <feishu|dingtalk|qq|discord|wechat|wecom|slack|telegram|googlechat|matrix|mastodon|messenger|viber> --to <conversation-id> [--reply-to <reference>] --text <text>
+printf '%s\n%s' '<json-header>' '<body>' | emo send --channel email # metadata stays out of argv
 emo desktop-status
 emo desktop-conversations
 emo desktop-conversation --target <desktop-target-id>
 ```
 
 Set `EMO_SEND_ROOT` to enable file sends; arbitrary local paths are rejected.
+Email sends read one bounded JSON header line and the body from stdin. Supply
+`{"from":"owner@example.test","to":["friend@example.test"],"subject":"..."}`
+first; the daemon returns an opaque draft. Repeat with the identical body and
+`{"draft":"..."}` to deliver. The draft is a single-use binding handle, not an
+approval capability, and every recipient must be in the owner-configured
+allowlist. Every external send, including text-only and allowlisted mail,
+requires explicit per-send owner approval. No trustworthy owner-provenance
+broker is currently configured, so Harness, CLI, and raw IPC approval attempts
+fail closed with `human_approval_unavailable`; a TTY, typed phrase, or
+caller-supplied string is never proof of approval. See the email subsystem
+documentation for the future owner-broker integration contract.
 
 ## Channel credentials
 
@@ -273,6 +285,49 @@ Set these in the environment that starts `emo-daemon`, never in the repository:
   (defaults to true; enable Message Content Intent in the Developer Portal).
 - WeCom (`wecom`, 企业微信): `EMO_WECOM_BOT_ID`, `EMO_WECOM_BOT_SECRET`, optional
   `EMO_WECOM_WS_URL` (official WSS host only).
+- Email (`email`, 邮件): `EMO_EMAIL_ACCOUNTS` (comma-separated internal account
+  ids). For each account, with `<PREFIX>` equal to the uppercase account id and
+  non-alphanumeric characters replaced by underscores, set
+  `EMO_EMAIL_ACCOUNT_<PREFIX>_IMAP_HOST`,
+  `EMO_EMAIL_ACCOUNT_<PREFIX>_SMTP_HOST`,
+  `EMO_EMAIL_ACCOUNT_<PREFIX>_AUTH_MODE` (`oauth2` or explicit `app_password`),
+  `EMO_EMAIL_ACCOUNT_<PREFIX>_CREDENTIAL`, and
+  `EMO_EMAIL_ACCOUNT_<PREFIX>_FROM`. Optional variables are
+  `EMO_EMAIL_ACCOUNT_<PREFIX>_DEFAULT_IDENTITY` (`0/1`, default `0`; at most one
+  account may be the default), `EMO_EMAIL_ACCOUNT_<PREFIX>_WATCH_FOLDERS`
+  (default `INBOX`; case-variant INBOX aliases such as `inbox` and `InBoX` are
+  accepted and canonicalized to `INBOX`, equivalent aliases and exact duplicate
+  folders are rejected, and ordinary folder names remain case-sensitive), and
+  `EMO_EMAIL_ACCOUNT_<PREFIX>_EXTERNAL_RECIPIENTS`
+  (every To/Cc/Bcc address must appear in this owner-controlled allowlist;
+  unset or empty denies all sends). Account ids that sanitize to the same prefix
+  are rejected before account configuration is read.
+  Channel-wide variables are `EMO_EMAIL_ALLOW_ATTACHMENTS` (default `0`),
+  `EMO_EMAIL_ALLOW_BCC` (default `0`), `EMO_EMAIL_CONFIRM_TTL_SECONDS` (legacy
+  name for the draft lifetime in seconds, 1–300, default 120), and
+  `EMO_EMAIL_POLL_MS` (250–300000, default 30000).
+  Authentication also requires `EMO_EMAIL_IMAP_USERNAME` and
+  `EMO_EMAIL_SMTP_USERNAME`; missing usernames fail daemon startup. When any account
+  selects OAuth2, malformed global OAuth settings also fail startup with redacted
+  diagnostics. Optional OAuth2 refresh uses
+  `EMO_EMAIL_OAUTH_TOKEN_URL` (HTTPS), `EMO_EMAIL_OAUTH_CLIENT_ID`,
+  `EMO_EMAIL_OAUTH_CLIENT_SECRET`, and `EMO_EMAIL_OAUTH_SCOPE`; when the token URL
+  is set, each account credential is a refresh token rather than an access token.
+  Production uses real rustls implicit-TLS IMAP/SMTP on ports 993/465; mocks are
+  test-only. Multiple mailboxes remain internal accounts of the single `email`
+  channel. Sending requires two `send_message` calls: prepare the intent, then
+  call again with identical text/file bytes and `email {draft}`. All sends
+  require allowlist recipients and explicit per-send owner approval, including
+  text-only sends. Until an owner-provenance broker exists, approval is
+  unavailable and external sends fail closed with `human_approval_unavailable`;
+  the Harness cannot approve its own send. A future owner-only broker must bind
+  approval to the exact draft, account, recipients, subject, body digest,
+  attachment names/hashes, parent, expiry, and single use without returning an
+  approval secret to the Harness. OAuth2 is preferred; app
+  passwords are explicit opt-in. No live provider credentials or live-provider
+  integration test was available. See
+  [the email subsystem page](subsystems/emo-channel-email.md) for the complete
+  environment-only configuration and unverified deployment items.
 - Personal WeChat (`wechat`, 微信): only `EMO_WECHAT_DESKTOP=1` explicitly
   enables this opt-in non-official desktop connector. Optional
   `EMO_WECHAT_DESKTOP_APP_PATH`, `EMO_WECHAT_DESKTOP_ALLOWED_TARGETS`,
@@ -369,12 +424,16 @@ network:
 
 ```sh
 emo doctor --offline --json
+emo doctor --offline --channel email
 ```
 
 This checks configuration completeness, credential-reference presence without
 reading secret values, non-secret endpoint constraints, local permissions, and
-the task-fact schema. It separates `implemented`, `configured`, and
-`authorized`; offline authorization is always `not_checked`. Exit codes are
+the task-fact schema. For email, it derives the required per-account environment
+names from `EMO_EMAIL_ACCOUNTS`, applies the same pure account validation as
+daemon startup, and reports missing or invalid names without printing account
+configuration or credential values. It separates `implemented`,
+`configured`, and `authorized`; offline authorization is always `not_checked`. Exit codes are
 `0` healthy, `1` invalid enabled/unknown channel, `2` incomplete offline
 evidence, and `3` local privacy/schema/permission failure. A missing store or
 uncheckpointed WAL is reported as skipped, never as a privacy pass. See the
