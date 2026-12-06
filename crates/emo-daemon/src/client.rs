@@ -123,6 +123,7 @@ impl IpcClient {
             ResponseBody::Error { code, message } => Err(match code.as_str() {
                 "unauthorized" => EmoError::Unauthorized,
                 "send_failed" => EmoError::Channel(message),
+                "delivery_outcome_unknown" => EmoError::DeliveryOutcomeUnknown,
                 "desktop_not_found" => EmoError::DesktopNotFound(message),
                 "desktop_internal" => EmoError::DesktopInternal(message),
                 _ => {
@@ -260,6 +261,30 @@ mod tests {
         )
     }
 
+    async fn error_server(code: &'static str) -> (TempDir, IpcClient, tokio::task::JoinHandle<()>) {
+        let directory = tempfile::tempdir().unwrap();
+        let socket_path = directory.path().join("daemon.sock");
+        let token_path = directory.path().join("capability");
+        std::fs::write(&token_path, "fixture-capability\n").unwrap();
+        let listener = UnixListener::bind(&socket_path).unwrap();
+        let task = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut lines = BufReader::new(stream).lines();
+            let line = lines.next_line().await.unwrap().unwrap();
+            let request: Request = serde_json::from_str(&line).unwrap();
+            let response = Response::error(request.id, code, "fixture delivery outcome");
+            let mut encoded = serde_json::to_vec(&response).unwrap();
+            encoded.push(b'\n');
+            lines.get_mut().write_all(&encoded).await.unwrap();
+            lines.get_mut().flush().await.unwrap();
+        });
+        (
+            directory,
+            IpcClient::from_paths(socket_path, token_path),
+            task,
+        )
+    }
+
     #[test]
     fn line_confirmation_timeout_covers_http_deadline_with_margin() {
         let command = Command::ConfirmLineSend {
@@ -272,6 +297,20 @@ mod tests {
         );
         assert!(response_timeout(&command) > emo_channel_line::HTTP_REQUEST_TIMEOUT);
         assert_eq!(response_timeout(&Command::Ping), Duration::from_secs(15));
+    }
+
+    #[tokio::test]
+    async fn line_confirmation_unknown_outcome_code_maps_to_the_typed_error() {
+        let (_directory, client, server) = error_server("delivery_outcome_unknown").await;
+        let error = client
+            .request(Command::ConfirmLineSend {
+                operation_id: "fixture-operation".into(),
+                owner_confirmation: "fixture-proof".into(),
+            })
+            .await
+            .unwrap_err();
+        assert!(matches!(error, EmoError::DeliveryOutcomeUnknown));
+        server.await.unwrap();
     }
 
     #[tokio::test]

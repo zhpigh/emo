@@ -122,8 +122,13 @@ The confirmation flow is:
    wall-clock changes cannot extend it. Confirmation is single-use and
    single-execution: replay, expiration, another destination, another message, or
    another operation fails closed. The confirmation IPC deadline covers the LINE
-   HTTP deadline plus margin. A post-request response timeout is an unknown
-   delivery outcome and must not be retried or reapproved automatically.
+   HTTP deadline plus margin. A post-submission timeout, response-body failure, or
+   unparseable success response is an unknown delivery outcome, returned as the
+   content-free `delivery_outcome_unknown` IPC error and typed as
+   `EmoError::DeliveryOutcomeUnknown` by clients. It must not be retried or
+   reapproved automatically, and the daemon writes neither a sent nor failed task
+   fact for it. A new attempt requires a newly prepared operation and fresh owner
+   confirmation.
 
 The daemon keeps at most 64 pending LINE operations in memory. Pending bodies,
 owner proofs, and confirmation keys are never persisted or logged; protocol
@@ -222,8 +227,10 @@ no-public-listener invariants. Daemon policy tests prove that unapproved LINE
 sends never reach the adapter or consume budget, exact channel/destination grants
 work, and denial diagnostics contain no body or credential canaries.
 Operation-confirmation tests cover proof binding to operation id, destination,
-and full content; replay rejection; expiration; invalid keys and proofs; and
-atomic single execution. MCP tests use an in-process fake LINE channel to prove
+and full content; replay rejection; expiration; invalid keys and proofs; atomic
+single execution; delayed and truncated HTTP responses after exactly one POST;
+typed unknown-outcome IPC mapping; budget consumption without retry; and absence
+of a false failed task fact. MCP tests use an in-process fake LINE channel to prove
 that MCP preparation returns `owner_confirmation_required` without adapter
 execution and that direct LINE IPC still fails. CLI tests prove LINE always
 selects preparation rather than the direct send command. Synthetic canaries are
@@ -237,8 +244,9 @@ call has been made. Hosted CI is the heavy validation gate for this change.
 - Push delivery, scopes, quotas, friend/group/room relationships, and platform
   windows are unverified until the owner performs an approved live check.
 - A successful API response does not prove human receipt.
-- Network failure after LINE accepts a request is ambiguous; emo does not retry
-  automatically or claim exactly-once delivery.
+- Network or response failure after LINE may have accepted a request is
+  ambiguous; emo returns a typed unknown outcome, writes no sent/failed fact, does
+  not retry automatically, and does not claim exactly-once delivery.
 - Reply cannot be offered through the daemon until a verified inbound token
   source exists.
 - Full item 41 completion remains blocked by the inbound policy decision.

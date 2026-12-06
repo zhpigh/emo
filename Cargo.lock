@@ -507,6 +507,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "emo-channel-mastodon"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "emo-core",
+ "futures-util",
+ "reqwest",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "url",
+ "zeroize",
+]
+
+[[package]]
 name = "emo-channel-messenger"
 version = "0.1.0"
 dependencies = [
@@ -693,6 +708,7 @@ dependencies = [
  "emo-channel-feishu",
  "emo-channel-googlechat",
  "emo-channel-line",
+ "emo-channel-mastodon",
  "emo-channel-messenger",
  "emo-channel-qq",
  "emo-channel-slack",
@@ -767,6 +783,7 @@ dependencies = [
 name = "emo-onboarding"
 version = "0.1.0"
 dependencies = [
+ "emo-channel-mastodon",
  "emo-core",
  "emo-store",
  "rusqlite",

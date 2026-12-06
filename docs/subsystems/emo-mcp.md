@@ -30,7 +30,9 @@ text channels and DMs. Discord currently accepts text only; file sends remain
 behind the daemon's explicit confirmation boundary and return unsupported.
 LINE accepts `user:U<userId>`, `group:C<groupId>`, or `room:R<roomId>` for
 explicit text push only. MCP rejects LINE `file_path`; LINE receive and
-`reply_to` remain unavailable pending an owner-approved inbound path.
+`reply_to` remain unavailable pending an owner-approved inbound path. Mastodon
+uses `mention:<account_id>` and is also text-only and reply-only: `reply_to` must
+be the same-account status reference `mention:<account_id>:<status_id>`.
 
 For LINE, `send_message` only calls `prepare_line_send` and returns
 `status: owner_confirmation_required` with the exact pending operation and the

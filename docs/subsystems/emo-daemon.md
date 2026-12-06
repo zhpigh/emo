@@ -79,7 +79,7 @@ A wrong token or protocol receives `unauthorized` and the connection closes.
 
 Commands: `ping`, `status`, `stop`, `list_channels`, `list_connections`,
 `connection_status`, `list_conversations`, `read_messages`, `send_message`,
-`subscribe`.
+`prepare_line_send`, `get_line_send_pending`, `confirm_line_send`, `subscribe`.
 
 `subscribe` registers an in-process subscriber filter. A subscription with a
 conversation id receives only events for that conversation; a subscription
@@ -110,7 +110,10 @@ Outbound:
 1. Decode base64 IPC body into `SecretBytes`.
 2. Check policy size, allowlists, and rate budget.
 3. Delegate to the channel's text/file send.
-4. Persist a sent/failed task fact (no body).
+4. Persist a sent task fact on success, or a failed task fact only for a
+   definitive failure (no body). An indeterminate delivery outcome writes neither
+   fact; LINE confirmation returns `delivery_outcome_unknown`, clients map it to
+   `EmoError::DeliveryOutcomeUnknown`, and no automatic retry or reapproval occurs.
 5. Log channel, conversation id, message id, and size only.
 
 ## Shutdown

@@ -16,6 +16,7 @@ emo send --channel discord --to channel:<channel_id> --text <text>
 emo send --channel wecom --to user:<userid> --text <text>
 emo send --channel wecom --to group:<chatid> --text <text>
 emo send --channel wechat --to <approved-desktop-target-id> --text <text>
+emo send --channel mastodon --to mention:<account_id> --reply-to mention:<account_id>:<status_id> --text <text>
 emo send --channel telegram --to chat:<numeric_chat_id> --text <text>
 emo send --channel slack --to channel:<channel_id> --text <text>
 emo send --channel line --to user:U<userId> --text <text>
@@ -73,7 +74,9 @@ the exact conversation id, so cross-topic replies are rejected. LINE supports
 explicit text push to `user:U<userId>`, `group:C<groupId>`, or `room:R<roomId>`.
 Receive is unavailable and daemon reply is rejected because LINE requires a
 public HTTPS webhook and public ingress/cloud relays are paused; file
-send/download are unsupported. Viber text targets use `user:<viber_user_id>` and
+send/download are unsupported. Mastodon text targets use `mention:<account_id>`
+and require a same-account reply reference `mention:<account_id>:<status_id>`;
+file sends are unsupported. Viber text targets use `user:<viber_user_id>` and
 must exactly match `EMO_VIBER_ALLOWED_RECEIVERS`; replies, files, and downloads
 are unsupported, and receive remains blocked pending owner-approved public HTTPS
 webhook ingress.
@@ -90,8 +93,10 @@ stdin and stderr to be visible terminals and still renders the exact pending
 operation before signing. The daemon enforces a single-use, operation-bound
 confirmation with a monotonic five-minute default expiry for every LINE send,
 so direct IPC, MCP, and scripted CLI calls cannot bypass it. Its confirmation IPC
-wait covers the LINE HTTP deadline plus margin; a response timeout after the
-request is an unknown delivery outcome, not an invitation to retry or reapprove.
+wait covers the LINE HTTP deadline plus margin; a post-submission timeout,
+response-body failure, or unparseable success response surfaces as the
+content-free `delivery_outcome_unknown` error (typed as
+`EmoError::DeliveryOutcomeUnknown`), not an invitation to retry or reapprove.
 See [emo-channel-line](emo-channel-line.md).
 
 ## setup

@@ -156,15 +156,15 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "send_message",
-            "description": "Send a text message or a local file through a connected channel. Google Chat, LINE, and Viber are text-only; file_path is unsupported for googlechat, line, and viber. LINE supports explicit push only; receive and reply are unavailable pending an owner-approved inbound path. LINE sends are prepared by the daemon but not executed until the owner approves the exact pending operation with `emo approve-line-send`; MCP cannot approve it. Viber supports outbound text only; Viber receive is blocked pending owner-approved public HTTPS webhook ingress. Use wechat for WeChat, wecom for Enterprise WeChat, slack for Slack, googlechat for Google Chat, line for LINE, and viber for Viber; these are separate channels.",
+            "description": "Send a text message or a local file through a connected channel. Google Chat, LINE, Mastodon, and Viber are text-only; file_path is unsupported for googlechat, line, mastodon, and viber. LINE supports explicit push only; receive and reply are unavailable pending an owner-approved inbound path. LINE sends are prepared by the daemon but not executed until the owner approves the exact pending operation with `emo approve-line-send`; MCP cannot approve it. Mastodon sends are replies only and require reply_to. Viber supports outbound text only; Viber receive is blocked pending owner-approved public HTTPS webhook ingress. Use wechat for WeChat, wecom for Enterprise WeChat, slack for Slack, googlechat for Google Chat, line for LINE, mastodon for Mastodon, and viber for Viber; these are separate channels.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "channel": { "type": "string", "description": "Channel id, for example feishu, dingtalk, qq, discord, slack, telegram, googlechat (official Google Chat API), line (official LINE Messaging API push only), viber (official Viber Bot API, outbound-only), wechat (WeChat), or wecom (Enterprise WeChat)." },
-                    "conversation_id": { "type": "string", "description": "Feishu chat id; DingTalk, QQ, or WeCom user:<id> / group:<id>; Discord channel:<channel_id>; Slack channel:<channel_id> / dm:<app_dm_id>; Telegram chat:<numeric_chat_id> or chat:<numeric_chat_id>:topic:<topic_id>; Google Chat spaces/{space_id}; LINE user:U<userId>, group:C<groupId>, or room:R<roomId>; Viber user:<viber_user_id>" },
+                    "channel": { "type": "string", "description": "Channel id, for example feishu, dingtalk, qq, discord, slack, telegram, googlechat (official Google Chat API), line (official LINE Messaging API push only), mastodon (official Mastodon API), viber (official Viber Bot API, outbound-only), wechat (WeChat), or wecom (Enterprise WeChat)." },
+                    "conversation_id": { "type": "string", "description": "Feishu chat id; DingTalk, QQ, or WeCom user:<id> / group:<id>; Discord channel:<channel_id>; Slack channel:<channel_id> / dm:<app_dm_id>; Telegram chat:<numeric_chat_id> or chat:<numeric_chat_id>:topic:<topic_id>; Google Chat spaces/{space_id}; LINE user:U<userId>, group:C<groupId>, or room:R<roomId>; Mastodon mention:<account_id>; Viber user:<viber_user_id>" },
                     "text": { "type": "string" },
-                    "file_path": { "type": "string", "description": "Path inside EMO_SEND_ROOT for channels that support file sends; arbitrary local paths are rejected. Google Chat (googlechat), LINE (line), and Viber (viber) are text-only; sending rejects file_path." },
-                    "reply_to": { "type": "string" }
+                    "file_path": { "type": "string", "description": "Path inside EMO_SEND_ROOT for channels that support file sends; arbitrary local paths are rejected. Google Chat (googlechat), LINE (line), Mastodon (mastodon), and Viber (viber) are text-only and reject file_path." },
+                    "reply_to": { "type": "string", "description": "Mastodon requires the inbound envelope message_id as reply_to: mention:<account_id>:<status_id> for a status observed in an authenticated mention notification. LINE reply is unavailable pending an owner-approved inbound path." }
                 },
                 "required": ["channel", "conversation_id"],
                 "additionalProperties": false
@@ -273,13 +273,20 @@ async fn call_tool(client: &IpcClient, params: &Value) -> Result<String, String>
                 (Some(text), None) => (BASE64.encode(text.as_bytes()), None),
                 (None, Some(path)) => {
                     let text_only_channel = match channel.as_str() {
-                        "googlechat" | "line" => Some(channel.as_str()),
+                        "googlechat" => Some("Google Chat"),
+                        "line" => Some("LINE"),
+                        "mastodon" => Some("Mastodon"),
                         "viber" => Some("Viber"),
                         _ => None,
                     };
                     if let Some(display_name) = text_only_channel {
+                        let behavior = if display_name == "Mastodon" {
+                            "reply text sends"
+                        } else {
+                            "text sends"
+                        };
                         return Err(format!(
-                            "{display_name} supports text sends only; file_path is unsupported"
+                            "{display_name} supports {behavior} only; file_path is unsupported"
                         ));
                     }
                     let root = std::env::var_os("EMO_SEND_ROOT")
@@ -631,24 +638,22 @@ mod tests {
     }
 
     #[test]
-    fn googlechat_and_viber_are_advertised_as_text_only() {
+    fn googlechat_line_mastodon_and_viber_are_advertised_as_text_only() {
         let send = tool_definitions()
             .into_iter()
             .find(|tool| tool["name"] == "send_message")
             .unwrap();
-        assert!(send["description"].as_str().unwrap().contains("text-only"));
-        assert!(
-            send["description"]
-                .as_str()
-                .unwrap()
-                .contains("Viber receive is blocked")
-        );
+        let description = send["description"].as_str().unwrap();
+        assert!(description.contains("text-only"));
+        assert!(description.contains("Viber receive is blocked"));
+        assert!(description.contains("LINE supports explicit push only"));
+        assert!(description.contains("Mastodon sends are replies only"));
         let schema = &send["inputSchema"]["properties"];
         assert!(
             schema["file_path"]["description"]
                 .as_str()
                 .unwrap()
-                .contains("rejects file_path")
+                .contains("reject file_path")
         );
         assert!(
             schema["conversation_id"]["description"]
@@ -672,6 +677,41 @@ mod tests {
                 .as_str()
                 .unwrap()
                 .contains("LINE user:U<userId>, group:C<groupId>, or room:R<roomId>")
+        );
+    }
+
+    #[test]
+    fn mastodon_is_advertised_as_reply_only_and_text_only() {
+        let send = tool_definitions()
+            .into_iter()
+            .find(|tool| tool["name"] == "send_message")
+            .unwrap();
+        let description = send["description"].as_str().unwrap();
+        assert!(description.contains("Mastodon sends are replies only"));
+        assert!(description.contains("mastodon"));
+        assert!(
+            send["inputSchema"]["properties"]["conversation_id"]["description"]
+                .as_str()
+                .unwrap()
+                .contains("Mastodon mention:<account_id>")
+        );
+        assert!(
+            send["inputSchema"]["properties"]["reply_to"]["description"]
+                .as_str()
+                .unwrap()
+                .contains("mention:<account_id>:<status_id>")
+        );
+        assert!(
+            send["inputSchema"]["properties"]["reply_to"]["description"]
+                .as_str()
+                .unwrap()
+                .contains("inbound envelope message_id")
+        );
+        assert!(
+            send["inputSchema"]["properties"]["file_path"]["description"]
+                .as_str()
+                .unwrap()
+                .contains("Mastodon (mastodon)")
         );
     }
 

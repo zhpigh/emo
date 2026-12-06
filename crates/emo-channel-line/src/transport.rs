@@ -31,6 +31,7 @@ pub enum TransportError {
     Malformed,
     ResponseTooLarge,
     Network,
+    OutcomeUnknown,
 }
 
 impl std::fmt::Display for TransportError {
@@ -51,6 +52,9 @@ impl std::fmt::Display for TransportError {
                 formatter.write_str("LINE response exceeds the 64 KiB safety limit")
             }
             Self::Network => formatter.write_str("LINE transport error (details redacted)"),
+            Self::OutcomeUnknown => formatter.write_str(
+                "LINE delivery outcome is unknown; do not retry or reapprove automatically",
+            ),
         }
     }
 }
@@ -59,7 +63,10 @@ impl std::error::Error for TransportError {}
 
 impl From<TransportError> for emo_core::EmoError {
     fn from(error: TransportError) -> Self {
-        Self::Channel(error.to_string())
+        match error {
+            TransportError::OutcomeUnknown => Self::DeliveryOutcomeUnknown,
+            error => Self::Channel(error.to_string()),
+        }
     }
 }
 
@@ -106,9 +113,17 @@ impl HttpTransport {
     }
 
     fn with_base_url(base_url: &str) -> Result<Self, TransportError> {
+        Self::with_timeouts(base_url, HTTP_REQUEST_TIMEOUT, CONNECT_TIMEOUT)
+    }
+
+    fn with_timeouts(
+        base_url: &str,
+        request_timeout: Duration,
+        connect_timeout: Duration,
+    ) -> Result<Self, TransportError> {
         let client = reqwest::Client::builder()
-            .timeout(HTTP_REQUEST_TIMEOUT)
-            .connect_timeout(CONNECT_TIMEOUT)
+            .timeout(request_timeout)
+            .connect_timeout(connect_timeout)
             .redirect(reqwest::redirect::Policy::none())
             .user_agent(concat!("emo-line/", env!("CARGO_PKG_VERSION")))
             .build()
@@ -147,7 +162,13 @@ impl HttpTransport {
             .body(serialized.as_bytes().to_vec())
             .send()
             .await
-            .map_err(|_| TransportError::Network)?;
+            .map_err(|error| {
+                if error.is_connect() {
+                    TransportError::Network
+                } else {
+                    TransportError::OutcomeUnknown
+                }
+            })?;
         let status = response.status().as_u16();
         if status == 429 {
             let retry_after = response
@@ -172,8 +193,16 @@ impl HttpTransport {
         if status != 200 {
             return Err(TransportError::Http { status });
         }
-        let bytes = read_limited(response).await?;
-        parse_sent_message(&bytes)
+        let bytes = read_limited(response).await.map_err(|error| match error {
+            TransportError::ResponseTooLarge => TransportError::OutcomeUnknown,
+            error => error,
+        })?;
+        parse_sent_message(&bytes).map_err(|error| match error {
+            TransportError::Malformed | TransportError::ResponseTooLarge => {
+                TransportError::OutcomeUnknown
+            }
+            error => error,
+        })
     }
 }
 
@@ -247,7 +276,7 @@ async fn read_limited(
     let mut stream = response.bytes_stream();
     let mut bytes = zeroize::Zeroizing::new(Vec::new());
     while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(|_| TransportError::Network)?;
+        let chunk = chunk.map_err(|_| TransportError::OutcomeUnknown)?;
         if bytes.len().saturating_add(chunk.len()) > MAX_RESPONSE_BYTES {
             return Err(TransportError::ResponseTooLarge);
         }
@@ -353,18 +382,44 @@ mod tests {
         status: &str,
         response_body: String,
     ) -> (String, tokio::task::JoinHandle<CapturedRequest>) {
+        let response = format!(
+            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response_body}",
+            response_body.len()
+        );
+        serve_raw_once(response).await
+    }
+
+    async fn serve_raw_once(
+        response: String,
+    ) -> (String, tokio::task::JoinHandle<CapturedRequest>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
-        let status = status.to_owned();
         let task = tokio::spawn(async move {
             let (mut stream, _) = listener.accept().await.unwrap();
             let request = read_request(&mut stream).await.unwrap();
-            let response = format!(
-                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response_body}",
-                response_body.len()
-            );
             stream.write_all(response.as_bytes()).await.unwrap();
             stream.shutdown().await.unwrap();
+            request
+        });
+        (format!("http://{address}"), task)
+    }
+
+    async fn serve_delayed_once(
+        delay: Duration,
+    ) -> (String, tokio::task::JoinHandle<CapturedRequest>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let task = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let request = read_request(&mut stream).await.unwrap();
+            tokio::time::sleep(delay).await;
+            let response_body = r#"{"sentMessages":[{"id":42}]}"#;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response_body}",
+                response_body.len()
+            );
+            let _ = stream.write_all(response.as_bytes()).await;
+            let _ = stream.shutdown().await;
             request
         });
         (format!("http://{address}"), task)
@@ -499,23 +554,56 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn oversized_and_malformed_success_responses_fail_closed() {
-        let (base, server) = serve_once("200 OK", "x".repeat(MAX_RESPONSE_BYTES + 1)).await;
-        let transport = HttpTransport::with_base_url(&base).unwrap();
-        let error = transport
-            .push(
-                &token(),
-                PushRequest {
-                    to: "U123".into(),
-                    text: SecretBytes::from_text("fixture"),
-                },
-            )
-            .await
-            .unwrap_err();
-        assert_eq!(error, TransportError::ResponseTooLarge);
-        server.await.unwrap();
+    async fn unproven_success_responses_have_unknown_outcome() {
+        for response_body in [
+            "x".repeat(MAX_RESPONSE_BYTES + 1),
+            r#"{"sentMessages":[]}"#.into(),
+        ] {
+            let (base, server) = serve_once("200 OK", response_body).await;
+            let transport = HttpTransport::with_base_url(&base).unwrap();
+            let error = transport
+                .push(
+                    &token(),
+                    PushRequest {
+                        to: "U123".into(),
+                        text: SecretBytes::from_text("fixture"),
+                    },
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(error, TransportError::OutcomeUnknown);
+            server.await.unwrap();
+        }
+    }
 
-        let (base, server) = serve_once("200 OK", r#"{"sentMessages":[]}"#.into()).await;
+    #[tokio::test]
+    async fn delayed_success_response_has_unknown_outcome_after_one_post() {
+        let (base, server) = serve_delayed_once(Duration::from_millis(300)).await;
+        let transport =
+            HttpTransport::with_timeouts(&base, Duration::from_millis(100), Duration::from_secs(1))
+                .unwrap();
+        let error = transport
+            .push(
+                &token(),
+                PushRequest {
+                    to: "U123".into(),
+                    text: SecretBytes::from_text("fixture"),
+                },
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error, TransportError::OutcomeUnknown);
+        let request = server.await.unwrap();
+        assert_eq!(request.start_line, "POST /v2/bot/message/push HTTP/1.1");
+    }
+
+    #[tokio::test]
+    async fn truncated_success_response_has_unknown_outcome_after_one_post() {
+        let (base, server) = serve_raw_once(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100\r\nConnection: close\r\n\r\n{\"sentMessages\":"
+                .into(),
+        )
+        .await;
         let transport = HttpTransport::with_base_url(&base).unwrap();
         let error = transport
             .push(
@@ -527,8 +615,39 @@ mod tests {
             )
             .await
             .unwrap_err();
-        assert_eq!(error, TransportError::Malformed);
-        server.await.unwrap();
+        assert_eq!(error, TransportError::OutcomeUnknown);
+        let request = server.await.unwrap();
+        assert_eq!(request.start_line, "POST /v2/bot/message/push HTTP/1.1");
+    }
+
+    #[tokio::test]
+    async fn connection_failure_remains_a_pre_submission_network_error() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        drop(listener);
+        let transport = HttpTransport::with_timeouts(
+            &format!("http://{address}"),
+            Duration::from_secs(1),
+            Duration::from_secs(1),
+        )
+        .unwrap();
+        let error = transport
+            .push(
+                &token(),
+                PushRequest {
+                    to: "U123".into(),
+                    text: SecretBytes::from_text("fixture"),
+                },
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error, TransportError::Network);
+    }
+
+    #[test]
+    fn unknown_outcome_converts_to_the_typed_core_error() {
+        let error: emo_core::EmoError = TransportError::OutcomeUnknown.into();
+        assert!(matches!(error, emo_core::EmoError::DeliveryOutcomeUnknown));
     }
 
     #[test]

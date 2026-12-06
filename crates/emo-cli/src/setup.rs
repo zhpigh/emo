@@ -611,14 +611,18 @@ pub fn guide_text() -> String {
          `chat:<numeric_chat_id>`, with forum topics using `chat:<numeric_chat_id>:topic:<topic_id>`; \
          Google Chat uses `spaces/{{space_id}}` (or the bare space id); LINE uses \
          `user:U<userId>`, `group:C<groupId>`, or `room:R<roomId>` for explicit text push only; \
-         Viber uses `user:<viber_user_id>` and requires an exact match in `EMO_VIBER_ALLOWED_RECEIVERS`; \
-         Messenger uses `psid:<PSID>` and requires an explicit reply message id. Bare DingTalk, QQ, \
-         Discord, WeCom, Slack, Telegram, LINE, Viber, and Messenger ids are rejected. LINE receive and \
-         daemon reply remain unavailable pending an owner-approved inbound path; Viber receive is \
-         blocked pending owner-approved public HTTPS webhook ingress; Messenger receive is not \
-         implemented. Slack, Google Chat, LINE, Viber, and Messenger file sends and inbound media \
-         download are unsupported. File sends on supported channels require `EMO_SEND_ROOT`; \
-         Telegram, LINE, Viber, and Messenger currently support text only.\n\n\
+         Mastodon uses `mention:<account_id>` and requires the inbound envelope's `message_id` as \
+         `reply_to` (`mention:<account_id>:<status_id>`) for a status observed in an \
+         authenticated mention; Viber uses `user:<viber_user_id>` and requires an exact match \
+         in `EMO_VIBER_ALLOWED_RECEIVERS`; Messenger uses `psid:<PSID>` and requires an \
+         explicit reply message id. Bare DingTalk, QQ, Discord, WeCom, Slack, Telegram, LINE, \
+         Mastodon, Viber, and Messenger ids are rejected. LINE receive and daemon reply remain \
+         unavailable pending an owner-approved inbound path; Viber receive is blocked pending \
+         owner-approved public HTTPS webhook ingress; Messenger receive is not implemented. Do not \
+         claim Viber or Messenger can receive messages. Slack, Google Chat, LINE, Mastodon, Viber, \
+         and Messenger file sends and inbound media download are unsupported. File sends on supported \
+         channels require `EMO_SEND_ROOT`; Telegram, LINE, Mastodon, Viber, and Messenger currently \
+         support text only.\n\n\
          WeChat (`wechat`, 微信) is a separate opt-in desktop channel for personal
          accounts; do not treat WeCom as the WeChat channel.\n\n\
          Confirm the destination and content with the user before sending. LINE is stricter: MCP and \
