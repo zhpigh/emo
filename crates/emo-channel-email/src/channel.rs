@@ -1398,6 +1398,11 @@ impl Channel for EmailChannel {
             can_send_text: !self.config.accounts.is_empty(),
             can_send_file: self.config.allow_attachments && !self.config.accounts.is_empty(),
             can_download: false,
+            // Email reports no operational readiness marker. An empty account
+            // set already makes `can_send_text` false, and the remaining
+            // provider-specific behavior (SMTP/IMAP refresh, IDLE, provider
+            // limits) is unverified, so the marker stays unset.
+            readiness: None,
         }
     }
     fn email_metadata(&self, message_id: &str) -> Option<serde_json::Value> {

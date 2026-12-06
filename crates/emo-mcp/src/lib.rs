@@ -951,9 +951,11 @@ mod tests {
                 id: self.id().into(),
                 display_name: "Fake LINE".into(),
                 connected: true,
+                degraded: false,
                 can_send_text: true,
                 can_send_file: false,
                 can_download: false,
+                readiness: None,
             }
         }
 

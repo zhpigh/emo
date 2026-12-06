@@ -150,9 +150,19 @@ impl Channel for LineChannel {
             display_name: "LINE".into(),
             // There is no persistent connection and no live verification.
             connected: false,
+            // The adapter quarantines nothing: an unusable LINE destination
+            // fails the individual send instead of poisoning a channel-wide
+            // backlog, so the channel is never degraded.
+            degraded: false,
             can_send_text: true,
             can_send_file: false,
             can_download: false,
+            // LINE reports no operational readiness marker. The slice is
+            // implemented against the official API but was never exercised
+            // against a live LINE account, so `ImplementedButUnverified` would
+            // be the honest marker; `None` keeps the legacy "connected bit
+            // only" contract and never implies a verified account.
+            readiness: None,
         }
     }
 }

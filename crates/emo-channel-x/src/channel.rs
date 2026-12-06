@@ -1131,6 +1131,14 @@ impl Channel for XChannel {
             id: self.id().into(),
             display_name: "X".into(),
             connected: self.connected.load(Ordering::SeqCst),
+            // An unresolved ambiguous send means work was skipped whose
+            // outcome is still unknown, so the channel is degraded until the
+            // attempt reconciles or expires. A reconciled attempt keeps its
+            // metadata record but is no longer an open outcome.
+            degraded: self
+                .ambiguous_sends()
+                .iter()
+                .any(|send| send.reconciled_event_id.is_none()),
             can_send_text: !matches!(
                 readiness,
                 ChannelReadiness::MissingCredentials | ChannelReadiness::MissingEntitlement

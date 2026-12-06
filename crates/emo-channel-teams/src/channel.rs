@@ -227,9 +227,17 @@ impl Channel for TeamsChannel {
             id: "teams".into(),
             display_name: "Microsoft Teams".into(),
             connected: self.connected.load(Ordering::SeqCst),
+            // The Teams gateway deduplicates by event key and drops repeats
+            // without quarantining them, so no channel-wide work is skipped
+            // and the channel is never degraded.
+            degraded: false,
             can_send_text: true,
             can_send_file: false,
             can_download: false,
+            // Teams reports no operational readiness marker. Connectivity is
+            // the SignalR session state and nothing here is claimed to be
+            // verified against a live tenant, so the marker stays unset.
+            readiness: None,
         }
     }
 

@@ -2725,9 +2725,11 @@ mod tests {
                 id: self.id.into(),
                 display_name: self.id.into(),
                 connected: false,
+                degraded: false,
                 can_send_text: self.can_send_text,
                 can_send_file: false,
                 can_download: false,
+                readiness: None,
             }
         }
     }
@@ -4088,6 +4090,7 @@ mod tests {
                 id: "x".into(),
                 display_name: "X".into(),
                 connected: true,
+                degraded: false,
                 can_send_text: true,
                 can_send_file: false,
                 can_download: false,
@@ -4557,9 +4560,11 @@ mod tests {
                 id: self.id().into(),
                 display_name: "Synthetic unconfirmed channel".into(),
                 connected: true,
+                degraded: false,
                 can_send_text: true,
                 can_send_file: false,
                 can_download: false,
+                readiness: None,
             }
         }
     }

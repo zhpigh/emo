@@ -181,9 +181,19 @@ impl Channel for WhatsAppChannel {
             id: self.id().into(),
             display_name: "WhatsApp Cloud".into(),
             connected: self.connected.load(Ordering::SeqCst),
+            // WhatsApp Cloud is outbound-only and quarantines nothing: a
+            // rejected send is recorded as failed for that destination only,
+            // so no channel-wide work is skipped and the channel is never
+            // degraded.
+            degraded: false,
             can_send_text: true,
             can_send_file: false,
             can_download: false,
+            // WhatsApp Cloud reports no operational readiness marker. ADR 0013
+            // states that configuration readiness is local only, and live
+            // token validity, business verification and template approval
+            // stay unverified, so the marker stays unset.
+            readiness: None,
         }
     }
 }
