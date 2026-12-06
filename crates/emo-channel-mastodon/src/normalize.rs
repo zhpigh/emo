@@ -166,10 +166,12 @@ pub fn html_to_text(html: &str) -> Option<String> {
                     .to_ascii_lowercase();
                 if name == "br" {
                     push_newline(&mut output)?;
-                } else if matches!(name.as_str(), "p" | "div") && !closing {
-                    if !output.is_empty() && !output.ends_with('\n') {
-                        push_newline(&mut output)?;
-                    }
+                } else if matches!(name.as_str(), "p" | "div")
+                    && !closing
+                    && !output.is_empty()
+                    && !output.ends_with('\n')
+                {
+                    push_newline(&mut output)?;
                 }
                 index = end + 1;
             }
@@ -345,7 +347,7 @@ mod tests {
     fn timestamp_parser_handles_utc_dates_and_rejects_malformed_values() {
         assert_eq!(
             parse_datetime_ms("2026-12-06T12:34:56.000Z"),
-            Some(1_766_560_496_000)
+            Some(1_796_560_496_000)
         );
         for value in [
             "",
