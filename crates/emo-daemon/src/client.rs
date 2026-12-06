@@ -47,8 +47,8 @@ impl IpcClient {
     }
 
     pub async fn request(&self, command: Command) -> EmoResult<ResponseBody> {
-        self.request_with_timeout(command, response_timeout(&command))
-            .await
+        let response_timeout = response_timeout(&command);
+        self.request_with_timeout(command, response_timeout).await
     }
 
     async fn request_with_timeout(
