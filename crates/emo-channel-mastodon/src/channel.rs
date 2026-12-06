@@ -48,6 +48,7 @@ impl SeenIds {
         false
     }
 
+    #[cfg(test)]
     fn remove(&mut self, id: &str) {
         if self.ids.remove(id)
             && let Some(index) = self.order.iter().position(|candidate| candidate == id)
