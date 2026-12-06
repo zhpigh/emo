@@ -78,14 +78,20 @@ impl IpcClient {
         .map_err(|_| EmoError::Unavailable)?
         .map_err(|_| EmoError::Unavailable)?;
         let (reader, mut writer) = stream.into_split();
-        writer
-            .write_all(&encoded)
-            .await
-            .map_err(|_| EmoError::Ipc("failed to write request".into()))?;
-        writer
-            .flush()
-            .await
-            .map_err(|_| EmoError::Ipc("failed to flush request".into()))?;
+        writer.write_all(&encoded).await.map_err(|_| {
+            if line_confirmation {
+                EmoError::DeliveryOutcomeUnknown
+            } else {
+                EmoError::Ipc("failed to write request".into())
+            }
+        })?;
+        writer.flush().await.map_err(|_| {
+            if line_confirmation {
+                EmoError::DeliveryOutcomeUnknown
+            } else {
+                EmoError::Ipc("failed to flush request".into())
+            }
+        })?;
 
         let mut line = String::new();
         let mut lines = BufReader::new(reader).lines();
@@ -115,9 +121,19 @@ impl IpcClient {
                 EmoError::Ipc("daemon closed the connection".into())
             });
         }
-        let response: Response = serde_json::from_str(&line)?;
+        let response: Response = serde_json::from_str(&line).map_err(|error| {
+            if line_confirmation {
+                EmoError::DeliveryOutcomeUnknown
+            } else {
+                EmoError::Json(error)
+            }
+        })?;
         if response.id != id {
-            return Err(EmoError::Ipc("daemon response id mismatch".into()));
+            return Err(if line_confirmation {
+                EmoError::DeliveryOutcomeUnknown
+            } else {
+                EmoError::Ipc("daemon response id mismatch".into())
+            });
         }
         match response.body {
             ResponseBody::Error { code, message } => Err(match code.as_str() {
@@ -147,6 +163,8 @@ impl IpcClient {
             ResponseBody::SentButRecordingFailed { sent } => {
                 Err(EmoError::SentButRecordingFailed { sent })
             }
+            ResponseBody::Sent { sent } => Ok(ResponseBody::Sent { sent }),
+            body if line_confirmation => Err(EmoError::DeliveryOutcomeUnknown),
             body => Ok(body),
         }
     }
@@ -315,6 +333,29 @@ mod tests {
         )
     }
 
+    async fn raw_response_server(
+        mut response: Vec<u8>,
+    ) -> (TempDir, IpcClient, tokio::task::JoinHandle<()>) {
+        let directory = tempfile::tempdir().unwrap();
+        let socket_path = directory.path().join("daemon.sock");
+        let token_path = directory.path().join("capability");
+        std::fs::write(&token_path, "fixture-capability\n").unwrap();
+        let listener = UnixListener::bind(&socket_path).unwrap();
+        let task = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut lines = BufReader::new(stream).lines();
+            assert!(lines.next_line().await.unwrap().is_some());
+            response.push(b'\n');
+            lines.get_mut().write_all(&response).await.unwrap();
+            lines.get_mut().flush().await.unwrap();
+        });
+        (
+            directory,
+            IpcClient::from_paths(socket_path, token_path),
+            task,
+        )
+    }
+
     #[test]
     fn line_confirmation_timeout_covers_http_deadline_with_margin() {
         let command = Command::ConfirmLineSend {
@@ -368,6 +409,70 @@ mod tests {
             EmoError::SentButRecordingFailed { sent: recorded } => assert_eq!(recorded, sent),
             other => panic!("unexpected error: {other:?}"),
         }
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn line_confirmation_malformed_response_has_unknown_delivery_outcome() {
+        let (_directory, client, server) = raw_response_server(b"not-json".to_vec()).await;
+        let error = client
+            .request(Command::ConfirmLineSend {
+                operation_id: "fixture-operation".into(),
+                owner_confirmation: "fixture-proof".into(),
+            })
+            .await
+            .unwrap_err();
+        assert!(matches!(error, EmoError::DeliveryOutcomeUnknown));
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn line_confirmation_mismatched_response_id_has_unknown_delivery_outcome() {
+        let response = Response::new(
+            999,
+            ResponseBody::Pong {
+                version: "fixture".into(),
+            },
+        );
+        let (_directory, client, server) =
+            raw_response_server(serde_json::to_vec(&response).unwrap()).await;
+        let error = client
+            .request(Command::ConfirmLineSend {
+                operation_id: "fixture-operation".into(),
+                owner_confirmation: "fixture-proof".into(),
+            })
+            .await
+            .unwrap_err();
+        assert!(matches!(error, EmoError::DeliveryOutcomeUnknown));
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn line_confirmation_unexpected_response_has_unknown_delivery_outcome() {
+        let response = Response::new(
+            1,
+            ResponseBody::Pong {
+                version: "fixture".into(),
+            },
+        );
+        let (_directory, client, server) =
+            raw_response_server(serde_json::to_vec(&response).unwrap()).await;
+        let error = client
+            .request(Command::ConfirmLineSend {
+                operation_id: "fixture-operation".into(),
+                owner_confirmation: "fixture-proof".into(),
+            })
+            .await
+            .unwrap_err();
+        assert!(matches!(error, EmoError::DeliveryOutcomeUnknown));
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn ordinary_ipc_malformed_response_remains_a_json_error() {
+        let (_directory, client, server) = raw_response_server(b"not-json".to_vec()).await;
+        let error = client.request(Command::Ping).await.unwrap_err();
+        assert!(matches!(error, EmoError::Json(_)));
         server.await.unwrap();
     }
 

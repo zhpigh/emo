@@ -46,8 +46,12 @@ limited to 5,000 UTF-16 code units, so astral characters count as two units.
 Success requires HTTP 200 and a positive numeric `sentMessages[].id`; emo accepts
 both the string id in LINE's OpenAPI schema and the numeric id shown in LINE's
 no-JavaScript reference, and stores only that returned reference in task facts.
-HTTP 401 is an invalid or expired credential failure; HTTP 403 is a permission
-denial. Neither response body is included in diagnostics.
+HTTP 400, 404, and 413 are treated as definitive request rejections; HTTP 401 is
+an invalid or expired credential failure; HTTP 403 is a permission denial; and
+HTTP 429 is rate limiting. Every other non-200 status, including gateway and
+backend 5xx responses, is an unknown delivery outcome because the server response
+alone cannot prove that the push was not accepted. No response body is included
+in diagnostics.
 
 Reply tokens are single-use and short-lived. LINE documents a one-minute limit
 and says callers should not rely on that limit. Because receive is blocked, emo
@@ -108,8 +112,9 @@ The confirmation flow is:
 2. The owner retrieves and inspects the exact destination and content, then runs
    `emo approve-line-send <operation_id>` with `EMO_LINE_SEND_CONFIRMATION_KEY`
    set and both stdin and stderr attached to visible interactive terminals. The
-   preview escapes backslashes, controls, line separators, and Unicode
-   bidi/format controls. `emo send --channel line` uses the same
+   preview escapes backslashes, controls, line separators, and the full Unicode
+   bidi/format control set, including deprecated U+206A–U+206F.
+   `emo send --channel line` uses the same
    prepare/inspect/confirm flow; non-interactive invocation returns metadata and
    leaves the body in the daemon. MCP returns `owner_confirmation_required` and
    cannot approve on the owner's behalf.
@@ -122,8 +127,10 @@ The confirmation flow is:
    wall-clock changes cannot extend it. Confirmation is single-use and
    single-execution: replay, expiration, another destination, another message, or
    another operation fails closed. The confirmation IPC deadline covers the LINE
-   HTTP deadline plus margin. A post-submission timeout, response-body failure, or
-   unparseable success response is an unknown delivery outcome, returned as the
+   HTTP deadline plus margin. A post-submission timeout, response-body failure,
+   unparseable success response, ambiguous non-200 HTTP status, or malformed
+   confirmation IPC response (invalid JSON, mismatched response id, or an
+   unexpected response variant) is an unknown delivery outcome, returned as the
    content-free `delivery_outcome_unknown` IPC error and typed as
    `EmoError::DeliveryOutcomeUnknown` by clients. It must not be retried or
    reapproved automatically, and the daemon writes neither a sent nor failed task
@@ -133,10 +140,10 @@ The confirmation flow is:
    `sent_but_recording_failed` IPC response with the authoritative `SentRef` and
    clients expose `EmoError::SentButRecordingFailed`. This is a definitive
    acceptance, not a rejection or an unknown delivery outcome. The daemon writes
-   no failed fact and never retries automatically; the consumed confirmation and
-   charged budget keep replay and immediate reapproval from producing another
-   send. Clients must preserve the sent reference and must not retry or reapprove
-   automatically.
+   no failed fact and never retries automatically; replay is rejected, and the
+   integrated one-slot budget regression proves that immediate fresh reapproval
+   cannot issue a second POST. Clients must preserve the sent reference and must
+   not retry or reapprove automatically.
 
 The daemon keeps at most 64 pending LINE operations in memory. Pending bodies,
 owner proofs, and confirmation keys are never persisted or logged; protocol
@@ -237,13 +244,17 @@ work, and denial diagnostics contain no body or credential canaries.
 Operation-confirmation tests cover proof binding to operation id, destination,
 and full content; replay rejection; expiration; invalid keys and proofs; atomic
 single execution; delayed and truncated HTTP responses after exactly one POST;
-typed unknown-outcome IPC mapping; budget consumption without retry; and absence
-of a false failed task fact. An integrated daemon regression uses the real LINE
-channel and HTTP transport against a multi-accept loopback mock, with a SQLite
+malformed, mismatched-id, and unexpected confirmation IPC responses; typed
+unknown-outcome IPC mapping; budget consumption without retry; and absence of a
+false failed task fact. Integrated daemon regressions use the real LINE channel
+and HTTP transport against a multi-accept loopback mock. One uses a SQLite
 trigger forcing sent-fact storage failure after LINE returns sent-message id
-`42`. It proves one accepted connection and one POST, the structured
+`42`; it proves one accepted connection and one POST, the structured
 `sent_but_recording_failed` response and sent reference, zero task facts, replay
-rejection, and no second POST on immediate fresh reapproval. MCP tests use an
+rejection, and no second POST on immediate fresh reapproval. Another returns a
+redacted HTTP 500 response canary; it proves exactly one connection and one POST,
+`delivery_outcome_unknown`, no diagnostic canaries, zero facts, replay rejection,
+and no second POST on immediate fresh reapproval. MCP tests use an
 in-process fake LINE channel to prove that MCP preparation returns
 `owner_confirmation_required` without adapter execution and that direct LINE IPC
 still fails. CLI tests prove LINE always selects preparation rather than the

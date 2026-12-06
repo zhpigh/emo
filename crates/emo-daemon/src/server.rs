@@ -1397,6 +1397,13 @@ mod tests {
     }
 
     async fn line_push_mock() -> (String, Arc<LinePushMockCounts>, JoinHandle<()>) {
+        line_push_mock_with_response("200 OK", r#"{"sentMessages":[{"id":"42"}]}"#).await
+    }
+
+    async fn line_push_mock_with_response(
+        status: &'static str,
+        response_body: &'static str,
+    ) -> (String, Arc<LinePushMockCounts>, JoinHandle<()>) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base_url = format!("http://{}", listener.local_addr().unwrap());
         let counts = Arc::new(LinePushMockCounts::default());
@@ -1439,11 +1446,9 @@ mod tests {
                         .post_requests
                         .fetch_add(1, AtomicOrdering::SeqCst);
                 }
-                let response_body = r#"{"sentMessages":[{"id":"42"}]}"#;
                 let response = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                    response_body.len(),
-                    response_body
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response_body}",
+                    response_body.len()
                 );
                 stream.write_all(response.as_bytes()).await.unwrap();
                 stream.flush().await.unwrap();
@@ -1799,6 +1804,103 @@ mod tests {
         assert_eq!(sent.message_id, "42");
         assert_eq!(sent.size, b"fixture-body-canary".len());
         assert!(sent.timestamp > 0);
+        assert_eq!(counts.accepted_connections.load(AtomicOrdering::SeqCst), 1);
+        assert_eq!(counts.post_requests.load(AtomicOrdering::SeqCst), 1);
+
+        let ResponseBody::Status { task_facts, .. } =
+            client.request(Command::Status).await.unwrap()
+        else {
+            panic!("expected daemon status");
+        };
+        assert_eq!(task_facts, 0);
+
+        let ResponseBody::Error { code, .. } = raw_request(
+            &paths,
+            Command::ConfirmLineSend {
+                operation_id: pending.operation_id,
+                owner_confirmation: proof,
+            },
+        )
+        .await
+        else {
+            panic!("expected consumed-confirmation replay rejection");
+        };
+        assert_eq!(code, "line_confirmation_rejected");
+
+        let second = prepare_and_get_line_pending(&client, "user:U123", "second-body-canary").await;
+        let second_proof = crate::confirmation::line_send_confirmation_proof(
+            owner_key().as_bytes(),
+            &second.operation_id,
+            &second.operation_digest,
+        )
+        .unwrap();
+        let ResponseBody::Error { code, .. } = raw_request(
+            &paths,
+            Command::ConfirmLineSend {
+                operation_id: second.operation_id,
+                owner_confirmation: second_proof,
+            },
+        )
+        .await
+        else {
+            panic!("expected the consumed budget to reject fresh reapproval");
+        };
+        assert_eq!(code, "line_confirmation_rejected");
+        assert_eq!(counts.accepted_connections.load(AtomicOrdering::SeqCst), 1);
+        assert_eq!(counts.post_requests.load(AtomicOrdering::SeqCst), 1);
+
+        let ResponseBody::Status { task_facts, .. } =
+            client.request(Command::Status).await.unwrap()
+        else {
+            panic!("expected daemon status");
+        };
+        assert_eq!(task_facts, 0);
+        daemon.shutdown().await.unwrap();
+        mock.abort();
+    }
+
+    #[tokio::test]
+    async fn line_server_error_is_unknown_and_never_resends_or_writes_a_failed_fact() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = EmoPaths::from_home(temp.path().join("emo"));
+        let (base_url, counts, mock) =
+            line_push_mock_with_response("500 Internal Server Error", "response-canary").await;
+        let line_config =
+            emo_channel_line::LineConfig::for_test("fixture-line-token", None).unwrap();
+        let transport = Arc::new(emo_channel_line::HttpTransport::for_test(&base_url).unwrap());
+        let channel =
+            emo_channel_line::LineChannel::with_transport(line_config, transport).unwrap();
+        let daemon = start(
+            paths.clone(),
+            granted_line_config(),
+            vec![channel as Arc<dyn Channel>],
+        )
+        .await
+        .unwrap();
+        let client = crate::IpcClient::new(&paths);
+
+        let pending =
+            prepare_and_get_line_pending(&client, "user:U123", "fixture-body-canary").await;
+        let proof = crate::confirmation::line_send_confirmation_proof(
+            owner_key().as_bytes(),
+            &pending.operation_id,
+            &pending.operation_digest,
+        )
+        .unwrap();
+        let ResponseBody::Error { code, message } = raw_request(
+            &paths,
+            Command::ConfirmLineSend {
+                operation_id: pending.operation_id.clone(),
+                owner_confirmation: proof.clone(),
+            },
+        )
+        .await
+        else {
+            panic!("expected an unknown LINE delivery outcome after HTTP 500");
+        };
+        assert_eq!(code, "delivery_outcome_unknown");
+        assert!(!message.contains("fixture-body-canary"));
+        assert!(!message.contains("response-canary"));
         assert_eq!(counts.accepted_connections.load(AtomicOrdering::SeqCst), 1);
         assert_eq!(counts.post_requests.load(AtomicOrdering::SeqCst), 1);
 

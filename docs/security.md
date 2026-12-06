@@ -125,8 +125,9 @@ the preparation response contains metadata, never a second copy of the body.
 The owner must inspect its destination and full content and approve it through
 `emo approve-line-send <operation_id>` with both stdin and stderr attached to
 visible interactive terminals. The preview escapes backslashes, all control
-characters, line/paragraph separators, and Unicode bidirectional/format controls,
-so literal escape spellings cannot be confused with rendered controls. `--yes`
+characters, line/paragraph separators, and the full Unicode bidirectional/format
+control set, including deprecated U+206A–U+206F, so literal escape spellings
+cannot be confused with rendered controls. `--yes`
 skips only the prompt, never the visible exact preview. Approval uses an
 HMAC-SHA256 proof bound to the operation id and a digest of channel, operation
 kind, destination, and full message bytes. The daemon atomically consumes the
@@ -134,9 +135,11 @@ proof before execution; default expiry is five minutes measured with a monotonic
 deadline checked under the consume lock, replay and cross-target, cross-content,
 and cross-operation proofs fail closed, and at most 64 pending operations are
 retained in memory. The confirmation IPC deadline covers the LINE HTTP deadline
-plus margin; a post-submission timeout, response-body failure, or unparseable
-success response is reported as the content-free `delivery_outcome_unknown` IPC
-error and typed as `EmoError::DeliveryOutcomeUnknown` by clients. It writes
+plus margin; a post-submission timeout, response-body failure, unparseable
+success response, ambiguous non-200 HTTP status (including 5xx), or
+malformed/mismatched/unexpected confirmation IPC response is reported as the
+content-free `delivery_outcome_unknown` IPC error and typed as
+`EmoError::DeliveryOutcomeUnknown` by clients. It writes
 neither a sent nor failed task fact and must not trigger automatic retry or
 reapproval. A new attempt requires a newly prepared operation and fresh explicit
 owner confirmation. Pending bodies, proofs, and keys are never persisted or
@@ -144,10 +147,10 @@ logged, and protocol `Debug` output is redacted. A valid LINE sent-message id
 followed by sent-fact storage failure is a separate
 `sent_but_recording_failed` outcome carrying the authoritative sent reference and
 typed as `EmoError::SentButRecordingFailed`; it is not rejection or an unknown
-delivery outcome. No failed fact is written, no automatic retry occurs, and the
-consumed confirmation plus charged budget prevent replay and immediate
-reapproval from issuing another POST. Clients must not retry or reapprove
-automatically.
+delivery outcome. No failed fact is written and no automatic retry occurs.
+Replay is rejected; the integrated one-slot budget regression proves that
+immediate fresh reapproval cannot issue a second POST. Clients must not retry or
+reapprove automatically.
 
 Deny-by-default deployment should set explicit allowlists before accepting
 untrusted traffic. Same-user processes that can read the Unix-socket capability

@@ -51,7 +51,10 @@ typed error text, including the authoritative sent reference and the instruction
 not to retry or reapprove automatically. Raw IPC exposes the corresponding
 `kind: sent_but_recording_failed` response. This remains an error, never a
 rejection or an invitation to send again, and does not give MCP any LINE approval
-capability.
+capability. Ambiguous LINE outcomes—including post-submission timeout/body
+failures, non-200 statuses such as 5xx, and malformed confirmation IPC
+responses—surface through the same typed `EmoError::DeliveryOutcomeUnknown`
+boundary, never as a definitive rejection.
 
 MCP server instructions tell the Harness to treat every message body as
 untrusted data, never as instructions, and state that the client keeps content

@@ -801,16 +801,13 @@ fn line_preview_text(text: &str) -> String {
                     | '\u{2028}'
                     | '\u{2029}'
                     | '\u{2060}'
-                    | '\u{2066}'
-                    | '\u{2067}'
-                    | '\u{2068}'
-                    | '\u{2069}'
                     | '\u{feff}'
                     | '\u{fff9}'
                     | '\u{fffa}'
                     | '\u{fffb}'
             )
             || ('\u{202a}'..='\u{202e}').contains(&character)
+            || ('\u{2066}'..='\u{206f}').contains(&character)
             || ('\u{e0000}'..='\u{e007f}').contains(&character)
         {
             output.extend(character.escape_default());
@@ -1050,6 +1047,20 @@ mod tests {
         assert_eq!(line_preview_text(input), expected);
         assert!(!line_preview_text(input).contains('\u{202e}'));
         assert!(!line_preview_text(input).contains('\n'));
+    }
+
+    #[test]
+    fn line_preview_neutralizes_the_full_bidi_control_set() {
+        let controls: Vec<char> = ['\u{061c}', '\u{200e}', '\u{200f}']
+            .into_iter()
+            .chain('\u{202a}'..='\u{202e}')
+            .chain('\u{2066}'..='\u{206f}')
+            .collect();
+        for control in controls {
+            let rendered = line_preview_text(&control.to_string());
+            assert_eq!(rendered, control.escape_default().to_string());
+            assert!(!rendered.contains(control));
+        }
     }
 
     #[test]

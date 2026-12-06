@@ -196,11 +196,18 @@ impl HttpTransport {
         if status == 403 {
             return Err(TransportError::Permission);
         }
-        if status == 400 {
+        if status == 400 || status == 413 {
             return Err(TransportError::InvalidRequest);
         }
-        if status != 200 {
+        if status == 404 {
             return Err(TransportError::Http { status });
+        }
+        if status != 200 {
+            // Once the server has answered, a non-contract status cannot prove
+            // that the push was not accepted. In particular, gateway and
+            // backend 5xx responses may be returned after downstream success.
+            // Fail closed as an unknown outcome instead of inviting a resend.
+            return Err(TransportError::OutcomeUnknown);
         }
         let bytes = read_limited(response).await.map_err(|error| match error {
             TransportError::ResponseTooLarge => TransportError::OutcomeUnknown,
@@ -539,9 +546,13 @@ mod tests {
             ("400 Bad Request", TransportError::InvalidRequest),
             ("401 Unauthorized", TransportError::Credentials),
             ("403 Forbidden", TransportError::Permission),
+            ("404 Not Found", TransportError::Http { status: 404 }),
+            ("413 Payload Too Large", TransportError::InvalidRequest),
             (
-                "500 Internal Server Error",
-                TransportError::Http { status: 500 },
+                "429 Too Many Requests",
+                TransportError::RateLimited {
+                    retry_after: Duration::from_secs(1),
+                },
             ),
         ] {
             let (base, server) = serve_once(status, "response-canary".into()).await;
@@ -557,6 +568,38 @@ mod tests {
                 .await
                 .unwrap_err();
             assert_eq!(error, expected);
+            assert!(!error.to_string().contains("canary"));
+            server.await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn ambiguous_http_statuses_have_unknown_outcome() {
+        for status in [
+            "201 Created",
+            "202 Accepted",
+            "302 Found",
+            "408 Request Timeout",
+            "409 Conflict",
+            "425 Too Early",
+            "500 Internal Server Error",
+            "502 Bad Gateway",
+            "503 Service Unavailable",
+            "504 Gateway Timeout",
+        ] {
+            let (base, server) = serve_once(status, "response-canary".into()).await;
+            let transport = HttpTransport::with_base_url(&base).unwrap();
+            let error = transport
+                .push(
+                    &token(),
+                    PushRequest {
+                        to: "U123".into(),
+                        text: SecretBytes::from_text("request-canary"),
+                    },
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(error, TransportError::OutcomeUnknown, "status {status}");
             assert!(!error.to_string().contains("canary"));
             server.await.unwrap();
         }

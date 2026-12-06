@@ -83,8 +83,9 @@ webhook ingress.
 
 `emo send --channel line` prepares an exact pending operation. In an interactive
 owner session it retrieves and prints the destination and full content, escaping
-backslashes, all controls, line/paragraph separators, and Unicode
-bidi/format controls so the preview is visible and unambiguous. If stdin or
+backslashes, all controls, line/paragraph separators, and the full Unicode
+bidi/format control set (including deprecated U+206A–U+206F) so the preview is
+visible and unambiguous. If stdin or
 stderr is not a visible terminal, it leaves the operation pending, prints only
 metadata plus the `emo approve-line-send <operation_id>` command, and never
 fetches or prints the body. Approval requires `EMO_LINE_SEND_CONFIRMATION_KEY`
@@ -94,9 +95,12 @@ operation before signing. The daemon enforces a single-use, operation-bound
 confirmation with a monotonic five-minute default expiry for every LINE send,
 so direct IPC, MCP, and scripted CLI calls cannot bypass it. Its confirmation IPC
 wait covers the LINE HTTP deadline plus margin; a post-submission timeout,
-response-body failure, or unparseable success response surfaces as the
-content-free `delivery_outcome_unknown` error (typed as
+response-body failure, unparseable success response, ambiguous non-200 HTTP
+status (including 5xx), or malformed/mismatched/unexpected confirmation IPC
+response surfaces as the content-free `delivery_outcome_unknown` error (typed as
 `EmoError::DeliveryOutcomeUnknown`), not an invitation to retry or reapprove.
+The preview neutralizes the full bidi-control set, including deprecated
+U+206A–U+206F.
 If LINE accepts the push but the daemon cannot store its sent fact, the IPC client
 maps `sent_but_recording_failed` to `EmoError::SentButRecordingFailed`; the CLI
 prints the authoritative sent reference and an explicit do-not-retry warning
