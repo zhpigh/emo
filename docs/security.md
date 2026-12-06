@@ -32,7 +32,9 @@ success log.
 
 Forbidden in logs: message bodies, attachment bytes, app secrets, tenant access
 tokens, capability tokens, full platform event JSON, raw sender ids, WhatsApp
-recipient phone numbers, and Messenger PSIDs.
+recipient phone numbers, Messenger PSIDs, and Mastodon message and conversation
+references. The daemon redacts Mastodon message and conversation ids as well as
+Messenger conversation ids.
 
 `SECRET` environment values are read only by the daemon process. Setup writes
 only environment-variable names/`EMO_HOME` into Harness configs, never secret
@@ -75,7 +77,7 @@ be steered by a malicious message body. The owner can narrow sending without
 recompiling:
 
 - `EMO_ALLOW_SEND=0` is the global kill switch (`1`, `true`, `false`, and `0` are accepted).
-- `EMO_ALLOWED_CHANNELS=feishu,dingtalk,qq,discord,wecom,slack,telegram,googlechat,whatsapp,messenger,viber`
+- `EMO_ALLOWED_CHANNELS=feishu,dingtalk,qq,discord,wecom,slack,telegram,googlechat,whatsapp,mastodon,messenger,viber`
   is a comma-separated channel allowlist.
 - `EMO_ALLOWED_CONVERSATIONS` is a comma-separated destination allowlist. Feishu
   examples are `oc_one,oc_two`; DingTalk destinations use
@@ -92,7 +94,13 @@ recompiling:
   `https://graph.facebook.com` host with redirects disabled, and additionally
   requires an exact match in the bounded, non-empty
   `EMO_WHATSAPP_ALLOWED_RECIPIENTS` plus
-  `EMO_WHATSAPP_SEND_AUTHORIZED=true` before transport. Messenger uses
+  `EMO_WHATSAPP_SEND_AUTHORIZED=true` before transport. Mastodon uses
+  `mention:<account_id>`; it requires its own adapter send opt-in and account
+  allowlist in addition to daemon policy, accepts only a canonical HTTPS instance
+  origin, disables redirects and proxies, and sends replies only with a
+  same-account `mention:<account_id>:<status_id>` reference for a status actually
+  observed in an authenticated mention notification. Synthesized or
+  thread-parent-only references are not send authority. Messenger uses
   `psid:<PSID>` with a separate explicit Page-scoped PSID allowlist and
   `EMO_MESSENGER_SEND_AUTHORIZED=true`; its safe slice permits only explicit
   text replies with a reply message id and permanently disables receive. Viber
@@ -158,14 +166,22 @@ is explicit opt-in.
   delivery. The access token, recipient phone numbers, response bodies, provider
   error text, and message body are never logged; the canonical recipient may be
   stored only as the task-fact conversation reference, never as message content.
-  Only bounded numeric Graph API error codes and retry timing may be diagnosed. Throttling
-  codes `80008`, `130429`, and `131429` are rate limiting even on non-429 HTTP
-  status, with bounded `Retry-After`/BUC timing. emo never automatically retries
-  an ambiguous send because the provider may already have accepted it. Receive
-  remains fail-closed because Meta normally requires a public HTTPS webhook and
-  public ingress/cloud relays remain paused; no listener, tunnel, proxy, relay,
-  polling, or personal-account path is implemented. Attachments, replies, and
-  templates are unsupported.
+  Only bounded numeric Graph API error codes and retry timing may be diagnosed.
+  Throttling codes `80008`, `130429`, and `131429` are rate limiting even on
+  non-429 HTTP status, with bounded `Retry-After`/BUC timing. emo never
+  automatically retries an ambiguous send because the provider may already have
+  accepted it. Receive remains fail-closed because Meta normally requires a
+  public HTTPS webhook and public ingress/cloud relays remain paused; no
+  listener, tunnel, proxy, relay, polling, or personal-account path is
+  implemented. Attachments, replies, and templates are unsupported.
+- Mastodon uses only the owner-selected instance's official HTTPS notification
+  and status APIs. OAuth tokens and message bodies remain in memory and are never
+  logged or persisted by emo; redirects and proxies are disabled. Mention cursors
+  and dedupe ids are memory-only, so restart and instance retention can miss
+  notifications. Observed reply targets are memory-only too and must be seen
+  again after restart or eviction. Sending is reply-only and requires explicit
+  adapter opt-in, an account allowlist, and daemon policy; there is no webhook,
+  relay, attachment, unsolicited post, auto-reply, or live-certification claim.
 - Messenger uses only the official Page Messages Send API in the safe slice.
   Page access tokens are distinct from user tokens; destinations are Page-scoped
   PSIDs and sends are limited to an explicit PSID allowlist, explicit local send
