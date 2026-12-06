@@ -193,11 +193,8 @@ fn required_token(name: &str, value: Option<std::ffi::OsString>) -> EmoResult<Ze
 }
 
 #[cfg(unix)]
-fn token_from_guarded_bytes(
-    bytes: &mut Zeroizing<Vec<u8>>,
-    name: &str,
-) -> EmoResult<Zeroizing<String>> {
-    let result = std::str::from_utf8(&bytes[..])
+fn token_from_guarded_bytes(bytes: &mut [u8], name: &str) -> EmoResult<Zeroizing<String>> {
+    let result = std::str::from_utf8(bytes)
         .map(|value| Zeroizing::new(value.to_owned()))
         .map_err(|_| EmoError::Channel(format!("{name} must be valid UTF-8")));
     bytes.zeroize();
@@ -213,11 +210,8 @@ fn required_token(name: &str, value: Option<std::ffi::OsString>) -> EmoResult<Ze
 }
 
 #[cfg(windows)]
-fn token_from_guarded_wide(
-    units: &mut Zeroizing<Vec<u16>>,
-    name: &str,
-) -> EmoResult<Zeroizing<String>> {
-    let result = String::from_utf16(&units[..])
+fn token_from_guarded_wide(units: &mut [u16], name: &str) -> EmoResult<Zeroizing<String>> {
+    let result = String::from_utf16(units)
         .map(Zeroizing::new)
         .map_err(|_| EmoError::Channel(format!("{name} must be valid UTF-8")));
     units.zeroize();
@@ -371,17 +365,15 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn token_decoding_zeroizes_raw_bytes_on_success_and_failure() {
-        let mut valid = Zeroizing::new(b"fixture-token".to_vec());
+        let mut valid = *b"fixture-token";
         let token = token_from_guarded_bytes(&mut valid, ENV_ACCESS_TOKEN).unwrap();
         assert_eq!(&*token, "fixture-token");
-        assert_eq!(valid.len(), b"fixture-token".len());
-        assert!(valid.iter().all(|byte| *byte == 0));
+        assert_eq!(valid, [0; 13]);
 
-        let mut invalid = Zeroizing::new(b"fixture-secret-token-\xff".to_vec());
+        let mut invalid = *b"fixture-secret-token-\xff";
         let error = token_from_guarded_bytes(&mut invalid, ENV_ACCESS_TOKEN)
             .unwrap_err()
             .to_string();
-        assert_eq!(invalid.len(), b"fixture-secret-token-\xff".len());
         assert!(invalid.iter().all(|byte| *byte == 0));
         assert!(error.contains(ENV_ACCESS_TOKEN));
         assert!(!error.contains("fixture-secret-token"));
@@ -392,11 +384,11 @@ mod tests {
     fn non_utf8_token_fails_closed_without_echo_and_zeroizes_wide_units() {
         use std::os::windows::ffi::OsStringExt;
 
-        let mut units = Zeroizing::new(vec![b'f' as u16, b'i' as u16, 0xd800]);
+        let mut units = [b'f' as u16, b'i' as u16, 0xd800];
         let error = token_from_guarded_wide(&mut units, ENV_ACCESS_TOKEN)
             .unwrap_err()
             .to_string();
-        assert!(units.iter().all(|unit| *unit == 0));
+        assert_eq!(units, [0; 3]);
         assert!(error.contains(ENV_ACCESS_TOKEN));
         assert!(!error.contains("fi"));
 
