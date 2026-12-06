@@ -1,6 +1,6 @@
 # 哔哩哔哩官方能力切片（`bilibili`）
 
-本页区分 B 站**主站开放平台**内的经营号客服、直播弹幕、非消息 Webhook，以及**独立直播开放平台**的长连接，并说明为什么当前切片不能宣称消息收发已接通。实现位置是 [emo-channel-bilibili](../subsystems/emo-channel-bilibili.md)；它不是 daemon 已注册的渠道。
+本页区分 B 站**主站开放平台**内的经营号客服与非消息 Webhook、所属项目待核验的官方托管长连直播弹幕，以及**独立直播开放平台**的长连接，并说明为什么当前切片不能宣称消息收发已接通。实现位置是 [emo-channel-bilibili](../subsystems/emo-channel-bilibili.md)；它不是 daemon 已注册的渠道。
 
 ## 证据标签
 
