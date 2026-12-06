@@ -452,7 +452,7 @@ pub(crate) fn parse_callback_outcome(data: &Value) -> CallbackOutcome {
         "dingtalk",
         channel_conversation,
         message_id.to_owned(),
-        sender_id.to_owned(),
+        sender_id,
         kind,
         body.len(),
         None,
