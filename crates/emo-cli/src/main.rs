@@ -738,19 +738,6 @@ fn validate_send_kind(channel: &str, has_file: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
-#[cfg(test)]
-mod instagram_send_tests {
-    use super::validate_send_kind;
-
-    #[test]
-    fn instagram_files_are_rejected_before_daemon_or_file_access() {
-        let error = validate_send_kind("instagram", true).unwrap_err();
-        assert!(error.to_string().contains("text sends only"));
-        assert!(validate_send_kind("instagram", false).is_ok());
-        assert!(validate_send_kind("telegram", true).is_ok());
-    }
-}
-
 fn token_is_private(path: &std::path::Path) -> anyhow::Result<bool> {
     let metadata = std::fs::metadata(path)?;
     #[cfg(unix)]
@@ -762,5 +749,18 @@ fn token_is_private(path: &std::path::Path) -> anyhow::Result<bool> {
     {
         let _ = metadata;
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod instagram_send_tests {
+    use super::validate_send_kind;
+
+    #[test]
+    fn instagram_files_are_rejected_before_daemon_or_file_access() {
+        let error = validate_send_kind("instagram", true).unwrap_err();
+        assert!(error.to_string().contains("text sends only"));
+        assert!(validate_send_kind("instagram", false).is_ok());
+        assert!(validate_send_kind("telegram", true).is_ok());
     }
 }
