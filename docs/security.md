@@ -134,11 +134,11 @@ skips only the prompt, never the visible exact preview. Approval uses an
 HMAC-SHA256 proof bound to the operation id and a digest of channel, operation
 kind, destination, and full message bytes. The daemon atomically consumes the
 proof before every post-approval check; current authorization, recipient and
-content validation, channel existence/non-desktop capability, and only then the
-budget charge and adapter execution occur in that order. Desktop capability and
-readiness checks remain inside the budgeted adapter path so they cannot be
-repeated without budget or replace detailed desktop failure semantics. Default
-expiry is five minutes measured with a monotonic deadline checked under the
+content validation, channel existence/capability, and only then the budget charge
+and adapter execution occur in that order. Desktop text readiness remains
+authoritative inside the adapter so its detailed, content-free failure semantics
+are not replaced by a generic preflight error. Default expiry is five minutes
+measured with a monotonic deadline checked under the
 consume lock, replay and cross-target, cross-content, and cross-operation proofs
 fail closed, and at most
 64 pending operations are retained in memory. The confirmation IPC deadline

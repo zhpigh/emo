@@ -1216,22 +1216,20 @@ async fn execute_send(
         .get(channel_id)
         .cloned()
         .ok_or(EmoError::ChannelUnavailable)?;
-    // Desktop info() may perform a blocking accessibility observation. Keep
-    // that work on the budgeted adapter path so repeated failed preflights
-    // cannot bypass the budget or replace detailed desktop failure semantics.
-    if channel.desktop_connector().is_none() {
-        let channel_for_info = Arc::clone(&channel);
-        let info = tokio::task::spawn_blocking(move || channel_for_info.info())
-            .await
-            .map_err(|_| EmoError::Unavailable)?;
-        let can_send = if file_name.is_some() {
-            info.can_send_file
-        } else {
-            info.can_send_text
-        };
-        if !can_send {
-            return Err(EmoError::ChannelUnavailable);
-        }
+    let channel_for_info = Arc::clone(&channel);
+    let info = tokio::task::spawn_blocking(move || channel_for_info.info())
+        .await
+        .map_err(|_| EmoError::Unavailable)?;
+    let can_send = if file_name.is_some() {
+        info.can_send_file
+    } else {
+        info.can_send_text
+    };
+    // Desktop text readiness is authoritative inside the adapter, which returns
+    // detailed, content-free desktop failure codes. Do not replace those errors
+    // with a generic preflight rejection; unsupported file sends still fail here.
+    if !can_send && (file_name.is_some() || channel.desktop_connector().is_none()) {
+        return Err(EmoError::ChannelUnavailable);
     }
 
     // Charge only after every preflight check and immediately before the one

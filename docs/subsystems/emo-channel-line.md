@@ -125,11 +125,12 @@ The confirmation flow is:
    kind `push-text-v1`, destination, and the full message bytes.
 4. `confirm_line_send` validates the proof and atomically consumes the pending
    operation before any post-approval check. Current authorization, recipient and
-   content validation, channel existence/non-desktop capability, and only then
-   budget charging and adapter execution occur in that order. Desktop capability
-   and readiness checks remain inside the budgeted adapter path. A missing or
-   incapable non-desktop channel is reported as `channel_unavailable`, and every
-   such failure still consumes the approval without consuming budget. The default
+   content validation, channel existence/capability, and only then budget charging
+   and adapter execution occur in that order. Desktop text readiness remains
+   authoritative inside the adapter so detailed desktop failures are preserved.
+   A missing or incapable non-desktop channel, or an unsupported desktop file
+   send, is reported as `channel_unavailable`; every such failure still consumes
+   the approval without consuming budget. The default
    lifetime is five minutes, measured monotonically and checked under the consume
    lock; wall-clock changes
    cannot extend it. Confirmation is single-use and

@@ -46,10 +46,10 @@ budget charging, or channel lookup. A `prepare_line_send` request returns an
 expiring, memory-only operation; `confirm_line_send` requires an HMAC-SHA256 proof
 bound to operation id and the operation digest, then atomically consumes the
 operation before post-approval authorization, request/channel checks, budget, and
-the adapter path. Desktop capability/readiness checks stay in the budgeted adapter
-path; other channels report `channel_unavailable` for missing or incapable
-adapters before budget charging. The default expiry is five minutes, and the
-pending registry is bounded to 64 operations. MCP cannot confirm. Set explicit
+the adapter path. Missing or incapable channels report `channel_unavailable`
+before budget charging; desktop text readiness remains adapter-authoritative so
+detailed desktop failures are preserved. The default expiry is five minutes, and
+the pending registry is bounded to 64 operations. MCP cannot confirm. Set explicit
 grants before exposing the daemon to a Harness that reads untrusted channel
 messages.
 
