@@ -225,7 +225,7 @@ impl PollCursor {
         validate_event_id(self.seen_through_event_id.as_deref())?;
         if self.backlog_token.is_none() && !self.backlog_initialized {
             return Err(EmoError::Channel(
-                "X polling cursor has an unread backlog but no backlog state; refusing to skip unread pages",
+                "X polling cursor has an unread backlog but no backlog state; refusing to skip unread pages".into(),
             ));
         }
         if self.next_poll == PollKind::Backlog && self.backlog_token.is_none() {
