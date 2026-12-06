@@ -66,8 +66,15 @@ rerun both commands and update this section. -->
 
 - [ ] `just check`
 - [ ] `cargo build --workspace`
-- [ ] CI green on the final head commit
+- [ ] Emo exact-head hosted CI green on the final head commit
+- [ ] Emo current-base-plus-head hosted CI green on the final candidate
 - [ ] Current `master` merged and non-regression gate rerun
+- [ ] Fresh independent exact-head review complete; unresolved review threads clear
+- [ ] GitHub-required check status recorded separately (live 2026-12-06: `Greptile Security` only)
+
+<!-- Emo's exact-head/integration CI, just check, unresolved-thread, and independent
+review gates are non-waivable project policy; they are not all GitHub-required
+checks. Draft status and Greptile blockers remain separate. -->
 
 ## Independent review focus
 

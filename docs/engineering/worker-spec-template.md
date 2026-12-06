@@ -24,10 +24,81 @@ are clear. A heavy command may start only after the coordinator grants the singl
 slot. Before requesting merge, record the exact-head review and `just check`
 evidence; repeat validation when the head changes.
 
+## Five-PR pilot roster and record contract
+
+The checked-in [roster](dev-speed-pilot.json) is the single source of truth for
+enrollment order. At this head it contains zero enrolled PRs because the process
+PR has not merged and the pilot has not started. After this PR merges, assign the
+next five consecutive eligible independent, non-stacked PRs orders 1–5 at dispatch;
+do not select by outcome or skip an enrolled PR that is slow, blocked, or reverted.
+Each roster entry contains only `enrollment_order`, `number`, `enrolled_at`, and
+`scope_class`; copy those enrollment fields into the local ledger below and keep
+lifecycle evidence in the authorized task/PR record, not in a second numeric
+ledger. The collector emits the per-PR pilot record from those same ledger rows.
+`evaluation_status` is `not_started`, `in_progress`, or `complete`.
+`not_started` requires an empty roster; `in_progress` requires at least one entry
+and may include all five while evaluation runs; `complete` requires exactly five
+entries and becomes valid only after all five dispositions are recorded.
+
+### Per-PR record fields
+
+Every timestamp is UTC `YYYY-MM-DDTHH:MM:SSZ`. Omit a field when it is unknown;
+never write a placeholder timestamp, `null`, or a guessed zero. In particular:
+
+- `number` identifies the PR. `enrollment_order` and `enrolled_at` are recorded
+  when the PR enters the roster. `scope_class` is exactly `docs`, `code`, or
+  `security_ci`, chosen from the accepted scope rather than the outcome.
+- `dispatch_at` is when the coordinator dispatches the worker; `worker_started_at`
+  is when that worker acknowledges starting. `first_handoff_at` is when the first
+  reviewable head is published, and `review_started_at` is when the independent
+  reviewer begins that exact-head review.
+- `first_review_pass` is a boolean recorded only when the first independent review
+  round has a definitive outcome: `true` means no changes were requested in that
+  round; `false` means changes were requested. A missing field means unknown or
+  not yet observed, not false.
+- `rework_rounds` is the number of completed fix-and-re-review cycles after the
+  first review round, not the number of commits or comments. `0` means the first
+  and only review round required no changes; omit it until the review history
+  needed to count cycles is complete.
+- `base_sync_count` is the number of times the PR branch receives a base update
+  after the first reviewable head. Reformatting or adding PR commits is not a
+  base sync. Omit the field until the branch's base-sync history is known.
+- `base_sync_equivalence` is `true` only when every recorded base sync has
+  stable-patch-ID equivalence and a named targeted review of the base delta;
+  `false` means at least one sync is non-equivalent or lacks that evidence.
+  Omit it when the sync history is incomplete. With a known `base_sync_count` of
+  zero, `true` is the vacuous equivalence case.
+- `reviewed_at` and `fix_requested_at` are the first formal review and first change
+  request timestamps. `fix_ready_at` is the first candidate handed back for
+  review after that request. `ready_to_merge_at` is recorded only when all emo
+  non-waivable project gates have passed on one final head and base cutoff, the
+  head has a fresh independent review, and there are no unresolved review
+  threads; GitHub-enforced checks and draft/Greptile blockers are recorded
+  separately. `merged_at` is supplied by GitHub.
+- `ci_flake_observations` is an array of metadata-only objects with `run_id`,
+  `job_id`, `observed_at`, and `category`; use only observed nondeterministic or
+  retry-related behavior. Omit the field when no flake review has been performed,
+  and use `[]` only for a completed review that observed none.
+- `defect_categories` is the deduplicated, sorted array of category names actually
+  found by review. `ci_observations` is an array of metadata-only objects with
+  `run_id`, `job_id`, `head_sha`, and `conclusion`, never logs or message text.
+- `base_sync_evidence` is an array with `base_sha`, `head_sha`, `old_patch_id`,
+  `new_patch_id`, `equivalent`, and `conflict` for each sync, plus `review_sha`
+  only when targeted review evidence exists. `conflict` is `true` when the base
+  update required conflict resolution and `false` only when the sync was observed
+  to be conflict-free; omit it when the conflict outcome is unknown. A missing
+  `review_sha` means targeted review evidence is unavailable
+  and makes `base_sync_equivalence` false, not unknown when the sync history itself
+  is complete. These metadata preserve conflict and review evidence without storing
+  diffs or review text.
+- `keep_revert_disposition` is omitted until evaluation. It is then one of
+  `keep`, `revert`, or `inconclusive`; it is a process decision, not a PR merge
+  state.
+
 ## Optional local timing ledger
 
-Export one JSON array keyed by PR number. The example covers every field; omit
-unknown fields, rather than writing placeholder dates, `null` or zero. Record
+Export one JSON array keyed by PR number. The example illustrates the field
+shapes; omit unknown fields rather than writing placeholder dates, `null` or zero. Record
 fresh UTC timestamps at the event (`date -u +%Y-%m-%dT%H:%M:%SZ` when recording
 manually). Verify event attribution and SHA in the task record before export.
 
@@ -35,19 +106,28 @@ manually). Verify event attribution and SHA in the task record before export.
 [
   {
     "number": 91,
+    "enrollment_order": 1,
+    "enrolled_at": "2026-12-01T09:25:00Z",
+    "scope_class": "code",
+    "dispatch_at": "2026-12-01T09:50:00Z",
     "requested_at": "2026-12-01T09:30:00Z",
     "spec_ready_at": "2026-12-01T09:35:00Z",
-    "queued_at": "2026-12-01T09:35:00Z",
-    "worker_started_at": "2026-12-01T09:40:00Z",
+    "queued_at": "2026-12-01T09:40:00Z",
+    "worker_started_at": "2026-12-01T09:45:00Z",
     "first_handoff_at": "2026-12-01T10:00:00Z",
     "review_started_at": "2026-12-01T10:05:00Z",
     "first_review_pass": false,
     "rework_rounds": 1,
-    "base_sync_count": 0,
-    "base_sync_equivalence": true,
+    "base_sync_count": 1,
+    "base_sync_equivalence": false,
+    "base_sync_evidence": [{"base_sha": "dddddddddddddddddddddddddddddddddddddddd", "head_sha": "cccccccccccccccccccccccccccccccccccccccc", "old_patch_id": "old-stable-patch-id", "new_patch_id": "old-stable-patch-id", "equivalent": true, "conflict": true}],
     "reviewed_at": "2026-12-01T10:10:00Z",
     "fix_requested_at": "2026-12-01T10:20:00Z",
     "fix_ready_at": "2026-12-01T10:37:00Z",
+    "ready_to_merge_at": "2026-12-01T10:50:00Z",
+    "defect_categories": ["correctness"],
+    "ci_observations": [{"run_id": 7, "job_id": 8, "head_sha": "cccccccccccccccccccccccccccccccccccccccc", "conclusion": "success"}],
+    "ci_flake_observations": [],
     "review_cycle_complete": true,
     "blocked": [{"start": "2026-12-01T10:22:00Z", "end": "2026-12-01T10:30:00Z"}]
   }
@@ -57,11 +137,12 @@ manually). Verify event attribution and SHA in the task record before export.
 Use `review_cycle_complete: true` only if the owner can account for change
 requests from all review channels through merge. Supply `blocked` only if the
 full request-to-merge window was tracked, including `requested_at`. Sort spans
-by start and merge overlaps;
-`[]` denotes a fully observed PR with no blocked interval.
+by start and merge overlaps; `[]` denotes a fully observed PR with no blocked
+interval.
 
 Pass the local ledger as the fourth argument to the collector documented in
-[Development speed](development-speed.md). The report emits derived metrics,
-not the ledger itself. Unmatched PR numbers are ignored for that window. Matched
-rows must follow lifecycle order and stay within the request-to-merge bounds;
-invalid matched metadata fails collection rather than producing a duration.
+[Development speed](development-speed.md). The report emits derived metrics and
+the metadata-only pilot record, not free-form task or review text. Unmatched PR
+numbers are ignored for that window. Matched rows must follow lifecycle order and
+stay within the request-to-merge bounds; invalid matched metadata fails collection
+rather than producing a duration.

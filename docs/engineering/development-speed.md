@@ -23,7 +23,8 @@ time.
 | First-review latency | GitHub PR `created_at` → earliest formal, submitted, non-bot, non-author GitHub review `submitted_at` or independent decision recorded as `reviewed_at`/`fix_requested_at` on the card, within the PR's open-to-merge window. A comment or receipt alone is not a review. Pre-PR review can reduce wait, but is outside this measure. |
 | Fix latency | First `CHANGES_REQUESTED` review or independent `fix_requested_at` → `fix_ready_at` when a candidate addressing that first request is handed back for review, no later than merge. Both endpoints must be known; no request is not a zero-second fix. |
 | CI wait | For the earliest qualifying `ci.yml` Actions run (by `created_at`, then ID), `created_at` → `updated_at`, a completion-time proxy. Require `pull_request`, final PR head SHA, completed, attempt 1, association with this PR through the run's `pull_requests` list or the PR check rollup's Actions run links, and both endpoints in the open-to-merge window. Includes queue and run time; excludes reruns, push runs, stale heads, runs for another PR and checks finishing after merge. It does not prove a green gate. |
-| Merge lead time | GitHub PR `created_at` → `merged_at`. |
+| Ready-to-merge time | The first reviewable `first_handoff_at` → `ready_to_merge_at`, when all emo non-waivable project gates are green on the same final head/base cutoff, exact-head independent review is fresh, and unresolved review threads are zero. Both endpoints are local metadata; this is not merge lead time. |
+| Merge lead time | GitHub PR `created_at` → `merged_at`. This remains the baseline's lead-time measure and must not be relabeled ready-to-merge time. |
 | Throughput | PRs with `merged_at` in `[from, until)` divided by the window length in 24-hour days, including quiet time. Count each PR once, regardless of base branch. |
 | Rework rate | PRs with at least one recorded change request / PRs classifiable for the window. A change request is sufficient positive evidence. A PR is a known negative only if an independent review exists and the owner attests `review_cycle_complete`; silent or partial review history is unknown. Report coverage alongside the rate. |
 | Blocked time | Sum disjoint `blocked` intervals from accepted request to merge for hard blockers (dependency, decision, or heavy slot) with no useful in-scope work remaining. Coordinator records the start when progress stops and the end when it can resume. Omit unless the ledger covers the full window; explicit `[]` means observed zero. Overlapping causes count once. |
@@ -31,6 +32,14 @@ time.
 The report also gives a **commit-span proxy**: earliest to latest GitHub PR
 non-merge commit author date. One commit gives a span of zero. It is not
 implementation time; backdating, rebases and later fixes can distort it.
+
+`ready_to_merge_at` must be at or after `first_handoff_at`, `review_started_at`,
+`reviewed_at`, and any `fix_ready_at`, and no later than `merged_at` when merge is
+known; the collector rejects reversed ordering or an endpoint after merge. If either
+endpoint is missing, `ready_to_merge_time_seconds` is `null` and contributes no
+sample to the summary. The pilot report must show ready-to-merge coverage next
+to p50/p90 and must not substitute merge lead time when that coverage is
+incomplete.
 
 ## Baseline: 2026-12-05 00:00–19:00 UTC
 
@@ -69,6 +78,7 @@ reproducing. The second command uses an offline fixture, not GitHub.
 | Metric | Coverage | Baseline |
 | --- | ---: | --- |
 | Merge lead time | 14/14 | p50 **1h 18m 02.5s**; p90 **2h 51m 54s** |
+| Ready-to-merge time | 0/14 | Unmeasured; no historical handoff/ready endpoints |
 | Throughput | 14 merges / 19h | **17.68 PRs per 24h** at this window's pace; not a sustained rate |
 | CI wait (completion proxy) | 4/14 | p50 **2m 24.5s**; p90 **3m 03s** |
 | Commit span (not implementation time) | 14/14 | p50 42m 45.5s; p90 2h 43m 20s |
@@ -78,11 +88,32 @@ reproducing. The second command uses an offline fixture, not GitHub.
 Only four PRs have qualifying CI evidence, so the CI duration cannot explain
 lead time for the whole cohort. The biggest measurement gap is off-GitHub
 handoff/review timing. This is not evidence that those stages took zero time.
+The checked-in cohort has no ready-to-merge timestamps, so that metric is
+unmeasured rather than zero.
+
+## Gate enforcement: live GitHub versus emo policy
+
+Live branch-protection snapshot, captured 2026-12-06 UTC from
+`GET /repos/zhpigh/emo/branches/master/protection`:
+
+- GitHub-enforced required status check: **`Greptile Security`**, app ID `867647`.
+- `enforce_admins` is `false`.
+- `required_pull_request_reviews` is absent; GitHub does not currently require a
+  pull-request review.
+
+The following are **emo non-waivable project policy**, not currently
+GitHub-required checks: exact-head hosted CI, current-base-plus-head hosted CI,
+`just check`, unresolved-thread checks, and a fresh independent exact-head review.
+They remain mandatory for emo work even though branch protection does not enforce
+them. Draft status and a neutral Greptile result are separate blockers; neither
+is evidence that an emo project gate passed. This document does not change branch
+protection or authorize bypassing any gate.
 
 ## Default workflow
 
-1. **Spec and split.** Copy the timing card; define allowed files, non-goals,
-   evidence and dependency gates once. Run research alongside implementation
+1. **Spec and split.** Copy the timing card and complete its acceptance-trap
+   preflight; define allowed files, non-goals, evidence and dependency gates once.
+   Run research alongside implementation
    when it can answer an independent question; don't parallelize an unresolved
    interface decision. Give each lane its own worktree and branch at a recorded
    base SHA. Reserve shared files (schema, lockfile, CI, indexes) for one owner;
@@ -103,19 +134,20 @@ handoff/review timing. This is not evidence that those stages took zero time.
    if the base advances afterward, assess once rather than chasing it indefinitely.
    Classify each new head as `substantive`, `pure base sync`, or `unclassified`.
    Substantive PR changes or changed risk boundaries require a full independent
-   review and both CI gates again. For a claimed pure base sync, compute stable
-   patch IDs for `git diff --binary <old-base> <old-head>` and
+   review and both emo CI gates again. For a claimed pure base sync, compute
+   stable patch IDs for `git diff --binary <old-base> <old-head>` and
    `git diff --binary <new-base> <new-head>`; only equal IDs support equivalence.
    Otherwise classify as substantive. Even when equivalent, a named independent
    reviewer must inspect the base delta, overlapping files, and conflict
    resolution. Exact-head CI, integration CI, `just check`, unresolved-thread
-   checks, and named independent review for high-risk work are never waived.
+   checks, and fresh independent review are emo non-waivable policy gates; they
+   are not all currently required by GitHub branch protection.
 5. **Watch, don't serially poll.** Assign the PR owner to an existing CI/review
    notification route or a bounded `gh pr checks <number> --watch` process while
    useful work continues. On wake, re-read the current head with
    `gh pr view <number> --json headRefOid,reviewDecision,mergeStateStatus` and
-   confirm the required checks belong to it. A check watcher is not a review
-   watcher; use review-request notifications for those. The owner handles fixes
+   confirm the GitHub-required check and emo CI evidence belong to it. A check
+   watcher is not a review watcher; use review-request notifications for those. The owner handles fixes
    and re-review; leave merge to its authorized owner.
 
 ## Review and retrospective
@@ -129,25 +161,34 @@ handoff/review timing. This is not evidence that those stages took zero time.
   largest confirmed avoidable wait, cause, owner and experiment. Check that any
   improvement didn't come from scope shifting, weaker review, or skipped gates.
 
-**Next experiment — five-PR pilot:** Enroll the next five consecutive eligible
-PRs at dispatch, without outcome-based selection. Eligible means an independent,
-non-stacked slice whose scope is classifiable as docs, code, or security/CI; list
-still-open enrolled PRs at the cutoff. Reuse this worker timing card, PR template,
-and collector; do not create a second ledger. Record `review_started_at`,
-`first_review_pass`, `rework_rounds`, `base_sync_count`, and
-`base_sync_equivalence` only when observed; unknown values remain missing, never
-zero or inferred. Keep acceptance-trap prose in task/PR records, not the exported
-numeric ledger. Report ready-to-merge p50/p90, first-review coverage, rework,
-overlapping waits as a union, and base-sync evidence. Hard gates are exact-head
-CI, integration CI, `just check`, and targeted review for equivalent pure base
-syncs, all 5/5; high-risk work retains a named independent reviewer.
+**Next experiment — five-PR pilot:** The pilot starts only after this process PR
+merges. Enroll the next five consecutive eligible independent, non-stacked PRs at
+dispatch, without outcome-based selection. Eligible means the scope is classifiable
+as docs, code, or security/CI; list still-open enrolled PRs at the cutoff. The
+checked-in [roster](dev-speed-pilot.json) is the single source of truth for
+enrollment order and currently contains zero enrolled PRs. Add each enrolled PR's
+record to the worker timing ledger and collector input; do not create a second
+ledger. The full per-PR contract, including missing-versus-zero rules, is in the
+[worker spec and timing card](worker-spec-template.md#five-pr-pilot-roster-and-record-contract).
+Report ready-to-merge p50/p90 with coverage, first-review coverage, rework,
+overlapping waits as a union, CI/flake observations, and base-sync evidence. Emo's
+non-waivable hard gates are exact-head CI, current-base-plus-head CI, `just check`,
+unresolved-thread checks, and fresh independent exact-head review; equivalent pure
+base syncs also require targeted independent review of the base delta.
 
-**Keep/revert:** Keep the pilot only if all five hard gates hold, there are no
-P0/P1 escapes or privacy/invariant regressions, first-review coverage is at
-least 4/5, rework does not worsen, ready-to-merge p50 is at most 3,087.6 seconds
-(20% below the report's descriptive 3,859.5-second ten-PR baseline), and p90 is
-no worse than 10,314 seconds. Revert only the added process steps if p50 exceeds
-3,859.5 seconds, a hard gate is bypassed, or a review/security/privacy escape
-occurs. Treat the result as inconclusive if coverage is below 4/5, PRs remain
-unmerged, or scope mix is materially incomparable; missing data is not zero.
-The ten-PR experiment remains the longer-term criterion.
+**Keep/revert:** The pilot is not complete at this head, and no keep/revert result
+is claimed. Evaluate it only after all five enrolled PRs have reached a
+disposition. Keep only if all five emo hard gates hold, there are no P0/P1 escapes
+or privacy/invariant regressions, first-review coverage is at least 4/5, rework
+does not worsen relative to the 14-PR baseline's classifiable evidence (which is
+currently zero, so any positive pilot rework must be treated as worse unless a
+comparable baseline is added), and ready-to-merge p50 is at or below **3,746.0
+seconds**. That provisional target is calculated as `4,682.5 × 0.80` from the
+checked-in 14-PR merge-lead p50; the p90 reference is **10,314 seconds**. These are
+process thresholds, not a claim that merge lead time and ready-to-merge time are
+the same metric. Revert only the added process steps if ready-to-merge p50 exceeds
+4,682.5 seconds, an emo hard gate is bypassed, or a review/security/privacy escape
+occurs.
+Treat the result as inconclusive if ready-to-merge coverage is below 4/5, PRs
+remain unmerged, or scope mix is materially incomparable; missing data is not
+zero.

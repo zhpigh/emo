@@ -99,16 +99,44 @@ export -f git gh
 
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 collector=$script_dir/collect-dev-speed.sh
+roster=$script_dir/../../docs/engineering/dev-speed-pilot.json
 window=(example/emo 2026-12-01T00:00:00Z 2026-12-02T00:00:00Z)
+
+jq -e '
+    def utc: type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")
+        and (. as $s | try ((fromdateiso8601 | todateiso8601) == $s) catch false);
+    .schema == "emo.dev-speed-pilot-roster/v1"
+    and .pilot.target_size == 5
+    and .pilot.enrolled_record_fields == ["enrollment_order", "number", "enrolled_at", "scope_class"]
+    and (.pilot.evaluation_status | IN("not_started", "in_progress", "complete"))
+    and (if .pilot.evaluation_status == "not_started" then (.enrolled | length) == 0 else true end)
+    and (if .pilot.evaluation_status == "in_progress" then (.enrolled | length) >= 1 else true end)
+    and (if .pilot.evaluation_status == "complete" then (.enrolled | length) == 5 else true end)
+    and (.enrolled | type == "array" and length <= 5)
+    and all(.enrolled[];
+        type == "object" and keys == ["enrolled_at", "enrollment_order", "number", "scope_class"]
+        and (.enrollment_order | type == "number" and . > 0 and floor == .)
+        and (.number | type == "number" and . > 0 and floor == .)
+        and (.enrolled_at | utc) and (.scope_class | IN("docs", "code", "security_ci")))
+    and ((.enrolled | map(.enrollment_order)) as $orders
+        | $orders == [range(1; ($orders | length) + 1)])
+    and ((.enrolled | map(.enrolled_at)) as $times
+        | $times == ($times | sort))
+    and ((.enrolled | map(.number)) as $numbers | ($numbers | length) == ($numbers | unique | length))
+' "$roster" >/dev/null
 
 # The malformed number-1 row is unrelated to this cohort and must be ignored.
 report=$(jq -n '[
     {number:1, requested_at:"not-a-date", unexpected:true},
-    {number:91, requested_at:"2026-12-01T09:00:00Z", spec_ready_at:"2026-12-01T09:10:00Z",
-     queued_at:"2026-12-01T09:10:00Z", worker_started_at:"2026-12-01T09:20:00Z", first_handoff_at:"2026-12-01T10:00:00Z",
+    {number:91, enrollment_order:1, enrolled_at:"2026-12-01T09:00:00Z", scope_class:"code",
+     requested_at:"2026-12-01T09:00:00Z", spec_ready_at:"2026-12-01T09:10:00Z",
+     queued_at:"2026-12-01T09:10:00Z", dispatch_at:"2026-12-01T09:15:00Z", worker_started_at:"2026-12-01T09:20:00Z", first_handoff_at:"2026-12-01T10:00:00Z",
      review_started_at:"2026-12-01T10:05:00Z", first_review_pass:false, rework_rounds:1,
-     base_sync_count:0, base_sync_equivalence:true,
+     base_sync_count:0, base_sync_equivalence:true, base_sync_evidence:[],
      reviewed_at:"2026-12-01T10:10:00Z", fix_ready_at:"2026-12-01T10:40:00Z",
+     ready_to_merge_at:"2026-12-01T10:50:00Z", defect_categories:["correctness"],
+     ci_observations:[{run_id:4,job_id:1,head_sha:"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",conclusion:"success"}],
+     ci_flake_observations:[],
      blocked:[{start:"2026-12-01T10:25:00Z", end:"2026-12-01T10:26:00Z"}]}]' \
     | bash -c 'exec 3<&0; exec "$@" /dev/fd/3' bash "$collector" "${window[@]}")
 [[ $report != *SYNTHETIC_CANARY* && $report != *author_id* ]]
@@ -117,17 +145,27 @@ printf '%s\n' "$report" | jq -e '
     and .summary.throughput_merged_prs_per_utc_day == 1
     and .summary.rework == {classified:1, requested_changes:1, rate:1}
     and .prs[0].ci_run_id == 4 and .prs[0].number == 91
-    and .prs[0].pilot == {review_started_at:"2026-12-01T10:05:00Z", first_review_pass:false,
-        rework_rounds:1, base_sync_count:0, base_sync_equivalence:true}
+    and .summary.metrics.ready_to_merge_time_seconds == {sample_size:1,p50_seconds:3000,p90_seconds:3000}
+    and .prs[0].pilot == {enrollment_order:1, enrolled_at:"2026-12-01T09:00:00Z", scope_class:"code",
+        dispatch_at:"2026-12-01T09:15:00Z", worker_started_at:"2026-12-01T09:20:00Z",
+        first_handoff_at:"2026-12-01T10:00:00Z", review_started_at:"2026-12-01T10:05:00Z",
+        first_review_pass:false, rework_rounds:1, base_sync_count:0, base_sync_equivalence:true,
+        base_sync_evidence:[], reviewed_at:"2026-12-01T10:10:00Z", fix_ready_at:"2026-12-01T10:40:00Z",
+        ready_to_merge_at:"2026-12-01T10:50:00Z", defect_categories:["correctness"],
+        ci_observations:[{run_id:4,job_id:1,head_sha:"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",conclusion:"success"}],
+        ci_flake_observations:[]}
     and .prs[0].metrics == {
         request_to_spec_seconds:600, worker_queue_wait_seconds:600, implementation_time_seconds:2400,
         first_review_latency_seconds:600, fix_latency_seconds:1200, ci_wait_seconds:180,
-        merge_lead_time_seconds:3600, rework:true, blocked_time_seconds:60, commit_span_proxy_seconds:0
+        ready_to_merge_time_seconds:3000, merge_lead_time_seconds:3600, rework:true,
+        blocked_time_seconds:60, commit_span_proxy_seconds:0
     }' >/dev/null
 
 "$collector" "${window[@]}" | jq -e '
-    .prs[0].pilot == {} and (.prs[0].metrics |
+    .prs[0].pilot == {} and .summary.metrics.ready_to_merge_time_seconds.sample_size == 0
+    and (.prs[0].metrics |
     .request_to_spec_seconds == null and .fix_latency_seconds == null and .blocked_time_seconds == null
+    and .ready_to_merge_time_seconds == null and .merge_lead_time_seconds == 3600
     and .first_review_latency_seconds == 900)' >/dev/null
 EMPTY_SEARCH=1 "$collector" example/emo 2026-11-01T00:00:00Z 2026-11-02T00:00:00Z \
     | jq -e '.cohort.merged_pr_count == 0 and .summary.throughput_merged_prs_per_utc_day == 0' >/dev/null
@@ -188,10 +226,47 @@ for invalid in \
     '{"first_review_pass":"yes"}' \
     '{"rework_rounds":-1}' \
     '{"base_sync_count":1.5}' \
-    '{"base_sync_equivalence":null}'; do
+    '{"base_sync_equivalence":null}' \
+    '{"enrollment_order":0}' \
+    '{"scope_class":"other"}' \
+    '{"dispatch_at":"not-a-date"}' \
+    '{"defect_categories":["correctness","correctness"]}' \
+    '{"ci_flake_observations":[{"run_id":4,"job_id":1,"observed_at":"not-a-date","category":"retry"}]}' \
+    '{"base_sync_count":1,"base_sync_equivalence":true,"base_sync_evidence":[]}' \
+    '{"ready_to_merge_at":"2026-12-01T09:59:59Z"}' \
+    '{"ready_to_merge_at":"2026-12-01T11:00:01Z"}' \
+    '{"keep_revert_disposition":"unknown"}'; do
     if printf '[{"number":91,%s}]\n' "${invalid#\{}" \
         | bash -c 'exec 3<&0; exec "$@" /dev/fd/3' bash "$collector" "${window[@]}" >/dev/null 2>&1; then
         printf 'Collector accepted invalid pilot metadata: %s\n' "$invalid" >&2
+        exit 1
+    fi
+done
+if ! printf '%s\n' '[{"number":91,"first_handoff_at":"2026-12-01T10:00:00Z"}]' \
+    | bash -c 'exec 3<&0; exec "$@" /dev/fd/3' bash "$collector" "${window[@]}" \
+    | jq -e '(.prs[0].pilot | has("ready_to_merge_at") | not) and .prs[0].metrics.ready_to_merge_time_seconds == null' >/dev/null; then
+    printf 'Collector did not preserve missing ready-to-merge evidence\n' >&2
+    exit 1
+fi
+if printf '%s\n' '[{"number":91,"base_sync_count":0,"base_sync_equivalence":false}]' \
+    | bash -c 'exec 3<&0; exec "$@" /dev/fd/3' bash "$collector" "${window[@]}" >/dev/null 2>&1; then
+    printf 'Collector accepted non-equivalence with zero base syncs\n' >&2
+    exit 1
+fi
+# Equivalent patch IDs without targeted review evidence must not claim equivalence.
+if ! printf '%s\n' '[{"number":91,"base_sync_count":1,"base_sync_equivalence":false,"base_sync_evidence":[{"base_sha":"cccccccccccccccccccccccccccccccccccccccc","head_sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","old_patch_id":"stable","new_patch_id":"stable","equivalent":true,"conflict":false}]}]' \
+    | bash -c 'exec 3<&0; exec "$@" /dev/fd/3' bash "$collector" "${window[@]}" \
+    | jq -e '.prs[0].pilot.base_sync_evidence[0] | (has("review_sha") | not) and .conflict == false' >/dev/null; then
+    printf 'Collector did not preserve missing targeted-review evidence\n' >&2
+    exit 1
+fi
+for invalid in \
+    '{"base_sync_count":1,"base_sync_equivalence":true,"base_sync_evidence":[{"base_sha":"cccccccccccccccccccccccccccccccccccccccc","head_sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","old_patch_id":"stable","new_patch_id":"stable","equivalent":true,"conflict":false}]}' \
+    '{"base_sync_count":1,"base_sync_equivalence":true,"base_sync_evidence":[{"base_sha":"cccccccccccccccccccccccccccccccccccccccc","head_sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","old_patch_id":"stable","new_patch_id":"stable","equivalent":true,"conflict":false,"review_sha":"dddddddddddddddddddddddddddddddddddddddd"}]}' \
+    '{"base_sync_count":1,"base_sync_equivalence":true,"base_sync_evidence":[{"base_sha":"cccccccccccccccccccccccccccccccccccccccc","head_sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","old_patch_id":"stable","new_patch_id":"changed","equivalent":true,"conflict":true,"review_sha":"dddddddddddddddddddddddddddddddddddddddd"}]}'; do
+    if printf '[{"number":91,%s}]\n' "${invalid#\{}" \
+        | bash -c 'exec 3<&0; exec "$@" /dev/fd/3' bash "$collector" "${window[@]}" >/dev/null 2>&1; then
+        printf 'Collector accepted invalid base-sync evidence: %s\n' "$invalid" >&2
         exit 1
     fi
 done

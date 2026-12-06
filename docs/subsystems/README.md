@@ -63,6 +63,8 @@ Cross-cutting material:
 - [Independent review checklist](../engineering/review-checklist.md)
 - [Retrospective template](../engineering/retrospective-template.md)
 - [Round 1 retrospective: PR #4–#12](../engineering/2026-12-05-retrospective.md)
+- [Round 2 RSI report: PR #4–#13 evidence](../engineering/2026-12-06-rsi-round2.md)
+- [Five-PR pilot roster](../engineering/dev-speed-pilot.json)
 - [Isolation audit and guard](../isolation/README.md)
 - [Isolation findings ledger](../isolation/findings.md)
 - [Isolation audit ADR](../adr/0011-isolation-audit-and-guard.md)

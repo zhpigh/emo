@@ -2,6 +2,7 @@
 # Output: emo.dev-speed-baseline/v1 JSON. No bodies, titles, or secrets are read.
 
 def valid_number: type == "number" and . > 0 and floor == .;
+def valid_nonnegative_integer: type == "number" and . >= 0 and floor == .;
 def seconds: if . == null then null else fromdateiso8601 end;
 def elapsed($start; $end):
     ($start | seconds) as $a | ($end | seconds) as $b
@@ -17,54 +18,117 @@ def duration_summary:
     map(select(. != null)) | {sample_size: length, p50_seconds: median, p90_seconds: p90};
 def utc: type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")
     and (. as $s | try ((fromdateiso8601 | todateiso8601) == $s) catch false);
+def sha: type == "string" and test("^[a-f0-9]{40}$");
+def nonempty_string: type == "string" and length > 0;
+def valid_timestamp_keys:
+    ["enrolled_at", "requested_at", "spec_ready_at", "queued_at", "dispatch_at", "worker_started_at",
+     "first_handoff_at", "review_started_at", "reviewed_at", "fix_requested_at",
+     "fix_ready_at", "ready_to_merge_at"];
+def valid_lifecycle_order:
+    ordered(.enrolled_at; .dispatch_at)
+    and ordered(.requested_at; .spec_ready_at)
+    and ordered(.spec_ready_at; .queued_at)
+    and ordered(.queued_at; .dispatch_at)
+    and ordered(.dispatch_at; .worker_started_at)
+    and ordered(.worker_started_at; .first_handoff_at)
+    and ordered(.first_handoff_at; .review_started_at)
+    and ordered(.review_started_at; .reviewed_at)
+    and ordered(.first_handoff_at; .reviewed_at)
+    and ordered(.reviewed_at; .fix_requested_at)
+    and ordered(.fix_requested_at; .fix_ready_at)
+    and ordered(.first_handoff_at; .ready_to_merge_at)
+    and ordered(.review_started_at; .ready_to_merge_at)
+    and ordered(.reviewed_at; .ready_to_merge_at)
+    and ordered(.fix_ready_at; .ready_to_merge_at);
+def valid_scope_class:
+    . == "docs" or . == "code" or . == "security_ci";
+def valid_ci_observations:
+    type == "array" and all(.[];
+        type == "object" and keys == ["conclusion", "head_sha", "job_id", "run_id"]
+        and (.run_id | valid_number) and (.job_id | valid_number)
+        and (.head_sha | sha) and (.conclusion | nonempty_string));
+def valid_flake_observations:
+    type == "array" and all(.[];
+        type == "object" and keys == ["category", "job_id", "observed_at", "run_id"]
+        and (.run_id | valid_number) and (.job_id | valid_number)
+        and (.observed_at | utc) and (.category | nonempty_string));
+def valid_base_sync_evidence:
+    type == "array" and all(.[];
+        . as $sync | type == "object"
+        and all($sync | keys[]; IN("base_sha", "conflict", "equivalent", "head_sha", "new_patch_id", "old_patch_id", "review_sha"))
+        and all(["base_sha", "equivalent", "head_sha", "new_patch_id", "old_patch_id"][]; . as $key | $sync | has($key))
+        and ($sync.base_sha | sha) and ($sync.head_sha | sha)
+        and (if has("review_sha") then .review_sha | sha else true end)
+        and (if has("conflict") then .conflict | type == "boolean" else true end)
+        and (.old_patch_id | nonempty_string) and (.new_patch_id | nonempty_string)
+        and (.equivalent | type == "boolean")
+        and (.equivalent == (.old_patch_id == .new_patch_id)));
 def valid_events:
     type == "array" and all(.[];
         type == "object" and (.number | valid_number)
-        and all(keys[]; IN("number", "requested_at", "spec_ready_at", "queued_at", "worker_started_at",
-            "first_handoff_at", "review_started_at", "first_review_pass", "rework_rounds", "base_sync_count",
-            "base_sync_equivalence", "reviewed_at", "fix_requested_at", "fix_ready_at", "review_cycle_complete", "blocked"))
-        and all(to_entries[] | select(.key | IN("requested_at", "spec_ready_at", "queued_at", "worker_started_at",
-            "first_handoff_at", "review_started_at", "reviewed_at", "fix_requested_at", "fix_ready_at")); .value | utc)
+        and all(keys[]; IN("number", "enrollment_order", "enrolled_at", "scope_class", "requested_at",
+            "spec_ready_at", "queued_at", "dispatch_at", "worker_started_at", "first_handoff_at",
+            "review_started_at", "first_review_pass", "rework_rounds", "base_sync_count",
+            "base_sync_equivalence", "base_sync_evidence", "reviewed_at", "fix_requested_at",
+            "fix_ready_at", "ready_to_merge_at", "defect_categories", "ci_observations",
+            "ci_flake_observations", "keep_revert_disposition", "review_cycle_complete", "blocked"))
+        and all(to_entries[] | select(.key as $key | valid_timestamp_keys | index($key) != null); .value | utc)
+        and (if has("enrollment_order") then .enrollment_order | valid_number else true end)
+        and (if has("scope_class") then .scope_class | valid_scope_class else true end)
         and (if has("first_review_pass") then .first_review_pass | type == "boolean" else true end)
-        and (if has("rework_rounds") then .rework_rounds | type == "number" and . >= 0 and floor == . else true end)
-        and (if has("base_sync_count") then .base_sync_count | type == "number" and . >= 0 and floor == . else true end)
+        and (if has("base_sync_count") and .base_sync_count == 0 and has("base_sync_equivalence")
+            then .base_sync_equivalence == true else true end)
+        and (if has("rework_rounds") then .rework_rounds | valid_nonnegative_integer else true end)
+        and (if has("base_sync_count") then .base_sync_count | valid_nonnegative_integer else true end)
         and (if has("base_sync_equivalence") then .base_sync_equivalence | type == "boolean" else true end)
+        and (if has("base_sync_equivalence") then has("base_sync_count") and has("base_sync_evidence") else true end)
+        and (if has("base_sync_evidence") then .base_sync_evidence | valid_base_sync_evidence else true end)
+        and (if has("defect_categories") then
+            .defect_categories | type == "array" and all(.[]; nonempty_string)
+            and (. == (. | unique)) and (. == (. | sort))
+            else true end)
+        and (if has("ci_observations") then .ci_observations | valid_ci_observations else true end)
+        and (if has("ci_flake_observations") then .ci_flake_observations | valid_flake_observations else true end)
+        and (if has("keep_revert_disposition") then
+            .keep_revert_disposition | IN("keep", "revert", "inconclusive") else true end)
         and (if has("review_cycle_complete") then .review_cycle_complete | type == "boolean" else true end)
         and (if has("blocked") then .blocked | type == "array" and all(.[];
             type == "object" and keys == ["end", "start"] and (.start | utc) and (.end | utc)
             and .start <= .end) and (. == sort_by(.start))
             and (. as $spans | all(range(1; length); $spans[. - 1].end <= $spans[.].start))
             else true end)
-        and ordered(.requested_at; .spec_ready_at)
-        and ordered(.spec_ready_at; .queued_at)
-        and ordered(.queued_at; .worker_started_at)
-        and ordered(.worker_started_at; .first_handoff_at)
-        and ordered(.first_handoff_at; .review_started_at)
-        and ordered(.review_started_at; .reviewed_at)
-        and ordered(.first_handoff_at; .reviewed_at)
-        and ordered(.reviewed_at; .fix_requested_at)
-        and ordered(.fix_requested_at; .fix_ready_at))
+        and valid_lifecycle_order
+        and (if has("base_sync_count") and has("base_sync_evidence") then
+            (.base_sync_evidence | length) == .base_sync_count else true end)
+        and (if has("base_sync_equivalence") and has("base_sync_evidence") then
+            ((.base_sync_evidence | length) == 0 or
+            (.base_sync_equivalence == all(.base_sync_evidence[]; . as $sync | $sync.equivalent and ($sync | has("review_sha")))))
+            else true end))
     and (map(.number) | length == (unique | length));
 def valid_event_for_pr($pr):
     . as $event
-    | ordered($event.requested_at; $event.spec_ready_at)
-      and ordered($event.spec_ready_at; $event.queued_at)
-      and ordered($event.queued_at; $event.worker_started_at)
-      and ordered($event.worker_started_at; $event.first_handoff_at)
-      and ordered($event.first_handoff_at; $event.review_started_at)
-      and ordered($event.review_started_at; $event.reviewed_at)
-      and ordered($event.first_handoff_at; $event.reviewed_at)
-      and ordered($event.reviewed_at; $event.fix_requested_at)
-      and ordered($event.fix_requested_at; $event.fix_ready_at)
-      and all([$event.requested_at, $event.spec_ready_at, $event.queued_at, $event.worker_started_at,
-          $event.first_handoff_at, $event.reviewed_at, $event.fix_requested_at, $event.fix_ready_at][];
+    | valid_lifecycle_order
+      and all([$event.enrolled_at, $event.requested_at, $event.spec_ready_at, $event.queued_at,
+          $event.dispatch_at, $event.worker_started_at, $event.first_handoff_at, $event.review_started_at,
+          $event.reviewed_at, $event.fix_requested_at, $event.fix_ready_at, $event.ready_to_merge_at][];
           if . == null then true else . <= $pr.merged_at end)
       and (if ($event | has("blocked")) then
           $event.requested_at != null
           and all($event.blocked[]; .start >= $event.requested_at and .end <= $pr.merged_at)
+          else true end)
+      and (if ($event | has("ci_flake_observations")) then
+          all($event.ci_flake_observations[]; .observed_at >= $pr.created_at and .observed_at <= $pr.merged_at)
           else true end);
 def valid_pr:
     (.number | valid_number) and (.created_at | utc) and (.merged_at | utc) and .created_at <= .merged_at;
+
+def pilot_record($event):
+    reduce ["enrollment_order", "enrolled_at", "scope_class", "dispatch_at", "worker_started_at",
+        "first_handoff_at", "review_started_at", "first_review_pass", "rework_rounds",
+        "base_sync_count", "base_sync_equivalence", "base_sync_evidence", "reviewed_at",
+        "fix_requested_at", "fix_ready_at", "ready_to_merge_at", "defect_categories",
+        "ci_observations", "ci_flake_observations", "keep_revert_disposition"][] as $field ({};
+        if $event | has($field) then . + {($field): $event[$field]} else . end);
 
 def pr_metrics($event):
     . as $pr
@@ -87,9 +151,7 @@ def pr_metrics($event):
         number, head_sha, created_at, merged_at,
         first_commit_at: $commits[0], last_commit_at: $commits[-1], non_merge_commit_count: ($commits | length),
         first_review_at: $review, ci_run_id: $ci.id,
-        pilot: (reduce ["review_started_at", "first_review_pass", "rework_rounds", "base_sync_count",
-                "base_sync_equivalence"][] as $field ({};
-                if $event | has($field) then . + {($field): $event[$field]} else . end)),
+        pilot: pilot_record($event),
         metrics: {
             request_to_spec_seconds: elapsed($event.requested_at; $event.spec_ready_at),
             worker_queue_wait_seconds: elapsed($event.queued_at; $event.worker_started_at),
@@ -97,6 +159,7 @@ def pr_metrics($event):
             first_review_latency_seconds: elapsed($pr.created_at; $review),
             fix_latency_seconds: $fix_latency,
             ci_wait_seconds: elapsed($ci.created_at; $ci.updated_at),
+            ready_to_merge_time_seconds: elapsed($event.first_handoff_at; $event.ready_to_merge_at),
             merge_lead_time_seconds: elapsed($pr.created_at; $pr.merged_at),
             rework: (if $fix != null then true
                      elif $review != null and $event.review_cycle_complete == true then false
@@ -132,7 +195,8 @@ def pr_metrics($event):
               operator_events: (if ($events | length) == 0 then "not supplied" else "local timestamp ledger" end)},
     summary: {
         metrics: (reduce ["request_to_spec_seconds", "worker_queue_wait_seconds", "implementation_time_seconds",
-            "first_review_latency_seconds", "fix_latency_seconds", "ci_wait_seconds", "merge_lead_time_seconds",
+            "first_review_latency_seconds", "fix_latency_seconds", "ci_wait_seconds",
+            "ready_to_merge_time_seconds", "merge_lead_time_seconds",
             "blocked_time_seconds", "commit_span_proxy_seconds"][] as $metric
             ({}; .[$metric] = ($metrics | map(.[$metric]) | duration_summary))),
         throughput_merged_prs_per_utc_day: (($prs | length) / $days),
