@@ -46,7 +46,7 @@ Claude Code / Codex / other Harness
    Telegram Bot API getUpdates long polling (outbound only)
    Google Chat REST polling / Matrix Client-Server sync / Mastodon API polling (outbound only)
    Messenger Page Send API text replies (outbound only; receive blocked)
-   Instagram Messaging API text sends (outbound only; receive blocked)
+   Instagram Messaging API text/attachment sends + optional owner-gateway webhook ingress
    Viber Bot API send_message (outbound only; public webhook receive blocked)
    WeChat desktop AX (opt-in, isolated unlocked macOS session)
 
@@ -226,18 +226,27 @@ emo-daemon run
 
 ## Instagram DM 配置
 
-Instagram 当前仅支持 Facebook Login for Business 下、已关联 Facebook Page 的专业账号官方出站文本：
+Instagram 使用 Facebook Login for Business 下、已关联 Facebook Page 的专业账号。发送、接收分别显式配置，凭据只从环境读取：
 
 ```sh
+# 出站：显式 Page、接收者 allowlist 和 owner 授权；附件另需独立授权
 export EMO_INSTAGRAM_PAGE_ID='...'
 export EMO_INSTAGRAM_ACCESS_TOKEN='...'
 export EMO_INSTAGRAM_ALLOWED_RECIPIENTS='igsid_one,igsid_two'
-export EMO_INSTAGRAM_SEND_AUTHORIZED='true'  # explicit owner authorization; false disables sends
+export EMO_INSTAGRAM_SEND_AUTHORIZED='true'
+export EMO_INSTAGRAM_ATTACHMENT_SEND_AUTHORIZED='false'  # 默认关闭
+
+# 可选接收：默认关闭；owner gateway 把原始签名请求转发到 emo 私有 Unix socket
+export EMO_INSTAGRAM_INBOUND_ENABLED='false'  # 仅在 owner 决策后启用
+export EMO_INSTAGRAM_APP_SECRET='...'
+export EMO_INSTAGRAM_VERIFY_TOKEN='...'
+export EMO_INSTAGRAM_INBOUND_ACCOUNT_IDS='instagram_account_id'
+export EMO_INSTAGRAM_INGRESS_CONFIGURED='false'  # 仅在 gateway 已配置后显式 attest
 emo-daemon run
 ```
 
-发送目标格式为 `igsid:<IGSID>`，并且必须同时出现在显式接收者 allowlist 中；`EMO_INSTAGRAM_SEND_AUTHORIZED` 未设置、为 false 或格式错误时，发送能力关闭并在网络请求前拒绝。消息接收、附件、回复、自动回复/转发均不支持；receive capability 保持关闭，整体事项在 owner-approved inbound path 前保持 blocked。Meta 权限命名存在官方文档差异，使用前需在当前 app console 核实。完整前置条件、permission discrepancy 与接收阻塞见
-[Instagram 子系统文档](docs/subsystems/emo-channel-instagram.md#owner-supplied-requirements)。
+发送目标格式为 `igsid:<IGSID>`，并且必须同时出现在显式 allowlist 中；授权缺失、false 或格式错误时在网络请求前拒绝。支持文本、已接收消息 id 的回复，以及独立授权的官方附件上传/发送；附件下载不支持。默认关闭的 webhook 接收支持文本/媒体元数据、quick reply、story reply、postback、referral、read/seen、reaction、deleted 与 handoff 等已记录事件；附件元数据也需独立授权。echo 会被抑制，消息正文只驻留有界内存，不持久化、不写日志。Meta 权限命名存在官方文档差异，使用前需在当前 app console 核实。完整配置、事件矩阵、限制和 owner gateway 前置条件见
+[Instagram 子系统文档](docs/subsystems/emo-channel-instagram.md)。
 
 ## Telegram 配置
 
@@ -414,6 +423,6 @@ MCP Harness 使用 `list_channels`、`list_connections`、`connection_status`、
 [Matrix Client-Server API ADR](docs/adr/0013-matrix-client-server-api.md)、
 [Mastodon Official API ADR](docs/adr/0013-mastodon-official-api.md)、
 [Viber 官方出站切片 ADR](docs/adr/0014-viber-official-outbound-only.md) 与
-[Instagram outbound-only ADR](docs/adr/0015-instagram-outbound-only.md)。全部子系统文档见
+[Instagram official DM ADR](docs/adr/0016-instagram-official-dm-slice.md) 和 [原始 outbound-only 决策](docs/adr/0015-instagram-outbound-only.md)。全部子系统文档见
 [索引](docs/subsystems/README.md)。Bilibili 评估记录见
 [官方能力切片](docs/channels/bilibili.md)；贡献规则见 [AGENTS.md](AGENTS.md)。

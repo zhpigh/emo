@@ -307,7 +307,6 @@ async fn run() -> anyhow::Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         Command::Send(args) => {
-            validate_send_kind(&args.channel, args.file.is_some())?;
             let client = ensure_running(&paths).await?;
             let (body_base64, file_name) = match (args.text, args.file) {
                 (Some(text), None) => (BASE64.encode(text.as_bytes()), None),
@@ -657,6 +656,18 @@ fn doctor_offline(
                     reason.remediation,
                 );
             }
+            for feature in &channel.feature_readiness {
+                println!(
+                    "  feature: {} supported={} ready={}{}",
+                    feature.feature,
+                    feature.supported,
+                    feature.ready,
+                    feature
+                        .blocker
+                        .map(|blocker| format!("; blocker: {blocker}"))
+                        .unwrap_or_default(),
+                );
+            }
         }
         println!("exit code: {}", report.exit_code);
     }
@@ -751,13 +762,6 @@ async fn print_channel_summary(client: &IpcClient) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn validate_send_kind(channel: &str, has_file: bool) -> anyhow::Result<()> {
-    if channel == "instagram" && has_file {
-        anyhow::bail!("Instagram supports text sends only; --file is unsupported");
-    }
-    Ok(())
-}
-
 fn token_is_private(path: &std::path::Path) -> anyhow::Result<bool> {
     let metadata = std::fs::metadata(path)?;
     #[cfg(unix)]
@@ -769,18 +773,5 @@ fn token_is_private(path: &std::path::Path) -> anyhow::Result<bool> {
     {
         let _ = metadata;
         Ok(true)
-    }
-}
-
-#[cfg(test)]
-mod instagram_send_tests {
-    use super::validate_send_kind;
-
-    #[test]
-    fn instagram_files_are_rejected_before_daemon_or_file_access() {
-        let error = validate_send_kind("instagram", true).unwrap_err();
-        assert!(error.to_string().contains("text sends only"));
-        assert!(validate_send_kind("instagram", false).is_ok());
-        assert!(validate_send_kind("telegram", true).is_ok());
     }
 }

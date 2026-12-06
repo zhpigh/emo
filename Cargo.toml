@@ -72,6 +72,7 @@ base64 = "0.22"
 clap = { version = "4", features = ["derive", "env"] }
 dirs = "6"
 fs2 = "0.4"
+futures-channel = "0.3"
 futures-util = "0.3"
 hex = "0.4"
 hmac = "0.12"

@@ -15,7 +15,7 @@ use emo_core::config::{
 };
 use serde::Serialize;
 
-pub const DOCTOR_SCHEMA_VERSION: u32 = 2;
+pub const DOCTOR_SCHEMA_VERSION: u32 = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -67,6 +67,17 @@ pub enum FieldValidation {
     InstagramPageId,
     InstagramRecipients,
     InstagramSendAuthorization,
+    InstagramInboundEnabled,
+    InstagramIngressConfigured,
+    InstagramInboundAccounts,
+    InstagramQueueCapacity,
+    InstagramDedupCapacity,
+    InstagramDedupTtl,
+    InstagramMaxBodyBytes,
+    InstagramTimestampSkew,
+    InstagramAttachmentSendAuthorization,
+    InstagramAttachmentReceiveAuthorization,
+    InstagramMaxAttachmentBytes,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -500,28 +511,106 @@ const SLACK_FIELDS: &[ConfigField] = &[
 
 const INSTAGRAM_FIELDS: &[ConfigField] = &[
     ConfigField {
-        name: "EMO_INSTAGRAM_PAGE_ID",
-        required: true,
+        name: emo_channel_instagram::ENV_PAGE_ID,
+        required: false,
         secret: false,
         validation: Some(FieldValidation::InstagramPageId),
     },
     ConfigField {
-        name: "EMO_INSTAGRAM_ACCESS_TOKEN",
-        required: true,
+        name: emo_channel_instagram::ENV_ACCESS_TOKEN,
+        required: false,
         secret: true,
         validation: None,
     },
     ConfigField {
-        name: "EMO_INSTAGRAM_ALLOWED_RECIPIENTS",
-        required: true,
+        name: emo_channel_instagram::ENV_ALLOWED_RECIPIENTS,
+        required: false,
         secret: false,
         validation: Some(FieldValidation::InstagramRecipients),
     },
     ConfigField {
-        name: "EMO_INSTAGRAM_SEND_AUTHORIZED",
-        required: true,
+        name: emo_channel_instagram::ENV_SEND_AUTHORIZED,
+        required: false,
         secret: false,
         validation: Some(FieldValidation::InstagramSendAuthorization),
+    },
+    ConfigField {
+        name: emo_channel_instagram::ENV_INBOUND_ENABLED,
+        required: false,
+        secret: false,
+        validation: Some(FieldValidation::InstagramInboundEnabled),
+    },
+    ConfigField {
+        name: emo_channel_instagram::ENV_INGRESS_CONFIGURED,
+        required: false,
+        secret: false,
+        validation: Some(FieldValidation::InstagramIngressConfigured),
+    },
+    ConfigField {
+        name: emo_channel_instagram::ENV_APP_SECRET,
+        required: false,
+        secret: true,
+        validation: None,
+    },
+    ConfigField {
+        name: emo_channel_instagram::ENV_VERIFY_TOKEN,
+        required: false,
+        secret: true,
+        validation: None,
+    },
+    ConfigField {
+        name: emo_channel_instagram::ENV_INBOUND_ACCOUNT_IDS,
+        required: false,
+        secret: false,
+        validation: Some(FieldValidation::InstagramInboundAccounts),
+    },
+    ConfigField {
+        name: emo_channel_instagram::ENV_QUEUE_CAPACITY,
+        required: false,
+        secret: false,
+        validation: Some(FieldValidation::InstagramQueueCapacity),
+    },
+    ConfigField {
+        name: emo_channel_instagram::ENV_DEDUP_CAPACITY,
+        required: false,
+        secret: false,
+        validation: Some(FieldValidation::InstagramDedupCapacity),
+    },
+    ConfigField {
+        name: emo_channel_instagram::ENV_DEDUP_TTL_SECONDS,
+        required: false,
+        secret: false,
+        validation: Some(FieldValidation::InstagramDedupTtl),
+    },
+    ConfigField {
+        name: emo_channel_instagram::ENV_MAX_BODY_BYTES,
+        required: false,
+        secret: false,
+        validation: Some(FieldValidation::InstagramMaxBodyBytes),
+    },
+    ConfigField {
+        name: emo_channel_instagram::ENV_MAX_TIMESTAMP_SKEW_SECONDS,
+        required: false,
+        secret: false,
+        validation: Some(FieldValidation::InstagramTimestampSkew),
+    },
+    ConfigField {
+        name: emo_channel_instagram::ENV_ATTACHMENT_SEND_AUTHORIZED,
+        required: false,
+        secret: false,
+        validation: Some(FieldValidation::InstagramAttachmentSendAuthorization),
+    },
+    ConfigField {
+        name: emo_channel_instagram::ENV_ATTACHMENT_RECEIVE_AUTHORIZED,
+        required: false,
+        secret: false,
+        validation: Some(FieldValidation::InstagramAttachmentReceiveAuthorization),
+    },
+    ConfigField {
+        name: emo_channel_instagram::ENV_MAX_ATTACHMENT_BYTES,
+        required: false,
+        secret: false,
+        validation: Some(FieldValidation::InstagramMaxAttachmentBytes),
     },
 ];
 
@@ -967,25 +1056,26 @@ pub const CHANNELS: &[ChannelDescriptor] = &[
         display_name: "Instagram",
         official_api: true,
         capabilities: Capabilities {
-            receive: false,
+            receive: true,
             send_text: true,
-            send_file: false,
+            send_file: true,
             download: false,
         },
         fields: INSTAGRAM_FIELDS,
-        credential_pairs: &[("EMO_INSTAGRAM_PAGE_ID", "EMO_INSTAGRAM_ACCESS_TOKEN")],
+        credential_pairs: &[],
         endpoints: INSTAGRAM_ENDPOINTS,
         authorizations: &[
             "Instagram professional account linked to a Facebook Page",
-            "Facebook Login for Business and a Page access token",
+            "Facebook Login for Business and a Page access token for outbound operations",
             "instagram_basic and pages_manage_metadata plus flow-specific messaging permissions",
             "Current Instagram messaging scope spelling and access level verified in the Meta app console",
             "Recipient-initiated conversation inside Meta's allowed messaging window",
-            "Explicit IGSID recipient allowlist",
-            "Explicit owner send authorization via EMO_INSTAGRAM_SEND_AUTHORIZED=true",
-            "Owner-approved inbound path remains required for receive",
+            "Explicit IGSID recipient allowlist and EMO_INSTAGRAM_SEND_AUTHORIZED=true for outbound operations",
+            "EMO_INSTAGRAM_INBOUND_ENABLED=true with app secret, verify token, and exact inbound account ids",
+            "Owner-controlled gateway attestation via EMO_INSTAGRAM_INGRESS_CONFIGURED=true; emo exposes only a private Unix socket",
+            "Separate owner authorization for attachment send and attachment metadata receive; attachment download remains unsupported",
         ],
-        default_mode: "send_only",
+        default_mode: "configurable",
         target_format: "igsid:<ig_id>",
         docs_path: "docs/subsystems/emo-channel-instagram.md",
         reasons: REASON_METADATA,
@@ -1077,6 +1167,14 @@ pub struct CredentialReference {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct FeatureReadiness {
+    pub feature: &'static str,
+    pub supported: bool,
+    pub ready: bool,
+    pub blocker: Option<&'static str>,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct ChannelDiagnostic {
     pub id: String,
     pub display_name: &'static str,
@@ -1088,6 +1186,10 @@ pub struct ChannelDiagnostic {
     pub capabilities: Option<Capabilities>,
     pub credential_refs: Vec<CredentialReference>,
     pub reasons: Vec<DiagnosticReason>,
+    /// Feature gates are local configuration facts, never proof of live
+    /// platform authorization. Channels without feature-specific gates emit an
+    /// empty list.
+    pub feature_readiness: Vec<FeatureReadiness>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1260,16 +1362,41 @@ fn validate_field(
         }
         FieldValidation::InstagramPageId => emo_channel_instagram::normalize_page_id(value).is_ok(),
         FieldValidation::InstagramRecipients => {
-            let entries = value.split(',').map(str::trim).collect::<Vec<_>>();
-            !entries.is_empty()
-                && entries.len() <= 64
-                && entries
-                    .iter()
-                    .all(|entry| valid_instagram_identifier(entry, 128))
+            emo_channel_instagram::parse_allowed_recipients(value).is_ok()
         }
-        FieldValidation::InstagramSendAuthorization => {
+        FieldValidation::InstagramSendAuthorization
+        | FieldValidation::InstagramInboundEnabled
+        | FieldValidation::InstagramIngressConfigured
+        | FieldValidation::InstagramAttachmentSendAuthorization
+        | FieldValidation::InstagramAttachmentReceiveAuthorization => {
             emo_core::config::parse_config_bool(value).is_some()
         }
+        FieldValidation::InstagramInboundAccounts => {
+            let entries = value.split(',').map(str::trim).collect::<Vec<_>>();
+            !value.trim().is_empty()
+                && (1..=emo_channel_instagram::MAX_INBOUND_ACCOUNTS).contains(&entries.len())
+                && entries.iter().all(|entry| {
+                    !entry.is_empty() && emo_channel_instagram::normalize_account_id(entry).is_ok()
+                })
+        }
+        FieldValidation::InstagramQueueCapacity => value
+            .parse::<u64>()
+            .is_ok_and(|capacity| (1..=65_536).contains(&capacity)),
+        FieldValidation::InstagramDedupCapacity => value
+            .parse::<u64>()
+            .is_ok_and(|capacity| (1..=1_000_000).contains(&capacity)),
+        FieldValidation::InstagramDedupTtl => value
+            .parse::<u64>()
+            .is_ok_and(|seconds| (1..=24 * 60 * 60).contains(&seconds)),
+        FieldValidation::InstagramMaxBodyBytes => value
+            .parse::<u64>()
+            .is_ok_and(|bytes| (1..=16 * 1024 * 1024).contains(&bytes)),
+        FieldValidation::InstagramTimestampSkew => value
+            .parse::<u64>()
+            .is_ok_and(|seconds| (1..=60 * 60).contains(&seconds)),
+        FieldValidation::InstagramMaxAttachmentBytes => value
+            .parse::<u64>()
+            .is_ok_and(|bytes| (1..=25 * 1024 * 1024).contains(&bytes)),
     };
     if !valid {
         issues.push(DiagnosticReason::new(
@@ -1286,14 +1413,6 @@ fn validate_field(
             vec![field.name],
         ));
     }
-}
-
-fn valid_instagram_identifier(value: &str, max_bytes: usize) -> bool {
-    !value.is_empty()
-        && value.len() <= max_bytes
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
 }
 
 fn validate_matrix_relationships(
@@ -1340,6 +1459,236 @@ fn validate_matrix_relationships(
     }
 }
 
+fn environment_bool(environment: &dyn Environment, name: &str) -> Option<bool> {
+    environment
+        .value(name)?
+        .into_string()
+        .ok()
+        .and_then(|value| emo_core::config::parse_config_bool(&value))
+}
+
+fn instagram_inbound_setting_present(environment: &dyn Environment, name: &str) -> bool {
+    matches!(
+        name,
+        emo_channel_instagram::ENV_INGRESS_CONFIGURED
+            | emo_channel_instagram::ENV_APP_SECRET
+            | emo_channel_instagram::ENV_VERIFY_TOKEN
+            | emo_channel_instagram::ENV_INBOUND_ACCOUNT_IDS
+            | emo_channel_instagram::ENV_QUEUE_CAPACITY
+            | emo_channel_instagram::ENV_DEDUP_CAPACITY
+            | emo_channel_instagram::ENV_DEDUP_TTL_SECONDS
+            | emo_channel_instagram::ENV_MAX_BODY_BYTES
+            | emo_channel_instagram::ENV_MAX_TIMESTAMP_SKEW_SECONDS
+            | emo_channel_instagram::ENV_ATTACHMENT_RECEIVE_AUTHORIZED
+    ) && environment.present(name)
+}
+
+fn validate_instagram_relationships(
+    environment: &dyn Environment,
+    issues: &mut Vec<DiagnosticReason>,
+) {
+    let outbound_requested = [
+        emo_channel_instagram::ENV_PAGE_ID,
+        emo_channel_instagram::ENV_ACCESS_TOKEN,
+        emo_channel_instagram::ENV_ALLOWED_RECIPIENTS,
+        emo_channel_instagram::ENV_SEND_AUTHORIZED,
+    ]
+    .iter()
+    .any(|name| environment.present(name));
+    let inbound_enabled =
+        environment_bool(environment, emo_channel_instagram::ENV_INBOUND_ENABLED) == Some(true);
+    let inbound_values_present = [
+        emo_channel_instagram::ENV_INGRESS_CONFIGURED,
+        emo_channel_instagram::ENV_APP_SECRET,
+        emo_channel_instagram::ENV_VERIFY_TOKEN,
+        emo_channel_instagram::ENV_INBOUND_ACCOUNT_IDS,
+        emo_channel_instagram::ENV_QUEUE_CAPACITY,
+        emo_channel_instagram::ENV_DEDUP_CAPACITY,
+        emo_channel_instagram::ENV_DEDUP_TTL_SECONDS,
+        emo_channel_instagram::ENV_MAX_BODY_BYTES,
+        emo_channel_instagram::ENV_MAX_TIMESTAMP_SKEW_SECONDS,
+        emo_channel_instagram::ENV_ATTACHMENT_RECEIVE_AUTHORIZED,
+    ]
+    .iter()
+    .any(|name| instagram_inbound_setting_present(environment, name));
+
+    if outbound_requested {
+        let page_present = environment.present(emo_channel_instagram::ENV_PAGE_ID);
+        let token_present = environment.present(emo_channel_instagram::ENV_ACCESS_TOKEN);
+        if page_present != token_present {
+            issues.push(DiagnosticReason::new(
+                reason("partial_credential_pair"),
+                vec![
+                    emo_channel_instagram::ENV_PAGE_ID,
+                    emo_channel_instagram::ENV_ACCESS_TOKEN,
+                ],
+            ));
+        } else {
+            for name in [
+                emo_channel_instagram::ENV_PAGE_ID,
+                emo_channel_instagram::ENV_ACCESS_TOKEN,
+            ] {
+                if !environment.present(name) {
+                    issues.push(DiagnosticReason::new(reason("missing_field"), vec![name]));
+                }
+            }
+        }
+        if !environment.present(emo_channel_instagram::ENV_ALLOWED_RECIPIENTS) {
+            issues.push(DiagnosticReason::new(
+                reason("missing_field"),
+                vec![emo_channel_instagram::ENV_ALLOWED_RECIPIENTS],
+            ));
+        }
+    } else if !inbound_enabled {
+        issues.push(DiagnosticReason::new(
+            reason("invalid_value"),
+            vec![emo_channel_instagram::ENV_INBOUND_ENABLED],
+        ));
+    }
+
+    if inbound_enabled {
+        for name in [
+            emo_channel_instagram::ENV_APP_SECRET,
+            emo_channel_instagram::ENV_VERIFY_TOKEN,
+            emo_channel_instagram::ENV_INBOUND_ACCOUNT_IDS,
+        ] {
+            if !environment.present(name) {
+                issues.push(DiagnosticReason::new(reason("missing_field"), vec![name]));
+            }
+        }
+    } else if inbound_values_present {
+        issues.push(DiagnosticReason::new(
+            reason("invalid_value"),
+            vec![emo_channel_instagram::ENV_INBOUND_ENABLED],
+        ));
+    }
+
+    if environment_bool(
+        environment,
+        emo_channel_instagram::ENV_ATTACHMENT_SEND_AUTHORIZED,
+    ) == Some(true)
+        && environment_bool(environment, emo_channel_instagram::ENV_SEND_AUTHORIZED) != Some(true)
+    {
+        issues.push(DiagnosticReason::new(
+            reason("invalid_value"),
+            vec![
+                emo_channel_instagram::ENV_ATTACHMENT_SEND_AUTHORIZED,
+                emo_channel_instagram::ENV_SEND_AUTHORIZED,
+            ],
+        ));
+    }
+}
+
+fn instagram_feature_readiness(
+    environment: &dyn Environment,
+    configuration_valid: bool,
+) -> Vec<FeatureReadiness> {
+    const CONFIG_BLOCKER: &str = "Instagram configuration is invalid";
+    const OUTBOUND_BLOCKER: &str =
+        "Instagram outbound requires explicit Page id, access token, and recipient allowlist";
+    const SEND_BLOCKER: &str = "Instagram owner send authorization is not enabled";
+    const ATTACHMENT_SEND_BLOCKER: &str = "Instagram attachment send authorization is not enabled";
+    const ATTACHMENT_RECEIVE_BLOCKER: &str = "Instagram attachment receive authorization is not enabled; attachment metadata remains suppressed";
+    const DELIVERY_BLOCKER: &str = "Instagram delivery receipts are unsupported; official webhook research exposed read/seen but no separate delivery-receipt event";
+
+    let outbound_complete = environment.present(emo_channel_instagram::ENV_PAGE_ID)
+        && environment.present(emo_channel_instagram::ENV_ACCESS_TOKEN)
+        && environment.present(emo_channel_instagram::ENV_ALLOWED_RECIPIENTS);
+    let send_authorized =
+        environment_bool(environment, emo_channel_instagram::ENV_SEND_AUTHORIZED) == Some(true);
+    let inbound_complete =
+        environment_bool(environment, emo_channel_instagram::ENV_INBOUND_ENABLED) == Some(true)
+            && environment.present(emo_channel_instagram::ENV_APP_SECRET)
+            && environment.present(emo_channel_instagram::ENV_VERIFY_TOKEN)
+            && environment.present(emo_channel_instagram::ENV_INBOUND_ACCOUNT_IDS);
+    let ingress_configured =
+        environment_bool(environment, emo_channel_instagram::ENV_INGRESS_CONFIGURED) == Some(true);
+    let text_ready = configuration_valid && outbound_complete && send_authorized;
+    let inbound_ready = configuration_valid && inbound_complete && ingress_configured;
+    let text_blocker = if !configuration_valid {
+        Some(CONFIG_BLOCKER)
+    } else if !outbound_complete {
+        Some(OUTBOUND_BLOCKER)
+    } else if !send_authorized {
+        Some(SEND_BLOCKER)
+    } else {
+        None
+    };
+    let inbound_blocker = if !configuration_valid {
+        Some(CONFIG_BLOCKER)
+    } else if !inbound_complete {
+        Some(emo_channel_instagram::INBOUND_BLOCKER)
+    } else if !ingress_configured {
+        Some(emo_channel_instagram::INGRESS_BLOCKER)
+    } else {
+        None
+    };
+    let feature = |feature, supported, ready, blocker| FeatureReadiness {
+        feature,
+        supported,
+        ready,
+        blocker,
+    };
+
+    vec![
+        feature("outbound_text", true, text_ready, text_blocker),
+        feature(
+            "outbound_reply",
+            true,
+            text_ready && inbound_ready,
+            text_blocker.or(inbound_blocker),
+        ),
+        feature(
+            "outbound_attachment",
+            true,
+            text_ready
+                && environment_bool(
+                    environment,
+                    emo_channel_instagram::ENV_ATTACHMENT_SEND_AUTHORIZED,
+                ) == Some(true),
+            if !text_ready {
+                text_blocker
+            } else if environment_bool(
+                environment,
+                emo_channel_instagram::ENV_ATTACHMENT_SEND_AUTHORIZED,
+            ) != Some(true)
+            {
+                Some(ATTACHMENT_SEND_BLOCKER)
+            } else {
+                None
+            },
+        ),
+        feature("inbound_events", true, inbound_ready, inbound_blocker),
+        feature(
+            "inbound_attachment_metadata",
+            true,
+            inbound_ready
+                && environment_bool(
+                    environment,
+                    emo_channel_instagram::ENV_ATTACHMENT_RECEIVE_AUTHORIZED,
+                ) == Some(true),
+            if !inbound_ready {
+                inbound_blocker
+            } else if environment_bool(
+                environment,
+                emo_channel_instagram::ENV_ATTACHMENT_RECEIVE_AUTHORIZED,
+            ) != Some(true)
+            {
+                Some(ATTACHMENT_RECEIVE_BLOCKER)
+            } else {
+                None
+            },
+        ),
+        feature(
+            "attachment_download",
+            false,
+            false,
+            Some(emo_channel_instagram::ATTACHMENT_DOWNLOAD_BLOCKER),
+        ),
+        feature("delivery_receipts", false, false, Some(DELIVERY_BLOCKER)),
+    ]
+}
+
 fn diagnose_channel(
     descriptor: &ChannelDescriptor,
     environment: &dyn Environment,
@@ -1359,7 +1708,8 @@ fn diagnose_channel(
     } else {
         descriptor.fields.iter().any(|field| {
             environment.present(field.name)
-                && (field.required || matches!(descriptor.id, "googlechat" | "matrix"))
+                && (field.required
+                    || matches!(descriptor.id, "googlechat" | "matrix" | "instagram"))
         })
     };
     let credential_refs = descriptor
@@ -1409,6 +1759,9 @@ fn diagnose_channel(
         if descriptor.id == "matrix" {
             validate_matrix_relationships(environment, &mut reasons);
         }
+        if descriptor.id == "instagram" {
+            validate_instagram_relationships(environment, &mut reasons);
+        }
     }
     let configured = if !enabled {
         ConfiguredState::NotConfigured
@@ -1416,6 +1769,11 @@ fn diagnose_channel(
         ConfiguredState::Configured
     } else {
         ConfiguredState::Invalid
+    };
+    let feature_readiness = if descriptor.id == "instagram" {
+        instagram_feature_readiness(environment, configured != ConfiguredState::Invalid)
+    } else {
+        Vec::new()
     };
     ChannelDiagnostic {
         id: descriptor.id.to_owned(),
@@ -1427,6 +1785,7 @@ fn diagnose_channel(
         capabilities: Some(descriptor.capabilities),
         credential_refs,
         reasons,
+        feature_readiness,
     }
 }
 
@@ -1623,6 +1982,7 @@ pub fn unknown_channel_diagnostic(id: &str) -> ChannelDiagnostic {
         capabilities: None,
         credential_refs: Vec::new(),
         reasons: vec![DiagnosticReason::new(reason("unknown_channel"), Vec::new())],
+        feature_readiness: Vec::new(),
     }
 }
 
@@ -1774,7 +2134,7 @@ mod tests {
             let expected_mode = match descriptor.id {
                 "viber" => "send_only",
                 "messenger" => "outbound_only",
-                "instagram" => "send_only",
+                "instagram" => "configurable",
                 _ => "receive_only",
             };
             assert_eq!(descriptor.default_mode, expected_mode);
@@ -1872,32 +2232,35 @@ mod tests {
     }
 
     #[test]
-    fn instagram_registry_is_outbound_only_and_fail_closed() {
+    fn instagram_registry_is_configurable_and_fail_closed() {
         let descriptor = channel("instagram").unwrap();
         assert!(descriptor.official_api);
-        assert_eq!(descriptor.default_mode, "send_only");
+        assert_eq!(descriptor.default_mode, "configurable");
         assert_eq!(
             descriptor.capabilities,
             Capabilities {
-                receive: false,
+                receive: true,
                 send_text: true,
-                send_file: false,
+                send_file: true,
                 download: false,
             }
         );
         assert_eq!(descriptor.target_format, "igsid:<ig_id>");
         assert!(descriptor.endpoints[0].override_var.is_none());
-        assert!(descriptor.fields.iter().any(|field| {
-            field.name == "EMO_INSTAGRAM_SEND_AUTHORIZED"
-                && field.required
-                && field.validation == Some(FieldValidation::InstagramSendAuthorization)
+        assert!(descriptor.fields.iter().all(|field| !field.required));
+        for name in [
+            emo_channel_instagram::ENV_INBOUND_ENABLED,
+            emo_channel_instagram::ENV_INGRESS_CONFIGURED,
+            emo_channel_instagram::ENV_INBOUND_ACCOUNT_IDS,
+            emo_channel_instagram::ENV_ATTACHMENT_SEND_AUTHORIZED,
+            emo_channel_instagram::ENV_ATTACHMENT_RECEIVE_AUTHORIZED,
+        ] {
+            assert!(descriptor.fields.iter().any(|field| field.name == name));
+        }
+        assert!(descriptor.authorizations.iter().any(|item| {
+            item.contains("EMO_INSTAGRAM_SEND_AUTHORIZED=true")
+                && item.contains("EMO_INSTAGRAM_INGRESS_CONFIGURED=true")
         }));
-        assert!(
-            descriptor
-                .authorizations
-                .iter()
-                .any(|item| item.contains("EMO_INSTAGRAM_SEND_AUTHORIZED=true"))
-        );
     }
 
     #[test]
@@ -1931,12 +2294,20 @@ mod tests {
         let report = diagnose_channel(descriptor, &InstagramPresenceOnly);
         assert_eq!(report.configured, ConfiguredState::Configured);
         assert_eq!(report.authorized, "not_checked");
-        assert!(!report.capabilities.unwrap().receive);
+        assert!(report.capabilities.unwrap().receive);
         assert!(
             report
                 .credential_refs
                 .iter()
                 .all(|item| !item.value_inspected)
+        );
+        assert!(
+            report
+                .feature_readiness
+                .iter()
+                .find(|feature| feature.feature == "outbound_text")
+                .unwrap()
+                .ready
         );
 
         let invalid = FakeEnvironment::new(&[
@@ -1986,7 +2357,7 @@ mod tests {
     }
 
     #[test]
-    fn instagram_send_authorization_is_required_and_false_is_explicitly_disabled() {
+    fn instagram_send_authorization_is_explicit_and_false_is_disabled() {
         let descriptor = channel("instagram").unwrap();
         let base = [
             ("EMO_INSTAGRAM_PAGE_ID", "page-1"),
@@ -1995,10 +2366,15 @@ mod tests {
         ];
         let missing = FakeEnvironment::new(&base);
         let report = diagnose_channel(descriptor, &missing);
-        assert_eq!(report.configured, ConfiguredState::Invalid);
-        assert!(report.reasons.iter().any(|reason| {
-            reason.code == "missing_field" && reason.fields == ["EMO_INSTAGRAM_SEND_AUTHORIZED"]
-        }));
+        assert_eq!(report.configured, ConfiguredState::Configured);
+        assert!(
+            !report
+                .feature_readiness
+                .iter()
+                .find(|feature| feature.feature == "outbound_text")
+                .unwrap()
+                .ready
+        );
 
         for value in ["0", "false", "FALSE"] {
             let mut values = base.to_vec();
@@ -2006,6 +2382,14 @@ mod tests {
             let report = diagnose_channel(descriptor, &FakeEnvironment::new(&values));
             assert_eq!(report.configured, ConfiguredState::Configured);
             assert_eq!(report.authorized, "not_checked");
+            assert!(
+                !report
+                    .feature_readiness
+                    .iter()
+                    .find(|feature| feature.feature == "outbound_text")
+                    .unwrap()
+                    .ready
+            );
             assert!(
                 !serde_json::to_string(&report)
                     .unwrap()
@@ -2020,6 +2404,93 @@ mod tests {
             assert!(report.reasons.iter().any(|reason| {
                 reason.code == "invalid_value" && reason.fields == ["EMO_INSTAGRAM_SEND_AUTHORIZED"]
             }));
+        }
+    }
+
+    #[test]
+    fn instagram_inbound_only_readiness_is_explicit_and_secret_free() {
+        let descriptor = channel("instagram").unwrap();
+        let base = [
+            ("EMO_INSTAGRAM_INBOUND_ENABLED", "true"),
+            ("EMO_INSTAGRAM_APP_SECRET", "fixture-app-secret-canary"),
+            ("EMO_INSTAGRAM_VERIFY_TOKEN", "fixture-verify-token-canary"),
+            ("EMO_INSTAGRAM_INBOUND_ACCOUNT_IDS", "ig-account-1"),
+        ];
+        let report = diagnose_channel(descriptor, &FakeEnvironment::new(&base));
+        assert_eq!(report.configured, ConfiguredState::Configured);
+        let inbound = report
+            .feature_readiness
+            .iter()
+            .find(|feature| feature.feature == "inbound_events")
+            .unwrap();
+        assert!(inbound.supported);
+        assert!(!inbound.ready);
+        assert_eq!(
+            inbound.blocker,
+            Some(emo_channel_instagram::INGRESS_BLOCKER)
+        );
+
+        let mut ready_values = base.to_vec();
+        ready_values.push(("EMO_INSTAGRAM_INGRESS_CONFIGURED", "true"));
+        ready_values.push(("EMO_INSTAGRAM_ATTACHMENT_RECEIVE_AUTHORIZED", "true"));
+        let report = diagnose_channel(descriptor, &FakeEnvironment::new(&ready_values));
+        assert_eq!(report.configured, ConfiguredState::Configured);
+        assert!(
+            report
+                .feature_readiness
+                .iter()
+                .find(|feature| feature.feature == "inbound_events")
+                .unwrap()
+                .ready
+        );
+        assert!(
+            report
+                .feature_readiness
+                .iter()
+                .find(|feature| feature.feature == "inbound_attachment_metadata")
+                .unwrap()
+                .ready
+        );
+        assert!(
+            !report
+                .feature_readiness
+                .iter()
+                .find(|feature| feature.feature == "outbound_text")
+                .unwrap()
+                .ready
+        );
+        let json = serde_json::to_string(&report).unwrap();
+        assert!(!json.contains("fixture-app-secret-canary"));
+        assert!(!json.contains("fixture-verify-token-canary"));
+        assert!(!json.contains("ig-account-1"));
+    }
+
+    #[test]
+    fn instagram_partial_modes_and_attachment_authorization_fail_closed() {
+        let descriptor = channel("instagram").unwrap();
+        for values in [
+            vec![("EMO_INSTAGRAM_INBOUND_ENABLED", "true")],
+            vec![
+                ("EMO_INSTAGRAM_INBOUND_ENABLED", "false"),
+                ("EMO_INSTAGRAM_APP_SECRET", "fixture-app-secret-canary"),
+            ],
+            vec![
+                ("EMO_INSTAGRAM_PAGE_ID", "page-1"),
+                ("EMO_INSTAGRAM_ACCESS_TOKEN", "fixture-token-canary"),
+                ("EMO_INSTAGRAM_ALLOWED_RECIPIENTS", "igsid-1"),
+                ("EMO_INSTAGRAM_SEND_AUTHORIZED", "false"),
+                ("EMO_INSTAGRAM_ATTACHMENT_SEND_AUTHORIZED", "true"),
+            ],
+            vec![
+                ("EMO_INSTAGRAM_INBOUND_ENABLED", "true"),
+                ("EMO_INSTAGRAM_APP_SECRET", "fixture-app-secret-canary"),
+                ("EMO_INSTAGRAM_VERIFY_TOKEN", "fixture-verify-token-canary"),
+                ("EMO_INSTAGRAM_INBOUND_ACCOUNT_IDS", "ig-account-1"),
+                ("EMO_INSTAGRAM_QUEUE_CAPACITY", "0"),
+            ],
+        ] {
+            let report = diagnose_channel(descriptor, &FakeEnvironment::new(&values));
+            assert_eq!(report.configured, ConfiguredState::Invalid, "{values:?}");
         }
     }
 
@@ -2467,7 +2938,7 @@ mod tests {
                 "summary"
             ]
         );
-        assert_eq!(value["schema_version"], 2);
+        assert_eq!(value["schema_version"], 3);
         assert_eq!(value["summary"]["implemented"], 14);
         assert_eq!(value["summary"]["registry_total"], 14);
         assert_eq!(value["mode"], "offline");
@@ -2498,6 +2969,7 @@ mod tests {
                 "credential_refs",
                 "display_name",
                 "enabled",
+                "feature_readiness",
                 "id",
                 "implemented",
                 "reasons"

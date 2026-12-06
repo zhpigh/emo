@@ -812,17 +812,23 @@ pub fn guide_text() -> String {
          `igsid:<id>` for a professional account linked to a Facebook Page. Bare DingTalk, QQ, \
          Discord, WeCom, Slack, Telegram, Mastodon, Viber, Messenger, and Instagram ids are rejected; \
          Matrix ids without the leading `!` are rejected. Slack, Google Chat, Matrix, Mastodon, \
-         Viber, Messenger, and Instagram file sends and inbound media download are unsupported. \
-         Messenger replies require explicit authorization, and Messenger receive remains \
-         unimplemented. Viber receive is blocked pending owner-approved public HTTPS webhook \
-         ingress; Instagram receive is blocked until an owner-approved inbound path exists, with \
-         no public listener or relay. Do not claim either can receive messages. Instagram requires \
-         `EMO_INSTAGRAM_PAGE_ID`, `EMO_INSTAGRAM_ACCESS_TOKEN`, a \
-         non-empty `EMO_INSTAGRAM_ALLOWED_RECIPIENTS` list, and explicit \
+         Viber, and Messenger file sends are unsupported. Messenger replies require explicit \
+         authorization, and Messenger receive remains unimplemented. Viber receive is blocked \
+         pending owner-approved public HTTPS webhook ingress. Instagram outbound requires \
+         `EMO_INSTAGRAM_PAGE_ID`, `EMO_INSTAGRAM_ACCESS_TOKEN`, a non-empty \
+         `EMO_INSTAGRAM_ALLOWED_RECIPIENTS` list, and explicit \
          `EMO_INSTAGRAM_SEND_AUTHORIZED=true`; unset, false, or malformed authorization disables \
-         sending before network I/O. File sends on supported channels require `EMO_SEND_ROOT`; \
-         Telegram, Google Chat, Matrix, Mastodon, Viber, Messenger, and Instagram currently support \
-         text only.\n\n\
+         sending before network I/O. Reply-to requires a valid accepted inbound Instagram message \
+         id. Attachment sends also require `EMO_INSTAGRAM_ATTACHMENT_SEND_AUTHORIZED=true` and \
+         `EMO_SEND_ROOT`; attachment download remains unsupported. Instagram inbound is default-off \
+         and requires `EMO_INSTAGRAM_INBOUND_ENABLED=true`, an app secret, verify token, exact \
+         inbound account ids, and owner-controlled ingress attested with \
+         `EMO_INSTAGRAM_INGRESS_CONFIGURED=true`. Meta requests reach only emo's private Unix socket \
+         through that owner-controlled gateway; emo never opens a public listener or relay. \
+         Attachment metadata receive is separately default-off with \
+         `EMO_INSTAGRAM_ATTACHMENT_RECEIVE_AUTHORIZED=true`. File sends on other supported channels \
+         require `EMO_SEND_ROOT`; Telegram, Google Chat, Matrix, Mastodon, Viber, and Messenger \
+         currently support text only.\n\n\
          WeChat (`wechat`, 微信) is a separate opt-in desktop channel for personal
          accounts; do not treat WeCom as the WeChat channel.\n\n\
          Confirm the destination and content with the user before sending.\n\n\
@@ -1334,11 +1340,14 @@ mod tests {
     }
 
     #[test]
-    fn guide_marks_outbound_only_receive_limits() {
+    fn guide_marks_channel_receive_and_instagram_feature_limits() {
         let guide = guide_text();
         assert!(guide.contains("Messenger receive remains unimplemented"));
         assert!(guide.contains("Viber receive is blocked"));
-        assert!(guide.contains("Instagram receive is blocked"));
+        assert!(guide.contains("Instagram inbound is default-off"));
+        assert!(guide.contains("EMO_INSTAGRAM_INGRESS_CONFIGURED=true"));
+        assert!(guide.contains("EMO_INSTAGRAM_ATTACHMENT_SEND_AUTHORIZED=true"));
+        assert!(guide.contains("attachment download remains unsupported"));
         assert!(guide.contains("EMO_INSTAGRAM_SEND_AUTHORIZED=true"));
     }
 

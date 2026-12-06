@@ -10,8 +10,10 @@ CLI channel summary use this registry instead of maintaining separate lists.
 branch: `feishu`, `dingtalk`, `qq`, `discord`, `wecom`, `wechat`, `telegram`,
 `googlechat`, `matrix`, `mastodon`, `messenger`, `viber`, `slack`, `instagram`.
 Mastodon provides official mention polling and reply-only text sends; Messenger
-is an official outbound-only text reply slice; Viber and Instagram are official
-outbound-only text senders. Their receive capabilities are false because no
+is an official outbound-only text reply slice; Viber is an official outbound-only
+text sender. Instagram is a configurable official DM slice with default-off
+webhook receive, text/attachment sends, and validated replies; attachment download
+is unsupported. Messenger and Viber receive capabilities remain false because no
 approved inbound paths are implemented. The planned `email` adapter is
 deliberately absent; requesting it produces an `unknown_channel` diagnostic.
 
@@ -47,22 +49,25 @@ Each descriptor records:
 - explicit credential pairs shared by every multi-field channel;
 - official endpoint profiles and host/path override allowlists;
 - platform-side authorization requirements;
-- recommended onboarding mode (`receive_only`, `outbound_only` for Messenger, or
-  `send_only` for Viber and Instagram while inbound is blocked), target format,
-  and owner guide;
+- recommended onboarding mode (`receive_only`, `outbound_only` for Messenger,
+  `send_only` for Viber, or `configurable` for Instagram's independent inbound and
+  outbound modes), target format, and owner guide;
 - stable reason codes and remediation ids.
 
 `official_api: false` is explicit for personal WeChat (`wechat`, 微信). WeCom
 (`wecom`, 企业微信) remains a separate official API channel and shares no
 configuration, credentials, destination syntax, or status semantics with it.
 Telegram, Slack, Google Chat, Matrix, Mastodon, Messenger, Viber, and Instagram
-use official APIs; no public webhook or relay is introduced. Messenger advertises
-`send_text` only; receive, file send, and download are false. Viber and Instagram
-likewise support only outbound text and keep receive blocked. The full Instagram
-item remains blocked; its adapter allowlist and owner send-authorization flag do
-not prove live authorization or per-send operator confirmation. The registry
-records the implemented text capability, while runtime `ChannelInfo.can_send_text`
-and readiness remain false whenever `EMO_INSTAGRAM_SEND_AUTHORIZED` is not true.
+use official APIs; no public webhook listener or relay is introduced by emo.
+Messenger advertises `send_text` only; receive, file send, and download are false.
+Viber likewise supports only outbound text and keeps receive blocked. Instagram's
+registry records implementation capability (`receive`, `send_text`, `send_file`,
+no download), while `ChannelDiagnostic.feature_readiness` distinguishes locally
+ready features from blockers. Runtime sending additionally requires
+`EMO_INSTAGRAM_SEND_AUTHORIZED=true`; receive remains default-off until explicit
+inbound configuration and owner ingress attestation are present. None of these
+local facts proves live authorization, gateway operation, or per-send operator
+confirmation.
 Google Chat pins its OAuth and Chat API hosts, Messenger and Instagram pin
 `graph.facebook.com`, and Viber pins its Bot API host. Mastodon uses an
 operator-selected instance, but both the connector and doctor require a canonical
@@ -71,8 +76,9 @@ localhost host.
 
 The registry describes implementation, not live authorization. `default_mode`
 is onboarding metadata and does not change the daemon send policy. The
-`receive_only` field and the `outbound_only` / `send_only` exceptions accurately
-record the implemented slices; Viber and Instagram keep receive unavailable.
+`receive_only` field and the `outbound_only` / `send_only` / `configurable` modes
+record the implemented slices; Viber keeps receive unavailable, while Instagram
+reports independent inbound and outbound readiness.
 
 ## Offline doctor
 
@@ -106,6 +112,17 @@ references are present and locally validated non-secret fields satisfy their
 profiles; it does not prove platform authorization, reachability, target
 validity, or permission to send.
 
+Schema version `3` adds `feature_readiness` to each channel diagnostic. Each row
+contains a stable `feature`, `supported`, `ready`, and optional `blocker`.
+Channels without feature-specific gates emit an empty list. Instagram reports
+`outbound_text`, `outbound_reply`, `outbound_attachment`, `inbound_events`,
+`inbound_attachment_metadata`, `attachment_download`, and `delivery_receipts`.
+`ready` is strictly local configuration evidence: secret references are checked
+for existence only, never read or validated against Meta. In particular, an
+existing but empty or invalid secret can still produce locally ready output;
+`authorized` remains `not_checked`, and live use can fail closed. Attachment
+download and delivery receipts are reported unsupported with explicit blockers.
+
 Credential-bearing endpoint overrides fail closed to explicit official host
 and path allowlists. Feishu additionally accepts the official Lark international
 host. Arbitrary HTTPS overrides are rejected by both the connector and doctor;
@@ -132,11 +149,11 @@ enumerates every user table and every column, rejects tables outside the
 
 `--json` emits one JSON object on stdout and no human preamble. Diagnostics and
 remediation ids are stable; schema changes require incrementing
-`schema_version` (currently `2`).
+`schema_version` (currently `3`).
 
 ```json
 {
-  "schema_version": 2,
+  "schema_version": 3,
   "mode": "offline",
   "status": "warn",
   "exit_code": 2,
@@ -187,7 +204,8 @@ remediation ids are stable; schema changes require incrementing
           "value_inspected": false
         }
       ],
-      "reasons": []
+      "reasons": [],
+      "feature_readiness": []
     }
   ]
 }
@@ -215,9 +233,10 @@ same report and process exit code.
 ## Tests
 
 Registry tests pin the implemented set/order and exclude planned channels.
-Instagram is asserted `send_only` with receive disabled and a required send
-authorization field; diagnostics distinguish missing/malformed authorization
-from an explicitly disabled sender. Mastodon configuration and redaction are
+Instagram is asserted `configurable` with separate inbound/outbound readiness,
+default-off ingress, exact account ids, and attachment authorization gates;
+diagnostics distinguish missing/malformed authorization from an explicitly
+disabled sender and never read secret values. Mastodon configuration and redaction are
 also covered. Viber's exact receiver allowlist and blocked receive state are
 asserted. Diagnostic tests cover exact partial-pair reasons, secret non-access,
 endpoint redaction, schema key stability, exit-code precedence, unknown/filter

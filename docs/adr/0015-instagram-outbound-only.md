@@ -1,7 +1,9 @@
 # ADR 0015: Instagram Messaging is outbound-only until an inbound path is approved
 
-- Status: Proposed
+- Status: Superseded by [ADR 0016](0016-instagram-official-dm-slice.md)
 - Date: 2026-12-06
+
+> This ADR records the original outbound-only decision. The complete official DM slice, including private-ingress inbound, replies, and attachment sends, is decided by ADR 0016.
 
 ## Context
 

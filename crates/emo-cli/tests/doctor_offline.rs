@@ -115,7 +115,7 @@ fn offline_json_starts_no_daemon_writes_nothing_and_never_prints_secrets() {
     );
 
     let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(json["schema_version"], 2);
+    assert_eq!(json["schema_version"], 3);
     assert_eq!(json["mode"], "offline");
     assert_eq!(json["exit_code"], 0);
     assert_eq!(json["channels"].as_array().unwrap().len(), 14);
@@ -132,6 +132,73 @@ fn offline_json_starts_no_daemon_writes_nothing_and_never_prints_secrets() {
     assert_eq!(viber["configured"], "configured");
     assert_eq!(viber["capabilities"]["receive"], false);
     assert_eq!(viber["capabilities"]["send_text"], true);
+}
+
+#[test]
+fn instagram_doctor_reports_feature_readiness_without_secret_values() {
+    let home = private_tempdir();
+    emo_store::FactStore::open(home.path().join("facts.db")).unwrap();
+    let output = isolated_command(
+        home.path(),
+        &[
+            ("EMO_INSTAGRAM_INBOUND_ENABLED", Path::new("true")),
+            (
+                "EMO_INSTAGRAM_APP_SECRET",
+                Path::new("instagram-app-secret-canary"),
+            ),
+            (
+                "EMO_INSTAGRAM_VERIFY_TOKEN",
+                Path::new("instagram-verify-token-canary"),
+            ),
+            (
+                "EMO_INSTAGRAM_INBOUND_ACCOUNT_IDS",
+                Path::new("ig-account-1"),
+            ),
+            ("EMO_INSTAGRAM_INGRESS_CONFIGURED", Path::new("true")),
+        ],
+    )
+    .args(["--channel", "instagram"])
+    .output()
+    .unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    assert_secret_free(
+        &output,
+        &[
+            "instagram-app-secret-canary",
+            "instagram-verify-token-canary",
+        ],
+    );
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let channel = &json["channels"][0];
+    assert_eq!(channel["configured"], "configured");
+    assert_eq!(channel["capabilities"]["receive"], true);
+    assert_eq!(channel["capabilities"]["send_file"], true);
+    assert_eq!(channel["capabilities"]["download"], false);
+    let features = channel["feature_readiness"].as_array().unwrap();
+    let inbound = features
+        .iter()
+        .find(|feature| feature["feature"] == "inbound_events")
+        .unwrap();
+    assert_eq!(inbound["supported"], true);
+    assert_eq!(inbound["ready"], true);
+    assert_eq!(inbound["blocker"], serde_json::Value::Null);
+    let download = features
+        .iter()
+        .find(|feature| feature["feature"] == "attachment_download")
+        .unwrap();
+    assert_eq!(download["supported"], false);
+    assert_eq!(download["ready"], false);
+    assert!(
+        download["blocker"]
+            .as_str()
+            .unwrap()
+            .contains("unsupported")
+    );
 }
 
 #[test]

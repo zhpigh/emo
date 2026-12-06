@@ -82,7 +82,7 @@ async fn loopback_mock_receives_official_endpoint_shape_and_auth() {
     let transport =
         HttpTransport::with_base_for_tests(config(), &format!("http://{address}")).unwrap();
     let message_id = transport
-        .send_text("page-1", "igsid-1", "synthetic body")
+        .send_text("page-1", "igsid-1", "synthetic body", None)
         .await
         .unwrap();
     let (headers, body) = server.await.unwrap();
@@ -94,6 +94,113 @@ async fn loopback_mock_receives_official_endpoint_shape_and_auth() {
     assert_eq!(request["recipient"]["id"], "igsid-1");
     assert_eq!(request["messaging_type"], "RESPONSE");
     assert_eq!(request["message"]["text"], "synthetic body");
+}
+
+#[tokio::test]
+async fn reply_to_is_sent_only_as_a_validated_message_reference() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        let request = read_request(&mut stream).await;
+        write_response(
+            &mut stream,
+            "200 OK",
+            "application/json",
+            include_str!("fixtures/send_success.json").as_bytes(),
+            "",
+        )
+        .await;
+        request
+    });
+    let transport =
+        HttpTransport::with_base_for_tests(config(), &format!("http://{address}")).unwrap();
+    transport
+        .send_text("page-1", "igsid-1", "synthetic body", Some("mid.parent"))
+        .await
+        .unwrap();
+    let (headers, body) = server.await.unwrap();
+    assert!(headers.starts_with("POST /v27.0/page-1/messages?"));
+    let request: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(request["message"]["reply_to"]["mid"], "mid.parent");
+}
+
+#[tokio::test]
+async fn attachment_upload_and_send_use_memory_only_official_request_shapes() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (mut upload_stream, _) =
+            tokio::time::timeout(Duration::from_secs(5), listener.accept())
+                .await
+                .unwrap()
+                .unwrap();
+        let upload = read_request(&mut upload_stream).await;
+        write_response(
+            &mut upload_stream,
+            "200 OK",
+            "application/json",
+            br#"{"attachment_id":"attachment-1"}"#,
+            "",
+        )
+        .await;
+        let (mut send_stream, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        let send = read_request(&mut send_stream).await;
+        write_response(
+            &mut send_stream,
+            "200 OK",
+            "application/json",
+            include_str!("fixtures/send_success.json").as_bytes(),
+            "",
+        )
+        .await;
+        (upload, send)
+    });
+    let config = config().with_attachment_send_authorized(true);
+    let transport =
+        HttpTransport::with_base_for_tests(config, &format!("http://{address}")).unwrap();
+    let message_id = transport
+        .send_attachment(
+            "page-1",
+            "igsid-1",
+            "fixture.pdf",
+            b"synthetic attachment",
+            "file",
+            Some("mid.parent"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(message_id, "mid.1");
+    let ((upload_headers, upload_body), (send_headers, send_body)) = server.await.unwrap();
+    assert!(upload_headers.starts_with("POST /v27.0/page-1/message_attachments?"));
+    assert!(upload_headers.contains("access_token=fixture-token"));
+    assert!(
+        upload_headers
+            .to_ascii_lowercase()
+            .contains("multipart/form-data")
+    );
+    let upload = String::from_utf8_lossy(&upload_body);
+    assert!(upload.contains("name=\"platform\""));
+    assert!(upload.contains("instagram"));
+    assert!(upload.contains("name=\"message\""));
+    assert!(upload.contains("\"type\":\"file\""));
+    assert!(upload.contains("name=\"filedata\""));
+    assert!(upload.contains("filename=\"fixture.pdf\""));
+    assert!(upload.contains("synthetic attachment"));
+    assert!(send_headers.starts_with("POST /v27.0/page-1/messages?"));
+    let send: serde_json::Value = serde_json::from_slice(&send_body).unwrap();
+    assert_eq!(send["message"]["attachment"]["type"], "file");
+    assert_eq!(
+        send["message"]["attachment"]["payload"]["attachment_id"],
+        "attachment-1"
+    );
+    assert_eq!(send["message"]["reply_to"]["mid"], "mid.parent");
 }
 
 #[tokio::test]
@@ -122,7 +229,7 @@ async fn environment_proxy_is_bypassed() {
         let transport =
             HttpTransport::with_base_for_tests(config(), &format!("http://{address}")).unwrap();
         let message_id = transport
-            .send_text("page-1", "igsid-1", "synthetic body")
+            .send_text("page-1", "igsid-1", "synthetic body", None)
             .await
             .unwrap();
         let (headers, _) = server.await.unwrap();
@@ -175,7 +282,7 @@ async fn provider_error_details_are_not_exposed() {
     let transport =
         HttpTransport::with_base_for_tests(config(), &format!("http://{address}")).unwrap();
     let error = transport
-        .send_text("page-1", "igsid-1", "synthetic body")
+        .send_text("page-1", "igsid-1", "synthetic body", None)
         .await
         .unwrap_err();
     server.await.unwrap();
@@ -207,7 +314,7 @@ async fn graph_rate_limit_errors_are_classified_without_provider_details() {
     let transport =
         HttpTransport::with_base_for_tests(config(), &format!("http://{address}")).unwrap();
     let error = transport
-        .send_text("page-1", "igsid-1", "synthetic body")
+        .send_text("page-1", "igsid-1", "synthetic body", None)
         .await
         .unwrap_err();
     server.await.unwrap();
@@ -237,7 +344,7 @@ async fn oversized_responses_fail_closed() {
     let transport =
         HttpTransport::with_base_for_tests(config(), &format!("http://{address}")).unwrap();
     let error = transport
-        .send_text("page-1", "igsid-1", "synthetic body")
+        .send_text("page-1", "igsid-1", "synthetic body", None)
         .await
         .unwrap_err();
     server.await.unwrap();
@@ -267,7 +374,7 @@ async fn redirects_are_not_followed() {
     let transport =
         HttpTransport::with_base_for_tests(config(), &format!("http://{address}")).unwrap();
     let error = transport
-        .send_text("page-1", "igsid-1", "synthetic body")
+        .send_text("page-1", "igsid-1", "synthetic body", None)
         .await
         .unwrap_err();
     server.await.unwrap();

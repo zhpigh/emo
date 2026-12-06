@@ -1,10 +1,11 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use emo_core::SecretBytes;
+use emo_core::{MessageKind, SecretBytes};
 use emo_webhook::{
     AckResponse, ConnectionProfile, ContentScope, EventAcceptance, RawWebhookRequest,
     VerifiedRequest, WebhookAdapter, WebhookCapability, WebhookEnvelope, WebhookEvent,
@@ -71,6 +72,18 @@ async fn start_with_adapter(queue_capacity: usize) -> Started {
     let mut registry = WebhookRegistry::from_profiles(vec![ready_profile()]).unwrap();
     registry
         .register_adapter("conn-1", Arc::new(SyntheticAdapter))
+        .unwrap();
+    start_server(registry, queue_capacity).await
+}
+
+async fn start_with_limited_adapter(
+    queue_capacity: usize,
+    body_limit: Option<usize>,
+    dedup: Option<emo_webhook::DedupConfig>,
+) -> Started {
+    let mut registry = WebhookRegistry::from_profiles(vec![ready_profile()]).unwrap();
+    registry
+        .register_adapter("conn-1", Arc::new(LimitedAdapter { body_limit, dedup }))
         .unwrap();
     start_server(registry, queue_capacity).await
 }
@@ -232,6 +245,76 @@ async fn accepted_request(
 
 struct SyntheticAdapter;
 
+struct LimitedAdapter {
+    body_limit: Option<usize>,
+    dedup: Option<emo_webhook::DedupConfig>,
+}
+
+struct IgnoredEventAdapter;
+
+struct SecondVerificationAdapter {
+    verifications: Arc<AtomicUsize>,
+    second_verified: Arc<Notify>,
+}
+
+#[async_trait]
+impl WebhookAdapter for SecondVerificationAdapter {
+    fn implemented_capabilities(&self) -> Vec<WebhookCapability> {
+        SyntheticAdapter.implemented_capabilities()
+    }
+
+    async fn verify(
+        &self,
+        request: &RawWebhookRequest,
+        profile: &ConnectionProfile,
+    ) -> Result<VerifiedRequest, WebhookReject> {
+        if self.verifications.fetch_add(1, Ordering::SeqCst) == 1 {
+            self.second_verified.notify_one();
+        }
+        SyntheticAdapter.verify(request, profile).await
+    }
+}
+
+#[async_trait]
+impl WebhookAdapter for IgnoredEventAdapter {
+    fn implemented_capabilities(&self) -> Vec<WebhookCapability> {
+        vec![WebhookCapability::Challenge]
+    }
+
+    async fn verify(
+        &self,
+        _request: &RawWebhookRequest,
+        _profile: &ConnectionProfile,
+    ) -> Result<VerifiedRequest, WebhookReject> {
+        Ok(VerifiedRequest::Ignored {
+            ack: AckResponse::json(200, "{\"ok\":true}"),
+        })
+    }
+}
+
+#[async_trait]
+impl WebhookAdapter for LimitedAdapter {
+    fn implemented_capabilities(&self) -> Vec<WebhookCapability> {
+        SyntheticAdapter.implemented_capabilities()
+    }
+
+    fn request_body_limit(&self) -> Option<usize> {
+        self.body_limit
+    }
+
+    fn dedup_config(&self) -> Option<emo_webhook::DedupConfig> {
+        self.dedup
+    }
+
+    async fn verify(
+        &self,
+        request: &RawWebhookRequest,
+        profile: &ConnectionProfile,
+    ) -> Result<VerifiedRequest, WebhookReject> {
+        SyntheticAdapter.verify(request, profile).await
+    }
+}
+
 #[async_trait]
 impl WebhookAdapter for SyntheticAdapter {
     fn implemented_capabilities(&self) -> Vec<WebhookCapability> {
@@ -295,6 +378,9 @@ impl WebhookAdapter for SyntheticAdapter {
                 capabilities: vec![WebhookCapability::InboundEvent],
             },
             body: SecretBytes::new(request.body.as_bytes().to_vec()),
+            kind: MessageKind::Text,
+            reply_to: None,
+            attachments: Vec::new(),
         };
         Ok(VerifiedRequest::Event {
             event: Box::new(event),
@@ -329,6 +415,199 @@ impl WebhookAdapter for HungAdapter {
         }
         SyntheticAdapter.verify(request, profile).await
     }
+}
+
+#[tokio::test]
+async fn adapter_body_limit_and_global_limit_are_enforced_before_body_read() {
+    for (adapter_limit, global_limit, body_limit) in [
+        (Some(32), 64 * 1024, 32),
+        (None, 32, 32),
+        (Some(64), 32, 32),
+    ] {
+        let mut registry = WebhookRegistry::from_profiles(vec![ready_profile()]).unwrap();
+        registry
+            .register_adapter(
+                "conn-1",
+                Arc::new(LimitedAdapter {
+                    body_limit: adapter_limit,
+                    dedup: None,
+                }),
+            )
+            .unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("webhook.sock");
+        let mut config = listener_config(4);
+        config.max_body_bytes = global_limit;
+        let mut server = WebhookServer::start(config, registry, &path).await.unwrap();
+        let oversized = format!(
+            "{{\"event_id\":\"limit\",\"sender\":\"s\",\"conversation\":\"c\",\"message\":\"{}\"}}",
+            "x".repeat(body_limit)
+        );
+        let (status, _, _) = send_request(
+            &path,
+            TARGET,
+            Some(GATEWAY_TOKEN),
+            &oversized,
+            Some(&signature(TARGET, &oversized)),
+            &[],
+        )
+        .await;
+        assert_eq!(status, 400);
+        assert!(server.inbound.try_recv().is_err());
+        server.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn invalid_adapter_limits_do_not_replace_an_existing_socket() {
+    for (body_limit, dedup) in [
+        (Some(0), None),
+        (Some(16 * 1024 * 1024 + 1), None),
+        (
+            None,
+            Some(emo_webhook::DedupConfig {
+                capacity: 0,
+                ttl: Duration::from_secs(60),
+            }),
+        ),
+        (
+            None,
+            Some(emo_webhook::DedupConfig {
+                capacity: 128,
+                ttl: Duration::ZERO,
+            }),
+        ),
+    ] {
+        let mut registry = WebhookRegistry::from_profiles(vec![ready_profile()]).unwrap();
+        registry
+            .register_adapter("conn-1", Arc::new(LimitedAdapter { body_limit, dedup }))
+            .unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("webhook.sock");
+        std::os::unix::fs::symlink(temp.path(), &path).unwrap();
+        assert!(
+            WebhookServer::start(listener_config(4), registry, &path)
+                .await
+                .is_err()
+        );
+        assert!(
+            std::fs::symlink_metadata(&path)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(std::fs::read_link(&path).unwrap(), temp.path());
+    }
+}
+
+#[tokio::test]
+async fn ignored_events_require_effective_inbound_capability() {
+    let mut registry = WebhookRegistry::from_profiles(vec![ready_profile()]).unwrap();
+    registry
+        .register_adapter("conn-1", Arc::new(IgnoredEventAdapter))
+        .unwrap();
+    let started = start_server(registry, 4).await;
+    let (status, _, _) =
+        send_request(&started.path, TARGET, Some(GATEWAY_TOKEN), "{}", None, &[]).await;
+    assert_eq!(status, 403);
+    started.server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn per_connection_dedup_config_is_used_instead_of_listener_defaults() {
+    let dedup = emo_webhook::DedupConfig {
+        capacity: 1,
+        ttl: Duration::from_secs(60),
+    };
+    let mut started = start_with_limited_adapter(4, None, Some(dedup)).await;
+    for event_id in ["event-dedup-1", "event-dedup-2"] {
+        assert_eq!(
+            accepted_request(&mut started.server, &started.path, event_id)
+                .await
+                .0,
+            200
+        );
+    }
+    assert_eq!(
+        accepted_request(&mut started.server, &started.path, "event-dedup-3")
+            .await
+            .0,
+        429
+    );
+    started.server.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn accepted_completion_ready_after_deadline_is_acked_and_deduplicated() {
+    let mut registry = WebhookRegistry::from_profiles(vec![ready_profile()]).unwrap();
+    registry
+        .register_adapter("conn-1", Arc::new(SyntheticAdapter))
+        .unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("webhook.sock");
+    let mut config = listener_config(4);
+    config.accept_timeout = Duration::from_millis(50);
+    let mut server = WebhookServer::start(config, registry, &path).await.unwrap();
+
+    let request = tokio::spawn({
+        let path = path.clone();
+        async move { signed_request(&path, "event-late-accept").await }
+    });
+    let pending = server.inbound.recv().await.unwrap();
+    assert!(pending.acceptance().try_start());
+    // Deliberately hold the current-thread executor so the completion is ready
+    // after the deadline but before the timeout branch can poll its receiver.
+    std::thread::sleep(Duration::from_millis(60));
+    pending.acceptance().finish(EventAcceptance::Accepted);
+    assert_eq!(request.await.unwrap().0, 200);
+    let duplicate = tokio::spawn({
+        let path = path.clone();
+        async move { signed_request(&path, "event-late-accept").await }
+    });
+    assert_eq!(duplicate.await.unwrap().0, 200);
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn inflight_duplicate_completion_ready_after_deadline_is_acked() {
+    let mut registry = WebhookRegistry::from_profiles(vec![ready_profile()]).unwrap();
+    let verifications = Arc::new(AtomicUsize::new(0));
+    let second_verified = Arc::new(Notify::new());
+    registry
+        .register_adapter(
+            "conn-1",
+            Arc::new(SecondVerificationAdapter {
+                verifications: Arc::clone(&verifications),
+                second_verified: Arc::clone(&second_verified),
+            }),
+        )
+        .unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("webhook.sock");
+    let mut config = listener_config(4);
+    config.accept_timeout = Duration::from_millis(200);
+    let mut server = WebhookServer::start(config, registry, &path).await.unwrap();
+
+    let original = tokio::spawn({
+        let path = path.clone();
+        async move { signed_request(&path, "event-late-duplicate").await }
+    });
+    let pending = server.inbound.recv().await.unwrap();
+    assert!(pending.acceptance().try_start());
+    let duplicate = tokio::spawn({
+        let path = path.clone();
+        async move { signed_request(&path, "event-late-duplicate").await }
+    });
+    // The adapter notifies from inside the duplicate's verification task. On
+    // this current-thread runtime that task then reserves its in-flight waiter
+    // and yields before this test resumes.
+    second_verified.notified().await;
+    tokio::task::yield_now().await;
+    std::thread::sleep(Duration::from_millis(210));
+    pending.acceptance().finish(EventAcceptance::Accepted);
+    assert_eq!(original.await.unwrap().0, 200);
+    assert_eq!(duplicate.await.unwrap().0, 200);
+    server.shutdown().await.unwrap();
 }
 
 #[tokio::test]

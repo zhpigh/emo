@@ -156,15 +156,15 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "send_message",
-            "description": "Send a text message or a local file through a connected channel. Google Chat, Matrix, Mastodon, Viber, Messenger, and Instagram are text-only; file_path is unsupported for googlechat, matrix, mastodon, viber, messenger, and instagram. Mastodon sends are replies only and require reply_to. Instagram supports only an allowlisted IGSID destination (igsid:<id>) and outbound text when the daemon has explicit owner send authorization enabled. Viber receive is blocked pending owner-approved public webhook ingress; Messenger receive is not implemented; Instagram receive is blocked until an owner-approved inbound path exists. Use wechat for WeChat, wecom for Enterprise WeChat, slack for Slack, googlechat for Google Chat, matrix for Matrix, mastodon for Mastodon, messenger for Messenger, viber for Viber, and instagram for Instagram; these are separate channels.",
+            "description": "Send a text message or a local file through a connected channel. Google Chat, Matrix, Mastodon, Viber, and Messenger are text-only; file_path is unsupported for googlechat, matrix, mastodon, viber, and messenger. Mastodon sends are replies only and require reply_to. Instagram supports text, validated reply-to, and explicitly authorized attachment sends to an allowlisted IGSID destination (igsid:<id>) when the daemon has explicit owner send authorization enabled; attachment sends also require separate owner authorization and EMO_SEND_ROOT. Instagram inbound is default-off and uses verified Meta webhooks delivered through an owner-controlled gateway to emo's private Unix socket; attachment download remains unsupported. Viber receive is blocked pending owner-approved public webhook ingress; Messenger receive is not implemented. Use wechat for WeChat, wecom for Enterprise WeChat, slack for Slack, googlechat for Google Chat, matrix for Matrix, mastodon for Mastodon, messenger for Messenger, viber for Viber, and instagram for Instagram; these are separate channels.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "channel": { "type": "string", "description": "Channel id, for example feishu, dingtalk, qq, discord, slack, telegram, googlechat (official Google Chat API), matrix (official Matrix Client-Server API), mastodon (official Mastodon API), messenger (official outbound Messenger Send API), viber (official Viber Bot API, outbound-only), instagram (official outbound Instagram Messaging API), wechat (WeChat), or wecom (Enterprise WeChat)." },
+                    "channel": { "type": "string", "description": "Channel id, for example feishu, dingtalk, qq, discord, slack, telegram, googlechat (official Google Chat API), matrix (official Matrix Client-Server API), mastodon (official Mastodon API), messenger (official outbound Messenger Send API), viber (official Viber Bot API, outbound-only), instagram (official Instagram Messaging API with default-off inbound), wechat (WeChat), or wecom (Enterprise WeChat)." },
                     "conversation_id": { "type": "string", "description": "Feishu chat id; DingTalk, QQ, or WeCom user:<id> / group:<id>; Discord channel:<channel_id>; Slack channel:<channel_id> / dm:<app_dm_id>; Telegram chat:<numeric_chat_id> or chat:<numeric_chat_id>:topic:<topic_id>; Google Chat spaces/{space_id}; Matrix raw room id such as !room:example.org; Mastodon mention:<account_id>; Messenger psid:<PSID>; Viber user:<viber_user_id>; Instagram igsid:<IGSID> (must be explicitly allowlisted)" },
                     "text": { "type": "string" },
-                    "file_path": { "type": "string", "description": "Path inside EMO_SEND_ROOT for channels that support file sends; arbitrary local paths are rejected. Google Chat (googlechat), Matrix (matrix), Mastodon (mastodon), Viber (viber), Messenger (messenger), and Instagram (instagram) are text-only and reject file_path." },
-                    "reply_to": { "type": "string", "description": "Mastodon requires the inbound envelope message_id as reply_to: mention:<account_id>:<status_id> for a status observed in an authenticated mention notification. Messenger requires an explicit reply message id. Matrix and Instagram replies are unsupported." }
+                    "file_path": { "type": "string", "description": "Path inside EMO_SEND_ROOT for channels that support file sends; arbitrary local paths are rejected. Google Chat (googlechat), Matrix (matrix), Mastodon (mastodon), Viber (viber), and Messenger (messenger) are text-only and reject file_path. Instagram attachment sends require EMO_INSTAGRAM_ATTACHMENT_SEND_AUTHORIZED=true; attachment download remains unsupported." },
+                    "reply_to": { "type": "string", "description": "Mastodon requires the inbound envelope message_id as reply_to: mention:<account_id>:<status_id> for a status observed in an authenticated mention notification. Messenger requires an explicit reply message id. Matrix replies are unsupported. Instagram reply-to requires the message_id from an accepted inbound envelope for the same allowlisted recipient; arbitrary provider message ids are rejected." }
                 },
                 "required": ["channel", "conversation_id"],
                 "additionalProperties": false
@@ -273,7 +273,6 @@ async fn call_tool(client: &IpcClient, params: &Value) -> Result<String, String>
                         "mastodon" => Some("Mastodon"),
                         "messenger" => Some("Messenger"),
                         "viber" => Some("Viber"),
-                        "instagram" => Some("Instagram"),
                         _ => None,
                     };
                     if let Some(display_name) = text_only_channel {
@@ -468,13 +467,16 @@ mod tests {
     }
 
     #[test]
-    fn instagram_is_advertised_as_outbound_text_only_with_igsid_targets() {
+    fn instagram_is_advertised_with_igsid_targets_and_explicit_feature_gates() {
         let send = tool_definitions()
             .into_iter()
             .find(|tool| tool["name"] == "send_message")
             .unwrap();
         let description = send["description"].as_str().unwrap();
-        assert!(description.contains("Instagram receive is blocked"));
+        assert!(description.contains("validated reply-to"));
+        assert!(description.contains("explicitly authorized attachment sends"));
+        assert!(description.contains("Instagram inbound is default-off"));
+        assert!(description.contains("attachment download remains unsupported"));
         assert!(description.contains("explicit owner send authorization"));
         assert!(
             send["inputSchema"]["properties"]["conversation_id"]["description"]
@@ -486,7 +488,13 @@ mod tests {
             send["inputSchema"]["properties"]["file_path"]["description"]
                 .as_str()
                 .unwrap()
-                .contains("Instagram (instagram)")
+                .contains("EMO_INSTAGRAM_ATTACHMENT_SEND_AUTHORIZED=true")
+        );
+        assert!(
+            send["inputSchema"]["properties"]["reply_to"]["description"]
+                .as_str()
+                .unwrap()
+                .contains("accepted inbound envelope")
         );
     }
 

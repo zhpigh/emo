@@ -134,6 +134,10 @@ pub struct Envelope {
     pub size: usize,
     pub reply_to: Option<String>,
     pub mentions: Vec<String>,
+    /// Stable adapter event category, such as `message.text` or `message.read`.
+    /// This is metadata only and never contains a provider payload.
+    #[serde(default)]
+    pub event_type: Option<String>,
 }
 
 impl Envelope {
@@ -158,6 +162,7 @@ impl Envelope {
             size,
             reply_to,
             mentions,
+            event_type: None,
         }
     }
 
@@ -177,16 +182,100 @@ impl Envelope {
                 limit: DEFAULT_MAX_MESSAGE_BYTES,
             });
         }
+        if let Some(event_type) = &self.event_type {
+            if event_type.is_empty()
+                || event_type.len() > 64
+                || !event_type
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
+            {
+                return Err(EmoError::InvalidInput(
+                    "envelope event type must be a bounded stable identifier".into(),
+                ));
+            }
+        }
         Ok(())
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+pub const MAX_INBOUND_ATTACHMENTS: usize = 64;
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AttachmentRef {
     pub file_key: String,
     pub file_name: Option<String>,
     pub message_id: String,
     pub file_type: Option<String>,
+}
+
+impl AttachmentRef {
+    /// Validate provider-neutral metadata without assuming an opaque-reference
+    /// format. Existing channels use ids, download codes, and signed URLs as
+    /// file keys; this boundary only requires bounded, control-free values.
+    pub fn validate(&self) -> EmoResult<()> {
+        validate_attachment_field("attachment file key", &self.file_key, 8_192, false)?;
+        validate_attachment_field("attachment message id", &self.message_id, 1_024, false)?;
+        if let Some(file_name) = &self.file_name {
+            validate_attachment_field("attachment file name", file_name, 255, true)?;
+        }
+        if let Some(file_type) = &self.file_type {
+            validate_attachment_field("attachment file type", file_type, 64, true)?;
+        }
+        Ok(())
+    }
+}
+
+fn validate_attachment_field(
+    label: &str,
+    value: &str,
+    max_bytes: usize,
+    allow_empty: bool,
+) -> EmoResult<()> {
+    if (!allow_empty && value.is_empty())
+        || value.len() > max_bytes
+        || value.chars().any(char::is_control)
+    {
+        return Err(EmoError::InvalidInput(format!(
+            "{label} must be bounded and control-free"
+        )));
+    }
+    Ok(())
+}
+
+impl fmt::Debug for AttachmentRef {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AttachmentRef")
+            .field("file_key", &"<redacted>")
+            .field("file_name", &"<redacted>")
+            .field("message_id", &self.message_id)
+            .field("file_type", &self.file_type)
+            .finish()
+    }
+}
+
+/// Final result of the daemon acceptance path for an event handed off through
+/// a channel-owned queue. Rejections are permanent policy failures; failures
+/// are retryable and must not advance webhook deduplication state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InboundAcceptance {
+    Accepted,
+    Rejected,
+    Failed,
+}
+
+/// Result of offering a verified webhook event to a channel before the shared
+/// daemon acceptance path runs. `Queued` resolves only after the channel's own
+/// pump reports the actual daemon acceptance result.
+#[derive(Debug)]
+pub enum InboundOffer {
+    /// The channel does not intercept webhook handoff; use direct acceptance.
+    Direct,
+    /// The channel accepted the event into its bounded in-memory queue.
+    Queued(futures_channel::oneshot::Receiver<InboundAcceptance>),
+    /// The channel intentionally rejected the event under its own policy.
+    Rejected,
+    /// The channel cannot accept more work right now; the caller should retry.
+    Unavailable,
 }
 
 /// Plaintext exists only for the lifetime of this value.
@@ -212,6 +301,14 @@ impl InboundMessage {
             return Err(EmoError::InvalidInput(
                 "envelope size does not match plaintext length".into(),
             ));
+        }
+        if self.attachments.len() > MAX_INBOUND_ATTACHMENTS {
+            return Err(EmoError::InvalidInput(
+                "inbound message attachment count exceeds the limit".into(),
+            ));
+        }
+        for attachment in &self.attachments {
+            attachment.validate()?;
         }
         Ok(())
     }
@@ -311,6 +408,23 @@ pub trait EventSource: Send + Sync {
     fn id(&self) -> &str;
     async fn next_event(&self) -> Option<InboundMessage>;
     async fn shutdown(&self) {}
+
+    /// Optionally intercept a verified ingress event before direct daemon
+    /// acceptance. Channels with their own bounded receive queue return
+    /// [`InboundOffer::Queued`] and later report the actual acceptance result.
+    async fn offer_inbound(&self, _message: InboundMessage) -> InboundOffer {
+        InboundOffer::Direct
+    }
+
+    /// Called only after the daemon accepted an event yielded by `next_event`.
+    async fn event_accepted(&self, _message: &InboundMessage) {}
+
+    /// Called when policy permanently rejected an event yielded by `next_event`.
+    async fn event_rejected(&self, _message: &InboundMessage) {}
+
+    /// Called when daemon acceptance failed transiently for an event yielded by
+    /// `next_event`. The caller may retry; deduplication must not be committed.
+    async fn event_failed(&self, _message: &InboundMessage) {}
 }
 
 /// Send/download side of a channel.
@@ -638,6 +752,7 @@ pub struct ConversationInfo {
 pub struct MessageView {
     pub envelope: Envelope,
     pub text: Option<String>,
+    pub attachments: Vec<AttachmentRef>,
 }
 
 impl fmt::Debug for MessageView {
@@ -651,6 +766,7 @@ impl fmt::Debug for MessageView {
                     .as_ref()
                     .map(|text| RedactedText { len: text.len() }),
             )
+            .field("attachment_count", &self.attachments.len())
             .finish()
     }
 }
@@ -685,6 +801,7 @@ impl From<InboundMessage> for MessageView {
         Self {
             envelope: message.envelope,
             text,
+            attachments: message.attachments,
         }
     }
 }
@@ -816,6 +933,7 @@ mod tests {
         let view = MessageView {
             envelope: envelope(7),
             text: Some("body-that-must-not-appear".into()),
+            attachments: Vec::new(),
         };
         let debug = format!("{view:?}");
         assert!(!debug.contains("body-that-must-not-appear"));
@@ -826,6 +944,46 @@ mod tests {
     #[test]
     fn inbound_size_must_match_body() {
         let message = InboundMessage::new(envelope(4), SecretBytes::from_text("abc"));
+        assert!(message.validate().is_err());
+    }
+
+    #[test]
+    fn attachment_metadata_is_bounded_and_control_free() {
+        let valid = AttachmentRef {
+            file_key: "https://example.invalid/media?signature=fixture".into(),
+            file_name: Some("report.pdf".into()),
+            message_id: "provider-message-1".into(),
+            file_type: Some("application/pdf".into()),
+        };
+        assert!(valid.validate().is_ok());
+
+        for invalid in [
+            AttachmentRef {
+                file_key: String::new(),
+                ..valid.clone()
+            },
+            AttachmentRef {
+                file_key: "bad\nkey".into(),
+                ..valid.clone()
+            },
+            AttachmentRef {
+                message_id: "bad\tid".into(),
+                ..valid.clone()
+            },
+            AttachmentRef {
+                file_name: Some("bad\u{0000}name".into()),
+                ..valid.clone()
+            },
+            AttachmentRef {
+                file_type: Some("x".repeat(65)),
+                ..valid.clone()
+            },
+        ] {
+            assert!(invalid.validate().is_err());
+        }
+
+        let mut message = InboundMessage::new(envelope(0), SecretBytes::new(Vec::new()));
+        message.attachments = vec![valid; MAX_INBOUND_ATTACHMENTS + 1];
         assert!(message.validate().is_err());
     }
 

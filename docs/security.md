@@ -31,7 +31,8 @@ byte size, status, retention counts, error category.
 Forbidden in logs: message bodies, attachment bytes, app secrets, tenant access
 tokens, capability tokens, full platform event JSON, raw sender ids. Mastodon
 envelope references contain account ids, so the daemon redacts Mastodon message
-and conversation ids; Messenger conversation ids are also redacted.
+and conversation ids; Messenger conversation ids and Instagram message and
+conversation ids are also redacted.
 
 `SECRET` environment values are read only by the daemon process. Setup writes
 only environment-variable names/`EMO_HOME` into Harness configs, never secret
@@ -47,13 +48,17 @@ TCP host or port option, no `0.0.0.0` path, no public listener, no public relay,
 and no cloud relay. A user-owned gateway restricts the platform source, handles
 any public TLS itself, and injects `X-Emo-Gateway-Token` over the local hop. It
 must fail closed when the socket is absent or the connection is refused.
-Forwarding headers from a platform are never accepted as authentication.
+Forwarding headers from a platform are never accepted as authentication. Instagram
+uses this exception only when explicitly enabled and attested by the owner; emo
+does not provision the gateway or its public HTTPS endpoint.
 
 The gateway must preserve the original body, complete request target including
 its query, and signature headers, and must not log bodies, tokens, cookies,
-signature secrets, or full query strings. It may return platform success only
-after emo verifies the request and the daemon accepts the event. Unknown
-connections and token/signature failures return `401`; malformed input returns
+signature secrets, or full query strings. It may return platform success after
+emo verifies the request and, for a delivered message event, the daemon accepts
+it. Verified challenges, echoes, and truthfully ignored/unsupported events may be
+acknowledged without creating a message. Unknown connections and token/signature
+failures return `401`; malformed input returns
 `400`; missing effective capabilities or daemon policy rejection return `403`;
 a full queue returns retryable `429`; and an unavailable daemon, listener,
 profile, adapter, verifier, or acceptance path returns retryable `503`. A
@@ -110,8 +115,11 @@ recompiling:
   listener. Instagram destinations must also appear in
   `EMO_INSTAGRAM_ALLOWED_RECIPIENTS`; sends additionally require
   `EMO_INSTAGRAM_SEND_AUTHORIZED=true`, and unset/false/malformed authorization
-  disables sending before network I/O. Instagram uses only the official
-  Page-linked Messaging API at fixed `graph.facebook.com`; its access-token and
+  disables sending before network I/O. Attachment sends require a second explicit
+  authorization, `EMO_SEND_ROOT`, memory-only bytes, and Meta's per-type size limit.
+  Replies are accepted only for a valid message id from an inbound event accepted
+  by the daemon for that same recipient. Instagram uses only the official
+  Page-linked Messaging API at fixed `graph.facebook.com`; its credentials and
   identifier values come from environment variables, redirects and
   environment/system proxies are disabled, response reads are bounded, and
   token-bearing URLs or provider response bodies are never logged. Runtime
@@ -121,6 +129,17 @@ recompiling:
   wiped on success and failure, and configuration-error paths zeroize the
   validated token. No personal-account history, public listener, tunnel, VPS
   proxy, or cloud relay is used.
+
+Instagram inbound is default-disabled. When explicitly configured, Meta requests
+reach only the owner-controlled gateway and then emo's private Unix socket. The
+adapter verifies the challenge and raw-body HMAC-SHA256 signature with a
+constant-time comparison, enforces content-type/body/account/timestamp bounds,
+and normalizes only documented events. Parsed JSON, raw ids, tokens, signatures,
+attachment bytes, signed URLs, and message text are not logged or persisted.
+Bounded dedupe state advances only for accepted events; rejected or undeliverable
+events do not consume replay state. Attachment receive exposes opaque metadata
+only under separate authorization. Owner ingress attestation is not a runtime
+probe, and local configuration is not proof of platform authorization.
 
 These are read by `emo-daemon run` at startup; empty global allowlists mean no
 restriction. Instagram additionally requires a non-empty adapter-level IGSID
@@ -158,15 +177,19 @@ is explicit opt-in.
   attachments are not implemented; POST fails closed without a false `success`.
   Production public ingress remains paused, and challenge success is not evidence
   of production messaging connectivity.
-- Instagram supports only official outbound text for a professional account
-  linked to a Facebook Page. `EventSource::next_event` remains pending and the
-  registry reports `receive: false`; full item completion remains blocked until
-  an owner-approved inbound path exists. Meta's app/webhook requirements are
-  documented for the owner, but emo does not implement or pretend receive.
-  Text is bounded to the currently documented 1,000 UTF-8 bytes, attachments and
-  replies are unsupported, sends are never automatically retried, and message
-  bodies remain memory-only. `EMO_INSTAGRAM_SEND_AUTHORIZED` must explicitly be
-  true; missing, false, or malformed values leave the connector unable to send.
+- Instagram supports the official professional-account Messaging API with
+  explicitly authorized text/attachment sends, validated replies, and default-off
+  private-ingress webhook receive. The owner must supply a separate public
+  gateway and attest its configuration; emo provides no public listener or relay.
+  Attachment receive is opaque metadata only under separate authorization, and
+  attachment downloads and delivery receipts remain unsupported. Text is bounded
+  to the documented 1,000 characters and a 1,000-byte send ceiling; sends and
+  uploads are never automatically retried. Message bodies, parsed webhook JSON,
+  secrets, raw ids, and signatures remain memory-only and are not logged.
+  `EMO_INSTAGRAM_SEND_AUTHORIZED` must explicitly be true for sends; missing,
+  false, or malformed values leave the connector unable to send. Inbound also
+  fails closed without explicit enablement, exact account ids, and owner ingress
+  attestation.
 - Google Chat uses only the official Google Chat REST API and Google OAuth
   service-account JWT flow. Requests are outbound HTTPS, redirects are disabled,
   and the token endpoint and Chat API host are not configurable. Access tokens,

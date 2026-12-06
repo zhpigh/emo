@@ -242,9 +242,10 @@ The server speaks newline-delimited JSON-RPC 2.0 on stdio and exposes
 The desktop tools require the opt-in WeChat desktop connector (`wechat`):
 `EMO_WECHAT_DESKTOP=1`, an unlocked isolated macOS session, daemon Accessibility
 permission, and an explicit target allowlist for sends. `wecom` is a separate
-Enterprise WeChat channel. Instagram supports outbound text only to explicitly
-allowlisted `igsid:<IGSID>` recipients and rejects `file_path`; receive remains
-blocked. Only the daemon owns channel connections; see
+Enterprise WeChat channel. Instagram supports authorized text/attachment sends to
+explicitly allowlisted `igsid:<IGSID>` recipients and optional private-ingress
+webhook receive when configured by the owner; attachment downloads are
+unsupported. Only the daemon owns channel connections; see
 [emo-mcp](subsystems/emo-mcp.md).
 
 ### CLI-only Harness
@@ -260,8 +261,9 @@ emo desktop-conversation --target <desktop-target-id>
 ```
 
 Set `EMO_SEND_ROOT` to enable file sends on supporting channels; arbitrary local
-paths are rejected. Instagram is text-only and rejects `--file` before daemon
-startup or file access.
+paths are rejected. Instagram `--file` additionally requires
+`EMO_INSTAGRAM_ATTACHMENT_SEND_AUTHORIZED=true`, send authorization, and an
+allowlisted recipient. The daemon enforces the policy before channel I/O.
 
 ## Channel credentials
 
@@ -334,19 +336,23 @@ Set these in the environment that starts `emo-daemon`, never in the repository:
   surface-specific permissions, contracts, and owner approval; non-message public
   callbacks remain blocked by paused ingress, and separate Live Open Platform WSS
   receive is not enabled. See [Bilibili capability review](channels/bilibili.md).
-- Instagram (`instagram`): `EMO_INSTAGRAM_PAGE_ID`, `EMO_INSTAGRAM_ACCESS_TOKEN`,
-  a non-empty comma-separated `EMO_INSTAGRAM_ALLOWED_RECIPIENTS` list of bare
-  IGSIDs, and `EMO_INSTAGRAM_SEND_AUTHORIZED` are all required. The adapter
-  supports only official outbound text to
-  `igsid:<id>` for a professional account linked to a Facebook Page through
-  Facebook Login for Business. Receive, attachments, and the separate Instagram
-  Login flow are unsupported; no public listener, tunnel, VPS proxy, or cloud
-  relay is provided. Live authorization remains unverified; the current official
-  send documentation bounds text to 1,000 UTF-8 bytes. Sending requires explicit
-  operator authorization via `EMO_INSTAGRAM_SEND_AUTHORIZED=true`; unset, false,
-  or malformed values disable sending before network I/O. No auto-reply or
-  forwarding is provided.
-  See the [Instagram owner checklist](subsystems/emo-channel-instagram.md#owner-supplied-requirements).
+- Instagram (`instagram`): outbound configuration uses `EMO_INSTAGRAM_PAGE_ID`,
+  `EMO_INSTAGRAM_ACCESS_TOKEN`, a non-empty comma-separated
+  `EMO_INSTAGRAM_ALLOWED_RECIPIENTS` list of bare IGSIDs, and
+  `EMO_INSTAGRAM_SEND_AUTHORIZED`; partial outbound configuration is rejected.
+  Text and validated inbound-message replies go only to `igsid:<id>`.
+  Attachment sends additionally require `EMO_INSTAGRAM_ATTACHMENT_SEND_AUTHORIZED=true`
+  and obey configured and Meta per-type size limits; downloads are unsupported.
+  Optional receive requires `EMO_INSTAGRAM_INBOUND_ENABLED=true`,
+  `EMO_INSTAGRAM_APP_SECRET`, `EMO_INSTAGRAM_VERIFY_TOKEN`, exact
+  `EMO_INSTAGRAM_INBOUND_ACCOUNT_IDS`, and
+  `EMO_INSTAGRAM_INGRESS_CONFIGURED=true` after the owner has configured a gateway
+  that forwards original signed requests to emo's private Unix socket. Inbound
+  attachment metadata requires separate authorization; attachment-only events
+  are otherwise suppressed. Emo provides no public listener, tunnel, VPS proxy,
+  cloud relay, or poller. Live authorization and gateway reachability remain
+  unverified. No auto-reply or forwarding is provided. See the
+  [Instagram owner checklist and event matrix](subsystems/emo-channel-instagram.md).
 
 Platform-side app creation, event subscription, permissions, and bot
 invitations are manual administrator work and cannot be automated by emo:

@@ -61,6 +61,17 @@ impl WebhookRegistry {
         }
     }
 
+    pub fn register_profile(&mut self, profile: ConnectionProfile) -> EmoResult<()> {
+        profile.validate()?;
+        if self.profiles.contains_key(&profile.connection_id) {
+            return Err(EmoError::InvalidInput(
+                "duplicate webhook connection_id".into(),
+            ));
+        }
+        self.profiles.insert(profile.connection_id.clone(), profile);
+        Ok(())
+    }
+
     pub fn register_adapter(
         &mut self,
         connection_id: &str,
@@ -79,6 +90,10 @@ impl WebhookRegistry {
 
     pub fn adapter(&self, connection_id: &str) -> Option<Arc<dyn WebhookAdapter>> {
         self.adapters.get(connection_id).cloned()
+    }
+
+    pub(crate) fn adapters(&self) -> impl Iterator<Item = (&String, &Arc<dyn WebhookAdapter>)> {
+        self.adapters.iter()
     }
 
     pub fn is_empty(&self) -> bool {

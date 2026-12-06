@@ -4,15 +4,21 @@ use std::fmt;
 use async_trait::async_trait;
 use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
+use zeroize::Zeroizing;
 
-use emo_core::{EmoError, EmoResult, InboundMessage, SecretBytes};
+use emo_core::{
+    AttachmentRef, EmoError, EmoResult, InboundMessage, MAX_INBOUND_ATTACHMENTS, MessageKind,
+    SecretBytes,
+};
+
+use crate::queue::DedupConfig;
 
 type HmacSha256 = Hmac<sha2::Sha256>;
 
 /// Product channel ids are stable. Subject type, application type, scopes, and
 /// ingress are connection details and never become additional channel ids.
 pub fn is_known_product_channel(channel: &str) -> bool {
-    matches!(channel, "douyin" | "kuaishou" | "xiaohongshu")
+    matches!(channel, "douyin" | "kuaishou" | "xiaohongshu" | "instagram")
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -430,6 +436,9 @@ fn validate_opaque_ref(field: &str, value: &str) -> EmoResult<()> {
 pub struct WebhookEvent {
     pub envelope: WebhookEnvelope,
     pub body: SecretBytes,
+    pub kind: MessageKind,
+    pub reply_to: Option<String>,
+    pub attachments: Vec<AttachmentRef>,
 }
 
 impl fmt::Debug for WebhookEvent {
@@ -443,8 +452,37 @@ impl fmt::Debug for WebhookEvent {
 }
 
 impl WebhookEvent {
+    pub fn new(envelope: WebhookEnvelope, body: SecretBytes) -> Self {
+        Self {
+            envelope,
+            body,
+            kind: MessageKind::Text,
+            reply_to: None,
+            attachments: Vec::new(),
+        }
+    }
+
     pub fn validate(&self) -> EmoResult<()> {
-        self.envelope.validate()
+        self.envelope.validate()?;
+        if let Some(reply_to) = &self.reply_to {
+            validate_opaque_ref("reply_to", reply_to)?;
+        }
+        if self.attachments.len() > MAX_INBOUND_ATTACHMENTS {
+            return Err(EmoError::InvalidInput(
+                "webhook event attachment count exceeds the limit".into(),
+            ));
+        }
+        for attachment in &self.attachments {
+            attachment.validate()?;
+            validate_opaque_ref("attachment.file_key", &attachment.file_key)?;
+            validate_opaque_ref("attachment.message_id", &attachment.message_id)?;
+            if attachment.file_type.as_deref() == Some("") {
+                return Err(EmoError::InvalidInput(
+                    "attachment file type must be bounded".into(),
+                ));
+            }
+        }
+        Ok(())
     }
 
     pub fn into_inbound(self) -> InboundMessage {
@@ -461,20 +499,22 @@ impl WebhookEvent {
             .sender_ref
             .clone()
             .unwrap_or_else(|| "opaque_absent".to_owned());
-        InboundMessage::new(
-            emo_core::Envelope {
+        InboundMessage {
+            envelope: emo_core::Envelope {
                 source: envelope.channel.clone(),
                 conversation_id,
                 message_id,
                 timestamp: envelope.occurred_at,
                 sender_hash,
-                kind: emo_core::MessageKind::Text,
+                kind: self.kind,
                 size: self.body.len(),
-                reply_to: None,
+                reply_to: self.reply_to,
                 mentions: Vec::new(),
+                event_type: Some(envelope.event_type.clone()),
             },
-            self.body,
-        )
+            body: self.body,
+            attachments: self.attachments,
+        }
     }
 }
 
@@ -482,7 +522,7 @@ impl WebhookEvent {
 /// not derived because headers may contain tokens, cookies, or signatures.
 pub struct RawWebhookRequest {
     pub method: String,
-    pub target: String,
+    pub target: Zeroizing<String>,
     pub headers: HashMap<String, SecretBytes>,
     pub body: SecretBytes,
 }
@@ -557,6 +597,17 @@ pub enum VerifiedRequest {
         event: Box<WebhookEvent>,
         ack: AckResponse,
     },
+    /// A provider batch. The server validates the complete batch before any
+    /// queue or dedupe side effect, then accepts each event independently.
+    Events {
+        events: Vec<WebhookEvent>,
+        ack: AckResponse,
+    },
+    /// A well-formed event that the adapter intentionally suppresses (for
+    /// example an echo). No dedupe entry is created or advanced.
+    Ignored {
+        ack: AckResponse,
+    },
 }
 
 /// Platform adapters verify the untouched body and original signature headers,
@@ -566,6 +617,19 @@ pub trait WebhookAdapter: Send + Sync {
     /// Operations this adapter actually implements. Verification-only adapters
     /// must not advertise sending, attachments, recall, or notifications as effective.
     fn implemented_capabilities(&self) -> Vec<WebhookCapability>;
+
+    /// Optional adapter-specific request-body ceiling. The listener always
+    /// applies the tighter of this value and its own global ceiling before
+    /// reading the body into memory.
+    fn request_body_limit(&self) -> Option<usize> {
+        None
+    }
+
+    /// Optional per-connection replay/dedupe bounds. When absent, the listener
+    /// defaults apply. Raw provider event ids are never retained.
+    fn dedup_config(&self) -> Option<DedupConfig> {
+        None
+    }
 
     async fn verify(
         &self,
@@ -856,6 +920,9 @@ mod tests {
                 capabilities: vec![WebhookCapability::InboundEvent],
             },
             body: SecretBytes::from_text("body-canary"),
+            kind: MessageKind::Text,
+            reply_to: None,
+            attachments: Vec::new(),
         };
         assert!(!format!("{event:?}").contains("body-canary"));
         assert_eq!(event.into_inbound().body.as_bytes(), b"body-canary");

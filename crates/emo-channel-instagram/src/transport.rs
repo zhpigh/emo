@@ -11,6 +11,9 @@ pub const API_VERSION: &str = "v27.0";
 pub const MAX_RESPONSE_BYTES: usize = 64 * 1024;
 /// Current Instagram Messaging send documentation limits text to 1,000 bytes.
 pub const MAX_TEXT_BYTES: usize = 1_000;
+/// Meta documents a smaller 8 MB limit for image uploads than the 25 MB limit
+/// used by audio, video, and file attachments.
+pub const MAX_IMAGE_ATTACHMENT_BYTES: usize = 8 * 1024 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -65,6 +68,19 @@ pub trait InstagramTransport: Send + Sync {
         page_id: &str,
         recipient_id: &str,
         text: &str,
+        reply_to: Option<&str>,
+    ) -> Result<String, TransportError>;
+
+    /// Upload and send one attachment directly from memory. Implementations
+    /// must not create temporary files or retry an ambiguous send.
+    async fn send_attachment(
+        &self,
+        page_id: &str,
+        recipient_id: &str,
+        file_name: &str,
+        bytes: &[u8],
+        attachment_type: &str,
+        reply_to: Option<&str>,
     ) -> Result<String, TransportError>;
 }
 
@@ -149,6 +165,7 @@ impl InstagramTransport for HttpTransport {
         page_id: &str,
         recipient_id: &str,
         text: &str,
+        reply_to: Option<&str>,
     ) -> Result<String, TransportError> {
         if !self.config.send_authorized() {
             return Err(TransportError::Permission);
@@ -165,6 +182,9 @@ impl InstagramTransport for HttpTransport {
         if !self.config.allows_recipient(&recipient_id) {
             return Err(TransportError::Permission);
         }
+        if let Some(reply_to) = reply_to {
+            validate_message_id(reply_to)?;
+        }
         let mut url = reqwest::Url::parse(&format!(
             "{}/{API_VERSION}/{page_id}/messages",
             self.api_base
@@ -172,10 +192,14 @@ impl InstagramTransport for HttpTransport {
         .map_err(|_| TransportError::Malformed)?;
         url.query_pairs_mut()
             .append_pair("access_token", self.config.access_token());
+        let mut message = json!({ "text": text });
+        if let Some(reply_to) = reply_to {
+            message["reply_to"] = json!({ "mid": reply_to });
+        }
         let body = ZeroizingJson(json!({
             "recipient": { "id": recipient_id.as_str() },
             "messaging_type": "RESPONSE",
-            "message": { "text": text }
+            "message": message
         }));
         let bytes =
             Zeroizing::new(serde_json::to_vec(&*body).map_err(|_| TransportError::Malformed)?);
@@ -213,6 +237,233 @@ impl InstagramTransport for HttpTransport {
         }
         parse_send_response(&bytes, &recipient_id)
     }
+
+    async fn send_attachment(
+        &self,
+        page_id: &str,
+        recipient_id: &str,
+        file_name: &str,
+        bytes: &[u8],
+        attachment_type: &str,
+        reply_to: Option<&str>,
+    ) -> Result<String, TransportError> {
+        if !self.config.send_authorized() || !self.config.attachment_send_authorized() {
+            return Err(TransportError::Permission);
+        }
+        normalize_page_id(page_id).map_err(|_| TransportError::Malformed)?;
+        if page_id != self.config.page_id() {
+            return Err(TransportError::Permission);
+        }
+        let recipient_id =
+            normalize_recipient_id(recipient_id).map_err(|_| TransportError::Malformed)?;
+        if !self.config.allows_recipient(&recipient_id) {
+            return Err(TransportError::Permission);
+        }
+        let (expected_type, mime) = attachment_metadata(file_name)?;
+        if attachment_type != expected_type {
+            return Err(TransportError::Malformed);
+        }
+        let provider_limit = if attachment_type == "image" {
+            MAX_IMAGE_ATTACHMENT_BYTES
+        } else {
+            crate::config::MAX_ATTACHMENT_BYTES
+        };
+        let max_bytes = self.config.max_attachment_bytes().min(provider_limit);
+        if bytes.is_empty() || bytes.len() > max_bytes {
+            return Err(TransportError::Malformed);
+        }
+        if let Some(reply_to) = reply_to {
+            validate_message_id(reply_to)?;
+        }
+
+        let mut upload_url = reqwest::Url::parse(&format!(
+            "{}/{API_VERSION}/{page_id}/message_attachments",
+            self.api_base
+        ))
+        .map_err(|_| TransportError::Malformed)?;
+        upload_url
+            .query_pairs_mut()
+            .append_pair("access_token", self.config.access_token());
+        let upload_message = ZeroizingJson(json!({
+            "attachment": {
+                "type": attachment_type,
+                "payload": { "is_reusable": false }
+            }
+        }));
+        let upload_message_bytes = Zeroizing::new(
+            serde_json::to_vec(&*upload_message).map_err(|_| TransportError::Malformed)?,
+        );
+        let owned_bytes = Zeroizing::new(bytes.to_vec());
+        let form = reqwest::multipart::Form::new()
+            .text("platform", "instagram")
+            .part(
+                "message",
+                reqwest::multipart::Part::bytes(bytes::Bytes::from_owner(ZeroizingBytes(
+                    upload_message_bytes,
+                )))
+                .mime_str("application/json")
+                .map_err(|_| TransportError::Malformed)?,
+            )
+            .part(
+                "filedata",
+                reqwest::multipart::Part::bytes(bytes::Bytes::from_owner(ZeroizingBytes(
+                    owned_bytes,
+                )))
+                .file_name(file_name.to_owned())
+                .mime_str(mime)
+                .map_err(|_| TransportError::Malformed)?,
+            );
+        let response = self
+            .client
+            .post(upload_url)
+            .multipart(form)
+            .send()
+            .await
+            .map_err(|_| TransportError::Network)?;
+        let status = response.status().as_u16();
+        let retry_after = response
+            .headers()
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.parse::<u64>().ok())
+            .map(Duration::from_secs);
+        let response_bytes = read_limited(response).await?;
+        ensure_success(status, retry_after, &response_bytes)?;
+        let attachment_id = parse_attachment_response(&response_bytes)?;
+
+        let mut url = reqwest::Url::parse(&format!(
+            "{}/{API_VERSION}/{page_id}/messages",
+            self.api_base
+        ))
+        .map_err(|_| TransportError::Malformed)?;
+        url.query_pairs_mut()
+            .append_pair("access_token", self.config.access_token());
+        let mut message = json!({
+            "attachment": {
+                "type": attachment_type,
+                "payload": { "attachment_id": attachment_id }
+            }
+        });
+        if let Some(reply_to) = reply_to {
+            message["reply_to"] = json!({ "mid": reply_to });
+        }
+        let body = ZeroizingJson(json!({
+            "recipient": { "id": recipient_id.as_str() },
+            "messaging_type": "RESPONSE",
+            "message": message
+        }));
+        let body_bytes =
+            Zeroizing::new(serde_json::to_vec(&*body).map_err(|_| TransportError::Malformed)?);
+        let response = self
+            .client
+            .post(url)
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body(reqwest::Body::from(bytes::Bytes::from_owner(
+                ZeroizingBytes(body_bytes),
+            )))
+            .send()
+            .await
+            .map_err(|_| TransportError::Network)?;
+        let status = response.status().as_u16();
+        let retry_after = response
+            .headers()
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.parse::<u64>().ok())
+            .map(Duration::from_secs);
+        let response_bytes = read_limited(response).await?;
+        ensure_success(status, retry_after, &response_bytes)?;
+        parse_send_response(&response_bytes, &recipient_id)
+    }
+}
+
+fn ensure_success(
+    status: u16,
+    retry_after: Option<Duration>,
+    bytes: &[u8],
+) -> Result<(), TransportError> {
+    if status == 429 || (status == 400 && is_graph_rate_limit_response(bytes)) {
+        return Err(TransportError::RateLimited {
+            retry_after: retry_after.unwrap_or(Duration::from_secs(1)),
+        });
+    }
+    if status == 401 || status == 403 {
+        return Err(TransportError::Permission);
+    }
+    if status == 404 {
+        return Err(TransportError::NotFound);
+    }
+    if !(200..300).contains(&status) {
+        return Err(TransportError::Http { status });
+    }
+    Ok(())
+}
+
+pub(crate) fn attachment_metadata(
+    file_name: &str,
+) -> Result<(&'static str, &'static str), TransportError> {
+    if file_name.is_empty()
+        || file_name.len() > 255
+        || !file_name.is_ascii()
+        || file_name
+            .bytes()
+            .any(|byte| byte.is_ascii_control() || byte.is_ascii_whitespace())
+        || file_name.contains('/')
+        || file_name.contains('\\')
+    {
+        return Err(TransportError::Malformed);
+    }
+    let extension = file_name
+        .rsplit_once('.')
+        .map(|(_, extension)| extension.to_ascii_lowercase());
+    match extension.as_deref() {
+        Some("aac") => Ok(("audio", "audio/aac")),
+        Some("m4a") => Ok(("audio", "audio/mp4")),
+        Some("wav") => Ok(("audio", "audio/wav")),
+        Some("png") => Ok(("image", "image/png")),
+        Some("jpg" | "jpeg") => Ok(("image", "image/jpeg")),
+        Some("gif") => Ok(("image", "image/gif")),
+        Some("mp4") => Ok(("video", "video/mp4")),
+        Some("ogg") => Ok(("video", "video/ogg")),
+        Some("avi") => Ok(("video", "video/x-msvideo")),
+        Some("mov") => Ok(("video", "video/quicktime")),
+        Some("webm") => Ok(("video", "video/webm")),
+        Some("pdf") => Ok(("file", "application/pdf")),
+        _ => Err(TransportError::Malformed),
+    }
+}
+
+fn validate_message_id(message_id: &str) -> Result<(), TransportError> {
+    if message_id.is_empty()
+        || message_id.len() > 512
+        || message_id
+            .bytes()
+            .any(|byte| byte.is_ascii_control() || byte.is_ascii_whitespace())
+    {
+        return Err(TransportError::Malformed);
+    }
+    Ok(())
+}
+
+fn parse_attachment_response(body: &[u8]) -> Result<String, TransportError> {
+    if body.len() > MAX_RESPONSE_BYTES {
+        return Err(TransportError::ResponseTooLarge);
+    }
+    let value = ZeroizingJson(
+        serde_json::from_slice::<Value>(body).map_err(|_| TransportError::Malformed)?,
+    );
+    let attachment_id = value
+        .get("attachment_id")
+        .and_then(Value::as_str)
+        .filter(|attachment_id| {
+            !attachment_id.is_empty()
+                && attachment_id.len() <= 512
+                && attachment_id
+                    .bytes()
+                    .all(|byte| !byte.is_ascii_control() && !byte.is_ascii_whitespace())
+        })
+        .ok_or(TransportError::Malformed)?;
+    Ok(attachment_id.to_owned())
 }
 
 async fn read_limited(response: reqwest::Response) -> Result<Zeroizing<Vec<u8>>, TransportError> {
@@ -357,6 +608,68 @@ mod tests {
     }
 
     #[test]
+    fn attachment_metadata_uses_documented_types_and_mime_labels() {
+        assert_eq!(
+            attachment_metadata("fixture.m4a"),
+            Ok(("audio", "audio/mp4"))
+        );
+        assert_eq!(
+            attachment_metadata("fixture.png"),
+            Ok(("image", "image/png"))
+        );
+        assert_eq!(
+            attachment_metadata("fixture.mp4"),
+            Ok(("video", "video/mp4"))
+        );
+        assert_eq!(
+            attachment_metadata("fixture.ogg"),
+            Ok(("video", "video/ogg"))
+        );
+        assert_eq!(
+            attachment_metadata("fixture.avi"),
+            Ok(("video", "video/x-msvideo"))
+        );
+        assert_eq!(
+            attachment_metadata("fixture.mov"),
+            Ok(("video", "video/quicktime"))
+        );
+        assert_eq!(
+            attachment_metadata("fixture.webm"),
+            Ok(("video", "video/webm"))
+        );
+        assert_eq!(
+            attachment_metadata("fixture.pdf"),
+            Ok(("file", "application/pdf"))
+        );
+        assert_eq!(
+            attachment_metadata("fixture.txt"),
+            Err(TransportError::Malformed)
+        );
+    }
+
+    #[tokio::test]
+    async fn transport_enforces_image_size_limit_before_network() {
+        let config = InstagramConfig::new("page-1", "fixture-token", vec!["igsid-1".into()], true)
+            .unwrap()
+            .with_attachment_send_authorized(true);
+        let transport = HttpTransport::with_base_for_tests(config, "http://127.0.0.1:9").unwrap();
+        let oversized = vec![0; MAX_IMAGE_ATTACHMENT_BYTES + 1];
+        assert_eq!(
+            transport
+                .send_attachment(
+                    "page-1",
+                    "igsid-1",
+                    "fixture.png",
+                    &oversized,
+                    "image",
+                    None,
+                )
+                .await,
+            Err(TransportError::Malformed)
+        );
+    }
+
+    #[test]
     fn production_transport_rejects_remote_test_origins() {
         let config =
             InstagramConfig::new("page-1", "fixture-token", vec!["igsid-1".into()], true).unwrap();
@@ -370,7 +683,7 @@ mod tests {
         let transport = HttpTransport::with_base_for_tests(config, "http://127.0.0.1:9").unwrap();
         assert_eq!(
             transport
-                .send_text("page-1", "igsid-1", "synthetic body")
+                .send_text("page-1", "igsid-1", "synthetic body", None)
                 .await,
             Err(TransportError::Permission)
         );
@@ -383,7 +696,7 @@ mod tests {
         let transport = HttpTransport::with_base_for_tests(config, "http://127.0.0.1:9").unwrap();
         assert_eq!(
             transport
-                .send_text("page-2", "igsid-1", "synthetic body")
+                .send_text("page-2", "igsid-1", "synthetic body", None)
                 .await,
             Err(TransportError::Permission)
         );
@@ -400,7 +713,9 @@ mod tests {
         .unwrap();
         let transport = HttpTransport::with_base_for_tests(config, "http://127.0.0.1:9").unwrap();
         assert_eq!(
-            transport.send_text("me", "igsid-1", "synthetic body").await,
+            transport
+                .send_text("me", "igsid-1", "synthetic body", None)
+                .await,
             Err(TransportError::Malformed)
         );
     }
@@ -412,24 +727,24 @@ mod tests {
         let transport = HttpTransport::with_base_for_tests(config, "http://127.0.0.1:9").unwrap();
         assert_eq!(
             transport
-                .send_text("../page", "igsid-1", "synthetic body")
+                .send_text("../page", "igsid-1", "synthetic body", None)
                 .await,
             Err(TransportError::Malformed)
         );
         assert_eq!(
             transport
-                .send_text("page-1", "../recipient", "synthetic body")
+                .send_text("page-1", "../recipient", "synthetic body", None)
                 .await,
             Err(TransportError::Malformed)
         );
         assert_eq!(
             transport
-                .send_text("page-1", "igsid-other", "synthetic body")
+                .send_text("page-1", "igsid-other", "synthetic body", None)
                 .await,
             Err(TransportError::Permission)
         );
         assert_eq!(
-            transport.send_text("page-1", "igsid-1", "").await,
+            transport.send_text("page-1", "igsid-1", "", None).await,
             Err(TransportError::Malformed)
         );
     }

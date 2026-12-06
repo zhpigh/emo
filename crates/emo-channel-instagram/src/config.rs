@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 use std::fmt;
+use std::time::Duration;
 
 use emo_core::{EmoError, EmoResult};
 use zeroize::{Zeroize, Zeroizing};
@@ -8,23 +9,224 @@ pub const ENV_PAGE_ID: &str = "EMO_INSTAGRAM_PAGE_ID";
 pub const ENV_ACCESS_TOKEN: &str = "EMO_INSTAGRAM_ACCESS_TOKEN";
 pub const ENV_ALLOWED_RECIPIENTS: &str = "EMO_INSTAGRAM_ALLOWED_RECIPIENTS";
 pub const ENV_SEND_AUTHORIZED: &str = "EMO_INSTAGRAM_SEND_AUTHORIZED";
+pub const ENV_INBOUND_ENABLED: &str = "EMO_INSTAGRAM_INBOUND_ENABLED";
+pub const ENV_INGRESS_CONFIGURED: &str = "EMO_INSTAGRAM_INGRESS_CONFIGURED";
+pub const ENV_APP_SECRET: &str = "EMO_INSTAGRAM_APP_SECRET";
+pub const ENV_VERIFY_TOKEN: &str = "EMO_INSTAGRAM_VERIFY_TOKEN";
+pub const ENV_INBOUND_ACCOUNT_IDS: &str = "EMO_INSTAGRAM_INBOUND_ACCOUNT_IDS";
+pub const ENV_QUEUE_CAPACITY: &str = "EMO_INSTAGRAM_QUEUE_CAPACITY";
+pub const ENV_DEDUP_CAPACITY: &str = "EMO_INSTAGRAM_DEDUP_CAPACITY";
+pub const ENV_DEDUP_TTL_SECONDS: &str = "EMO_INSTAGRAM_DEDUP_TTL_SECONDS";
+pub const ENV_MAX_BODY_BYTES: &str = "EMO_INSTAGRAM_MAX_BODY_BYTES";
+pub const ENV_MAX_TIMESTAMP_SKEW_SECONDS: &str = "EMO_INSTAGRAM_MAX_TIMESTAMP_SKEW_SECONDS";
+pub const ENV_ATTACHMENT_SEND_AUTHORIZED: &str = "EMO_INSTAGRAM_ATTACHMENT_SEND_AUTHORIZED";
+pub const ENV_ATTACHMENT_RECEIVE_AUTHORIZED: &str = "EMO_INSTAGRAM_ATTACHMENT_RECEIVE_AUTHORIZED";
+pub const ENV_MAX_ATTACHMENT_BYTES: &str = "EMO_INSTAGRAM_MAX_ATTACHMENT_BYTES";
 
 pub const MAX_PAGE_ID_BYTES: usize = 128;
 pub const MAX_RECIPIENT_ID_BYTES: usize = 128;
 pub const MAX_ALLOWED_RECIPIENTS: usize = 64;
 pub const MAX_ACCESS_TOKEN_BYTES: usize = 4_096;
+pub const MAX_INBOUND_ACCOUNTS: usize = 64;
+pub const MAX_ATTACHMENT_BYTES: usize = 25 * 1024 * 1024;
+pub const DEFAULT_QUEUE_CAPACITY: usize = 1_024;
+pub const DEFAULT_DEDUP_CAPACITY: usize = 4_096;
+pub const DEFAULT_DEDUP_TTL: Duration = Duration::from_secs(600);
+pub const DEFAULT_MAX_BODY_BYTES: usize = 1024 * 1024;
+pub const DEFAULT_MAX_TIMESTAMP_SKEW: Duration = Duration::from_secs(300);
+
+/// Explicit, default-disabled private-ingress configuration. Secrets are held
+/// in zeroizing strings and raw account ids never appear in diagnostics.
+#[derive(Clone)]
+pub struct InstagramInboundConfig {
+    app_secret: Zeroizing<String>,
+    verify_token: Zeroizing<String>,
+    account_ids: BTreeSet<String>,
+    queue_capacity: usize,
+    dedup_capacity: usize,
+    dedup_ttl: Duration,
+    max_body_bytes: usize,
+    max_timestamp_skew: Duration,
+    ingress_configured: bool,
+    attachment_receive_authorized: bool,
+}
+
+impl InstagramInboundConfig {
+    pub fn new(
+        app_secret: impl Into<String>,
+        verify_token: impl Into<String>,
+        account_ids: Vec<String>,
+    ) -> EmoResult<Self> {
+        let app_secret = Zeroizing::new(app_secret.into());
+        let verify_token = Zeroizing::new(verify_token.into());
+        Self::from_parts(
+            app_secret,
+            verify_token,
+            account_ids,
+            DEFAULT_QUEUE_CAPACITY,
+            DEFAULT_DEDUP_CAPACITY,
+            DEFAULT_DEDUP_TTL,
+            DEFAULT_MAX_BODY_BYTES,
+            DEFAULT_MAX_TIMESTAMP_SKEW,
+            false,
+            false,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn from_parts(
+        app_secret: Zeroizing<String>,
+        verify_token: Zeroizing<String>,
+        account_ids: Vec<String>,
+        queue_capacity: usize,
+        dedup_capacity: usize,
+        dedup_ttl: Duration,
+        max_body_bytes: usize,
+        max_timestamp_skew: Duration,
+        ingress_configured: bool,
+        attachment_receive_authorized: bool,
+    ) -> EmoResult<Self> {
+        validate_secret(ENV_APP_SECRET, &app_secret)?;
+        validate_secret(ENV_VERIFY_TOKEN, &verify_token)?;
+        let account_ids = validate_account_ids(account_ids)?;
+        validate_bounds(
+            queue_capacity,
+            dedup_capacity,
+            dedup_ttl,
+            max_body_bytes,
+            max_timestamp_skew,
+        )?;
+        Ok(Self {
+            app_secret,
+            verify_token,
+            account_ids,
+            queue_capacity,
+            dedup_capacity,
+            dedup_ttl,
+            max_body_bytes,
+            max_timestamp_skew,
+            ingress_configured,
+            attachment_receive_authorized,
+        })
+    }
+
+    pub fn with_bounds(
+        mut self,
+        queue_capacity: usize,
+        dedup_capacity: usize,
+        dedup_ttl: Duration,
+        max_body_bytes: usize,
+        max_timestamp_skew: Duration,
+    ) -> EmoResult<Self> {
+        validate_bounds(
+            queue_capacity,
+            dedup_capacity,
+            dedup_ttl,
+            max_body_bytes,
+            max_timestamp_skew,
+        )?;
+        self.queue_capacity = queue_capacity;
+        self.dedup_capacity = dedup_capacity;
+        self.dedup_ttl = dedup_ttl;
+        self.max_body_bytes = max_body_bytes;
+        self.max_timestamp_skew = max_timestamp_skew;
+        Ok(self)
+    }
+
+    /// Record the owner's explicit assertion that an owner-controlled gateway
+    /// forwards verified Meta requests to emo's private Unix socket. No gateway
+    /// URL, token, cookie, or public listener is stored.
+    pub fn with_ingress_configured(mut self, configured: bool) -> Self {
+        self.ingress_configured = configured;
+        self
+    }
+
+    pub fn with_attachment_receive_authorized(mut self, authorized: bool) -> Self {
+        self.attachment_receive_authorized = authorized;
+        self
+    }
+
+    pub fn app_secret(&self) -> &str {
+        &self.app_secret
+    }
+
+    pub fn verify_token(&self) -> &str {
+        &self.verify_token
+    }
+
+    pub fn account_ids(&self) -> &BTreeSet<String> {
+        &self.account_ids
+    }
+
+    pub fn allows_account(&self, account_id: &str) -> bool {
+        self.account_ids.contains(account_id)
+    }
+
+    pub fn queue_capacity(&self) -> usize {
+        self.queue_capacity
+    }
+
+    pub fn dedup_capacity(&self) -> usize {
+        self.dedup_capacity
+    }
+
+    pub fn dedup_ttl(&self) -> Duration {
+        self.dedup_ttl
+    }
+
+    pub fn max_body_bytes(&self) -> usize {
+        self.max_body_bytes
+    }
+
+    pub fn max_timestamp_skew(&self) -> Duration {
+        self.max_timestamp_skew
+    }
+
+    pub fn ingress_configured(&self) -> bool {
+        self.ingress_configured
+    }
+
+    pub fn attachment_receive_authorized(&self) -> bool {
+        self.attachment_receive_authorized
+    }
+}
+
+impl fmt::Debug for InstagramInboundConfig {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("InstagramInboundConfig")
+            .field("app_secret", &"<redacted>")
+            .field("verify_token", &"<redacted>")
+            .field("inbound_account_count", &self.account_ids.len())
+            .field("queue_capacity", &self.queue_capacity)
+            .field("dedup_capacity", &self.dedup_capacity)
+            .field("dedup_ttl", &self.dedup_ttl)
+            .field("max_body_bytes", &self.max_body_bytes)
+            .field("max_timestamp_skew", &self.max_timestamp_skew)
+            .field("ingress_configured", &self.ingress_configured)
+            .field(
+                "attachment_receive_authorized",
+                &self.attachment_receive_authorized,
+            )
+            .finish()
+    }
+}
 
 /// Environment-only configuration for the Page-linked Instagram Messaging API.
 ///
 /// The recipient allowlist and explicit owner send authorization are mandatory
-/// adapter-level send boundaries. The daemon's global policy remains an
-/// additional gate. Construction performs no network I/O.
+/// adapter-level send boundaries. Inbound and attachment features are separate,
+/// default-off owner decisions. Construction performs no network I/O.
 #[derive(Clone)]
 pub struct InstagramConfig {
     page_id: String,
     access_token: Zeroizing<String>,
     allowed_recipients: BTreeSet<String>,
     send_authorized: bool,
+    outbound_configured: bool,
+    inbound: Option<InstagramInboundConfig>,
+    attachment_send_authorized: bool,
+    max_attachment_bytes: usize,
 }
 
 impl InstagramConfig {
@@ -66,20 +268,75 @@ impl InstagramConfig {
             access_token,
             allowed_recipients,
             send_authorized,
+            outbound_configured: true,
+            inbound: None,
+            attachment_send_authorized: false,
+            max_attachment_bytes: MAX_ATTACHMENT_BYTES,
         })
+    }
+
+    /// Construct an inbound-only configuration. Outbound fields stay empty and
+    /// send authorization stays false; no network request is made.
+    pub fn from_parts_with_inbound(inbound: InstagramInboundConfig) -> EmoResult<Self> {
+        Ok(Self {
+            page_id: String::new(),
+            access_token: Zeroizing::new(String::new()),
+            allowed_recipients: BTreeSet::new(),
+            send_authorized: false,
+            outbound_configured: false,
+            inbound: Some(inbound),
+            attachment_send_authorized: false,
+            max_attachment_bytes: MAX_ATTACHMENT_BYTES,
+        })
+    }
+
+    /// Enable the private-ingress adapter only after all inbound settings have
+    /// been explicitly validated. This method performs no network I/O.
+    pub fn with_inbound(mut self, inbound: InstagramInboundConfig) -> Self {
+        self.inbound = Some(inbound);
+        self
+    }
+
+    pub fn with_attachment_send_authorized(mut self, authorized: bool) -> Self {
+        self.attachment_send_authorized = authorized;
+        self
+    }
+
+    pub fn with_max_attachment_bytes(mut self, max_bytes: usize) -> EmoResult<Self> {
+        if max_bytes == 0 || max_bytes > MAX_ATTACHMENT_BYTES {
+            return Err(EmoError::Channel(format!(
+                "{ENV_MAX_ATTACHMENT_BYTES} must be in 1..={MAX_ATTACHMENT_BYTES}"
+            )));
+        }
+        self.max_attachment_bytes = max_bytes;
+        Ok(self)
     }
 
     /// Read configuration from environment-variable names only. No credential
     /// value is included in diagnostics and no network request is made.
     pub fn from_env() -> EmoResult<Option<Self>> {
-        Self::from_env_values(
+        Self::from_env_complete(
             std::env::var_os(ENV_PAGE_ID),
             std::env::var_os(ENV_ACCESS_TOKEN),
             std::env::var_os(ENV_ALLOWED_RECIPIENTS),
             std::env::var_os(ENV_SEND_AUTHORIZED),
+            std::env::var_os(ENV_INBOUND_ENABLED),
+            std::env::var_os(ENV_INGRESS_CONFIGURED),
+            std::env::var_os(ENV_APP_SECRET),
+            std::env::var_os(ENV_VERIFY_TOKEN),
+            std::env::var_os(ENV_INBOUND_ACCOUNT_IDS),
+            std::env::var_os(ENV_QUEUE_CAPACITY),
+            std::env::var_os(ENV_DEDUP_CAPACITY),
+            std::env::var_os(ENV_DEDUP_TTL_SECONDS),
+            std::env::var_os(ENV_MAX_BODY_BYTES),
+            std::env::var_os(ENV_MAX_TIMESTAMP_SKEW_SECONDS),
+            std::env::var_os(ENV_ATTACHMENT_SEND_AUTHORIZED),
+            std::env::var_os(ENV_ATTACHMENT_RECEIVE_AUTHORIZED),
+            std::env::var_os(ENV_MAX_ATTACHMENT_BYTES),
         )
     }
 
+    #[cfg(test)]
     fn from_env_values(
         page_id: Option<std::ffi::OsString>,
         access_token: Option<std::ffi::OsString>,
@@ -111,6 +368,164 @@ impl InstagramConfig {
         )?))
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn from_env_complete(
+        page_id: Option<std::ffi::OsString>,
+        access_token: Option<std::ffi::OsString>,
+        allowed_recipients: Option<std::ffi::OsString>,
+        send_authorized: Option<std::ffi::OsString>,
+        inbound_enabled: Option<std::ffi::OsString>,
+        ingress_configured: Option<std::ffi::OsString>,
+        app_secret: Option<std::ffi::OsString>,
+        verify_token: Option<std::ffi::OsString>,
+        inbound_account_ids: Option<std::ffi::OsString>,
+        queue_capacity: Option<std::ffi::OsString>,
+        dedup_capacity: Option<std::ffi::OsString>,
+        dedup_ttl_seconds: Option<std::ffi::OsString>,
+        max_body_bytes: Option<std::ffi::OsString>,
+        max_timestamp_skew_seconds: Option<std::ffi::OsString>,
+        attachment_send_authorized: Option<std::ffi::OsString>,
+        attachment_receive_authorized: Option<std::ffi::OsString>,
+        max_attachment_bytes: Option<std::ffi::OsString>,
+    ) -> EmoResult<Option<Self>> {
+        if page_id.is_none()
+            && access_token.is_none()
+            && allowed_recipients.is_none()
+            && send_authorized.is_none()
+            && inbound_enabled.is_none()
+            && ingress_configured.is_none()
+            && app_secret.is_none()
+            && verify_token.is_none()
+            && inbound_account_ids.is_none()
+            && queue_capacity.is_none()
+            && dedup_capacity.is_none()
+            && dedup_ttl_seconds.is_none()
+            && max_body_bytes.is_none()
+            && max_timestamp_skew_seconds.is_none()
+            && attachment_send_authorized.is_none()
+            && attachment_receive_authorized.is_none()
+            && max_attachment_bytes.is_none()
+        {
+            return Ok(None);
+        }
+
+        let outbound_configured = page_id.is_some()
+            || access_token.is_some()
+            || allowed_recipients.is_some()
+            || send_authorized.is_some();
+        let enabled = parse_strict_bool(ENV_INBOUND_ENABLED, inbound_enabled, false)?;
+        let ingress_configured_present = ingress_configured.is_some();
+        let ingress_configured =
+            parse_strict_bool(ENV_INGRESS_CONFIGURED, ingress_configured, false)?;
+        let receive_authorized = parse_strict_bool(
+            ENV_ATTACHMENT_RECEIVE_AUTHORIZED,
+            attachment_receive_authorized,
+            false,
+        )?;
+        let has_inbound_values = ingress_configured_present
+            || app_secret.is_some()
+            || verify_token.is_some()
+            || inbound_account_ids.is_some()
+            || queue_capacity.is_some()
+            || dedup_capacity.is_some()
+            || dedup_ttl_seconds.is_some()
+            || max_body_bytes.is_some()
+            || max_timestamp_skew_seconds.is_some()
+            || attachment_receive_authorized.is_some();
+
+        let inbound = if enabled {
+            let app_secret = required_token(ENV_APP_SECRET, app_secret)?;
+            let verify_token = required_token(ENV_VERIFY_TOKEN, verify_token)?;
+            let account_ids = required_utf8(ENV_INBOUND_ACCOUNT_IDS, inbound_account_ids)?;
+            Some(InstagramInboundConfig::from_parts(
+                app_secret,
+                verify_token,
+                parse_account_ids(&account_ids)?,
+                parse_bounded_usize(
+                    ENV_QUEUE_CAPACITY,
+                    queue_capacity,
+                    DEFAULT_QUEUE_CAPACITY,
+                    65_536,
+                )?,
+                parse_bounded_usize(
+                    ENV_DEDUP_CAPACITY,
+                    dedup_capacity,
+                    DEFAULT_DEDUP_CAPACITY,
+                    1_000_000,
+                )?,
+                parse_duration(
+                    ENV_DEDUP_TTL_SECONDS,
+                    dedup_ttl_seconds,
+                    DEFAULT_DEDUP_TTL,
+                    Duration::from_secs(24 * 60 * 60),
+                )?,
+                parse_bounded_usize(
+                    ENV_MAX_BODY_BYTES,
+                    max_body_bytes,
+                    DEFAULT_MAX_BODY_BYTES,
+                    16 * 1024 * 1024,
+                )?,
+                parse_duration(
+                    ENV_MAX_TIMESTAMP_SKEW_SECONDS,
+                    max_timestamp_skew_seconds,
+                    DEFAULT_MAX_TIMESTAMP_SKEW,
+                    Duration::from_secs(60 * 60),
+                )?,
+                ingress_configured,
+                receive_authorized,
+            )?)
+        } else {
+            if has_inbound_values || receive_authorized {
+                return Err(EmoError::Channel(
+                    "Instagram inbound settings require EMO_INSTAGRAM_INBOUND_ENABLED=true".into(),
+                ));
+            }
+            None
+        };
+
+        let (mut config, outbound_inbound) = if outbound_configured {
+            let access_token = required_token(ENV_ACCESS_TOKEN, access_token)?;
+            let page_id = required_utf8(ENV_PAGE_ID, page_id)?;
+            let allowed_recipients = required_utf8(ENV_ALLOWED_RECIPIENTS, allowed_recipients)?;
+            let recipients = parse_allowed_recipients(&allowed_recipients)?
+                .into_iter()
+                .collect();
+            (
+                Self::from_parts(
+                    page_id,
+                    access_token,
+                    recipients,
+                    parse_strict_bool(ENV_SEND_AUTHORIZED, send_authorized, false)?,
+                )?,
+                inbound,
+            )
+        } else if let Some(inbound) = inbound {
+            (Self::from_parts_with_inbound(inbound)?, None)
+        } else {
+            return Err(EmoError::Channel(
+                "Instagram configuration requires outbound settings or enabled inbound settings"
+                    .into(),
+            ));
+        };
+
+        if let Some(inbound) = outbound_inbound {
+            config.inbound = Some(inbound);
+        }
+        config.attachment_send_authorized = parse_strict_bool(
+            ENV_ATTACHMENT_SEND_AUTHORIZED,
+            attachment_send_authorized,
+            false,
+        )?;
+        config.max_attachment_bytes = parse_bounded_usize(
+            ENV_MAX_ATTACHMENT_BYTES,
+            max_attachment_bytes,
+            MAX_ATTACHMENT_BYTES,
+            MAX_ATTACHMENT_BYTES,
+        )?;
+        config.validate()?;
+        Ok(Some(config))
+    }
+
     pub fn page_id(&self) -> &str {
         &self.page_id
     }
@@ -123,6 +538,22 @@ impl InstagramConfig {
         self.send_authorized
     }
 
+    pub fn outbound_configured(&self) -> bool {
+        self.outbound_configured
+    }
+
+    pub fn inbound(&self) -> Option<&InstagramInboundConfig> {
+        self.inbound.as_ref()
+    }
+
+    pub fn attachment_send_authorized(&self) -> bool {
+        self.attachment_send_authorized
+    }
+
+    pub fn max_attachment_bytes(&self) -> usize {
+        self.max_attachment_bytes
+    }
+
     pub fn allows_recipient(&self, recipient_id: &str) -> bool {
         self.allowed_recipients.contains(recipient_id)
     }
@@ -132,18 +563,40 @@ impl InstagramConfig {
     }
 
     pub fn validate(&self) -> EmoResult<()> {
-        normalize_page_id(&self.page_id)?;
-        validate_recipients(self.allowed_recipients.iter().cloned().collect())?;
-        if self.access_token.is_empty()
-            || self.access_token.len() > MAX_ACCESS_TOKEN_BYTES
-            || self
-                .access_token
-                .bytes()
-                .any(|byte| byte.is_ascii_control() || byte.is_ascii_whitespace())
+        if self.outbound_configured {
+            normalize_page_id(&self.page_id)?;
+            validate_recipients(self.allowed_recipients.iter().cloned().collect())?;
+            validate_secret(ENV_ACCESS_TOKEN, &self.access_token)?;
+        } else if self.send_authorized
+            || self.attachment_send_authorized
+            || !self.allowed_recipients.is_empty()
+            || self.inbound.is_none()
         {
+            return Err(EmoError::Channel(
+                "Instagram outbound settings require Page id, access token, and recipient allowlist".into(),
+            ));
+        }
+        if self.attachment_send_authorized && !self.send_authorized {
+            return Err(EmoError::Channel(
+                "Instagram attachment send authorization requires send authorization".into(),
+            ));
+        }
+        if self.max_attachment_bytes == 0 || self.max_attachment_bytes > MAX_ATTACHMENT_BYTES {
             return Err(EmoError::Channel(format!(
-                "{ENV_ACCESS_TOKEN} must be a non-empty bounded token without whitespace"
+                "{ENV_MAX_ATTACHMENT_BYTES} must be in 1..={MAX_ATTACHMENT_BYTES}"
             )));
+        }
+        if let Some(inbound) = &self.inbound {
+            validate_secret(ENV_APP_SECRET, &inbound.app_secret)?;
+            validate_secret(ENV_VERIFY_TOKEN, &inbound.verify_token)?;
+            validate_account_ids(inbound.account_ids.iter().cloned().collect())?;
+            validate_bounds(
+                inbound.queue_capacity,
+                inbound.dedup_capacity,
+                inbound.dedup_ttl,
+                inbound.max_body_bytes,
+                inbound.max_timestamp_skew,
+            )?;
         }
         Ok(())
     }
@@ -153,20 +606,119 @@ impl fmt::Debug for InstagramConfig {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("InstagramConfig")
-            .field("page_id", &self.page_id)
+            .field("page_id", &"<redacted>")
             .field("access_token", &"<redacted>")
             .field("allowed_recipient_count", &self.allowed_recipients.len())
             .field("send_authorized", &self.send_authorized)
+            .field("outbound_configured", &self.outbound_configured)
+            .field("inbound_enabled", &self.inbound.is_some())
+            .field("inbound", &self.inbound)
+            .field(
+                "attachment_send_authorized",
+                &self.attachment_send_authorized,
+            )
+            .field("max_attachment_bytes", &self.max_attachment_bytes)
             .finish()
     }
 }
 
+#[cfg(test)]
 fn parse_send_authorized(value: Option<std::ffi::OsString>) -> bool {
     value
         .and_then(|value| value.into_string().ok())
         .as_deref()
         .and_then(emo_core::config::parse_config_bool)
         .unwrap_or(false)
+}
+
+fn parse_strict_bool(
+    name: &str,
+    value: Option<std::ffi::OsString>,
+    default: bool,
+) -> EmoResult<bool> {
+    let Some(value) = value else {
+        return Ok(default);
+    };
+    let value = value
+        .into_string()
+        .map_err(|_| EmoError::Channel(format!("{name} must be valid UTF-8")))?;
+    emo_core::config::parse_config_bool(&value)
+        .ok_or_else(|| EmoError::Channel(format!("{name} must be true or false")))
+}
+
+fn parse_bounded_usize(
+    name: &str,
+    value: Option<std::ffi::OsString>,
+    default: usize,
+    max: usize,
+) -> EmoResult<usize> {
+    let Some(value) = value else {
+        return Ok(default);
+    };
+    let value = value
+        .into_string()
+        .map_err(|_| EmoError::Channel(format!("{name} must be valid UTF-8")))?;
+    let parsed = value
+        .parse::<usize>()
+        .map_err(|_| EmoError::Channel(format!("{name} must be an integer")))?;
+    if parsed == 0 || parsed > max {
+        return Err(EmoError::Channel(format!("{name} must be in 1..={max}")));
+    }
+    Ok(parsed)
+}
+
+fn parse_duration(
+    name: &str,
+    value: Option<std::ffi::OsString>,
+    default: Duration,
+    max: Duration,
+) -> EmoResult<Duration> {
+    parse_bounded_usize(
+        name,
+        value,
+        default.as_secs() as usize,
+        max.as_secs() as usize,
+    )
+    .map(|seconds| Duration::from_secs(seconds as u64))
+}
+
+fn validate_secret(name: &str, value: &str) -> EmoResult<()> {
+    if value.is_empty()
+        || value.len() > MAX_ACCESS_TOKEN_BYTES
+        || value
+            .bytes()
+            .any(|byte| byte.is_ascii_control() || byte.is_ascii_whitespace())
+    {
+        return Err(EmoError::Channel(format!(
+            "{name} must be a non-empty bounded secret without whitespace"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_bounds(
+    queue_capacity: usize,
+    dedup_capacity: usize,
+    dedup_ttl: Duration,
+    max_body_bytes: usize,
+    max_timestamp_skew: Duration,
+) -> EmoResult<()> {
+    if queue_capacity == 0
+        || queue_capacity > 65_536
+        || dedup_capacity == 0
+        || dedup_capacity > 1_000_000
+        || dedup_ttl.is_zero()
+        || dedup_ttl > Duration::from_secs(24 * 60 * 60)
+        || max_body_bytes == 0
+        || max_body_bytes > 16 * 1024 * 1024
+        || max_timestamp_skew.is_zero()
+        || max_timestamp_skew > Duration::from_secs(60 * 60)
+    {
+        return Err(EmoError::Channel(
+            "Instagram inbound bounds are outside their allowed range".into(),
+        ));
+    }
+    Ok(())
 }
 
 fn required_os_value(
@@ -243,6 +795,53 @@ pub fn normalize_page_id(value: &str) -> EmoResult<()> {
 pub fn normalize_recipient_id(value: &str) -> EmoResult<String> {
     validate_identifier(value, MAX_RECIPIENT_ID_BYTES, "Instagram-scoped id")?;
     Ok(value.to_owned())
+}
+
+pub fn normalize_account_id(value: &str) -> EmoResult<String> {
+    if value == "me" {
+        return Err(EmoError::InvalidInput(
+            "Instagram inbound account id must be explicit".into(),
+        ));
+    }
+    validate_identifier(value, MAX_PAGE_ID_BYTES, "Instagram inbound account id")?;
+    Ok(value.to_owned())
+}
+
+fn parse_account_ids(value: &str) -> EmoResult<Vec<String>> {
+    if value.trim().is_empty() {
+        return Err(EmoError::Channel(format!(
+            "{ENV_INBOUND_ACCOUNT_IDS} must contain at least one Instagram account id"
+        )));
+    }
+    value
+        .split(',')
+        .map(str::trim)
+        .map(|entry| {
+            if entry.is_empty() {
+                return Err(EmoError::Channel(format!(
+                    "{ENV_INBOUND_ACCOUNT_IDS} contains an empty entry"
+                )));
+            }
+            normalize_account_id(entry)
+        })
+        .collect()
+}
+
+fn validate_account_ids(account_ids: Vec<String>) -> EmoResult<BTreeSet<String>> {
+    if account_ids.is_empty() {
+        return Err(EmoError::Channel(format!(
+            "{ENV_INBOUND_ACCOUNT_IDS} must contain at least one Instagram account id"
+        )));
+    }
+    if account_ids.len() > MAX_INBOUND_ACCOUNTS {
+        return Err(EmoError::Channel(format!(
+            "{ENV_INBOUND_ACCOUNT_IDS} supports at most {MAX_INBOUND_ACCOUNTS} accounts"
+        )));
+    }
+    account_ids
+        .into_iter()
+        .map(|account_id| normalize_account_id(&account_id))
+        .collect()
 }
 
 fn validate_identifier(value: &str, max_bytes: usize, label: &str) -> EmoResult<()> {
@@ -404,6 +1003,111 @@ mod tests {
         assert!(!error.contains("fi"));
     }
 
+    fn outbound_config(send_authorized: Option<&str>) -> EmoResult<Option<InstagramConfig>> {
+        InstagramConfig::from_env_complete(
+            Some("page-1".into()),
+            Some("fixture-token".into()),
+            Some("igsid-1".into()),
+            send_authorized.map(Into::into),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+    }
+
+    fn inbound_only_config(
+        ingress_configured: Option<&str>,
+        attachment_send_authorized: Option<&str>,
+    ) -> EmoResult<Option<InstagramConfig>> {
+        InstagramConfig::from_env_complete(
+            None,
+            None,
+            None,
+            None,
+            Some("true".into()),
+            ingress_configured.map(Into::into),
+            Some("fixture-app-secret".into()),
+            Some("fixture-verify-token".into()),
+            Some("ig-account-1".into()),
+            None,
+            None,
+            None,
+            None,
+            None,
+            attachment_send_authorized.map(Into::into),
+            None,
+            None,
+        )
+    }
+
+    #[test]
+    fn inbound_only_configuration_does_not_require_unused_outbound_credentials() {
+        let config = inbound_only_config(None, None).unwrap().unwrap();
+        assert!(!config.outbound_configured());
+        assert!(!config.send_authorized());
+        assert!(config.allowed_recipients().is_empty());
+        let inbound = config.inbound().unwrap();
+        assert!(!inbound.ingress_configured());
+        assert!(inbound.allows_account("ig-account-1"));
+        assert!(!inbound.allows_account("ig-account-2"));
+        let debug = format!("{config:?}");
+        assert!(!debug.contains("page-1"));
+        assert!(!debug.contains("ig-account-1"));
+        assert!(!debug.contains("igsid-1"));
+        assert!(!debug.contains("fixture-app-secret"));
+        assert!(!debug.contains("fixture-verify-token"));
+    }
+
+    #[test]
+    fn inbound_ingress_and_outbound_authorization_remain_explicit() {
+        let ready = inbound_only_config(Some("true"), None).unwrap().unwrap();
+        assert!(ready.inbound().unwrap().ingress_configured());
+
+        let disabled = inbound_only_config(Some("false"), None).unwrap().unwrap();
+        assert!(!disabled.inbound().unwrap().ingress_configured());
+
+        assert!(
+            inbound_only_config(None, Some("true"))
+                .unwrap_err()
+                .to_string()
+                .contains("requires send authorization")
+        );
+        assert!(
+            InstagramConfig::from_env_complete(
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some("true".into()),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap_err()
+            .to_string()
+            .contains("INBOUND_ENABLED=true")
+        );
+    }
+
     #[test]
     fn allowlist_is_required_bounded_and_deduplicated() {
         let recipients = parse_allowed_recipients("igsid-2, igsid-1, igsid-2").unwrap();
@@ -431,6 +1135,28 @@ mod tests {
                 vec![0xff],
             ))));
         }
+    }
+
+    #[test]
+    fn runtime_send_authorization_matches_doctor_validation() {
+        assert!(
+            outbound_config(Some("yes"))
+                .unwrap_err()
+                .to_string()
+                .contains(ENV_SEND_AUTHORIZED)
+        );
+        assert!(
+            !outbound_config(Some("false"))
+                .unwrap()
+                .unwrap()
+                .send_authorized()
+        );
+        assert!(
+            outbound_config(Some("true"))
+                .unwrap()
+                .unwrap()
+                .send_authorized()
+        );
     }
 
     #[test]

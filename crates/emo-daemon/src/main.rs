@@ -1,4 +1,5 @@
 use std::io;
+use std::sync::Arc;
 
 use clap::{Parser, Subcommand};
 use emo_core::Policy;
@@ -92,6 +93,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Command::Run { home } => {
             let paths = home.map_or_else(EmoPaths::discover, EmoPaths::from_home);
             let mut channels = Vec::new();
+            let mut instagram_webhook = None;
             match emo_channel_feishu::from_env() {
                 Ok(Some(channel)) => channels.push(channel),
                 Ok(None) => {}
@@ -212,7 +214,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
             match emo_channel_instagram::from_env() {
-                Ok(Some(channel)) => channels.push(channel),
+                Ok(Some(channel)) => {
+                    if channel.config().inbound().is_some() {
+                        instagram_webhook = Some(Arc::clone(&channel));
+                    }
+                    channels.push(channel);
+                }
                 Ok(None) => {}
                 Err(error) => {
                     return Err(io::Error::other(format!(
@@ -238,6 +245,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             let mut webhook = WebhookConfig::from_env()?;
             emo_channel_xiaohongshu::register(&mut webhook.registry)?;
+            if let Some(channel) = instagram_webhook {
+                emo_channel_instagram::register_webhook(&mut webhook.registry, &channel)?;
+            }
+            webhook.ensure_listener()?;
             let config = ServerConfig {
                 policy: policy_from_env()?,
                 webhook,

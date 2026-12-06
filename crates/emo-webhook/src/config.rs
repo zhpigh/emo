@@ -49,16 +49,36 @@ pub struct WebhookConfig {
 
 impl WebhookConfig {
     pub fn from_env() -> EmoResult<Self> {
-        let registry = WebhookRegistry::from_env()?;
-        let token = std::env::var(ENV_GATEWAY_TOKEN).ok();
-        if registry.is_empty() && token.is_none() {
-            return Ok(Self::default());
+        let mut config = Self {
+            registry: WebhookRegistry::from_env()?,
+            listener: None,
+        };
+        config.ensure_listener()?;
+        Ok(config)
+    }
+
+    /// Reconcile the optional listener after adapters have registered their
+    /// profiles. This is required for adapters such as Instagram whose profile
+    /// is derived from channel configuration rather than the generic registry
+    /// environment document.
+    pub fn ensure_listener(&mut self) -> EmoResult<()> {
+        if self.listener.is_some() {
+            return Ok(());
         }
-        let token = token.ok_or_else(|| {
-            EmoError::InvalidInput(format!(
-                "{ENV_GATEWAY_TOKEN} is required for webhook ingress"
-            ))
-        })?;
+        let token = match std::env::var(ENV_GATEWAY_TOKEN) {
+            Ok(token) => token,
+            Err(std::env::VarError::NotPresent) if self.registry.is_empty() => return Ok(()),
+            Err(std::env::VarError::NotPresent) => {
+                return Err(EmoError::InvalidInput(format!(
+                    "{ENV_GATEWAY_TOKEN} is required for webhook ingress"
+                )));
+            }
+            Err(std::env::VarError::NotUnicode(_)) => {
+                return Err(EmoError::InvalidInput(format!(
+                    "{ENV_GATEWAY_TOKEN} must be valid UTF-8"
+                )));
+            }
+        };
         if token.is_empty() {
             return Err(EmoError::InvalidInput(
                 "webhook gateway token must not be empty".into(),
@@ -97,10 +117,8 @@ impl WebhookConfig {
             1,
             60,
         )?);
-        Ok(Self {
-            registry,
-            listener: Some(listener),
-        })
+        self.listener = Some(listener);
+        Ok(())
     }
 }
 
@@ -110,8 +128,14 @@ fn env_number<T: std::str::FromStr + TryFrom<u64>>(
     min: u64,
     max: u64,
 ) -> EmoResult<T> {
-    let Some(raw) = std::env::var(name).ok() else {
-        return Ok(default);
+    let raw = match std::env::var(name) {
+        Ok(raw) => raw,
+        Err(std::env::VarError::NotPresent) => return Ok(default),
+        Err(std::env::VarError::NotUnicode(_)) => {
+            return Err(EmoError::InvalidInput(format!(
+                "{name} must be valid UTF-8"
+            )));
+        }
     };
     let value = raw
         .parse::<u64>()

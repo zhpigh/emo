@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
-use emo_core::{SecretBytes, now_unix_ms};
+use emo_core::{MessageKind, SecretBytes, now_unix_ms};
 use emo_daemon::{Command, EmoPaths, IpcClient, ResponseBody, ServerConfig, start};
 use emo_webhook::{
     AckResponse, ConnectionProfile, ConnectionStatus, ContentScope, RawWebhookRequest,
@@ -69,6 +69,9 @@ impl WebhookAdapter for CanaryAdapter {
                 capabilities: vec![WebhookCapability::InboundEvent],
             },
             body: SecretBytes::new(request.body.as_bytes().to_vec()),
+            kind: MessageKind::Text,
+            reply_to: None,
+            attachments: Vec::new(),
         };
         Ok(VerifiedRequest::Event {
             event: Box::new(event),

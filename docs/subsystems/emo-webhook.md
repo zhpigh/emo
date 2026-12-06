@@ -1,21 +1,23 @@
 # emo-webhook
 
-`crates/emo-webhook` is the shared foundation for Webhook-based channels such as
-Douyin, Kuaishou, Xiaohongshu, and future official platform integrations. The
-foundation itself does not implement a platform adapter, sending, media
-handling, or a hosted relay. The separate `emo-channel-xiaohongshu` crate adds
-only the officially documented GET challenge verifier.
+`crates/emo-webhook` is the shared foundation for private-ingress Webhook channels
+such as Douyin, Kuaishou, Xiaohongshu, and Instagram. The foundation itself does
+not implement a platform adapter, sending, media handling, or a hosted relay. The
+separate `emo-channel-xiaohongshu` crate adds only the officially documented GET
+challenge verifier; `emo-channel-instagram` adds default-off official Meta webhook
+verification and event normalization.
 
-Product channel ids remain `douyin`, `kuaishou`, and `xiaohongshu`; these are the
-only channel ids accepted by this foundation today. Subject type, application
-type, scopes, ingress, permissions, and connection state belong to an internal
-`ConnectionProfile`; they never create new user-visible channels. Existing
-outbound and desktop channels, including WeChat, WeCom, Messenger, and Viber,
-cannot be turned into Webhook profiles. Messenger's normal Meta webhook requires
-a public HTTPS callback and is deliberately not registered here while public
-ingress and relays are paused; its Page Send API slice remains outbound-only.
-Viber likewise remains outbound-only until an owner-approved public HTTPS webhook
-path exists; no Viber callback or `set_webhook` operation is registered here.
+Product channel ids accepted by this foundation are `douyin`, `kuaishou`,
+`xiaohongshu`, and `instagram`. Subject type, application type, scopes, ingress,
+permissions, and connection state belong to an internal `ConnectionProfile`; they
+never create new user-visible channels. Existing outbound and desktop channels,
+including WeChat, WeCom, Messenger, and Viber, cannot be turned into Webhook
+profiles. Messenger's normal Meta webhook requires a public HTTPS callback and is
+deliberately not registered here while public ingress and relays are paused; its
+Page Send API slice remains outbound-only. Viber likewise remains outbound-only
+until an owner-approved public HTTPS webhook path exists; no Viber callback or
+`set_webhook` operation is registered here. Instagram's private-ingress exception
+is separately opt-in and does not enable any public listener inside emo.
 
 ## Security boundary
 
@@ -107,9 +109,11 @@ A profile can be configured as ready only when its named signing-secret
 environment variable is present and non-empty. The value is never serialized or
 included in diagnostics. A runtime adapter must also be registered, and daemon
 diagnostics require the listener to be accepting. The foundation registers no
-adapter by itself; the daemon currently registers the challenge-only
-Xiaohongshu adapter. Unverified or unimplemented platform behavior is never
-presented as working.
+adapter by itself; the daemon registers the challenge-only Xiaohongshu adapter
+and the Instagram adapter when inbound Instagram configuration is enabled.
+Instagram uses adapter-specific body limits and dedupe bounds, raw-body signature
+verification, account/timestamp checks, and bounded event-batch acceptance.
+Unverified or unimplemented platform behavior is never presented as working.
 
 ## Domestic readiness model
 
@@ -128,6 +132,28 @@ enabled send capability, and either explicit owner confirmation or a narrow
 pre-authorized policy. Attachments remain separately opt-in. The separate
 Xiaohongshu challenge adapter adds no production message connectivity, and
 production public ingress remains paused under the no-cloud-relay decision.
+
+## Instagram adapter profile
+
+Instagram registers its own connection profile from validated environment configuration;
+it does not require or use `EMO_WEBHOOK_CONNECTIONS_JSON` for that profile. The
+adapter uses the Meta app secret as the named signing secret and the exact
+configured Instagram account ids. The adapter-specific request-body ceiling is
+applied before reading the body, tightened against the global listener ceiling;
+per-connection replay/dedupe capacity and TTL are also bounded. A verified batch
+is fully validated before any queue/dedupe side effects, then delivered event by
+event under an absolute acceptance deadline. The shared event queue reports
+partial acceptance rather than claiming an entire partially accepted batch was
+atomic.
+
+The adapter implements challenge, inbound events, and attachment metadata only
+when separately authorized. It supports documented messages/media metadata,
+quick replies, story replies, referrals, postbacks, handoff/admin context,
+read/seen, reactions, deletions, and echo suppression. It does not download media,
+claim delivery receipts, or fetch signed media URLs. Unknown update fields and
+well-formed unsupported events may be ignored; malformed known structures reject.
+See the [Instagram event matrix](emo-channel-instagram.md#inbound-event-and-feature-matrix)
+and [configuration](emo-channel-instagram.md#configuration).
 
 ## Listener configuration
 
@@ -190,12 +216,14 @@ cloud service.
 ## Verification and responses
 
 Platform adapters implement `WebhookAdapter::verify` over `RawWebhookRequest`.
-They either answer a challenge or return a normalized `WebhookEvent` and ACK.
-HMAC-SHA256 raw-body and timestamp helpers are provided, but each official
-platform's exact signed fields, encoding, replay window, and challenge protocol
-still require an adapter. Challenge handling is signature-first: no challenge
-response is emitted until the adapter has authenticated the request and the
-effective capability set contains `challenge`.
+They either answer a challenge, acknowledge a verified event with no deliverable
+payload, or return one normalized `WebhookEvent` or a batch plus ACK. Ignored
+responses still require effective `inbound_event` capability. HMAC-SHA256 raw-body
+and timestamp helpers are provided, but each official platform's exact signed
+fields, encoding, replay window, and challenge protocol still require an adapter.
+Challenge handling is signature-first: no challenge response is emitted until the
+adapter has authenticated the request and the effective capability set contains
+`challenge`.
 
 | Condition | Response | Retry semantics |
 | --- | --- | --- |
@@ -213,13 +241,18 @@ storage, memory-ring retention, and subscriber publication succeed. A payload
 that cannot fit the ring is rejected before its task fact is recorded. Dedup is
 committed only for that accepted result, with the TTL measured from commit time;
 in-flight entries are pinned and capacity exhaustion returns retryable `429`
-backpressure. Rejected, failed, timed-out, or unqueueable events roll back their
-reservation so a retry is not falsely reported as a duplicate. A duplicate
-arriving while the original is still in flight waits for the original
-acceptance outcome rather than receiving a premature 2xx. HTTP uses one absolute
-acceptance deadline; pending work can be cancelled, but already-started work
-remains reserved until the pump reports its final outcome. Unrelated event ids
-remain concurrent and observable through the bounded queue's `429` behavior.
+backpressure. Rejected, failed, or unqueueable events roll back their reservation
+so a retry is not falsely reported as a duplicate. A duplicate arriving while the
+original is still in flight waits for the original acceptance outcome rather than
+receiving a premature 2xx. HTTP uses one absolute acceptance deadline; work that
+has not started can be cancelled and rolled back, but already-started work
+remains reserved until the pump reports its final outcome. If a completed
+`Accepted` notification arrives after that deadline, the original request and any
+in-flight duplicate still ACK and keep dedupe committed: the daemon has already
+retained the event, so inviting a retry would create a duplicate. An event still
+pending at the deadline returns retryable `503` and rolls back only if the pump
+has not claimed it. Unrelated event ids remain concurrent and observable through
+the bounded queue's `429` behavior.
 
 ## Normalized event and privacy
 

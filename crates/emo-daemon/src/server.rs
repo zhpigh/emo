@@ -7,8 +7,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use emo_core::{
     BudgetTracker, Channel, DesktopConnector, DesktopConversation, DesktopConversationView,
-    DesktopFailure, DesktopStatus, EmoError, EmoResult, InboundMessage, MessageView, Policy,
-    SecretBytes, SentRef, now_unix_ms,
+    DesktopFailure, DesktopStatus, EmoError, EmoResult, InboundAcceptance, InboundMessage,
+    InboundOffer, MessageView, Policy, SecretBytes, SentRef, now_unix_ms,
 };
 use emo_store::{FactStore, TaskStatus};
 use emo_webhook::{
@@ -439,17 +439,46 @@ async fn spawn_webhook_pump(
                 let connection_id = event.envelope.connection_id.clone();
                 let event_id = event.envelope.event_id.clone();
                 let message = event.into_inbound();
-                let result = accept_inbound(&shared, &message).await;
-                let outcome = match result {
-                    Ok(()) => EventAcceptance::Accepted,
-                    Err(InboundAcceptError::Rejected) => EventAcceptance::Rejected,
-                    Err(InboundAcceptError::Failed) => EventAcceptance::Failed,
+                let channel_id = message.envelope.source.clone();
+                let size = message.envelope.size;
+                let channel = shared.channels.read().unwrap().get(&channel_id).cloned();
+                let outcome = match channel {
+                    None => EventAcceptance::Failed,
+                    Some(channel) => match channel.offer_inbound(message.clone()).await {
+                        InboundOffer::Direct => {
+                            match accept_inbound(&shared, &message).await {
+                                Ok(()) => {
+                                    channel.event_accepted(&message).await;
+                                    EventAcceptance::Accepted
+                                }
+                                Err(error) => {
+                                    match error {
+                                        InboundAcceptError::Rejected => {
+                                            channel.event_rejected(&message).await;
+                                            EventAcceptance::Rejected
+                                        }
+                                        InboundAcceptError::Failed => {
+                                            channel.event_failed(&message).await;
+                                            EventAcceptance::Failed
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        InboundOffer::Queued(accepted) => {
+                            webhook_acceptance(
+                                await_inbound_acceptance(accepted, &mut shutdown).await,
+                            )
+                        }
+                        InboundOffer::Rejected => EventAcceptance::Rejected,
+                        InboundOffer::Unavailable => EventAcceptance::Failed,
+                    },
                 };
                 if outcome != EventAcceptance::Accepted {
                     tracing::warn!(
                         connection_id = %connection_id,
                         event_id = %event_id,
-                        size = message.envelope.size,
+                        size,
                         acceptance = ?outcome,
                         "rejected webhook event"
                     );
@@ -460,8 +489,41 @@ async fn spawn_webhook_pump(
     }
 }
 
+async fn await_inbound_acceptance(
+    mut accepted: futures_channel::oneshot::Receiver<InboundAcceptance>,
+    shutdown: &mut watch::Receiver<bool>,
+) -> InboundAcceptance {
+    loop {
+        tokio::select! {
+            biased;
+            result = &mut accepted => {
+                return result.unwrap_or(InboundAcceptance::Failed);
+            }
+            changed = shutdown.changed() => {
+                if changed.is_err() || *shutdown.borrow() {
+                    // A completed acceptance wins over simultaneous shutdown.
+                    // Otherwise dedupe could roll back an event the daemon
+                    // already retained and accept a duplicate on retry.
+                    return match accepted.try_recv() {
+                        Ok(outcome) => outcome,
+                        Err(_) => InboundAcceptance::Failed,
+                    };
+                }
+            }
+        }
+    }
+}
+
+fn webhook_acceptance(outcome: InboundAcceptance) -> EventAcceptance {
+    match outcome {
+        InboundAcceptance::Accepted => EventAcceptance::Accepted,
+        InboundAcceptance::Rejected => EventAcceptance::Rejected,
+        InboundAcceptance::Failed => EventAcceptance::Failed,
+    }
+}
+
 fn log_message_id<'a>(channel: &str, message_id: &'a str) -> &'a str {
-    if channel == "mastodon" {
+    if matches!(channel, "mastodon" | "instagram") {
         "<redacted>"
     } else {
         message_id
@@ -474,6 +536,29 @@ fn log_conversation_id<'a>(channel: &str, conversation_id: &'a str) -> &'a str {
     } else {
         conversation_id
     }
+}
+
+/// Instagram IGSIDs and provider message ids are not task-fact metadata. Keep
+/// only a channel-scoped synthetic reference in the local audit store.
+fn stored_sent_ref(sent: &SentRef) -> SentRef {
+    if sent.channel == "instagram" {
+        SentRef {
+            channel: sent.channel.clone(),
+            conversation_id: "instagram".into(),
+            message_id: synthetic_instagram_message_id(),
+            timestamp: sent.timestamp,
+            size: sent.size,
+        }
+    } else {
+        sent.clone()
+    }
+}
+
+/// Provider ids and recipients are not task-fact metadata. A random local id
+/// avoids both raw-id retention and collisions for sends in the same millisecond.
+fn synthetic_instagram_message_id() -> String {
+    let nonce: [u8; 16] = rand::random();
+    format!("instagram-outbound-{}", hex::encode(nonce))
 }
 
 async fn spawn_channel_pump(
@@ -493,6 +578,10 @@ async fn spawn_channel_pump(
             event = channel.next_event() => {
                 let Some(message) = event else { break };
                 if let Err(error) = accept_inbound(&shared, &message).await {
+                    match error {
+                        InboundAcceptError::Rejected => channel.event_rejected(&message).await,
+                        InboundAcceptError::Failed => channel.event_failed(&message).await,
+                    }
                     tracing::warn!(
                         channel = %channel_id,
                         message_id = %log_message_id(
@@ -503,6 +592,8 @@ async fn spawn_channel_pump(
                         error = %error,
                         "rejected inbound message"
                     );
+                } else {
+                    channel.event_accepted(&message).await;
                 }
             }
         }
@@ -1007,7 +1098,7 @@ async fn send_message(
     };
     match result {
         Ok(sent) => {
-            let fact = sent.clone();
+            let fact = stored_sent_ref(&sent);
             shared
                 .with_store(move |store| store.record_outbound(&fact, TaskStatus::Sent))
                 .await?;
@@ -1017,20 +1108,20 @@ async fn send_message(
                     sent.channel.as_str(),
                     sent.conversation_id.as_str()
                 ),
-                message_id = %sent.message_id,
+                message_id = %log_message_id(sent.channel.as_str(), sent.message_id.as_str()),
                 size = sent.size,
                 "sent outbound message"
             );
             Ok(sent)
         }
         Err(error) => {
-            let failed = SentRef {
+            let failed = stored_sent_ref(&SentRef {
                 channel: channel_id.into(),
                 conversation_id: conversation_id.into(),
                 message_id: format!("failed-{now}"),
                 timestamp: now,
                 size: body.len(),
-            };
+            });
             let _ = shared
                 .with_store(move |store| store.record_outbound(&failed, TaskStatus::Failed))
                 .await;
@@ -1046,6 +1137,10 @@ mod tests {
     #[test]
     fn platform_identifiers_are_redacted_in_daemon_logs() {
         assert_eq!(log_message_id("mastodon", "mention:7:99"), "<redacted>");
+        assert_eq!(
+            log_message_id("instagram", "synthetic-provider-mid"),
+            "<redacted>"
+        );
         assert_eq!(log_conversation_id("mastodon", "mention:7"), "<redacted>");
         for channel_id in ["messenger", "instagram"] {
             assert_eq!(
@@ -1058,6 +1153,70 @@ mod tests {
         assert_eq!(
             log_conversation_id("slack", "synthetic-channel-id"),
             "synthetic-channel-id"
+        );
+    }
+
+    #[test]
+    fn instagram_task_facts_keep_only_synthetic_references() {
+        let sent = SentRef {
+            channel: "instagram".into(),
+            conversation_id: "igsid:synthetic-recipient".into(),
+            message_id: "synthetic-provider-mid".into(),
+            timestamp: 123,
+            size: 9,
+        };
+        let stored = stored_sent_ref(&sent);
+        let another = stored_sent_ref(&sent);
+        assert_eq!(stored.conversation_id, "instagram");
+        assert!(stored.message_id.starts_with("instagram-outbound-"));
+        assert_eq!(stored.message_id.len(), "instagram-outbound-".len() + 32);
+        assert!(!stored.message_id.contains("synthetic-provider-mid"));
+        assert!(!stored.message_id.contains("synthetic-recipient"));
+        assert_ne!(stored.message_id, another.message_id);
+        assert_eq!(stored.timestamp, 123);
+        assert_eq!(stored.size, 9);
+    }
+
+    #[test]
+    fn queued_acceptance_preserves_retryable_failure_classification() {
+        assert_eq!(
+            webhook_acceptance(InboundAcceptance::Accepted),
+            EventAcceptance::Accepted
+        );
+        assert_eq!(
+            webhook_acceptance(InboundAcceptance::Rejected),
+            EventAcceptance::Rejected
+        );
+        assert_eq!(
+            webhook_acceptance(InboundAcceptance::Failed),
+            EventAcceptance::Failed
+        );
+    }
+
+    #[tokio::test]
+    async fn queued_acceptance_wait_is_interrupted_by_shutdown() {
+        let (_sender, accepted) = futures_channel::oneshot::channel();
+        let (shutdown_tx, mut shutdown) = watch::channel(false);
+        let wait = await_inbound_acceptance(accepted, &mut shutdown);
+        tokio::pin!(wait);
+        assert!(futures_util::poll!(wait).is_pending());
+        shutdown_tx.send(true).unwrap();
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(1), wait)
+                .await
+                .unwrap(),
+            InboundAcceptance::Failed
+        );
+    }
+
+    #[tokio::test]
+    async fn completed_queued_acceptance_wins_over_simultaneous_shutdown() {
+        let (sender, accepted) = futures_channel::oneshot::channel();
+        sender.send(InboundAcceptance::Accepted).unwrap();
+        let (_shutdown_tx, mut shutdown) = watch::channel(true);
+        assert_eq!(
+            await_inbound_acceptance(accepted, &mut shutdown).await,
+            InboundAcceptance::Accepted
         );
     }
 

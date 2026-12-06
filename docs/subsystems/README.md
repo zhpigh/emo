@@ -6,7 +6,7 @@ and the [no-persistence decision](../adr/0002-no-message-storage.md).
 | Crate | Responsibility |
 | --- | --- |
 | [emo-core](emo-core.md) | Domain types, envelope, errors, policy, redaction |
-| [emo-webhook](emo-webhook.md) | Private Unix-socket user-gateway ingress, verification framework, connection capability manifests, fail-closed domestic readiness model |
+| [emo-webhook](emo-webhook.md) | Private Unix-socket user-gateway ingress, verification framework, batch acceptance, capability manifests, bounded replay/queue controls |
 | [emo-daemon](emo-daemon.md) | Resident process, memory ring, IPC, routing |
 | [emo-channel-feishu](emo-channel-feishu.md) | Feishu long connection and REST transport |
 | [emo-channel-dingtalk](emo-channel-dingtalk.md) | DingTalk Stream callbacks and OpenAPI transport |
@@ -22,7 +22,7 @@ and the [no-persistence decision](../adr/0002-no-message-storage.md).
 | [emo-channel-mastodon](emo-channel-mastodon.md) | Official Mastodon API mention polling and reply-only text sends |
 | [emo-channel-messenger](emo-channel-messenger.md) | Official Messenger Send API text replies; receive blocked |
 | [emo-channel-viber](emo-channel-viber.md) | Official Viber Bot API outbound-only text sender; inbound remains blocked |
-| [emo-channel-instagram](emo-channel-instagram.md) | Official Instagram Messaging API outbound text only; receive blocked |
+| [emo-channel-instagram](emo-channel-instagram.md) | Official Instagram Messaging API text/attachment sends, validated replies, and default-off private-ingress webhook events; attachment metadata receive is opt-in, downloads unsupported |
 | [emo-channel-weibo](emo-channel-weibo.md) | Official Weibo configuration/readiness only; direct-message send and receive remain blocked |
 | [emo-channel-bilibili](emo-channel-bilibili.md) | Corrected Bilibili messaging-adjacent taxonomy; shop chat, program-unverified live danmaku, and separate live WSS remain fail-closed |
 | [emo-cli](emo-cli.md) | `setup`, `send`, `recv`, `connections`, `doctor`, offline email discovery fallback |
@@ -56,8 +56,9 @@ Cross-cutting material:
 - [Mastodon owner checklist](emo-channel-mastodon.md#owner-supplied-requirements)
 - [Messenger owner checklist](emo-channel-messenger.md#owner-supplied-requirements)
 - [Viber owner checklist](emo-channel-viber.md#owner-supplied-requirements)
-- [Instagram owner checklist and inbound blocker](emo-channel-instagram.md#owner-supplied-requirements)
-- [Instagram outbound-only ADR](../adr/0015-instagram-outbound-only.md)
+- [Instagram owner checklist, event matrix, and limitations](emo-channel-instagram.md)
+- [Instagram official DM ADR](../adr/0016-instagram-official-dm-slice.md)
+- [Original Instagram outbound-only ADR (superseded)](../adr/0015-instagram-outbound-only.md)
 - [Weibo official facts and blockers](emo-channel-weibo.md#official-facts-and-missing-facts)
 - [Bilibili capability blocker](emo-channel-bilibili.md#minimum-owner-approval-before-implementation)
 - [Isolated runtime host ADR](../adr/0003-isolated-runtime-host.md)

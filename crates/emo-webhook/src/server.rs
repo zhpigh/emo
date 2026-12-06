@@ -30,11 +30,24 @@ struct Shared {
     registry: WebhookRegistry,
     token: SecretBytes,
     queue: EventQueue,
-    dedup: Arc<BoundedDedup>,
+    dedup: HashMap<String, Arc<BoundedDedup>>,
     max_body_bytes: usize,
     verify_timeout: Duration,
     accept_timeout: Duration,
     accepting: Arc<AtomicBool>,
+}
+
+impl Shared {
+    fn request_body_limit(&self, target: &str) -> usize {
+        let Some((_, connection_id)) = webhook_path(target) else {
+            return self.max_body_bytes;
+        };
+        self.registry
+            .adapter(connection_id)
+            .and_then(|adapter| adapter.request_body_limit())
+            .map(|limit| limit.min(self.max_body_bytes))
+            .unwrap_or(self.max_body_bytes)
+    }
 }
 
 struct ListenerStateGuard {
@@ -104,27 +117,58 @@ impl WebhookServer {
                 "webhook listener limits are outside their allowed range",
             ));
         }
-        let socket_path = socket_path.into();
-        if socket_path.exists() {
-            std::fs::remove_file(&socket_path)?;
-        }
-        let listener = UnixListener::bind(&socket_path)?;
-        set_socket_permissions(&socket_path)?;
-        let socket_identity = socket_identity(&socket_path)?;
         if Instant::now().checked_add(config.accept_timeout).is_none() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "webhook acceptance timeout overflows the clock",
             ));
         }
+        let socket_path = socket_path.into();
+        let default_dedup = DedupConfig {
+            capacity: config.dedup_capacity,
+            ttl: config.dedup_ttl,
+        };
+        let dedup = registry
+            .adapters()
+            .map(|(connection_id, adapter)| {
+                if adapter
+                    .request_body_limit()
+                    .is_some_and(|limit| limit == 0 || limit > 16 * 1024 * 1024)
+                {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "webhook adapter body limit is outside its allowed range",
+                    ));
+                }
+                let dedup_config = adapter.dedup_config().unwrap_or(default_dedup);
+                if dedup_config.capacity == 0
+                    || dedup_config.capacity > 1_000_000
+                    || dedup_config.ttl.is_zero()
+                    || dedup_config.ttl > Duration::from_secs(24 * 60 * 60)
+                {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "webhook adapter dedup limits are outside their allowed range",
+                    ));
+                }
+                Ok((
+                    connection_id.clone(),
+                    Arc::new(BoundedDedup::new(
+                        dedup_config,
+                        config.gateway_token.as_bytes(),
+                    )),
+                ))
+            })
+            .collect::<io::Result<HashMap<_, _>>>()?;
         let (queue, inbound) = EventQueue::new(config.queue_capacity);
-        let dedup = Arc::new(BoundedDedup::new(
-            DedupConfig {
-                capacity: config.dedup_capacity,
-                ttl: config.dedup_ttl,
-            },
-            config.gateway_token.as_bytes(),
-        ));
+        // Validate every startup precondition before unlinking a stale socket or
+        // binding the new one. A configuration error must not alter socket state.
+        if socket_path.exists() {
+            std::fs::remove_file(&socket_path)?;
+        }
+        let listener = UnixListener::bind(&socket_path)?;
+        set_socket_permissions(&socket_path)?;
+        let socket_identity = socket_identity(&socket_path)?;
         let accepting = Arc::new(AtomicBool::new(true));
         let shared = Arc::new(Shared {
             registry,
@@ -262,23 +306,20 @@ async fn serve_connection(
     shared: Arc<Shared>,
     _permit: tokio::sync::OwnedSemaphorePermit,
 ) {
-    let request =
-        match tokio::time::timeout(IO_TIMEOUT, read_request(&mut stream, shared.max_body_bytes))
-            .await
-        {
-            Ok(Ok(request)) => request,
-            Ok(Err(_)) | Err(_) => {
-                let _ = write_response(
-                    stream,
-                    400,
-                    b"{\"error\":\"bad_request\"}",
-                    "application/json",
-                    false,
-                )
-                .await;
-                return;
-            }
-        };
+    let request = match tokio::time::timeout(IO_TIMEOUT, read_request(&mut stream, &shared)).await {
+        Ok(Ok(request)) => request,
+        Ok(Err(_)) | Err(_) => {
+            let _ = write_response(
+                stream,
+                400,
+                b"{\"error\":\"bad_request\"}",
+                "application/json",
+                false,
+            )
+            .await;
+            return;
+        }
+    };
     let response = dispatch(&shared, request).await;
     let _ = write_response(
         stream,
@@ -345,98 +386,159 @@ async fn dispatch(shared: &Shared, request: RawWebhookRequest) -> AckResponse {
             if ack.status < 200 || ack.status >= 300 {
                 return bad_request();
             }
-            if !effective.contains(&WebhookCapability::InboundEvent)
-                || event.validate().is_err()
-                || event.envelope.channel != channel
-                || event.envelope.connection_id != connection_id
-                || event.envelope.content_scope != ContentScope::MemoryOnly
-                || !event
-                    .envelope
-                    .capabilities
-                    .contains(&WebhookCapability::InboundEvent)
-                || !event
-                    .envelope
-                    .capabilities
-                    .iter()
-                    .all(|capability| effective.contains(capability))
-            {
-                return if !effective.contains(&WebhookCapability::InboundEvent) {
-                    capability_forbidden()
-                } else {
-                    bad_request()
-                };
+            if let Err(response) = validate_event(&event, &effective, channel, connection_id) {
+                return response;
             }
             // One absolute deadline covers the complete acceptance wait. The
             // pump owns final dedup commit/rollback; HTTP can cancel only work
             // that the pump has not started.
             let deadline = Instant::now() + shared.accept_timeout;
-            loop {
-                if Instant::now() >= deadline {
-                    return unavailable();
+            accept_event(shared, *event, ack, connection_id, deadline).await
+        }
+        VerifiedRequest::Events { events, ack } => {
+            if ack.status < 200 || ack.status >= 300 || events.is_empty() {
+                return bad_request();
+            }
+            // Validate the complete provider batch before any queue or dedupe
+            // side effect. A malformed later event must not partially accept an
+            // earlier one.
+            for event in &events {
+                if let Err(response) = validate_event(event, &effective, channel, connection_id) {
+                    return response;
                 }
-                match shared
-                    .dedup
-                    .reserve(connection_id, &event.envelope.event_id)
-                {
-                    DedupReservation::Duplicate => {
-                        return if Instant::now() < deadline {
-                            ack
-                        } else {
-                            unavailable()
-                        };
-                    }
-                    DedupReservation::Backpressure => {
-                        return AckResponse::json(429, "{\"error\":\"dedup_busy\"}");
-                    }
-                    DedupReservation::InFlight(accepted) => {
-                        match tokio::time::timeout_at(deadline.into(), accepted).await {
-                            Ok(Ok(EventAcceptance::Accepted)) if Instant::now() < deadline => {
-                                return ack;
-                            }
-                            Ok(Ok(EventAcceptance::Accepted)) => return unavailable(),
-                            Ok(Ok(_)) | Ok(Err(_)) => continue,
-                            Err(_) => return unavailable(),
+            }
+            let deadline = Instant::now() + shared.accept_timeout;
+            for event in events {
+                let response =
+                    accept_event(shared, event, ack.clone(), connection_id, deadline).await;
+                if !(200..300).contains(&response.status) {
+                    return response;
+                }
+            }
+            ack
+        }
+        VerifiedRequest::Ignored { ack } => {
+            if ack.status < 200 || ack.status >= 300 {
+                return bad_request();
+            }
+            if !effective.contains(&WebhookCapability::InboundEvent) {
+                return capability_forbidden();
+            }
+            ack
+        }
+        VerifiedRequest::Challenge { .. } => bad_request(),
+    }
+}
+
+fn validate_event(
+    event: &crate::model::WebhookEvent,
+    effective: &[WebhookCapability],
+    channel: &str,
+    connection_id: &str,
+) -> Result<(), AckResponse> {
+    if !effective.contains(&WebhookCapability::InboundEvent) {
+        return Err(capability_forbidden());
+    }
+    if event.validate().is_err()
+        || event.envelope.channel != channel
+        || event.envelope.connection_id != connection_id
+        || event.envelope.content_scope != ContentScope::MemoryOnly
+        || !event
+            .envelope
+            .capabilities
+            .contains(&WebhookCapability::InboundEvent)
+        || (!event.attachments.is_empty()
+            && !event
+                .envelope
+                .capabilities
+                .contains(&WebhookCapability::AttachmentReceive))
+        || !event
+            .envelope
+            .capabilities
+            .iter()
+            .all(|capability| effective.contains(capability))
+    {
+        return Err(bad_request());
+    }
+    Ok(())
+}
+
+async fn accept_event(
+    shared: &Shared,
+    event: crate::model::WebhookEvent,
+    ack: AckResponse,
+    connection_id: &str,
+    deadline: Instant,
+) -> AckResponse {
+    let Some(dedup) = shared.dedup.get(connection_id) else {
+        return unavailable();
+    };
+    loop {
+        if Instant::now() >= deadline {
+            return unavailable();
+        }
+        match dedup.reserve(connection_id, &event.envelope.event_id) {
+            DedupReservation::Duplicate => {
+                return if Instant::now() < deadline {
+                    ack
+                } else {
+                    unavailable()
+                };
+            }
+            DedupReservation::Backpressure => {
+                return AckResponse::json(429, "{\"error\":\"dedup_busy\"}");
+            }
+            DedupReservation::InFlight(mut accepted) => {
+                match tokio::time::timeout_at(deadline.into(), &mut accepted).await {
+                    Ok(Ok(EventAcceptance::Accepted)) => return ack,
+                    Ok(Ok(_)) | Ok(Err(_)) => continue,
+                    Err(_) => match accepted.try_recv() {
+                        // The acceptance may have completed after this request's
+                        // deadline but before the timeout task was polled. The
+                        // committed original must not be retried as a duplicate.
+                        Ok(EventAcceptance::Accepted) => return ack,
+                        Ok(EventAcceptance::Rejected | EventAcceptance::Failed) | Err(_) => {
+                            return unavailable();
                         }
-                    }
-                    DedupReservation::Reserved(reservation) => {
-                        let (acceptance, accepted) =
-                            EventAcceptanceHandle::new(Arc::clone(&shared.dedup), reservation);
-                        let cancellation = acceptance.clone();
-                        match shared.queue.try_push(*event, acceptance) {
-                            Ok(()) => {
-                                match tokio::time::timeout_at(deadline.into(), accepted).await {
-                                    Ok(Ok(EventAcceptance::Accepted))
-                                        if Instant::now() < deadline =>
-                                    {
-                                        return ack;
-                                    }
-                                    Ok(Ok(EventAcceptance::Accepted)) => return unavailable(),
-                                    Ok(Ok(EventAcceptance::Rejected)) => return policy_rejected(),
-                                    Ok(Ok(EventAcceptance::Failed)) | Ok(Err(_)) => {
-                                        return unavailable();
-                                    }
-                                    Err(_) => {
-                                        cancellation.cancel_if_pending();
-                                        return unavailable();
-                                    }
-                                }
-                            }
-                            Err(QueuePushError::Full) => {
+                    },
+                }
+            }
+            DedupReservation::Reserved(reservation) => {
+                let (acceptance, mut accepted) =
+                    EventAcceptanceHandle::new(Arc::clone(dedup), reservation);
+                let cancellation = acceptance.clone();
+                match shared.queue.try_push(event, acceptance) {
+                    Ok(()) => match tokio::time::timeout_at(deadline.into(), &mut accepted).await {
+                        Ok(Ok(EventAcceptance::Accepted)) => return ack,
+                        Ok(Ok(EventAcceptance::Rejected)) => return policy_rejected(),
+                        Ok(Ok(EventAcceptance::Failed)) | Ok(Err(_)) => {
+                            return unavailable();
+                        }
+                        Err(_) => match accepted.try_recv() {
+                            // The event is already retained if acceptance
+                            // completed before this timeout was polled. Preserve
+                            // its dedupe commit and ACK rather than inviting a
+                            // duplicate retry.
+                            Ok(EventAcceptance::Accepted) => return ack,
+                            Ok(EventAcceptance::Rejected | EventAcceptance::Failed) | Err(_) => {
                                 cancellation.cancel_if_pending();
-                                cancellation.finish(EventAcceptance::Failed);
-                                return AckResponse::json(429, "{\"error\":\"queue_full\"}");
-                            }
-                            Err(QueuePushError::Closed) => {
-                                cancellation.cancel_if_pending();
-                                cancellation.finish(EventAcceptance::Failed);
                                 return unavailable();
                             }
-                        }
+                        },
+                    },
+                    Err(QueuePushError::Full) => {
+                        cancellation.cancel_if_pending();
+                        cancellation.finish(EventAcceptance::Failed);
+                        return AckResponse::json(429, "{\"error\":\"queue_full\"}");
+                    }
+                    Err(QueuePushError::Closed) => {
+                        cancellation.cancel_if_pending();
+                        cancellation.finish(EventAcceptance::Failed);
+                        return unavailable();
                     }
                 }
             }
         }
-        VerifiedRequest::Challenge { .. } => bad_request(),
     }
 }
 
@@ -471,12 +573,9 @@ fn unavailable() -> AckResponse {
     AckResponse::json(503, "{\"error\":\"unavailable\"}")
 }
 
-async fn read_request(
-    stream: &mut UnixStream,
-    max_body_bytes: usize,
-) -> io::Result<RawWebhookRequest> {
+async fn read_request(stream: &mut UnixStream, shared: &Shared) -> io::Result<RawWebhookRequest> {
     let mut bytes = Zeroizing::new(Vec::with_capacity(1024));
-    let mut chunk = [0_u8; 4096];
+    let mut chunk = Zeroizing::new([0_u8; 4096]);
     let header_end = loop {
         if bytes.len() > MAX_HEADER_BYTES {
             return Err(invalid_request());
@@ -498,7 +597,7 @@ async fn read_request(
     let request_line = lines.next().ok_or_else(invalid_request)?;
     let mut request_parts = request_line.split_whitespace();
     let method = request_parts.next().ok_or_else(invalid_request)?.to_owned();
-    let target = request_parts.next().ok_or_else(invalid_request)?.to_owned();
+    let target = Zeroizing::new(request_parts.next().ok_or_else(invalid_request)?.to_owned());
     let version = request_parts.next().ok_or_else(invalid_request)?;
     if request_parts.next().is_some() || version != "HTTP/1.1" {
         return Err(invalid_request());
@@ -522,7 +621,7 @@ async fn read_request(
         if headers
             .insert(
                 name.clone(),
-                value.trim_matches([' ', '\t']).as_bytes().to_vec(),
+                SecretBytes::new(value.trim_matches([' ', '\t']).as_bytes().to_vec()),
             )
             .is_some()
         {
@@ -546,6 +645,7 @@ async fn read_request(
         }
     }
     let content_length = content_length.unwrap_or(0);
+    let max_body_bytes = shared.request_body_limit(&target);
     if content_length > max_body_bytes {
         return Err(invalid_request());
     }
@@ -568,10 +668,6 @@ async fn read_request(
         }
     }
     let body = bytes[body_start..expected].to_vec();
-    let headers = headers
-        .into_iter()
-        .map(|(name, value)| (name, SecretBytes::new(value)))
-        .collect();
     Ok(RawWebhookRequest {
         method,
         target,

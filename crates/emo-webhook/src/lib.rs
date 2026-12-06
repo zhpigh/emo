@@ -2,7 +2,9 @@
 //!
 //! This crate contains no platform sending adapter and no disk spool. Platform
 //! adapters verify untouched request bytes and produce memory-only events. The
-//! domestic readiness model is internal-only and marks production ingress paused.
+//! daemon may register official adapters such as Instagram only behind its
+//! private Unix socket and explicit owner configuration. The domestic readiness
+//! model remains internal-only and marks production ingress paused.
 
 pub mod config;
 pub mod domestic;

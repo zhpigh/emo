@@ -350,7 +350,7 @@ impl EventQueue {
 mod tests {
     use super::*;
     use crate::model::{ContentScope, WebhookCapability, WebhookEnvelope, opaque_ref};
-    use emo_core::SecretBytes;
+    use emo_core::{MessageKind, SecretBytes};
 
     fn event(id: &str) -> WebhookEvent {
         let secret = b"dedup-secret";
@@ -369,6 +369,9 @@ mod tests {
                 capabilities: vec![WebhookCapability::InboundEvent],
             },
             body: SecretBytes::from_text("synthetic"),
+            kind: MessageKind::Text,
+            reply_to: None,
+            attachments: Vec::new(),
         }
     }
 
