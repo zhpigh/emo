@@ -254,6 +254,39 @@ async fn read_pages_without_the_documented_data_array_fail_closed() {
 }
 
 #[tokio::test]
+async fn read_pages_skip_wrong_typed_items_without_rejecting_valid_neighbors() {
+    let server = MockServer::start(vec![Scripted {
+        status: 200,
+        headers: vec![],
+        body: json!({
+            "data": [
+                { "id": "103" },
+                { "id": 102 },
+                null,
+                { "id": "101", "participant_ids": null },
+                { "id": "100" }
+            ],
+            "meta": { "next_token": "OLDER" }
+        })
+        .to_string(),
+    }])
+    .await;
+    let transport = transport(&server.base);
+
+    let (page, _snapshot) = transport
+        .fetch_events(&EventQuery::AllConversations, None, 5)
+        .await
+        .unwrap();
+    assert_eq!(page.data.len(), 5);
+    assert_eq!(page.data[0].id, "103");
+    assert_eq!(page.data[1].id, "");
+    assert_eq!(page.data[2].id, "");
+    assert_eq!(page.data[3].id, "");
+    assert_eq!(page.data[4].id, "100");
+    assert_eq!(page.meta.next_token.as_deref(), Some("OLDER"));
+}
+
+#[tokio::test]
 async fn the_conversation_and_participant_read_routes_use_the_documented_paths() {
     let server = MockServer::start(vec![
         Scripted {
@@ -342,6 +375,39 @@ async fn a_successful_send_with_a_malformed_response_is_ambiguous() {
         error,
         crate::transport::XApiError::Ambiguous { .. }
     ));
+}
+
+#[tokio::test]
+async fn a_successful_send_with_invalid_event_ids_is_ambiguous() {
+    for (conversation_id, event_id) in [
+        ("not-a-conversation", "1900000000000000001"),
+        ("123456789012345", "not-numeric"),
+        ("123456789012345", "12345678901234567890"),
+        ("12345", "1900000000000000001"),
+    ] {
+        let server = MockServer::start(vec![Scripted {
+            status: 201,
+            headers: vec![],
+            body: json!({
+                "data": {
+                    "dm_conversation_id": conversation_id,
+                    "dm_event_id": event_id
+                }
+            })
+            .to_string(),
+        }])
+        .await;
+        let transport = transport(&server.base);
+
+        let error = transport
+            .send_text(&SendTarget::Participant("42".into()), "hello")
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            crate::transport::XApiError::Ambiguous { .. }
+        ));
+    }
 }
 
 #[tokio::test]

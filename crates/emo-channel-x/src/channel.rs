@@ -1492,6 +1492,87 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn http_transport_skips_wrong_typed_items_and_preserves_page_cardinality() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("x-poll-cursor.json");
+        let newest = serde_json::json!({
+            "data": [
+                {
+                    "id": "103",
+                    "event_type": "MessageCreate",
+                    "dm_conversation_id": "123456789012345",
+                    "sender_id": "42",
+                    "participant_ids": ["42"],
+                    "text": "three"
+                },
+                { "id": 102, "text": "wrong typed id" },
+                null,
+                {
+                    "id": "101",
+                    "event_type": "MessageCreate",
+                    "dm_conversation_id": "123456789012345",
+                    "sender_id": "42",
+                    "participant_ids": ["42"],
+                    "text": "one"
+                }
+            ],
+            "meta": { "next_token": "OLDER" }
+        })
+        .to_string();
+        let empty = serde_json::json!({ "data": [], "meta": {} }).to_string();
+        let (base, requests, server) = spawn_http_server(vec![
+            (200, newest, None),
+            (200, empty.clone(), None),
+            (200, empty, None),
+        ])
+        .await;
+        let config = XConfig::new("test-token")
+            .with_user_id("99")
+            .with_api_base(base);
+        let transport = Arc::new(crate::transport::HttpTransport::new(config).unwrap());
+        let (task, stop, mut receiver) = polling_task_with_max_results(
+            transport,
+            Some(path.clone()),
+            PollCursor::new("99".into()),
+            4,
+        );
+        let handle = tokio::spawn(run_polling(task));
+
+        let first = tokio::time::timeout(Duration::from_secs(2), receiver.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let second = tokio::time::timeout(Duration::from_secs(2), receiver.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(first.envelope.message_id, "101");
+        assert_eq!(second.envelope.message_id, "103");
+
+        tokio::time::timeout(Duration::from_secs(2), server)
+            .await
+            .unwrap()
+            .unwrap();
+        let _ = stop.send(true);
+        tokio::time::timeout(Duration::from_secs(2), handle)
+            .await
+            .unwrap()
+            .unwrap();
+
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 3);
+        assert!(!requests[0].contains("pagination_token"));
+        assert!(requests[1].contains("pagination_token=OLDER"));
+        assert!(!requests[2].contains("pagination_token"));
+        drop(requests);
+
+        let cursor = PollCursor::load(&path, "99").unwrap();
+        assert_eq!(cursor.next_poll(), PollKind::Newest);
+        assert!(cursor.newest_event_is_seen("103"));
+        assert!(!cursor.newest_event_is_seen("104"));
+    }
+
+    #[tokio::test]
     async fn http_transport_keeps_page_level_structural_failures_closed() {
         let (base, requests, server) =
             spawn_http_server(vec![(200, r#"{"data":{}}"#.into(), None)]).await;
@@ -1868,6 +1949,34 @@ mod tests {
 
         assert_eq!(requests.lock().unwrap().len(), 1);
         assert!(!path.exists());
+        assert!(matches!(
+            receiver.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty | mpsc::error::TryRecvError::Disconnected)
+        ));
+    }
+
+    #[tokio::test]
+    async fn full_newest_page_without_valid_ids_stops_without_advancing() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("x-poll-cursor.json");
+        let legacy = br#"{"version":1,"authenticated_user_id":"99","next_poll":"newest","backlog_token":null,"backlog_initialized":true}"#;
+        std::fs::write(&path, legacy).unwrap();
+        let cursor = PollCursor::load(&path, "99").unwrap();
+        let mut invalid = page(Some("OLDER"));
+        invalid.data = vec![
+            event("not-numeric", "invalid one"),
+            event("12345678901234567890", "invalid two"),
+        ];
+        let transport = PollingTransport::new(vec![Ok((invalid, RateLimitSnapshot::default()))]);
+        let (task, _stop, mut receiver) =
+            polling_task(transport.clone(), Some(path.clone()), cursor);
+
+        tokio::time::timeout(Duration::from_secs(2), run_polling(task))
+            .await
+            .unwrap();
+
+        assert_eq!(transport.tokens(), vec![None]);
+        assert_eq!(std::fs::read(&path).unwrap(), legacy.to_vec());
         assert!(matches!(
             receiver.try_recv(),
             Err(mpsc::error::TryRecvError::Empty | mpsc::error::TryRecvError::Disconnected)

@@ -141,20 +141,22 @@ initial newest page starts the backlog; after that backlog drains, another
 backlog starts only when a full newest page is entirely newer than the durable
 seen-event high-water mark. If a fresh or upgraded legacy cursor has no
 high-water mark after its initial backlog has drained, a full newest page with
-a `next_token` and at least one valid event id triggers one conservative
-overflow probe; the page establishes the mark, so repeated seen history cannot
-restart the crawl. A full page with no valid id boundary is skipped for
-cursor-overflow inference rather than repeatedly walking an unverifiable token.
-A full page containing any already observed id has room for all unseen ids on
-that page and does not restart the crawl. Newest-page events at or below
-the high-water mark are treated as already observed even after the volatile
-dedupe window evicts them; backlog pages still deliver older history. A DM event
-response must contain the documented `data` array; a page missing it is rejected
-as malformed without cursor advancement. Event ids must be nonempty ASCII
-decimal strings of at most 19 digits. An invalid event id, or a `MessageCreate`
-with missing/invalid conversation or sender references, is skipped individually;
-the poller continues through the remaining page events before advancing the
-cursor, so one malformed middle event cannot discard later valid messages.
+a `next_token` triggers one conservative overflow probe; the page establishes
+the mark, so repeated seen history cannot restart the crawl. If a full newest
+page has a `next_token` but no valid event-id boundary, polling stops without
+advancing rather than silently skipping possible overflow or oscillating on an
+unverifiable token. A full page containing any already observed id has room for
+all unseen ids on that page and does not restart the crawl. Newest-page events
+at or below the high-water mark are treated as already observed even after the
+volatile dedupe window evicts them; backlog pages still deliver older history.
+A DM event response must contain the documented `data` array; a page missing it
+is rejected as malformed without cursor advancement. Event ids must be nonempty
+ASCII decimal strings of at most 19 digits. An invalid event id, an item that
+cannot be decoded, or a `MessageCreate` with missing/invalid conversation or
+sender references is skipped individually; the poller continues through the
+remaining page events before advancing the cursor, so one malformed middle event
+cannot discard later valid messages. Malformed items retain their page position
+so a full page remains full for overflow inference.
 
 The daemon persists a bounded, content-free cursor at
 `$EMO_HOME/run/x-poll-cursor.json` (or the selected home's `run` directory). It
@@ -184,10 +186,11 @@ callback are verified.
 
 There is no documented idempotency key or exactly-once send guarantee. A
 connection failure known to precede transmission is classified as not sent; a
-timeout, in-flight failure, or HTTP 5xx response is ambiguous because X may have
-accepted the DM before the failure. Emo does not retry it. It records metadata
-and looks for a matching event by target and body hash during polling; this is
-best-effort reconciliation, not proof of exactly-once delivery.
+timeout, in-flight failure, HTTP 5xx response, or successful response with
+invalid conversation/event ids is ambiguous because X may have accepted the DM
+before the failure. Emo does not retry it. It records metadata and looks for a
+matching event by target and body hash during polling; this is best-effort
+reconciliation, not proof of exactly-once delivery.
 
 ## Plugin v1 migration seam
 

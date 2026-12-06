@@ -17,7 +17,9 @@ use serde_json::json;
 use url::Url;
 
 use crate::config::XConfig;
-use crate::model::{DmEventPage, DmSendEnvelope, SendTarget};
+use crate::model::{
+    DmEventPage, DmSendEnvelope, SendTarget, is_valid_conversation_id, is_valid_event_id,
+};
 
 /// Hard cap on a single API response body. DM pages are small; anything
 /// larger is a sign of something other than the documented endpoint.
@@ -459,6 +461,13 @@ impl XTransport for HttpTransport {
         if data.dm_conversation_id.is_empty() || data.dm_event_id.is_empty() {
             return Err(XApiError::Ambiguous {
                 detail: "X accepted the send but returned incomplete event data",
+            });
+        }
+        if !is_valid_conversation_id(&data.dm_conversation_id)
+            || !is_valid_event_id(&data.dm_event_id)
+        {
+            return Err(XApiError::Ambiguous {
+                detail: "X accepted the send but returned invalid event data",
             });
         }
         Ok(SendOutcome {

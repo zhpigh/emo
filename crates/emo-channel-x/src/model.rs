@@ -14,10 +14,10 @@ use std::fmt;
 use emo_core::{
     EmoError, EmoResult, Envelope, InboundMessage, MessageKind, SecretBytes, now_unix_ms,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 
 /// One DM event as returned by the read endpoints.
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 pub struct DmEvent {
     #[serde(default)]
     pub id: String,
@@ -96,11 +96,39 @@ pub struct DmMeta {
 /// an empty page with no events. Individual events inside an otherwise valid
 /// page keep their own explicit malformed-event classification, so one bad
 /// event cannot reject the whole page.
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default)]
 pub struct DmEventPage {
     pub data: Vec<DmEvent>,
-    #[serde(default)]
     pub meta: DmMeta,
+}
+
+impl<'de> Deserialize<'de> for DmEventPage {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        struct RawPage {
+            data: Vec<serde_json::Value>,
+            #[serde(default)]
+            meta: DmMeta,
+        }
+
+        let raw = RawPage::deserialize(deserializer)?;
+        // Decode each item independently so one wrong-typed event cannot
+        // reject an otherwise valid page. Failed items become malformed
+        // placeholders: the poller skips their empty ids individually, while
+        // retaining the original page cardinality for overflow inference.
+        let data = raw
+            .data
+            .into_iter()
+            .map(|value| serde_json::from_value::<DmEvent>(value).unwrap_or_default())
+            .collect();
+        Ok(Self {
+            data,
+            meta: raw.meta,
+        })
+    }
 }
 
 /// The `201` body of the two send endpoints.
@@ -425,6 +453,34 @@ mod tests {
         assert!(serde_json::from_str::<DmEventPage>("{}").is_err());
         assert!(serde_json::from_str::<DmEventPage>(r#"{"data":{}}"#).is_err());
         assert!(serde_json::from_str::<DmEventPage>(r#"{"data":[]}"#).is_ok());
+    }
+
+    #[test]
+    fn event_pages_skip_wrong_typed_items_without_losing_valid_neighbors() {
+        let page: DmEventPage = serde_json::from_value(serde_json::json!({
+            "data": [
+                { "id": "103" },
+                { "id": 102 },
+                null,
+                {
+                    "id": "101",
+                    "participant_ids": null
+                },
+                { "id": "100" }
+            ],
+            "meta": { "next_token": "OLDER" }
+        }))
+        .unwrap();
+
+        // Placeholders preserve the raw page length so a full page remains
+        // full for overflow inference even when one item is malformed.
+        assert_eq!(page.data.len(), 5);
+        assert_eq!(page.data[0].id, "103");
+        assert_eq!(page.data[1].id, "");
+        assert_eq!(page.data[2].id, "");
+        assert_eq!(page.data[3].id, "");
+        assert_eq!(page.data[4].id, "100");
+        assert_eq!(page.meta.next_token.as_deref(), Some("OLDER"));
     }
 
     #[test]

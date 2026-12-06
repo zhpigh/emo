@@ -129,7 +129,9 @@ impl PollCursor {
     /// replaced by a newer token. Once the initial backlog is drained, a new
     /// backlog starts only when a full newest page is entirely newer than the
     /// durable high-water mark. A full page made entirely of seen history is
-    /// not overflow and must not restart the crawl.
+    /// not overflow and must not restart the crawl. If a full page has a token
+    /// but no valid id boundary, stop rather than silently skipping possible
+    /// overflow or repeatedly walking an unverifiable token.
     pub(crate) fn after_newest(
         &mut self,
         next_token: Option<String>,
@@ -144,21 +146,20 @@ impl PollCursor {
             self.backlog_initialized = true;
             self.backlog_token = next_token;
         } else if self.backlog_token.is_none() && page_full && next_token.is_some() {
-            let unseen_overflow = match (self.seen_through_event_id.as_deref(), oldest_event_id) {
-                (Some(high_water), Some(oldest_event_id)) => {
-                    event_id_is_newer_than(oldest_event_id, high_water)
-                }
+            let Some(oldest_event_id) = oldest_event_id else {
+                return Err(EmoError::Channel(
+                    "X polling cursor cannot infer overflow without a valid event id boundary; refusing to skip unread pages".into(),
+                ));
+            };
+            let unseen_overflow = match self.seen_through_event_id.as_deref() {
                 // Fresh or legacy cursors may not have a durable high-water
                 // mark yet. A full newest page with a token could hide unseen
                 // overflow, so walk it once conservatively. This page
                 // establishes the mark below; subsequent newest pages can then
                 // distinguish seen history from actual overflow without
                 // restarting the crawl.
-                (None, Some(_)) => true,
-                // Without a valid oldest id this page cannot prove whether it
-                // contains unseen overflow. Skip its opaque token rather than
-                // oscillating on the same invalid page forever.
-                (None, None) | (Some(_), None) => false,
+                None => true,
+                Some(high_water) => event_id_is_newer_than(oldest_event_id, high_water),
             };
             if unseen_overflow {
                 self.backlog_token = next_token;
@@ -574,6 +575,22 @@ mod tests {
         assert!(!event_id_is_newer_than(older, newer));
         assert!(!event_id_is_newer_than(newer, newer));
         assert!(event_id_is_newer_than(newer, "00099"));
+    }
+
+    #[test]
+    fn full_newest_page_without_a_valid_boundary_fails_closed() {
+        for high_water in [None, Some("100")] {
+            let mut cursor = PollCursor::new("42".into());
+            cursor.backlog_initialized = true;
+            cursor.seen_through_event_id = high_water.map(str::to_owned);
+            let before = cursor.clone();
+
+            let error = cursor
+                .after_newest(Some("OLDER".into()), true, None, None)
+                .unwrap_err();
+            assert!(error.to_string().contains("cannot infer overflow"));
+            assert_eq!(cursor, before);
+        }
     }
 
     #[test]
