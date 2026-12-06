@@ -67,7 +67,7 @@ impl ThreadTarget {
         Some(Self {
             account_id: metadata.account_id.clone(),
             rfc_message_id: normalize_message_id(metadata.rfc_message_id.as_deref()?),
-            references: Vec::new(),
+            references: metadata.references.clone(),
             from,
             reply_to: metadata.reply_to.clone(),
         })
@@ -75,8 +75,8 @@ impl ThreadTarget {
 }
 
 /// The body is deliberately not retained: SHA-256 binds it to the pending
-/// intent. Text delivery uses the owner's explicit recipient list; attachment
-/// delivery additionally requires a host-issued, exact-binding approval artifact.
+/// intent. Every external send, text or attachment, requires a host-issued,
+/// exact-binding, single-use owner approval artifact.
 struct PendingSend {
     account_id: String,
     request: EmailSendRequest,
@@ -113,11 +113,18 @@ fn string_vec_heap_bytes(values: &Vec<String>) -> usize {
         + values.iter().map(string_heap_bytes).sum::<usize>()
 }
 
+impl CacheValue for () {
+    fn heap_bytes(&self) -> usize {
+        0
+    }
+}
+
 impl CacheValue for EmailMessageMetadata {
     fn heap_bytes(&self) -> usize {
         string_heap_bytes(&self.account_id)
             + string_heap_bytes(&self.folder)
             + option_string_heap_bytes(self.rfc_message_id.as_ref())
+            + string_vec_heap_bytes(&self.references)
             + string_heap_bytes(&self.thread_id)
             + option_string_heap_bytes(self.from.as_ref())
             + string_vec_heap_bytes(&self.to)
@@ -256,10 +263,23 @@ impl<V: CacheValue> ByteBoundedCache<V> {
         self.entries.contains_key(key)
     }
 
+    fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
     fn clear(&mut self) {
         self.entries.clear();
         self.order.clear();
         self.bytes = 0;
+    }
+
+    fn retain(&mut self, mut keep: impl FnMut(&str) -> bool) {
+        let keys = self.order.iter().cloned().collect::<Vec<_>>();
+        for key in keys {
+            if !keep(&key) {
+                self.remove(&key);
+            }
+        }
     }
 
     fn trim(&mut self) {
@@ -296,9 +316,16 @@ pub struct EmailChannel {
     state: Mutex<HashMap<(String, String), FolderState>>,
     dedupe: Mutex<HashSet<String>>,
     dedupe_order: Mutex<VecDeque<String>>,
+    /// Metadata-only poison keys. A failed UID is never fetched again in this
+    /// UIDVALIDITY space, while the bounded cache prevents unbounded growth.
+    quarantine: Mutex<ByteBoundedCache<()>>,
     threads: Mutex<ByteBoundedCache<ThreadTarget>>,
     metadata: Mutex<ByteBoundedCache<EmailMessageMetadata>>,
     pending: Mutex<ByteBoundedCache<PendingSend>>,
+    // Production has no trustworthy owner-provenance surface, so this is always
+    // false. The deterministic test seam may enable it without exposing an IPC
+    // approval path; see `with_transports`.
+    deterministic_owner_approval: bool,
     connected: Arc<AtomicBool>,
     healthy_folders: Arc<AtomicUsize>,
     stop: watch::Sender<bool>,
@@ -309,14 +336,17 @@ pub struct EmailChannel {
 
 impl EmailChannel {
     /// Production constructor: every connection uses the real TLS transport.
+    /// No owner-provenance surface is installed, so external sends fail closed
+    /// with [`EmoError::HumanApprovalUnavailable`].
     pub fn new(config: EmailConfig) -> EmoResult<Arc<Self>> {
         config.validate()?;
         if config.accounts.is_empty() {
-            return Self::with_transports(
+            return Self::construct(
                 config,
                 Arc::new(crate::transport::mock::MockImapConnector::default()),
                 Arc::new(crate::transport::mock::MockSmtpConnector::default()),
                 Duration::from_secs(1),
+                false,
             );
         }
         // OAuth settings are global process configuration. Validate them at
@@ -330,21 +360,21 @@ impl EmailChannel {
         });
         let imap = crate::transport::TlsImapConnector::from_env(oauth_selected)?;
         let smtp = crate::transport::TlsSmtpConnector::from_env(oauth_selected)?;
-        Self::with_transports(
+        Self::construct(
             config,
             Arc::new(imap),
             Arc::new(smtp),
             Duration::from_secs(1),
+            false,
         )
     }
 
-    /// Deterministic network-free test seam.
-    #[doc(hidden)]
-    pub fn with_transports(
+    pub(crate) fn construct(
         mut config: EmailConfig,
         imap: Arc<dyn ImapConnector>,
         smtp: Arc<dyn SmtpConnector>,
         initial_backoff: Duration,
+        deterministic_owner_approval: bool,
     ) -> EmoResult<Arc<Self>> {
         crate::config::canonicalize_watched_folders(&mut config);
         config.validate()?;
@@ -358,9 +388,11 @@ impl EmailChannel {
             state: Mutex::new(HashMap::new()),
             dedupe: Mutex::new(HashSet::new()),
             dedupe_order: Mutex::new(VecDeque::new()),
+            quarantine: Mutex::new(ByteBoundedCache::new(METADATA_BYTE_CAPACITY)),
             threads: Mutex::new(ByteBoundedCache::new(METADATA_BYTE_CAPACITY)),
             metadata: Mutex::new(ByteBoundedCache::new(METADATA_BYTE_CAPACITY)),
             pending: Mutex::new(ByteBoundedCache::new(PENDING_BYTE_CAPACITY)),
+            deterministic_owner_approval,
             connected: Arc::new(AtomicBool::new(false)),
             healthy_folders: Arc::new(AtomicUsize::new(0)),
             stop: watch::channel(false).0,
@@ -370,6 +402,30 @@ impl EmailChannel {
         });
         *channel.weak.lock().unwrap() = Some(Arc::downgrade(&channel));
         Ok(channel)
+    }
+
+    /// Deterministic network-free test seam. This symbol is compiled only for
+    /// this crate's tests or the explicit `test-support` feature. It installs a
+    /// deterministic in-process owner approval stub for transport regressions;
+    /// it is not a human-provenance mechanism and is never used by production.
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub fn with_transports(
+        config: EmailConfig,
+        imap: Arc<dyn ImapConnector>,
+        smtp: Arc<dyn SmtpConnector>,
+        initial_backoff: Duration,
+    ) -> EmoResult<Arc<Self>> {
+        Self::construct(config, imap, smtp, initial_backoff, true)
+    }
+
+    /// Deterministic approval seam for cross-crate transport regressions. Like
+    /// [`Self::with_transports`], it exists only with `test-support` and cannot
+    /// be reached through production IPC or a Harness-facing command.
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub async fn approve_email_for_test(&self, draft_id: &str) -> EmoResult<()> {
+        self.approve_email(draft_id).await
     }
 
     #[doc(hidden)]
@@ -435,6 +491,18 @@ impl EmailChannel {
         false
     }
 
+    fn is_quarantined(&self, key: &str) -> bool {
+        self.quarantine.lock().unwrap().contains_key(key)
+    }
+
+    fn quarantine_uid(&self, key: String) {
+        self.quarantine.lock().unwrap().insert(key, ());
+    }
+
+    fn has_quarantined_uids(&self) -> bool {
+        !self.quarantine.lock().unwrap().is_empty()
+    }
+
     fn invalidate_uid_space(&self, account_id: &str, folder: &str) {
         let prefix = format!("{}:", transport_space_key(account_id, folder));
         let mut order = self.dedupe_order.lock().unwrap();
@@ -442,6 +510,11 @@ impl EmailChannel {
         drop(order);
         let mut seen = self.dedupe.lock().unwrap();
         seen.retain(|key| !key.starts_with(&prefix));
+        drop(seen);
+        self.quarantine
+            .lock()
+            .unwrap()
+            .retain(|key| !key.starts_with(&prefix));
     }
 
     async fn run_poller(self: Arc<Self>, stop: watch::Receiver<bool>) {
@@ -581,6 +654,23 @@ impl EmailChannel {
                     "email UIDVALIDITY changed during poll".into(),
                 ));
             }
+            if poll.failed_uids.len() > MAX_MESSAGES_PER_POLL
+                || poll
+                    .failed_uids
+                    .iter()
+                    .any(|uid| *uid <= cursor || *uid > poll.search_cursor)
+            {
+                let _ = session.logout().await;
+                return Err(EmoError::Channel(
+                    "email IMAP fetch failure set is invalid".into(),
+                ));
+            }
+            for uid in poll.failed_uids {
+                let quarantine_key = transport_copy_key(&account.account_id, folder, selected, uid);
+                tracing::warn!(account_id = %account.account_id, uid,
+                    error = %"fetch_rejected", "email message quarantined");
+                self.quarantine_uid(quarantine_key);
+            }
             backlog_remaining = poll.backlog_remaining;
             if poll.search_cursor < cursor || (backlog_remaining && poll.search_cursor == cursor) {
                 // The server reported no forward progress in an already proven
@@ -599,6 +689,10 @@ impl EmailChannel {
                     let _ = session.logout().await;
                     return Ok(false);
                 }
+                let dedupe_key = transport_copy_key(&account.account_id, folder, selected, raw.uid);
+                if self.is_quarantined(&dedupe_key) {
+                    continue;
+                }
                 match parse_raw_envelope(
                     &raw,
                     &account.account_id,
@@ -607,8 +701,6 @@ impl EmailChannel {
                     None,
                 ) {
                     Ok((envelope, body, attachments, metadata)) => {
-                        let dedupe_key =
-                            transport_copy_key(&account.account_id, folder, selected, raw.uid);
                         if self.is_duplicate(&dedupe_key) {
                             continue;
                         }
@@ -622,8 +714,11 @@ impl EmailChannel {
                             return Ok(false);
                         }
                     }
-                    Err(error) => tracing::warn!(account_id = %account.account_id,
-                        uid = raw.uid, error = %category(&error), "email message rejected"),
+                    Err(error) => {
+                        tracing::warn!(account_id = %account.account_id,
+                            uid = raw.uid, error = %category(&error), "email message quarantined");
+                        self.quarantine_uid(dedupe_key);
+                    }
                 }
             }
             self.state.lock().unwrap().insert(
@@ -857,9 +952,6 @@ impl EmailChannel {
         self.prune_pending(now_unix_ms());
         let pending = self.pending.lock().unwrap();
         let send = pending.get(draft_id)?;
-        if send.attachments.is_empty() {
-            return None;
-        }
         Some(EmailApprovalReview {
             account_id: send.account_id.clone(),
             from: send.request.from.clone().unwrap_or_default(),
@@ -874,11 +966,16 @@ impl EmailChannel {
     }
 
     async fn approve_email(&self, draft_id: &str) -> EmoResult<()> {
+        // There is no production surface that can prove a human made this
+        // decision. The deterministic stub exists only for network-free tests.
+        if !self.deterministic_owner_approval {
+            return Err(EmoError::HumanApprovalUnavailable);
+        }
         let now_ms = now_unix_ms();
         self.prune_pending(now_ms);
         let mut pending = self.pending.lock().unwrap();
         let send = pending.get_mut(draft_id).ok_or(EmoError::NotPermitted)?;
-        if send.attachments.is_empty() || send.approval.is_some() || send.expires_at_ms <= now_ms {
+        if send.approval.is_some() || send.expires_at_ms <= now_ms {
             return Err(EmoError::NotPermitted);
         }
         let binding = approval_binding(draft_id, send);
@@ -895,45 +992,50 @@ impl EmailChannel {
         Ok(())
     }
 
-    async fn deliver_prepared(
+    fn missing_approval_error() -> EmoError {
+        // The typed result is part of the Harness-facing contract even when a
+        // deterministic test seam can install an approval in process.
+        EmoError::HumanApprovalUnavailable
+    }
+
+    fn authorize_email_send(
         &self,
         draft_id: &str,
         body: &SecretBytes,
-        attachments: Vec<(String, SecretBytes)>,
-    ) -> EmoResult<SentRef> {
+        attachments: &[(String, SecretBytes)],
+    ) -> EmoResult<()> {
         let now_ms = now_unix_ms();
         self.prune_pending(now_ms);
-        {
-            let pending = self.pending.lock().unwrap();
-            let send = pending.get(draft_id).ok_or(EmoError::NotPermitted)?;
-            // An unapproved attachment intent remains pending so the owner can
-            // review it. Text-only sends retain the existing allowlist policy.
-            if !send.attachments.is_empty() && send.approval.is_none() {
-                return Err(EmoError::NotPermitted);
-            }
+        let pending = self.pending.lock().unwrap();
+        let send = pending.get(draft_id).ok_or(EmoError::NotPermitted)?;
+        if send.approval.is_none() {
+            return Err(Self::missing_approval_error());
         }
-        let pending = self
-            .pending
-            .lock()
-            .unwrap()
-            .remove(draft_id)
-            .ok_or(EmoError::NotPermitted)?;
-        if !pending.attachments.is_empty() {
-            let approval = pending.approval.as_ref().ok_or(EmoError::NotPermitted)?;
-            if approval.binding != approval_binding(draft_id, &pending)
-                || approval.expires_at_ms <= now_ms
-                || approval.approved_at_ms > now_ms
-            {
-                return Err(EmoError::NotPermitted);
-            }
-        }
+        self.validate_pending_send(draft_id, send, body, attachments, now_ms)
+    }
+
+    fn validate_pending_send(
+        &self,
+        draft_id: &str,
+        pending: &PendingSend,
+        body: &SecretBytes,
+        attachments: &[(String, SecretBytes)],
+        now_ms: i64,
+    ) -> EmoResult<()> {
+        let approval = pending
+            .approval
+            .as_ref()
+            .ok_or_else(|| Self::missing_approval_error())?;
         let actual = attachments
             .iter()
             .map(|(name, bytes)| {
                 format!("{}:{}", sanitize_name(name), hash_bytes(bytes.as_bytes()))
             })
             .collect::<Vec<_>>();
-        if pending.expires_at_ms <= now_ms
+        if approval.binding != approval_binding(draft_id, pending)
+            || approval.expires_at_ms <= now_ms
+            || approval.approved_at_ms > now_ms
+            || pending.expires_at_ms <= now_ms
             || !bool::from(
                 pending
                     .body_hash
@@ -944,6 +1046,26 @@ impl EmailChannel {
         {
             return Err(EmoError::NotPermitted);
         }
+        Ok(())
+    }
+
+    async fn deliver_prepared(
+        &self,
+        draft_id: &str,
+        body: &SecretBytes,
+        attachments: Vec<(String, SecretBytes)>,
+    ) -> EmoResult<SentRef> {
+        let now_ms = now_unix_ms();
+        self.prune_pending(now_ms);
+        let pending = {
+            let mut pending = self.pending.lock().unwrap();
+            let send = pending.get(draft_id).ok_or(EmoError::NotPermitted)?;
+            // Validate the exact approved intent before consuming it. A
+            // mismatched body, attachment, destination, or binding must leave
+            // the pending intent intact and must never become a send attempt.
+            self.validate_pending_send(draft_id, send, body, &attachments, now_ms)?;
+            pending.remove(draft_id).ok_or(EmoError::NotPermitted)?
+        };
         let account = self
             .config
             .accounts
@@ -1228,6 +1350,7 @@ impl EventSource for EmailChannel {
         self.connected.store(false, Ordering::SeqCst);
         self.healthy_folders.store(0, Ordering::SeqCst);
         self.pending.lock().unwrap().clear();
+        self.quarantine.lock().unwrap().clear();
     }
 }
 
@@ -1271,6 +1394,7 @@ impl Channel for EmailChannel {
             id: CHANNEL_ID.into(),
             display_name: DISPLAY_NAME.into(),
             connected: self.connected.load(Ordering::SeqCst),
+            degraded: self.has_quarantined_uids(),
             can_send_text: !self.config.accounts.is_empty(),
             can_send_file: self.config.allow_attachments && !self.config.accounts.is_empty(),
             can_download: false,
@@ -1301,6 +1425,17 @@ impl Channel for EmailChannel {
     }
     async fn approve_email(&self, conversation_id: &str) -> EmoResult<()> {
         self.approve_email(conversation_id).await
+    }
+    fn authorize_email_send(
+        &self,
+        conversation_id: &str,
+        body: &SecretBytes,
+        file_name: Option<&str>,
+    ) -> EmoResult<()> {
+        let attachments = file_name
+            .map(|name| vec![(sanitize_name(name), body.clone())])
+            .unwrap_or_default();
+        self.authorize_email_send(conversation_id, body, &attachments)
     }
     async fn send_email_prepared(
         &self,

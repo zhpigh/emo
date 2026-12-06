@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
-use emo_core::{Channel, ChannelSender, EmoResult, MessageKind, SecretBytes, hash_bytes};
+use emo_core::{Channel, ChannelSender, EmoError, EmoResult, MessageKind, SecretBytes, hash_bytes};
 use serde_json::{Value, json};
 
 use super::channel::EmailChannel;
@@ -97,6 +97,23 @@ fn request_json(request: &EmailSendRequest) -> Value {
 
 fn wire_text(state: &mock::MockSmtpState) -> String {
     String::from_utf8(state.submissions[0].as_bytes().to_vec()).unwrap()
+}
+
+async fn approve(channel: &EmailChannel, draft: &str) {
+    channel.approve_email(draft).await.unwrap();
+}
+
+async fn send_approved(
+    channel: &EmailChannel,
+    draft: &str,
+    body: &SecretBytes,
+    file_name: Option<&str>,
+) -> emo_core::SentRef {
+    approve(channel, draft).await;
+    channel
+        .send_email_prepared(draft, body, file_name)
+        .await
+        .unwrap()
 }
 
 #[derive(Default)]
@@ -437,14 +454,13 @@ async fn identity_resolution_uses_only_one_explicit_default() {
         )
         .await
         .unwrap();
-    channel
-        .send_email_prepared(
-            &prepared.conversation_id,
-            &SecretBytes::from_text("body"),
-            None,
-        )
-        .await
-        .unwrap();
+    send_approved(
+        &channel,
+        &prepared.conversation_id,
+        &SecretBytes::from_text("body"),
+        None,
+    )
+    .await;
     assert!(wire_text(&smtp.lock().unwrap()).starts_with("From: owner@example.test\r\n"));
 }
 
@@ -541,6 +557,85 @@ fn inbound_uses_in_reply_to_when_references_is_absent() {
     );
     let (_, reply_metadata) = channel.parse_inbound("acct_a1", &reply, 11).unwrap();
     assert_eq!(reply_metadata.thread_id, parent_metadata.thread_id);
+}
+
+#[test]
+fn inbound_reference_chain_is_bounded_and_rejects_header_injection() {
+    let (channel, _) = mock_channel(single_account_config());
+    let raw = raw_mime_with_headers(
+        "INBOX",
+        6,
+        "friend@example.test",
+        "owner@example.test",
+        "reply",
+        "reply@example.test",
+        "reply body",
+        &[(
+            "References",
+            "<root@example.test> <bad\rX-Injected: yes> <parent@example.test>",
+        )],
+        "",
+    );
+    let (_, metadata) = channel.parse_inbound("acct_a1", &raw, 11).unwrap();
+    assert_eq!(
+        metadata.references,
+        vec!["root@example.test", "parent@example.test"]
+    );
+
+    let chain = (0..40)
+        .map(|index| format!("<ref-{index}@example.test>"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let raw = raw_mime_with_headers(
+        "INBOX",
+        7,
+        "friend@example.test",
+        "owner@example.test",
+        "reply",
+        "reply-7@example.test",
+        "reply body",
+        &[("References", &chain)],
+        "",
+    );
+    let (_, metadata) = channel.parse_inbound("acct_a1", &raw, 11).unwrap();
+    assert_eq!(metadata.references.len(), 32);
+    assert_eq!(metadata.references[0], "ref-0@example.test");
+    assert_eq!(metadata.references[31], "ref-31@example.test");
+}
+
+#[tokio::test]
+async fn reply_round_trip_preserves_complete_reference_chain() {
+    let (channel, smtp) = mock_channel(single_account_config());
+    let raw = raw_mime_with_headers(
+        "INBOX",
+        10,
+        "friend@example.test",
+        "owner@example.test",
+        "reply",
+        "child@example.test",
+        "body",
+        &[("References", "<root@example.test> <parent@example.test>")],
+        "",
+    );
+    let (_, metadata) = channel.parse_inbound("acct_a1", &raw, 12).unwrap();
+    let mut email = request(Some("owner@example.test"), &[]);
+    email.thread = Some(metadata.thread_id);
+    let body = SecretBytes::from_text("reply");
+    let prepared = channel
+        .prepare_email(&request_json(&email), &body, None)
+        .await
+        .unwrap();
+    approve(&channel, &prepared.conversation_id).await;
+    channel
+        .send_email_prepared(&prepared.conversation_id, &body, None)
+        .await
+        .unwrap();
+
+    let wire = wire_text(&smtp.lock().unwrap());
+    assert!(wire.contains("In-Reply-To: <child@example.test>\r\n"));
+    assert!(wire.contains(
+        "References: <root@example.test> <parent@example.test> <child@example.test>\r\n"
+    ));
 }
 
 #[test]
@@ -793,6 +888,7 @@ async fn prepared_send_requires_two_steps_and_uses_opaque_handles() {
     assert!(!debug_account.contains("owner@example.test"));
     assert!(smtp.lock().unwrap().submissions.is_empty());
 
+    approve(&channel, &prepared.conversation_id).await;
     let sent = channel
         .send_email_prepared(&prepared.conversation_id, &body, None)
         .await
@@ -821,6 +917,7 @@ async fn successful_sends_return_unique_references_when_transport_repeats_status
     let mut sent = Vec::new();
     for _ in 0..2 {
         let prepared = channel.prepare_email(&email, &body, None).await.unwrap();
+        approve(&channel, &prepared.conversation_id).await;
         sent.push(
             channel
                 .send_email_prepared(&prepared.conversation_id, &body, None)
@@ -871,20 +968,9 @@ async fn pending_sends_are_bounded_and_evictions_fail_closed() {
 
     // Probe every newer draft through the public API. Exactly 2048 must
     // remain usable; overflow removes the oldest pending intent.
-    let mut delivered = 0;
-    let mut evicted = 0;
     for item in &prepared[1..] {
-        match channel
-            .send_email_prepared(&item.conversation_id, &body, None)
-            .await
-        {
-            Ok(_) => delivered += 1,
-            Err(emo_core::EmoError::NotPermitted) => evicted += 1,
-            Err(error) => panic!("unexpected send failure: {error}"),
-        }
+        send_approved(&channel, &item.conversation_id, &body, None).await;
     }
-    assert_eq!(delivered, 2048);
-    assert_eq!(evicted, 0);
     assert_eq!(smtp.lock().unwrap().submissions.len(), 2048);
 }
 
@@ -905,15 +991,9 @@ async fn pending_byte_bound_evicts_oldest_and_rejects_oversize_drafts() {
             .await,
         Err(emo_core::EmoError::NotPermitted)
     ));
-    let mut delivered = 0;
     for item in &prepared[1..] {
-        channel
-            .send_email_prepared(&item.conversation_id, &body, None)
-            .await
-            .unwrap();
-        delivered += 1;
+        send_approved(&channel, &item.conversation_id, &body, None).await;
     }
-    assert_eq!(delivered, 9);
     assert_eq!(smtp.lock().unwrap().submissions.len(), 9);
 
     let mut oversized = request(Some("owner@example.test"), &["friend@example.test"]);
@@ -948,6 +1028,7 @@ async fn draft_handles_are_random_and_single_use_without_an_approval_capability(
     ));
     assert!(smtp.lock().unwrap().submissions.is_empty());
 
+    approve(&channel, &first.conversation_id).await;
     channel
         .send_email_prepared(&first.conversation_id, &body, None)
         .await
@@ -993,6 +1074,7 @@ async fn unknown_draft_handles_fail_closed_without_consuming_a_valid_draft() {
     ));
     assert!(smtp.lock().unwrap().submissions.is_empty());
 
+    approve(&channel, &second.conversation_id).await;
     channel
         .send_email_prepared(&second.conversation_id, &body, None)
         .await
@@ -1016,6 +1098,7 @@ async fn changed_body_and_attachment_are_not_covered_by_a_prepared_draft() {
         &["friend@example.test"],
     ));
     let prepared = channel.prepare_email(&email, &body, None).await.unwrap();
+    approve(&channel, &prepared.conversation_id).await;
     let changed = channel
         .send_email_prepared(
             &prepared.conversation_id,
@@ -1025,6 +1108,12 @@ async fn changed_body_and_attachment_are_not_covered_by_a_prepared_draft() {
         .await;
     assert!(matches!(changed, Err(emo_core::EmoError::NotPermitted)));
     assert!(smtp.lock().unwrap().submissions.is_empty());
+    // A mismatched attempt is denied without consuming the approved intent.
+    channel
+        .send_email_prepared(&prepared.conversation_id, &body, None)
+        .await
+        .unwrap();
+    assert_eq!(smtp.lock().unwrap().submissions.len(), 1);
 
     let prepared = channel
         .prepare_email(&email, &body, Some("approved.bin"))
@@ -1034,7 +1123,7 @@ async fn changed_body_and_attachment_are_not_covered_by_a_prepared_draft() {
         channel
             .send_email_prepared(&prepared.conversation_id, &body, Some("approved.bin"))
             .await,
-        Err(emo_core::EmoError::NotPermitted)
+        Err(EmoError::HumanApprovalUnavailable)
     ));
     channel
         .approve_email(&prepared.conversation_id)
@@ -1084,7 +1173,12 @@ async fn changed_body_and_attachment_are_not_covered_by_a_prepared_draft() {
         changed_bytes,
         Err(emo_core::EmoError::NotPermitted)
     ));
-    assert!(smtp.lock().unwrap().submissions.is_empty());
+    // Changed attachment bytes/body likewise leave the approved draft pending.
+    channel
+        .send_email_prepared(&prepared.conversation_id, &body, Some("approved.bin"))
+        .await
+        .unwrap();
+    assert_eq!(smtp.lock().unwrap().submissions.len(), 2);
 }
 
 #[tokio::test]
@@ -1111,7 +1205,7 @@ async fn attachment_send_requires_exact_single_use_owner_approval() {
         channel
             .send_email_prepared(&draft.conversation_id, &body, Some("approved.bin"))
             .await,
-        Err(emo_core::EmoError::NotPermitted)
+        Err(EmoError::HumanApprovalUnavailable)
     ));
     assert!(smtp.lock().unwrap().submissions.is_empty());
     let review = channel
@@ -1149,12 +1243,24 @@ async fn attachment_send_requires_exact_single_use_owner_approval() {
         )
         .await
         .unwrap();
-    assert!(
+    let review = channel
+        .email_approval_review(&text.conversation_id)
+        .unwrap();
+    assert_eq!(review.to, ["friend@example.test"]);
+    assert!(review.attachments.is_empty());
+    assert!(!format!("{review:?}").contains("friend@example.test"));
+    assert!(matches!(
         channel
-            .email_approval_review(&text.conversation_id)
-            .is_none()
-    );
-    assert!(channel.approve_email(&text.conversation_id).await.is_err());
+            .send_email_prepared(&text.conversation_id, &body, None)
+            .await,
+        Err(EmoError::HumanApprovalUnavailable)
+    ));
+    channel.approve_email(&text.conversation_id).await.unwrap();
+    channel
+        .send_email_prepared(&text.conversation_id, &body, None)
+        .await
+        .unwrap();
+    assert_eq!(smtp.lock().unwrap().submissions.len(), 2);
 }
 
 #[tokio::test]
@@ -1192,7 +1298,7 @@ async fn attachment_approval_cannot_cross_drafts_or_change_recipients() {
         channel
             .send_email_prepared(&second.conversation_id, &body, Some("approved.bin"))
             .await,
-        Err(emo_core::EmoError::NotPermitted)
+        Err(EmoError::HumanApprovalUnavailable)
     ));
     assert!(smtp.lock().unwrap().submissions.is_empty());
     channel
@@ -1234,6 +1340,84 @@ async fn expired_attachment_approval_fails_closed() {
         Err(emo_core::EmoError::NotPermitted)
     ));
     assert!(smtp.lock().unwrap().submissions.is_empty());
+}
+
+#[tokio::test]
+async fn production_owner_approval_fails_closed_for_text_and_attachments() {
+    let smtp_state = Arc::new(Mutex::new(mock::MockSmtpState::default()));
+    let channel = EmailChannel::construct(
+        EmailConfig {
+            allow_attachments: true,
+            ..single_account_config()
+        },
+        Arc::new(mock::MockImapConnector::default()),
+        Arc::new(mock::MockSmtpConnector {
+            state: Arc::clone(&smtp_state),
+        }),
+        Duration::from_millis(1),
+        false,
+    )
+    .unwrap();
+    let body = SecretBytes::from_text("body");
+    for file_name in [None, Some("fixture.bin")] {
+        let prepared = channel
+            .prepare_email(
+                &request_json(&request(
+                    Some("owner@example.test"),
+                    &["friend@example.test"],
+                )),
+                &body,
+                file_name,
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            channel.approve_email(&prepared.conversation_id).await,
+            Err(EmoError::HumanApprovalUnavailable)
+        ));
+        assert!(matches!(
+            channel
+                .send_email_prepared(&prepared.conversation_id, &body, file_name)
+                .await,
+            Err(EmoError::HumanApprovalUnavailable)
+        ));
+        assert!(
+            channel
+                .email_approval_review(&prepared.conversation_id)
+                .is_some()
+        );
+    }
+    assert!(smtp_state.lock().unwrap().submissions.is_empty());
+}
+
+#[tokio::test]
+async fn text_only_external_send_requires_per_send_approval_even_when_allowlisted() {
+    let (channel, smtp) = mock_channel(single_account_config());
+    let body = SecretBytes::from_text("text body");
+    let prepared = channel
+        .prepare_email(
+            &request_json(&request(
+                Some("owner@example.test"),
+                &["friend@example.test"],
+            )),
+            &body,
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        channel
+            .send_email_prepared(&prepared.conversation_id, &body, None)
+            .await,
+        Err(EmoError::HumanApprovalUnavailable)
+    ));
+    assert!(smtp.lock().unwrap().submissions.is_empty());
+    approve(&channel, &prepared.conversation_id).await;
+    channel
+        .send_email_prepared(&prepared.conversation_id, &body, None)
+        .await
+        .unwrap();
+    assert_eq!(smtp.lock().unwrap().submissions.len(), 1);
 }
 
 #[tokio::test]
@@ -1364,6 +1548,7 @@ async fn allowed_bcc_is_envelope_only_and_never_in_mime() {
         .prepare_email(&request_json(&email), &body, None)
         .await
         .unwrap();
+    approve(&channel, &prepared.conversation_id).await;
     channel
         .send_email_prepared(&prepared.conversation_id, &body, None)
         .await
@@ -1496,6 +1681,7 @@ async fn external_allowlist_covers_all_recipients_and_empty_allowlist_denies() {
         &["stranger@example.test"],
     ));
     let prepared = channel.prepare_email(&email, &body, None).await.unwrap();
+    approve(&channel, &prepared.conversation_id).await;
     channel
         .send_email_prepared(&prepared.conversation_id, &body, None)
         .await
@@ -1526,6 +1712,7 @@ async fn reply_prefers_reply_to_and_never_uses_message_id_as_recipient() {
         .prepare_email(&request_json(&email), &body, None)
         .await
         .unwrap();
+    approve(&channel, &prepared.conversation_id).await;
     channel
         .send_email_prepared(&prepared.conversation_id, &body, None)
         .await
@@ -1565,6 +1752,7 @@ async fn reply_without_reply_to_uses_non_self_from_and_not_reply_all() {
         .prepare_email(&request_json(&email), &body, None)
         .await
         .unwrap();
+    approve(&channel, &prepared.conversation_id).await;
     channel
         .send_email_prepared(&prepared.conversation_id, &body, None)
         .await
@@ -1620,6 +1808,7 @@ async fn reply_to_old_message_keeps_its_original_thread_target() {
         .prepare_email(&request_json(&email), &body, None)
         .await
         .unwrap();
+    approve(&channel, &prepared.conversation_id).await;
     channel
         .send_email_prepared(&prepared.conversation_id, &body, None)
         .await

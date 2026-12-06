@@ -137,6 +137,7 @@ impl ImapSession for TransitionSession {
         Ok(PollResult {
             uidvalidity: mail.uidvalidity,
             envelopes,
+            failed_uids: Vec::new(),
             search_cursor,
             backlog_remaining: false,
             idle_supported: mail.idle_supported,

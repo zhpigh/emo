@@ -41,24 +41,30 @@ bytes. The daemon binds the resolved account and identity, recipients, subject,
 thread parent, body digest, and attachment labels/digests to the pending draft.
 
 Delivery uses the returned handle as both `conversation_id` and `email.draft`.
-It does not resubmit email fields; the daemon consumes the single-use draft
-before sending. The owner-configured recipient allowlist is the authorization
-boundary: every To/Cc/Bcc recipient must be explicitly allowlisted. An empty
-allowlist fails closed and denies delivery. Text-only sends use this policy
-without a per-send human step. Attachment sends additionally require an approval
-artifact created only by the daemon after the local owner reviews metadata and
-runs `emo email approve --draft <handle>` in an interactive terminal. MCP and
-email request JSON have no approval field; the Harness cannot mint, transfer, or
-satisfy approval. Harness UI confirmation is not a security boundary enforced by emo.
+It does not resubmit email fields. Every To/Cc/Bcc recipient must be explicitly
+allowlisted; an empty allowlist fails closed and denies delivery. The
+allowlist is a destination catalog, not per-send authorization. Every external
+send, including text-only and allowlisted mail, requires explicit per-send
+owner approval. Production has no trustworthy human-provenance broker, so
+approval is unavailable and unapproved delivery fails closed with the typed
+`human_approval_unavailable` without contacting SMTP or charging send budget.
+A TTY, typed phrase, caller-supplied string, or raw IPC call is never proof of
+human approval; direct `ApproveEmail` IPC always fails closed. A
+feature-gated in-process approval stub exists only for network-free tests and
+is never enabled in production.
 
-The owner-only IPC review returns account, From/To/Cc/Bcc, subject, body SHA-256,
-sanitized attachment names/content hashes, and expiry, but never body, MIME, or
-attachment bytes. Its `Debug` representation is redacted. Approval is bound to
-the exact draft, account/identity, recipients, subject, body digest, attachment
-labels/hashes, thread parent, expiry, and one delivery attempt. Changed content,
-changed recipients, cross-draft approval, expiry, replay, and self-approval fail
-closed. An unapproved attachment attempt does not consume the draft; the first
-approved delivery attempt consumes it even if submission fails. Every successful
+The owner-facing IPC review returns account, From/To/Cc/Bcc, subject, body
+SHA-256, sanitized attachment names/content hashes, and expiry, but never body,
+MIME, or attachment bytes. Its `Debug` representation is redacted. The future
+integration point is a separate owner-only broker/challenge surface whose
+secret is never returned by Harness-facing APIs. Its approval artifact must
+bind the exact draft, operation, account/identity, recipients, subject, body
+digest, attachment labels/hashes, thread parent, expiry, and single use. Changed
+content, changed recipients, cross-draft approval, expiry, replay, and
+self-approval fail closed. Exact approved content is validated before the draft
+is consumed, so a mismatched delivery attempt leaves the pending intent intact;
+the first valid approved delivery attempt consumes it even if submission fails.
+Approval state remains memory-only and is cleared on shutdown. Every successful
 SMTP submission returns a unique daemon-generated `email:sent:<random>`
 reference, derived from the generated message identity rather than SMTP status
 text.
@@ -78,9 +84,13 @@ fail closed. Pending intents are cleared on daemon shutdown.
   ids are not public selectors.
 - `email.thread` accepts an opaque inbound conversation reference for the latest
   retained target, or an `email:msg:<hash>` reference to bind the reply to that
-  exact message's parent and recipients. The daemon uses the in-memory target to
-  set `In-Reply-To` and `References`; it never accepts a raw RFC `Message-ID`
-  from the caller as the reply target.
+  exact message's parent and recipients. The daemon retains a bounded,
+  validated `References` chain in memory-only thread metadata and emits it with
+  `In-Reply-To` on SMTP replies. Chains contain at most 32 Message-IDs and
+  4 KiB of id bytes; each id is nonempty, at most 512 bytes, and contains no
+  control or whitespace bytes. Malformed/injected ids are discarded while
+  valid later ids are retained. The daemon never accepts a raw RFC
+  `Message-ID` from the caller as the reply target.
 - When `To` is omitted for a reply, recipients are derived from `Reply-To` when
   present, otherwise from `From`, excluding the sending identity. Original `To`
   and `Cc` are never used as implicit reply destinations. An empty result fails
@@ -126,6 +136,15 @@ metadata only.
   A no-progress response while backlog remains also preserves the prior committed
   state and fails the cycle. The UID 42-delivered/UID 43-failure regression covers
   this reconnect path.
+- A deterministic per-message tagged `NO` to `UID FETCH` is quarantined using
+  metadata-only account/folder/UIDVALIDITY/UID keys. The failed UID is never
+  fetched again in that UID space, later UIDs in the poll continue, and the
+  cursor commits past the failure. `ChannelInfo.degraded` truthfully reports
+  that work was quarantined; a quarantined message is never reported as
+  delivered. Protocol, IO, timeout, malformed-response, and UID-mismatch
+  failures remain transient poll errors and preserve the prior cursor. The
+  quarantine is bounded memory and is cleared when the UID space changes or the
+  channel shuts down.
 - Cursor and dedupe state are deliberately not persisted. After a process restart
   the channel starts from UID 0 and performs a fresh provider-visible scan;
   delivery is at-least-once across restarts and an earlier message may appear
@@ -202,10 +221,11 @@ packaging descriptors. That manifest has a closed empty configuration schema,
 static empty credential/environment lists, only the `harness.plan` capability,
 and disabled attachments. It cannot represent dynamic
 `EMO_EMAIL_ACCOUNT_<PREFIX>_*` credential names selected at daemon startup,
-two-step pending drafts, attachment bytes, or daemon-owned single-use owner
-approval. Email stays on the native channel, MCP/CLI, and local IPC approval
-path. A future plugin-v1 integration must extend its contract before carrying
-email and must not weaken those host behaviors to fit the current descriptor.
+two-step pending drafts, attachment bytes, or separate owner-provenance
+approval. Email stays on the native channel, MCP/CLI, local IPC review, and the
+future owner-only broker path. A future plugin-v1 integration must extend its
+contract before carrying email and must not weaken those host behaviors to fit
+the current descriptor.
 ADR 0004 is reserved for the email decision (performance ADRs start at 0005);
 plugin work must link to [ADR 0004](../adr/0004-unified-email-channel.md) and take
 the next free ADR number rather than reuse or renumber it.
@@ -218,8 +238,11 @@ environment only. Run `emo doctor --offline --channel email` for a
 side-effect-free readiness report; it applies the same pure account validation
 as daemon startup, rejects empty account selections and non-Unicode watched
 folders, and validates email credentials and OAuth client settings for the same
-empty/whitespace/non-Unicode failures as startup. It never retains or prints
-values and never contacts a provider.
+empty/whitespace/non-Unicode failures as startup. Global email flags and draft/
+poll durations share the startup parsers; malformed, non-Unicode, or
+out-of-range global values produce deterministic invalid/not-configured
+diagnostics and never report configured/Pass. It never retains or prints values
+and never contacts a provider.
 
 | Variable | Meaning |
 | --- | --- |
@@ -265,9 +288,10 @@ These are explicit limits, not claims that the corresponding risks are solved:
 
 - **Same-user raw IPC:** the local IPC capability is a same-user trust boundary.
   A process running as the daemon user that can access the socket and capability
-  can invoke authorized daemon commands, including the email approval path.
-  Attachment approval therefore protects against the Harness-facing API, not a
-  compromised same-user process; OS user isolation remains the outer boundary.
+  can invoke authorized daemon commands and can attempt email approval. It
+  cannot mint approval: direct `ApproveEmail` IPC fails closed with
+  `human_approval_unavailable`. A compromised same-user process remains outside
+  emo's provenance boundary, so OS user isolation is still required.
 - **Unbounded IPC queues:** the pre-existing daemon IPC response writer and
   subscriber fan-out use unbounded channels. Email does not introduce or remove
   that behavior. A slow or malicious local subscriber can still cause memory
@@ -281,16 +305,23 @@ These are explicit limits, not claims that the corresponding risks are solved:
   each multipart container, not as one global count across all nested
   containers. Depth, raw-message size, and decoded text limits still bound the
   parser, but the aggregate number of MIME parts can exceed 256.
+- **Oversized individual IPC messages:** message reads are page-bounded by the
+  exact serialized 8 MiB newline-delimited IPC limit. An individually oversized
+  message is omitted intact rather than truncated; `overflow: true` and a
+  `next_cursor` allow an authorized caller to continue after it. Oversized
+  response/event encoding is rejected rather than emitted as an ambiguous
+  partial line, but subscription fan-out remains unbounded as described above.
 - **Programmatic endpoint port cross-pairing:** environment configuration pins
   IMAP to 993 and SMTP to 465, but the public `Endpoint` validator accepts either
   port for either transport. A programmatic `EmailConfig` can therefore
   cross-pair those ports and pass validation. Production environment startup is
   not affected; protocol-specific endpoint types or validation remain future
   hardening work.
-- **Text-only send approval:** text-only external sends rely on the owner's
-  prior per-account recipient allowlist and do not require a fresh per-send human
-  approval. Attachment sends add the daemon-owned approval step, but this does
-  not turn text-only delivery into a per-send confirmation flow.
+- **Unavailable human approval:** until an owner-provenance broker is
+  integrated, all external email sends fail closed with
+  `human_approval_unavailable`. Text-only and allowlisted sends are not exempt.
+  Preparing and reviewing drafts remains available, but production delivery is
+  intentionally blocked rather than preserving a forgeable approval path.
 
 ## Tests and unverified deployment items
 

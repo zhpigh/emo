@@ -436,10 +436,20 @@ impl ImapSession for TlsImapSession {
         };
         let idle_supported = self.capabilities.iter().any(|item| item == "IDLE");
         let mut envelopes = Vec::with_capacity(uids.len());
+        let mut failed_uids = Vec::new();
         for uid in uids {
             let response = self
-                .command(&format!("UID FETCH {uid} (UID BODY.PEEK[])"))
+                .command_raw(&format!("UID FETCH {uid} (UID BODY.PEEK[])"))
                 .await?;
+            if response.status == ImapStatus::No {
+                // A tagged NO is a deterministic rejection of this UID. Keep the
+                // stream aligned, quarantine this copy, and continue later UIDs.
+                failed_uids.push(uid);
+                continue;
+            }
+            if response.status != ImapStatus::Ok {
+                return Err(EmoError::Channel("email IMAP command was rejected".into()));
+            }
             let fetched_uid = parse_fetch_uid(&response)?;
             if fetched_uid != Some(uid) {
                 return Err(EmoError::Channel("email IMAP fetch UID mismatch".into()));
@@ -461,6 +471,7 @@ impl ImapSession for TlsImapSession {
         Ok(PollResult {
             uidvalidity: validity,
             envelopes,
+            failed_uids,
             search_cursor,
             backlog_remaining: search_cursor < snapshot_upper,
             idle_supported,

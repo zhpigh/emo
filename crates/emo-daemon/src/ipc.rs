@@ -134,6 +134,13 @@ pub enum ResponseBody {
     },
     Messages {
         messages: Vec<MessageView>,
+        /// Opaque cursor for the next page when `overflow` is true. It may name
+        /// an omitted oversized message so callers can safely page past it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        next_cursor: Option<String>,
+        /// True when matching messages were omitted by the count or byte bound.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        overflow: bool,
     },
     Sent {
         sent: SentRef,

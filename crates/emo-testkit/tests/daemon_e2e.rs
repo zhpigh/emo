@@ -121,7 +121,7 @@ async fn fake_channel_round_trip_and_restart() {
         .unwrap();
     let mut received = Vec::new();
     for _ in 0..50 {
-        let ResponseBody::Messages { messages } = client
+        let ResponseBody::Messages { messages, .. } = client
             .request(Command::ReadMessages {
                 conversation_id: Some("conv-1".into()),
                 after: None,
@@ -184,7 +184,7 @@ async fn fake_channel_round_trip_and_restart() {
         std::fs::read_to_string(&handle2.token_path).unwrap()
     );
     let client2 = IpcClient::new(&paths);
-    let ResponseBody::Messages { messages } = client2
+    let ResponseBody::Messages { messages, .. } = client2
         .request(Command::ReadMessages {
             conversation_id: None,
             after: None,
@@ -375,7 +375,7 @@ async fn subscription_and_ring_share_metadata_only_email_snapshot() {
     // still return the acceptance-time snapshot attached to the message.
     metadata_available.store(false, Ordering::SeqCst);
     let client = IpcClient::new(&paths);
-    let ResponseBody::Messages { messages } = client
+    let ResponseBody::Messages { messages, .. } = client
         .request(Command::ReadMessages {
             conversation_id: Some("wanted".into()),
             after: None,

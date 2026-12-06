@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use emo_core::{EmoError, EmoResult, PROTOCOL_VERSION};
 use serde::Serialize;
+use serde::ser::Error as _;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
 use zeroize::{Zeroize, Zeroizing};
@@ -98,7 +99,12 @@ impl IpcClient {
         match response.body {
             ResponseBody::Error { code, message } => Err(match code.as_str() {
                 "unauthorized" => EmoError::Unauthorized,
+                "human_approval_unavailable" => EmoError::HumanApprovalUnavailable,
                 "send_failed" => EmoError::Channel(message),
+                "response_too_large" => EmoError::MessageTooLarge {
+                    size: MAX_IPC_LINE_BYTES.saturating_add(1),
+                    limit: MAX_IPC_LINE_BYTES,
+                },
                 "desktop_not_found" => EmoError::DesktopNotFound(message),
                 "desktop_internal" => EmoError::DesktopInternal(message),
                 _ => {
@@ -124,7 +130,7 @@ impl IpcClient {
     }
 }
 
-const MAX_IPC_LINE_BYTES: usize = 8 * 1024 * 1024;
+pub(crate) const MAX_IPC_LINE_BYTES: usize = 8 * 1024 * 1024;
 const READ_CHUNK_BYTES: usize = 8 * 1024;
 
 // Reserving on a populated Vec can release the old allocation without wiping
@@ -157,6 +163,9 @@ pub fn encode_line(value: &impl Serialize) -> serde_json::Result<Zeroizing<Vec<u
     let mut writer = WipingWriter(Zeroizing::new(Vec::with_capacity(128)));
     serde_json::to_writer(&mut writer, value)?;
     append_bytes(&mut writer.0, b"\n");
+    if writer.0.len() > MAX_IPC_LINE_BYTES {
+        return Err(serde_json::Error::custom("invalid IPC line length"));
+    }
     Ok(writer.0)
 }
 
@@ -253,6 +262,30 @@ fn read_token(path: &Path) -> io::Result<Zeroizing<String>> {
             drop(Zeroizing::new(error.into_bytes()));
             Err(invalid_line())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn ipc_line_boundary_is_exact_and_never_truncates() {
+        let exact_payload = "x".repeat(MAX_IPC_LINE_BYTES - 3);
+        let exact = encode_line(&exact_payload).unwrap();
+        assert_eq!(exact.len(), MAX_IPC_LINE_BYTES);
+        let mut reader = IpcLineReader::new(exact.as_slice());
+        let decoded = reader.read_line(true).await.unwrap().unwrap();
+        assert_eq!(decoded.len(), MAX_IPC_LINE_BYTES);
+        assert_eq!(decoded[0], b'"');
+        assert_eq!(decoded[MAX_IPC_LINE_BYTES - 1], b'\n');
+
+        let oversized_payload = "x".repeat(MAX_IPC_LINE_BYTES - 2);
+        assert!(encode_line(&oversized_payload).is_err());
+        let mut oversized = Zeroizing::new(vec![b'x'; MAX_IPC_LINE_BYTES]);
+        oversized.push(b'\n');
+        let mut reader = IpcLineReader::new(oversized.as_slice());
+        assert!(reader.read_line(true).await.is_err());
     }
 }
 

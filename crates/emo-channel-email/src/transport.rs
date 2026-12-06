@@ -73,6 +73,9 @@ pub(crate) const MAX_MESSAGES_PER_POLL: usize = 256;
 pub struct PollResult {
     pub uidvalidity: u64,
     pub envelopes: Vec<RawEnvelope>,
+    /// UIDs for which the server gave a deterministic per-message FETCH rejection.
+    /// Transport/protocol failures remain errors and do not advance the cursor.
+    pub failed_uids: Vec<u64>,
     /// Highest UID covered by the completed search page. The channel advances
     /// to this cursor even when the page is sparse, duplicates are present, or
     /// UIDNEXT reports a smaller server UID space.
@@ -151,6 +154,7 @@ mod tests;
 
 /// Mock sessions are intentionally in-memory and credential-free.
 pub mod mock {
+    use std::collections::BTreeSet;
     use std::sync::{Arc, Mutex};
 
     use super::*;
@@ -163,6 +167,9 @@ pub mod mock {
         pub idle_supported: bool,
         pub peek_calls: usize,
         pub seen_calls: usize,
+        /// Deterministic per-UID FETCH rejections for poison-message regressions.
+        pub fetch_failures: BTreeSet<u64>,
+        pub fetch_failure_calls: usize,
     }
 
     #[derive(Clone)]
@@ -202,11 +209,12 @@ pub mod mock {
             if since_uid > u32::MAX as u64 {
                 return Err(EmoError::InvalidInput("email IMAP UID is invalid".into()));
             }
-            let state = self.state.lock().unwrap();
+            let mut state = self.state.lock().unwrap();
             let Some(messages) = state.folders.get(folder) else {
                 return Ok(PollResult {
                     uidvalidity: state.uidvalidity,
                     envelopes: Vec::new(),
+                    failed_uids: Vec::new(),
                     search_cursor: since_uid,
                     backlog_remaining: false,
                     idle_supported: state.idle_supported,
@@ -232,11 +240,19 @@ pub mod mock {
                     .collect();
                 (end, envelopes)
             };
+            let failed_uids = envelopes
+                .iter()
+                .map(|message| message.uid)
+                .filter(|uid| state.fetch_failures.contains(uid))
+                .collect::<Vec<_>>();
+            state.fetch_failure_calls += failed_uids.len();
+            envelopes.retain(|message| !state.fetch_failures.contains(&message.uid));
             envelopes.sort_by_key(|message| message.uid);
             envelopes.dedup_by_key(|message| message.uid);
             Ok(PollResult {
                 uidvalidity: state.uidvalidity,
                 envelopes,
+                failed_uids,
                 search_cursor,
                 backlog_remaining: search_cursor < snapshot_upper,
                 idle_supported: state.idle_supported,

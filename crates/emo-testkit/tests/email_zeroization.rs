@@ -172,7 +172,7 @@ async fn check_email_buffers() {
         .await
         .unwrap();
     channel
-        .approve_email(&prepared.conversation_id)
+        .approve_email_for_test(&prepared.conversation_id)
         .await
         .unwrap();
     channel
@@ -377,7 +377,7 @@ async fn check_daemon_buffers() {
             policy,
             ..ServerConfig::default()
         },
-        vec![channel],
+        vec![channel.clone()],
     )
     .await
     .unwrap();
@@ -413,10 +413,10 @@ async fn check_daemon_buffers() {
             .request(Command::ApproveEmail {
                 draft: draft.clone(),
             })
-            .await
-            .unwrap(),
-        ResponseBody::EmailApproved
+            .await,
+        Err(emo_core::EmoError::HumanApprovalUnavailable)
     ));
+    channel.approve_email_for_test(&draft).await.unwrap();
     assert!(matches!(
         client.request(send(encoded, &draft)).await.unwrap(),
         ResponseBody::Sent { .. }
@@ -429,10 +429,10 @@ async fn check_daemon_buffers() {
             .request(Command::ApproveEmail {
                 draft: draft.clone(),
             })
-            .await
-            .unwrap(),
-        ResponseBody::EmailApproved
+            .await,
+        Err(emo_core::EmoError::HumanApprovalUnavailable)
     ));
+    channel.approve_email_for_test(&draft).await.unwrap();
     assert!(client.request(send(encoded, &draft)).await.is_err());
 
     // These malformed requests never get as far as authorization. Put the

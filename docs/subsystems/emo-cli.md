@@ -15,7 +15,7 @@ emo send --channel qq --to group:<group_openid> --text <text>
 emo send --channel discord --to channel:<channel_id> --text <text>
 emo send --channel wecom --to user:<userid> --text <text>
 emo send --channel wecom --to group:<chatid> --text <text>
-printf '%s' '<text>' | emo send --channel email --to email:prepare --email-json '<request-object>'
+printf '%s\n%s' '<json-header>' '<body>' | emo send --channel email
 emo send --channel slack --to dm:<app_dm_id> --text <text>
 emo send --channel wechat --to <approved-desktop-target-id> --text <text>
 emo send --channel mastodon --to mention:<account_id> --reply-to mention:<account_id>:<status_id> --text <text>
@@ -62,18 +62,29 @@ path is canonicalized and must stay inside that root; symlink escapes are
 rejected. It reads the file into `SecretBytes` and sends base64 over IPC. The
 daemon does not write outbound bodies to disk.
 
-Email sends require `--email-json` with the namespaced request object. The body
-comes from stdin; `--text` is rejected for email but still works on other
-channels. To also keep the body out of shell history, provide it interactively
-or pipe it from another program instead of typing it into a shell command. The first call
-prepares and prints an opaque, short-lived draft without sending; repeat the
-same command with the identical stdin body and `{"draft":"..."}` in the JSON
-object to deliver. The draft binds the request and prevents replay; the owner
-configured per-account recipient allowlist is the authorization boundary, and
-an empty list fails closed. A Harness may perform both calls automatically for
-text-only mail. Attachment delivery additionally requires the owner to run
-`emo email approve --draft <handle>` in an interactive terminal; MCP cannot mint
-or satisfy that approval.
+Email sends read one bounded JSON header line and the body from stdin. The
+header is either `{"from":"owner@example.test","to":["friend@example.test"],"subject":"..."}`
+or `{"draft":"email:draft:..."}`; the bytes after the first newline are the body.
+`--email-json`, `--text`, `--to`, `--reply-to`, and `--file` are rejected for
+email, keeping recipients, subjects, attachment metadata, credentials, tokens,
+and bodies out of process argv. Headers are limited to 64 KiB and bodies to
+the channel's bounded input size. To keep body bytes out of shell history,
+provide them through stdin from another program rather than a command-line
+string. The first call prepares and prints an opaque, short-lived draft without
+sending; repeat the call with the identical stdin body and `{"draft":"..."}`
+header to deliver. The draft binds the request and prevents replay, but is not
+an approval capability. The owner-configured per-account recipient allowlist
+is the destination catalog, and an empty list fails closed. Every external
+send, including text-only and allowlisted mail, requires explicit per-send
+owner approval. No trustworthy owner-provenance broker is currently
+configured, so Harness, CLI, and raw IPC approval attempts fail closed with
+`human_approval_unavailable`; a TTY, typed phrase, or caller-supplied string is
+never proof of human approval. The future integration point is a separate
+owner-only broker that binds a single-use, expiring approval to the exact
+operation, destination, body hash, and attachment labels and never returns its
+approval secret through a Harness-facing API. For review, `emo email approve
+--draft -` accepts the handle on one bounded stdin line rather than argv; it
+reviews the prepared metadata and still fails closed without approval.
 
 DingTalk, QQ, and WeCom send targets require an explicit `user:` or `group:`
 prefix so the adapter can choose the correct API. Discord requires

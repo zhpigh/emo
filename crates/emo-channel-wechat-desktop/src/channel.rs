@@ -589,6 +589,7 @@ impl Channel for WeChatDesktopChannel {
             id: CONNECTOR_ID.into(),
             display_name: "微信".into(),
             connected: status.state == DesktopConnectorState::Ready,
+            degraded: false,
             can_send_text: status.capabilities.send_text,
             can_send_file: false,
             can_download: false,

@@ -22,6 +22,12 @@ impl Default for RingConfig {
 }
 
 #[derive(Debug)]
+pub struct RingPage {
+    pub messages: Vec<MessageView>,
+    pub overflow: bool,
+}
+
+#[derive(Debug)]
 struct StoredMessage {
     inserted_at: Instant,
     message: InboundMessage,
@@ -100,6 +106,17 @@ impl BoundedRing {
         after: Option<&str>,
         limit: usize,
     ) -> Vec<MessageView> {
+        self.read_page(conversation_id, after, limit).messages
+    }
+
+    /// Read one count-bounded page and report whether matching messages remain.
+    /// The daemon applies the exact serialized IPC byte bound to this page.
+    pub fn read_page(
+        &mut self,
+        conversation_id: Option<&str>,
+        after: Option<&str>,
+        limit: usize,
+    ) -> RingPage {
         self.prune();
         let limit = limit.clamp(1, 100);
         let start = after
@@ -109,21 +126,21 @@ impl BoundedRing {
                     .position(|item| item.message.envelope.message_id == id)
             })
             .map_or(0, |index| index + 1);
-        self.messages
-            .iter()
-            .skip(start)
-            .filter(|item| {
-                conversation_id.is_none_or(|id| item.message.envelope.conversation_id == id)
-            })
-            .take(limit)
-            .map(|item| {
-                let mut view = MessageView::from(item.message.clone());
-                if let Some(metadata) = &item.email_metadata {
-                    view.email = Some(metadata.clone());
-                }
-                view
-            })
-            .collect::<Vec<MessageView>>()
+        let mut matching = self.messages.iter().skip(start).filter(|item| {
+            conversation_id.is_none_or(|id| item.message.envelope.conversation_id == id)
+        });
+        let mut messages = Vec::with_capacity(limit);
+        for item in matching.by_ref().take(limit) {
+            let mut view = MessageView::from(item.message.clone());
+            if let Some(metadata) = &item.email_metadata {
+                view.email = Some(metadata.clone());
+            }
+            messages.push(view);
+        }
+        RingPage {
+            overflow: matching.next().is_some(),
+            messages,
+        }
     }
 
     pub fn conversations(&mut self) -> Vec<ConversationInfo> {

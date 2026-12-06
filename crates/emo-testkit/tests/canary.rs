@@ -56,7 +56,7 @@ async fn canary_does_not_reach_disk_after_send_receive_and_restart() {
         .unwrap();
     let mut read_body = String::new();
     for _ in 0..50 {
-        let ResponseBody::Messages { messages } = client
+        let ResponseBody::Messages { messages, .. } = client
             .request(Command::ReadMessages {
                 conversation_id: Some("canary-conversation".into()),
                 after: None,

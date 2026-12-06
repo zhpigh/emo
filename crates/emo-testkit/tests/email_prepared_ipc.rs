@@ -51,6 +51,7 @@ async fn send_message_cannot_retarget_prepared_email_with_forged_fields() {
         Duration::from_millis(1),
     )
     .unwrap();
+    let daemon_channel = Arc::clone(&channel) as Arc<dyn Channel>;
     let handle = start(
         paths.clone(),
         ServerConfig {
@@ -62,7 +63,7 @@ async fn send_message_cannot_retarget_prepared_email_with_forged_fields() {
             },
             ..ServerConfig::default()
         },
-        vec![channel as Arc<dyn Channel>],
+        vec![daemon_channel],
     )
     .await
     .unwrap();
@@ -85,8 +86,37 @@ async fn send_message_cannot_retarget_prepared_email_with_forged_fields() {
         panic!("expected preparation");
     };
 
+    // Raw Harness approval cannot prove human provenance, even for an
+    // allowlisted text-only send.
+    assert!(matches!(
+        client
+            .request(Command::ApproveEmail {
+                draft: prepared.conversation_id.clone(),
+            })
+            .await,
+        Err(emo_core::EmoError::HumanApprovalUnavailable)
+    ));
+    assert!(matches!(
+        client
+            .request(Command::SendMessage {
+                channel: "email".into(),
+                conversation_id: prepared.conversation_id.clone(),
+                body_base64: Zeroizing::new(BASE64.encode(body.as_bytes())),
+                file_name: None,
+                reply_to: None,
+                email: Some(json!({ "draft": prepared.conversation_id })),
+            })
+            .await,
+        Err(emo_core::EmoError::HumanApprovalUnavailable)
+    ));
+    assert!(smtp.lock().unwrap().submissions.is_empty());
+
     // SendMessage accepts only the server-issued draft handle for email. Even if
     // replacement mail fields are supplied, they cannot retarget the pending send.
+    channel
+        .approve_email_for_test(&prepared.conversation_id)
+        .await
+        .unwrap();
     let ResponseBody::Sent { sent } = client
         .request(Command::SendMessage {
             channel: "email".into(),
@@ -133,6 +163,91 @@ async fn send_message_cannot_retarget_prepared_email_with_forged_fields() {
             .await
             .is_err()
     );
+    handle.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn denied_external_send_does_not_consume_send_budget() {
+    let temp = tempfile::tempdir().unwrap();
+    let paths = EmoPaths::from_home(temp.path().join("emo"));
+    let smtp = Arc::new(Mutex::new(mock::MockSmtpState::default()));
+    let channel = EmailChannel::with_transports(
+        config(),
+        Arc::new(mock::MockImapConnector::default()),
+        Arc::new(mock::MockSmtpConnector {
+            state: Arc::clone(&smtp),
+        }),
+        Duration::from_millis(1),
+    )
+    .unwrap();
+    let daemon_channel = Arc::clone(&channel) as Arc<dyn Channel>;
+    let handle = start(
+        paths.clone(),
+        ServerConfig {
+            policy: Policy {
+                rate: emo_core::RateBudget { per_minute: 1 },
+                ..Policy::default()
+            },
+            ..ServerConfig::default()
+        },
+        vec![daemon_channel],
+    )
+    .await
+    .unwrap();
+    let client = IpcClient::new(&paths);
+    let body = "budget-bound body";
+    let ResponseBody::EmailPrepared { prepared } = client
+        .request(Command::PrepareEmail {
+            email: json!({
+                "from": "owner@example.test",
+                "to": ["approved@example.test"],
+                "subject": "budget regression"
+            }),
+            body_base64: Zeroizing::new(BASE64.encode(body.as_bytes())),
+            file_name: None,
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("expected preparation");
+    };
+
+    assert!(matches!(
+        client
+            .request(Command::SendMessage {
+                channel: "email".into(),
+                conversation_id: prepared.conversation_id.clone(),
+                body_base64: Zeroizing::new(BASE64.encode(body.as_bytes())),
+                file_name: None,
+                reply_to: None,
+                email: Some(json!({ "draft": prepared.conversation_id })),
+            })
+            .await,
+        Err(emo_core::EmoError::HumanApprovalUnavailable)
+    ));
+    assert!(smtp.lock().unwrap().submissions.is_empty());
+
+    // The only budget slot must still be available. If the denied attempt had
+    // charged budget, this authorized send would fail with BudgetExceeded.
+    channel
+        .approve_email_for_test(&prepared.conversation_id)
+        .await
+        .unwrap();
+    assert!(matches!(
+        client
+            .request(Command::SendMessage {
+                channel: "email".into(),
+                conversation_id: prepared.conversation_id.clone(),
+                body_base64: Zeroizing::new(BASE64.encode(body.as_bytes())),
+                file_name: None,
+                reply_to: None,
+                email: Some(json!({ "draft": prepared.conversation_id })),
+            })
+            .await
+            .unwrap(),
+        ResponseBody::Sent { .. }
+    ));
+    assert_eq!(smtp.lock().unwrap().submissions.len(), 1);
     handle.shutdown().await.unwrap();
 }
 
@@ -188,13 +303,10 @@ async fn attachment_approval_requires_a_separate_owner_command_and_rejects_calle
         Duration::from_millis(1),
     )
     .unwrap();
-    let handle = start(
-        paths.clone(),
-        ServerConfig::default(),
-        vec![channel as Arc<dyn Channel>],
-    )
-    .await
-    .unwrap();
+    let daemon_channel = Arc::clone(&channel) as Arc<dyn Channel>;
+    let handle = start(paths.clone(), ServerConfig::default(), vec![daemon_channel])
+        .await
+        .unwrap();
     let client = IpcClient::new(&paths);
     let forged = client
         .request(Command::PrepareEmail {
@@ -255,10 +367,14 @@ async fn attachment_approval_requires_a_separate_owner_command_and_rejects_calle
             .request(Command::ApproveEmail {
                 draft: prepared.conversation_id.clone(),
             })
-            .await
-            .unwrap(),
-        ResponseBody::EmailApproved
+            .await,
+        Err(emo_core::EmoError::HumanApprovalUnavailable)
     ));
+    assert!(smtp.lock().unwrap().submissions.is_empty());
+    channel
+        .approve_email_for_test(&prepared.conversation_id)
+        .await
+        .unwrap();
     client
         .request(Command::SendMessage {
             channel: "email".into(),

@@ -6,6 +6,11 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[features]
+# Compiles the deterministic in-process transport/owner-approval test seam.
+# Production builds must not enable this feature.
+test-support = []
+
 [dependencies]
 async-trait.workspace = true
 base64.workspace = true

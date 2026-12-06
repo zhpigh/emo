@@ -127,6 +127,7 @@ impl Channel for FakeDesktopUi {
             id: "wechat".into(),
             display_name: "fake".into(),
             connected: true,
+            degraded: false,
             can_send_text: false,
             can_send_file: false,
             can_download: false,

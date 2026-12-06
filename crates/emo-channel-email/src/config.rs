@@ -176,6 +176,85 @@ pub fn parse_email_flag(value: &str) -> Option<bool> {
     }
 }
 
+/// Parse one global email flag with daemon startup semantics. The offline
+/// doctor uses this same contract instead of silently defaulting malformed
+/// values; the returned variable name contains no supplied value.
+pub fn parse_global_flag(name: &str, value: Option<&str>) -> EmoResult<bool> {
+    match value {
+        None => Ok(false),
+        Some(value) => parse_email_flag(value)
+            .ok_or_else(|| EmoError::InvalidInput(format!("{name} must be 0 or 1"))),
+    }
+}
+
+/// Parse one global email duration with daemon startup semantics. The offline
+/// doctor uses this same contract instead of silently defaulting malformed
+/// values; the returned variable name contains no supplied value.
+pub fn parse_global_duration(
+    name: &str,
+    value: Option<&str>,
+    default: u64,
+    min: u64,
+    max: u64,
+    unit: Duration,
+) -> EmoResult<Duration> {
+    let count = match value {
+        None => default,
+        Some(value) => value
+            .parse::<u64>()
+            .map_err(|_| EmoError::InvalidInput(format!("{name} must be an unsigned integer")))?,
+    };
+    if !(min..=max).contains(&count) {
+        return Err(EmoError::InvalidInput(format!(
+            "{name} must be between {min} and {max}"
+        )));
+    }
+    let count =
+        u32::try_from(count).map_err(|_| EmoError::InvalidInput(format!("{name} is too large")))?;
+    Ok(unit.saturating_mul(count))
+}
+
+/// Global settings shared by daemon startup and offline doctor validation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GlobalEmailSettings {
+    pub allow_attachments: bool,
+    pub allow_bcc: bool,
+    pub confirmation_ttl: Duration,
+    pub poll_interval: Duration,
+}
+
+/// Validate the four process-wide email settings without reading the process
+/// environment. Both daemon startup and the offline doctor use this contract.
+/// The lookup returns only variable names in errors, never supplied values.
+pub fn parse_global_email_settings<F>(mut lookup: F) -> EmoResult<GlobalEmailSettings>
+where
+    F: FnMut(&str) -> EmoResult<Option<String>>,
+{
+    Ok(GlobalEmailSettings {
+        allow_attachments: parse_global_flag(
+            ENV_ALLOW_ATTACHMENTS,
+            lookup(ENV_ALLOW_ATTACHMENTS)?.as_deref(),
+        )?,
+        allow_bcc: parse_global_flag(ENV_ALLOW_BCC, lookup(ENV_ALLOW_BCC)?.as_deref())?,
+        confirmation_ttl: parse_global_duration(
+            ENV_CONFIRM_TTL,
+            lookup(ENV_CONFIRM_TTL)?.as_deref(),
+            120,
+            1,
+            300,
+            Duration::from_secs(1),
+        )?,
+        poll_interval: parse_global_duration(
+            ENV_POLL_MS,
+            lookup(ENV_POLL_MS)?.as_deref(),
+            30_000,
+            250,
+            300_000,
+            Duration::from_millis(1),
+        )?,
+    })
+}
+
 /// Channel configuration. `accounts` can be empty for an unconfigured channel;
 /// it has no connected mailbox and cannot send.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -285,17 +364,12 @@ impl EmailConfig {
             }
             accounts.push((token, format!("EMO_EMAIL_ACCOUNT_{sanitized}")));
         }
+        let globals = parse_global_email_settings(optional_env)?;
         let mut config = Self {
-            allow_attachments: env_flag(ENV_ALLOW_ATTACHMENTS)?,
-            allow_bcc: env_flag(ENV_ALLOW_BCC)?,
-            confirmation_ttl: env_duration(ENV_CONFIRM_TTL, 120, 1, 300, Duration::from_secs(1))?,
-            poll_interval: env_duration(
-                ENV_POLL_MS,
-                30_000,
-                250,
-                300_000,
-                Duration::from_millis(1),
-            )?,
+            allow_attachments: globals.allow_attachments,
+            allow_bcc: globals.allow_bcc,
+            confirmation_ttl: globals.confirmation_ttl,
+            poll_interval: globals.poll_interval,
             ..Self::default()
         };
         for (token, prefix) in accounts {
@@ -400,38 +474,16 @@ fn required_credential(name: &str) -> EmoResult<SecretBytes> {
     Ok(SecretBytes::from_zeroizing_text(value))
 }
 
-fn env_flag(name: &str) -> EmoResult<bool> {
+fn optional_env(name: &str) -> EmoResult<Option<String>> {
     match std::env::var(name) {
-        Ok(value) => parse_email_flag(&value)
-            .ok_or_else(|| EmoError::InvalidInput(format!("{name} must be 0 or 1"))),
-        Err(std::env::VarError::NotPresent) => Ok(false),
-        Err(error) => Err(EmoError::InvalidInput(error.to_string())),
+        Ok(value) => Ok(Some(value)),
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(std::env::VarError::NotUnicode(_)) => Err(EmoError::InvalidInput(format!(
+            "email configuration {name} is invalid"
+        ))),
     }
 }
 
-fn env_duration(
-    name: &str,
-    default: u64,
-    min: u64,
-    max: u64,
-    unit: Duration,
-) -> EmoResult<Duration> {
-    match std::env::var(name) {
-        Ok(value) => {
-            let count: u64 = value.parse().map_err(|_| {
-                EmoError::InvalidInput(format!("{name} must be an unsigned integer"))
-            })?;
-            if !(min..=max).contains(&count) {
-                return Err(EmoError::InvalidInput(format!(
-                    "{name} must be between {min} and {max}"
-                )));
-            }
-            Ok(unit.saturating_mul(
-                u32::try_from(count)
-                    .map_err(|_| EmoError::InvalidInput(format!("{name} is too large")))?,
-            ))
-        }
-        Err(std::env::VarError::NotPresent) => Ok(unit.saturating_mul(default as u32)),
-        Err(error) => Err(EmoError::InvalidInput(error.to_string())),
-    }
+fn env_flag(name: &str) -> EmoResult<bool> {
+    parse_global_flag(name, optional_env(name)?.as_deref())
 }

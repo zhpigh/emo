@@ -250,6 +250,7 @@ async fn bounded_imap_server(
     snapshot_upper: u32,
     existing: Vec<u32>,
     omitted_fetch: Option<u32>,
+    rejected_fetch: Option<u32>,
     oversized_search: bool,
     expected_searches: usize,
 ) -> tokio::task::JoinHandle<()> {
@@ -324,6 +325,11 @@ async fn bounded_imap_server(
                 "UID" if command_text.contains(" FETCH ") => {
                     assert_eq!(tokens.next(), Some("FETCH"));
                     let uid = tokens.next().unwrap().parse::<u32>().unwrap();
+                    if rejected_fetch == Some(uid) {
+                        write_line(&mut writer, format!("{tag} NO fetch rejected").as_bytes())
+                            .await;
+                        continue;
+                    }
                     if omitted_fetch == Some(uid) {
                         write_line(&mut writer, b"* 0 EXISTS").await;
                     } else {
@@ -385,6 +391,7 @@ async fn tls_imap_drains_bounded_pages_and_advances_sparse_windows() {
         400,
         (1..=400).collect(),
         None,
+        None,
         false,
         2,
     )
@@ -419,6 +426,7 @@ async fn tls_imap_drains_bounded_pages_and_advances_sparse_windows() {
         1000,
         vec![900],
         None,
+        None,
         false,
         4,
     )
@@ -445,6 +453,40 @@ async fn tls_imap_drains_bounded_pages_and_advances_sparse_windows() {
 }
 
 #[tokio::test]
+async fn tls_imap_quarantines_deterministic_fetch_rejection_and_continues() {
+    let _guard = TLS_TEST_LOCK.lock().await;
+    let tls_identity = identity("localhost");
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = bounded_imap_server(
+        listener,
+        Identity {
+            roots: tls_identity.roots.clone(),
+            acceptor: tls_identity.acceptor,
+        },
+        7,
+        vec![2, 7],
+        None,
+        Some(2),
+        false,
+        1,
+    )
+    .await;
+    let mut session = authenticated_test_session(port, tls_identity.roots).await;
+    let poll = session.poll_new("INBOX", 0).await.unwrap();
+    assert_eq!(poll.failed_uids, [2]);
+    assert_eq!(poll.envelopes.len(), 1);
+    assert_eq!(poll.envelopes[0].uid, 7);
+    assert_eq!(poll.search_cursor, 7);
+    assert!(!poll.backlog_remaining);
+    session.logout().await.unwrap();
+    tokio::time::timeout(Duration::from_secs(10), server)
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test]
 async fn tls_imap_fails_closed_on_missing_fetch_and_rejects_oversized_search() {
     let _guard = TLS_TEST_LOCK.lock().await;
     let tls_identity = identity("localhost");
@@ -459,6 +501,7 @@ async fn tls_imap_fails_closed_on_missing_fetch_and_rejects_oversized_search() {
         7,
         vec![7],
         Some(7),
+        None,
         false,
         1,
     )
@@ -482,6 +525,7 @@ async fn tls_imap_fails_closed_on_missing_fetch_and_rejects_oversized_search() {
         },
         1,
         vec![1],
+        None,
         None,
         true,
         1,
@@ -509,6 +553,7 @@ async fn tls_imap_deduplicates_search_uids_and_handles_max_uid_cursor() {
         },
         7,
         vec![2, 7, 7],
+        None,
         None,
         false,
         1,
@@ -542,6 +587,7 @@ async fn tls_imap_deduplicates_search_uids_and_handles_max_uid_cursor() {
         },
         u32::MAX - 1,
         Vec::new(),
+        None,
         None,
         false,
         0,

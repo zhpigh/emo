@@ -147,7 +147,7 @@ async fn email_canary_does_not_reach_disk_after_prepare_send_and_restart() {
 
     let mut read_body = String::new();
     for _ in 0..100 {
-        let ResponseBody::Messages { messages } = client
+        let ResponseBody::Messages { messages, .. } = client
             .request(Command::ReadMessages {
                 conversation_id: None,
                 after: None,
@@ -197,10 +197,16 @@ async fn email_canary_does_not_reach_disk_after_prepare_send_and_restart() {
         panic!("expected metadata-only email review");
     };
     assert!(review.attachments.len() == 1);
-    client
-        .request(Command::ApproveEmail {
-            draft: prepared.conversation_id.clone(),
-        })
+    assert!(matches!(
+        client
+            .request(Command::ApproveEmail {
+                draft: prepared.conversation_id.clone(),
+            })
+            .await,
+        Err(emo_core::EmoError::HumanApprovalUnavailable)
+    ));
+    email_channel
+        .approve_email_for_test(&prepared.conversation_id)
         .await
         .unwrap();
 

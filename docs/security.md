@@ -110,18 +110,21 @@ recompiling:
 Email uses a two-step draft flow. The first `send_message` prepares the intent
 without contacting SMTP; a subsequent call uses the returned opaque
 `email:draft:` handle and identical text/file bytes. The owner's per-account
-recipient allowlist remains mandatory for every To/Cc/Bcc recipient, and an
-empty list denies all external delivery. Text-only sends need no additional
-per-send approval. Attachment sends additionally require a daemon-owned,
-short-lived, single-use approval artifact created only after the owner reviews
-the metadata-only draft through `emo email approve --draft <handle>` in an
-interactive terminal and types the exact confirmation phrase. MCP exposes no
-review/approval tool or caller-supplied approval field, so an untrusted Harness
-cannot mint or satisfy this approval through the Harness-facing API. The
-artifact binds the exact draft, account/identity, recipients, subject, body
-digest, sanitized attachment names/content hashes, parent metadata, and expiry;
-no body or attachment bytes are retained in the review artifact. A changed
-recipient, body, attachment, expired draft, or replay fails closed.
+recipient allowlist is mandatory for every To/Cc/Bcc recipient and is only a
+destination catalog, not per-send authorization; an empty list denies all
+external delivery. Every external send, including text-only and allowlisted
+mail, requires explicit per-send owner approval. There is currently no
+trustworthy human-provenance surface, so production approval is unavailable:
+Harness, CLI, and raw IPC approval calls fail closed with the typed
+`human_approval_unavailable`, and no SMTP send or budget charge occurs. A TTY,
+typed phrase, caller-supplied string, or raw IPC caller is not proof of human
+approval. The future integration point is a separate owner-only approval
+broker/challenge surface whose secret is never returned by Harness-facing
+APIs; its artifact must bind the exact draft, operation, account/identity,
+recipients, subject, body digest, sanitized attachment names/content hashes,
+parent metadata, expiry, and single use. A changed recipient, body, attachment,
+expired draft, or replay fails closed, and approval state remains memory-only.
+MCP exposes no approval secret or caller-supplied approval field.
 
 The underlying draft is a binding/replay-control mechanism, not itself an
 approval capability. Email's random draft handles are not pre-listable in
@@ -129,12 +132,15 @@ approval capability. Email's random draft handles are not pre-listable in
 allowed only when exactly one explicit default identity exists; ambiguous
 identities fail closed. Attachments and `bcc` are disabled unless the owner
 enables them (`EMO_EMAIL_ALLOW_ATTACHMENTS=1` / `EMO_EMAIL_ALLOW_BCC=1`). Allowed
-file bytes are encoded as MIME in memory and never extracted to disk. Task facts
-retain opaque handles and status metadata, never mail fields or credentials. As
-with all channels, the global send switch and channel policy also apply. The
-local IPC capability remains a same-user trust boundary: a process that can use
-the daemon socket is trusted to invoke its authorized commands. See
-[ADR 0004](adr/0004-unified-email-channel.md) and
+file bytes are encoded as MIME in memory and never extracted to disk. Email CLI
+input arrives through bounded stdin framing rather than argv, keeping
+recipients, subjects, attachment metadata, bodies, credentials, and tokens out
+of process listings. Task facts retain opaque handles and status metadata,
+never mail fields or credentials. As with all channels, the global send switch
+and channel policy also apply. The local IPC capability remains a same-user
+trust boundary: a process that can use the daemon socket is trusted to invoke
+its authorized commands, but socket access does not grant email approval
+provenance. See [ADR 0004](adr/0004-unified-email-channel.md) and
 [the email subsystem page](subsystems/emo-channel-email.md).
 
 Policies are read by `emo-daemon run` at startup. Empty global channel and

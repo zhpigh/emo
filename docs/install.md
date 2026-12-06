@@ -252,20 +252,24 @@ emo doctor --offline --json
 emo doctor
 emo recv --conversation <conversation-id>
 emo send --channel <feishu|dingtalk|qq|discord|wechat|wecom|slack|telegram|googlechat|matrix|mastodon|messenger|viber> --to <conversation-id> [--reply-to <reference>] --text <text>
-emo send --channel email --to email:prepare --email-json '<request-object>' # reads stdin
+printf '%s\n%s' '<json-header>' '<body>' | emo send --channel email # metadata stays out of argv
 emo desktop-status
 emo desktop-conversations
 emo desktop-conversation --target <desktop-target-id>
 ```
 
 Set `EMO_SEND_ROOT` to enable file sends; arbitrary local paths are rejected.
-Email sends additionally require `--email-json '<request-object>'`; the body is
-read from stdin, the first call returns an opaque draft, then repeat the send
-with the same stdin body and `{"draft":"..."}` in the JSON object. The draft
-is a single-use binding handle. Text-only delivery still requires the owner-configured
-recipient allowlist. Attachment delivery additionally requires the owner to run
-`emo email approve --draft <handle>` in an interactive terminal; MCP cannot mint or
-satisfy that approval.
+Email sends read one bounded JSON header line and the body from stdin. Supply
+`{"from":"owner@example.test","to":["friend@example.test"],"subject":"..."}`
+first; the daemon returns an opaque draft. Repeat with the identical body and
+`{"draft":"..."}` to deliver. The draft is a single-use binding handle, not an
+approval capability, and every recipient must be in the owner-configured
+allowlist. Every external send, including text-only and allowlisted mail,
+requires explicit per-send owner approval. No trustworthy owner-provenance
+broker is currently configured, so Harness, CLI, and raw IPC approval attempts
+fail closed with `human_approval_unavailable`; a TTY, typed phrase, or
+caller-supplied string is never proof of approval. See the email subsystem
+documentation for the future owner-broker integration contract.
 
 ## Channel credentials
 
@@ -312,12 +316,14 @@ Set these in the environment that starts `emo-daemon`, never in the repository:
   Production uses real rustls implicit-TLS IMAP/SMTP on ports 993/465; mocks are
   test-only. Multiple mailboxes remain internal accounts of the single `email`
   channel. Sending requires two `send_message` calls: prepare the intent, then
-  call again with identical text/file bytes and `email {draft}`. Text-only sends
-  require allowlist recipients. Attachment sends additionally require owner-only
-  `emo email approve --draft <handle>` after a metadata-only review; the daemon
-  binds approval to the exact draft, account, recipients, subject, body digest,
-  attachment names/hashes, parent, expiry, and single use. The Harness cannot
-  approve its own attachment send. OAuth2 is preferred; app
+  call again with identical text/file bytes and `email {draft}`. All sends
+  require allowlist recipients and explicit per-send owner approval, including
+  text-only sends. Until an owner-provenance broker exists, approval is
+  unavailable and external sends fail closed with `human_approval_unavailable`;
+  the Harness cannot approve its own send. A future owner-only broker must bind
+  approval to the exact draft, account, recipients, subject, body digest,
+  attachment names/hashes, parent, expiry, and single use without returning an
+  approval secret to the Harness. OAuth2 is preferred; app
   passwords are explicit opt-in. No live provider credentials or live-provider
   integration test was available. See
   [the email subsystem page](subsystems/emo-channel-email.md) for the complete

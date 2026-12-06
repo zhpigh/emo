@@ -90,6 +90,7 @@ impl ImapSession for ControlledSession {
         Ok(PollResult {
             uidvalidity: mail.uidvalidity,
             envelopes,
+            failed_uids: Vec::new(),
             search_cursor,
             backlog_remaining: false,
             idle_supported: self.mode == Mode::SlowIdle,
@@ -194,6 +195,73 @@ fn fast_mail() -> Arc<Mutex<mock::MockImapState>> {
     }))
 }
 
+#[tokio::test]
+async fn deterministic_fetch_failure_is_quarantined_and_later_uids_continue() {
+    let raw = |uid: u64| emo_channel_email::RawEnvelope {
+        folder: "INBOX".into(),
+        uid,
+        raw: SecretBytes::from_text(format!(
+            "From: friend@example.test\r\nTo: work@example.test\r\nSubject: s{uid}\r\nMessage-ID: <m-{uid}@example.test>\r\n\r\nbody {uid}\r\n"
+        )),
+    };
+    let state = Arc::new(Mutex::new(mock::MockImapState {
+        folders: std::collections::BTreeMap::from([("INBOX".into(), vec![raw(1), raw(2), raw(3)])]),
+        uidvalidity: 9,
+        fetch_failures: BTreeSet::from([2]),
+        ..mock::MockImapState::default()
+    }));
+    let channel = emo_channel_email::EmailChannel::with_transports(
+        EmailConfig {
+            accounts: vec![account("work", true)],
+            poll_interval: Duration::from_millis(5),
+            ..EmailConfig::default()
+        },
+        Arc::new(mock::MockImapConnector {
+            state: Arc::clone(&state),
+        }),
+        Arc::new(mock::MockSmtpConnector::default()),
+        Duration::from_millis(1),
+    )
+    .unwrap();
+    channel.connect().await.unwrap();
+
+    let first = tokio::time::timeout(Duration::from_secs(2), channel.next_event())
+        .await
+        .unwrap()
+        .unwrap();
+    let third = tokio::time::timeout(Duration::from_secs(2), channel.next_event())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(first.body.as_bytes(), b"body 1");
+    assert_eq!(third.body.as_bytes(), b"body 3");
+    assert!(channel.info().degraded);
+
+    // Let several poll cycles run. The poisoned UID must not be fetched again.
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    assert_eq!(state.lock().unwrap().fetch_failure_calls, 1);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(20), channel.next_event())
+            .await
+            .is_err()
+    );
+
+    state
+        .lock()
+        .unwrap()
+        .folders
+        .get_mut("INBOX")
+        .unwrap()
+        .push(raw(4));
+    let fourth = tokio::time::timeout(Duration::from_secs(2), channel.next_event())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(fourth.body.as_bytes(), b"body 4");
+    assert_eq!(state.lock().unwrap().fetch_failure_calls, 1);
+    channel.shutdown().await;
+}
+
 fn controlled_channel(
     config: EmailConfig,
     fallback: Mode,
@@ -260,6 +328,7 @@ impl ImapSession for InboxAliasSession {
                     "From: friend@example.test\r\nTo: owner@example.test\r\nSubject: alias\r\nMessage-ID: <alias@example.test>\r\n\r\nfixture body\r\n",
                 ),
             }],
+            failed_uids: Vec::new(),
             // Always replay the same copy so only the delivery-dedupe key can
             // suppress it; cursor state alone must not hide a broken key.
             search_cursor: since_uid.max(42),
@@ -589,6 +658,7 @@ impl ImapSession for PagedSession {
         Ok(PollResult {
             uidvalidity: mail.uidvalidity,
             envelopes,
+            failed_uids: Vec::new(),
             search_cursor,
             backlog_remaining,
             idle_supported: true,
@@ -755,6 +825,7 @@ impl ImapSession for ResumeAfterFailureSession {
         Ok(PollResult {
             uidvalidity: 42,
             envelopes: vec![envelope.clone()],
+            failed_uids: Vec::new(),
             search_cursor: envelope.uid,
             backlog_remaining: self.session == 0,
             idle_supported: false,
@@ -872,6 +943,7 @@ impl ImapSession for SustainedFailureSession {
         Ok(PollResult {
             uidvalidity: 1,
             envelopes: Vec::new(),
+            failed_uids: Vec::new(),
             search_cursor: since_uid,
             backlog_remaining: false,
             idle_supported: false,

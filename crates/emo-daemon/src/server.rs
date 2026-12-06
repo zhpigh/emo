@@ -50,6 +50,9 @@ struct Shared {
     webhook_listener_ready: AtomicBool,
     policy: Policy,
     budget: Mutex<BudgetTracker>,
+    // Serialize email preflight, budget reservation, and single-use delivery so
+    // a denial cannot charge budget and concurrent calls cannot race one draft.
+    email_send_lock: tokio::sync::Mutex<()>,
     store: Arc<tokio::sync::Mutex<FactStore>>,
     started_unix_ms: i64,
     shutdown: Mutex<Option<watch::Sender<bool>>>,
@@ -250,6 +253,7 @@ async fn start_with_accept_failure(
         webhook_listener_ready: AtomicBool::new(false),
         policy,
         budget: Mutex::new(BudgetTracker::default()),
+        email_send_lock: tokio::sync::Mutex::new(()),
         store: Arc::new(tokio::sync::Mutex::new(store)),
         started_unix_ms,
         shutdown: Mutex::new(Some(shutdown_tx.clone())),
@@ -662,6 +666,23 @@ async fn serve_connection(
         let mut writer = writer;
         while let Some(response) = out_rx.recv().await {
             let Ok(encoded) = encode_line(&response) else {
+                // Never silently skip a response or event: that would make an
+                // omitted message look like an empty poll to an authorized
+                // caller. Replace it with an explicit metadata-only error.
+                let fallback = Response::error(
+                    response.id,
+                    "response_too_large",
+                    "IPC response exceeds the line limit",
+                );
+                let Ok(encoded) = encode_line(&fallback) else {
+                    continue;
+                };
+                drop(response);
+                if writer.write_all(&encoded).await.is_err() {
+                    break;
+                }
+                drop(encoded);
+                let _ = writer.flush().await;
                 continue;
             };
             drop(response);
@@ -730,6 +751,80 @@ async fn serve_connection(
     }
     drop(out_tx);
     let _ = writer_task.await;
+}
+
+fn messages_response(
+    id: u64,
+    messages: Vec<MessageView>,
+    next_cursor: Option<String>,
+    overflow: bool,
+) -> Response {
+    Response::new(
+        id,
+        ResponseBody::Messages {
+            messages,
+            next_cursor,
+            overflow,
+        },
+    )
+}
+
+/// Build a page that always fits the newline-delimited IPC limit. Oversized
+/// individual messages are omitted rather than truncated; the returned cursor
+/// lets an authorized caller continue after them without an ambiguous partial
+/// JSON response.
+fn bounded_messages_response(
+    id: u64,
+    ring: &mut BoundedRing,
+    conversation_id: Option<&str>,
+    after: Option<&str>,
+    limit: usize,
+) -> Response {
+    let page = ring.read_page(conversation_id, after, limit);
+    let next_cursor = if page.overflow {
+        page.messages
+            .last()
+            .map(|message| message.envelope.message_id.clone())
+    } else {
+        None
+    };
+    let response = messages_response(id, page.messages, next_cursor, page.overflow);
+    if encode_line(&response).is_ok() {
+        return response;
+    }
+
+    let messages = match response.body {
+        ResponseBody::Messages { messages, .. } => messages,
+        _ => unreachable!("message response body was just constructed"),
+    };
+    let mut low = 0;
+    let mut high = messages.len();
+    while low < high {
+        let middle = low + (high - low + 1) / 2;
+        let next_cursor = if middle == 0 {
+            messages
+                .first()
+                .map(|message| message.envelope.message_id.clone())
+        } else {
+            Some(messages[middle - 1].envelope.message_id.clone())
+        };
+        let candidate = messages_response(id, messages[..middle].to_vec(), next_cursor, true);
+        if encode_line(&candidate).is_ok() {
+            low = middle;
+        } else {
+            high = middle - 1;
+        }
+    }
+    let next_cursor = if low == 0 {
+        messages
+            .first()
+            .map(|message| message.envelope.message_id.clone())
+    } else {
+        Some(messages[low - 1].envelope.message_id.clone())
+    };
+    let mut messages = messages;
+    messages.truncate(low);
+    messages_response(id, messages, next_cursor, true)
 }
 
 async fn dispatch(shared: &Shared, request: Request) -> DispatchOutcome {
@@ -807,14 +902,13 @@ async fn dispatch(shared: &Shared, request: Request) -> DispatchOutcome {
             conversation_id,
             after,
             limit,
-        } => {
-            let messages = shared.ring.lock().unwrap().read(
-                conversation_id.as_deref(),
-                after.as_deref(),
-                limit.unwrap_or(50),
-            );
-            Response::new(request.id, ResponseBody::Messages { messages })
-        }
+        } => bounded_messages_response(
+            request.id,
+            &mut shared.ring.lock().unwrap(),
+            conversation_id.as_deref(),
+            after.as_deref(),
+            limit.unwrap_or(50),
+        ),
         Command::PrepareEmail {
             email,
             body_base64,
@@ -838,7 +932,7 @@ async fn dispatch(shared: &Shared, request: Request) -> DispatchOutcome {
                     None => Response::error(
                         request.id,
                         "review_failed",
-                        "email attachment draft is unknown, expired, or already consumed",
+                        "email draft is unknown, expired, or already consumed",
                     ),
                 }
             }
@@ -851,18 +945,14 @@ async fn dispatch(shared: &Shared, request: Request) -> DispatchOutcome {
                     "email approval is not permitted",
                 )
             } else {
-                let channel = shared.channels.read().unwrap().get("email").cloned();
-                match channel {
-                    Some(channel) => match channel.approve_email(&draft).await {
-                        Ok(()) => Response::new(request.id, ResponseBody::EmailApproved),
-                        Err(error) => {
-                            Response::error(request.id, "approve_failed", error.to_string())
-                        }
-                    },
-                    None => {
-                        Response::error(request.id, "approve_failed", "email is not configured")
-                    }
-                }
+                // A raw IPC caller, TTY, or Harness-supplied string cannot prove
+                // human provenance. Approval must arrive through a future
+                // owner-only broker outside this Harness-facing command.
+                Response::error(
+                    request.id,
+                    "human_approval_unavailable",
+                    EmoError::HumanApprovalUnavailable.to_string(),
+                )
             }
         }
         Command::SendMessage {
@@ -890,6 +980,7 @@ async fn dispatch(shared: &Shared, request: Request) -> DispatchOutcome {
                         format!("desktop_{}_{}", state.code(), reason.code())
                     }
                     EmoError::DesktopUnsupported => "desktop_unsupported".to_owned(),
+                    EmoError::HumanApprovalUnavailable => "human_approval_unavailable".to_owned(),
                     _ => "send_failed".to_owned(),
                 };
                 Response::error(request.id, &code, error.to_string())
@@ -1159,13 +1250,6 @@ async fn send_message(
     {
         return Err(EmoError::NotPermitted);
     }
-    let now = now_unix_ms();
-    shared
-        .budget
-        .lock()
-        .unwrap()
-        .check_and_record(shared.policy.rate, now)?;
-
     let channel = shared
         .channels
         .read()
@@ -1173,7 +1257,7 @@ async fn send_message(
         .get(channel_id)
         .cloned()
         .ok_or(EmoError::NotFound)?;
-    let result = if channel_id == "email" {
+    let (result, now) = if channel_id == "email" {
         let request = email.ok_or(EmoError::InvalidInput(
             "email send requires a prepared request".into(),
         ))?;
@@ -1183,25 +1267,42 @@ async fn send_message(
             .ok_or(EmoError::InvalidInput(
                 "email send requires a draft handle".into(),
             ))?;
-        if draft != conversation_id {
+        if draft != conversation_id || !is_email_draft_handle(conversation_id) {
             return Err(EmoError::NotPermitted);
         }
         // Only a daemon-shaped opaque handle may become task-fact data. Reject
-        // caller-selected strings before recording failures or sending them to SQLite.
-        if !is_email_draft_handle(conversation_id) {
-            return Err(EmoError::NotPermitted);
-        }
-        channel
+        // caller-selected strings before budget reservation or delivery.
+        let _delivery_guard = shared.email_send_lock.lock().await;
+        // Approval and exact-content checks happen before budget reservation.
+        // Delivery repeats them while consuming the single-use draft.
+        channel.authorize_email_send(conversation_id, &body, file_name)?;
+        let now = now_unix_ms();
+        shared
+            .budget
+            .lock()
+            .unwrap()
+            .check_and_record(shared.policy.rate, now)?;
+        let result = channel
             .send_email_prepared(conversation_id, &body, file_name)
-            .await
-    } else if let Some(file_name) = file_name {
-        channel
-            .send_file(conversation_id, file_name, &body, reply_to)
-            .await
+            .await;
+        (result, now)
     } else {
-        std::str::from_utf8(body.as_bytes())
-            .map_err(|_| EmoError::InvalidInput("text message is not UTF-8".into()))?;
-        channel.send_text(conversation_id, &body, reply_to).await
+        let now = now_unix_ms();
+        shared
+            .budget
+            .lock()
+            .unwrap()
+            .check_and_record(shared.policy.rate, now)?;
+        let result = if let Some(file_name) = file_name {
+            channel
+                .send_file(conversation_id, file_name, &body, reply_to)
+                .await
+        } else {
+            std::str::from_utf8(body.as_bytes())
+                .map_err(|_| EmoError::InvalidInput("text message is not UTF-8".into()))?;
+            channel.send_text(conversation_id, &body, reply_to).await
+        };
+        (result, now)
     };
     match result {
         Ok(sent) => {
@@ -1240,6 +1341,124 @@ async fn send_message(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use emo_core::{Envelope, MessageKind};
+
+    fn ring_message(id: &str, body_len: usize) -> InboundMessage {
+        let envelope = Envelope::new(
+            "fake",
+            "conv-1",
+            id,
+            "sender",
+            MessageKind::Text,
+            body_len,
+            None,
+            Vec::new(),
+        );
+        InboundMessage::new(envelope, SecretBytes::from_text("x".repeat(body_len)))
+    }
+
+    #[test]
+    fn message_pages_are_byte_bounded_without_truncating_bodies() {
+        let mut ring = BoundedRing::new(RingConfig::default());
+        let body_len = 4 * 1024 * 1024;
+        assert!(ring.push(ring_message("1", body_len)));
+        assert!(ring.push(ring_message("2", body_len)));
+
+        let first = bounded_messages_response(7, &mut ring, None, None, 100);
+        assert!(encode_line(&first).is_ok());
+        let ResponseBody::Messages {
+            messages,
+            next_cursor,
+            overflow,
+        } = first.body
+        else {
+            panic!("expected message page");
+        };
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].envelope.message_id, "1");
+        assert_eq!(messages[0].text.as_deref().unwrap().len(), body_len);
+        assert_eq!(next_cursor.as_deref(), Some("1"));
+        assert!(overflow);
+
+        let second = bounded_messages_response(8, &mut ring, None, Some("1"), 100);
+        assert!(encode_line(&second).is_ok());
+        let ResponseBody::Messages {
+            messages,
+            next_cursor,
+            overflow,
+        } = second.body
+        else {
+            panic!("expected message page");
+        };
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].envelope.message_id, "2");
+        assert_eq!(messages[0].text.as_deref().unwrap().len(), body_len);
+        assert_eq!(next_cursor, None);
+        assert!(!overflow);
+    }
+
+    #[test]
+    fn oversized_response_fallback_is_explicit_bounded_and_sanitized() {
+        let mut oversized = Vec::new();
+        oversized.push(b'"');
+        oversized.extend(std::iter::repeat_n(b'x', MAX_IPC_LINE_BYTES));
+        oversized.push(b'"');
+        oversized.push(b'\n');
+        assert!(encode_line(&oversized).is_err());
+
+        let fallback = Response::error(
+            42,
+            "response_too_large",
+            "IPC response exceeds the line limit",
+        );
+        let encoded = encode_line(&fallback).unwrap();
+        assert!(encoded.len() <= MAX_IPC_LINE_BYTES);
+        let decoded: Response = serde_json::from_slice(&encoded).unwrap();
+        assert_eq!(decoded.id, 42);
+        assert!(matches!(
+            decoded.body,
+            ResponseBody::Error { code, .. } if code == "response_too_large"
+        ));
+    }
+
+    #[test]
+    fn individual_message_above_ipc_limit_is_omitted_without_partial_json() {
+        let mut ring = BoundedRing::new(RingConfig {
+            max_bytes: 10 * 1024 * 1024,
+            ..RingConfig::default()
+        });
+        assert!(ring.push(ring_message("too-large", 9 * 1024 * 1024)));
+        assert!(ring.push(ring_message("small", 16)));
+
+        let first = bounded_messages_response(9, &mut ring, None, None, 100);
+        assert!(encode_line(&first).is_ok());
+        let ResponseBody::Messages {
+            messages,
+            next_cursor,
+            overflow,
+        } = first.body
+        else {
+            panic!("expected message page");
+        };
+        assert!(messages.is_empty());
+        assert_eq!(next_cursor.as_deref(), Some("too-large"));
+        assert!(overflow);
+
+        let second = bounded_messages_response(10, &mut ring, None, Some("too-large"), 100);
+        assert!(encode_line(&second).is_ok());
+        let ResponseBody::Messages {
+            messages,
+            next_cursor,
+            overflow,
+        } = second.body
+        else {
+            panic!("expected message page");
+        };
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].envelope.message_id, "small");
+        assert_eq!(next_cursor, None);
+        assert!(!overflow);
+    }
 
     #[test]
     fn platform_identifiers_are_redacted_in_daemon_logs() {

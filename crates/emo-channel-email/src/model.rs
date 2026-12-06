@@ -7,6 +7,8 @@ use zeroize::Zeroizing;
 
 const MAX_MIME_DEPTH: usize = 8;
 const MAX_MIME_PARTS: usize = 256;
+const MAX_REFERENCE_IDS: usize = 32;
+const MAX_REFERENCE_BYTES: usize = 4 * 1024;
 
 /// Bounded raw envelope supplied by an IMAP transport. `raw` is consumed
 /// during normalization and never cloned into an `Envelope`.
@@ -35,6 +37,9 @@ pub struct EmailMessageMetadata {
     pub uidvalidity: u64,
     pub uid: u64,
     pub rfc_message_id: Option<String>,
+    /// Bounded, validated parent Message-ID chain retained for RFC replies.
+    #[serde(default)]
+    pub references: Vec<String>,
     pub thread_id: String,
     pub from: Option<String>,
     pub to: Vec<String>,
@@ -202,7 +207,10 @@ pub fn parse_raw_envelope(
         .map(normalize_message_id)
         .unwrap_or_else(|| message_key.clone());
     let message_id = format!("email:msg:{}", &hash_bytes(message_key.as_bytes())[..24]);
-    let thread_message_key = first_message_id(get("references").as_deref())
+    let references = reference_chain(get("references").as_deref());
+    let thread_message_key = references
+        .first()
+        .cloned()
         .or_else(|| first_message_id(get("in-reply-to").as_deref()))
         .unwrap_or(thread_message_key);
     let thread_key = format!(
@@ -266,6 +274,7 @@ pub fn parse_raw_envelope(
         uidvalidity,
         uid: raw.uid,
         rfc_message_id,
+        references,
         thread_id,
         from,
         to,
@@ -584,13 +593,38 @@ fn hex_value(byte: Option<u8>) -> Option<u8> {
     }
 }
 
+fn reference_chain(value: Option<&str>) -> Vec<String> {
+    let Some(value) = value else {
+        return Vec::new();
+    };
+    let mut references = Vec::new();
+    let mut bytes = 0_usize;
+    let mut offset = 0;
+    while let Some(relative_start) = value[offset..].find('<') {
+        let start = offset + relative_start + 1;
+        let Some(relative_end) = value[start..].find('>') else {
+            break;
+        };
+        let end = start + relative_end;
+        let candidate = &value[start..end];
+        let valid = !candidate.is_empty()
+            && candidate.len() <= 512
+            && candidate
+                .bytes()
+                .all(|byte| byte.is_ascii_graphic() && byte != b'<' && byte != b'>');
+        if valid && references.len() < MAX_REFERENCE_IDS {
+            bytes = bytes.saturating_add(candidate.len().saturating_add(1));
+            if bytes <= MAX_REFERENCE_BYTES {
+                references.push(candidate.to_owned());
+            }
+        }
+        offset = end + 1;
+    }
+    references
+}
+
 fn first_message_id(value: Option<&str>) -> Option<String> {
-    value?
-        .split_once('<')?
-        .1
-        .split_once('>')
-        .map(|(value, _)| normalize_message_id(value))
-        .filter(|value| !value.is_empty())
+    reference_chain(value).into_iter().next()
 }
 
 fn normalize_message_id(value: &str) -> String {

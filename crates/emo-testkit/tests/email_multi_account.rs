@@ -160,6 +160,10 @@ async fn send_via_explicit_identity_succeeds() {
         )
         .await
         .unwrap();
+    channel
+        .approve_email_for_test(&prepared.conversation_id)
+        .await
+        .unwrap();
     let sent = channel
         .send_email_prepared(&prepared.conversation_id, &body, None)
         .await
@@ -180,6 +184,10 @@ async fn omitted_identity_uses_the_one_marked_default() {
             &body,
             None,
         )
+        .await
+        .unwrap();
+    channel
+        .approve_email_for_test(&prepared.conversation_id)
         .await
         .unwrap();
     channel
@@ -212,7 +220,7 @@ async fn omitted_identity_without_default_denies_before_transport() {
 }
 
 #[tokio::test]
-async fn owner_allowlist_permits_delivery_but_does_not_issue_approval() {
+async fn owner_allowlist_does_not_replace_per_send_approval() {
     let mut config = two_accounts();
     config.accounts[0]
         .external_recipients
@@ -232,6 +240,17 @@ async fn owner_allowlist_permits_delivery_but_does_not_issue_approval() {
             &body,
             None,
         )
+        .await
+        .unwrap();
+    assert!(matches!(
+        channel
+            .send_email_prepared(&prepared.conversation_id, &body, None)
+            .await,
+        Err(emo_core::EmoError::HumanApprovalUnavailable)
+    ));
+    assert!(smtp.lock().unwrap().submissions.is_empty());
+    channel
+        .approve_email_for_test(&prepared.conversation_id)
         .await
         .unwrap();
     channel

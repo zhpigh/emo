@@ -1546,11 +1546,36 @@ fn diagnose_channel(
     diagnostic
 }
 
+fn email_global_setting<T: Default>(
+    environment: &dyn Environment,
+    diagnostic: &mut ChannelDiagnostic,
+    name: &str,
+    parse: impl FnOnce(Option<&str>) -> emo_core::EmoResult<T>,
+) -> T {
+    let raw = environment.value(name);
+    let value = match raw.as_ref().and_then(|value| value.to_str()) {
+        Some(value) => Some(value),
+        None if raw.is_some() => {
+            diagnostic
+                .reasons
+                .push(DiagnosticReason::new(reason("invalid_value"), [name]));
+            return T::default();
+        }
+        None => None,
+    };
+    parse(value).unwrap_or_else(|_| {
+        diagnostic
+            .reasons
+            .push(DiagnosticReason::new(reason("invalid_value"), [name]));
+        T::default()
+    })
+}
+
 fn diagnose_email_accounts(environment: &dyn Environment, diagnostic: &mut ChannelDiagnostic) {
     use emo_channel_email::config::{
         EmailAccount, EmailConfig, account_env_prefix, parse_account_list, parse_email_flag,
-        parse_watched_folders, validate_account_id, validate_auth_mode, validate_from_identity,
-        validate_watched_folders,
+        parse_global_duration, parse_global_flag, parse_watched_folders, validate_account_id,
+        validate_auth_mode, validate_from_identity, validate_watched_folders,
     };
     use emo_channel_email::transport::{AuthCredentials, Endpoint, validate_oauth_token_url};
 
@@ -1609,26 +1634,48 @@ fn diagnose_email_accounts(environment: &dyn Environment, diagnostic: &mut Chann
     }
 
     let mut config = EmailConfig {
-        allow_attachments: environment
-            .value(emo_channel_email::ENV_ALLOW_ATTACHMENTS)
-            .and_then(|raw| raw.to_str().and_then(parse_email_flag))
-            .unwrap_or(false),
-        allow_bcc: environment
-            .value(emo_channel_email::ENV_ALLOW_BCC)
-            .and_then(|raw| raw.to_str().and_then(parse_email_flag))
-            .unwrap_or(false),
-        confirmation_ttl: environment
-            .value(emo_channel_email::ENV_CONFIRM_TTL)
-            .and_then(|raw| raw.to_str().and_then(|value| value.parse::<u64>().ok()))
-            .filter(|seconds| (1..=300).contains(seconds))
-            .map(std::time::Duration::from_secs)
-            .unwrap_or(std::time::Duration::from_secs(120)),
-        poll_interval: environment
-            .value(emo_channel_email::ENV_POLL_MS)
-            .and_then(|raw| raw.to_str().and_then(|value| value.parse::<u64>().ok()))
-            .filter(|millis| (250..=300_000).contains(millis))
-            .map(std::time::Duration::from_millis)
-            .unwrap_or(std::time::Duration::from_secs(30)),
+        allow_attachments: email_global_setting(
+            environment,
+            diagnostic,
+            emo_channel_email::ENV_ALLOW_ATTACHMENTS,
+            |value| parse_global_flag(emo_channel_email::ENV_ALLOW_ATTACHMENTS, value),
+        ),
+        allow_bcc: email_global_setting(
+            environment,
+            diagnostic,
+            emo_channel_email::ENV_ALLOW_BCC,
+            |value| parse_global_flag(emo_channel_email::ENV_ALLOW_BCC, value),
+        ),
+        confirmation_ttl: email_global_setting(
+            environment,
+            diagnostic,
+            emo_channel_email::ENV_CONFIRM_TTL,
+            |value| {
+                parse_global_duration(
+                    emo_channel_email::ENV_CONFIRM_TTL,
+                    value,
+                    120,
+                    1,
+                    300,
+                    std::time::Duration::from_secs(1),
+                )
+            },
+        ),
+        poll_interval: email_global_setting(
+            environment,
+            diagnostic,
+            emo_channel_email::ENV_POLL_MS,
+            |value| {
+                parse_global_duration(
+                    emo_channel_email::ENV_POLL_MS,
+                    value,
+                    30_000,
+                    250,
+                    300_000,
+                    std::time::Duration::from_millis(1),
+                )
+            },
+        ),
         ..EmailConfig::default()
     };
     let mut default_identities = 0_usize;
@@ -2462,6 +2509,67 @@ mod tests {
     }
 
     #[test]
+    fn email_global_settings_match_daemon_startup_validation_contract() {
+        let descriptor = channel("email").unwrap();
+        for (field, value) in [
+            (emo_channel_email::ENV_ALLOW_ATTACHMENTS, "yes"),
+            (emo_channel_email::ENV_ALLOW_BCC, "2"),
+            (emo_channel_email::ENV_CONFIRM_TTL, "not-a-number"),
+            (emo_channel_email::ENV_CONFIRM_TTL, "0"),
+            (emo_channel_email::ENV_CONFIRM_TTL, "301"),
+            (emo_channel_email::ENV_POLL_MS, "not-a-number"),
+            (emo_channel_email::ENV_POLL_MS, "249"),
+            (emo_channel_email::ENV_POLL_MS, "300001"),
+        ] {
+            let mut environment = valid_email_environment();
+            environment.set(field, value);
+            let diagnostic = diagnose_channel(descriptor, &environment);
+            assert_eq!(diagnostic.configured, ConfiguredState::Invalid, "{field}");
+            assert_email_reason(&diagnostic, "invalid_value", field);
+            let startup = emo_channel_email::config::parse_global_email_settings(|name| {
+                Ok::<_, emo_core::EmoError>(
+                    environment
+                        .0
+                        .get(name)
+                        .and_then(|value| value.to_str())
+                        .map(str::to_owned),
+                )
+            });
+            assert!(startup.is_err(), "startup accepted malformed {field}");
+        }
+
+        for (field, value) in [
+            (emo_channel_email::ENV_ALLOW_ATTACHMENTS, "true"),
+            (emo_channel_email::ENV_ALLOW_BCC, ""),
+            (emo_channel_email::ENV_CONFIRM_TTL, "1"),
+            (emo_channel_email::ENV_CONFIRM_TTL, "300"),
+            (emo_channel_email::ENV_POLL_MS, "250"),
+            (emo_channel_email::ENV_POLL_MS, "300000"),
+        ] {
+            let mut environment = valid_email_environment();
+            environment.set(field, value);
+            let diagnostic = diagnose_channel(descriptor, &environment);
+            assert_eq!(
+                diagnostic.configured,
+                ConfiguredState::Configured,
+                "{field}"
+            );
+            assert!(
+                emo_channel_email::config::parse_global_email_settings(|name| {
+                    Ok::<_, emo_core::EmoError>(
+                        environment
+                            .0
+                            .get(name)
+                            .and_then(|value| value.to_str())
+                            .map(str::to_owned),
+                    )
+                })
+                .is_ok()
+            );
+        }
+    }
+
+    #[test]
     fn email_offline_validation_rejects_invalid_account_ids_and_prefix_collisions() {
         let descriptor = channel("email").unwrap();
         let invalid_id = email_environment_for_account("work:personal");
@@ -2511,6 +2619,10 @@ mod tests {
         for field in [
             "EMO_EMAIL_ACCOUNT_WORK_WATCH_FOLDERS",
             "EMO_EMAIL_ACCOUNT_WORK_CREDENTIAL",
+            "EMO_EMAIL_ALLOW_ATTACHMENTS",
+            "EMO_EMAIL_ALLOW_BCC",
+            "EMO_EMAIL_CONFIRM_TTL_SECONDS",
+            "EMO_EMAIL_POLL_MS",
         ] {
             let mut environment = valid_email_environment();
             environment.set_os(field, invalid_unicode.clone());
@@ -2519,6 +2631,24 @@ mod tests {
             assert_email_reason(&diagnostic, "invalid_value", field);
             let json = serde_json::to_string(&diagnostic).unwrap();
             assert!(!json.contains("non-unicode-canary"));
+            if [
+                emo_channel_email::ENV_ALLOW_ATTACHMENTS,
+                emo_channel_email::ENV_ALLOW_BCC,
+                emo_channel_email::ENV_CONFIRM_TTL,
+                emo_channel_email::ENV_POLL_MS,
+            ]
+            .contains(&field)
+            {
+                let startup = emo_channel_email::config::parse_global_email_settings(|name| {
+                    environment
+                        .0
+                        .get(name)
+                        .map(|raw| raw.to_str().map(str::to_owned))
+                        .transpose()
+                        .map_err(|_| emo_core::EmoError::InvalidInput(name.to_owned()))
+                });
+                assert!(startup.is_err(), "startup accepted non-Unicode {field}");
+            }
             if field.ends_with("_CREDENTIAL") {
                 assert!(diagnostic.credential_refs.iter().any(|reference| {
                     reference.name == field && reference.present && reference.value_inspected

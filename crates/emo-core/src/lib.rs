@@ -26,6 +26,8 @@ pub enum EmoError {
     BudgetExceeded { scope: &'static str },
     #[error("channel or conversation is not permitted by policy")]
     NotPermitted,
+    #[error("human approval is unavailable for this operation")]
+    HumanApprovalUnavailable,
     #[error("desktop connector {state:?}: {reason:?}")]
     Desktop {
         state: DesktopConnectorState,
@@ -378,15 +380,16 @@ pub struct SentRef {
 
 /// Opaque server-issued reference for a prepared email. It contains no mail
 /// semantics, addresses, subjects, attachment labels, or body data. It is not
-/// an approval token: outbound delivery is constrained by the owner's explicit
-/// per-account recipient allowlist.
+/// an approval token: every external send still requires explicit per-send
+/// owner approval in addition to the per-account recipient allowlist.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EmailPreparation {
     pub conversation_id: String,
 }
 
-/// Metadata-only owner review of one pending attachment send. It contains no
-/// body, MIME bytes, or attachment bytes. Debug output is redacted.
+/// Metadata-only owner review of one pending external email send. It contains
+/// no body, MIME bytes, attachment bytes, or approval capability. Debug output
+/// is redacted.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EmailApprovalReview {
     pub account_id: String,
@@ -461,19 +464,36 @@ pub trait Channel: EventSource + ChannelSender {
         Err(EmoError::NotPermitted)
     }
 
-    /// Metadata-only owner review for a pending attachment send. This operation
-    /// is not exposed through the MCP surface.
+    /// Metadata-only owner review for a pending external email send. This
+    /// operation is not exposed through the MCP surface and returns no approval
+    /// capability or secret.
     fn email_approval_review(&self, _conversation_id: &str) -> Option<EmailApprovalReview> {
         None
     }
 
-    /// Mark an exact prepared attachment send as approved by the local owner.
-    /// This operation is not exposed through the MCP surface.
+    /// Legacy direct approval entry point. Production channels fail closed:
+    /// neither a TTY nor an IPC caller proves human provenance. A future owner
+    /// broker must approve through a separate owner-controlled surface and must
+    /// never expose its capability through this Harness-facing method.
     async fn approve_email(&self, _conversation_id: &str) -> EmoResult<()> {
+        Err(EmoError::HumanApprovalUnavailable)
+    }
+
+    /// Check all approval, expiry, and exact-content bindings without consuming
+    /// the pending send or charging budget. The daemon uses this immediately
+    /// before budget reservation; delivery repeats the checks atomically with
+    /// single-use consumption.
+    fn authorize_email_send(
+        &self,
+        _conversation_id: &str,
+        _body: &SecretBytes,
+        _file_name: Option<&str>,
+    ) -> EmoResult<()> {
         Err(EmoError::NotPermitted)
     }
 
-    /// Deliver a server-issued pending send only to owner-allowlisted recipients.
+    /// Deliver a server-issued pending send only to owner-allowlisted recipients
+    /// after explicit per-send owner approval.
     async fn send_email_prepared(
         &self,
         _conversation_id: &str,
@@ -760,6 +780,9 @@ pub struct ChannelInfo {
     pub id: String,
     pub display_name: String,
     pub connected: bool,
+    /// True when the channel is usable but has quarantined or skipped work.
+    #[serde(default)]
+    pub degraded: bool,
     pub can_send_text: bool,
     pub can_send_file: bool,
     pub can_download: bool,
