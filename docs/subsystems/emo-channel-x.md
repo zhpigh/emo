@@ -160,8 +160,10 @@ at or below the high-water mark are treated as already observed even after the
 volatile dedupe window evicts them; backlog pages still deliver older history.
 A DM event response must contain the documented `data` array; a page missing it
 is rejected as malformed without cursor advancement. Read requests select only
-documented `dm_event.fields`; `participant_ids` and `sender_id` are requested
-through `expansions`, never as event-field selectors. Event ids must be nonempty
+documented `dm_event.fields`: `attachments,created_at,dm_conversation_id,entities,event_type,id,text`.
+In particular, `dm_conversation_id` is an event field; `participant_ids` and
+`sender_id` are requested through `expansions`, never as event-field selectors.
+Event ids must be nonempty
 ASCII decimal strings of at most 19 digits. An invalid event id or an item that
 cannot be decoded is skipped individually, and the poller continues through the
 remaining page events. A `MessageCreate` with a valid numeric id but
