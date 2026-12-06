@@ -1523,6 +1523,12 @@ fn diagnose_email_accounts(environment: &dyn Environment, diagnostic: &mut Chann
         return;
     }
 
+    let oauth_selected = account_ids.iter().any(|account_id| {
+        let prefix = account_env_prefix(account_id);
+        environment
+            .value(&format!("EMO_EMAIL_ACCOUNT_{prefix}_AUTH_MODE"))
+            .is_some_and(|raw| raw.to_str() == Some("oauth2"))
+    });
     let mut prefixes = BTreeSet::new();
     let mut parsed = Vec::with_capacity(account_ids.len());
     let mut collision = false;
@@ -1543,12 +1549,6 @@ fn diagnose_email_accounts(environment: &dyn Environment, diagnostic: &mut Chann
         return;
     }
 
-    let oauth_selected = account_ids.iter().any(|account_id| {
-        let prefix = account_env_prefix(account_id);
-        environment
-            .value(&format!("EMO_EMAIL_ACCOUNT_{prefix}_AUTH_MODE"))
-            .is_some_and(|raw| raw.to_str() == Some("oauth2"))
-    });
     let mut config = EmailConfig {
         allow_attachments: environment
             .value(emo_channel_email::ENV_ALLOW_ATTACHMENTS)
