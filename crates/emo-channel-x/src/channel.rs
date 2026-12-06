@@ -198,8 +198,11 @@ impl Ambiguous {
                 && target_matches_event(&entry.target, event)
                 && event.sender_id.as_deref() == Some(authenticated_user_id)
                 && event.created_at.as_deref().is_some_and(|created_at| {
-                    parse_created_at(created_at)
-                        .is_some_and(|timestamp| timestamp + 1_000 >= entry.attempted_at_unix_ms)
+                    parse_created_at(created_at).is_some_and(|timestamp| {
+                        // X timestamps have one-second precision; tolerate only
+                        // that rounding when matching the attempt window.
+                        timestamp + 1_000 >= entry.attempted_at_unix_ms
+                    })
                 })
         })?;
         let mut entry = self.entries[position].clone();
@@ -773,6 +776,7 @@ impl SendApprovalChannel for XChannel {
             return Err(EmoError::InvalidSendConfirmation);
         }
 
+        let attempted_at_unix_ms = now_unix_ms();
         match self.transport.send_text(&target, body).await {
             Ok(sent) => Ok(SentRef {
                 channel: self.id().to_owned(),
@@ -792,7 +796,7 @@ impl SendApprovalChannel for XChannel {
                         authenticated_user_id: self.config.user_id().unwrap_or_default().to_owned(),
                         body_hash,
                         body_size: body.len(),
-                        attempted_at_unix_ms: now_unix_ms(),
+                        attempted_at_unix_ms,
                         reconciled_event_id: None,
                     });
                 Err(EmoError::Channel(format!(
