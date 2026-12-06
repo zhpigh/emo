@@ -987,6 +987,7 @@ mod tests {
     use serde_json::json;
     use std::collections::VecDeque;
     use std::sync::atomic::{AtomicBool, AtomicUsize};
+    use tokio::time::sleep;
 
     struct VerifyingAck {
         receiver: Mutex<mpsc::Receiver<InboundMessage>>,
@@ -1139,7 +1140,6 @@ mod tests {
         }
     }
 
-    #[derive(Default)]
     struct AckTracker {
         started: AtomicUsize,
         started_signal: Notify,
@@ -1151,6 +1151,23 @@ mod tests {
         blocked_started: Notify,
         release_blocked: Notify,
         blocked_finished: AtomicBool,
+    }
+
+    impl Default for AckTracker {
+        fn default() -> Self {
+            Self {
+                started: AtomicUsize::new(0),
+                started_signal: Notify::new(),
+                in_flight: AtomicUsize::new(0),
+                max_in_flight: AtomicUsize::new(0),
+                completed: AtomicUsize::new(0),
+                finished: Notify::new(),
+                release_all: Arc::new(Semaphore::new(0)),
+                blocked_started: Notify::new(),
+                release_blocked: Notify::new(),
+                blocked_finished: AtomicBool::new(false),
+            }
+        }
     }
 
     struct InFlightGuard<'a>(&'a AtomicUsize);
