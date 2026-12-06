@@ -512,7 +512,10 @@ pub fn parse_sync_event(value: &Value) -> Result<Option<SyncEvent>, TransportErr
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use super::*;
+    use crate::config::SYNC_TIMEOUT;
     use serde_json::json;
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
