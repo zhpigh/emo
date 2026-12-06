@@ -1,4 +1,9 @@
-use std::{fs, os::unix::fs::PermissionsExt, process::Command};
+use std::{
+    fs,
+    os::unix::fs::PermissionsExt,
+    process::Command,
+    time::{Duration, SystemTime},
+};
 
 use emo_cli::setup::{SetupOptions, apply, plan, plan_strict};
 
@@ -2287,10 +2292,16 @@ fn claude_and_codex_same_name_entries_are_never_overwritten() {
     assert_eq!(fs::read_dir(home.path()).unwrap().count(), 0);
 }
 
-/// D1: when the `emo` entry already matches, a rerun must leave the config
-/// byte-for-byte alone, including its mtime, and must keep unrelated settings.
+/// D1: an already-matching entry in the user's own layout must be left
+/// byte-for-byte alone: apply must not rewrite or reformat the file and must
+/// not change its mtime. The configs are deliberately formatted differently
+/// from what emo emits, so a renderer that re-serialized a matching entry
+/// would change these bytes and `write_atomic` would then replace the file.
+/// Removing the identical-entry handling makes both the byte and the mtime
+/// assertions fail; the earlier rerun form could not, because `write_atomic`
+/// skips a byte-identical write even when the renderer reformatted the file.
 #[test]
-fn claude_and_codex_matching_entries_are_left_untouched_on_rerun() {
+fn claude_and_codex_leave_a_user_formatted_matching_entry_untouched() {
     let user = tempfile::tempdir().unwrap();
     let home = tempfile::tempdir().unwrap();
     let claude = user.path().join(".claude.json");
@@ -2298,16 +2309,33 @@ fn claude_and_codex_matching_entries_are_left_untouched_on_rerun() {
     fs::create_dir_all(codex.parent().unwrap()).unwrap();
 
     let mcp = std::env::current_exe().unwrap();
-    let mcp_text = mcp.to_str().unwrap().to_owned();
-    let emo_home_text = home.path().to_str().unwrap().to_owned();
+    let mcp_text = mcp.to_str().unwrap();
+    let emo_home_text = home.path().to_str().unwrap();
 
-    // First run creates both entries.
-    fs::write(
-        &claude,
-        br#"{"theme":"dark","mcpServers":{"other":{"command":"other"}}}"#,
-    )
-    .unwrap();
-    fs::write(&codex, b"# keep\nmodel = \"fixture-model\"\n").unwrap();
+    // Same value as emo would write, in a compact key order and spacing that
+    // the renderer never produces itself.
+    let claude_user = format!(
+        r#"{{"theme":"dark","mcpServers":{{"other":{{"command":"other"}},"emo":{{"env":{{"EMO_HOME":"{emo_home_text}"}},"args":[],"type":"stdio","command":"{mcp_text}"}}}}}}"#
+    );
+    // Same Codex entry by value, written as an inline env table with spaced
+    // empty args and a user comment: a replace-and-reserialize path loses this.
+    let codex_user = format!(
+        "# keep this user comment\nmodel = \"fixture-model\"\n\n[mcp_servers.emo]\nargs = [ ]\nenv = {{ EMO_HOME = \"{emo_home_text}\" }}\ncommand = \"{mcp_text}\"\n"
+    );
+    fs::write(&claude, &claude_user).unwrap();
+    fs::write(&codex, &codex_user).unwrap();
+
+    // Pin an unmistakable older mtime. A no-op apply keeps it; any rewrite
+    // moves it to now, a day away.
+    let pinned = SystemTime::now() - Duration::from_secs(86_400);
+    for path in [&claude, &codex] {
+        let file = fs::OpenOptions::new().write(true).open(path).unwrap();
+        file.set_times(fs::FileTimes::new().set_modified(pinned))
+            .unwrap();
+    }
+    let claude_mtime = fs::metadata(&claude).unwrap().modified().unwrap();
+    let codex_mtime = fs::metadata(&codex).unwrap().modified().unwrap();
+
     let options = SetupOptions {
         user_home: user.path().into(),
         config_overrides: [].into(),
@@ -2323,46 +2351,24 @@ fn claude_and_codex_matching_entries_are_left_untouched_on_rerun() {
     let mut report = plan(&options).unwrap();
     apply(&mut report).unwrap();
 
-    let claude_after: Value = serde_json::from_slice(&fs::read(&claude).unwrap()).unwrap();
-    assert_eq!(claude_after["theme"], "dark");
-    assert_eq!(claude_after["mcpServers"]["other"]["command"], "other");
-    assert_eq!(claude_after["mcpServers"]["emo"]["command"], mcp_text);
-    assert_eq!(
-        claude_after["mcpServers"]["emo"]["env"]["EMO_HOME"],
-        emo_home_text
-    );
-    let codex_after = fs::read_to_string(&codex).unwrap();
-    assert!(codex_after.contains("# keep"));
-    assert!(codex_after.contains("[mcp_servers.emo]"));
-
-    // Record the exact bytes and mtimes the first run produced.
-    let claude_bytes = fs::read(&claude).unwrap();
-    let codex_bytes = fs::read(&codex).unwrap();
-    let claude_mtime = fs::metadata(&claude).unwrap().modified().unwrap();
-    let codex_mtime = fs::metadata(&codex).unwrap().modified().unwrap();
-
-    // Second run must not rewrite either file.
-    let mut report = plan(&options).unwrap();
-    apply(&mut report).unwrap();
-
     assert_eq!(
         fs::read(&claude).unwrap(),
-        claude_bytes,
-        "a rerun must not rewrite a matching Claude config"
+        claude_user.as_bytes(),
+        "a matching Claude entry in the user's layout must not be reformatted"
     );
     assert_eq!(
         fs::read(&codex).unwrap(),
-        codex_bytes,
-        "a rerun must not rewrite a matching Codex config"
+        codex_user.as_bytes(),
+        "a matching Codex entry in the user's layout must not be reformatted"
     );
     assert_eq!(
         fs::metadata(&claude).unwrap().modified().unwrap(),
         claude_mtime,
-        "a rerun must not change the Claude config mtime"
+        "a matching Claude entry must not be rewritten"
     );
     assert_eq!(
         fs::metadata(&codex).unwrap().modified().unwrap(),
         codex_mtime,
-        "a rerun must not change the Codex config mtime"
+        "a matching Codex entry must not be rewritten"
     );
 }

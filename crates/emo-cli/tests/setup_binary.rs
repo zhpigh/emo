@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use emo_cli::setup::{self, SetupOptions};
+use serde_json::Value;
 
 fn write_executable(path: &Path, body: &str) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -135,6 +136,233 @@ fn config_only_setup_writes_configs_without_starting_the_daemon() {
     assert!(
         !home.join("run").exists(),
         "config-only setup must not create a daemon runtime directory"
+    );
+}
+
+/// D2 at the CLI layer: an ambiguous OpenCode, Kilo or gptme config is
+/// isolated by default. The run exits successfully, prints a readable reason
+/// that names only files, leaves the ambiguous files byte-for-byte unchanged,
+/// and still installs the healthy client next to it. `--config-only` keeps the
+/// daemon out of the picture; a fake daemon records any spawn.
+#[test]
+fn ambiguous_clients_are_isolated_by_default_and_the_cli_succeeds() {
+    for (case, label, expected_reason) in [
+        ("opencode", "OpenCode", "multiple supported config files"),
+        (
+            "kilocode",
+            "Kilo Code CLI",
+            "multiple supported config files",
+        ),
+        ("gptme", "gptme", "sibling runtime/local config layers"),
+    ] {
+        let user = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let bin = tempfile::tempdir().unwrap();
+        let home = root.path().join("emo-home");
+        let marker = bin.path().join("daemon-was-spawned");
+        let mcp = bin.path().join("emo-mcp");
+        let daemon = bin.path().join("emo-daemon");
+        write_executable(&mcp, "#!/bin/sh\nexit 0\n");
+        write_executable(
+            &daemon,
+            &format!("#!/bin/sh\ntouch '{}'\nexit 0\n", marker.display()),
+        );
+
+        let qwen = user.path().join(".qwen/settings.json");
+        std::fs::create_dir_all(qwen.parent().unwrap()).unwrap();
+        let qwen_before = r#"{"mcpServers":{"other":{"command":"other"}}}"#;
+        std::fs::write(&qwen, qwen_before).unwrap();
+
+        let mut command = Command::new(env!("CARGO_BIN_EXE_emo"));
+        command
+            .current_dir(project.path())
+            .args(["--home"])
+            .arg(&home)
+            .args(["setup", "--config-only"])
+            .env_clear()
+            .env("HOME", user.path())
+            .env("PATH", bin.path())
+            .env("EMO_MCP_BIN", &mcp)
+            .env("EMO_DAEMON_BIN", &daemon);
+
+        let (ambiguous_files, reason): (Vec<(PathBuf, Vec<u8>)>, &str) = match case {
+            "opencode" => {
+                let directory = root.path().join("opencode-config");
+                std::fs::create_dir_all(&directory).unwrap();
+                let json = directory.join("opencode.json");
+                let jsonc = directory.join("opencode.jsonc");
+                let json_before = br#"{"mcp":{"other":{"command":"other"}}}"#;
+                let jsonc_before = br#"{"private_canary":true}"#;
+                std::fs::write(&json, json_before).unwrap();
+                std::fs::write(&jsonc, jsonc_before).unwrap();
+                command.env("EMO_OPENCODE_CONFIG_DIR", &directory);
+                (
+                    vec![(json, json_before.to_vec()), (jsonc, jsonc_before.to_vec())],
+                    "multiple supported config files",
+                )
+            }
+            "kilocode" => {
+                let directory = root.path().join("kilo-config");
+                std::fs::create_dir_all(&directory).unwrap();
+                let kilo = directory.join("kilo.json");
+                let alternate = directory.join("kilo.jsonc");
+                let kilo_before = br#"{"mcp":{"other":{"command":"other"}}}"#;
+                let alternate_before = br#"{"private_canary":true}"#;
+                std::fs::write(&kilo, kilo_before).unwrap();
+                std::fs::write(&alternate, alternate_before).unwrap();
+                command.env("EMO_KILO_CONFIG_PATH", &kilo);
+                (
+                    vec![
+                        (kilo, kilo_before.to_vec()),
+                        (alternate, alternate_before.to_vec()),
+                    ],
+                    "multiple supported config files",
+                )
+            }
+            _ => {
+                let directory = root.path().join("gptme-config");
+                std::fs::create_dir_all(&directory).unwrap();
+                let config = directory.join("config.toml");
+                let layer = directory.join("config.local.toml");
+                let config_before = b"# keep\n[mcp]\nenabled = true\n";
+                let layer_before = b"# private_canary\n[mcp]\nenabled = false\n";
+                std::fs::write(&config, config_before).unwrap();
+                std::fs::write(&layer, layer_before).unwrap();
+                command.env("EMO_GPTME_CONFIG_PATH", &config);
+                (
+                    vec![
+                        (config, config_before.to_vec()),
+                        (layer, layer_before.to_vec()),
+                    ],
+                    "sibling runtime/local config layers",
+                )
+            }
+        };
+        assert_eq!(reason, expected_reason, "{case}: test fixture");
+
+        let output = command.output().unwrap();
+        assert!(
+            output.status.success(),
+            "{case}: default isolation must not fail the run: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            stdout.contains(&format!("skipped {label}: ambiguous config")),
+            "{case}: the isolated client and its reason must be reported: {stdout}"
+        );
+        assert!(stdout.contains(reason), "{case}: {stdout}");
+        assert!(
+            stdout.contains("configured Qwen Code"),
+            "{case}: the healthy client must still be installed: {stdout}"
+        );
+        assert!(
+            !stdout.contains("private_canary"),
+            "{case}: the reason must not echo configuration contents: {stdout}"
+        );
+        for (path, before) in &ambiguous_files {
+            assert_eq!(
+                &std::fs::read(path).unwrap(),
+                before,
+                "{case}: an isolated client's files must stay byte-for-byte unchanged: {}",
+                path.display()
+            );
+        }
+        let qwen_after: Value = serde_json::from_slice(&std::fs::read(&qwen).unwrap()).unwrap();
+        assert!(
+            qwen_after["mcpServers"]["emo"]["command"].is_string(),
+            "{case}: the healthy client config was not written: {qwen_after}"
+        );
+        assert!(
+            !marker.exists(),
+            "{case}: a config-only run must not spawn the daemon"
+        );
+        assert!(
+            home.join("facts.db").is_file(),
+            "{case}: config-only setup initializes the store"
+        );
+    }
+}
+
+/// D2 at the CLI layer: `--strict` must fail the whole run before any client
+/// config is written when one client is ambiguous, and the error must name
+/// that client. Compared byte-for-byte, the ambiguous files and the healthy
+/// client's file are unchanged and EMO_HOME is never created.
+#[test]
+fn strict_setup_fails_before_writing_any_config_when_a_client_is_ambiguous() {
+    let user = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    let home = root.path().join("emo-home");
+    let marker = bin.path().join("daemon-was-spawned");
+    let mcp = bin.path().join("emo-mcp");
+    let daemon = bin.path().join("emo-daemon");
+    write_executable(&mcp, "#!/bin/sh\nexit 0\n");
+    write_executable(
+        &daemon,
+        &format!("#!/bin/sh\ntouch '{}'\nexit 0\n", marker.display()),
+    );
+
+    let directory = root.path().join("opencode-config");
+    std::fs::create_dir_all(&directory).unwrap();
+    let json = directory.join("opencode.json");
+    let jsonc = directory.join("opencode.jsonc");
+    let json_before = br#"{"mcp":{"other":{"command":"other"}}}"#;
+    let jsonc_before = br#"{"private_canary":true}"#;
+    std::fs::write(&json, json_before).unwrap();
+    std::fs::write(&jsonc, jsonc_before).unwrap();
+
+    let qwen = user.path().join(".qwen/settings.json");
+    std::fs::create_dir_all(qwen.parent().unwrap()).unwrap();
+    let qwen_before = r#"{"mcpServers":{"other":{"command":"other"}}}"#;
+    std::fs::write(&qwen, qwen_before).unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_emo"))
+        .current_dir(project.path())
+        .args(["--home"])
+        .arg(&home)
+        .args(["setup", "--strict", "--config-only"])
+        .env_clear()
+        .env("HOME", user.path())
+        .env("PATH", bin.path())
+        .env("EMO_MCP_BIN", &mcp)
+        .env("EMO_DAEMON_BIN", &daemon)
+        .env("EMO_OPENCODE_CONFIG_DIR", &directory)
+        .output()
+        .unwrap();
+
+    assert!(
+        !output.status.success(),
+        "--strict must fail when a client config is ambiguous"
+    );
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        text.contains("OpenCode"),
+        "the error must name the client: {text}"
+    );
+    assert!(text.contains("config is ambiguous"), "{text}");
+    assert!(text.contains("opencode.jsonc"), "{text}");
+    assert!(
+        !text.contains("private_canary"),
+        "the error must not echo configuration contents: {text}"
+    );
+    assert_eq!(std::fs::read(&json).unwrap(), json_before);
+    assert_eq!(std::fs::read(&jsonc).unwrap(), jsonc_before);
+    assert_eq!(
+        std::fs::read(&qwen).unwrap(),
+        qwen_before.as_bytes(),
+        "a strict failure must not write the healthy client either"
+    );
+    assert!(!home.exists(), "a strict failure must not create EMO_HOME");
+    assert!(
+        !marker.exists(),
+        "a strict failure must not start the daemon"
     );
 }
 
