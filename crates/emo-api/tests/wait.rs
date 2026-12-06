@@ -507,12 +507,18 @@ async fn subscribe_is_bounded_and_reports_an_overflow_cursor() {
     // The old subscriber is gone. A message published before the replacement
     // registration is not replayed, even though its cursor is supplied.
     injector.inject_text("conv", "overflow-gap", "gap").unwrap();
+    // The injector only enqueues. Seeing the next FIFO item in the ring proves
+    // that publication of the gap item finished before the new subscription.
+    injector
+        .inject_text("barrier", "gap-published", "marker")
+        .unwrap();
+    wait_for_message(&paths, "gap-published").await;
     let replacement = Request {
         protocol: PROTOCOL_VERSION,
         token: token.trim().to_owned(),
         id: 2,
         command: Command::Subscribe {
-            conversation_id: None,
+            conversation_id: Some("conv".into()),
             after: overflow,
         },
     };
