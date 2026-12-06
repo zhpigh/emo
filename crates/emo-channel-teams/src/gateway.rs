@@ -498,7 +498,7 @@ impl AckWriter {
             return Err(ConnectError::Transport);
         }
         let (completion, receiver) = oneshot::channel();
-        timeout(WRITE_TIMEOUT, async {
+        let result = timeout(WRITE_TIMEOUT, async {
             self.requests
                 .send(AckRequest {
                     message,
@@ -509,7 +509,8 @@ impl AckWriter {
             receiver.await.map_err(|_| ConnectError::Transport)
         })
         .await
-        .map_err(|_| ConnectError::Transport)?
+        .map_err(|_| ConnectError::Transport)?;
+        result.map_err(|_| ConnectError::Transport)
     }
 
     async fn close(&self) {
@@ -562,7 +563,7 @@ async fn flush_acks(state: Arc<WriterState>, mut requests: mpsc::Receiver<AckReq
         }
         let result = timeout(WRITE_TIMEOUT, async {
             let mut sink = &mut state.sink;
-            let mut result = Ok(());
+            let mut result = Ok::<(), ConnectError>(());
             let mut completions = Vec::with_capacity(batch.len());
             for request in batch {
                 completions.push(request.completion);
