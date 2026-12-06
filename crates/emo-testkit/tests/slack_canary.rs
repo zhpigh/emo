@@ -89,6 +89,8 @@ async fn slack_canary_does_not_reach_disk_after_receive_send_and_restart() {
         ServerConfig {
             policy: emo_core::Policy {
                 allow_send: true,
+                allowed_channels: vec!["slack".into()],
+                allowed_conversations: vec!["channel:C_CANARY".into()],
                 ..Default::default()
             },
             ..Default::default()

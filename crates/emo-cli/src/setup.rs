@@ -4,6 +4,7 @@ use std::fs::{File, OpenOptions};
 #[cfg(unix)]
 use std::io::Read;
 use std::io::Write;
+use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -17,10 +18,35 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 
 use anyhow::{Context, Result, anyhow, bail};
+use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use emo_harness::{ADAPTERS, HarnessAdapter, InstallContext, McpServerSpec, ProjectConfigSnapshot};
+use emo_plugin_host::{PluginManager, invoke_harness_plugin, zeroize_json_strings};
 use fs2::FileExt;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use zeroize::Zeroizing;
+
+struct ZeroizeJsonOnDrop(Value);
+
+impl Drop for ZeroizeJsonOnDrop {
+    fn drop(&mut self) {
+        zeroize_json_strings(&mut self.0);
+    }
+}
+
+impl Deref for ZeroizeJsonOnDrop {
+    type Target = Value;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl DerefMut for ZeroizeJsonOnDrop {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct SetupOptions {
@@ -210,6 +236,9 @@ pub struct HarnessReport {
     pub harness: &'static HarnessAdapter,
     pub detected: bool,
     pub evidence: Vec<&'static str>,
+    /// Terminal-sanitized evidence returned by a Harness plugin. Keeping it
+    /// separate preserves the built-in evidence API while zeroizing dynamic data.
+    pub plugin_evidence: Vec<Zeroizing<String>>,
     pub config_path: PathBuf,
     pub skill_path: Option<PathBuf>,
     pub configured: bool,
@@ -220,11 +249,15 @@ pub struct HarnessReport {
 
 struct PlannedWrite {
     path: PathBuf,
-    bytes: Vec<u8>,
+    bytes: Zeroizing<Vec<u8>>,
     mode: u32,
     /// Config writes are bound to the directory handle captured while
     /// planning. Non-config artifacts use `None` and the path-based writer.
     config: Option<ConfigTarget>,
+    /// Plugin-controlled writes may name exact paths, but may not follow a
+    /// symlink at or below this root. Built-in setup plans leave this unset so
+    /// their established dotfile-symlink behavior is preserved.
+    symlink_boundary: Option<PathBuf>,
 }
 
 impl std::fmt::Debug for PlannedWrite {
@@ -235,6 +268,7 @@ impl std::fmt::Debug for PlannedWrite {
             .field("bytes_len", &self.bytes.len())
             .field("mode", &self.mode)
             .field("config", &self.config)
+            .field("symlink_boundary", &self.symlink_boundary)
             .finish()
     }
 }
@@ -467,6 +501,7 @@ pub fn plan(options: &SetupOptions) -> Result<SetupReport> {
                 harness,
                 detected: !evidence.is_empty(),
                 evidence,
+                plugin_evidence: Vec::new(),
                 config_path: harness.config_path(&context),
                 skill_path: harness.skill_path(&context),
                 configured: false,
@@ -658,9 +693,10 @@ pub fn plan(options: &SetupOptions) -> Result<SetupReport> {
         };
         planned_writes.push(PlannedWrite {
             path: config_target.path.clone(),
-            bytes,
+            bytes: Zeroizing::new(bytes),
             mode: 0o600,
             config: Some(config_target),
+            symlink_boundary: None,
         });
         // Only a client that survived planning gets an apply-time validation
         // target. Sibling runtime/local or JSONC layers can appear after
@@ -672,11 +708,13 @@ pub fn plan(options: &SetupOptions) -> Result<SetupReport> {
             project_snapshots,
         });
         if let Some(skill_path) = &report.skill_path {
+            let guide = Zeroizing::new(guide_text());
             planned_writes.push(PlannedWrite {
                 path: skill_path.clone(),
-                bytes: guide_text().into_bytes(),
+                bytes: Zeroizing::new(guide.as_bytes().to_vec()),
                 mode: 0o644,
                 config: None,
+                symlink_boundary: None,
             });
             guide_paths.push(skill_path.clone());
         }
@@ -689,9 +727,10 @@ pub fn plan(options: &SetupOptions) -> Result<SetupReport> {
     let shared_guide = options.emo_home.join("GUIDE.md");
     planned_writes.push(PlannedWrite {
         path: shared_guide.clone(),
-        bytes: guide_text().into_bytes(),
+        bytes: Zeroizing::new(guide_text().into_bytes()),
         mode: 0o644,
         config: None,
+        symlink_boundary: None,
     });
     guide_paths.push(shared_guide);
 
@@ -736,7 +775,9 @@ pub fn plan(options: &SetupOptions) -> Result<SetupReport> {
 
     manual_steps.push(format!(
         "Set channel credentials in the environment that starts emo-daemon, never in the \
-         repository. The offline doctor registry is:\n{}",
+         repository. Feishu (`feishu`) and WeCom (`wecom`) are loaded only through runtime \
+         channel plugins; install and enable those plugins before relying on them. Every other \
+         adapter keeps its host-native environment load path. The offline doctor registry is:\n{}",
         emo_onboarding::credential_guide()
     ));
     manual_steps.push(
@@ -768,6 +809,164 @@ pub fn plan(options: &SetupOptions) -> Result<SetupReport> {
     })
 }
 
+/// Build the registry-based setup plan, then replace only the built-in Codex
+/// writes when an explicitly enabled Codex Harness plugin is installed. The
+/// plugin may propose exactly the two expected paths; the host performs the
+/// same locked, rollback-capable apply as before.
+pub async fn plan_with_plugins(
+    options: &SetupOptions,
+    manager: &PluginManager,
+) -> Result<SetupReport> {
+    let mut report = plan(options)?;
+    if options.dry_run {
+        report.manual_steps.push(
+            "Harness plugin planning was not executed during dry-run; rerun `emo setup` without \
+             `--dry-run` to validate and apply the enabled Codex Harness plugin."
+                .into(),
+        );
+        return Ok(report);
+    }
+    let Some(plugin) = manager.enabled_harness("codex")? else {
+        return Ok(report);
+    };
+    let codex = ADAPTERS
+        .iter()
+        .find(|adapter| adapter.id == "codex")
+        .ok_or_else(|| anyhow!("Codex Harness adapter is missing from the registry"))?;
+    let context = options.install_context();
+    let expected_config = codex.config_path(&context);
+    let codex_home = expected_config
+        .parent()
+        .map(Path::to_path_buf)
+        .ok_or_else(|| anyhow!("Codex Harness config has no parent directory"))?;
+    let expected_skill = codex
+        .skill_path(&context)
+        .ok_or_else(|| anyhow!("Codex Harness adapter does not declare a skill path"))?;
+
+    let params = json!({
+        "user_home": options.user_home,
+        "emo_home": options.emo_home,
+        "mcp_command": options.mcp_command,
+        "codex_home": codex_home,
+        "codex_home_explicit": options.config_overrides.contains_key("CODEX_HOME"),
+        "path_entries": options.path_entries,
+    });
+    let value =
+        ZeroizeJsonOnDrop(invoke_harness_plugin(manager, &plugin.manifest.id, params).await?);
+    if value.get("plugin_id").and_then(Value::as_str) != Some("codex") {
+        bail!("Codex Harness plugin returned the wrong plugin id");
+    }
+    let detected = value
+        .get("detected")
+        .and_then(Value::as_bool)
+        .ok_or_else(|| anyhow!("Codex Harness plugin did not return a detection boolean"))?;
+    let mut plugin_writes = Vec::new();
+    if detected {
+        let writes = value
+            .get("writes")
+            .and_then(Value::as_array)
+            .ok_or_else(|| anyhow!("Codex Harness plugin did not return a write list"))?;
+        if writes.len() != 2 {
+            bail!("Codex Harness plugin must return exactly the config and skill writes");
+        }
+        for write in writes {
+            let path = PathBuf::from(
+                write
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| anyhow!("Codex Harness plugin write has no path"))?,
+            );
+            if path != expected_config && path != expected_skill {
+                bail!("Codex Harness plugin attempted a write outside its authorized paths");
+            }
+            let encoded = Zeroizing::new(
+                write
+                    .get("bytes_base64")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| anyhow!("Codex Harness plugin write has no content"))?
+                    .to_owned(),
+            );
+            let bytes = BASE64
+                .decode(encoded.as_bytes())
+                .context("decode Codex Harness plugin write")?;
+            let mode = write
+                .get("mode")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| anyhow!("Codex Harness plugin write has no mode"))?;
+            let mode = validate_harness_write_mode(&path, &expected_config, mode)?;
+            plugin_writes.push(PlannedWrite {
+                path,
+                bytes: Zeroizing::new(bytes),
+                mode,
+                config: None,
+                symlink_boundary: Some(codex_home.clone()),
+            });
+        }
+        if !plugin_writes
+            .iter()
+            .any(|write| write.path == expected_config)
+            || !plugin_writes
+                .iter()
+                .any(|write| write.path == expected_skill)
+        {
+            bail!("Codex Harness plugin omitted a required write");
+        }
+    } else if value
+        .get("writes")
+        .and_then(Value::as_array)
+        .is_some_and(|writes| !writes.is_empty())
+    {
+        bail!("Codex Harness plugin returned writes without detecting Codex");
+    }
+
+    report
+        .planned_writes
+        .retain(|write| write.path != expected_config && write.path != expected_skill);
+    report.guide_paths.retain(|path| path != &expected_skill);
+    report
+        .manual_steps
+        .retain(|step| !step.starts_with("Restart Codex"));
+    if let Some(codex) = report
+        .harnesses
+        .iter_mut()
+        .find(|item| item.harness.id == "codex")
+    {
+        codex.detected = detected;
+        codex.evidence.clear();
+        codex.plugin_evidence = value
+            .get("evidence")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(|item| Zeroizing::new(terminal_safe_text(item)))
+                    .collect()
+            })
+            .unwrap_or_default();
+    }
+    report.planned_writes.extend(plugin_writes);
+    if detected {
+        report.guide_paths.push(expected_skill);
+        report.manual_steps.push(
+            value
+                .get("restart")
+                .and_then(Value::as_str)
+                .map(|restart| Zeroizing::new(terminal_safe_text(restart)).to_string())
+                .unwrap_or_else(|| "Restart Codex so it loads the emo MCP server.".into()),
+        );
+    }
+    Ok(report)
+}
+
+fn validate_harness_write_mode(path: &Path, config_path: &Path, mode: u64) -> Result<u32> {
+    let expected_mode = if path == config_path { 0o600 } else { 0o644 };
+    if mode != expected_mode {
+        bail!("Codex Harness plugin returned an invalid file mode");
+    }
+    Ok(mode as u32)
+}
+
 fn manual_mcp_recipe(mcp_command: &Path, emo_home: &Path) -> String {
     let value = json!({
         "mcpServers": {
@@ -780,6 +979,18 @@ fn manual_mcp_recipe(mcp_command: &Path, emo_home: &Path) -> String {
         }
     });
     serde_json::to_string_pretty(&value).unwrap_or_else(|_| "{}".into())
+}
+
+fn terminal_safe_text(text: &str) -> String {
+    let mut output = String::with_capacity(text.len());
+    for character in text.chars() {
+        if character.is_control() {
+            output.extend(character.escape_default());
+        } else {
+            output.push(character);
+        }
+    }
+    output
 }
 
 pub fn print_report(report: &SetupReport) {
@@ -813,7 +1024,10 @@ pub fn print_report(report: &SetupReport) {
             println!("skipped {}: not detected", harness.harness.label);
         }
         for item in &harness.evidence {
-            println!("  evidence: {item}");
+            println!("  evidence: {}", terminal_safe_text(item));
+        }
+        for item in &harness.plugin_evidence {
+            println!("  evidence: {}", terminal_safe_text(item.as_str()));
         }
     }
     println!("guide: $EMO_HOME/GUIDE.md");
@@ -821,7 +1035,7 @@ pub fn print_report(report: &SetupReport) {
         println!("manual steps:");
         for step in &report.manual_steps {
             for line in step.lines() {
-                println!("  {line}");
+                println!("  {}", terminal_safe_text(line));
             }
         }
     }
@@ -983,9 +1197,20 @@ enum WriteBackend {
 }
 
 struct ResolvedWrite {
-    bytes: Vec<u8>,
+    bytes: Zeroizing<Vec<u8>>,
     mode: u32,
     backend: WriteBackend,
+}
+
+impl std::fmt::Debug for ResolvedWrite {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ResolvedWrite")
+            .field("identity", &self.identity())
+            .field("bytes_len", &self.bytes.len())
+            .field("mode", &self.mode)
+            .finish()
+    }
 }
 
 impl ResolvedWrite {
@@ -993,6 +1218,9 @@ impl ResolvedWrite {
         let backend = match &planned.config {
             Some(target) => WriteBackend::Config(target.try_clone()?),
             None => {
+                if let Some(boundary) = &planned.symlink_boundary {
+                    reject_symlink_components(&planned.path, boundary)?;
+                }
                 let real_path = resolve_write_target(&planned.path)?;
                 let backup = match std::fs::symlink_metadata(&real_path) {
                     Ok(metadata) if metadata.is_file() => Some((
@@ -1646,6 +1874,58 @@ fn rename_at(
     Ok(())
 }
 
+fn reject_symlink_components(path: &Path, boundary: &Path) -> Result<()> {
+    let relative = path
+        .strip_prefix(boundary)
+        .map_err(|_| anyhow!("Harness plugin write escaped its authorized root"))?;
+    // Validate lexical components before inspecting the filesystem. In
+    // particular, a missing root must not allow `..` or another non-normal
+    // component to bypass this check.
+    let mut components = Vec::new();
+    for component in relative.components() {
+        match component {
+            std::path::Component::Normal(part) => components.push(part),
+            std::path::Component::CurDir => {}
+            _ => bail!("Harness plugin write contains a non-normal path component"),
+        }
+    }
+    match std::fs::symlink_metadata(boundary) {
+        Ok(metadata) if metadata.file_type().is_symlink() => {
+            bail!(
+                "Harness plugin write uses a symlinked authorized root {}; refusing to follow it",
+                boundary.display()
+            );
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => {
+            return Err(error).with_context(|| {
+                format!("inspect Harness plugin write root {}", boundary.display())
+            });
+        }
+    }
+    let mut current = boundary.to_path_buf();
+    for part in components {
+        current.push(part);
+        match std::fs::symlink_metadata(&current) {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                bail!(
+                    "Harness plugin write traverses symlink {}; refusing to follow it",
+                    current.display()
+                );
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
+            Err(error) => {
+                return Err(error).with_context(|| {
+                    format!("inspect Harness plugin write path {}", current.display())
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
 fn resolve_write_target(path: &Path) -> Result<PathBuf> {
     match std::fs::symlink_metadata(path) {
         Ok(metadata) if metadata.file_type().is_symlink() => {
@@ -1669,10 +1949,12 @@ pub fn guide_text() -> String {
          opt-in non-official desktop connector; WeCom (`wecom`, 企业微信) is not WeChat.\n\n\
          emo runs one resident daemon at `$EMO_HOME` and exposes the standard tools through the stateless `emo` MCP server:\n\n\
          - `list_channels`\n- `list_conversations`\n- `read_messages`\n- `wait_messages`\n- `cancel_wait`\n- `send_message`\n- `desktop_status`\n- `list_desktop_conversations`\n- `read_desktop_conversation`\n\n\
-         The desktop tools require the opt-in WeChat connector (`wechat`) with \
-         `EMO_WECHAT_DESKTOP=1`, an unlocked isolated macOS session, daemon Accessibility \
-         permission, and an explicit target allowlist for sends. `wecom` is a separate \
-         enterprise-WeChat channel.\n\n\
+         Feishu (`feishu`) and WeCom (`wecom`) are loaded only through runtime channel \
+         plugins; install and enable those plugins before relying on them. Every other adapter \
+         keeps its host-native environment load path. The desktop tools require the opt-in WeChat connector \
+         (`wechat`) with `EMO_WECHAT_DESKTOP=1`, an unlocked isolated macOS session, daemon \
+         Accessibility permission, and an explicit target allowlist for sends. `wecom` is a \
+         separate enterprise-WeChat channel.\n\n\
          Every tool is a request to the daemon over a local Unix socket. Do not open a channel \
          connection, start a second daemon, or start a second MCP server.\n\n\
          If MCP tools are unavailable, use the CLI: `emo recv`, `emo send`, `emo doctor`, \
@@ -1737,6 +2019,8 @@ pub fn guide_text() -> String {
          unsupported. File sends on supported channels require `EMO_SEND_ROOT`; Telegram, LINE, \
          Google Chat, Matrix, Mastodon, WhatsApp Cloud, Viber, and Messenger currently support text \
          only.\n\n\
+Channel plugins do not grant attachment capability; sending is disabled until the daemon \
+         operator explicitly enables it.\n\n\
          WeChat (`wechat`, 微信) is a separate opt-in desktop channel for personal
          accounts; do not treat WeCom as the WeChat channel.\n\n\
          Confirm the destination and content with the user before sending. LINE is stricter: MCP and \
@@ -2405,6 +2689,14 @@ mod tests {
     }
 
     #[test]
+    fn terminal_safe_text_escapes_plugin_control_characters() {
+        assert_eq!(
+            terminal_safe_text("line one\nline two\t\u{1b}[31m"),
+            "line one\\nline two\\t\\u{1b}[31m"
+        );
+    }
+
+    #[test]
     fn dry_run_marks_home_unverified_and_never_writes() {
         let user = tempfile::tempdir().unwrap();
         let emo = tempfile::tempdir().unwrap();
@@ -2432,6 +2724,28 @@ mod tests {
             std::fs::read(user.path().join(".claude.json")).unwrap(),
             b"{}"
         );
+    }
+
+    #[tokio::test]
+    async fn dry_run_does_not_validate_or_execute_harness_plugins() {
+        let user = tempfile::tempdir().unwrap();
+        let emo = tempfile::tempdir().unwrap();
+        let bin = tempfile::tempdir().unwrap();
+        let (mcp, daemon) = fake_binaries(bin.path());
+        let damaged = emo.path().join("plugins/codex");
+        std::fs::create_dir_all(&damaged).unwrap();
+        std::fs::write(damaged.join("plugin.json"), b"not json").unwrap();
+        std::fs::write(damaged.join("enabled"), b"enabled\n").unwrap();
+        let manager = PluginManager::new(emo.path().join("plugins"), env!("CARGO_PKG_VERSION"));
+        let mut setup_options = options(user.path(), emo.path(), &mcp);
+        setup_options.daemon_command = Some(daemon);
+        setup_options.dry_run = true;
+
+        let report = plan_with_plugins(&setup_options, &manager).await.unwrap();
+        assert!(report.manual_steps.iter().any(|step| {
+            step.contains("Harness plugin planning was not executed during dry-run")
+        }));
+        assert!(!user.path().join(".codex").exists());
     }
 
     #[test]
@@ -2578,11 +2892,98 @@ mod tests {
         );
         assert_eq!(std::fs::read_link(&link).unwrap(), real);
         let merged: Value = serde_json::from_slice(&std::fs::read(&real).unwrap()).unwrap();
-        assert_eq!(merged["keep"], true);
+        assert!(merged["keep"].as_bool().unwrap());
         assert_eq!(
             merged["mcpServers"]["emo"]["command"].as_str().unwrap(),
             mcp.to_string_lossy()
         );
+    }
+
+    #[test]
+    fn harness_plugin_write_modes_are_exact_and_fail_closed() {
+        let config = Path::new("/home/test/.codex/config.toml");
+        let skill = Path::new("/home/test/.codex/skills/emo/SKILL.md");
+        assert_eq!(
+            validate_harness_write_mode(config, config, 0o600).unwrap(),
+            0o600
+        );
+        assert_eq!(
+            validate_harness_write_mode(skill, config, 0o644).unwrap(),
+            0o644
+        );
+        for mode in [0, 0o400, 0o666, 0o777] {
+            assert!(validate_harness_write_mode(config, config, mode).is_err());
+        }
+        assert!(validate_harness_write_mode(skill, config, 0o600).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn harness_plugin_writes_reject_symlinked_targets_and_parents() {
+        let temp = tempfile::tempdir().unwrap();
+        let codex_home = temp.path().join(".codex");
+        let outside = temp.path().join("outside");
+        std::fs::create_dir_all(&codex_home).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        let outside_config = outside.join("config.toml");
+        std::fs::write(&outside_config, b"outside = true\n").unwrap();
+
+        let config = codex_home.join("config.toml");
+        std::os::unix::fs::symlink(&outside_config, &config).unwrap();
+        let planned = PlannedWrite {
+            path: config.clone(),
+            bytes: Zeroizing::new(b"inside = true\n".to_vec()),
+            mode: 0o600,
+            config: None,
+            symlink_boundary: Some(codex_home.clone()),
+        };
+        let error = ResolvedWrite::resolve(&planned).unwrap_err();
+        assert!(format!("{error:#}").contains("symlink"));
+        assert_eq!(std::fs::read(&outside_config).unwrap(), b"outside = true\n");
+        std::fs::remove_file(&config).unwrap();
+
+        let outside_skills = outside.join("skills");
+        std::fs::create_dir_all(&outside_skills).unwrap();
+        std::os::unix::fs::symlink(&outside_skills, codex_home.join("skills")).unwrap();
+        let planned = PlannedWrite {
+            path: codex_home.join("skills/emo/SKILL.md"),
+            bytes: Zeroizing::new(b"guide\n".to_vec()),
+            mode: 0o644,
+            config: None,
+            symlink_boundary: Some(codex_home),
+        };
+        let error = ResolvedWrite::resolve(&planned).unwrap_err();
+        assert!(format!("{error:#}").contains("symlink"));
+        assert!(!outside_skills.join("emo/SKILL.md").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn harness_plugin_writes_reject_symlinked_authorized_root() {
+        let temp = tempfile::tempdir().unwrap();
+        let real_home = temp.path().join("real-codex-home");
+        let linked_home = temp.path().join("linked-codex-home");
+        std::fs::create_dir_all(&real_home).unwrap();
+        std::os::unix::fs::symlink(&real_home, &linked_home).unwrap();
+        let planned = PlannedWrite {
+            path: linked_home.join("config.toml"),
+            bytes: Zeroizing::new(b"inside = true\n".to_vec()),
+            mode: 0o600,
+            config: None,
+            symlink_boundary: Some(linked_home.clone()),
+        };
+        let error = ResolvedWrite::resolve(&planned).unwrap_err();
+        assert!(format!("{error:#}").contains("symlinked authorized root"));
+        assert!(!real_home.join("config.toml").exists());
+    }
+
+    #[test]
+    fn harness_plugin_write_rejects_parent_components_when_root_is_missing() {
+        let temp = tempfile::tempdir().unwrap();
+        let missing_root = temp.path().join("missing-codex-home");
+        let path = missing_root.join("../outside/config.toml");
+        let error = reject_symlink_components(&path, &missing_root).unwrap_err();
+        assert!(format!("{error:#}").contains("non-normal path component"));
     }
 
     #[cfg(unix)]
@@ -2653,7 +3054,7 @@ mod tests {
         let merged: Value =
             serde_json::from_slice(&std::fs::read(user.path().join(".claude.json")).unwrap())
                 .unwrap();
-        assert_eq!(merged["keep"], true);
+        assert!(merged["keep"].as_bool().unwrap());
         assert_eq!(
             merged["mcpServers"]["emo"]["command"].as_str().unwrap(),
             mcp.to_string_lossy().as_ref()

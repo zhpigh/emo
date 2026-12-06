@@ -18,10 +18,12 @@ No default profile is created or modified; these adapters remain disabled and
 outside the current runtime. Verification labels live in the registry, this
 README and the matrix rather than unknown manifest fields.
 
-The descriptors do not grant filesystem or network authority. A future host must
-still validate authorized paths, modes and symlinks, then perform transactional
-writes. Current project-config inspection rejects workspace file/parent
-symlinks before reading, and apply revalidates exact planned project bytes before
+The descriptors intentionally grant no host-mediated filesystem or network
+capability. A future host must still validate authorized paths, modes and
+symlinks, then perform transactional writes. This is not an OS sandbox claim:
+a native plugin child would inherit its OS user's permissions. Current
+project-config inspection rejects workspace file/parent symlinks before reading,
+and apply revalidates exact planned project bytes before
 any write. Current adapters never run a discovered client, bypass approval
 settings, intercept prompts, execute hooks, or persist credentials or message
 content.

@@ -290,13 +290,15 @@ never retries the ambiguous send.
 
 ## Plugin v1 migration seam
 
-The X crate currently implements the unified host `Channel` interface, but the
-daemon still statically links and registers the adapter when its environment is
-configured. That is a deliberate interim mismatch with plugin v1: a future
-channel plugin must be an independently installed artifact, disabled by
-default, started on demand as a versioned NDJSON subprocess, and governed by
-the daemon's existing policy and explicit send authorization. This lane does not
-add a plugin runtime or couple `emo-core` to one.
+The X crate implements the unified host `Channel` interface and keeps its
+host-native load path in this slice: `emo-daemon` builds it from
+`EMO_X_ACCESS_TOKEN` and `EMO_X_USER_ID` at startup and opens no connection
+until the daemon owns its exclusive home lock. Only Feishu and WeCom are
+plugin-backed. Moving X to a plugin is staged follow-up work. A future channel
+plugin must be an independently installed artifact, disabled by default,
+started on demand as a versioned NDJSON subprocess, and governed by the
+daemon's existing policy and explicit send authorization. This lane does not
+add X's plugin runtime or couple `emo-core` to one.
 
 The adapter's future plugin capability mapping is `channel.receive_text` plus
 `channel.send_text` with `send_scope: conversation`; sending remains off unless

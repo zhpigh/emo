@@ -105,11 +105,11 @@ async fn fake_channel_round_trip_and_restart() {
     let handle = start(
         paths.clone(),
         ServerConfig {
-            policy: emo_core::Policy {
+            policy: Policy {
                 allow_send: true,
-                ..Default::default()
+                ..Policy::default()
             },
-            ..Default::default()
+            ..ServerConfig::default()
         },
         vec![channel.clone()],
     )

@@ -90,6 +90,8 @@ async fn telegram_canary_does_not_reach_disk_after_send_receive_and_restart() {
         ServerConfig {
             policy: emo_core::Policy {
                 allow_send: true,
+                allowed_channels: vec!["telegram".into()],
+                allowed_conversations: vec!["chat:424242".into()],
                 ..Default::default()
             },
             ..Default::default()

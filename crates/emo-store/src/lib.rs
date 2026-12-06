@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use emo_core::{Envelope, MessageKind, SentRef, hash_bytes, now_unix_ms};
+use emo_core::{Envelope, MAX_IDENTIFIER_BYTES, MessageKind, SentRef, hash_bytes, now_unix_ms};
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
@@ -12,6 +12,8 @@ pub enum StoreError {
     Database(#[from] rusqlite::Error),
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
+    #[error("invalid persisted reference: {0}")]
+    InvalidReference(&'static str),
 }
 
 pub type StoreResult<T> = Result<T, StoreError>;
@@ -137,6 +139,10 @@ impl FactStore {
     }
 
     pub fn record_inbound(&self, envelope: &Envelope) -> StoreResult<i64> {
+        check_reference(envelope.message_id.as_str(), "message_id")?;
+        check_reference(envelope.source.as_str(), "source")?;
+        check_reference(envelope.conversation_id.as_str(), "conversation_id")?;
+        check_reference(envelope.sender_hash.as_str(), "sender_hash")?;
         self.connection.execute(
             "INSERT INTO task_facts
                 (message_id, source, conversation_id, sender_hash, direction, status, size, kind, occurred_at)
@@ -155,6 +161,9 @@ impl FactStore {
     }
 
     pub fn record_outbound(&self, sent: &SentRef, status: TaskStatus) -> StoreResult<i64> {
+        check_reference(sent.message_id.as_str(), "message_id")?;
+        check_reference(sent.channel.as_str(), "source")?;
+        check_reference(sent.conversation_id.as_str(), "conversation_id")?;
         self.connection.execute(
             "INSERT INTO task_facts
                 (message_id, source, conversation_id, sender_hash, direction, status, size, kind, occurred_at)
@@ -319,10 +328,20 @@ fn hash_ref(value: &str) -> String {
     hash_bytes(value.as_bytes())
 }
 
+/// Persisted references are bounded so an oversized identifier can never be
+/// written to the task-fact table. The store holds references only; this is a
+/// size guard, not a message-data filter.
+fn check_reference(value: &str, field: &'static str) -> StoreResult<()> {
+    if value.len() > MAX_IDENTIFIER_BYTES {
+        return Err(StoreError::InvalidReference(field));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use emo_core::{Envelope, MessageKind};
+    use emo_core::{Envelope, MessageKind, SentRef};
 
     #[test]
     fn stores_only_task_facts() {
@@ -344,6 +363,38 @@ mod tests {
         assert_eq!(facts[0].message_id, "message-1");
         assert_eq!(facts[0].size, 12);
         assert_eq!(store.table_columns().unwrap().len(), 10);
+    }
+
+    #[test]
+    fn oversized_references_are_never_persisted() {
+        let store = FactStore::open_in_memory().unwrap();
+        let oversized = "m".repeat(MAX_IDENTIFIER_BYTES + 1);
+        let envelope = Envelope::new(
+            "fake",
+            "conversation-1",
+            oversized.clone(),
+            "sender-1",
+            MessageKind::Text,
+            12,
+            None,
+            Vec::new(),
+        );
+        assert!(matches!(
+            store.record_inbound(&envelope),
+            Err(StoreError::InvalidReference("message_id"))
+        ));
+        let sent = SentRef {
+            channel: "fake".into(),
+            conversation_id: "conversation-1".into(),
+            message_id: oversized,
+            timestamp: 1,
+            size: 12,
+        };
+        assert!(matches!(
+            store.record_outbound(&sent, TaskStatus::Sent),
+            Err(StoreError::InvalidReference("message_id"))
+        ));
+        assert!(store.list(10).unwrap().is_empty());
     }
 
     #[test]

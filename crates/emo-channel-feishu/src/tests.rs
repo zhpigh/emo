@@ -117,18 +117,18 @@ fn rejects_non_message_and_bot_sender_events() {
 }
 
 #[tokio::test]
-async fn channel_deduplicates_retried_events() {
+async fn channel_preserves_retried_events_for_host_acceptance() {
     let transport = std::sync::Arc::new(MockTransport::default());
     let channel = FeishuChannel::new(config(), transport).unwrap();
     assert!(channel.enqueue_event(fixture(TEXT_FIXTURE)));
     assert!(channel.enqueue_event(fixture(TEXT_FIXTURE)));
     let first = channel.next_event().await.unwrap();
+    let retry = tokio::time::timeout(std::time::Duration::from_millis(50), channel.next_event())
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(first.envelope.message_id, "om_recorded_1");
-    assert!(
-        tokio::time::timeout(std::time::Duration::from_millis(50), channel.next_event())
-            .await
-            .is_err()
-    );
+    assert_eq!(retry.envelope.message_id, first.envelope.message_id);
 }
 
 #[tokio::test]

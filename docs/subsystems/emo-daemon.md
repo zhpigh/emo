@@ -12,12 +12,18 @@ connections.
 4. Generate a fresh 32-byte capability token and write `run/capability` with
    mode `0600`.
 5. Bind `run/emo.sock` with mode `0600`.
-6. Call each channel's `connect` hook to open its outbound connection, now that
-   the lock proves this process owns the home.
+6. Inside the lock, validate enabled plugin packages and construct the channel
+   set: configured host-native adapters are built from the daemon environment,
+   plugin-backed channels (Feishu, WeCom) come from enabled plugins, and the two
+   sets are merged. A channel id supplied by both paths fails startup instead of
+   loading twice. No plugin child is started and no outbound channel connection
+   is opened here.
 7. If Webhook ingress is configured, bind the private `0600` Unix-domain socket
    `run/webhook.sock` and start its bounded in-memory event pump. No TCP host or
-   port is configurable.
-8. Start one pump per configured channel and accept IPC connections.
+   port is configurable. The Xiaohongshu GET-handshake handler is registered
+   from its Webhook connection profiles.
+8. Start one pump per configured channel and accept IPC connections. A channel
+   pump starts its plugin child lazily on the first receive/send request.
 
 The lock guarantees a socket left by an earlier process is stale, so it is
 removed before binding. Shutdown removes the IPC socket, token, and Webhook
@@ -36,6 +42,10 @@ fails, every channel is shut down and the socket/token are removed before
 | `EMO_ALLOWED_CONVERSATIONS` | Optional comma-separated destination allowlist |
 | `EMO_LINE_SEND_CONFIRMATION_KEY` | Owner-only LINE operation confirmation key, at least 32 bytes |
 
+Empty allowlists add no narrowing but never enable sending. Set the global
+opt-in and explicit allowlists before exposing the daemon to a Harness that
+reads untrusted channel messages.
+
 An empty allowlist means no restriction for existing channels. LINE is stricter:
 the daemon requires an exact `line` channel grant and an exact destination grant,
 even when both lists would otherwise be empty. It also requires
@@ -53,8 +63,8 @@ the pending registry is bounded to 64 operations. MCP cannot confirm. Set explic
 grants before exposing the daemon to a Harness that reads untrusted channel
 messages.
 
-When configured, LINE registers an outbound-only adapter after the exclusive lock
-is acquired. It performs no connection or live verification during construction,
+When configured through `EMO_LINE_CHANNEL_ACCESS_TOKEN`, LINE registers an
+outbound-only host-native adapter after the exclusive lock is acquired. It performs no connection or live verification during construction,
 reports `connected: false`, and its `EventSource::next_event()` immediately
 returns `None`, so the daemon pump exits without creating inbound events or
 spinning. Text sends still pass through the same policy/budget path with the
@@ -110,8 +120,11 @@ and replacement registration can be missed. Disconnected subscribers are pruned.
 
 Inbound:
 
-1. Channel pump receives plaintext in `SecretBytes`, or the private Unix-socket
-   Webhook pump receives a verified, normalized in-memory event.
+1. Channel pump asks its plugin for the next event, or the private Unix-socket
+   Webhook pump receives a verified, normalized in-memory event from an installed
+   adapter. The plugin host starts its child lazily, validates the bounded frame,
+   decodes the body into `SecretBytes`, and deduplicates the message id across
+   child restarts.
 2. Validate size against policy.
 3. Persist a task fact (no body).
 4. Push into the memory ring.
@@ -155,12 +168,14 @@ Outbound:
 ## Shutdown
 
 `stop` or SIGTERM triggers the watch channel. The accept loop stops, the
-Webhook listener and pump stop, channel `shutdown` hooks run, and connection
-tasks get a bounded grace period to abort their in-flight requests,
-subscriptions, and writer tasks. Slow clients that do not finish are aborted
-before the lock/socket/token are released. Pending blocking store work finishes
-before runtime files are released. The Webhook queue and ring are dropped with
-the process; neither is spooled to disk.
+Webhook listener and pump stop, and channel `shutdown` hooks run concurrently.
+Plugin children receive best-effort graceful shutdown and are then terminated
+and joined before the daemon lock is released; an independent child handle
+covers a stuck request lock. Connection tasks get a bounded grace period to
+abort their in-flight requests, subscriptions, and writer tasks; slow clients
+that do not finish are aborted. Pending blocking store work finishes before
+runtime files are released, then the lock/socket/token are released. The
+Webhook queue and ring are dropped with the process; neither is spooled to disk.
 
 ## Tests
 
@@ -179,4 +194,6 @@ sent reference, writes no fact, and never issues a second POST on replay or
 immediate reapproval.
 `crates/emo-testkit/tests/webhook_canary.rs` sends a unique body through HTTP
 over the private Webhook Unix socket, verifies memory-ring delivery, restarts the
-daemon, and scans the isolated home and captured logs for the canary.
+daemon, and scans the isolated home and captured logs for the canary. Plugin
+package, protocol, lifecycle, and privacy tests live in `emo-plugin-host` and
+the reference plugin crates.

@@ -1,7 +1,6 @@
-use std::collections::{HashSet, VecDeque};
 use std::path::Path;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use emo_core::{
@@ -16,40 +15,6 @@ use crate::config::FeishuConfig;
 use crate::transport::{FeishuTransport, MAX_DOWNLOAD_BYTES};
 
 const EVENT_QUEUE_CAPACITY: usize = 1_024;
-const SEEN_CAPACITY: usize = 2_048;
-
-struct SeenIds {
-    ids: HashSet<String>,
-    order: VecDeque<String>,
-    repeats: std::collections::HashMap<String, usize>,
-}
-
-impl SeenIds {
-    fn new() -> Self {
-        Self {
-            ids: HashSet::new(),
-            order: VecDeque::new(),
-            repeats: std::collections::HashMap::new(),
-        }
-    }
-
-    fn insert(&mut self, id: &str) -> Option<usize> {
-        if self.ids.contains(id) {
-            let count = self.repeats.entry(id.to_owned()).or_insert(1);
-            *count += 1;
-            return Some(*count);
-        }
-        self.ids.insert(id.to_owned());
-        self.order.push_back(id.to_owned());
-        while self.order.len() > SEEN_CAPACITY {
-            if let Some(old) = self.order.pop_front() {
-                self.ids.remove(&old);
-                self.repeats.remove(&old);
-            }
-        }
-        None
-    }
-}
 
 struct EventHandler {
     sender: mpsc::Sender<feishu_ws::Event>,
@@ -87,7 +52,6 @@ pub struct FeishuChannel {
     sender: mpsc::Sender<feishu_ws::Event>,
     connected: Arc<AtomicBool>,
     bot_id: tokio::sync::Mutex<Option<Option<String>>>,
-    seen: Mutex<SeenIds>,
     stop: watch::Sender<bool>,
     websocket_task: tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
@@ -103,7 +67,6 @@ impl FeishuChannel {
             sender,
             connected: Arc::new(AtomicBool::new(false)),
             bot_id: tokio::sync::Mutex::new(None),
-            seen: Mutex::new(SeenIds::new()),
             stop: watch::channel(false).0,
             websocket_task: tokio::sync::Mutex::new(None),
         }))
@@ -184,18 +147,9 @@ impl EventSource for FeishuChannel {
                 None
             };
             if let Some(message) = parse_event(&event.payload, bot_open_id.as_deref()) {
-                let duplicate = {
-                    let mut seen = self.seen.lock().unwrap();
-                    seen.insert(&message.envelope.message_id)
-                };
-                if let Some(count) = duplicate {
-                    tracing::info!(
-                        message_id = %message.envelope.message_id,
-                        "Seen {}× duplicate Feishu event",
-                        count
-                    );
-                    continue;
-                }
+                // The plugin host owns bounded deduplication after daemon
+                // acceptance. Suppressing a retry here would make a rejected
+                // delivery impossible to redeliver.
                 return Some(message);
             }
         }

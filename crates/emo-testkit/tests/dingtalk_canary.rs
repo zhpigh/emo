@@ -9,7 +9,7 @@ use emo_channel_dingtalk::{
     Destination, DingTalkChannel, DingTalkConfig, DingTalkStreamConnector, DingTalkStreamSession,
     DingTalkTransport,
 };
-use emo_core::{SecretBytes, hash_bytes};
+use emo_core::{Policy, SecretBytes, hash_bytes};
 use emo_daemon::{Command, EmoPaths, IpcClient, ResponseBody, ServerConfig, start};
 use serde_json::json;
 
@@ -111,11 +111,11 @@ async fn dingtalk_canary_does_not_reach_disk_after_send_receive_and_restart() {
     let handle = start(
         paths.clone(),
         ServerConfig {
-            policy: emo_core::Policy {
+            policy: Policy {
                 allow_send: true,
-                ..Default::default()
+                ..Policy::default()
             },
-            ..Default::default()
+            ..ServerConfig::default()
         },
         vec![channel.clone()],
     )

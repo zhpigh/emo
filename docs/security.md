@@ -36,21 +36,24 @@ recipient phone numbers, Messenger PSIDs, and Mastodon message and conversation
 references. The daemon redacts Mastodon message and conversation ids as well as
 Messenger conversation ids.
 
-`SECRET` environment values are read only by the daemon process. Setup writes
-only environment-variable names/`EMO_HOME` into Harness configs, never secret
-values. Tests use synthetic fixtures.
+`SECRET` environment values are read only by the daemon and plugin children to
+which the host explicitly forwards declared variable names. Setup writes only
+environment-variable names/`EMO_HOME` into Harness configs, never secret values.
+Tests use synthetic fixtures. Plugin children start with a cleared environment;
+see [plugin security](plugins/security.md).
 
 ## User-owned Webhook ingress
 
 The owner-approved Webhook exception is local-only and does not change the
 outbound-only rule for direct channels. After taking the exclusive home lock,
 `emo-daemon` binds a `0600` Unix-domain socket at `run/webhook.sock` inside the
-private `0700` run directory. This is stricter than loopback TCP: there is no
-TCP host or port option, no `0.0.0.0` path, no public listener, no public relay,
-and no cloud relay. A user-owned gateway restricts the platform source, handles
-any public TLS itself, and injects `X-Emo-Gateway-Token` over the local hop. It
-must fail closed when the socket is absent or the connection is refused.
-Forwarding headers from a platform are never accepted as authentication.
+private `0700` run directory when ingress is configured. This is stricter than
+loopback TCP: there is no TCP host or port option, no `0.0.0.0` path, no public
+listener, no public relay, and no cloud relay. A user-owned gateway restricts
+the platform source, handles any public TLS itself, and injects
+`X-Emo-Gateway-Token` over the local hop. It must fail closed when the socket is
+absent or the connection is refused. Forwarding headers from a platform are
+never accepted as authentication.
 
 The gateway must preserve the original body, complete request target including
 its query, and signature headers, and must not log bodies, tokens, cookies,
@@ -69,6 +72,9 @@ There is no disk spool. Unverified platform capabilities default off. An ingress
 profile is not `ready` unless its named signing-secret environment variable is
 present and non-empty; the value is never returned in diagnostics. The full
 contract is in [emo-webhook](subsystems/emo-webhook.md#gateway-contract).
+The Xiaohongshu Webhook handshake adapter is registered from its enabled
+connection profile when the daemon starts. No other channel-specific Webhook
+adapter is registered.
 
 ## Send authorization and send-file root
 
@@ -78,9 +84,12 @@ to deny sending. A Harness can still be steered by a malicious message body, so
 use narrow channel and destination allowlists when enabling sends:
 
 - `EMO_ALLOW_SEND=0` is the global kill switch (`1`, `true`, `false`, and `0` are accepted).
-- `EMO_ALLOWED_CHANNELS=feishu,dingtalk,qq,discord,wecom,slack,telegram,googlechat,matrix,whatsapp,mastodon,messenger,viber,email,teams,x` is a comma-separated channel
-- `EMO_ALLOWED_CHANNELS=feishu,dingtalk,qq,discord,wecom,wechat,telegram,googlechat,matrix,whatsapp,mastodon,messenger,viber,slack,line` is a comma-separated channel
-  allowlist.
+- `EMO_ALLOWED_CHANNELS=feishu,dingtalk,qq,discord,wecom,wechat,telegram,googlechat,matrix,whatsapp,mastodon,messenger,viber,slack,line,email,teams,x`
+  is a comma-separated channel allowlist.
+  Only channels the daemon actually loaded can send: configured host-native
+  adapters, and plugin-backed channels whose plugin is installed and enabled.
+  Listing an id in the allowlist never loads a channel, and a channel id
+  supplied by both an enabled plugin and the host-native loader fails startup.
 - `EMO_ALLOWED_CONVERSATIONS` is a comma-separated destination allowlist. Feishu
   examples are `oc_one,oc_two`; DingTalk destinations use
   `user:staff_one,group:cid_one`; QQ destinations use
@@ -255,6 +264,9 @@ authorization, Messenger requires its PSID allowlist and explicit authorization,
 and Viber requires its exact receiver allowlist. Deny-by-default deployment
 should set explicit generic and adapter allowlists before accepting untrusted
 traffic.
+These are read by `emo-daemon run` at startup. Empty allowlists impose no
+additional narrowing, but they never enable sending by themselves. Keep the
+global switch off until explicit channel and conversation allowlists are ready.
 
 File send is deliberately stricter: `emo send --file` and the MCP
 `send_message(file_path=...)` both require `EMO_SEND_ROOT` to name an allowed

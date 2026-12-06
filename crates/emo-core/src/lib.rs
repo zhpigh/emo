@@ -13,8 +13,15 @@ use zeroize::Zeroizing;
 
 pub const PROTOCOL_VERSION: u32 = 1;
 pub const DEFAULT_MAX_MESSAGE_BYTES: usize = 1024 * 1024;
+/// Maximum UTF-8 bytes for any single envelope identifier or reference.
+///
+/// Platform message, conversation, sender-hash, reply, and mention identifiers
+/// are short. Rejecting larger values at validation prevents untrusted
+/// plugin-provided references from being retained by the host or fact store.
+pub const MAX_IDENTIFIER_BYTES: usize = 512;
 
 pub mod config;
+pub mod line;
 
 #[derive(Debug, thiserror::Error)]
 pub enum EmoError {
@@ -400,6 +407,26 @@ impl Envelope {
                 limit: DEFAULT_MAX_MESSAGE_BYTES,
             });
         }
+        // Identifier bytes are bounded, not just identifier counts. A hostile
+        // adapter must not be able to pin arbitrary memory with one long
+        // reference that the host retains in the ring or the fact store.
+        if self.source.len() > MAX_IDENTIFIER_BYTES
+            || self.conversation_id.len() > MAX_IDENTIFIER_BYTES
+            || self.message_id.len() > MAX_IDENTIFIER_BYTES
+            || self.sender_hash.len() > MAX_IDENTIFIER_BYTES
+            || self
+                .reply_to
+                .as_ref()
+                .is_some_and(|reply| reply.len() > MAX_IDENTIFIER_BYTES)
+            || self
+                .mentions
+                .iter()
+                .any(|mention| mention.len() > MAX_IDENTIFIER_BYTES)
+        {
+            return Err(EmoError::InvalidInput(
+                "envelope reference exceeds the identifier limit".into(),
+            ));
+        }
         Ok(())
     }
 }
@@ -564,6 +591,12 @@ impl std::fmt::Debug for EmailApprovalReview {
 pub trait EventSource: Send + Sync {
     fn id(&self) -> &str;
     async fn next_event(&self) -> Option<InboundMessage>;
+
+    /// Confirm that the daemon accepted an inbound message. Sources with
+    /// host-side deduplication must record the id only after this callback;
+    /// rejected or cancelled acceptance therefore leaves redelivery retryable.
+    fn acknowledge(&self, _message_id: &str) {}
+
     async fn shutdown(&self) {}
 }
 
@@ -1227,8 +1260,8 @@ pub struct Policy {
 }
 
 impl Default for Policy {
-    /// Sending is denied until the daemon owner explicitly enables it.
-    /// Empty allowlists allow any destination only after `allow_send` is true.
+    /// Sending is opt-in. Empty allowlists narrow an already-enabled policy;
+    /// they never enable sending by themselves.
     fn default() -> Self {
         Self {
             allow_send: false,
@@ -1499,6 +1532,33 @@ mod tests {
     }
 
     #[test]
+    fn envelope_rejects_oversized_identifiers() {
+        let mut oversized = envelope(1);
+        oversized.message_id = "m".repeat(MAX_IDENTIFIER_BYTES + 1);
+        assert!(oversized.validate().is_err());
+
+        let mut oversized = envelope(1);
+        oversized.conversation_id = "c".repeat(MAX_IDENTIFIER_BYTES + 1);
+        assert!(oversized.validate().is_err());
+
+        let mut oversized = envelope(1);
+        oversized.source = "s".repeat(MAX_IDENTIFIER_BYTES + 1);
+        assert!(oversized.validate().is_err());
+
+        let mut oversized = envelope(1);
+        oversized.reply_to = Some("r".repeat(MAX_IDENTIFIER_BYTES + 1));
+        assert!(oversized.validate().is_err());
+
+        let mut oversized = envelope(1);
+        oversized.mentions = vec!["x".repeat(MAX_IDENTIFIER_BYTES + 1)];
+        assert!(oversized.validate().is_err());
+
+        let mut boundary = envelope(1);
+        boundary.message_id = "m".repeat(MAX_IDENTIFIER_BYTES);
+        assert!(boundary.validate().is_ok());
+    }
+
+    #[test]
     fn policy_denies_unknown_channel_and_large_body() {
         let mut policy = Policy {
             allow_send: true,
@@ -1517,17 +1577,22 @@ mod tests {
     }
 
     #[test]
-    fn policy_denies_sends_until_explicitly_enabled() {
+    fn policy_default_denies_send_until_explicitly_enabled() {
         let policy = Policy::default();
         assert!(!policy.permits_channel("feishu"));
         assert!(policy.permits_conversation("oc_any"));
         let enabled = Policy {
             allow_send: true,
+            ..Policy::default()
+        };
+        assert!(enabled.permits_channel("feishu"));
+        let narrowed = Policy {
+            allow_send: true,
             allowed_conversations: vec!["oc_favorite".into()],
             ..Policy::default()
         };
-        assert!(!enabled.permits_conversation("oc_any"));
-        assert!(enabled.permits_conversation("oc_favorite"));
+        assert!(!narrowed.permits_conversation("oc_any"));
+        assert!(narrowed.permits_conversation("oc_favorite"));
         assert!(enabled.permits_channel("feishu"));
     }
 

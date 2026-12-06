@@ -19,15 +19,16 @@ const DEFAULT_RESPONSE_TIMEOUT: Duration = Duration::from_secs(15);
 /// the client receives the daemon's explicit sent/ambiguous/failed outcome.
 const SEND_RESPONSE_TIMEOUT: Duration = Duration::from_secs(45);
 /// A LINE confirmation waits for the channel's own bounded HTTP deadline, so
-/// the IPC deadline must cover that deadline plus a small margin.
+/// the IPC deadline must cover that deadline plus a small margin. The daemon
+/// does not link the LINE adapter crate (channels load through plugins), so the
+/// adapter's documented 20-second HTTP deadline is mirrored here.
+const LINE_HTTP_REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 const LINE_RESPONSE_TIMEOUT_MARGIN: Duration = Duration::from_secs(10);
 
 fn response_timeout(command: &Command) -> Duration {
     match command {
         Command::SendMessage { .. } | Command::SendMessageConfirmed { .. } => SEND_RESPONSE_TIMEOUT,
-        Command::ConfirmLineSend { .. } => {
-            emo_channel_line::HTTP_REQUEST_TIMEOUT + LINE_RESPONSE_TIMEOUT_MARGIN
-        }
+        Command::ConfirmLineSend { .. } => LINE_HTTP_REQUEST_TIMEOUT + LINE_RESPONSE_TIMEOUT_MARGIN,
         _ => DEFAULT_RESPONSE_TIMEOUT,
     }
 }
@@ -697,9 +698,9 @@ mod line_tests {
         };
         assert_eq!(
             response_timeout(&command),
-            emo_channel_line::HTTP_REQUEST_TIMEOUT + LINE_RESPONSE_TIMEOUT_MARGIN
+            LINE_HTTP_REQUEST_TIMEOUT + LINE_RESPONSE_TIMEOUT_MARGIN
         );
-        assert!(response_timeout(&command) > emo_channel_line::HTTP_REQUEST_TIMEOUT);
+        assert!(response_timeout(&command) > LINE_HTTP_REQUEST_TIMEOUT);
         assert_eq!(response_timeout(&Command::Ping), Duration::from_secs(15));
     }
 

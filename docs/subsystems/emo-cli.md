@@ -8,6 +8,12 @@
 emo setup [--dry-run] [--acknowledge-project-overrides]
 emo status
 emo channels
+emo plugin list
+emo plugin info <id>
+emo plugin install <local-package-directory>
+emo plugin enable <id>
+emo plugin disable <id>
+emo plugin remove <id>
 emo send --channel feishu --to <chat_id> --text <text>
 emo send --channel feishu --to <chat_id> --text-stdin
 emo send --channel feishu --to <chat_id> --file <path-inside-EMO_SEND_ROOT>
@@ -44,8 +50,15 @@ emo audit isolation [--mode static|host] [--source-root <path>] [--trace-dir <pa
 All commands accept global `--home <path>` or `EMO_HOME`. Daemon-backed
 commands start the daemon if it is not already reachable. The explicit
 `doctor --offline` mode is the exception and never starts or contacts a daemon.
+The first runtime channel packages are `feishu` and `wecom`; the other channel
+adapters keep their host-native environment load path in this slice.
 
-`emo email discover <address> [--json]` is an exception: it uses only the
+Sending is denied by default. Set `EMO_ALLOW_SEND=1` in the daemon environment
+and configure explicit channel/conversation allowlists before using `send`.
+Installing or enabling a channel plugin does not authorize sending. Attachment
+sends remain disabled for v1 channel plugins.
+
+`emo email discover <address> [--json]` is another exception: it uses only the
 compiled-in static provider registry, does not start the daemon, make network
 requests, or write to `EMO_HOME`. Its results are **not live verified** and
 always require user confirmation before any future account setup. Use
@@ -189,6 +202,8 @@ always use stderr. Error codes and exit codes are defined in
 
 `setup`, `doctor`, and desktop inspection commands retain their existing
 presentation and are outside the Phase 1 shared envelope.
+Only Feishu and WeCom currently have runtime channel plugin wrappers; the other
+base adapters are loaded host-native from the daemon environment.
 
 ## setup
 
@@ -255,7 +270,9 @@ evidence and a write target:
 - Codex: `$CODEX_HOME/config.toml` (default `~/.codex/config.toml`) gets
   `[mcp_servers.emo]`; the guide is written to
   `$CODEX_HOME/skills/emo/SKILL.md`. A missing `CODEX_HOME` is created by the
-  atomic write path.
+  atomic write path. When the `codex` Harness plugin is installed and enabled,
+  its declarative plan replaces the built-in planner; the CLI still authorizes
+  only these two exact paths and performs the same transactional writes.
 - Every setup also writes `$EMO_HOME/GUIDE.md`.
 
 The [Harness registry](emo-harness.md) also installs user-scope MCP entries for Gemini CLI, Qwen Code, current Kimi Code CLI, Cline CLI, the JSON-based OpenHands CLI, Cursor, Junie CLI, Factory Droid, Amp and OpenCode, without skills. Amp requires an existing strict-JSON config. OpenCode default detection requires an existing strict-JSON config, while explicit `EMO_OPENCODE_CONFIG_DIR` may create `opencode.json` in an empty override directory; an existing `opencode.jsonc` makes that override ambiguous and aborts before any write. Their JSONC-capable directory/binary presence alone is not default detection evidence. `emo harness show` reports version/capability metadata and honest verification labels. See [detection rules and fallback](../install.md). Unknown tools are unsupported; no config is guessed.
@@ -269,9 +286,18 @@ WeChat connector, and outbound-only LINE. Setup prints manual steps for restarti
 restarting the daemon after credentials change. Configs contain the `emo-mcp`
 command and `EMO_HOME`, never app secrets or message content.
 
-`--dry-run` performs the same detection and prerequisite reporting without
-touching files or starting the daemon. It marks `EMO_HOME` `UNVERIFIED` and
-labels a generic recipe as a candidate rather than a usable recipe.
+`--dry-run` performs built-in detection and prerequisite reporting without
+touching files, starting the daemon, validating a Harness plugin package, or
+executing a Harness plugin. It marks `EMO_HOME` `UNVERIFIED` and labels a
+generic recipe as a candidate rather than a usable recipe.
+
+## plugin
+
+`emo plugin` manages explicit local packages only. Installation is disabled by
+default. Enable, disable, and remove acquire the daemon's exclusive lock and
+therefore require the daemon to be stopped; start it again after enabling.
+There is no registry, downloader, installer hook, or manifest-driven shell
+execution. See [plugin lifecycle](../plugins/lifecycle.md).
 
 ## audit isolation
 

@@ -13,7 +13,6 @@ pub const MAX_TEXT_UTF16_UNITS: usize = 5_000;
 pub const MAX_RESPONSE_BYTES: usize = 64 * 1024;
 pub const HTTP_REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-const MAX_TARGET_BYTES: usize = 129;
 const MAX_REPLY_TOKEN_BYTES: usize = 4_096;
 
 /// Content-free transport failures. Response bodies, URLs, targets, tokens and
@@ -264,17 +263,7 @@ impl LineTransport for HttpTransport {
 }
 
 pub(crate) fn valid_raw_target(target: &str) -> bool {
-    let Some((&prefix, id)) = target.as_bytes().split_first() else {
-        return false;
-    };
-    if !matches!(prefix, b'U' | b'C' | b'R') {
-        return false;
-    }
-    target.len() <= MAX_TARGET_BYTES
-        && !id.is_empty()
-        && id
-            .iter()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(*byte, b'_' | b'-'))
+    emo_core::line::valid_raw_target(target)
 }
 
 fn valid_reply_token(token: &str) -> bool {

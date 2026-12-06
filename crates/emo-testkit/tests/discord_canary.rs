@@ -105,6 +105,8 @@ async fn discord_canary_does_not_reach_disk_after_send_receive_and_restart() {
         ServerConfig {
             policy: emo_core::Policy {
                 allow_send: true,
+                allowed_channels: vec!["discord".into()],
+                allowed_conversations: vec!["channel:223456789012345678".into()],
                 ..Default::default()
             },
             ..Default::default()
