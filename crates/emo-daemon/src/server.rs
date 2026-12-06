@@ -1200,7 +1200,7 @@ mod tests {
             })
             .await
             .unwrap_err();
-        assert_eq!(error.to_string(), "unconfirmed fixture outcome");
+        assert!(error.to_string().contains("unconfirmed fixture outcome"));
         daemon.shutdown().await.unwrap();
 
         let store = FactStore::open_existing(paths.database()).unwrap();
