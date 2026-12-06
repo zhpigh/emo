@@ -90,7 +90,10 @@ async fn viber_outbound_canary_does_not_reach_disk_after_send_and_restart() {
     assert_eq!(transport.readiness_calls.load(Ordering::SeqCst), 1);
     assert!(first.info().connected);
 
-    let ResponseBody::Sent { sent } = client_send(&paths, &canary).await;
+    let sent = match client_send(&paths, &canary).await {
+        ResponseBody::Sent { sent } => sent,
+        other => panic!("expected sent response, got {other:?}"),
+    };
     assert_eq!(sent.message_id, "viber-canary-sent");
     assert_eq!(transport.sends.load(Ordering::SeqCst), 1);
     assert_eq!(transport.last_size.load(Ordering::SeqCst), canary.len());
