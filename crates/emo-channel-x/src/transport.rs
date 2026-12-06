@@ -638,19 +638,14 @@ mod tests {
                 "status": 409
             }]
         });
+        let value = serde_json::to_vec(&value).unwrap();
         assert_eq!(
-            problem_summary(&value.to_string()).as_deref(),
+            problem_summary(&value).as_deref(),
             Some("dm-duplicate-problem")
         );
-        assert!(
-            !problem_summary(&value.to_string())
-                .unwrap()
-                .contains("message text")
-        );
+        assert!(!problem_summary(&value).unwrap().contains("message text"));
         let hostile = json!({"errors": [{"type": "private message text"}]});
-        assert_eq!(
-            problem_summary(&hostile.to_string()).as_deref(),
-            Some("unknown")
-        );
+        let hostile = serde_json::to_vec(&hostile).unwrap();
+        assert_eq!(problem_summary(&hostile).as_deref(), Some("unknown"));
     }
 }
