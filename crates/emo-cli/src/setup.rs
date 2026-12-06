@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
-use emo_harness::{ADAPTERS, HarnessAdapter, InstallContext, McpServerSpec};
+use emo_harness::{ADAPTERS, HarnessAdapter, InstallContext, McpServerSpec, ProjectConfigSnapshot};
 use fs2::FileExt;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -23,6 +23,10 @@ pub struct SetupOptions {
     /// Directories searched for documented Harness binaries. Tests pass an
     /// empty list so detection is hermetic.
     pub path_entries: Vec<PathBuf>,
+    /// Workspace root used only for read-only project-layer diagnostics.
+    pub project_root: Option<PathBuf>,
+    /// Explicit consent to proceed despite known project-layer shadowing.
+    pub acknowledge_project_overrides: bool,
     pub dry_run: bool,
 }
 
@@ -35,22 +39,88 @@ impl SetupOptions {
         daemon_command: Option<PathBuf>,
         path_entries: Vec<PathBuf>,
         dry_run: bool,
-    ) -> Self {
-        let config_overrides = ADAPTERS
+        acknowledge_project_overrides: bool,
+    ) -> Result<Self> {
+        let project_root = std::env::current_dir().context(
+            "cannot resolve the current workspace for project-layer config validation; no Harness config was written",
+        )?;
+        let mut config_overrides: BTreeMap<&'static str, PathBuf> = ADAPTERS
             .iter()
             .filter_map(|a| a.location_override)
             .chain(["PI_CODING_AGENT_DIR", "OMP_PROFILE", "PI_PROFILE"])
             .filter_map(|name| std::env::var_os(name).map(|value| (name, PathBuf::from(value))))
             .collect();
-        Self {
+        // Pi's native config-directory redirect is a directory, not an exact
+        // file path. An explicit emo override always wins. PI_CODING_AGENT_DIR
+        // is shared with oh-my-pi, whose default-profile resolver also accepts
+        // relative paths and whose named profiles ignore it; adapter-specific
+        // validation therefore stays in emo-harness instead of rejecting the
+        // variable globally here.
+        if !config_overrides.contains_key("EMO_PI_MCP_PATH")
+            && let Some(value) = std::env::var_os("PI_CODING_AGENT_DIR")
+        {
+            let base = PathBuf::from(value);
+            if !base.as_os_str().is_empty() && base.is_absolute() {
+                config_overrides.insert("EMO_PI_MCP_PATH", base.join("mcp.json"));
+            }
+        }
+        // T3 Code derives userdata/settings.json from its native home directory.
+        if !config_overrides.contains_key("EMO_T3_CODE_SETTINGS_PATH")
+            && let Some(value) = std::env::var_os("T3CODE_HOME")
+        {
+            let base = PathBuf::from(value);
+            if base.as_os_str().is_empty() || !base.is_absolute() {
+                bail!("T3CODE_HOME must be a non-empty absolute path");
+            }
+            config_overrides.insert(
+                "EMO_T3_CODE_SETTINGS_PATH",
+                base.join("userdata/settings.json"),
+            );
+        }
+        // Honor the remaining clients' documented native path redirects only
+        // when they are absolute. The explicit emo override always wins.
+        if !config_overrides.contains_key("EMO_GPTME_CONFIG_PATH")
+            && let Some(base) = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from)
+            && base.is_absolute()
+        {
+            let config = base.join("gptme/config.toml");
+            let installation_evidence = config.is_file()
+                || config.parent().is_some_and(Path::is_dir)
+                || path_entries
+                    .iter()
+                    .any(|dir| is_executable(&dir.join("gptme")));
+            if installation_evidence {
+                config_overrides.insert("EMO_GPTME_CONFIG_PATH", config);
+            }
+        }
+        if !config_overrides.contains_key("EMO_GOOSE_CONFIG_PATH") {
+            // Goose uses GOOSE_PATH_ROOT when it is absolute; otherwise its
+            // etcetera 0.11 AppStrategy is XDG on both macOS and Linux.
+            let native_path = std::env::var_os("GOOSE_PATH_ROOT")
+                .map(PathBuf::from)
+                .filter(|path| path.is_absolute())
+                .map(|base| base.join("config/config.yaml"))
+                .or_else(|| {
+                    std::env::var_os("XDG_CONFIG_HOME")
+                        .map(PathBuf::from)
+                        .filter(|path| path.is_absolute())
+                        .map(|base| base.join("goose/config.yaml"))
+                });
+            if let Some(path) = native_path {
+                config_overrides.insert("EMO_GOOSE_CONFIG_PATH", path);
+            }
+        }
+        Ok(Self {
             user_home,
             config_overrides,
             emo_home,
             mcp_command,
             daemon_command,
             path_entries,
+            project_root: Some(project_root),
+            acknowledge_project_overrides,
             dry_run,
-        }
+        })
     }
 
     fn install_context(&self) -> InstallContext {
@@ -58,6 +128,7 @@ impl SetupOptions {
             user_home: self.user_home.clone(),
             overrides: self.config_overrides.clone(),
             path_entries: self.path_entries.clone(),
+            project_root: self.project_root.clone(),
         }
     }
 }
@@ -105,6 +176,14 @@ struct PlannedWrite {
 }
 
 #[derive(Debug)]
+struct HarnessValidationTarget {
+    harness: &'static HarnessAdapter,
+    harness_config: InstallContext,
+    project_paths: Vec<PathBuf>,
+    project_snapshots: Vec<ProjectConfigSnapshot>,
+}
+
+#[derive(Debug)]
 pub struct SetupReport {
     pub emo_home: PathBuf,
     pub mcp_command: PathBuf,
@@ -113,6 +192,8 @@ pub struct SetupReport {
     pub manual_steps: Vec<String>,
     pub guide_paths: Vec<PathBuf>,
     dry_run: bool,
+    acknowledge_project_overrides: bool,
+    harness_validation_targets: Vec<HarnessValidationTarget>,
     planned_writes: Vec<PlannedWrite>,
 }
 
@@ -257,6 +338,7 @@ pub fn plan(options: &SetupOptions) -> Result<SetupReport> {
         .collect();
     let mut planned_writes = Vec::new();
     let mut guide_paths = Vec::new();
+    let mut harness_validation_targets = Vec::new();
     let spec = McpServerSpec {
         // Dry runs must still report detection if the binary is missing.
         command: if !mcp_ok && options.dry_run {
@@ -271,10 +353,64 @@ pub fn plan(options: &SetupOptions) -> Result<SetupReport> {
         if !report.detected {
             continue;
         }
+        let project_paths = report.harness.project_override_paths(&context);
+        let mut project_override = false;
+        let mut project_snapshots = Vec::with_capacity(project_paths.len());
+        for path in &project_paths {
+            let snapshot = report
+                .harness
+                .project_config_snapshot_at_scoped(path, context.project_root.as_deref())
+                .with_context(|| {
+                    format!(
+                        "{} project-layer config cannot be validated",
+                        report.harness.label
+                    )
+                })?;
+            project_override |= report
+                .harness
+                .has_project_emo_override_in(&snapshot)
+                .with_context(|| {
+                    format!(
+                        "{} project-layer config cannot be validated",
+                        report.harness.label
+                    )
+                })?;
+            project_snapshots.push(snapshot);
+        }
+        if project_override {
+            if !options.acknowledge_project_overrides {
+                bail!(
+                    "{} has a project-layer emo MCP override that may override or disable the user-scope entry; \
+                     review it without modifying it, then rerun with --acknowledge-project-overrides to proceed",
+                    report.harness.label
+                );
+            }
+            manual_steps.push(format!(
+                "WARNING: {} project-layer emo MCP override was detected and left unchanged; \
+                 user-scope installation does not guarantee this project will use emo.",
+                report.harness.label
+            ));
+        }
+        // Every detected Harness gets an apply-time validation target, even
+        // when it has no project-layer paths. Sibling runtime/local or JSONC
+        // layers can appear after planning and must still fail closed.
+        harness_validation_targets.push(HarnessValidationTarget {
+            harness: report.harness,
+            harness_config: context.clone(),
+            project_paths,
+            project_snapshots,
+        });
         if report.harness.has_ambiguous_jsonc(&context) {
             bail!(
                 "{} config is ambiguous: both strict JSON and JSONC files are present; \
                  remove or rename one before running setup",
+                report.harness.label
+            );
+        }
+        if report.harness.has_unsafe_config_layers(&context) {
+            bail!(
+                "{} config is ambiguous: sibling runtime/local config layers are present; \
+                 remove or consolidate them before running setup",
                 report.harness.label
             );
         }
@@ -380,6 +516,8 @@ pub fn plan(options: &SetupOptions) -> Result<SetupReport> {
         manual_steps,
         guide_paths,
         dry_run: options.dry_run,
+        acknowledge_project_overrides: options.acknowledge_project_overrides,
+        harness_validation_targets,
         planned_writes,
     })
 }
@@ -454,6 +592,64 @@ pub fn apply(report: &mut SetupReport) -> Result<()> {
     // Re-check under the lock: another setup may have raced, and this proves
     // the schema exists before any Harness file is touched.
     verify_store_initialized(&report.emo_home)?;
+
+    for target in &report.harness_validation_targets {
+        let mut present = false;
+        for (path, planned) in target.project_paths.iter().zip(&target.project_snapshots) {
+            let current = target
+                .harness
+                .project_config_snapshot_at_scoped(
+                    path,
+                    target.harness_config.project_root.as_deref(),
+                )
+                .with_context(|| {
+                    format!(
+                        "{} project-layer config cannot be validated",
+                        target.harness.label
+                    )
+                })?;
+            if !current.unchanged_since(planned) {
+                bail!(
+                    "{} project-layer config changed after planning; rerun setup to review and \
+                     acknowledge the current state before any write",
+                    target.harness.label
+                );
+            }
+            present |= target
+                .harness
+                .has_project_emo_override_in(&current)
+                .with_context(|| {
+                    format!(
+                        "{} project-layer config cannot be validated",
+                        target.harness.label
+                    )
+                })?;
+        }
+        if present && !report.acknowledge_project_overrides {
+            bail!(
+                "{} has a project-layer emo MCP override that may override or disable the user-scope entry; \
+                 review it without modifying it, then rerun with --acknowledge-project-overrides to proceed",
+                target.harness.label
+            );
+        }
+        if target.harness.has_ambiguous_jsonc(&target.harness_config) {
+            bail!(
+                "{} config is ambiguous: both strict JSON and JSONC files are present; \
+                 remove or rename one before running setup",
+                target.harness.label
+            );
+        }
+        if target
+            .harness
+            .has_unsafe_config_layers(&target.harness_config)
+        {
+            bail!(
+                "{} config is ambiguous: sibling runtime/local config layers are present; \
+                 remove or consolidate them before running setup",
+                target.harness.label
+            );
+        }
+    }
 
     let writes: Vec<ResolvedWrite> = report
         .planned_writes
@@ -900,6 +1096,8 @@ mod tests {
             mcp_command: mcp.to_path_buf(),
             daemon_command: Some(mcp.with_file_name("emo-daemon")),
             path_entries: Vec::new(),
+            project_root: None,
+            acknowledge_project_overrides: false,
             dry_run: false,
         }
     }
