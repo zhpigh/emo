@@ -333,7 +333,12 @@ mod tests {
         assert_eq!(html_to_text("a<br>b").unwrap(), "a\nb");
         assert_eq!(html_to_text("<br><p>Hello</p><br>").unwrap(), "Hello");
         assert_eq!(html_to_text("&lt;script&gt;").unwrap(), "<script>");
-        assert!(html_to_text(&format!("<p>{}</p>", "x".repeat(MAX_TEXT_BYTES))).is_none());
+        let maximum_text = "x".repeat(MAX_TEXT_BYTES);
+        assert_eq!(
+            html_to_text(&format!("<p>{maximum_text}</p>")).as_deref(),
+            Some(maximum_text.as_str())
+        );
+        assert!(html_to_text(&format!("<p>{}</p>", "x".repeat(MAX_TEXT_BYTES + 1))).is_none());
         assert!(html_to_text(&"&amp;".repeat(MAX_TEXT_BYTES)).is_none());
         assert!(html_to_text("<p>unterminated").is_none());
     }
