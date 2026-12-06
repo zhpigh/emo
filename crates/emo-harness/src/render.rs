@@ -6,7 +6,7 @@ use serde::{
     de::{self, MapAccess, SeqAccess, Visitor},
 };
 use serde_json::{Value, json};
-use toml_edit::{Array, DocumentMut, Item, Table, Value, value};
+use toml_edit::{Array, DocumentMut, Item, Table, Value as TomlValue, value};
 use yaml_edit::{Mapping, ScalarType, ScalarValue, Sequence, YamlFile, YamlNode, yaml_eq};
 
 use crate::{Format, HarnessAdapter, McpServerSpec};
@@ -253,12 +253,12 @@ fn open_interpreter_entry_matches(previous: &Item, command: &str, home: &str) ->
     let command_matches = server
         .get("command")
         .and_then(Item::as_value)
-        .and_then(Value::as_str)
+        .and_then(TomlValue::as_str)
         == Some(command);
     let args_match = server
         .get("args")
         .and_then(Item::as_value)
-        .and_then(Value::as_array)
+        .and_then(TomlValue::as_array)
         .is_some_and(|args| args.is_empty());
     let env_matches = server
         .get("env")
@@ -268,7 +268,7 @@ fn open_interpreter_entry_matches(previous: &Item, command: &str, home: &str) ->
                 && env
                     .get("EMO_HOME")
                     .and_then(Item::as_value)
-                    .and_then(Value::as_str)
+                    .and_then(TomlValue::as_str)
                     == Some(home)
         });
     command_matches && args_match && env_matches
