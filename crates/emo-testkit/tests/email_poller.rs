@@ -246,7 +246,11 @@ impl ImapSession for InboxAliasSession {
     async fn poll_new(&mut self, folder: &str, since_uid: u64) -> EmoResult<PollResult> {
         self.state.folders.lock().unwrap().push(folder.to_owned());
         let poll = self.state.polls.fetch_add(1, Ordering::SeqCst);
-        let folder = if poll % 2 == 0 { "INBOX" } else { "iNbOx" };
+        let folder = if poll.is_multiple_of(2) {
+            "INBOX"
+        } else {
+            "iNbOx"
+        };
         Ok(PollResult {
             uidvalidity: 7,
             envelopes: vec![emo_channel_email::RawEnvelope {
