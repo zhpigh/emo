@@ -1760,12 +1760,14 @@ mod tests {
             .unwrap();
         let mut reconciled = false;
         for _ in 0..100 {
-            let entries = ambiguous.lock().unwrap();
-            if entries.entries[0].reconciled_event_id.as_deref() == Some("110") {
+            let reconciled_now = {
+                let entries = ambiguous.lock().unwrap();
+                entries.entries[0].reconciled_event_id.as_deref() == Some("110")
+            };
+            if reconciled_now {
                 reconciled = true;
                 break;
             }
-            drop(entries);
             tokio::task::yield_now().await;
         }
         assert!(reconciled, "the next newest read must reconcile the send");
