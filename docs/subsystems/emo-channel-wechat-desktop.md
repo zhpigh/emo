@@ -16,7 +16,7 @@ credentials, state, target ids, docs, or status semantics with this connector.
 | Connector state | Always reported: `needs_permission`, `app_not_running`, `locked`, `ready`, `unsupported_version`, `error` |
 | List visible conversations | AX conversation rows currently visible in the active WeChat window |
 | Read visible conversation | Only the currently selected conversation; no history export |
-| Send text | Explicit target id (label plus stable client AX identity), owner allowlist, same-snapshot target/selection/draft re-verification, one recognized Send control, post-send draft-cleared verification |
+| Send text | Explicit target id and display label, owner allowlist, same-snapshot target/selection/draft re-verification, one recognized Send control, and confirmation of a new matching outgoing bubble with an empty draft |
 | Send file / download | Unsupported (explicit error) |
 | Persistence | None; bodies remain in memory and IPC responses only |
 
@@ -99,8 +99,11 @@ AX verification on a blocking worker rather than a Tokio runtime thread.
    reads or sends. Use `list_desktop_conversations` to choose a target, then
    make that conversation active in the isolated WeChat window. Use
    `read_desktop_conversation` to read only the active conversation. Send with
-   `send_message(channel="wechat", conversation_id=<target_id>, text=...)`.
-   The CLI equivalent is `emo desktop-status`.
+   `send_message(channel="wechat", conversation_id=<target_id>, desktop_target_label=<label>, text=...)`.
+   The explicit send path rejects ambiguous labels. See the
+   [WeChat send contract](../design/wechat-send-contract.md) for confirmation
+   requirements and the no-retry rule for an unconfirmed send. The CLI status
+   command is `emo desktop-status`.
 
 The daemon homes of the main desktop and the isolated host must be separate
 (`EMO_HOME`). Harness clients reach the isolated daemon over its own Unix
@@ -332,9 +335,9 @@ findings ledger:
    contract. Do not induce lock bypass or manipulate the user's main session.
 4. Only after the owner reviews the metadata and risk, conduct a separately
    authorized, allowlisted send/read acceptance test on a designated test
-   conversation. Verify the same-snapshot target/draft checks and cleared-draft
-   result. Never place message bodies in logs, fixtures, screenshots, or the
-   findings ledger.
+   conversation. Verify same-snapshot target/draft checks and confirmation of
+   a new matching outgoing bubble with an empty composer. Never place message
+   bodies in logs, fixtures, screenshots, or the findings ledger.
 
 Until these host-specific gates are completed, live WeChat AX structure,
 identity stability, isolation, occupancy, recovery, authorization,
