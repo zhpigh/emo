@@ -27,6 +27,10 @@ pub enum Format {
     KiloJson,
     OpenClawJson,
     HermesYaml,
+    CodeBuddyJson,
+    QoderJson,
+    WarpCliJson,
+    OpenInterpreterToml,
     PiJson,
     T3CodeJson,
     GptmeToml,
@@ -124,6 +128,10 @@ impl HarnessAdapter {
             if matches!(
                 self.format,
                 Format::ClineJson
+                    | Format::CodeBuddyJson
+                    | Format::QoderJson
+                    | Format::WarpCliJson
+                    | Format::OpenInterpreterToml
                     | Format::CursorJson
                     | Format::ContinueYaml
                     | Format::ZedJson
@@ -178,7 +186,11 @@ impl HarnessAdapter {
             | Format::GooseYaml
             | Format::IncludeToolsJson
             | Format::KimiJson
-            | Format::ClineJson => return None,
+            | Format::ClineJson
+            | Format::CodeBuddyJson
+            | Format::QoderJson
+            | Format::WarpCliJson
+            | Format::OpenInterpreterToml => return None,
         };
         Some(
             self.custom_path(context)
@@ -192,6 +204,10 @@ impl HarnessAdapter {
     /// Setup must not guess which file the client will read. Kilo's official
     /// pages disagree on the standard global filename and document no
     /// same-scope precedence, so every documented global variant is relevant.
+    ///
+    /// Amp and OpenCode accept an alternate sibling JSONC file, so setup must
+    /// not guess which one they will read. CodeBuddy instead documents JSONC
+    /// syntax inside `.mcp.json`; `.mcp.jsonc` is not a configured target.
     pub fn ambiguous_config_files(&self, context: &InstallContext) -> Vec<PathBuf> {
         let target = self.config_path(context);
         match self.format {
@@ -394,12 +410,31 @@ impl HarnessAdapter {
     /// Detect using local file metadata, never by executing a discovered CLI.
     pub fn detect(&self, context: &InstallContext) -> Vec<&'static str> {
         let file = self.config_path(context);
-        // Continue requires user-owned metadata, Roo Code storage is
-        // editor-specific, and Goose shares a provider/model/permission config.
-        // None is safe to create at a merely inferred path, even with an override.
+        // The official TOML/MCP contract is documented on Open Interpreter's
+        // current mainline, while the released pip package still uses YAML
+        // profiles. A binary, settings directory or ignored/stale TOML file
+        // cannot distinguish those installations without executing the client.
+        // Fail closed unless the user explicitly selects this TOML adapter.
+        if self.format == Format::OpenInterpreterToml && self.custom_path(context).is_none() {
+            return vec![];
+        }
+        // Warp documents its global CLI config only on macOS. An exact-file
+        // override is portable, but the inferred default is not evidence of a
+        // supported installation on other platforms.
+        if self.format == Format::WarpCliJson
+            && self.custom_path(context).is_none()
+            && !cfg!(target_os = "macos")
+        {
+            return vec![];
+        }
+        // Continue's YAML schema requires user-owned metadata, Roo Code's
+        // global storage can be redirected by the editor, CodeBuddy documents
+        // deprecated fallback files alongside `.mcp.json`, and Goose shares
+        // provider/model/permission policy. None of these contracts is safe to
+        // create at a merely inferred path.
         if matches!(
             self.format,
-            Format::ContinueYaml | Format::RooJson | Format::GooseYaml
+            Format::ContinueYaml | Format::RooJson | Format::CodeBuddyJson | Format::GooseYaml
         ) && !file.is_file()
         {
             return vec![];
@@ -435,11 +470,17 @@ impl HarnessAdapter {
         // support for the JSON contract.
         if matches!(
             self.format,
-            Format::OpenHandsJson | Format::AmpJson | Format::OpenCodeJson
+            Format::OpenHandsJson
+                | Format::AmpJson
+                | Format::OpenCodeJson
+                | Format::CodeBuddyJson
+                | Format::WarpCliJson
         ) {
-            // Legacy OpenHands binaries are ambiguous. Amp and OpenCode also
-            // accept JSONC: a directory or executable alone proves neither
-            // that a strict-JSON adapter can safely edit the user's real file.
+            // Legacy OpenHands binaries are ambiguous. Amp and OpenCode accept
+            // alternate JSONC files, and Warp documents only a macOS CLI path.
+            // A directory or executable alone cannot identify a safe write
+            // target. CodeBuddy's existing-file guard above handles its
+            // current/deprecated-file precedence.
             return vec![];
         }
         let dir = if self.format == Format::ClaudeJson {
@@ -455,6 +496,7 @@ impl HarnessAdapter {
             Format::KimiJson
                 | Format::AmpJson
                 | Format::OpenCodeJson
+                | Format::WarpCliJson
                 | Format::ContinueYaml
                 | Format::RooJson
                 | Format::GooseYaml

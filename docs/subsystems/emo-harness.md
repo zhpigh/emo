@@ -4,19 +4,27 @@
 
 An adapter defines its identity, config path and override, detection evidence, server-entry format and item-88-aligned capability metadata. Adapter/plugin version `0.1.0`, API/protocol version `1`, inclusive core compatibility `0.1.0`, and the sole `harness.plan` capability are explicit registry fields. The renderer takes only the existing config, the absolute `emo-mcp` command and `EMO_HOME`. It does not write files, enumerate the environment, or enable remote transport. Setup owns the transaction.
 
-JSON contracts support strict JSON only: malformed, JSONC and JSON5 files fail
-closed rather than stripping comments or trailing commas. A conflicting existing
-`emo` entry on a newly supported client must be reviewed manually, not
+JSON contracts support strict JSON only, except CodeBuddy CLI, which accepts
+documented JSONC comments and trailing commas inside `.mcp.json` while
+preserving comments and unrelated bytes. Other malformed, JSONC and JSON5 files
+fail closed rather than stripping comments or trailing commas. A conflicting
+existing `emo` entry on a newly supported client must be reviewed manually, not
 overwritten; the pre-existing Claude/Codex replacement behavior is unchanged.
 Cursor, Junie CLI, Factory Droid, Devin Local, Roo Code, GitHub Copilot CLI,
-Amazon Q Developer CLI, Pi and T3 Code use root `mcpServers`; Amp uses root
-`amp.mcpServers`; OpenCode and OpenClaw use `mcp.servers`; Kilo uses root `mcp`;
-Zed uses root `context_servers`. Kilo uses the local command-array/`environment`
-shape, Copilot uses `type: local` with a command string and a four-tool
-allowlist, and OpenClaw also fails closed when `$include` appears on the document
-root, `mcp`, or `mcp.servers`: emo does not read included files, so it cannot
-prove effective absence or equality of `emo` without risking an inherited
-opt-out.
+Amazon Q Developer CLI, CodeBuddy CLI, Qoder, Warp Agent CLI, Pi and T3 Code use
+root `mcpServers`; Amp uses root `amp.mcpServers`; OpenCode and OpenClaw use
+`mcp.servers`; Kilo uses root `mcp`; Zed uses root `context_servers`. OpenCode
+uses a command array and `environment` map. Kilo uses the local
+command-array/`environment` shape, Copilot uses `type: local` with a command
+string and a four-tool allowlist, and OpenClaw also fails closed when
+`$include` appears on the document root, `mcp`, or `mcp.servers`: emo does not
+read included files, so it cannot prove effective absence or equality of `emo`
+without risking an inherited opt-out.
+
+Codex and Open Interpreter use root `[mcp_servers.emo]` TOML tables with
+`command`, `args` and `env`. Open Interpreter preserves comments and rejects a
+differing pre-existing `emo` table, including partial entries or extra approval
+fields.
 
 Continue uses a root `mcpServers` YAML sequence and requires an existing `name`,
 `version` and `schema: v1`; Hermes uses root `mcp_servers` YAML. Both preserve
@@ -45,7 +53,7 @@ lock before writes. Goose edits an existing shared YAML `extensions` mapping,
 preserves unrelated provider/model/permission settings, and rejects aliases, tags
 and merge keys before mutation. Its current etcetera 0.11 default is XDG on macOS
 and Linux, with an absolute `GOOSE_PATH_ROOT` selecting
-`<root>/config/config.yaml` instead.
+`<root>/config/config.yaml` instead. TOML parse errors are content-free.
 
 For detected Pi, T3 Code and gptme installations, setup also performs a
 read-only project-layer check during planning and repeats it under the setup
@@ -74,7 +82,8 @@ user-scope rather than workspace-scope, but a symlink at that final file still
 fails closed because it is both project evidence and a planned write target.
 
 Detection uses local metadata only. Amp, OpenCode, Copilot, Amazon Q, Kilo,
-OpenClaw and Hermes require an existing config for default detection. Amazon Q
+OpenClaw, Hermes, CodeBuddy and Warp require an existing config for default
+detection. Amazon Q
 is certified only for the built-in default agent's legacy global MCP file;
 custom/user-default agents must opt in with `useLegacyMcpJson: true`, and
 workspace `.amazonq/mcp.json` is not written. OpenCode's explicit
@@ -90,26 +99,41 @@ conflict on `kilo.json` versus standard `kilo.jsonc` and document no same-scope
 precedence; alternate-only defaults are not detected. Directory or binary
 presence alone is not sufficient for these default detections because an
 official environment variable, alternate filename, JSONC, JSON5, agent policy or
-broader config format can redirect the active file. Continue, Roo Code and Goose
+broader config format can redirect the active file. Continue, Roo Code, CodeBuddy
+and Goose
 require an existing file even with an override: Continue needs user-owned
-metadata, Roo Code storage can be redirected by the editor, and Goose shares
-provider/model/permission policy in one YAML file. Detection never executes a
-discovered client. The batch-51/52/53/55 adapters receive no skill files and are
-not live-account verified.
+metadata, Roo Code storage can be redirected by the editor, CodeBuddy's
+current/deprecated-file precedence is unsafe to guess, and Goose shares
+provider/model/permission policy in one YAML file. Goose binary presence alone is
+also insufficient. CodeBuddy requires an existing `.mcp.json`, accepts JSONC
+inside it, and ignores `.mcp.jsonc` and deprecated fallback files. Warp Agent
+CLI documents only a macOS
+global path, so default detection requires an existing file and does not infer
+support from a directory or binary. Zed, Qoder, Warp Agent CLI, Pi and T3 Code use
+strict JSON; Open
+Interpreter uses TOML. The released Open Interpreter pip package uses legacy YAML
+profiles, while the official TOML/MCP contract is current-mainline, so only an
+exact `EMO_OPEN_INTERPRETER_CONFIG_PATH` override opts in and default binary,
+directory or stale-TOML evidence fails closed. Detection never executes a
+discovered client. The batch-51/52/53/54/55/56 adapters receive no skill files and
+are not live-account verified.
 
 `EMO_CURSOR_MCP_PATH`, `EMO_CONTINUE_CONFIG_PATH`, `EMO_ZED_SETTINGS_PATH`,
 `EMO_DEVIN_MCP_PATH`, `EMO_ROO_MCP_SETTINGS_PATH`, `EMO_COPILOT_MCP_PATH`,
 `EMO_AMAZON_Q_MCP_PATH`, `EMO_KILO_CONFIG_PATH`, `EMO_OPENCLAW_CONFIG_PATH`,
-`EMO_HERMES_CONFIG_PATH`, `EMO_PI_MCP_PATH`, `EMO_T3_CODE_SETTINGS_PATH`,
-`EMO_GPTME_CONFIG_PATH` and `EMO_GOOSE_CONFIG_PATH` are exact config-file
-overrides; `EMO_OPENCODE_CONFIG_DIR` is a config-directory override. An absolute
-`XDG_CONFIG_HOME` is honored for gptme with installation evidence and for Goose
-through etcetera 0.11 on macOS and Linux; an absolute `GOOSE_PATH_ROOT` selects
-`<root>/config/config.yaml`. Pi's absolute `PI_CODING_AGENT_DIR` selects
-`<dir>/mcp.json`, and T3 Code's absolute `T3CODE_HOME` selects
-`<home>/userdata/settings.json`. The corresponding exact `EMO_*` file override
-takes precedence. gptme requires installation evidence at the redirected location
-or a `gptme` executable on `PATH`. These `EMO_*` names are emo-specific, not client
+`EMO_HERMES_CONFIG_PATH`, `EMO_CODEBUDDY_MCP_PATH`, `EMO_QODER_SETTINGS_PATH`,
+`EMO_WARP_CLI_MCP_PATH`, `EMO_OPEN_INTERPRETER_CONFIG_PATH`, `EMO_PI_MCP_PATH`,
+`EMO_T3_CODE_SETTINGS_PATH`, `EMO_GPTME_CONFIG_PATH` and `EMO_GOOSE_CONFIG_PATH`
+are exact config-file overrides; `EMO_OPENCODE_CONFIG_DIR` is a config-directory
+override. An absolute `CODEBUDDY_CONFIG_DIR` selects `<dir>/.mcp.json`, an
+absolute `QODER_CONFIG_DIR` selects `<dir>/settings.json`, an absolute
+`PI_CODING_AGENT_DIR` selects `<dir>/mcp.json`, and an absolute `T3CODE_HOME`
+selects `<home>/userdata/settings.json`; each corresponding exact `EMO_*`
+override takes precedence. An absolute `XDG_CONFIG_HOME` is honored
+for gptme with installation evidence and for Goose through etcetera 0.11 on macOS
+and Linux; an absolute `GOOSE_PATH_ROOT` selects `<root>/config/config.yaml`.
+gptme requires installation evidence at the redirected location or a `gptme`
+executable on `PATH`. These `EMO_*` names are emo-specific, not client
 settings.
 
 To add an adapter, verify the official location, stdio schema and approval settings; add the registry row, a fixture to `crates/emo-harness/tests/fixtures/install.json`, and a matching packaging descriptor under [`packaging/harness-adapters`](../../packaging/harness-adapters/README.md). Run `cargo test -p emo-harness --test install_contract`. The fixtures check actual paths, merge semantics, exact entry keys, preservation of unrelated settings, and byte-idempotence. They do not certify a live Harness version. Packaging descriptors are planning artifacts until a plugin host and executable entrypoint exist; the default profile enables none.

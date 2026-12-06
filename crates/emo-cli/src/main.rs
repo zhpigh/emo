@@ -424,6 +424,18 @@ async fn run(cli: Cli, operation: Operation, request_id: &str) -> Result<ExitCod
                         emo_harness::Format::HermesYaml => println!(
                             "configuration: default detection requires an existing YAML config; EMO_HERMES_CONFIG_PATH may create an exact file; comments and safe root merges are preserved, duplicate keys use the complete consumer-equivalent YAML 1.1 boolean identities y/Y/yes/Yes/YES/true/True/TRUE/on/On/ON and n/N/no/No/NO/false/False/FALSE/off/Off/OFF, unsupported mapping keys and aliases or merge keys affecting mcp_servers or document-root anchors fail closed, and lazy mode is omitted without a prior live schema cache"
                         ),
+                        emo_harness::Format::CodeBuddyJson => println!(
+                            "configuration: existing .mcp.json required; JSONC comments and trailing commas are accepted inside .mcp.json with unrelated bytes preserved; .mcp.jsonc and deprecated fallback files are ignored; absolute CODEBUDDY_CONFIG_DIR selects <dir>/.mcp.json; EMO_CODEBUDDY_MCP_PATH is an exact file override"
+                        ),
+                        emo_harness::Format::QoderJson => println!(
+                            "configuration: user settings.json mcpServers stdio schema; strict JSON only; absolute QODER_CONFIG_DIR selects <dir>/settings.json; EMO_QODER_SETTINGS_PATH is an exact file override"
+                        ),
+                        emo_harness::Format::WarpCliJson => println!(
+                            "configuration: macOS ~/.warp_cli/.mcp.json global mcpServers stdio schema; strict JSON only; EMO_WARP_CLI_MCP_PATH is an exact file override"
+                        ),
+                        emo_harness::Format::OpenInterpreterToml => println!(
+                            "configuration: current-mainline user mcp_servers.emo TOML only; the released pip package uses legacy YAML profiles, so default binary/directory/stale-TOML evidence is unsupported; only exact-file EMO_OPEN_INTERPRETER_CONFIG_PATH explicitly opts in; comments are preserved"
+                        ),
                         emo_harness::Format::PiJson => println!(
                             "configuration: user-scope mcpServers stdio entry; strict JSON only; EMO_PI_MCP_PATH is an exact file override; any project .pi/mcp.json mcpServers.emo entry at the current workspace root, including enabled=false, may override or disable the user-scope server and requires --acknowledge-project-overrides without being modified"
                         ),

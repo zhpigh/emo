@@ -61,6 +61,25 @@ impl SetupOptions {
             }
             config_overrides.insert("EMO_PI_MCP_PATH", base.join("mcp.json"));
         }
+        // CodeBuddy and Qoder redirect their whole native config directory.
+        // Resolve the official filename here so capability detection, setup
+        // writes and diagnostics all use the same exact-file target. An explicit
+        // emo override wins, and invalid native values fail without echoing the
+        // supplied path.
+        insert_native_config_redirect(
+            &mut config_overrides,
+            "EMO_CODEBUDDY_MCP_PATH",
+            "CODEBUDDY_CONFIG_DIR",
+            ".mcp.json",
+            std::env::var_os("CODEBUDDY_CONFIG_DIR"),
+        )?;
+        insert_native_config_redirect(
+            &mut config_overrides,
+            "EMO_QODER_SETTINGS_PATH",
+            "QODER_CONFIG_DIR",
+            "settings.json",
+            std::env::var_os("QODER_CONFIG_DIR"),
+        )?;
         // T3 Code derives userdata/settings.json from its native home directory.
         if !config_overrides.contains_key("EMO_T3_CODE_SETTINGS_PATH")
             && let Some(value) = std::env::var_os("T3CODE_HOME")
@@ -128,6 +147,27 @@ impl SetupOptions {
             project_root: self.project_root.clone(),
         }
     }
+}
+
+fn insert_native_config_redirect(
+    overrides: &mut BTreeMap<&'static str, PathBuf>,
+    exact_override: &'static str,
+    native_variable: &'static str,
+    filename: &str,
+    value: Option<std::ffi::OsString>,
+) -> Result<()> {
+    if overrides.contains_key(exact_override) {
+        return Ok(());
+    }
+    let Some(value) = value else {
+        return Ok(());
+    };
+    let base = PathBuf::from(value);
+    if base.as_os_str().is_empty() || !base.is_absolute() {
+        bail!("{native_variable} must be a non-empty absolute path");
+    }
+    overrides.insert(exact_override, base.join(filename));
+    Ok(())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1108,7 +1148,7 @@ pub async fn verify_mcp_surface(mcp_command: &Path, emo_home: &Path) -> Result<(
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
+    use std::{collections::BTreeMap, fs};
 
     use super::*;
 
@@ -1181,6 +1221,127 @@ mod tests {
         write_executable(&mcp);
         write_executable(&daemon);
         (mcp, daemon)
+    }
+
+    #[test]
+    fn native_config_directory_redirects_resolve_to_exact_targets() {
+        let user = tempfile::tempdir().unwrap();
+        let emo = tempfile::tempdir().unwrap();
+        let bin = tempfile::tempdir().unwrap();
+        let (mcp, daemon) = fake_binaries(bin.path());
+        let codebuddy_dir = user.path().join("redirected-codebuddy");
+        let qoder_dir = user.path().join("redirected-qoder");
+        let codebuddy = codebuddy_dir.join(".mcp.json");
+        let qoder = qoder_dir.join("settings.json");
+        fs::create_dir_all(&codebuddy_dir).unwrap();
+        fs::create_dir_all(&qoder_dir).unwrap();
+        fs::write(
+            &codebuddy,
+            "{\n// keep JSONC\n\"mcpServers\":{\"other\":{\"command\":\"other\"},},\n}\n",
+        )
+        .unwrap();
+        fs::write(&qoder, r#"{"mcpServers":{"other":{"command":"other"}}}"#).unwrap();
+        fs::write(
+            codebuddy.with_file_name(".mcp.jsonc"),
+            b"{\"ignored\":true}",
+        )
+        .unwrap();
+
+        let mut setup_options = options(user.path(), emo.path(), &mcp);
+        setup_options.daemon_command = Some(daemon);
+        insert_native_config_redirect(
+            &mut setup_options.config_overrides,
+            "EMO_CODEBUDDY_MCP_PATH",
+            "CODEBUDDY_CONFIG_DIR",
+            ".mcp.json",
+            Some(codebuddy_dir.clone().into_os_string()),
+        )
+        .unwrap();
+        insert_native_config_redirect(
+            &mut setup_options.config_overrides,
+            "EMO_QODER_SETTINGS_PATH",
+            "QODER_CONFIG_DIR",
+            "settings.json",
+            Some(qoder_dir.clone().into_os_string()),
+        )
+        .unwrap();
+        let report = run_sync(&setup_options).unwrap();
+        for (id, expected) in [("codebuddy-cli", &codebuddy), ("qoder", &qoder)] {
+            let harness = report
+                .harnesses
+                .iter()
+                .find(|harness| harness.harness.id == id)
+                .unwrap();
+            assert!(harness.detected, "{id}");
+            assert_eq!(harness.config_path, *expected);
+            assert_eq!(harness.evidence, ["official location override set"]);
+            assert!(harness.configured, "{id}");
+        }
+        assert!(
+            fs::read_to_string(&codebuddy)
+                .unwrap()
+                .contains("// keep JSONC")
+        );
+        assert!(
+            emo_harness::parse_jsonc(&fs::read_to_string(&codebuddy).unwrap()).unwrap()["mcpServers"]
+                ["emo"]["type"]
+                == "stdio"
+        );
+        assert!(
+            emo_harness::parse_jsonc(&fs::read_to_string(&qoder).unwrap()).unwrap()["mcpServers"]["emo"]
+                ["command"]
+                == mcp.to_str().unwrap()
+        );
+        assert!(!user.path().join(".codebuddy/.mcp.json").exists());
+        assert!(!user.path().join(".qoder/settings.json").exists());
+        assert_eq!(
+            fs::read(codebuddy.with_file_name(".mcp.jsonc")).unwrap(),
+            b"{\"ignored\":true}"
+        );
+    }
+
+    #[test]
+    fn native_config_redirects_fail_closed_and_explicit_overrides_win() {
+        for (exact, native, filename) in [
+            (
+                "EMO_CODEBUDDY_MCP_PATH",
+                "CODEBUDDY_CONFIG_DIR",
+                ".mcp.json",
+            ),
+            (
+                "EMO_QODER_SETTINGS_PATH",
+                "QODER_CONFIG_DIR",
+                "settings.json",
+            ),
+        ] {
+            for invalid in ["", "relative/private-location-canary"] {
+                let mut overrides = BTreeMap::new();
+                let error = insert_native_config_redirect(
+                    &mut overrides,
+                    exact,
+                    native,
+                    filename,
+                    Some(invalid.into()),
+                )
+                .unwrap_err();
+                let message = format!("{error:#}");
+                assert!(message.contains(native), "{message}");
+                assert!(message.contains("non-empty absolute path"), "{message}");
+                assert!(!message.contains("private-location-canary"), "{message}");
+                assert!(overrides.is_empty());
+            }
+            let explicit = PathBuf::from("/explicit/config.json");
+            let mut overrides = BTreeMap::from([(exact, explicit.clone())]);
+            insert_native_config_redirect(
+                &mut overrides,
+                exact,
+                native,
+                filename,
+                Some("relative/ignored".into()),
+            )
+            .unwrap();
+            assert_eq!(overrides.get(exact), Some(&explicit));
+        }
     }
 
     #[test]

@@ -1,9 +1,11 @@
 use std::{fs, os::unix::fs::PermissionsExt, process::Command};
 
 use emo_cli::setup::{SetupOptions, apply, plan};
+
 use serde_json::Value;
 
 #[test]
+
 fn new_clients_share_the_transaction_without_getting_skills() {
     let user = tempfile::tempdir().unwrap();
     let home = tempfile::tempdir().unwrap();
@@ -44,6 +46,7 @@ fn new_clients_share_the_transaction_without_getting_skills() {
 }
 
 #[test]
+
 fn batch_53_clients_share_the_transaction_without_getting_skills() {
     let user = tempfile::tempdir().unwrap();
     let home = tempfile::tempdir().unwrap();
@@ -159,6 +162,59 @@ fn batch_53_clients_share_the_transaction_without_getting_skills() {
 }
 
 #[test]
+
+fn legacy_open_interpreter_is_not_reported_configured_or_modified() {
+    let user = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    let interpreter = bin.path().join("interpreter");
+    fs::write(&interpreter, b"#!/bin/sh\nexit 0\n").unwrap();
+    fs::set_permissions(&interpreter, fs::Permissions::from_mode(0o755)).unwrap();
+    let config_dir = user.path().join(".openinterpreter");
+    fs::create_dir_all(config_dir.join("profiles")).unwrap();
+    let yaml = config_dir.join("config.yaml");
+    let profile = config_dir.join("profiles/default.yaml");
+    let stale_toml = config_dir.join("config.toml");
+    fs::write(&yaml, b"model: legacy\n").unwrap();
+    fs::write(&profile, b"model: legacy\n").unwrap();
+    let stale = b"[mcp_servers.emo]\ncommand = 'stale'\n";
+    fs::write(&stale_toml, stale).unwrap();
+    let options = SetupOptions {
+        user_home: user.path().into(),
+        config_overrides: [].into(),
+        emo_home: home.path().into(),
+        mcp_command: std::env::current_exe().unwrap(),
+        daemon_command: None,
+        path_entries: vec![bin.path().into()],
+        project_root: None,
+        acknowledge_project_overrides: false,
+        dry_run: false,
+    };
+    emo_store::FactStore::open(home.path().join("facts.db")).unwrap();
+    let mut report = plan(&options).unwrap();
+    let harness = report
+        .harnesses
+        .iter()
+        .find(|harness| harness.harness.id == "open-interpreter")
+        .unwrap();
+    assert!(!harness.detected);
+    assert!(!harness.configured);
+    apply(&mut report).unwrap();
+    assert!(
+        !report
+            .harnesses
+            .iter()
+            .find(|harness| harness.harness.id == "open-interpreter")
+            .unwrap()
+            .configured
+    );
+    assert_eq!(fs::read(&yaml).unwrap(), b"model: legacy\n");
+    assert_eq!(fs::read(&profile).unwrap(), b"model: legacy\n");
+    assert_eq!(fs::read(&stale_toml).unwrap(), stale);
+}
+
+#[test]
+
 fn jsonc_ambiguity_aborts_planning_before_any_write() {
     let user = tempfile::tempdir().unwrap();
     let home = tempfile::tempdir().unwrap();
@@ -206,6 +262,57 @@ fn jsonc_ambiguity_aborts_planning_before_any_write() {
 }
 
 #[test]
+
+fn codebuddy_jsonc_mcp_json_is_configured_and_mcp_jsonc_is_irrelevant() {
+    let user = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let config = user.path().join(".codebuddy/.mcp.json");
+    let sibling = config.with_extension("jsonc");
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
+    let before = "{\n  // preserve this user comment\n  \"mcpServers\": {\n    \"other\": {\"command\": \"other\"},\n  },\n}\n";
+    fs::write(&config, before).unwrap();
+    let sibling_before = br#"{"mcpServers":{"emo":{"command":"shadow"}}}"#;
+    fs::write(&sibling, sibling_before).unwrap();
+    let options = SetupOptions {
+        user_home: user.path().into(),
+        config_overrides: [].into(),
+        emo_home: home.path().into(),
+        mcp_command: std::env::current_exe().unwrap(),
+        daemon_command: None,
+        path_entries: vec![],
+        project_root: None,
+        acknowledge_project_overrides: false,
+        dry_run: false,
+    };
+    emo_store::FactStore::open(home.path().join("facts.db")).unwrap();
+    let mut report = plan(&options).unwrap();
+    let harness = report
+        .harnesses
+        .iter()
+        .find(|harness| harness.harness.id == "codebuddy-cli")
+        .unwrap();
+    assert!(harness.detected);
+    assert_eq!(harness.config_path, config);
+    assert_eq!(harness.evidence, ["user config present"]);
+    apply(&mut report).unwrap();
+    let rendered = fs::read_to_string(&config).unwrap();
+    assert!(rendered.contains("// preserve this user comment"));
+    let parsed = emo_harness::parse_jsonc(&rendered).unwrap();
+    assert_eq!(parsed["mcpServers"]["other"]["command"], "other");
+    assert_eq!(parsed["mcpServers"]["emo"]["type"], "stdio");
+    assert_eq!(fs::read(&sibling).unwrap(), sibling_before);
+    assert!(
+        report
+            .harnesses
+            .iter()
+            .find(|harness| harness.harness.id == "codebuddy-cli")
+            .unwrap()
+            .configured
+    );
+}
+
+#[test]
+
 fn opencode_jsonc_only_override_aborts_planning_before_any_write() {
     let user = tempfile::tempdir().unwrap();
     let home = tempfile::tempdir().unwrap();
@@ -260,6 +367,7 @@ fn opencode_jsonc_only_override_aborts_planning_before_any_write() {
 }
 
 #[test]
+
 fn kilo_alternate_config_ambiguity_aborts_planning_before_any_write() {
     for alternate in ["kilo.jsonc", "config.json"] {
         let user = tempfile::tempdir().unwrap();
@@ -312,6 +420,7 @@ fn kilo_alternate_config_ambiguity_aborts_planning_before_any_write() {
 }
 
 #[test]
+
 fn kilo_jsonc_only_default_is_not_detected_or_written() {
     let user = tempfile::tempdir().unwrap();
     let home = tempfile::tempdir().unwrap();
@@ -338,6 +447,7 @@ fn kilo_jsonc_only_default_is_not_detected_or_written() {
 }
 
 #[test]
+
 fn duplicate_json_keys_abort_planning_before_any_write() {
     for (target, duplicate, override_name, exact_file) in [
         (
@@ -412,6 +522,12 @@ fn duplicate_json_keys_abort_planning_before_any_write() {
             Some("EMO_T3_CODE_SETTINGS_PATH"),
             true,
         ),
+        (
+            "open-interpreter/config.toml",
+            "model = \"first\"\nmodel = \"second\"\n",
+            Some("EMO_OPEN_INTERPRETER_CONFIG_PATH"),
+            true,
+        ),
     ] {
         let user = tempfile::tempdir().unwrap();
         let home = tempfile::tempdir().unwrap();
@@ -447,7 +563,14 @@ fn duplicate_json_keys_abort_planning_before_any_write() {
 
         let error = plan(&options).unwrap_err();
         let message = format!("{error:#}");
-        assert!(message.contains("invalid JSON"), "{message}");
+        if target_path
+            .extension()
+            .is_some_and(|extension| extension == "toml")
+        {
+            assert!(message.contains("invalid TOML"), "{message}");
+        } else {
+            assert!(message.contains("invalid JSON"), "{message}");
+        }
         assert_eq!(fs::read(&target_path).unwrap(), duplicate.as_bytes());
         assert_eq!(fs::read(&claude).unwrap(), claude_before.as_bytes());
         assert_eq!(fs::read_dir(home.path()).unwrap().count(), 0);
@@ -455,6 +578,7 @@ fn duplicate_json_keys_abort_planning_before_any_write() {
 }
 
 #[test]
+
 fn openclaw_include_ambiguity_aborts_planning_before_any_write() {
     for (target_json, included_name, included_json) in [
         (
@@ -517,6 +641,7 @@ fn openclaw_include_ambiguity_aborts_planning_before_any_write() {
 }
 
 #[test]
+
 fn continue_yaml_errors_abort_planning_before_any_write() {
     for duplicate in [
         "name: first\nname: second\nversion: 1.0.0\nschema: v1\n",
@@ -552,6 +677,7 @@ fn continue_yaml_errors_abort_planning_before_any_write() {
 }
 
 #[test]
+
 fn hermes_yaml_errors_abort_planning_before_any_write() {
     for invalid in [
         "model: first\nmodel: second\n",
@@ -593,6 +719,7 @@ fn hermes_yaml_errors_abort_planning_before_any_write() {
 }
 
 #[test]
+
 fn hermes_yaml_11_key_errors_abort_planning_before_any_write() {
     for invalid in [
         "settings: {y: first, yes: second}\n",
@@ -635,6 +762,7 @@ fn hermes_yaml_11_key_errors_abort_planning_before_any_write() {
 }
 
 #[test]
+
 fn hermes_merge_errors_abort_planning_before_any_write() {
     for ambiguous in [
         r#"defaults: &defaults
@@ -759,6 +887,7 @@ mcp_servers:
 }
 
 #[test]
+
 fn hermes_document_root_anchor_aborts_planning_before_any_write() {
     let user = tempfile::tempdir().unwrap();
     let home = tempfile::tempdir().unwrap();
@@ -796,6 +925,7 @@ fn hermes_document_root_anchor_aborts_planning_before_any_write() {
 }
 
 #[test]
+
 fn hermes_tagged_document_root_anchor_aborts_planning_before_any_write() {
     let user = tempfile::tempdir().unwrap();
     let home = tempfile::tempdir().unwrap();
@@ -829,6 +959,7 @@ fn hermes_tagged_document_root_anchor_aborts_planning_before_any_write() {
 }
 
 #[test]
+
 fn batch_55_clients_share_the_transaction_without_skills_or_policy_resets() {
     let user = tempfile::tempdir().unwrap();
     let home = tempfile::tempdir().unwrap();
@@ -892,6 +1023,7 @@ fn batch_55_clients_share_the_transaction_without_skills_or_policy_resets() {
 }
 
 #[test]
+
 fn gptme_and_goose_errors_abort_planning_before_any_write() {
     for (relative, before, override_name, message) in [
         (
@@ -955,6 +1087,7 @@ fn gptme_and_goose_errors_abort_planning_before_any_write() {
 }
 
 #[test]
+
 fn gptme_sibling_layers_abort_planning_before_any_write() {
     let user = tempfile::tempdir().unwrap();
     let home = tempfile::tempdir().unwrap();
@@ -985,6 +1118,7 @@ fn gptme_sibling_layers_abort_planning_before_any_write() {
 }
 
 #[test]
+
 fn gptme_sibling_layers_appearing_after_planning_abort_apply_before_writes() {
     for layer in ["config.runtime.toml", "config.local.toml"] {
         let user = tempfile::tempdir().unwrap();
@@ -1026,6 +1160,7 @@ fn gptme_sibling_layers_appearing_after_planning_abort_apply_before_writes() {
 }
 
 #[test]
+
 fn project_layer_emo_overrides_fail_closed_before_any_write() {
     for (
         case,
@@ -1171,6 +1306,7 @@ fn project_layer_emo_overrides_fail_closed_before_any_write() {
 }
 
 #[test]
+
 fn acknowledged_project_layer_emo_overrides_warn_without_rewriting_them() {
     for (case, user_relative, user_before, project_relative, project_before, override_name) in [
         (
@@ -1279,6 +1415,7 @@ fn acknowledged_project_layer_emo_overrides_warn_without_rewriting_them() {
 }
 
 #[test]
+
 fn setup_cli_requires_explicit_project_override_acknowledgment() {
     let root = tempfile::tempdir().unwrap();
     let user = root.path().join("home");
@@ -1340,6 +1477,7 @@ fn setup_cli_requires_explicit_project_override_acknowledgment() {
 }
 
 #[test]
+
 fn malformed_project_layer_config_aborts_without_leaking_contents() {
     let root = tempfile::tempdir().unwrap();
     let user = root.path().join("home");
@@ -1373,6 +1511,7 @@ fn malformed_project_layer_config_aborts_without_leaking_contents() {
 }
 
 #[test]
+
 fn project_config_symlink_escapes_abort_planning_without_leaking_or_writing() {
     for parent_escape in [false, true] {
         let root = tempfile::tempdir().unwrap();
@@ -1424,6 +1563,7 @@ fn project_config_symlink_escapes_abort_planning_without_leaking_or_writing() {
 }
 
 #[test]
+
 fn project_override_appearing_after_planning_aborts_before_harness_writes() {
     let root = tempfile::tempdir().unwrap();
     let user = root.path().join("home");
@@ -1461,6 +1601,7 @@ fn project_override_appearing_after_planning_aborts_before_harness_writes() {
 }
 
 #[test]
+
 fn t3_project_override_appearing_after_acknowledged_plan_aborts_before_overwrite() {
     let root = tempfile::tempdir().unwrap();
     let user = root.path().join("home");
@@ -1496,6 +1637,7 @@ fn t3_project_override_appearing_after_acknowledged_plan_aborts_before_overwrite
 }
 
 #[test]
+
 fn undetected_harness_project_config_does_not_block_detected_setup() {
     let root = tempfile::tempdir().unwrap();
     let user = root.path().join("home");
@@ -1523,6 +1665,7 @@ fn undetected_harness_project_config_does_not_block_detected_setup() {
 }
 
 #[test]
+
 fn native_gptme_and_goose_path_redirects_are_honored_with_emo_overrides_winning() {
     let root = tempfile::tempdir().unwrap();
     let user = root.path().join("home");
@@ -1589,6 +1732,7 @@ fn native_gptme_and_goose_path_redirects_are_honored_with_emo_overrides_winning(
 }
 
 #[test]
+
 fn native_pi_and_t3_path_redirects_are_honored_with_emo_overrides_winning() {
     let root = tempfile::tempdir().unwrap();
     let user = root.path().join("home");
@@ -1664,6 +1808,7 @@ fn native_pi_and_t3_path_redirects_are_honored_with_emo_overrides_winning() {
 }
 
 #[test]
+
 fn native_pi_and_t3_redirected_writes_leave_default_paths_untouched() {
     let root = tempfile::tempdir().unwrap();
     let user = root.path().join("home");
@@ -1714,6 +1859,7 @@ fn native_pi_and_t3_redirected_writes_leave_default_paths_untouched() {
 }
 
 #[test]
+
 fn invalid_native_pi_and_t3_path_redirects_fail_without_echoing_values() {
     let root = tempfile::tempdir().unwrap();
     for (name, value) in [
@@ -1749,6 +1895,7 @@ fn invalid_native_pi_and_t3_path_redirects_fail_without_echoing_values() {
 }
 
 #[test]
+
 fn goose_xdg_config_home_redirect_uses_the_etcetera_default() {
     let root = tempfile::tempdir().unwrap();
     let user = root.path().join("home");
@@ -1784,6 +1931,7 @@ fn goose_xdg_config_home_redirect_uses_the_etcetera_default() {
 }
 
 #[test]
+
 fn registry_queries_and_setup_preview_are_read_only_and_redacted() {
     let root = tempfile::tempdir().unwrap();
     let private = root.path().join("private-location-canary");
@@ -1808,6 +1956,10 @@ fn registry_queries_and_setup_preview_are_read_only_and_redacted() {
         (&["harness", "show", "t3-code"], true),
         (&["harness", "show", "gptme"], true),
         (&["harness", "show", "goose"], true),
+        (&["harness", "show", "codebuddy-cli"], true),
+        (&["harness", "show", "qoder"], true),
+        (&["harness", "show", "warp-cli"], true),
+        (&["harness", "show", "open-interpreter"], true),
         (&["harness", "show", "unknown-input-canary"], false),
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_emo"))
@@ -1817,6 +1969,9 @@ fn registry_queries_and_setup_preview_are_read_only_and_redacted() {
             .env("PATH", root.path())
             .env("CLINE_MCP_SETTINGS_PATH", private.join("cline.json"))
             .env("EMO_MCP_BIN", std::env::current_exe().unwrap())
+            .env("EMO_CODEBUDDY_MCP_PATH", private.join("codebuddy.json"))
+            .env("EMO_QODER_SETTINGS_PATH", private.join("qoder.json"))
+            .env("EMO_WARP_CLI_MCP_PATH", private.join("warp.json"))
             .env("EMO_FEISHU_APP_SECRET", "env-value-canary")
             .args(args)
             .output()
@@ -1899,6 +2054,22 @@ fn registry_queries_and_setup_preview_are_read_only_and_redacted() {
             (
                 "gptme",
                 "workspace/.github gptme.toml and sibling gptme.local.toml emo overrides or MCP disablement",
+            ),
+            (
+                "codebuddy-cli",
+                "JSONC comments and trailing commas are accepted inside .mcp.json",
+            ),
+            (
+                "qoder",
+                "absolute QODER_CONFIG_DIR selects <dir>/settings.json",
+            ),
+            (
+                "warp-cli",
+                "macOS ~/.warp_cli/.mcp.json global mcpServers stdio schema",
+            ),
+            (
+                "open-interpreter",
+                "released pip package uses legacy YAML profiles",
             ),
             ("goose", "aliases, tags and merge keys are rejected"),
         ] {
