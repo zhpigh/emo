@@ -346,10 +346,7 @@ async fn run(cli: Cli, operation: Operation, request_id: &str) -> Result<ExitCod
         Command::Setup {
             dry_run,
             acknowledge_project_overrides,
-        } => {
-            setup_command(&paths, dry_run, acknowledge_project_overrides).await?;
-            Ok(ExitCode::SUCCESS)
-        }
+        } => setup_command(&paths, dry_run, acknowledge_project_overrides).await,
         Command::Status => {
             let app = Application::connect_with_request_id(&paths, operation, request_id).await?;
             let status = app.status().await?;
@@ -466,6 +463,9 @@ async fn run(cli: Cli, operation: Operation, request_id: &str) -> Result<ExitCod
                         ),
                         emo_harness::Format::GooseYaml => println!(
                             "configuration: existing shared YAML required; comment-preserving extensions.emo stdio entry; aliases, tags and merge keys are rejected; etcetera 0.11 uses XDG on macOS and Linux, so absolute XDG_CONFIG_HOME selects goose/config.yaml and absolute GOOSE_PATH_ROOT selects config/config.yaml; EMO_GOOSE_CONFIG_PATH is an exact file override"
+                        ),
+                        emo_harness::Format::AntigravityJson => println!(
+                            "configuration: existing non-empty strict-JSON ~/.gemini/config/mcp_config.json required; stdio mcpServers.emo uses command/args/env only, with no type/enabled keys; missing, zero-byte, invalid, duplicate-key, conflicting emo, symlinked target and symlinked parent configurations are skipped with an actionable UI-init step; project .agents/mcp_config.json is inspected read-only for an emo entry and never written, and its precedence is not claimed"
                         ),
                         _ => {}
                     }
@@ -1747,7 +1747,7 @@ async fn setup_command(
     paths: &EmoPaths,
     dry_run: bool,
     acknowledge_project_overrides: bool,
-) -> Result<(), EmoError> {
+) -> Result<ExitCode, EmoError> {
     let home = dirs::home_dir().ok_or_else(|| {
         EmoError::InvalidInput("could not determine the user home directory".into())
     })?;
@@ -1769,7 +1769,7 @@ async fn setup_command(
     if dry_run {
         println!("dry run: no files written; EMO_HOME and the daemon were not probed");
         setup::print_report(&report);
-        return Ok(());
+        return Ok(ExitCode::SUCCESS);
     }
 
     // The daemon owns the exclusive home lock and initializes the
@@ -1788,11 +1788,17 @@ async fn setup_command(
                  initialize/tools-list contract. No Harness config was written."
             ))
         })?;
+    let skipped = setup::SkippedHarnesses::summarize(&report);
     setup::apply(&mut report).map_err(|error| EmoError::Channel(format!("{error:#}")))?;
     setup::print_report(&report);
     println!("daemon ready at {}", paths.socket().display());
     print_channel_summary(&client).await?;
-    Ok(())
+    if skipped.is_empty() {
+        Ok(ExitCode::SUCCESS)
+    } else {
+        eprintln!("{skipped}");
+        Ok(ExitCode::FAILURE)
+    }
 }
 
 fn doctor_offline(
