@@ -472,7 +472,7 @@ fn kilo_rejects_every_coexisting_documented_global_filename() {
         fs::write(&path, b"{}").unwrap();
         assert_eq!(
             kilo.ambiguous_config_files(&ctx),
-            [path.clone()],
+            std::slice::from_ref(&path),
             "{alternate}"
         );
         fs::remove_file(path).unwrap();
