@@ -1,6 +1,6 @@
 # Plugin architecture
 
-- [ADR 0013: independent executable plugins](../adr/0013-plugin-process-architecture.md)
+- [ADR 0015: independent executable plugins](../adr/0015-plugin-process-architecture.md)
 - [Contract v1](contract.md)
 - [Installation and lifecycle](lifecycle.md)
 - [Security and privacy](security.md)

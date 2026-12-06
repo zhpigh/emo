@@ -1,4 +1,4 @@
-# ADR 0013: Plugins are independent executables
+# ADR 0015: Plugins are independent executables
 
 - Status: Accepted for the first vertical slice
 - Date: 2026-12-06

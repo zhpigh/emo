@@ -19,13 +19,13 @@ does not read this directory at runtime. Unknown Harnesses receive the generic
 recipe printed by setup rather than a guessed config.
 
 Channel credentials remain environment variables and are never copied into a
-package or Harness artifact. Runtime package layout, permissions, and lifecycle
-are documented in [`docs/plugins/contract.md`](../docs/plugins/contract.md) and
-[`docs/plugins/lifecycle.md`](../docs/plugins/lifecycle.md).
+package, plugin, or Harness artifact. Runtime package layout, permissions, and
+lifecycle are documented in [`docs/plugins/contract.md`](../docs/plugins/contract.md)
+and [`docs/plugins/lifecycle.md`](../docs/plugins/lifecycle.md).
 
-Batch-51 Harness planning descriptors live under
+Batch-51/52/55 Harness planning descriptors live under
 [`packaging/harness-adapters`](../packaging/harness-adapters/README.md). They
-mirror the five new registry contracts using plugin-v1 metadata and remain
+mirror the thirteen newer registry contracts using plugin-v1 metadata and remain
 disabled/not executable; they do not add a second setup runtime.
 
 Supported Harness surfaces and manual fallback steps are documented in
