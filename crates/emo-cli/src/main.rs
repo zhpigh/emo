@@ -307,10 +307,18 @@ async fn run() -> anyhow::Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         Command::Send(args) => {
+            if args.channel == "teams" && args.reply_to.is_some() {
+                anyhow::bail!("Microsoft Teams replies are unsupported");
+            }
             let client = ensure_running(&paths).await?;
             let (body_base64, file_name) = match (args.text, args.file) {
                 (Some(text), None) => (BASE64.encode(text.as_bytes()), None),
                 (None, Some(path)) => {
+                    if matches!(args.channel.as_str(), "googlechat" | "teams") {
+                        anyhow::bail!(
+                            "Google Chat and Microsoft Teams support text sends only; --file is unsupported"
+                        );
+                    }
                     let root = std::env::var_os("EMO_SEND_ROOT")
                         .map(PathBuf::from)
                         .ok_or_else(|| {

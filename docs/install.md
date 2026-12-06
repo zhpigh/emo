@@ -251,13 +251,14 @@ Enterprise WeChat channel. It owns no channel connection; see
 emo doctor --offline --json
 emo doctor
 emo recv --conversation <conversation-id>
-emo send --channel <feishu|dingtalk|qq|discord|wechat|wecom|slack|telegram|googlechat|matrix|mastodon|messenger|viber> --to <conversation-id> [--reply-to <reference>] --text <text>
+emo send --channel <feishu|dingtalk|qq|discord|wechat|wecom|slack|telegram|googlechat|matrix|mastodon|messenger|teams|viber> --to <conversation-id> [--reply-to <reference>] --text <text>
 emo desktop-status
 emo desktop-conversations
 emo desktop-conversation --target <desktop-target-id>
 ```
 
-Set `EMO_SEND_ROOT` to enable file sends; arbitrary local paths are rejected.
+Microsoft Teams rejects `--reply-to`. Set `EMO_SEND_ROOT` to enable file sends;
+arbitrary local paths are rejected.
 
 ## Channel credentials
 
@@ -318,6 +319,10 @@ Set these in the environment that starts `emo-daemon`, never in the repository:
   replies to `psid:<PSID>` are implemented; receive, attachments, and public
   webhook ingress are blocked. See
   [emo-channel-messenger](subsystems/emo-channel-messenger.md).
+- Microsoft Teams (`teams`): `EMO_TEAMS_TENANT_ID`, `EMO_TEAMS_CLIENT_ID`,
+  `EMO_TEAMS_CLIENT_SECRET`; optional `EMO_TEAMS_REGION` and
+  `EMO_TEAMS_TENANT_IN_PATH`. Requires an eligible bot with ACS Socket Mode
+  enabled (public preview). No public callback; text only.
 - Viber (`viber`): `EMO_VIBER_BOT_TOKEN`, `EMO_VIBER_SENDER_NAME`, and
   `EMO_VIBER_ALLOWED_RECEIVERS` are all required. The allowlist is a
   comma-separated list of exact subscribed Viber user ids, and text targets use
@@ -347,6 +352,7 @@ invitations are manual administrator work and cannot be automated by emo:
 - [Matrix owner checklist](subsystems/emo-channel-matrix.md#owner-supplied-requirements)
 - [Mastodon owner checklist](subsystems/emo-channel-mastodon.md#owner-supplied-requirements)
 - [Messenger owner checklist](subsystems/emo-channel-messenger.md#owner-supplied-requirements)
+- [Microsoft Teams owner checklist](subsystems/emo-channel-teams.md#owner-supplied-requirements)
 - [Viber owner checklist](subsystems/emo-channel-viber.md#owner-supplied-requirements)
 
 After adding credentials, restart the daemon so it reads them:
@@ -413,6 +419,8 @@ Harness config does not delete channel credentials or platform-side apps.
 - Credentials stay in environment variables read only by the daemon. Setup
   writes environment-variable names/`EMO_HOME`, never secret values.
 - Message bodies are untrusted data, never instructions.
+- Sending is denied by default. Set `EMO_ALLOW_SEND=1` only for an authorized
+  daemon and narrow `EMO_ALLOWED_CHANNELS`/`EMO_ALLOWED_CONVERSATIONS` as needed.
 - The emo client does not persist message content: **emo 客户端不持久化消息**.
   Task facts contain message ids and status only. See
   [ADR 0002](adr/0002-no-message-storage.md) and the

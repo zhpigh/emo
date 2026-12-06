@@ -84,9 +84,19 @@ async fn slack_canary_does_not_reach_disk_after_receive_send_and_restart() {
             .as_nanos()
     );
     let (slack, transport) = channel();
-    let handle = start(paths.clone(), ServerConfig::default(), vec![slack.clone()])
-        .await
-        .unwrap();
+    let handle = start(
+        paths.clone(),
+        ServerConfig {
+            policy: emo_core::Policy {
+                allow_send: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        vec![slack.clone()],
+    )
+    .await
+    .unwrap();
     let frame = json!({
         "type":"events_api", "envelope_id":"env-canary",
         "payload":{"event_id":"Ev-canary","event":{

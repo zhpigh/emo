@@ -15,7 +15,13 @@ async fn stdio_session_proxies_required_tools_to_the_daemon() {
     let channel = Arc::new(channel);
     let handle = start(
         paths.clone(),
-        ServerConfig::default(),
+        ServerConfig {
+            policy: emo_core::Policy {
+                allow_send: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
         vec![channel.clone()],
     )
     .await

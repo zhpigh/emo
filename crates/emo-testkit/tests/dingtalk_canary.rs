@@ -110,7 +110,13 @@ async fn dingtalk_canary_does_not_reach_disk_after_send_receive_and_restart() {
     let channel = make_channel(Arc::clone(&transport));
     let handle = start(
         paths.clone(),
-        ServerConfig::default(),
+        ServerConfig {
+            policy: emo_core::Policy {
+                allow_send: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
         vec![channel.clone()],
     )
     .await

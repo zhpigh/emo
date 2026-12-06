@@ -705,12 +705,11 @@ pub struct Policy {
 }
 
 impl Default for Policy {
-    /// Sending is opt-in per channel/conversation from owner configuration.
-    /// Empty allowlists allow any destination; `allow_send = false` is the
-    /// global kill switch.
+    /// Sending is denied until the daemon owner explicitly enables it.
+    /// Empty allowlists allow any destination only after `allow_send` is true.
     fn default() -> Self {
         Self {
-            allow_send: true,
+            allow_send: false,
             allowed_channels: Vec::new(),
             allowed_conversations: Vec::new(),
             max_message_bytes: DEFAULT_MAX_MESSAGE_BYTES,
@@ -848,16 +847,18 @@ mod tests {
     }
 
     #[test]
-    fn policy_default_requires_explicit_allowlist_to_narrow_sends() {
+    fn policy_denies_sends_until_explicitly_enabled() {
         let policy = Policy::default();
-        assert!(policy.permits_channel("feishu"));
+        assert!(!policy.permits_channel("feishu"));
         assert!(policy.permits_conversation("oc_any"));
-        let narrowed = Policy {
+        let enabled = Policy {
+            allow_send: true,
             allowed_conversations: vec!["oc_favorite".into()],
             ..Policy::default()
         };
-        assert!(!narrowed.permits_conversation("oc_any"));
-        assert!(narrowed.permits_conversation("oc_favorite"));
+        assert!(!enabled.permits_conversation("oc_any"));
+        assert!(enabled.permits_conversation("oc_favorite"));
+        assert!(enabled.permits_channel("feishu"));
     }
 
     #[test]

@@ -67,14 +67,15 @@ profile is not `ready` unless its named signing-secret environment variable is
 present and non-empty; the value is never returned in diagnostics. The full
 contract is in [emo-webhook](subsystems/emo-webhook.md#gateway-contract).
 
-## Optimistic send policy and send-file root
+## Send authorization and send-file root
 
-Text send is allowed by default so the CLI works immediately, but a Harness can
-be steered by a malicious message body. The owner can narrow sending without
-recompiling:
+Text send is denied by default. The daemon owner must explicitly set
+`EMO_ALLOW_SEND=1` (or `true`) to authorize sending; set it to `0` (or `false`)
+to deny sending. A Harness can still be steered by a malicious message body, so
+use narrow channel and destination allowlists when enabling sends:
 
 - `EMO_ALLOW_SEND=0` is the global kill switch (`1`, `true`, `false`, and `0` are accepted).
-- `EMO_ALLOWED_CHANNELS=feishu,dingtalk,qq,discord,wecom,slack,telegram,googlechat,matrix,mastodon,messenger,viber` is a comma-separated channel
+- `EMO_ALLOWED_CHANNELS=feishu,dingtalk,qq,discord,wecom,slack,telegram,googlechat,matrix,mastodon,messenger,viber,teams` is a comma-separated channel
   allowlist.
 - `EMO_ALLOWED_CONVERSATIONS` is a comma-separated destination allowlist. Feishu
   examples are `oc_one,oc_two`; DingTalk destinations use
@@ -89,23 +90,27 @@ recompiling:
   `!room:example.org`; Mastodon uses `mention:<account_id>`; Messenger uses
   `psid:<PSID>` with a separate explicit Page-scoped PSID allowlist and
   `EMO_MESSENGER_SEND_AUTHORIZED=true`; Viber uses `user:<viber_user_id>` and
-  also requires an exact match in `EMO_VIBER_ALLOWED_RECEIVERS`. Google Chat uses
-  a local service-account key file and pins requests to official Google OAuth and
-  Chat API endpoints. Messenger's safe slice permits only explicit text replies
-  with a reply message id and permanently disables receive; the Page token, Page
-  ID, PSIDs, URLs, bodies, and raw responses are not logged. Telegram uses only
-  the official Bot API; its token-bearing request URLs are never logged,
-  redirects are disabled, and no personal-account history or webhook is used.
-  Matrix uses only the official Client-Server API with a validated HTTPS
-  homeserver, explicit receive-room filter, and separate send opt-in and send-room
-  allowlist. Mastodon requires its own adapter send opt-in and account allowlist
-  in addition to daemon policy, accepts only a canonical HTTPS instance origin,
-  disables redirects and proxies, and sends replies only with a same-account
+  also requires an exact match in `EMO_VIBER_ALLOWED_RECEIVERS`; Microsoft Teams
+  destinations use the full `<official-service-url>|conversation:<conversation-id>`
+  reference, and Teams outbound replies are rejected. Google Chat uses a local
+  service-account key file and pins requests to official Google OAuth and Chat
+  API endpoints. Messenger's safe slice permits only explicit text replies with
+  a reply message id and permanently disables receive; the Page token, Page ID,
+  PSIDs, URLs, bodies, and raw responses are not logged. Telegram uses only the
+  official Bot API; its token-bearing request URLs are never logged, redirects
+  are disabled, and no personal-account history or webhook is used. Matrix uses
+  only the official Client-Server API with a validated HTTPS homeserver, explicit
+  receive-room filter, and separate send opt-in and send-room allowlist. Mastodon
+  requires its own adapter send opt-in and account allowlist in addition to
+  daemon policy, accepts only a canonical HTTPS instance origin, disables
+  redirects and proxies, and sends replies only with a same-account
   `mention:<account_id>:<status_id>` reference for a status actually observed in
   an authenticated mention notification. Synthesized or thread-parent-only
   references are not send authority. Viber uses only the official Bot API over
   outbound HTTPS, with redirects disabled and no callback receiver or public
-  listener.
+  listener. Teams accepts only the documented public Connector host on HTTPS
+  port 443, disables redirects, and does not read or download attachments. Its
+  ACS/SignalR URLs, bearer tokens, and raw frames are never logged or persisted.
 
 These are read by `emo-daemon run` at startup; empty allowlists mean no
 restriction. Deny-by-default deployment should set explicit allowlists before
