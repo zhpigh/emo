@@ -164,13 +164,16 @@ is explicit opt-in.
   CLI and MCP reject file sends before file access or IPC. A local sent result
   requires the official response shape (`messaging_product: "whatsapp"`, exactly
   one valid `messages[].id`, and matching recipient metadata when supplied).
-  `message_status` is optional in the ordinary send response; when present, only
+  `message_status` is optional in the ordinary send response; absence or explicit
   `accepted` grants success. Explicit `failed` is diagnosed as not accepted;
-  held, paused, missing, null, non-string, or unknown status leaves acceptance
-  unconfirmed. An unexpected top-level `message_status` is rejected. Webhook
-  `statuses[].status` updates (`sent`, `delivered`, `read`, `failed`) are a
-  separate schema, not send-response acceptance. These non-success outcomes
-  never produce `SentRef` or a `Sent` task fact. The access token, recipient
+  held, paused, null, non-string, or unknown status leaves acceptance
+  unconfirmed. An unexpected top-level `message_status` is rejected. A
+  response-body read failure after a 2xx response also leaves acceptance
+  unconfirmed, while known HTTP 429/401/403 classifications are preserved when
+  the body cannot be read. Webhook `statuses[].status` updates (`sent`,
+  `delivered`, `read`, `failed`) are a separate schema, not send-response
+  acceptance. These non-success outcomes never produce `SentRef` or a `Sent`
+  task fact. The access token, recipient
   phone numbers, response bodies, provider error text, and message body are
   never logged; the canonical recipient may be stored only as the task-fact
   conversation reference, never as message content. Only bounded numeric Graph

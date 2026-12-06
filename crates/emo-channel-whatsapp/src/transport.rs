@@ -177,7 +177,9 @@ impl HttpTransport {
             .map_err(|_| TransportError::Network)?;
         let status = response.status().as_u16();
         let retry_after = retry_after_from_headers(response.headers());
-        let bytes = read_limited(response).await?;
+        let bytes = read_limited(response)
+            .await
+            .map_err(|error| classify_response_read_error(status, retry_after, error))?;
         parse_json_response(status, retry_after, &bytes)
     }
 }
@@ -276,6 +278,33 @@ pub(crate) async fn read_limited(
         bytes.extend_from_slice(&chunk);
     }
     Ok(bytes)
+}
+
+fn classify_response_read_error(
+    status: u16,
+    retry_after: Option<Duration>,
+    error: TransportError,
+) -> TransportError {
+    // Response headers are already authoritative when the bounded body read
+    // fails. In particular, never mask an official rate-limit or permission
+    // response with a generic body/network error.
+    if status == 429 {
+        return TransportError::RateLimited {
+            retry_after: retry_after.unwrap_or(DEFAULT_RETRY_AFTER),
+        };
+    }
+    if status == 401 || status == 403 {
+        return TransportError::Permission;
+    }
+    if (200..300).contains(&status) {
+        return match error {
+            TransportError::ResponseTooLarge => TransportError::ResponseTooLarge,
+            // Meta may already have accepted the send even though its success
+            // body could not be read. Keep that outcome ambiguous and no-retry.
+            _ => TransportError::Unconfirmed,
+        };
+    }
+    TransportError::Http { status }
 }
 
 pub(crate) fn parse_json_response(
@@ -437,6 +466,24 @@ mod tests {
         status: &'static str,
         response_body: &'static str,
     ) -> (String, JoinHandle<CapturedRequest>) {
+        mock_server_with_content_length(status, response_body, response_body.len(), None).await
+    }
+
+    async fn mock_server_with_truncated_body(
+        status: &'static str,
+        response_body: &'static str,
+        retry_after: Option<&'static str>,
+    ) -> (String, JoinHandle<CapturedRequest>) {
+        mock_server_with_content_length(status, response_body, response_body.len() + 1, retry_after)
+            .await
+    }
+
+    async fn mock_server_with_content_length(
+        status: &'static str,
+        response_body: &'static str,
+        response_content_length: usize,
+        retry_after: Option<&'static str>,
+    ) -> (String, JoinHandle<CapturedRequest>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let task = tokio::spawn(async move {
@@ -460,9 +507,11 @@ mod tests {
                 .unwrap();
             let mut body = vec![0; content_length];
             reader.read_exact(&mut body).await.unwrap();
+            let retry_after = retry_after
+                .map(|value| format!("Retry-After: {value}\r\n"))
+                .unwrap_or_default();
             let response = format!(
-                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response_body}",
-                response_body.len()
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n{retry_after}Content-Length: {response_content_length}\r\nConnection: close\r\n\r\n{response_body}",
             );
             reader
                 .get_mut()
@@ -546,6 +595,111 @@ mod tests {
         assert!(!error.to_string().contains("private-response-canary"));
         assert!(!format!("{error:?}").contains("synthetic-token-canary"));
         let _ = server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn truncated_response_bodies_preserve_known_http_status_without_leaking() {
+        for (status, response_body, retry_after, expected) in [
+            (
+                "429 Too Many Requests",
+                r#"{"error":{"message":"private-response-canary"}}"#,
+                Some("7"),
+                TransportError::RateLimited {
+                    retry_after: Duration::from_secs(7),
+                },
+            ),
+            (
+                "401 Unauthorized",
+                r#"{"error":{"message":"private-response-canary"}}"#,
+                None,
+                TransportError::Permission,
+            ),
+            (
+                "403 Forbidden",
+                r#"{"error":{"message":"private-response-canary"}}"#,
+                None,
+                TransportError::Permission,
+            ),
+            (
+                "400 Bad Request",
+                r#"{"error":{"message":"private-response-canary"}}"#,
+                None,
+                TransportError::Http { status: 400 },
+            ),
+            (
+                "500 Internal Server Error",
+                r#"{"error":{"message":"private-response-canary"}}"#,
+                None,
+                TransportError::Http { status: 500 },
+            ),
+            (
+                "200 OK",
+                include_str!("../tests/fixtures/send_text_success.json"),
+                None,
+                TransportError::Unconfirmed,
+            ),
+        ] {
+            let (base_url, server) =
+                mock_server_with_truncated_body(status, response_body, retry_after).await;
+            let transport = HttpTransport::new_for_test(
+                &base_url,
+                Zeroizing::new("synthetic-token-canary".to_owned()),
+            );
+            let error = transport
+                .send_text(
+                    "106540352242922",
+                    DEFAULT_GRAPH_VERSION,
+                    "8613812345678",
+                    "synthetic fixture body",
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(error, expected, "{status}");
+            for diagnostic in [error.to_string(), format!("{error:?}")] {
+                assert!(!diagnostic.contains("private-response-canary"));
+                assert!(!diagnostic.contains("synthetic-token-canary"));
+                assert!(!diagnostic.contains("SYNTHETIC_MESSAGE_ID"));
+            }
+            if status == "200 OK" {
+                let diagnostic = error.to_string();
+                assert!(diagnostic.contains("acceptance unconfirmed"));
+                assert!(diagnostic.contains("will not be automatically retried"));
+                assert!(!diagnostic.contains("not accepted"));
+            }
+            let _ = server.await.unwrap();
+        }
+    }
+
+    #[test]
+    fn response_read_error_classification_preserves_known_http_status() {
+        for read_error in [TransportError::Network, TransportError::ResponseTooLarge] {
+            assert_eq!(
+                classify_response_read_error(429, Some(Duration::from_secs(7)), read_error.clone(),),
+                TransportError::RateLimited {
+                    retry_after: Duration::from_secs(7),
+                }
+            );
+            assert_eq!(
+                classify_response_read_error(401, None, read_error.clone()),
+                TransportError::Permission
+            );
+            assert_eq!(
+                classify_response_read_error(403, None, read_error.clone()),
+                TransportError::Permission
+            );
+            assert_eq!(
+                classify_response_read_error(400, None, read_error.clone()),
+                TransportError::Http { status: 400 }
+            );
+            assert_eq!(
+                classify_response_read_error(200, None, read_error.clone()),
+                if read_error == TransportError::ResponseTooLarge {
+                    TransportError::ResponseTooLarge
+                } else {
+                    TransportError::Unconfirmed
+                }
+            );
+        }
     }
 
     #[tokio::test]
