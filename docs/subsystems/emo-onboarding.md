@@ -28,6 +28,11 @@ webhook ingress is paused. File send and download are unsupported. Its registry 
 does not claim that receive can be enabled. Live account authorization and
 delivery remain **未验证** until owner evidence exists.
 
+`weibo` is deliberately absent from `CHANNELS`. The
+[Weibo readiness crate](emo-channel-weibo.md) is not a daemon adapter and has no
+send or receive capability, so listing it as an implemented channel would be
+misleading. Its documented capability matrix remains fail-closed.
+
 Each descriptor records:
 
 - implementation capabilities: `receive`, `send_text`, `send_file`, `download`;
