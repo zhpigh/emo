@@ -265,7 +265,9 @@ pub trait DesktopConnector: Send + Sync {
 
 等待窗口：沿用现有 `SEND_SETTLE_ATTEMPTS = 25` 与 100 ms 间隔，即最多约 2.5 秒。超时返回 `SendUnverified`，不做自动重试，避免第二次发送。清理草稿保持现有 best-effort 语义：只在 active 目标仍匹配时清理，不覆盖用户切换到其他会话后的草稿。
 
-本地已实现入口为 `WeChatDesktopChannel::send_text_verified_explicit(target_id, target_label, body)`，不依赖共享 CLI/daemon 接口；现有 `ChannelSender::send_text` 与 `DesktopConnector::send_text_verified` 也复用同一确认路径，前者用 active label 做唯一性检查。共享 IPC/trait 接线仍按第 1-4 节等待集成批次。
+拒绝与“未确认”必须分开理解：`click_send` 之前的拒绝（状态非 Ready、显示名空/多义/不一致、allowlist、identity、draft、send control）没有按下发送；`click_send` 之后的任何失败（失焦、目标切换、状态变化、气泡缺失/错误/多条、超时）只表示无法确认，不保证消息未发送，调用方不得据此自动重试。
+
+本地已实现入口为 `WeChatDesktopChannel::send_text_verified_explicit(target_id, target_label, body)`，不依赖共享 CLI/daemon 接口；现有 `ChannelSender::send_text` 与 `DesktopConnector::send_text_verified` 也复用同一确认路径，前者用 active label 做唯一性检查，并继续先执行原有的 per-target allowlist 授权检查。共享 IPC/trait 接线仍按第 1-4 节等待集成批次，因此新显式入口目前不能从 CLI、MCP 或 daemon 调用，也不能视为已可用。
 
 ## 7. 正文与显示名的不落盘约束
 

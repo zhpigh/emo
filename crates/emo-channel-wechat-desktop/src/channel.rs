@@ -676,6 +676,8 @@ impl WeChatDesktopChannel {
         };
 
         ui.click_send(target_id, body)?;
+        // Every failure below happens after the press. It means "unconfirmed",
+        // not "not sent"; callers must not auto-retry from this point.
         for _ in 0..SEND_SETTLE_ATTEMPTS {
             std::thread::sleep(Duration::from_millis(100));
             let current = Self::observe_with(ui, connected, last_state);
