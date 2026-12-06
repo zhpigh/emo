@@ -262,7 +262,10 @@ fn is_u16_toml_integer(item: &Item) -> bool {
 
 fn table_array_items(item: &Item) -> Option<Vec<&dyn TableLike>> {
     if let Some(array) = item.as_array() {
-        array.iter().map(|value| value.as_table_like()).collect()
+        array
+            .iter()
+            .map(|value| value.as_inline_table().map(|table| table as &dyn TableLike))
+            .collect()
     } else {
         item.as_array_of_tables()
             .map(|tables| tables.iter().map(|table| table as &dyn TableLike).collect())
