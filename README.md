@@ -2,10 +2,11 @@
 
 emo 是一个开源的本机 Harness 消息桥：一次安装，让 Claude Code、Codex、其他 Harness 和终端都能通过同一套本地服务收发渠道消息。
 
-当前阶段实现 **飞书、钉钉、QQ 机器人、Discord Bot、企业微信智能机器人、Slack Socket Mode 与 Telegram Bot 纵向切片** 与基础架构；
+当前阶段实现 **飞书、钉钉、QQ 机器人、Discord Bot、企业微信智能机器人、Slack Socket Mode、Telegram Bot 与 Messenger 官方发送 API 纵向切片** 与基础架构；Bilibili 当前仅有官方能力阻塞与 fail-closed 状态模型，不属于已实现渠道；
 QQ 仅使用官方 QQ 机器人网关与 OpenAPI，Discord 仅使用官方 Bot Gateway 与 REST API，
-Slack 仅使用官方应用与 bot token，Telegram 仅使用官方 Bot API。企业微信是独立渠道 `wecom`（显示名“企业微信”），
-仅使用官方智能机器人长连接，渠道 id、配置、凭据、状态与发送目标均不与微信共用。
+Slack 仅使用官方应用与 bot token，Telegram 仅使用官方 Bot API。Messenger 仅实现
+官方 Page Send API 的显式文本回复；接收仍被关闭，因为当前没有获批的公网 webhook 入站路径。
+企业微信是独立渠道 `wecom`（显示名“企业微信”），仅使用官方智能机器人长连接，渠道 id、配置、凭据、状态与发送目标均不与微信共用。
 
 另提供 **opt-in 微信桌面连接器**（`wechat`，显示名“微信”）：macOS Accessibility
 仅驱动官方客户端，非官方 API、非个人号协议。微信连接器在隔离且保持解锁的 macOS
@@ -40,6 +41,7 @@ Claude Code / Codex / other Harness
                     |
    Feishu / DingTalk / QQ / Discord / WeCom / Slack WebSocket + HTTPS (outbound only)
    Telegram Bot API getUpdates long polling (outbound only)
+   Messenger Page Send API text replies (outbound only; receive blocked)
    WeChat desktop AX (opt-in, isolated unlocked macOS session)
 
 Optional owner-approved Webhook channels:
@@ -232,8 +234,26 @@ emo-daemon run
 的 URL 和错误响应不会写入日志。真实账号行为仍需 Bot 所有者验证，见
 [Telegram 子系统文档](docs/subsystems/emo-channel-telegram.md#owner-supplied-requirements)。
 
-没有飞书、钉钉、QQ、Discord、企业微信、Slack 或 Telegram 凭据也可以运行 `emo doctor` 和所有测试；此时 daemon
+## 微博官方接入阻塞状态
+
+`emo-channel-weibo` 目前只是离线配置/就绪度切片，不是 `Channel` 适配器，也未注册到
+daemon 或已实现渠道列表。微博旧版公开私信发送接口已被官方标记为停止开放，当前官方
+资料没有核验到可用的有界私信轮询接收契约，因此发送、接收和附件全部保持关闭；不使用
+公网监听、云中继、爬取、个人号自动化或桌面模拟。完整证据、环境变量名称和解除阻塞条件见
+[微博子系统文档](docs/subsystems/emo-channel-weibo.md)。在官方收发契约与主人认可的入站
+路径成立前，微博整体事项仍未完成。
+
+没有飞书、钉钉、QQ、Discord、企业微信、Slack、Telegram 或 Messenger 凭据也可以运行 `emo doctor` 和所有测试；此时 daemon
 显示 `channels: none configured`。
+
+## Messenger 官方发送切片
+
+Messenger (`messenger`) 仅实现 Page access token 认证的官方文本回复：需要
+`EMO_MESSENGER_PAGE_ACCESS_TOKEN`、`EMO_MESSENGER_PAGE_ID`、明确的
+`EMO_MESSENGER_ALLOWED_PSIDS` 和 `EMO_MESSENGER_SEND_AUTHORIZED=true`。目标为
+`psid:<PSID>`，并且必须提供回复消息 ID。仅允许策略范围内的显式发送，不自动回复或转发。
+接收能力保持关闭：Messenger 正常 webhook 需要公网 HTTPS callback，而 emo 当前暂停公网接入、隧道、VPS 代理和云中继；不应将本地 webhook socket 误认为已完成 Messenger 接收。Meta app、Page、权限、App Review、消息窗口与速率限制均需所有者自行确认，配置不代表已授权或投递成功。详见
+[Messenger 子系统与所有者清单](docs/subsystems/emo-channel-messenger.md)。
 
 ## 使用
 
@@ -250,6 +270,7 @@ emo send --channel wecom --to 'group:<chatid>' --text '你好'
 emo send --channel slack --to 'channel:<channel_id>' --text '你好'
 emo send --channel slack --to 'dm:<app_dm_id>' --text '你好'
 emo send --channel telegram --to 'chat:424242' --text '你好'
+emo send --channel messenger --to 'psid:<PSID>' --reply-to '<message-id>' --text '你好'
 emo recv --conversation '<chat_id>'
 emo recv --conversation '<chat_id>' --wait --timeout 30
 emo recv --conversation '<chat_id>' --json
@@ -293,4 +314,4 @@ MCP Harness 使用 `list_channels`、`list_connections`、`connection_status`、
 [ADR 0003](docs/adr/0003-isolated-runtime-host.md) 与
 [Slack Socket Mode ADR](docs/adr/0010-slack-socket-mode.md)、
 [Telegram Bot API ADR](docs/adr/0008-telegram-official-bot-api.md)。全部子系统文档见
-[索引](docs/subsystems/README.md)，贡献规则见 [AGENTS.md](AGENTS.md)。
+[索引](docs/subsystems/README.md)。Bilibili 评估记录见 [官方能力切片](docs/channels/bilibili.md)；贡献规则见 [AGENTS.md](AGENTS.md)。

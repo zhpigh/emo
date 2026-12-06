@@ -39,15 +39,15 @@ the recipe.
 
 `emo setup` is non-interactive and idempotent: rerunning it rewrites only files
 whose content changed, preserves unrelated JSON/TOML settings, and keeps
-comments in the Codex config. It exits nonzero with a diagnostic when a
-prerequisite, daemon start, or MCP handshake fails; in that case it does not
-report the Harnesses as configured and writes no Harness config.
+comments in the Codex TOML and Continue YAML configs. It exits nonzero with a
+diagnostic when a prerequisite, daemon start, or MCP handshake fails; in that
+case it does not report the Harnesses as configured and writes no Harness config.
 
 ## What `emo setup` does
 
 1. **Plans without writing** — reads every detected Harness config and computes
-   all new file contents first. Malformed JSON/TOML aborts before any file is
-   changed.
+   all new file contents first. Malformed JSON/TOML/YAML or duplicate JSON/YAML
+   mapping keys abort before any file is changed.
 2. **Checks prerequisites** — Unix platform, an executable `emo-mcp`, an
    executable `emo-daemon`, and a usable `EMO_HOME`. A detected Harness is not
    given a broken config when `emo-mcp` is missing; setup fails with the exact
@@ -80,8 +80,32 @@ It also writes `$EMO_HOME/GUIDE.md`, the Harness-independent fallback guide.
 | Kimi Code CLI | `~/.kimi-code/` or explicit `KIMI_CODE_HOME` | `mcpServers.emo` in `mcp.json` there; four standard tools | Current CLI schema + offline fixture, not legacy Python Kimi CLI |
 | Cline CLI | `~/.cline/data/settings/`, `cline` on `PATH`, or `CLINE_MCP_SETTINGS_PATH` | User `cline_mcp_settings.json` in that directory, or the exact override file; no auto-approvals | CLI schema + offline fixture, not IDE profiles |
 | OpenHands CLI | Existing `~/.openhands/mcp.json` | `mcpServers.emo` in that file | CLI 1.0+ JSON schema + offline fixture, not legacy TOML |
+| Cursor | `~/.cursor/mcp.json`, `~/.cursor/`, `cursor` on `PATH`, or exact `EMO_CURSOR_MCP_PATH` | `mcpServers.emo` with `command`/`args`/`env` | Official docs + offline strict-JSON fixture; no live session |
+| Junie CLI | `~/.junie/mcp/mcp.json`, `~/.junie/mcp/`, or `junie` on `PATH` | `mcpServers.emo` with `command`/`args`/`env` | Official docs + offline strict-JSON fixture; no live session |
+| Factory Droid | `~/.factory/mcp.json`, `~/.factory/`, or `droid` on `PATH` | `mcpServers.emo` with `type: stdio` and four-tool `enabledTools` | Official docs + offline strict-JSON fixture; no live session |
+| Amp | Existing `~/.config/amp/settings.json` | `amp.mcpServers.emo`; JSONC and binary/directory-only detection are excluded | Official docs + offline strict-JSON fixture; no live session |
+| OpenCode | Existing `~/.config/opencode/opencode.json` for default detection, or explicit `EMO_OPENCODE_CONFIG_DIR` (which may create `opencode.json` in an empty override directory) | `mcp.servers.emo` with `type: local`, command array and `environment`; JSONC and binary/directory-only default detection are excluded | Official docs/release v2.4.5 + offline strict-JSON fixture; no live session |
+| Continue | Existing `~/.continue/config.yaml`, or exact `EMO_CONTINUE_CONFIG_PATH` | `mcpServers` sequence entry named `emo`; requires `name`, `version`, `schema: v1`; comments preserved | Official docs + offline YAML fixtures; no live session |
+| Zed | `~/.config/zed/settings.json` on macOS and normal Linux, `~/.config/zed/`, `zed` on `PATH`, or exact `EMO_ZED_SETTINGS_PATH` | `context_servers.emo` with `command`/`args`/`env`; strict JSON only | Official docs + offline strict-JSON fixture; JSONC and live session excluded |
+| Devin Local | `~/.config/devin/mcp_config.json`, `~/.config/devin/`, `devin` on `PATH`, or exact `EMO_DEVIN_MCP_PATH` | `mcpServers.emo` with `command`/`args`/`env`; current Local 3.6 / v3000.3 path | Official docs + offline strict-JSON fixture; no live Devin or legacy Windsurf session |
+| Roo Code | Existing VS Code globalStorage `settings/mcp_settings.json`, or exact `EMO_ROO_MCP_SETTINGS_PATH` | `mcpServers.emo` with `command`/`args`/`env`; editor-redirected storage requires the override | Official docs/extension 3.53.0 + offline strict-JSON fixture; no live session |
 
-`emo harness list` and `emo harness show <id>` work offline. See the [support matrix](harness-matrix.md) for official sources and deferred tools, including Goose. Other clients are **unsupported by setup**; consult their official configuration docs before using the generic recipe. New adapters do not overwrite conflicting `emo` entries, bypass approvals, or add skills. Use a trusted local path and confirm the target and content before sending. Reported paths are placeholders; the private MCP configuration uses real absolute paths so clients can launch the binary. No channel credential is passed in the generated server entry.
+`emo harness list` and `emo harness show <id>` work offline. `show` also prints the adapter version, API/protocol version, inclusive core compatibility, declared capabilities and verification label. See the [support matrix](harness-matrix.md) for official sources and deferred tools, including Goose. Other clients are **unsupported by setup**; consult their official configuration docs before using the generic recipe. New adapters do not overwrite conflicting `emo` entries, bypass approvals, or add skills. Use a trusted local path and confirm the target and content before sending. Reported paths are placeholders; the private MCP configuration uses real absolute paths so clients can launch the binary. No channel credential is passed in the generated server entry.
+
+Amp, OpenCode and Zed can use JSONC, but emo's renderer is intentionally strict
+JSON. For those clients, create or retain a strict-JSON config at the documented
+path; if an Amp or OpenCode sibling `.jsonc` file is present, setup fails closed
+rather than stripping comments or editing an ambiguous file. Zed JSONC is
+unsupported and fails closed. Setting `EMO_OPENCODE_CONFIG_DIR` explicitly is
+sufficient detection evidence and may create `opencode.json` in an empty
+override directory. `EMO_CURSOR_MCP_PATH`, `EMO_CONTINUE_CONFIG_PATH`,
+`EMO_ZED_SETTINGS_PATH`, `EMO_DEVIN_MCP_PATH` and `EMO_ROO_MCP_SETTINGS_PATH` are
+exact config-file overrides, while `EMO_OPENCODE_CONFIG_DIR` is a directory
+containing `opencode.json`. Continue and Roo Code still require the override file
+to exist. On Linux, emo does not infer a nonstandard `XDG_CONFIG_HOME` for Zed;
+set `EMO_ZED_SETTINGS_PATH` to `$XDG_CONFIG_HOME/zed/settings.json` when it differs
+from the normal `$HOME/.config/zed/settings.json` default. These names are
+emo-specific overrides, not client environment variables.
 
 Do not configure a Harness to run `emo-daemon` or to open a channel connection.
 Every Harness connects to the same resident daemon over the local Unix socket.
@@ -157,7 +181,7 @@ Enterprise WeChat channel. It owns no channel connection; see
 emo doctor --offline --json
 emo doctor
 emo recv --conversation <conversation-id>
-emo send --channel <feishu|dingtalk|qq|discord|wechat|wecom|slack|telegram|googlechat> --to <conversation-id> --text <text>
+emo send --channel <feishu|dingtalk|qq|discord|wechat|wecom|slack|telegram|googlechat|messenger> --to <conversation-id> --text <text>
 emo desktop-status
 emo desktop-conversations
 emo desktop-conversation --target <desktop-target-id>
@@ -204,6 +228,17 @@ Set these in the environment that starts `emo-daemon`, never in the repository:
   `EMO_GOOGLE_CHAT_SPACES` to a comma-separated list of `spaces/{space_id}`
   resources and `EMO_GOOGLE_CHAT_POLL_INTERVAL_MS` (1000–60000, default 5000).
   Text targets use `spaces/{space_id}`; file send/download are unsupported.
+- Messenger (`messenger`): `EMO_MESSENGER_PAGE_ACCESS_TOKEN`, `EMO_MESSENGER_PAGE_ID`,
+  `EMO_MESSENGER_ALLOWED_PSIDS`, and `EMO_MESSENGER_SEND_AUTHORIZED=true` are required.
+  Only official Send API text replies to `psid:<PSID>` are implemented; receive,
+  attachments, and public webhook ingress are blocked. See
+  [emo-channel-messenger](subsystems/emo-channel-messenger.md).
+- Bilibili (`bilibili`): no credentials are read and no daemon channel is enabled.
+  Documented `SHOP_BA_CHAT`/`SEND_MSG` customer-service, `OPEN_LIVEROOM_DM`
+  danmaku receive (developer program unverified), and restricted danmaku-send surfaces remain blocked on
+  surface-specific permissions, contracts, and owner approval; non-message public
+  callbacks remain blocked by paused ingress, and separate Live Open Platform WSS
+  receive is not enabled. See [Bilibili capability review](channels/bilibili.md).
 
 Platform-side app creation, event subscription, permissions, and bot
 invitations are manual administrator work and cannot be automated by emo:
@@ -218,6 +253,7 @@ invitations are manual administrator work and cannot be automated by emo:
 - [Telegram owner checklist](subsystems/emo-channel-telegram.md#owner-supplied-requirements)
 - [Xiaohongshu owner checklist](subsystems/emo-channel-xiaohongshu.md#official-facts-and-missing-facts)
 - [Google Chat owner checklist](subsystems/emo-channel-googlechat.md#owner-supplied-requirements)
+- [Messenger owner checklist](subsystems/emo-channel-messenger.md#owner-supplied-requirements)
 
 After adding credentials, restart the daemon so it reads them:
 

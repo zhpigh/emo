@@ -12,5 +12,10 @@ runtime. Unknown Harnesses receive the generic recipe printed by setup rather
 than a guessed config. Channel credentials remain environment variables and are
 never copied into a plugin.
 
+Batch-51/52 Harness planning descriptors live under
+[`packaging/harness-adapters`](../packaging/harness-adapters/README.md). They
+mirror the nine new registry contracts using plugin-v1 metadata and remain
+disabled/not executable; they do not add a second setup runtime.
+
 Supported surfaces and manual fallback steps are documented in
 [`docs/install.md`](../docs/install.md).

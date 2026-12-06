@@ -18,6 +18,9 @@ and the [no-persistence decision](../adr/0002-no-message-storage.md).
 | [emo-channel-telegram](emo-channel-telegram.md) | Official Telegram Bot API outbound long polling and text sends |
 | [emo-channel-xiaohongshu](emo-channel-xiaohongshu.md) | Official GET challenge plus memory-only customer-service parser/send contracts; callback transport, sending, and media remain blocked |
 | [emo-channel-googlechat](emo-channel-googlechat.md) | Official Google Chat API polling and text sends |
+| [emo-channel-messenger](emo-channel-messenger.md) | Official Messenger Send API text replies; receive blocked |
+| [emo-channel-weibo](emo-channel-weibo.md) | Official Weibo configuration/readiness only; direct-message send and receive remain blocked |
+| [emo-channel-bilibili](emo-channel-bilibili.md) | Corrected Bilibili messaging-adjacent taxonomy; shop chat, program-unverified live danmaku, and separate live WSS remain fail-closed |
 | [emo-cli](emo-cli.md) | `setup`, `send`, `recv`, `connections`, `doctor`, offline email discovery fallback |
 | [emo-email-onboarding](emo-email-onboarding.md) | Offline email provider registry, discovery policies, read-only preflight contracts |
 | [emo-harness](emo-harness.md) | Official local stdio install contracts |
@@ -31,6 +34,7 @@ Cross-cutting material:
 
 - [System architecture and staged evolution](../architecture-and-evolution.md)
 - [Domestic official channel designs: Douyin, Kuaishou, Xiaohongshu](../channels/README.md)
+- [Bilibili official capability slice](../channels/bilibili.md)
 - [Install and onboard local Harnesses](../install.md)
 - [Security and untrusted content](../security.md)
 - [User-owned Webhook gateway contract](emo-webhook.md#gateway-contract)
@@ -44,6 +48,9 @@ Cross-cutting material:
 - [Telegram owner checklist](emo-channel-telegram.md#owner-supplied-requirements)
 - [Xiaohongshu owner checklist](emo-channel-xiaohongshu.md#official-facts-and-missing-facts)
 - [Google Chat owner checklist](emo-channel-googlechat.md#owner-supplied-requirements)
+- [Messenger owner checklist](emo-channel-messenger.md#owner-supplied-requirements)
+- [Weibo official facts and blockers](emo-channel-weibo.md#official-facts-and-missing-facts)
+- [Bilibili capability blocker](emo-channel-bilibili.md#minimum-owner-approval-before-implementation)
 - [Isolated runtime host ADR](../adr/0003-isolated-runtime-host.md)
 - [Development RSI loop and metrics](../engineering/development-rsi.md)
 - [Read-only Orca worker recovery](../engineering/worker-recovery.md)
