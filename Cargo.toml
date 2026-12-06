@@ -17,6 +17,7 @@ members = [
     "crates/emo-channel-wecom",
     "crates/emo-channel-email",
     "crates/emo-channel-slack",
+    "crates/emo-channel-teams",
     "crates/emo-channel-telegram",
     "crates/emo-channel-viber",
     "crates/emo-channel-xiaohongshu",
@@ -55,6 +56,7 @@ emo-channel-wechat-desktop = { path = "crates/emo-channel-wechat-desktop" }
 emo-channel-wecom = { path = "crates/emo-channel-wecom" }
 emo-channel-email = { path = "crates/emo-channel-email" }
 emo-channel-slack = { path = "crates/emo-channel-slack" }
+emo-channel-teams = { path = "crates/emo-channel-teams" }
 emo-channel-telegram = { path = "crates/emo-channel-telegram" }
 emo-channel-viber = { path = "crates/emo-channel-viber" }
 emo-channel-xiaohongshu = { path = "crates/emo-channel-xiaohongshu" }

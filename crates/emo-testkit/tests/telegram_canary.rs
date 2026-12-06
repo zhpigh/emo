@@ -85,9 +85,19 @@ async fn telegram_canary_does_not_reach_disk_after_send_receive_and_restart() {
     );
     let transport = Arc::new(RecordingTransport::default());
     let first = channel(Arc::clone(&transport));
-    let handle = start(paths.clone(), ServerConfig::default(), vec![first.clone()])
-        .await
-        .unwrap();
+    let handle = start(
+        paths.clone(),
+        ServerConfig {
+            policy: emo_core::Policy {
+                allow_send: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        vec![first.clone()],
+    )
+    .await
+    .unwrap();
     let client = IpcClient::new(&paths);
     assert!(first.enqueue_update(json!({
         "update_id": 1,

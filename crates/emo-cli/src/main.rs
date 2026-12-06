@@ -419,6 +419,12 @@ async fn run(cli: Cli, operation: Operation, request_id: &str) -> Result<ExitCod
             Ok(ExitCode::SUCCESS)
         }
         Command::Send(args) => {
+            // Microsoft Teams is text-only and has no reply target.
+            if args.channel == "teams" && args.reply_to.is_some() {
+                return Err(EmoError::InvalidInput(
+                    "Microsoft Teams replies are unsupported".into(),
+                ));
+            }
             // Validate and materialize all local input before starting or
             // contacting the daemon. Invalid stdin/files must have no daemon
             // side effect, and must not be masked by daemon_unavailable.
@@ -461,6 +467,13 @@ async fn run(cli: Cli, operation: Operation, request_id: &str) -> Result<ExitCod
                 } else if let Some(text) = args.text {
                     Outbound::Text(zeroize::Zeroizing::new(text))
                 } else if let Some(path) = args.file {
+                    // Google Chat and Microsoft Teams are text-only channels.
+                    if matches!(args.channel.as_str(), "googlechat" | "teams") {
+                        return Err(EmoError::InvalidInput(
+                            "Google Chat and Microsoft Teams support text sends only; --file is unsupported"
+                                .into(),
+                        ));
+                    }
                     let (_, file_name) = emo_api::resolve_outbound_file(&path)?;
                     Outbound::File { path, file_name }
                 } else {

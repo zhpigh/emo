@@ -90,6 +90,7 @@ impl BenchDaemon {
         // so the offline run uses a policy wide enough for thousands of calls
         // while production policy semantics stay unchanged.
         let policy = emo_core::Policy {
+            allow_send: true,
             rate: emo_core::RateBudget {
                 per_minute: u32::MAX / 2,
                 per_hour: u32::MAX / 2,

@@ -70,7 +70,7 @@ fn policy_from_env() -> Result<Policy, Box<dyn std::error::Error>> {
                 .into());
             }
         },
-        Err(std::env::VarError::NotPresent) => true,
+        Err(std::env::VarError::NotPresent) => false,
         Err(error) => return Err(Box::new(error)),
     };
     Ok(Policy {
@@ -157,6 +157,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Err(error) => {
                     return Err(io::Error::other(format!(
                         "Slack configuration is invalid: {error}"
+                    ))
+                    .into());
+                }
+            }
+            match emo_channel_teams::from_env() {
+                Ok(Some(channel)) => channels.push(channel),
+                Ok(None) => {}
+                Err(error) => {
+                    return Err(io::Error::other(format!(
+                        "Microsoft Teams configuration is invalid: {error}"
                     ))
                     .into());
                 }

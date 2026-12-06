@@ -44,7 +44,13 @@ async fn canary_does_not_reach_disk_after_send_receive_and_restart() {
     let (channel, injector) = FakeChannel::new();
     let handle = start(
         paths.clone(),
-        ServerConfig::default(),
+        ServerConfig {
+            policy: emo_core::Policy {
+                allow_send: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
         vec![Arc::new(channel)],
     )
     .await

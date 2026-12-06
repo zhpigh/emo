@@ -2,9 +2,9 @@
 
 emo 是一个开源的本机 Harness 消息桥：一次安装，让 Claude Code、Codex、其他 Harness 和终端都能通过同一套本地服务收发渠道消息。
 
-当前阶段实现 **飞书、钉钉、QQ 机器人、Discord Bot、企业微信智能机器人、Slack Socket Mode、Telegram Bot、Google Chat、Matrix、Mastodon、Messenger 官方发送 API 与 Viber 官方出站切片** 与基础架构；Bilibili 当前仅有官方能力阻塞与 fail-closed 状态模型，不属于已实现渠道；
+当前阶段实现 **飞书、钉钉、QQ 机器人、Discord Bot、企业微信智能机器人、Slack Socket Mode、Telegram Bot、Google Chat、Matrix、Mastodon、Microsoft Teams ACS Socket Mode（公开预览）、Messenger 官方发送 API 与 Viber 官方出站切片** 与基础架构；Bilibili 当前仅有官方能力阻塞与 fail-closed 状态模型，不属于已实现渠道；
 QQ 仅使用官方 QQ 机器人网关与 OpenAPI，Discord 仅使用官方 Bot Gateway 与 REST API，
-Slack 仅使用官方应用与 bot token，Telegram 仅使用官方 Bot API，Google Chat、Matrix、Mastodon、Messenger 与 Viber 仅使用各自官方 API。
+Slack 仅使用官方应用与 bot token，Telegram 仅使用官方 Bot API，Google Chat、Matrix、Mastodon、Microsoft Teams、Messenger 与 Viber 仅使用各自官方 API。
 Messenger 仅实现官方 Page Send API 的显式文本回复；Viber 仅实现官方 Bot API 出站文本。两者接收均保持阻塞，因为当前没有获批的公网 webhook 入站路径。
 企业微信是独立渠道 `wecom`（显示名“企业微信”），仅使用官方智能机器人长连接，渠道 id、配置、凭据、状态与发送目标均不与微信共用。
 
@@ -64,6 +64,7 @@ Claude Code / Codex / other Harness
    Email IMAP/SMTP (inbound + outbound)
    Telegram Bot API getUpdates long polling (outbound only)
    Google Chat REST polling / Matrix Client-Server sync / Mastodon API polling (outbound only)
+   Microsoft Teams ACS + Azure SignalR / Connector REST (outbound only, public preview)
    Messenger Page Send API text replies (outbound only; receive blocked)
    Viber Bot API send_message (outbound only; public webhook receive blocked)
    WeChat desktop AX (opt-in, isolated unlocked macOS session)
@@ -122,6 +123,10 @@ Accessibility 权限、使用保持解锁的隔离 macOS 会话、配置发送�
 账号限制或封禁。详见
 [微信子系统文档](docs/subsystems/emo-channel-wechat-desktop.md) 和
 [隔离运行宿主 ADR](docs/adr/0003-isolated-runtime-host.md)。
+
+Microsoft Teams（`teams`）仅支持官方 ACS Socket Mode 公开预览：需要符合条件的新机器人和
+管理员授权，单区域收发纯文本，不启用附件，也不要求公网回调。真实租户的收发尚未验证；
+配置、限制和管理员验收步骤见 [Teams 子系统文档](docs/subsystems/emo-channel-teams.md)。
 
 `EMO_HOME` 默认是本机数据目录下的 `emo`（macOS 通常为 `~/Library/Application Support/emo`，Linux 通常为 `~/.local/share/emo`）。run 目录、socket 和 capability 文件分别使用 `0700`、`0600` 权限；每次 daemon 启动都会轮换 capability。
 

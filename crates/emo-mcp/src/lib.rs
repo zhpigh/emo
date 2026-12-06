@@ -306,15 +306,15 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "send_message",
-            "description": "Send a text message or a local file through a connected channel, including the unified email channel. Ask the user to confirm the channel, destination, and body first; the send cannot be undone. Google Chat, Matrix, Mastodon, and Viber are text-only; file_path is unsupported for googlechat, matrix, mastodon, and viber. Mastodon sends are replies only and require reply_to. Viber receive is blocked pending owner-approved public webhook ingress. Use wechat for WeChat, wecom for Enterprise WeChat, slack for Slack, googlechat for Google Chat, matrix for Matrix, mastodon for Mastodon, viber for Viber, and email for email; these are separate channels.",
+            "description": "Send a text message or a local file through a connected channel, including the unified email channel. Ask the user to confirm the channel, destination, and body first; the send cannot be undone. Google Chat (googlechat), Microsoft Teams (teams), Matrix (matrix), Mastodon (mastodon), and Viber (viber) are text-only; file_path is unsupported for all five. Microsoft Teams rejects reply_to; Matrix replies are also unsupported. Mastodon sends are replies only and require reply_to. Viber receive is blocked pending owner-approved public webhook ingress. Use wechat for WeChat, wecom for Enterprise WeChat, slack for Slack, googlechat for Google Chat, teams for Microsoft Teams, matrix for Matrix, mastodon for Mastodon, viber for Viber, and email for email; these are separate channels.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "channel": { "type": "string", "description": "Channel id, for example feishu, dingtalk, qq, discord, slack, telegram, googlechat (official Google Chat API), matrix (official Matrix Client-Server API), mastodon (official Mastodon API), viber (official Viber Bot API, outbound-only), wechat (WeChat), wecom (Enterprise WeChat), or email." },
-                    "conversation_id": { "type": "string", "description": "Feishu chat id; DingTalk, QQ, or WeCom user:<id> / group:<id>; Discord channel:<channel_id>; Slack channel:<channel_id> / dm:<app_dm_id>; Telegram chat:<numeric_chat_id> or chat:<numeric_chat_id>:topic:<topic_id>; Google Chat spaces/{space_id}; Matrix raw room id such as !room:example.org; Mastodon mention:<account_id>; Viber user:<viber_user_id>; opaque email:draft:<random> handle returned by email preparation." },
+                    "channel": { "type": "string", "description": "Channel id, for example feishu, dingtalk, qq, discord, slack, telegram, googlechat (official Google Chat API), teams (Microsoft Teams ACS Socket Mode), matrix (official Matrix Client-Server API), mastodon (official Mastodon API), viber (official Viber Bot API, outbound-only), wechat (WeChat), wecom (Enterprise WeChat), or email." },
+                    "conversation_id": { "type": "string", "description": "Feishu chat id; DingTalk, QQ, or WeCom user:<id> / group:<id>; Discord channel:<channel_id>; Slack channel:<channel_id> / dm:<app_dm_id>; Telegram chat:<numeric_chat_id> or chat:<numeric_chat_id>:topic:<topic_id>; Google Chat spaces/{space_id}; Teams <official-service-url>|conversation:<conversation-id>; Matrix raw room id such as !room:example.org; Mastodon mention:<account_id>; Viber user:<viber_user_id>; opaque email:draft:<random> handle returned by email preparation." },
                     "text": { "type": "string" },
-                    "file_path": { "type": "string", "description": "Path inside EMO_SEND_ROOT for channels that support file sends; arbitrary local paths are rejected. Google Chat (googlechat), Matrix (matrix), Mastodon (mastodon), and Viber (viber) are text-only and reject file_path." },
-                    "reply_to": { "type": "string", "description": "Mastodon requires the inbound envelope message_id as reply_to: mention:<account_id>:<status_id> for a status observed in an authenticated mention notification. Matrix replies are unsupported." },
+                    "file_path": { "type": "string", "description": "Path inside EMO_SEND_ROOT for channels that support file sends; arbitrary local paths are rejected. Google Chat (googlechat), Microsoft Teams (teams), Matrix (matrix), Mastodon (mastodon), and Viber (viber) are text-only and reject file_path." },
+                    "reply_to": { "type": "string", "description": "Reply reference for channels that support replies; Microsoft Teams rejects it and Matrix replies are unsupported. Mastodon requires the inbound envelope message_id as reply_to: mention:<account_id>:<status_id> for a status observed in an authenticated mention notification." },
                     "email": {
                         "type": "object",
                         "description": "Email-only namespaced request. Multiple mailboxes are internal accounts, not channels. Use from only to select an identity when several are configured; the first call prepares an opaque draft, and a later call with that draft can deliver only to allowlisted recipients with exact per-send owner approval. Every external send, including text-only and allowlisted mail, requires approval. No trustworthy owner-provenance broker is configured, so delivery fails closed with human_approval_unavailable; MCP, CLI, TTY input, strings, and raw IPC cannot mint or satisfy approval.",
@@ -564,6 +564,13 @@ async fn call_tool(client: &IpcClient, params: Option<&Value>) -> Result<String,
             let channel = required_string(&arguments, "channel")?;
             let mut conversation_id = required_string(&arguments, "conversation_id")?;
             let reply_to = optional_string(&arguments, "reply_to")?;
+            // Microsoft Teams is text-only and has no reply target.
+            if channel == "teams" && reply_to.is_some() {
+                return Err(ToolError::new(
+                    "invalid_input",
+                    "Microsoft Teams replies are unsupported",
+                ));
+            }
             let mut email = arguments
                 .get("email")
                 .and_then(|raw| serde_json::from_str::<Value>(raw.get()).ok());
@@ -580,6 +587,24 @@ async fn call_tool(client: &IpcClient, params: Option<&Value>) -> Result<String,
                 }
                 (Some(text), None) => Outbound::Text(text),
                 (None, Some(path)) => {
+                    // These channels are text-only. Reject the file send
+                    // before it reaches the send root or the daemon.
+                    let text_only_channel = match channel.as_str() {
+                        "googlechat" => Some("Google Chat"),
+                        "teams" => Some("Microsoft Teams"),
+                        "matrix" => Some("Matrix"),
+                        "mastodon" => Some("Mastodon"),
+                        "viber" => Some("Viber"),
+                        _ => None,
+                    };
+                    if let Some(display_name) = text_only_channel {
+                        return Err(ToolError::new(
+                            "invalid_input",
+                            format!(
+                                "{display_name} supports text sends only; file_path is unsupported"
+                            ),
+                        ));
+                    }
                     let (path, file_name) =
                         emo_api::resolve_outbound_file(std::path::Path::new(path))
                             .map_err(ToolError::from)?;
@@ -795,21 +820,42 @@ mod tests {
     }
 
     #[test]
-    fn googlechat_mastodon_and_viber_are_advertised_as_text_only() {
+    fn googlechat_teams_mastodon_and_viber_are_advertised_as_text_only() {
         let send = tool_definitions()
             .into_iter()
             .find(|tool| tool["name"] == "send_message")
             .unwrap();
         let description = send["description"].as_str().unwrap();
-        assert!(description.contains("text-only"));
+        assert!(description.contains(
+            "Google Chat (googlechat), Microsoft Teams (teams), Mastodon (mastodon), and Viber (viber) are text-only"
+        ));
         assert!(description.contains("Viber receive is blocked"));
+        assert!(description.contains("Microsoft Teams rejects reply_to"));
         assert!(description.contains("Mastodon sends are replies only"));
         let schema = &send["inputSchema"]["properties"];
+        assert!(
+            schema["reply_to"]["description"]
+                .as_str()
+                .unwrap()
+                .contains("Microsoft Teams rejects it")
+        );
         assert!(
             schema["file_path"]["description"]
                 .as_str()
                 .unwrap()
-                .contains("reject file_path")
+                .contains("Google Chat (googlechat), Microsoft Teams (teams), Mastodon (mastodon), and Viber (viber) are text-only and reject file_path")
+        );
+        assert!(
+            schema["conversation_id"]["description"]
+                .as_str()
+                .unwrap()
+                .contains("<official-service-url>|conversation:<conversation-id>")
+        );
+        assert!(
+            schema["conversation_id"]["description"]
+                .as_str()
+                .unwrap()
+                .contains("Mastodon mention:<account_id>")
         );
         assert!(
             schema["conversation_id"]["description"]

@@ -12,6 +12,24 @@ pub fn parse_config_bool(value: &str) -> Option<bool> {
     }
 }
 
+/// Public Teams ACS geographies supported by the Socket Mode protocol.
+pub const TEAMS_REGIONS: &[&str] = &["amer", "emea", "apac"];
+
+pub fn is_entra_guid(value: &str) -> bool {
+    value.len() == 36
+        && value.bytes().enumerate().all(|(i, b)| {
+            if matches!(i, 8 | 13 | 18 | 23) {
+                b == b'-'
+            } else {
+                b.is_ascii_hexdigit()
+            }
+        })
+}
+
+pub fn is_teams_tenant(value: &str) -> bool {
+    is_entra_guid(value) || value.eq_ignore_ascii_case("botframework.com")
+}
+
 const WECHAT_POLL_MIN_MS: u64 = 250;
 const WECHAT_POLL_MAX_MS: u64 = 60_000;
 

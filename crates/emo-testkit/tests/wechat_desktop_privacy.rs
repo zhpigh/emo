@@ -308,7 +308,13 @@ async fn desktop_send_path_never_persists_the_outbound_body() {
     let body = "desktop-send-canary-that-must-not-persist";
     let handle = start(
         paths.clone(),
-        ServerConfig::default(),
+        ServerConfig {
+            policy: emo_core::Policy {
+                allow_send: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
         vec![channel_with_body_and_allowlist(
             &label,
             body,
