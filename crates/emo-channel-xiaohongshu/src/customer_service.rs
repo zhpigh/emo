@@ -13,6 +13,7 @@
 //! authenticated/decrypted.
 
 use std::fmt;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use emo_core::SecretBytes;
 use sha2::{Digest, Sha256};
@@ -25,6 +26,40 @@ pub const SEND_ENDPOINT: &str = "https://miniapp.xiaohongshu.com/api/rmp/message
 pub const REPLY_WINDOW_SECS: i64 = 48 * 60 * 60;
 /// Local operation identifier bound into every text-reply authorization.
 pub const TEXT_REPLY_OPERATION: &str = "xiaohongshu.customer_service.text_reply";
+
+/// A trusted wall-clock and monotonic-clock snapshot.
+///
+/// External callers can obtain the current trusted snapshot with [`Self::now`].
+/// The fields are private so a plan deadline cannot be extended by constructing
+/// an arbitrary clock value. Synthetic snapshots are available only to crate
+/// tests.
+#[derive(Clone, Copy)]
+pub struct TrustedClock {
+    unix_secs: i64,
+    monotonic: Instant,
+}
+
+impl TrustedClock {
+    pub fn now() -> Self {
+        let unix_secs = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .ok()
+            .and_then(|duration| i64::try_from(duration.as_secs()).ok())
+            .unwrap_or(-1);
+        Self {
+            unix_secs,
+            monotonic: Instant::now(),
+        }
+    }
+
+    #[cfg(test)]
+    fn synthetic(unix_secs: i64, monotonic: Instant) -> Self {
+        Self {
+            unix_secs,
+            monotonic,
+        }
+    }
+}
 
 /// This is a status report, not an assertion that platform delivery works.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -120,36 +155,182 @@ impl ReplyAuthorization {
 impl fmt::Debug for ReplyAuthorization {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ReplyAuthorization")
-            .field("consumed", &self.approval.is_none())
-            .field(
-                "explicit_send_enabled",
-                &self
-                    .approval
-                    .as_ref()
-                    .map(|approval| approval.explicit_send_enabled),
-            )
-            .field("app_id", &"<redacted>")
-            .field("connection_id", &"<redacted>")
-            .field("recipient_openid", &"<redacted>")
-            .field("content_sha256", &"<redacted>")
-            .field("operation", &TEXT_REPLY_OPERATION)
+            .field("approval", &"<redacted>")
             .finish()
     }
 }
 
-/// A documented business-body contract, intentionally not an HTTP request.
-/// The platform's common `app_id` and `access_token` parameters are omitted
-/// because their placement is not specified by the public send page.
+/// An opaque, builder-created, single-use capability for one approved text reply.
+///
+/// The plan privately retains the approved app, connection, recipient, operation,
+/// content digest, endpoint, and both wall-clock and monotonic expiry metadata.
+/// It cannot be cloned, externally constructed, or mutated. The platform's common
+/// `app_id` and `access_token` parameters remain omitted because their placement
+/// is not specified by the public send page.
+///
+/// External literal construction is intentionally impossible:
+///
+/// ```compile_fail
+/// use emo_channel_xiaohongshu::customer_service::TextReplyPlan;
+/// let _ = TextReplyPlan {
+///     endpoint: "https://example.invalid/send",
+///     body: emo_core::SecretBytes::from_text("synthetic"),
+/// };
+/// ```
+///
+/// External mutation is intentionally impossible:
+///
+/// ```compile_fail
+/// use emo_channel_xiaohongshu::customer_service::TextReplyPlan;
+/// fn mutate(plan: &mut TextReplyPlan) {
+///     plan.body = emo_core::SecretBytes::from_text("synthetic");
+/// }
+/// ```
 pub struct TextReplyPlan {
-    pub endpoint: &'static str,
-    pub body: SecretBytes,
+    inner: Option<TextReplyPlanInner>,
+}
+
+struct TextReplyPlanInner {
+    app_id: Zeroizing<String>,
+    connection_id: Zeroizing<String>,
+    recipient_openid: Zeroizing<String>,
+    operation: &'static str,
+    content_sha256: Zeroizing<[u8; 32]>,
+    endpoint: &'static str,
+    body: SecretBytes,
+    reply_window_started_at_unix_secs: i64,
+    expires_at_unix_secs: i64,
+    created_at_monotonic: Instant,
+    expires_at_monotonic: Instant,
+}
+
+/// The exact ambient context that must still match when a plan is consumed.
+///
+/// This value contains identifiers only, never credentials or message content,
+/// and intentionally has no `Debug` implementation.
+pub struct TextReplyContext<'a> {
+    app_id: &'a str,
+    connection_id: &'a str,
+    recipient_openid: &'a str,
+    operation: &'a str,
+    endpoint: &'a str,
+}
+
+impl<'a> TextReplyContext<'a> {
+    pub const fn new(
+        app_id: &'a str,
+        connection_id: &'a str,
+        recipient_openid: &'a str,
+        operation: &'a str,
+        endpoint: &'a str,
+    ) -> Self {
+        Self {
+            app_id,
+            connection_id,
+            recipient_openid,
+            operation,
+            endpoint,
+        }
+    }
+}
+
+/// Read-only inspection view passed to the single sender invocation.
+pub struct TextReplyRequest<'a> {
+    endpoint: &'static str,
+    body: &'a SecretBytes,
+}
+
+impl<'a> TextReplyRequest<'a> {
+    pub fn endpoint(&self) -> &'static str {
+        self.endpoint
+    }
+
+    pub fn body(&self) -> &'a SecretBytes {
+        self.body
+    }
+}
+
+impl fmt::Debug for TextReplyRequest<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TextReplyRequest")
+            .field("endpoint", &self.endpoint)
+            .field("body", &"<redacted>")
+            .finish()
+    }
+}
+
+impl TextReplyPlan {
+    /// Inspect the official endpoint before consumption.
+    pub fn endpoint(&self) -> Option<&'static str> {
+        self.inner.as_ref().map(|inner| inner.endpoint)
+    }
+
+    /// Inspect the documented business body before consumption.
+    pub fn body(&self) -> Option<&SecretBytes> {
+        self.inner.as_ref().map(|inner| &inner.body)
+    }
+
+    /// Consume the plan and invoke `send` exactly once after revalidating every
+    /// approved binding and the trusted-clock deadline.
+    ///
+    /// The plan is consumed before validation. A failed or successful attempt
+    /// therefore cannot be retried, and `send` is unreachable for a forged,
+    /// mutated, expired, wrong-context, or reused plan.
+    pub fn consume<T>(
+        &mut self,
+        context: TextReplyContext<'_>,
+        content: &SecretBytes,
+        send: impl FnOnce(TextReplyRequest<'_>) -> T,
+    ) -> Result<T, ContractError> {
+        self.consume_at(context, content, TrustedClock::now(), send)
+    }
+
+    #[cfg(test)]
+    fn consume_at<T>(
+        &mut self,
+        context: TextReplyContext<'_>,
+        content: &SecretBytes,
+        now: TrustedClock,
+        send: impl FnOnce(TextReplyRequest<'_>) -> T,
+    ) -> Result<T, ContractError> {
+        let inner = self.inner.take().ok_or(ContractError::PlanConsumed)?;
+        if !valid_identifier(context.app_id)
+            || !valid_identifier(context.connection_id)
+            || !valid_identifier(context.recipient_openid)
+        {
+            return Err(ContractError::InvalidIdentifier);
+        }
+        if context.app_id != inner.app_id.as_str()
+            || context.connection_id != inner.connection_id.as_str()
+            || context.recipient_openid != inner.recipient_openid.as_str()
+            || context.operation != inner.operation
+            || context.endpoint != inner.endpoint
+        {
+            return Err(ContractError::NotAuthorized);
+        }
+        let content_sha256: [u8; 32] = Sha256::digest(content.as_bytes()).into();
+        let content_matches: bool = inner.content_sha256[..].ct_eq(&content_sha256[..]).into();
+        if !content_matches {
+            return Err(ContractError::NotAuthorized);
+        }
+        if now.unix_secs < inner.reply_window_started_at_unix_secs
+            || now.unix_secs >= inner.expires_at_unix_secs
+            || now.monotonic < inner.created_at_monotonic
+            || now.monotonic >= inner.expires_at_monotonic
+        {
+            return Err(ContractError::OutsideReplyWindow);
+        }
+        Ok(send(TextReplyRequest {
+            endpoint: inner.endpoint,
+            body: &inner.body,
+        }))
+    }
 }
 
 impl fmt::Debug for TextReplyPlan {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("TextReplyPlan")
-            .field("endpoint", &self.endpoint)
-            .field("body_len", &self.body.len())
+            .field("endpoint", &SEND_ENDPOINT)
             .field("body", &"<redacted>")
             .finish()
     }
@@ -165,7 +346,7 @@ pub fn build_text_reply_plan(
     openid: &str,
     text: &SecretBytes,
     authorization: &mut ReplyAuthorization,
-    now_unix_secs: i64,
+    now: TrustedClock,
 ) -> Result<TextReplyPlan, ContractError> {
     // Consume the approval before validation or plan construction. Even a failed
     // attempt cannot be retried with the same value.
@@ -189,15 +370,25 @@ pub fn build_text_reply_plan(
     if !content_matches {
         return Err(ContractError::NotAuthorized);
     }
-    if approval.user_message_received_at_unix_secs < 0 || now_unix_secs < 0 {
+    if approval.user_message_received_at_unix_secs < 0 || now.unix_secs < 0 {
         return Err(ContractError::OutsideReplyWindow);
     }
-    let elapsed = now_unix_secs
+    let elapsed = now
+        .unix_secs
         .checked_sub(approval.user_message_received_at_unix_secs)
         .ok_or(ContractError::OutsideReplyWindow)?;
     if !(0..REPLY_WINDOW_SECS).contains(&elapsed) {
         return Err(ContractError::OutsideReplyWindow);
     }
+    let expires_at_unix_secs = approval
+        .user_message_received_at_unix_secs
+        .checked_add(REPLY_WINDOW_SECS)
+        .ok_or(ContractError::OutsideReplyWindow)?;
+    let remaining_secs = REPLY_WINDOW_SECS - elapsed;
+    let expires_at_monotonic = now
+        .monotonic
+        .checked_add(Duration::from_secs(remaining_secs as u64))
+        .ok_or(ContractError::OutsideReplyWindow)?;
     let text = std::str::from_utf8(text.as_bytes()).map_err(|_| ContractError::InvalidText)?;
     if text.is_empty() || text.len() > emo_core::DEFAULT_MAX_MESSAGE_BYTES {
         return Err(ContractError::InvalidText);
@@ -215,8 +406,19 @@ pub fn build_text_reply_plan(
     })
     .map_err(|_| ContractError::InvalidText)?;
     Ok(TextReplyPlan {
-        endpoint: SEND_ENDPOINT,
-        body: SecretBytes::new(encoded),
+        inner: Some(TextReplyPlanInner {
+            app_id: approval.app_id,
+            connection_id: approval.connection_id,
+            recipient_openid: approval.recipient_openid,
+            operation: approval.operation,
+            content_sha256: approval.content_sha256,
+            endpoint: SEND_ENDPOINT,
+            body: SecretBytes::new(encoded),
+            reply_window_started_at_unix_secs: approval.user_message_received_at_unix_secs,
+            expires_at_unix_secs,
+            created_at_monotonic: now.monotonic,
+            expires_at_monotonic,
+        }),
     })
 }
 
@@ -229,6 +431,7 @@ fn valid_identifier(value: &str) -> bool {
 pub enum ContractError {
     NotAuthorized,
     AuthorizationConsumed,
+    PlanConsumed,
     OutsideReplyWindow,
     InvalidIdentifier,
     InvalidText,
@@ -237,6 +440,7 @@ pub enum ContractError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
 
     const APP_ID: &str = "synthetic-app";
     const CONNECTION_ID: &str = "synthetic-connection";
@@ -244,6 +448,36 @@ mod tests {
 
     fn authorization(content: &SecretBytes) -> ReplyAuthorization {
         ReplyAuthorization::new_for_text_reply(APP_ID, CONNECTION_ID, OPENID, content, 1_000, true)
+    }
+
+    fn clock(unix_secs: i64) -> TrustedClock {
+        TrustedClock::synthetic(unix_secs, Instant::now())
+    }
+
+    fn clock_at(base: Instant, unix_secs: i64, elapsed_secs: u64) -> TrustedClock {
+        TrustedClock::synthetic(unix_secs, base + Duration::from_secs(elapsed_secs))
+    }
+
+    fn valid_context() -> TextReplyContext<'static> {
+        TextReplyContext::new(
+            APP_ID,
+            CONNECTION_ID,
+            OPENID,
+            TEXT_REPLY_OPERATION,
+            SEND_ENDPOINT,
+        )
+    }
+
+    fn build_plan(text: &SecretBytes, received_at: i64, now: TrustedClock) -> TextReplyPlan {
+        let mut approval = ReplyAuthorization::new_for_text_reply(
+            APP_ID,
+            CONNECTION_ID,
+            OPENID,
+            text,
+            received_at,
+            true,
+        );
+        build_text_reply_plan(APP_ID, CONNECTION_ID, OPENID, text, &mut approval, now).unwrap()
     }
 
     #[test]
@@ -274,18 +508,27 @@ mod tests {
         assert!(!debug.contains(CONNECTION_ID));
         assert!(!debug.contains(OPENID));
         assert!(!debug.contains("synthetic reply"));
-        let plan =
-            build_text_reply_plan(APP_ID, CONNECTION_ID, OPENID, &text, &mut approval, 1_001)
-                .unwrap();
-        assert_eq!(plan.endpoint, SEND_ENDPOINT);
-        let serialized: serde_json::Value = serde_json::from_slice(plan.body.as_bytes()).unwrap();
+        assert!(!debug.contains("consumed"));
+        assert!(!debug.contains("explicit_send_enabled"));
+        let plan = build_text_reply_plan(
+            APP_ID,
+            CONNECTION_ID,
+            OPENID,
+            &text,
+            &mut approval,
+            clock(1_001),
+        )
+        .unwrap();
+        assert_eq!(plan.endpoint(), Some(SEND_ENDPOINT));
+        let serialized: serde_json::Value =
+            serde_json::from_slice(plan.body().unwrap().as_bytes()).unwrap();
         assert_eq!(serialized["msg_type"], "text");
         assert_eq!(serialized["openid"], OPENID);
         if serialized["content"].as_str() != Some("synthetic reply") {
             panic!("synthetic content mismatch");
         }
         assert!(!format!("{plan:?}").contains("synthetic reply"));
-        let serialized_text = std::str::from_utf8(plan.body.as_bytes()).unwrap();
+        let serialized_text = std::str::from_utf8(plan.body().unwrap().as_bytes()).unwrap();
         assert!(!serialized_text.contains("app_id"));
         assert!(!serialized_text.contains("access_token"));
 
@@ -303,7 +546,7 @@ mod tests {
                     1_000,
                     false,
                 ),
-                1_001,
+                clock(1_001),
             )
             .err(),
             Some(ContractError::NotAuthorized)
@@ -315,7 +558,7 @@ mod tests {
                 OPENID,
                 &text,
                 &mut authorization(&text),
-                999,
+                clock(999),
             )
             .err(),
             Some(ContractError::OutsideReplyWindow)
@@ -327,7 +570,7 @@ mod tests {
                 OPENID,
                 &text,
                 &mut authorization(&text),
-                1_000 + REPLY_WINDOW_SECS - 1,
+                clock(1_000 + REPLY_WINDOW_SECS - 1),
             )
             .is_ok()
         );
@@ -338,7 +581,7 @@ mod tests {
                 OPENID,
                 &text,
                 &mut authorization(&text),
-                1_000 + REPLY_WINDOW_SECS,
+                clock(1_000 + REPLY_WINDOW_SECS),
             )
             .err(),
             Some(ContractError::OutsideReplyWindow)
@@ -356,7 +599,7 @@ mod tests {
                 OPENID,
                 &changed,
                 &mut authorization(&approved),
-                1_001,
+                clock(1_001),
             )
             .err(),
             Some(ContractError::NotAuthorized)
@@ -373,7 +616,7 @@ mod tests {
                 "different-recipient",
                 &text,
                 &mut authorization(&text),
-                1_001,
+                clock(1_001),
             )
             .err(),
             Some(ContractError::NotAuthorized)
@@ -390,7 +633,7 @@ mod tests {
                 OPENID,
                 &text,
                 &mut authorization(&text),
-                1_001,
+                clock(1_001),
             )
             .err(),
             Some(ContractError::NotAuthorized)
@@ -407,7 +650,7 @@ mod tests {
                 OPENID,
                 &text,
                 &mut authorization(&text),
-                1_001,
+                clock(1_001),
             )
             .err(),
             Some(ContractError::NotAuthorized)
@@ -419,12 +662,26 @@ mod tests {
         let text = SecretBytes::from_text("synthetic reply");
         let mut approval = authorization(&text);
         assert!(
-            build_text_reply_plan(APP_ID, CONNECTION_ID, OPENID, &text, &mut approval, 1_001,)
-                .is_ok()
+            build_text_reply_plan(
+                APP_ID,
+                CONNECTION_ID,
+                OPENID,
+                &text,
+                &mut approval,
+                clock(1_001),
+            )
+            .is_ok()
         );
         assert_eq!(
-            build_text_reply_plan(APP_ID, CONNECTION_ID, OPENID, &text, &mut approval, 1_001,)
-                .err(),
+            build_text_reply_plan(
+                APP_ID,
+                CONNECTION_ID,
+                OPENID,
+                &text,
+                &mut approval,
+                clock(1_001),
+            )
+            .err(),
             Some(ContractError::AuthorizationConsumed)
         );
     }
@@ -439,7 +696,7 @@ mod tests {
                 OPENID,
                 &invalid_utf8,
                 &mut authorization(&invalid_utf8),
-                1_001,
+                clock(1_001),
             )
             .err(),
             Some(ContractError::InvalidText)
@@ -453,7 +710,7 @@ mod tests {
                 OPENID,
                 &empty,
                 &mut authorization(&empty),
-                1_001,
+                clock(1_001),
             )
             .err(),
             Some(ContractError::InvalidText)
@@ -467,7 +724,7 @@ mod tests {
                 OPENID,
                 &oversized,
                 &mut authorization(&oversized),
-                1_001,
+                clock(1_001),
             )
             .err(),
             Some(ContractError::InvalidText)
@@ -491,10 +748,244 @@ mod tests {
                 true,
             );
             assert_eq!(
-                build_text_reply_plan(app_id, connection_id, openid, &text, &mut approval, 1_001,)
-                    .err(),
+                build_text_reply_plan(
+                    app_id,
+                    connection_id,
+                    openid,
+                    &text,
+                    &mut approval,
+                    clock(1_001),
+                )
+                .err(),
                 Some(ContractError::InvalidIdentifier)
             );
         }
+    }
+
+    #[test]
+    fn builder_rejects_untrusted_negative_future_and_overflowing_receipt_time() {
+        let text = SecretBytes::from_text("synthetic reply");
+        for received_at in [-1, 1_002, i64::MAX] {
+            let mut approval = ReplyAuthorization::new_for_text_reply(
+                APP_ID,
+                CONNECTION_ID,
+                OPENID,
+                &text,
+                received_at,
+                true,
+            );
+            assert_eq!(
+                build_text_reply_plan(
+                    APP_ID,
+                    CONNECTION_ID,
+                    OPENID,
+                    &text,
+                    &mut approval,
+                    clock(1_001),
+                )
+                .err(),
+                Some(ContractError::OutsideReplyWindow)
+            );
+        }
+        assert_eq!(
+            build_text_reply_plan(
+                APP_ID,
+                CONNECTION_ID,
+                OPENID,
+                &text,
+                &mut authorization(&text),
+                clock(-1),
+            )
+            .err(),
+            Some(ContractError::OutsideReplyWindow)
+        );
+    }
+
+    #[test]
+    fn plan_consumption_is_single_use_and_invokes_sender_once() {
+        let text = SecretBytes::from_text("synthetic reply");
+        let base = Instant::now();
+        let mut plan = build_plan(&text, 1_000, clock_at(base, 1_001, 1));
+        let calls = Cell::new(0);
+
+        let result = plan.consume_at(
+            valid_context(),
+            &text,
+            clock_at(base, 1_002, 2),
+            |request| {
+                calls.set(calls.get() + 1);
+                assert_eq!(request.endpoint(), SEND_ENDPOINT);
+                let serialized: serde_json::Value =
+                    serde_json::from_slice(request.body().as_bytes()).unwrap();
+                assert_eq!(serialized["content"], "synthetic reply");
+            },
+        );
+        assert_eq!(result, Ok(()));
+        assert_eq!(calls.get(), 1);
+        assert!(plan.body().is_none());
+        assert!(plan.endpoint().is_none());
+
+        let result = plan.consume_at(valid_context(), &text, clock_at(base, 1_002, 2), |_| {
+            calls.set(calls.get() + 1)
+        });
+        assert_eq!(result.err(), Some(ContractError::PlanConsumed));
+        assert_eq!(calls.get(), 1);
+    }
+
+    #[test]
+    fn plan_consumption_rejects_wrong_context_without_sending() {
+        let text = SecretBytes::from_text("synthetic reply");
+        let base = Instant::now();
+        let cases = [
+            (
+                TextReplyContext::new(
+                    "different-app",
+                    CONNECTION_ID,
+                    OPENID,
+                    TEXT_REPLY_OPERATION,
+                    SEND_ENDPOINT,
+                ),
+                ContractError::NotAuthorized,
+            ),
+            (
+                TextReplyContext::new(
+                    APP_ID,
+                    "different-connection",
+                    OPENID,
+                    TEXT_REPLY_OPERATION,
+                    SEND_ENDPOINT,
+                ),
+                ContractError::NotAuthorized,
+            ),
+            (
+                TextReplyContext::new(
+                    APP_ID,
+                    CONNECTION_ID,
+                    "different-recipient",
+                    TEXT_REPLY_OPERATION,
+                    SEND_ENDPOINT,
+                ),
+                ContractError::NotAuthorized,
+            ),
+            (
+                TextReplyContext::new(
+                    APP_ID,
+                    CONNECTION_ID,
+                    OPENID,
+                    "different.operation",
+                    SEND_ENDPOINT,
+                ),
+                ContractError::NotAuthorized,
+            ),
+            (
+                TextReplyContext::new(
+                    APP_ID,
+                    CONNECTION_ID,
+                    OPENID,
+                    TEXT_REPLY_OPERATION,
+                    "https://example.invalid/send",
+                ),
+                ContractError::NotAuthorized,
+            ),
+            (
+                TextReplyContext::new(
+                    "",
+                    CONNECTION_ID,
+                    OPENID,
+                    TEXT_REPLY_OPERATION,
+                    SEND_ENDPOINT,
+                ),
+                ContractError::InvalidIdentifier,
+            ),
+        ];
+
+        for (context, expected) in cases {
+            let mut plan = build_plan(&text, 1_000, clock_at(base, 1_001, 1));
+            let calls = Cell::new(0);
+            let result = plan.consume_at(context, &text, clock_at(base, 1_002, 2), |_| {
+                calls.set(calls.get() + 1)
+            });
+            assert_eq!(result.err(), Some(expected));
+            assert_eq!(calls.get(), 0);
+        }
+    }
+
+    #[test]
+    fn plan_consumption_rejects_changed_content_without_sending() {
+        let text = SecretBytes::from_text("synthetic reply");
+        let changed = SecretBytes::from_text("synthetic changed reply");
+        let base = Instant::now();
+        let mut plan = build_plan(&text, 1_000, clock_at(base, 1_001, 1));
+        let calls = Cell::new(0);
+        let result = plan.consume_at(valid_context(), &changed, clock_at(base, 1_002, 2), |_| {
+            calls.set(calls.get() + 1)
+        });
+        assert_eq!(result.err(), Some(ContractError::NotAuthorized));
+        assert_eq!(calls.get(), 0);
+    }
+
+    #[test]
+    fn plan_consumption_rejects_expired_or_rolled_back_clock_without_sending() {
+        let text = SecretBytes::from_text("synthetic reply");
+        let base = Instant::now();
+        let clocks = [
+            clock_at(base, 1_000 + REPLY_WINDOW_SECS, 2),
+            clock_at(base, 1_002, REPLY_WINDOW_SECS as u64),
+            clock_at(base, 999, 0),
+            clock_at(base, 1_002, 0),
+        ];
+
+        for now in clocks {
+            let mut plan = build_plan(&text, 1_000, clock_at(base, 1_001, 1));
+            let calls = Cell::new(0);
+            let result =
+                plan.consume_at(valid_context(), &text, now, |_| calls.set(calls.get() + 1));
+            assert_eq!(result.err(), Some(ContractError::OutsideReplyWindow));
+            assert_eq!(calls.get(), 0);
+        }
+    }
+
+    #[test]
+    fn diagnostics_do_not_expose_content_identifiers_or_approval_state() {
+        let text = SecretBytes::from_text("synthetic reply");
+        let mut approval = authorization(&text);
+        let base = Instant::now();
+        let mut plan = build_text_reply_plan(
+            APP_ID,
+            CONNECTION_ID,
+            OPENID,
+            &text,
+            &mut approval,
+            clock_at(base, 1_001, 1),
+        )
+        .unwrap();
+
+        for debug in [format!("{approval:?}"), format!("{plan:?}")] {
+            for forbidden in [
+                APP_ID,
+                CONNECTION_ID,
+                OPENID,
+                "synthetic reply",
+                "consumed",
+                "explicit_send_enabled",
+                "true",
+                "false",
+            ] {
+                assert!(!debug.contains(forbidden), "diagnostic leaked {forbidden}");
+            }
+        }
+
+        plan.consume_at(
+            valid_context(),
+            &text,
+            clock_at(base, 1_002, 2),
+            |request| {
+                let debug = format!("{request:?}");
+                for forbidden in [APP_ID, CONNECTION_ID, OPENID, "synthetic reply", "consumed"] {
+                    assert!(!debug.contains(forbidden), "diagnostic leaked {forbidden}");
+                }
+            },
+        )
+        .unwrap();
     }
 }

@@ -108,6 +108,16 @@ permission or production send authorization. Sensitive values, text, and the
 serialized request body use zeroizing memory wrappers and redacted `Debug`; tests
 use synthetic values only.
 
+The resulting `TextReplyPlan` is an opaque, builder-created, non-`Clone`,
+single-use capability. Its app identity, connection identity, exact recipient,
+operation, content digest, endpoint, and wall-clock/monotonic expiry metadata are
+private and externally immutable. Before the sole sender invocation, `consume`
+samples `TrustedClock::now()` itself, takes the plan value, and revalidates every
+binding, the exact content bytes, and the trusted-clock reply window. A forged, mutated, expired, wrong-context, or
+reused plan cannot reach the sender; even a failed consumption attempt cannot be
+retried. `TrustedClock` has private fields and exposes only `now()` outside
+crate tests, preventing callers from extending a deadline with a synthetic clock.
+
 ## Fail-closed boundaries
 
 - `implemented_capabilities()` returns only `WebhookCapability::Challenge`.
@@ -138,7 +148,7 @@ Confirmed by the accessible official pages:
 | Callback fields include `MsgId`, `FromOpenId`, `ToAppId`, `MsgType`, `CreateTime`, and type-specific fields; `CreateTime` is documented only as seconds | [接收消息与发送消息](https://miniapp.xiaohongshu.com/doc/DC897608) |
 | Customer-service send endpoint is `POST https://miniapp.xiaohongshu.com/api/rmp/message/custom` | [发送客服消息](https://miniapp.xiaohongshu.com/doc/DC234367) |
 | Send common parameters are `app_id` and `access_token`; business fields are `openid`, `msg_type`, and conditional `content`/`pic_url`/`out_product_id`/`out_order_id`; response has `success`, `msg`, `code` | Same send page |
-| General application-token endpoint is `POST https://miniapp.xiaohongshu.com/api/rmp/token`; JSON has `appid`/`secret`, response has `data.access_token`/`expire_in`; token lifetime is two hours | [获取应用调用凭证](https://miniapp.xiaohongshu.com/doc/DC010382) |
+| General application-token endpoint is `POST https://miniapp.xiaohongshu.com/api/rmp/token`; JSON has `appid`/`secret`, response has `data.access_token`/`expire_in`; token lifetime is two hours; obtaining a new token starts a five-minute old-token transition, and at most two newest tokens may coexist; response `data` is optional and must fail closed when absent | [获取应用调用凭证](https://miniapp.xiaohongshu.com/doc/DC010382) |
 | Reply-window error `410401`, downstream count-limit error `410402`, send-exception `410403`, and request-frequency error `400004` | [发送客服消息](https://miniapp.xiaohongshu.com/doc/DC234367) and [错误码](https://miniapp.xiaohongshu.com/doc/DC270945) |
 
 Not specified by the accessible official pages, and therefore not implemented:
@@ -169,9 +179,15 @@ proves a valid challenge is echoed, an invalid signature receives `401`, a POST
 ciphertext receives `400` rather than `success`, requested unsupported
 capabilities do not become effective, diagnostics redact the Token, and no
 regular file is left in the isolated test home. Contract tests use synthetic
-values to cover redacted debug output, exact content/app/connection/recipient
-binding, single-use replay rejection, invalid text and identifiers, and both
-sides of the 48-hour boundary. Static guards assert that no callback parser or
-envelope construction exists, keep the registered adapter challenge-only, and
-keep the contract module free of transport, persistence, logging, and credential
-access. No test uses real credentials or network access.
+values to cover redacted debug output, exact content/app/connection/recipient/
+operation/endpoint binding, opaque-plan construction and mutation failures,
+single-use approval and plan replay rejection, wrong-context and changed-content
+rejection before sender invocation, wall-clock and monotonic expiry/rollback,
+invalid text and identifiers, and both sides of the 48-hour boundary. Static
+guards assert that the plan has private fields and no `Clone`, that consumption
+takes the plan before revalidating every binding and deadline, and that both
+documentation surfaces retain the official token-refresh caveats. They also
+assert that no callback parser or envelope construction exists, keep the
+registered adapter challenge-only, and keep the contract module free of
+transport, persistence, logging, and credential access. No test uses real
+credentials or network access.

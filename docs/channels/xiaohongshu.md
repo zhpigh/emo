@@ -28,10 +28,11 @@ nonce 的唯一性/重放规则。emo 不猜测“五分钟过期”等未文档
 
 - **不实现回调 parser**。回调签名验证、解密、解析与事件标准化继续保持关闭，直到官方规格齐全且主人另行授权。
 - 文本发送 builder 仅生成官方 endpoint 与业务 JSON，不发 HTTP；调用方须从可信本地状态提供显式审批决定。审批绑定精确内容字节的 SHA-256、app、connection、单一 `openid`、文本回复操作和用户发起消息时间，并在构建计划前一次性消费；内容、收件人、app、connection 变化或重放都会拒绝。入站正文不得产生审批。
-- builder 检查官方 48 小时窗口；未确认公共参数位置，因此不生成可直接执行的请求。标识符与正文大小上限只是本地防御限制。
+- 生成的 `TextReplyPlan` 是不透明、仅 builder 可创建、不可克隆或外部修改的单次能力。计划私密保留 app、connection、收件人、操作、内容摘要、endpoint，以及墙钟/单调时钟的 48 小时到期元数据；`consume` 自行采样可信时钟，在调用 sender 前一次性取出计划并重新校验全部绑定、精确内容和到期时间。伪造、篡改、错误上下文、过期或重复消费均不能到达 sender。
+- builder 与 `consume` 检查官方 48 小时窗口，并同时防止墙钟回退/前跳与单调时钟绕过；未确认公共参数位置，因此不生成可直接执行的请求。标识符与正文大小上限只是本地防御限制。
 - `CustomerServiceCapabilities` 报告仅表示本地发送合同代码存在；回调契约、回调传输和生产 ingress 为 `BlockedUnverified`，附件为 `Disabled`。真实收发能力不变，仍未接通。
 
-合成测试覆盖 Debug 脱敏、内容/app/connection/收件人精确绑定、一次性审批重放拒绝、无效文本与标识符，以及时间窗边界。没有真实账号、凭证、网络请求或生产回调参与；发送计划契约不证明平台授权或生产发送闭环。
+合成测试覆盖 Debug 脱敏、内容/app/connection/收件人/操作/endpoint 精确绑定、不透明计划的外部构造/修改禁止、一次性审批与计划重放拒绝、错误上下文、墙钟与单调时钟到期/回退、无效文本与标识符，以及时间窗边界。没有真实账号、凭证、网络请求或生产回调参与；发送计划契约不证明平台授权或生产发送闭环。
 
 ### 1.3 目标：小程序客服消息闭环（优先）
 
@@ -41,7 +42,7 @@ nonce 的唯一性/重放规则。emo 不猜测“五分钟过期”等未文档
 | [消息推送配置](https://miniapp.xiaohongshu.com/doc/DC577113) / [消息推送](https://miniapp.xiaohongshu.com/doc/DC469488) | URL/Token/EncodingAESKey；GET 握手参数与 SHA-1 规则；POST 密文；推荐回 `success`；5s 超时、重试 3 次 | **官方文档已确认** |
 | [发送客服消息](https://miniapp.xiaohongshu.com/doc/DC234367) | `POST https://miniapp.xiaohongshu.com/api/rmp/message/custom`；公共参数 `app_id`/`access_token`；业务字段 `openid`/`msg_type` 及条件字段 `content`/`pic_url`/`out_product_id`/`out_order_id`；响应 `success`/`msg`/`code`，`code=0` 成功 | **官方文档已确认**；参数放置与请求头仍缺失 |
 | [客服消息概述](https://miniapp.xiaohongshu.com/doc/DC186586) | 小程序 `open-type="contact"` 入口；开发者自行调用接口收发；基础库 3.18.3+ | **官方文档已确认** |
-| [获取应用调用凭证](https://miniapp.xiaohongshu.com/doc/DC010382) | `POST https://miniapp.xiaohongshu.com/api/rmp/token`；JSON 字段 `appid`/`secret`；响应 `data.access_token`/`expire_in`；有效期 2 小时 | **官方文档已确认**；本切片不申请 token、不使用凭证 |
+| [获取应用调用凭证](https://miniapp.xiaohongshu.com/doc/DC010382) | `POST https://miniapp.xiaohongshu.com/api/rmp/token`；JSON 字段 `appid`/`secret`；响应 `data.access_token`/`expire_in`；有效期 2 小时；获取新 token 后旧 token 有 5 分钟过渡期，且最多两个最新 token 并存；响应 `data` 为可选字段，缺失时必须失败关闭 | **官方文档已确认**；本切片不申请 token、不使用凭证 |
 | [发送客服消息](https://miniapp.xiaohongshu.com/doc/DC234367) / [错误码](https://miniapp.xiaohongshu.com/doc/DC270945) | `410401` 超出回复窗口；`410402` 客服下游消息数量超限；`410403` 发送异常；`400004` 请求过于频繁 | **官方文档已确认**；数值配额与退避细节未记录，不猜测 |
 
 这条目标路径同时有官方入站与官方出站，是“最彻底”的最小基础；不走“只收线索、不能回消息”的降级方案。当前已落地 GET 握手和仅内存的客服发送计划契约；回调 parser、POST 解密与真实发送保持关闭。
@@ -97,7 +98,7 @@ nonce 的唯一性/重放规则。emo 不猜测“五分钟过期”等未文档
 
 1. 用同机合成 fixture 验证 GET `echostr` 握手在 SHA-1 校验通过后原样回显；错误 `signature`、缺失/重复/未知/格式错误参数被拒绝。官方未给出 timestamp 过期规则，因此不把猜测的过期窗口写成验收条件。
 2. 合成加密 POST 当前返回 `400`，不得解析未验证密文、产生事件或回 `success`。只有在官方回调签名与加密规格齐全且主人另行授权后才实现内存解密、回调 parser 与事件标准化。
-3. 无本次主人确认且无有效窄范围策略时发送被拒；确认或策略有效后才在官方 48h 窗口内调用发送接口。发送审批必须绑定精确内容、app、connection、收件人与操作，且只能消费一次。重复 `MsgId` 不重复处理。当前发送能力关闭。
+3. 无本次主人确认且无有效窄范围策略时发送被拒；确认或策略有效后才在官方 48h 窗口内调用发送接口。发送审批必须绑定精确内容、app、connection、收件人与操作，且只能消费一次；不透明发送计划在 sender 前再次校验相同绑定、endpoint 与墙钟/单调时钟到期时间，失败或成功后均不可重放。重复 `MsgId` 不重复处理。当前发送能力关闭。
 4. 自动回复策略默认关闭；未配置、过期、撤销、越界、权限变化或关闭开关后立即停止，入站正文不能扩大策略范围。
 5. `attachment_receive` 与 `attachment_send` 默认均为 `false`；`image`/`video` 等事件只识别为内存元数据并忽略，不下载、不解码、不落盘、不发送；缺少单独能力/权限/确认时仍拒绝。
 6. 小程序客服密钥/Token 只从环境变量读；磁盘、日志、trace、store 中搜不到合成正文、附件或密文明文对照；批次、收件人集合、确认令牌和发送记录不落盘，持久化仅限现有任务事实。

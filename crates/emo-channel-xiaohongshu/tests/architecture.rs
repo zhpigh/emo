@@ -90,6 +90,16 @@ fn credentials_stay_environment_only_and_never_reach_diagnostics() {
     assert!(subsystem.contains("not documented platform limits"));
     assert!(normalized.contains("does not invent a five-minute expiry check"));
     assert!(channels.contains("不猜测“五分钟过期”等未文档化条件"));
+
+    // Official token-refresh caveats must remain visible in both documentation
+    // surfaces. The five-minute old-token transition is distinct from the
+    // undocumented webhook timestamp expiry rule asserted above.
+    assert!(normalized.contains("five-minute old-token transition"));
+    assert!(normalized.contains("at most two newest tokens"));
+    assert!(normalized.contains("`data` is optional"));
+    assert!(channels.contains("旧 token 有 5 分钟过渡期"));
+    assert!(channels.contains("最多两个最新 token"));
+    assert!(channels.contains("`data` 为可选字段"));
 }
 
 #[test]
@@ -165,4 +175,89 @@ fn customer_service_contracts_are_memory_only_and_not_platform_transport() {
     assert!(!contract.contains("pub text: String"));
     assert!(!contract.contains("pub content: String"));
     assert!(!contract.contains("access_token:"));
+}
+
+#[test]
+fn customer_service_plan_is_opaque_single_use_and_revalidates_every_binding() {
+    let contract = include_str!("../src/customer_service.rs");
+
+    assert!(
+        contract.contains("pub struct TextReplyPlan {\n    inner: Option<TextReplyPlanInner>,\n}")
+    );
+    assert!(contract.contains("struct TextReplyPlanInner {"));
+    assert!(!contract.contains("impl Clone for TextReplyPlan"));
+    for forbidden in [
+        "pub endpoint:",
+        "pub body:",
+        "pub app_id:",
+        "pub connection_id:",
+        "pub recipient_openid:",
+        "pub operation:",
+        "pub content_sha256:",
+        "pub reply_window_started_at_unix_secs:",
+        "pub expires_at_unix_secs:",
+        "pub created_at_monotonic:",
+        "pub expires_at_monotonic:",
+    ] {
+        assert!(
+            !contract.contains(forbidden),
+            "plan capability must not expose {forbidden}"
+        );
+    }
+
+    assert!(
+        contract
+            .contains("pub struct TrustedClock {\n    unix_secs: i64,\n    monotonic: Instant,\n}")
+    );
+    assert!(contract.contains("#[cfg(test)]\n    fn synthetic("));
+    assert!(contract.contains("```compile_fail"));
+
+    let consume = contract
+        .split("pub fn consume<T>(")
+        .nth(1)
+        .expect("single-use consumption API");
+    assert!(consume.contains("self.consume_at(context, content, TrustedClock::now(), send)"));
+    let validation = consume
+        .split("Ok(send(")
+        .next()
+        .expect("validation before sender invocation");
+    let take = validation
+        .find(".take()")
+        .expect("consume plan before validation");
+    let validate_context = validation
+        .find("valid_identifier")
+        .expect("validate context");
+    assert!(take < validate_context);
+    assert!(validation.contains("ok_or(ContractError::PlanConsumed)"));
+    for binding in [
+        "context.app_id != inner.app_id.as_str()",
+        "context.connection_id != inner.connection_id.as_str()",
+        "context.recipient_openid != inner.recipient_openid.as_str()",
+        "context.operation != inner.operation",
+        "context.endpoint != inner.endpoint",
+        "Sha256::digest(content.as_bytes())",
+        ".ct_eq(",
+        "now.unix_secs < inner.reply_window_started_at_unix_secs",
+        "now.unix_secs >= inner.expires_at_unix_secs",
+        "now.monotonic < inner.created_at_monotonic",
+        "now.monotonic >= inner.expires_at_monotonic",
+    ] {
+        assert!(
+            validation.contains(binding),
+            "consumption must revalidate {binding}"
+        );
+    }
+
+    for regression in [
+        "fn plan_consumption_is_single_use_and_invokes_sender_once()",
+        "fn plan_consumption_rejects_wrong_context_without_sending()",
+        "fn plan_consumption_rejects_changed_content_without_sending()",
+        "fn plan_consumption_rejects_expired_or_rolled_back_clock_without_sending()",
+        "fn diagnostics_do_not_expose_content_identifiers_or_approval_state()",
+    ] {
+        assert!(
+            contract.contains(regression),
+            "missing regression: {regression}"
+        );
+    }
 }
