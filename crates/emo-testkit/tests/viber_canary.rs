@@ -92,6 +92,7 @@ async fn viber_outbound_canary_does_not_reach_disk_after_send_and_restart() {
                 allow_send: true,
                 allowed_channels: vec!["viber".into()],
                 allowed_conversations: vec!["user:viber-user-123=".into()],
+                ..Policy::default()
             },
             ..ServerConfig::default()
         },
