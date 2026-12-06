@@ -18,8 +18,11 @@ README and the matrix rather than unknown manifest fields.
 
 The descriptors do not grant filesystem or network authority. A future host must
 still validate authorized paths, modes and symlinks, then perform transactional
-writes. Current adapters never run a discovered client, bypass approval settings,
-intercept prompts, execute hooks, or persist credentials or message content.
+writes. Current project-config inspection rejects workspace file/parent
+symlinks before reading, and apply revalidates exact planned project bytes before
+any write. Current adapters never run a discovered client, bypass approval
+settings, intercept prompts, execute hooks, or persist credentials or message
+content.
 
 ## Descriptors
 
@@ -38,6 +41,10 @@ intercept prompts, execute hooks, or persist credentials or message content.
 | `qoder` | `~/.qoder/settings.json` | user scope only; strict JSON; `EMO_QODER_SETTINGS_PATH` is an exact file override; no live session |
 | `warp-cli` | `~/.warp_cli/.mcp.json` (macOS) | existing global config required; strict JSON; `EMO_WARP_CLI_MCP_PATH` is an exact file override; no live session |
 | `open-interpreter` | `~/.openinterpreter/config.toml` | user scope only; TOML comments preserved and conflicts rejected; `EMO_OPEN_INTERPRETER_CONFIG_PATH` is an exact file override; no live session |
+| `pi` | `~/.pi/agent/mcp.json` | exact `EMO_PI_MCP_PATH` override wins; absolute `PI_CODING_AGENT_DIR` selects `<dir>/mcp.json`; checks only workspace-root `.pi/mcp.json`; any same-name project entry, including `enabled: false`, requires acknowledgment because it may override or disable the user-scope server; project config is never written; workspace symlinks and changed project bytes fail closed; strict JSON and no live session |
+| `t3-code` | `~/.t3/userdata/settings.json` | exact `EMO_T3_CODE_SETTINGS_PATH` override wins; absolute `T3CODE_HOME` selects `<home>/userdata/settings.json`; flattened stdio schema; any opaque `projectSettingsOverrides[*].mcpServers.emo` entry requires acknowledgment; changed effective-settings bytes and a final-file symlink fail closed before writes; strict JSON and no live session |
+| `gptme` | `$XDG_CONFIG_HOME/gptme/config.toml` or `~/.config/gptme/config.toml` | exact `EMO_GPTME_CONFIG_PATH` override; XDG redirect requires installation evidence; comment-preserving TOML; explicit `enabled = false` or `auto_start = false` and sibling runtime/local overlays abort; workspace `gptme.toml`/`gptme.local.toml` and `.github/gptme.toml`/`.github/gptme.local.toml` are checked read-only for project override/disablement; absent optional `auto_start` is not classified as an explicit project override; workspace symlinks and changed project bytes fail closed; no live session |
+| `goose` | `$XDG_CONFIG_HOME/goose/config.yaml`, `~/.config/goose/config.yaml`, or `$GOOSE_PATH_ROOT/config/config.yaml` | etcetera 0.11 XDG default on macOS and Linux; exact `EMO_GOOSE_CONFIG_PATH` override; aliases, tags and merge keys rejected; provider/model/permission policy preserved; no live session |
 
 Official sources and verification labels are recorded in the Rust registry and
 [the Harness matrix](../../docs/harness-matrix.md). Descriptor values are mirrored

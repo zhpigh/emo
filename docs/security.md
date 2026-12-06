@@ -29,7 +29,9 @@ Allowed in logs: channel id, conversation id, message id, sender hash, kind,
 byte size, status, retention counts, error category.
 
 Forbidden in logs: message bodies, attachment bytes, app secrets, tenant access
-tokens, capability tokens, full platform event JSON, raw sender ids.
+tokens, capability tokens, full platform event JSON, raw sender ids. Mastodon
+envelope references contain account ids, so the daemon redacts Mastodon message
+and conversation ids; Messenger conversation ids are also redacted.
 
 `SECRET` environment values are read only by the daemon process. Setup writes
 only environment-variable names/`EMO_HOME` into Harness configs, never secret
@@ -72,7 +74,7 @@ be steered by a malicious message body. The owner can narrow sending without
 recompiling:
 
 - `EMO_ALLOW_SEND=0` is the global kill switch (`1`, `true`, `false`, and `0` are accepted).
-- `EMO_ALLOWED_CHANNELS=feishu,dingtalk,qq,discord,wecom,slack,telegram,googlechat` is a comma-separated channel
+- `EMO_ALLOWED_CHANNELS=feishu,dingtalk,qq,discord,wecom,slack,telegram,googlechat,matrix,mastodon,messenger,viber` is a comma-separated channel
   allowlist.
 - `EMO_ALLOWED_CONVERSATIONS` is a comma-separated destination allowlist. Feishu
   examples are `oc_one,oc_two`; DingTalk destinations use
@@ -83,11 +85,27 @@ recompiling:
   `channel:C012ABC,dm:D012ABC`, where `dm:` is Slack's app-DM conversation id;
   Telegram destinations use `chat:<numeric_chat_id>` or
   `chat:<numeric_chat_id>:topic:<topic_id>` for forum topics; Google Chat uses
-  `spaces/{space_id}`. Google Chat uses a local service-account key file and
-  pins requests to official Google OAuth and Chat API endpoints.
-  Telegram uses only the official Bot API; its token-bearing request URLs are
-  never logged, redirects are disabled, and no personal-account history or
-  webhook is used.
+  `spaces/{space_id}`; Matrix uses the raw room ID, for example
+  `!room:example.org`; Mastodon uses `mention:<account_id>`; Messenger uses
+  `psid:<PSID>` with a separate explicit Page-scoped PSID allowlist and
+  `EMO_MESSENGER_SEND_AUTHORIZED=true`; Viber uses `user:<viber_user_id>` and
+  also requires an exact match in `EMO_VIBER_ALLOWED_RECEIVERS`. Google Chat uses
+  a local service-account key file and pins requests to official Google OAuth and
+  Chat API endpoints. Messenger's safe slice permits only explicit text replies
+  with a reply message id and permanently disables receive; the Page token, Page
+  ID, PSIDs, URLs, bodies, and raw responses are not logged. Telegram uses only
+  the official Bot API; its token-bearing request URLs are never logged,
+  redirects are disabled, and no personal-account history or webhook is used.
+  Matrix uses only the official Client-Server API with a validated HTTPS
+  homeserver, explicit receive-room filter, and separate send opt-in and send-room
+  allowlist. Mastodon requires its own adapter send opt-in and account allowlist
+  in addition to daemon policy, accepts only a canonical HTTPS instance origin,
+  disables redirects and proxies, and sends replies only with a same-account
+  `mention:<account_id>:<status_id>` reference for a status actually observed in
+  an authenticated mention notification. Synthesized or thread-parent-only
+  references are not send authority. Viber uses only the official Bot API over
+  outbound HTTPS, with redirects disabled and no callback receiver or public
+  listener.
 
 These are read by `emo-daemon run` at startup; empty allowlists mean no
 restriction. Deny-by-default deployment should set explicit allowlists before
@@ -128,6 +146,40 @@ is explicit opt-in.
   assertions, service-account key bytes, and message bodies are never logged or
   persisted by emo; the key file must be private. There is no personal-account
   access, history import, webhook, or public listener.
+- Matrix uses only the official Client-Server API. The access token comes from
+  `EMO_MATRIX_ACCESS_TOKEN`, the homeserver must be a validated HTTPS base URL,
+  and sync requests plus returned timelines are restricted to explicitly allowed
+  receive rooms. Sending also requires `EMO_MATRIX_SEND_ENABLED=true` and a
+  send-room allowlist. Tokens, response bodies, request targets, and message text
+  are never logged or persisted by emo; sync cursors and dedupe IDs are
+  memory-only. There is no public webhook, relay, listener, telemetry, desktop
+  automation, attachment support, auto-reply, or forwarding. Restart may replay
+  recent events, so delivery is at-least-once rather than exactly-once. Limited
+  timelines stop the channel instead of silently advancing across an unfilled
+  gap.
+- Mastodon uses only the owner-selected instance's official HTTPS notification
+  and status APIs. OAuth tokens and message bodies remain in memory and are never
+  logged or persisted by emo; redirects and proxies are disabled. Mention cursors
+  and dedupe ids are memory-only, so restart and instance retention can miss
+  notifications. Observed reply targets are memory-only too and must be seen
+  again after restart or eviction. Sending is reply-only and requires explicit
+  adapter opt-in, an account allowlist, and daemon policy; there is no webhook,
+  relay, attachment, unsolicited post, auto-reply, or live-certification claim.
+- Messenger uses only the official Page Messages Send API in the safe slice.
+  Page access tokens are distinct from user tokens; destinations are Page-scoped
+  PSIDs and sends are limited to an explicit PSID allowlist, explicit local send
+  authorization, and explicit text replies. Receive is blocked because the
+  ordinary public HTTPS webhook has no approved path under the current ingress
+  pause. No public listener, tunnel, VPS proxy, or cloud relay is added. Meta's
+  app review, Page permissions, messaging window, and rate limits remain owner
+  responsibilities; successful local configuration is not evidence of access or
+  delivery.
+- Viber uses only the official Bot API for readiness and explicitly authorized
+  text sends. The token comes from `EMO_VIBER_BOT_TOKEN`, is zeroized in the
+  adapter configuration, and is redacted from diagnostics. Sends require an
+  exact allowlisted subscriber id in addition to daemon send policy. Public
+  HTTPS webhook ingress is paused; no listener, callback parser, `set_webhook`
+  call, or simulated receive exists, and full Viber receive remains blocked.
 - The WeChat desktop connector reads accessibility text from an
   unlocked isolated session. Labels, drafts, message bodies, and contact names
   are never logged or persisted. Sending requires an explicit target allowlist

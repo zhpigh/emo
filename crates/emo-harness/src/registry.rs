@@ -4,8 +4,9 @@ use crate::{Format, HarnessAdapter};
 /// and extended on 2026-12-06. No match means unsupported by setup; never
 /// guess a path from a tool id.
 ///
-/// Batch-51, batch-52 and batch-54 metadata is mirrored by independent
-/// packaging descriptors under `packaging/harness-adapters/`. Those descriptors use the item-88 plugin-v1
+/// Batch-51, batch-52 and batch-54/55/56 metadata is mirrored by independent
+/// packaging descriptors under `packaging/harness-adapters/`. Those descriptors
+/// use the item-88 plugin-v1
 /// seam (`harness.plan` only) so a future plugin host can consume them without
 /// coupling this compatibility registry to plugin process execution.
 pub const ADAPTERS: &[HarnessAdapter] = &[
@@ -328,5 +329,69 @@ pub const ADAPTERS: &[HarnessAdapter] = &[
         core_max_version: "0.1.0",
         capabilities: &["harness.plan"],
         verification: "official MCP and config docs checked 2026-12-06; user ~/.openinterpreter/config.toml mcp_servers.emo stdio schema with command/args/env; offline TOML fixtures preserve comments and reject conflicts, exact-file EMO_OPEN_INTERPRETER_CONFIG_PATH override, and no live Open Interpreter session",
+    },
+    HarnessAdapter {
+        id: "pi",
+        label: "Pi",
+        binary: "pi",
+        file: ".pi/agent/mcp.json",
+        format: Format::PiJson,
+        location_override: Some("EMO_PI_MCP_PATH"),
+        docs_url: "https://docs.pi.dev/latest/mcp",
+        adapter_version: "0.1.0",
+        api_version: 1,
+        protocol_version: 1,
+        core_min_version: "0.1.0",
+        core_max_version: "0.1.0",
+        capabilities: &["harness.plan"],
+        verification: "official user-scope MCP schema and PI_CODING_AGENT_DIR redirect checked 2026-12-06; EMO_PI_MCP_PATH wins, otherwise an absolute native directory selects mcp.json; any project mcpServers.emo entry, including enabled=false, is conservatively treated as a possible replacement or disablement; workspace symlink escapes and changed project bytes fail closed; strict-JSON fixtures only, no live Pi session; project .pi/mcp.json is not written",
+    },
+    HarnessAdapter {
+        id: "t3-code",
+        label: "T3 Code",
+        binary: "t3",
+        file: ".t3/userdata/settings.json",
+        format: Format::T3CodeJson,
+        location_override: Some("EMO_T3_CODE_SETTINGS_PATH"),
+        docs_url: "https://t3.codes/docs/tools",
+        adapter_version: "0.1.0",
+        api_version: 1,
+        protocol_version: 1,
+        core_min_version: "0.1.0",
+        core_max_version: "0.1.0",
+        capabilities: &["harness.plan"],
+        verification: "official user settings path, T3CODE_HOME redirect and flattened stdio schema checked 2026-12-06; EMO_T3_CODE_SETTINGS_PATH wins, otherwise an absolute native home selects userdata/settings.json; every projectSettingsOverrides emo entry is conservative, and any settings-byte change after planning aborts apply; strict-JSON fixtures only, no live T3 Code session",
+    },
+    HarnessAdapter {
+        id: "gptme",
+        label: "gptme",
+        binary: "gptme",
+        file: ".config/gptme/config.toml",
+        format: Format::GptmeToml,
+        location_override: Some("EMO_GPTME_CONFIG_PATH"),
+        docs_url: "https://gptme.org/docs/mcp.html",
+        adapter_version: "0.1.0",
+        api_version: 1,
+        protocol_version: 1,
+        core_min_version: "0.1.0",
+        core_max_version: "0.1.0",
+        capabilities: &["harness.plan"],
+        verification: "official user TOML schema, XDG default and project loader checked 2026-12-06; workspace/.github gptme.toml and sibling gptme.local.toml layers are inspected read-only for emo entries, enabled=false and explicit auto_start=false; absent auto_start is not treated as an explicit project override; workspace symlink escapes, sibling runtime/local user overlays and changed project bytes abort apply; offline fixtures only, no live gptme session",
+    },
+    HarnessAdapter {
+        id: "goose",
+        label: "Goose",
+        binary: "goose",
+        file: ".config/goose/config.yaml",
+        format: Format::GooseYaml,
+        location_override: Some("EMO_GOOSE_CONFIG_PATH"),
+        docs_url: "https://goose-docs.ai/docs/getting-started/using-extensions/",
+        adapter_version: "0.1.0",
+        api_version: 1,
+        protocol_version: 1,
+        core_min_version: "0.1.0",
+        core_max_version: "0.1.0",
+        capabilities: &["harness.plan"],
+        verification: "official stdio extension schema and etcetera 0.11 choose_app_strategy checked 2026-12-06; XDG_CONFIG_HOME is honored on macOS and Linux, GOOSE_PATH_ROOT is honored when absolute, and an existing config file is required; no live Goose session",
     },
 ];

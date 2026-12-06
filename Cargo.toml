@@ -16,8 +16,14 @@ members = [
     "crates/emo-channel-wecom",
     "crates/emo-channel-slack",
     "crates/emo-channel-telegram",
+    "crates/emo-channel-viber",
     "crates/emo-channel-xiaohongshu",
     "crates/emo-channel-googlechat",
+    "crates/emo-channel-matrix",
+    "crates/emo-channel-mastodon",
+    "crates/emo-channel-messenger",
+    "crates/emo-channel-weibo",
+    "crates/emo-channel-bilibili",
     "crates/emo-email-onboarding",
     "crates/emo-mcp",
     "crates/emo-harness",
@@ -46,8 +52,13 @@ emo-channel-wechat-desktop = { path = "crates/emo-channel-wechat-desktop" }
 emo-channel-wecom = { path = "crates/emo-channel-wecom" }
 emo-channel-slack = { path = "crates/emo-channel-slack" }
 emo-channel-telegram = { path = "crates/emo-channel-telegram" }
+emo-channel-viber = { path = "crates/emo-channel-viber" }
 emo-channel-xiaohongshu = { path = "crates/emo-channel-xiaohongshu" }
 emo-channel-googlechat = { path = "crates/emo-channel-googlechat" }
+emo-channel-matrix = { path = "crates/emo-channel-matrix" }
+emo-channel-mastodon = { path = "crates/emo-channel-mastodon" }
+emo-channel-messenger = { path = "crates/emo-channel-messenger" }
+emo-channel-weibo = { path = "crates/emo-channel-weibo" }
 emo-email-onboarding = { path = "crates/emo-email-onboarding" }
 emo-testkit = { path = "crates/emo-testkit" }
 emo-mcp = { path = "crates/emo-mcp" }
@@ -79,5 +90,6 @@ tracing-subscriber = { version = "0.3", features = ["fmt"] }
 walkdir = "2"
 yaml-edit = "0.3.6"
 zeroize = { version = "1", features = ["derive"] }
+url = "2"
 feishu-ws = "0.1"
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["rustls-tls-webpki-roots", "connect"] }

@@ -39,9 +39,10 @@ the recipe.
 
 `emo setup` is non-interactive and idempotent: rerunning it rewrites only files
 whose content changed, preserves unrelated JSON/TOML settings, and keeps
-comments in the Codex and Open Interpreter TOML configs and Continue YAML config. It exits nonzero with a
-diagnostic when a prerequisite, daemon start, or MCP handshake fails; in that
-case it does not report the Harnesses as configured and writes no Harness config.
+comments in the Codex, Open Interpreter and gptme TOML configs and the Continue
+and Goose YAML configs. It exits nonzero with a diagnostic when a prerequisite,
+daemon start, or MCP handshake fails; in that case it does not report the
+Harnesses as configured and writes no Harness config.
 
 ## What `emo setup` does
 
@@ -60,12 +61,56 @@ case it does not report the Harnesses as configured and writes no Harness config
    home lock.
 5. **Applies transactionally** — takes a cross-process lock, re-checks that the
    store schema exists, then writes the MCP server entry and skill/guide files
-   with mode `0600`/`0644` via temporary files and rename. Symlinked config
-   files are resolved and updated in place, never replaced. If any write fails,
-   earlier writes are rolled back. Configs contain the `emo-mcp` command and
-   `EMO_HOME`, never credentials.
+   with mode `0600`/`0644` via temporary files and rename. Symlinked user-scope
+   write targets are resolved and updated in place, never replaced, except that
+   T3 Code's effective settings file is also project-override evidence and a
+   symlink there fails closed. If any write fails, earlier writes are rolled
+   back. Configs contain the `emo-mcp` command and `EMO_HOME`, never credentials.
 6. **Prints exact manual steps** — for an unknown Harness, missing binaries,
-   missing channel credentials, and the restart each Harness needs.
+   missing channel credentials, acknowledged project-layer overrides, and the
+   restart each Harness needs.
+
+For detected Pi, T3 Code and gptme installations, setup also performs a
+read-only, content-redacted check of supported project-layer overrides before
+any Harness write. If a project entry can override or disable the user-scope
+`emo` server, setup fails closed with a remedy to review that file and rerun
+with `--acknowledge-project-overrides`. Acknowledgment never edits or deletes
+the project configuration; setup prints a warning that the user-scope install
+does not guarantee effective runtime behavior in that project. Planning records
+the exact bytes of every inspected project layer. Under the setup lock,
+immediately before writes, setup recaptures those layers and aborts if any byte
+changed, even when acknowledgment was supplied; the user must rerun setup to
+review and acknowledge the current state. This prevents a newly appeared T3
+Code `projectSettingsOverrides.emo` entry from being deleted by stale pre-rendered
+settings bytes.
+
+The supported detection scope is deliberately bounded:
+
+- Pi: `<current-working-directory>/.pi/mcp.json` only. Setup does not search
+  ancestor directories.
+- T3 Code: `projectSettingsOverrides` in the effective T3 settings file. T3's
+  project IDs are opaque, so any `projectSettingsOverrides[*].mcpServers.emo`
+  entry is conservatively treated as potentially applicable.
+- gptme: `<current-working-directory>/gptme.toml`,
+  `<current-working-directory>/gptme.local.toml`,
+  `<current-working-directory>/.github/gptme.toml` and
+  `<current-working-directory>/.github/gptme.local.toml`, including an `emo`
+  server override, `[mcp] enabled = false`, or an explicit
+  `[mcp] auto_start = false` (equivalent inline TOML is also recognized). An
+  absent optional `auto_start` key is not classified as an explicit project
+  override; gptme documents its constructor default as false, while the generated
+  user config explicitly sets it to true. Setup does not search ancestor
+  directories.
+
+Workspace project-config reads reject a symlink at the file or at any parent
+component below the canonical workspace root. The check happens before reading
+file contents, uses content-free diagnostics, and prevents both file-symlink and
+parent-directory-symlink escapes. T3 Code's effective settings file is user-scope,
+not workspace-scope; a symlink at that final file still fails closed because the
+same file supplies project-override evidence and the planned write.
+
+Other project scopes, inherited configuration and client policy remain outside
+the guarantee. Setup never claims that a user-scope entry overrides them.
 
 The installer never starts a second daemon and never writes a message body.
 It also writes `$EMO_HOME/GUIDE.md`, the Harness-independent fallback guide.
@@ -93,27 +138,60 @@ It also writes `$EMO_HOME/GUIDE.md`, the Harness-independent fallback guide.
 | Qoder | `~/.qoder/settings.json`, `~/.qoder/`, `qoder` on `PATH`, or exact `EMO_QODER_SETTINGS_PATH` | User `mcpServers.emo` with `command`/`args`/`env`; project and local scopes are not written | Official CLI/connector docs + offline strict-JSON fixture; no live session |
 | Warp Agent CLI | Existing macOS `~/.warp_cli/.mcp.json`, or exact `EMO_WARP_CLI_MCP_PATH` | Global `mcpServers.emo` with `command`/`args`/`env`; project-scoped MCP files are not written | Official CLI/MCP docs + offline strict-JSON fixture; no live session |
 | Open Interpreter | `~/.openinterpreter/`, `interpreter` on `PATH`, or exact `EMO_OPEN_INTERPRETER_CONFIG_PATH` | User `[mcp_servers.emo]` with `command`/`args`/`env`; TOML comments preserved; project config and approval policy are not changed | Official MCP/config docs + offline TOML fixture; no live session |
+| Pi | `~/.pi/agent/mcp.json`, `~/.pi/agent/`, `pi` on `PATH`, absolute `PI_CODING_AGENT_DIR` (selects `<dir>/mcp.json`), or exact `EMO_PI_MCP_PATH` | `mcpServers.emo` with `type: stdio` and `command`/`args`/`env`; workspace-root `.pi/mcp.json` is checked read-only and never written; any same-name project entry, including `enabled: false`, may override or disable the user-scope server and requires explicit acknowledgment | Official docs + offline strict-JSON fixture; no live session |
+| T3 Code | `~/.t3/userdata/settings.json`, `~/.t3/userdata/`, `t3` on `PATH`, absolute `T3CODE_HOME` (selects `<home>/userdata/settings.json`), or exact `EMO_T3_CODE_SETTINGS_PATH` | `mcpServers.emo` with flattened `command`/`args`/`env`; any `projectSettingsOverrides` `emo` entry in the effective settings file requires explicit acknowledgment, project bytes must remain unchanged through apply, and project entries are never modified | Official docs/source + offline strict-JSON fixture; no live session |
+| gptme | `~/.config/gptme/config.toml`, `~/.config/gptme/`, `gptme` on `PATH`, installation evidence under absolute `XDG_CONFIG_HOME`, or exact `EMO_GPTME_CONFIG_PATH` | Comment-preserving `[[mcp.servers]]` entry named `emo`; missing MCP enablement is added, while explicit disablement and sibling runtime/local overlays abort; workspace `gptme.toml`/`gptme.local.toml` and `.github/gptme.toml`/`.github/gptme.local.toml` overrides, `enabled = false`, or explicit `auto_start = false` require acknowledgment and are never modified | Official docs/source + offline TOML fixture; no live session |
+| Goose | Existing shared YAML at `$XDG_CONFIG_HOME/goose/config.yaml`, `~/.config/goose/config.yaml`, absolute `$GOOSE_PATH_ROOT/config/config.yaml`, or exact `EMO_GOOSE_CONFIG_PATH`; binary presence alone is insufficient | Comment-preserving `extensions.emo` stdio entry; aliases, tags and merge keys are rejected; provider/model/permission policy is unchanged | Official docs/source + offline YAML fixture; no live session |
 
-`emo harness list` and `emo harness show <id>` work offline. `show` also prints the adapter version, API/protocol version, inclusive core compatibility, declared capabilities and verification label. See the [support matrix](harness-matrix.md) for official sources and deferred tools, including Goose. Other clients are **unsupported by setup**; consult their official configuration docs before using the generic recipe. New adapters do not overwrite conflicting `emo` entries, bypass approvals, or add skills. Use a trusted local path and confirm the target and content before sending. Reported paths are placeholders; the private MCP configuration uses real absolute paths so clients can launch the binary. No channel credential is passed in the generated server entry.
+`emo harness list` and `emo harness show <id>` work offline. `show` also prints the adapter version, API/protocol version, inclusive core compatibility, declared capabilities and verification label. See the [support matrix](harness-matrix.md) for official sources and deferred tools. Other clients are **unsupported by setup**; consult their official configuration docs before using the generic recipe. New adapters do not overwrite conflicting `emo` entries, bypass approvals, or add skills. Use a trusted local path and confirm the target and content before sending. Reported paths are placeholders; the private MCP configuration uses real absolute paths so clients can launch the binary. No channel credential is passed in the generated server entry.
 
 Amp, OpenCode, CodeBuddy and Zed can use JSONC, but emo's renderer is intentionally
 strict JSON. For those clients, create or retain a strict-JSON config at the
 documented path; if an Amp, OpenCode or CodeBuddy sibling `.jsonc` file is present,
 setup fails closed rather than stripping comments or editing an ambiguous file.
-Zed JSONC is unsupported and fails closed. Setting `EMO_OPENCODE_CONFIG_DIR`
-explicitly is sufficient detection evidence and may create `opencode.json` in an
-empty override directory. `EMO_CURSOR_MCP_PATH`, `EMO_CONTINUE_CONFIG_PATH`,
-`EMO_ZED_SETTINGS_PATH`, `EMO_DEVIN_MCP_PATH`, `EMO_ROO_MCP_SETTINGS_PATH`,
-`EMO_CODEBUDDY_MCP_PATH`, `EMO_QODER_SETTINGS_PATH`,
-`EMO_WARP_CLI_MCP_PATH` and `EMO_OPEN_INTERPRETER_CONFIG_PATH` are exact
-config-file overrides, while `EMO_OPENCODE_CONFIG_DIR` is a directory containing
-`opencode.json`. Continue, Roo Code and CodeBuddy still require the override file
-to exist. On Linux, emo does not infer a nonstandard `XDG_CONFIG_HOME` for Zed;
-set `EMO_ZED_SETTINGS_PATH` to `$XDG_CONFIG_HOME/zed/settings.json` when it differs
-from the normal `$HOME/.config/zed/settings.json` default. Warp Agent CLI's
-documented default is macOS-only and requires an existing global config; use the
-exact override for an explicitly verified file elsewhere. These names are
-emo-specific overrides, not client environment variables.
+Zed JSONC is unsupported and fails closed. CodeBuddy's deprecated fallback files
+are not detection evidence. Setting `EMO_OPENCODE_CONFIG_DIR` explicitly is
+sufficient detection evidence and may create `opencode.json` in an empty override
+directory.
+
+gptme uses strict TOML and preserves comments; it adds missing MCP enablement but
+never reverses an explicit disablement, and it aborts when sibling
+`config.runtime.toml` or `config.local.toml` could shadow the planned server;
+those sibling layers are rechecked under the setup lock before writes. Goose edits
+only an existing shared YAML file, preserves unrelated policy, and rejects
+aliases, tags or merge keys that could change the effective `extensions` mapping.
+Open Interpreter writes only the user-scope TOML config, preserves comments and
+never changes project-scoped TOML or approval policy.
+
+`EMO_CURSOR_MCP_PATH`, `EMO_CONTINUE_CONFIG_PATH`, `EMO_ZED_SETTINGS_PATH`,
+`EMO_DEVIN_MCP_PATH`, `EMO_ROO_MCP_SETTINGS_PATH`, `EMO_CODEBUDDY_MCP_PATH`,
+`EMO_QODER_SETTINGS_PATH`, `EMO_WARP_CLI_MCP_PATH`,
+`EMO_OPEN_INTERPRETER_CONFIG_PATH`, `EMO_PI_MCP_PATH`,
+`EMO_T3_CODE_SETTINGS_PATH`, `EMO_GPTME_CONFIG_PATH` and `EMO_GOOSE_CONFIG_PATH`
+are exact config-file overrides, while `EMO_OPENCODE_CONFIG_DIR` is a directory
+containing `opencode.json`. Continue, Roo Code, CodeBuddy and Goose still require
+the override file to exist. Warp Agent CLI's documented default is macOS-only and
+requires an existing global config; use the exact override for an explicitly
+verified file elsewhere. On Linux, emo does not infer a nonstandard
+`XDG_CONFIG_HOME` for Zed; set `EMO_ZED_SETTINGS_PATH` to
+`$XDG_CONFIG_HOME/zed/settings.json` when it differs from the normal
+`$HOME/.config/zed/settings.json` default.
+
+Pi's native `PI_CODING_AGENT_DIR` selects `<dir>/mcp.json`, and T3 Code's native
+`T3CODE_HOME` selects `<home>/userdata/settings.json`; both must be non-empty
+absolute paths, and invalid values fail with content-free diagnostics. The
+corresponding exact `EMO_*` file override wins over either native variable. Pi's
+own `--agent-dir` flag has higher runtime precedence than `PI_CODING_AGENT_DIR`,
+but setup cannot observe a future command-line flag; use `EMO_PI_MCP_PATH` when
+the runtime flag selects a different directory. For gptme, an absolute
+`XDG_CONFIG_HOME` selects `$XDG_CONFIG_HOME/gptme/config.toml` when that config,
+its parent directory or a `gptme` executable on `PATH` provides installation
+evidence; an explicit `EMO_GPTME_CONFIG_PATH` wins. Goose's current etcetera 0.11
+`choose_app_strategy` uses XDG on macOS and Linux: an absolute `XDG_CONFIG_HOME`
+selects `$XDG_CONFIG_HOME/goose/config.yaml`, otherwise the default is
+`~/.config/goose/config.yaml`. An absolute `GOOSE_PATH_ROOT` instead selects
+`$GOOSE_PATH_ROOT/config/config.yaml`; an explicit `EMO_GOOSE_CONFIG_PATH` wins.
+The `EMO_*` names are emo-specific overrides, not client environment variables.
 
 Do not configure a Harness to run `emo-daemon` or to open a channel connection.
 Every Harness connects to the same resident daemon over the local Unix socket.
@@ -189,7 +267,7 @@ Enterprise WeChat channel. It owns no channel connection; see
 emo doctor --offline --json
 emo doctor
 emo recv --conversation <conversation-id>
-emo send --channel <feishu|dingtalk|qq|discord|wechat|wecom|slack|telegram|googlechat> --to <conversation-id> --text <text>
+emo send --channel <feishu|dingtalk|qq|discord|wechat|wecom|slack|telegram|googlechat|matrix|mastodon|messenger|viber> --to <conversation-id> [--reply-to <reference>] --text <text>
 emo desktop-status
 emo desktop-conversations
 emo desktop-conversation --target <desktop-target-id>
@@ -236,6 +314,38 @@ Set these in the environment that starts `emo-daemon`, never in the repository:
   `EMO_GOOGLE_CHAT_SPACES` to a comma-separated list of `spaces/{space_id}`
   resources and `EMO_GOOGLE_CHAT_POLL_INTERVAL_MS` (1000–60000, default 5000).
   Text targets use `spaces/{space_id}`; file send/download are unsupported.
+- Matrix (`matrix`): `EMO_MATRIX_ACCESS_TOKEN`, `EMO_MATRIX_HOMESERVER`
+  (validated HTTPS base URL), and `EMO_MATRIX_ROOMS` (comma-separated raw room IDs
+  such as `!room:example.org`). Sending is disabled by default; set
+  `EMO_MATRIX_SEND_ENABLED=true` and `EMO_MATRIX_SEND_ROOMS` to a non-empty subset
+  of receive rooms to enable text sends. File send/download and replies are
+  unsupported. See [emo-channel-matrix](subsystems/emo-channel-matrix.md).
+- Mastodon (`mastodon`): `EMO_MASTODON_BASE_URL` is the owner-selected canonical
+  HTTPS instance origin and `EMO_MASTODON_ACCESS_TOKEN` is its OAuth access
+  token. Sending is disabled unless `EMO_MASTODON_ALLOW_SEND=true` and
+  `EMO_MASTODON_ALLOWED_ACCOUNTS` is nonempty; optional
+  `EMO_MASTODON_VISIBILITY` defaults to `unlisted`, and
+  `EMO_MASTODON_POLL_INTERVAL_MS` accepts 1000–60000 (default 10000). Text
+  targets use `mention:<account_id>` and require a same-account reply reference
+  `mention:<account_id>:<status_id>`; file send/download are unsupported.
+- Messenger (`messenger`): `EMO_MESSENGER_PAGE_ACCESS_TOKEN`,
+  `EMO_MESSENGER_PAGE_ID`, `EMO_MESSENGER_ALLOWED_PSIDS`, and
+  `EMO_MESSENGER_SEND_AUTHORIZED=true` are required. Only official Send API text
+  replies to `psid:<PSID>` are implemented; receive, attachments, and public
+  webhook ingress are blocked. See
+  [emo-channel-messenger](subsystems/emo-channel-messenger.md).
+- Viber (`viber`): `EMO_VIBER_BOT_TOKEN`, `EMO_VIBER_SENDER_NAME`, and
+  `EMO_VIBER_ALLOWED_RECEIVERS` are all required. The allowlist is a
+  comma-separated list of exact subscribed Viber user ids, and text targets use
+  `user:<viber_user_id>`. Only outbound text is implemented; receive, replies,
+  file send, and download are unsupported, and public webhook ingress is paused.
+  See [emo-channel-viber](subsystems/emo-channel-viber.md).
+- Bilibili (`bilibili`): no credentials are read and no daemon channel is enabled.
+  Documented `SHOP_BA_CHAT`/`SEND_MSG` customer-service, `OPEN_LIVEROOM_DM`
+  danmaku receive (developer program unverified), and restricted danmaku-send surfaces remain blocked on
+  surface-specific permissions, contracts, and owner approval; non-message public
+  callbacks remain blocked by paused ingress, and separate Live Open Platform WSS
+  receive is not enabled. See [Bilibili capability review](channels/bilibili.md).
 
 Platform-side app creation, event subscription, permissions, and bot
 invitations are manual administrator work and cannot be automated by emo:
@@ -250,6 +360,10 @@ invitations are manual administrator work and cannot be automated by emo:
 - [Telegram owner checklist](subsystems/emo-channel-telegram.md#owner-supplied-requirements)
 - [Xiaohongshu owner checklist](subsystems/emo-channel-xiaohongshu.md#official-facts-and-missing-facts)
 - [Google Chat owner checklist](subsystems/emo-channel-googlechat.md#owner-supplied-requirements)
+- [Matrix owner checklist](subsystems/emo-channel-matrix.md#owner-supplied-requirements)
+- [Mastodon owner checklist](subsystems/emo-channel-mastodon.md#owner-supplied-requirements)
+- [Messenger owner checklist](subsystems/emo-channel-messenger.md#owner-supplied-requirements)
+- [Viber owner checklist](subsystems/emo-channel-viber.md#owner-supplied-requirements)
 
 After adding credentials, restart the daemon so it reads them:
 
