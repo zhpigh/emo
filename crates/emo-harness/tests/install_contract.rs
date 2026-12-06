@@ -502,7 +502,7 @@ fn named_oh_my_pi_profile_does_not_claim_the_shared_agent_selector() {
         ..Default::default()
     };
     let relative_context = InstallContext {
-        user_home: user,
+        user_home: user.clone(),
         overrides: [
             ("PI_CODING_AGENT_DIR", PathBuf::from("relative-agent")),
             ("OMP_PROFILE", "work".into()),
