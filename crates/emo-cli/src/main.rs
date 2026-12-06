@@ -461,7 +461,7 @@ async fn run(cli: Cli, operation: Operation, request_id: &str) -> Result<ExitCod
                             envelopes: outcome
                                 .messages
                                 .into_iter()
-                                .map(|message| message.envelope)
+                                .map(|message| message.envelope.clone())
                                 .collect(),
                             timed_out: outcome.timed_out,
                         }
@@ -488,7 +488,7 @@ async fn run(cli: Cli, operation: Operation, request_id: &str) -> Result<ExitCod
                         Data::MessageReferences {
                             envelopes: messages
                                 .into_iter()
-                                .map(|message| message.envelope)
+                                .map(|message| message.envelope.clone())
                                 .collect(),
                         }
                     } else {
