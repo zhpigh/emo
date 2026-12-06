@@ -263,7 +263,7 @@ impl HarnessAdapter {
         if self.format == Format::ContinueYaml {
             return render_continue_yaml(existing, command, home);
         }
-        if self.format == Format::CodexToml {
+        if matches!(self.format, Format::CodexToml | Format::GrokToml) {
             let mut doc = existing
                 .unwrap_or("")
                 .parse::<DocumentMut>()
@@ -274,20 +274,94 @@ impl HarnessAdapter {
             let servers = doc["mcp_servers"]
                 .as_table_mut()
                 .ok_or_else(|| anyhow!("mcp_servers must be a table"))?;
+            if self.format == Format::GrokToml
+                && let Some(previous) = servers.get("emo")
+            {
+                let previous = previous
+                    .as_table()
+                    .ok_or_else(|| anyhow!("mcp_servers.emo must be a table"))?;
+                let command_matches =
+                    previous.get("command").and_then(|item| item.as_str()) == Some(command);
+                let args_empty = previous
+                    .get("args")
+                    .and_then(|item| item.as_array())
+                    .is_some_and(|args| args.is_empty());
+                let env_matches = previous
+                    .get("env")
+                    .and_then(|item| item.as_table())
+                    .is_some_and(|env| {
+                        env.len() == 1
+                            && env.get("EMO_HOME").and_then(|item| item.as_str()) == Some(home)
+                    });
+                let allowed_keys = [
+                    "command",
+                    "args",
+                    "env",
+                    "enabled",
+                    "startup_timeout_sec",
+                    "tool_timeout_sec",
+                ];
+                let only_known_keys = previous.iter().all(|(key, _)| allowed_keys.contains(&key));
+                let enabled_matches = previous
+                    .get("enabled")
+                    .is_none_or(|item| item.as_bool() == Some(true));
+                ensure!(
+                    command_matches
+                        && args_empty
+                        && env_matches
+                        && only_known_keys
+                        && enabled_matches,
+                    "existing emo entry differs; review it manually"
+                );
+            }
             let mut emo = Table::new();
             emo["command"] = value(command);
             emo["args"] = value(Array::new());
             let mut env = Table::new();
             env["EMO_HOME"] = value(home);
             emo["env"] = Item::Table(env);
-            servers["emo"] = Item::Table(emo);
+            if self.format == Format::CodexToml || servers.get("emo").is_none() {
+                servers["emo"] = Item::Table(emo);
+            }
             return Ok(doc.to_string().into_bytes());
         }
         let mut root = parse_unique_json(existing.unwrap_or("{}"))?;
         let root_object = root
             .as_object_mut()
             .ok_or_else(|| anyhow!("config must be an object"))?;
-        let servers = if self.format == Format::AmpJson {
+        if self.format == Format::OhMyPiJson {
+            for key in ["disabledServers", "enabledServers"] {
+                if let Some(policy) = root_object.get(key) {
+                    let policy = policy
+                        .as_array()
+                        .ok_or_else(|| anyhow!("oh-my-pi server policy must be an array"))?;
+                    ensure!(
+                        policy.iter().all(Value::is_string),
+                        "oh-my-pi server policy must contain only strings"
+                    );
+                    let includes_emo = policy.iter().any(|name| name.as_str() == Some("emo"));
+                    ensure!(
+                        if key == "disabledServers" {
+                            !includes_emo
+                        } else {
+                            includes_emo
+                        },
+                        "existing oh-my-pi server policy disables emo; review it manually"
+                    );
+                }
+            }
+        }
+        let servers = if self.format == Format::CodewhaleJson {
+            ensure!(
+                !root_object.contains_key("mcpServers"),
+                "Codewhale compatibility mcpServers config requires manual review"
+            );
+            root_object
+                .entry("servers")
+                .or_insert_with(|| json!({}))
+                .as_object_mut()
+                .ok_or_else(|| anyhow!("servers must be an object"))?
+        } else if self.format == Format::AmpJson {
             root_object
                 .entry("amp.mcpServers")
                 .or_insert_with(|| json!({}))
@@ -347,8 +421,15 @@ impl HarnessAdapter {
                 entry["enabledTools"] = tools;
             }
             Format::AmpJson => (),
-            Format::OpenCodeJson | Format::CodexToml => (),
-            Format::ContinueYaml | Format::ZedJson | Format::DevinJson | Format::RooJson => (),
+            Format::OpenCodeJson | Format::CodexToml | Format::GrokToml => (),
+            Format::ContinueYaml
+            | Format::ZedJson
+            | Format::DevinJson
+            | Format::RooJson
+            | Format::CodewhaleJson
+            | Format::JcodeJson
+            | Format::DeepCodeJson
+            | Format::OhMyPiJson => (),
         }
         // Existing third-party policy (including disabled servers, tool
         // filters and approvals) must not silently be reset by a rerun.

@@ -4,10 +4,11 @@ use crate::{Format, HarnessAdapter};
 /// and extended on 2026-12-06. No match means unsupported by setup; never
 /// guess a path from a tool id.
 ///
-/// Batch-51 and batch-52 metadata is mirrored by independent packaging
-/// descriptors under `packaging/harness-adapters/`. Those descriptors use the item-88 plugin-v1
-/// seam (`harness.plan` only) so a future plugin host can consume them without
-/// coupling this compatibility registry to plugin process execution.
+/// Batch-51, batch-52 and batch-56 metadata is mirrored by independent packaging
+/// descriptors under `packaging/harness-adapters/`. Those descriptors use the
+/// item-88 plugin-v1 seam (`harness.plan` only) so a future plugin host can
+/// consume them without coupling this compatibility registry to plugin process
+/// execution.
 pub const ADAPTERS: &[HarnessAdapter] = &[
     HarnessAdapter {
         id: "claude-code",
@@ -264,5 +265,85 @@ pub const ADAPTERS: &[HarnessAdapter] = &[
         core_max_version: "0.1.0",
         capabilities: &["harness.plan"],
         verification: "official docs and extension manifest 3.53.0 checked 2026-12-06; offline strict-JSON fixtures only; an existing editor-globalStorage-specific file is required, custom storage uses EMO_ROO_MCP_SETTINGS_PATH, and no live Roo Code session was used",
+    },
+    HarnessAdapter {
+        id: "codewhale",
+        label: "Codewhale",
+        binary: "codewhale",
+        file: ".codewhale/mcp.json",
+        format: Format::CodewhaleJson,
+        location_override: Some("CODEWHALE_MCP_CONFIG"),
+        docs_url: "https://github.com/codewhale-hq/Codewhale/blob/main/docs/MCP.md",
+        adapter_version: "0.1.0",
+        api_version: 1,
+        protocol_version: 1,
+        core_min_version: "0.1.0",
+        core_max_version: "0.1.0",
+        capabilities: &["harness.plan"],
+        verification: "official MCP docs checked 2026-12-06; canonical `servers` strict-JSON shape and offline fixtures only; project MCP requires separate trust and digest approval, and no live Codewhale session was used",
+    },
+    HarnessAdapter {
+        id: "jcode",
+        label: "Jcode",
+        binary: "jcode",
+        file: ".jcode/mcp.json",
+        format: Format::JcodeJson,
+        location_override: None,
+        docs_url: "https://learnjcode.org/how-to-use-jcode/",
+        adapter_version: "0.1.0",
+        api_version: 1,
+        protocol_version: 1,
+        core_min_version: "0.1.0",
+        core_max_version: "0.1.0",
+        capabilities: &["harness.plan"],
+        verification: "official project usage guide checked 2026-12-06; strict-JSON `mcpServers` shape and offline fixtures only; no live Jcode session was used",
+    },
+    HarnessAdapter {
+        id: "deepcode",
+        label: "DeepCode",
+        binary: "deepcode",
+        file: ".deepcode/deepcode_config.json",
+        format: Format::DeepCodeJson,
+        location_override: Some("DEEPCODE_HOME"),
+        docs_url: "https://github.com/HKUDS/DeepCode/blob/main/docs/integrations/MCP.md",
+        adapter_version: "0.1.0",
+        api_version: 1,
+        protocol_version: 1,
+        core_min_version: "0.1.0",
+        core_max_version: "0.1.0",
+        capabilities: &["harness.plan"],
+        verification: "official MCP and configuration docs checked 2026-12-06; strict-JSON user config and offline fixtures only; no live DeepCode session was used",
+    },
+    HarnessAdapter {
+        id: "oh-my-pi",
+        label: "oh-my-pi",
+        binary: "omp",
+        file: ".omp/agent/mcp.json",
+        format: Format::OhMyPiJson,
+        location_override: Some("PI_CONFIG_DIR"),
+        docs_url: "https://github.com/can1357/oh-my-pi/blob/main/docs/mcp-config.md",
+        adapter_version: "0.1.0",
+        api_version: 1,
+        protocol_version: 1,
+        core_min_version: "0.1.0",
+        core_max_version: "0.1.0",
+        capabilities: &["harness.plan"],
+        verification: "official OMP MCP guide checked 2026-12-06; strict-JSON user config and offline fixtures only; project precedence is left untouched, and no live OMP session was used",
+    },
+    HarnessAdapter {
+        id: "grok-build",
+        label: "Grok Build",
+        binary: "grok",
+        file: ".grok/config.toml",
+        format: Format::GrokToml,
+        location_override: Some("GROK_HOME"),
+        docs_url: "https://github.com/xai-org/grok-build/blob/main/crates/codegen/xai-grok-pager/docs/user-guide/07-mcp-servers.md",
+        adapter_version: "0.1.0",
+        api_version: 1,
+        protocol_version: 1,
+        core_min_version: "0.1.0",
+        core_max_version: "0.1.0",
+        capabilities: &["harness.plan"],
+        verification: "official Grok Build MCP and configuration docs checked 2026-12-06; comment-preserving TOML user config and offline fixtures only; project precedence is left untouched, and no live session was used",
     },
 ];

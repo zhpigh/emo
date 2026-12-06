@@ -21,6 +21,11 @@ pub enum Format {
     ZedJson,
     DevinJson,
     RooJson,
+    CodewhaleJson,
+    JcodeJson,
+    DeepCodeJson,
+    OhMyPiJson,
+    GrokToml,
 }
 
 #[derive(Debug)]
@@ -71,6 +76,7 @@ impl HarnessAdapter {
                 Format::RooJson => {
                     ".config/Code/User/globalStorage/rooveterinaryinc.roo-cline/settings/mcp_settings.json"
                 }
+                Format::GrokToml => ".grok/config.toml",
                 _ => self.file,
             }
         }
@@ -82,17 +88,27 @@ impl HarnessAdapter {
 
     pub fn config_path(&self, context: &InstallContext) -> PathBuf {
         if let Some(path) = self.custom_path(context) {
+            if self.location_override == Some("DEEPCODE_HOME") {
+                return path.join("deepcode_config.json");
+            }
             if self.location_override == Some("GEMINI_CLI_HOME") {
                 return path.join(self.default_file());
             }
+            if self.location_override == Some("PI_CONFIG_DIR") {
+                return path.join("agent/mcp.json");
+            }
+            if self.location_override == Some("GROK_HOME") {
+                return path.join("config.toml");
+            }
             if matches!(
-                self.format,
-                Format::ClineJson
-                    | Format::CursorJson
-                    | Format::ContinueYaml
-                    | Format::ZedJson
-                    | Format::DevinJson
-                    | Format::RooJson
+                self.location_override,
+                Some("CLINE_MCP_SETTINGS_PATH")
+                    | Some("EMO_CURSOR_MCP_PATH")
+                    | Some("CODEWHALE_MCP_CONFIG")
+                    | Some("EMO_CONTINUE_CONFIG_PATH")
+                    | Some("EMO_ZED_SETTINGS_PATH")
+                    | Some("EMO_DEVIN_MCP_PATH")
+                    | Some("EMO_ROO_MCP_SETTINGS_PATH")
             ) {
                 return path.clone();
             }
@@ -122,6 +138,11 @@ impl HarnessAdapter {
             | Format::ZedJson
             | Format::DevinJson
             | Format::RooJson
+            | Format::CodewhaleJson
+            | Format::JcodeJson
+            | Format::DeepCodeJson
+            | Format::OhMyPiJson
+            | Format::GrokToml
             | Format::IncludeToolsJson
             | Format::KimiJson
             | Format::ClineJson => return None,

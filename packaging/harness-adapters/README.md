@@ -34,6 +34,11 @@ intercept prompts, execute hooks, or persist credentials or message content.
 | `zed` | `~/.config/zed/settings.json` (macOS and normal Linux) | nonstandard Linux `XDG_CONFIG_HOME` requires `EMO_ZED_SETTINGS_PATH`; strict JSON only; JSONC and live session excluded |
 | `devin-local` | `~/.config/devin/mcp_config.json` | current Local 3.6 / v3000.3 path; strict JSON and no live Devin or legacy Windsurf session |
 | `roo-code` | VS Code globalStorage `settings/mcp_settings.json` | existing editor-specific file required; custom storage uses `EMO_ROO_MCP_SETTINGS_PATH`; strict JSON and no live session |
+| `codewhale` | `~/.codewhale/mcp.json` | canonical `servers` strict JSON; `CODEWHALE_MCP_CONFIG` exact-file override; compatibility `mcpServers`, project trust/digest approval and live session excluded |
+| `jcode` | `~/.jcode/mcp.json` | strict JSON; project `.jcode/mcp.json` and live session excluded |
+| `deepcode` | `~/.deepcode/deepcode_config.json` | strict JSON; `DEEPCODE_HOME` directory override; project config and live session excluded |
+| `oh-my-pi` | `~/.omp/agent/mcp.json` | strict JSON; `PI_CONFIG_DIR` root override; conflicting server policy, project config and live session excluded |
+| `grok-build` | `~/.grok/config.toml` | comment-preserving TOML; `GROK_HOME` directory override; conflicting entries, project config and live session excluded |
 
 Official sources and verification labels are recorded in the Rust registry and
 [the Harness matrix](../../docs/harness-matrix.md). Descriptor values are mirrored

@@ -14,5 +14,10 @@
   {"id":"continue", "file":".continue/config.yaml", "yaml":true},
   {"id":"zed", "file":".config/zed/settings.json", "container":"context_servers", "extra":{}},
   {"id":"devin-local", "file":".config/devin/mcp_config.json", "extra":{}},
-  {"id":"roo-code", "file":"Library/Application Support/Code/User/globalStorage/rooveterinaryinc.roo-cline/settings/mcp_settings.json", "file_linux":".config/Code/User/globalStorage/rooveterinaryinc.roo-cline/settings/mcp_settings.json", "extra":{}}
+  {"id":"roo-code", "file":"Library/Application Support/Code/User/globalStorage/rooveterinaryinc.roo-cline/settings/mcp_settings.json", "file_linux":".config/Code/User/globalStorage/rooveterinaryinc.roo-cline/settings/mcp_settings.json", "extra":{}},
+  {"id":"codewhale", "file":".codewhale/mcp.json", "container":"servers", "extra":{}},
+  {"id":"jcode", "file":".jcode/mcp.json", "extra":{}},
+  {"id":"deepcode", "file":".deepcode/deepcode_config.json", "extra":{}},
+  {"id":"oh-my-pi", "file":".omp/agent/mcp.json", "extra":{}},
+  {"id":"grok-build", "file":".grok/config.toml", "toml":true}
 ]

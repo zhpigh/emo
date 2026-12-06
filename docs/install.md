@@ -39,8 +39,9 @@ the recipe.
 
 `emo setup` is non-interactive and idempotent: rerunning it rewrites only files
 whose content changed, preserves unrelated JSON/TOML settings, and keeps
-comments in the Codex TOML and Continue YAML configs. It exits nonzero with a
-diagnostic when a prerequisite, daemon start, or MCP handshake fails; in that
+comments in the Codex and Grok Build TOML configs and the Continue YAML config.
+It exits nonzero with a diagnostic when a prerequisite, daemon start, or MCP
+handshake fails; in that
 case it does not report the Harnesses as configured and writes no Harness config.
 
 ## What `emo setup` does
@@ -89,6 +90,11 @@ It also writes `$EMO_HOME/GUIDE.md`, the Harness-independent fallback guide.
 | Zed | `~/.config/zed/settings.json` on macOS and normal Linux, `~/.config/zed/`, `zed` on `PATH`, or exact `EMO_ZED_SETTINGS_PATH` | `context_servers.emo` with `command`/`args`/`env`; strict JSON only | Official docs + offline strict-JSON fixture; JSONC and live session excluded |
 | Devin Local | `~/.config/devin/mcp_config.json`, `~/.config/devin/`, `devin` on `PATH`, or exact `EMO_DEVIN_MCP_PATH` | `mcpServers.emo` with `command`/`args`/`env`; current Local 3.6 / v3000.3 path | Official docs + offline strict-JSON fixture; no live Devin or legacy Windsurf session |
 | Roo Code | Existing VS Code globalStorage `settings/mcp_settings.json`, or exact `EMO_ROO_MCP_SETTINGS_PATH` | `mcpServers.emo` with `command`/`args`/`env`; editor-redirected storage requires the override | Official docs/extension 3.53.0 + offline strict-JSON fixture; no live session |
+| Codewhale | `~/.codewhale/mcp.json`, `~/.codewhale/`, `codewhale` on `PATH`, or exact `CODEWHALE_MCP_CONFIG` | Canonical `servers.emo` with `command`/`args`/`env`; compatibility `mcpServers` requires manual review | Official MCP docs + offline strict-JSON fixture; no live session |
+| Jcode | `~/.jcode/mcp.json`, `~/.jcode/`, or `jcode` on `PATH` | `mcpServers.emo` with `command`/`args`/`env`; project config is not written | Official usage guide + offline strict-JSON fixture; no live session |
+| DeepCode | `~/.deepcode/deepcode_config.json`, `~/.deepcode/`, `deepcode` on `PATH`, or `DEEPCODE_HOME` | `mcpServers.emo` in `$DEEPCODE_HOME/deepcode_config.json`; project config is not written | Official MCP/configuration docs + offline strict-JSON fixture; no live session |
+| oh-my-pi | `~/.omp/agent/mcp.json`, `~/.omp/agent/`, `omp` on `PATH`, or `PI_CONFIG_DIR` | `mcpServers.emo` in `$PI_CONFIG_DIR/agent/mcp.json`; conflicting enabled/disabled server policy fails closed | Official OMP MCP guide + offline strict-JSON fixture; no live session |
+| Grok Build | `~/.grok/config.toml`, `~/.grok/`, `grok` on `PATH`, or `GROK_HOME` | `[mcp_servers.emo]` in `$GROK_HOME/config.toml`; comments and non-conflicting policy preserved | Official MCP/configuration docs + offline TOML fixture; no live session |
 
 `emo harness list` and `emo harness show <id>` work offline. `show` also prints the adapter version, API/protocol version, inclusive core compatibility, declared capabilities and verification label. See the [support matrix](harness-matrix.md) for official sources and deferred tools, including Goose. Other clients are **unsupported by setup**; consult their official configuration docs before using the generic recipe. New adapters do not overwrite conflicting `emo` entries, bypass approvals, or add skills. Use a trusted local path and confirm the target and content before sending. Reported paths are placeholders; the private MCP configuration uses real absolute paths so clients can launch the binary. No channel credential is passed in the generated server entry.
 
@@ -98,14 +104,18 @@ path; if an Amp or OpenCode sibling `.jsonc` file is present, setup fails closed
 rather than stripping comments or editing an ambiguous file. Zed JSONC is
 unsupported and fails closed. Setting `EMO_OPENCODE_CONFIG_DIR` explicitly is
 sufficient detection evidence and may create `opencode.json` in an empty
-override directory. `EMO_CURSOR_MCP_PATH`, `EMO_CONTINUE_CONFIG_PATH`,
-`EMO_ZED_SETTINGS_PATH`, `EMO_DEVIN_MCP_PATH` and `EMO_ROO_MCP_SETTINGS_PATH` are
-exact config-file overrides, while `EMO_OPENCODE_CONFIG_DIR` is a directory
-containing `opencode.json`. Continue and Roo Code still require the override file
-to exist. On Linux, emo does not infer a nonstandard `XDG_CONFIG_HOME` for Zed;
-set `EMO_ZED_SETTINGS_PATH` to `$XDG_CONFIG_HOME/zed/settings.json` when it differs
-from the normal `$HOME/.config/zed/settings.json` default. These names are
-emo-specific overrides, not client environment variables.
+override directory. `EMO_CURSOR_MCP_PATH`, `CODEWHALE_MCP_CONFIG`,
+`EMO_CONTINUE_CONFIG_PATH`, `EMO_ZED_SETTINGS_PATH`, `EMO_DEVIN_MCP_PATH` and
+`EMO_ROO_MCP_SETTINGS_PATH` are exact config-file overrides.
+`EMO_OPENCODE_CONFIG_DIR` is a directory containing `opencode.json`;
+`DEEPCODE_HOME`, `PI_CONFIG_DIR` and `GROK_HOME` are official client config-root
+overrides. Continue and Roo Code still require the override file to exist.
+On Linux, emo does not infer a nonstandard `XDG_CONFIG_HOME` for Zed; set
+`EMO_ZED_SETTINGS_PATH` to `$XDG_CONFIG_HOME/zed/settings.json` when it differs
+from the normal `$HOME/.config/zed/settings.json` default. The `EMO_*` override
+names are emo-specific; `CODEWHALE_MCP_CONFIG`, `DEEPCODE_HOME`, `PI_CONFIG_DIR`
+and `GROK_HOME` are official client variables. Project-layer MCP files are not
+written; review them separately because they can override user scope.
 
 Do not configure a Harness to run `emo-daemon` or to open a channel connection.
 Every Harness connects to the same resident daemon over the local Unix socket.

@@ -35,6 +35,7 @@ fn fixture_before(fixture: &Value) -> String {
         return CONTINUE_YAML_BEFORE.into();
     }
     match fixture["container"].as_str() {
+        Some("servers") => r#"{"theme":"dark","servers":{"other":{"command":"other"}}}"#.into(),
         Some("amp.mcpServers") => {
             r#"{"theme":"dark","amp.mcpServers":{"other":{"command":"other"}}}"#.into()
         }
@@ -50,6 +51,7 @@ fn fixture_before(fixture: &Value) -> String {
 
 fn server_entry<'a>(root: &'a Value, container: Option<&str>) -> &'a Value {
     match container {
+        Some("servers") => &root["servers"]["emo"],
         Some("amp.mcpServers") => &root["amp.mcpServers"]["emo"],
         Some("mcp.servers") => &root["mcp"]["servers"]["emo"],
         Some("context_servers") => &root["context_servers"]["emo"],
@@ -127,6 +129,14 @@ fn every_registered_adapter_has_a_local_install_contract() {
                 server["env"]["EMO_HOME"].as_str(),
                 Some("/fixture/data dir")
             );
+            if id == "grok-build" {
+                for conflict in [
+                    "[mcp_servers.emo]\ncommand = 'shadow'\n",
+                    "[mcp_servers.emo]\ncommand = '/fixture/bin/emo-mcp'\nargs = []\nenabled = false\n[mcp_servers.emo.env]\nEMO_HOME = '/fixture/data dir'\n",
+                ] {
+                    assert!(adapter.render(Some(conflict), &fixture_spec()).is_err());
+                }
+            }
         } else if yaml {
             assert!(rendered.contains("# keep this user comment"));
             assert!(rendered.contains("name: other"));
@@ -170,6 +180,7 @@ mcpServers:
             let container = fixture["container"].as_str();
             let entry = expected_entry(id, &fixture["extra"]);
             match container {
+                Some("servers") => expected["servers"]["emo"] = entry,
                 Some("amp.mcpServers") => expected["amp.mcpServers"]["emo"] = entry,
                 Some("mcp.servers") => expected["mcp"]["servers"]["emo"] = entry,
                 Some("context_servers") => expected["context_servers"]["emo"] = entry,
@@ -183,6 +194,7 @@ mcpServers:
             );
             if id != "claude-code" {
                 let conflict = match container {
+                    Some("servers") => r#"{"servers":{"emo":{"disabled":true}}}"#,
                     Some("amp.mcpServers") => r#"{"amp.mcpServers":{"emo":{"disabled":true}}}"#,
                     Some("mcp.servers") => r#"{"mcp":{"servers":{"emo":{"disabled":true}}}}"#,
                     Some("context_servers") => r#"{"context_servers":{"emo":{"disabled":true}}}"#,
@@ -215,6 +227,52 @@ fn zed_defaults_to_the_official_user_settings_path_on_macos_and_linux() {
         ..InstallContext::default()
     };
     assert_eq!(adapter.config_path(&ctx), root.path().join(expected));
+}
+
+#[test]
+fn batch_56_overrides_respect_the_official_config_scopes() {
+    let root = tempfile::tempdir().unwrap();
+    let user = root.path().join("user");
+    let mut ctx = InstallContext {
+        user_home: user.clone(),
+        ..InstallContext::default()
+    };
+    for (id, relative) in [
+        ("codewhale", ".codewhale/mcp.json"),
+        ("jcode", ".jcode/mcp.json"),
+        ("deepcode", ".deepcode/deepcode_config.json"),
+        ("oh-my-pi", ".omp/agent/mcp.json"),
+        ("grok-build", ".grok/config.toml"),
+    ] {
+        let adapter = ADAPTERS.iter().find(|adapter| adapter.id == id).unwrap();
+        assert_eq!(adapter.config_path(&ctx), user.join(relative), "{id}");
+    }
+
+    let codewhale_file = root.path().join("custom/codewhale.json");
+    let deepcode_home = root.path().join("custom/deepcode");
+    let pi_config = root.path().join("custom/pi-config");
+    let grok_home = root.path().join("custom/grok");
+    ctx.overrides = [
+        ("CODEWHALE_MCP_CONFIG", codewhale_file.clone()),
+        ("DEEPCODE_HOME", deepcode_home.clone()),
+        ("PI_CONFIG_DIR", pi_config.clone()),
+        ("GROK_HOME", grok_home.clone()),
+    ]
+    .into();
+    for (id, expected) in [
+        ("codewhale", codewhale_file),
+        ("deepcode", deepcode_home.join("deepcode_config.json")),
+        ("oh-my-pi", pi_config.join("agent/mcp.json")),
+        ("grok-build", grok_home.join("config.toml")),
+    ] {
+        let adapter = ADAPTERS.iter().find(|adapter| adapter.id == id).unwrap();
+        assert_eq!(adapter.config_path(&ctx), expected, "{id}");
+        assert_eq!(
+            adapter.detect(&ctx),
+            ["official location override set"],
+            "{id}"
+        );
+    }
 }
 
 #[test]
@@ -344,7 +402,7 @@ fn jsonc_ambiguity_is_checked_against_the_effective_config_path() {
 }
 
 #[test]
-fn batch_51_52_packaging_descriptors_match_registry_metadata_and_closed_contract() {
+fn batch_51_52_56_packaging_descriptors_match_registry_metadata_and_closed_contract() {
     let fixtures: Vec<Value> = serde_json::from_str(include_str!("fixtures/install.json")).unwrap();
     let fields: BTreeSet<&str> = [
         "manifest_version",
@@ -399,6 +457,26 @@ fn batch_51_52_packaging_descriptors_match_registry_metadata_and_closed_contract
         (
             "roo-code",
             include_str!("../../../packaging/harness-adapters/roo-code/plugin.json.in"),
+        ),
+        (
+            "codewhale",
+            include_str!("../../../packaging/harness-adapters/codewhale/plugin.json.in"),
+        ),
+        (
+            "jcode",
+            include_str!("../../../packaging/harness-adapters/jcode/plugin.json.in"),
+        ),
+        (
+            "deepcode",
+            include_str!("../../../packaging/harness-adapters/deepcode/plugin.json.in"),
+        ),
+        (
+            "oh-my-pi",
+            include_str!("../../../packaging/harness-adapters/oh-my-pi/plugin.json.in"),
+        ),
+        (
+            "grok-build",
+            include_str!("../../../packaging/harness-adapters/grok-build/plugin.json.in"),
         ),
     ] {
         let descriptor: Value = serde_json::from_str(descriptor_json).unwrap();
@@ -466,10 +544,21 @@ fn batch_51_52_packaging_descriptors_match_registry_metadata_and_closed_contract
 
 #[test]
 fn duplicate_json_keys_are_rejected_at_every_depth() {
-    for id in ["cursor", "zed", "devin-local", "roo-code"] {
+    for id in [
+        "cursor",
+        "zed",
+        "devin-local",
+        "roo-code",
+        "codewhale",
+        "jcode",
+        "deepcode",
+        "oh-my-pi",
+    ] {
         let adapter = ADAPTERS.iter().find(|a| a.id == id).unwrap();
         let container = if id == "zed" {
             "context_servers"
+        } else if id == "codewhale" {
+            "servers"
         } else {
             "mcpServers"
         };
@@ -526,6 +615,57 @@ fn continue_yaml_rejects_duplicate_keys_and_requires_its_metadata() {
 }
 
 #[test]
+fn batch_56_renderers_fail_closed_on_policy_conflicts() {
+    let codewhale = ADAPTERS
+        .iter()
+        .find(|adapter| adapter.id == "codewhale")
+        .unwrap();
+    for input in [
+        r#"{"mcpServers":{"other":{"command":"secret-canary"}}}"#,
+        r#"{"servers":[]}"#,
+    ] {
+        let error = codewhale.render(Some(input), &fixture_spec()).unwrap_err();
+        let message = format!("{error:#}");
+        assert!(!message.contains("secret-canary"), "{message}");
+    }
+
+    let oh_my_pi = ADAPTERS
+        .iter()
+        .find(|adapter| adapter.id == "oh-my-pi")
+        .unwrap();
+    for input in [
+        r#"{"disabledServers":["emo"]}"#,
+        r#"{"enabledServers":["other"]}"#,
+        r#"{"disabledServers":"emo"}"#,
+        r#"{"enabledServers":[1]}"#,
+    ] {
+        assert!(
+            oh_my_pi.render(Some(input), &fixture_spec()).is_err(),
+            "{input}"
+        );
+    }
+
+    let grok = ADAPTERS
+        .iter()
+        .find(|adapter| adapter.id == "grok-build")
+        .unwrap();
+    let policy = r#"# keep policy comment
+[mcp_servers.emo]
+command = '/fixture/bin/emo-mcp'
+args = []
+enabled = true
+startup_timeout_sec = 45
+[mcp_servers.emo.env]
+EMO_HOME = '/fixture/data dir'
+"#;
+    let rendered = String::from_utf8(grok.render(Some(policy), &fixture_spec()).unwrap()).unwrap();
+    assert!(rendered.contains("# keep policy comment"));
+    assert!(rendered.contains("startup_timeout_sec = 45"));
+    let conflict = policy.replace("startup_timeout_sec = 45", "unknown_policy = true");
+    assert!(grok.render(Some(&conflict), &fixture_spec()).is_err());
+}
+
+#[test]
 fn new_adapter_renderers_use_the_official_server_containers_and_shapes() {
     let fixtures: Vec<Value> = serde_json::from_str(include_str!("fixtures/install.json")).unwrap();
     for id in [
@@ -537,6 +677,10 @@ fn new_adapter_renderers_use_the_official_server_containers_and_shapes() {
         "zed",
         "devin-local",
         "roo-code",
+        "codewhale",
+        "jcode",
+        "deepcode",
+        "oh-my-pi",
     ] {
         let fixture = fixtures.iter().find(|f| f["id"] == id).unwrap();
         let adapter = ADAPTERS.iter().find(|a| a.id == id).unwrap();
@@ -558,6 +702,11 @@ fn new_adapter_renderers_use_the_official_server_containers_and_shapes() {
         ("zed", Format::ZedJson),
         ("devin-local", Format::DevinJson),
         ("roo-code", Format::RooJson),
+        ("codewhale", Format::CodewhaleJson),
+        ("jcode", Format::JcodeJson),
+        ("deepcode", Format::DeepCodeJson),
+        ("oh-my-pi", Format::OhMyPiJson),
+        ("grok-build", Format::GrokToml),
     ] {
         assert_eq!(ADAPTERS.iter().find(|a| a.id == id).unwrap().format, format);
     }

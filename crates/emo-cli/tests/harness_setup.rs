@@ -1,4 +1,10 @@
-use std::{fs, os::unix::fs::PermissionsExt, process::Command};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    os::unix::fs::PermissionsExt,
+    path::Path,
+    process::Command,
+};
 
 use emo_cli::setup::{SetupOptions, apply, plan};
 use serde_json::Value;
@@ -39,6 +45,166 @@ fn new_clients_share_the_transaction_without_getting_skills() {
     );
     apply(&mut plan(&options).unwrap()).unwrap();
     assert_eq!(fs::read(qwen).unwrap(), snapshot);
+}
+
+#[test]
+fn batch_56_clients_share_the_transaction_without_skills_or_policy_resets() {
+    let user = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let configs = [
+        (
+            ".codewhale/mcp.json",
+            r#"{"theme":"dark","servers":{"other":{"command":"other"}}}"#,
+        ),
+        (
+            ".jcode/mcp.json",
+            r#"{"theme":"dark","mcpServers":{"other":{"command":"other"}}}"#,
+        ),
+        (
+            ".deepcode/deepcode_config.json",
+            r#"{"theme":"dark","mcpServers":{"other":{"command":"other"}}}"#,
+        ),
+        (
+            ".omp/agent/mcp.json",
+            r#"{"theme":"dark","mcpServers":{"other":{"command":"other"}}}"#,
+        ),
+        (
+            ".grok/config.toml",
+            "# keep this user comment\n theme = 'dark'\n[mcp_servers.other]\ncommand = 'other'\n",
+        ),
+    ];
+    for (relative, before) in configs {
+        let path = user.path().join(relative);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, before).unwrap();
+    }
+    let options = SetupOptions {
+        user_home: user.path().into(),
+        config_overrides: [].into(),
+        emo_home: home.path().into(),
+        mcp_command: std::env::current_exe().unwrap(),
+        daemon_command: None,
+        path_entries: vec![],
+        dry_run: false,
+    };
+    emo_store::FactStore::open(home.path().join("facts.db")).unwrap();
+    let mut report = plan(&options).unwrap();
+    assert_eq!(report.detected_count(), 5);
+    let detected_ids: BTreeSet<_> = report
+        .harnesses
+        .iter()
+        .filter(|item| item.detected)
+        .map(|item| item.harness.id)
+        .collect();
+    assert_eq!(
+        detected_ids,
+        ["codewhale", "jcode", "deepcode", "oh-my-pi", "grok-build"]
+            .into_iter()
+            .collect()
+    );
+    assert!(
+        report
+            .harnesses
+            .iter()
+            .filter(|item| item.detected)
+            .all(|item| item.skill_path.is_none())
+    );
+    apply(&mut report).unwrap();
+    assert_eq!(report.guide_paths, [home.path().join("GUIDE.md")]);
+
+    let mut snapshots = BTreeMap::new();
+    for (relative, _) in configs {
+        let path = user.path().join(relative);
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        snapshots.insert(path.to_owned(), fs::read(&path).unwrap());
+        if relative.ends_with(".toml") {
+            let text = String::from_utf8_lossy(&snapshot);
+            assert!(text.contains("# keep this user comment"));
+            assert!(text.contains("[mcp_servers.emo]"));
+            assert!(text.contains("EMO_HOME"));
+        } else {
+            let config: Value = serde_json::from_slice(&snapshot).unwrap();
+            let server = if relative.starts_with(".codewhale/") {
+                &config["servers"]["emo"]
+            } else {
+                &config["mcpServers"]["emo"]
+            };
+            assert_eq!(
+                server["command"],
+                std::env::current_exe().unwrap().to_str().unwrap()
+            );
+            assert_eq!(server["env"]["EMO_HOME"], home.path().to_str().unwrap());
+            assert_eq!(server["env"].as_object().unwrap().len(), 1);
+        }
+    }
+    apply(&mut plan(&options).unwrap()).unwrap();
+    for (path, snapshot) in snapshots {
+        assert_eq!(fs::read(path).unwrap(), snapshot);
+    }
+}
+
+#[test]
+fn batch_56_errors_abort_planning_before_any_write() {
+    for (relative, malformed, label) in [
+        (
+            ".codewhale/mcp.json",
+            r#"{"servers":{"other":{"command":"first"},"other":{"command":"secret-canary"}}}"#,
+            "Codewhale",
+        ),
+        (
+            ".jcode/mcp.json",
+            r#"{"mcpServers":{"other":{"command":"first"}},"mcpServers":{"other":{"command":"secret-canary"}}}"#,
+            "Jcode",
+        ),
+        (
+            ".deepcode/deepcode_config.json",
+            r#"{"mcpServers":{"other":{"command":"first"}},"mcpServers":{"other":{"command":"secret-canary"}}}"#,
+            "DeepCode",
+        ),
+        (
+            ".omp/agent/mcp.json",
+            r#"{"disabledServers":["emo"],"note":"secret-canary"}"#,
+            "oh-my-pi",
+        ),
+        (
+            ".grok/config.toml",
+            "note = 'secret-canary'\nthis is not = valid [[[\n",
+            "Grok Build",
+        ),
+    ] {
+        let user = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let target = user.path().join(relative);
+        fs::create_dir_all(target.parent().unwrap()).unwrap();
+        fs::write(&target, malformed).unwrap();
+        let qwen = user.path().join(".qwen/settings.json");
+        fs::create_dir_all(qwen.parent().unwrap()).unwrap();
+        let qwen_before = r#"{"mcpServers":{"other":{"command":"other"}}}"#;
+        fs::write(&qwen, qwen_before).unwrap();
+        let options = SetupOptions {
+            user_home: user.path().into(),
+            config_overrides: [].into(),
+            emo_home: home.path().into(),
+            mcp_command: std::env::current_exe().unwrap(),
+            daemon_command: None,
+            path_entries: vec![],
+            dry_run: false,
+        };
+        let error = plan(&options).unwrap_err();
+        let message = format!("{error:#}");
+        assert!(message.contains(label), "{message}");
+        assert!(
+            message.contains(Path::new(relative).file_name().unwrap().to_str().unwrap()),
+            "{message}"
+        );
+        assert!(!message.contains("secret-canary"), "{message}");
+        assert_eq!(fs::read(&target).unwrap(), malformed.as_bytes());
+        assert_eq!(fs::read(&qwen).unwrap(), qwen_before.as_bytes());
+        assert_eq!(fs::read_dir(home.path()).unwrap().count(), 0);
+    }
 }
 
 #[test]
@@ -202,6 +368,11 @@ fn registry_queries_and_setup_preview_are_read_only_and_redacted() {
         (&["harness", "show", "zed"], true),
         (&["harness", "show", "devin-local"], true),
         (&["harness", "show", "roo-code"], true),
+        (&["harness", "show", "codewhale"], true),
+        (&["harness", "show", "jcode"], true),
+        (&["harness", "show", "deepcode"], true),
+        (&["harness", "show", "oh-my-pi"], true),
+        (&["harness", "show", "grok-build"], true),
         (&["harness", "show", "unknown-input-canary"], false),
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_emo"))
