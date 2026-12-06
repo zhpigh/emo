@@ -140,26 +140,9 @@ fn take_required(
     })
 }
 
-#[cfg(unix)]
 fn zeroize_os_string(value: std::ffi::OsString) {
-    use std::os::unix::ffi::OsStringExt;
-
-    let mut bytes = value.into_vec();
+    let mut bytes = value.into_encoded_bytes();
     bytes.zeroize();
-}
-
-#[cfg(windows)]
-fn zeroize_os_string(value: std::ffi::OsString) {
-    use std::os::windows::ffi::OsStrExt;
-
-    let mut units: Vec<u16> = value.encode_wide().collect();
-    units.zeroize();
-}
-
-#[cfg(not(any(unix, windows)))]
-fn zeroize_os_string(value: std::ffi::OsString) {
-    let mut lossy = value.to_string_lossy().into_owned();
-    lossy.zeroize();
 }
 
 impl fmt::Debug for WeiboConfig {
