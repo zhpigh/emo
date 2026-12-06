@@ -422,6 +422,9 @@ impl fmt::Debug for SendPreview {
 /// A per-send human confirmation boundary. Implementations keep pending
 /// approvals in bounded volatile memory, bind them to the exact target and
 /// body hash, expire them quickly, and consume them before any network send.
+/// [`SendApprovalChannel::send_text_confirmed`] must repeat validation even
+/// after a successful [`SendApprovalChannel::validate_send_confirmation`]
+/// because another caller may consume or expire the approval in between.
 #[async_trait::async_trait]
 pub trait SendApprovalChannel: Send + Sync {
     async fn prepare_send(
@@ -429,6 +432,17 @@ pub trait SendApprovalChannel: Send + Sync {
         conversation_id: &str,
         text: &SecretBytes,
     ) -> EmoResult<SendPreview>;
+
+    /// Validate a prepared send without consuming the approval or touching the
+    /// network. The daemon calls this before charging its shared send budget so
+    /// invalid confirmation attempts cannot throttle legitimate sends.
+    async fn validate_send_confirmation(
+        &self,
+        conversation_id: &str,
+        text: &SecretBytes,
+        approval_id: &str,
+        confirmation_code: &str,
+    ) -> EmoResult<()>;
 
     async fn send_text_confirmed(
         &self,

@@ -34,7 +34,10 @@ use zeroize::Zeroizing;
 use crate::config::MAX_PAGES_PER_POLL;
 use crate::config::XConfig;
 use crate::cursor::{PollCursor, PollKind};
-use crate::model::{DmEvent, SendTarget, hash_text, into_inbound, parse_target};
+use crate::model::{
+    DmEvent, EVENT_TYPE_MESSAGE_CREATE, InboundDisposition, SendTarget, classify_inbound,
+    hash_text, message_create_is_malformed, parse_target,
+};
 use crate::transport::{EventQuery, XApiError, XTransport};
 
 /// Bounded queue of inbound events waiting to be handed to the daemon.
@@ -143,6 +146,10 @@ impl Approvals {
                 self.pending.remove(&old);
             }
         }
+    }
+
+    fn get(&self, id: &str) -> Option<&PendingApproval> {
+        self.pending.get(id)
     }
 
     fn take(&mut self, id: &str) -> Option<PendingApproval> {
@@ -329,7 +336,7 @@ impl XChannel {
         let Some(user_id) = self.config.user_id() else {
             return false;
         };
-        let Some(message) = into_inbound(event, user_id) else {
+        let InboundDisposition::Message(message) = classify_inbound(event, user_id) else {
             return false;
         };
         self.sender.try_send(message).is_ok()
@@ -407,10 +414,20 @@ async fn run_polling(task: PollingTask) {
                     // Results are reverse chronological. Deliver them oldest first
                     // so the daemon sees a conversation in reading order.
                     for event in page.data.into_iter().rev() {
-                        if let Some(entry) = ambiguous
-                            .lock()
-                            .unwrap_or_else(|poisoned| poisoned.into_inner())
-                            .reconcile_event(&event)
+                        if message_create_is_malformed(&event) {
+                            // A malformed MessageCreate cannot be delivered or
+                            // used for reconciliation. Skip only this event,
+                            // then process the rest of the page before the
+                            // cursor advances so later valid events are not
+                            // lost. Do not log untrusted fields or bodies.
+                            tracing::warn!("malformed X DM event skipped; continuing page");
+                            continue;
+                        }
+                        if event.event_type.as_deref() == Some(EVENT_TYPE_MESSAGE_CREATE)
+                            && let Some(entry) = ambiguous
+                                .lock()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                                .reconcile_event(&event)
                         {
                             tracing::info!(
                                 event_id = %event.id,
@@ -421,12 +438,21 @@ async fn run_polling(task: PollingTask) {
                         if poll_kind == PollKind::Newest && cursor.newest_event_is_seen(&event.id) {
                             continue;
                         }
-                        let Some(message) = into_inbound(event, cursor.authenticated_user_id())
-                        else {
-                            continue;
-                        };
-                        if sender.send(message).await.is_err() {
-                            return;
+                        match classify_inbound(event, cursor.authenticated_user_id()) {
+                            InboundDisposition::Message(message) => {
+                                if sender.send(message).await.is_err() {
+                                    return;
+                                }
+                            }
+                            InboundDisposition::Ignored => {}
+                            InboundDisposition::Malformed => {
+                                // classify_inbound repeats the structural
+                                // check above; keep this fail-closed if a new
+                                // validation rule is added later.
+                                tracing::warn!(
+                                    "malformed X DM event skipped after classification; continuing page"
+                                );
+                            }
                         }
                     }
                     let advance = match poll_kind {
@@ -648,6 +674,37 @@ impl SendApprovalChannel for XChannel {
         })
     }
 
+    /// Validate a prepared message without consuming its one-time approval.
+    /// The daemon uses this before charging the shared send budget.
+    async fn validate_send_confirmation(
+        &self,
+        conversation_id: &str,
+        text: &SecretBytes,
+        approval_id: &str,
+        confirmation_code: &str,
+    ) -> EmoResult<()> {
+        parse_target(conversation_id)?;
+        let body = std::str::from_utf8(text.as_bytes())
+            .map_err(|_| EmoError::InvalidInput("X DM text must be UTF-8".into()))?;
+        if body.is_empty() {
+            return Err(EmoError::InvalidInput("X DM text is empty".into()));
+        }
+        let body_hash = text.hash();
+        let approvals = self
+            .approvals
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let approval = approvals
+            .get(approval_id)
+            .ok_or(EmoError::InvalidSendConfirmation)?;
+        if Instant::now() > approval.expires_at
+            || !approval.matches(conversation_id, &body_hash, confirmation_code)
+        {
+            return Err(EmoError::InvalidSendConfirmation);
+        }
+        Ok(())
+    }
+
     /// Send a prepared message. The confirmation is consumed before any
     /// network call, so a code can never be replayed.
     async fn send_text_confirmed(
@@ -657,12 +714,13 @@ impl SendApprovalChannel for XChannel {
         approval_id: &str,
         confirmation_code: &str,
     ) -> EmoResult<SentRef> {
+        // Repeat the non-consuming check here because the daemon's preflight
+        // and this consuming send are separate operations.
+        self.validate_send_confirmation(conversation_id, text, approval_id, confirmation_code)
+            .await?;
         let target = parse_target(conversation_id)?;
         let body = std::str::from_utf8(text.as_bytes())
             .map_err(|_| EmoError::InvalidInput("X DM text must be UTF-8".into()))?;
-        if body.is_empty() {
-            return Err(EmoError::InvalidInput("X DM text is empty".into()));
-        }
         let body_hash = text.hash();
         let approval = {
             let mut approvals = self
@@ -743,7 +801,6 @@ fn random_hex(bytes: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::EVENT_TYPE_MESSAGE_CREATE;
     use crate::transport::RateLimitSnapshot;
 
     struct MockTransport {
@@ -918,6 +975,12 @@ mod tests {
     fn self_event(id: &str) -> DmEvent {
         let mut event = event(id, "self");
         event.sender_id = Some("99".into());
+        event
+    }
+
+    fn malformed_event(id: &str) -> DmEvent {
+        let mut event = event(id, "malformed");
+        event.sender_id = None;
         event
     }
 
@@ -1131,6 +1194,60 @@ mod tests {
         assert!(channel.enqueue_event(event("evt-2", "another")));
         let next = channel.next_event().await.unwrap();
         assert_eq!(next.envelope.message_id, "evt-2");
+    }
+
+    #[tokio::test]
+    async fn malformed_middle_event_is_skipped_without_losing_later_valid_events() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("x-poll-cursor.json");
+        let mut newest = page(Some("OLDER"));
+        newest.data = vec![
+            event("103", "three"),
+            malformed_event("102"),
+            event("101", "one"),
+        ];
+        let transport = PollingTransport::new(vec![Ok((newest, RateLimitSnapshot::default()))]);
+        let (task, stop, mut receiver) = polling_task(
+            transport.clone(),
+            Some(path.clone()),
+            PollCursor::new("99".into()),
+        );
+        let handle = tokio::spawn(run_polling(task));
+
+        let first = tokio::time::timeout(Duration::from_secs(2), receiver.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let second = tokio::time::timeout(Duration::from_secs(2), receiver.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(first.envelope.message_id, "101");
+        assert_eq!(second.envelope.message_id, "103");
+
+        // The malformed middle event does not stop the page. The cursor walks
+        // the returned backlog token, drains it on the alternating poll, and
+        // then persists the advanced newest position.
+        wait_for_calls(&transport, 3).await;
+        let _ = stop.send(true);
+        tokio::time::timeout(Duration::from_secs(2), handle)
+            .await
+            .unwrap()
+            .unwrap();
+
+        let tokens = transport.tokens();
+        assert!(tokens.len() >= 3);
+        assert_eq!(&tokens[..3], &[None, Some("OLDER".into()), None]);
+        let cursor = PollCursor::load(&path, "99").unwrap();
+        assert_eq!(cursor.next_poll(), PollKind::Newest);
+        assert_eq!(cursor.request_token().unwrap(), None);
+        assert!(cursor.newest_event_is_seen("102"));
+        assert!(cursor.newest_event_is_seen("103"));
+        assert!(!cursor.newest_event_is_seen("104"));
+        assert!(matches!(
+            receiver.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty | mpsc::error::TryRecvError::Disconnected)
+        ));
     }
 
     #[tokio::test]

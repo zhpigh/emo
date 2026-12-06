@@ -914,13 +914,19 @@ async fn send_message_confirmed(
     let approval = channel
         .send_approval()
         .ok_or(EmoError::SendConfirmationRequired)?;
+    let body = SecretBytes::new(bytes);
+    // Invalid, expired, or already-used approvals must not consume the shared
+    // budget. The channel repeats this validation when it atomically consumes
+    // the approval before network I/O.
+    approval
+        .validate_send_confirmation(conversation_id, &body, approval_id, confirmation_code)
+        .await?;
     let now = now_unix_ms();
     shared
         .budget
         .lock()
         .unwrap()
         .check_and_record(shared.policy.rate, now)?;
-    let body = SecretBytes::new(bytes);
     let sent = approval
         .send_text_confirmed(conversation_id, &body, approval_id, confirmation_code)
         .await?;
@@ -1322,13 +1328,28 @@ mod tests {
             })
         }
 
+        async fn validate_send_confirmation(
+            &self,
+            _conversation_id: &str,
+            _text: &SecretBytes,
+            approval_id: &str,
+            confirmation_code: &str,
+        ) -> EmoResult<()> {
+            if approval_id != "synthetic-approval" || confirmation_code != "synthetic-code" {
+                return Err(EmoError::InvalidSendConfirmation);
+            }
+            Ok(())
+        }
+
         async fn send_text_confirmed(
             &self,
             conversation_id: &str,
             text: &SecretBytes,
-            _approval_id: &str,
-            _confirmation_code: &str,
+            approval_id: &str,
+            confirmation_code: &str,
         ) -> EmoResult<SentRef> {
+            self.validate_send_confirmation(conversation_id, text, approval_id, confirmation_code)
+                .await?;
             Ok(SentRef {
                 channel: "x".into(),
                 conversation_id: conversation_id.into(),
@@ -1339,7 +1360,11 @@ mod tests {
         }
     }
 
-    fn shared_for_test(store: FactStore, channel: Arc<dyn Channel>) -> Arc<Shared> {
+    fn shared_for_test_with_policy(
+        store: FactStore,
+        channel: Arc<dyn Channel>,
+        policy: Policy,
+    ) -> Arc<Shared> {
         let (shutdown_tx, _shutdown_rx) = watch::channel(false);
         Arc::new(Shared {
             token: Zeroizing::new("synthetic-token".into()),
@@ -1348,12 +1373,16 @@ mod tests {
             channels: RwLock::new(HashMap::from([("x".to_owned(), channel)])),
             webhooks: WebhookRegistry::default(),
             webhook_listener_ready: AtomicBool::new(false),
-            policy: Policy::default(),
+            policy,
             budget: Mutex::new(BudgetTracker::default()),
             store: Arc::new(tokio::sync::Mutex::new(store)),
             started_unix_ms: 0,
             shutdown: Mutex::new(Some(shutdown_tx)),
         })
+    }
+
+    fn shared_for_test(store: FactStore, channel: Arc<dyn Channel>) -> Arc<Shared> {
+        shared_for_test_with_policy(store, channel, Policy::default())
     }
 
     #[tokio::test]
@@ -1406,5 +1435,58 @@ mod tests {
         .unwrap();
 
         assert!(matches!(outcome, ConfirmedSendOutcome::Recorded(_)));
+    }
+
+    #[tokio::test]
+    async fn invalid_confirmation_does_not_consume_budget_but_valid_sends_are_limited() {
+        let policy = Policy {
+            rate: emo_core::RateBudget {
+                per_minute: 1,
+                per_hour: 10,
+            },
+            ..Policy::default()
+        };
+        let shared = shared_for_test_with_policy(
+            FactStore::open_in_memory().unwrap(),
+            Arc::new(FakeApprovalChannel),
+            policy,
+        );
+        let body = BASE64.encode(b"synthetic body");
+
+        let error = send_message_confirmed(
+            &shared,
+            "x",
+            "user:42",
+            &body,
+            "synthetic-approval",
+            "wrong-code",
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(error, EmoError::InvalidSendConfirmation));
+
+        let outcome = send_message_confirmed(
+            &shared,
+            "x",
+            "user:42",
+            &body,
+            "synthetic-approval",
+            "synthetic-code",
+        )
+        .await
+        .unwrap();
+        assert!(matches!(outcome, ConfirmedSendOutcome::Recorded(_)));
+
+        let error = send_message_confirmed(
+            &shared,
+            "x",
+            "user:42",
+            &body,
+            "synthetic-approval",
+            "synthetic-code",
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(error, EmoError::BudgetExceeded { scope: "send" }));
     }
 }

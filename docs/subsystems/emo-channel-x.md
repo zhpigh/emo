@@ -99,7 +99,10 @@ build or locally validate this adapter.
 ## CLI send confirmation
 
 Use `user:<participant_id>` to address a participant and
-`conversation:<dm_conversation_id>` for an existing conversation. For example:
+`conversation:<dm_conversation_id>` for an existing conversation. Inbound
+envelopes always advertise the latter form for both direct and group DMs, so
+an observed conversation id can be passed directly to an authorized reply
+without guessing a participant from group membership. For example:
 
 ```sh
 emo send --channel x --to user:123456789 --text 'approved test message'
@@ -140,7 +143,10 @@ seen-event high-water mark. A full page containing any already observed id has
 room for all unseen ids on that page and does not restart the crawl. Newest-page
 events at or below the high-water mark are treated as already observed even
 after the volatile dedupe window evicts them; backlog pages still deliver older
-history.
+history. A `MessageCreate` with an empty event id or missing/invalid
+conversation or sender references is skipped explicitly; the poller continues
+through the remaining page events before advancing the cursor, so a malformed
+middle event cannot discard later valid messages.
 
 The daemon persists a bounded, content-free cursor at
 `$EMO_HOME/run/x-poll-cursor.json` (or the selected home's `run` directory). It

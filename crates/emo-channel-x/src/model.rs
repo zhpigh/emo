@@ -212,24 +212,54 @@ pub fn hash_text(text: &str) -> String {
     emo_core::hash_bytes(text.as_bytes())
 }
 
-/// Convert one documented DM event into an inbound emo message.
+/// The explicit disposition of one polled DM event.
+#[derive(Debug)]
+pub(crate) enum InboundDisposition {
+    /// A valid inbound message from another participant.
+    Message(InboundMessage),
+    /// Conversation metadata or the authenticated user's own valid event.
+    Ignored,
+    /// A `MessageCreate` without valid routing references.
+    Malformed,
+}
+
+/// Whether a `MessageCreate` lacks the references required to route it safely.
 ///
-/// Only `MessageCreate` events carry a body. Participant join/leave events
-/// are conversation metadata, not messages, so they are dropped.
-pub fn into_inbound(event: DmEvent, authenticated_user_id: &str) -> Option<InboundMessage> {
+/// Non-message event types are not malformed; they are intentional metadata.
+/// The poller uses this check before ambiguous-send reconciliation so malformed
+/// data cannot consume a reconciliation match or silently discard later valid
+/// events.
+pub(crate) fn message_create_is_malformed(event: &DmEvent) -> bool {
+    event.event_type.as_deref() == Some(EVENT_TYPE_MESSAGE_CREATE)
+        && (event.id.is_empty()
+            || !event
+                .dm_conversation_id
+                .as_deref()
+                .is_some_and(is_valid_conversation_id)
+            || !event.sender_id.as_deref().is_some_and(is_numeric_id))
+}
+
+/// Classify one documented DM event without retaining its body.
+///
+/// Only `MessageCreate` events carry a body. Participant join/leave events are
+/// conversation metadata, and the authenticated user's own events are not
+/// inbound, so both are ignored. A malformed `MessageCreate` is distinguished
+/// so the poller can apply its explicit skip-and-continue policy.
+pub(crate) fn classify_inbound(event: DmEvent, authenticated_user_id: &str) -> InboundDisposition {
     if event.event_type.as_deref() != Some(EVENT_TYPE_MESSAGE_CREATE) {
-        return None;
+        return InboundDisposition::Ignored;
     }
-    let conversation_id = event.dm_conversation_id.clone().unwrap_or_default();
-    if conversation_id.is_empty() {
-        return None;
+    if message_create_is_malformed(&event) {
+        return InboundDisposition::Malformed;
     }
-    let sender = event.sender_id.clone().unwrap_or_default();
-    if sender.is_empty() {
-        return None;
-    }
+    let (Some(conversation_id), Some(sender)) = (
+        event.dm_conversation_id.as_deref(),
+        event.sender_id.as_deref(),
+    ) else {
+        return InboundDisposition::Malformed;
+    };
     if authenticated_user_id == sender {
-        return None;
+        return InboundDisposition::Ignored;
     }
     let text = event.text.unwrap_or_default();
     let kind = if text.is_empty() {
@@ -240,11 +270,15 @@ pub fn into_inbound(event: DmEvent, authenticated_user_id: &str) -> Option<Inbou
     // Consume the String's allocation into SecretBytes instead of cloning the
     // plaintext into a second buffer.
     let body = SecretBytes::new(text.into_bytes());
+    // Inbound identities are canonical send targets. X uses one conversation
+    // id space for direct and group DMs, so always use the conversation
+    // endpoint rather than guessing whether a participant id is appropriate.
+    let conversation_id = format!("conversation:{conversation_id}");
     let mut envelope = Envelope::new(
         "x",
         conversation_id,
         event.id.clone(),
-        &sender,
+        sender,
         kind,
         body.len(),
         None,
@@ -262,8 +296,21 @@ pub fn into_inbound(event: DmEvent, authenticated_user_id: &str) -> Option<Inbou
         body,
         attachments: Vec::new(),
     };
-    inbound.validate().ok()?;
-    Some(inbound)
+    match inbound.validate() {
+        Ok(()) => InboundDisposition::Message(inbound),
+        Err(_) => InboundDisposition::Malformed,
+    }
+}
+
+/// Convert one documented DM event into an inbound emo message.
+///
+/// This convenience view maps both intentional ignores and malformed events to
+/// `None`. Polling uses [`classify_inbound`] so malformed events are explicit.
+pub fn into_inbound(event: DmEvent, authenticated_user_id: &str) -> Option<InboundMessage> {
+    match classify_inbound(event, authenticated_user_id) {
+        InboundDisposition::Message(message) => Some(message),
+        InboundDisposition::Ignored | InboundDisposition::Malformed => None,
+    }
 }
 
 /// Parse the documented `created_at` timestamp.
@@ -385,11 +432,76 @@ mod tests {
         };
         let inbound = into_inbound(message, "99").unwrap();
         assert_eq!(inbound.envelope.source, "x");
-        assert_eq!(inbound.envelope.conversation_id, "123456789012345");
+        assert_eq!(
+            inbound.envelope.conversation_id,
+            "conversation:123456789012345"
+        );
         assert_eq!(inbound.envelope.message_id, "3");
         assert_eq!(inbound.envelope.size, 5);
         assert!(!inbound.envelope.sender_hash.is_empty());
         assert_eq!(inbound.body.as_bytes(), b"hello");
+    }
+
+    #[test]
+    fn inbound_targets_round_trip_for_direct_and_group_conversations() {
+        for conversation_id in ["123456789012345", "123-456"] {
+            let event = DmEvent {
+                id: "3".into(),
+                created_at: None,
+                dm_conversation_id: Some(conversation_id.into()),
+                event_type: Some(EVENT_TYPE_MESSAGE_CREATE.into()),
+                sender_id: Some("4".into()),
+                participant_ids: vec!["4".into(), "5".into()],
+                text: Some("hello".into()),
+                attachments: vec![],
+            };
+            let inbound = into_inbound(event, "99").unwrap();
+            assert_eq!(
+                parse_target(&inbound.envelope.conversation_id).unwrap(),
+                SendTarget::Conversation(conversation_id.into())
+            );
+        }
+    }
+
+    #[test]
+    fn malformed_message_creates_are_distinct_from_intentional_ignores() {
+        let mut malformed = DmEvent {
+            id: "3".into(),
+            created_at: None,
+            dm_conversation_id: Some("123456789012345".into()),
+            event_type: Some(EVENT_TYPE_MESSAGE_CREATE.into()),
+            sender_id: None,
+            participant_ids: vec!["4".into()],
+            text: Some("hello".into()),
+            attachments: vec![],
+        };
+        assert!(matches!(
+            classify_inbound(malformed.clone(), "99"),
+            InboundDisposition::Malformed
+        ));
+        assert!(message_create_is_malformed(&malformed));
+
+        malformed.sender_id = Some("4".into());
+        malformed.dm_conversation_id = Some("12345".into());
+        assert!(matches!(
+            classify_inbound(malformed, "99"),
+            InboundDisposition::Malformed
+        ));
+
+        let join = DmEvent {
+            id: "4".into(),
+            created_at: None,
+            dm_conversation_id: Some("123456789012345".into()),
+            event_type: Some(EVENT_TYPE_PARTICIPANTS_JOIN.into()),
+            sender_id: None,
+            participant_ids: vec!["4".into()],
+            text: None,
+            attachments: vec![],
+        };
+        assert!(matches!(
+            classify_inbound(join, "99"),
+            InboundDisposition::Ignored
+        ));
     }
 
     #[test]
