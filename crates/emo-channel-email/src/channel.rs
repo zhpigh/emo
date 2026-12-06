@@ -1025,7 +1025,7 @@ impl EmailChannel {
         let approval = pending
             .approval
             .as_ref()
-            .ok_or_else(|| Self::missing_approval_error())?;
+            .ok_or_else(Self::missing_approval_error)?;
         let actual = attachments
             .iter()
             .map(|(name, bytes)| {
