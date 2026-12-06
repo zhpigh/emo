@@ -333,10 +333,10 @@ fn parse_send_response(value: &Value, expected_recipient: &str) -> Result<String
         }
         let contact = contacts[0].as_object().ok_or(TransportError::Malformed)?;
         for field in ["input", "wa_id"] {
-            if let Some(recipient) = contact.get(field) {
-                if recipient.as_str() != Some(expected_recipient) {
-                    return Err(TransportError::RecipientMismatch);
-                }
+            if let Some(recipient) = contact.get(field)
+                && recipient.as_str() != Some(expected_recipient)
+            {
+                return Err(TransportError::RecipientMismatch);
             }
         }
     }
