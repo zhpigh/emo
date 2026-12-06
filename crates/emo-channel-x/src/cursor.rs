@@ -223,7 +223,13 @@ impl PollCursor {
         }
         validate_token(self.backlog_token.as_deref())?;
         validate_event_id(self.seen_through_event_id.as_deref())?;
-        if self.backlog_token.is_none() && !self.backlog_initialized {
+        // An untouched cursor is safe: it has never observed a newest page.
+        // Once a high-water mark exists, however, dropping both backlog fields
+        // would make the next poll start at newest and silently skip history.
+        if self.seen_through_event_id.is_some()
+            && self.backlog_token.is_none()
+            && !self.backlog_initialized
+        {
             return Err(EmoError::Channel(
                 "X polling cursor has an unread backlog but no backlog state; refusing to skip unread pages".into(),
             ));
