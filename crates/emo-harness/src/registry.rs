@@ -279,7 +279,7 @@ pub const ADAPTERS: &[HarnessAdapter] = &[
         core_min_version: "0.1.0",
         core_max_version: "0.1.0",
         capabilities: &["harness.plan"],
-        verification: "official user-scope MCP schema checked 2026-12-06; any project mcpServers.emo entry, including enabled=false, is conservatively treated as a possible replacement or disablement; strict-JSON fixtures only, no live Pi session; project .pi/mcp.json is not written",
+        verification: "official user-scope MCP schema and PI_CODING_AGENT_DIR redirect checked 2026-12-06; EMO_PI_MCP_PATH wins, otherwise an absolute native directory selects mcp.json; any project mcpServers.emo entry, including enabled=false, is conservatively treated as a possible replacement or disablement; workspace symlink escapes and changed project bytes fail closed; strict-JSON fixtures only, no live Pi session; project .pi/mcp.json is not written",
     },
     HarnessAdapter {
         id: "t3-code",
@@ -295,7 +295,7 @@ pub const ADAPTERS: &[HarnessAdapter] = &[
         core_min_version: "0.1.0",
         core_max_version: "0.1.0",
         capabilities: &["harness.plan"],
-        verification: "official user settings path and flattened stdio schema checked 2026-12-06; strict-JSON fixtures only, no live T3 Code session",
+        verification: "official user settings path, T3CODE_HOME redirect and flattened stdio schema checked 2026-12-06; EMO_T3_CODE_SETTINGS_PATH wins, otherwise an absolute native home selects userdata/settings.json; every projectSettingsOverrides emo entry is conservative, and any settings-byte change after planning aborts apply; strict-JSON fixtures only, no live T3 Code session",
     },
     HarnessAdapter {
         id: "gptme",
@@ -311,7 +311,7 @@ pub const ADAPTERS: &[HarnessAdapter] = &[
         core_min_version: "0.1.0",
         core_max_version: "0.1.0",
         capabilities: &["harness.plan"],
-        verification: "official user TOML schema, XDG default and project loader checked 2026-12-06; workspace/.github gptme.toml and sibling gptme.local.toml layers are inspected read-only; sibling runtime/local user overlays and newly appeared layers abort apply; offline fixtures only, no live gptme session",
+        verification: "official user TOML schema, XDG default and project loader checked 2026-12-06; workspace/.github gptme.toml and sibling gptme.local.toml layers are inspected read-only for emo entries, enabled=false and explicit auto_start=false; absent auto_start is not treated as an explicit project override; workspace symlink escapes, sibling runtime/local user overlays and changed project bytes abort apply; offline fixtures only, no live gptme session",
     },
     HarnessAdapter {
         id: "goose",

@@ -536,6 +536,9 @@ fn project_layer_detection_is_bounded_and_content_redacted() {
             "mcp = { servers = [{ name = 'emo', enabled = false }] }\n",
         ),
         (".github/gptme.local.toml", "[mcp]\nenabled = false\n"),
+        ("gptme.toml", "[mcp]\nauto_start = false\n"),
+        ("gptme.local.toml", "mcp = { auto_start = false }\n"),
+        (".github/gptme.toml", "[mcp]\nauto_start = false\n"),
     ] {
         let path = project.join(relative);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -543,6 +546,11 @@ fn project_layer_detection_is_bounded_and_content_redacted() {
         assert!(gptme.has_project_emo_override(&ctx).unwrap(), "{relative}");
         fs::remove_file(path).unwrap();
     }
+    // An absent optional auto_start key is not an explicit project override;
+    // the user-scope renderer sets it to true and gptme's default is documented.
+    fs::write(&gptme_project, "[mcp]\nenabled = true\n").unwrap();
+    assert!(!gptme.has_project_emo_override(&ctx).unwrap());
+    fs::remove_file(&gptme_project).unwrap();
 
     // Finding an override in one layer must not hide malformed later layers.
     let gptme_local = project.join("gptme.local.toml");
@@ -598,6 +606,40 @@ fn project_layer_detection_is_bounded_and_content_redacted() {
     fs::create_dir(&pi_project).unwrap();
     let error = format!("{:#}", pi.has_project_emo_override(&ctx).unwrap_err());
     assert!(error.contains("not a regular file"), "{error}");
+}
+
+#[test]
+fn project_config_symlink_escapes_fail_closed_without_reading_contents() {
+    let pi = ADAPTERS.iter().find(|adapter| adapter.id == "pi").unwrap();
+    for parent_escape in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("project");
+        let outside = root.path().join("outside");
+        fs::create_dir_all(&project).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        let outside_file = outside.join("mcp.json");
+        fs::write(&outside_file, b"{\"private_canary\":").unwrap();
+        let project_file = project.join(".pi/mcp.json");
+        if parent_escape {
+            fs::create_dir_all(project_file.parent().unwrap()).unwrap();
+            fs::remove_dir(project_file.parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink(&outside, project_file.parent().unwrap()).unwrap();
+        } else {
+            fs::create_dir_all(project_file.parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink(&outside_file, &project_file).unwrap();
+        }
+        let ctx = InstallContext {
+            project_root: Some(project),
+            ..Default::default()
+        };
+        let error = format!("{:#}", pi.has_project_emo_override(&ctx).unwrap_err());
+        assert!(error.contains("symlink"), "{parent_escape}: {error}");
+        assert!(
+            !error.contains("private_canary"),
+            "{parent_escape}: {error}"
+        );
+        assert_eq!(fs::read(&outside_file).unwrap(), b"{\"private_canary\":");
+    }
 }
 
 #[test]
@@ -791,6 +833,7 @@ fn gptme_toml_is_strict_comment_preserving_and_fails_closed() {
         "[mcp]\nenabled = false\n",
         "[mcp]\nauto_start = false\n",
         "[mcp]\nenabled = 'yes'\n",
+        "[mcp]\nauto_start = 'yes'\n",
         "mcp = { enabled = true }\n",
         "[[mcp.servers]]\nname = 'emo'\nenabled = false\ncommand = '/fixture/bin/emo-mcp'\nargs = []\n[mcp.servers.env]\nEMO_HOME = '/fixture/data dir'\n",
     ] {

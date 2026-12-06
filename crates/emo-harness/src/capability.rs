@@ -1,6 +1,7 @@
 use std::{
     collections::BTreeMap,
-    path::{Path, PathBuf},
+    fmt,
+    path::{Component, Path, PathBuf},
 };
 
 /// Only explicit, user-scope local stdio adapters belong in the registry.
@@ -55,6 +56,29 @@ pub struct InstallContext {
     /// Current workspace root supplied by setup; project-layer inspection is
     /// limited to this directory and never walks parent directories.
     pub project_root: Option<PathBuf>,
+}
+
+/// Exact project-layer bytes observed while planning. The bytes stay private so
+/// debug output cannot expose user configuration, while apply can prove that an
+/// acknowledgement still describes the current on-disk state.
+#[derive(Clone)]
+pub struct ProjectConfigSnapshot {
+    bytes: Option<Vec<u8>>,
+}
+
+impl ProjectConfigSnapshot {
+    pub fn unchanged_since(&self, planned: &Self) -> bool {
+        self.bytes == planned.bytes
+    }
+}
+
+impl fmt::Debug for ProjectConfigSnapshot {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ProjectConfigSnapshot")
+            .field("present", &self.bytes.is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 pub struct McpServerSpec<'a> {
@@ -203,29 +227,57 @@ impl HarnessAdapter {
     pub fn has_project_emo_override(&self, context: &InstallContext) -> anyhow::Result<bool> {
         let mut present = false;
         for path in self.project_override_paths(context) {
-            present |= self.has_project_emo_override_at(&path)?;
+            let snapshot =
+                self.project_config_snapshot_at_scoped(&path, context.project_root.as_deref())?;
+            present |= self.has_project_emo_override_in(&snapshot)?;
         }
         Ok(present)
     }
 
     /// Recheck a previously selected project-layer path before setup writes.
+    /// Callers with a workspace root should use the scoped snapshot API so
+    /// symlinked path components cannot escape that root.
     pub fn has_project_emo_override_at(&self, path: &Path) -> anyhow::Result<bool> {
-        match std::fs::metadata(path) {
-            Ok(metadata) if metadata.is_file() => {}
-            Ok(_) => return Err(anyhow::anyhow!("project config is not a regular file")),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-            Err(_) => return Err(anyhow::anyhow!("cannot inspect project config")),
-        }
-        let text = std::fs::read_to_string(path)
-            .map_err(|_| anyhow::anyhow!("cannot read project config"))?;
+        let snapshot = self.project_config_snapshot_at_scoped(path, None)?;
+        self.has_project_emo_override_in(&snapshot)
+    }
+
+    /// Read a project-layer path without following symlinks inside the supplied
+    /// workspace. T3 Code's effective settings file is user-scope rather than
+    /// workspace-scope, so paths outside the root use the regular-file policy.
+    pub fn project_config_snapshot_at_scoped(
+        &self,
+        path: &Path,
+        project_root: Option<&Path>,
+    ) -> anyhow::Result<ProjectConfigSnapshot> {
+        let bytes = if let Some(root) = project_root
+            && path.starts_with(root)
+        {
+            read_workspace_config(path, root)?
+        } else {
+            read_regular_config(path)?
+        };
+        Ok(ProjectConfigSnapshot { bytes })
+    }
+
+    /// Classify an already captured snapshot. No filesystem access occurs here.
+    pub fn has_project_emo_override_in(
+        &self,
+        snapshot: &ProjectConfigSnapshot,
+    ) -> anyhow::Result<bool> {
+        let Some(bytes) = snapshot.bytes.as_deref() else {
+            return Ok(false);
+        };
+        let text = std::str::from_utf8(bytes)
+            .map_err(|_| anyhow::anyhow!("project config is not valid UTF-8"))?;
         match self.format {
             Format::PiJson => {
-                let root = crate::parse_strict_json(&text)
+                let root = crate::parse_strict_json(text)
                     .map_err(|_| anyhow::anyhow!("invalid project JSON"))?;
                 Ok(root.pointer("/mcpServers/emo").is_some())
             }
             Format::T3CodeJson => {
-                let root = crate::parse_strict_json(&text)
+                let root = crate::parse_strict_json(text)
                     .map_err(|_| anyhow::anyhow!("invalid T3 Code settings JSON"))?;
                 Ok(root
                     .get("projectSettingsOverrides")
@@ -243,8 +295,15 @@ impl HarnessAdapter {
                 let Some(mcp) = doc.get("mcp") else {
                     return Ok(false);
                 };
-                if mcp.get("enabled").and_then(toml_edit::Item::as_bool) == Some(false) {
-                    return Ok(true);
+                for key in ["enabled", "auto_start"] {
+                    match mcp.get(key).and_then(toml_edit::Item::as_bool) {
+                        Some(false) => return Ok(true),
+                        Some(true) => {}
+                        None if mcp.get(key).is_some() => {
+                            return Err(anyhow::anyhow!("invalid project TOML"));
+                        }
+                        None => {}
+                    }
                 }
                 let Some(servers) = mcp.get("servers") else {
                     return Ok(false);
@@ -323,5 +382,69 @@ impl HarnessAdapter {
             return vec!["binary present on PATH"];
         }
         vec![]
+    }
+}
+
+fn read_workspace_config(path: &Path, root: &Path) -> anyhow::Result<Option<Vec<u8>>> {
+    let canonical_root = std::fs::canonicalize(root).map_err(|_| {
+        anyhow::anyhow!("cannot resolve workspace root for project config validation")
+    })?;
+    let relative = path
+        .strip_prefix(root)
+        .map_err(|_| anyhow::anyhow!("project config escapes the workspace validation scope"))?;
+    let components: Vec<_> = relative.components().collect();
+    if components.is_empty() {
+        return Err(anyhow::anyhow!("project config is not a regular file"));
+    }
+
+    let mut current = canonical_root;
+    for (index, component) in components.iter().enumerate() {
+        let name = match component {
+            Component::Normal(name) => name,
+            Component::CurDir => continue,
+            _ => {
+                return Err(anyhow::anyhow!(
+                    "project config escapes the workspace validation scope"
+                ));
+            }
+        };
+        current.push(name);
+        let metadata = match std::fs::symlink_metadata(&current) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(_) => return Err(anyhow::anyhow!("cannot inspect project config")),
+        };
+        if metadata.file_type().is_symlink() {
+            return Err(anyhow::anyhow!(
+                "project config path contains a symlink; refusing to read it"
+            ));
+        }
+        let is_last = index + 1 == components.len();
+        if is_last {
+            if !metadata.is_file() {
+                return Err(anyhow::anyhow!("project config is not a regular file"));
+            }
+            return std::fs::read(&current)
+                .map(Some)
+                .map_err(|_| anyhow::anyhow!("cannot read project config"));
+        }
+        if !metadata.is_dir() {
+            return Err(anyhow::anyhow!("project config parent is not a directory"));
+        }
+    }
+    Ok(None)
+}
+
+fn read_regular_config(path: &Path) -> anyhow::Result<Option<Vec<u8>>> {
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_symlink() => {
+            Err(anyhow::anyhow!("project config must not be a symlink"))
+        }
+        Ok(metadata) if metadata.is_file() => std::fs::read(path)
+            .map(Some)
+            .map_err(|_| anyhow::anyhow!("cannot read project config")),
+        Ok(_) => Err(anyhow::anyhow!("project config is not a regular file")),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(_) => Err(anyhow::anyhow!("cannot inspect project config")),
     }
 }

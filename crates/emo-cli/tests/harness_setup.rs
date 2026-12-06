@@ -451,6 +451,33 @@ fn project_layer_emo_overrides_fail_closed_before_any_write() {
             "gptme",
         ),
         (
+            "gptme-auto-start",
+            "gptme/config.toml",
+            "# keep user config\nmodel = 'other'\n",
+            "gptme.toml",
+            "[mcp]\nauto_start = false\n",
+            Some("EMO_GPTME_CONFIG_PATH"),
+            "gptme",
+        ),
+        (
+            "gptme-local-auto-start",
+            "gptme/config.toml",
+            "# keep user config\nmodel = 'other'\n",
+            "gptme.local.toml",
+            "mcp = { auto_start = false }\n",
+            Some("EMO_GPTME_CONFIG_PATH"),
+            "gptme",
+        ),
+        (
+            "gptme-github-auto-start",
+            "gptme/config.toml",
+            "# keep user config\nmodel = 'other'\n",
+            ".github/gptme.toml",
+            "[mcp]\nauto_start = false\n",
+            Some("EMO_GPTME_CONFIG_PATH"),
+            "gptme",
+        ),
+        (
             "gptme-github",
             "gptme/config.toml",
             "# keep user config\nmodel = 'other'\n",
@@ -554,6 +581,14 @@ fn acknowledged_project_layer_emo_overrides_warn_without_rewriting_them() {
             "# keep user config\nmodel = 'other'\n",
             "gptme.local.toml",
             "[[mcp.servers]]\nname = 'emo'\nenabled = false\n",
+            "EMO_GPTME_CONFIG_PATH",
+        ),
+        (
+            "gptme-auto-start",
+            "gptme/config.toml",
+            "# keep user config\nmodel = 'other'\n",
+            "gptme.toml",
+            "[mcp]\nauto_start = false\n",
             "EMO_GPTME_CONFIG_PATH",
         ),
         (
@@ -716,6 +751,57 @@ fn malformed_project_layer_config_aborts_without_leaking_contents() {
 }
 
 #[test]
+fn project_config_symlink_escapes_abort_planning_without_leaking_or_writing() {
+    for parent_escape in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let user = root.path().join("home");
+        let project = root.path().join("project");
+        let outside = root.path().join("outside");
+        let home = root.path().join("emo-home");
+        let pi = user.join("pi/mcp.json");
+        fs::create_dir_all(pi.parent().unwrap()).unwrap();
+        fs::create_dir_all(&project).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(&pi, b"{}").unwrap();
+        let outside_file = outside.join("mcp.json");
+        fs::write(&outside_file, b"{\"private_canary\":").unwrap();
+        let project_file = project.join(".pi/mcp.json");
+        if parent_escape {
+            fs::create_dir_all(project_file.parent().unwrap()).unwrap();
+            fs::remove_dir(project_file.parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink(&outside, project_file.parent().unwrap()).unwrap();
+        } else {
+            fs::create_dir_all(project_file.parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink(&outside_file, &project_file).unwrap();
+        }
+        let options = SetupOptions {
+            user_home: user,
+            config_overrides: [("EMO_PI_MCP_PATH", pi.clone())].into(),
+            emo_home: home.clone(),
+            mcp_command: std::env::current_exe().unwrap(),
+            daemon_command: None,
+            path_entries: vec![],
+            project_root: Some(project),
+            acknowledge_project_overrides: true,
+            dry_run: false,
+        };
+
+        let error = format!("{:#}", plan(&options).unwrap_err());
+        assert!(error.contains("symlink"), "{parent_escape}: {error}");
+        assert!(
+            !error.contains("private_canary"),
+            "{parent_escape}: {error}"
+        );
+        assert_eq!(fs::read(&pi).unwrap(), b"{}");
+        assert_eq!(fs::read(&outside_file).unwrap(), b"{\"private_canary\":");
+        assert!(
+            !home.exists(),
+            "{parent_escape}: planning must not create EMO_HOME"
+        );
+    }
+}
+
+#[test]
 fn project_override_appearing_after_planning_aborts_before_harness_writes() {
     let root = tempfile::tempdir().unwrap();
     let user = root.path().join("home");
@@ -745,8 +831,44 @@ fn project_override_appearing_after_planning_aborts_before_harness_writes() {
     .unwrap();
 
     let error = format!("{:#}", apply(&mut report).unwrap_err());
-    assert!(error.contains("--acknowledge-project-overrides"), "{error}");
+    assert!(error.contains("changed after planning"), "{error}");
+    assert!(error.contains("before any write"), "{error}");
     assert_eq!(fs::read(&pi).unwrap(), b"{}");
+    assert!(!home.join("GUIDE.md").exists());
+    assert!(!report.harnesses.iter().any(|harness| harness.configured));
+}
+
+#[test]
+fn t3_project_override_appearing_after_acknowledged_plan_aborts_before_overwrite() {
+    let root = tempfile::tempdir().unwrap();
+    let user = root.path().join("home");
+    let project = root.path().join("project");
+    let home = root.path().join("emo-home");
+    let t3 = user.join("t3/settings.json");
+    fs::create_dir_all(t3.parent().unwrap()).unwrap();
+    fs::create_dir_all(&project).unwrap();
+    fs::write(&t3, br#"{"keep":true}"#).unwrap();
+    emo_store::FactStore::open(home.join("facts.db")).unwrap();
+    let options = SetupOptions {
+        user_home: user,
+        config_overrides: [("EMO_T3_CODE_SETTINGS_PATH", t3.clone())].into(),
+        emo_home: home.clone(),
+        mcp_command: std::env::current_exe().unwrap(),
+        daemon_command: None,
+        path_entries: vec![],
+        project_root: Some(project),
+        acknowledge_project_overrides: true,
+        dry_run: false,
+    };
+    let mut report = plan(&options).unwrap();
+    let appeared = br#"{"keep":true,"projectSettingsOverrides":{"opaque-project-id":{"mcpServers":{"emo":{"command":"private_project_canary"}}}}}"#;
+    fs::write(&t3, appeared).unwrap();
+
+    let error = format!("{:#}", apply(&mut report).unwrap_err());
+    assert!(error.contains("changed after planning"), "{error}");
+    assert!(error.contains("before any write"), "{error}");
+    assert!(!error.contains("private_project_canary"), "{error}");
+    assert_eq!(fs::read(&t3).unwrap(), appeared);
     assert!(!home.join("GUIDE.md").exists());
     assert!(!report.harnesses.iter().any(|harness| harness.configured));
 }
@@ -842,6 +964,166 @@ fn native_gptme_and_goose_path_redirects_are_honored_with_emo_overrides_winning(
     assert!(output.contains("harnesses detected: 2"), "{output}");
     assert!(!output.contains("private_canary"));
     assert!(!root.path().join("emo-home").exists());
+}
+
+#[test]
+fn native_pi_and_t3_path_redirects_are_honored_with_emo_overrides_winning() {
+    let root = tempfile::tempdir().unwrap();
+    let user = root.path().join("home");
+    let project = root.path().join("project");
+    let pi_dir = root.path().join("pi-agent");
+    let t3_home = root.path().join("t3-home");
+    let pi = pi_dir.join("mcp.json");
+    let t3 = t3_home.join("userdata/settings.json");
+    fs::create_dir_all(&project).unwrap();
+    fs::create_dir_all(pi.parent().unwrap()).unwrap();
+    fs::create_dir_all(t3.parent().unwrap()).unwrap();
+    fs::write(&pi, b"{}").unwrap();
+    fs::write(&t3, b"{}").unwrap();
+    let default_pi = user.join(".pi/agent/mcp.json");
+    let default_t3 = user.join(".t3/userdata/settings.json");
+    fs::create_dir_all(default_pi.parent().unwrap()).unwrap();
+    fs::create_dir_all(default_t3.parent().unwrap()).unwrap();
+    fs::write(&default_pi, b"{\"default_pi_canary\":").unwrap();
+    fs::write(&default_t3, b"{\"default_t3_canary\":").unwrap();
+
+    let run = |extra: &[(&str, &std::ffi::OsStr)]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_emo"));
+        command
+            .current_dir(&project)
+            .env_clear()
+            .env("HOME", &user)
+            .env("PATH", root.path())
+            .env("EMO_HOME", root.path().join("emo-home"))
+            .env("EMO_MCP_BIN", std::env::current_exe().unwrap())
+            .env("PI_CODING_AGENT_DIR", &pi_dir)
+            .env("T3CODE_HOME", &t3_home)
+            .args(["setup", "--dry-run"]);
+        for (name, value) in extra {
+            command.env(name, value);
+        }
+        let output = command.output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let output = run(&[]);
+    assert!(output.contains("detected Pi"), "{output}");
+    assert!(output.contains("detected T3 Code"), "{output}");
+    assert!(!output.contains("default_pi_canary"), "{output}");
+    assert!(!output.contains("default_t3_canary"), "{output}");
+    assert!(!root.path().join("emo-home").exists());
+
+    // Explicit emo exact-file overrides take precedence over malformed native
+    // redirect targets, just as they do for the other native path variables.
+    fs::write(&pi, b"{\"native_pi_canary\":").unwrap();
+    fs::write(&t3, b"{\"native_t3_canary\":").unwrap();
+    let explicit_pi = root.path().join("explicit-pi.json");
+    let explicit_t3 = root.path().join("explicit-t3.json");
+    fs::write(&explicit_pi, b"{}").unwrap();
+    fs::write(&explicit_t3, b"{}").unwrap();
+    let output = run(&[
+        (
+            "PI_CODING_AGENT_DIR",
+            std::ffi::OsStr::new("relative/native-pi"),
+        ),
+        ("T3CODE_HOME", std::ffi::OsStr::new("relative/native-t3")),
+        ("EMO_PI_MCP_PATH", explicit_pi.as_os_str()),
+        ("EMO_T3_CODE_SETTINGS_PATH", explicit_t3.as_os_str()),
+    ]);
+    assert!(output.contains("detected Pi"), "{output}");
+    assert!(output.contains("detected T3 Code"), "{output}");
+    assert!(!output.contains("native_pi_canary"), "{output}");
+    assert!(!output.contains("native_t3_canary"), "{output}");
+}
+
+#[test]
+fn native_pi_and_t3_redirected_writes_leave_default_paths_untouched() {
+    let root = tempfile::tempdir().unwrap();
+    let user = root.path().join("home");
+    let project = root.path().join("project");
+    let home = root.path().join("emo-home");
+    let pi = root.path().join("pi-agent/mcp.json");
+    let t3 = root.path().join("t3-home/userdata/settings.json");
+    let default_pi = user.join(".pi/agent/mcp.json");
+    let default_t3 = user.join(".t3/userdata/settings.json");
+    fs::create_dir_all(&project).unwrap();
+    fs::create_dir_all(default_pi.parent().unwrap()).unwrap();
+    fs::create_dir_all(default_t3.parent().unwrap()).unwrap();
+    fs::write(&default_pi, b"{\"default_pi_canary\":").unwrap();
+    fs::write(&default_t3, b"{\"default_t3_canary\":").unwrap();
+    emo_store::FactStore::open(home.join("facts.db")).unwrap();
+    let options = SetupOptions {
+        user_home: user,
+        config_overrides: [
+            ("EMO_PI_MCP_PATH", pi.clone()),
+            ("EMO_T3_CODE_SETTINGS_PATH", t3.clone()),
+        ]
+        .into(),
+        emo_home: home,
+        mcp_command: std::env::current_exe().unwrap(),
+        daemon_command: None,
+        path_entries: vec![],
+        project_root: Some(project),
+        acknowledge_project_overrides: false,
+        dry_run: false,
+    };
+
+    let mut report = plan(&options).unwrap();
+    assert_eq!(report.detected_count(), 2, "{report:?}");
+    apply(&mut report).unwrap();
+    let pi_value: Value = serde_json::from_slice(&fs::read(&pi).unwrap()).unwrap();
+    let t3_value: Value = serde_json::from_slice(&fs::read(&t3).unwrap()).unwrap();
+    let expected_command = std::env::current_exe().unwrap();
+    assert_eq!(
+        pi_value["mcpServers"]["emo"]["command"],
+        expected_command.to_str().unwrap()
+    );
+    assert_eq!(
+        t3_value["mcpServers"]["emo"]["command"],
+        expected_command.to_str().unwrap()
+    );
+    assert_eq!(fs::read(&default_pi).unwrap(), b"{\"default_pi_canary\":");
+    assert_eq!(fs::read(&default_t3).unwrap(), b"{\"default_t3_canary\":");
+}
+
+#[test]
+fn invalid_native_pi_and_t3_path_redirects_fail_without_echoing_values() {
+    let root = tempfile::tempdir().unwrap();
+    for (name, value) in [
+        ("PI_CODING_AGENT_DIR", "relative/private-pi-value"),
+        ("PI_CODING_AGENT_DIR", ""),
+        ("T3CODE_HOME", "relative/private-t3-value"),
+        ("T3CODE_HOME", ""),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_emo"))
+            .current_dir(root.path())
+            .env_clear()
+            .env("HOME", root.path().join("home"))
+            .env("PATH", root.path())
+            .env("EMO_HOME", root.path().join("emo-home"))
+            .env("EMO_MCP_BIN", std::env::current_exe().unwrap())
+            .env(name, value)
+            .args(["setup", "--dry-run"])
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "{name}");
+        let message = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(message.contains(name), "{message}");
+        assert!(message.contains("absolute path"), "{message}");
+        if !value.is_empty() {
+            assert!(!message.contains(value), "{message}");
+        }
+        assert!(!root.path().join("emo-home").exists());
+    }
 }
 
 #[test]

@@ -98,7 +98,18 @@ inspect only the bounded project scopes documented in the
 [Harness subsystem](emo-harness.md#emo-harness). A known `emo` shadowing or
 disablement fails closed unless `--acknowledge-project-overrides` is supplied;
 acknowledgment preserves the project file and prints an explicit warning that
-user-scope setup does not guarantee effective project behavior.
+user-scope setup does not guarantee effective project behavior. Planning records
+the exact bytes of those layers and apply aborts before any write if they
+changed, so an acknowledgment cannot authorize a different state than the one
+reviewed. Workspace file/parent symlinks are rejected before contents are read,
+and T3 Code's final effective-settings symlink also fails closed.
+
+Pi honors absolute `PI_CODING_AGENT_DIR` as `<dir>/mcp.json`, and T3 Code honors
+absolute `T3CODE_HOME` as `<home>/userdata/settings.json`; the corresponding
+exact `EMO_*` file override wins. Invalid or empty native values fail with
+content-free diagnostics. gptme's project detection includes explicit
+`auto_start = false`; an absent optional value is not classified as an explicit
+project override, and emo writes `auto_start = true` in the user-scope entry.
 
 Prerequisite checks:
 
@@ -115,8 +126,11 @@ that `emo-mcp` answers MCP `initialize` and `tools/list` requests before applyin
 daemon or MCP failure exits nonzero and writes no Harness config.
 
 Automated Harness integrations, all written atomically (`0600` for config,
-`0644` for guides) via a temporary file and rename. Symlinked config files are
-canonicalized so the real target is updated and the link survives:
+`0644` for guides) via a temporary file and rename. Ordinary user-scope config
+symlinks are canonicalized so the real target is updated and the link survives;
+project-config inspection never follows workspace file/parent symlinks, and a
+T3 Code effective-settings symlink is rejected because that file is both project
+evidence and a write target:
 
 - Claude Code: the user config gets `mcpServers.emo`. With
   `CLAUDE_CONFIG_DIR` set, the config is

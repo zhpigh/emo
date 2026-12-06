@@ -60,10 +60,11 @@ that case it does not report the Harnesses as configured and writes no Harness c
    home lock.
 5. **Applies transactionally** — takes a cross-process lock, re-checks that the
    store schema exists, then writes the MCP server entry and skill/guide files
-   with mode `0600`/`0644` via temporary files and rename. Symlinked config
-   files are resolved and updated in place, never replaced. If any write fails,
-   earlier writes are rolled back. Configs contain the `emo-mcp` command and
-   `EMO_HOME`, never credentials.
+   with mode `0600`/`0644` via temporary files and rename. Symlinked user-scope
+   write targets are resolved and updated in place, never replaced, except that
+   T3 Code's effective settings file is also project-override evidence and a
+   symlink there fails closed. If any write fails, earlier writes are rolled
+   back. Configs contain the `emo-mcp` command and `EMO_HOME`, never credentials.
 6. **Prints exact manual steps** — for an unknown Harness, missing binaries,
    missing channel credentials, acknowledged project-layer overrides, and the
    restart each Harness needs.
@@ -74,8 +75,13 @@ any Harness write. If a project entry can override or disable the user-scope
 `emo` server, setup fails closed with a remedy to review that file and rerun
 with `--acknowledge-project-overrides`. Acknowledgment never edits or deletes
 the project configuration; setup prints a warning that the user-scope install
-does not guarantee effective runtime behavior in that project. The check is
-repeated under the setup lock immediately before writes.
+does not guarantee effective runtime behavior in that project. Planning records
+the exact bytes of every inspected project layer. Under the setup lock,
+immediately before writes, setup recaptures those layers and aborts if any byte
+changed, even when acknowledgment was supplied; the user must rerun setup to
+review and acknowledge the current state. This prevents a newly appeared T3
+Code `projectSettingsOverrides.emo` entry from being deleted by stale pre-rendered
+settings bytes.
 
 The supported detection scope is deliberately bounded:
 
@@ -88,8 +94,19 @@ The supported detection scope is deliberately bounded:
   `<current-working-directory>/gptme.local.toml`,
   `<current-working-directory>/.github/gptme.toml` and
   `<current-working-directory>/.github/gptme.local.toml`, including an `emo`
-  server override or `[mcp] enabled = false` (equivalent inline TOML is also
-  recognized). Setup does not search ancestor directories.
+  server override, `[mcp] enabled = false`, or an explicit
+  `[mcp] auto_start = false` (equivalent inline TOML is also recognized). An
+  absent optional `auto_start` key is not classified as an explicit project
+  override; gptme documents its constructor default as false, while the generated
+  user config explicitly sets it to true. Setup does not search ancestor
+  directories.
+
+Workspace project-config reads reject a symlink at the file or at any parent
+component below the canonical workspace root. The check happens before reading
+file contents, uses content-free diagnostics, and prevents both file-symlink and
+parent-directory-symlink escapes. T3 Code's effective settings file is user-scope,
+not workspace-scope; a symlink at that final file still fails closed because the
+same file supplies project-override evidence and the planned write.
 
 Other project scopes, inherited configuration and client policy remain outside
 the guarantee. Setup never claims that a user-scope entry overrides them.
@@ -116,9 +133,9 @@ It also writes `$EMO_HOME/GUIDE.md`, the Harness-independent fallback guide.
 | Zed | `~/.config/zed/settings.json` on macOS and normal Linux, `~/.config/zed/`, `zed` on `PATH`, or exact `EMO_ZED_SETTINGS_PATH` | `context_servers.emo` with `command`/`args`/`env`; strict JSON only | Official docs + offline strict-JSON fixture; JSONC and live session excluded |
 | Devin Local | `~/.config/devin/mcp_config.json`, `~/.config/devin/`, `devin` on `PATH`, or exact `EMO_DEVIN_MCP_PATH` | `mcpServers.emo` with `command`/`args`/`env`; current Local 3.6 / v3000.3 path | Official docs + offline strict-JSON fixture; no live Devin or legacy Windsurf session |
 | Roo Code | Existing VS Code globalStorage `settings/mcp_settings.json`, or exact `EMO_ROO_MCP_SETTINGS_PATH` | `mcpServers.emo` with `command`/`args`/`env`; editor-redirected storage requires the override | Official docs/extension 3.53.0 + offline strict-JSON fixture; no live session |
-| Pi | `~/.pi/agent/mcp.json`, `~/.pi/agent/`, `pi` on `PATH`, or exact `EMO_PI_MCP_PATH` | `mcpServers.emo` with `type: stdio` and `command`/`args`/`env`; workspace-root `.pi/mcp.json` is checked read-only and never written; any same-name project entry, including `enabled: false`, may override or disable the user-scope server and requires explicit acknowledgment | Official docs + offline strict-JSON fixture; no live session |
-| T3 Code | `~/.t3/userdata/settings.json`, `~/.t3/userdata/`, `t3` on `PATH`, or exact `EMO_T3_CODE_SETTINGS_PATH` | `mcpServers.emo` with flattened `command`/`args`/`env`; any `projectSettingsOverrides` `emo` entry in the effective settings file requires explicit acknowledgment and is never modified | Official docs/source + offline strict-JSON fixture; no live session |
-| gptme | `~/.config/gptme/config.toml`, `~/.config/gptme/`, `gptme` on `PATH`, installation evidence under absolute `XDG_CONFIG_HOME`, or exact `EMO_GPTME_CONFIG_PATH` | Comment-preserving `[[mcp.servers]]` entry named `emo`; missing MCP enablement is added, while explicit disablement and sibling runtime/local overlays abort; workspace `gptme.toml`/`gptme.local.toml` and `.github/gptme.toml`/`.github/gptme.local.toml` overrides or MCP disablement require acknowledgment and are never modified | Official docs/source + offline TOML fixture; no live session |
+| Pi | `~/.pi/agent/mcp.json`, `~/.pi/agent/`, `pi` on `PATH`, absolute `PI_CODING_AGENT_DIR` (selects `<dir>/mcp.json`), or exact `EMO_PI_MCP_PATH` | `mcpServers.emo` with `type: stdio` and `command`/`args`/`env`; workspace-root `.pi/mcp.json` is checked read-only and never written; any same-name project entry, including `enabled: false`, may override or disable the user-scope server and requires explicit acknowledgment | Official docs + offline strict-JSON fixture; no live session |
+| T3 Code | `~/.t3/userdata/settings.json`, `~/.t3/userdata/`, `t3` on `PATH`, absolute `T3CODE_HOME` (selects `<home>/userdata/settings.json`), or exact `EMO_T3_CODE_SETTINGS_PATH` | `mcpServers.emo` with flattened `command`/`args`/`env`; any `projectSettingsOverrides` `emo` entry in the effective settings file requires explicit acknowledgment, project bytes must remain unchanged through apply, and project entries are never modified | Official docs/source + offline strict-JSON fixture; no live session |
+| gptme | `~/.config/gptme/config.toml`, `~/.config/gptme/`, `gptme` on `PATH`, installation evidence under absolute `XDG_CONFIG_HOME`, or exact `EMO_GPTME_CONFIG_PATH` | Comment-preserving `[[mcp.servers]]` entry named `emo`; missing MCP enablement is added, while explicit disablement and sibling runtime/local overlays abort; workspace `gptme.toml`/`gptme.local.toml` and `.github/gptme.toml`/`.github/gptme.local.toml` overrides, `enabled = false`, or explicit `auto_start = false` require acknowledgment and are never modified | Official docs/source + offline TOML fixture; no live session |
 | Goose | Existing shared YAML at `$XDG_CONFIG_HOME/goose/config.yaml`, `~/.config/goose/config.yaml`, absolute `$GOOSE_PATH_ROOT/config/config.yaml`, or exact `EMO_GOOSE_CONFIG_PATH`; binary presence alone is insufficient | Comment-preserving `extensions.emo` stdio entry; aliases, tags and merge keys are rejected; provider/model/permission policy is unchanged | Official docs/source + offline YAML fixture; no live session |
 
 `emo harness list` and `emo harness show <id>` work offline. `show` also prints the adapter version, API/protocol version, inclusive core compatibility, declared capabilities and verification label. See the [support matrix](harness-matrix.md) for official sources and deferred tools. Other clients are **unsupported by setup**; consult their official configuration docs before using the generic recipe. New adapters do not overwrite conflicting `emo` entries, bypass approvals, or add skills. Use a trusted local path and confirm the target and content before sending. Reported paths are placeholders; the private MCP configuration uses real absolute paths so clients can launch the binary. No channel credential is passed in the generated server entry.
@@ -140,7 +157,14 @@ override directory. `EMO_CURSOR_MCP_PATH`, `EMO_CONTINUE_CONFIG_PATH`,
 `EMO_PI_MCP_PATH`, `EMO_T3_CODE_SETTINGS_PATH`, `EMO_GPTME_CONFIG_PATH` and
 `EMO_GOOSE_CONFIG_PATH` are exact config-file overrides, while
 `EMO_OPENCODE_CONFIG_DIR` is a directory containing `opencode.json`. Continue,
-Roo Code and Goose still require the override file to exist. On Linux, emo does
+Roo Code and Goose still require the override file to exist. Pi's native
+`PI_CODING_AGENT_DIR` selects `<dir>/mcp.json`, and T3 Code's native `T3CODE_HOME`
+selects `<home>/userdata/settings.json`; both must be non-empty absolute paths,
+and invalid values fail with content-free diagnostics. The corresponding exact
+`EMO_*` file override wins over either native variable. Pi's own `--agent-dir`
+flag has higher runtime precedence than `PI_CODING_AGENT_DIR`, but setup cannot
+observe a future command-line flag; use `EMO_PI_MCP_PATH` when the runtime flag
+selects a different directory. On Linux, emo does
 not infer a nonstandard `XDG_CONFIG_HOME` for Zed; set `EMO_ZED_SETTINGS_PATH` to
 `$XDG_CONFIG_HOME/zed/settings.json` when it differs from the normal
 `$HOME/.config/zed/settings.json` default. For gptme, an absolute

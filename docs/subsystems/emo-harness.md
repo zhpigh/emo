@@ -11,13 +11,26 @@ read-only project-layer check during planning and repeats it under the setup
 lock before writes. A known `emo` override that may override or disable the
 user-scope server fails closed unless `--acknowledge-project-overrides` is
 specified. Acknowledgment preserves project configuration and emits a warning;
-it does not guarantee that the project will use the user-scope entry. The
-bounded scope is `<cwd>/.pi/mcp.json`, all `projectSettingsOverrides[*]` entries
-in effective T3 settings (project IDs are opaque), and gptme's
-`<cwd>/gptme.toml`, `<cwd>/gptme.local.toml`, `<cwd>/.github/gptme.toml` and
-`<cwd>/.github/gptme.local.toml` for an `emo` server or `[mcp] enabled = false`,
-including equivalent inline TOML. Pi/gptme ancestors and other inherited layers
-are not inspected; this is not a comprehensive effective-configuration resolver.
+it does not guarantee that the project will use the user-scope entry. Planning
+captures the exact bytes of each supported layer, and apply aborts before any
+write if those bytes changed. Thus a T3 Code `projectSettingsOverrides.emo` entry
+that appears after an acknowledged plan cannot be deleted by stale pre-rendered
+settings. The bounded scope is `<cwd>/.pi/mcp.json`, all
+`projectSettingsOverrides[*]` entries in effective T3 settings (project IDs are
+opaque), and gptme's `<cwd>/gptme.toml`, `<cwd>/gptme.local.toml`,
+`<cwd>/.github/gptme.toml` and `<cwd>/.github/gptme.local.toml` for an `emo`
+server, `[mcp] enabled = false`, or explicit `[mcp] auto_start = false`, including
+equivalent inline TOML. An absent optional `auto_start` key is not an explicit
+project override; gptme's documented constructor default is false, while emo's
+user-scope renderer sets it to true. Pi/gptme ancestors and other inherited
+layers are not inspected; this is not a comprehensive effective-configuration
+resolver.
+
+Workspace project-config inspection rejects symlinks at the file and at every
+parent component below the canonical workspace root before reading contents.
+Diagnostics never include file contents. T3 Code's effective settings file is
+user-scope rather than workspace-scope, but a symlink at that final file still
+fails closed because it is both project evidence and a planned write target.
 
 Detection uses local metadata only. Amp requires an existing strict-JSON config. OpenCode default detection also requires an existing strict-JSON config, but an explicit `EMO_OPENCODE_CONFIG_DIR` is sufficient detection evidence and may create `opencode.json` in an empty override directory. Setup rejects an ambiguous sibling `.jsonc` file; directory or binary presence alone is not sufficient for default detection because both clients accept JSONC. Continue, Roo Code and Goose require an existing file even with an override: Continue needs user-owned metadata, Roo Code storage can be redirected by the editor, and Goose shares provider/model/permission policy in one YAML file. Goose binary presence alone is also insufficient. Zed, Pi and T3 Code use strict JSON, never JSONC. Detection never executes a discovered client. The batch-51/52/55 adapters receive no skill files and are not live-account verified. `EMO_CURSOR_MCP_PATH`, `EMO_CONTINUE_CONFIG_PATH`, `EMO_ZED_SETTINGS_PATH`, `EMO_DEVIN_MCP_PATH`, `EMO_ROO_MCP_SETTINGS_PATH`, `EMO_PI_MCP_PATH`, `EMO_T3_CODE_SETTINGS_PATH`, `EMO_GPTME_CONFIG_PATH` and `EMO_GOOSE_CONFIG_PATH` are exact config-file overrides; `EMO_OPENCODE_CONFIG_DIR` is a config-directory override. An absolute `XDG_CONFIG_HOME` is honored for gptme with installation evidence and for Goose through etcetera 0.11 on macOS and Linux; an absolute `GOOSE_PATH_ROOT` selects `<root>/config/config.yaml`. The corresponding `EMO_*` exact-file override takes precedence. gptme requires installation evidence at the redirected location or a `gptme` executable on `PATH`. These `EMO_*` names are emo-specific, not client settings.
 

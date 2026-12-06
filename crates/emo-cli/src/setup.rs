@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
-use emo_harness::{ADAPTERS, HarnessAdapter, InstallContext, McpServerSpec};
+use emo_harness::{ADAPTERS, HarnessAdapter, InstallContext, McpServerSpec, ProjectConfigSnapshot};
 use fs2::FileExt;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -49,8 +49,33 @@ impl SetupOptions {
             .filter_map(|a| a.location_override)
             .filter_map(|name| std::env::var_os(name).map(|value| (name, PathBuf::from(value))))
             .collect();
-        // Honor the two clients' documented native path redirects only when
-        // they are absolute. The explicit emo override always wins.
+        // Pi's native config-directory redirect is a directory, not an exact
+        // file path. An explicit emo override always wins, and invalid native
+        // values fail without echoing the supplied path.
+        if !config_overrides.contains_key("EMO_PI_MCP_PATH")
+            && let Some(value) = std::env::var_os("PI_CODING_AGENT_DIR")
+        {
+            let base = PathBuf::from(value);
+            if base.as_os_str().is_empty() || !base.is_absolute() {
+                bail!("PI_CODING_AGENT_DIR must be a non-empty absolute path");
+            }
+            config_overrides.insert("EMO_PI_MCP_PATH", base.join("mcp.json"));
+        }
+        // T3 Code derives userdata/settings.json from its native home directory.
+        if !config_overrides.contains_key("EMO_T3_CODE_SETTINGS_PATH")
+            && let Some(value) = std::env::var_os("T3CODE_HOME")
+        {
+            let base = PathBuf::from(value);
+            if base.as_os_str().is_empty() || !base.is_absolute() {
+                bail!("T3CODE_HOME must be a non-empty absolute path");
+            }
+            config_overrides.insert(
+                "EMO_T3_CODE_SETTINGS_PATH",
+                base.join("userdata/settings.json"),
+            );
+        }
+        // Honor the remaining clients' documented native path redirects only
+        // when they are absolute. The explicit emo override always wins.
         if !config_overrides.contains_key("EMO_GPTME_CONFIG_PATH")
             && let Some(base) = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from)
             && base.is_absolute()
@@ -152,7 +177,7 @@ struct HarnessValidationTarget {
     harness: &'static HarnessAdapter,
     harness_config: InstallContext,
     project_paths: Vec<PathBuf>,
-    project_override_present_when_planned: bool,
+    project_snapshots: Vec<ProjectConfigSnapshot>,
 }
 
 #[derive(Debug)]
@@ -318,16 +343,27 @@ pub fn plan(options: &SetupOptions) -> Result<SetupReport> {
         }
         let project_paths = report.harness.project_override_paths(&context);
         let mut project_override = false;
+        let mut project_snapshots = Vec::with_capacity(project_paths.len());
         for path in &project_paths {
-            project_override |= report
+            let snapshot = report
                 .harness
-                .has_project_emo_override_at(path)
+                .project_config_snapshot_at_scoped(path, context.project_root.as_deref())
                 .with_context(|| {
                     format!(
                         "{} project-layer config cannot be validated",
                         report.harness.label
                     )
                 })?;
+            project_override |= report
+                .harness
+                .has_project_emo_override_in(&snapshot)
+                .with_context(|| {
+                    format!(
+                        "{} project-layer config cannot be validated",
+                        report.harness.label
+                    )
+                })?;
+            project_snapshots.push(snapshot);
         }
         if project_override {
             if !options.acknowledge_project_overrides {
@@ -350,7 +386,7 @@ pub fn plan(options: &SetupOptions) -> Result<SetupReport> {
             harness: report.harness,
             harness_config: context.clone(),
             project_paths,
-            project_override_present_when_planned: project_override,
+            project_snapshots,
         });
         if report.harness.has_ambiguous_jsonc(&context) {
             bail!(
@@ -547,10 +583,29 @@ pub fn apply(report: &mut SetupReport) -> Result<()> {
 
     for target in &report.harness_validation_targets {
         let mut present = false;
-        for path in &target.project_paths {
+        for (path, planned) in target.project_paths.iter().zip(&target.project_snapshots) {
+            let current = target
+                .harness
+                .project_config_snapshot_at_scoped(
+                    path,
+                    target.harness_config.project_root.as_deref(),
+                )
+                .with_context(|| {
+                    format!(
+                        "{} project-layer config cannot be validated",
+                        target.harness.label
+                    )
+                })?;
+            if !current.unchanged_since(planned) {
+                bail!(
+                    "{} project-layer config changed after planning; rerun setup to review and \
+                     acknowledge the current state before any write",
+                    target.harness.label
+                );
+            }
             present |= target
                 .harness
-                .has_project_emo_override_at(path)
+                .has_project_emo_override_in(&current)
                 .with_context(|| {
                     format!(
                         "{} project-layer config cannot be validated",
@@ -564,13 +619,6 @@ pub fn apply(report: &mut SetupReport) -> Result<()> {
                  review it without modifying it, then rerun with --acknowledge-project-overrides to proceed",
                 target.harness.label
             );
-        }
-        if present && !target.project_override_present_when_planned {
-            report.manual_steps.push(format!(
-                "WARNING: {} project-layer emo MCP override appeared after planning and was left unchanged; \
-                 user-scope installation does not guarantee this project will use emo.",
-                target.harness.label
-            ));
         }
         if target.harness.has_ambiguous_jsonc(&target.harness_config) {
             bail!(
