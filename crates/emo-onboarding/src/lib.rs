@@ -1505,7 +1505,9 @@ mod tests {
             let json = serde_json::to_string(&report).unwrap();
             assert!(!json.contains("fixture-secret"));
             assert!(!json.contains(page_id));
-            assert!(!json.contains(allowlist));
+            if !allowlist.is_empty() {
+                assert!(!json.contains(allowlist));
+            }
         }
     }
 
