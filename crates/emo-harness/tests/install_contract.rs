@@ -2,7 +2,7 @@ use std::{collections::BTreeSet, fs, path::Path};
 
 use emo_harness::{ADAPTERS, Format, InstallContext, McpServerSpec};
 use serde_json::{Value, json};
-use yaml_edit::yaml_eq;
+use yaml_edit::{DocumentMergedExt, yaml_eq};
 
 const CONTINUE_YAML_BEFORE: &str = r#"# keep this user comment
 name: fixture-project
@@ -10,6 +10,13 @@ version: 1.0.0
 schema: v1
 mcpServers:
   - name: other
+    command: other
+"#;
+
+const HERMES_YAML_BEFORE: &str = r#"# keep this user comment
+model: fixture-model
+mcp_servers:
+  other:
     command: other
 "#;
 
@@ -43,10 +50,10 @@ fn fixture_file(fixture: &Value) -> &str {
 
 fn fixture_before(fixture: &Value) -> String {
     if fixture["yaml"] == true {
-        return if fixture["yaml_kind"] == "goose" {
-            GOOSE_YAML_BEFORE.into()
-        } else {
-            CONTINUE_YAML_BEFORE.into()
+        return match fixture["yaml_kind"].as_str() {
+            Some("hermes") => HERMES_YAML_BEFORE.into(),
+            Some("goose") => GOOSE_YAML_BEFORE.into(),
+            _ => CONTINUE_YAML_BEFORE.into(),
         };
     }
     match fixture["container"].as_str() {
@@ -56,6 +63,7 @@ fn fixture_before(fixture: &Value) -> String {
         Some("mcp.servers") => {
             r#"{"theme":"dark","mcp":{"servers":{"other":{"command":"other"}}}}"#.into()
         }
+        Some("mcp") => r#"{"theme":"dark","mcp":{"other":{"command":"other"}}}"#.into(),
         Some("context_servers") => {
             r#"{"theme":"dark","context_servers":{"other":{"command":"other"}}}"#.into()
         }
@@ -67,6 +75,7 @@ fn server_entry<'a>(root: &'a Value, container: Option<&str>) -> &'a Value {
     match container {
         Some("amp.mcpServers") => &root["amp.mcpServers"]["emo"],
         Some("mcp.servers") => &root["mcp"]["servers"]["emo"],
+        Some("mcp") => &root["mcp"]["emo"],
         Some("context_servers") => &root["context_servers"]["emo"],
         _ => &root["mcpServers"]["emo"],
     }
@@ -78,6 +87,12 @@ fn expected_entry(id: &str, extra: &Value) -> Value {
             "type": "local",
             "command": ["/fixture/bin/emo-mcp"],
             "environment": {"EMO_HOME": "/fixture/data dir"}
+        }),
+        "kilocode" => json!({
+            "type": "local",
+            "command": ["/fixture/bin/emo-mcp"],
+            "environment": {"EMO_HOME": "/fixture/data dir"},
+            "enabled": true
         }),
         _ => {
             let mut entry = json!({
@@ -212,69 +227,106 @@ fn every_registered_adapter_has_a_local_install_contract() {
             assert!(rendered.contains("# keep this user comment"));
             let file = yaml_edit::YamlFile::parse(&rendered).to_result().unwrap();
             let root = file.document().unwrap().as_mapping().unwrap();
-            if fixture["yaml_kind"] == "goose" {
-                assert!(yaml_eq(&root.get("GOOSE_MODE").unwrap(), &"auto"));
-                assert!(rendered.contains("name: other"));
-                assert!(rendered.contains("cmd: other"));
-                let extensions = root.get_mapping("extensions").unwrap();
-                let other = extensions.get("other").unwrap();
-                assert!(yaml_eq(
-                    &other.as_mapping().unwrap().get("name").unwrap(),
-                    &"other"
-                ));
-                let entry_node = extensions.get("emo").unwrap();
-                let entry = entry_node.as_mapping().unwrap();
-                assert!(yaml_eq(&entry.get("name").unwrap(), &"emo"));
-                assert!(yaml_eq(&entry.get("type").unwrap(), &"stdio"));
-                assert!(yaml_eq(&entry.get("cmd").unwrap(), &"/fixture/bin/emo-mcp"));
-                assert!(entry.get_sequence("args").unwrap().is_empty());
-                assert!(yaml_eq(&entry.get("enabled").unwrap(), &true));
-                let envs = entry.get_mapping("envs").unwrap();
-                assert!(yaml_eq(
-                    &envs.get("EMO_HOME").unwrap(),
-                    &"/fixture/data dir"
-                ));
-                let conflict =
-                    "extensions:\n  emo:\n    name: emo\n    type: stdio\n    cmd: shadow\n";
-                assert!(
-                    adapter.render(Some(conflict), &fixture_spec()).is_err(),
-                    "{id}"
-                );
-            } else {
-                assert!(rendered.contains("name: other"));
-                assert!(rendered.contains("command: other"));
-                assert!(yaml_eq(&root.get("name").unwrap(), &"fixture-project"));
-                assert!(yaml_eq(&root.get("version").unwrap(), &"1.0.0"));
-                assert!(yaml_eq(&root.get("schema").unwrap(), &"v1"));
-                let servers = root.get_sequence("mcpServers").unwrap();
-                let emo = servers
-                    .values()
-                    .find(|value| {
-                        value
+            match fixture["yaml_kind"].as_str() {
+                Some("hermes") => {
+                    assert!(rendered.contains("command: other"));
+                    assert!(yaml_eq(&root.get("model").unwrap(), &"fixture-model"));
+                    let servers = root.get_mapping("mcp_servers").unwrap();
+                    assert!(yaml_eq(
+                        &servers
+                            .get("other")
+                            .unwrap()
                             .as_mapping()
-                            .and_then(|mapping| mapping.get("name"))
-                            .is_some_and(|name| yaml_eq(&name, &"emo"))
-                    })
-                    .unwrap();
-                let entry = emo.as_mapping().unwrap();
-                assert!(yaml_eq(
-                    &entry.get("command").unwrap(),
-                    &"/fixture/bin/emo-mcp"
-                ));
-                assert!(entry.get_sequence("args").unwrap().is_empty());
-                let env = entry.get_mapping("env").unwrap();
-                assert!(yaml_eq(&env.get("EMO_HOME").unwrap(), &"/fixture/data dir"));
-                let conflict = r#"name: fixture-project
+                            .unwrap()
+                            .get("command")
+                            .unwrap(),
+                        &"other"
+                    ));
+                    let emo = servers.get("emo").unwrap();
+                    let entry = emo.as_mapping().unwrap();
+                    assert!(yaml_eq(
+                        &entry.get("command").unwrap(),
+                        &"/fixture/bin/emo-mcp"
+                    ));
+                    assert!(entry.get_sequence("args").unwrap().is_empty());
+                    let env = entry.get_mapping("env").unwrap();
+                    assert!(yaml_eq(&env.get("EMO_HOME").unwrap(), &"/fixture/data dir"));
+                    assert!(entry.get("lazy").is_none());
+                    let conflict = r#"model: fixture-model
+mcp_servers:
+  emo:
+    command: shadow
+"#;
+                    assert!(
+                        adapter.render(Some(conflict), &fixture_spec()).is_err(),
+                        "{id}"
+                    );
+                }
+                Some("goose") => {
+                    assert!(yaml_eq(&root.get("GOOSE_MODE").unwrap(), &"auto"));
+                    assert!(rendered.contains("name: other"));
+                    assert!(rendered.contains("cmd: other"));
+                    let extensions = root.get_mapping("extensions").unwrap();
+                    let other = extensions.get("other").unwrap();
+                    assert!(yaml_eq(
+                        &other.as_mapping().unwrap().get("name").unwrap(),
+                        &"other"
+                    ));
+                    let entry_node = extensions.get("emo").unwrap();
+                    let entry = entry_node.as_mapping().unwrap();
+                    assert!(yaml_eq(&entry.get("name").unwrap(), &"emo"));
+                    assert!(yaml_eq(&entry.get("type").unwrap(), &"stdio"));
+                    assert!(yaml_eq(&entry.get("cmd").unwrap(), &"/fixture/bin/emo-mcp"));
+                    assert!(entry.get_sequence("args").unwrap().is_empty());
+                    assert!(yaml_eq(&entry.get("enabled").unwrap(), &true));
+                    let envs = entry.get_mapping("envs").unwrap();
+                    assert!(yaml_eq(
+                        &envs.get("EMO_HOME").unwrap(),
+                        &"/fixture/data dir"
+                    ));
+                    let conflict =
+                        "extensions:\n  emo:\n    name: emo\n    type: stdio\n    cmd: shadow\n";
+                    assert!(
+                        adapter.render(Some(conflict), &fixture_spec()).is_err(),
+                        "{id}"
+                    );
+                }
+                _ => {
+                    assert!(rendered.contains("name: other"));
+                    assert!(rendered.contains("command: other"));
+                    assert!(yaml_eq(&root.get("name").unwrap(), &"fixture-project"));
+                    assert!(yaml_eq(&root.get("version").unwrap(), &"1.0.0"));
+                    assert!(yaml_eq(&root.get("schema").unwrap(), &"v1"));
+                    let servers = root.get_sequence("mcpServers").unwrap();
+                    let emo = servers
+                        .values()
+                        .find(|value| {
+                            value
+                                .as_mapping()
+                                .and_then(|mapping| mapping.get("name"))
+                                .is_some_and(|name| yaml_eq(&name, &"emo"))
+                        })
+                        .unwrap();
+                    let entry = emo.as_mapping().unwrap();
+                    assert!(yaml_eq(
+                        &entry.get("command").unwrap(),
+                        &"/fixture/bin/emo-mcp"
+                    ));
+                    assert!(entry.get_sequence("args").unwrap().is_empty());
+                    let env = entry.get_mapping("env").unwrap();
+                    assert!(yaml_eq(&env.get("EMO_HOME").unwrap(), &"/fixture/data dir"));
+                    let conflict = r#"name: fixture-project
 version: 1.0.0
 schema: v1
 mcpServers:
   - name: emo
     command: shadow
 "#;
-                assert!(
-                    adapter.render(Some(conflict), &fixture_spec()).is_err(),
-                    "{id}"
-                );
+                    assert!(
+                        adapter.render(Some(conflict), &fixture_spec()).is_err(),
+                        "{id}"
+                    );
+                }
             }
         } else {
             let mut expected: Value = serde_json::from_str(&before).unwrap();
@@ -283,6 +335,7 @@ mcpServers:
             match container {
                 Some("amp.mcpServers") => expected["amp.mcpServers"]["emo"] = entry,
                 Some("mcp.servers") => expected["mcp"]["servers"]["emo"] = entry,
+                Some("mcp") => expected["mcp"]["emo"] = entry,
                 Some("context_servers") => expected["context_servers"]["emo"] = entry,
                 _ => expected["mcpServers"]["emo"] = entry,
             }
@@ -296,6 +349,7 @@ mcpServers:
                 let conflict = match container {
                     Some("amp.mcpServers") => r#"{"amp.mcpServers":{"emo":{"disabled":true}}}"#,
                     Some("mcp.servers") => r#"{"mcp":{"servers":{"emo":{"disabled":true}}}}"#,
+                    Some("mcp") => r#"{"mcp":{"emo":{"disabled":true}}}"#,
                     Some("context_servers") => r#"{"context_servers":{"emo":{"disabled":true}}}"#,
                     _ => r#"{"mcpServers":{"emo":{"disabled":true}}}"#,
                 };
@@ -358,6 +412,11 @@ fn ambiguous_or_jsonc_only_installation_evidence_is_not_detected() {
         "opencode",
         "continue",
         "roo-code",
+        "github-copilot-cli",
+        "amazon-q-developer-cli",
+        "kilocode",
+        "openclaw",
+        "hermes-agent",
         "goose",
     ] {
         let adapter = ADAPTERS.iter().find(|a| a.id == id).unwrap();
@@ -366,6 +425,18 @@ fn ambiguous_or_jsonc_only_installation_evidence_is_not_detected() {
         fs::write(&exe, b"").unwrap();
         fs::set_permissions(exe, fs::Permissions::from_mode(0o700)).unwrap();
         assert!(adapter.detect(&ctx).is_empty(), "{id}");
+    }
+    for id in [
+        "github-copilot-cli",
+        "amazon-q-developer-cli",
+        "kilocode",
+        "openclaw",
+        "hermes-agent",
+    ] {
+        let adapter = ADAPTERS.iter().find(|a| a.id == id).unwrap();
+        let default_path = adapter.config_path(&ctx);
+        fs::create_dir_all(default_path.parent().unwrap()).unwrap();
+        assert!(adapter.detect(&ctx).is_empty(), "{id} directory-only");
     }
     for (id, var, expected) in [
         ("gemini-cli", "GEMINI_CLI_HOME", ".gemini/settings.json"),
@@ -419,6 +490,38 @@ fn ambiguous_or_jsonc_only_installation_evidence_is_not_detected() {
 }
 
 #[test]
+fn batch_53_exact_file_overrides_are_sufficient_detection_evidence() {
+    for (id, var, filename) in [
+        ("github-copilot-cli", "EMO_COPILOT_MCP_PATH", "copilot.json"),
+        (
+            "amazon-q-developer-cli",
+            "EMO_AMAZON_Q_MCP_PATH",
+            "amazon-q.json",
+        ),
+        ("kilocode", "EMO_KILO_CONFIG_PATH", "kilo.json"),
+        ("openclaw", "EMO_OPENCLAW_CONFIG_PATH", "openclaw.json"),
+        ("hermes-agent", "EMO_HERMES_CONFIG_PATH", "hermes.yaml"),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("custom").join(filename);
+        let ctx = InstallContext {
+            user_home: root.path().join("default-home"),
+            overrides: [(var, path.clone())].into(),
+            ..Default::default()
+        };
+        let adapter = ADAPTERS.iter().find(|a| a.id == id).unwrap();
+        assert_eq!(adapter.config_path(&ctx), path, "{id}");
+        assert_eq!(
+            adapter.detect(&ctx),
+            ["official location override set"],
+            "{id}"
+        );
+        assert!(adapter.render(None, &fixture_spec()).is_ok(), "{id}");
+        assert!(!path.exists(), "rendering must not write the override file");
+    }
+}
+
+#[test]
 fn jsonc_ambiguity_is_checked_against_the_effective_config_path() {
     let isolated = tempfile::tempdir().unwrap();
     let custom = isolated.path().join("custom");
@@ -428,13 +531,24 @@ fn jsonc_ambiguity_is_checked_against_the_effective_config_path() {
         ..Default::default()
     };
     let opencode = ADAPTERS.iter().find(|a| a.id == "opencode").unwrap();
-    assert!(!opencode.has_ambiguous_jsonc(&ctx));
+    assert!(opencode.ambiguous_config_files(&ctx).is_empty());
     fs::create_dir_all(&custom).unwrap();
+    assert!(
+        opencode.ambiguous_config_files(&ctx).is_empty(),
+        "an empty override directory must remain eligible for opencode.json"
+    );
     let json = custom.join("opencode.json");
     let jsonc = custom.join("opencode.jsonc");
-    fs::write(&json, b"{}").unwrap();
     fs::write(&jsonc, b"{}").unwrap();
-    assert!(opencode.has_ambiguous_jsonc(&ctx));
+    assert_eq!(
+        opencode.ambiguous_config_files(&ctx),
+        std::slice::from_ref(&jsonc),
+        "an override must not create opencode.json beside an existing JSONC config"
+    );
+    assert_eq!(opencode.detect(&ctx), ["official location override set"]);
+    assert!(!json.exists());
+    fs::write(&json, b"{}").unwrap();
+    assert_eq!(opencode.ambiguous_config_files(&ctx), [jsonc]);
     assert_eq!(opencode.detect(&ctx), ["official location override set"]);
 
     for id in ["amp", "opencode"] {
@@ -445,13 +559,78 @@ fn jsonc_ambiguity_is_checked_against_the_effective_config_path() {
             ..Default::default()
         };
         let path = adapter.config_path(&ctx);
-        assert!(!adapter.has_ambiguous_jsonc(&ctx));
+        assert!(adapter.ambiguous_config_files(&ctx).is_empty());
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path.with_extension("jsonc"), b"{}").unwrap();
         assert!(adapter.detect(&ctx).is_empty(), "{id}");
-        assert!(!adapter.has_ambiguous_jsonc(&ctx), "{id}");
+        assert!(adapter.ambiguous_config_files(&ctx).is_empty(), "{id}");
         fs::write(&path, b"{}").unwrap();
-        assert!(adapter.has_ambiguous_jsonc(&ctx), "{id}");
+        assert_eq!(
+            adapter.ambiguous_config_files(&ctx),
+            [path.with_extension("jsonc")]
+        );
+    }
+}
+
+#[test]
+fn kilo_rejects_every_coexisting_documented_global_filename() {
+    let isolated = tempfile::tempdir().unwrap();
+    let ctx = InstallContext {
+        user_home: isolated.path().to_owned(),
+        ..Default::default()
+    };
+    let kilo = ADAPTERS.iter().find(|a| a.id == "kilocode").unwrap();
+    let target = kilo.config_path(&ctx);
+    let directory = target.parent().unwrap().to_owned();
+    fs::create_dir_all(&directory).unwrap();
+    fs::write(&target, b"{}").unwrap();
+
+    for alternate in [
+        "kilo.jsonc",
+        "config.json",
+        "opencode.json",
+        "opencode.jsonc",
+    ] {
+        let path = directory.join(alternate);
+        fs::write(&path, b"{}").unwrap();
+        assert_eq!(
+            kilo.ambiguous_config_files(&ctx),
+            std::slice::from_ref(&path),
+            "{alternate}"
+        );
+        fs::remove_file(path).unwrap();
+    }
+
+    let config_json = directory.join("config.json");
+    let jsonc = directory.join("kilo.jsonc");
+    fs::write(&config_json, b"{}").unwrap();
+    fs::write(&jsonc, b"{}").unwrap();
+    assert_eq!(
+        kilo.ambiguous_config_files(&ctx),
+        [jsonc, config_json],
+        "all coexisting alternates must be reported"
+    );
+}
+
+#[test]
+fn kilo_alternate_only_defaults_are_not_detected_or_ambiguous() {
+    for alternate in [
+        "kilo.jsonc",
+        "config.json",
+        "opencode.json",
+        "opencode.jsonc",
+    ] {
+        let isolated = tempfile::tempdir().unwrap();
+        let ctx = InstallContext {
+            user_home: isolated.path().to_owned(),
+            ..Default::default()
+        };
+        let kilo = ADAPTERS.iter().find(|a| a.id == "kilocode").unwrap();
+        let target = kilo.config_path(&ctx);
+        fs::create_dir_all(target.parent().unwrap()).unwrap();
+        fs::write(target.parent().unwrap().join(alternate), b"{}").unwrap();
+        assert!(kilo.detect(&ctx).is_empty(), "{alternate}");
+        assert!(kilo.ambiguous_config_files(&ctx).is_empty(), "{alternate}");
     }
 }
 
@@ -643,6 +822,59 @@ fn project_config_symlink_escapes_fail_closed_without_reading_contents() {
 }
 
 #[test]
+fn kilo_exact_override_cannot_create_a_second_active_global_filename() {
+    let isolated = tempfile::tempdir().unwrap();
+    let directory = isolated.path().join("kilo");
+    fs::create_dir_all(&directory).unwrap();
+    let target = directory.join("kilo.json");
+    let alternate = directory.join("config.json");
+    fs::write(&alternate, b"{}").unwrap();
+    let ctx = InstallContext {
+        user_home: isolated.path().join("default-home"),
+        overrides: [("EMO_KILO_CONFIG_PATH", target.clone())].into(),
+        ..Default::default()
+    };
+    let kilo = ADAPTERS.iter().find(|a| a.id == "kilocode").unwrap();
+    assert_eq!(kilo.detect(&ctx), ["official location override set"]);
+    assert_eq!(kilo.ambiguous_config_files(&ctx), [alternate]);
+    assert!(!target.exists());
+}
+
+#[test]
+fn amazon_q_requires_an_existing_mcp_file_or_exact_override() {
+    let isolated = tempfile::tempdir().unwrap();
+    let bin = isolated.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    let q = bin.join("q");
+    fs::write(&q, b"").unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(&q, fs::Permissions::from_mode(0o700)).unwrap();
+    let mut ctx = InstallContext {
+        user_home: isolated.path().to_owned(),
+        path_entries: vec![bin],
+        ..Default::default()
+    };
+    let amazon_q = ADAPTERS
+        .iter()
+        .find(|a| a.id == "amazon-q-developer-cli")
+        .unwrap();
+    let target = amazon_q.config_path(&ctx);
+    fs::create_dir_all(target.parent().unwrap()).unwrap();
+    assert!(
+        amazon_q.detect(&ctx).is_empty(),
+        "directory and q binary are insufficient"
+    );
+
+    fs::write(&target, b"{}").unwrap();
+    assert_eq!(amazon_q.detect(&ctx), ["user config present"]);
+    fs::remove_file(&target).unwrap();
+
+    let override_path = isolated.path().join("custom/amazon-q.json");
+    ctx.overrides.insert("EMO_AMAZON_Q_MCP_PATH", override_path);
+    assert_eq!(amazon_q.detect(&ctx), ["official location override set"]);
+}
+
+#[test]
 fn packaging_descriptors_match_registry_metadata_and_closed_contract() {
     let fixtures: Vec<Value> = serde_json::from_str(include_str!("fixtures/install.json")).unwrap();
     let fields: BTreeSet<&str> = [
@@ -698,6 +930,28 @@ fn packaging_descriptors_match_registry_metadata_and_closed_contract() {
         (
             "roo-code",
             include_str!("../../../packaging/harness-adapters/roo-code/plugin.json.in"),
+        ),
+        (
+            "github-copilot-cli",
+            include_str!("../../../packaging/harness-adapters/github-copilot-cli/plugin.json.in"),
+        ),
+        (
+            "amazon-q-developer-cli",
+            include_str!(
+                "../../../packaging/harness-adapters/amazon-q-developer-cli/plugin.json.in"
+            ),
+        ),
+        (
+            "kilocode",
+            include_str!("../../../packaging/harness-adapters/kilocode/plugin.json.in"),
+        ),
+        (
+            "openclaw",
+            include_str!("../../../packaging/harness-adapters/openclaw/plugin.json.in"),
+        ),
+        (
+            "hermes-agent",
+            include_str!("../../../packaging/harness-adapters/hermes-agent/plugin.json.in"),
         ),
         (
             "pi",
@@ -781,7 +1035,18 @@ fn packaging_descriptors_match_registry_metadata_and_closed_contract() {
 
 #[test]
 fn duplicate_json_keys_are_rejected_at_every_depth() {
-    for id in ["cursor", "zed", "devin-local", "roo-code", "pi", "t3-code"] {
+    for id in [
+        "cursor",
+        "zed",
+        "devin-local",
+        "roo-code",
+        "github-copilot-cli",
+        "amazon-q-developer-cli",
+        "kilocode",
+        "openclaw",
+        "pi",
+        "t3-code",
+    ] {
         let adapter = ADAPTERS.iter().find(|a| a.id == id).unwrap();
         let container = if id == "zed" {
             "context_servers"
@@ -803,6 +1068,58 @@ fn duplicate_json_keys_are_rejected_at_every_depth() {
             assert!(!message.contains("second"));
         }
     }
+}
+
+#[test]
+fn batch_53_nested_json_duplicate_keys_are_rejected() {
+    for (id, input) in [
+        (
+            "kilocode",
+            r#"{"mcp":{"other":{"command":"first"}},"mcp":{"emo":{"command":"second"}}}"#,
+        ),
+        (
+            "openclaw",
+            r#"{"mcp":{"servers":{"other":{"command":"first"}},"servers":{"emo":{"command":"second"}}}}"#,
+        ),
+    ] {
+        let adapter = ADAPTERS.iter().find(|a| a.id == id).unwrap();
+        let error = adapter.render(Some(input), &fixture_spec()).unwrap_err();
+        assert_eq!(format!("{error:#}"), "invalid JSON", "{id}");
+    }
+}
+
+#[test]
+fn openclaw_json_include_ambiguity_fails_closed_and_no_include_updates_normally() {
+    let adapter = ADAPTERS.iter().find(|a| a.id == "openclaw").unwrap();
+    for input in [
+        r#"{"$include":"./root.json","mcp":{"servers":{"other":{"command":"other"}}}}"#,
+        r#"{"mcp":{"$include":"./mcp.json","servers":{"other":{"command":"other"}}}}"#,
+        r#"{"mcp":{"servers":{"$include":"./servers.json","other":{"command":"other"}}}}"#,
+    ] {
+        let error = adapter.render(Some(input), &fixture_spec()).unwrap_err();
+        let message = format!("{error:#}");
+        assert!(message.contains("$include"), "{message}");
+        assert!(
+            message.contains("effective server configuration"),
+            "{message}"
+        );
+        assert!(!message.contains("root.json"), "{message}");
+        assert!(!message.contains("mcp.json"), "{message}");
+        assert!(!message.contains("servers.json"), "{message}");
+        assert!(!message.contains("other"), "{message}");
+    }
+
+    let input = r#"{"theme":"dark","mcp":{"servers":{"other":{"command":"other"}}}}"#;
+    let output = adapter.render(Some(input), &fixture_spec()).unwrap();
+    let value: Value = serde_json::from_slice(&output).unwrap();
+    assert_eq!(value["theme"], "dark");
+    assert_eq!(value["mcp"]["servers"]["other"]["command"], "other");
+    assert_eq!(
+        value["mcp"]["servers"]["emo"]["command"],
+        "/fixture/bin/emo-mcp"
+    );
+    assert_eq!(value["mcp"]["servers"]["emo"]["enabled"], true);
+    assert!(value["mcp"]["servers"].get("$include").is_none());
 }
 
 #[test]
@@ -981,6 +1298,302 @@ fn continue_yaml_rejects_duplicate_keys_and_requires_its_metadata() {
 }
 
 #[test]
+fn hermes_yaml_rejects_duplicate_keys_and_never_guesses_lazy_mode() {
+    let adapter = ADAPTERS.iter().find(|a| a.id == "hermes-agent").unwrap();
+    for input in [
+        "model: first\nmodel: second\n",
+        "model: first\n\"model\": second\n",
+        "mcp_servers: {}\nmcp_servers: {}\n",
+        "theme: {mode: dark, mode: light}\n",
+        "mcp_servers:\n  other:\n    command: first\n    command: second\n",
+        "defaults: &defaults\n  model: first\n  model: second\nmcp_servers: {}\n<<: *defaults\n",
+        "first: &first\n  model: first\nsecond: &second\n  model: second\n<<: *first\n<<: *second\n",
+    ] {
+        let error = adapter.render(Some(input), &fixture_spec()).unwrap_err();
+        let message = format!("{error:#}");
+        assert!(message.contains("invalid YAML"), "{message}");
+        assert!(!message.contains("first"));
+        assert!(!message.contains("second"));
+    }
+    for input in [
+        "mcp_servers: []\n",
+        "mcp_servers:\n  emo:\n    command: shadow\n",
+        "mcp_servers:\n  emo:\n    command: /fixture/bin/emo-mcp\n    args: []\n    env:\n      EMO_HOME: /fixture/data dir\n    lazy: true\n",
+        "defaults: &defaults\n  model: fixture-model\nmcp_servers:\n  emo:\n    command: shadow\n<<: *defaults\n",
+    ] {
+        assert!(
+            adapter.render(Some(input), &fixture_spec()).is_err(),
+            "{input}"
+        );
+    }
+    let output = adapter.render(None, &fixture_spec()).unwrap();
+    let file = yaml_edit::YamlFile::parse(&String::from_utf8_lossy(&output))
+        .to_result()
+        .unwrap();
+    let root = file.document().unwrap().as_mapping().unwrap();
+    let servers = root.get_mapping("mcp_servers").unwrap();
+    let emo = servers.get("emo").unwrap();
+    let entry = emo.as_mapping().unwrap();
+    assert!(entry.get("lazy").is_none());
+}
+
+#[test]
+fn hermes_yaml_duplicate_detection_uses_yaml_11_key_identities() {
+    let adapter = ADAPTERS.iter().find(|a| a.id == "hermes-agent").unwrap();
+    for input in [
+        "settings: {y: first, yes: second}\n",
+        "settings: {Y: first, YES: second}\n",
+        "settings: {n: first, no: second}\n",
+        "settings: {N: first, NO: second}\n",
+        "settings: {yes: first, true: second}\n",
+        "settings: {on: first, true: second}\n",
+        "settings: {no: first, false: second}\n",
+        "settings: {off: first, false: second}\n",
+        "settings:\n  &label theme: first\n  *label : second\n",
+        "settings:\n  !!str yes: first\n  yes: second\n",
+        "settings: {[theme]: first}\n",
+        "settings: {2001-12-15: first}\n",
+    ] {
+        let error = adapter.render(Some(input), &fixture_spec()).unwrap_err();
+        let message = format!("{error:#}");
+        assert!(message.contains("invalid YAML"), "{message}");
+        assert!(!message.contains("first"), "{message}");
+        assert!(!message.contains("second"), "{message}");
+        assert!(!message.contains("label"), "{message}");
+    }
+
+    for input in [
+        "settings: {\"yes\": first, yes: second}\n",
+        "settings: {\"y\": first, \"yes\": second}\n",
+    ] {
+        let output = adapter.render(Some(input), &fixture_spec()).unwrap();
+        let rendered = String::from_utf8_lossy(&output);
+        assert!(rendered.contains("first"), "{rendered}");
+        assert!(rendered.contains("second"), "{rendered}");
+    }
+}
+
+#[test]
+fn hermes_yaml_preserves_safe_root_merges_while_updating_direct_servers() {
+    let adapter = ADAPTERS.iter().find(|a| a.id == "hermes-agent").unwrap();
+    let input = r#"defaults: &defaults
+  model: fixture-model
+mcp_servers:
+  other:
+    command: other
+<<: *defaults
+"#;
+    let output = adapter.render(Some(input), &fixture_spec()).unwrap();
+    let rendered = String::from_utf8_lossy(&output);
+    assert!(rendered.contains("<<: *defaults"));
+
+    let file = yaml_edit::YamlFile::parse(&rendered).to_result().unwrap();
+    let document = file.document().unwrap();
+    let root = document.as_mapping().unwrap();
+    let defaults = root.get_mapping("defaults").unwrap();
+    assert!(yaml_eq(&defaults.get("model").unwrap(), &"fixture-model"));
+    let servers = root.get_mapping("mcp_servers").unwrap();
+    assert!(yaml_eq(
+        &servers
+            .get("other")
+            .unwrap()
+            .as_mapping()
+            .unwrap()
+            .get("command")
+            .unwrap(),
+        &"other"
+    ));
+    let emo_node = servers.get("emo").unwrap();
+    let emo = emo_node.as_mapping().unwrap();
+    assert!(yaml_eq(
+        &emo.get("command").unwrap(),
+        &"/fixture/bin/emo-mcp"
+    ));
+    assert!(emo.get("lazy").is_none());
+
+    let merged = document.merged().unwrap().unwrap();
+    assert!(yaml_eq(&merged.get("model").unwrap(), &"fixture-model"));
+    assert!(merged.get("mcp_servers").unwrap().get("emo").is_some());
+    assert_eq!(
+        adapter.render(Some(&rendered), &fixture_spec()).unwrap(),
+        output
+    );
+}
+
+#[test]
+fn hermes_yaml_rejects_document_root_anchor_aliases_before_mutation() {
+    let adapter = ADAPTERS.iter().find(|a| a.id == "hermes-agent").unwrap();
+    for input in [
+        "&root\nmodel: fixture-model\nbackup: *root\n",
+        "&root\nmcp_servers:\n  other:\n    command: other\nbackup: *root\n",
+        "!!map &root\nmcp_servers: {}\nbackup: *root\n",
+    ] {
+        let error = adapter.render(Some(input), &fixture_spec()).unwrap_err();
+        let message = format!("{error:#}");
+        assert!(message.contains("document root"), "{message}");
+        assert!(!message.contains("fixture-model"), "{message}");
+        assert!(!message.contains("other"), "{message}");
+    }
+}
+
+#[test]
+fn hermes_yaml_rejects_merge_and_alias_ambiguity_without_echoing_contents() {
+    let adapter = ADAPTERS.iter().find(|a| a.id == "hermes-agent").unwrap();
+    for input in [
+        r#"defaults: &defaults
+  mcp_servers:
+    emo:
+      command: shadow-secret-canary
+other_setting: preserve
+<<: *defaults
+"#,
+        r#"defaults: &defaults
+  mcp_servers:
+    other:
+      command: keep-secret-canary
+<<: *defaults
+"#,
+        r#"<<:
+  mcp_servers:
+    other:
+      command: keep-secret-canary
+"#,
+        r#"first: &first
+  mcp_servers:
+    emo:
+      command: shadow-secret-canary
+second: &second
+  mcp_servers:
+    other:
+      command: keep-secret-canary
+<<: [*first, *second]
+"#,
+        r#"defaults: &defaults
+  mcp_servers:
+    other:
+      command: keep-secret-canary
+!!merge <<: *defaults
+"#,
+        r#"defaults: &defaults
+  mcp_servers:
+    other:
+      command: keep-secret-canary
+!!merge '<<': *defaults
+"#,
+        r#"key: &key mcp_servers
+*key:
+  other:
+    command: keep-secret-canary
+"#,
+        r#"defaults: &defaults
+  other:
+    command: keep-secret-canary
+mcp_servers: *defaults
+"#,
+        r#"defaults: &defaults
+  emo:
+    command: shadow-secret-canary
+  other:
+    command: keep-secret-canary
+mcp_servers:
+  <<: *defaults
+"#,
+        r#"mcp_servers:
+  other:
+    <<: &defaults
+      command: keep-secret-canary
+"#,
+        r#"command: &command keep-secret-canary
+mcp_servers:
+  other:
+    command: *command
+"#,
+        r#"mcp_servers: &shared
+  other:
+    command: keep-secret-canary
+backup: *shared
+"#,
+        r#"mcp_servers: &shared
+  other:
+    command: keep-secret-canary
+backup:
+  <<: *shared
+"#,
+        r#"mcp_servers: &shared !!map
+  other:
+    command: keep-secret-canary
+backup: *shared
+"#,
+        r#"defaults: &defaults
+  model: fixture-model
+  mcp_servers:
+    other:
+      command: keep-secret-canary
+mcp_servers:
+  direct:
+    command: direct-secret-canary
+<<: *defaults
+"#,
+        r#"base: &base
+  mcp_servers:
+    other:
+      command: keep-secret-canary
+defaults: &defaults
+  model: fixture-model
+  <<: *base
+mcp_servers:
+  direct:
+    command: direct-secret-canary
+<<: *defaults
+"#,
+        r#"first: &first
+  mcp_servers:
+    emo:
+      command: shadow-secret-canary
+second: &second
+  mcp_servers:
+    other:
+      command: keep-secret-canary
+mcp_servers:
+  direct:
+    command: direct-secret-canary
+<<: [*first, *second]
+"#,
+        "<<: keep-secret-canary\n",
+        r#"key: &key mcp_servers
+defaults: &defaults
+  *key:
+    other:
+      command: keep-secret-canary
+<<: *defaults
+"#,
+        r#"defaults: &defaults
+  model: fixture-model
+mcp_servers: &shared
+  other:
+    command: keep-secret-canary
+backup: *shared
+<<: *defaults
+"#,
+    ] {
+        let error = adapter.render(Some(input), &fixture_spec()).unwrap_err();
+        let message = format!("{error:#}");
+        // Some alias/merge forms are rejected by yaml-edit's parser before the
+        // Hermes-specific guard runs. Both diagnostics are intentionally
+        // content-free and fail closed before any write.
+        assert!(
+            message.contains("aliases or merge keys") || message.contains("invalid YAML"),
+            "{message}"
+        );
+        assert!(!message.contains("shadow-secret-canary"), "{message}");
+        assert!(!message.contains("keep-secret-canary"), "{message}");
+        assert!(!message.contains("direct-secret-canary"), "{message}");
+        assert!(!message.contains("defaults"), "{message}");
+        assert!(!message.contains("shared"), "{message}");
+    }
+}
+
+#[test]
 fn new_adapter_renderers_use_the_official_server_containers_and_shapes() {
     let fixtures: Vec<Value> = serde_json::from_str(include_str!("fixtures/install.json")).unwrap();
     for id in [
@@ -992,6 +1605,10 @@ fn new_adapter_renderers_use_the_official_server_containers_and_shapes() {
         "zed",
         "devin-local",
         "roo-code",
+        "github-copilot-cli",
+        "amazon-q-developer-cli",
+        "kilocode",
+        "openclaw",
         "pi",
         "t3-code",
     ] {
@@ -1015,6 +1632,11 @@ fn new_adapter_renderers_use_the_official_server_containers_and_shapes() {
         ("zed", Format::ZedJson),
         ("devin-local", Format::DevinJson),
         ("roo-code", Format::RooJson),
+        ("github-copilot-cli", Format::CopilotJson),
+        ("amazon-q-developer-cli", Format::AmazonQJson),
+        ("kilocode", Format::KiloJson),
+        ("openclaw", Format::OpenClawJson),
+        ("hermes-agent", Format::HermesYaml),
         ("pi", Format::PiJson),
         ("t3-code", Format::T3CodeJson),
         ("gptme", Format::GptmeToml),
