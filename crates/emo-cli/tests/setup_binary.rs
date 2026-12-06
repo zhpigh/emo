@@ -31,6 +31,8 @@ fn options(user_home: &Path, emo_home: &Path) -> SetupOptions {
         mcp_command: executable.clone(),
         daemon_command: Some(executable),
         path_entries: Vec::new(),
+        project_root: None,
+        acknowledge_project_overrides: false,
         dry_run: false,
     }
 }
