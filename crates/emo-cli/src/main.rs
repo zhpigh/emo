@@ -663,6 +663,7 @@ fn poll_readable(stdin: &impl AsFd, timeout: Duration) -> anyhow::Result<bool> {
 
     let timeout =
         Timespec::try_from(timeout).map_err(|_| anyhow::anyhow!("invalid stdin timeout"))?;
+    let immediate = timeout == Timespec::default();
     loop {
         let mut fds = [PollFd::new(stdin, PollFlags::IN)];
         match poll(&mut fds, Some(&timeout)) {
@@ -670,7 +671,7 @@ fn poll_readable(stdin: &impl AsFd, timeout: Duration) -> anyhow::Result<bool> {
             Ok(_) => return Ok(true),
             // A zero-time drain can retry without extending any deadline. For
             // a timed wait, let the caller recompute the remaining duration.
-            Err(Errno::INTR) if timeout.is_zero() => continue,
+            Err(Errno::INTR) if immediate => continue,
             Err(Errno::INTR) => return Ok(false),
             Err(error) => return Err(error.into()),
         }
@@ -878,7 +879,7 @@ mod tests {
     use super::read_discovery_address_from;
     use std::cell::Cell;
     use std::io::Write;
-    use std::os::fd::{AsFd, BorrowedFd};
+    use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
     use std::os::unix::net::UnixStream;
     use std::os::unix::process::ExitStatusExt;
     use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -993,7 +994,7 @@ mod tests {
                 .arg("--nocapture")
                 .env(SIGNAL_PROBE_ENV, "1")
                 .env(SIGNAL_PROBE_SIGNAL_ENV, name)
-                .stdin(Stdio::from(reader))
+                .stdin(Stdio::from(OwnedFd::from(reader)))
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
                 .spawn()
