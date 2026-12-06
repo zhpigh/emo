@@ -597,7 +597,11 @@ fn oh_my_pi_selector_paths_cannot_resolve_into_the_project() {
         let alias = root.path().join("outside-alias");
         symlink(&project, &alias).unwrap();
         let redirected = InstallContext {
-            overrides: [("PI_CODING_AGENT_DIR", alias.join(".omp"))].into(),
+            overrides: [
+                ("PI_CONFIG_DIR", PathBuf::from(".config/omp")),
+                ("PI_CODING_AGENT_DIR", alias.join(".omp")),
+            ]
+            .into(),
             ..context
         };
         let message = format!("{:#}", adapter.validate_overrides(&redirected).unwrap_err());
