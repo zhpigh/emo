@@ -918,7 +918,7 @@ pub fn guide_text() -> String {
          Email (`email`, 邮件) is one unified channel: mailboxes and providers are internal \
          accounts, not separate channels. CLI email sends read one bounded JSON header line and the body \
          from stdin, never argv: use `{{\"from\":\"owner@example.test\",\"to\":[\"friend@example.test\"],\"subject\":\"...\"}}` \
-         with a newline before the body, then repeat the call with `{{"draft":"email:draft:..."}}` for delivery. \
+         with a newline before the body, then repeat the call with `{{\"draft\":\"email:draft:...\"}}` for delivery. \
          The first call prepares a short-lived opaque draft, and the second supplies the identical body/file bytes. \
          The draft is a binding/replay-control handle, not an approval capability. Every To/Cc/Bcc recipient \
          must be in the owner's per-account recipient allowlist; an empty list fails closed. Every external \
