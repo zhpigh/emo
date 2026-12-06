@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+use std::process::{Command as ProcessCommand, Stdio};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -36,6 +38,7 @@ impl FakeDesktopUi {
                 node_count: 3,
                 visible_row_count: 1,
                 composer_status: ComposerStatus::Empty,
+                send_control_count: 1,
                 conversations: vec![VisibleTarget {
                     target_id: target_id.clone(),
                     label: label.to_owned(),
@@ -198,7 +201,9 @@ async fn desktop_ipc_reports_state_and_target_mismatch_without_history() {
         .diagnostics
         .as_ref()
         .expect("daemon desktop status must expose process-specific diagnostics");
-    assert_eq!(diagnostics.observer_process_id, std::process::id());
+    // The daemon-side provenance of `observer_process_id` is pinned by
+    // `desktop_status_observer_pid_comes_from_the_daemon_process`, which
+    // proves it with a client in a separate OS process.
     assert!(diagnostics.send_structure_ready);
     let rendered = serde_json::to_string(&status).unwrap();
     for canary in ["Secret Contact", IDENTITY, "body-that-must-not-persist"] {
@@ -448,4 +453,123 @@ async fn wechat_desktop_send_is_blocked_without_explicit_allowlist() {
             ..
         })
     ));
+}
+
+/// Marker prefix for the client report printed by the helper process.
+const CLIENT_REPORT_PREFIX: &str = "EMO_TESTKIT_DESKTOP_CLIENT_REPORT ";
+
+/// Helper process for `desktop_status_observer_pid_comes_from_the_daemon_process`.
+///
+/// This test binary is re-executed as a separate OS process that acts as the
+/// IPC client. Outside that re-execution the environment variable is absent
+/// and the test returns immediately.
+#[test]
+fn desktop_status_client_helper() {
+    let Ok(home) = std::env::var("EMO_TESTKIT_DESKTOP_HOME") else {
+        return;
+    };
+    let paths = EmoPaths::from_home(PathBuf::from(home));
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("the client helper must build a runtime");
+    let client = IpcClient::new(&paths);
+    let response = runtime
+        .block_on(client.request(Command::DesktopStatus {
+            connector: "wechat".into(),
+        }))
+        .expect("the client helper must receive a desktop status");
+    let ResponseBody::DesktopStatus { status } = response else {
+        panic!("expected desktop status");
+    };
+    let observed = status
+        .diagnostics
+        .as_ref()
+        .expect("daemon desktop status must expose process-specific diagnostics")
+        .observer_process_id;
+    println!("{CLIENT_REPORT_PREFIX}{observed} {}", std::process::id());
+}
+
+#[tokio::test]
+async fn desktop_status_observer_pid_comes_from_the_daemon_process() {
+    let temp = tempfile::tempdir().unwrap();
+    let paths = EmoPaths::from_home(temp.path().join("emo"));
+    let handle = start(
+        paths.clone(),
+        ServerConfig::default(),
+        vec![channel("Secret Contact")],
+    )
+    .await
+    .unwrap();
+
+    // The daemon owns the fake AX UI and stays in this test process. The IPC
+    // client runs in a separate OS process, so the reported observer PID can
+    // only have been produced by the daemon side: it must equal this
+    // process, differ from the client's PID, and the client PID must differ
+    // from the daemon PID.
+    let child = ProcessCommand::new(std::env::current_exe().expect("test binary path"))
+        .args([
+            "--exact",
+            "desktop_status_client_helper",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env("EMO_TESTKIT_DESKTOP_HOME", paths.root.as_path())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("the client helper must start");
+    let client_pid = child.id();
+    let output = tokio::task::spawn_blocking(move || child.wait_with_output())
+        .await
+        .expect("the client helper must finish")
+        .expect("the client helper must produce output");
+    assert!(
+        output.status.success(),
+        "the client helper failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    // The test harness prints the test name without a trailing newline, so the
+    // helper's report can share a line with harness output.
+    let report = stdout
+        .lines()
+        .find_map(|line| line.split_once(CLIENT_REPORT_PREFIX).map(|(_, rest)| rest))
+        .unwrap_or_else(|| {
+            panic!(
+                "the client helper must report the observed PID\nstdout:\n{stdout}\nstderr:\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            )
+        });
+    let mut fields = report.split_whitespace();
+    let observed: u32 = fields
+        .next()
+        .expect("the observed PID")
+        .parse()
+        .expect("the observed PID must be a number");
+    let reported_client_pid: u32 = fields
+        .next()
+        .expect("the client PID")
+        .parse()
+        .expect("the client PID must be a number");
+    assert_eq!(
+        reported_client_pid, client_pid,
+        "the helper must report its own process id"
+    );
+    assert_ne!(
+        client_pid,
+        std::process::id() as u32,
+        "the client must be a distinct process from the daemon"
+    );
+    assert_eq!(
+        observed,
+        std::process::id() as u32,
+        "the diagnostic must be produced by the daemon process"
+    );
+    assert_ne!(
+        observed, client_pid,
+        "the client PID must not be reported as the daemon observer"
+    );
+
+    handle.shutdown().await.unwrap();
 }

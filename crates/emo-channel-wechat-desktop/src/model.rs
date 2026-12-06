@@ -76,6 +76,10 @@ pub struct UiObservation {
     pub visible_row_count: usize,
     /// Composer state observed in the selected conversation, if any.
     pub composer_status: ComposerStatus,
+    /// Number of send controls collected in the observed tree. This is the
+    /// real count, not a boolean projection: zero, one, two and three controls
+    /// must be distinguishable in diagnostics. Metadata only; no labels.
+    pub send_control_count: usize,
     pub conversations: Vec<VisibleTarget>,
     pub active: Option<VisibleConversation>,
 }
@@ -93,6 +97,7 @@ impl fmt::Debug for UiObservation {
             .field("node_count", &self.node_count)
             .field("visible_row_count", &self.visible_row_count)
             .field("composer_status", &self.composer_status)
+            .field("send_control_count", &self.send_control_count)
             .field("conversations", &self.conversations)
             .field("active", &self.active)
             .finish()
@@ -135,6 +140,7 @@ impl UiObservation {
             node_count,
             visible_row_count: 0,
             composer_status: ComposerStatus::Absent,
+            send_control_count: 0,
             conversations: Vec::new(),
             active: None,
         }
@@ -184,7 +190,11 @@ pub fn status_from(
         .filter(|target| target.identity.is_some())
         .count();
     let selected_count = usize::from(observation.active.is_some());
-    let send_control_count = usize::from(
+    // Keep the readiness gate on the existing boolean contract: exactly one
+    // available control in the active conversation is required, and any
+    // ambiguity still fails closed. The diagnostic below reports the real
+    // collected count so zero, one, two and three controls remain distinguishable.
+    let gated_send_controls = usize::from(
         observation
             .active
             .as_ref()
@@ -209,7 +219,7 @@ pub fn status_from(
         identity_count,
         selected_count,
         composer_status: observation.composer_status,
-        send_controls: send_control_count,
+        send_controls: gated_send_controls,
     });
     let diagnostics = DesktopStructuralDiagnostics {
         observer_process_id: std::process::id(),
@@ -222,7 +232,7 @@ pub fn status_from(
         identity_count,
         selected_count,
         composer_empty,
-        send_control_count,
+        send_control_count: observation.send_control_count,
         send_structure_ready: readiness.send_structure_ready,
         gates: readiness
             .gates

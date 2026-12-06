@@ -88,6 +88,7 @@ impl FakeUi {
                     node_count: 3,
                     visible_row_count: 1,
                     composer_status: crate::readiness::ComposerStatus::Empty,
+                    send_control_count: 1,
                     conversations: vec![VisibleTarget {
                         target_id,
                         label: label.to_owned(),
@@ -110,6 +111,20 @@ impl FakeUi {
 
     fn set_observation(&self, observation: UiObservation) {
         self.state.lock().unwrap().observation = observation;
+    }
+
+    /// Ready observation whose tree collected `count` send controls. The
+    /// per-conversation availability flag mirrors the connector: a control is
+    /// available only when exactly one was collected.
+    fn ready_with_send_control_count(count: usize) -> Arc<Self> {
+        let ui = Self::ready("send-control-count-contact", &[]);
+        let mut state = ui.state.lock().unwrap();
+        state.observation.send_control_count = count;
+        if let Some(active) = state.observation.active.as_mut() {
+            active.send_control_available = count == 1;
+        }
+        drop(state);
+        ui
     }
 
     fn blocked(state: DesktopConnectorState, reason: DesktopReasonCode) -> Arc<Self> {
@@ -367,6 +382,39 @@ fn desktop_status_diagnostics_are_process_specific_and_metadata_only() {
         assert!(!rendered.contains(label));
         assert!(!rendered.contains(body));
         assert!(!rendered.contains(IDENTITY));
+    }
+}
+
+#[test]
+fn send_control_count_reports_the_real_number_and_the_gate_requires_exactly_one() {
+    for count in [0_usize, 1, 2, 3] {
+        let ui = FakeUi::ready_with_send_control_count(count);
+        let channel = channel(&ui, &[]);
+        let status = DesktopConnector::status(channel.as_ref());
+        let diagnostics = status
+            .diagnostics
+            .as_ref()
+            .expect("status must expose structural diagnostics");
+
+        assert_eq!(
+            diagnostics.send_control_count, count,
+            "diagnostic must report the collected count for {count} controls"
+        );
+        let gate = diagnostics
+            .gates
+            .iter()
+            .find(|gate| gate.name == "one_send_control")
+            .expect("send-control gate must be present");
+        if count == 1 {
+            assert_eq!(gate.status, emo_core::DesktopGateStatus::Pass);
+            assert!(diagnostics.send_structure_ready);
+        } else {
+            assert_eq!(gate.status, emo_core::DesktopGateStatus::Blocked);
+            assert!(
+                !diagnostics.send_structure_ready,
+                "{count} send controls must never satisfy the exactly-one gate"
+            );
+        }
     }
 }
 

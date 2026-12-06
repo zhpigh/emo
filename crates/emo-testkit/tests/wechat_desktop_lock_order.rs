@@ -32,6 +32,7 @@ impl CountingUi {
                 node_count: 3,
                 visible_row_count: 1,
                 composer_status: ComposerStatus::Empty,
+                send_control_count: 1,
                 conversations: vec![VisibleTarget {
                     target_id: target_id.clone(),
                     label: label.into(),
