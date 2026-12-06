@@ -1374,7 +1374,7 @@ fn antigravity_missing_config_is_skipped_without_blocking_other_clients() {
         std::env::current_exe().unwrap().to_str().unwrap()
     );
     let mut after = before;
-    after.insert(PathBuf::from("claude.json"), fs::read(&claude).unwrap());
+    after.insert(PathBuf::from(".claude.json"), fs::read(&claude).unwrap());
     after.insert(PathBuf::from(".claude"), b"directory".to_vec());
     after.insert(PathBuf::from(".claude/skills"), b"directory".to_vec());
     after.insert(PathBuf::from(".claude/skills/emo"), b"directory".to_vec());
