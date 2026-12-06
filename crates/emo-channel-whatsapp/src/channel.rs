@@ -78,6 +78,10 @@ impl EventSource for WhatsAppChannel {
         // owner-approved public-ingress architecture exists.
         std::future::pending().await
     }
+
+    async fn shutdown(&self) {
+        WhatsAppChannel::shutdown(self).await;
+    }
 }
 
 #[async_trait]
@@ -141,10 +145,6 @@ impl ChannelSender for WhatsAppChannel {
 impl Channel for WhatsAppChannel {
     async fn connect(&self) -> EmoResult<()> {
         WhatsAppChannel::connect(self).await
-    }
-
-    async fn shutdown(&self) {
-        WhatsAppChannel::shutdown(self).await;
     }
 
     fn info(&self) -> ChannelInfo {
@@ -232,6 +232,7 @@ mod tests {
         assert_eq!(sends[0].1, DEFAULT_GRAPH_VERSION);
         assert_eq!(sends[0].2, "8613812345678");
         assert_eq!(sends[0].3, "synthetic fixture body");
+        drop(sends);
         channel.shutdown().await;
         assert!(!channel.info().connected);
     }

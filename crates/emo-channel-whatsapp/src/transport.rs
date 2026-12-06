@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use serde_json::{Value, json};
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::config::DEFAULT_GRAPH_VERSION;
 use emo_core::config::{
@@ -394,7 +394,7 @@ mod tests {
         assert_eq!(request["to"], "8613812345678");
         assert_eq!(request["type"], "text");
         assert_eq!(request["text"]["body"], "synthetic fixture body");
-        assert_eq!(request["text"]["preview_url"], false);
+        assert_eq!(request["text"]["preview_url"].as_bool(), Some(false));
     }
 
     #[tokio::test]
