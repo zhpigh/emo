@@ -150,7 +150,8 @@ async fn teams_connects_after_lock_and_round_trips_without_persistence() {
     };
     tokio::time::timeout(Duration::from_secs(2), async {
         loop {
-            let ResponseBody::Messages { messages } = client.request(read()).await.unwrap() else {
+            let ResponseBody::Messages { messages, .. } = client.request(read()).await.unwrap()
+            else {
                 panic!("expected messages");
             };
             if let Some(message) = messages.first() {
@@ -168,9 +169,10 @@ async fn teams_connects_after_lock_and_round_trips_without_persistence() {
     let send = |target: &str| Command::SendMessage {
         channel: "teams".into(),
         conversation_id: target.into(),
-        body_base64: BASE64.encode(marker.as_bytes()),
+        body_base64: zeroize::Zeroizing::new(BASE64.encode(marker.as_bytes())),
         file_name: None,
         reply_to: None,
+        email: None,
     };
     assert!(
         client
@@ -194,9 +196,10 @@ async fn teams_connects_after_lock_and_round_trips_without_persistence() {
             .request(Command::SendMessage {
                 channel: "teams".into(),
                 conversation_id: TARGET.into(),
-                body_base64: BASE64.encode(marker.as_bytes()),
+                body_base64: zeroize::Zeroizing::new(BASE64.encode(marker.as_bytes())),
                 file_name: None,
                 reply_to: Some("inbound-1".into()),
+                email: None,
             })
             .await
             .is_err(),
@@ -217,7 +220,8 @@ async fn teams_connects_after_lock_and_round_trips_without_persistence() {
         IpcClient::new(&paths).request(send(TARGET)).await.is_err(),
         "default policy must deny sending"
     );
-    let ResponseBody::Messages { messages } = IpcClient::new(&paths).request(read()).await.unwrap()
+    let ResponseBody::Messages { messages, .. } =
+        IpcClient::new(&paths).request(read()).await.unwrap()
     else {
         panic!("expected messages");
     };

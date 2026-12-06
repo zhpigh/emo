@@ -368,6 +368,9 @@ async fn check_daemon_buffers() {
     )
     .unwrap();
     let policy = Policy {
+        // The owner enabled sending for this fixture; the assertions exercise
+        // the zeroization and size limits, not the global kill switch.
+        allow_send: true,
         max_message_bytes: PLAINTEXT_CANARY.len(),
         ..Policy::default()
     };

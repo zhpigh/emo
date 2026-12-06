@@ -1,5 +1,3 @@
-use std::io::{self, Write};
-
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
@@ -89,7 +87,7 @@ pub enum Command {
     /// never charges budget or calls the channel adapter.
     PrepareLineSend {
         conversation_id: String,
-        body_base64: String,
+        body_base64: zeroize::Zeroizing<String>,
     },
     /// Retrieve a still-pending LINE operation by its unguessable operation id.
     GetLineSendPending {
@@ -116,6 +114,27 @@ pub enum Command {
     },
 }
 
+impl Command {
+    /// Whether this command carries an outbound body in the `body_base64`
+    /// wire field.
+    ///
+    /// The daemon wipes that field on the wire before deserialization and
+    /// restores it afterwards, so every body-carrying variant must be listed
+    /// in exactly one place. Deriving the answer from the command definition
+    /// keeps the two in step: a new body-carrying variant cannot be added
+    /// without this predicate noticing it.
+    pub fn carries_body(&self) -> bool {
+        matches!(
+            self,
+            Self::PrepareEmail { .. }
+                | Self::SendMessage { .. }
+                | Self::PrepareSend { .. }
+                | Self::SendMessageConfirmed { .. }
+                | Self::PrepareLineSend { .. }
+        )
+    }
+}
+
 // IPC bodies and email fields are sensitive. Never expose their Debug values.
 impl std::fmt::Debug for Command {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -131,6 +150,8 @@ impl std::fmt::Debug for Command {
             Self::PrepareEmail { .. } => "prepare_email",
             Self::ReviewEmail { .. } => "review_email",
             Self::ApproveEmail { .. } => "approve_email",
+            Self::WaitMessages { .. } => "wait_messages",
+            Self::CancelWait { .. } => "cancel_wait",
             Self::SendMessage { .. } => "send_message",
             Self::PrepareSend { .. } => "prepare_send",
             Self::SendMessageConfirmed { .. } => "send_message_confirmed",
@@ -275,6 +296,8 @@ impl std::fmt::Debug for ResponseBody {
             Self::Connection { .. } => "connection",
             Self::Conversations { .. } => "conversations",
             Self::Messages { .. } => "messages",
+            Self::WaitResult { .. } => "wait_result",
+            Self::WaitCancelled { .. } => "wait_cancelled",
             Self::Sent { .. } => "sent",
             Self::EmailPrepared { .. } => "email_prepared",
             Self::EmailReview { .. } => "email_review",
@@ -285,6 +308,7 @@ impl std::fmt::Debug for ResponseBody {
             Self::LineSendPending { .. } => "line_send_pending",
             Self::Subscribed => "subscribed",
             Self::Event { .. } => "event",
+            Self::SubscriptionOverflow { .. } => "subscription_overflow",
             Self::DesktopStatus { .. } => "desktop_status",
             Self::DesktopConversations { .. } => "desktop_conversations",
             Self::DesktopConversation { .. } => "desktop_conversation",
@@ -328,15 +352,75 @@ impl Response {
 mod tests {
     use super::*;
 
+    /// Every command variant that carries an outbound body must be listed in
+    /// `Command::carries_body`.
+    ///
+    /// The daemon wipes the `body_base64` wire field before deserializing and
+    /// restores it afterwards. A body-carrying variant missing from that set
+    /// arrives with an empty body, which silently breaks that command. This
+    /// test fails when a new variant is added that the set does not cover.
+    #[test]
+    fn every_body_carrying_command_variant_is_covered_by_the_restore_set() {
+        // Each variant that carries a body in the `body_base64` wire field.
+        let body_carrying = [
+            Command::PrepareEmail {
+                email: serde_json::Value::Null,
+                body_base64: Zeroizing::new(String::new()),
+                file_name: None,
+            },
+            Command::SendMessage {
+                channel: "x".into(),
+                conversation_id: "user:42".into(),
+                body_base64: Zeroizing::new(String::new()),
+                file_name: None,
+                reply_to: None,
+                email: None,
+            },
+            Command::PrepareSend {
+                channel: "x".into(),
+                conversation_id: "user:42".into(),
+                body_base64: Zeroizing::new(String::new()),
+            },
+            Command::SendMessageConfirmed {
+                channel: "x".into(),
+                conversation_id: "user:42".into(),
+                body_base64: Zeroizing::new(String::new()),
+                approval_id: "synthetic-approval".into(),
+                confirmation_code: SecretString::from("synthetic-code"),
+            },
+            Command::PrepareLineSend {
+                conversation_id: "user:U123".into(),
+                body_base64: Zeroizing::new(String::new()),
+            },
+        ];
+        for command in &body_carrying {
+            assert!(
+                command.carries_body(),
+                "a body-carrying command variant must be in the restore set"
+            );
+        }
+
+        // A command that carries no body must not claim to, or the restore
+        // step would try to decode a field that is not there.
+        assert!(!Command::Ping.carries_body());
+        assert!(!Command::Status.carries_body());
+        assert!(
+            !Command::GetLineSendPending {
+                operation_id: "synthetic-operation".into(),
+            }
+            .carries_body()
+        );
+    }
+
     #[test]
     fn debug_output_redacts_bodies_proofs_and_capability_tokens() {
         let command = Command::PrepareLineSend {
             conversation_id: "user:U123".into(),
-            body_base64: "c2VjcmV0LWJvZHk=".into(),
+            body_base64: Zeroizing::new("c2VjcmV0LWJvZHk=".to_owned()),
         };
         let request = Request {
             protocol: PROTOCOL_VERSION,
-            token: "capability-canary".into(),
+            token: Zeroizing::new("capability-canary".to_owned()),
             id: 7,
             command,
         };

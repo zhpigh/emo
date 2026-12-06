@@ -2,6 +2,7 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 
+use emo_core::Policy;
 use emo_core::hash_bytes;
 use emo_daemon::{EmoPaths, ServerConfig, start};
 use emo_testkit::FakeChannel;
@@ -123,7 +124,15 @@ async fn json_envelopes_and_human_output_stay_on_separate_streams() {
     let channel = Arc::new(channel);
     let handle = start(
         paths.clone(),
-        ServerConfig::default(),
+        ServerConfig {
+            // The owner enabled sending for this fixture; the assertions
+            // exercise the CLI output contract, not the global kill switch.
+            policy: Policy {
+                allow_send: true,
+                ..Policy::default()
+            },
+            ..ServerConfig::default()
+        },
         vec![channel.clone()],
     )
     .await
@@ -237,7 +246,15 @@ async fn json_errors_go_to_stderr_with_a_stable_code() {
     let (channel, _injector) = FakeChannel::new();
     let handle = start(
         EmoPaths::from_home(home.clone()),
-        ServerConfig::default(),
+        ServerConfig {
+            // The owner enabled sending for this fixture; the assertions
+            // exercise the CLI output contract, not the global kill switch.
+            policy: Policy {
+                allow_send: true,
+                ..Policy::default()
+            },
+            ..ServerConfig::default()
+        },
         vec![Arc::new(channel)],
     )
     .await
@@ -306,7 +323,15 @@ async fn text_stdin_is_bounded_before_it_reaches_the_daemon() {
     let channel = Arc::new(channel);
     let handle = start(
         EmoPaths::from_home(home.clone()),
-        ServerConfig::default(),
+        ServerConfig {
+            // The owner enabled sending for this fixture; the assertions
+            // exercise the CLI output contract, not the global kill switch.
+            policy: Policy {
+                allow_send: true,
+                ..Policy::default()
+            },
+            ..ServerConfig::default()
+        },
         vec![channel.clone()],
     )
     .await
@@ -343,7 +368,15 @@ async fn cli_wait_can_be_cancelled_by_another_cli_call() {
     let (channel, _injector) = FakeChannel::new();
     let handle = start(
         EmoPaths::from_home(home.clone()),
-        ServerConfig::default(),
+        ServerConfig {
+            // The owner enabled sending for this fixture; the assertions
+            // exercise the CLI output contract, not the global kill switch.
+            policy: Policy {
+                allow_send: true,
+                ..Policy::default()
+            },
+            ..ServerConfig::default()
+        },
         vec![Arc::new(channel)],
     )
     .await
@@ -402,7 +435,15 @@ async fn cli_artifacts_never_contain_a_message_body() {
     let (channel, injector) = FakeChannel::new();
     let handle = start(
         EmoPaths::from_home(home.clone()),
-        ServerConfig::default(),
+        ServerConfig {
+            // The owner enabled sending for this fixture; the assertions
+            // exercise the CLI output contract, not the global kill switch.
+            policy: Policy {
+                allow_send: true,
+                ..Policy::default()
+            },
+            ..ServerConfig::default()
+        },
         vec![Arc::new(channel)],
     )
     .await

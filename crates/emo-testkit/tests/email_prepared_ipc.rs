@@ -56,6 +56,9 @@ async fn send_message_cannot_retarget_prepared_email_with_forged_fields() {
         paths.clone(),
         ServerConfig {
             policy: Policy {
+                // The owner enabled sending for this fixture; the assertions
+                // exercise the email draft binding, not the global kill switch.
+                allow_send: true,
                 // Opaque email draft handles cannot be pre-listed; email uses
                 // its bound recipient policy instead of conversation ids.
                 allowed_conversations: vec!["feishu-chat-only".into()],
@@ -185,6 +188,9 @@ async fn denied_external_send_does_not_consume_send_budget() {
         paths.clone(),
         ServerConfig {
             policy: Policy {
+                // The owner enabled sending for this fixture; the assertions
+                // exercise the budget rule, not the global kill switch.
+                allow_send: true,
                 rate: emo_core::RateBudget {
                     per_minute: 1,
                     per_hour: 60,
@@ -307,9 +313,22 @@ async fn attachment_approval_requires_a_separate_owner_command_and_rejects_calle
     )
     .unwrap();
     let daemon_channel = Arc::clone(&channel) as Arc<dyn Channel>;
-    let handle = start(paths.clone(), ServerConfig::default(), vec![daemon_channel])
-        .await
-        .unwrap();
+    let handle = start(
+        paths.clone(),
+        ServerConfig {
+            // The owner enabled sending for this fixture; the assertions
+            // exercise the attachment approval path, not the global kill
+            // switch.
+            policy: Policy {
+                allow_send: true,
+                ..Policy::default()
+            },
+            ..ServerConfig::default()
+        },
+        vec![daemon_channel],
+    )
+    .await
+    .unwrap();
     let client = IpcClient::new(&paths);
     let forged = client
         .request(Command::PrepareEmail {

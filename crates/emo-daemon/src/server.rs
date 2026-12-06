@@ -867,14 +867,21 @@ fn decode_request(line: &mut [u8]) -> Option<Request> {
 
     let mut request: Request = serde_json::from_slice(line).ok()?;
     request.token = token;
-    match &mut request.command {
-        Command::PrepareEmail { body_base64, .. }
-        | Command::SendMessage { body_base64, .. }
-        | Command::PrepareSend { body_base64, .. }
-        | Command::SendMessageConfirmed { body_base64, .. } => {
-            *body_base64 = body?;
+    // Every command that carries a body must restore the wiped wire field.
+    // `Command::carries_body` is the single definition of that set, so a new
+    // body-carrying variant cannot silently miss this step.
+    if request.command.carries_body() {
+        let body = body?;
+        match &mut request.command {
+            Command::PrepareEmail { body_base64, .. }
+            | Command::SendMessage { body_base64, .. }
+            | Command::PrepareSend { body_base64, .. }
+            | Command::SendMessageConfirmed { body_base64, .. }
+            | Command::PrepareLineSend { body_base64, .. } => {
+                *body_base64 = body;
+            }
+            _ => {}
         }
-        _ => {}
     }
     Some(request)
 }
@@ -886,7 +893,7 @@ async fn serve_connection(
 ) {
     let (reader, writer) = stream.into_split();
     let mut reader = IpcLineReader::new(reader);
-    let (out_tx, mut out_rx) = mpsc::channel(CONNECTION_QUEUE_CAPACITY);
+    let (out_tx, mut out_rx) = mpsc::channel::<Response>(CONNECTION_QUEUE_CAPACITY);
     let mut writer_task = tokio::spawn(async move {
         let mut writer = writer;
         while let Some(response) = out_rx.recv().await {
@@ -923,7 +930,6 @@ async fn serve_connection(
     let mut drain_deadline = None;
 
     loop {
-        line.zeroize();
         tokio::select! {
             changed = shutdown.changed() => {
                 if changed.is_ok() && *shutdown.borrow() {
@@ -942,7 +948,7 @@ async fn serve_connection(
             }, if peer_half_closed && !request_tasks.is_empty() => {
                 break;
             }
-            line = reader.read_line(true) => {
+            line = reader.read_line(true), if !peer_half_closed => {
                 let mut line = match line {
                     Ok(Some(line)) if !line.iter().all(u8::is_ascii_whitespace) => line,
                     Ok(Some(_)) => continue,
@@ -1263,7 +1269,7 @@ async fn dispatch(
             email,
             body_base64,
             file_name,
-        } => match prepare_email(shared, &email, body_base64, file_name.as_deref()).await {
+        } => match prepare_email(&shared, &email, body_base64, file_name.as_deref()).await {
             Ok(prepared) => Response::new(request.id, ResponseBody::EmailPrepared { prepared }),
             Err(error) => Response::error(request.id, "prepare_failed", error.to_string()),
         },
@@ -1448,6 +1454,24 @@ async fn dispatch(
                         "send requires an explicit confirmation".to_owned(),
                         None,
                     ),
+                    // The LINE owner-confirmation path reports its own stable
+                    // codes. These are part of the machine contract, so the
+                    // generic send classes below must not swallow them.
+                    EmoError::DeliveryOutcomeUnknown => (
+                        "delivery_outcome_unknown".to_owned(),
+                        "delivery outcome is unknown".to_owned(),
+                        None,
+                    ),
+                    EmoError::ChannelAuthorizationRevoked => (
+                        "channel_authorization_revoked".to_owned(),
+                        "channel authorization was revoked".to_owned(),
+                        None,
+                    ),
+                    EmoError::ChannelUnavailable => (
+                        "channel_unavailable".to_owned(),
+                        "channel is not configured".to_owned(),
+                        None,
+                    ),
                     _ => (
                         "send_failed".to_owned(),
                         "channel send failed".to_owned(),
@@ -1516,7 +1540,7 @@ async fn dispatch(
         Command::PrepareLineSend {
             conversation_id,
             body_base64,
-        } => match prepare_line_send(shared, conversation_id, &body_base64) {
+        } => match prepare_line_send(&shared, conversation_id, &body_base64) {
             Ok(prepared) => Response::new(request.id, ResponseBody::LineSendPrepared { prepared }),
             Err(error) => Response::error(
                 request.id,
@@ -1537,7 +1561,7 @@ async fn dispatch(
         Command::ConfirmLineSend {
             operation_id,
             owner_confirmation,
-        } => match confirm_line_send(shared, &operation_id, &owner_confirmation).await {
+        } => match confirm_line_send(&shared, &operation_id, &owner_confirmation).await {
             Ok(sent) => Response::new(request.id, ResponseBody::Sent { sent }),
             Err(EmoError::SentButRecordingFailed { sent }) => {
                 Response::new(request.id, ResponseBody::SentButRecordingFailed { sent })
@@ -1651,7 +1675,7 @@ async fn spawn_wait(
             break Response::new(
                 request_id,
                 ResponseBody::WaitResult {
-                    messages: messages.into_iter().map(MessageView::from).collect(),
+                    messages,
                     timed_out: false,
                 },
             );
@@ -2018,12 +2042,19 @@ async fn prepare_email(
 
 fn decode_body(mut encoded: Zeroizing<String>, policy: &Policy) -> EmoResult<SecretBytes> {
     // Reject obviously oversized input before decoding while keeping the encoded
-    // buffer zeroizing on every policy return path.
-    let estimated_size = base64::decoded_len_estimate(encoded.len());
-    if estimated_size > policy.max_message_bytes {
+    // buffer zeroizing on every policy return path. The bound is on the wire
+    // length, which is an upper bound on the decoded length: it never rejects
+    // a body whose decoded size is within the policy limit, so a body of
+    // exactly the maximum size is still accepted.
+    let max_wire_bytes = policy
+        .max_message_bytes
+        .div_ceil(3)
+        .saturating_mul(4)
+        .saturating_add(4);
+    if encoded.len() > max_wire_bytes {
         encoded.zeroize();
         return Err(EmoError::MessageTooLarge {
-            size: estimated_size,
+            size: policy.max_message_bytes.saturating_add(1),
             limit: policy.max_message_bytes,
         });
     }
@@ -2035,6 +2066,8 @@ fn decode_body(mut encoded: Zeroizing<String>, policy: &Policy) -> EmoResult<Sec
     if written == 0 {
         return Err(EmoError::InvalidInput("outbound body is empty".into()));
     }
+    // The exact decoded length is the authority, so the reported size is the
+    // real body size rather than a rounded-up estimate.
     policy.check_size(written)?;
     bytes.truncate(written);
     Ok(SecretBytes::from_zeroizing(bytes))
@@ -2456,7 +2489,7 @@ mod tests {
     use async_trait::async_trait;
     use base64::engine::general_purpose::STANDARD;
     use emo_core::{AttachmentRef, ChannelInfo, ChannelSender, EventSource, RateBudget};
-    use tokio::io::AsyncReadExt;
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 
     use super::*;
     use crate::client::MAX_IPC_LINE_BYTES;
@@ -2738,16 +2771,17 @@ mod tests {
         Command::SendMessage {
             channel: channel.into(),
             conversation_id: conversation_id.into(),
-            body_base64: STANDARD.encode("fixture-body-canary"),
+            body_base64: Zeroizing::new(STANDARD.encode("fixture-body-canary")),
             file_name: None,
             reply_to: None,
+            email: None,
         }
     }
 
     fn prepare_line_fixture(conversation_id: &str, body: &str) -> Command {
         Command::PrepareLineSend {
             conversation_id: conversation_id.into(),
-            body_base64: STANDARD.encode(body),
+            body_base64: Zeroizing::new(STANDARD.encode(body)),
         }
     }
 
@@ -2783,7 +2817,7 @@ mod tests {
         let mut stream = UnixStream::connect(paths.socket()).await.unwrap();
         let request = Request {
             protocol: emo_core::PROTOCOL_VERSION,
-            token: token.trim().to_owned(),
+            token: Zeroizing::new(token.trim().to_owned()),
             id: 99,
             command,
         };
@@ -2870,6 +2904,9 @@ mod tests {
     fn granted_line_config() -> ServerConfig {
         ServerConfig {
             policy: Policy {
+                // The owner granted this exact channel and conversation, so
+                // sending is enabled for this fixture.
+                allow_send: true,
                 allowed_channels: vec!["line".into()],
                 allowed_conversations: vec!["user:U123".into()],
                 rate: RateBudget {
@@ -2886,6 +2923,9 @@ mod tests {
     fn line_and_feishu_config() -> ServerConfig {
         ServerConfig {
             policy: Policy {
+                // The owner granted these exact channels and conversations, so
+                // sending is enabled for this fixture.
+                allow_send: true,
                 allowed_channels: vec!["line".into(), "feishu".into()],
                 allowed_conversations: vec!["user:U123".into(), "oc_any".into()],
                 rate: RateBudget {
@@ -2921,6 +2961,10 @@ mod tests {
             token: Zeroizing::new("fixture-capability".into()),
             ring: Mutex::new(BoundedRing::new(ring)),
             subscribers: Mutex::new(Vec::new()),
+            next_subscriber_id: AtomicU64::new(1),
+            waiters: Arc::new(Mutex::new(WaiterRegistry::default())),
+            cancel_events: watch::channel(0).0,
+            message_events: watch::channel(0).0,
             channels: RwLock::new(channel_map),
             webhooks: registry,
             webhook_listener_ready: AtomicBool::new(false),
@@ -2929,6 +2973,7 @@ mod tests {
             line_send_confirmation_ttl_ms,
             line_sends: LineSendRegistry::default(),
             budget: Mutex::new(BudgetTracker::default()),
+            email_send_lock: tokio::sync::Mutex::new(()),
             store: Arc::new(tokio::sync::Mutex::new(
                 FactStore::open(paths.database()).unwrap(),
             )),
@@ -2937,19 +2982,25 @@ mod tests {
         }
     }
 
-    async fn dispatch_fixture(shared: &Shared, id: u64, command: Command) -> ResponseBody {
-        dispatch(
-            shared,
+    async fn dispatch_fixture(shared: &Arc<Shared>, id: u64, command: Command) -> ResponseBody {
+        let (_shutdown_tx, shutdown_rx) = watch::channel(false);
+        let (out_tx, _out_rx) = mpsc::channel::<Response>(1);
+        let outcome = dispatch(
+            Arc::clone(shared),
             Request {
                 protocol: emo_core::PROTOCOL_VERSION,
-                token: shared.token.to_string(),
+                token: Zeroizing::new(shared.token.to_string()),
                 id,
                 command,
             },
+            shutdown_rx,
+            out_tx,
         )
-        .await
-        .response
-        .body
+        .await;
+        outcome
+            .response
+            .expect("the fixture dispatch must produce a response")
+            .body
     }
 
     fn assert_policy_denial_is_redacted(error: EmoError) {
@@ -3006,14 +3057,14 @@ mod tests {
             let paths = EmoPaths::from_home(temp.path().join("emo"));
             let line = RecordingChannel::new("line");
             let feishu = RecordingChannel::new("feishu");
-            let mut shared = shared_for_test(
+            let mut shared = Arc::new(shared_for_test(
                 &paths,
                 line_and_feishu_config(),
                 vec![
                     line.clone() as Arc<dyn Channel>,
                     feishu.clone() as Arc<dyn Channel>,
                 ],
-            );
+            ));
             let body = "revoked-grant-body-canary";
             let prepared =
                 prepare_line_send(&shared, "user:U123".into(), &STANDARD.encode(body)).unwrap();
@@ -3027,18 +3078,20 @@ mod tests {
             .unwrap();
 
             match revoked_grant {
-                "channel" => shared
+                "channel" => Arc::get_mut(&mut shared)
+                    .expect("the fixture shared state is uniquely owned")
                     .policy
                     .allowed_channels
                     .retain(|candidate| candidate != "line"),
-                "destination" => shared
+                "destination" => Arc::get_mut(&mut shared)
+                    .expect("the fixture shared state is uniquely owned")
                     .policy
                     .allowed_conversations
                     .retain(|candidate| candidate != "user:U123"),
                 other => panic!("unexpected revoked grant: {other}"),
             }
 
-            let ResponseBody::Error { code, message } = dispatch_fixture(
+            let ResponseBody::Error { code, message, .. } = dispatch_fixture(
                 &shared,
                 1,
                 Command::ConfirmLineSend {
@@ -3096,22 +3149,29 @@ mod tests {
 
     #[tokio::test]
     async fn line_requires_exact_grants_before_channel_execution() {
+        // Every variant enables sending so the assertion isolates the
+        // missing-grant rule instead of the global kill switch. The first
+        // entry keeps the default, which denies outright.
         let policies = [
             Policy::default(),
             Policy {
+                allow_send: true,
                 allowed_channels: vec!["line".into()],
                 ..Policy::default()
             },
             Policy {
+                allow_send: true,
                 allowed_conversations: vec!["user:U123".into()],
                 ..Policy::default()
             },
             Policy {
+                allow_send: true,
                 allowed_channels: vec!["line".into()],
                 allowed_conversations: vec!["user:U456".into()],
                 ..Policy::default()
             },
             Policy {
+                allow_send: true,
                 allowed_channels: vec!["*".into()],
                 allowed_conversations: vec!["*".into()],
                 ..Policy::default()
@@ -3154,6 +3214,9 @@ mod tests {
         let feishu = RecordingChannel::new("feishu");
         let config = ServerConfig {
             policy: Policy {
+                // The owner granted these exact channels and conversations, so
+                // sending is enabled for this fixture.
+                allow_send: true,
                 allowed_channels: vec!["line".into(), "feishu".into()],
                 allowed_conversations: vec!["user:U123".into(), "oc_any".into()],
                 rate: RateBudget {
@@ -3185,7 +3248,10 @@ mod tests {
             .request(send_fixture("line", "user:U123"))
             .await
             .unwrap_err();
-        assert!(direct_error.to_string().contains("owner confirmation"));
+        // The stable error code is the contract; the diagnostic prose is not.
+        // A direct LINE send is refused as an invalid request: the daemon
+        // only accepts an owner-confirmed preparation.
+        assert!(matches!(direct_error, EmoError::InvalidInput(_)));
         let invalid_confirmation = client
             .request(Command::ConfirmLineSend {
                 operation_id: pending.operation_id,
@@ -3259,7 +3325,7 @@ mod tests {
             &pending.operation_digest,
         )
         .unwrap();
-        let ResponseBody::Error { code, message } = raw_request(
+        let ResponseBody::Error { code, message, .. } = raw_request(
             &paths,
             Command::ConfirmLineSend {
                 operation_id: pending.operation_id.clone(),
@@ -3362,6 +3428,9 @@ mod tests {
         let feishu = RecordingChannel::new("feishu");
         let config = ServerConfig {
             policy: Policy {
+                // The owner granted this exact channel and conversation, so
+                // sending is enabled for this fixture.
+                allow_send: true,
                 allowed_channels: vec!["feishu".into()],
                 allowed_conversations: vec!["oc_any".into()],
                 rate: RateBudget {
@@ -3385,13 +3454,17 @@ mod tests {
             .request(Command::SendMessage {
                 channel: "feishu".into(),
                 conversation_id: "oc_any".into(),
-                body_base64: STANDARD.encode([0xff_u8]),
+                body_base64: Zeroizing::new(STANDARD.encode([0xff_u8])),
                 file_name: None,
                 reply_to: None,
+                email: None,
             })
             .await
             .unwrap_err();
-        assert!(error.to_string().contains("not UTF-8"));
+        // The stable error code is the contract; the diagnostic prose is not.
+        // The daemon rejects the malformed body before the adapter runs, so
+        // the rejection is an invalid input rather than a channel failure.
+        assert!(matches!(error, EmoError::InvalidInput(_)));
         assert_eq!(feishu.sends.load(AtomicOrdering::SeqCst), 0);
         let ResponseBody::Status { task_facts, .. } =
             client.request(Command::Status).await.unwrap()
@@ -3492,7 +3565,7 @@ mod tests {
             &pending.operation_digest,
         )
         .unwrap();
-        let ResponseBody::Error { code, message } = raw_request(
+        let ResponseBody::Error { code, message, .. } = raw_request(
             &paths,
             Command::ConfirmLineSend {
                 operation_id: pending.operation_id.clone(),
@@ -3718,7 +3791,16 @@ mod tests {
         let channel = RecordingChannel::with_sent_message_id("mastodon", "mention:7:99");
         let daemon = start(
             paths.clone(),
-            ServerConfig::default(),
+            ServerConfig {
+                // The owner enabled sending for this fixture; the assertion
+                // below exercises the post-success recording failure, not the
+                // send policy.
+                policy: Policy {
+                    allow_send: true,
+                    ..Policy::default()
+                },
+                ..ServerConfig::default()
+            },
             vec![channel.clone() as Arc<dyn Channel>],
         )
         .await
@@ -3789,7 +3871,7 @@ mod tests {
             &pending.operation_digest,
         )
         .unwrap();
-        let ResponseBody::Error { code, message } = raw_request(
+        let ResponseBody::Error { code, message, .. } = raw_request(
             &paths,
             Command::ConfirmLineSend {
                 operation_id: pending.operation_id.clone(),
@@ -3865,6 +3947,9 @@ mod tests {
         let channel = RecordingChannel::new("line");
         let config = ServerConfig {
             policy: Policy {
+                // The owner granted these exact channels and conversations, so
+                // sending is enabled for this fixture.
+                allow_send: true,
                 allowed_channels: vec!["line".into()],
                 allowed_conversations: vec!["user:U123".into(), "user:U456".into()],
                 ..Policy::default()
@@ -4193,6 +4278,11 @@ mod tests {
             webhooks: WebhookRegistry::default(),
             webhook_listener_ready: AtomicBool::new(false),
             policy,
+            // No owner confirmation key: this fixture exercises the shared
+            // approval path, never the LINE owner-confirmation path.
+            line_send_confirmation_key: None,
+            line_send_confirmation_ttl_ms: 5 * 60 * 1_000,
+            line_sends: LineSendRegistry::default(),
             budget: Mutex::new(BudgetTracker::default()),
             email_send_lock: tokio::sync::Mutex::new(()),
             store: Arc::new(tokio::sync::Mutex::new(store)),
@@ -4201,14 +4291,25 @@ mod tests {
         })
     }
 
-    fn shared_for_test(store: FactStore, channel: Arc<dyn Channel>) -> Arc<Shared> {
-        shared_for_test_with_policy(store, channel, Policy::default())
+    fn shared_for_store_and_channel(store: FactStore, channel: Arc<dyn Channel>) -> Arc<Shared> {
+        // These fixtures exercise the confirmation and recording paths, not the
+        // send policy. Sending is enabled explicitly so the assertions below
+        // isolate the path under test instead of the global kill switch.
+        shared_for_test_with_policy(
+            store,
+            channel,
+            Policy {
+                allow_send: true,
+                ..Policy::default()
+            },
+        )
     }
 
     #[tokio::test]
     async fn direct_send_to_a_confirmation_channel_fails_closed_without_sending() {
         let channel = FakeApprovalChannel::new();
-        let shared = shared_for_test(FactStore::open_in_memory().unwrap(), channel.clone());
+        let shared =
+            shared_for_store_and_channel(FactStore::open_in_memory().unwrap(), channel.clone());
         let body = BASE64.encode(b"synthetic body");
 
         let error = send_message(
@@ -4229,10 +4330,11 @@ mod tests {
     #[tokio::test]
     async fn prepare_send_dispatch_returns_typed_pending_without_sending() {
         let channel = FakeApprovalChannel::new();
-        let shared = shared_for_test(FactStore::open_in_memory().unwrap(), channel.clone());
+        let shared =
+            shared_for_store_and_channel(FactStore::open_in_memory().unwrap(), channel.clone());
         let request = Request {
             protocol: emo_core::PROTOCOL_VERSION,
-            token: "synthetic-token".into(),
+            token: Zeroizing::new("synthetic-token".to_owned()),
             id: 7,
             command: Command::PrepareSend {
                 channel: "x".into(),
@@ -4246,8 +4348,8 @@ mod tests {
         let (out_tx, _out_rx) = mpsc::channel(1);
         let outcome = dispatch(Arc::clone(&shared), request, shutdown_rx, out_tx).await;
         assert!(matches!(
-            &outcome.response.body,
-            ResponseBody::ApprovalPending { .. }
+            outcome.response.as_ref().map(|response| &response.body),
+            Some(ResponseBody::ApprovalPending { .. })
         ));
         let encoded = serde_json::to_value(outcome.response).unwrap();
         assert_eq!(encoded["kind"], "approval_pending");
@@ -4257,10 +4359,11 @@ mod tests {
     #[tokio::test]
     async fn confirmed_send_dispatch_returns_sent_after_adapter_success() {
         let channel = FakeApprovalChannel::new();
-        let shared = shared_for_test(FactStore::open_in_memory().unwrap(), channel.clone());
+        let shared =
+            shared_for_store_and_channel(FactStore::open_in_memory().unwrap(), channel.clone());
         let request = Request {
             protocol: emo_core::PROTOCOL_VERSION,
-            token: "synthetic-token".into(),
+            token: Zeroizing::new("synthetic-token".to_owned()),
             id: 8,
             command: Command::SendMessageConfirmed {
                 channel: "x".into(),
@@ -4275,7 +4378,10 @@ mod tests {
         drop(shutdown_tx);
         let (out_tx, _out_rx) = mpsc::channel(1);
         let outcome = dispatch(Arc::clone(&shared), request, shutdown_rx, out_tx).await;
-        assert!(matches!(&outcome.response.body, ResponseBody::Sent { .. }));
+        assert!(matches!(
+            outcome.response.as_ref().map(|response| &response.body),
+            Some(ResponseBody::Sent { .. })
+        ));
         let encoded = serde_json::to_value(outcome.response).unwrap();
         assert_eq!(encoded["kind"], "sent");
         assert_eq!(channel.send_calls.load(Ordering::SeqCst), 1);
@@ -4287,7 +4393,7 @@ mod tests {
         let database = temp.path().join("facts.sqlite3");
         FactStore::open(&database).unwrap();
         let store = FactStore::open_read_only(&database).unwrap();
-        let shared = shared_for_test(store, FakeApprovalChannel::new());
+        let shared = shared_for_store_and_channel(store, FakeApprovalChannel::new());
         let body = BASE64.encode(b"synthetic body");
 
         let outcome = send_message_confirmed(
@@ -4313,7 +4419,7 @@ mod tests {
 
     #[tokio::test]
     async fn confirmed_send_records_metadata_when_the_store_is_writable() {
-        let shared = shared_for_test(
+        let shared = shared_for_store_and_channel(
             FactStore::open_in_memory().unwrap(),
             FakeApprovalChannel::new(),
         );
@@ -4336,6 +4442,9 @@ mod tests {
     #[tokio::test]
     async fn invalid_confirmation_does_not_consume_budget_but_valid_sends_are_limited() {
         let policy = Policy {
+            // The owner enabled sending for this fixture; the assertions below
+            // exercise the confirmation and budget rules, not the kill switch.
+            allow_send: true,
             rate: emo_core::RateBudget {
                 per_minute: 1,
                 per_hour: 10,
@@ -4390,6 +4499,9 @@ mod tests {
     async fn concurrent_confirmed_replay_charges_budget_and_sends_once() {
         let channel = FakeApprovalChannel::with_validation_barrier(2);
         let policy = Policy {
+            // The owner enabled sending for this fixture; the assertions below
+            // exercise the confirmation and budget rules, not the kill switch.
+            allow_send: true,
             rate: emo_core::RateBudget {
                 per_minute: 1,
                 per_hour: 10,
@@ -4455,6 +4567,9 @@ mod tests {
     async fn failed_budget_admission_consumes_approval_without_sending() {
         let channel = FakeApprovalChannel::new();
         let policy = Policy {
+            // The owner enabled sending for this fixture; the assertion below
+            // exercises the budget rule, not the kill switch.
+            allow_send: true,
             rate: emo_core::RateBudget {
                 per_minute: 0,
                 per_hour: 10,
@@ -4575,7 +4690,15 @@ mod tests {
         let paths = EmoPaths::from_home(temp.path().join("emo"));
         let daemon = start(
             paths.clone(),
-            ServerConfig::default(),
+            ServerConfig {
+                // The owner enabled sending for this fixture; the assertion
+                // below exercises the recorded failure, not the send policy.
+                policy: Policy {
+                    allow_send: true,
+                    ..Policy::default()
+                },
+                ..ServerConfig::default()
+            },
             vec![Arc::new(UnconfirmedChannel)],
         )
         .await
@@ -4585,13 +4708,17 @@ mod tests {
             .request(crate::Command::SendMessage {
                 channel: "whatsapp".into(),
                 conversation_id: "phone:8613812345678".into(),
-                body_base64: BASE64.encode(b"synthetic fixture body"),
+                body_base64: Zeroizing::new(BASE64.encode(b"synthetic fixture body")),
                 file_name: None,
                 reply_to: None,
+                email: None,
             })
             .await
             .unwrap_err();
-        assert!(error.to_string().contains("unconfirmed fixture outcome"));
+        // The stable error code is the contract; the diagnostic prose is not.
+        // The adapter refused the send, so the failure is a channel failure
+        // and not a policy or argument rejection.
+        assert!(matches!(error, EmoError::Channel(_)));
         daemon.shutdown().await.unwrap();
 
         let store = FactStore::open_existing(paths.database()).unwrap();

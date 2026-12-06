@@ -1470,19 +1470,24 @@ mod tests {
         let policy = Policy::default();
         assert!(!policy.permits_explicit_grant("line", "user:U123"));
 
+        // Each variant enables sending explicitly, so the assertion below
+        // isolates the missing-grant rule instead of the global kill switch.
         let channel_only = Policy {
+            allow_send: true,
             allowed_channels: vec!["line".into()],
             ..Policy::default()
         };
         assert!(!channel_only.permits_explicit_grant("line", "user:U123"));
 
         let conversation_only = Policy {
+            allow_send: true,
             allowed_conversations: vec!["user:U123".into()],
             ..Policy::default()
         };
         assert!(!conversation_only.permits_explicit_grant("line", "user:U123"));
 
         let wildcard = Policy {
+            allow_send: true,
             allowed_channels: vec!["*".into()],
             allowed_conversations: vec!["*".into()],
             ..Policy::default()
@@ -1490,6 +1495,7 @@ mod tests {
         assert!(!wildcard.permits_explicit_grant("line", "user:U123"));
 
         let exact = Policy {
+            allow_send: true,
             allowed_channels: vec!["line".into()],
             allowed_conversations: vec!["user:U123".into()],
             ..Policy::default()
@@ -1498,6 +1504,7 @@ mod tests {
         assert!(!exact.permits_explicit_grant("line", "user:U456"));
         assert!(!exact.permits_explicit_grant("feishu", "user:U123"));
 
+        // The global kill switch still overrides an otherwise exact grant.
         let disabled = Policy {
             allow_send: false,
             ..exact

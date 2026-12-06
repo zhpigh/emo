@@ -437,7 +437,7 @@ async fn subscribe_is_bounded_and_reports_an_overflow_cursor() {
     let mut lines = BufReader::new(reader).lines();
     let request = Request {
         protocol: PROTOCOL_VERSION,
-        token: token.trim().to_owned(),
+        token: zeroize::Zeroizing::new(token.trim().to_owned()),
         id: 1,
         command: Command::Subscribe {
             conversation_id: None,
@@ -516,7 +516,7 @@ async fn subscribe_is_bounded_and_reports_an_overflow_cursor() {
     wait_for_message(&paths, "gap-published").await;
     let replacement = Request {
         protocol: PROTOCOL_VERSION,
-        token: token.trim().to_owned(),
+        token: zeroize::Zeroizing::new(token.trim().to_owned()),
         id: 2,
         command: Command::Subscribe {
             conversation_id: Some("conv".into()),

@@ -67,8 +67,10 @@ impl IpcClient {
     }
 
     pub async fn request(&self, command: Command) -> EmoResult<ResponseBody> {
-        self.request_with_timeout(command, response_timeout(&command))
-            .await
+        // Read the per-command deadline before the command is moved into the
+        // request: `Command` is not `Copy`, so the borrow must end first.
+        let timeout = response_timeout(&command);
+        self.request_with_timeout(command, timeout).await
     }
 
     /// Send one request and wait up to `timeout` for the daemon response.
@@ -306,9 +308,19 @@ impl<R: AsyncRead + Unpin> IpcLineReader<R> {
         let mut line = Zeroizing::new(Vec::new());
         loop {
             if self.start == self.end {
-                self.start = 0;
-                self.end = self.reader.read(&mut self.buffer).await?;
-                if self.end == 0 {
+                // Read into the buffer and only then publish the new bounds.
+                // `read_line` is awaited inside `tokio::select!`, so this
+                // future can be dropped at any await point. Committing
+                // `start`/`end` before the read completes would leave a
+                // half-updated region behind: the next call would believe it
+                // still holds unconsumed bytes and hand back the stale,
+                // already-zeroized part of the buffer instead of reading
+                // again.
+                let read = self.reader.read(&mut self.buffer).await?;
+                if read == 0 {
+                    // The peer closed the stream. A partial line without a
+                    // newline is only acceptable when the caller does not
+                    // require one.
                     return if line.is_empty() {
                         Ok(None)
                     } else if require_newline {
@@ -317,6 +329,8 @@ impl<R: AsyncRead + Unpin> IpcLineReader<R> {
                         Ok(Some(line))
                     };
                 }
+                self.start = 0;
+                self.end = read;
             }
             let chunk = &mut self.buffer[self.start..self.end];
             let newline = chunk.iter().position(|&byte| byte == b'\n');
@@ -479,6 +493,68 @@ mod tests {
         assert!(reader.read_line(true).await.is_err());
     }
 
+    /// A `read_line` future that is dropped mid-read (as `tokio::select!`
+    /// does when another branch wins) must not leave the reader believing it
+    /// still holds unconsumed bytes. Otherwise the next call hands back the
+    /// stale, already-zeroized part of the buffer instead of reading again.
+    #[tokio::test]
+    async fn a_cancelled_read_never_resurrects_the_zeroized_buffer() {
+        use std::sync::{Arc, Mutex};
+
+        /// A scripted reader: it hands out the queued chunks in order and can
+        /// stall one read so a pending future can be abandoned deterministically.
+        struct Script {
+            chunks: Vec<Vec<u8>>,
+            stall_next: bool,
+        }
+        struct ScriptedReader(Arc<Mutex<Script>>);
+
+        impl tokio::io::AsyncRead for ScriptedReader {
+            fn poll_read(
+                self: std::pin::Pin<&mut Self>,
+                _context: &mut std::task::Context<'_>,
+                buffer: &mut tokio::io::ReadBuf<'_>,
+            ) -> std::task::Poll<io::Result<()>> {
+                let mut script = self.0.lock().expect("script lock");
+                if script.stall_next {
+                    script.stall_next = false;
+                    return std::task::Poll::Pending;
+                }
+                if script.chunks.is_empty() {
+                    // End of stream.
+                    return std::task::Poll::Ready(Ok(()));
+                }
+                let chunk = script.chunks.remove(0);
+                let written = chunk.len().min(buffer.remaining());
+                buffer.put_slice(&chunk[..written]);
+                std::task::Poll::Ready(Ok(()))
+            }
+        }
+
+        let script = Arc::new(Mutex::new(Script {
+            chunks: vec![b"{\"id\":1}\n".to_vec(), b"{\"id\":2}\n".to_vec()],
+            stall_next: false,
+        }));
+        let mut reader = IpcLineReader::new(ScriptedReader(Arc::clone(&script)));
+
+        let line = reader.read_line(true).await.unwrap().unwrap();
+        assert_eq!(line.as_slice(), b"{\"id\":1}\n");
+
+        // Abandon a pending read the way a losing `select!` branch does.
+        script.lock().expect("script lock").stall_next = true;
+        let mut pending = Box::pin(reader.read_line(true));
+        let waker = std::task::Waker::noop();
+        let mut context = std::task::Context::from_waker(waker);
+        assert!(
+            pending.as_mut().poll(&mut context).is_pending(),
+            "the second read must still be waiting for bytes"
+        );
+        drop(pending);
+
+        let line = reader.read_line(true).await.unwrap().unwrap();
+        assert_eq!(line.as_slice(), b"{\"id\":2}\n");
+    }
+
     #[test]
     fn send_commands_wait_longer_than_ordinary_ipc_commands() {
         let direct = Command::SendMessage {
@@ -508,6 +584,7 @@ mod tests {
 mod line_tests {
     use super::*;
     use tempfile::TempDir;
+    use tokio::io::{AsyncBufReadExt, BufReader};
     use tokio::net::UnixListener;
 
     async fn silent_server(
@@ -798,13 +875,15 @@ mod line_tests {
     }
 
     #[tokio::test]
-    async fn ordinary_ipc_timeout_remains_an_ipc_error() {
+    async fn ordinary_ipc_timeout_remains_a_typed_timeout_error() {
         let (_directory, client, server) = silent_server(false).await;
         let error = client
             .request_with_timeout(Command::Ping, Duration::from_millis(20))
             .await
             .unwrap_err();
-        assert!(matches!(error, EmoError::Ipc(_)));
+        // A timeout is a typed timeout, not a generic transport failure: the
+        // shared error taxonomy maps it to its own code and exit status.
+        assert!(matches!(error, EmoError::TimedOut));
         server.abort();
     }
 }
