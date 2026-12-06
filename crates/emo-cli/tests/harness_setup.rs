@@ -960,7 +960,7 @@ fn registry_queries_and_setup_preview_are_read_only_and_redacted() {
             ),
             (
                 "pi",
-                "project .pi/mcp.json at the current workspace root is checked",
+                "any project .pi/mcp.json mcpServers.emo entry at the current workspace root, including enabled=false, may override or disable the user-scope server",
             ),
             (
                 "t3-code",
