@@ -156,14 +156,14 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "send_message",
-            "description": "Send a text message or a local file through a connected channel. X sends fail closed here and require the human-confirmed emo CLI flow. Google Chat is text-only; file_path is unsupported for googlechat. Use wechat for WeChat, wecom for Enterprise WeChat, slack for Slack, and googlechat for Google Chat; these are separate channels.",
+            "description": "Send a text message or a local file through a connected channel. X sends fail closed here and require the human-confirmed emo CLI flow. Google Chat and Viber are text-only; file_path is unsupported for googlechat and viber. Viber receive is blocked pending owner-approved public webhook ingress. Use wechat for WeChat, wecom for Enterprise WeChat, slack for Slack, googlechat for Google Chat, and viber for Viber; these are separate channels.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "channel": { "type": "string", "description": "Channel id, for example feishu, dingtalk, qq, discord, slack, telegram, googlechat (official Google Chat API), wechat (WeChat), wecom (Enterprise WeChat), or x. X requires the human CLI confirmation flow and is rejected here." },
-                    "conversation_id": { "type": "string", "description": "Feishu chat id; DingTalk, QQ, or WeCom user:<id> / group:<id>; Discord channel:<channel_id>; Slack channel:<channel_id> / dm:<app_dm_id>; Telegram chat:<numeric_chat_id> or chat:<numeric_chat_id>:topic:<topic_id>; Google Chat spaces/{space_id}; X user:<participant_id> / conversation:<dm_conversation_id>" },
+                    "channel": { "type": "string", "description": "Channel id, for example feishu, dingtalk, qq, discord, slack, telegram, googlechat (official Google Chat API), viber (official Viber Bot API, outbound-only), wechat (WeChat), or wecom (Enterprise WeChat). X requires the human CLI confirmation flow and is rejected here." },
+                    "conversation_id": { "type": "string", "description": "Feishu chat id; DingTalk, QQ, or WeCom user:<id> / group:<id>; Discord channel:<channel_id>; Slack channel:<channel_id> / dm:<app_dm_id>; Telegram chat:<numeric_chat_id> or chat:<numeric_chat_id>:topic:<topic_id>; Google Chat spaces/{space_id}; Viber user:<viber_user_id>; X user:<participant_id> / conversation:<dm_conversation_id>" }
                     "text": { "type": "string" },
-                    "file_path": { "type": "string", "description": "Path inside EMO_SEND_ROOT for channels that support file sends; arbitrary local paths are rejected. Google Chat (googlechat) is text-only and rejects file_path." },
+                    "file_path": { "type": "string", "description": "Path inside EMO_SEND_ROOT for channels that support file sends; arbitrary local paths are rejected. Google Chat (googlechat) and Viber (viber) are text-only and reject file_path, so the MCP tool rejects file_path for both." },
                     "reply_to": { "type": "string" }
                 },
                 "required": ["channel", "conversation_id"],
@@ -267,10 +267,15 @@ async fn call_tool(client: &IpcClient, params: &Value) -> Result<String, String>
                 }
                 (Some(text), None) => (BASE64.encode(text.as_bytes()), None),
                 (None, Some(path)) => {
-                    if channel == "googlechat" {
-                        return Err(
-                            "Google Chat supports text sends only; file_path is unsupported".into(),
-                        );
+                    let text_only_channel = match channel.as_str() {
+                        "googlechat" => Some("Google Chat"),
+                        "viber" => Some("Viber"),
+                        _ => None,
+                    };
+                    if let Some(display_name) = text_only_channel {
+                        return Err(format!(
+                            "{display_name} supports text sends only; file_path is unsupported"
+                        ));
                     }
                     let root = std::env::var_os("EMO_SEND_ROOT")
                         .map(std::path::PathBuf::from)
@@ -437,17 +442,30 @@ mod tests {
     }
 
     #[test]
-    fn googlechat_is_advertised_as_text_only() {
+    fn googlechat_and_viber_are_advertised_as_text_only() {
         let send = tool_definitions()
             .into_iter()
             .find(|tool| tool["name"] == "send_message")
             .unwrap();
         assert!(send["description"].as_str().unwrap().contains("text-only"));
         assert!(
-            send["inputSchema"]["properties"]["file_path"]["description"]
+            send["description"]
+                .as_str()
+                .unwrap()
+                .contains("Viber receive is blocked")
+        );
+        let schema = &send["inputSchema"]["properties"];
+        assert!(
+            schema["file_path"]["description"]
                 .as_str()
                 .unwrap()
                 .contains("rejects file_path")
+        );
+        assert!(
+            schema["conversation_id"]["description"]
+                .as_str()
+                .unwrap()
+                .contains("Viber user:<viber_user_id>")
         );
     }
 
