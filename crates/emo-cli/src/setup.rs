@@ -609,8 +609,10 @@ pub fn guide_text() -> String {
          (`wecom`, 企业微信) uses `user:<userid>` or `group:<chatid>`; Slack (`slack`) uses \
          `channel:<channel_id>` or `dm:<app_dm_id>` for DMs; Telegram uses \
          `chat:<numeric_chat_id>`, with forum topics using `chat:<numeric_chat_id>:topic:<topic_id>`; \
-         Google Chat uses `spaces/{{space_id}}` (or the bare space id). Bare DingTalk, QQ, Discord, \
-         WeCom, Slack, and Telegram ids are rejected. Slack and Google Chat file sends and inbound \
+         Google Chat uses `spaces/{{space_id}}` (or the bare space id); Mastodon uses \
+         `mention:<account_id>` and requires a same-conversation `reply_to` of \
+         `mention:<account_id>:<status_id>`. Bare DingTalk, QQ, Discord, WeCom, Slack, and \
+         Telegram ids are rejected. Slack, Google Chat, and Mastodon file sends and inbound \
          media download are unsupported. File sends on supported channels require \
          `EMO_SEND_ROOT`; Telegram currently supports text only.\n\n\
          WeChat (`wechat`, 微信) is a separate opt-in desktop channel for personal
@@ -1118,6 +1120,8 @@ mod tests {
         }
         let guide = guide_text();
         assert!(guide.contains(&emo_onboarding::channel_ids().join(", ")));
+        assert!(guide.contains("Mastodon uses `mention:<account_id>`"));
+        assert!(guide.contains("`mention:<account_id>:<status_id>`"));
         assert!(!guide.contains("planned but not implemented"));
     }
 

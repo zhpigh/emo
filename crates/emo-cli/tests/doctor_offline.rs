@@ -108,7 +108,7 @@ fn offline_json_starts_no_daemon_writes_nothing_and_never_prints_secrets() {
     assert_eq!(json["schema_version"], 2);
     assert_eq!(json["mode"], "offline");
     assert_eq!(json["exit_code"], 0);
-    assert_eq!(json["channels"].as_array().unwrap().len(), 9);
+    assert_eq!(json["channels"].as_array().unwrap().len(), 10);
     assert_eq!(
         json["channels"][0]["credential_refs"][0]["value_inspected"],
         false
@@ -249,6 +249,101 @@ fn wechat_opt_out_and_optional_only_settings_are_disabled() {
 }
 
 #[test]
+fn mastodon_offline_doctor_is_fail_closed_and_secret_free() {
+    let home = private_tempdir();
+    emo_store::FactStore::open(home.path().join("facts.db")).unwrap();
+
+    let optional_only = isolated_command(
+        home.path(),
+        &[("EMO_MASTODON_VISIBILITY", Path::new("direct"))],
+    )
+    .args(["--channel", "mastodon"])
+    .output()
+    .unwrap();
+    assert_eq!(optional_only.status.code(), Some(0));
+    let json: serde_json::Value = serde_json::from_slice(&optional_only.stdout).unwrap();
+    assert_eq!(json["channels"][0]["enabled"], false);
+    assert_eq!(json["channels"][0]["configured"], "not_configured");
+
+    let partial = isolated_command(
+        home.path(),
+        &[(
+            "EMO_MASTODON_BASE_URL",
+            Path::new("https://mastodon.example"),
+        )],
+    )
+    .args(["--channel", "mastodon"])
+    .output()
+    .unwrap();
+    assert_eq!(partial.status.code(), Some(1));
+    let json: serde_json::Value = serde_json::from_slice(&partial.stdout).unwrap();
+    assert_eq!(
+        json["channels"][0]["reasons"][0]["code"],
+        "partial_credential_pair"
+    );
+    assert_eq!(
+        json["channels"][0]["reasons"][0]["fields"],
+        serde_json::json!(["EMO_MASTODON_ACCESS_TOKEN", "EMO_MASTODON_BASE_URL"])
+    );
+
+    let invalid = isolated_command(
+        home.path(),
+        &[
+            (
+                "EMO_MASTODON_BASE_URL",
+                Path::new("http://private-canary.example/path?token=endpoint-canary"),
+            ),
+            (
+                "EMO_MASTODON_ACCESS_TOKEN",
+                Path::new("mastodon-secret-canary"),
+            ),
+        ],
+    )
+    .args(["--channel", "mastodon"])
+    .output()
+    .unwrap();
+    assert_eq!(invalid.status.code(), Some(1));
+    assert_secret_free(
+        &invalid,
+        &[
+            "private-canary.example",
+            "endpoint-canary",
+            "mastodon-secret-canary",
+        ],
+    );
+    let json: serde_json::Value = serde_json::from_slice(&invalid.stdout).unwrap();
+    assert_eq!(
+        json["channels"][0]["reasons"][0]["code"],
+        "invalid_endpoint"
+    );
+
+    let opaque_token = isolated_command(
+        home.path(),
+        &[
+            (
+                "EMO_MASTODON_BASE_URL",
+                Path::new("https://mastodon.example"),
+            ),
+            (
+                "EMO_MASTODON_ACCESS_TOKEN",
+                Path::new("mastodon secret canary"),
+            ),
+        ],
+    )
+    .args(["--channel", "mastodon"])
+    .output()
+    .unwrap();
+    assert_eq!(opaque_token.status.code(), Some(0));
+    assert_secret_free(&opaque_token, &["mastodon secret canary"]);
+    let json: serde_json::Value = serde_json::from_slice(&opaque_token.stdout).unwrap();
+    assert_eq!(json["channels"][0]["configured"], "configured");
+    assert_eq!(
+        json["channels"][0]["credential_refs"][0]["value_inspected"],
+        false
+    );
+}
+
+#[test]
 fn connector_compatible_boolean_and_poll_values_are_valid() {
     let home = private_tempdir();
     emo_store::FactStore::open(home.path().join("facts.db")).unwrap();
@@ -303,7 +398,7 @@ fn selected_summary_and_partial_pairs_are_selection_scoped() {
         assert_eq!(output.status.code(), Some(1));
         let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(json["summary"]["implemented"], 1);
-        assert_eq!(json["summary"]["registry_total"], 9);
+        assert_eq!(json["summary"]["registry_total"], 10);
         assert_eq!(json["summary"]["invalid"], 1);
         assert_eq!(
             json["channels"][0]["reasons"][0]["code"],

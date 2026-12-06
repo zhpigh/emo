@@ -181,7 +181,7 @@ Enterprise WeChat channel. It owns no channel connection; see
 emo doctor --offline --json
 emo doctor
 emo recv --conversation <conversation-id>
-emo send --channel <feishu|dingtalk|qq|discord|wechat|wecom|slack|telegram|googlechat> --to <conversation-id> --text <text>
+emo send --channel <feishu|dingtalk|qq|discord|wechat|wecom|slack|telegram|googlechat|mastodon> --to <conversation-id> [--reply-to <reference>] --text <text>
 emo desktop-status
 emo desktop-conversations
 emo desktop-conversation --target <desktop-target-id>
@@ -228,6 +228,14 @@ Set these in the environment that starts `emo-daemon`, never in the repository:
   `EMO_GOOGLE_CHAT_SPACES` to a comma-separated list of `spaces/{space_id}`
   resources and `EMO_GOOGLE_CHAT_POLL_INTERVAL_MS` (1000–60000, default 5000).
   Text targets use `spaces/{space_id}`; file send/download are unsupported.
+- Mastodon (`mastodon`): `EMO_MASTODON_BASE_URL` is the owner-selected canonical
+  HTTPS instance origin and `EMO_MASTODON_ACCESS_TOKEN` is its OAuth access
+  token. Sending is disabled unless `EMO_MASTODON_ALLOW_SEND=true` and
+  `EMO_MASTODON_ALLOWED_ACCOUNTS` is nonempty; optional
+  `EMO_MASTODON_VISIBILITY` defaults to `unlisted`, and
+  `EMO_MASTODON_POLL_INTERVAL_MS` accepts 1000–60000 (default 10000). Text
+  targets use `mention:<account_id>` and require a same-account reply reference
+  `mention:<account_id>:<status_id>`; file send/download are unsupported.
 
 Platform-side app creation, event subscription, permissions, and bot
 invitations are manual administrator work and cannot be automated by emo:
@@ -242,6 +250,7 @@ invitations are manual administrator work and cannot be automated by emo:
 - [Telegram owner checklist](subsystems/emo-channel-telegram.md#owner-supplied-requirements)
 - [Xiaohongshu owner checklist](subsystems/emo-channel-xiaohongshu.md#official-facts-and-missing-facts)
 - [Google Chat owner checklist](subsystems/emo-channel-googlechat.md#owner-supplied-requirements)
+- [Mastodon owner checklist](subsystems/emo-channel-mastodon.md#owner-supplied-requirements)
 
 After adding credentials, restart the daemon so it reads them:
 

@@ -2,9 +2,9 @@
 
 emo 是一个开源的本机 Harness 消息桥：一次安装，让 Claude Code、Codex、其他 Harness 和终端都能通过同一套本地服务收发渠道消息。
 
-当前阶段实现 **飞书、钉钉、QQ 机器人、Discord Bot、企业微信智能机器人、Slack Socket Mode 与 Telegram Bot 纵向切片** 与基础架构；
+当前阶段实现 **飞书、钉钉、QQ 机器人、Discord Bot、企业微信智能机器人、Slack Socket Mode、Telegram Bot、Google Chat 与 Mastodon 纵向切片** 与基础架构；
 QQ 仅使用官方 QQ 机器人网关与 OpenAPI，Discord 仅使用官方 Bot Gateway 与 REST API，
-Slack 仅使用官方应用与 bot token，Telegram 仅使用官方 Bot API。企业微信是独立渠道 `wecom`（显示名“企业微信”），
+Slack 仅使用官方应用与 bot token，Telegram 仅使用官方 Bot API，Google Chat 与 Mastodon 仅使用各自官方 API。企业微信是独立渠道 `wecom`（显示名“企业微信”），
 仅使用官方智能机器人长连接，渠道 id、配置、凭据、状态与发送目标均不与微信共用。
 
 另提供 **opt-in 微信桌面连接器**（`wechat`，显示名“微信”）：macOS Accessibility
@@ -39,7 +39,7 @@ Claude Code / Codex / other Harness
              memory ring   SQLite task facts only
                     |
    Feishu / DingTalk / QQ / Discord / WeCom / Slack WebSocket + HTTPS (outbound only)
-   Telegram Bot API getUpdates long polling (outbound only)
+   Telegram Bot API / Google Chat API / Mastodon API polling (outbound only)
    WeChat desktop AX (opt-in, isolated unlocked macOS session)
 
 Optional owner-approved Webhook channels:
@@ -62,7 +62,7 @@ cargo build --workspace
 just check
 ```
 
-`just check` 是唯一完成门槛：格式检查、clippy `-D warnings`、工作区全部 feature 测试、存储/Webhook/小红书架构测试、文档索引与链接测试、开发速度采集器测试、静态隔离 `audit-guard`、只读 worker 恢复脚本测试。所有测试都不需要真实飞书、钉钉、QQ、Discord、企业微信、Slack、Telegram、小红书或 Webhook 凭据或外部网络；Webhook 测试只使用合成请求和本机私有 Unix socket。GitHub Actions 复用同一门禁并额外执行 `cargo build --workspace`，另用 Rust 1.89 构建工作区并运行企业微信测试，防止最低版本兼容性回归。开发过程改进循环、指标与复核清单见 [Development RSI](docs/engineering/development-rsi.md)。
+`just check` 是唯一完成门槛：格式检查、clippy `-D warnings`、工作区全部 feature 测试、存储/Webhook/小红书架构测试、文档索引与链接测试、开发速度采集器测试、静态隔离 `audit-guard`、只读 worker 恢复脚本测试。所有测试都不需要真实飞书、钉钉、QQ、Discord、企业微信、Slack、Telegram、Google Chat、Mastodon、小红书或 Webhook 凭据或外部网络；Webhook 测试只使用合成请求和本机私有 Unix socket。GitHub Actions 复用同一门禁并额外执行 `cargo build --workspace`，另用 Rust 1.89 构建工作区并运行企业微信测试，防止最低版本兼容性回归。开发过程改进循环、指标与复核清单见 [Development RSI](docs/engineering/development-rsi.md)。
 
 ## 安装到本机
 
@@ -232,8 +232,31 @@ emo-daemon run
 的 URL 和错误响应不会写入日志。真实账号行为仍需 Bot 所有者验证，见
 [Telegram 子系统文档](docs/subsystems/emo-channel-telegram.md#owner-supplied-requirements)。
 
-没有飞书、钉钉、QQ、Discord、企业微信、Slack 或 Telegram 凭据也可以运行 `emo doctor` 和所有测试；此时 daemon
+没有飞书、钉钉、QQ、Discord、企业微信、Slack、Telegram、Google Chat 或 Mastodon 凭据也可以运行 `emo doctor` 和所有测试；此时 daemon
 显示 `channels: none configured`。
+
+## Mastodon 配置
+
+Mastodon 只使用所有者选定实例的官方 HTTPS REST API：`GET /api/v1/notifications`
+出站长轮询只接收 `mention`，`POST /api/v1/statuses` 只发送显式回复。没有 webhook、
+公网监听、中继、streaming replay 承诺或自动回复：
+
+```sh
+export EMO_MASTODON_BASE_URL='https://mastodon.example'
+export EMO_MASTODON_ACCESS_TOKEN='...'
+# 发送默认关闭；启用时还必须设置账号 allowlist
+# export EMO_MASTODON_ALLOW_SEND='true'
+# export EMO_MASTODON_ALLOWED_ACCOUNTS='7,8'
+# export EMO_MASTODON_VISIBILITY='unlisted'
+emo-daemon run
+```
+
+发送目标使用 `mention:<account_id>`，并且必须提供同账号的
+`--reply-to mention:<account_id>:<status_id>`。游标与去重集合只保存在内存中；重启后
+只能看到实例仍保留的最新一页提及，可能遗漏已退出该页的通知，也可能在去重淘汰后重复
+投递。附件、媒体下载、主动发帖和自动回复均不支持。真实实例授权、保留窗口、限流与
+投递行为尚未验证，见
+[Mastodon 子系统文档](docs/subsystems/emo-channel-mastodon.md#owner-supplied-requirements)。
 
 ## 使用
 
@@ -250,6 +273,7 @@ emo send --channel wecom --to 'group:<chatid>' --text '你好'
 emo send --channel slack --to 'channel:<channel_id>' --text '你好'
 emo send --channel slack --to 'dm:<app_dm_id>' --text '你好'
 emo send --channel telegram --to 'chat:424242' --text '你好'
+emo send --channel mastodon --to 'mention:7' --reply-to 'mention:7:99' --text '你好'
 emo recv --conversation '<chat_id>'
 emo recv --conversation '<chat_id>' --wait --timeout 30
 emo recv --conversation '<chat_id>' --json
@@ -257,13 +281,14 @@ emo recv --conversation '<chat_id>' --ids-only
 emo doctor
 ```
 
-钉钉、QQ、Discord、企业微信、Slack 和 Telegram 发送目标必须带显式前缀：Discord 的
+钉钉、QQ、Discord、企业微信、Slack、Telegram 和 Mastodon 发送目标必须带显式前缀：Discord 的
 `channel:` 同时用于群文本频道与私聊频道；钉钉 `user:` 表示单聊员工 id，`group:`
 表示群 `openConversationId`；QQ `user:` 表示 C2C `user_openid`，`group:` 表示
 `group_openid`；企业微信 `user:` 表示单聊 `userid`，`group:` 表示群 `chatid`；Slack `channel:` 表示频道，
 `dm:` 表示 bot 与用户的应用私聊（使用 Slack 的 `D...` 会话 id，而不是 `U...` 用户 id）；
 Telegram 使用 `chat:<numeric_chat_id>`，forum topic 使用
-`chat:<numeric_chat_id>:topic:<topic_id>`。裸 id 会被拒绝，避免把目标路由到错误的发送接口。
+`chat:<numeric_chat_id>:topic:<topic_id>`；Mastodon 使用 `mention:<account_id>`，回复引用使用
+`mention:<account_id>:<status_id>`。裸 id 会被拒绝，避免把目标路由到错误的发送接口。
 
 MCP Harness 使用 `list_channels`、`list_connections`、`connection_status`、
 `list_conversations`、`read_messages`、`send_message`。CLI 可用
@@ -292,5 +317,6 @@ MCP Harness 使用 `list_channels`、`list_connections`、`connection_status`、
 [ADR 0002](docs/adr/0002-no-message-storage.md) 与
 [ADR 0003](docs/adr/0003-isolated-runtime-host.md) 与
 [Slack Socket Mode ADR](docs/adr/0010-slack-socket-mode.md)、
-[Telegram Bot API ADR](docs/adr/0008-telegram-official-bot-api.md)。全部子系统文档见
+[Telegram Bot API ADR](docs/adr/0008-telegram-official-bot-api.md)、
+[Mastodon Official API ADR](docs/adr/0013-mastodon-official-api.md)。全部子系统文档见
 [索引](docs/subsystems/README.md)，贡献规则见 [AGENTS.md](AGENTS.md)。

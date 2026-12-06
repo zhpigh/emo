@@ -52,6 +52,10 @@ pub enum FieldValidation {
     Boolean,
     GoogleChatSpaces,
     GoogleChatPollMillis,
+    MastodonBaseUrl,
+    MastodonAllowedAccounts,
+    MastodonPollMillis,
+    MastodonVisibility,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -348,6 +352,45 @@ const GOOGLECHAT_FIELDS: &[ConfigField] = &[
     },
 ];
 
+const MASTODON_FIELDS: &[ConfigField] = &[
+    ConfigField {
+        name: "EMO_MASTODON_BASE_URL",
+        required: true,
+        secret: false,
+        validation: Some(FieldValidation::MastodonBaseUrl),
+    },
+    ConfigField {
+        name: "EMO_MASTODON_ACCESS_TOKEN",
+        required: true,
+        secret: true,
+        validation: None,
+    },
+    ConfigField {
+        name: "EMO_MASTODON_ALLOW_SEND",
+        required: false,
+        secret: false,
+        validation: Some(FieldValidation::Boolean),
+    },
+    ConfigField {
+        name: "EMO_MASTODON_VISIBILITY",
+        required: false,
+        secret: false,
+        validation: Some(FieldValidation::MastodonVisibility),
+    },
+    ConfigField {
+        name: "EMO_MASTODON_ALLOWED_ACCOUNTS",
+        required: false,
+        secret: false,
+        validation: Some(FieldValidation::MastodonAllowedAccounts),
+    },
+    ConfigField {
+        name: "EMO_MASTODON_POLL_INTERVAL_MS",
+        required: false,
+        secret: false,
+        validation: Some(FieldValidation::MastodonPollMillis),
+    },
+];
+
 const SLACK_FIELDS: &[ConfigField] = &[
     ConfigField {
         name: "EMO_SLACK_APP_TOKEN",
@@ -435,6 +478,13 @@ const GOOGLECHAT_ENDPOINTS: &[EndpointProfile] = &[
         policy: None,
     },
 ];
+
+const MASTODON_ENDPOINTS: &[EndpointProfile] = &[EndpointProfile {
+    id: "mastodon-instance",
+    official_endpoint: "https://mastodon.example",
+    override_var: Some("EMO_MASTODON_BASE_URL"),
+    policy: None,
+}];
 
 const SLACK_ENDPOINTS: &[EndpointProfile] = &[EndpointProfile {
     id: "slack",
@@ -633,6 +683,29 @@ pub const CHANNELS: &[ChannelDescriptor] = &[
         reasons: REASON_METADATA,
     },
     ChannelDescriptor {
+        id: "mastodon",
+        display_name: "Mastodon",
+        official_api: true,
+        capabilities: Capabilities {
+            receive: true,
+            send_text: true,
+            send_file: false,
+            download: false,
+        },
+        fields: MASTODON_FIELDS,
+        credential_pairs: &[("EMO_MASTODON_BASE_URL", "EMO_MASTODON_ACCESS_TOKEN")],
+        endpoints: MASTODON_ENDPOINTS,
+        authorizations: &[
+            "Owner-provided OAuth user token with read:notifications; write:statuses only when sending",
+            "Explicit EMO_MASTODON_ALLOW_SEND=true opt-in",
+            "Explicit account allowlist for outbound sends",
+        ],
+        default_mode: "receive_only",
+        target_format: "mention:<account_id>",
+        docs_path: "docs/subsystems/emo-channel-mastodon.md",
+        reasons: REASON_METADATA,
+    },
+    ChannelDescriptor {
         id: "slack",
         display_name: "Slack",
         official_api: true,
@@ -807,7 +880,10 @@ fn validate_field(
     let Some(raw) = environment.value(field.name) else {
         return;
     };
-    let invalid_reason = if matches!(validation, FieldValidation::Endpoint(_)) {
+    let invalid_reason = if matches!(
+        validation,
+        FieldValidation::Endpoint(_) | FieldValidation::MastodonBaseUrl
+    ) {
         "invalid_endpoint"
     } else {
         "invalid_value"
@@ -846,6 +922,31 @@ fn validate_field(
         FieldValidation::GoogleChatPollMillis => value
             .parse::<u64>()
             .is_ok_and(|millis| (1_000..=60_000).contains(&millis)),
+        FieldValidation::MastodonBaseUrl => {
+            emo_channel_mastodon::config::validate_instance_base_url(value)
+                .is_ok_and(|normalized| normalized == value)
+        }
+        FieldValidation::MastodonAllowedAccounts => {
+            let accounts = value
+                .split(',')
+                .map(str::trim)
+                .filter(|account| !account.is_empty())
+                .collect::<BTreeSet<_>>();
+            accounts.len() <= 256
+                && accounts.iter().all(|account| {
+                    account.len() <= 128
+                        && account.bytes().any(|byte| byte.is_ascii_alphanumeric())
+                        && account.bytes().all(|byte| {
+                            byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.')
+                        })
+                })
+        }
+        FieldValidation::MastodonPollMillis => value
+            .parse::<u64>()
+            .is_ok_and(|millis| (1_000..=60_000).contains(&millis)),
+        FieldValidation::MastodonVisibility => {
+            matches!(value, "public" | "unlisted" | "private" | "direct")
+        }
     };
     if !valid {
         issues.push(DiagnosticReason::new(
@@ -1279,6 +1380,7 @@ mod tests {
                 "wechat",
                 "telegram",
                 "googlechat",
+                "mastodon",
                 "slack"
             ]
         );
@@ -1338,6 +1440,89 @@ mod tests {
                 .unwrap()
                 .contains("private-key-canary")
         );
+    }
+
+    #[test]
+    fn mastodon_registry_capabilities_match_the_adapter() {
+        let descriptor = channel("mastodon").unwrap();
+        assert!(descriptor.official_api);
+        assert_eq!(descriptor.display_name, "Mastodon");
+        assert_eq!(
+            descriptor.capabilities,
+            Capabilities {
+                receive: true,
+                send_text: true,
+                send_file: false,
+                download: false,
+            }
+        );
+        assert_eq!(descriptor.default_mode, "receive_only");
+        assert_eq!(descriptor.target_format, "mention:<account_id>");
+    }
+
+    #[test]
+    fn mastodon_offline_validates_partial_and_optional_settings() {
+        let descriptor = channel("mastodon").unwrap();
+        let optional_only = FakeEnvironment::new(&[("EMO_MASTODON_VISIBILITY", "direct")]);
+        let report = diagnose_channel(descriptor, &optional_only);
+        assert!(!report.enabled);
+        assert_eq!(report.configured, ConfiguredState::NotConfigured);
+        assert!(report.reasons.is_empty());
+
+        let partial =
+            FakeEnvironment::new(&[("EMO_MASTODON_BASE_URL", "https://mastodon.example")]);
+        let report = diagnose_channel(descriptor, &partial);
+        assert_eq!(report.configured, ConfiguredState::Invalid);
+        assert_eq!(report.reasons[0].code, "partial_credential_pair");
+        assert_eq!(
+            report.reasons[0].fields,
+            ["EMO_MASTODON_ACCESS_TOKEN", "EMO_MASTODON_BASE_URL"]
+        );
+
+        let configured = FakeEnvironment::new(&[
+            ("EMO_MASTODON_BASE_URL", "https://mastodon.example"),
+            ("EMO_MASTODON_ACCESS_TOKEN", "synthetic-token-canary"),
+            ("EMO_MASTODON_ALLOW_SEND", "TRUE"),
+            ("EMO_MASTODON_VISIBILITY", "direct"),
+            ("EMO_MASTODON_ALLOWED_ACCOUNTS", "7,, 8"),
+            ("EMO_MASTODON_POLL_INTERVAL_MS", "60000"),
+        ]);
+        let report = diagnose_channel(descriptor, &configured);
+        assert_eq!(report.configured, ConfiguredState::Configured);
+        assert_eq!(report.authorized, "not_checked");
+        assert_eq!(report.credential_refs[0].value_inspected, false);
+        assert!(
+            !serde_json::to_string(&report)
+                .unwrap()
+                .contains("synthetic-token-canary")
+        );
+
+        for (field, value) in [
+            ("EMO_MASTODON_BASE_URL", "http://private-canary.example"),
+            ("EMO_MASTODON_BASE_URL", "https://mastodon.example/"),
+            ("EMO_MASTODON_VISIBILITY", "followers"),
+            ("EMO_MASTODON_ALLOWED_ACCOUNTS", "7,../8"),
+            ("EMO_MASTODON_POLL_INTERVAL_MS", "999"),
+        ] {
+            let invalid = FakeEnvironment::new(&[
+                ("EMO_MASTODON_BASE_URL", "https://mastodon.example"),
+                ("EMO_MASTODON_ACCESS_TOKEN", "synthetic-token-canary"),
+                (field, value),
+            ]);
+            let report = diagnose_channel(descriptor, &invalid);
+            assert_eq!(report.configured, ConfiguredState::Invalid, "{field}");
+            assert_eq!(
+                report.reasons.last().unwrap().code,
+                if field == "EMO_MASTODON_BASE_URL" {
+                    "invalid_endpoint"
+                } else {
+                    "invalid_value"
+                }
+            );
+            let serialized = serde_json::to_string(&report).unwrap();
+            assert!(!serialized.contains("private-canary.example"));
+            assert!(!serialized.contains("synthetic-token-canary"));
+        }
     }
 
     #[test]
@@ -1502,8 +1687,8 @@ mod tests {
             ]
         );
         assert_eq!(value["schema_version"], 2);
-        assert_eq!(value["summary"]["implemented"], 9);
-        assert_eq!(value["summary"]["registry_total"], 9);
+        assert_eq!(value["summary"]["implemented"], 10);
+        assert_eq!(value["summary"]["registry_total"], 10);
         assert_eq!(value["mode"], "offline");
         assert_eq!(value["status"], "warn");
         assert_eq!(value["exit_code"], 2);
@@ -1790,7 +1975,7 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(ids, ["feishu", "slack", "email"]);
         assert_eq!(report.summary.implemented, 2);
-        assert_eq!(report.summary.registry_total, 9);
+        assert_eq!(report.summary.registry_total, 10);
         assert_eq!(
             report.summary.implemented,
             report

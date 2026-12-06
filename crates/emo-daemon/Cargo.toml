@@ -26,6 +26,7 @@ emo-channel-slack.workspace = true
 emo-channel-telegram.workspace = true
 emo-channel-xiaohongshu.workspace = true
 emo-channel-googlechat.workspace = true
+emo-channel-mastodon.workspace = true
 emo-core.workspace = true
 emo-store.workspace = true
 emo-webhook.workspace = true

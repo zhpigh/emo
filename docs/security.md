@@ -72,7 +72,7 @@ be steered by a malicious message body. The owner can narrow sending without
 recompiling:
 
 - `EMO_ALLOW_SEND=0` is the global kill switch (`1`, `true`, `false`, and `0` are accepted).
-- `EMO_ALLOWED_CHANNELS=feishu,dingtalk,qq,discord,wecom,slack,telegram,googlechat` is a comma-separated channel
+- `EMO_ALLOWED_CHANNELS=feishu,dingtalk,qq,discord,wecom,slack,telegram,googlechat,mastodon` is a comma-separated channel
   allowlist.
 - `EMO_ALLOWED_CONVERSATIONS` is a comma-separated destination allowlist. Feishu
   examples are `oc_one,oc_two`; DingTalk destinations use
@@ -83,11 +83,14 @@ recompiling:
   `channel:C012ABC,dm:D012ABC`, where `dm:` is Slack's app-DM conversation id;
   Telegram destinations use `chat:<numeric_chat_id>` or
   `chat:<numeric_chat_id>:topic:<topic_id>` for forum topics; Google Chat uses
-  `spaces/{space_id}`. Google Chat uses a local service-account key file and
-  pins requests to official Google OAuth and Chat API endpoints.
-  Telegram uses only the official Bot API; its token-bearing request URLs are
-  never logged, redirects are disabled, and no personal-account history or
-  webhook is used.
+  `spaces/{space_id}`; Mastodon uses `mention:<account_id>`. Google Chat uses a
+  local service-account key file and pins requests to official Google OAuth and
+  Chat API endpoints. Telegram uses only the official Bot API; its token-bearing
+  request URLs are never logged, redirects are disabled, and no personal-account
+  history or webhook is used. Mastodon requires its own adapter send opt-in and
+  account allowlist in addition to daemon policy, accepts only a canonical HTTPS
+  instance origin, disables redirects and proxies, and sends replies only with a
+  same-account `mention:<account_id>:<status_id>` reference.
 
 These are read by `emo-daemon run` at startup; empty allowlists mean no
 restriction. Deny-by-default deployment should set explicit allowlists before
@@ -128,6 +131,13 @@ is explicit opt-in.
   assertions, service-account key bytes, and message bodies are never logged or
   persisted by emo; the key file must be private. There is no personal-account
   access, history import, webhook, or public listener.
+- Mastodon uses only the owner-selected instance's official HTTPS notification
+  and status APIs. OAuth tokens and message bodies remain in memory and are never
+  logged or persisted by emo; redirects and proxies are disabled. Mention cursors
+  and dedupe ids are memory-only, so restart and instance retention can miss
+  notifications. Sending is reply-only and requires explicit adapter opt-in, an
+  account allowlist, and daemon policy; there is no webhook, relay, attachment,
+  unsolicited post, auto-reply, or live-certification claim.
 - The WeChat desktop connector reads accessibility text from an
   unlocked isolated session. Labels, drafts, message bodies, and contact names
   are never logged or persisted. Sending requires an explicit target allowlist

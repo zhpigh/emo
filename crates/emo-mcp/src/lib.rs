@@ -156,15 +156,15 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "send_message",
-            "description": "Send a text message or a local file through a connected channel. Google Chat is text-only; file_path is unsupported for googlechat. Use wechat for WeChat, wecom for Enterprise WeChat, slack for Slack, and googlechat for Google Chat; these are separate channels.",
+            "description": "Send a text message or a local file through a connected channel. Google Chat and Mastodon are text-only; file_path is unsupported for googlechat and mastodon. Mastodon sends are replies only and require reply_to. Use wechat for WeChat, wecom for Enterprise WeChat, slack for Slack, googlechat for Google Chat, and mastodon for Mastodon; these are separate channels.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "channel": { "type": "string", "description": "Channel id, for example feishu, dingtalk, qq, discord, slack, telegram, googlechat (official Google Chat API), wechat (WeChat), or wecom (Enterprise WeChat)." },
-                    "conversation_id": { "type": "string", "description": "Feishu chat id; DingTalk, QQ, or WeCom user:<id> / group:<id>; Discord channel:<channel_id>; Slack channel:<channel_id> / dm:<app_dm_id>; Telegram chat:<numeric_chat_id> or chat:<numeric_chat_id>:topic:<topic_id>; Google Chat spaces/{space_id}" },
+                    "channel": { "type": "string", "description": "Channel id, for example feishu, dingtalk, qq, discord, slack, telegram, googlechat (official Google Chat API), mastodon (official Mastodon API), wechat (WeChat), or wecom (Enterprise WeChat)." },
+                    "conversation_id": { "type": "string", "description": "Feishu chat id; DingTalk, QQ, or WeCom user:<id> / group:<id>; Discord channel:<channel_id>; Slack channel:<channel_id> / dm:<app_dm_id>; Telegram chat:<numeric_chat_id> or chat:<numeric_chat_id>:topic:<topic_id>; Google Chat spaces/{space_id}; Mastodon mention:<account_id>" },
                     "text": { "type": "string" },
-                    "file_path": { "type": "string", "description": "Path inside EMO_SEND_ROOT for channels that support file sends; arbitrary local paths are rejected. Google Chat (googlechat) is text-only and rejects file_path." },
-                    "reply_to": { "type": "string" }
+                    "file_path": { "type": "string", "description": "Path inside EMO_SEND_ROOT for channels that support file sends; arbitrary local paths are rejected. Google Chat (googlechat) and Mastodon (mastodon) are text-only and reject file_path." },
+                    "reply_to": { "type": "string", "description": "Mastodon requires a same-conversation status reference: mention:<account_id>:<status_id>." }
                 },
                 "required": ["channel", "conversation_id"],
                 "additionalProperties": false
@@ -270,6 +270,12 @@ async fn call_tool(client: &IpcClient, params: &Value) -> Result<String, String>
                     if channel == "googlechat" {
                         return Err(
                             "Google Chat supports text sends only; file_path is unsupported".into(),
+                        );
+                    }
+                    if channel == "mastodon" {
+                        return Err(
+                            "Mastodon supports reply text sends only; file_path is unsupported"
+                                .into(),
                         );
                     }
                     let root = std::env::var_os("EMO_SEND_ROOT")
@@ -445,6 +451,35 @@ mod tests {
                 .as_str()
                 .unwrap()
                 .contains("rejects file_path")
+        );
+    }
+
+    #[test]
+    fn mastodon_is_advertised_as_reply_only_and_text_only() {
+        let send = tool_definitions()
+            .into_iter()
+            .find(|tool| tool["name"] == "send_message")
+            .unwrap();
+        let description = send["description"].as_str().unwrap();
+        assert!(description.contains("Mastodon sends are replies only"));
+        assert!(description.contains("mastodon"));
+        assert!(
+            send["inputSchema"]["properties"]["conversation_id"]["description"]
+                .as_str()
+                .unwrap()
+                .contains("Mastodon mention:<account_id>")
+        );
+        assert!(
+            send["inputSchema"]["properties"]["reply_to"]["description"]
+                .as_str()
+                .unwrap()
+                .contains("mention:<account_id>:<status_id>")
+        );
+        assert!(
+            send["inputSchema"]["properties"]["file_path"]["description"]
+                .as_str()
+                .unwrap()
+                .contains("Mastodon (mastodon)")
         );
     }
 
