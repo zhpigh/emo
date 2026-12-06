@@ -72,7 +72,7 @@ be steered by a malicious message body. The owner can narrow sending without
 recompiling:
 
 - `EMO_ALLOW_SEND=0` is the global kill switch (`1`, `true`, `false`, and `0` are accepted).
-- `EMO_ALLOWED_CHANNELS=feishu,dingtalk,qq,discord,wecom,slack,telegram,googlechat,whatsapp`
+- `EMO_ALLOWED_CHANNELS=feishu,dingtalk,qq,discord,wecom,slack,telegram,googlechat,whatsapp,messenger`
   is a comma-separated channel allowlist.
 - `EMO_ALLOWED_CONVERSATIONS` is a comma-separated destination allowlist. Feishu
   examples are `oc_one,oc_two`; DingTalk destinations use
@@ -86,7 +86,11 @@ recompiling:
   `spaces/{space_id}`. Google Chat uses a local service-account key file and
   pins requests to official Google OAuth and Chat API endpoints.
   WhatsApp Cloud uses `phone:<8-15 decimal digits>` and pins requests to the
-  official `https://graph.facebook.com` host with redirects disabled.
+  official `https://graph.facebook.com` host with redirects disabled. Messenger uses
+  `psid:<PSID>` with a separate explicit Page-scoped PSID allowlist and
+  `EMO_MESSENGER_SEND_AUTHORIZED=true`; its safe slice permits only explicit
+  text replies with a reply message id and permanently disables receive. The
+  Page token, Page ID, PSIDs, URLs, bodies, and raw responses are not logged.
   Telegram uses only the official Bot API; its token-bearing request URLs are
   never logged, redirects are disabled, and no personal-account history or
   webhook is used.
@@ -137,6 +141,15 @@ is explicit opt-in.
   Meta normally requires a public HTTPS webhook and public ingress/cloud relays
   remain paused; no listener, tunnel, proxy, relay, polling, or personal-account
   path is implemented. Attachments, replies, and templates are unsupported.
+- Messenger uses only the official Page Messages Send API in the safe slice.
+  Page access tokens are distinct from user tokens; destinations are Page-scoped
+  PSIDs and sends are limited to an explicit PSID allowlist, explicit local send
+  authorization, and explicit text replies. Receive is blocked because the
+  ordinary public HTTPS webhook has no approved path under the current ingress
+  pause. No public listener, tunnel, VPS proxy, or cloud relay is added. Meta's
+  app review, Page permissions, messaging window, and rate limits remain owner
+  responsibilities; successful local configuration is not evidence of access or
+  delivery.
 - The WeChat desktop connector reads accessibility text from an
   unlocked isolated session. Labels, drafts, message bodies, and contact names
   are never logged or persisted. Sending requires an explicit target allowlist

@@ -8,7 +8,9 @@ CLI channel summary use this registry instead of maintaining separate lists.
 
 `CHANNELS` has a stable order and contains only adapters implemented on this
 branch: `feishu`, `dingtalk`, `qq`, `discord`, `wecom`, `wechat`, `telegram`,
-`googlechat`, `slack`, `whatsapp`. The planned `email` adapter is deliberately absent;
+`googlechat`, `messenger`, `slack`, `whatsapp`. Messenger is an official outbound-only text
+reply slice; its receive capability is false because the required public webhook
+path is not implemented. The planned `email` adapter is deliberately absent;
 requesting it produces an `unknown_channel` diagnostic.
 
 `googlechat` is an official Google Chat API channel with receive polling and
@@ -22,6 +24,11 @@ and public ingress/cloud relays remain paused. File send and download are also
 unsupported. Its `send_only` onboarding mode and local configuration readiness
 do not claim live token authorization or delivery.
 
+`weibo` is deliberately absent from `CHANNELS`. The
+[Weibo readiness crate](emo-channel-weibo.md) is not a daemon adapter and has no
+send or receive capability, so listing it as an implemented channel would be
+misleading. Its documented capability matrix remains fail-closed.
+
 Each descriptor records:
 
 - implementation capabilities: `receive`, `send_text`, `send_file`, `download`;
@@ -29,20 +36,21 @@ Each descriptor records:
 - explicit credential pairs shared by every multi-field channel;
 - official endpoint profiles and host/path override allowlists;
 - platform-side authorization requirements;
-- recommended onboarding mode (`receive_only` or `send_only`), target format, and owner guide;
+- recommended onboarding mode (`receive_only`, `send_only`, or `outbound_only`), target format, and owner guide;
 - stable reason codes and remediation ids.
 
 `official_api: false` is explicit for personal WeChat (`wechat`, 微信). WeCom
 (`wecom`, 企业微信) remains a separate official API channel and shares no
 configuration, credentials, destination syntax, or status semantics with it.
-Telegram, Slack, and Google Chat use official outbound APIs; no webhook or
-public relay is introduced. Google Chat pins its OAuth and Chat API hosts.
-WhatsApp Cloud pins the Graph API host and exposes only outbound text in this
-slice; its receive capability stays false.
+Telegram, Slack, Google Chat, WhatsApp Cloud, and Messenger use official APIs; no
+public webhook or relay is introduced. Google Chat pins its OAuth and Chat API
+hosts. WhatsApp Cloud pins the Graph API host and exposes only outbound text in
+this slice; its receive capability stays false. Messenger advertises `send_text`
+only; receive, file send, and download are false, and its Graph API base is pinned.
 
-The registry describes implementation, not live authorization. The onboarding
-mode is metadata for this slice: it does not change the existing daemon send
-policy.
+The registry describes implementation, not live authorization. The
+`receive_only` / `send_only` / `outbound_only` field is onboarding metadata for
+this slice: it does not change the existing daemon send policy.
 
 ## Offline doctor
 
@@ -111,12 +119,12 @@ remediation ids are stable; schema changes require incrementing
   "status": "warn",
   "exit_code": 2,
   "summary": {
-    "implemented": 10,
-    "registry_total": 10,
+    "implemented": 12,
+    "registry_total": 12,
     "enabled": 0,
     "configured": 0,
     "invalid": 0,
-    "not_configured": 10
+    "not_configured": 12
   },
   "checks": [
     {

@@ -610,11 +610,13 @@ pub fn guide_text() -> String {
          `channel:<channel_id>` or `dm:<app_dm_id>` for DMs; Telegram uses \
          `chat:<numeric_chat_id>`, with forum topics using `chat:<numeric_chat_id>:topic:<topic_id>`; \
          Google Chat uses `spaces/{{space_id}}` (or the bare space id); WhatsApp Cloud uses \
-         `phone:<8-15 decimal digits>`. Bare DingTalk, QQ, Discord, WeCom, Slack, Telegram, and \
-         WhatsApp ids are rejected. Slack, Google Chat, and WhatsApp Cloud file sends and inbound \
-         media download are unsupported; WhatsApp Cloud also does not implement receive, replies, \
-         or templates. File sends on supported channels require `EMO_SEND_ROOT`; Telegram currently \
-         supports text only.\n\n\
+         `phone:<8-15 decimal digits>`; Messenger uses `psid:<PSID>` and requires an explicit \
+         reply message id. Bare DingTalk, QQ, Discord, WeCom, Slack, Telegram, WhatsApp, and \
+         Messenger ids are rejected. Slack, Google Chat, WhatsApp Cloud, and Messenger file sends \
+         and inbound media download are unsupported; WhatsApp Cloud also does not implement receive, \
+         replies, or templates, and Messenger receive is not implemented. File sends on supported \
+         channels require `EMO_SEND_ROOT`; Telegram, WhatsApp Cloud, and Messenger currently support \
+         text only.\n\n\
          WeChat (`wechat`, 微信) is a separate opt-in desktop channel for personal
          accounts; do not treat WeCom as the WeChat channel.\n\n\
          Confirm the destination and content with the user before sending.\n\n\
