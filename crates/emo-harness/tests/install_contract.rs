@@ -323,6 +323,28 @@ fn ambiguous_or_jsonc_only_installation_evidence_is_not_detected() {
 }
 
 #[test]
+fn warp_default_detection_is_macos_only_but_override_is_portable() {
+    let root = tempfile::tempdir().unwrap();
+    let default_path = root.path().join(".warp_cli/.mcp.json");
+    fs::create_dir_all(default_path.parent().unwrap()).unwrap();
+    fs::write(&default_path, b"{}").unwrap();
+    let mut ctx = InstallContext {
+        user_home: root.path().to_owned(),
+        ..InstallContext::default()
+    };
+    let adapter = ADAPTERS.iter().find(|a| a.id == "warp-cli").unwrap();
+    if cfg!(target_os = "macos") {
+        assert_eq!(adapter.detect(&ctx), ["user config present"]);
+    } else {
+        assert!(adapter.detect(&ctx).is_empty());
+    }
+
+    let custom_path = root.path().join("custom/mcp.json");
+    ctx.overrides.insert("EMO_WARP_CLI_MCP_PATH", custom_path);
+    assert_eq!(adapter.detect(&ctx), ["official location override set"]);
+}
+
+#[test]
 fn jsonc_ambiguity_is_checked_against_the_effective_config_path() {
     let isolated = tempfile::tempdir().unwrap();
     let custom = isolated.path().join("custom");
@@ -664,6 +686,16 @@ fn open_interpreter_preserves_toml_and_rejects_existing_entry_conflicts() {
             .unwrap(),
         equivalent_rendered.as_bytes()
     );
+
+    for equivalent in [
+        "[mcp_servers.emo]\ncommand = \"/fixture/bin/emo-mcp\"\nargs = []\nenv = { EMO_HOME = \"/fixture/data dir\" }\n",
+        "mcp_servers.emo = { command = \"/fixture/bin/emo-mcp\", args = [], env = { EMO_HOME = \"/fixture/data dir\" } }\n",
+    ] {
+        assert_eq!(
+            adapter.render(Some(equivalent), &fixture_spec()).unwrap(),
+            equivalent.as_bytes()
+        );
+    }
 
     for conflict in [
         "[mcp_servers.emo]\ncommand = \"shadow\"\nargs = []\nenv = { EMO_HOME = \"/fixture/data dir\" }\n",

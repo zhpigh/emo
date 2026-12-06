@@ -6,7 +6,7 @@ use serde::{
     de::{self, MapAccess, SeqAccess, Visitor},
 };
 use serde_json::{Value, json};
-use toml_edit::{Array, DocumentMut, Item, Table, Value as TomlValue, value};
+use toml_edit::{Array, DocumentMut, Item, Table, TableLike, Value as TomlValue, value};
 use yaml_edit::{Mapping, ScalarType, ScalarValue, Sequence, YamlFile, YamlNode, yaml_eq};
 
 use crate::{Format, HarnessAdapter, McpServerSpec};
@@ -244,7 +244,7 @@ fn render_continue_yaml(existing: Option<&str>, command: &str, home: &str) -> Re
 }
 
 fn open_interpreter_entry_matches(previous: &Item, command: &str, home: &str) -> bool {
-    let Some(server) = previous.as_table() else {
+    let Some(server) = previous.as_table_like() else {
         return false;
     };
     if server.len() != 3 {
@@ -262,7 +262,7 @@ fn open_interpreter_entry_matches(previous: &Item, command: &str, home: &str) ->
         .is_some_and(|args| args.is_empty());
     let env_matches = server
         .get("env")
-        .and_then(Item::as_table)
+        .and_then(Item::as_table_like)
         .is_some_and(|env| {
             env.len() == 1
                 && env
@@ -399,7 +399,6 @@ impl HarnessAdapter {
             | Format::ZedJson
             | Format::DevinJson
             | Format::RooJson
-            | Format::CodeBuddyJson
             | Format::QoderJson
             | Format::WarpCliJson => (),
         }

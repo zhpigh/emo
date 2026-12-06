@@ -159,6 +159,15 @@ impl HarnessAdapter {
     /// Detect using local file metadata, never by executing a discovered CLI.
     pub fn detect(&self, context: &InstallContext) -> Vec<&'static str> {
         let file = self.config_path(context);
+        // Warp documents its global CLI config only on macOS. An exact-file
+        // override is portable, but the inferred default is not evidence of a
+        // supported installation on other platforms.
+        if self.format == Format::WarpCliJson
+            && self.custom_path(context).is_none()
+            && !cfg!(target_os = "macos")
+        {
+            return vec![];
+        }
         // Continue's YAML schema requires user-owned metadata, and Roo Code's
         // global storage can be redirected by the editor. CodeBuddy documents
         // JSONC and deprecated fallback files, so a directory or executable is
