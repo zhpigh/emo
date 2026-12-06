@@ -585,7 +585,7 @@ async fn a_rate_limited_read_reports_the_retry_after() {
 }
 
 #[tokio::test]
-async fn a_rejected_send_reports_the_problem_kind_without_the_content() {
+async fn a_rejected_send_reports_http_status_without_problem_text() {
     let server = MockServer::start(vec![Scripted {
         status: 403,
         headers: vec![],
@@ -606,8 +606,10 @@ async fn a_rejected_send_reports_the_problem_kind_without_the_content() {
         .await
         .unwrap_err();
     let rendered = error.to_string();
-    assert!(rendered.contains("insufficient-scope"));
-    assert!(!rendered.contains("dm.write for this message body"));
+    assert_eq!(
+        rendered,
+        "X API rejected the request with HTTP 403 (problem details omitted)"
+    );
 }
 
 #[tokio::test]
