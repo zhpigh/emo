@@ -130,6 +130,15 @@ impl HttpTransport {
     }
 }
 
+/// Owned request bytes whose backing buffer is overwritten when released.
+struct ZeroizingBytes(Zeroizing<Vec<u8>>);
+
+impl AsRef<[u8]> for ZeroizingBytes {
+    fn as_ref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
 #[async_trait]
 impl InstagramTransport for HttpTransport {
     async fn send_text(
@@ -147,17 +156,27 @@ impl InstagramTransport for HttpTransport {
         if !self.config.allows_recipient(&recipient_id) {
             return Err(TransportError::Permission);
         }
-        let url = format!("{}/{API_VERSION}/{page_id}/messages", self.api_base);
-        let body = json!({
+        let mut url = reqwest::Url::parse(&format!(
+            "{}/{API_VERSION}/{page_id}/messages",
+            self.api_base
+        ))
+        .map_err(|_| TransportError::Malformed)?;
+        url.query_pairs_mut()
+            .append_pair("access_token", self.config.access_token());
+        let body = ZeroizingJson(json!({
             "recipient": { "id": recipient_id.as_str() },
             "messaging_type": "RESPONSE",
             "message": { "text": text }
-        });
+        }));
+        let bytes =
+            Zeroizing::new(serde_json::to_vec(&*body).map_err(|_| TransportError::Malformed)?);
         let response = self
             .client
             .post(url)
-            .query(&[("access_token", self.config.access_token())])
-            .json(&body)
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body(reqwest::Body::from(bytes::Bytes::from_owner(
+                ZeroizingBytes(bytes),
+            )))
             .send()
             .await
             .map_err(|_| TransportError::Network)?;

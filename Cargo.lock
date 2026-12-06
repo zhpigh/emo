@@ -498,6 +498,7 @@ name = "emo-channel-instagram"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "bytes",
  "emo-core",
  "futures-util",
  "reqwest",

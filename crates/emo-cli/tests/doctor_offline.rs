@@ -108,7 +108,7 @@ fn offline_json_starts_no_daemon_writes_nothing_and_never_prints_secrets() {
     assert_eq!(json["schema_version"], 2);
     assert_eq!(json["mode"], "offline");
     assert_eq!(json["exit_code"], 0);
-    assert_eq!(json["channels"].as_array().unwrap().len(), 10);
+    assert_eq!(json["channels"].as_array().unwrap().len(), 11);
     assert_eq!(
         json["channels"][0]["credential_refs"][0]["value_inspected"],
         false
