@@ -522,6 +522,7 @@ impl DesktopConnector for WeChatDesktopChannel {
             CONNECTOR_ID,
             &observation,
             self.config.send_allowlist_configured() && stable_identity,
+            self.config.supported_version_prefix(),
         )
     }
 

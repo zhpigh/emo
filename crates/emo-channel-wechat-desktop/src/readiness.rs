@@ -5,6 +5,8 @@
 
 use serde::{Deserialize, Serialize};
 
+pub use emo_core::DesktopTreeTraversalStatus as AxTraversalStatus;
+
 /// Maximum transitions retained by a single in-memory recovery cycle. The
 /// tracker stores no history, only the current state and bounded counter.
 pub const MAX_RECOVERY_TRANSITIONS: u8 = 8;
@@ -133,6 +135,7 @@ pub struct AxReadinessInput<'a> {
     pub app_running: bool,
     pub app_version: Option<&'a str>,
     pub supported_version_prefix: &'a str,
+    pub traversal: AxTraversalStatus,
     pub node_count: usize,
     pub visible_row_count: usize,
     pub conversation_count: usize,
@@ -142,9 +145,21 @@ pub struct AxReadinessInput<'a> {
     pub send_controls: usize,
 }
 
-/// Validate a probe-supplied version prefix before any platform observation.
+/// Validate the literal-only supported-version prefix shared by configuration
+/// and the live probe. Surrounding whitespace is ignored; embedded whitespace,
+/// controls, and glob/pattern metacharacters are rejected.
 pub fn valid_supported_version_prefix(prefix: &str) -> bool {
-    !prefix.trim().is_empty() && prefix.trim() != "*"
+    let normalized = prefix.trim();
+    !normalized.is_empty()
+        && normalized
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_' | b'+'))
+}
+
+/// A send is verified empty only by a positive empty composer observation and
+/// a zero-length draft. An absent/unreadable/ambiguous observation never passes.
+pub fn positively_empty_after_send(status: ComposerStatus, draft_len: usize) -> bool {
+    status == ComposerStatus::Empty && draft_len == 0
 }
 
 pub fn evaluate(input: AxReadinessInput<'_>) -> AxReadiness {
@@ -155,11 +170,20 @@ pub fn evaluate(input: AxReadinessInput<'_>) -> AxReadiness {
     } else {
         None
     };
+    let traversal_complete = match input.traversal {
+        AxTraversalStatus::Complete if input.node_count > 0 => Some(true),
+        AxTraversalStatus::Complete => Some(false),
+        AxTraversalStatus::NotAttempted => None,
+        AxTraversalStatus::DepthExhausted
+        | AxTraversalStatus::NodeBudgetExhausted
+        | AxTraversalStatus::ChildEnumerationFailed => Some(false),
+    };
     let gates = vec![
         gate("session_unlocked", !input.locked),
         gate("accessibility_trusted", input.trusted),
         gate("client_running", input.app_running),
         gate_optional("client_version_supported", version_supported),
+        gate_optional("ax_tree_complete", traversal_complete),
         gate("ax_tree_observed", input.node_count > 0),
         gate(
             "conversation_rows_observed",
@@ -226,6 +250,7 @@ mod tests {
             app_running: true,
             app_version: Some("4.2.1.0"),
             supported_version_prefix: "4.2.1",
+            traversal: AxTraversalStatus::Complete,
             node_count: 10,
             visible_row_count: 2,
             conversation_count: 2,
@@ -245,6 +270,7 @@ mod tests {
         app_running: bool,
         app_version: Option<String>,
         supported_version_prefix: String,
+        traversal: AxTraversalStatus,
         node_count: usize,
         visible_row_count: usize,
         conversation_count: usize,
@@ -263,6 +289,7 @@ mod tests {
             app_running: fixture.app_running,
             app_version: fixture.app_version.as_deref(),
             supported_version_prefix: &fixture.supported_version_prefix,
+            traversal: fixture.traversal,
             node_count: fixture.node_count,
             visible_row_count: fixture.visible_row_count,
             conversation_count: fixture.conversation_count,
@@ -291,8 +318,23 @@ mod tests {
     }
 
     #[test]
-    fn blank_or_wildcard_version_prefix_is_rejected_and_fails_closed() {
-        for prefix in ["", "   \t", "*", " * "] {
+    fn blank_or_pattern_version_prefix_is_rejected_and_fails_closed() {
+        for prefix in [
+            "",
+            "   \t",
+            "*",
+            " * ",
+            "4.*",
+            "*4.2",
+            "4.?",
+            "4.[2]",
+            "4.2|3",
+            "4.2/3",
+            "4.2\\3",
+            "4.2 {3}",
+            "4.2 beta",
+            "4.2\0beta",
+        ] {
             assert!(
                 !valid_supported_version_prefix(prefix),
                 "prefix {prefix:?} must be invalid"
@@ -313,7 +355,52 @@ mod tests {
                 "prefix {prefix:?} must never produce a supported-version pass"
             );
         }
-        assert!(valid_supported_version_prefix("4.2.1"));
+        for prefix in ["4.2.1", " 4.2.\t", "4.2-beta_1+meta"] {
+            assert!(
+                valid_supported_version_prefix(prefix),
+                "prefix {prefix:?} must be valid"
+            );
+        }
+    }
+
+    #[test]
+    fn incomplete_traversal_never_reports_structural_readiness() {
+        let ready = fixture_ready_input();
+        for (traversal, expected_gate) in [
+            (AxTraversalStatus::NotAttempted, GateStatus::Unverified),
+            (AxTraversalStatus::DepthExhausted, GateStatus::Blocked),
+            (AxTraversalStatus::NodeBudgetExhausted, GateStatus::Blocked),
+            (
+                AxTraversalStatus::ChildEnumerationFailed,
+                GateStatus::Blocked,
+            ),
+        ] {
+            let readiness = evaluate(AxReadinessInput { traversal, ..ready });
+            assert!(!readiness.send_structure_ready, "{traversal:?}");
+            assert_eq!(
+                readiness
+                    .gates
+                    .iter()
+                    .find(|gate| gate.name == "ax_tree_complete")
+                    .unwrap()
+                    .status,
+                expected_gate
+            );
+        }
+    }
+
+    #[test]
+    fn post_send_empty_requires_positive_status_and_zero_length() {
+        assert!(positively_empty_after_send(ComposerStatus::Empty, 0));
+        for (status, draft_len) in [
+            (ComposerStatus::Empty, 1),
+            (ComposerStatus::NonEmpty, 0),
+            (ComposerStatus::Absent, 0),
+            (ComposerStatus::Unreadable, 0),
+            (ComposerStatus::Ambiguous, 0),
+        ] {
+            assert!(!positively_empty_after_send(status, draft_len));
+        }
     }
 
     #[test]

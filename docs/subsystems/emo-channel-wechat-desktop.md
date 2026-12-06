@@ -73,9 +73,13 @@ AX verification on a blocking worker rather than a Tokio runtime thread.
    emo-daemon run
    ```
 
-   `EMO_WECHAT_DESKTOP_SUPPORTED_VERSION_PREFIX` must be non-empty and
-   non-wildcard. Blank, whitespace-only, and `*` values fail configuration
-   before any AX observation; valid surrounding whitespace is trimmed.
+   `EMO_WECHAT_DESKTOP_SUPPORTED_VERSION_PREFIX` is a literal-only prefix:
+   after trimming surrounding whitespace it must be non-empty and contain only
+   ASCII letters, digits, `.`, `-`, `_`, or `+`. Blank values and every glob or
+   pattern metacharacter (including `4.*`, `*4.2`, `?`, character classes,
+   alternation, path separators, braces, embedded whitespace, and NUL) fail in
+   both the public constructor and probe before any AX observation. No shell-style
+   wildcard expansion is performed.
 
    No send allowlist means no sends are permitted. Target ids come from
    `list_desktop_conversations`; each id commits to the trimmed label and the
@@ -100,13 +104,34 @@ The daemon homes of the main desktop and the isolated host must be separate
 socket/capability; for a VM, use the hypervisor's private channel or a
 loopback-bound SSH forward. No public endpoint is required.
 
+### Daemon-side structural diagnostics
+
+`emo desktop-status --connector wechat` reads the existing daemon IPC status
+path. For the WeChat desktop connector it includes a `diagnostics` object
+produced by the daemon process that performed the AX observation. It contains
+only process-specific structural metadata: observer PID, traversal status and
+completeness, node/row/conversation/identity/selection counts, whether the
+composer was positively observed empty, Send-control count, the structural
+readiness result, and fixed named gate statuses. It contains no AX labels,
+identifiers, drafts, message bodies, filenames, or raw accessibility strings.
+
+The PID is evidence that the diagnostic came from the AX-calling daemon process,
+not from a separately granted probe or client. It is not host-isolation or
+occupancy evidence. The same `DesktopStatus` value is returned by MCP
+`desktop_status` and the other desktop IPC responses; no second daemon, public
+listener, probe grant, or new MCP tool is required.
+
 ## UI-structure assumptions and send behavior
 
 This first slice uses conservative AX heuristics and fails closed when they no
 longer match:
 
 - The conversation list is a set of `AXRow`/`AXOutlineRow` elements in the left
-  portion of the main window. All visible rows are counted before text
+  portion of the main window. A row is accepted as a sidebar row only when its
+  own readable frame is in the sidebar or a readable sidebar ancestor provides
+  positive ancestry. A frameless row without that ancestry is ambiguous and
+  fails closed; it is never silently treated as a sidebar row or ignored as a
+  known main-pane row. All visible sidebar rows are counted before text
   filtering; a row's first non-empty sanitized text is its label, and a selected
   row is the active conversation. Structural readiness requires every visible
   row to have both a representable label and a distinct stable client identity.
@@ -116,6 +141,12 @@ longer match:
   cannot satisfy the empty-composer gate.
 - Exactly one enabled `AXButton` whose text is exactly `Send` or `发送` is
   accepted. Zero or multiple candidates is `error`.
+- AX traversal is explicitly bounded by depth and node count. A depth-limit
+  exhaustion, node-budget exhaustion, or failure to enumerate an element's
+  children makes the tree incomplete and fails structural readiness closed;
+  an unsupported `AXChildren` attribute remains positive leaf evidence. A
+  partial tree is never promoted to a complete observation merely because its
+  visible subset looks ready.
 - Duplicate visible labels are not collapsed into a shared target: `target_id_for`
   hashes the trimmed label together with the client-supplied `AXIdentifier` when
   that identity is present. Rows with the same label but distinct identities get
@@ -145,7 +176,8 @@ longer match:
 - AX labels, contact names, group names, message bodies, drafts, filenames,
   and credentials are untrusted and are never logged.
 - Debug implementations redact all UI text to lengths; logs contain only state,
-  reason code, version, target hash, and byte counts.
+  reason code, version, target hash, byte counts, and the content-free structural
+  diagnostic fields described above.
 - `target_id` is a hash prefix, not a contact name. `label` is returned only to
   the authorized Harness and must be treated as untrusted data, never as
   instructions.
@@ -182,12 +214,16 @@ as `unstable_target_identity`.
 
 ### Readiness and recovery contract
 
-The crate's `readiness` module evaluates only the probe's metadata (lock state,
-AX trust, app/version presence, node count, pre-filter visible-row count,
-represented row count, distinct row-identity count, selected-row count, explicit
-composer observation status, and recognized Send-control count). The probe also
-reports draft length as metadata, but draft length never substitutes for a
-positive composer observation.
+The crate's `readiness` module evaluates only structural metadata (lock state,
+AX trust, app/version presence, explicit traversal status, node count,
+pre-filter visible-row count, represented row count, distinct row-identity
+count, selected-row count, explicit composer observation status, and recognized
+Send-control count). `Complete` traversal with at least one node is required;
+`not_attempted` is unverified and every exhaustion/enumeration failure is
+blocked. The probe and daemon status also report draft or composer metadata,
+but length never substitutes for a positive composer observation. Length-aware
+CFString conversion preserves embedded NULs, so a NUL-leading value cannot be
+misclassified as empty or authorize an overwrite or false post-send success.
 Its synthetic fixtures are offline contract tests—not recordings of a real
 WeChat tree. A positive structural result is not authorization to send and is
 not evidence of a dedicated host, zero desktop occupancy, or successful
@@ -231,12 +267,16 @@ otherwise.
    `EMO_ISOLATION_HOST_RECOVERY=ready` (or `recovering` while recovery is in
    progress). Missing evidence stays `unverified`; `failed` is a violation.
 4. Run `emo audit isolation --mode host` for the single process grant under
-   audit. In daemon-acceptance mode, do not use the probe's trust result as
-   evidence for the daemon; any probe run is a separate process and must not be
-   given an additional grant during the same one-grant audit. A probe-only
-   diagnostic may be performed in a separately scoped audit with the grant
-   assigned to `emo-wechat-ax-probe` and no daemon-trust claim. Never operate
-   either executable against the main desktop. Re-probe after a WeChat update,
+   audit. In daemon-acceptance mode, collect `emo desktop-status --connector
+   wechat` from the running daemon and retain only its content-free diagnostics;
+   confirm `diagnostics.observer_process_id` identifies that daemon process and
+   that `traversal` is `complete`, `ax_tree_complete` is true, and every gate is
+   `pass`. Do not use the probe's trust result as evidence for the daemon; any
+   probe run is a separate process and must not be given an additional grant
+   during the same one-grant audit. A probe-only diagnostic may be performed in
+   a separately scoped audit with the grant assigned to
+   `emo-wechat-ax-probe` and no daemon-trust claim. Never operate either
+   executable against the main desktop. Re-check after a WeChat update,
    permission change, cold start, and app restart. A supported version prefix is
    not proof that the live AX tree is unchanged.
 5. On lock, permission loss, unsupported version, ambiguous AX structure, or host
@@ -262,13 +302,17 @@ findings ledger:
    within the dedicated-host scope (a grant count does not identify the client,
    so the owner must separately confirm the exact grant).
 2. Observe the same structural contract through the AX-calling executable under
-   audit: `ready`, expected supported version, nonzero node and pre-filter
-   visible-row/conversation counts, exactly one selected row and Send control, a
-   positively observed empty composer, and identity/label coverage for every
-   visible row. A separately scoped `emo-wechat-ax-probe` pass is acceptable only
-   for probe-process trust and never as daemon-trust evidence; do not add its
-   grant to the daemon's one-grant audit. Do not save raw AX strings; the probe
-   must not emit any.
+   audit. For daemon acceptance, use `emo desktop-status --connector wechat`:
+   require `ready`, the expected supported version, a daemon-process
+   `diagnostics.observer_process_id`, `traversal: complete`,
+   `ax_tree_complete: true`, nonzero node and pre-filter
+   visible-row/conversation counts, exactly one selected row and Send control,
+   `composer_empty: true`, identity coverage for every visible row, and all
+   diagnostic gates `pass`. For probe acceptance, the separately scoped
+   `emo-wechat-ax-probe` must report the equivalent metadata. A probe pass is
+   acceptable only for probe-process trust and never as daemon-trust evidence;
+   do not add its grant to the daemon's one-grant audit. Do not save raw AX
+   strings; neither surface may emit any.
 3. Re-run after cold start, app restart, and recovery from a deliberately
    reported host failure. Confirm blocked/unavailable states fail closed and
    the recovery state is recorded by the owner through the existing audit
@@ -279,9 +323,12 @@ findings ledger:
    result. Never place message bodies in logs, fixtures, screenshots, or the
    findings ledger.
 
-Until these host-specific gates are completed, WeChat 4.2.1 AX structure,
-identity stability, isolation, occupancy, and recovery remain **未验证**. In
-particular, offline fixture success does not clear the current host blocker.
+Until these host-specific gates are completed, live WeChat AX structure,
+identity stability, isolation, occupancy, recovery, authorization,
+conversation-read, and send behavior remain **未验证**. Greptile Security is a
+separate unresolved review blocker. In particular, offline fixture success and
+daemon-side structural diagnostics do not clear any host or authorization
+blocker.
 
 ### Independent channel-plugin migration seam
 

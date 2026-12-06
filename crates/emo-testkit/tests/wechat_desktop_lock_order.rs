@@ -25,6 +25,11 @@ impl CountingUi {
                 state: DesktopConnectorState::Ready,
                 reason: DesktopReasonCode::None,
                 app_version: Some("4.2.1".into()),
+                locked: false,
+                trusted: true,
+                app_running: true,
+                traversal: emo_channel_wechat_desktop::readiness::AxTraversalStatus::Complete,
+                node_count: 3,
                 visible_row_count: 1,
                 composer_status: ComposerStatus::Empty,
                 conversations: vec![VisibleTarget {
