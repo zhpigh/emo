@@ -190,10 +190,12 @@ mod tests {
     use super::*;
     use crate::transport::{ReplyRequest, TransportError};
 
+    type RecordedRequest = (Vec<u8>, String, Vec<u8>);
+
     #[derive(Default)]
     struct RecordingTransport {
-        pushes: Mutex<Vec<(Vec<u8>, String, Vec<u8>)>>,
-        replies: Mutex<Vec<(Vec<u8>, String, Vec<u8>)>>,
+        pushes: Mutex<Vec<RecordedRequest>>,
+        replies: Mutex<Vec<RecordedRequest>>,
     }
 
     #[async_trait]

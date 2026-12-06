@@ -1026,7 +1026,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 
     use async_trait::async_trait;
-    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use base64::engine::general_purpose::STANDARD;
     use emo_core::{AttachmentRef, ChannelInfo, ChannelSender, EventSource, RateBudget};
 
     use super::*;
@@ -1044,6 +1044,10 @@ mod tests {
                 sends: AtomicUsize::new(0),
                 targets: Mutex::new(Vec::new()),
             })
+        }
+
+        fn recorded_targets(&self) -> Vec<String> {
+            self.targets.lock().unwrap().clone()
         }
     }
 
@@ -1161,7 +1165,7 @@ mod tests {
                 policy,
                 ..ServerConfig::default()
             };
-            let mut daemon = start(
+            let daemon = start(
                 paths.clone(),
                 config,
                 vec![channel.clone() as Arc<dyn Channel>],
@@ -1197,7 +1201,7 @@ mod tests {
             },
             ..ServerConfig::default()
         };
-        let mut daemon = start(
+        let daemon = start(
             paths.clone(),
             config,
             vec![
@@ -1240,7 +1244,7 @@ mod tests {
             },
             ..ServerConfig::default()
         };
-        let mut daemon = start(
+        let daemon = start(
             paths.clone(),
             config,
             vec![channel.clone() as Arc<dyn Channel>],
@@ -1266,10 +1270,7 @@ mod tests {
             .unwrap_err();
         assert_policy_denial_is_redacted(error);
         assert_eq!(channel.sends.load(AtomicOrdering::SeqCst), 1);
-        let targets = channel.targets.lock().unwrap();
-        assert_eq!(targets.len(), 1);
-        assert_eq!(targets[0], "user:U123");
-        drop(targets);
+        assert_eq!(channel.recorded_targets(), vec!["user:U123".to_owned()]);
         daemon.shutdown().await.unwrap();
     }
 
