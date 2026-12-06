@@ -176,6 +176,8 @@ async fn wecom_canary_does_not_reach_disk_after_send_receive_and_restart() {
             file_name: None,
             reply_to: None,
             email: None,
+
+            desktop_target_label: None,
         })
         .await
         .unwrap()

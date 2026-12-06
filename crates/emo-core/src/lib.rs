@@ -895,7 +895,18 @@ pub enum DesktopReasonCode {
     DraftMismatch,
     DraftNotEmpty,
     SendControlUnavailable,
+    /// The caller's display name matched no visible conversation.
+    DesktopTargetNotFound,
+    /// The caller's display name matched more than one visible conversation.
+    DesktopTargetAmbiguous,
+    /// A desktop text send was requested without a caller-provided display
+    /// name, or with one that normalizes to nothing.
+    ExplicitTargetLabelRequired,
     SendUnverified,
+    /// The send control was pressed, but the new outgoing bubble could not be
+    /// confirmed. This is deliberately distinct from any pre-press rejection:
+    /// the message may have been sent, so callers must not auto-retry.
+    SendConfirmationMissing,
     InternalError,
 }
 
@@ -921,7 +932,11 @@ impl DesktopReasonCode {
             Self::DraftMismatch => "draft_mismatch",
             Self::DraftNotEmpty => "draft_not_empty",
             Self::SendControlUnavailable => "send_control_unavailable",
+            Self::DesktopTargetNotFound => "desktop_target_not_found",
+            Self::DesktopTargetAmbiguous => "desktop_target_ambiguous",
+            Self::ExplicitTargetLabelRequired => "explicit_target_label_required",
             Self::SendUnverified => "send_unverified",
+            Self::SendConfirmationMissing => "send_confirmation_missing",
             Self::InternalError => "internal_error",
         }
     }
@@ -947,7 +962,11 @@ impl DesktopReasonCode {
             "draft_mismatch" => Self::DraftMismatch,
             "draft_not_empty" => Self::DraftNotEmpty,
             "send_control_unavailable" => Self::SendControlUnavailable,
+            "desktop_target_not_found" => Self::DesktopTargetNotFound,
+            "desktop_target_ambiguous" => Self::DesktopTargetAmbiguous,
+            "explicit_target_label_required" => Self::ExplicitTargetLabelRequired,
             "send_unverified" => Self::SendUnverified,
+            "send_confirmation_missing" => Self::SendConfirmationMissing,
             "internal_error" => Self::InternalError,
             _ => return None,
         })
@@ -1084,9 +1103,14 @@ pub trait DesktopConnector: Send + Sync {
     fn status(&self) -> DesktopStatus;
     fn list_visible_conversations(&self) -> Result<Vec<DesktopConversation>, DesktopFailure>;
     fn read_visible_conversation(&self) -> Result<DesktopConversationView, DesktopFailure>;
+    /// Send only to an explicitly chosen visible conversation. `target_id` is
+    /// the opaque conversation identity and `target_label` is the caller's
+    /// exact display name; implementations must cross-check both and fail
+    /// closed on any ambiguity. The body stays in memory.
     fn send_text_verified(
         &self,
         target_id: &str,
+        target_label: &str,
         text: &SecretBytes,
     ) -> Result<SentRef, DesktopFailure>;
 }
@@ -1430,6 +1454,48 @@ mod tests {
     fn inbound_size_must_match_body() {
         let message = InboundMessage::new(envelope(4), SecretBytes::from_text("abc"));
         assert!(message.validate().is_err());
+    }
+
+    #[test]
+    fn send_confirmation_missing_is_a_distinct_stable_reason() {
+        assert_eq!(
+            DesktopReasonCode::SendConfirmationMissing.code(),
+            "send_confirmation_missing"
+        );
+        assert_eq!(
+            DesktopReasonCode::from_code("send_confirmation_missing"),
+            Some(DesktopReasonCode::SendConfirmationMissing)
+        );
+        assert_ne!(
+            DesktopReasonCode::SendConfirmationMissing,
+            DesktopReasonCode::SendUnverified
+        );
+        assert_ne!(
+            DesktopReasonCode::SendConfirmationMissing,
+            DesktopReasonCode::ActiveTargetMismatch
+        );
+    }
+
+    #[test]
+    fn explicit_desktop_target_reasons_are_stable_and_distinct() {
+        for (reason, code) in [
+            (
+                DesktopReasonCode::DesktopTargetNotFound,
+                "desktop_target_not_found",
+            ),
+            (
+                DesktopReasonCode::DesktopTargetAmbiguous,
+                "desktop_target_ambiguous",
+            ),
+            (
+                DesktopReasonCode::ExplicitTargetLabelRequired,
+                "explicit_target_label_required",
+            ),
+        ] {
+            assert_eq!(reason.code(), code);
+            assert_eq!(DesktopReasonCode::from_code(code), Some(reason));
+            assert_ne!(reason, DesktopReasonCode::SendTargetNotAllowed);
+        }
     }
 
     #[test]

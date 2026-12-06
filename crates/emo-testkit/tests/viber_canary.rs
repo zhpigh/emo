@@ -163,6 +163,8 @@ async fn client_send(paths: &EmoPaths, canary: &str) -> ResponseBody {
             file_name: None,
             reply_to: None,
             email: None,
+
+            desktop_target_label: None,
         })
         .await
         .unwrap()

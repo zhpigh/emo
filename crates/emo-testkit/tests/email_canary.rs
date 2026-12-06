@@ -229,6 +229,8 @@ async fn email_canary_does_not_reach_disk_after_prepare_send_and_restart() {
             email: Some(json!({
                 "draft": prepared.conversation_id
             })),
+
+            desktop_target_label: None,
         })
         .await
         .unwrap()
@@ -261,6 +263,8 @@ async fn email_canary_does_not_reach_disk_after_prepare_send_and_restart() {
                 email: Some(json!({
                     "draft": prepared.conversation_id
                 })),
+
+                desktop_target_label: None,
             })
             .await
             .is_err()

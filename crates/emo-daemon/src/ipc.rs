@@ -112,6 +112,11 @@ command_enum! {
             /// are never accepted here.
             #[serde(default)]
             email: Option<serde_json::Value>,
+            /// Exact display name of an explicitly chosen visible conversation.
+            /// Required for personal WeChat text sends; it is UI text, not a
+            /// message body, and must never be persisted.
+            #[serde(default)]
+            desktop_target_label: Option<String>,
         } => "send_message",
         /// Prepare an outbound message that requires an explicit human
         /// confirmation. Nothing is transmitted.
@@ -427,6 +432,8 @@ mod tests {
                 file_name: None,
                 reply_to: None,
                 email: None,
+
+                desktop_target_label: None,
             },
             Command::PrepareSend {
                 channel: "x".into(),
@@ -530,6 +537,46 @@ mod tests {
             }
             .carries_body()
         );
+    }
+
+    #[test]
+    fn send_message_round_trips_the_optional_desktop_target_label() {
+        let with_label = Command::SendMessage {
+            channel: "wechat".into(),
+            conversation_id: "wechat:target".into(),
+            body_base64: Zeroizing::new("c2VjcmV0".into()),
+            file_name: None,
+            reply_to: None,
+            email: None,
+            desktop_target_label: Some("Alice 张".into()),
+        };
+        let encoded = serde_json::to_string(&with_label).unwrap();
+        assert!(encoded.contains("\"desktop_target_label\":\"Alice 张\""));
+        let decoded: Command = serde_json::from_str(&encoded).unwrap();
+        let Command::SendMessage {
+            desktop_target_label,
+            ..
+        } = decoded
+        else {
+            panic!("expected a send_message command");
+        };
+        assert_eq!(desktop_target_label.as_deref(), Some("Alice 张"));
+        assert!(!format!("{with_label:?}").contains("Alice"));
+
+        // Older callers that omit the field still deserialize with no label,
+        // and the daemon rejects them for WeChat rather than guessing a target.
+        let without_label: Command = serde_json::from_str(
+            r#"{"command":"send_message","channel":"wechat","conversation_id":"wechat:target","body_base64":"","file_name":null,"reply_to":null}"#,
+        )
+        .unwrap();
+        let Command::SendMessage {
+            desktop_target_label,
+            ..
+        } = without_label
+        else {
+            panic!("expected a send_message command");
+        };
+        assert!(desktop_target_label.is_none());
     }
 
     /// Falsifiability: dropping one variant from the concrete instance list must

@@ -310,7 +310,7 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "send_message",
-            "description": "Send a text message or a local file through a connected channel, including the unified email channel. Ask the user to confirm the channel, destination, and body first; the send cannot be undone. X sends fail closed here and require the human-confirmed emo CLI flow. Google Chat (googlechat), Microsoft Teams (teams), LINE (line), Matrix (matrix), WhatsApp Cloud (whatsapp), Mastodon (mastodon), Viber (viber), and X (x) are text-only; file_path is unsupported for all eight. Microsoft Teams rejects reply_to; Matrix replies are also unsupported. LINE supports explicit push only; receive and reply are unavailable pending an owner-approved inbound path. LINE sends are prepared by the daemon but not executed until the owner approves the exact pending operation with `emo approve-line-send`; MCP cannot approve it. WhatsApp Cloud is outbound-only and does not support receive, replies, or templates. Mastodon sends are replies only and require reply_to. Viber receive is blocked pending owner-approved public webhook ingress. Use wechat for WeChat, wecom for Enterprise WeChat, slack for Slack, googlechat for Google Chat, teams for Microsoft Teams, line for LINE, matrix for Matrix, whatsapp for WhatsApp Cloud, mastodon for Mastodon, viber for Viber, x for X, and email for email; these are separate channels.",
+            "description": "Send a text message or a local file through a connected channel, including the unified email channel. Ask the user to confirm the channel, destination, and body first; the send cannot be undone. X sends fail closed here and require the human-confirmed emo CLI flow. Google Chat (googlechat), Microsoft Teams (teams), LINE (line), Matrix (matrix), WhatsApp Cloud (whatsapp), Mastodon (mastodon), Viber (viber), and X (x) are text-only; file_path is unsupported for all eight. Microsoft Teams rejects reply_to; Matrix replies are also unsupported. Personal WeChat (wechat) text sends require desktop_target_label and fail closed without it; attachments are unsupported. LINE supports explicit push only; receive and reply are unavailable pending an owner-approved inbound path. LINE sends are prepared by the daemon but not executed until the owner approves the exact pending operation with `emo approve-line-send`; MCP cannot approve it. WhatsApp Cloud is outbound-only and does not support receive, replies, or templates. Mastodon sends are replies only and require reply_to. Viber receive is blocked pending owner-approved public webhook ingress. Use wechat for WeChat, wecom for Enterprise WeChat, slack for Slack, googlechat for Google Chat, teams for Microsoft Teams, line for LINE, matrix for Matrix, whatsapp for WhatsApp Cloud, mastodon for Mastodon, viber for Viber, x for X, and email for email; these are separate channels.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -319,6 +319,7 @@ pub fn tool_definitions() -> Vec<Value> {
                     "text": { "type": "string" },
                     "file_path": { "type": "string", "description": "Path inside EMO_SEND_ROOT for channels that support file sends; arbitrary local paths are rejected. Google Chat (googlechat), Microsoft Teams (teams), LINE (line), Matrix (matrix), WhatsApp Cloud (whatsapp), Mastodon (mastodon), Viber (viber), and X (x) are text-only and reject file_path." },
                     "reply_to": { "type": "string", "description": "Reply reference for channels that support replies; Microsoft Teams rejects it, LINE reply is unavailable pending an owner-approved inbound path, Matrix replies are unsupported, and WhatsApp Cloud replies are unsupported. Mastodon requires the inbound envelope message_id as reply_to: mention:<account_id>:<status_id> for a status observed in an authenticated mention notification." },
+                    "desktop_target_label": { "type": "string", "description": "Required for wechat text sends: the exact display name of an explicitly chosen visible conversation. It is matched exactly after trimming, never fuzzily, and is not stored. Omit it for other channels." },
                     "email": {
                         "type": "object",
                         "description": "Email-only namespaced request. Multiple mailboxes are internal accounts, not channels. Use from only to select an identity when several are configured; the first call prepares an opaque draft, and a later call with that draft can deliver only to allowlisted recipients with exact per-send owner approval. Every external send, including text-only and allowlisted mail, requires approval. No trustworthy owner-provenance broker is configured, so delivery fails closed with human_approval_unavailable; MCP, CLI, TTY input, strings, and raw IPC cannot mint or satisfy approval.",
@@ -585,6 +586,15 @@ async fn call_tool(client: &IpcClient, params: Option<&Value>) -> Result<String,
                 return Ok(serde_json::to_string_pretty(&outcome).unwrap_or_else(|_| "{}".into()));
             }
             let reply_to = optional_string(&arguments, "reply_to")?;
+            let desktop_target_label = optional_string(&arguments, "desktop_target_label")?;
+            if let Some(label) = desktop_target_label.as_deref()
+                && label.trim().is_empty()
+            {
+                return Err(ToolError::new(
+                    "invalid_input",
+                    "desktop_target_label must not be empty when provided",
+                ));
+            }
             // Microsoft Teams is text-only and has no reply target.
             if channel == "teams" && reply_to.is_some() {
                 return Err(ToolError::new(
@@ -711,6 +721,7 @@ async fn call_tool(client: &IpcClient, params: Option<&Value>) -> Result<String,
                 outbound,
                 reply_to,
                 email,
+                desktop_target_label,
             };
             let app = Application::with_client(client_for(client), Operation::MessagesSend);
             let sent = app
@@ -1041,6 +1052,8 @@ mod tests {
                 file_name: None,
                 reply_to: None,
                 email: None,
+
+                desktop_target_label: None,
             })
             .await
             .unwrap_err();
@@ -1339,6 +1352,63 @@ mod tests {
         assert!(email["properties"].get("draft").is_some());
         assert!(email["properties"].get("thread").is_some());
         assert!(tool["description"].as_str().unwrap().contains("email"));
+    }
+
+    #[test]
+    fn send_message_tool_exposes_desktop_target_label() {
+        let tool = tool_definitions()
+            .into_iter()
+            .find(|tool| tool["name"] == "send_message")
+            .expect("send_message tool");
+        let schema = &tool["inputSchema"];
+        assert_eq!(
+            schema["properties"]["desktop_target_label"]["type"],
+            "string"
+        );
+        assert!(
+            schema["properties"]["desktop_target_label"]["description"]
+                .as_str()
+                .unwrap()
+                .contains("wechat")
+        );
+        assert!(
+            tool["description"]
+                .as_str()
+                .unwrap()
+                .contains("desktop_target_label")
+        );
+        assert!(
+            !schema["required"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|field| field == "desktop_target_label")
+        );
+    }
+
+    #[tokio::test]
+    async fn empty_desktop_target_label_is_rejected_before_the_daemon() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = emo_daemon::EmoPaths::from_home(temp.path().join("emo"));
+        let client = IpcClient::new(&paths);
+        let error = call_tool(
+            &client,
+            Some(&json!({
+                "name": "send_message",
+                "arguments": {
+                    "channel": "wechat",
+                    "conversation_id": "wechat:private-target",
+                    "text": "private body",
+                    "desktop_target_label": "   "
+                }
+            })),
+        )
+        .await
+        .expect_err("an empty label must be rejected locally");
+        let rendered: Value = serde_json::from_str(&error.text).unwrap();
+        assert_eq!(rendered["error"]["code"], "invalid_input");
+        assert!(!error.text.contains("private-target"));
+        assert!(!error.text.contains("private body"));
     }
 
     #[test]

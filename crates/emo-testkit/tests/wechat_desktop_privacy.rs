@@ -335,6 +335,7 @@ async fn desktop_send_path_never_persists_the_outbound_body() {
             file_name: None,
             reply_to: None,
             email: None,
+            desktop_target_label: Some(label.clone()),
         })
         .await
         .unwrap_err();
