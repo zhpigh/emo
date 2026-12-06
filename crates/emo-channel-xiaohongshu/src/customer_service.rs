@@ -285,7 +285,6 @@ impl TextReplyPlan {
         self.consume_at(context, content, TrustedClock::now(), send)
     }
 
-    #[cfg(test)]
     fn consume_at<T>(
         &mut self,
         context: TextReplyContext<'_>,
