@@ -81,8 +81,10 @@ emo does not retain or revoke tokens automatically.
 Readiness is a per-channel operational state, not a daemon-startup gate. An
 unready X channel does not abort startup or unrelated channels; X polling,
 preparation, validation, and sends still fail closed through the channel's
-readiness checks. A corrupt or unreadable X cursor likewise leaves only X
-disconnected and does not abort startup of unrelated channels.
+readiness checks. Invalid X configuration disables only X and emits a generic
+warning without logging configuration values. A corrupt or unreadable X cursor
+likewise leaves only X disconnected and does not abort startup of unrelated
+channels.
 
 The marker is not an automated X entitlement check and must not be used to
 claim support before evidence exists. It also does not verify account activity,
