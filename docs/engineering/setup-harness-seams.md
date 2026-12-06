@@ -1,0 +1,119 @@
+# Setup and Harness seams for the integration batch
+
+This note records the minimal seams between the D1 same-name-entry fix, the
+D5 release-package check, the per-client skip, and the open branches #50
+(Antigravity adapter), #51 (ambiguous-config message design) and the
+integration batch #53.
+
+Base: `4ef5bee`. The work below lands on top of that base in
+`zhpigh/setup-stage1-isolated`.
+
+## What each change owns
+
+| Change | Commit | Files |
+| --- | --- | --- |
+| D1: never overwrite a differing same-name `emo` entry | `9c42c579` | `crates/emo-harness/src/render.rs`, `crates/emo-harness/tests/install_contract.rs`, `docs/subsystems/emo-harness.md` |
+| D1 CLI-level coverage (content + mtime) | `461945e3` | `crates/emo-cli/tests/harness_setup.rs` |
+| D5: release package content check | `7f186b5d` | `scripts/dev/check-release-package.sh`, `scripts/dev/test-release-package.sh`, `justfile`, `docs/install.md` |
+| Per-client skip (`--skip-harness`) | `95012d7c` | `crates/emo-cli/src/main.rs`, `crates/emo-cli/src/setup.rs`, `docs/install.md`, `docs/subsystems/emo-cli.md` |
+| `guide_text` quote escaping (baseline compile break) | `f2428689` | `crates/emo-cli/src/setup.rs` |
+
+## Seams with #50 (Antigravity adapter)
+
+#50 changes `crates/emo-cli/src/setup.rs`,
+`crates/emo-cli/tests/harness_setup.rs`,
+`crates/emo-harness/src/capability.rs`, `crates/emo-harness/src/registry.rs`,
+`crates/emo-harness/src/render.rs`,
+`crates/emo-harness/tests/fixtures/install.json`,
+`crates/emo-harness/tests/install_contract.rs` and adds
+`packaging/harness-adapters/antigravity/plugin.json.in`.
+
+Merging #50 into the **unmodified** `4ef5bee` base already conflicts in the
+same five files (`setup.rs`, `harness_setup.rs`, `capability.rs`,
+`render.rs`, `install_contract.rs`). The D1 and skip changes add **no new
+conflict surface** — the conflict set is identical with and without them.
+
+The changes are semantically disjoint:
+
+- #50 adds a new `Format::AntigravityJson` variant, a new
+  `render_antigravity_json` function, a new `has_unsafe_config_target`
+  helper and a new registry row. It does not touch the Claude JSON path or
+  the Codex TOML path.
+- D1 changes the Claude JSON path (drop the `Format::ClaudeJson` exemption
+  from the conflict check, and return the user's bytes when the entry
+  already matches) and the Codex TOML path (compare instead of replace, and
+  return the user's bytes when the table already matches).
+- The skip feature adds `plan_excluding` next to `plan` and filters
+  detection by adapter id. #50's `plan` hunk adds the
+  `has_unsafe_config_target` check at the top of the per-harness loop; the
+  skip hunk changes the `ADAPTERS` map closure above it. Both can be kept.
+- #50's `install_contract.rs` hunk extends the fixture-driven contract test.
+  D1 extends the same test with three named tests and relaxes the
+  `id != "claude-code"` exemption in the shared conflict loop. The named
+  tests and the shared-loop change are independent of the Antigravity
+  fixture rows.
+
+**Resolution order.** Land #50 first, then rebase D1 and the skip feature
+onto it. When resolving, keep #50's `render_antigravity_json` and
+`has_unsafe_config_target` intact and re-apply D1's Claude/Codex changes
+verbatim; they do not interact.
+
+## Seams with #51 (ambiguous-config message design)
+
+#51 adds only `docs/design/setup-ambiguous-config-messages.md`. There is no
+code overlap, so the design document can be updated independently once its
+implementation lands.
+
+The design document covers the *ambiguous-config* diagnostic. D1 introduces
+a different diagnostic — `existing emo entry differs; review it manually` —
+which already existed for every client except Claude Code and Codex. D1
+reuses that exact message, so #51's templates do not need to be extended
+for it. If #51's implementation later changes the wording of that message,
+the D1 assertions in `install_contract.rs` and `crates/emo-cli/src/setup.rs`
+that check `contains("existing emo entry differs")` must be updated in the
+same change.
+
+## Seams with the #53 integration batch
+
+#53 is the integration branch itself; the D1/skip/D5 work is based on
+`4ef5bee`, which is #53's published head. Nothing here modifies #53's
+branch, and #53 does not modify these commits.
+
+## Base-blocking compile breaks (not introduced here)
+
+The `4ef5bee` base does not compile. These are pre-existing on the base and
+were confirmed by stashing the local changes and rebuilding:
+
+- `crates/emo-daemon/src/server.rs`: `line.zeroize()` on a non-value, an
+  untyped `mpsc::channel`, and `Arc<Shared>` passed where `&Shared` is
+  expected at the `prepare_email`, `prepare_line_send` and
+  `confirm_line_send` call sites.
+- `crates/emo-daemon/src/client.rs`: `request` moves `command` before
+  borrowing it for `response_timeout`.
+- `crates/emo-daemon/src/ipc.rs`: the `Debug` impls for `Command` and
+  `ResponseBody` do not cover `WaitMessages`, `CancelWait`, `WaitResult`,
+  `WaitCancelled` and `SubscriptionOverflow`.
+- `crates/emo-api/src/lib.rs`: `#[serde(default)]` on a field of a struct
+  that does not derive `Serialize`/`Deserialize`.
+- `crates/emo-cli/src/main.rs`: `anyhow::ensure!`/`anyhow::bail!` used in a
+  function returning `Result<_, EmoError>`, and `EmoError` has no
+  `From<anyhow::Error>`.
+
+The `emo-cli` `guide_text` break (unescaped quotes in a `format!` string) is
+fixed here in `f2428689` because the same file is touched by the skip
+feature. The remaining breaks belong to the integration owner.
+
+## Verification that ran on this branch
+
+- `cargo test -p emo-harness --all-features` — 34 passed.
+- `cargo test -p emo-cli --lib` — 26 passed. Run with the base-blocking
+  daemon and `emo-api` breaks patched locally; those patches are not part
+  of this branch.
+- `cargo test -p emo-core --test docs_index` — 5 passed.
+- `cargo clippy -p emo-cli --lib --all-features -- -D warnings` — clean.
+- `cargo clippy -p emo-harness --all-targets --all-features -- -D warnings`
+  — clean.
+- `cargo fmt --all -- --check` — clean.
+- `scripts/dev/test-release-package.sh` — PASS.
+
+`just check` could not run end to end because the base does not compile.
