@@ -97,25 +97,41 @@ The send-plan builder emits only the documented business JSON for the official
 send URL. It performs no HTTP request and deliberately omits common `app_id` and
 `access_token` parameters because the public send page does not define their
 placement. A local authorization value carries an owner/policy approval decision
-and binds it to the SHA-256 digest of the exact content bytes, app identity,
-connection identity, recipient, text-reply operation, and the initiating-message
-timestamp. The builder consumes that approval before constructing a plan, rejects
-changed content or context, and rejects replay. It also enforces the documented
-48-hour reply window. The caller must derive the decision from trusted local
-state, never message content. Identifier and text-size bounds are local defensive
-limits, not documented platform quotas. This is a contract check, not a platform
-permission or production send authorization. Sensitive values, text, and the
-serialized request body use zeroizing memory wrappers and redacted `Debug`; tests
-use synthetic values only.
+and a revocable `ReplyPolicy` grant, and binds them to the SHA-256 digest of the
+exact content bytes, app identity, connection identity, recipient, text-reply
+operation, policy generation, and a trusted local Unix-seconds policy timestamp.
+The builder consumes that approval before constructing a plan, rejects changed
+content or context, revalidates the grant, and rejects replay. Disabling,
+revoking, or replacing policy permissions advances the generation and invalidates
+all older grants; re-enabling a disabled policy does not revive them. The caller
+must derive the decision from trusted local state, never message content.
+Identifier and text-size bounds are local defensive limits, not documented
+platform quotas. This is a contract check, not a platform permission or
+production send authorization. Sensitive values, text, and the serialized
+request body use zeroizing memory wrappers and redacted `Debug`; tests use
+synthetic values only.
+
+The documented 48-hour reply window is enforced here only as a **local policy
+approximation**. The accessible official pages describe callback `CreateTime` only
+as seconds and do not define its epoch or timezone, and this slice has no
+authenticated callback parser. The supplied initiation timestamp is therefore a
+trusted local Unix-seconds policy input, not platform-authoritative receipt time.
+Production sending remains blocked until an authoritative timestamp contract
+exists.
 
 The resulting `TextReplyPlan` is an opaque, builder-created, non-`Clone`,
 single-use capability. Its app identity, connection identity, exact recipient,
-operation, content digest, endpoint, and wall-clock/monotonic expiry metadata are
-private and externally immutable. Before the sole sender invocation, `consume`
-samples `TrustedClock::now()` itself, takes the plan value, and revalidates every
-binding, the exact content bytes, and the trusted-clock reply window. A forged, mutated, expired, wrong-context, or
-reused plan cannot reach the sender; even a failed consumption attempt cannot be
-retried. `TrustedClock` has private fields and exposes only `now()` outside
+operation, content digest, revocable grant, endpoint, and wall-clock/monotonic
+expiry metadata are private and externally immutable. `consume` takes the plan
+value first, rejects empty, oversized, or non-UTF-8 content, performs the
+exact-content digest, and revalidates the current policy grant. Only after that
+work does it sample `TrustedClock::now()` itself, check both deadlines, and invoke
+the sole sender. A forged, mutated, expired, wrong-context, revoked, disabled,
+permission-changed, or reused plan cannot reach the sender; even a failed
+consumption attempt cannot be retried. The approved body is exposed only inside
+the validated sender request, through a non-`Clone` borrowed view that cannot
+outlive consumption. A consumed plan's `Debug` reports `endpoint: None`, matching
+`endpoint()`. `TrustedClock` has private fields and exposes only `now()` outside
 crate tests, preventing callers from extending a deadline with a synthetic clock.
 
 ## Fail-closed boundaries
@@ -158,7 +174,9 @@ Not specified by the accessible official pages, and therefore not implemented:
   envelope schema, and validation rules for event types beyond documented text
   messages.
 - The epoch and timezone of callback `CreateTime`; no callback parser is
-  implemented in this slice, so emo does not guess or consume that value.
+  implemented in this slice, so emo does not guess or consume that value. The
+  contract's 48-hour check uses an explicitly local Unix-seconds policy timestamp
+  only and does not establish platform authority or enable production sending.
 - Official scope names, qualification/authorization prerequisites, numerical
   quotas/backoff, size limits, and detailed error semantics beyond the four
   documented codes.
@@ -181,13 +199,17 @@ capabilities do not become effective, diagnostics redact the Token, and no
 regular file is left in the isolated test home. Contract tests use synthetic
 values to cover redacted debug output, exact content/app/connection/recipient/
 operation/endpoint binding, opaque-plan construction and mutation failures,
-single-use approval and plan replay rejection, wrong-context and changed-content
-rejection before sender invocation, wall-clock and monotonic expiry/rollback,
-invalid text and identifiers, and both sides of the 48-hour boundary. Static
-guards assert that the plan has private fields and no `Clone`, that consumption
-takes the plan before revalidating every binding and deadline, and that both
-documentation surfaces retain the official token-refresh caveats. They also
-assert that no callback parser or envelope construction exists, keep the
-registered adapter challenge-only, and keep the contract module free of
-transport, persistence, logging, and credential access. No test uses real
-credentials or network access.
+single-use approval and plan replay rejection, revoked/disabled/permission-changed
+policy rejection, wrong-context and changed-content rejection before sender
+invocation, invalid/empty/oversized content rejection before clock sampling,
+wall-clock and monotonic exact expiry/rollback boundaries, invalid identifiers,
+and both sides of the local-policy 48-hour boundary. Static guards assert that
+the plan has private fields and no `Clone`, that the body is available only through
+the non-`Clone` sender-request view, that authorization/building/consumption check
+size before UTF-8 or digest work, that consumption revalidates the policy grant
+and samples the clock only afterward, and that consumed-plan diagnostics match
+`endpoint() == None`. They also assert that both documentation surfaces retain the
+official token-refresh caveats, that no callback parser or envelope construction
+exists, that the registered adapter remains challenge-only, and that the contract
+module stays free of transport, persistence, logging, and credential access. No
+test uses real credentials or network access.

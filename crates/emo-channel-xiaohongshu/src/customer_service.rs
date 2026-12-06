@@ -13,6 +13,8 @@
 //! authenticated/decrypted.
 
 use std::fmt;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use emo_core::SecretBytes;
@@ -23,16 +25,23 @@ use zeroize::Zeroizing;
 /// Officially documented customer-service send URL. No request is issued here.
 pub const SEND_ENDPOINT: &str = "https://miniapp.xiaohongshu.com/api/rmp/message/custom";
 /// Officially documented reply window after a customer message is received.
+///
+/// Enforcement here is a **local policy approximation only**. The accessible
+/// official pages document `CreateTime` only as seconds, without defining its
+/// epoch or timezone, and this crate has no authenticated callback parser. The
+/// supplied initiation time is therefore a trusted local Unix-seconds policy
+/// input, not platform-authoritative receipt time. Production sending remains
+/// blocked until an authoritative timestamp contract exists.
 pub const REPLY_WINDOW_SECS: i64 = 48 * 60 * 60;
 /// Local operation identifier bound into every text-reply authorization.
 pub const TEXT_REPLY_OPERATION: &str = "xiaohongshu.customer_service.text_reply";
 
-/// A trusted wall-clock and monotonic-clock snapshot.
+/// A trusted local wall-clock and monotonic-clock snapshot.
 ///
 /// External callers can obtain the current trusted snapshot with [`Self::now`].
 /// The fields are private so a plan deadline cannot be extended by constructing
 /// an arbitrary clock value. Synthetic snapshots are available only to crate
-/// tests.
+/// tests. This clock is local policy input, not a platform-authoritative timestamp.
 #[derive(Clone, Copy)]
 pub struct TrustedClock {
     unix_secs: i64,
@@ -94,13 +103,133 @@ impl CustomerServiceCapabilities {
     }
 }
 
+/// Revocable local owner/policy state for text-reply approvals.
+///
+/// A policy starts disabled. Enabling it, disabling it, revoking current grants,
+/// or replacing permissions advances a generation, so every previously captured
+/// grant becomes invalid. This is trusted local policy state, never inbound
+/// message content and never platform authorization.
+#[derive(Clone)]
+pub struct ReplyPolicy {
+    inner: Arc<ReplyPolicyInner>,
+}
+
+struct ReplyPolicyInner {
+    enabled: AtomicBool,
+    generation: AtomicU64,
+}
+
+impl ReplyPolicy {
+    /// Create a disabled policy. Sending has no enabled default.
+    pub fn new() -> Self {
+        Self {
+            inner: Arc::new(ReplyPolicyInner {
+                enabled: AtomicBool::new(false),
+                generation: AtomicU64::new(0),
+            }),
+        }
+    }
+
+    /// Enable or disable future approvals and invalidate all existing grants.
+    /// Re-enabling a disabled policy does not revive an older grant.
+    pub fn set_enabled(&self, enabled: bool) {
+        if enabled {
+            if self.inner.generation.load(Ordering::SeqCst) == u64::MAX {
+                self.inner.enabled.store(false, Ordering::SeqCst);
+                return;
+            }
+            self.inner.advance_generation();
+            self.inner.enabled.store(true, Ordering::SeqCst);
+        } else {
+            // Close approval acquisition before invalidating older grants. This
+            // ordering prevents a new grant from capturing the next generation
+            // while a concurrent disable is still in progress.
+            self.inner.enabled.store(false, Ordering::SeqCst);
+            self.inner.advance_generation();
+        }
+    }
+
+    /// Revoke every grant captured from the current policy generation.
+    pub fn revoke(&self) {
+        self.inner.advance_generation();
+    }
+
+    /// Invalidate existing grants after any permission or scope change.
+    pub fn replace_permissions(&self) {
+        self.inner.advance_generation();
+    }
+
+    fn grant(&self) -> Result<ReplyGrant, ContractError> {
+        if !self.inner.enabled.load(Ordering::SeqCst) {
+            return Err(ContractError::NotAuthorized);
+        }
+        let generation = self.inner.generation.load(Ordering::SeqCst);
+        if !self.inner.enabled.load(Ordering::SeqCst)
+            || generation != self.inner.generation.load(Ordering::SeqCst)
+        {
+            return Err(ContractError::NotAuthorized);
+        }
+        Ok(ReplyGrant {
+            policy: self.clone(),
+            generation,
+        })
+    }
+}
+
+impl Default for ReplyPolicy {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl fmt::Debug for ReplyPolicy {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ReplyPolicy")
+            .field("state", &"<redacted>")
+            .finish()
+    }
+}
+
+impl ReplyPolicyInner {
+    fn advance_generation(&self) {
+        if self
+            .generation
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |generation| {
+                generation.checked_add(1)
+            })
+            .is_err()
+        {
+            self.enabled.store(false, Ordering::SeqCst);
+        }
+    }
+}
+
+#[derive(Clone)]
+struct ReplyGrant {
+    policy: ReplyPolicy,
+    generation: u64,
+}
+
+impl ReplyGrant {
+    fn revalidate(&self) -> Result<(), ContractError> {
+        if !self.policy.inner.enabled.load(Ordering::SeqCst)
+            || self.generation != self.policy.inner.generation.load(Ordering::SeqCst)
+        {
+            return Err(ContractError::NotAuthorized);
+        }
+        Ok(())
+    }
+}
+
 /// A single-use, exact-binding local approval for one text reply.
 ///
-/// The caller must supply the approval decision from trusted owner/policy state;
-/// this value is not a platform authorization. It binds the exact content bytes,
-/// app identity, connection identity, recipient, operation, and the timestamp of
-/// the user's initiating message. The approval material is removed before a send
-/// plan is built, so replaying the same value fails closed.
+/// The caller must supply the approval decision and revocable grant from trusted
+/// owner/policy state; this value is not a platform authorization. It binds the
+/// exact content bytes, app identity, connection identity, recipient, operation,
+/// policy generation, and a trusted local Unix-seconds policy timestamp for the
+/// user's initiating message. The timestamp is not platform-authoritative; see
+/// [`REPLY_WINDOW_SECS`]. The approval material is removed before a send plan is
+/// built, so replaying the same value fails closed.
 pub struct ReplyAuthorization {
     approval: Option<ReplyApproval>,
 }
@@ -113,21 +242,26 @@ struct ReplyApproval {
     content_sha256: Zeroizing<[u8; 32]>,
     operation: &'static str,
     user_message_received_at_unix_secs: i64,
+    grant: ReplyGrant,
 }
 
 impl ReplyAuthorization {
     /// Bind one approval decision to the exact bytes and context of a text reply.
-    /// `explicitly_approved` must come from a local owner/policy decision, never
-    /// inbound message text.
+    /// `explicitly_approved` and `policy` must come from trusted local
+    /// owner/policy state, never inbound message text. Empty, oversized, or
+    /// non-UTF-8 content is rejected before hashing.
     pub fn new_for_text_reply(
         app_id: &str,
         connection_id: &str,
         recipient_openid: &str,
         content: &SecretBytes,
         user_message_received_at_unix_secs: i64,
+        policy: &ReplyPolicy,
         explicitly_approved: bool,
-    ) -> Self {
-        Self {
+    ) -> Result<Self, ContractError> {
+        validate_text_content(content)?;
+        let grant = policy.grant()?;
+        Ok(Self {
             approval: Some(ReplyApproval {
                 explicit_send_enabled: explicitly_approved,
                 app_id: Zeroizing::new(app_id.to_owned()),
@@ -136,8 +270,9 @@ impl ReplyAuthorization {
                 content_sha256: Zeroizing::new(Sha256::digest(content.as_bytes()).into()),
                 operation: TEXT_REPLY_OPERATION,
                 user_message_received_at_unix_secs,
+                grant,
             }),
-        }
+        })
     }
 
     fn consume(&mut self) -> Result<ReplyApproval, ContractError> {
@@ -163,8 +298,9 @@ impl fmt::Debug for ReplyAuthorization {
 /// An opaque, builder-created, single-use capability for one approved text reply.
 ///
 /// The plan privately retains the approved app, connection, recipient, operation,
-/// content digest, endpoint, and both wall-clock and monotonic expiry metadata.
-/// It cannot be cloned, externally constructed, or mutated. The platform's common
+/// content digest, revocable policy grant, endpoint, and both wall-clock and
+/// monotonic expiry metadata. It cannot be cloned, externally constructed, or
+/// mutated. The platform's common
 /// `app_id` and `access_token` parameters remain omitted because their placement
 /// is not specified by the public send page.
 ///
@@ -196,6 +332,7 @@ struct TextReplyPlanInner {
     recipient_openid: Zeroizing<String>,
     operation: &'static str,
     content_sha256: Zeroizing<[u8; 32]>,
+    grant: ReplyGrant,
     endpoint: &'static str,
     body: SecretBytes,
     reply_window_started_at_unix_secs: i64,
@@ -234,10 +371,32 @@ impl<'a> TextReplyContext<'a> {
     }
 }
 
+/// Non-cloneable read-only body view passed to the single sender invocation.
+///
+/// The view borrows the plan's memory and cannot outlive the validated request.
+/// It does not expose the cloneable [`SecretBytes`] wrapper.
+pub struct TextReplyBody<'a> {
+    bytes: &'a SecretBytes,
+}
+
+impl<'a> TextReplyBody<'a> {
+    pub fn as_bytes(&self) -> &[u8] {
+        self.bytes.as_bytes()
+    }
+}
+
+impl fmt::Debug for TextReplyBody<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TextReplyBody")
+            .field("value", &"<redacted>")
+            .finish()
+    }
+}
+
 /// Read-only inspection view passed to the single sender invocation.
 pub struct TextReplyRequest<'a> {
     endpoint: &'static str,
-    body: &'a SecretBytes,
+    body: TextReplyBody<'a>,
 }
 
 impl<'a> TextReplyRequest<'a> {
@@ -245,8 +404,10 @@ impl<'a> TextReplyRequest<'a> {
         self.endpoint
     }
 
-    pub fn body(&self) -> &'a SecretBytes {
-        self.body
+    pub fn body(&self) -> TextReplyBody<'_> {
+        TextReplyBody {
+            bytes: self.body.bytes,
+        }
     }
 }
 
@@ -265,34 +426,30 @@ impl TextReplyPlan {
         self.inner.as_ref().map(|inner| inner.endpoint)
     }
 
-    /// Inspect the documented business body before consumption.
-    pub fn body(&self) -> Option<&SecretBytes> {
-        self.inner.as_ref().map(|inner| &inner.body)
-    }
-
     /// Consume the plan and invoke `send` exactly once after revalidating every
-    /// approved binding and the trusted-clock deadline.
+    /// approved binding, the current policy grant, and the trusted-clock deadline.
     ///
     /// The plan is consumed before validation. A failed or successful attempt
     /// therefore cannot be retried, and `send` is unreachable for a forged,
-    /// mutated, expired, wrong-context, or reused plan.
+    /// mutated, expired, wrong-context, revoked, disabled, or reused plan.
     pub fn consume<T>(
         &mut self,
         context: TextReplyContext<'_>,
         content: &SecretBytes,
         send: impl FnOnce(TextReplyRequest<'_>) -> T,
     ) -> Result<T, ContractError> {
-        self.consume_at(context, content, TrustedClock::now(), send)
+        self.consume_with_clock(context, content, TrustedClock::now, send)
     }
 
-    fn consume_at<T>(
+    fn consume_with_clock<T>(
         &mut self,
         context: TextReplyContext<'_>,
         content: &SecretBytes,
-        now: TrustedClock,
+        now: impl FnOnce() -> TrustedClock,
         send: impl FnOnce(TextReplyRequest<'_>) -> T,
     ) -> Result<T, ContractError> {
         let inner = self.inner.take().ok_or(ContractError::PlanConsumed)?;
+        validate_text_content(content)?;
         if !valid_identifier(context.app_id)
             || !valid_identifier(context.connection_id)
             || !valid_identifier(context.recipient_openid)
@@ -312,6 +469,8 @@ impl TextReplyPlan {
         if !content_matches {
             return Err(ContractError::NotAuthorized);
         }
+        inner.grant.revalidate()?;
+        let now = now();
         if now.unix_secs < inner.reply_window_started_at_unix_secs
             || now.unix_secs >= inner.expires_at_unix_secs
             || now.monotonic < inner.created_at_monotonic
@@ -321,24 +480,37 @@ impl TextReplyPlan {
         }
         Ok(send(TextReplyRequest {
             endpoint: inner.endpoint,
-            body: &inner.body,
+            body: TextReplyBody { bytes: &inner.body },
         }))
+    }
+
+    #[cfg(test)]
+    fn consume_at<T>(
+        &mut self,
+        context: TextReplyContext<'_>,
+        content: &SecretBytes,
+        now: TrustedClock,
+        send: impl FnOnce(TextReplyRequest<'_>) -> T,
+    ) -> Result<T, ContractError> {
+        self.consume_with_clock(context, content, || now, send)
     }
 }
 
 impl fmt::Debug for TextReplyPlan {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("TextReplyPlan")
-            .field("endpoint", &SEND_ENDPOINT)
+            .field("endpoint", &self.endpoint())
             .field("body", &"<redacted>")
             .finish()
     }
 }
 
 /// Build the documented business JSON only when the supplied single-use approval
-/// matches the exact content and context and the documented 48-hour
-/// user-initiated window is satisfied. A local defensive text-size limit also
-/// applies. This does not obtain platform authorization or perform network I/O.
+/// matches the exact content and context, its policy grant remains valid, and the
+/// local 48-hour reply-policy window is satisfied. The initiation timestamp is a
+/// trusted local Unix-seconds policy input, not platform-authoritative time; see
+/// [`REPLY_WINDOW_SECS`]. A local defensive text-size limit also applies. This
+/// does not obtain platform authorization or perform network I/O.
 pub fn build_text_reply_plan(
     app_id: &str,
     connection_id: &str,
@@ -350,6 +522,7 @@ pub fn build_text_reply_plan(
     // Consume the approval before validation or plan construction. Even a failed
     // attempt cannot be retried with the same value.
     let approval = authorization.consume()?;
+    approval.grant.revalidate()?;
     if approval.operation != TEXT_REPLY_OPERATION {
         return Err(ContractError::NotAuthorized);
     }
@@ -362,6 +535,7 @@ pub fn build_text_reply_plan(
     {
         return Err(ContractError::NotAuthorized);
     }
+    let text = validate_text_content(text)?;
     let content_sha256: [u8; 32] = Sha256::digest(text.as_bytes()).into();
     let content_matches: bool = approval.content_sha256[..]
         .ct_eq(&content_sha256[..])
@@ -388,10 +562,6 @@ pub fn build_text_reply_plan(
         .monotonic
         .checked_add(Duration::from_secs(remaining_secs as u64))
         .ok_or(ContractError::OutsideReplyWindow)?;
-    let text = std::str::from_utf8(text.as_bytes()).map_err(|_| ContractError::InvalidText)?;
-    if text.is_empty() || text.len() > emo_core::DEFAULT_MAX_MESSAGE_BYTES {
-        return Err(ContractError::InvalidText);
-    }
     #[derive(serde::Serialize)]
     struct BusinessBody<'a> {
         openid: &'a str,
@@ -411,6 +581,7 @@ pub fn build_text_reply_plan(
             recipient_openid: approval.recipient_openid,
             operation: approval.operation,
             content_sha256: approval.content_sha256,
+            grant: approval.grant,
             endpoint: SEND_ENDPOINT,
             body: SecretBytes::new(encoded),
             reply_window_started_at_unix_secs: approval.user_message_received_at_unix_secs,
@@ -419,6 +590,13 @@ pub fn build_text_reply_plan(
             expires_at_monotonic,
         }),
     })
+}
+
+fn validate_text_content(content: &SecretBytes) -> Result<&str, ContractError> {
+    if content.is_empty() || content.len() > emo_core::DEFAULT_MAX_MESSAGE_BYTES {
+        return Err(ContractError::InvalidText);
+    }
+    std::str::from_utf8(content.as_bytes()).map_err(|_| ContractError::InvalidText)
 }
 
 fn valid_identifier(value: &str) -> bool {
@@ -445,8 +623,23 @@ mod tests {
     const CONNECTION_ID: &str = "synthetic-connection";
     const OPENID: &str = "synthetic-openid";
 
+    fn enabled_policy() -> ReplyPolicy {
+        let policy = ReplyPolicy::new();
+        policy.set_enabled(true);
+        policy
+    }
+
     fn authorization(content: &SecretBytes) -> ReplyAuthorization {
-        ReplyAuthorization::new_for_text_reply(APP_ID, CONNECTION_ID, OPENID, content, 1_000, true)
+        ReplyAuthorization::new_for_text_reply(
+            APP_ID,
+            CONNECTION_ID,
+            OPENID,
+            content,
+            1_000,
+            &enabled_policy(),
+            true,
+        )
+        .unwrap()
     }
 
     fn clock(unix_secs: i64) -> TrustedClock {
@@ -474,8 +667,10 @@ mod tests {
             OPENID,
             text,
             received_at,
+            &enabled_policy(),
             true,
-        );
+        )
+        .unwrap();
         build_text_reply_plan(APP_ID, CONNECTION_ID, OPENID, text, &mut approval, now).unwrap()
     }
 
@@ -509,7 +704,7 @@ mod tests {
         assert!(!debug.contains("synthetic reply"));
         assert!(!debug.contains("consumed"));
         assert!(!debug.contains("explicit_send_enabled"));
-        let plan = build_text_reply_plan(
+        let mut plan = build_text_reply_plan(
             APP_ID,
             CONNECTION_ID,
             OPENID,
@@ -519,17 +714,23 @@ mod tests {
         )
         .unwrap();
         assert_eq!(plan.endpoint(), Some(SEND_ENDPOINT));
-        let serialized: serde_json::Value =
-            serde_json::from_slice(plan.body().unwrap().as_bytes()).unwrap();
-        assert_eq!(serialized["msg_type"], "text");
-        assert_eq!(serialized["openid"], OPENID);
-        if serialized["content"].as_str() != Some("synthetic reply") {
-            panic!("synthetic content mismatch");
-        }
         assert!(!format!("{plan:?}").contains("synthetic reply"));
-        let serialized_text = std::str::from_utf8(plan.body().unwrap().as_bytes()).unwrap();
-        assert!(!serialized_text.contains("app_id"));
-        assert!(!serialized_text.contains("access_token"));
+        plan.consume_at(valid_context(), &text, clock(1_002), |request| {
+            let serialized: serde_json::Value =
+                serde_json::from_slice(request.body().as_bytes()).unwrap();
+            assert_eq!(serialized["msg_type"], "text");
+            assert_eq!(serialized["openid"], OPENID);
+            if serialized["content"].as_str() != Some("synthetic reply") {
+                panic!("synthetic content mismatch");
+            }
+            let serialized_text = std::str::from_utf8(request.body().as_bytes()).unwrap();
+            assert!(!serialized_text.contains("app_id"));
+            assert!(!serialized_text.contains("access_token"));
+        })
+        .unwrap();
+        let consumed_debug = format!("{plan:?}");
+        assert!(consumed_debug.contains("endpoint: None"));
+        assert!(!consumed_debug.contains(SEND_ENDPOINT));
 
         assert_eq!(
             build_text_reply_plan(
@@ -543,8 +744,10 @@ mod tests {
                     OPENID,
                     &text,
                     1_000,
+                    &enabled_policy(),
                     false,
-                ),
+                )
+                .unwrap(),
                 clock(1_001),
             )
             .err(),
@@ -687,49 +890,26 @@ mod tests {
 
     #[test]
     fn text_request_builder_rejects_invalid_text_and_identifiers() {
-        let invalid_utf8 = SecretBytes::new(vec![0xff]);
-        assert_eq!(
-            build_text_reply_plan(
-                APP_ID,
-                CONNECTION_ID,
-                OPENID,
-                &invalid_utf8,
-                &mut authorization(&invalid_utf8),
-                clock(1_001),
-            )
-            .err(),
-            Some(ContractError::InvalidText)
-        );
-
-        let empty = SecretBytes::from_text("");
-        assert_eq!(
-            build_text_reply_plan(
-                APP_ID,
-                CONNECTION_ID,
-                OPENID,
-                &empty,
-                &mut authorization(&empty),
-                clock(1_001),
-            )
-            .err(),
-            Some(ContractError::InvalidText)
-        );
-
-        let oversized = SecretBytes::new(vec![b'x'; emo_core::DEFAULT_MAX_MESSAGE_BYTES + 1]);
-        assert_eq!(
-            build_text_reply_plan(
-                APP_ID,
-                CONNECTION_ID,
-                OPENID,
-                &oversized,
-                &mut authorization(&oversized),
-                clock(1_001),
-            )
-            .err(),
-            Some(ContractError::InvalidText)
-        );
-
         let text = SecretBytes::from_text("synthetic reply");
+        for invalid in [
+            SecretBytes::new(vec![0xff]),
+            SecretBytes::from_text(""),
+            SecretBytes::new(vec![b'x'; emo_core::DEFAULT_MAX_MESSAGE_BYTES + 1]),
+        ] {
+            assert_eq!(
+                build_text_reply_plan(
+                    APP_ID,
+                    CONNECTION_ID,
+                    OPENID,
+                    &invalid,
+                    &mut authorization(&text),
+                    clock(1_001),
+                )
+                .err(),
+                Some(ContractError::InvalidText)
+            );
+        }
+
         for (app_id, connection_id, openid) in [
             ("bad\napp", CONNECTION_ID, OPENID),
             (APP_ID, "bad\nconnection", OPENID),
@@ -744,8 +924,10 @@ mod tests {
                 openid,
                 &text,
                 1_000,
+                &enabled_policy(),
                 true,
-            );
+            )
+            .unwrap();
             assert_eq!(
                 build_text_reply_plan(
                     app_id,
@@ -771,8 +953,10 @@ mod tests {
                 OPENID,
                 &text,
                 received_at,
+                &enabled_policy(),
                 true,
-            );
+            )
+            .unwrap();
             assert_eq!(
                 build_text_reply_plan(
                     APP_ID,
@@ -801,6 +985,105 @@ mod tests {
     }
 
     #[test]
+    fn authorization_rejects_invalid_content_before_planning() {
+        for content in [
+            SecretBytes::new(vec![0xff]),
+            SecretBytes::from_text(""),
+            SecretBytes::new(vec![b'x'; emo_core::DEFAULT_MAX_MESSAGE_BYTES + 1]),
+        ] {
+            assert_eq!(
+                ReplyAuthorization::new_for_text_reply(
+                    APP_ID,
+                    CONNECTION_ID,
+                    OPENID,
+                    &content,
+                    1_000,
+                    &enabled_policy(),
+                    true,
+                )
+                .err(),
+                Some(ContractError::InvalidText)
+            );
+        }
+    }
+
+    #[test]
+    fn builder_revalidates_policy_generation_before_planning() {
+        let text = SecretBytes::from_text("synthetic reply");
+        let policy = enabled_policy();
+        let mut approval = ReplyAuthorization::new_for_text_reply(
+            APP_ID,
+            CONNECTION_ID,
+            OPENID,
+            &text,
+            1_000,
+            &policy,
+            true,
+        )
+        .unwrap();
+        policy.revoke();
+        assert_eq!(
+            build_text_reply_plan(
+                APP_ID,
+                CONNECTION_ID,
+                OPENID,
+                &text,
+                &mut approval,
+                clock(1_001),
+            )
+            .err(),
+            Some(ContractError::NotAuthorized)
+        );
+    }
+
+    #[test]
+    fn plan_consumption_rejects_revoked_disabled_or_changed_policy_without_sending() {
+        let text = SecretBytes::from_text("synthetic reply");
+        let changes: [fn(&ReplyPolicy); 4] = [
+            |policy| policy.revoke(),
+            |policy| policy.set_enabled(false),
+            |policy| policy.replace_permissions(),
+            |policy| {
+                policy.set_enabled(false);
+                policy.set_enabled(true);
+            },
+        ];
+        for change in changes {
+            let policy = enabled_policy();
+            let mut approval = ReplyAuthorization::new_for_text_reply(
+                APP_ID,
+                CONNECTION_ID,
+                OPENID,
+                &text,
+                1_000,
+                &policy,
+                true,
+            )
+            .unwrap();
+            let base = Instant::now();
+            let mut plan = build_text_reply_plan(
+                APP_ID,
+                CONNECTION_ID,
+                OPENID,
+                &text,
+                &mut approval,
+                clock_at(base, 1_001, 1),
+            )
+            .unwrap();
+            change(&policy);
+            let calls = Cell::new(0);
+            let result = plan.consume_with_clock(
+                valid_context(),
+                &text,
+                || -> TrustedClock { panic!("trusted clock sampled before policy revalidation") },
+                |_| calls.set(calls.get() + 1),
+            );
+            assert_eq!(result.err(), Some(ContractError::NotAuthorized));
+            assert_eq!(calls.get(), 0);
+        }
+    }
+
+    #[test]
     fn plan_consumption_is_single_use_and_invokes_sender_once() {
         let text = SecretBytes::from_text("synthetic reply");
         let base = Instant::now();
@@ -821,7 +1104,6 @@ mod tests {
         );
         assert_eq!(result, Ok(()));
         assert_eq!(calls.get(), 1);
-        assert!(plan.body().is_none());
         assert!(plan.endpoint().is_none());
 
         let result = plan.consume_at(valid_context(), &text, clock_at(base, 1_002, 2), |_| {
@@ -924,6 +1206,69 @@ mod tests {
     }
 
     #[test]
+    fn plan_consumption_rejects_invalid_content_before_sampling_clock() {
+        let text = SecretBytes::from_text("synthetic reply");
+        for invalid in [
+            SecretBytes::new(vec![0xff]),
+            SecretBytes::from_text(""),
+            SecretBytes::new(vec![b'x'; emo_core::DEFAULT_MAX_MESSAGE_BYTES + 1]),
+        ] {
+            let base = Instant::now();
+            let mut plan = build_plan(&text, 1_000, clock_at(base, 1_001, 1));
+            let calls = Cell::new(0);
+            let result = plan.consume_with_clock(
+                valid_context(),
+                &invalid,
+                || -> TrustedClock { panic!("trusted clock sampled before content validation") },
+                |_| calls.set(calls.get() + 1),
+            );
+            assert_eq!(result.err(), Some(ContractError::InvalidText));
+            assert_eq!(calls.get(), 0);
+            assert!(plan.endpoint().is_none());
+        }
+    }
+
+    #[test]
+    fn plan_consumption_enforces_exact_expiry_boundaries() {
+        let text = SecretBytes::from_text("synthetic reply");
+        let base = Instant::now();
+        let monotonic_expiry = base + Duration::from_secs(REPLY_WINDOW_SECS as u64);
+        let cases = [
+            (clock_at(base, 1_001, 1), true),
+            (
+                TrustedClock::synthetic(
+                    1_000 + REPLY_WINDOW_SECS - 1,
+                    monotonic_expiry - Duration::from_nanos(1),
+                ),
+                true,
+            ),
+            (clock_at(base, 1_000 + REPLY_WINDOW_SECS, 2), false),
+            (TrustedClock::synthetic(1_002, monotonic_expiry), false),
+            (clock_at(base, 1_000, 1), false),
+            (
+                TrustedClock::synthetic(
+                    1_001,
+                    base + Duration::from_secs(1) - Duration::from_nanos(1),
+                ),
+                false,
+            ),
+        ];
+        for (now, should_send) in cases {
+            let mut plan = build_plan(&text, 1_000, clock_at(base, 1_001, 1));
+            let calls = Cell::new(0);
+            let result =
+                plan.consume_at(valid_context(), &text, now, |_| calls.set(calls.get() + 1));
+            if should_send {
+                assert_eq!(result, Ok(()));
+                assert_eq!(calls.get(), 1);
+            } else {
+                assert_eq!(result.err(), Some(ContractError::OutsideReplyWindow));
+                assert_eq!(calls.get(), 0);
+            }
+        }
+    }
+
+    #[test]
     fn plan_consumption_rejects_expired_or_rolled_back_clock_without_sending() {
         let text = SecretBytes::from_text("synthetic reply");
         let base = Instant::now();
@@ -959,7 +1304,11 @@ mod tests {
         )
         .unwrap();
 
-        for debug in [format!("{approval:?}"), format!("{plan:?}")] {
+        for debug in [
+            format!("{:?}", enabled_policy()),
+            format!("{approval:?}"),
+            format!("{plan:?}"),
+        ] {
             for forbidden in [
                 APP_ID,
                 CONNECTION_ID,
@@ -967,6 +1316,8 @@ mod tests {
                 "synthetic reply",
                 "consumed",
                 "explicit_send_enabled",
+                "enabled",
+                "generation",
                 "true",
                 "false",
             ] {
@@ -979,6 +1330,8 @@ mod tests {
             &text,
             clock_at(base, 1_002, 2),
             |request| {
+                let body_debug = format!("{:?}", request.body());
+                assert!(!body_debug.contains("synthetic reply"));
                 let debug = format!("{request:?}");
                 for forbidden in [APP_ID, CONNECTION_ID, OPENID, "synthetic reply", "consumed"] {
                     assert!(!debug.contains(forbidden), "diagnostic leaked {forbidden}");
@@ -986,5 +1339,8 @@ mod tests {
             },
         )
         .unwrap();
+        let consumed_debug = format!("{plan:?}");
+        assert!(consumed_debug.contains("endpoint: None"));
+        assert!(!consumed_debug.contains(SEND_ENDPOINT));
     }
 }

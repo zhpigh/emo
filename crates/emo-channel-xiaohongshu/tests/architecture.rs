@@ -135,6 +135,13 @@ fn customer_service_contracts_are_memory_only_and_not_platform_transport() {
     assert!(contract.contains("approval: Option<ReplyApproval>"));
     assert!(contract.contains(".take()"));
     assert!(contract.contains("authorization: &mut ReplyAuthorization"));
+    assert!(contract.contains("pub struct ReplyPolicy"));
+    assert!(contract.contains("generation: AtomicU64"));
+    assert!(contract.contains("grant: ReplyGrant"));
+    assert!(contract.contains("approval.grant.revalidate()?"));
+    assert!(contract.contains("inner.grant.revalidate()?"));
+    assert!(contract.contains("fn validate_text_content(content: &SecretBytes)"));
+    assert!(contract.contains("content.len() > emo_core::DEFAULT_MAX_MESSAGE_BYTES"));
     assert!(contract.contains("Sha256::digest(text.as_bytes())"));
     assert!(contract.contains(".ct_eq("));
     assert!(contract.contains("approval.operation != TEXT_REPLY_OPERATION"));
@@ -143,13 +150,23 @@ fn customer_service_contracts_are_memory_only_and_not_platform_transport() {
     assert!(contract.contains("fn authorization_rejects_changed_app()"));
     assert!(contract.contains("fn authorization_rejects_changed_connection()"));
     assert!(contract.contains("fn authorization_is_single_use_and_rejects_replay()"));
+    assert!(contract.contains("fn authorization_rejects_invalid_content_before_planning()"));
+    assert!(contract.contains("fn builder_revalidates_policy_generation_before_planning()"));
+    assert!(contract.contains(
+        "fn plan_consumption_rejects_revoked_disabled_or_changed_policy_without_sending()"
+    ));
+    assert!(
+        contract.contains("fn plan_consumption_rejects_invalid_content_before_sampling_clock()")
+    );
+    assert!(contract.contains("fn plan_consumption_enforces_exact_expiry_boundaries()"));
     assert!(contract.contains("app_id != approval.app_id.as_str()"));
     assert!(contract.contains("connection_id != approval.connection_id.as_str()"));
     assert!(contract.contains("openid != approval.recipient_openid.as_str()"));
     assert!(contract.contains("(0..REPLY_WINDOW_SECS).contains(&elapsed)"));
     assert!(contract.contains("explicitly_approved: bool"));
     assert!(contract.contains("SecretBytes::new(encoded)"));
-    assert!(contract.contains("text.len() > emo_core::DEFAULT_MAX_MESSAGE_BYTES"));
+    assert!(contract.contains("local policy approximation only"));
+    assert!(contract.contains("Production sending remains"));
 
     for forbidden in [
         "TcpListener",
@@ -194,6 +211,7 @@ fn customer_service_plan_is_opaque_single_use_and_revalidates_every_binding() {
         "pub recipient_openid:",
         "pub operation:",
         "pub content_sha256:",
+        "pub grant:",
         "pub reply_window_started_at_unix_secs:",
         "pub expires_at_unix_secs:",
         "pub created_at_monotonic:",
@@ -211,12 +229,54 @@ fn customer_service_plan_is_opaque_single_use_and_revalidates_every_binding() {
     );
     assert!(contract.contains("#[cfg(test)]\n    fn synthetic("));
     assert!(contract.contains("```compile_fail"));
+    assert!(contract.contains("pub struct TextReplyBody<'a>"));
+    assert!(!contract.contains("impl Clone for TextReplyBody"));
+    assert!(contract.contains(".field(\"endpoint\", &self.endpoint())"));
+
+    let plan_impl = contract
+        .split("impl TextReplyPlan {")
+        .nth(1)
+        .expect("opaque plan implementation")
+        .split("/// Build the documented business JSON")
+        .next()
+        .expect("plan implementation boundary");
+    assert!(!plan_impl.contains("pub fn body"));
+
+    let constructor = contract
+        .split("pub fn new_for_text_reply(")
+        .nth(1)
+        .expect("fallible authorization constructor")
+        .split("fn consume(&mut self)")
+        .next()
+        .expect("authorization constructor boundary");
+    let constructor_validate = constructor
+        .find("validate_text_content(content)?")
+        .expect("validate content before authorization hashing");
+    let constructor_digest = constructor
+        .find("Sha256::digest(content.as_bytes())")
+        .expect("authorization digest");
+    assert!(constructor_validate < constructor_digest);
+
+    let builder = contract
+        .split("pub fn build_text_reply_plan(")
+        .nth(1)
+        .expect("reply plan builder")
+        .split("fn validate_text_content")
+        .next()
+        .expect("builder boundary");
+    let builder_validate = builder
+        .find("validate_text_content(text)?")
+        .expect("validate content before builder hashing");
+    let builder_digest = builder
+        .find("Sha256::digest(text.as_bytes())")
+        .expect("builder digest");
+    assert!(builder_validate < builder_digest);
 
     let consume = contract
         .split("pub fn consume<T>(")
         .nth(1)
         .expect("single-use consumption API");
-    assert!(consume.contains("self.consume_at(context, content, TrustedClock::now(), send)"));
+    assert!(consume.contains("self.consume_with_clock(context, content, TrustedClock::now, send)"));
     let validation = consume
         .split("Ok(send(")
         .next()
@@ -224,10 +284,30 @@ fn customer_service_plan_is_opaque_single_use_and_revalidates_every_binding() {
     let take = validation
         .find(".take()")
         .expect("consume plan before validation");
+    let validate_content = validation
+        .find("validate_text_content(content)?")
+        .expect("validate content before consumption hashing");
     let validate_context = validation
         .find("valid_identifier")
         .expect("validate context");
-    assert!(take < validate_context);
+    let digest = validation
+        .find("Sha256::digest(content.as_bytes())")
+        .expect("content digest");
+    let revalidate_policy = validation
+        .find("inner.grant.revalidate()?")
+        .expect("revalidate revocable policy grant");
+    let sample_clock = validation
+        .find("let now = now();")
+        .expect("sample trusted clock after content and policy work");
+    let deadline = validation
+        .find("now.unix_secs < inner.reply_window_started_at_unix_secs")
+        .expect("final deadline check");
+    assert!(take < validate_content);
+    assert!(validate_content < validate_context);
+    assert!(validate_context < digest);
+    assert!(digest < revalidate_policy);
+    assert!(revalidate_policy < sample_clock);
+    assert!(sample_clock < deadline);
     assert!(validation.contains("ok_or(ContractError::PlanConsumed)"));
     for binding in [
         "context.app_id != inner.app_id.as_str()",
@@ -237,6 +317,7 @@ fn customer_service_plan_is_opaque_single_use_and_revalidates_every_binding() {
         "context.endpoint != inner.endpoint",
         "Sha256::digest(content.as_bytes())",
         ".ct_eq(",
+        "inner.grant.revalidate()?",
         "now.unix_secs < inner.reply_window_started_at_unix_secs",
         "now.unix_secs >= inner.expires_at_unix_secs",
         "now.monotonic < inner.created_at_monotonic",
@@ -252,6 +333,8 @@ fn customer_service_plan_is_opaque_single_use_and_revalidates_every_binding() {
         "fn plan_consumption_is_single_use_and_invokes_sender_once()",
         "fn plan_consumption_rejects_wrong_context_without_sending()",
         "fn plan_consumption_rejects_changed_content_without_sending()",
+        "fn plan_consumption_rejects_invalid_content_before_sampling_clock()",
+        "fn plan_consumption_enforces_exact_expiry_boundaries()",
         "fn plan_consumption_rejects_expired_or_rolled_back_clock_without_sending()",
         "fn diagnostics_do_not_expose_content_identifiers_or_approval_state()",
     ] {
