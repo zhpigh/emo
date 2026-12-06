@@ -390,6 +390,23 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
 
 [[package]]
+name = "emo-api"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "emo-core",
+ "emo-daemon",
+ "emo-testkit",
+ "hex",
+ "rand 0.9.5",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "zeroize",
+]
+
+[[package]]
 name = "emo-audit"
 version = "0.1.0"
 dependencies = [
@@ -420,6 +437,10 @@ dependencies = [
  "tempfile",
  "tokio",
 ]
+
+[[package]]
+name = "emo-channel-bilibili"
+version = "0.1.0"
 
 [[package]]
 name = "emo-channel-dingtalk"
@@ -506,10 +527,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "emo-channel-bilibili"
-version = "0.1.0"
-
-[[package]]
 name = "emo-channel-googlechat"
 version = "0.1.0"
 dependencies = [
@@ -528,21 +545,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "emo-channel-matrix"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "emo-core",
- "futures-util",
- "rand 0.9.5",
- "reqwest",
- "serde_json",
- "tokio",
- "tracing",
- "zeroize",
-]
-
-[[package]]
 name = "emo-channel-mastodon"
 version = "0.1.0"
 dependencies = [
@@ -554,6 +556,21 @@ dependencies = [
  "tokio",
  "tracing",
  "url",
+ "zeroize",
+]
+
+[[package]]
+name = "emo-channel-matrix"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "emo-core",
+ "futures-util",
+ "rand 0.9.5",
+ "reqwest",
+ "serde_json",
+ "tokio",
+ "tracing",
  "zeroize",
 ]
 
@@ -699,6 +716,7 @@ dependencies = [
  "base64 0.22.1",
  "clap",
  "dirs",
+ "emo-api",
  "emo-audit",
  "emo-channel-email",
  "emo-channel-matrix",
@@ -716,6 +734,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+ "walkdir",
  "zeroize",
 ]
 
@@ -748,8 +767,8 @@ dependencies = [
  "emo-channel-email",
  "emo-channel-feishu",
  "emo-channel-googlechat",
- "emo-channel-matrix",
  "emo-channel-mastodon",
+ "emo-channel-matrix",
  "emo-channel-messenger",
  "emo-channel-qq",
  "emo-channel-slack",
@@ -805,6 +824,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "base64 0.22.1",
+ "emo-api",
  "emo-channel-wechat-desktop",
  "emo-core",
  "emo-daemon",
@@ -824,8 +844,8 @@ name = "emo-onboarding"
 version = "0.1.0"
 dependencies = [
  "emo-channel-email",
- "emo-channel-matrix",
  "emo-channel-mastodon",
+ "emo-channel-matrix",
  "emo-core",
  "emo-store",
  "rusqlite",
@@ -2972,15 +2992,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
 
 [[package]]
-name = "yasna"
-version = "0.5.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e17bb3549cc1321ae1296b9cdc2698e2b6cb1992adfa19a8c72e5b7a738f44cd"
-dependencies = [
- "time",
-]
-
-[[package]]
 name = "yaml-edit"
 version = "0.3.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2988,6 +2999,15 @@ checksum = "5df55a38673279c691015377f55503186026bc41d448892b01886cb7475cd121"
 dependencies = [
  "base64 0.22.1",
  "rowan",
+]
+
+[[package]]
+name = "yasna"
+version = "0.5.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e17bb3549cc1321ae1296b9cdc2698e2b6cb1992adfa19a8c72e5b7a738f44cd"
+dependencies = [
+ "time",
 ]
 
 [[package]]

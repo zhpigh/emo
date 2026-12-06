@@ -55,7 +55,7 @@ that case it does not report the Harnesses as configured and writes no Harness c
 3. **Detects documented user-scope adapters** — uses the evidence below, never a guessed config or an executable probe.
 4. **Starts the daemon and verifies MCP** — starts `emo-daemon` if it is not
    already reachable, waits for it to initialize the task-fact store, then
-   spawns `emo-mcp` once and requires a valid MCP `initialize` response and the four standard tools from `tools/list`. Only
+   spawns `emo-mcp` once and requires a valid MCP `initialize` response and the six core tools from `tools/list`. Only
    the daemon opens channel connections, and only after it owns the exclusive
    home lock.
 5. **Applies transactionally** — takes a cross-process lock, re-checks that the
@@ -120,8 +120,8 @@ It also writes `$EMO_HOME/GUIDE.md`, the Harness-independent fallback guide.
 | --- | --- | --- | --- |
 | Claude Code | `CLAUDE_CONFIG_DIR`, `~/.claude.json`, `~/.claude/`, or `claude` on `PATH` | `mcpServers.emo` in the user config (`$CLAUDE_CONFIG_DIR/.claude.json` when set); skill at `$CLAUDE_CONFIG_DIR/skills/emo/SKILL.md` (default `~/.claude/skills/emo/SKILL.md`) | Claude Code 2.1.336, MCP protocol `2025-06-18` |
 | Codex CLI | `CODEX_HOME` (created when missing), default `~/.codex/`, or `codex` on `PATH` | `[mcp_servers.emo]` in `$CODEX_HOME/config.toml`; guide at `$CODEX_HOME/skills/emo/SKILL.md` | codex-cli 0.174.0, MCP protocol `2025-06-18` |
-| Gemini CLI / Qwen Code | `~/.gemini/` / `~/.qwen/` or `gemini` / `qwen` on `PATH` | `mcpServers.emo` in user `settings.json` (Gemini: `$GEMINI_CLI_HOME/.gemini/settings.json` if set); four standard tools, no trust bypass | Official schema + offline fixtures |
-| Kimi Code CLI | `~/.kimi-code/` or explicit `KIMI_CODE_HOME` | `mcpServers.emo` in `mcp.json` there; four standard tools | Current CLI schema + offline fixture, not legacy Python Kimi CLI |
+| Gemini CLI / Qwen Code | `~/.gemini/` / `~/.qwen/` or `gemini` / `qwen` on `PATH` | `mcpServers.emo` in user `settings.json` (Gemini: `$GEMINI_CLI_HOME/settings.json` if set); six core tools, no trust bypass | Official schema + offline fixtures |
+| Kimi Code CLI | `~/.kimi-code/` or explicit `KIMI_CODE_HOME` | `mcpServers.emo` in `mcp.json` there; six core tools | Current CLI schema + offline fixture, not legacy Python Kimi CLI |
 | Cline CLI | `~/.cline/data/settings/`, `cline` on `PATH`, or `CLINE_MCP_SETTINGS_PATH` | User `cline_mcp_settings.json` in that directory, or the exact override file; no auto-approvals | CLI schema + offline fixture, not IDE profiles |
 | OpenHands CLI | Existing `~/.openhands/mcp.json` | `mcpServers.emo` in that file | CLI 1.0+ JSON schema + offline fixture, not legacy TOML |
 | Cursor | `~/.cursor/mcp.json`, `~/.cursor/`, `cursor` on `PATH`, or exact `EMO_CURSOR_MCP_PATH` | `mcpServers.emo` with `command`/`args`/`env` | Official docs + offline strict-JSON fixture; no live session |
@@ -237,8 +237,9 @@ Restart Codex after editing.
 ```
 
 The server speaks newline-delimited JSON-RPC 2.0 on stdio and exposes
-`list_channels`, `list_conversations`, `read_messages`, `send_message`,
-`desktop_status`, `list_desktop_conversations`, and `read_desktop_conversation`.
+`list_channels`, `list_conversations`, `read_messages`, `wait_messages`,
+`cancel_wait`, `send_message`, `desktop_status`, `list_desktop_conversations`,
+and `read_desktop_conversation`.
 The desktop tools require the opt-in WeChat desktop connector (`wechat`):
 `EMO_WECHAT_DESKTOP=1`, an unlocked isolated macOS session, daemon Accessibility
 permission, and an explicit target allowlist for sends. `wecom` is a separate
@@ -250,9 +251,14 @@ Enterprise WeChat channel. It owns no channel connection; see
 ```sh
 emo doctor --offline --json
 emo doctor
+emo status
+emo channels
 emo recv --conversation <conversation-id>
+emo recv --conversation <conversation-id> --wait --timeout 30 --wait-id incoming-1
+emo cancel-wait --wait-id incoming-1
 emo send --channel <feishu|dingtalk|qq|discord|wechat|wecom|slack|telegram|googlechat|matrix|mastodon|messenger|viber> --to <conversation-id> [--reply-to <reference>] --text <text>
 printf '%s\n%s' '<json-header>' '<body>' | emo send --channel email # metadata stays out of argv
+emo send --channel <feishu|dingtalk|qq|discord|wechat|wecom|slack|telegram> --to <conversation-id> --text-stdin
 emo desktop-status
 emo desktop-conversations
 emo desktop-conversation --target <desktop-target-id>

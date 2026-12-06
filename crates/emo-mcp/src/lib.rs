@@ -1,23 +1,34 @@
 //! Stateless stdio MCP server. Every tool is a proxy to `emo-daemon`; this
 //! process never owns a channel connection or a message store.
+//!
+//! The tool arguments are translated into the same typed requests the CLI
+//! uses, so both surfaces answer one operation with the same data and the
+//! same error code. The MCP adapter adds no policy of its own.
 
-use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
-use emo_core::{OutboundMessage, decode_secret_json_string};
+use emo_api::{Application, Operation, Outbound, ReadRequest, SendRequest};
+use emo_core::{EmoError, decode_secret_json_string};
 use emo_daemon::client::{IpcLineReader, encode_line};
 use emo_daemon::{Command, IpcClient, ResponseBody};
 use serde::Deserialize;
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
+use tokio::sync::Mutex;
+use tokio::task::JoinSet;
 
 const MCP_PROTOCOL_VERSION: &str = "2025-06-18";
+const MAX_IN_FLIGHT_REQUESTS: usize = 64;
+/// One extra slot above the normal limit, reserved exclusively for cancellation.
+const MAX_CONTROL_REQUESTS: usize = MAX_IN_FLIGHT_REQUESTS + 1;
 
-pub async fn serve<R, W>(reader: R, mut writer: W, client: IpcClient) -> anyhow::Result<()>
+pub async fn serve<R, W>(reader: R, writer: W, client: IpcClient) -> anyhow::Result<()>
 where
     R: AsyncRead + Unpin,
-    W: AsyncWrite + Unpin,
+    W: AsyncWrite + Unpin + Send + 'static,
 {
     #[derive(Deserialize)]
     struct RpcRequest<'a> {
@@ -29,57 +40,144 @@ where
         params: Option<&'a RawValue>,
     }
 
+    let writer = Arc::new(Mutex::new(writer));
     let mut lines = IpcLineReader::new(reader);
-    while let Some(line) = lines.read_line(false).await? {
-        if line.iter().all(u8::is_ascii_whitespace) {
-            continue;
-        }
-        let request: RpcRequest<'_> = match serde_json::from_slice(&line) {
-            Ok(value) => value,
-            Err(_) => {
-                write_message(
-                    &mut writer,
-                    &json_rpc_error(Value::Null, -32700, "parse error"),
-                )
-                .await?;
-                continue;
+    let mut requests = JoinSet::new();
+    let control_requests = Arc::new(AtomicUsize::new(0));
+    let mut peer_half_closed = false;
+    let mut drain_deadline = None;
+    loop {
+        tokio::select! {
+            line = lines.read_line(false), if !peer_half_closed => {
+                let Some(line) = line? else {
+                    peer_half_closed = true;
+                    drain_deadline = Some(
+                        tokio::time::Instant::now() + std::time::Duration::from_secs(1),
+                    );
+                    continue;
+                };
+                if line.iter().all(u8::is_ascii_whitespace) {
+                    continue;
+                }
+                // Reap completed request tasks on every new input line.
+                while let Some(result) = requests.try_join_next() {
+                    if let Err(error) = result {
+                        return Err(error.into());
+                    }
+                }
+                let request: RpcRequest<'_> = match serde_json::from_slice(&line) {
+                    Ok(value) => value,
+                    Err(_) => {
+                        let response = json_rpc_error(Value::Null, -32700, "parse error");
+                        let mut writer = writer.lock().await;
+                        write_message(&mut *writer, &response).await?;
+                        continue;
+                    }
+                };
+                let Some(id) = request
+                    .id
+                    .and_then(|id| serde_json::from_str(id.get()).ok())
+                else {
+                    // Notifications (for example notifications/initialized) have no response.
+                    continue;
+                };
+                let method = request
+                    .method
+                    .and_then(|raw| decode_secret_json_string(raw.get()));
+                let method = method.map(|method| method.to_string());
+                // Parse and correlate before applying backpressure. Reserve a
+                // small control lane for cancel_wait so saturation cannot make a
+                // bounded wait impossible to interrupt.
+                let control = method.as_deref() == Some("tools/call")
+                    && request
+                        .params
+                        .and_then(|params| serde_json::from_str::<Value>(params.get()).ok())
+                        .and_then(|params| params.get("name").and_then(Value::as_str).map(str::to_owned))
+                        .as_deref()
+                        == Some("cancel_wait");
+                let active = requests.len();
+                let active_control = control_requests.load(Ordering::Acquire);
+                let saturated = if control {
+                    active >= MAX_CONTROL_REQUESTS || active_control > 0
+                } else {
+                    active.saturating_sub(active_control) >= MAX_IN_FLIGHT_REQUESTS
+                };
+                if saturated {
+                    let response = json_rpc_error(
+                        id,
+                        -32603,
+                        "too many concurrent requests",
+                    );
+                    let mut writer = writer.lock().await;
+                    write_message(&mut *writer, &response).await?;
+                    continue;
+                }
+                if control {
+                    control_requests.fetch_add(1, Ordering::AcqRel);
+                }
+                let request_client = client.clone();
+                let writer = Arc::clone(&writer);
+                let control_requests_for_task = Arc::clone(&control_requests);
+                // The tool arguments are borrowed from the request line, so the
+                // task cannot own them. Copy the owned tool payload here and
+                // hand the task only owned data.
+                let tool_params = request
+                    .params
+                    .and_then(|params| serde_json::from_str::<Value>(params.get()).ok());
+                requests.spawn(async move {
+                    let response = match method.as_deref().unwrap_or("") {
+                        "initialize" => json_rpc_result(id, initialize_result()),
+                        "ping" => json_rpc_result(id, json!({})),
+                        "tools/list" => json_rpc_result(id, json!({ "tools": tool_definitions() })),
+                        "tools/call" => match call_tool(&request_client, tool_params.as_ref()).await {
+                            Ok(value) => json_rpc_result(
+                                id,
+                                json!({
+                                    "content": [{ "type": "text", "text": value }],
+                                    "isError": false
+                                }),
+                            ),
+                            Err(error) => json_rpc_result(
+                                id,
+                                json!({
+                                    "content": [{ "type": "text", "text": error.text }],
+                                    "isError": true
+                                }),
+                            ),
+                        },
+                        _ => json_rpc_error(id, -32601, "method not found"),
+                    };
+                    let mut writer = writer.lock().await;
+                    let result = write_message(&mut *writer, &response).await;
+                    if control {
+                        control_requests_for_task.fetch_sub(1, Ordering::AcqRel);
+                    }
+                    result
+                });
             }
-        };
-        let Some(id) = request
-            .id
-            .and_then(|id| serde_json::from_str(id.get()).ok())
-        else {
-            // Notifications (for example notifications/initialized) have no response.
-            continue;
-        };
-        let method = request
-            .method
-            .and_then(|raw| decode_secret_json_string(raw.get()));
-        let response = match method.as_ref().map(|method| method.as_str()).unwrap_or("") {
-            "initialize" => json_rpc_result(id, initialize_result()),
-            "ping" => json_rpc_result(id, json!({})),
-            "tools/list" => json_rpc_result(id, json!({ "tools": tool_definitions() })),
-            "tools/call" => match call_tool(&client, request.params).await {
-                Ok(text) => json_rpc_result(
-                    id,
-                    json!({
-                        "content": [{ "type": "text", "text": text }],
-                        "isError": false
-                    }),
-                ),
-                Err(message) => json_rpc_result(
-                    id,
-                    json!({
-                        "content": [{ "type": "text", "text": message }],
-                        "isError": true
-                    }),
-                ),
+            result = requests.join_next(), if !requests.is_empty() => {
+                if let Some(result) = result {
+                    result??;
+                }
+            }
+            _ = async {
+                if let Some(deadline) = drain_deadline {
+                    tokio::time::sleep_until(deadline).await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            }, if peer_half_closed && !requests.is_empty() => {
+                break;
             },
-            _ => json_rpc_error(id, -32601, "method not found"),
-        };
-        drop(line);
-        write_message(&mut writer, &response).await?;
+            else => {
+                break;
+            }
+        }
+        if peer_half_closed && requests.is_empty() {
+            break;
+        }
     }
+    requests.shutdown().await;
     Ok(())
 }
 
@@ -96,7 +194,9 @@ fn initialize_result() -> Value {
             text-only and allowlisted mail. No trustworthy owner-provenance broker is currently \
             configured, so delivery fails closed with `human_approval_unavailable`; MCP, CLI, \
             TTY input, strings, and raw IPC cannot mint or satisfy approval. The emo client keeps \
-            message content in memory only; task facts contain references and status, never bodies."
+            message content in memory only; task facts contain references and status, never bodies. \
+            Sending a message is a side effect: ask the user to confirm the exact channel, \
+            destination, and body first."
     })
 }
 
@@ -143,6 +243,33 @@ pub fn tool_definitions() -> Vec<Value> {
             }
         }),
         json!({
+            "name": "wait_messages",
+            "description": "Wait server-side for a matching message or the deadline. The wait runs inside the daemon; it does not poll.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "conversation_id": { "type": "string" },
+                    "after": { "type": "string", "description": "Return messages after this message id." },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 100, "default": 50 },
+                    "timeout_seconds": { "type": "integer", "minimum": 1, "maximum": 300, "default": 30 },
+                    "wait_id": { "type": "string", "description": "Optional caller-supplied id so another call can cancel this wait." }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "cancel_wait",
+            "description": "Cancel an active daemon-side wait by id. Returns cancelled=false when it already completed.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "wait_id": { "type": "string", "minLength": 1, "maxLength": 128 }
+                },
+                "required": ["wait_id"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
             "name": "desktop_status",
             "description": "Report the explicit state of an opt-in desktop connector. Use connector 'wechat' for WeChat; wecom (Enterprise WeChat) is a separate channel. States: needs_permission, app_not_running, locked, ready, unsupported_version, error.",
             "inputSchema": {
@@ -179,7 +306,7 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "send_message",
-            "description": "Send a text message or a local file through a connected channel, including the unified email channel. Google Chat, Matrix, Mastodon, and Viber are text-only; file_path is unsupported for googlechat, matrix, mastodon, and viber. Mastodon sends are replies only and require reply_to. Viber receive is blocked pending owner-approved public webhook ingress. Use wechat for WeChat, wecom for Enterprise WeChat, slack for Slack, googlechat for Google Chat, matrix for Matrix, mastodon for Mastodon, viber for Viber, and email for email; these are separate channels.",
+            "description": "Send a text message or a local file through a connected channel, including the unified email channel. Ask the user to confirm the channel, destination, and body first; the send cannot be undone. Google Chat, Matrix, Mastodon, and Viber are text-only; file_path is unsupported for googlechat, matrix, mastodon, and viber. Mastodon sends are replies only and require reply_to. Viber receive is blocked pending owner-approved public webhook ingress. Use wechat for WeChat, wecom for Enterprise WeChat, slack for Slack, googlechat for Google Chat, matrix for Matrix, mastodon for Mastodon, viber for Viber, and email for email; these are separate channels.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -211,9 +338,43 @@ pub fn tool_definitions() -> Vec<Value> {
     ]
 }
 
+/// An MCP tool failure carries the shared error code so a harness can branch on
+/// it exactly like the CLI's JSON envelope does.
+struct ToolError {
+    text: String,
+}
+
+impl ToolError {
+    fn new(code: &str, message: impl Into<String>) -> Self {
+        let message = message.into();
+        let text = serde_json::to_string(&json!({
+            "ok": false,
+            "error": { "code": code, "message": message, "retryable": false }
+        }))
+        .unwrap_or_else(|_| format!("{code}: {message}"));
+        Self { text }
+    }
+
+    fn for_operation(operation: Operation, error: EmoError) -> Self {
+        let api_error = emo_api::api_error_for(operation, &error);
+        let text = serde_json::to_string(&json!({
+            "ok": false,
+            "error": api_error
+        }))
+        .unwrap_or_else(|_| format!("{}: {}", api_error.code, api_error.message));
+        Self { text }
+    }
+}
+
+impl From<EmoError> for ToolError {
+    fn from(error: EmoError) -> Self {
+        ToolError::for_operation(Operation::Unknown, error)
+    }
+}
+
 type ToolArguments<'a> = BTreeMap<String, &'a RawValue>;
 
-async fn call_tool(client: &IpcClient, params: Option<&RawValue>) -> Result<String, String> {
+async fn call_tool(client: &IpcClient, params: Option<&Value>) -> Result<String, ToolError> {
     #[derive(Deserialize)]
     struct ToolCall<'a> {
         #[serde(borrow)]
@@ -223,74 +384,181 @@ async fn call_tool(client: &IpcClient, params: Option<&RawValue>) -> Result<Stri
     }
     let call: ToolCall<'_> = params
         .and_then(|params| serde_json::from_str(params.get()).ok())
-        .ok_or("tools/call requires an object")?;
+        .ok_or_else(|| ToolError::new("invalid_input", "tools/call requires an object"))?;
     let name = call
         .name
         .and_then(|raw| decode_secret_json_string(raw.get()))
-        .ok_or("tools/call requires a tool name")?;
+        .ok_or_else(|| ToolError::new("invalid_input", "tools/call requires a tool name"))?;
     let arguments = call.arguments;
-    let response = match name.as_str() {
-        "list_channels" => client
-            .request(Command::ListChannels)
-            .await
-            .map_err(|error| error.to_string())?,
-        "list_connections" => client
-            .request(Command::ListConnections)
-            .await
-            .map_err(|error| error.to_string())?,
+    let value = match name.as_str() {
+        "list_channels" => {
+            let app = Application::with_client(client_for(client), Operation::ChannelsList);
+            let channels = app.channels().await?;
+            json!({ "channels": channels })
+        }
+        "list_connections" => {
+            let response = client
+                .request(Command::ListConnections)
+                .await
+                .map_err(ToolError::from)?;
+            match response {
+                ResponseBody::Connections { connections } => {
+                    json!({ "connections": connections })
+                }
+                _ => {
+                    return Err(ToolError::new(
+                        "ipc_error",
+                        "unexpected connections response",
+                    ));
+                }
+            }
+        }
         "connection_status" => {
             let connection_id = required_string(&arguments, "connection_id")?;
-            client
+            let response = client
                 .request(Command::ConnectionStatus { connection_id })
                 .await
-                .map_err(|error| error.to_string())?
+                .map_err(ToolError::from)?;
+            match response {
+                ResponseBody::Connection { connection } => {
+                    json!({ "connection": connection })
+                }
+                _ => {
+                    return Err(ToolError::new(
+                        "ipc_error",
+                        "unexpected connection response",
+                    ));
+                }
+            }
         }
-        "list_conversations" => client
-            .request(Command::ListConversations)
-            .await
-            .map_err(|error| error.to_string())?,
-        "read_messages" => {
-            let conversation_id = optional_string(&arguments, "conversation_id")?;
-            let after = optional_string(&arguments, "after")?;
-            let limit = arguments
-                .get("limit")
-                .and_then(|raw| serde_json::from_str(raw.get()).ok());
-            client
-                .request(Command::ReadMessages {
-                    conversation_id,
-                    after,
-                    limit,
-                })
+        "list_conversations" => {
+            let response = client
+                .request(Command::ListConversations)
                 .await
-                .map_err(|error| error.to_string())?
+                .map_err(ToolError::from)?;
+            match response {
+                ResponseBody::Conversations { conversations } => {
+                    json!({ "conversations": conversations })
+                }
+                _ => {
+                    return Err(ToolError::new(
+                        "ipc_error",
+                        "unexpected conversations response",
+                    ));
+                }
+            }
+        }
+        "read_messages" => {
+            let request = read_request(&arguments)?;
+            let app = Application::with_client(client_for(client), Operation::MessagesRead);
+            let page = app.read(&request).await?;
+            let mut value = json!({ "messages": page.messages });
+            if page.overflow {
+                value["overflow"] = json!(true);
+                value["next_cursor"] = json!(page.next_cursor);
+            }
+            value
+        }
+        "wait_messages" => {
+            let request = read_request(&arguments)?;
+            let timeout_seconds = arguments
+                .get("timeout_seconds")
+                .and_then(|raw| serde_json::from_str::<u64>(raw.get()).ok())
+                .unwrap_or(30)
+                .clamp(1, 300);
+            let app = Application::with_client(client_for(client), Operation::MessagesWait);
+            let outcome = match optional_string(&arguments, "wait_id")? {
+                Some(wait_id) => {
+                    app.wait_with_id(
+                        wait_id,
+                        &request,
+                        std::time::Duration::from_secs(timeout_seconds),
+                    )
+                    .await?
+                }
+                None => {
+                    app.wait(&request, std::time::Duration::from_secs(timeout_seconds))
+                        .await?
+                }
+            };
+            json!({ "messages": outcome.messages, "timed_out": outcome.timed_out })
+        }
+        "cancel_wait" => {
+            let wait_id = required_string(&arguments, "wait_id")?;
+            let app = Application::with_client(client_for(client), Operation::MessagesCancel);
+            let cancelled = app.cancel(&wait_id).await?;
+            json!({ "wait_id": wait_id, "cancelled": cancelled })
         }
         "desktop_status" => {
             let connector =
                 optional_string(&arguments, "connector")?.unwrap_or_else(|| "wechat".into());
-            client
+            let response = client
                 .request(Command::DesktopStatus { connector })
                 .await
-                .map_err(|error| error.to_string())?
+                .map_err(ToolError::from)?;
+            match response {
+                ResponseBody::DesktopStatus { status } => json!({ "status": status }),
+                _ => {
+                    return Err(ToolError::new(
+                        "ipc_error",
+                        "unexpected desktop status response",
+                    ));
+                }
+            }
         }
         "list_desktop_conversations" => {
             let connector =
                 optional_string(&arguments, "connector")?.unwrap_or_else(|| "wechat".into());
-            client
+            let response = client
                 .request(Command::ListDesktopConversations { connector })
                 .await
-                .map_err(|error| error.to_string())?
+                .map_err(ToolError::from)?;
+            match response {
+                ResponseBody::DesktopConversations {
+                    status,
+                    conversations,
+                    error,
+                } => json!({
+                    "status": status,
+                    "conversations": conversations,
+                    "error": error
+                }),
+                _ => {
+                    return Err(ToolError::new(
+                        "ipc_error",
+                        "unexpected desktop conversations response",
+                    ));
+                }
+            }
         }
         "read_desktop_conversation" => {
             let connector =
                 optional_string(&arguments, "connector")?.unwrap_or_else(|| "wechat".into());
             let target_id = required_string(&arguments, "target_id")?;
-            client
+            let response = client
                 .request(Command::ReadDesktopConversation {
                     connector,
                     target_id,
                 })
                 .await
-                .map_err(|error| error.to_string())?
+                .map_err(ToolError::from)?;
+            match response {
+                ResponseBody::DesktopConversation {
+                    status,
+                    conversation,
+                    error,
+                } => json!({
+                    "status": status,
+                    "conversation": conversation,
+                    "error": error
+                }),
+                _ => {
+                    return Err(ToolError::new(
+                        "ipc_error",
+                        "unexpected desktop conversation response",
+                    ));
+                }
+            }
         }
         "send_message" => {
             let channel = required_string(&arguments, "channel")?;
@@ -303,65 +571,31 @@ async fn call_tool(client: &IpcClient, params: Option<&RawValue>) -> Result<Stri
                 .get("text")
                 .and_then(|raw| decode_secret_json_string(raw.get()));
             let file_path = optional_string(&arguments, "file_path")?;
-            let (body_base64, file_name) = match (text, file_path.as_deref()) {
+            let outbound = match (text, file_path.as_deref()) {
                 (Some(_), Some(_)) => {
-                    return Err("provide either text or file_path, not both".into());
+                    return Err(ToolError::new(
+                        "invalid_input",
+                        "provide either text or file_path, not both",
+                    ));
                 }
-                (Some(text), None) => (
-                    zeroize::Zeroizing::new(BASE64.encode(text.as_bytes())),
-                    None,
-                ),
+                (Some(text), None) => Outbound::Text(text),
                 (None, Some(path)) => {
-                    if channel == "googlechat" {
-                        return Err(
-                            "Google Chat supports text sends only; file_path is unsupported".into(),
-                        );
-                    }
-                    if channel == "mastodon" {
-                        return Err(
-                            "Mastodon supports reply text sends only; file_path is unsupported"
-                                .into(),
-                        );
-                    }
-                    if channel == "viber" {
-                        return Err(
-                            "Viber supports text sends only; file_path is unsupported".into()
-                        );
-                    }
-                    if channel == "matrix" {
-                        return Err(
-                            "Matrix supports text sends only; file_path is unsupported".into()
-                        );
-                    }
-                    let root = std::env::var_os("EMO_SEND_ROOT")
-                        .map(std::path::PathBuf::from)
-                        .ok_or_else(|| {
-                            "file_path is disabled: set EMO_SEND_ROOT to an allowed directory"
-                                .to_owned()
-                        })?;
-                    let outbound = OutboundMessage::file_with_root(
-                        &channel,
-                        "email:prepare",
-                        path,
-                        Some(&root),
-                    )
-                    .map_err(|error| error.to_string())?;
-                    let file_name = std::path::Path::new(path)
-                        .file_name()
-                        .and_then(|value| value.to_str())
-                        .ok_or_else(|| "file_path has no valid file name".to_owned())?
-                        .to_owned();
-                    (
-                        zeroize::Zeroizing::new(BASE64.encode(outbound.body.as_bytes())),
-                        Some(file_name),
-                    )
+                    let (path, file_name) =
+                        emo_api::resolve_outbound_file(std::path::Path::new(path))
+                            .map_err(ToolError::from)?;
+                    Outbound::File { path, file_name }
                 }
-                (None, None) => return Err("provide text or file_path".into()),
+                (None, None) => {
+                    return Err(ToolError::new("invalid_input", "provide text or file_path"));
+                }
             };
             if channel == "email" {
-                let mut request = email
-                    .clone()
-                    .ok_or("email send requires an email request object")?;
+                let mut request = email.clone().ok_or_else(|| {
+                    ToolError::new(
+                        "invalid_input",
+                        "email send requires an email request object",
+                    )
+                })?;
                 let is_draft = request.get("draft").and_then(Value::as_str).is_some();
                 if !is_draft {
                     if let Some(reply_to) = &reply_to {
@@ -376,96 +610,102 @@ async fn call_tool(client: &IpcClient, params: Option<&RawValue>) -> Result<Stri
                     email = Some(request.clone());
                     // Preparation retains the actual intent only in daemon
                     // memory. IPC/task facts receive random opaque handles.
-                    match client
-                        .request(Command::PrepareEmail {
-                            email: email.clone().ok_or("email request missing")?,
-                            body_base64,
-                            file_name,
-                        })
-                        .await
-                        .map_err(|error| error.to_string())?
-                    {
-                        ResponseBody::EmailPrepared { prepared } => {
-                            return Ok(serde_json::to_string_pretty(&json!({
-                                "prepared": prepared,
-                                "next": "Review the intent, then call send_message with the same text/file and email {draft}. Every external email send, including text-only and allowlisted mail, requires exact per-send owner approval. No trustworthy owner-provenance broker is configured, so delivery fails closed with human_approval_unavailable; MCP, CLI, TTY input, strings, and raw IPC cannot mint or satisfy approval."
-                            })).unwrap_or_else(|_| "{}".into()));
-                        }
-                        _ => return Err("email preparation failed".into()),
-                    }
+                    let app = Application::with_client(client_for(client), Operation::MessagesSend);
+                    let body = outbound_body(&outbound)?;
+                    let prepared = app
+                        .prepare_email(&request, &body, outbound_file_name(&outbound).as_deref())
+                        .await?;
+                    return Ok(serde_json::to_string_pretty(&json!({
+                        "prepared": prepared,
+                        "next": "Review the intent, then call send_message with the same text/file and email {draft}. Every external email send, including text-only and allowlisted mail, requires exact per-send owner approval. No trustworthy owner-provenance broker is configured, so delivery fails closed with human_approval_unavailable; MCP, CLI, TTY input, strings, and raw IPC cannot mint or satisfy approval."
+                    })).unwrap_or_else(|_| "{}".into()));
                 }
                 let request = email.as_ref().unwrap();
                 let draft = request
                     .get("draft")
                     .and_then(Value::as_str)
-                    .ok_or("email draft is missing")?;
+                    .ok_or_else(|| ToolError::new("invalid_input", "email draft is missing"))?;
                 conversation_id = draft.to_owned();
                 email = Some(json!({"draft": draft}));
             }
-            client
-                .request(Command::SendMessage {
-                    channel,
-                    conversation_id,
-                    body_base64,
-                    file_name,
-                    reply_to,
-                    email,
-                })
+            let request = SendRequest {
+                channel,
+                conversation_id,
+                outbound,
+                reply_to,
+                email,
+            };
+            let app = Application::with_client(client_for(client), Operation::MessagesSend);
+            let sent = app
+                .send(&request)
                 .await
-                .map_err(|error| error.to_string())?
+                .map_err(|error| ToolError::for_operation(Operation::MessagesSend, error))?;
+            json!({ "sent": sent })
         }
-        _ => return Err("unknown tool".into()),
-    };
-    let value = match response {
-        ResponseBody::Channels { channels } => json!({ "channels": channels }),
-        ResponseBody::Connections { connections } => json!({ "connections": connections }),
-        ResponseBody::Connection { connection } => json!({ "connection": connection }),
-        ResponseBody::Conversations { conversations } => {
-            json!({ "conversations": conversations })
+        _ => {
+            return Err(ToolError::new(
+                "invalid_input",
+                format!("unknown tool: {name}"),
+            ));
         }
-        ResponseBody::Messages {
-            messages,
-            next_cursor,
-            overflow,
-        } => {
-            let mut value = json!({ "messages": messages });
-            if overflow {
-                value["overflow"] = json!(true);
-                value["next_cursor"] = json!(next_cursor);
-            }
-            value
-        }
-        ResponseBody::Sent { sent } => json!({ "sent": sent }),
-        ResponseBody::DesktopStatus { status } => json!({ "status": status }),
-        ResponseBody::DesktopConversations {
-            status,
-            conversations,
-            error,
-        } => json!({
-            "status": status,
-            "conversations": conversations,
-            "error": error
-        }),
-        ResponseBody::DesktopConversation {
-            status,
-            conversation,
-            error,
-        } => json!({
-            "status": status,
-            "conversation": conversation,
-            "error": error
-        }),
-        other => json!({ "response": format!("{other:?}") }),
     };
     Ok(serde_json::to_string_pretty(&value).unwrap_or_else(|_| "{}".into()))
 }
 
-fn required_string(arguments: &ToolArguments<'_>, field: &str) -> Result<String, String> {
-    optional_string(arguments, field)?
-        .ok_or_else(|| format!("missing required string argument: {field}"))
+/// The outbound body of a send, as the daemon expects it: a zeroizing byte
+/// buffer plus an optional attachment name.
+fn outbound_body(outbound: &Outbound) -> Result<emo_core::SecretBytes, ToolError> {
+    match outbound {
+        Outbound::Text(text) => Ok(emo_core::SecretBytes::from_zeroizing_text(text.clone())),
+        Outbound::Bytes(bytes) => Ok(bytes.clone()),
+        Outbound::File { path, file_name } => {
+            let root = emo_api::send_root()?;
+            let outbound = emo_core::OutboundMessage::file_with_root("", "", path, Some(&root))
+                .map_err(ToolError::from)?;
+            let _ = file_name;
+            Ok(outbound.body)
+        }
+    }
 }
 
-fn optional_string(arguments: &ToolArguments<'_>, field: &str) -> Result<Option<String>, String> {
+fn outbound_file_name(outbound: &Outbound) -> Option<String> {
+    match outbound {
+        Outbound::Text(_) | Outbound::Bytes(_) => None,
+        Outbound::File { file_name, .. } => Some(file_name.clone()),
+    }
+}
+
+/// The IPC client is cheap to clone from the caller's point of view: it holds
+/// a socket path, a token path, and a request counter.
+fn client_for(client: &IpcClient) -> IpcClient {
+    client.clone()
+}
+
+fn read_request(arguments: &ToolArguments<'_>) -> Result<ReadRequest, ToolError> {
+    let limit = arguments
+        .get("limit")
+        .and_then(|raw| serde_json::from_str::<u64>(raw.get()).ok())
+        .map(|value| value as usize);
+    Ok(ReadRequest {
+        conversation_id: optional_string(arguments, "conversation_id")?,
+        after: optional_string(arguments, "after")?,
+        limit,
+    })
+}
+
+fn required_string(arguments: &ToolArguments<'_>, field: &str) -> Result<String, ToolError> {
+    optional_string(arguments, field)?.ok_or_else(|| {
+        ToolError::new(
+            "invalid_input",
+            format!("missing required string argument: {field}"),
+        )
+    })
+}
+
+fn optional_string(
+    arguments: &ToolArguments<'_>,
+    field: &str,
+) -> Result<Option<String>, ToolError> {
     let Some(raw) = arguments.get(field).filter(|raw| raw.get() != "null") else {
         return Ok(None);
     };
@@ -473,7 +713,12 @@ fn optional_string(arguments: &ToolArguments<'_>, field: &str) -> Result<Option<
         .ok()
         .filter(|value| !value.is_empty())
         .map(Some)
-        .ok_or_else(|| format!("{field} must be a non-empty string"))
+        .ok_or_else(|| {
+            ToolError::new(
+                "invalid_input",
+                format!("{field} must be a non-empty string"),
+            )
+        })
 }
 
 fn json_rpc_result(id: Value, result: Value) -> Value {
@@ -481,11 +726,7 @@ fn json_rpc_result(id: Value, result: Value) -> Value {
 }
 
 fn json_rpc_error(id: Value, code: i64, message: &str) -> Value {
-    json!({
-        "jsonrpc": "2.0",
-        "id": id,
-        "error": { "code": code, "message": message }
-    })
+    json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } })
 }
 
 async fn write_message<W: AsyncWrite + Unpin>(writer: &mut W, value: &Value) -> anyhow::Result<()> {
@@ -511,6 +752,8 @@ mod tests {
             "connection_status",
             "list_conversations",
             "read_messages",
+            "wait_messages",
+            "cancel_wait",
             "send_message",
             "desktop_status",
             "list_desktop_conversations",

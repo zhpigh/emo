@@ -358,13 +358,17 @@ emo send --channel wecom --to 'group:<chatid>' --text '你好'
 printf '%s\n%s' '{"from":"me@example.com","to":["friend@example.com"],"subject":"主题"}' '你好' | emo send --channel email
 emo send --channel slack --to 'channel:<channel_id>' --text '你好'
 emo send --channel slack --to 'dm:<app_dm_id>' --text '你好'
+emo status
+emo channels
 emo send --channel telegram --to 'chat:424242' --text '你好'
+printf '%s' '你好' | emo send --channel feishu --to '<chat_id>' --text-stdin
 emo send --channel matrix --to '!room:example.org' --text '你好'  # explicit send opt-in required
 emo send --channel mastodon --to 'mention:7' --reply-to 'mention:7:99' --text '你好'
 emo send --channel messenger --to 'psid:<PSID>' --reply-to '<message-id>' --text '你好'
 emo send --channel viber --to 'user:<viber_user_id>' --text '你好'
 emo recv --conversation '<chat_id>'
-emo recv --conversation '<chat_id>' --wait --timeout 30
+emo recv --conversation '<chat_id>' --wait --timeout 30 --wait-id 'incoming-1'
+emo cancel-wait --wait-id 'incoming-1'
 emo recv --conversation '<chat_id>' --json
 emo recv --conversation '<chat_id>' --ids-only
 emo doctor
@@ -381,8 +385,8 @@ Telegram 使用 `chat:<numeric_chat_id>`，forum topic 使用
 Viber 使用 `user:<viber_user_id>`，且必须精确命中 `EMO_VIBER_ALLOWED_RECEIVERS`。裸 id 会被拒绝，避免把目标路由到错误的发送接口。
 
 MCP Harness 使用 `list_channels`、`list_connections`、`connection_status`、
-`list_conversations`、`read_messages`、`send_message`。CLI 可用
-`emo connections [--connection ID]` 查看同一套 Webhook 状态；未核验能力默认关闭，
+`list_conversations`、`read_messages`、`wait_messages`、`cancel_wait`、`send_message`。
+CLI 可用 `emo connections [--connection ID]` 查看同一套 Webhook 状态；未核验能力默认关闭，
 `needs_ingress`、`needs_permission` 和 `degraded` 不会被伪装成已连接。
 邮件发送先 prepare 再 deliver：首次携带 `email` 意图获得短时效 draft；随后以相同
 正文/文件及 `email {draft}` 调用，`conversation_id` 使用返回的 draft。实际收件人
@@ -396,7 +400,7 @@ stdin 读取，不进入 argv。
 微信通道 `wechat` 还提供 `desktop_status`、`list_desktop_conversations`、
 `read_desktop_conversation`；CLI 可用 `emo desktop-status` 只查看状态，不读取正文。
 
-`emo recv` 只读当前内存环，不能恢复重启前或已过期的消息。终端文本输出会转义危险控制字符；`--json` 和 `--ids-only` 是显式选项。
+`emo recv` 只读当前内存环，不能恢复重启前或已过期的消息。`--wait` 在 daemon 端等待匹配消息而非客户端轮询；超时作为成功结果返回。`--wait-id` 可由另一个进程用 `emo cancel-wait` 取消。终端文本输出会转义危险控制字符；共享操作的 `--json` 使用稳定 envelope，成功写 stdout、错误写 stderr，退出码与错误码见 [ADR 0011](docs/adr/0011-shared-access-layer.md)。`send --text` 保留兼容；自动化建议用 `--text-stdin` 避免正文进入 argv。
 
 ## 安全与限制
 
@@ -419,6 +423,7 @@ stdin 读取，不进入 argv。
 [ADR 0002](docs/adr/0002-no-message-storage.md) 与
 [ADR 0003](docs/adr/0003-isolated-runtime-host.md)（隔离宿主）、
 [ADR 0004](docs/adr/0004-unified-email-channel.md)（统一邮件渠道）、
+[统一接入与有界等待 ADR 0011](docs/adr/0011-shared-access-layer.md)、
 [Slack Socket Mode ADR](docs/adr/0010-slack-socket-mode.md)、
 [Telegram Bot API ADR](docs/adr/0008-telegram-official-bot-api.md)、
 [Matrix Client-Server API ADR](docs/adr/0013-matrix-client-server-api.md)、

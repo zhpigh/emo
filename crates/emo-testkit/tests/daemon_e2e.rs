@@ -3,12 +3,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use emo_core::{
-    AttachmentRef, Channel, ChannelInfo, ChannelSender, EmoResult, EventSource, InboundMessage,
-    SecretBytes, SentRef,
+    AttachmentRef, Channel, ChannelInfo, ChannelSender, EmoError, EmoResult, EventSource,
+    InboundMessage, Policy, RateBudget, SecretBytes, SentRef,
 };
 use emo_daemon::{Command, EmoPaths, IpcClient, ResponseBody, ServerConfig, start};
-use emo_testkit::FakeChannel;
+use emo_testkit::{FakeChannel, FakeDesktopChannel};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
@@ -202,6 +203,103 @@ async fn fake_channel_round_trip_and_restart() {
     };
     assert_eq!(task_facts, 2, "task facts survive restart");
     handle2.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn daemon_size_errors_keep_structured_limit_details() {
+    let temp = tempfile::tempdir().unwrap();
+    let paths = paths(temp.path());
+    let (channel, _injector) = FakeChannel::new();
+    let channel = Arc::new(channel);
+    let handle = start(
+        paths.clone(),
+        ServerConfig::default(),
+        vec![channel.clone()],
+    )
+    .await
+    .unwrap();
+    let size = emo_core::DEFAULT_MAX_MESSAGE_BYTES + 1;
+    let error = IpcClient::new(&paths)
+        .request(Command::SendMessage {
+            channel: "fake".into(),
+            conversation_id: "conv-size".into(),
+            body_base64: BASE64.encode(vec![b'x'; size]),
+            file_name: None,
+            reply_to: None,
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        EmoError::MessageTooLarge {
+            size: actual,
+            limit
+        } if actual == size && limit == emo_core::DEFAULT_MAX_MESSAGE_BYTES
+    ));
+    assert!(channel.outbound().is_empty());
+    handle.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn unsupported_file_send_does_not_consume_the_shared_budget() {
+    let temp = tempfile::tempdir().unwrap();
+    let paths = paths(temp.path());
+    let (channel, _injector) = FakeChannel::new();
+    let channel = Arc::new(channel);
+    let handle = start(
+        paths.clone(),
+        ServerConfig {
+            policy: Policy {
+                rate: RateBudget {
+                    per_minute: 1,
+                    per_hour: 1,
+                },
+                ..Policy::default()
+            },
+            ..ServerConfig::default()
+        },
+        vec![channel.clone(), Arc::new(FakeDesktopChannel::new())],
+    )
+    .await
+    .unwrap();
+    let client = IpcClient::new(&paths);
+    let unsupported = client
+        .request(Command::SendMessage {
+            channel: "wechat".into(),
+            conversation_id: "synthetic-desktop-target".into(),
+            body_base64: BASE64.encode(b"synthetic-file"),
+            file_name: Some("synthetic.txt".into()),
+            reply_to: None,
+        })
+        .await;
+    assert!(matches!(unsupported, Err(EmoError::InvalidInput(_))));
+
+    assert!(
+        client
+            .request(Command::SendMessage {
+                channel: "fake".into(),
+                conversation_id: "conv-budget".into(),
+                body_base64: BASE64.encode(b"budget-check"),
+                file_name: None,
+                reply_to: None,
+            })
+            .await
+            .is_ok()
+    );
+    assert!(matches!(
+        client
+            .request(Command::SendMessage {
+                channel: "fake".into(),
+                conversation_id: "conv-budget".into(),
+                body_base64: BASE64.encode(b"over-budget"),
+                file_name: None,
+                reply_to: None,
+            })
+            .await,
+        Err(EmoError::BudgetExceeded { .. })
+    ));
+    assert_eq!(channel.outbound().len(), 1);
+    handle.shutdown().await.unwrap();
 }
 
 #[tokio::test]

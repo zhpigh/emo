@@ -13,11 +13,11 @@ use zeroize::{Zeroize, Zeroizing};
 use crate::ipc::{Command, Request, Response, ResponseBody};
 use crate::paths::EmoPaths;
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct IpcClient {
     socket_path: PathBuf,
     token_path: PathBuf,
-    next_id: AtomicU64,
+    next_id: std::sync::Arc<AtomicU64>,
 }
 
 impl IpcClient {
@@ -29,7 +29,7 @@ impl IpcClient {
         Self {
             socket_path,
             token_path,
-            next_id: AtomicU64::new(1),
+            next_id: std::sync::Arc::new(AtomicU64::new(1)),
         }
     }
 
@@ -48,6 +48,19 @@ impl IpcClient {
     }
 
     pub async fn request(&self, command: Command) -> EmoResult<ResponseBody> {
+        self.request_with_timeout(command, Duration::from_secs(15))
+            .await
+    }
+
+    /// Send one request and wait up to `timeout` for the daemon response.
+    /// Long server-side waits use this with a deadline longer than the
+    /// wait itself, so a timeout is reported as a timeout and not as a
+    /// disconnect.
+    pub async fn request_with_timeout(
+        &self,
+        command: Command,
+        timeout: Duration,
+    ) -> EmoResult<ResponseBody> {
         let token_path = self.token_path.clone();
         let token = tokio::task::spawn_blocking(move || read_token(&token_path))
             .await
@@ -74,22 +87,22 @@ impl IpcClient {
         writer
             .write_all(&encoded)
             .await
-            .map_err(|_| EmoError::Ipc("failed to write request".into()))?;
+            .map_err(|_| EmoError::IpcDisconnected)?;
         drop(encoded);
         writer
             .flush()
             .await
-            .map_err(|_| EmoError::Ipc("failed to flush request".into()))?;
+            .map_err(|_| EmoError::IpcDisconnected)?;
 
         let mut reader = IpcLineReader::new(reader);
-        let line = tokio::time::timeout(Duration::from_secs(15), reader.read_line(false))
+        let line = tokio::time::timeout(timeout, reader.read_line(false))
             .await
-            .map_err(|_| EmoError::Ipc("daemon response timed out".into()))?
-            .map_err(|_| EmoError::Ipc("failed to read daemon response".into()))?
-            .ok_or_else(|| EmoError::Ipc("daemon closed the connection".into()))?;
+            .map_err(|_| EmoError::TimedOut)?
+            .map_err(|_| EmoError::IpcDisconnected)?
+            .ok_or(EmoError::IpcDisconnected)?;
         drop(reader);
         if matches!(line.as_slice(), b"\n" | b"\r\n") {
-            return Err(EmoError::Ipc("daemon closed the connection".into()));
+            return Err(EmoError::IpcDisconnected);
         }
         let response: Response = serde_json::from_slice(&line)?;
         drop(line);
@@ -97,9 +110,32 @@ impl IpcClient {
             return Err(EmoError::Ipc("daemon response id mismatch".into()));
         }
         match response.body {
-            ResponseBody::Error { code, message } => Err(match code.as_str() {
+            ResponseBody::Error {
+                code,
+                message,
+                size,
+                limit,
+            } => Err(match code.as_str() {
                 "unauthorized" => EmoError::Unauthorized,
                 "human_approval_unavailable" => EmoError::HumanApprovalUnavailable,
+                // Older daemons used this code before the explicit send call
+                // itself became the confirmation boundary.
+                "confirmation_required" => EmoError::NotPermitted,
+                "timed_out" => EmoError::TimedOut,
+                "cancelled" => EmoError::Cancelled,
+                "waiter_limit" | "subscription_limit" => EmoError::WaiterLimit,
+                "daemon_stopping" => EmoError::DaemonStopping,
+                "not_found" => EmoError::NotFound,
+                "invalid_input" => EmoError::InvalidInput(message),
+                "message_too_large" => match (size, limit) {
+                    (Some(size), Some(limit)) => EmoError::MessageTooLarge { size, limit },
+                    // Older daemons did not carry structured details. Their
+                    // message is content-free, so use it as the stable class
+                    // diagnostic rather than inventing policy measurements.
+                    _ => EmoError::InvalidInput(message),
+                },
+                "policy_denied" => EmoError::NotPermitted,
+                "rate_limited" => EmoError::BudgetExceeded { scope: "send" },
                 "send_failed" => EmoError::Channel(message),
                 "response_too_large" => EmoError::MessageTooLarge {
                     size: MAX_IPC_LINE_BYTES.saturating_add(1),
@@ -275,12 +311,15 @@ fn response_kind(body: &ResponseBody) -> &'static str {
         ResponseBody::Connection { .. } => "connection",
         ResponseBody::Conversations { .. } => "conversations",
         ResponseBody::Messages { .. } => "messages",
+        ResponseBody::WaitResult { .. } => "wait_result",
+        ResponseBody::WaitCancelled { .. } => "wait_cancelled",
         ResponseBody::Sent { .. } => "sent",
         ResponseBody::EmailPrepared { .. } => "email_prepared",
         ResponseBody::EmailReview { .. } => "email_review",
         ResponseBody::EmailApproved => "email_approved",
         ResponseBody::Subscribed => "subscribed",
         ResponseBody::Event { .. } => "event",
+        ResponseBody::SubscriptionOverflow { .. } => "subscription_overflow",
         ResponseBody::DesktopStatus { .. } => "desktop_status",
         ResponseBody::DesktopConversations { .. } => "desktop_conversations",
         ResponseBody::DesktopConversation { .. } => "desktop_conversation",
