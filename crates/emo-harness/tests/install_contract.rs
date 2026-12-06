@@ -865,7 +865,8 @@ mcp_servers:
             .unwrap(),
         &"other"
     ));
-    let emo = servers.get("emo").unwrap().as_mapping().unwrap();
+    let emo_node = servers.get("emo").unwrap();
+    let emo = emo_node.as_mapping().unwrap();
     assert!(yaml_eq(
         &emo.get("command").unwrap(),
         &"/fixture/bin/emo-mcp"
