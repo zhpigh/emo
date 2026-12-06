@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -136,7 +135,7 @@ impl HttpTransport {
         }
         let mut body = ZeroizingJson(body);
         let serialized = zeroize::Zeroizing::new(
-            serde_json::to_string(&body).map_err(|_| TransportError::InvalidText)?,
+            serde_json::to_string(&body.0).map_err(|_| TransportError::InvalidText)?,
         );
         body.zeroize();
         let response = self
@@ -321,6 +320,7 @@ fn zeroize_json(value: &mut Value) {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
     use std::io;
 
     use tokio::io::{AsyncReadExt, AsyncWriteExt};

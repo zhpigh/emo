@@ -9,7 +9,7 @@ use emo_core::{
 
 use crate::config::LineConfig;
 use crate::transport::{
-    HttpTransport, LineTransport, PushRequest, TransportError, valid_raw_target, validate_text,
+    HttpTransport, LineTransport, PushRequest, valid_raw_target, validate_text,
 };
 
 /// Local implementation readiness, not platform authorization or delivery.
@@ -189,7 +189,7 @@ mod tests {
     use std::sync::Mutex;
 
     use super::*;
-    use crate::transport::ReplyRequest;
+    use crate::transport::{ReplyRequest, TransportError};
 
     #[derive(Default)]
     struct RecordingTransport {
