@@ -420,7 +420,13 @@ async fn run() -> anyhow::Result<ExitCode> {
                     reply_to: args.reply_to,
                     email,
                 })
-                .await?;
+                .await
+                .map_err(|error| match error {
+                    emo_core::EmoError::HumanApprovalUnavailable => {
+                        anyhow::anyhow!("human_approval_unavailable: {error}")
+                    }
+                    other => other.into(),
+                })?;
             match response {
                 ResponseBody::Sent { sent } => println!("{}", serde_json::to_string_pretty(&sent)?),
                 _ => anyhow::bail!("unexpected send response"),
