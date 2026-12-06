@@ -587,7 +587,7 @@ async fn drain_next(
     tokio::select! {
         biased;
         activity = socket.next_activity() => {
-            let activity = activity.ok()?;
+            let activity = activity.ok()??;
             *deadline = Instant::now() + DRAIN_IDLE_TIME;
             Some(activity)
         }
