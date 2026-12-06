@@ -189,10 +189,13 @@ connection failure known to precede transmission is classified as not sent; a
 timeout (including HTTP 408), in-flight failure, HTTP 5xx response, or successful
 response with invalid conversation/event ids is ambiguous because X may have
 accepted the DM before the failure. Emo does not retry it. It records metadata
-and looks for a later event sent by the authenticated user, with a timestamp no
-more than one second before the attempt (to account for the API timestamp's
-one-second precision), and matching the target and body hash during polling;
-this is best-effort reconciliation, not proof of exactly-once delivery.
+and looks for an event sent by the authenticated user within a bounded window:
+its timestamp may be no more than one second before the attempt (to account for
+API timestamp precision) and no more than 60 seconds after it. Participant
+targets reconcile only against direct one-to-one events containing exactly the
+authenticated user and target participant; group conversations do not qualify.
+The event must also match the target and body hash during polling. This is
+best-effort reconciliation, not proof of exactly-once delivery.
 
 ## Plugin v1 migration seam
 

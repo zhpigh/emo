@@ -52,6 +52,9 @@ pub const APPROVAL_CAPACITY: usize = 32;
 /// Bounded number of sends whose outcome is unknown.
 pub const AMBIGUOUS_CAPACITY: usize = 64;
 
+/// Maximum time after an attempt that an event may reconcile the send.
+const AMBIGUOUS_RECONCILE_WINDOW_MS: i64 = 60_000;
+
 /// How long a prepared send confirmation stays valid.
 pub const APPROVAL_TTL: Duration = Duration::from_secs(120);
 
@@ -195,13 +198,15 @@ impl Ambiguous {
             entry.reconciled_event_id.is_none()
                 && entry.body_hash == body_hash
                 && entry.authenticated_user_id == authenticated_user_id
-                && target_matches_event(&entry.target, event)
+                && target_matches_event(&entry.target, event, authenticated_user_id)
                 && event.sender_id.as_deref() == Some(authenticated_user_id)
                 && event.created_at.as_deref().is_some_and(|created_at| {
                     parse_created_at(created_at).is_some_and(|timestamp| {
                         // X timestamps have one-second precision; tolerate only
-                        // that rounding when matching the attempt window.
+                        // that rounding before the attempt and a short delay after it.
                         timestamp + 1_000 >= entry.attempted_at_unix_ms
+                            && timestamp
+                                <= entry.attempted_at_unix_ms + AMBIGUOUS_RECONCILE_WINDOW_MS
                     })
                 })
         })?;
@@ -213,10 +218,15 @@ impl Ambiguous {
 }
 
 /// Does a delivered event belong to the target of an ambiguous send?
-fn target_matches_event(target: &SendTarget, event: &DmEvent) -> bool {
+fn target_matches_event(target: &SendTarget, event: &DmEvent, authenticated_user_id: &str) -> bool {
     match target {
         SendTarget::Participant(participant) => {
-            event.participant_ids.iter().any(|id| id == participant)
+            event.participant_ids.len() == 2
+                && event.participant_ids.iter().any(|id| id == participant)
+                && event
+                    .participant_ids
+                    .iter()
+                    .any(|id| id == authenticated_user_id)
         }
         SendTarget::Conversation(conversation) => {
             event.dm_conversation_id.as_deref() == Some(conversation.as_str())
@@ -1269,9 +1279,24 @@ mod tests {
         inbound.created_at = Some("2020-01-01T00:00:00Z".into());
         assert!(ambiguous.reconcile_event(&inbound, "99").is_none());
         let mut recipient_copy = event("108", "hello");
+        recipient_copy.participant_ids = vec!["42".into(), "99".into()];
         recipient_copy.created_at = Some(attempt_time.into());
         assert!(ambiguous.reconcile_event(&recipient_copy, "99").is_none());
-        let mut candidate = event("109", "hello");
+
+        let mut group_copy = event("109", "hello");
+        group_copy.participant_ids = vec!["42".into(), "99".into(), "77".into()];
+        group_copy.sender_id = Some("99".into());
+        group_copy.created_at = Some(attempt_time.into());
+        assert!(ambiguous.reconcile_event(&group_copy, "99").is_none());
+
+        let mut late_event = event("110", "hello");
+        late_event.participant_ids = vec!["42".into(), "99".into()];
+        late_event.sender_id = Some("99".into());
+        late_event.created_at = Some("2099-01-02T03:05:06Z".into());
+        assert!(ambiguous.reconcile_event(&late_event, "99").is_none());
+
+        let mut candidate = event("111", "hello");
+        candidate.participant_ids = vec!["42".into(), "99".into()];
         candidate.sender_id = Some("99".into());
         candidate.created_at = Some(attempt_time.into());
         let reconciled = ambiguous.reconcile_event(&candidate, "99");
