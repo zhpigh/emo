@@ -161,7 +161,7 @@ pub fn tool_definitions() -> Vec<Value> {
                 "type": "object",
                 "properties": {
                     "channel": { "type": "string", "description": "Channel id, for example feishu, dingtalk, qq, discord, slack, telegram, googlechat (official Google Chat API), viber (official Viber Bot API, outbound-only), wechat (WeChat), or wecom (Enterprise WeChat). X requires the human CLI confirmation flow and is rejected here." },
-                    "conversation_id": { "type": "string", "description": "Feishu chat id; DingTalk, QQ, or WeCom user:<id> / group:<id>; Discord channel:<channel_id>; Slack channel:<channel_id> / dm:<app_dm_id>; Telegram chat:<numeric_chat_id> or chat:<numeric_chat_id>:topic:<topic_id>; Google Chat spaces/{space_id}; Viber user:<viber_user_id>; X user:<participant_id> / conversation:<dm_conversation_id>" }
+                    "conversation_id": { "type": "string", "description": "Feishu chat id; DingTalk, QQ, or WeCom user:<id> / group:<id>; Discord channel:<channel_id>; Slack channel:<channel_id> / dm:<app_dm_id>; Telegram chat:<numeric_chat_id> or chat:<numeric_chat_id>:topic:<topic_id>; Google Chat spaces/{space_id}; Viber user:<viber_user_id>; X user:<participant_id> / conversation:<dm_conversation_id>" },
                     "text": { "type": "string" },
                     "file_path": { "type": "string", "description": "Path inside EMO_SEND_ROOT for channels that support file sends; arbitrary local paths are rejected. Google Chat (googlechat) and Viber (viber) are text-only and reject file_path, so the MCP tool rejects file_path for both." },
                     "reply_to": { "type": "string" }
