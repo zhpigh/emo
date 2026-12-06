@@ -597,10 +597,9 @@ pub(crate) async fn run_gateway(
                     connected.store(false, Ordering::SeqCst);
                     if let Some(mut drain) = retired.take()
                         && let Some(task) = drain.task.as_mut()
+                        && timeout(Duration::from_secs(2), &mut *task).await.is_err()
                     {
-                        if timeout(Duration::from_secs(2), &mut *task).await.is_err() {
-                            task.abort();
-                        }
+                        task.abort();
                     }
                     if let Some(mut socket) = current { socket.close().await; }
                     return;
