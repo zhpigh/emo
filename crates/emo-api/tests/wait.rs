@@ -61,12 +61,30 @@ async fn wait_for_waiters(paths: &EmoPaths, expected: usize) {
 
 async fn wait_for_message(paths: &EmoPaths, message_id: &str) {
     for _ in 0..1_000 {
-        let messages = app(paths).read(&ReadRequest::default()).await.unwrap();
-        if messages
-            .iter()
-            .any(|message| message.envelope.message_id == message_id)
-        {
-            return;
+        let mut after = None;
+        loop {
+            let messages = app(paths)
+                .read(&ReadRequest {
+                    after: after.clone(),
+                    limit: Some(100),
+                    ..ReadRequest::default()
+                })
+                .await
+                .unwrap();
+            if messages.is_empty() {
+                break;
+            }
+            if messages
+                .iter()
+                .any(|message| message.envelope.message_id == message_id)
+            {
+                return;
+            }
+            let last = messages.last().unwrap().envelope.message_id.clone();
+            if after.as_ref() == Some(&last) {
+                break;
+            }
+            after = Some(last);
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
