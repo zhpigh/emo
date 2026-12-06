@@ -162,6 +162,12 @@ struct DispatchOutcome {
     subscription: Option<(u64, Option<String>, mpsc::UnboundedReceiver<MessageView>)>,
 }
 
+/// A factory that discovers the daemon's channels.
+///
+/// The factory runs while the daemon holds the exclusive home lock, so it must
+/// not perform any other locking or long-lived work.
+pub type ChannelFactory = Box<dyn FnOnce() -> EmoResult<Vec<Arc<dyn Channel>>> + Send>;
+
 /// Source of the daemon's channel set.
 ///
 /// The daemon resolves the source only after it owns the exclusive home lock.
@@ -172,7 +178,7 @@ pub enum ChannelSource {
     /// Channels that were built before the lock was taken.
     Prebuilt(Vec<Arc<dyn Channel>>),
     /// A factory that discovers channels while the home lock is held.
-    Factory(Box<dyn FnOnce() -> EmoResult<Vec<Arc<dyn Channel>>> + Send>),
+    Factory(ChannelFactory),
 }
 
 impl ChannelSource {
