@@ -105,7 +105,7 @@ impl LineSendRegistry {
         let index = pending_sends
             .iter()
             .position(|pending| pending.view.operation_id == operation_id)
-            .ok_or_else(|| EmoError::NotFound)?;
+            .ok_or(EmoError::NotFound)?;
         Ok(pending_sends[index].view.clone())
     }
 
@@ -119,7 +119,7 @@ impl LineSendRegistry {
         confirmation_key: Option<&SecretBytes>,
         now_unix_ms: i64,
     ) -> EmoResult<PendingLineSend> {
-        let key = confirmation_key.ok_or_else(|| EmoError::Unavailable)?;
+        let key = confirmation_key.ok_or(EmoError::Unavailable)?;
         validate_confirmation_key(key.as_bytes())?;
         let supplied = URL_SAFE_NO_PAD
             .decode(proof)
@@ -131,7 +131,7 @@ impl LineSendRegistry {
         let index = pending_sends
             .iter()
             .position(|pending| pending.view.operation_id == operation_id)
-            .ok_or_else(|| EmoError::NotPermitted)?;
+            .ok_or(EmoError::NotPermitted)?;
         if pending_sends[index].expires_at_unix_ms <= now_unix_ms {
             pending_sends.remove(index);
             return Err(EmoError::NotPermitted);
@@ -215,7 +215,7 @@ fn update_mac_length_prefixed(mac: &mut HmacSha256, bytes: &[u8]) {
 }
 
 fn update_hash_length_prefixed(hasher: &mut Sha256, bytes: &[u8]) {
-    Digest::update(hasher, &(bytes.len() as u64).to_be_bytes());
+    Digest::update(hasher, (bytes.len() as u64).to_be_bytes());
     Digest::update(hasher, bytes);
 }
 
