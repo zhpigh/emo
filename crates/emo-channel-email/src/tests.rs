@@ -378,6 +378,7 @@ fn inbox_aliases_remain_isolated_between_accounts() {
     let mut right = account("acct_a2", "work@example.test");
     left.watched_folders = vec!["inbox".into()];
     right.watched_folders = vec!["InBoX".into()];
+    right.default_identity = false;
     let (channel, _) = mock_channel(EmailConfig {
         accounts: vec![left, right],
         ..EmailConfig::default()
