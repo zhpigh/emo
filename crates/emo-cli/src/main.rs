@@ -45,8 +45,8 @@ enum Command {
         #[arg(long = "skip-harness", value_name = "ID")]
         skip_harness: Vec<String>,
         /// Fail the whole run before any write when a detected client's config
-        /// is ambiguous. By default that client is isolated and reported, and
-        /// the healthy clients still run.
+        /// is ambiguous or Antigravity has a conflicting user-scope emo entry.
+        /// By default those clients are isolated, and healthy clients still run.
         #[arg(long)]
         strict: bool,
         /// Write Harness configs and the guide without starting the daemon.
@@ -518,7 +518,7 @@ async fn run(cli: Cli, operation: Operation, request_id: &str) -> Result<ExitCod
                             "configuration: existing shared YAML required; comment-preserving extensions.emo stdio entry; aliases, tags and merge keys are rejected; etcetera 0.11 uses XDG on macOS and Linux, so absolute XDG_CONFIG_HOME selects goose/config.yaml and absolute GOOSE_PATH_ROOT selects config/config.yaml; EMO_GOOSE_CONFIG_PATH is an exact file override"
                         ),
                         emo_harness::Format::AntigravityJson => println!(
-                            "configuration: existing non-empty strict-JSON ~/.gemini/config/mcp_config.json required; stdio mcpServers.emo uses command/args/env only, with no type/enabled keys; missing, zero-byte, invalid, duplicate-key, conflicting emo, symlinked target and symlinked parent configurations are skipped with an actionable UI-init step; project .agents/mcp_config.json is inspected read-only for an emo entry and never written, and its precedence is not claimed"
+                            "configuration: existing non-empty strict-JSON ~/.gemini/config/mcp_config.json required; stdio mcpServers.emo uses command/args/env only. Missing or empty config must be initialized in the official UI; invalid or symlinked configs are skipped. A different user-scope emo entry is never overwritten: setup skips it by default and --strict fails before writes. Project .agents/mcp_config.json is checked read-only for an emo entry; its precedence is not claimed"
                         ),
                         _ => {}
                     }

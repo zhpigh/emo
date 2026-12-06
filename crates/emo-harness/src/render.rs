@@ -14,6 +14,19 @@ use yaml_edit::{
 
 use crate::{Format, HarnessAdapter, McpServerSpec};
 
+/// A valid user config already declares a different `emo` server.
+/// Do not include the existing entry (which may contain secrets) in this error.
+#[derive(Debug)]
+pub struct ExistingEmoEntryConflict;
+
+impl fmt::Display for ExistingEmoEntryConflict {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("existing emo entry differs; review it manually")
+    }
+}
+
+impl std::error::Error for ExistingEmoEntryConflict {}
+
 struct UniqueJsonValue(Value);
 
 impl<'de> Deserialize<'de> for UniqueJsonValue {
@@ -492,10 +505,7 @@ fn render_codebuddy_jsonc(existing: &str, command: &str, home: &str) -> Result<V
             .ok_or_else(|| anyhow!("mcpServers must be an object"))?,
     };
     if let Some(previous) = servers.get("emo") {
-        ensure!(
-            *previous == entry,
-            "existing emo entry differs; review it manually"
-        );
+        ensure!(*previous == entry, ExistingEmoEntryConflict);
         return Ok(existing.as_bytes().to_vec());
     }
     let (_, Some((_, value_end))) = root_json_property_range(&sanitized, "mcpServers")? else {
@@ -995,7 +1005,7 @@ fn render_hermes_yaml(existing: Option<&str>, command: &str, home: &str) -> Resu
             previous
                 .as_mapping()
                 .is_some_and(|mapping| yaml_eq(mapping, &expected)),
-            "existing emo entry differs; review it manually"
+            ExistingEmoEntryConflict
         );
     } else {
         servers.set("emo", expected);
@@ -1058,10 +1068,7 @@ fn render_continue_yaml(existing: Option<&str>, command: &str, home: &str) -> Re
         .collect();
     match matches.as_slice() {
         [] => servers.push(expected),
-        [previous] => ensure!(
-            previous.yaml_eq(&expected),
-            "existing emo entry differs; review it manually"
-        ),
+        [previous] => ensure!(previous.yaml_eq(&expected), ExistingEmoEntryConflict),
         _ => bail!("duplicate emo entries; review it manually"),
     }
     Ok(file.to_string().into_bytes())
@@ -1165,10 +1172,7 @@ fn render_goose_yaml(existing: Option<&str>, command: &str, home: &str) -> Resul
     entry.set("enabled", true);
     match extensions.get("emo") {
         None => extensions.set("emo", entry),
-        Some(previous) => ensure!(
-            previous.yaml_eq(&entry),
-            "existing emo entry differs; review it manually"
-        ),
+        Some(previous) => ensure!(previous.yaml_eq(&entry), ExistingEmoEntryConflict),
     }
     Ok(file.to_string().into_bytes())
 }
@@ -1238,7 +1242,7 @@ fn render_gptme_toml(existing: Option<&str>, command: &str, home: &str) -> Resul
                 .expect("one matching server counted above");
             ensure!(
                 gptme_entry_matches(previous, command, home),
-                "existing emo entry differs; review it manually"
+                ExistingEmoEntryConflict
             );
         }
         _ => bail!("duplicate emo servers; review it manually"),
@@ -1280,10 +1284,7 @@ fn render_antigravity_json(existing: Option<&str>, command: &str, home: &str) ->
         "env": {"EMO_HOME": home}
     });
     if let Some(previous) = servers.get("emo") {
-        ensure!(
-            *previous == entry,
-            "existing emo entry differs; review it manually"
-        );
+        ensure!(*previous == entry, ExistingEmoEntryConflict);
     }
     servers.insert("emo".into(), entry);
     let mut bytes = serde_json::to_vec_pretty(&root)?;
@@ -1362,7 +1363,7 @@ impl HarnessAdapter {
                     if let Some(previous) = servers.get("emo") {
                         ensure!(
                             codex_entry_matches(previous, command, home),
-                            "existing emo entry differs; review it manually"
+                            ExistingEmoEntryConflict
                         );
                         // The entry already matches. Return the user's own
                         // bytes so a rerun does not rewrite or reformat the
@@ -1376,7 +1377,7 @@ impl HarnessAdapter {
                     if let Some(previous) = servers.get("emo") {
                         ensure!(
                             open_interpreter_entry_matches(previous, command, home),
-                            "existing emo entry differs; review it manually"
+                            ExistingEmoEntryConflict
                         );
                     } else {
                         servers["emo"] = Item::Table(emo);
@@ -1487,10 +1488,7 @@ impl HarnessAdapter {
         // never be replaced, because overwriting it could silently disable
         // or redirect the MCP server the user configured.
         if let Some(previous) = servers.get("emo") {
-            ensure!(
-                *previous == entry,
-                "existing emo entry differs; review it manually"
-            );
+            ensure!(*previous == entry, ExistingEmoEntryConflict);
             if self.format == Format::ClaudeJson {
                 // The entry already matches. Return the user's own bytes so a
                 // rerun does not rewrite the file: reformatting it would

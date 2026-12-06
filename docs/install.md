@@ -80,9 +80,13 @@ isolates that client: the files are left byte-for-byte unchanged, the run
 prints `skipped <client>: ambiguous config: ...; left unchanged`, and every
 healthy client is still configured.
 
-Pass `--strict` to keep the fail-closed behavior: the whole run stops with the
-same diagnostic before **any** file is written. A client excluded with
-`--skip-harness` is never inspected, so it cannot trigger either path.
+Pass `--strict` to stop the whole run with a diagnostic before **any** file
+is written. This also applies when Google Antigravity's user config already
+contains a different `emo` entry: by default setup reports and skips that
+client; with `--strict` the whole run fails. Setup never overwrites the entry.
+Antigravity's missing or empty config still needs official UI initialization;
+setup skips it even with `--strict` and never creates it. A client excluded
+with `--skip-harness` is never inspected, so it cannot trigger these checks.
 
 ## Checking a release package
 
@@ -150,16 +154,17 @@ whose content changed, preserves unrelated JSON/TOML settings, and keeps
 comments in the Codex, Open Interpreter and gptme TOML configs and the Continue,
 Hermes and Goose YAML configs. It exits nonzero with a diagnostic when a
 prerequisite, daemon start, or MCP handshake fails, or when `--strict` meets an
-ambiguous client; in that case it does not report the Harnesses as configured
-and writes no Harness config. Without `--strict`, an ambiguous client is
-isolated and the remaining clients are still written.
+ambiguous client or an Antigravity user-entry conflict; in that case it does
+not report the Harnesses as configured or write any Harness config. Without
+`--strict`, those clients are isolated and the remaining clients are written.
 
 ## What `emo setup` does
 
 1. **Plans without writing** — reads every detected Harness config and computes
    all new file contents first. Malformed JSON/TOML/YAML, duplicate JSON/YAML
    mapping keys (using consumer-equivalent YAML 1.1 identities for Hermes), or
-   unsupported Hermes mapping keys abort before any file is changed.
+   unsupported Hermes mapping keys abort before any file is changed, except
+   that Antigravity's invalid user config is skipped without writing it.
 2. **Checks prerequisites** — Unix platform, an executable `emo-mcp`, an
    executable `emo-daemon`, and a usable `EMO_HOME`. A detected Harness is not
    given a broken config when `emo-mcp` is missing; setup fails with the exact
@@ -173,16 +178,18 @@ isolated and the remaining clients are still written.
    contacts the daemon and initializes the store itself under the setup lock.
 5. **Applies transactionally** — takes a cross-process lock, re-checks that the
    store schema exists, then writes the MCP server entry and skill/guide files
-   with mode `0600`/`0644` via temporary files and rename. Symlinked user-scope
-   write targets are resolved and updated in place, never replaced, except that
-   T3 Code's effective settings file is also project-override evidence and a
-   symlink there fails closed. If any write fails, earlier writes are rolled
-   back. Configs contain the `emo-mcp` command and `EMO_HOME`, never credentials.
+   via temporary files and rename. Existing permissions can only be tightened
+   to the `0600` config or `0644` guide limit; new guides honor the caller's
+   umask. Supported user-config symlinks are resolved and the real target is
+   updated in place, never the link. T3 Code's effective settings file rejects
+   symlinks, and Antigravity does not follow symlinked configs or parent dirs.
+   If a write fails, earlier writes are rolled back. Configs contain the
+   `emo-mcp` command and `EMO_HOME`, never credentials.
 6. **Prints exact manual steps** — for an unknown Harness, missing binaries,
    missing channel credentials, acknowledged project-layer overrides, and the
    restart each Harness needs.
 
-For detected Pi, T3 Code and gptme installations, setup also performs a
+For detected Pi, T3 Code, gptme and Antigravity installations, setup also performs a
 read-only, content-redacted check of supported project-layer overrides before
 any Harness write. If a project entry can override or disable the user-scope
 `emo` server, setup fails closed with a remedy to review that file and rerun
@@ -213,6 +220,9 @@ The supported detection scope is deliberately bounded:
   override; gptme documents its constructor default as false, while the generated
   user config explicitly sets it to true. Setup does not search ancestor
   directories.
+- Antigravity: `<current-working-directory>/.agents/mcp_config.json` only.
+  A project `mcpServers.emo` requires acknowledgment, not a write; setup does
+  not assume which scope Antigravity will actually use.
 
 Workspace project-config reads reject a symlink at the file or at any parent
 component below the canonical workspace root. The check happens before reading
@@ -233,8 +243,8 @@ It also writes `$EMO_HOME/GUIDE.md`, the Harness-independent fallback guide.
 | --- | --- | --- | --- |
 | Claude Code | `CLAUDE_CONFIG_DIR`, `~/.claude.json`, `~/.claude/`, or `claude` on `PATH` | `mcpServers.emo` in the user config (`$CLAUDE_CONFIG_DIR/.claude.json` when set); skill at `$CLAUDE_CONFIG_DIR/skills/emo/SKILL.md` (default `~/.claude/skills/emo/SKILL.md`) | Claude Code 2.1.336, MCP protocol `2025-06-18` |
 | Codex CLI | `CODEX_HOME` (created when missing), default `~/.codex/`, or `codex` on `PATH` | `[mcp_servers.emo]` in `$CODEX_HOME/config.toml`; guide at `$CODEX_HOME/skills/emo/SKILL.md` | codex-cli 0.174.0, MCP protocol `2025-06-18` |
-| Gemini CLI / Qwen Code | `~/.gemini/` / `~/.qwen/` or `gemini` / `qwen` on `PATH` | `mcpServers.emo` in user `settings.json` (Gemini: `$GEMINI_CLI_HOME/settings.json` if set); six core tools, no trust bypass | Official schema + offline fixtures |
-| Kimi Code CLI | `~/.kimi-code/` or explicit `KIMI_CODE_HOME` | `mcpServers.emo` in `mcp.json` there; six core tools | Current CLI schema + offline fixture, not legacy Python Kimi CLI |
+| Gemini CLI / Qwen Code | Gemini: `~/.gemini/settings.json`, `gemini` on `PATH`, or `GEMINI_CLI_HOME`; Qwen: `~/.qwen/` or `qwen` on `PATH` | `mcpServers.emo` in user `settings.json` (Gemini override: `$GEMINI_CLI_HOME/.gemini/settings.json`); `includeTools` allows `list_channels`, `list_conversations`, `read_messages`, `send_message`, with `trust: false` | Official schema + offline fixtures |
+| Kimi Code CLI | `~/.kimi-code/` or explicit `KIMI_CODE_HOME` | `mcpServers.emo` in `mcp.json` there; four-tool `enabledTools` | Current CLI schema + offline fixture, not legacy Python Kimi CLI |
 | Cline CLI | `~/.cline/data/settings/`, `cline` on `PATH`, or `CLINE_MCP_SETTINGS_PATH` | User `cline_mcp_settings.json` in that directory, or the exact override file; no auto-approvals | CLI schema + offline fixture, not IDE profiles |
 | OpenHands CLI | Existing `~/.openhands/mcp.json` | `mcpServers.emo` in that file | CLI 1.0+ JSON schema + offline fixture, not legacy TOML |
 | Cursor | `~/.cursor/mcp.json`, `~/.cursor/`, `cursor` on `PATH`, or exact `EMO_CURSOR_MCP_PATH` | `mcpServers.emo` with `command`/`args`/`env` | Official docs + offline strict-JSON fixture; no live session |
@@ -252,6 +262,7 @@ It also writes `$EMO_HOME/GUIDE.md`, the Harness-independent fallback guide.
 | OpenClaw | Existing `~/.openclaw/openclaw.json`, or exact `EMO_OPENCLAW_CONFIG_PATH` | `mcp.servers.emo` with `command`/`args`/`env` and `enabled: true`; normal JSON5 fails closed; `$include` on the document root, `mcp`, or `mcp.servers` fails closed before planning because included files are not read | Official docs + offline strict-JSON fixture; documented on-demand stdio startup was not live-tested; no telemetry setting is changed |
 | Hermes Agent | Existing `~/.hermes/config.yaml`, or exact `EMO_HERMES_CONFIG_PATH` | Root `mcp_servers.emo` with `command`/`args`/`env`; comments and safe root merges unrelated to `mcp_servers` are preserved; duplicate keys use consumer-equivalent YAML 1.1 identities and unsupported mapping keys fail closed; aliases or merges that can affect `mcp_servers` fail closed; `lazy` is omitted without a prior live schema cache | Official docs + offline YAML fixture; no live session |
 | CodeBuddy CLI | Existing `~/.codebuddy/.mcp.json`, absolute `CODEBUDDY_CONFIG_DIR` (selects `<dir>/.mcp.json`), or exact `EMO_CODEBUDDY_MCP_PATH` | `mcpServers.emo` with `type: stdio` and `command`/`args`/`env`; valid JSONC inside `.mcp.json` is accepted and comments/unrelated bytes are preserved; `.mcp.jsonc` and deprecated fallback files are not targets or detection evidence | Official docs/v2.42.0 + offline JSONC fixture; no live session |
+| Google Antigravity | `~/.gemini/config/mcp_config.json`, `~/.gemini/config/`, or `antigravity` on `PATH` | Only merges into an existing, valid, nonempty user config; `mcpServers.emo` uses `command`/`args`/`env` only. `.agents/mcp_config.json` is checked read-only; a project `emo` entry requires `--acknowledge-project-overrides` | Official MCP docs + offline strict-JSON fixture; no live session or verified project precedence |
 | Qoder | `~/.qoder/settings.json`, `~/.qoder/`, `qoder` on `PATH`, absolute `QODER_CONFIG_DIR` (selects `<dir>/settings.json`), or exact `EMO_QODER_SETTINGS_PATH` | User `mcpServers.emo` with `command`/`args`/`env`; project and local scopes are not written | Official CLI/connector docs + offline strict-JSON fixture; no live session |
 | Warp Agent CLI | Existing macOS `~/.warp_cli/.mcp.json`, or exact `EMO_WARP_CLI_MCP_PATH` | Global `mcpServers.emo` with `command`/`args`/`env`; project-scoped MCP files are not written | Official CLI/MCP docs + offline strict-JSON fixture; no live session |
 | Open Interpreter | Exact `EMO_OPEN_INTERPRETER_CONFIG_PATH` only; binary, directory and default-file evidence are unsupported | User `[mcp_servers.emo]` with `command`/`args`/`env`; TOML comments preserved; project config and approval policy are not changed | Official current-mainline MCP/config docs + offline TOML fixture; released pip YAML-profile installs fail closed; no live or released TOML-package verification |

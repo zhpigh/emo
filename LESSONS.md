@@ -68,10 +68,18 @@ fail-closed rather than skipping files that disappear.
   rerun could silently rewrite a user's own MCP server entry — changing the
   command, dropping `env.EMO_HOME`, or removing approval and tool-filter
   fields. Every client now refuses a differing entry with
-  `existing emo entry differs; review it manually`, and an identical entry is
-  returned as the user's own bytes so a rerun does not rewrite the file or
-  change its mtime. When adding a new client, apply the rule at the renderer
-  and assert both the conflict and the byte-identical rerun offline.
+  `existing emo entry differs; review it manually`. Claude Code and Codex
+  preserve the exact original bytes for a matching entry. Test conflicts and
+  reruns offline, and keep a typed conflict error separate from an unsupported
+  or uninitialized config so setup can enforce `--strict` before writing.
+
+## Setup permission replay
+
+- **Seen 9×** in isolated setup reruns: guide creation honored `umask 077`,
+  but the unchanged-content path assigned the planned `0644` mode. Treat
+  planned permissions as a ceiling for existing targets; test both unchanged
+  and replaced bytes, plus exact rollback, without changing the test runner's
+  process-wide umask.
 
 ## Ambiguous client configs
 

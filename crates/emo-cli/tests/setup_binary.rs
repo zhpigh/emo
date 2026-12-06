@@ -293,6 +293,178 @@ fn ambiguous_clients_are_isolated_by_default_and_the_cli_succeeds() {
     }
 }
 
+/// Compare an initialized config, a typed conflict, and missing official
+/// initialization with the same otherwise-working CLI invocation.
+#[test]
+fn antigravity_strict_conflict_is_read_only_but_default_isolates_it() {
+    let root = tempfile::tempdir().unwrap();
+    let user = root.path().join("user");
+    let project = root.path().join("project");
+    let mcp = root.path().join("bin/emo-mcp");
+    let daemon = root.path().join("bin/emo-daemon");
+    let config = user.join(".gemini/config/mcp_config.json");
+    let qwen = user.join(".qwen/settings.json");
+    let marker = root.path().join("spawned");
+    let fixture = "#!/bin/sh\n: > \"$EMO_TEST_SPAWN_MARKER\"\nexit 1\n";
+    for binary in [&mcp, &daemon] {
+        write_executable(binary, fixture);
+    }
+    for dir in [
+        project.as_path(),
+        config.parent().unwrap(),
+        qwen.parent().unwrap(),
+    ] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let qwen_before = br#"{"mcpServers":{"other":{"command":"qwen-other"}}}"#;
+    let conflict = br#"{"mcpServers":{"emo":{"command":"private-config-canary"}}}"#;
+    std::fs::write(&qwen, qwen_before).unwrap();
+    std::fs::write(&config, conflict).unwrap();
+    let home = root.path().join("emo-home");
+    let run = |flags: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_emo"))
+            .current_dir(&project)
+            .args(["--home"])
+            .arg(&home)
+            .arg("setup")
+            .args(flags)
+            .env_clear()
+            .env("HOME", &user)
+            .env("PATH", mcp.parent().unwrap())
+            .env("EMO_MCP_BIN", &mcp)
+            .env("EMO_DAEMON_BIN", &daemon)
+            .env("EMO_TEST_SPAWN_MARKER", &marker)
+            .output()
+            .unwrap()
+    };
+    for flags in [
+        &["--strict", "--config-only"][..],
+        &["--strict", "--dry-run"],
+        &["--strict"],
+    ] {
+        let output = run(flags);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{flags:?}: {stderr}");
+        assert!(stderr.contains("Google Antigravity"), "{stderr}");
+        assert!(stderr.contains("existing emo entry differs"), "{stderr}");
+        assert!(!stderr.contains("private-config-canary"), "{stderr}");
+        assert_eq!(std::fs::read(&config).unwrap(), conflict);
+        assert_eq!(std::fs::read(&qwen).unwrap(), qwen_before);
+        assert!(!home.exists(), "must not write a lock, guide or facts.db");
+        assert!(!marker.exists(), "must not spawn either binary");
+    }
+
+    let output = run(&["--config-only"]);
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("skipped Google Antigravity: existing emo entry differs"));
+    assert!(stdout.contains("configured Qwen Code"));
+    assert!(!stdout.contains("private-config-canary"));
+    assert_eq!(std::fs::read(&config).unwrap(), conflict);
+    assert_ne!(std::fs::read(&qwen).unwrap(), qwen_before);
+
+    std::fs::write(&config, br#"{"mcpServers":{"other":{"command":"other"}}}"#).unwrap();
+    for _ in 0..2 {
+        let output = run(&["--strict", "--config-only"]);
+        assert!(output.status.success(), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stdout).contains("configured Google Antigravity"));
+        let rendered: Value = serde_json::from_slice(&std::fs::read(&config).unwrap()).unwrap();
+        assert_eq!(rendered["mcpServers"]["other"]["command"], "other");
+        assert_eq!(
+            rendered["mcpServers"]["emo"],
+            serde_json::json!({"command": mcp, "args": [], "env": {"EMO_HOME": home}})
+        );
+    }
+
+    std::fs::remove_file(&config).unwrap();
+    let output = run(&["--strict", "--config-only"]);
+    assert!(output.status.success(), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stdout).contains("Antigravity MCP config is missing"));
+    assert!(
+        !config.exists(),
+        "setup must never create the official config"
+    );
+    assert!(!marker.exists());
+}
+
+/// Run umask only in the test child, not the Rust test process. The first
+/// replay exercises identical content, the next atomically replaces content.
+#[cfg(unix)]
+#[test]
+fn setup_replays_never_widen_existing_guide_or_config_modes() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    let root = tempfile::tempdir().unwrap();
+    let user = root.path().join("user");
+    let home = root.path().join("emo-home");
+    let mcp = root.path().join("bin/emo-mcp");
+    let config = user.join(".claude.json");
+    let skill = user.join(".claude/skills/emo/SKILL.md");
+    let guide = home.join("GUIDE.md");
+    std::fs::create_dir(&user).unwrap();
+    std::fs::write(&config, b"{}\n").unwrap();
+    write_executable(&mcp, "#!/bin/sh\nexit 1\n");
+
+    let run = |mask: &str| {
+        let output = Command::new("/bin/sh")
+            .current_dir(root.path())
+            .args(["-c", "umask \"$1\"; shift; exec \"$@\"", "setup-test", mask])
+            .arg(env!("CARGO_BIN_EXE_emo"))
+            .args(["--home"])
+            .arg(&home)
+            .args(["setup", "--config-only"])
+            .env_clear()
+            .env("HOME", &user)
+            .env("PATH", mcp.parent().unwrap())
+            .env("EMO_MCP_BIN", &mcp)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+    };
+    run("077");
+    let snapshot = |path: &Path| {
+        let meta = std::fs::metadata(path).unwrap();
+        (
+            meta.mode() & 0o7777,
+            meta.uid(),
+            meta.gid(),
+            meta.ino(),
+            meta.modified().unwrap(),
+        )
+    };
+    let paths = [&guide, &skill, &config];
+    let private = std::fs::read(&config).unwrap();
+    let expected_guide = std::fs::read(&guide).unwrap();
+    for path in paths {
+        assert_eq!(snapshot(path).0, 0o600);
+    }
+    let before = paths.map(|path| snapshot(path));
+    run("022");
+    assert_eq!(paths.map(|path| snapshot(path)), before);
+
+    for path in [&guide, &skill] {
+        std::fs::write(path, b"synthetic previous version\n").unwrap();
+    }
+    std::fs::write(&config, b"{}\n").unwrap();
+    run("022");
+    for (path, metadata) in paths.into_iter().zip(before) {
+        let (mode, uid, gid, _, _) = snapshot(path);
+        assert_eq!((mode, uid, gid), (metadata.0, metadata.1, metadata.2));
+    }
+    assert_eq!(std::fs::read(&guide).unwrap(), expected_guide);
+    assert_eq!(std::fs::read(&skill).unwrap(), expected_guide);
+    assert_eq!(std::fs::read(&config).unwrap(), private);
+
+    // Unlike a numeric comparison, taking the bitwise intersection removes
+    // group access and the sticky bit without adding owner-write permission.
+    for path in [&guide, &config] {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o1440)).unwrap();
+    }
+    run("022");
+    assert_eq!(snapshot(&guide).0, 0o440);
+    assert_eq!(snapshot(&config).0, 0o400);
+}
+
 /// D2 at the CLI layer: `--strict` must fail the whole run before any client
 /// config is written when one client is ambiguous, and the error must name
 /// that client. Compared byte-for-byte, the ambiguous files and the healthy

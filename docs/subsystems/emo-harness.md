@@ -8,11 +8,13 @@ JSON contracts support strict JSON only, except CodeBuddy CLI, which accepts
 documented JSONC comments and trailing commas inside `.mcp.json` while
 preserving comments and unrelated bytes. Other malformed, JSONC and JSON5 files
 fail closed rather than stripping comments or trailing commas. A conflicting
-existing `emo` entry must be reviewed manually, not overwritten, on every
-client including Claude Code and Codex: a differing same-name entry fails
-closed, and an identical entry is left byte-for-byte alone so a rerun does not
-rewrite the user's file or change its mtime. Unrelated configuration and
-comments are preserved in both cases.
+existing `emo` entry must be reviewed manually, not overwritten. Other clients
+fail the run on a conflict; Google Antigravity is skipped by default and fails
+the run under `--strict`. Claude Code and Codex return the original config
+bytes for an identical entry; other renderers may still normalize formatting.
+Antigravity edits only existing, valid, nonempty user configs; it never creates
+one in place of the official UI. Its project `.agents/mcp_config.json` is
+inspected for an `emo` entry but not written; project precedence is unverified.
 Cursor, Junie CLI, Factory Droid, Devin Local, Roo Code, GitHub Copilot CLI,
 Amazon Q Developer CLI, CodeBuddy CLI, Qoder, Warp Agent CLI, Pi and T3 Code use
 root `mcpServers`; Amp uses root `amp.mcpServers`; OpenCode and OpenClaw use

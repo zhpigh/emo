@@ -487,6 +487,6 @@ pub const ADAPTERS: &[HarnessAdapter] = &[
         core_min_version: "0.1.0",
         core_max_version: "0.1.0",
         capabilities: &["harness.plan"],
-        verification: "official Antigravity MCP docs and getting-started codelab checked 2026-12-06; existing non-empty strict-JSON ~/.gemini/config/mcp_config.json mcpServers.emo stdio entry with command/args/env only and no type/enabled keys; missing, zero-byte, invalid JSON, duplicate-key, conflicting emo and symlinked targets fail closed; project .agents/mcp_config.json is inspected read-only for an emo entry and never written, and its precedence is not claimed; offline fixtures only, no live Antigravity session",
+        verification: "official Antigravity MCP docs and getting-started codelab checked 2026-12-06; existing non-empty strict-JSON ~/.gemini/config/mcp_config.json mcpServers.emo stdio entry with command/args/env only; missing, zero-byte, invalid JSON, duplicate-key and symlinked targets are skipped without writes to that config; a conflicting user-scope emo entry is skipped by default and fails the run in strict mode; project .agents/mcp_config.json is inspected read-only and its precedence is not claimed; offline fixtures only, no live Antigravity session",
     },
 ];
