@@ -479,9 +479,12 @@ fn render_codebuddy_jsonc(existing: &str, command: &str, home: &str) -> Result<V
         );
         return Ok(existing.as_bytes().to_vec());
     }
-    let (_, Some((_, close))) = root_json_property_range(&sanitized, "mcpServers")? else {
+    let (_, Some((_, value_end))) = root_json_property_range(&sanitized, "mcpServers")? else {
         return Err(anyhow!("invalid JSON"));
     };
+    let close = value_end
+        .checked_sub(1)
+        .ok_or_else(|| anyhow!("invalid JSON"))?;
     Ok(object_insertion(existing, close, "emo", &entry.to_string()).into_bytes())
 }
 
