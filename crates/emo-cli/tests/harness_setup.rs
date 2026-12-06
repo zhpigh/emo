@@ -496,7 +496,7 @@ fn registry_queries_and_setup_preview_are_read_only_and_redacted() {
             ("pi", "project .pi/mcp.json is not written"),
             ("t3-code", "flattened command/args/env entry"),
             ("gptme", "sibling runtime/local overlays abort"),
-            ("goose", "aliases and merge keys are rejected"),
+            ("goose", "aliases, tags and merge keys are rejected"),
         ] {
             if args == ["harness", "show", id] {
                 assert!(text.contains(diagnostic), "{text}");
