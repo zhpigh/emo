@@ -578,7 +578,6 @@ pub fn plan_with_policy(
                 config_path: harness.config_path(&context),
                 skill_path: harness.skill_path(&context),
                 configured: false,
-                skipped_reason: None,
             }
         })
         .collect();
