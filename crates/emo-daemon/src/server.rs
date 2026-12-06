@@ -1042,7 +1042,7 @@ async fn send_message(
 #[cfg(test)]
 mod tests {
     use async_trait::async_trait;
-    use emo_core::ChannelSender;
+    use emo_core::{ChannelSender, EventSource};
 
     use super::*;
 
