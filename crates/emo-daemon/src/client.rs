@@ -140,6 +140,7 @@ impl IpcClient {
                 "unauthorized" => EmoError::Unauthorized,
                 "send_failed" => EmoError::Channel(message),
                 "channel_unavailable" => EmoError::ChannelUnavailable,
+                "channel_authorization_revoked" => EmoError::ChannelAuthorizationRevoked,
                 "delivery_outcome_unknown" => EmoError::DeliveryOutcomeUnknown,
                 "desktop_not_found" => EmoError::DesktopNotFound(message),
                 "desktop_internal" => EmoError::DesktopInternal(message),
@@ -382,6 +383,41 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(error, EmoError::DeliveryOutcomeUnknown));
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn line_confirmation_authorization_revocation_maps_to_the_typed_error() {
+        let (_directory, client, server) = error_server("channel_authorization_revoked").await;
+        let error = client
+            .request(Command::ConfirmLineSend {
+                operation_id: "fixture-operation".into(),
+                owner_confirmation: "fixture-proof".into(),
+            })
+            .await
+            .unwrap_err();
+        assert!(matches!(error, EmoError::ChannelAuthorizationRevoked));
+        assert!(
+            error
+                .to_string()
+                .contains("do not retry or reapprove automatically")
+        );
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn line_confirmation_rejected_remains_distinct_from_authorization_revocation() {
+        let (_directory, client, server) = error_server("line_confirmation_rejected").await;
+        let error = client
+            .request(Command::ConfirmLineSend {
+                operation_id: "fixture-operation".into(),
+                owner_confirmation: "fixture-proof".into(),
+            })
+            .await
+            .unwrap_err();
+        assert!(matches!(&error, EmoError::Ipc(_)));
+        assert!(!matches!(&error, EmoError::ChannelAuthorizationRevoked));
+        assert!(!matches!(&error, EmoError::DeliveryOutcomeUnknown));
         server.await.unwrap();
     }
 

@@ -896,6 +896,7 @@ fn line_prepare_error_code(error: &EmoError) -> &'static str {
 fn line_confirm_error_code(error: &EmoError) -> &'static str {
     match error {
         EmoError::DeliveryOutcomeUnknown => "delivery_outcome_unknown",
+        EmoError::ChannelAuthorizationRevoked => "channel_authorization_revoked",
         EmoError::NotPermitted => "line_confirmation_rejected",
         EmoError::BudgetExceeded { .. } => "budget_exceeded",
         EmoError::ChannelUnavailable => "channel_unavailable",
@@ -1103,7 +1104,7 @@ async fn confirm_line_send(
         .policy
         .permits_explicit_grant("line", &pending.view.conversation_id)
     {
-        return Err(EmoError::NotPermitted);
+        return Err(EmoError::ChannelAuthorizationRevoked);
     }
     execute_send(
         shared,
@@ -1615,6 +1616,59 @@ mod tests {
         }
     }
 
+    fn shared_for_test(
+        paths: &EmoPaths,
+        config: ServerConfig,
+        channels: Vec<Arc<dyn Channel>>,
+    ) -> Shared {
+        let ServerConfig {
+            ring,
+            policy,
+            webhook: WebhookConfig { registry, .. },
+            line_send_confirmation_key,
+            line_send_confirmation_ttl_ms,
+        } = config;
+        paths.prepare().unwrap();
+        let channel_map = channels
+            .into_iter()
+            .map(|channel| (channel.id().to_owned(), channel))
+            .collect();
+        let (shutdown_tx, _shutdown_rx) = watch::channel(false);
+        Shared {
+            token: Zeroizing::new("fixture-capability".into()),
+            ring: Mutex::new(BoundedRing::new(ring)),
+            subscribers: Mutex::new(Vec::new()),
+            channels: RwLock::new(channel_map),
+            webhooks: registry,
+            webhook_listener_ready: AtomicBool::new(false),
+            policy,
+            line_send_confirmation_key,
+            line_send_confirmation_ttl_ms,
+            line_sends: LineSendRegistry::default(),
+            budget: Mutex::new(BudgetTracker::default()),
+            store: Arc::new(tokio::sync::Mutex::new(
+                FactStore::open(paths.database()).unwrap(),
+            )),
+            started_unix_ms: 1,
+            shutdown: Mutex::new(Some(shutdown_tx)),
+        }
+    }
+
+    async fn dispatch_fixture(shared: &Shared, id: u64, command: Command) -> ResponseBody {
+        dispatch(
+            shared,
+            Request {
+                protocol: emo_core::PROTOCOL_VERSION,
+                token: shared.token.to_string(),
+                id,
+                command,
+            },
+        )
+        .await
+        .response
+        .body
+    }
+
     fn assert_policy_denial_is_redacted(error: EmoError) {
         let message = error.to_string();
         assert!(message.contains("not permitted"), "{message}");
@@ -1640,6 +1694,10 @@ mod tests {
             "line_confirmation_rejected"
         );
         assert_eq!(
+            line_confirm_error_code(&EmoError::ChannelAuthorizationRevoked),
+            "channel_authorization_revoked"
+        );
+        assert_eq!(
             line_confirm_error_code(&EmoError::BudgetExceeded { scope: "minute" }),
             "budget_exceeded"
         );
@@ -1655,6 +1713,102 @@ mod tests {
             line_confirm_error_code(&EmoError::DeliveryOutcomeUnknown),
             "delivery_outcome_unknown"
         );
+    }
+
+    #[tokio::test]
+    async fn line_post_approval_grant_revocation_is_distinct_single_use_and_does_not_consume_budget()
+     {
+        for revoked_grant in ["channel", "destination"] {
+            let temp = tempfile::tempdir().unwrap();
+            let paths = EmoPaths::from_home(temp.path().join("emo"));
+            let line = RecordingChannel::new("line");
+            let feishu = RecordingChannel::new("feishu");
+            let mut shared = shared_for_test(
+                &paths,
+                line_and_feishu_config(),
+                vec![
+                    line.clone() as Arc<dyn Channel>,
+                    feishu.clone() as Arc<dyn Channel>,
+                ],
+            );
+            let body = "revoked-grant-body-canary";
+            let prepared =
+                prepare_line_send(&shared, "user:U123".into(), &STANDARD.encode(body)).unwrap();
+            assert!(shared.policy.permits_explicit_grant("line", "user:U123"));
+            let pending = shared.line_sends.get(&prepared.operation_id).unwrap();
+            let proof = crate::confirmation::line_send_confirmation_proof(
+                owner_key().as_bytes(),
+                &pending.operation_id,
+                &pending.operation_digest,
+            )
+            .unwrap();
+
+            match revoked_grant {
+                "channel" => shared
+                    .policy
+                    .allowed_channels
+                    .retain(|candidate| candidate != "line"),
+                "destination" => shared
+                    .policy
+                    .allowed_conversations
+                    .retain(|candidate| candidate != "user:U123"),
+                other => panic!("unexpected revoked grant: {other}"),
+            }
+
+            let ResponseBody::Error { code, message } = dispatch_fixture(
+                &shared,
+                1,
+                Command::ConfirmLineSend {
+                    operation_id: pending.operation_id.clone(),
+                    owner_confirmation: proof.clone(),
+                },
+            )
+            .await
+            else {
+                panic!("expected post-approval authorization revocation");
+            };
+            assert_eq!(code, "channel_authorization_revoked");
+            assert!(!message.contains(body));
+            assert!(!message.contains(&pending.operation_id));
+            assert!(!message.contains(&proof));
+            assert_eq!(line.sends.load(AtomicOrdering::SeqCst), 0);
+
+            let ResponseBody::Status { task_facts, .. } =
+                dispatch_fixture(&shared, 2, Command::Status).await
+            else {
+                panic!("expected daemon status after authorization revocation");
+            };
+            assert_eq!(task_facts, 0);
+
+            let ResponseBody::Error { code, .. } = dispatch_fixture(
+                &shared,
+                3,
+                Command::ConfirmLineSend {
+                    operation_id: pending.operation_id.clone(),
+                    owner_confirmation: proof,
+                },
+            )
+            .await
+            else {
+                panic!("expected the revoked approval to remain single-use");
+            };
+            assert_eq!(code, "line_confirmation_rejected");
+
+            let ResponseBody::Error { code, .. } =
+                dispatch_fixture(&shared, 4, prepare_line_fixture("user:U123", body)).await
+            else {
+                panic!("expected fresh preparation to observe the revoked grant");
+            };
+            assert_eq!(code, "not_permitted");
+            assert_eq!(line.sends.load(AtomicOrdering::SeqCst), 0);
+
+            // The authorization failure must leave the only budget slot
+            // available for an unrelated, still-authorized send.
+            let response = dispatch_fixture(&shared, 5, send_fixture("feishu", "oc_any")).await;
+            assert!(matches!(response, ResponseBody::Sent { .. }));
+            assert_eq!(feishu.sends.load(AtomicOrdering::SeqCst), 1);
+            assert_eq!(line.sends.load(AtomicOrdering::SeqCst), 0);
+        }
     }
 
     #[tokio::test]

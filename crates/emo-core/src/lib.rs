@@ -25,6 +25,10 @@ pub enum EmoError {
     BudgetExceeded { scope: &'static str },
     #[error("channel or conversation is not permitted by policy")]
     NotPermitted,
+    #[error(
+        "channel authorization was revoked or is unavailable; do not retry or reapprove automatically"
+    )]
+    ChannelAuthorizationRevoked,
     #[error("desktop connector {state:?}: {reason:?}")]
     Desktop {
         state: DesktopConnectorState,

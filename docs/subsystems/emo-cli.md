@@ -100,6 +100,12 @@ response-body failure, unparseable success response, ambiguous non-200 HTTP
 status (including 5xx), or malformed/mismatched/unexpected confirmation IPC
 response surfaces as the content-free `delivery_outcome_unknown` error (typed as
 `EmoError::DeliveryOutcomeUnknown`), not an invitation to retry or reapprove.
+If the exact channel or destination grant is revoked or unavailable after
+preparation, confirmation surfaces the distinct
+`EmoError::ChannelAuthorizationRevoked`; the approval is consumed, no budget is
+charged, and the adapter is not called. Malformed, expired, or replayed proof
+remains a separate confirmation rejection, and fresh preparation fails closed
+until the owner restores and reviews the grant.
 The preview neutralizes the full bidi-control set, including deprecated
 U+206A–U+206F.
 If LINE accepts the push but the daemon cannot store its sent fact, the IPC client

@@ -135,8 +135,17 @@ HMAC-SHA256 proof bound to the operation id and a digest of channel, operation
 kind, destination, and full message bytes. The daemon atomically consumes the
 proof before every post-approval check; current authorization, recipient and
 content validation, channel existence/capability, and only then the budget charge
-and adapter execution occur in that order. Desktop text readiness remains
-authoritative inside the adapter so its detailed, content-free failure semantics
+and adapter execution occur in that order. If the exact channel or destination
+grant approved at preparation is revoked or unavailable at confirmation, the
+daemon returns `channel_authorization_revoked`, typed as
+`EmoError::ChannelAuthorizationRevoked`; the consumed approval cannot be replayed,
+no budget is charged, and the adapter is not called. This remains distinct from
+`line_confirmation_rejected` for malformed, expired, or replayed proof and from
+`delivery_outcome_unknown` for transport or delivery ambiguity. Fresh preparation
+fails with `not_permitted` until the owner restores and reviews the grant, so
+retry or reapproval cannot silently bypass the authorization change. Desktop
+text readiness remains authoritative inside the adapter so its detailed,
+content-free failure semantics
 are not replaced by a generic preflight error. Default expiry is five minutes
 measured with a monotonic deadline checked under the
 consume lock, replay and cross-target, cross-content, and cross-operation proofs

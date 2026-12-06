@@ -128,9 +128,18 @@ The confirmation flow is:
    content validation, channel existence/capability, and only then budget charging
    and adapter execution occur in that order. Desktop text readiness remains
    authoritative inside the adapter so detailed desktop failures are preserved.
-   A missing or incapable non-desktop channel, or an unsupported desktop file
-   send, is reported as `channel_unavailable`; every such failure still consumes
-   the approval without consuming budget. The default
+   If the exact channel or destination grant that authorized preparation is
+   revoked or unavailable when confirmation arrives, the daemon returns the
+   distinct `channel_authorization_revoked` IPC error, typed by clients as
+   `EmoError::ChannelAuthorizationRevoked`. The approval is already consumed, no
+   budget is charged, and the adapter is not called; malformed, expired, or
+   replayed confirmation proof remains `line_confirmation_rejected`, while a
+   transport or delivery ambiguity remains `delivery_outcome_unknown`. Fresh
+   preparation still fails closed with `not_permitted` until the owner restores
+   and reviews the grant, so retry or reapproval cannot silently bypass the
+   authorization change. A missing or incapable non-desktop channel, or an
+   unsupported desktop file send, is reported as `channel_unavailable`; every
+   such failure still consumes the approval without consuming budget. The default
    lifetime is five minutes, measured monotonically and checked under the consume
    lock; wall-clock changes
    cannot extend it. Confirmation is single-use and

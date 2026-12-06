@@ -118,8 +118,14 @@ Outbound:
    definitive channel failure (no body). If the channel definitively accepted the
    send but sent-fact storage fails, return `sent_but_recording_failed` with the
    authoritative `SentRef`, write no failed fact, and never retry automatically.
-   An indeterminate delivery outcome writes neither fact; LINE confirmation
-   returns `delivery_outcome_unknown`, clients map it to
+   If the exact LINE channel or destination grant is revoked or unavailable after
+   preparation, confirmation returns `channel_authorization_revoked`, clients map
+   it to `EmoError::ChannelAuthorizationRevoked`, and the consumed approval
+   neither charges budget nor calls the adapter. Malformed, expired, or replayed
+   proof remains `line_confirmation_rejected`; fresh preparation fails closed
+   until the owner restores and reviews the grant. An indeterminate delivery
+   outcome writes neither fact; LINE confirmation returns
+   `delivery_outcome_unknown`, clients map it to
    `EmoError::DeliveryOutcomeUnknown`, and no automatic retry or reapproval occurs.
    `sent_but_recording_failed` maps to `EmoError::SentButRecordingFailed`; replay
    remains rejected, and the integrated one-slot budget regression proves that
