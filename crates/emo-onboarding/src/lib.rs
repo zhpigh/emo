@@ -1841,7 +1841,7 @@ fn diagnose_channel_fields(
                     .iter()
                     .filter(|field| field.secret && environment.present(field.name))
                     .map(|field| field.name)
-                    .collect(),
+                    .collect::<Vec<&'static str>>(),
             ));
         }
         for field in descriptor.fields.iter().filter(|field| field.required) {
