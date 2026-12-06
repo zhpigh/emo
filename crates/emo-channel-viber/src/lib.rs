@@ -19,8 +19,8 @@ pub use config::{
     MAX_SENDER_CHARS, ViberConfig, parse_allowed_receivers, validate_receiver,
 };
 pub use transport::{
-    HttpTransport, MAX_REQUEST_BYTES, MAX_RESPONSE_BYTES, MAX_TEXT_CHARS, TransportError,
-    ViberTransport, parse_api_response,
+    MAX_REQUEST_BYTES, MAX_RESPONSE_BYTES, MAX_TEXT_CHARS, TransportError, ViberTransport,
+    parse_api_response,
 };
 
 /// Construct from environment without network I/O. Partial configuration fails.

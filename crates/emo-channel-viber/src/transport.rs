@@ -18,6 +18,7 @@ const REQUEST_TIMEOUT_SECONDS: u64 = 20;
 pub enum TransportError {
     Http { status: u16 },
     Api { code: i64 },
+    RequestTooLarge { max_bytes: usize },
     Malformed,
     Network,
 }
@@ -27,6 +28,12 @@ impl std::fmt::Display for TransportError {
         match self {
             Self::Http { status } => write!(formatter, "Viber HTTP status {status}"),
             Self::Api { code } => write!(formatter, "Viber API error code {code}"),
+            Self::RequestTooLarge { max_bytes } => {
+                write!(
+                    formatter,
+                    "Viber request exceeds {max_bytes} bytes; shorten the text"
+                )
+            }
             Self::Malformed => formatter.write_str("invalid Viber API response"),
             Self::Network => formatter.write_str("Viber transport error (details redacted)"),
         }
@@ -54,7 +61,7 @@ pub trait ViberTransport: Send + Sync {
     ) -> Result<String, TransportError>;
 }
 
-pub struct HttpTransport {
+pub(crate) struct HttpTransport {
     client: reqwest::Client,
     config: ViberConfig,
     api_base: String,
@@ -149,7 +156,9 @@ impl ViberTransport for HttpTransport {
         let body = send_text_body(receiver, sender_name, text);
         let encoded = serde_json::to_vec(&body).map_err(|_| TransportError::Malformed)?;
         if encoded.len() > MAX_REQUEST_BYTES {
-            return Err(TransportError::Malformed);
+            return Err(TransportError::RequestTooLarge {
+                max_bytes: MAX_REQUEST_BYTES,
+            });
         }
         let response = self.request("send_message", body).await?;
         response
@@ -188,7 +197,8 @@ pub fn parse_api_response(status: u16, body: &[u8]) -> Result<Value, TransportEr
             }
         }
         Some(code) => Err(TransportError::Api { code }),
-        _ => Err(TransportError::Malformed),
+        _ if (200..300).contains(&status) => Err(TransportError::Malformed),
+        _ => Err(TransportError::Http { status }),
     }
 }
 
@@ -400,6 +410,10 @@ mod tests {
             TransportError::Http { status: 503 }
         );
         assert_eq!(
+            parse_api_response(503, b"{}").unwrap_err(),
+            TransportError::Http { status: 503 }
+        );
+        assert_eq!(
             parse_api_response(200, br#"{"status":0}"#).unwrap(),
             json!({"status": 0})
         );
@@ -442,14 +456,16 @@ mod tests {
         let transport = HttpTransport::with_base_url(config(), &api_base).unwrap();
         let text = "\0".repeat(MAX_TEXT_CHARS);
         assert!(
-            serde_json::to_vec(send_text_body("receiver123=", "emo", &text))
+            serde_json::to_vec(&send_text_body("receiver123=", "emo", &text))
                 .unwrap()
                 .len()
                 > MAX_REQUEST_BYTES
         );
         assert_eq!(
             transport.send_text("receiver123=", "emo", &text).await,
-            Err(TransportError::Malformed)
+            Err(TransportError::RequestTooLarge {
+                max_bytes: MAX_REQUEST_BYTES
+            })
         );
         assert!(
             tokio::time::timeout(std::time::Duration::from_millis(100), request_rx)

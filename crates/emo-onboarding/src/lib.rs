@@ -162,11 +162,6 @@ const REASON_METADATA: &[ReasonMetadata] = &[
         remediation: "run_explicit_read_only_probe",
         summary: "Offline diagnostics cannot prove platform authorization.",
     },
-    ReasonMetadata {
-        code: "inbound_blocked",
-        remediation: "approve_public_webhook_ingress",
-        summary: "Viber receive is blocked until an owner-approved public HTTPS webhook path exists.",
-    },
 ];
 
 fn reason(code: &'static str) -> ReasonMetadata {
@@ -1416,6 +1411,19 @@ mod tests {
                 .iter()
                 .any(|item| item.code == "inbound_blocked")
         );
+        for other in CHANNELS
+            .iter()
+            .filter(|descriptor| descriptor.id != "viber")
+        {
+            assert!(
+                other
+                    .reasons
+                    .iter()
+                    .all(|item| item.code != "inbound_blocked"),
+                "{} must not advertise Viber inbound remediation",
+                other.id
+            );
+        }
     }
 
     #[test]

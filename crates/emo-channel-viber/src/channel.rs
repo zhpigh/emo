@@ -10,7 +10,7 @@ use emo_core::{
 use tokio::sync::watch;
 
 use crate::config::{ViberConfig, parse_user_target};
-use crate::transport::{MAX_TEXT_CHARS, ViberTransport};
+use crate::transport::{MAX_TEXT_CHARS, TransportError, ViberTransport};
 
 pub struct ViberChannel {
     config: ViberConfig,
@@ -116,10 +116,18 @@ impl ChannelSender for ViberChannel {
                 "Viber outbound is not ready; run emo-daemon readiness first".into(),
             ));
         }
-        let message_id = self
+        let message_id = match self
             .transport
             .send_text(receiver, self.config.sender_name(), text)
-            .await?;
+            .await
+        {
+            Ok(message_id) => message_id,
+            Err(TransportError::Api { code: 2 }) => {
+                self.connected.store(false, Ordering::SeqCst);
+                return Err(TransportError::Api { code: 2 }.into());
+            }
+            Err(error) => return Err(error.into()),
+        };
         Ok(SentRef {
             channel: self.id().into(),
             conversation_id: conversation_id.into(),
@@ -182,6 +190,7 @@ mod tests {
         send_calls: AtomicUsize,
         last_size: AtomicUsize,
         fail_readiness: bool,
+        fail_send_with_auth_error: bool,
     }
 
     impl RecordingTransport {
@@ -191,6 +200,17 @@ mod tests {
                 send_calls: AtomicUsize::new(0),
                 last_size: AtomicUsize::new(0),
                 fail_readiness,
+                fail_send_with_auth_error: false,
+            })
+        }
+
+        fn with_send_auth_error() -> Arc<Self> {
+            Arc::new(Self {
+                readiness_calls: AtomicUsize::new(0),
+                send_calls: AtomicUsize::new(0),
+                last_size: AtomicUsize::new(0),
+                fail_readiness: false,
+                fail_send_with_auth_error: true,
             })
         }
     }
@@ -214,7 +234,11 @@ mod tests {
         ) -> Result<String, TransportError> {
             self.send_calls.fetch_add(1, Ordering::SeqCst);
             self.last_size.store(text.len(), Ordering::SeqCst);
-            Ok("42".into())
+            if self.fail_send_with_auth_error {
+                Err(TransportError::Api { code: 2 })
+            } else {
+                Ok("42".into())
+            }
         }
     }
 
@@ -323,6 +347,33 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn send_auth_failure_clears_readiness_until_rechecked() {
+        let transport = RecordingTransport::with_send_auth_error();
+        let channel = ViberChannel::with_transport(config(), transport.clone()).unwrap();
+        channel.connect().await.unwrap();
+        assert!(channel.info().connected);
+
+        let error = channel
+            .send_text("user:receiver123=", &SecretBytes::from_text("hello"), None)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("code 2"));
+        assert!(!channel.info().connected);
+        assert!(
+            channel
+                .send_text("user:receiver123=", &SecretBytes::from_text("hello"), None)
+                .await
+                .is_err()
+        );
+        assert_eq!(transport.send_calls.load(Ordering::SeqCst), 1);
+
+        channel.connect().await.unwrap();
+        assert!(channel.info().connected);
+        assert_eq!(transport.readiness_calls.load(Ordering::SeqCst), 2);
     }
 
     #[test]
