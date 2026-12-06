@@ -693,7 +693,7 @@ mod tests {
     fn the_upload_message_keeps_is_reusable_next_to_payload() {
         let message = upload_attachment_message("file");
         assert_eq!(message["attachment"]["type"], "file");
-        assert_eq!(message["attachment"]["is_reusable"], false);
+        assert_eq!(message["attachment"]["is_reusable"].as_bool(), Some(false));
         assert!(message["attachment"]["payload"].is_object());
         assert!(
             message["attachment"]["payload"]

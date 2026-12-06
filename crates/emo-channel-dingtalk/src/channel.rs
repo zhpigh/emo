@@ -520,8 +520,7 @@ fn parse_content(
             Ok((kind, body, attachments))
         }
         "picture" => {
-            let download_code = download_code(data);
-            let Some(download_code) = download_code else {
+            let Some(download_code) = download_code(data) else {
                 // The callback carries no usable reference. The message still
                 // belongs to the conversation, so it is delivered without the
                 // unusable attachment instead of being dropped.
@@ -539,8 +538,7 @@ fn parse_content(
             ))
         }
         "file" | "audio" | "video" => {
-            let download_code = download_code(data);
-            let Some(download_code) = download_code else {
+            let Some(download_code) = download_code(data) else {
                 return Ok((MessageKind::File, SecretBytes::new(Vec::new()), Vec::new()));
             };
             let file_name = data
