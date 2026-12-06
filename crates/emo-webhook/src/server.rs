@@ -374,9 +374,7 @@ async fn dispatch(shared: &Shared, request: RawWebhookRequest) -> AckResponse {
         Ok(Err(WebhookReject::Unavailable)) | Err(_) => return unavailable(),
     };
     match verified {
-        VerifiedRequest::Challenge { response }
-            if response.status >= 200 && response.status < 300 =>
-        {
+        VerifiedRequest::Challenge { response } if (200..300).contains(&response.status) => {
             if !effective.contains(&WebhookCapability::Challenge) {
                 return capability_forbidden();
             }
