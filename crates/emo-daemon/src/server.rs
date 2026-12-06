@@ -1127,7 +1127,11 @@ async fn execute_send(
                 .await?;
             tracing::info!(
                 channel = %sent.channel,
-                conversation_id = %sent.conversation_id,
+                conversation_id = %if sent.channel == "messenger" {
+                    "<redacted>"
+                } else {
+                    sent.conversation_id.as_str()
+                },
                 message_id = %sent.message_id,
                 size = sent.size,
                 "sent outbound message"
