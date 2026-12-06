@@ -16,8 +16,10 @@ outbound-only text sender whose receive capability is false while public HTTPS
 webhook ingress remains blocked. Email is one unified top-level channel; its
 mailboxes remain internal accounts. Offline doctor checks `EMO_EMAIL_ACCOUNTS`,
 the shared authentication usernames, and the required per-account environment
-names derived from each account id. It reports credential references by name and
-presence only, never reads credential values, and does not contact a provider.
+names derived from each account id. It applies the email crate's pure startup
+validation to account ids, identities, endpoints, auth modes, and watched
+folders. It reports credential references by name and presence only, never reads
+credential values, and does not contact a provider.
 Use [`emo email discover`](emo-email-onboarding.md) for offline provider
 discovery or the [email subsystem guide](emo-channel-email.md) for transport
 setup.
@@ -110,8 +112,13 @@ validity, or permission to send.
 For email, an unconfigured selection reports `email_not_configured` with
 `EMO_EMAIL_ACCOUNTS` as the next environment-only step. Once accounts are
 present, missing `EMO_EMAIL_ACCOUNT_<PREFIX>_*` fields are reported by their
-concrete environment-variable names. OAuth refresh client settings are checked
-only when an account selects `oauth2`, matching daemon startup behavior.
+concrete environment-variable names. Account ids, sender identities, endpoint
+hosts, auth modes, default-identity flags, and watched folders use the same pure
+validation contract as daemon startup. Case-variant INBOX aliases are rejected
+as duplicates while ordinary folder names remain case-sensitive. OAuth refresh
+client settings are checked only when an account selects `oauth2`, matching
+daemon startup behavior. Diagnostics contain environment-variable names and
+reason codes only, never raw account configuration values.
 
 Credential-bearing endpoint overrides fail closed to explicit official host
 and path allowlists. Feishu additionally accepts the official Lark international

@@ -13,7 +13,9 @@ use tokio_rustls::client::TlsStream;
 use tokio_rustls::rustls::{ClientConfig, RootCertStore};
 use zeroize::Zeroizing;
 
-use super::oauth::{ENV_IMAP_USERNAME, EnvOAuthTokenProvider, OAuthTokenProvider};
+use super::oauth::{
+    ENV_IMAP_USERNAME, EnvOAuthTokenProvider, OAuthTokenProvider, validate_imap_username,
+};
 use super::wire::{self, ImapResponse, ImapStatus, Part};
 use crate::transport::{
     AuthCredentials, Endpoint, IdleControl, ImapConnector, ImapSession, MAX_MESSAGES_PER_POLL,
@@ -42,7 +44,7 @@ impl std::fmt::Debug for TlsImapConnector {
 impl TlsImapConnector {
     pub fn new(username: impl Into<String>) -> EmoResult<Self> {
         let username = Zeroizing::new(username.into());
-        if !valid_username(&username) {
+        if validate_imap_username(&username).is_err() {
             return Err(EmoError::InvalidInput(
                 "email IMAP username is invalid".into(),
             ));
@@ -59,7 +61,7 @@ impl TlsImapConnector {
         oauth: Arc<dyn OAuthTokenProvider>,
     ) -> EmoResult<Self> {
         let username = Zeroizing::new(username.into());
-        if !valid_username(&username) {
+        if validate_imap_username(&username).is_err() {
             return Err(EmoError::InvalidInput(
                 "email IMAP username is invalid".into(),
             ));
@@ -97,7 +99,7 @@ impl TlsImapConnector {
     pub fn from_env(validate_oauth: bool) -> EmoResult<Self> {
         let username = super::oauth::optional_secret_env(ENV_IMAP_USERNAME)?
             .ok_or_else(|| EmoError::InvalidInput("email IMAP username is required".into()))?;
-        if !valid_username(&username) {
+        if validate_imap_username(&username).is_err() {
             return Err(EmoError::InvalidInput(
                 "email IMAP username is invalid".into(),
             ));
@@ -117,10 +119,6 @@ impl TlsImapConnector {
 
 fn wire_roots() -> RootCertStore {
     super::tls::production_roots()
-}
-
-fn valid_username(username: &str) -> bool {
-    !username.trim().is_empty() && username.len() <= 1024 && !username.chars().any(char::is_control)
 }
 
 impl TlsImapConnector {
@@ -326,7 +324,7 @@ impl ImapSession for TlsImapSession {
         {
             return Err(EmoError::Channel("email IMAP credential is invalid".into()));
         }
-        if !valid_username(&self.username) {
+        if validate_imap_username(&self.username).is_err() {
             return Err(EmoError::Channel("email IMAP username is invalid".into()));
         }
         // Discover mechanisms before sending any identity or token.

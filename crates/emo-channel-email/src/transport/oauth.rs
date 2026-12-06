@@ -308,6 +308,41 @@ fn validate_token(token: &[u8]) -> EmoResult<()> {
     Ok(())
 }
 
+/// Validate the username syntax accepted by the IMAP connector.
+pub fn validate_imap_username(username: &str) -> EmoResult<()> {
+    if valid_username_shape(username, false) {
+        Ok(())
+    } else {
+        Err(EmoError::InvalidInput(
+            "email IMAP username is invalid".into(),
+        ))
+    }
+}
+
+/// Validate the username syntax accepted by the SMTP connector.
+pub fn validate_smtp_username(username: &str) -> EmoResult<()> {
+    if valid_username_shape(username, true) {
+        Ok(())
+    } else {
+        Err(EmoError::InvalidInput(
+            "email SMTP username is invalid".into(),
+        ))
+    }
+}
+
+fn valid_username_shape(username: &str, reject_comma: bool) -> bool {
+    !username.trim().is_empty()
+        && username.len() <= 1024
+        && !username
+            .chars()
+            .any(|character| character.is_control() || (reject_comma && character == ','))
+}
+
+/// Validate an OAuth refresh endpoint without creating a client or performing I/O.
+pub fn validate_oauth_token_url(value: &str) -> EmoResult<()> {
+    parse_endpoint(value).map(|_| ())
+}
+
 fn parse_endpoint(value: &str) -> EmoResult<reqwest::Url> {
     let endpoint = reqwest::Url::parse(value)
         .map_err(|_| EmoError::InvalidInput("email OAuth token URL is invalid".into()))?;

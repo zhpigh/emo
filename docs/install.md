@@ -291,7 +291,9 @@ Set these in the environment that starts `emo-daemon`, never in the repository:
   `EMO_EMAIL_ACCOUNT_<PREFIX>_FROM`. Optional variables are
   `EMO_EMAIL_ACCOUNT_<PREFIX>_DEFAULT_IDENTITY` (`0/1`, default `0`; at most one
   account may be the default), `EMO_EMAIL_ACCOUNT_<PREFIX>_WATCH_FOLDERS`
-  (default `INBOX`), and `EMO_EMAIL_ACCOUNT_<PREFIX>_EXTERNAL_RECIPIENTS`
+  (default `INBOX`; case-variant INBOX aliases and exact duplicate folders are
+  rejected, while ordinary folder names remain case-sensitive), and
+  `EMO_EMAIL_ACCOUNT_<PREFIX>_EXTERNAL_RECIPIENTS`
   (every To/Cc/Bcc address must appear in this owner-controlled allowlist;
   unset or empty denies all sends). Account ids that sanitize to the same prefix
   are rejected before account configuration is read.
@@ -421,8 +423,9 @@ emo doctor --offline --channel email
 This checks configuration completeness, credential-reference presence without
 reading secret values, non-secret endpoint constraints, local permissions, and
 the task-fact schema. For email, it derives the required per-account environment
-names from `EMO_EMAIL_ACCOUNTS` and reports missing names without printing
-account configuration or credential values. It separates `implemented`,
+names from `EMO_EMAIL_ACCOUNTS`, applies the same pure account validation as
+daemon startup, and reports missing or invalid names without printing account
+configuration or credential values. It separates `implemented`,
 `configured`, and `authorized`; offline authorization is always `not_checked`. Exit codes are
 `0` healthy, `1` invalid enabled/unknown channel, `2` incomplete offline
 evidence, and `3` local privacy/schema/permission failure. A missing store or

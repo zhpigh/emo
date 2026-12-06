@@ -56,30 +56,11 @@ impl fmt::Debug for EmailAccount {
 
 impl EmailAccount {
     pub fn validate(&self) -> EmoResult<()> {
-        if self.account_id.is_empty()
-            || self.account_id.contains(':')
-            || !crate::model::is_valid_address(&self.from)
-        {
-            return Err(EmoError::InvalidInput(
-                "email account id and from identity are invalid".into(),
-            ));
-        }
+        validate_account_id(&self.account_id)?;
+        validate_from_identity(&self.from)?;
         self.imap.validate()?;
         self.smtp.validate()?;
-        if self.watched_folders.is_empty() {
-            return Err(EmoError::InvalidInput(
-                "email account must watch INBOX or an explicit folder".into(),
-            ));
-        }
-        let mut seen_folders = BTreeSet::new();
-        for folder in &self.watched_folders {
-            if folder.is_empty() || folder.len() > 255 || !seen_folders.insert(folder.as_str()) {
-                return Err(EmoError::InvalidInput(
-                    "email watched folder is invalid or duplicated".into(),
-                ));
-            }
-        }
-        Ok(())
+        validate_watched_folders(&self.watched_folders)
     }
 
     pub fn allows_external_recipient(&self, address: &str) -> bool {
@@ -87,6 +68,67 @@ impl EmailAccount {
         self.external_recipients
             .iter()
             .any(|allowed| allowed.eq_ignore_ascii_case(&normalized))
+    }
+}
+
+/// Validate the syntax used for an internal account id.
+pub fn validate_account_id(account_id: &str) -> EmoResult<()> {
+    if account_id.is_empty() || account_id.contains(':') {
+        return Err(EmoError::InvalidInput("email account id is invalid".into()));
+    }
+    Ok(())
+}
+
+/// Validate one configured sender identity without exposing it in errors.
+pub fn validate_from_identity(from: &str) -> EmoResult<()> {
+    if !crate::model::is_valid_address(from) {
+        return Err(EmoError::InvalidInput(
+            "email from identity is invalid".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Validate folder names while treating only RFC 3501's INBOX alias as
+/// case-insensitive. All other IMAP folder names retain their exact case.
+pub fn validate_watched_folders(folders: &[String]) -> EmoResult<()> {
+    if folders.is_empty() {
+        return Err(EmoError::InvalidInput(
+            "email account must watch INBOX or an explicit folder".into(),
+        ));
+    }
+    let mut seen_folders = BTreeSet::new();
+    for folder in folders {
+        let identity = if folder.eq_ignore_ascii_case("INBOX") {
+            "INBOX"
+        } else {
+            folder.as_str()
+        };
+        if folder.is_empty() || folder.len() > 255 || !seen_folders.insert(identity) {
+            return Err(EmoError::InvalidInput(
+                "email watched folder is invalid or duplicated".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Validate the authentication mode accepted by daemon startup.
+pub fn validate_auth_mode(mode: &str) -> EmoResult<()> {
+    if !matches!(mode, "oauth2" | "app_password") {
+        return Err(EmoError::InvalidInput(
+            "email auth mode must be oauth2 or explicit app_password".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Parse the boolean spellings accepted by the email daemon environment.
+pub fn parse_email_flag(value: &str) -> Option<bool> {
+    match value {
+        "1" | "true" | "TRUE" => Some(true),
+        "0" | "false" | "FALSE" | "" => Some(false),
+        _ => None,
     }
 }
 
@@ -191,7 +233,7 @@ impl EmailConfig {
         let mut prefixes = BTreeSet::new();
         let mut accounts = Vec::with_capacity(tokens.len());
         for token in tokens {
-            let sanitized = sanitize_env_id(token);
+            let sanitized = account_env_prefix(token);
             if !prefixes.insert(sanitized.clone()) {
                 return Err(EmoError::InvalidInput(
                     "email account ids produce colliding environment prefixes".into(),
@@ -223,16 +265,13 @@ impl EmailConfig {
             let imap_host = required_env(&names.imap_host)?;
             let smtp_host = required_env(&names.smtp_host)?;
             let auth_mode = required_env(&names.auth_mode)?;
+            validate_auth_mode(&auth_mode)?;
             let credential = required_credential(&names.credential)?;
             let from = required_env(&names.from)?;
             let credentials = match auth_mode.as_str() {
                 "oauth2" => AuthCredentials::OAuth2(credential),
                 "app_password" => AuthCredentials::AppPassword(credential),
-                _ => {
-                    return Err(EmoError::InvalidInput(
-                        "email auth mode must be oauth2 or explicit app_password".into(),
-                    ));
-                }
+                _ => unreachable!("validated email auth mode"),
             };
             let watched_folders = std::env::var(format!("{prefix}_WATCH_FOLDERS"))
                 .unwrap_or_else(|_| "INBOX".to_owned())
@@ -272,7 +311,8 @@ impl EmailConfig {
     }
 }
 
-fn sanitize_env_id(id: &str) -> String {
+/// Derive the environment-variable prefix for an internal account id.
+pub fn account_env_prefix(account_id: &str) -> String {
     id.chars()
         .map(|character| {
             if character.is_ascii_alphanumeric() {
@@ -315,11 +355,8 @@ fn required_credential(name: &str) -> EmoResult<SecretBytes> {
 
 fn env_flag(name: &str) -> EmoResult<bool> {
     match std::env::var(name) {
-        Ok(value) => match value.as_str() {
-            "1" | "true" | "TRUE" => Ok(true),
-            "0" | "false" | "FALSE" | "" => Ok(false),
-            _ => Err(EmoError::InvalidInput(format!("{name} must be 0 or 1"))),
-        },
+        Ok(value) => parse_email_flag(&value)
+            .ok_or_else(|| EmoError::InvalidInput(format!("{name} must be 0 or 1"))),
         Err(std::env::VarError::NotPresent) => Ok(false),
         Err(error) => Err(EmoError::InvalidInput(error.to_string())),
     }

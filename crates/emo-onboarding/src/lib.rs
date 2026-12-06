@@ -54,6 +54,9 @@ pub enum FieldValidation {
     GoogleChatPollMillis,
     EmailConfirmationTtl,
     EmailPollMillis,
+    EmailBoolean,
+    EmailImapUsername,
+    EmailSmtpUsername,
     MatrixHomeserver,
     MatrixRooms,
     MatrixSendRooms,
@@ -513,25 +516,25 @@ const EMAIL_FIELDS: &[ConfigField] = &[
         name: "EMO_EMAIL_IMAP_USERNAME",
         required: true,
         secret: false,
-        validation: Some(FieldValidation::NonEmpty),
+        validation: Some(FieldValidation::EmailImapUsername),
     },
     ConfigField {
         name: "EMO_EMAIL_SMTP_USERNAME",
         required: true,
         secret: false,
-        validation: Some(FieldValidation::NonEmpty),
+        validation: Some(FieldValidation::EmailSmtpUsername),
     },
     ConfigField {
         name: "EMO_EMAIL_ALLOW_ATTACHMENTS",
         required: false,
         secret: false,
-        validation: Some(FieldValidation::Boolean),
+        validation: Some(FieldValidation::EmailBoolean),
     },
     ConfigField {
         name: "EMO_EMAIL_ALLOW_BCC",
         required: false,
         secret: false,
-        validation: Some(FieldValidation::Boolean),
+        validation: Some(FieldValidation::EmailBoolean),
     },
     ConfigField {
         name: "EMO_EMAIL_CONFIRM_TTL_SECONDS",
@@ -1238,6 +1241,15 @@ fn validate_field(
         FieldValidation::EmailPollMillis => value
             .parse::<u64>()
             .is_ok_and(|millis| (250..=300_000).contains(&millis)),
+        FieldValidation::EmailBoolean => {
+            emo_channel_email::config::parse_email_flag(value).is_some()
+        }
+        FieldValidation::EmailImapUsername => {
+            emo_channel_email::transport::validate_imap_username(value).is_ok()
+        }
+        FieldValidation::EmailSmtpUsername => {
+            emo_channel_email::transport::validate_smtp_username(value).is_ok()
+        }
         FieldValidation::MatrixHomeserver => {
             emo_channel_matrix::config::validate_homeserver(value).is_ok()
         }
@@ -1473,20 +1485,14 @@ fn diagnose_channel(
     diagnostic
 }
 
-fn email_account_prefix(account_id: &str) -> String {
-    account_id
-        .chars()
-        .map(|character| {
-            if character.is_ascii_alphanumeric() {
-                character.to_ascii_uppercase()
-            } else {
-                '_'
-            }
-        })
-        .collect()
-}
-
 fn diagnose_email_accounts(environment: &dyn Environment, diagnostic: &mut ChannelDiagnostic) {
+    use emo_channel_email::config::{
+        EmailAccount, EmailConfig, account_env_prefix, parse_email_flag, validate_account_id,
+        validate_auth_mode, validate_from_identity, validate_watched_folders,
+    };
+    use emo_channel_email::transport::{AuthCredentials, Endpoint, validate_oauth_token_url};
+    use emo_core::SecretBytes;
+
     const ACCOUNTS: &str = "EMO_EMAIL_ACCOUNTS";
     if !diagnostic.enabled {
         diagnostic.reasons.push(DiagnosticReason::new(
@@ -1500,6 +1506,9 @@ fn diagnose_email_accounts(environment: &dyn Environment, diagnostic: &mut Chann
         return;
     };
     let Some(accounts) = raw_accounts.to_str() else {
+        diagnostic
+            .reasons
+            .push(DiagnosticReason::new(reason("invalid_value"), [ACCOUNTS]));
         return;
     };
     let account_ids = accounts
@@ -1518,8 +1527,13 @@ fn diagnose_email_accounts(environment: &dyn Environment, diagnostic: &mut Chann
     let mut parsed = Vec::with_capacity(account_ids.len());
     let mut collision = false;
     for account_id in account_ids {
-        let prefix = email_account_prefix(account_id);
+        let prefix = account_env_prefix(account_id);
         collision |= !prefixes.insert(prefix.clone());
+        if validate_account_id(account_id).is_err() {
+            diagnostic
+                .reasons
+                .push(DiagnosticReason::new(reason("invalid_value"), [ACCOUNTS]));
+        }
         parsed.push(prefix);
     }
     if collision {
@@ -1529,8 +1543,38 @@ fn diagnose_email_accounts(environment: &dyn Environment, diagnostic: &mut Chann
         return;
     }
 
-    let mut oauth_selected = false;
-    for prefix in parsed {
+    let oauth_selected = account_ids.iter().any(|account_id| {
+        let prefix = account_env_prefix(account_id);
+        environment
+            .value(&format!("EMO_EMAIL_ACCOUNT_{prefix}_AUTH_MODE"))
+            .is_some_and(|raw| raw.to_str() == Some("oauth2"))
+    });
+    let mut config = EmailConfig {
+        allow_attachments: environment
+            .value(emo_channel_email::ENV_ALLOW_ATTACHMENTS)
+            .and_then(|raw| raw.to_str().and_then(parse_email_flag))
+            .unwrap_or(false),
+        allow_bcc: environment
+            .value(emo_channel_email::ENV_ALLOW_BCC)
+            .and_then(|raw| raw.to_str().and_then(parse_email_flag))
+            .unwrap_or(false),
+        confirmation_ttl: environment
+            .value(emo_channel_email::ENV_CONFIRM_TTL)
+            .and_then(|raw| raw.to_str().and_then(|value| value.parse::<u64>().ok()))
+            .filter(|seconds| (1..=300).contains(seconds))
+            .map(std::time::Duration::from_secs)
+            .unwrap_or(std::time::Duration::from_secs(120)),
+        poll_interval: environment
+            .value(emo_channel_email::ENV_POLL_MS)
+            .and_then(|raw| raw.to_str().and_then(|value| value.parse::<u64>().ok()))
+            .filter(|millis| (250..=300_000).contains(millis))
+            .map(std::time::Duration::from_millis)
+            .unwrap_or(std::time::Duration::from_secs(30)),
+        ..EmailConfig::default()
+    };
+    let mut default_identities = 0_usize;
+    for (account_id, prefix) in account_ids.into_iter().zip(parsed) {
+        let mut account_config_valid = true;
         for (suffix, secret) in [
             ("IMAP_HOST", false),
             ("SMTP_HOST", false),
@@ -1551,39 +1595,158 @@ fn diagnose_email_accounts(environment: &dyn Environment, diagnostic: &mut Chann
                 diagnostic
                     .reasons
                     .push(DiagnosticReason::new(reason("missing_field"), [name]));
+                account_config_valid = false;
                 continue;
             }
             if secret {
                 continue;
             }
-            let valid = if suffix == "AUTH_MODE" {
-                environment.value(&name).is_some_and(|raw| {
-                    raw.to_str().is_some_and(|value| match value {
-                        "oauth2" => {
-                            oauth_selected = true;
-                            true
-                        }
-                        "app_password" => true,
-                        _ => false,
-                    })
-                })
-            } else {
-                environment
-                    .value(&name)
-                    .is_some_and(|raw| raw.to_str().is_some_and(|value| !value.trim().is_empty()))
+            let value = environment
+                .value(&name)
+                .and_then(|raw| raw.to_str().map(str::to_owned));
+            let valid = match suffix {
+                "AUTH_MODE" => value
+                    .as_deref()
+                    .is_some_and(|value| validate_auth_mode(value).is_ok()),
+                "FROM" => value
+                    .as_deref()
+                    .is_some_and(|value| validate_from_identity(value).is_ok()),
+                _ => value
+                    .as_deref()
+                    .is_some_and(|value| !value.trim().is_empty()),
             };
             if !valid {
                 diagnostic
                     .reasons
                     .push(DiagnosticReason::new(reason("invalid_value"), [name]));
+                account_config_valid = false;
             }
         }
+
+        let default_name = format!("EMO_EMAIL_ACCOUNT_{prefix}_DEFAULT_IDENTITY");
+        let default_identity = match environment.value(&default_name) {
+            None => false,
+            Some(raw) => raw.to_str().and_then(parse_email_flag).unwrap_or_else(|| {
+                diagnostic.reasons.push(DiagnosticReason::new(
+                    reason("invalid_value"),
+                    [default_name],
+                ));
+                account_config_valid = false;
+                false
+            }),
+        };
+        default_identities += usize::from(default_identity);
+
+        let folders_name = format!("EMO_EMAIL_ACCOUNT_{prefix}_WATCH_FOLDERS");
+        let watched_folders = environment
+            .value(&folders_name)
+            .map(|raw| {
+                raw.to_str()
+                    .map(|value| {
+                        value
+                            .split(',')
+                            .map(str::trim)
+                            .filter(|folder| !folder.is_empty())
+                            .map(str::to_owned)
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_else(|| {
+                        diagnostic.reasons.push(DiagnosticReason::new(
+                            reason("invalid_value"),
+                            [folders_name.clone()],
+                        ));
+                        account_config_valid = false;
+                        Vec::new()
+                    })
+            })
+            .unwrap_or_else(|| vec!["INBOX".to_owned()]);
+        if validate_watched_folders(&watched_folders).is_err() {
+            diagnostic.reasons.push(DiagnosticReason::new(
+                reason("invalid_value"),
+                [folders_name],
+            ));
+            account_config_valid = false;
+        }
+
+        if account_config_valid {
+            let imap_host = environment
+                .value(&format!("EMO_EMAIL_ACCOUNT_{prefix}_IMAP_HOST"))
+                .and_then(|raw| raw.to_str().map(str::to_owned))
+                .unwrap_or_default();
+            let smtp_host = environment
+                .value(&format!("EMO_EMAIL_ACCOUNT_{prefix}_SMTP_HOST"))
+                .and_then(|raw| raw.to_str().map(str::to_owned))
+                .unwrap_or_default();
+            let auth_mode = environment
+                .value(&format!("EMO_EMAIL_ACCOUNT_{prefix}_AUTH_MODE"))
+                .and_then(|raw| raw.to_str().map(str::to_owned))
+                .unwrap_or_default();
+            let from = environment
+                .value(&format!("EMO_EMAIL_ACCOUNT_{prefix}_FROM"))
+                .and_then(|raw| raw.to_str().map(str::to_owned))
+                .unwrap_or_default();
+            // The placeholder is never read from the environment or exposed; it
+            // only lets the shared pure validator check the account shape.
+            let credential = SecretBytes::from_text("offline-presence-only");
+            let credentials = match auth_mode.as_str() {
+                "oauth2" => AuthCredentials::OAuth2(credential),
+                "app_password" => AuthCredentials::AppPassword(credential),
+                _ => unreachable!("validated email auth mode"),
+            };
+            config.accounts.push(EmailAccount {
+                account_id: account_id.to_owned(),
+                imap: Endpoint {
+                    host: imap_host,
+                    port: 993,
+                    implicit_tls: true,
+                },
+                smtp: Endpoint {
+                    host: smtp_host,
+                    port: 465,
+                    implicit_tls: true,
+                },
+                credentials,
+                from,
+                watched_folders,
+                default_identity,
+                external_recipients: BTreeSet::new(),
+            });
+        }
+    }
+    if default_identities > 1 {
+        diagnostic.reasons.push(DiagnosticReason::new(
+            reason("invalid_value"),
+            ["EMO_EMAIL_ACCOUNTS"],
+        ));
+    }
+    if config.validate().is_err() {
+        diagnostic
+            .reasons
+            .push(DiagnosticReason::new(reason("invalid_value"), [ACCOUNTS]));
     }
 
     if oauth_selected {
-        let token_url_configured = environment
-            .value("EMO_EMAIL_OAUTH_TOKEN_URL")
+        let token_url = environment.value("EMO_EMAIL_OAUTH_TOKEN_URL");
+        let token_url_configured = token_url
+            .as_ref()
             .is_some_and(|raw| raw.to_str().is_some_and(|value| !value.trim().is_empty()));
+        if let Some(raw) = token_url {
+            match raw.to_str() {
+                Some(value) if !value.trim().is_empty() => {
+                    if validate_oauth_token_url(value).is_err() {
+                        diagnostic.reasons.push(DiagnosticReason::new(
+                            reason("invalid_value"),
+                            ["EMO_EMAIL_OAUTH_TOKEN_URL"],
+                        ));
+                    }
+                }
+                Some(_) => {}
+                None => diagnostic.reasons.push(DiagnosticReason::new(
+                    reason("invalid_value"),
+                    ["EMO_EMAIL_OAUTH_TOKEN_URL"],
+                )),
+            }
+        }
         let client_id_present = environment.present("EMO_EMAIL_OAUTH_CLIENT_ID");
         let client_secret_present = environment.present("EMO_EMAIL_OAUTH_CLIENT_SECRET");
         if token_url_configured && !client_id_present {
@@ -1596,6 +1759,15 @@ fn diagnose_email_accounts(environment: &dyn Environment, diagnostic: &mut Chann
             diagnostic.reasons.push(DiagnosticReason::new(
                 reason("invalid_value"),
                 ["EMO_EMAIL_OAUTH_TOKEN_URL"],
+            ));
+        }
+        if environment
+            .value("EMO_EMAIL_OAUTH_SCOPE")
+            .is_some_and(|raw| raw.to_str().is_none())
+        {
+            diagnostic.reasons.push(DiagnosticReason::new(
+                reason("invalid_value"),
+                ["EMO_EMAIL_OAUTH_SCOPE"],
             ));
         }
     }
@@ -1889,16 +2061,25 @@ mod tests {
 
     use super::*;
 
-    struct FakeEnvironment(BTreeMap<&'static str, OsString>);
+    #[derive(Clone)]
+    struct FakeEnvironment(BTreeMap<String, OsString>);
 
     impl FakeEnvironment {
-        fn new(values: &[(&'static str, &str)]) -> Self {
+        fn new(values: &[(&str, &str)]) -> Self {
             Self(
                 values
                     .iter()
-                    .map(|(name, value)| (*name, OsString::from(value)))
+                    .map(|(name, value)| ((*name).to_owned(), OsString::from(value)))
                     .collect(),
             )
+        }
+
+        fn set(&mut self, name: &str, value: &str) {
+            self.0.insert(name.to_owned(), OsString::from(value));
+        }
+
+        fn remove(&mut self, name: &str) {
+            self.0.remove(name);
         }
     }
 
@@ -1921,6 +2102,40 @@ mod tests {
                 .unwrap();
         }
         directory
+    }
+
+    fn email_environment_for_account(account_id: &str) -> FakeEnvironment {
+        let prefix = emo_channel_email::config::account_env_prefix(account_id);
+        let mut environment = FakeEnvironment::new(&[
+            ("EMO_EMAIL_ACCOUNTS", account_id),
+            ("EMO_EMAIL_IMAP_USERNAME", "imap-user"),
+            ("EMO_EMAIL_SMTP_USERNAME", "smtp-user"),
+        ]);
+        for (suffix, value) in [
+            ("IMAP_HOST", "imap.example.test"),
+            ("SMTP_HOST", "smtp.example.test"),
+            ("AUTH_MODE", "app_password"),
+            ("CREDENTIAL", "credential-canary"),
+            ("FROM", "owner@example.test"),
+        ] {
+            environment.set(&format!("EMO_EMAIL_ACCOUNT_{prefix}_{suffix}"), value);
+        }
+        environment
+    }
+
+    fn valid_email_environment() -> FakeEnvironment {
+        email_environment_for_account("work")
+    }
+
+    fn assert_email_reason(diagnostic: &ChannelDiagnostic, code: &str, field: &str) {
+        assert!(
+            diagnostic
+                .reasons
+                .iter()
+                .any(|reason| { reason.code == code && reason.fields == [field.to_owned()] }),
+            "missing {code} reason for {field}: {:?}",
+            diagnostic.reasons
+        );
     }
 
     #[test]
@@ -2063,6 +2278,162 @@ mod tests {
     }
 
     #[test]
+    fn email_offline_validation_rejects_startup_invalid_fields() {
+        let descriptor = channel("email").unwrap();
+        for (field, value) in [
+            ("EMO_EMAIL_ACCOUNT_WORK_IMAP_HOST", ""),
+            ("EMO_EMAIL_ACCOUNT_WORK_IMAP_HOST", "   "),
+            ("EMO_EMAIL_ACCOUNT_WORK_SMTP_HOST", ""),
+            ("EMO_EMAIL_ACCOUNT_WORK_SMTP_HOST", "   "),
+            ("EMO_EMAIL_ACCOUNT_WORK_AUTH_MODE", "password"),
+            ("EMO_EMAIL_ACCOUNT_WORK_FROM", "not-an-address"),
+            ("EMO_EMAIL_ACCOUNT_WORK_DEFAULT_IDENTITY", "yes"),
+            ("EMO_EMAIL_ACCOUNT_WORK_WATCH_FOLDERS", ""),
+            ("EMO_EMAIL_ACCOUNT_WORK_WATCH_FOLDERS", "INBOX,inbox"),
+            ("EMO_EMAIL_ACCOUNT_WORK_WATCH_FOLDERS", "INBOX,InBoX"),
+            ("EMO_EMAIL_ACCOUNT_WORK_WATCH_FOLDERS", "Archive,Archive"),
+            ("EMO_EMAIL_IMAP_USERNAME", ""),
+            ("EMO_EMAIL_IMAP_USERNAME", "bad\nname"),
+            ("EMO_EMAIL_SMTP_USERNAME", "last,first"),
+            ("EMO_EMAIL_ALLOW_ATTACHMENTS", "yes"),
+            ("EMO_EMAIL_ALLOW_BCC", "yes"),
+            ("EMO_EMAIL_CONFIRM_TTL_SECONDS", "0"),
+            ("EMO_EMAIL_CONFIRM_TTL_SECONDS", "301"),
+            ("EMO_EMAIL_POLL_MS", "249"),
+            ("EMO_EMAIL_POLL_MS", "300001"),
+        ] {
+            let mut environment = valid_email_environment();
+            environment.set(field, value);
+            let diagnostic = diagnose_channel(descriptor, &environment);
+            assert_eq!(
+                diagnostic.configured,
+                ConfiguredState::Invalid,
+                "{field}={value:?}"
+            );
+            assert_email_reason(&diagnostic, "invalid_value", field);
+        }
+
+        let mut imap_comma = valid_email_environment();
+        imap_comma.set("EMO_EMAIL_IMAP_USERNAME", "last,first");
+        let diagnostic = diagnose_channel(descriptor, &imap_comma);
+        assert_eq!(diagnostic.configured, ConfiguredState::Configured);
+
+        let mut missing_credential = valid_email_environment();
+        missing_credential.remove("EMO_EMAIL_ACCOUNT_WORK_CREDENTIAL");
+        let diagnostic = diagnose_channel(descriptor, &missing_credential);
+        assert_eq!(diagnostic.configured, ConfiguredState::Invalid);
+        assert_email_reason(
+            &diagnostic,
+            "missing_field",
+            "EMO_EMAIL_ACCOUNT_WORK_CREDENTIAL",
+        );
+        assert!(diagnostic.credential_refs.iter().any(|reference| {
+            reference.name == "EMO_EMAIL_ACCOUNT_WORK_CREDENTIAL"
+                && !reference.present
+                && !reference.value_inspected
+        }));
+    }
+
+    #[test]
+    fn email_offline_validation_rejects_invalid_account_ids_and_prefix_collisions() {
+        let descriptor = channel("email").unwrap();
+        let invalid_id = email_environment_for_account("work:personal");
+        let diagnostic = diagnose_channel(descriptor, &invalid_id);
+        assert_eq!(diagnostic.configured, ConfiguredState::Invalid);
+        assert_email_reason(&diagnostic, "invalid_value", "EMO_EMAIL_ACCOUNTS");
+
+        for accounts in ["work,work", "work,WORK", "work,work!"] {
+            let mut environment = valid_email_environment();
+            environment.set("EMO_EMAIL_ACCOUNTS", accounts);
+            let diagnostic = diagnose_channel(descriptor, &environment);
+            assert_eq!(
+                diagnostic.configured,
+                ConfiguredState::Invalid,
+                "{accounts:?}"
+            );
+            assert_email_reason(&diagnostic, "invalid_value", "EMO_EMAIL_ACCOUNTS");
+        }
+    }
+
+    #[test]
+    fn email_offline_folder_validation_preserves_case_sensitive_non_inbox_names() {
+        let descriptor = channel("email").unwrap();
+        for folders in [
+            "inbox",
+            "InBoX",
+            "INBOX,Archive,archive,Inbox.Archive",
+            "Archive,archive",
+        ] {
+            let mut environment = valid_email_environment();
+            environment.set("EMO_EMAIL_ACCOUNT_WORK_WATCH_FOLDERS", folders);
+            let diagnostic = diagnose_channel(descriptor, &environment);
+            assert_eq!(
+                diagnostic.configured,
+                ConfiguredState::Configured,
+                "{folders:?}: {:?}",
+                diagnostic.reasons
+            );
+        }
+    }
+
+    #[test]
+    fn email_offline_validation_rejects_multiple_default_identities() {
+        let descriptor = channel("email").unwrap();
+        let mut environment = email_environment_for_account("work");
+        environment
+            .0
+            .extend(email_environment_for_account("personal").0);
+        environment.set("EMO_EMAIL_ACCOUNTS", "work,personal");
+        environment.set("EMO_EMAIL_ACCOUNT_WORK_DEFAULT_IDENTITY", "1");
+        environment.set("EMO_EMAIL_ACCOUNT_PERSONAL_DEFAULT_IDENTITY", "true");
+
+        let diagnostic = diagnose_channel(descriptor, &environment);
+        assert_eq!(diagnostic.configured, ConfiguredState::Invalid);
+        assert_email_reason(&diagnostic, "invalid_value", "EMO_EMAIL_ACCOUNTS");
+
+        environment.remove("EMO_EMAIL_ACCOUNT_PERSONAL_DEFAULT_IDENTITY");
+        let diagnostic = diagnose_channel(descriptor, &environment);
+        assert_eq!(diagnostic.configured, ConfiguredState::Configured);
+    }
+
+    #[test]
+    fn email_offline_diagnostics_do_not_expose_raw_configuration_values() {
+        let descriptor = channel("email").unwrap();
+        let mut environment = valid_email_environment();
+        environment.set(
+            "EMO_EMAIL_ACCOUNT_WORK_IMAP_HOST",
+            "imap-canary.example.test",
+        );
+        environment.set(
+            "EMO_EMAIL_ACCOUNT_WORK_SMTP_HOST",
+            "smtp-canary.example.test",
+        );
+        environment.set("EMO_EMAIL_ACCOUNT_WORK_FROM", "owner-canary@example.test");
+        environment.set(
+            "EMO_EMAIL_ACCOUNT_WORK_WATCH_FOLDERS",
+            "FolderCanary,archive",
+        );
+        let diagnostic = diagnose_channel(descriptor, &environment);
+        assert_eq!(diagnostic.configured, ConfiguredState::Configured);
+        let json = serde_json::to_string(&diagnostic).unwrap();
+        for canary in [
+            "credential-canary",
+            "imap-canary.example.test",
+            "smtp-canary.example.test",
+            "owner-canary@example.test",
+            "FolderCanary",
+        ] {
+            assert!(!json.contains(canary), "diagnostic exposed {canary}");
+        }
+
+        environment.set("EMO_EMAIL_ACCOUNT_WORK_FROM", "invalid-from-canary");
+        let diagnostic = diagnose_channel(descriptor, &environment);
+        assert_eq!(diagnostic.configured, ConfiguredState::Invalid);
+        let json = serde_json::to_string(&diagnostic).unwrap();
+        assert!(!json.contains("invalid-from-canary"));
+    }
+
+    #[test]
     fn viber_registry_is_official_send_only_and_inbound_is_explicitly_blocked() {
         let descriptor = channel("viber").unwrap();
         assert!(descriptor.official_api);
@@ -2161,6 +2532,61 @@ mod tests {
         let json = serde_json::to_string(&complete).unwrap();
         assert!(!json.contains("client-id-canary"));
         assert!(!json.contains("credential-canary"));
+    }
+
+    #[test]
+    fn email_offline_oauth_validation_matches_startup_scope() {
+        let descriptor = channel("email").unwrap();
+        let mut oauth = valid_email_environment();
+        oauth.set("EMO_EMAIL_ACCOUNT_WORK_AUTH_MODE", "oauth2");
+        oauth.set(
+            "EMO_EMAIL_OAUTH_TOKEN_URL",
+            "https://provider.example/token",
+        );
+        oauth.set("EMO_EMAIL_OAUTH_CLIENT_ID", "client-id-canary");
+
+        let complete = diagnose_channel(descriptor, &oauth);
+        assert_eq!(complete.configured, ConfiguredState::Configured);
+
+        for token_url in [
+            "http://provider.example/token",
+            "https://user:password@provider.example/token",
+            "https://provider.example/token?query=canary",
+            "https://provider.example/token#fragment",
+            "not-a-url",
+        ] {
+            let mut invalid = oauth.clone();
+            invalid.set("EMO_EMAIL_OAUTH_TOKEN_URL", token_url);
+            let diagnostic = diagnose_channel(descriptor, &invalid);
+            assert_eq!(
+                diagnostic.configured,
+                ConfiguredState::Invalid,
+                "{token_url:?}"
+            );
+            assert_email_reason(&diagnostic, "invalid_value", "EMO_EMAIL_OAUTH_TOKEN_URL");
+        }
+
+        let mut static_oauth = valid_email_environment();
+        static_oauth.set("EMO_EMAIL_ACCOUNT_WORK_AUTH_MODE", "oauth2");
+        let diagnostic = diagnose_channel(descriptor, &static_oauth);
+        assert_eq!(diagnostic.configured, ConfiguredState::Configured);
+
+        let mut client_without_url = static_oauth.clone();
+        client_without_url.set("EMO_EMAIL_OAUTH_CLIENT_ID", "client-id-canary");
+        let diagnostic = diagnose_channel(descriptor, &client_without_url);
+        assert_eq!(diagnostic.configured, ConfiguredState::Invalid);
+        assert_email_reason(&diagnostic, "invalid_value", "EMO_EMAIL_OAUTH_TOKEN_URL");
+
+        let mut app_password = valid_email_environment();
+        app_password.set("EMO_EMAIL_OAUTH_TOKEN_URL", "not-a-url");
+        app_password.set("EMO_EMAIL_OAUTH_CLIENT_ID", "client-id-canary");
+        app_password.set("EMO_EMAIL_OAUTH_CLIENT_SECRET", "client-secret-canary");
+        let diagnostic = diagnose_channel(descriptor, &app_password);
+        assert_eq!(diagnostic.configured, ConfiguredState::Configured);
+        let json = serde_json::to_string(&diagnostic).unwrap();
+        assert!(!json.contains("client-id-canary"));
+        assert!(!json.contains("client-secret-canary"));
+        assert!(!json.contains("not-a-url"));
     }
 
     #[test]
@@ -2710,6 +3136,25 @@ mod tests {
             std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
             assert_eq!(doctor_offline(root.path(), &empty, &[]).exit_code, 3);
         }
+    }
+
+    #[test]
+    fn email_exit_codes_preserve_valid_and_invalid_offline_results() {
+        let root = private_tempdir();
+        emo_store::FactStore::open(root.path().join("facts.db")).unwrap();
+        let selected = vec!["email".to_owned()];
+
+        let valid = doctor_offline(root.path(), &valid_email_environment(), &selected);
+        assert_eq!(valid.exit_code, 0);
+        assert_eq!(valid.status, CheckStatus::Pass);
+        assert_eq!(valid.channels[0].configured, ConfiguredState::Configured);
+
+        let mut invalid = valid_email_environment();
+        invalid.set("EMO_EMAIL_ACCOUNT_WORK_WATCH_FOLDERS", "INBOX,inbox");
+        let invalid = doctor_offline(root.path(), &invalid, &selected);
+        assert_eq!(invalid.exit_code, 1);
+        assert_eq!(invalid.status, CheckStatus::Fail);
+        assert_eq!(invalid.channels[0].configured, ConfiguredState::Invalid);
     }
 
     #[test]

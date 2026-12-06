@@ -11,7 +11,9 @@ use tokio_rustls::client::TlsStream;
 use tokio_rustls::rustls::{ClientConfig, RootCertStore};
 use zeroize::Zeroizing;
 
-use super::oauth::{ENV_SMTP_USERNAME, EnvOAuthTokenProvider, OAuthTokenProvider};
+use super::oauth::{
+    ENV_SMTP_USERNAME, EnvOAuthTokenProvider, OAuthTokenProvider, validate_smtp_username,
+};
 use super::wire::{self, SmtpResponse};
 use crate::model::is_valid_address;
 use crate::transport::{AuthCredentials, Endpoint, SmtpConnector, SmtpSession};
@@ -38,7 +40,7 @@ impl std::fmt::Debug for TlsSmtpConnector {
 impl TlsSmtpConnector {
     pub fn new(username: impl Into<String>) -> EmoResult<Self> {
         let username = Zeroizing::new(username.into());
-        validate_username(&username)?;
+        validate_smtp_username(&username)?;
         Ok(Self::with_wiping_username(
             username,
             Arc::new(EnvOAuthTokenProvider::from_env()?),
@@ -51,7 +53,7 @@ impl TlsSmtpConnector {
         oauth: Arc<dyn OAuthTokenProvider>,
     ) -> EmoResult<Self> {
         let username = Zeroizing::new(username.into());
-        validate_username(&username)?;
+        validate_smtp_username(&username)?;
         Ok(Self::with_wiping_username(
             username,
             oauth,
@@ -87,7 +89,7 @@ impl TlsSmtpConnector {
     pub fn from_env(validate_oauth: bool) -> EmoResult<Self> {
         let username = super::oauth::optional_secret_env(ENV_SMTP_USERNAME)?
             .ok_or_else(|| EmoError::InvalidInput("email SMTP username is required".into()))?;
-        validate_username(&username)?;
+        validate_smtp_username(&username)?;
         let oauth = if validate_oauth {
             EnvOAuthTokenProvider::from_env()?
         } else {
@@ -195,7 +197,7 @@ impl SmtpSession for TlsSmtpSession {
         }
         let ehlo = self.command("EHLO localhost", 250).await?;
         let capabilities = parse_capabilities(&ehlo);
-        validate_username(&self.username)?;
+        validate_smtp_username(&self.username)?;
         let credential = credentials.as_secret();
         if credential.is_empty() || credential.len() > 16 * 1024 {
             return Err(EmoError::Channel("email SMTP credential is invalid".into()));
@@ -327,20 +329,6 @@ impl SmtpSession for TlsSmtpSession {
         self.closed = true;
         self.command("QUIT", 221).await.map(|_| ())
     }
-}
-
-fn validate_username(username: &str) -> EmoResult<()> {
-    if username.trim().is_empty()
-        || username.len() > 1024
-        || username
-            .chars()
-            .any(|character| character.is_control() || character == ',')
-    {
-        return Err(EmoError::InvalidInput(
-            "email SMTP username is invalid".into(),
-        ));
-    }
-    Ok(())
 }
 
 fn expect_smtp(response: &SmtpResponse, expected: u16) -> EmoResult<()> {

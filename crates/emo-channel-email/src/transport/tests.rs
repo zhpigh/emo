@@ -16,7 +16,10 @@ use tokio_rustls::rustls::pki_types::PrivateKeyDer;
 use super::imap::{
     parse_fetch_literal, parse_fetch_uid, parse_uid_search, parse_uidnext, parse_uidvalidity, quote,
 };
-use super::oauth::{EnvOAuthTokenProvider, OAuthTokenProvider, StaticOAuthTokenProvider};
+use super::oauth::{
+    EnvOAuthTokenProvider, OAuthTokenProvider, StaticOAuthTokenProvider, validate_imap_username,
+    validate_smtp_username,
+};
 use super::smtp::{dot_stuff, has_bcc_header, parse_capabilities};
 use super::wire::{self, ImapResponse, ImapStatus, Part, SmtpResponse};
 use crate::transport::ImapSession;
@@ -708,6 +711,14 @@ async fn tls_rejects_untrusted_and_hostname_mismatched_certificates() {
 fn whitespace_only_transport_usernames_are_rejected() {
     assert!(TlsImapConnector::new(" \t").is_err());
     assert!(TlsSmtpConnector::new(" \t").is_err());
+}
+
+#[test]
+fn transport_username_validation_preserves_protocol_differences() {
+    assert!(validate_imap_username("last,first").is_ok());
+    assert!(validate_smtp_username("last,first").is_err());
+    assert!(validate_imap_username("bad\nname").is_err());
+    assert!(validate_smtp_username("bad\nname").is_err());
 }
 
 #[test]

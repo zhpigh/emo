@@ -140,7 +140,10 @@ mod tls;
 mod wire;
 
 pub use imap::{TlsImapConnector, TlsImapSession};
-pub use oauth::{EnvOAuthTokenProvider, OAuthTokenProvider, StaticOAuthTokenProvider};
+pub use oauth::{
+    EnvOAuthTokenProvider, OAuthTokenProvider, StaticOAuthTokenProvider, validate_imap_username,
+    validate_oauth_token_url, validate_smtp_username,
+};
 pub use smtp::{TlsSmtpConnector, TlsSmtpSession};
 
 #[cfg(test)]

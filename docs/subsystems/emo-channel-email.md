@@ -105,8 +105,10 @@ metadata only.
 ## Inbound IMAP
 
 - Only explicitly watched folders are scanned; the default is `INBOX`. Duplicate
-  folder entries are rejected. Sent, Drafts, and Trash are not watched unless
-  explicitly configured.
+  folder entries are rejected. RFC 3501 INBOX aliases such as `INBOX`, `inbox`,
+  and `InBoX` are compared case-insensitively for duplicate detection; other IMAP
+  folder names remain case-sensitive, so `Archive` and `archive` may coexist.
+  Sent, Drafts, and Trash are not watched unless explicitly configured.
 - `UID FETCH` uses `BODY.PEEK[...]` and never sets `\Seen`.
 - Production `UID SEARCH` queries at most 256 consecutive UID values at a time,
   bounded by the selected mailbox's high-water mark. Empty windows advance the
@@ -211,8 +213,9 @@ the next free ADR number rather than reuse or renumber it.
 Configuration is environment-only and read by `emo-daemon run`. Documentation
 lists names, never credential values. Credentials stay in the daemon process
 environment only. Run `emo doctor --offline --channel email` for a
-side-effect-free readiness report; it checks environment-variable names and
-presence without printing values or contacting a provider.
+side-effect-free readiness report; it applies the same pure account validation
+as daemon startup, checks environment-variable names and credential presence,
+and never prints values or contacts a provider.
 
 | Variable | Meaning |
 | --- | --- |
@@ -223,7 +226,7 @@ presence without printing values or contacting a provider.
 | `EMO_EMAIL_ACCOUNT_<PREFIX>_CREDENTIAL` | Required OAuth2 access token (or refresh token when refresh is configured) or app-password secret for the selected mode. |
 | `EMO_EMAIL_ACCOUNT_<PREFIX>_FROM` | Required sending identity for the account. |
 | `EMO_EMAIL_ACCOUNT_<PREFIX>_DEFAULT_IDENTITY` | Optional `0/1`; default `0`. At most one account may be the explicit default. A single account is implicit regardless. |
-| `EMO_EMAIL_ACCOUNT_<PREFIX>_WATCH_FOLDERS` | Optional comma-separated folders; default `INBOX`. |
+| `EMO_EMAIL_ACCOUNT_<PREFIX>_WATCH_FOLDERS` | Optional comma-separated folders; default `INBOX`. Case-variant INBOX aliases and exact duplicate folders are rejected; ordinary folder names remain case-sensitive. |
 | `EMO_EMAIL_ACCOUNT_<PREFIX>_EXTERNAL_RECIPIENTS` | Owner-configured, comma-separated recipient allowlist. Every To/Cc/Bcc address must appear in it. Unset or empty denies all sends. |
 | `EMO_EMAIL_ALLOW_ATTACHMENTS` | `0/1`; default `0`. File sends also require `EMO_SEND_ROOT`. |
 | `EMO_EMAIL_ALLOW_BCC` | `0/1`; default `0`. |

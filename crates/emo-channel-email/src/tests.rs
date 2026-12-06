@@ -250,6 +250,41 @@ fn duplicate_watched_folders_are_rejected() {
     let mut config = single_account_config();
     config.accounts[0].watched_folders = vec!["INBOX".into(), "INBOX".into()];
     assert!(config.validate().is_err());
+    config.accounts[0].watched_folders = vec!["Archive".into(), "Archive".into()];
+    assert!(config.validate().is_err());
+}
+
+#[test]
+fn case_variant_inbox_aliases_are_rejected() {
+    for folders in [
+        vec!["INBOX", "inbox"],
+        vec!["INBOX", "InBoX"],
+        vec!["inbox", "INBOX"],
+        vec!["InBoX", "inBox"],
+        vec!["INBOX", "inbox", "InBoX"],
+    ] {
+        let mut config = single_account_config();
+        config.accounts[0].watched_folders = folders.into_iter().map(str::to_owned).collect();
+        assert!(
+            config.validate().is_err(),
+            "{:?}",
+            config.accounts[0].watched_folders
+        );
+    }
+}
+
+#[test]
+fn inbox_alias_and_case_sensitive_ordinary_folders_remain_valid() {
+    let mut config = single_account_config();
+    config.accounts[0].watched_folders = vec!["inbox".into()];
+    config.validate().unwrap();
+    config.accounts[0].watched_folders = vec![
+        "INBOX".into(),
+        "Archive".into(),
+        "archive".into(),
+        "Inbox.Archive".into(),
+    ];
+    config.validate().unwrap();
 }
 
 #[test]
