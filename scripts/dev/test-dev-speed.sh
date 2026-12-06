@@ -297,11 +297,8 @@ if "$collector" example/emo 2026-02-30T00:00:00Z 2026-12-02T00:00:00Z >/dev/null
     printf 'Collector accepted an invalid UTC date\n' >&2
     exit 1
 fi
-if printf '%s\n' '[{"number":91,"blocked":[{"start":"2026-12-01T10:00:00Z","end":"2026-12-01T10:30:00Z"},{"start":"2026-12-01T10:20:00Z","end":"2026-12-01T10:40:00Z"}]}]' \
-    | bash -c 'exec 3<&0; exec "$@"' bash "$collector" "${window[@]}" /dev/fd/3 "$fixture_roster" >/dev/null 2>&1; then
-    printf 'Collector accepted overlapping blocked intervals\n' >&2
-    exit 1
-fi
+expect_event_failure 'overlapping blocked intervals' \
+    '{"blocked":[{"start":"2026-12-01T10:00:00Z","end":"2026-12-01T10:30:00Z"},{"start":"2026-12-01T10:20:00Z","end":"2026-12-01T10:40:00Z"}]}'
 for invalid in \
     '{"requested_at":"2026-12-01T10:00:00Z","spec_ready_at":"2026-12-01T09:00:00Z"}' \
     '{"enrolled_at":"2026-12-01T09:16:00Z","dispatch_at":"2026-12-01T09:15:00Z"}' \
@@ -365,16 +362,10 @@ if ! event_json '{"first_handoff_at":"2026-12-01T10:00:00Z","review_started_at":
     printf 'Collector rejected a verified fix handoff and later re-ready timestamp\n' >&2
     exit 1
 fi
-if printf '%s\n' '[{"number":91,"worker_started_at":"2026-12-01T09:20:00Z","first_handoff_at":"2026-12-01T11:30:00Z"}]' \
-    | bash -c 'exec 3<&0; exec "$@"' bash "$collector" "${window[@]}" /dev/fd/3 "$fixture_roster" >/dev/null 2>&1; then
-    printf 'Collector accepted lifecycle events after merge\n' >&2
-    exit 1
-fi
-if printf '%s\n' '[{"number":91,"worker_started_at":"2026-12-01T09:20:00Z","first_handoff_at":"2026-12-01T10:00:00Z","reviewed_at":"2026-12-01T10:10:00Z","fix_ready_at":"2026-12-01T10:10:00Z"}]' \
-    | bash -c 'exec 3<&0; exec "$@"' bash "$collector" "${window[@]}" /dev/fd/3 "$fixture_roster" >/dev/null 2>&1; then
-    printf 'Collector accepted a fix handoff before the first change request\n' >&2
-    exit 1
-fi
+expect_event_failure 'lifecycle events after merge' \
+    '{"worker_started_at":"2026-12-01T09:20:00Z","first_handoff_at":"2026-12-01T11:30:00Z"}'
+expect_event_failure 'a fix handoff before the first change request' \
+    '{"worker_started_at":"2026-12-01T09:20:00Z","first_handoff_at":"2026-12-01T10:00:00Z","reviewed_at":"2026-12-01T10:10:00Z","fix_ready_at":"2026-12-01T10:10:00Z"}'
 for invalid in \
     '{"first_review_pass":"yes"}' \
     '{"rework_rounds":-1}' \
