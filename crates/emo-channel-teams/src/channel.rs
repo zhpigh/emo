@@ -253,6 +253,7 @@ impl Channel for TeamsChannel {
 mod tests {
     use super::*;
     use crate::gateway::{ConnectError, TeamsSocketSession};
+    use crate::transport::Destination;
     use serde_json::json;
     use std::sync::atomic::AtomicUsize;
 
