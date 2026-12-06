@@ -168,10 +168,13 @@ def pr_metrics($event):
         and $event.fix_requested_at != $github_fix_requests[0]
        then error("Conflicting change-request evidence for PR \($pr.number)")
        else true end) as $fix_evidence_consistent
+    | (if ($event | has("fix_requested_at"))
+            and $event.fix_requested_at >= $pr.created_at and $event.fix_requested_at <= $pr.merged_at
+       then $event.fix_requested_at else null end) as $local_fix_request
     | (if ($github_fix_requests | length) > 0 then $github_fix_requests[0]
-       elif $event | has("fix_requested_at") then $event.fix_requested_at
+       elif $local_fix_request != null then $local_fix_request
        else null end) as $fix
-    | ([$github_fix_requests[], $event.fix_requested_at] | map(select(. != null)) | max) as $latest_fix
+    | ([$github_fix_requests[], $local_fix_request] | map(select(. != null)) | max) as $latest_fix
     | (if $event.fix_ready_at != null and $fix == null
        then error("Fix handoff lacks change-request evidence for PR \($pr.number)")
        else true end) as $fix_handoff_supported
