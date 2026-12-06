@@ -15,7 +15,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use emo_core::Channel;
+use emo_core::{Channel, Policy};
 use emo_daemon::{EmoPaths, ServerConfig, start};
 use emo_testkit::FakeChannel;
 use serde_json::json;
@@ -101,7 +101,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (channel, injector) = FakeChannel::new();
     let channel = Arc::new(channel);
     let paths = EmoPaths::from_home(&home);
-    let handle = start(paths, ServerConfig::default(), vec![channel.clone()]).await?;
+    // The daemon's default policy is fail-closed (`allow_send: false`). This
+    // fixture is an offline synthetic daemon whose only channel is the
+    // in-memory FakeChannel, so it explicitly opts its own process in; a live
+    // run still goes through `emo-daemon` and its `EMO_ALLOW_SEND` gate.
+    let config = ServerConfig {
+        policy: Policy {
+            allow_send: true,
+            ..Policy::default()
+        },
+        ..ServerConfig::default()
+    };
+    let handle = start(paths, config, vec![channel.clone()]).await?;
 
     injector.inject_text(&conversation, &inbound_id, &inbound_marker)?;
 
