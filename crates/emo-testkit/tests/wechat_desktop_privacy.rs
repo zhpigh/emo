@@ -194,6 +194,7 @@ async fn desktop_ipc_reports_state_and_target_mismatch_without_history() {
     assert!(!status.capabilities.send_text, "no allowlist means no send");
     let diagnostics = status
         .diagnostics
+        .as_ref()
         .expect("daemon desktop status must expose process-specific diagnostics");
     assert_eq!(diagnostics.observer_process_id, std::process::id());
     assert!(diagnostics.send_structure_ready);

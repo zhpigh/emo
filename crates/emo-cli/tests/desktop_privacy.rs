@@ -59,6 +59,7 @@ async fn cli_desktop_commands_expose_read_view_without_persisting_bodies() {
     assert_eq!(status.connector, "wechat");
     let diagnostics = status
         .diagnostics
+        .as_ref()
         .expect("CLI desktop status must expose daemon-process diagnostics");
     assert_eq!(diagnostics.observer_process_id, std::process::id());
     assert!(diagnostics.send_structure_ready);
