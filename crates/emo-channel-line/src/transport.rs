@@ -144,7 +144,7 @@ impl HttpTransport {
             .header(reqwest::header::CONTENT_TYPE, "application/json")
             .header(reqwest::header::ACCEPT, "application/json")
             .bearer_auth(token)
-            .body(serialized.as_str())
+            .body(serialized.as_bytes().to_vec())
             .send()
             .await
             .map_err(|_| TransportError::Network)?;
