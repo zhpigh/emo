@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use emo_channel_wechat_desktop::{
     DesktopUi, UiObservation, VisibleConversation, VisibleTarget, WeChatDesktopChannel,
-    config::WeChatDesktopConfig, target_id_for,
+    config::WeChatDesktopConfig, readiness::ComposerStatus, target_id_for,
 };
 use emo_core::{DesktopConnectorState, DesktopFailure, DesktopReasonCode, SecretBytes};
 use emo_daemon::{EmoPaths, ServerConfig, start};
@@ -25,6 +25,8 @@ impl CountingUi {
                 state: DesktopConnectorState::Ready,
                 reason: DesktopReasonCode::None,
                 app_version: Some("4.2.1".into()),
+                visible_row_count: 1,
+                composer_status: ComposerStatus::Empty,
                 conversations: vec![VisibleTarget {
                     target_id: target_id.clone(),
                     label: label.into(),

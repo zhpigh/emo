@@ -232,7 +232,6 @@ mod tests {
             identity_count: 2,
             selected_count: 1,
             composer_status: ComposerStatus::Empty,
-            draft_len: 0,
             send_controls: 1,
         }
     }
