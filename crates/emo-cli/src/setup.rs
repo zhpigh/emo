@@ -1054,10 +1054,21 @@ impl ConfigTarget {
             relative_parent,
         };
         if let Some(parent) = target.open_parent_existing()? {
+            let parent_path = target.parent_path();
+            verify_parent_matches_path(&parent, &parent_path)
+                .with_context(|| format!("inspect {} config parent directory", label))?;
             target.plan_state = read_state_at(&parent, &target.file_name)?;
             target.parent = Some(parent);
         }
         Ok(target)
+    }
+
+    fn parent_path(&self) -> PathBuf {
+        let mut current = self.base.clone();
+        for component in &self.relative_parent {
+            current.push(component);
+        }
+        current
     }
 
     fn try_clone(&self) -> Result<Self> {
@@ -1113,26 +1124,14 @@ impl ConfigTarget {
     /// A pinned fd survives `renameat` of its directory. Compare its identity
     /// to the current path so a deleted/replaced parent fails before any write.
     fn verify_parent_unchanged(&self, pinned: &OwnedFd) -> Result<()> {
-        use std::os::unix::fs::MetadataExt;
-        let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
-        if unsafe { libc::fstat(pinned.as_raw_fd(), stat.as_mut_ptr()) } != 0 {
-            return Err(std::io::Error::last_os_error()).context("inspect pinned config directory");
-        }
-        // SAFETY: fstat succeeded and initialized the structure.
-        let pinned_stat = unsafe { stat.assume_init() };
-        let mut current = self.base.clone();
-        for component in &self.relative_parent {
-            current.push(component);
-        }
+        let current = self.parent_path();
         let current_metadata = std::fs::symlink_metadata(&current)
             .with_context(|| format!("inspect {} config directory", self.label))?;
-        if !current_metadata.is_dir()
-            || current_metadata.dev() != pinned_stat.st_dev
-            || current_metadata.ino() != pinned_stat.st_ino
-        {
+        if !current_metadata.is_dir() {
             return Err(self.changed_error());
         }
-        Ok(())
+        verify_parent_matches_path(pinned, &current)
+            .with_context(|| self.changed_error().to_string())
     }
 
     fn commit(&self, bytes: &[u8], mode: u32) -> Result<()> {
@@ -1330,6 +1329,22 @@ fn override_base(path: &Path) -> Result<(PathBuf, Vec<OsString>)> {
     }
     let relative = parent.strip_prefix(&base).unwrap_or(Path::new(""));
     Ok((base, normal_components(relative)?))
+}
+
+#[cfg(unix)]
+fn verify_parent_matches_path(pinned: &OwnedFd, path: &Path) -> Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
+    if unsafe { libc::fstat(pinned.as_raw_fd(), stat.as_mut_ptr()) } != 0 {
+        return Err(std::io::Error::last_os_error()).context("inspect pinned config directory");
+    }
+    // SAFETY: fstat succeeded and initialized the structure.
+    let pinned_stat = unsafe { stat.assume_init() };
+    let current = std::fs::symlink_metadata(path).context("inspect config directory")?;
+    if current.dev() != pinned_stat.st_dev || current.ino() != pinned_stat.st_ino {
+        bail!("config parent directory changed after planning");
+    }
+    Ok(())
 }
 
 #[cfg(unix)]

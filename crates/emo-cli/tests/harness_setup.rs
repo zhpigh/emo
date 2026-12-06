@@ -1275,7 +1275,7 @@ fn registry_queries_and_setup_preview_are_read_only_and_redacted() {
     assert!(fs::read_dir(qwen).unwrap().next().is_none());
 }
 
-fn antigravity_options(user: &Path, home: &Path) -> SetupOptions {
+fn setup_options(user: &Path, home: &Path) -> SetupOptions {
     SetupOptions {
         user_home: user.into(),
         config_overrides: [].into(),
@@ -1287,6 +1287,10 @@ fn antigravity_options(user: &Path, home: &Path) -> SetupOptions {
         acknowledge_project_overrides: false,
         dry_run: false,
     }
+}
+
+fn antigravity_options(user: &Path, home: &Path) -> SetupOptions {
+    setup_options(user, home)
 }
 
 /// Capture every file, directory and symlink target under `root` so a failed
@@ -1371,6 +1375,9 @@ fn antigravity_missing_config_is_skipped_without_blocking_other_clients() {
     );
     let mut after = before;
     after.insert(PathBuf::from("claude.json"), fs::read(&claude).unwrap());
+    after.insert(PathBuf::from(".claude"), b"directory".to_vec());
+    after.insert(PathBuf::from(".claude/skills"), b"directory".to_vec());
+    after.insert(PathBuf::from(".claude/skills/emo"), b"directory".to_vec());
     after.insert(
         PathBuf::from(".claude/skills/emo/SKILL.md"),
         fs::read(user.join(".claude/skills/emo/SKILL.md")).unwrap(),
@@ -1766,4 +1773,129 @@ fn apply_rejects_config_changed_after_planning() {
         },
         "not a regular file",
     );
+}
+
+/// A non-Antigravity target that did not exist at plan time must not be
+/// overwritten when another process creates it before apply.
+#[test]
+fn apply_rejects_non_antigravity_config_created_after_planning() {
+    let root = tempfile::tempdir().unwrap();
+    let user = root.path().join("home");
+    let home = root.path().join("emo-home");
+    fs::create_dir_all(user.join(".claude")).unwrap();
+    let config = user.join(".claude.json");
+    let options = setup_options(&user, &home);
+    emo_store::FactStore::open(home.join("facts.db")).unwrap();
+
+    let mut report = plan(&options).unwrap();
+    assert!(!config.exists());
+    fs::write(&config, b"{\"keep\":true}\n").unwrap();
+    let before = snapshot_tree(&user);
+
+    let error = format!("{:#}", apply(&mut report).unwrap_err());
+    assert!(error.contains("changed after planning"), "{error}");
+    assert_eq!(snapshot_tree(&user), before);
+    assert!(!home.join("GUIDE.md").exists());
+}
+
+/// A FIFO created at the target between plan and apply must not be opened for
+/// a blocking read or written through.
+#[test]
+fn apply_rejects_non_antigravity_fifo_created_after_planning() {
+    let root = tempfile::tempdir().unwrap();
+    let user = root.path().join("home");
+    let home = root.path().join("emo-home");
+    fs::create_dir_all(user.join(".claude")).unwrap();
+    let config = user.join(".claude.json");
+    let options = setup_options(&user, &home);
+    emo_store::FactStore::open(home.join("facts.db")).unwrap();
+
+    let mut report = plan(&options).unwrap();
+    let path = std::ffi::CString::new(config.as_os_str().as_bytes()).unwrap();
+    assert_eq!(
+        unsafe { libc::mkfifo(path.as_ptr(), 0o600) },
+        0,
+        "mkfifo failed: {}",
+        std::io::Error::last_os_error()
+    );
+    let before = snapshot_tree(&user);
+
+    let error = format!("{:#}", apply(&mut report).unwrap_err());
+    assert!(error.contains("not a regular file"), "{error}");
+    assert_eq!(snapshot_tree(&user), before);
+    assert!(!home.join("GUIDE.md").exists());
+}
+
+/// The pinned parent handle must be compared with the current path so a
+/// deleted or replaced parent directory aborts before any write.
+#[test]
+fn apply_rejects_config_parent_replaced_after_planning() {
+    let root = tempfile::tempdir().unwrap();
+    let user = root.path().join("home");
+    let home = root.path().join("emo-home");
+    let config = user.join(".gemini/config/mcp_config.json");
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
+    fs::write(&config, r#"{"mcpServers":{}}"#).unwrap();
+    let options = setup_options(&user, &home);
+    emo_store::FactStore::open(home.join("facts.db")).unwrap();
+
+    let mut report = plan(&options).unwrap();
+    let parent = config.parent().unwrap();
+    fs::rename(parent, user.join(".gemini/config-old")).unwrap();
+    fs::create_dir(parent).unwrap();
+    let before = snapshot_tree(&user);
+
+    let error = format!("{:#}", apply(&mut report).unwrap_err());
+    assert!(error.contains("changed after planning"), "{error}");
+    assert_eq!(snapshot_tree(&user), before);
+    assert!(!home.join("GUIDE.md").exists());
+}
+
+/// A dangling final symlink cannot be resolved to a real target, so setup must
+/// fail closed instead of replacing the link or creating its destination.
+#[test]
+fn dangling_config_symlink_fails_closed_before_any_write() {
+    let root = tempfile::tempdir().unwrap();
+    let user = root.path().join("home");
+    let home = root.path().join("emo-home");
+    fs::create_dir_all(user.join(".claude")).unwrap();
+    let missing = root.path().join("missing.json");
+    std::os::unix::fs::symlink(&missing, user.join(".claude.json")).unwrap();
+    let options = setup_options(&user, &home);
+    emo_store::FactStore::open(home.join("facts.db")).unwrap();
+    let before = snapshot_tree(&user);
+
+    let error = format!("{:#}", plan(&options).unwrap_err());
+    assert!(error.contains("symlink"), "{error}");
+    assert_eq!(snapshot_tree(&user), before);
+    assert!(!missing.exists());
+}
+
+/// Without binary evidence, a dangling `~/.gemini` symlink is not detection
+/// evidence for Antigravity, so setup must not claim or touch that client.
+#[test]
+fn antigravity_dangling_gemini_without_binary_is_not_detected() {
+    let root = tempfile::tempdir().unwrap();
+    let user = root.path().join("home");
+    let home = root.path().join("emo-home");
+    fs::create_dir_all(&user).unwrap();
+    let missing = root.path().join("missing-gemini");
+    std::os::unix::fs::symlink(&missing, user.join(".gemini")).unwrap();
+    let options = setup_options(&user, &home);
+    emo_store::FactStore::open(home.join("facts.db")).unwrap();
+    let before = snapshot_tree(&user);
+
+    let mut report = plan(&options).unwrap();
+    let antigravity = report
+        .harnesses
+        .iter()
+        .find(|item| item.harness.id == "antigravity")
+        .unwrap();
+    assert!(!antigravity.detected);
+    assert!(antigravity.skipped_reason.is_none());
+    assert!(!report.has_skipped_harnesses());
+
+    apply(&mut report).unwrap();
+    assert_eq!(snapshot_tree(&user), before);
+    assert!(!missing.exists());
 }
