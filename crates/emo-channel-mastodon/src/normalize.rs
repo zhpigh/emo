@@ -8,6 +8,7 @@ use crate::config::valid_account_id;
 
 pub const MAX_TEXT_BYTES: usize = 64 * 1024;
 pub const MAX_NOTIFICATION_ID_BYTES: usize = 128;
+const MAX_HTML_TAG_DEPTH: usize = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StatusVisibility {
@@ -145,27 +146,54 @@ pub fn parse_notifications_response(value: &Value) -> Result<NotificationPage, E
 /// Convert Mastodon's documented HTML-encoded status content to bounded plain
 /// text without fetching links or interpreting markup. Only `<p>`, `<div>`, and
 /// `<br>` receive structural treatment; tags are discarded while their text is
-/// retained. This is a conservative text bridge, not an HTML renderer.
+/// retained. Malformed, mismatched, or unterminated tags fail closed. This is a
+/// conservative text bridge, not an HTML renderer.
 pub fn html_to_text(html: &str) -> Option<String> {
     if html.len() > MAX_TEXT_BYTES * 8 {
         return None;
     }
     let bytes = html.as_bytes();
     let mut output = String::with_capacity(html.len().min(MAX_TEXT_BYTES));
+    let mut open_tags = Vec::new();
     let mut index = 0;
     while index < bytes.len() {
         match bytes[index] {
             b'<' => {
                 let end = html[index + 1..].find('>')? + index + 1;
                 let tag = &html[index + 1..end];
-                let closing = tag.starts_with('/');
-                let name = tag
-                    .trim_start_matches('/')
-                    .split_whitespace()
-                    .next()?
-                    .to_ascii_lowercase();
-                if name == "br" || (matches!(name.as_str(), "p" | "div") && !closing) {
-                    push_newline(&mut output)?;
+                let (closing, tag_body) = match tag.strip_prefix('/') {
+                    Some(body) => (true, body),
+                    None => (false, tag),
+                };
+                let tag_body = tag_body.trim();
+                let self_closing = tag_body.ends_with('/');
+                if closing && self_closing {
+                    return None;
+                }
+                let tag_body = if self_closing {
+                    tag_body.strip_suffix('/')?.trim_end()
+                } else {
+                    tag_body
+                };
+                let mut parts = tag_body.split_whitespace();
+                let name = parts.next()?.to_ascii_lowercase();
+                if !valid_html_tag_name(&name) || (closing && parts.next().is_some()) {
+                    return None;
+                }
+                if closing {
+                    if open_tags.pop().as_deref() != Some(name.as_str()) {
+                        return None;
+                    }
+                } else {
+                    if name == "br" || matches!(name.as_str(), "p" | "div") {
+                        push_newline(&mut output)?;
+                    }
+                    if !self_closing && !is_void_html_tag(&name) {
+                        if open_tags.len() >= MAX_HTML_TAG_DEPTH {
+                            return None;
+                        }
+                        open_tags.push(name);
+                    }
                 }
                 index = end + 1;
             }
@@ -218,10 +246,39 @@ pub fn html_to_text(html: &str) -> Option<String> {
             }
         }
     }
+    if !open_tags.is_empty() {
+        return None;
+    }
     while output.ends_with('\n') {
         output.pop();
     }
     Some(output)
+}
+
+fn valid_html_tag_name(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    matches!(bytes.next(), Some(byte) if byte.is_ascii_alphabetic())
+        && bytes.all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b':'))
+}
+
+fn is_void_html_tag(name: &str) -> bool {
+    matches!(
+        name,
+        "area"
+            | "base"
+            | "br"
+            | "col"
+            | "embed"
+            | "hr"
+            | "img"
+            | "input"
+            | "link"
+            | "meta"
+            | "param"
+            | "source"
+            | "track"
+            | "wbr"
+    )
 }
 
 fn push_newline(output: &mut String) -> Option<()> {
@@ -331,7 +388,16 @@ mod tests {
     fn html_conversion_is_bounded_and_does_not_fetch_links() {
         assert_eq!(html_to_text("<p>Hello</p>").unwrap(), "Hello");
         assert_eq!(html_to_text("a<br>b").unwrap(), "a\nb");
+        assert_eq!(html_to_text("a<br/>b").unwrap(), "a\nb");
         assert_eq!(html_to_text("<br><p>Hello</p><br>").unwrap(), "Hello");
+        assert_eq!(
+            html_to_text("<p>Hello <a href=\"https://example.test\">world</a></p>").unwrap(),
+            "Hello world"
+        );
+        assert_eq!(
+            html_to_text("<img src=\"ignored\">caption").unwrap(),
+            "caption"
+        );
         assert_eq!(html_to_text("&lt;script&gt;").unwrap(), "<script>");
         let maximum_text = "x".repeat(MAX_TEXT_BYTES);
         assert_eq!(
@@ -347,6 +413,15 @@ mod tests {
         );
         assert!(html_to_text(&"&amp;".repeat(MAX_TEXT_BYTES + 1)).is_none());
         assert!(html_to_text("<p>unterminated").is_none());
+        assert!(html_to_text("<p>mismatched</div>").is_none());
+        assert!(html_to_text("<a href=\"https://example.test\">unterminated").is_none());
+        assert!(html_to_text("<p><div>too deep</p></div>").is_none());
+        let deeply_nested = format!(
+            "{}text{}",
+            "<span>".repeat(MAX_HTML_TAG_DEPTH + 1),
+            "</span>".repeat(MAX_HTML_TAG_DEPTH + 1)
+        );
+        assert!(html_to_text(&deeply_nested).is_none());
     }
 
     #[test]
