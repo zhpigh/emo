@@ -216,7 +216,7 @@ pub fn hash_text(text: &str) -> String {
 #[derive(Debug)]
 pub(crate) enum InboundDisposition {
     /// A valid inbound message from another participant.
-    Message(InboundMessage),
+    Message(Box<InboundMessage>),
     /// Conversation metadata or the authenticated user's own valid event.
     Ignored,
     /// A `MessageCreate` without valid routing references.
@@ -297,7 +297,7 @@ pub(crate) fn classify_inbound(event: DmEvent, authenticated_user_id: &str) -> I
         attachments: Vec::new(),
     };
     match inbound.validate() {
-        Ok(()) => InboundDisposition::Message(inbound),
+        Ok(()) => InboundDisposition::Message(Box::new(inbound)),
         Err(_) => InboundDisposition::Malformed,
     }
 }
@@ -308,7 +308,7 @@ pub(crate) fn classify_inbound(event: DmEvent, authenticated_user_id: &str) -> I
 /// `None`. Polling uses [`classify_inbound`] so malformed events are explicit.
 pub fn into_inbound(event: DmEvent, authenticated_user_id: &str) -> Option<InboundMessage> {
     match classify_inbound(event, authenticated_user_id) {
-        InboundDisposition::Message(message) => Some(message),
+        InboundDisposition::Message(message) => Some(*message),
         InboundDisposition::Ignored | InboundDisposition::Malformed => None,
     }
 }

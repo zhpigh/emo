@@ -339,7 +339,7 @@ impl XChannel {
         let InboundDisposition::Message(message) = classify_inbound(event, user_id) else {
             return false;
         };
-        self.sender.try_send(message).is_ok()
+        self.sender.try_send(*message).is_ok()
     }
 }
 
@@ -440,7 +440,7 @@ async fn run_polling(task: PollingTask) {
                         }
                         match classify_inbound(event, cursor.authenticated_user_id()) {
                             InboundDisposition::Message(message) => {
-                                if sender.send(message).await.is_err() {
+                                if sender.send(*message).await.is_err() {
                                     return;
                                 }
                             }
