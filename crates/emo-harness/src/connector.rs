@@ -349,6 +349,11 @@ pub fn plan_install(
     registered: &[RegisteredTool],
 ) -> Result<ConnectorCommand, ConnectorError> {
     let bot = validate_bot(bot)?;
+    if target.kind() != adapter.install_target {
+        return Err(ConnectorError::TargetNotResolved {
+            reason: "the install target is not the artifact this connector registers",
+        });
+    }
     if !target.path().is_absolute() {
         return Err(ConnectorError::TargetNotResolved {
             reason: "the install target is not an absolute path",
@@ -659,6 +664,23 @@ mod tests {
     fn the_constructor_refuses_a_relative_path() {
         let error = InstallTarget::mcp_binary(PathBuf::from("relative/emo-mcp")).unwrap_err();
         assert!(matches!(error, ConnectorError::TargetNotResolved { .. }));
+    }
+
+    /// A target must be the artifact the connector declares. Only one kind
+    /// exists today, so the invariant is asserted rather than a mismatch
+    /// manufactured; the check in the plan guards the day a second kind is
+    /// added.
+    #[test]
+    fn a_target_matches_the_kind_its_connector_declares() {
+        let path = PathBuf::from("/fixture/bin/emo-mcp");
+        let inputs = TargetInputs {
+            env_override: Some(path.clone()),
+            current_exe: None,
+            path_entries: Vec::new(),
+        };
+        let target = resolve_install_target(&inputs, |candidate| candidate == path).unwrap();
+        assert_eq!(target.kind(), ORCA.install_target);
+        assert!(plan_install(&ORCA, &target, "emo-bot", &[]).is_ok());
     }
 
     /// A target the resolver produced is accepted and keeps its path.
