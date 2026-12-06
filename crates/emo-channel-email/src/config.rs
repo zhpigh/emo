@@ -313,7 +313,8 @@ impl EmailConfig {
 
 /// Derive the environment-variable prefix for an internal account id.
 pub fn account_env_prefix(account_id: &str) -> String {
-    id.chars()
+    account_id
+        .chars()
         .map(|character| {
             if character.is_ascii_alphanumeric() {
                 character.to_ascii_uppercase()
