@@ -45,6 +45,13 @@ struct VisibleId {
     is_new: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ConfirmationState {
+    Pending,
+    Confirmed,
+    Diverged,
+}
+
 /// Bounded, reorder-aware dedupe over the visible AX text window. AX exposes
 /// no stable message ids, so when the cap is reached this process stops
 /// emitting new inbound events instead of guessing whether a reappearing body
@@ -213,9 +220,23 @@ impl WeChatDesktopChannel {
         ))
     }
 
-    fn verify_active_target(
+    /// Trim a display label without changing any other character. Labels are
+    /// untrusted accessibility text; comparison is exact after this single
+    /// normalization and is never case-folded, prefix-matched, or ranked.
+    fn normalized_label(value: &str) -> Option<&str> {
+        let trimmed = value.trim();
+        (!trimmed.is_empty()).then_some(trimmed)
+    }
+
+    /// Verify that the active conversation is exactly the requested target and
+    /// that its display label names exactly one visible conversation. A
+    /// duplicate label is always ambiguous, even when one row carries the
+    /// requested id. When no caller label is available, the active label is
+    /// used so duplicates still fail closed.
+    fn verify_explicit_target(
         observation: &UiObservation,
         target_id: &str,
+        expected_label: Option<&str>,
     ) -> Result<(), DesktopFailure> {
         let active = Self::active_conversation(observation)?;
         if active.target_id != target_id {
@@ -224,7 +245,81 @@ impl WeChatDesktopChannel {
                 DesktopReasonCode::ActiveTargetMismatch,
             ));
         }
+        let Some(label) = Self::normalized_label(expected_label.unwrap_or(&active.label)) else {
+            return Err(DesktopFailure::new(
+                DesktopConnectorState::Error,
+                DesktopReasonCode::SendTargetNotAllowed,
+            ));
+        };
+        if active.label.trim() != label {
+            return Err(DesktopFailure::new(
+                DesktopConnectorState::Error,
+                DesktopReasonCode::ActiveTargetMismatch,
+            ));
+        }
+
+        let mut matches = observation
+            .conversations
+            .iter()
+            .filter(|target| target.label.trim() == label);
+        let Some(only_match) = matches.next() else {
+            return Err(DesktopFailure::new(
+                DesktopConnectorState::Error,
+                DesktopReasonCode::SendTargetNotAllowed,
+            ));
+        };
+        if matches.next().is_some() {
+            return Err(DesktopFailure::new(
+                DesktopConnectorState::Error,
+                DesktopReasonCode::SendTargetNotAllowed,
+            ));
+        }
+        if only_match.target_id != target_id {
+            return Err(DesktopFailure::new(
+                DesktopConnectorState::Error,
+                DesktopReasonCode::ActiveTargetMismatch,
+            ));
+        }
         Ok(())
+    }
+
+    /// Classify the visible message window after pressing send. AX exposes no
+    /// typed outgoing flag, so the only local proof is an append-only tail
+    /// delta whose body is byte-for-byte what this send wrote. Any reorder,
+    /// eviction, or additional new message is not proof and fails closed.
+    fn confirmation_state(
+        before: &[SecretBytes],
+        after: &[SecretBytes],
+        body: &SecretBytes,
+    ) -> ConfirmationState {
+        if after.len() < before.len() {
+            return ConfirmationState::Diverged;
+        }
+        if after.len() == before.len() {
+            return if after
+                .iter()
+                .zip(before)
+                .all(|(current, previous)| current.as_bytes() == previous.as_bytes())
+            {
+                ConfirmationState::Pending
+            } else {
+                ConfirmationState::Diverged
+            };
+        }
+        let unchanged_prefix = after[..before.len()]
+            .iter()
+            .zip(before)
+            .all(|(current, previous)| current.as_bytes() == previous.as_bytes());
+        if after.len() == before.len() + 1
+            && unchanged_prefix
+            && after
+                .last()
+                .is_some_and(|last| last.as_bytes() == body.as_bytes())
+        {
+            ConfirmationState::Confirmed
+        } else {
+            ConfirmationState::Diverged
+        }
     }
 
     fn clear_draft_best_effort(ui: &dyn DesktopUi, target_id: &str) {
@@ -361,6 +456,7 @@ impl ChannelSender for WeChatDesktopChannel {
                 &last_state,
                 allowed,
                 &target_id,
+                None,
                 &body,
             )
         })
@@ -456,6 +552,27 @@ impl DesktopConnector for WeChatDesktopChannel {
 
 /// Synchronous verified-send implementation.
 impl WeChatDesktopChannel {
+    /// Local explicit-target entry point. This is intentionally independent of
+    /// the shared CLI/daemon/IPC contract: the caller provides both the opaque
+    /// target id and the exact display label it chose, and success is reported
+    /// only after a new matching message bubble is observed.
+    pub fn send_text_verified_explicit(
+        &self,
+        target_id: &str,
+        target_label: &str,
+        body: &SecretBytes,
+    ) -> Result<SentRef, DesktopFailure> {
+        Self::send_verified(
+            self.ui.as_ref(),
+            self.connected.as_ref(),
+            self.last_state.as_ref(),
+            self.config.allows_target(target_id),
+            target_id,
+            Some(target_label),
+            body,
+        )
+    }
+
     fn send_text_verified(
         &self,
         target_id: &str,
@@ -467,6 +584,7 @@ impl WeChatDesktopChannel {
             self.last_state.as_ref(),
             self.config.allows_target(target_id),
             target_id,
+            None,
             body,
         )
     }
@@ -480,6 +598,7 @@ impl WeChatDesktopChannel {
         last_state: &Mutex<Option<(DesktopConnectorState, DesktopReasonCode)>>,
         allowed: bool,
         target_id: &str,
+        expected_label: Option<&str>,
         body: &SecretBytes,
     ) -> Result<SentRef, DesktopFailure> {
         if !allowed {
@@ -503,7 +622,7 @@ impl WeChatDesktopChannel {
 
         let observation = Self::observe_with(ui, connected, last_state);
         Self::require_ready(&observation)?;
-        Self::verify_active_target(&observation, target_id)?;
+        Self::verify_explicit_target(&observation, target_id, expected_label)?;
         let active = Self::active_conversation(&observation)?;
         if active.identity.is_none() {
             // A display label can be spoofed. Without a client-supplied
@@ -531,7 +650,7 @@ impl WeChatDesktopChannel {
         for _ in 0..DRAFT_SETTLE_ATTEMPTS {
             let current = Self::observe_with(ui, connected, last_state);
             Self::require_ready(&current)?;
-            if Self::verify_active_target(&current, target_id).is_err() {
+            if Self::verify_explicit_target(&current, target_id, expected_label).is_err() {
                 break;
             }
             let active = Self::active_conversation(&current)?;
@@ -549,28 +668,43 @@ impl WeChatDesktopChannel {
             ));
         }
 
+        let before = {
+            let current = Self::observe_with(ui, connected, last_state);
+            Self::require_ready(&current)?;
+            Self::verify_explicit_target(&current, target_id, expected_label)?;
+            Self::active_conversation(&current)?.messages.clone()
+        };
+
         ui.click_send(target_id, body)?;
         for _ in 0..SEND_SETTLE_ATTEMPTS {
             std::thread::sleep(Duration::from_millis(100));
             let current = Self::observe_with(ui, connected, last_state);
             if current.state != DesktopConnectorState::Ready {
-                return Err(DesktopFailure::new(
-                    DesktopConnectorState::Error,
-                    DesktopReasonCode::SendUnverified,
-                ));
+                // Losing permission, focus, or the unlocked session after the
+                // press means this send cannot be confirmed.
+                return Err(current.failure());
             }
-            Self::verify_active_target(&current, target_id)?;
+            Self::verify_explicit_target(&current, target_id, expected_label)?;
             let active = Self::active_conversation(&current)?;
-            if active.draft.is_empty() {
-                let timestamp = now_unix_ms();
-                let serial = SEND_COUNTER.fetch_add(1, Ordering::Relaxed);
-                return Ok(SentRef {
-                    channel: CONNECTOR_ID.into(),
-                    conversation_id: target_id.to_owned(),
-                    message_id: format!("desktop-{}-{}", process_nonce(), serial),
-                    timestamp,
-                    size: body.len(),
-                });
+            match Self::confirmation_state(&before, &active.messages, body) {
+                ConfirmationState::Confirmed if active.draft.is_empty() => {
+                    let timestamp = now_unix_ms();
+                    let serial = SEND_COUNTER.fetch_add(1, Ordering::Relaxed);
+                    return Ok(SentRef {
+                        channel: CONNECTOR_ID.into(),
+                        conversation_id: target_id.to_owned(),
+                        message_id: format!("desktop-{}-{}", process_nonce(), serial),
+                        timestamp,
+                        size: body.len(),
+                    });
+                }
+                ConfirmationState::Confirmed | ConfirmationState::Pending => {}
+                ConfirmationState::Diverged => {
+                    return Err(DesktopFailure::new(
+                        DesktopConnectorState::Error,
+                        DesktopReasonCode::SendUnverified,
+                    ));
+                }
             }
         }
         Err(DesktopFailure::new(

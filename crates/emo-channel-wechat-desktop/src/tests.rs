@@ -20,6 +20,22 @@ enum SetMode {
     Replace,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SendBubble {
+    AppendExact,
+    AppendWrong,
+    AppendExactTwice,
+    None,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum ClickEffect {
+    None,
+    SwitchTarget(String),
+    LoseActive,
+    Block(DesktopConnectorState, DesktopReasonCode),
+}
+
 struct FakeState {
     observation: UiObservation,
     draft: SecretBytes,
@@ -28,6 +44,8 @@ struct FakeState {
     click_calls: usize,
     switch_after_set: Option<String>,
     click_draft_override: Option<SecretBytes>,
+    send_bubble: SendBubble,
+    click_effect: ClickEffect,
 }
 
 struct FakeUi {
@@ -76,6 +94,8 @@ impl FakeUi {
                 click_calls: 0,
                 switch_after_set: None,
                 click_draft_override: None,
+                send_bubble: SendBubble::AppendExact,
+                click_effect: ClickEffect::None,
             }),
             observations: AtomicUsize::new(0),
         })
@@ -95,6 +115,8 @@ impl FakeUi {
                 click_calls: 0,
                 switch_after_set: None,
                 click_draft_override: None,
+                send_bubble: SendBubble::AppendExact,
+                click_effect: ClickEffect::None,
             }),
             observations: AtomicUsize::new(0),
         })
@@ -110,6 +132,27 @@ impl FakeUi {
 
     fn replace_draft_before_click(&self, draft: &str) {
         self.state.lock().unwrap().click_draft_override = Some(SecretBytes::from_text(draft));
+    }
+
+    fn set_send_bubble(&self, bubble: SendBubble) {
+        self.state.lock().unwrap().send_bubble = bubble;
+    }
+
+    fn set_click_effect(&self, effect: ClickEffect) {
+        self.state.lock().unwrap().click_effect = effect;
+    }
+
+    fn add_duplicate_target(&self, label: &str, identity: &str) {
+        self.state
+            .lock()
+            .unwrap()
+            .observation
+            .conversations
+            .push(VisibleTarget {
+                target_id: target_id_for(label, Some(identity)),
+                label: label.to_owned(),
+                identity: Some(identity.to_owned()),
+            });
     }
 
     fn counts(&self) -> (usize, usize) {
@@ -190,6 +233,36 @@ impl DesktopUi for FakeUi {
         }
         state.click_calls += 1;
         state.draft = SecretBytes::from_text("");
+        let bubble = state.send_bubble;
+        let effect = state.click_effect.clone();
+        if let Some(active) = state.observation.active.as_mut() {
+            match bubble {
+                SendBubble::AppendExact => active.messages.push(expected_draft.clone()),
+                SendBubble::AppendWrong => active
+                    .messages
+                    .push(SecretBytes::from_text("unexpected bubble")),
+                SendBubble::AppendExactTwice => {
+                    active.messages.push(expected_draft.clone());
+                    active.messages.push(expected_draft.clone());
+                }
+                SendBubble::None => {}
+            }
+        }
+        match effect {
+            ClickEffect::None => {}
+            ClickEffect::SwitchTarget(target_id) => {
+                if let Some(active) = state.observation.active.as_mut() {
+                    active.target_id = target_id;
+                }
+            }
+            ClickEffect::LoseActive => {
+                state.observation.active = None;
+            }
+            ClickEffect::Block(new_state, reason) => {
+                state.observation.state = new_state;
+                state.observation.reason = reason;
+            }
+        }
         Ok(())
     }
 
@@ -266,7 +339,7 @@ fn blocked_states_are_reported_instead_of_empty_results() {
         ),
     ] {
         let ui = FakeUi::blocked(state, reason);
-        let channel = channel(&ui, &["x"]);
+        let channel = channel(&ui, &["wechat:any"]);
         let status = DesktopConnector::status(channel.as_ref());
         assert_eq!(status.state, state);
         assert_eq!(status.reason, reason);
@@ -274,6 +347,16 @@ fn blocked_states_are_reported_instead_of_empty_results() {
         let failure = DesktopConnector::list_visible_conversations(channel.as_ref()).unwrap_err();
         assert_eq!(failure.state, state);
         assert_eq!(failure.reason, reason);
+        let failure = channel
+            .send_text_verified_explicit("wechat:any", "any", &SecretBytes::from_text("reply"))
+            .unwrap_err();
+        assert_eq!(failure.state, state);
+        assert_eq!(failure.reason, reason);
+        assert_eq!(
+            ui.counts(),
+            (0, 0),
+            "a blocked connector must not touch the UI"
+        );
     }
 }
 
@@ -679,4 +762,181 @@ fn label_only_targets_are_listed_but_cannot_send() {
         .unwrap_err();
     assert_eq!(failure.reason, DesktopReasonCode::UnstableTargetIdentity);
     assert_eq!(ui.counts(), (0, 0));
+}
+
+#[test]
+fn explicit_target_is_sent_only_to_the_matching_conversation() {
+    let ui = FakeUi::ready("Alice", &["hello"]);
+    let target = target_id_for("Alice", Some(IDENTITY));
+    let channel = channel(&ui, &[&target]);
+    let sent = channel
+        .send_text_verified_explicit(&target, "  Alice  ", &SecretBytes::from_text("reply"))
+        .unwrap();
+    assert_eq!(sent.conversation_id, target);
+    assert_eq!(
+        ui.state
+            .lock()
+            .unwrap()
+            .observation
+            .active
+            .as_ref()
+            .unwrap()
+            .messages
+            .len(),
+        2,
+        "the fixture must show the newly appended outgoing bubble"
+    );
+}
+
+#[test]
+fn missing_visible_target_is_rejected_before_touching_the_ui() {
+    let ui = FakeUi::ready("Alice", &["hello"]);
+    ui.state.lock().unwrap().observation.conversations.clear();
+    let target = target_id_for("Alice", Some(IDENTITY));
+    let channel = channel(&ui, &[&target]);
+    let failure = channel
+        .send_text_verified_explicit(&target, "Alice", &SecretBytes::from_text("reply"))
+        .unwrap_err();
+    assert_eq!(failure.reason, DesktopReasonCode::SendTargetNotAllowed);
+    assert_eq!(ui.counts(), (0, 0));
+}
+
+#[test]
+fn duplicate_display_label_is_rejected_before_touching_the_ui() {
+    let ui = FakeUi::ready("Alice", &["hello"]);
+    ui.add_duplicate_target("Alice", "other-identity");
+    let target = target_id_for("Alice", Some(IDENTITY));
+    let channel = channel(&ui, &[&target]);
+    let failure = channel
+        .send_text_verified_explicit(&target, "Alice", &SecretBytes::from_text("reply"))
+        .unwrap_err();
+    assert_eq!(failure.reason, DesktopReasonCode::SendTargetNotAllowed);
+    assert_eq!(ui.counts(), (0, 0));
+}
+
+#[test]
+fn caller_label_must_match_the_active_target() {
+    let ui = FakeUi::ready("Alice", &["hello"]);
+    let target = target_id_for("Alice", Some(IDENTITY));
+    let channel = channel(&ui, &[&target]);
+    let failure = channel
+        .send_text_verified_explicit(&target, "Bob", &SecretBytes::from_text("reply"))
+        .unwrap_err();
+    assert_eq!(failure.reason, DesktopReasonCode::ActiveTargetMismatch);
+    assert_eq!(ui.counts(), (0, 0));
+}
+
+#[test]
+fn caller_id_must_match_the_label_owner() {
+    let ui = FakeUi::ready("Alice", &["hello"]);
+    let expected = target_id_for("Alice", Some(IDENTITY));
+    let lookalike = target_id_for("Alice", Some("other-identity"));
+    let channel = channel(&ui, &[&expected, &lookalike]);
+    let failure = channel
+        .send_text_verified_explicit(&lookalike, "Alice", &SecretBytes::from_text("reply"))
+        .unwrap_err();
+    assert_eq!(failure.reason, DesktopReasonCode::ActiveTargetMismatch);
+    assert_eq!(ui.counts(), (0, 0));
+}
+
+#[test]
+fn missing_outgoing_bubble_is_not_reported_as_sent() {
+    let ui = FakeUi::ready("Alice", &["hello"]);
+    ui.set_send_bubble(SendBubble::None);
+    let target = target_id_for("Alice", Some(IDENTITY));
+    let channel = channel(&ui, &[&target]);
+    let failure = channel
+        .send_text_verified_explicit(&target, "Alice", &SecretBytes::from_text("reply"))
+        .unwrap_err();
+    assert_eq!(failure.reason, DesktopReasonCode::SendUnverified);
+    assert_eq!(ui.counts().1, 1, "the press happened but is not proof");
+}
+
+#[test]
+fn wrong_outgoing_bubble_is_not_reported_as_sent() {
+    let ui = FakeUi::ready("Alice", &["hello"]);
+    ui.set_send_bubble(SendBubble::AppendWrong);
+    let target = target_id_for("Alice", Some(IDENTITY));
+    let channel = channel(&ui, &[&target]);
+    let failure = channel
+        .send_text_verified_explicit(&target, "Alice", &SecretBytes::from_text("reply"))
+        .unwrap_err();
+    assert_eq!(failure.reason, DesktopReasonCode::SendUnverified);
+}
+
+#[test]
+fn multiple_new_bubbles_are_not_a_unique_confirmation() {
+    let ui = FakeUi::ready("Alice", &["hello"]);
+    ui.set_send_bubble(SendBubble::AppendExactTwice);
+    let target = target_id_for("Alice", Some(IDENTITY));
+    let channel = channel(&ui, &[&target]);
+    let failure = channel
+        .send_text_verified_explicit(&target, "Alice", &SecretBytes::from_text("reply"))
+        .unwrap_err();
+    assert_eq!(failure.reason, DesktopReasonCode::SendUnverified);
+}
+
+#[test]
+fn losing_focus_after_press_is_not_reported_as_sent() {
+    let ui = FakeUi::ready("Alice", &["hello"]);
+    ui.set_click_effect(ClickEffect::LoseActive);
+    let target = target_id_for("Alice", Some(IDENTITY));
+    let channel = channel(&ui, &[&target]);
+    let failure = channel
+        .send_text_verified_explicit(&target, "Alice", &SecretBytes::from_text("reply"))
+        .unwrap_err();
+    assert_eq!(failure.reason, DesktopReasonCode::NoActiveConversation);
+    assert_eq!(ui.counts().1, 1);
+}
+
+#[test]
+fn target_switch_after_press_is_not_reported_as_sent() {
+    let ui = FakeUi::ready("Alice", &["hello"]);
+    ui.set_click_effect(ClickEffect::SwitchTarget(target_id_for(
+        "Bob",
+        Some(IDENTITY),
+    )));
+    let target = target_id_for("Alice", Some(IDENTITY));
+    let channel = channel(&ui, &[&target]);
+    let failure = channel
+        .send_text_verified_explicit(&target, "Alice", &SecretBytes::from_text("reply"))
+        .unwrap_err();
+    assert_eq!(failure.reason, DesktopReasonCode::ActiveTargetMismatch);
+    assert_eq!(ui.counts().1, 1);
+}
+
+#[test]
+fn state_change_after_press_is_not_reported_as_sent() {
+    let ui = FakeUi::ready("Alice", &["hello"]);
+    ui.set_click_effect(ClickEffect::Block(
+        DesktopConnectorState::Locked,
+        DesktopReasonCode::ScreenLocked,
+    ));
+    let target = target_id_for("Alice", Some(IDENTITY));
+    let channel = channel(&ui, &[&target]);
+    let failure = channel
+        .send_text_verified_explicit(&target, "Alice", &SecretBytes::from_text("reply"))
+        .unwrap_err();
+    assert_eq!(failure.state, DesktopConnectorState::Locked);
+    assert_eq!(failure.reason, DesktopReasonCode::ScreenLocked);
+    assert_eq!(ui.counts().1, 1);
+}
+
+#[test]
+fn send_failure_does_not_echo_the_label_or_body() {
+    let ui = FakeUi::ready("Secret Contact", &["hello"]);
+    ui.set_send_bubble(SendBubble::AppendWrong);
+    let target = target_id_for("Secret Contact", Some(IDENTITY));
+    let channel = channel(&ui, &[&target]);
+    let failure = channel
+        .send_text_verified_explicit(
+            &target,
+            "Secret Contact",
+            &SecretBytes::from_text("secret body"),
+        )
+        .unwrap_err();
+    let debug = format!("{failure:?}");
+    assert!(!debug.contains("Secret Contact"));
+    assert!(!debug.contains("secret body"));
+    assert_eq!(failure.reason, DesktopReasonCode::SendUnverified);
 }
