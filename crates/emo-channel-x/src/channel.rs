@@ -918,6 +918,19 @@ mod tests {
         watch::Sender<bool>,
         mpsc::Receiver<InboundMessage>,
     ) {
+        polling_task_with_max_results(transport, cursor_path, cursor, 2)
+    }
+
+    fn polling_task_with_max_results(
+        transport: Arc<dyn XTransport>,
+        cursor_path: Option<PathBuf>,
+        cursor: PollCursor,
+        max_results: usize,
+    ) -> (
+        PollingTask,
+        watch::Sender<bool>,
+        mpsc::Receiver<InboundMessage>,
+    ) {
         let (sender, receiver) = mpsc::channel(EVENT_QUEUE_CAPACITY);
         let (stop, stop_rx) = watch::channel(false);
         let task = PollingTask {
@@ -927,7 +940,7 @@ mod tests {
             ambiguous: Arc::new(Mutex::new(Ambiguous::new())),
             stop: stop_rx,
             interval: Duration::from_millis(1),
-            max_results: 2,
+            max_results,
             cursor_path,
             cursor,
         };
@@ -982,6 +995,53 @@ mod tests {
         let mut event = event(id, "malformed");
         event.sender_id = None;
         event
+    }
+
+    async fn spawn_http_server(
+        responses: Vec<(u16, String, Option<usize>)>,
+    ) -> (String, Arc<Mutex<Vec<String>>>, tokio::task::JoinHandle<()>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let server_requests = Arc::clone(&requests);
+        let server = tokio::spawn(async move {
+            for (status, body, declared_length) in responses {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = Vec::new();
+                let mut buffer = [0_u8; 2_048];
+                while request.len() < 16_384
+                    && !request.windows(4).any(|window| window == b"\r\n\r\n")
+                {
+                    let read = socket.read(&mut buffer).await.unwrap();
+                    if read == 0 {
+                        break;
+                    }
+                    request.extend_from_slice(&buffer[..read]);
+                }
+                let request_line = String::from_utf8_lossy(&request)
+                    .lines()
+                    .next()
+                    .unwrap_or_default()
+                    .to_owned();
+                server_requests.lock().unwrap().push(request_line);
+
+                let reason = reqwest::StatusCode::from_u16(status)
+                    .ok()
+                    .and_then(|status| status.canonical_reason())
+                    .unwrap_or("Error");
+                let length = declared_length.unwrap_or(body.len());
+                let headers = format!(
+                    "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n"
+                );
+                let _ = socket.write_all(headers.as_bytes()).await;
+                let _ = socket.write_all(body.as_bytes()).await;
+                let _ = socket.shutdown().await;
+            }
+        });
+        (format!("http://{address}"), requests, server)
     }
 
     fn channel(transport: Arc<dyn XTransport>) -> Arc<XChannel> {
@@ -1248,6 +1308,175 @@ mod tests {
             receiver.try_recv(),
             Err(mpsc::error::TryRecvError::Empty | mpsc::error::TryRecvError::Disconnected)
         ));
+    }
+
+    #[tokio::test]
+    async fn http_transport_skips_a_malformed_middle_event_and_advances_the_cursor() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("x-poll-cursor.json");
+        let newest = serde_json::json!({
+            "data": [
+                {
+                    "id": "103",
+                    "event_type": "MessageCreate",
+                    "dm_conversation_id": "123456789012345",
+                    "sender_id": "42",
+                    "participant_ids": ["42"],
+                    "text": "three"
+                },
+                {
+                    "id": "102",
+                    "event_type": "MessageCreate",
+                    "dm_conversation_id": "123456789012345",
+                    "participant_ids": ["42"],
+                    "text": "malformed"
+                },
+                {
+                    "id": "101",
+                    "event_type": "MessageCreate",
+                    "dm_conversation_id": "123456789012345",
+                    "sender_id": "42",
+                    "participant_ids": ["42"],
+                    "text": "one"
+                }
+            ],
+            "meta": { "next_token": "OLDER" }
+        })
+        .to_string();
+        let empty = serde_json::json!({ "data": [], "meta": {} }).to_string();
+        let (base, requests, server) = spawn_http_server(vec![
+            (200, newest, None),
+            (200, empty.clone(), None),
+            (200, empty, None),
+        ])
+        .await;
+        let config = XConfig::new("test-token")
+            .with_user_id("99")
+            .with_api_base(base);
+        let transport = Arc::new(crate::transport::HttpTransport::new(config).unwrap());
+        let (task, stop, mut receiver) = polling_task_with_max_results(
+            transport,
+            Some(path.clone()),
+            PollCursor::new("99".into()),
+            3,
+        );
+        let handle = tokio::spawn(run_polling(task));
+
+        let first = tokio::time::timeout(Duration::from_secs(2), receiver.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let second = tokio::time::timeout(Duration::from_secs(2), receiver.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(first.envelope.message_id, "101");
+        assert_eq!(second.envelope.message_id, "103");
+
+        tokio::time::timeout(Duration::from_secs(2), server)
+            .await
+            .unwrap()
+            .unwrap();
+        let _ = stop.send(true);
+        tokio::time::timeout(Duration::from_secs(2), handle)
+            .await
+            .unwrap()
+            .unwrap();
+
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 3);
+        assert!(!requests[0].contains("pagination_token"));
+        assert!(requests[1].contains("pagination_token=OLDER"));
+        assert!(!requests[2].contains("pagination_token"));
+        drop(requests);
+
+        let cursor = PollCursor::load(&path, "99").unwrap();
+        assert_eq!(cursor.next_poll(), PollKind::Newest);
+        assert_eq!(cursor.request_token().unwrap(), None);
+        assert!(cursor.newest_event_is_seen("102"));
+        assert!(cursor.newest_event_is_seen("103"));
+        assert!(!cursor.newest_event_is_seen("104"));
+        assert!(matches!(
+            receiver.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty | mpsc::error::TryRecvError::Disconnected)
+        ));
+    }
+
+    #[tokio::test]
+    async fn http_transport_keeps_page_level_structural_failures_closed() {
+        let (base, requests, server) =
+            spawn_http_server(vec![(200, r#"{"data":{}}"#.into(), None)]).await;
+        let config = XConfig::new("test-token")
+            .with_user_id("99")
+            .with_api_base(base);
+        let transport = crate::transport::HttpTransport::new(config).unwrap();
+        let error = transport
+            .fetch_events(&EventQuery::AllConversations, None, 2)
+            .await
+            .unwrap_err();
+        assert_eq!(error, XApiError::Malformed);
+        tokio::time::timeout(Duration::from_secs(2), server)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(requests.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn http_server_errors_are_ambiguous_and_never_retried() {
+        for (status, declared_length) in
+            [(500, None), (502, None), (503, None), (503, Some(10_000))]
+        {
+            let body = serde_json::json!({
+                "errors": [{
+                    "type": "https://api.x.com/2/problems/private-response-body",
+                    "detail": "private-response-body"
+                }]
+            })
+            .to_string();
+            let (base, requests, server) =
+                spawn_http_server(vec![(status, body, declared_length)]).await;
+            let config = XConfig::new("test-token")
+                .with_user_id("99")
+                .with_api_base(base);
+            let transport = Arc::new(crate::transport::HttpTransport::new(config).unwrap());
+            let channel = channel(transport);
+            let text = SecretBytes::from_text("hello");
+            let preview = channel.prepare_send("user:42", &text).await.unwrap();
+            let error = channel
+                .send_text_confirmed(
+                    "user:42",
+                    &text,
+                    &preview.approval_id,
+                    &preview.confirmation_code,
+                )
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains("ambiguous"));
+            assert!(!error.to_string().contains("private-response-body"));
+
+            let ambiguous = channel.ambiguous_sends();
+            assert_eq!(ambiguous.len(), 1);
+            assert_eq!(ambiguous[0].target, SendTarget::Participant("42".into()));
+            assert_eq!(ambiguous[0].body_size, 5);
+            assert!(!format!("{ambiguous:?}").contains("hello"));
+
+            let replay = channel
+                .send_text_confirmed(
+                    "user:42",
+                    &text,
+                    &preview.approval_id,
+                    &preview.confirmation_code,
+                )
+                .await
+                .unwrap_err();
+            assert!(matches!(replay, EmoError::InvalidSendConfirmation));
+            tokio::time::timeout(Duration::from_secs(2), server)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(requests.lock().unwrap().len(), 1);
+        }
     }
 
     #[tokio::test]

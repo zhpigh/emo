@@ -176,9 +176,10 @@ callback are verified.
 
 There is no documented idempotency key or exactly-once send guarantee. A
 connection failure known to precede transmission is classified as not sent; a
-timeout or in-flight failure is ambiguous. Emo does not retry it. It records
-metadata and looks for a matching event by target and body hash during polling;
-this is best-effort reconciliation, not proof of exactly-once delivery.
+timeout, in-flight failure, or HTTP 5xx response is ambiguous because X may have
+accepted the DM before the failure. Emo does not retry it. It records metadata
+and looks for a matching event by target and body hash during polling; this is
+best-effort reconciliation, not proof of exactly-once delivery.
 
 ## Plugin v1 migration seam
 

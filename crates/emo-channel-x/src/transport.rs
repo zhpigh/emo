@@ -17,7 +17,7 @@ use serde_json::json;
 use url::Url;
 
 use crate::config::XConfig;
-use crate::model::{DmEventPage, DmSendEnvelope, EVENT_TYPE_MESSAGE_CREATE, SendTarget};
+use crate::model::{DmEventPage, DmSendEnvelope, SendTarget};
 
 /// Hard cap on a single API response body. DM pages are small; anything
 /// larger is a sign of something other than the documented endpoint.
@@ -384,8 +384,10 @@ impl XTransport for HttpTransport {
                 problem: Some(problem),
             });
         }
+        // Deserialization keeps page-level shape failures fail-closed. Individual
+        // MessageCreate routing validity is deliberately classified by the poller
+        // so one malformed event cannot reject an otherwise readable page.
         let page: DmEventPage = serde_json::from_value(value).map_err(|_| XApiError::Malformed)?;
-        validate_dm_page(&page)?;
         Ok((page, snapshot))
     }
 
@@ -417,6 +419,14 @@ impl XTransport for HttpTransport {
             return Err(XApiError::RateLimited {
                 retry_after_seconds: retry_after,
                 reset_unix_seconds: snapshot.reset_unix_seconds,
+            });
+        }
+        if status.is_server_error() {
+            // X may have accepted the DM before a server-side failure. Do not
+            // inspect or trust the error body here: even an unreadable 5xx body
+            // leaves the send outcome ambiguous and must never invite a retry.
+            return Err(XApiError::Ambiguous {
+                detail: "X returned a server error after the send request",
             });
         }
         if !status.is_success() {
@@ -456,27 +466,6 @@ impl XTransport for HttpTransport {
             dm_event_id: data.dm_event_id,
         })
     }
-}
-
-/// Refuse to silently drop inbound messages when X omits identity fields.
-///
-/// In particular, relying only on `expansions` is not enough: depending on
-/// endpoint defaults, a response can lack the sender and participants needed
-/// to route and de-duplicate an event.
-fn validate_dm_page(page: &DmEventPage) -> Result<(), XApiError> {
-    for event in &page.data {
-        if event.event_type.as_deref() == Some(EVENT_TYPE_MESSAGE_CREATE)
-            && (event.sender_id.as_deref().is_none_or(str::is_empty)
-                || event
-                    .dm_conversation_id
-                    .as_deref()
-                    .is_none_or(str::is_empty)
-                || event.participant_ids.is_empty())
-        {
-            return Err(XApiError::Malformed);
-        }
-    }
-    Ok(())
 }
 
 /// Fallback wait when a 429 arrives without a `retry-after` header.

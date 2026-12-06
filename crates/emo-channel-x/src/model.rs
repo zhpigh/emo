@@ -19,6 +19,7 @@ use serde::Deserialize;
 /// One DM event as returned by the read endpoints.
 #[derive(Clone, Deserialize)]
 pub struct DmEvent {
+    #[serde(default)]
     pub id: String,
     #[serde(default)]
     pub created_at: Option<String>,
@@ -236,7 +237,8 @@ pub(crate) fn message_create_is_malformed(event: &DmEvent) -> bool {
                 .dm_conversation_id
                 .as_deref()
                 .is_some_and(is_valid_conversation_id)
-            || !event.sender_id.as_deref().is_some_and(is_numeric_id))
+            || !event.sender_id.as_deref().is_some_and(is_numeric_id)
+            || event.participant_ids.is_empty())
 }
 
 /// Classify one documented DM event without retaining its body.
@@ -465,6 +467,17 @@ mod tests {
 
     #[test]
     fn malformed_message_creates_are_distinct_from_intentional_ignores() {
+        let missing_id: DmEvent = serde_json::from_value(serde_json::json!({
+            "event_type": "MessageCreate",
+            "dm_conversation_id": "123456789012345",
+            "sender_id": "4",
+            "participant_ids": ["4"],
+            "text": "hello"
+        }))
+        .unwrap();
+        assert!(missing_id.id.is_empty());
+        assert!(message_create_is_malformed(&missing_id));
+
         let mut malformed = DmEvent {
             id: "3".into(),
             created_at: None,
@@ -483,6 +496,13 @@ mod tests {
 
         malformed.sender_id = Some("4".into());
         malformed.dm_conversation_id = Some("12345".into());
+        assert!(matches!(
+            classify_inbound(malformed.clone(), "99"),
+            InboundDisposition::Malformed
+        ));
+
+        malformed.dm_conversation_id = Some("123456789012345".into());
+        malformed.participant_ids.clear();
         assert!(matches!(
             classify_inbound(malformed, "99"),
             InboundDisposition::Malformed
@@ -512,7 +532,7 @@ mod tests {
             dm_conversation_id: Some("123456789012345".into()),
             event_type: Some(EVENT_TYPE_MESSAGE_CREATE.into()),
             sender_id: Some("4".into()),
-            participant_ids: vec![],
+            participant_ids: vec!["4".into()],
             text: Some("mine".into()),
             attachments: vec![],
         };
