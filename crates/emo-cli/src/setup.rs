@@ -609,18 +609,21 @@ pub fn guide_text() -> String {
          (`wecom`, 企业微信) uses `user:<userid>` or `group:<chatid>`; Slack (`slack`) uses \
          `channel:<channel_id>` or `dm:<app_dm_id>` for DMs; Telegram uses \
          `chat:<numeric_chat_id>`, with forum topics using `chat:<numeric_chat_id>:topic:<topic_id>`; \
-         Google Chat uses `spaces/{{space_id}}` (or the bare space id); Viber uses \
-         `user:<viber_user_id>` and requires an exact match in `EMO_VIBER_ALLOWED_RECEIVERS`; \
-         Messenger uses `psid:<PSID>` and requires an explicit reply message id. Microsoft Teams \
-         (`teams`, ACS Socket Mode preview) uses \
-         `<official-service-url>|conversation:<conversation-id>`; use the reference from an approved \
-         conversation. Teams send is text-only; no files or downloads. Bare DingTalk, QQ, Discord, \
-         WeCom, Slack, Telegram, Teams, Viber, and Messenger ids are rejected. Slack, Google Chat, \
-         Teams, Viber, and Messenger file sends and inbound media download are unsupported. File \
-         sends on supported channels require `EMO_SEND_ROOT`; Telegram, Teams, Viber, and Messenger \
-         currently support text only. Viber receive is blocked pending owner-approved public HTTPS \
-         webhook ingress; Messenger receive is not implemented. Do not claim Viber or Messenger can \
-         receive messages.\n\n\
+         Google Chat uses `spaces/{{space_id}}` (or the bare space id); Mastodon uses \
+         `mention:<account_id>` and requires the inbound envelope's `message_id` as \
+         `reply_to` (`mention:<account_id>:<status_id>`) for a status observed in an \
+         authenticated mention; Viber uses `user:<viber_user_id>` and requires an exact match \
+         in `EMO_VIBER_ALLOWED_RECEIVERS`; Messenger uses `psid:<PSID>` and requires an \
+         explicit reply message id. Microsoft Teams (`teams`, ACS Socket Mode preview) uses \
+         `<official-service-url>|conversation:<conversation-id>`; use the reference from an \
+         approved conversation. Teams send is text-only and rejects reply_to; no files or \
+         downloads. Bare DingTalk, QQ, Discord, WeCom, Slack, Telegram, Mastodon, Teams, Viber, \
+         and Messenger ids are rejected. Slack, Google Chat, Mastodon, Teams, Viber, and Messenger \
+         file sends and inbound media download are unsupported. File sends on supported channels \
+         require `EMO_SEND_ROOT`; Telegram, Mastodon, Teams, Viber, and Messenger currently support \
+         text only. Viber receive is blocked pending owner-approved public HTTPS webhook ingress; \
+         Messenger receive is not implemented. Do not claim Viber or Messenger can receive \
+         messages.\n\n\
          WeChat (`wechat`, 微信) is a separate opt-in desktop channel for personal
          accounts; do not treat WeCom as the WeChat channel.\n\n\
          Confirm the destination and content with the user before sending.\n\n\
