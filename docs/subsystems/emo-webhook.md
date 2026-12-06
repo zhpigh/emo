@@ -10,8 +10,12 @@ Product channel ids remain `douyin`, `kuaishou`, and `xiaohongshu`; these are th
 only channel ids accepted by this foundation today. Subject type, application
 type, scopes, ingress, permissions, and connection state belong to an internal
 `ConnectionProfile`; they never create new user-visible channels. Existing
-outbound and desktop channels, including WeChat and WeCom, cannot be turned into
-Webhook profiles.
+outbound and desktop channels, including WeChat, WeCom, Messenger, and Viber,
+cannot be turned into Webhook profiles. Messenger's normal Meta webhook requires
+a public HTTPS callback and is deliberately not registered here while public
+ingress and relays are paused; its Page Send API slice remains outbound-only.
+Viber likewise remains outbound-only until an owner-approved public HTTPS webhook
+path exists; no Viber callback or `set_webhook` operation is registered here.
 
 ## Security boundary
 

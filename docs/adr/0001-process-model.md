@@ -13,7 +13,7 @@ process.
 The product promise also says the emo client does not persist message content,
 so the number and lifetime of copies matter.
 
-The existing Feishu, DingTalk, QQ, WeCom, Telegram, Google Chat, and WeChat channels connect
+The existing Feishu, DingTalk, QQ, WeCom, Telegram, Google Chat, Matrix, and WeChat channels connect
 outbound only. The design cannot depend on a public IP, domain, TLS certificate,
 or relay operated by emo. The owner-approved Webhook exception permits only a
 user-owned gateway to forward platform requests to emo's private local ingress.
