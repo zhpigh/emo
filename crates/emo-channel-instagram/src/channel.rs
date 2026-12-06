@@ -1,6 +1,5 @@
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_trait::async_trait;
 use emo_core::{
@@ -30,7 +29,6 @@ pub struct InstagramReadiness {
 pub struct InstagramChannel {
     config: InstagramConfig,
     transport: Arc<dyn InstagramTransport>,
-    connected: AtomicBool,
 }
 
 impl InstagramChannel {
@@ -45,11 +43,7 @@ impl InstagramChannel {
         transport: Arc<dyn InstagramTransport>,
     ) -> Result<Arc<Self>, EmoError> {
         config.validate()?;
-        Ok(Arc::new(Self {
-            config,
-            transport,
-            connected: AtomicBool::new(false),
-        }))
+        Ok(Arc::new(Self { config, transport }))
     }
 
     pub fn config(&self) -> &InstagramConfig {
@@ -143,9 +137,8 @@ impl ChannelSender for InstagramChannel {
 #[async_trait]
 impl Channel for InstagramChannel {
     async fn connect(&self) -> EmoResult<()> {
-        // Initialization is offline. This flag means the daemon owns a configured
-        // connector, not that Meta authorization or reachability was verified.
-        self.connected.store(true, Ordering::SeqCst);
+        // Initialization is offline and cannot establish Meta authorization or
+        // reachability, so ChannelInfo.connected remains false.
         Ok(())
     }
 
@@ -153,7 +146,7 @@ impl Channel for InstagramChannel {
         ChannelInfo {
             id: self.id().into(),
             display_name: "Instagram".into(),
-            connected: self.connected.load(Ordering::SeqCst),
+            connected: false,
             can_send_text: true,
             can_send_file: false,
             can_download: false,
@@ -297,6 +290,8 @@ mod tests {
     #[tokio::test]
     async fn receive_remains_pending_and_readiness_is_fail_closed() {
         let (channel, _) = channel(Ok("mid.1".into()));
+        channel.connect().await.unwrap();
+        assert!(!channel.info().connected);
         assert!(
             tokio::time::timeout(Duration::from_millis(20), channel.next_event())
                 .await

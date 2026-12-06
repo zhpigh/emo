@@ -4,7 +4,7 @@ Official outbound-only Instagram Messaging API adapter (`instagram`, display nam
 
 ## Runtime behavior
 
-- Configuration and channel construction are offline. A configured connector does not prove that Meta authorization, account linkage, permissions, recipient eligibility, reachability, or delivery have been verified.
+- Configuration and channel construction are offline. A configured connector does not prove that Meta authorization, account linkage, permissions, recipient eligibility, reachability, or delivery have been verified. Accordingly, `ChannelInfo.connected` remains `false`; live authorization is unverified even when local configuration is valid.
 - Requests use the fixed official origin `https://graph.facebook.com`, currently version `v27.0`, with redirects disabled, bounded timeouts and response reads, and redacted diagnostics. There is no endpoint override.
 - Text sends use `POST /v27.0/{PAGE_ID}/messages`, a Page access token, and an IGSID recipient. The sole destination form is `igsid:<id>`; the id must also be in the required, non-empty `EMO_INSTAGRAM_ALLOWED_RECIPIENTS` allowlist. This adapter gate is additional to daemon send policy.
 - Only text is supported. Empty text, invalid UTF-8, replies, file sends, and attachment downloads fail closed. The current official send page documents a 1,000-byte UTF-8 text limit; the adapter enforces that bound. Ambiguous sends are not retried automatically.
