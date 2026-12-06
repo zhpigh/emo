@@ -849,6 +849,11 @@ other_setting: preserve
       command: keep-secret-canary
 <<: *defaults
 "#,
+        r#"<<:
+  mcp_servers:
+    other:
+      command: keep-secret-canary
+"#,
         r#"first: &first
   mcp_servers:
     emo:

@@ -182,11 +182,20 @@ fn yaml_node_contains_alias(node: &YamlNode) -> bool {
 }
 
 fn is_yaml_merge_key(key: &YamlNode) -> bool {
-    match key {
-        YamlNode::Scalar(scalar) => scalar.value() == "<<",
-        YamlNode::TaggedNode(tagged) => tagged.resolved_tag().as_deref() == Some("!!merge"),
-        _ => false,
-    }
+    // Inspect the concrete token as well as the semantic node. Hermes follows
+    // YAML 1.1 merge semantics, while yaml-edit's direct-child mutation APIs do
+    // not resolve merges; the token check keeps `<<` detection independent of
+    // scalar classification or quoting around the key node.
+    let has_merge_token = key.as_node().is_some_and(|syntax| {
+        syntax
+            .descendants_with_tokens()
+            .any(|child| child.kind() == SyntaxKind::MERGE_KEY)
+    });
+    has_merge_token
+        || match key {
+            YamlNode::TaggedNode(tagged) => tagged.resolved_tag().as_deref() == Some("!!merge"),
+            _ => false,
+        }
 }
 
 fn validate_no_merge_keys(node: &YamlNode) -> Result<()> {
@@ -234,6 +243,7 @@ fn validate_hermes_merge_ambiguity(root: &Mapping) -> Result<()> {
             !yaml_node_contains_alias(&key),
             "{HERMES_YAML_MERGE_AMBIGUITY}"
         );
+        ensure!(!is_yaml_merge_key(&key), "{HERMES_YAML_MERGE_AMBIGUITY}");
         validate_no_merge_keys(&key)?;
     }
     if let Some(servers) = root.get("mcp_servers") {
