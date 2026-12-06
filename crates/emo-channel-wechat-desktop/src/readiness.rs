@@ -379,25 +379,25 @@ mod tests {
     fn composer_requires_positive_empty_observation() {
         let ready = fixture_ready_input();
         assert!(evaluate(ready).send_structure_ready);
-        for status in [
-            ComposerStatus::NonEmpty,
-            ComposerStatus::Absent,
-            ComposerStatus::Unreadable,
-            ComposerStatus::Ambiguous,
+        for (status, expected_gate) in [
+            (ComposerStatus::NonEmpty, GateStatus::Blocked),
+            (ComposerStatus::Absent, GateStatus::Unverified),
+            (ComposerStatus::Unreadable, GateStatus::Unverified),
+            (ComposerStatus::Ambiguous, GateStatus::Unverified),
         ] {
             let readiness = evaluate(AxReadinessInput {
                 composer_status: status,
                 ..ready
             });
             assert!(!readiness.send_structure_ready, "{status:?}");
-            assert_ne!(
+            assert_eq!(
                 readiness
                     .gates
                     .iter()
                     .find(|gate| gate.name == "composer_empty")
                     .unwrap()
                     .status,
-                GateStatus::Pass
+                expected_gate
             );
         }
     }

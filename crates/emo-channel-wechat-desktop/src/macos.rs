@@ -203,18 +203,29 @@ fn cf_string(value: CFTypeRef) -> Option<String> {
     }
     unsafe {
         let length = CFStringGetLength(value);
-        if length <= 0 {
+        if length == 0 {
+            // A zero-length CFString is positive evidence of an empty value.
+            // Return it directly so the conversion never allocates a
+            // zero-capacity buffer or asks CoreFoundation to fill one.
+            return Some(String::new());
+        }
+        if length < 0 {
             return None;
         }
         let capacity = CFStringGetMaximumSizeForEncoding(length, UTF8_ENCODING);
         if capacity <= 0 {
             return None;
         }
-        let mut buffer = vec![0_u8; capacity as usize + 1];
+        let capacity = usize::try_from(capacity).ok()?;
+        let buffer_size = capacity.checked_add(1)?;
+        let buffer_size_c = c_long::try_from(buffer_size).ok()?;
+        let mut buffer = Vec::new();
+        buffer.try_reserve_exact(buffer_size).ok()?;
+        buffer.resize(buffer_size, 0_u8);
         if CFStringGetCString(
             value,
             buffer.as_mut_ptr().cast::<c_char>(),
-            buffer.len() as c_long,
+            buffer_size_c,
             UTF8_ENCODING,
         ) == 0
         {
@@ -323,6 +334,21 @@ fn draft_mismatch() -> DesktopFailure {
         DesktopConnectorState::Error,
         DesktopReasonCode::DraftMismatch,
     )
+}
+
+/// Gate every draft write on positive, readable composer evidence from the
+/// same observation. The closure is never invoked for absent, unreadable, or
+/// ambiguous evidence, and the returned failures contain metadata only.
+fn with_readable_composer<T>(
+    status: ComposerStatus,
+    action: impl FnOnce() -> Result<T, DesktopFailure>,
+) -> Result<T, DesktopFailure> {
+    match status {
+        ComposerStatus::Empty | ComposerStatus::NonEmpty => action(),
+        ComposerStatus::Absent => Err(no_active_conversation()),
+        ComposerStatus::Unreadable => Err(draft_mismatch()),
+        ComposerStatus::Ambiguous => Err(ui_structure_unrecognized()),
+    }
 }
 
 fn ax_frame(element: AXUIElementRef) -> Option<Rect> {
@@ -1018,18 +1044,13 @@ impl MacDesktopUi {
     fn live_draft(input: &CfOwned) -> Option<String> {
         ax_string(input.as_ref(), "AXValue")
     }
-}
 
-impl DesktopUi for MacDesktopUi {
-    fn observe(&self) -> UiObservation {
-        self.evaluate().observation
-    }
-
-    fn set_draft(&self, target_id: &str, body: &SecretBytes) -> Result<(), DesktopFailure> {
-        let evaluated = self.evaluate();
-        if evaluated.observation.state != DesktopConnectorState::Ready {
-            return Err(evaluated.observation.failure());
-        }
+    fn set_draft_in_snapshot(
+        &self,
+        evaluated: &Evaluated,
+        target_id: &str,
+        body: &SecretBytes,
+    ) -> Result<(), DesktopFailure> {
         let active = evaluated
             .observation
             .active
@@ -1053,10 +1074,8 @@ impl DesktopUi for MacDesktopUi {
                 DesktopReasonCode::InternalError,
             )
         })?;
-        if let Some(current) = Self::live_draft(&input)
-            && !current.is_empty()
-            && current.as_bytes() != body.as_bytes()
-        {
+        let current = Self::live_draft(&input).ok_or_else(draft_mismatch)?;
+        if !current.is_empty() && current.as_bytes() != body.as_bytes() {
             return Err(DesktopFailure::new(
                 DesktopConnectorState::Error,
                 DesktopReasonCode::DraftNotEmpty,
@@ -1072,6 +1091,59 @@ impl DesktopUi for MacDesktopUi {
         } else {
             Err(draft_mismatch())
         }
+    }
+
+    fn clear_draft_in_snapshot(
+        &self,
+        evaluated: &Evaluated,
+        target_id: &str,
+    ) -> Result<(), DesktopFailure> {
+        let active = evaluated
+            .observation
+            .active
+            .as_ref()
+            .ok_or_else(no_active_conversation)?;
+        if active.target_id != target_id {
+            return Err(active_target_mismatch());
+        }
+        if active.identity.is_none() {
+            return Err(unstable_target_identity());
+        }
+        let window = evaluated.window.as_ref().ok_or_else(tree_unavailable)?;
+        let (frame, split_x) = Self::window_geometry(window)?;
+        if !Self::selection_matches(window, split_x, &active.label, active.identity.as_deref()) {
+            return Err(active_target_mismatch());
+        }
+        let input = Self::find_input_in(window, frame, split_x)?;
+        // Clearing is also a draft write. Require a fresh readable value rather
+        // than treating an absent or unreadable AXValue as permission to erase.
+        Self::live_draft(&input).ok_or_else(draft_mismatch)?;
+        let value = CfString::new("").ok_or_else(draft_mismatch)?;
+        let attribute = CfString::new("AXValue").ok_or_else(draft_mismatch)?;
+        let error = unsafe {
+            AXUIElementSetAttributeValue(input.as_ref(), attribute.as_ref(), value.as_ref())
+        };
+        if error == AX_ERROR_SUCCESS {
+            Ok(())
+        } else {
+            Err(draft_mismatch())
+        }
+    }
+}
+
+impl DesktopUi for MacDesktopUi {
+    fn observe(&self) -> UiObservation {
+        self.evaluate().observation
+    }
+
+    fn set_draft(&self, target_id: &str, body: &SecretBytes) -> Result<(), DesktopFailure> {
+        let evaluated = self.evaluate();
+        if evaluated.observation.state != DesktopConnectorState::Ready {
+            return Err(evaluated.observation.failure());
+        }
+        with_readable_composer(evaluated.observation.composer_status, || {
+            self.set_draft_in_snapshot(&evaluated, target_id, body)
+        })
     }
 
     fn click_send(
@@ -1139,30 +1211,9 @@ impl DesktopUi for MacDesktopUi {
         if evaluated.observation.state != DesktopConnectorState::Ready {
             return Err(evaluated.observation.failure());
         }
-        let active = evaluated
-            .observation
-            .active
-            .as_ref()
-            .ok_or_else(no_active_conversation)?;
-        if active.target_id != target_id {
-            return Err(active_target_mismatch());
-        }
-        let window = evaluated.window.as_ref().ok_or_else(tree_unavailable)?;
-        let (frame, split_x) = Self::window_geometry(window)?;
-        if !Self::selection_matches(window, split_x, &active.label, active.identity.as_deref()) {
-            return Err(active_target_mismatch());
-        }
-        let input = Self::find_input_in(window, frame, split_x)?;
-        let value = CfString::new("").ok_or_else(draft_mismatch)?;
-        let attribute = CfString::new("AXValue").ok_or_else(draft_mismatch)?;
-        let error = unsafe {
-            AXUIElementSetAttributeValue(input.as_ref(), attribute.as_ref(), value.as_ref())
-        };
-        if error == AX_ERROR_SUCCESS {
-            Ok(())
-        } else {
-            Err(draft_mismatch())
-        }
+        with_readable_composer(evaluated.observation.composer_status, || {
+            self.clear_draft_in_snapshot(&evaluated, target_id)
+        })
     }
 }
 
@@ -1330,6 +1381,61 @@ mod tests {
             value: value.map(str::to_owned),
             frame: Some(frame(500.0, 300.0, 200.0, 60.0)),
             ..Node::default()
+        }
+    }
+
+    #[test]
+    fn zero_length_cf_string_is_positive_empty_evidence() {
+        let empty = CfString::new("").expect("CoreFoundation must create an empty CFString");
+        let value = cf_string(empty.as_ref()).expect("an empty CFString must remain readable");
+        assert!(value.is_empty());
+        let node = input(Some(&value));
+        assert_eq!(
+            composer_status(std::slice::from_ref(&node), Some(&node)),
+            ComposerStatus::Empty
+        );
+    }
+
+    #[test]
+    fn null_and_non_cfstring_values_remain_unreadable() {
+        assert_eq!(cf_string(ptr::null()), None);
+
+        let url =
+            unsafe { CFURLCreateFromFileSystemRepresentation(ptr::null(), b"/".as_ptr(), 1, 1) };
+        let url = CfOwned::owned(url).expect("CoreFoundation must create a file URL");
+        assert_eq!(cf_string(url.as_ref()), None);
+    }
+
+    #[test]
+    fn draft_writes_require_positive_readable_composer_evidence() {
+        for (status, expected_reason) in [
+            (
+                ComposerStatus::Absent,
+                DesktopReasonCode::NoActiveConversation,
+            ),
+            (ComposerStatus::Unreadable, DesktopReasonCode::DraftMismatch),
+            (
+                ComposerStatus::Ambiguous,
+                DesktopReasonCode::UiStructureUnrecognized,
+            ),
+        ] {
+            let mut writes = 0_usize;
+            let result = with_readable_composer(status, || {
+                writes += 1;
+                Ok::<(), DesktopFailure>(())
+            });
+            assert_eq!(result.unwrap_err().reason, expected_reason);
+            assert_eq!(writes, 0, "{status:?} must prevent every draft write");
+        }
+
+        for status in [ComposerStatus::Empty, ComposerStatus::NonEmpty] {
+            let mut writes = 0_usize;
+            with_readable_composer(status, || {
+                writes += 1;
+                Ok::<(), DesktopFailure>(())
+            })
+            .unwrap();
+            assert_eq!(writes, 1, "{status:?} must retain the draft-write path");
         }
     }
 

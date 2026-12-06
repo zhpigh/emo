@@ -119,6 +119,10 @@ longer match:
 - The adapter does **not** click conversation rows to change the target. The
   caller must first make the requested conversation active; otherwise the send
   fails with `active_target_mismatch`. This avoids automating the wrong chat.
+- Every draft write first requires the same observation to contain exactly one
+  readable composer (`Empty` or `NonEmpty`). Absent, unreadable, or ambiguous
+  composer evidence fails closed before any write; a live unreadable `AXValue`
+  also cannot authorize a write.
 - Immediately before writing the composer and again before pressing Send, the
   adapter re-reads live selection and the live composer from the same retained
   AX tree that supplied the element it acts on. A switch to another

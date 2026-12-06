@@ -535,6 +535,19 @@ fn send_requires_a_readable_composer_observation() {
 }
 
 #[test]
+fn positive_empty_composer_evidence_allows_verified_send() {
+    let ui = FakeUi::ready("Alice", &["hello"]);
+    ui.set_composer_status(crate::readiness::ComposerStatus::Empty);
+    let target = target_id_for("Alice", Some(IDENTITY));
+    let channel = channel(&ui, &[&target]);
+    let sent = channel
+        .send_text_verified(&target, &SecretBytes::from_text("reply"))
+        .unwrap();
+    assert_eq!(sent.conversation_id, target);
+    assert_eq!(ui.counts(), (1, 1));
+}
+
+#[test]
 fn unreadable_composer_after_send_is_not_cleared_draft_evidence() {
     for status in [
         crate::readiness::ComposerStatus::Absent,
