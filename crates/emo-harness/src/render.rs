@@ -384,8 +384,8 @@ fn object_insertion(
         .count();
     let previous = sanitized[..close]
         .bytes()
-        .rfind(|byte| !byte.is_ascii_whitespace())
-        .map(|index| sanitized.as_bytes()[index]);
+        .rev()
+        .find(|byte| !byte.is_ascii_whitespace());
     let comma = if matches!(previous, Some(b',')) {
         ""
     } else if previous == Some(b'{') {
