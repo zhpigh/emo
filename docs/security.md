@@ -162,19 +162,23 @@ is explicit opt-in.
   `EMO_WHATSAPP_ALLOWED_RECIPIENTS` and
   `EMO_WHATSAPP_SEND_AUTHORIZED=true` in addition to generic daemon policy; the
   CLI and MCP reject file sends before file access or IPC. A local sent result
-  requires exactly one `messages[]` object with valid id and nested
-  `message_status: "accepted"`; an unexpected top-level `message_status` is
-  rejected rather than used for success. Matching recipient metadata is required
-  when supplied. Held, paused, missing/null/non-string/unknown status, or
-  contradictory metadata is recorded as failed rather than sent, and API
-  acceptance is not reported as delivery. The access token, recipient phone
-  numbers, response bodies, provider error text, and message body are never
-  logged; the canonical recipient may be stored only as the task-fact
+  requires the official response shape (`messaging_product: "whatsapp"`, exactly
+  one valid `messages[].id`, and matching recipient metadata when supplied).
+  `message_status` is optional in the ordinary send response; when present, only
+  `accepted` grants success. Explicit `failed` is diagnosed as not accepted;
+  held, paused, missing, null, non-string, or unknown status leaves acceptance
+  unconfirmed. An unexpected top-level `message_status` is rejected. Webhook
+  `statuses[].status` updates (`sent`, `delivered`, `read`, `failed`) are a
+  separate schema, not send-response acceptance. These non-success outcomes
+  never produce `SentRef` or a `Sent` task fact. The access token, recipient
+  phone numbers, response bodies, provider error text, and message body are
+  never logged; the canonical recipient may be stored only as the task-fact
   conversation reference, never as message content. Only bounded numeric Graph
   API error codes and retry timing may be diagnosed. Confirmed throttling code
   `80008` and HTTP `429` use bounded `Retry-After`/BUC timing; undocumented
-  numeric codes are not classified as throttling. emo never automatically
-  retries an ambiguous send because the provider may already have accepted it.
+  numeric codes are not classified as throttling. Environment-configured proxies
+  are disabled. emo never automatically retries an ambiguous send because the
+  provider may already have accepted it.
   Receive remains fail-closed because Meta normally requires a public HTTPS
   webhook and public ingress/cloud relays remain paused; no listener, tunnel,
   proxy, relay, polling, or personal-account path is implemented. Attachments,

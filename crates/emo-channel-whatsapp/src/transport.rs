@@ -28,6 +28,7 @@ pub enum TransportError {
     Http { status: u16 },
     Api { code: u64 },
     RecipientMismatch,
+    NotAccepted,
     Unconfirmed,
     Malformed,
     Network,
@@ -58,8 +59,11 @@ impl std::fmt::Display for TransportError {
             Self::RecipientMismatch => formatter.write_str(
                 "WhatsApp recipient metadata did not match the requested recipient; send was not confirmed",
             ),
+            Self::NotAccepted => {
+                formatter.write_str("WhatsApp send was not accepted (details redacted)")
+            }
             Self::Unconfirmed => formatter.write_str(
-                "WhatsApp send was not accepted; send was not confirmed (details redacted)",
+                "WhatsApp acceptance unconfirmed; send outcome is unknown and will not be automatically retried (details redacted)",
             ),
             Self::Malformed => formatter.write_str("invalid WhatsApp Cloud API response"),
             Self::Network => formatter
@@ -179,13 +183,21 @@ impl HttpTransport {
 }
 
 fn build_client() -> emo_core::EmoResult<reqwest::Client> {
-    reqwest::Client::builder()
+    harden_client(reqwest::Client::builder())
+        .build()
+        .map_err(|_| emo_core::EmoError::Channel("cannot initialize WhatsApp HTTP client".into()))
+}
+
+fn harden_client(builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
+    builder
+        // Never let ambient proxy configuration reroute bearer-token or
+        // message-bearing requests, including loopback test traffic.
+        .no_proxy()
+        .retry(reqwest::retry::never())
         .timeout(REQUEST_TIMEOUT)
         .connect_timeout(CONNECT_TIMEOUT)
         .redirect(reqwest::redirect::Policy::none())
         .user_agent(concat!("emo-whatsapp/", env!("CARGO_PKG_VERSION")))
-        .build()
-        .map_err(|_| emo_core::EmoError::Channel("cannot initialize WhatsApp HTTP client".into()))
 }
 
 #[async_trait]
@@ -347,14 +359,22 @@ fn parse_send_response(value: &Value, expected_recipient: &str) -> Result<String
         return Err(TransportError::Malformed);
     }
     let message = messages[0].as_object().ok_or(TransportError::Malformed)?;
-    if message.get("message_status").and_then(Value::as_str) != Some("accepted") {
-        return Err(TransportError::Unconfirmed);
-    }
     let message_id = message
         .get("id")
         .and_then(Value::as_str)
         .filter(|id| valid_message_id(id))
         .ok_or(TransportError::Malformed)?;
+    // Meta's ordinary send response supplies messages[].id without requiring
+    // message_status. When that optional field is present, only accepted may
+    // grant success; every other value fails closed without a SentRef.
+    match message.get("message_status") {
+        None => {}
+        Some(Value::String(status)) if status == "accepted" => {}
+        Some(Value::String(status)) if status == "failed" => {
+            return Err(TransportError::NotAccepted);
+        }
+        Some(_) => return Err(TransportError::Unconfirmed),
+    }
     Ok(message_id.to_owned())
 }
 
@@ -594,63 +614,84 @@ mod tests {
     }
 
     #[test]
-    fn success_requires_nested_accepted_status_and_matching_recipient_metadata() {
-        let accepted = json!({
+    fn official_response_accepts_absent_or_explicit_accepted_status() {
+        let official = json!({
             "messaging_product": "whatsapp",
             "contacts": [{"input": "8613812345678", "wa_id": "8613812345678"}],
-            "messages": [{
-                "id": "wamid.SYNTHETIC_MESSAGE_ID",
-                "message_status": "accepted"
-            }]
+            "messages": [{"id": "wamid.SYNTHETIC_MESSAGE_ID"}]
         });
+        assert_eq!(
+            parse_send_response(&official, "8613812345678").unwrap(),
+            "wamid.SYNTHETIC_MESSAGE_ID"
+        );
+
+        let mut accepted = official.clone();
+        accepted["messages"][0]["message_status"] = json!("accepted");
         assert_eq!(
             parse_send_response(&accepted, "8613812345678").unwrap(),
             "wamid.SYNTHETIC_MESSAGE_ID"
         );
 
-        for status in [
-            "held_for_quality_assessment",
-            "paused",
-            "unknown",
-            "failed",
-            "delivered",
+        let mut without_contacts = official;
+        without_contacts.as_object_mut().unwrap().remove("contacts");
+        assert_eq!(
+            parse_send_response(&without_contacts, "8613812345678").unwrap(),
+            "wamid.SYNTHETIC_MESSAGE_ID"
+        );
+    }
+
+    #[test]
+    fn non_accepted_and_unknown_statuses_never_produce_a_sent_reference() {
+        let response = json!({
+            "messaging_product": "whatsapp",
+            "contacts": [{"input": "8613812345678", "wa_id": "8613812345678"}],
+            "messages": [{"id": "wamid.SYNTHETIC_MESSAGE_ID"}]
+        });
+        for (status, expected) in [
+            ("failed", TransportError::NotAccepted),
+            ("held_for_quality_assessment", TransportError::Unconfirmed),
+            ("paused", TransportError::Unconfirmed),
+            ("unknown", TransportError::Unconfirmed),
+            ("delivered", TransportError::Unconfirmed),
+            ("sent", TransportError::Unconfirmed),
+            ("Accepted", TransportError::Unconfirmed),
         ] {
-            let mut value = accepted.clone();
+            let mut value = response.clone();
             value["messages"][0]["message_status"] = json!(status);
             assert_eq!(
                 parse_send_response(&value, "8613812345678"),
-                Err(TransportError::Unconfirmed),
+                Err(expected),
                 "{status}"
             );
         }
-        for invalid_status in [Value::Null, json!(1), json!(true)] {
-            let mut value = accepted.clone();
+        for invalid_status in [Value::Null, json!(1), json!(true), json!({})] {
+            let mut value = response.clone();
             value["messages"][0]["message_status"] = invalid_status;
             assert_eq!(
                 parse_send_response(&value, "8613812345678"),
                 Err(TransportError::Unconfirmed)
             );
         }
-        let mut missing_status = accepted.clone();
-        missing_status["messages"][0]
-            .as_object_mut()
-            .unwrap()
-            .remove("message_status");
-        assert_eq!(
-            parse_send_response(&missing_status, "8613812345678"),
-            Err(TransportError::Unconfirmed)
-        );
+    }
 
-        let mut contradictory_status = accepted.clone();
-        contradictory_status["message_status"] = json!("accepted");
-        contradictory_status["messages"][0]["message_status"] =
-            json!("held_for_quality_assessment");
-        assert_eq!(
-            parse_send_response(&contradictory_status, "8613812345678"),
-            Err(TransportError::Malformed)
-        );
-        let mut top_level_accepted = accepted.clone();
+    #[test]
+    fn response_contradictions_and_ambiguous_shapes_fail_closed() {
+        let response = json!({
+            "messaging_product": "whatsapp",
+            "contacts": [{"input": "8613812345678", "wa_id": "8613812345678"}],
+            "messages": [{"id": "wamid.SYNTHETIC_MESSAGE_ID"}]
+        });
+        for status in [json!("accepted"), json!("failed"), Value::Null, json!(1)] {
+            let mut contradictory_status = response.clone();
+            contradictory_status["message_status"] = status;
+            assert_eq!(
+                parse_send_response(&contradictory_status, "8613812345678"),
+                Err(TransportError::Malformed)
+            );
+        }
+        let mut top_level_accepted = response.clone();
         top_level_accepted["message_status"] = json!("accepted");
+        top_level_accepted["messages"][0]["message_status"] = json!("accepted");
         assert_eq!(
             parse_send_response(&top_level_accepted, "8613812345678"),
             Err(TransportError::Malformed)
@@ -658,7 +699,7 @@ mod tests {
 
         for field in ["input", "wa_id"] {
             for recipient in [json!("8613812345679"), json!("+8613812345678"), Value::Null] {
-                let mut value = accepted.clone();
+                let mut value = response.clone();
                 value["contacts"][0][field] = recipient;
                 assert_eq!(
                     parse_send_response(&value, "8613812345678"),
@@ -667,9 +708,211 @@ mod tests {
                 );
             }
         }
-        let mut without_contacts = accepted;
-        without_contacts.as_object_mut().unwrap().remove("contacts");
-        assert!(parse_send_response(&without_contacts, "8613812345678").is_ok());
+        for messages in [json!([]), json!([{"id": "wamid.X"}, {"id": "wamid.Y"}])] {
+            let mut value = response.clone();
+            value["messages"] = messages;
+            assert_eq!(
+                parse_send_response(&value, "8613812345678"),
+                Err(TransportError::Malformed)
+            );
+        }
+        for message in [
+            Value::Null,
+            json!([]),
+            json!({}),
+            json!({"id": Value::Null}),
+            json!({"id": 1}),
+            json!({"id": "not-a-wamid"}),
+            json!({"id": "wamid."}),
+            json!({"id": "wamid.bad id"}),
+        ] {
+            let mut value = response.clone();
+            value["messages"] = json!([message]);
+            assert_eq!(
+                parse_send_response(&value, "8613812345678"),
+                Err(TransportError::Malformed)
+            );
+        }
+        for messaging_product in [Value::Null, json!("other"), json!(1)] {
+            let mut value = response.clone();
+            value["messaging_product"] = messaging_product;
+            assert_eq!(
+                parse_send_response(&value, "8613812345678"),
+                Err(TransportError::Malformed)
+            );
+        }
+        assert_eq!(
+            parse_send_response(&response, "8613812345679"),
+            Err(TransportError::RecipientMismatch)
+        );
+    }
+
+    #[test]
+    fn unconfirmed_diagnostics_are_truthful_redacted_and_never_promise_retry() {
+        let error = TransportError::Unconfirmed;
+        let diagnostic = error.to_string();
+        assert!(diagnostic.contains("acceptance unconfirmed"));
+        assert!(diagnostic.contains("will not be automatically retried"));
+        assert!(!diagnostic.contains("not accepted"));
+        assert!(!diagnostic.contains("8613812345678"));
+        assert!(!diagnostic.contains("SYNTHETIC_MESSAGE_ID"));
+        assert!(!diagnostic.contains("synthetic-token-canary"));
+        assert_eq!(
+            TransportError::NotAccepted.to_string(),
+            "WhatsApp send was not accepted (details redacted)"
+        );
+    }
+
+    #[test]
+    fn environment_proxy_variables_cannot_reroute_official_or_loopback_traffic() {
+        const CHILD_FLAG: &str = "EMO_WHATSAPP_PROXY_REGRESSION_CHILD";
+        if std::env::var_os(CHILD_FLAG).is_some() {
+            return;
+        }
+        // Environment is process-global. Run the actual requests in an isolated
+        // child so parallel tests cannot race proxy mutations.
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "transport::tests::environment_proxy_variables_cannot_reroute_official_or_loopback_traffic_child",
+                "--nocapture",
+            ])
+            .env(CHILD_FLAG, "1")
+            .env("HTTP_PROXY", "http://127.0.0.1:9")
+            .env("HTTPS_PROXY", "http://127.0.0.1:9")
+            .env("ALL_PROXY", "http://127.0.0.1:9")
+            .env("http_proxy", "http://127.0.0.1:9")
+            .env("https_proxy", "http://127.0.0.1:9")
+            .env("all_proxy", "http://127.0.0.1:9")
+            .env("NO_PROXY", "")
+            .env("no_proxy", "")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "proxy regression child failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[tokio::test]
+    async fn environment_proxy_variables_cannot_reroute_official_or_loopback_traffic_child() {
+        if std::env::var_os("EMO_WHATSAPP_PROXY_REGRESSION_CHILD").is_none() {
+            return;
+        }
+        let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy_url = format!("http://{}", proxy.local_addr().unwrap());
+        for name in [
+            "HTTP_PROXY",
+            "HTTPS_PROXY",
+            "ALL_PROXY",
+            "http_proxy",
+            "https_proxy",
+            "all_proxy",
+        ] {
+            // Child-only mutation; the parent test never changes its environment.
+            unsafe { std::env::set_var(name, &proxy_url) };
+        }
+        for name in ["NO_PROXY", "no_proxy"] {
+            unsafe { std::env::set_var(name, "") };
+        }
+
+        let direct = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let direct_address = direct.local_addr().unwrap();
+        let direct_accept = tokio::spawn(async move {
+            let (stream, _) = direct.accept().await.unwrap();
+            drop(stream);
+        });
+        let proxy_accept = tokio::spawn(async move { proxy.accept().await });
+        let client = harden_client(
+            reqwest::Client::builder()
+                .resolve("graph.facebook.com", direct_address)
+                // Exercise no_proxy's matcher-clearing behavior even when this
+                // reqwest feature set lacks automatic system-proxy discovery.
+                .proxy(reqwest::Proxy::all(&proxy_url).unwrap())
+                .danger_accept_invalid_certs(true),
+        )
+        .build()
+        .unwrap();
+        // The direct loopback listener accepts and closes before TLS, so this
+        // never contacts Meta and needs no certificate or live credentials.
+        assert!(
+            client
+                .get("https://graph.facebook.com/v27.0/106540352242922/messages")
+                .send()
+                .await
+                .is_err()
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_secs(5), direct_accept)
+                .await
+                .is_ok(),
+            "official-origin request reached the ambient proxy"
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), proxy_accept)
+                .await
+                .is_err(),
+            "official-origin request reached the ambient proxy"
+        );
+
+        let (base_url, server) = mock_server(
+            "200 OK",
+            include_str!("../tests/fixtures/send_text_success.json"),
+        )
+        .await;
+        let transport = HttpTransport::new_for_test(
+            &base_url,
+            Zeroizing::new("synthetic-token-canary".to_owned()),
+        );
+        assert_eq!(
+            transport
+                .send_text(
+                    "106540352242922",
+                    DEFAULT_GRAPH_VERSION,
+                    "8613812345678",
+                    "synthetic fixture body",
+                )
+                .await
+                .unwrap(),
+            "wamid.SYNTHETIC_MESSAGE_ID"
+        );
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn unknown_network_outcome_is_not_automatically_retried() {
+        let listener = std::sync::Arc::new(TcpListener::bind("127.0.0.1:0").await.unwrap());
+        let address = listener.local_addr().unwrap();
+        let server_listener = listener.clone();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = server_listener.accept().await.unwrap();
+            let mut request = [0; 1024];
+            // Close without a response: the provider outcome is unknown.
+            stream.read(&mut request).await.unwrap();
+        });
+        let transport = HttpTransport::new_for_test(
+            &format!("http://{address}"),
+            Zeroizing::new("synthetic-token-canary".to_owned()),
+        );
+        assert_eq!(
+            transport
+                .send_text(
+                    "106540352242922",
+                    DEFAULT_GRAPH_VERSION,
+                    "8613812345678",
+                    "synthetic fixture body",
+                )
+                .await,
+            Err(TransportError::Network)
+        );
+        server.await.unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), listener.accept())
+                .await
+                .is_err(),
+            "an unknown send outcome was automatically retried"
+        );
     }
 
     #[test]
@@ -716,9 +959,10 @@ mod tests {
 
         for body in [
             br#"{"messaging_product":"whatsapp","messages":[]}"#.as_slice(),
-            br#"{"messaging_product":"other","messages":[{"id":"wamid.X","message_status":"accepted"}]}"#.as_slice(),
-            br#"{"messaging_product":"whatsapp","messages":[{"id":"not-a-wamid","message_status":"accepted"}]}"#.as_slice(),
+            br#"{"messaging_product":"other","messages":[{"id":"wamid.X"}]}"#.as_slice(),
+            br#"{"messaging_product":"whatsapp","messages":[{"id":"not-a-wamid"}]}"#.as_slice(),
             br#"{"messaging_product":"whatsapp","message_status":"accepted","messages":[{"id":"wamid.X","message_status":"held_for_quality_assessment"}]}"#.as_slice(),
+            br#"{"messaging_product":"whatsapp","message_status":"accepted","messages":[{"id":"wamid.X"}]}"#.as_slice(),
         ] {
             let response = parse_json_response(200, None, body).unwrap();
             assert!(parse_send_response(&response, "8613812345678").is_err());

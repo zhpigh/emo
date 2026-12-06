@@ -336,11 +336,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn unconfirmed_provider_status_never_produces_a_sent_reference() {
-        struct UnconfirmedTransport;
+    async fn non_sent_provider_outcomes_never_produce_a_sent_reference() {
+        struct FailedTransport(TransportError);
 
         #[async_trait]
-        impl WhatsAppTransport for UnconfirmedTransport {
+        impl WhatsAppTransport for FailedTransport {
             async fn send_text(
                 &self,
                 _phone_number_id: &str,
@@ -348,30 +348,38 @@ mod tests {
                 _to: &str,
                 _text: &str,
             ) -> Result<String, TransportError> {
-                Err(TransportError::Unconfirmed)
+                Err(self.0.clone())
             }
         }
 
-        let channel = WhatsAppChannel::with_transport(
-            WhatsAppConfig::new(
-                "synthetic-token-canary",
-                "106540352242922",
-                DEFAULT_GRAPH_VERSION,
-                vec!["phone:8613812345678".to_owned()],
-                true,
-            ),
-            Arc::new(UnconfirmedTransport),
-        )
-        .unwrap();
-        let error = channel
-            .send_text(
-                "phone:8613812345678",
-                &SecretBytes::from_text("synthetic fixture body"),
-                None,
+        for outcome in [
+            TransportError::NotAccepted,
+            TransportError::Unconfirmed,
+            TransportError::RecipientMismatch,
+            TransportError::Malformed,
+            TransportError::Network,
+        ] {
+            let channel = WhatsAppChannel::with_transport(
+                WhatsAppConfig::new(
+                    "synthetic-token-canary",
+                    "106540352242922",
+                    DEFAULT_GRAPH_VERSION,
+                    vec!["phone:8613812345678".to_owned()],
+                    true,
+                ),
+                Arc::new(FailedTransport(outcome)),
             )
-            .await
-            .unwrap_err();
-        assert!(matches!(error, EmoError::Channel(_)));
+            .unwrap();
+            let error = channel
+                .send_text(
+                    "phone:8613812345678",
+                    &SecretBytes::from_text("synthetic fixture body"),
+                    None,
+                )
+                .await
+                .unwrap_err();
+            assert!(matches!(error, EmoError::Channel(_)));
+        }
     }
 
     #[tokio::test]

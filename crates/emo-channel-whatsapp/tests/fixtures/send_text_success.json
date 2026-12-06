@@ -8,8 +8,7 @@
   ],
   "messages": [
     {
-      "id": "wamid.SYNTHETIC_MESSAGE_ID",
-      "message_status": "accepted"
+      "id": "wamid.SYNTHETIC_MESSAGE_ID"
     }
   ]
 }
