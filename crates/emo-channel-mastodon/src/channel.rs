@@ -784,11 +784,11 @@ mod tests {
     #[tokio::test]
     async fn backfill_page_cap_resets_to_the_latest_page() {
         let mut pages = VecDeque::from([page(&[], None)]);
-        pages.push_back(generated_page("latest", 80, Some("cursor-0")));
+        pages.push_back(generated_page("latest", 40, Some("cursor-0")));
         for index in 0..MAX_BACKFILL_PAGES - 1 {
             pages.push_back(generated_page(
                 &format!("page-{index}"),
-                80,
+                40,
                 Some(&format!("cursor-{}", index + 1)),
             ));
         }
@@ -806,11 +806,11 @@ mod tests {
             connected,
             seen,
             Arc::new(Mutex::new(ReplyTargets::default())),
-            Duration::from_secs(60),
+            Duration::from_millis(1),
             stop_receiver,
         ));
         tokio::time::timeout(Duration::from_secs(2), async {
-            while transport.requests.lock().unwrap().len() < MAX_BACKFILL_PAGES + 1 {
+            while transport.requests.lock().unwrap().len() < MAX_BACKFILL_PAGES + 2 {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
         })
@@ -819,12 +819,22 @@ mod tests {
         let _ = stop_sender.send(true);
         task.await.unwrap();
         let requests = transport.requests.lock().unwrap();
-        assert_eq!(requests.len(), MAX_BACKFILL_PAGES + 1);
+        assert!(requests.len() >= MAX_BACKFILL_PAGES + 2);
         assert_eq!(requests[0], None);
         assert_eq!(requests[1], None);
-        for (index, cursor) in requests[2..].iter().enumerate() {
-            assert_eq!(cursor.as_deref(), Some(format!("cursor-{index}").as_str()));
+        for index in 0..MAX_BACKFILL_PAGES - 1 {
+            assert_eq!(
+                requests[index + 2].as_deref(),
+                Some(format!("cursor-{index}").as_str())
+            );
         }
+        assert_eq!(requests[MAX_BACKFILL_PAGES + 1], None);
+        assert!(
+            requests
+                .iter()
+                .skip(MAX_BACKFILL_PAGES + 2)
+                .all(Option::is_none)
+        );
     }
 
     #[tokio::test]
@@ -862,10 +872,10 @@ mod tests {
         .unwrap();
         let _ = stop_sender.send(true);
         task.await.unwrap();
-        assert_eq!(
-            transport.requests.lock().unwrap().as_slice(),
-            &[None, None, None]
-        );
+        let requests = transport.requests.lock().unwrap();
+        assert!(requests.len() >= 3);
+        assert_eq!(&requests[..3], &[None, None, None]);
+        assert!(requests.iter().all(Option::is_none));
         assert_eq!(seen.lock().unwrap().ids.len(), MAX_BACKFILL_ITEMS);
     }
 
