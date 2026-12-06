@@ -168,9 +168,12 @@ bodies, attachment data, sender metadata, or a seen-message ledger.
 
 Transient failures retain the current lane and token so unread backlog pages are
 not skipped. Corrupt, oversized, user-mismatched, or explicitly rejected cursors
-stop polling rather than resetting to the newest page. Cursor-write failure also
-stops polling. After each successful request, emo persists the request position
-as a one-page replay checkpoint, not the advanced result position, and only after
+stop polling rather than resetting to the newest page. A cursor with a high-water
+mark but neither a backlog token nor an initialized backlog is also rejected:
+that impossible state could otherwise hide unread history. An untouched cursor
+without a high-water mark remains valid. Cursor-write failure also stops polling.
+After each successful request, emo persists the request position as a one-page
+replay checkpoint, not the advanced result position, and only after
 the volatile event queue has been observed empty. If queued pages remain, the
 previous durable checkpoint is retained. A restart therefore replays from a
 position no later than those queued pages instead of advancing past them merely
@@ -180,6 +183,8 @@ lose the single in-flight event. This is best-effort at-least-once polling, not 
 durable delivery ledger or an exactly-once guarantee.
 
 The adapter honors `retry-after` and pauses only for exhausted rate-limit windows.
+When multiple windows are exhausted, it waits for the latest future reset among
+them, because every exhausted quota must permit another request.
 A future XAA stream/webhook mode remains disabled until current Console
 availability, entitlement, pricing, and a design compatible with no public
 callback are verified.
