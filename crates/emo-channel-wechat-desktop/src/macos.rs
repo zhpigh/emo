@@ -1600,20 +1600,11 @@ mod tests {
         })
     }
 
+    #[derive(Default)]
     struct TestElement {
         node: Node,
         children: Vec<TestElement>,
         fail_children: bool,
-    }
-
-    impl Default for TestElement {
-        fn default() -> Self {
-            Self {
-                node: Node::default(),
-                children: Vec::new(),
-                fail_children: false,
-            }
-        }
     }
 
     impl TraversalElement for TestElement {
