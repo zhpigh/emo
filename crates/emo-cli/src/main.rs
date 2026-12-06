@@ -673,7 +673,7 @@ fn read_single_bounded_stdin_line(label: &str, limit: usize) -> anyhow::Result<Z
     let mut bytes = Zeroizing::new(Vec::new());
     let mut chunk = Zeroizing::new([0; 1024]);
     loop {
-        let count = match input.read(&mut chunk) {
+        let count = match input.read(&mut chunk[..]) {
             Ok(0) => break,
             Ok(count) => count,
             Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
@@ -748,7 +748,7 @@ fn read_email_input() -> anyhow::Result<EmailCliInput> {
     let mut body_prefix = Zeroizing::new(Vec::new());
     let mut chunk = Zeroizing::new(vec![0; 8 * 1024]);
     loop {
-        let count = match input.read(&mut chunk) {
+        let count = match input.read(&mut chunk[..]) {
             Ok(0) => anyhow::bail!("email stdin is missing the JSON header line"),
             Ok(count) => count,
             Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,

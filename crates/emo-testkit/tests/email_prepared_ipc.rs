@@ -185,7 +185,10 @@ async fn denied_external_send_does_not_consume_send_budget() {
         paths.clone(),
         ServerConfig {
             policy: Policy {
-                rate: emo_core::RateBudget { per_minute: 1 },
+                rate: emo_core::RateBudget {
+                    per_minute: 1,
+                    per_hour: 60,
+                },
                 ..Policy::default()
             },
             ..ServerConfig::default()
