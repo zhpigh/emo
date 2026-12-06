@@ -15,7 +15,7 @@ Base: `4ef5bee`. The work below lands on top of that base in
 | D1: never overwrite a differing same-name `emo` entry | `9c42c579` | `crates/emo-harness/src/render.rs`, `crates/emo-harness/tests/install_contract.rs`, `docs/subsystems/emo-harness.md` |
 | D1 CLI-level coverage (content + mtime) | `461945e3` | `crates/emo-cli/tests/harness_setup.rs` |
 | D5: release package content check | `7f186b5d` | `scripts/dev/check-release-package.sh`, `scripts/dev/test-release-package.sh`, `justfile`, `docs/install.md` |
-| D2/D3/D4: ambiguous isolation + `--strict`, dry-run target/field preview, `--config-only` | `079ebdba` | `crates/emo-cli/src/setup.rs`, `crates/emo-cli/src/main.rs`, `crates/emo-cli/tests/{harness_setup,setup_binary}.rs`, `docs/subsystems/emo-cli.md` |
+| D2/D3/D4: ambiguous isolation + `--strict`, dry-run target/field preview, `--config-only` | `079ebdba` + `531c0344` | `crates/emo-cli/src/setup.rs`, `crates/emo-cli/src/main.rs`, `crates/emo-cli/tests/{harness_setup,setup_binary}.rs`, `docs/subsystems/emo-cli.md` |
 | D5 real packaging flow + branch CI | `6715984b` | `justfile`, `scripts/dev/package-release.sh`, `.github/workflows/isolated-branch.yml`, `docs/install.md` |
 | Per-client skip (`--skip-harness`) | `95012d7c` | `crates/emo-cli/src/main.rs`, `crates/emo-cli/src/setup.rs`, `docs/install.md`, `docs/subsystems/emo-cli.md` |
 | `guide_text` quote escaping (baseline compile break) | `f2428689` | `crates/emo-cli/src/setup.rs` |
