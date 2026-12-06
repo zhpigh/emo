@@ -1527,7 +1527,15 @@ async fn send_message(
         .ok_or(EmoError::NotFound)?;
     let file_send = file_name.is_some();
     let capabilities = channel.info();
-    if (file_send && !capabilities.can_send_file) || (!file_send && !capabilities.can_send_text) {
+    let desktop_connector = channel.desktop_connector().is_some();
+    // Desktop text capability is target- and readiness-dependent. Its
+    // fail-closed send path owns that decision and returns a structured
+    // `EmoError::Desktop`; rejecting it as generic invalid input here would
+    // hide the actionable reason. Unsupported file sends and generic channel
+    // capability mismatches are still rejected before the shared budget.
+    if (file_send && !capabilities.can_send_file)
+        || (!file_send && !capabilities.can_send_text && !desktop_connector)
+    {
         return Err(EmoError::InvalidInput(
             "channel capability does not support this send kind".into(),
         ));
