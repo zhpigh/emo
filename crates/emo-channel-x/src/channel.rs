@@ -124,7 +124,6 @@ impl SeenIds {
         false
     }
 
-    #[cfg(test)]
     pub(crate) fn contains(&self, id: &str) -> bool {
         self.ids.contains(id)
     }
@@ -184,23 +183,101 @@ impl Approvals {
     }
 }
 
+/// One metadata-only ambiguous-send record.
+struct AmbiguousEntry {
+    id: u64,
+    send: AmbiguousSend,
+    /// The transport call has not returned yet. In-flight records must not be
+    /// pruned or evicted before their outcome is classified.
+    in_flight: bool,
+}
+
 /// Bounded list of sends with an unknown outcome.
 struct Ambiguous {
-    entries: VecDeque<AmbiguousSend>,
+    entries: VecDeque<AmbiguousEntry>,
+    next_id: u64,
+    /// Event ids returned by later confirmed sends. They must never reconcile
+    /// an earlier ambiguous attempt with the same target and body.
+    confirmed_event_ids: SeenIds,
 }
 
 impl Ambiguous {
     fn new() -> Self {
         Self {
             entries: VecDeque::new(),
+            next_id: 0,
+            confirmed_event_ids: SeenIds::new(),
         }
     }
 
-    fn push(&mut self, entry: AmbiguousSend) {
-        self.entries.push_back(entry);
-        while self.entries.len() > AMBIGUOUS_CAPACITY {
+    fn push_back(&mut self, send: AmbiguousSend, in_flight: bool) -> u64 {
+        let id = self.next_id;
+        self.next_id = self.next_id.wrapping_add(1);
+        self.entries.push_back(AmbiguousEntry {
+            id,
+            send,
+            in_flight,
+        });
+        id
+    }
+
+    fn prune_expired(&mut self, now_unix_ms: i64, poll_interval: Duration) {
+        self.entries.retain(|entry| {
+            entry.in_flight
+                || entry.send.reconciled_event_id.is_some()
+                || now_unix_ms <= ambiguous_reconcile_deadline(&entry.send, poll_interval)
+        });
+    }
+
+    /// Register metadata before network I/O. A matching unresolved attempt is a
+    /// conflict: allowing another identical send would let the later event
+    /// falsely reconcile the earlier outcome. Expired records are pruned first
+    /// so the conflict cannot block sends forever.
+    fn insert_pending(
+        &mut self,
+        send: AmbiguousSend,
+        now_unix_ms: i64,
+        poll_interval: Duration,
+    ) -> Result<u64, ()> {
+        self.prune_expired(now_unix_ms, poll_interval);
+        if self.entries.iter().any(|entry| {
+            entry.send.reconciled_event_id.is_none()
+                && entry.send.body_hash == send.body_hash
+                && entry.send.authenticated_user_id == send.authenticated_user_id
+                && entry.send.target == send.target
+        }) {
+            return Err(());
+        }
+        if self.entries.len() >= AMBIGUOUS_CAPACITY {
+            let Some(oldest_evictable) = self.entries.iter().position(|entry| !entry.in_flight)
+            else {
+                return Err(());
+            };
+            self.entries.remove(oldest_evictable);
+        }
+        Ok(self.push_back(send, true))
+    }
+
+    fn remove(&mut self, id: u64) {
+        self.entries.retain(|entry| entry.id != id);
+    }
+
+    fn finish_ambiguous(&mut self, id: u64) {
+        if let Some(entry) = self.entries.iter_mut().find(|entry| entry.id == id) {
+            entry.in_flight = false;
+        }
+    }
+
+    fn record_confirmed_event(&mut self, event_id: &str) {
+        self.confirmed_event_ids.insert(event_id);
+    }
+
+    #[cfg(test)]
+    fn push(&mut self, send: AmbiguousSend) {
+        if self.entries.len() >= AMBIGUOUS_CAPACITY {
             self.entries.pop_front();
         }
+        self.push_back(send, false);
     }
 
     /// Try to match an inbound event against a pending ambiguous send.
@@ -215,12 +292,15 @@ impl Ambiguous {
         authenticated_user_id: &str,
         poll_interval: Duration,
     ) -> Option<AmbiguousSend> {
+        if self.confirmed_event_ids.contains(&event.id) {
+            return None;
+        }
         let body_hash = hash_text(event.text.as_deref().unwrap_or_default());
-        let position = self.entries.iter().position(|entry| {
-            entry.reconciled_event_id.is_none()
-                && entry.body_hash == body_hash
-                && entry.authenticated_user_id == authenticated_user_id
-                && target_matches_event(&entry.target, event, authenticated_user_id)
+        let entry = self.entries.iter_mut().find(|entry| {
+            entry.send.reconciled_event_id.is_none()
+                && entry.send.body_hash == body_hash
+                && entry.send.authenticated_user_id == authenticated_user_id
+                && target_matches_event(&entry.send.target, event, authenticated_user_id)
                 && event.sender_id.as_deref() == Some(authenticated_user_id)
                 && event.created_at.as_deref().is_some_and(|created_at| {
                     parse_created_at(created_at).is_some_and(|timestamp| {
@@ -229,15 +309,13 @@ impl Ambiguous {
                         // cover two full configured poll intervals plus margin:
                         // newest/backlog alternation can put the next newest
                         // read two intervals after a send.
-                        timestamp + 1_000 >= entry.attempted_at_unix_ms
-                            && timestamp <= ambiguous_reconcile_deadline(entry, poll_interval)
+                        timestamp + 1_000 >= entry.send.attempted_at_unix_ms
+                            && timestamp <= ambiguous_reconcile_deadline(&entry.send, poll_interval)
                     })
                 })
         })?;
-        let mut entry = self.entries[position].clone();
-        entry.reconciled_event_id = Some(event.id.clone());
-        self.entries[position] = entry.clone();
-        Some(entry)
+        entry.send.reconciled_event_id = Some(event.id.clone());
+        Some(entry.send.clone())
     }
 }
 
@@ -397,7 +475,7 @@ impl XChannel {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .entries
             .iter()
-            .cloned()
+            .map(|entry| entry.send.clone())
             .collect()
     }
 
@@ -482,11 +560,10 @@ async fn run_polling(task: PollingTask) {
                     let page_full = page.data.len() >= max_results;
                     // Cursor boundaries must come only from validated event
                     // ids with structurally valid inbound identity fields. An
-                    // invalid id can be skipped individually, but a malformed
-                    // MessageCreate with a valid id makes the whole page fail
-                    // closed before either lane advances; otherwise its id
-                    // could become a high-water mark or its page token could
-                    // move past it permanently.
+                    // invalid id or malformed MessageCreate makes the whole
+                    // page fail closed before either lane advances; otherwise
+                    // the event could be lost behind a high-water mark or page
+                    // token that moves past it permanently.
                     let newest_event_id = page
                         .data
                         .iter()
@@ -502,15 +579,17 @@ async fn run_polling(task: PollingTask) {
                             is_valid_event_id(&event.id) && !message_create_is_malformed(event)
                         })
                         .map(|event| event.id.clone());
-                    let mut malformed_identity = false;
+                    let mut malformed_page = false;
                     // Results are reverse chronological. Deliver them oldest first
                     // so the daemon sees a conversation in reading order.
                     for event in page.data.into_iter().rev() {
                         if !is_valid_event_id(&event.id) {
-                            // Event ids are numeric cursor keys. Reject only
-                            // this event before dedupe/reconciliation/delivery;
-                            // other valid events in the page still proceed.
-                            tracing::warn!("X DM event with invalid id skipped; continuing page");
+                            // Event ids are numeric cursor keys. A page containing
+                            // an invalid id cannot safely advance either lane.
+                            malformed_page = true;
+                            tracing::warn!(
+                                "X DM event with invalid id found; valid neighbors may be delivered but polling will stop without advancing"
+                            );
                             continue;
                         }
                         if message_create_is_malformed(&event) {
@@ -520,7 +599,7 @@ async fn run_polling(task: PollingTask) {
                             // past it. Deliver safe valid neighbors, then fail
                             // the page before advancing either lane. Do not log
                             // untrusted fields or bodies.
-                            malformed_identity = true;
+                            malformed_page = true;
                             tracing::warn!(
                                 "malformed X DM event found; valid neighbors may be delivered but polling will stop without advancing"
                             );
@@ -552,14 +631,14 @@ async fn run_polling(task: PollingTask) {
                                 // classify_inbound repeats the structural
                                 // check above; keep this fail-closed if a new
                                 // validation rule is added later.
-                                malformed_identity = true;
+                                malformed_page = true;
                                 tracing::warn!(
                                     "malformed X DM event found after classification; polling will stop without advancing"
                                 );
                             }
                         }
                     }
-                    if malformed_identity {
+                    if malformed_page {
                         connected.store(false, Ordering::SeqCst);
                         return;
                     }
@@ -850,36 +929,76 @@ impl SendApprovalChannel for XChannel {
                 )
                 .ok_or(EmoError::InvalidSendConfirmation)?;
         }
-        admit()?;
-
         let attempted_at_unix_ms = now_unix_ms();
+        let pending = AmbiguousSend {
+            target: target.clone(),
+            authenticated_user_id: self.config.user_id().unwrap_or_default().to_owned(),
+            body_hash,
+            body_size: body.len(),
+            attempted_at_unix_ms,
+            reconciled_event_id: None,
+        };
+        // Register before network I/O so polling can reconcile an own event
+        // that becomes visible before the send response returns. The same lock
+        // also prevents a later identical send from falsely reconciling this
+        // attempt with its own event.
+        let pending_id = self
+            .ambiguous
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert_pending(pending, attempted_at_unix_ms, self.config.poll_interval())
+            .map_err(|()| {
+                EmoError::Channel(
+                    "another X send with the same target and body is still awaiting reconciliation"
+                        .into(),
+                )
+            })?;
+        if let Err(error) = admit() {
+            self.ambiguous
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .remove(pending_id);
+            return Err(error);
+        }
+
         match self.transport.send_text(&target, body).await {
-            Ok(sent) => Ok(SentRef {
-                channel: self.id().to_owned(),
-                conversation_id: conversation_id.to_owned(),
-                message_id: sent.dm_event_id,
-                timestamp: now_unix_ms(),
-                size: body.len(),
-            }),
+            Ok(sent) => {
+                let mut ambiguous = self
+                    .ambiguous
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                // A later confirmed event must never reconcile an earlier
+                // ambiguous attempt with identical metadata.
+                ambiguous.record_confirmed_event(&sent.dm_event_id);
+                ambiguous.remove(pending_id);
+                Ok(SentRef {
+                    channel: self.id().to_owned(),
+                    conversation_id: conversation_id.to_owned(),
+                    message_id: sent.dm_event_id,
+                    timestamp: now_unix_ms(),
+                    size: body.len(),
+                })
+            }
             Err(XApiError::Ambiguous { detail }) => {
-                // The message may or may not exist on X. Record metadata only
-                // and refuse to retry: the caller must reconcile first.
+                // The message may or may not exist on X. Keep the metadata
+                // registered before I/O and refuse to retry: the caller must
+                // reconcile first. If polling already observed the own event,
+                // its reconciled event id remains attached to this record.
                 self.ambiguous
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .push(AmbiguousSend {
-                        target,
-                        authenticated_user_id: self.config.user_id().unwrap_or_default().to_owned(),
-                        body_hash,
-                        body_size: body.len(),
-                        attempted_at_unix_ms,
-                        reconciled_event_id: None,
-                    });
+                    .finish_ambiguous(pending_id);
                 Err(EmoError::Channel(format!(
                     "X send outcome is ambiguous and was not retried: {detail}"
                 )))
             }
-            Err(error) => Err(EmoError::Channel(error.to_string())),
+            Err(error) => {
+                self.ambiguous
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .remove(pending_id);
+                Err(EmoError::Channel(error.to_string()))
+            }
         }
     }
 
@@ -1000,6 +1119,50 @@ mod tests {
                     dm_event_id: "1900000000000000001".into(),
                 }),
             }
+        }
+    }
+
+    struct BlockingSendTransport {
+        started: tokio::sync::Notify,
+        release: tokio::sync::Notify,
+        result: Mutex<Result<crate::transport::SendOutcome, XApiError>>,
+        calls: std::sync::atomic::AtomicUsize,
+    }
+
+    impl BlockingSendTransport {
+        fn new(result: Result<crate::transport::SendOutcome, XApiError>) -> Arc<Self> {
+            Arc::new(Self {
+                started: tokio::sync::Notify::new(),
+                release: tokio::sync::Notify::new(),
+                result: Mutex::new(result),
+                calls: std::sync::atomic::AtomicUsize::new(0),
+            })
+        }
+    }
+
+    #[async_trait]
+    impl XTransport for BlockingSendTransport {
+        async fn fetch_events(
+            &self,
+            _query: &EventQuery,
+            _pagination_token: Option<&str>,
+            _max_results: usize,
+        ) -> Result<(crate::model::DmEventPage, RateLimitSnapshot), XApiError> {
+            Ok((
+                crate::model::DmEventPage::default(),
+                RateLimitSnapshot::default(),
+            ))
+        }
+
+        async fn send_text(
+            &self,
+            _target: &SendTarget,
+            _text: &str,
+        ) -> Result<crate::transport::SendOutcome, XApiError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            self.started.notify_one();
+            self.release.notified().await;
+            self.result.lock().unwrap().clone()
         }
     }
 
@@ -1372,6 +1535,15 @@ mod tests {
         assert_eq!(sent.message_id, "1900000000000000001");
         assert_eq!(sent.channel, "x");
         assert_eq!(transport.sends.lock().unwrap().len(), 1);
+        assert!(channel.ambiguous_sends().is_empty());
+        assert!(
+            channel
+                .ambiguous
+                .lock()
+                .unwrap()
+                .confirmed_event_ids
+                .contains(&sent.message_id)
+        );
     }
 
     #[tokio::test]
@@ -1553,6 +1725,181 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_pending_send_reconciles_an_own_event_observed_before_its_result() {
+        let transport = BlockingSendTransport::new(Err(XApiError::Ambiguous {
+            detail: "response delayed after X accepted the event",
+        }));
+        let channel = channel(transport.clone() as Arc<dyn XTransport>);
+        let text = SecretBytes::from_text("hello");
+        let preview = channel.prepare_send("user:42", &text).await.unwrap();
+        let send_channel = Arc::clone(&channel);
+        let approval_id = preview.approval_id.clone();
+        let confirmation_code = preview.confirmation_code.clone();
+        let send = tokio::spawn(async move {
+            send_channel
+                .send_text_confirmed("user:42", &text, &approval_id, &confirmation_code)
+                .await
+        });
+
+        tokio::time::timeout(Duration::from_secs(2), transport.started.notified())
+            .await
+            .expect("send transport did not start");
+        let pending = channel.ambiguous_sends();
+        assert_eq!(pending.len(), 1);
+        assert!(pending[0].reconciled_event_id.is_none());
+
+        let attempt_time = "2099-01-02T03:04:05Z";
+        channel.ambiguous.lock().unwrap().entries[0]
+            .send
+            .attempted_at_unix_ms = parse_created_at(attempt_time).expect("valid fixed timestamp");
+        let mut observed = event("110", "hello");
+        observed.participant_ids = vec!["42".into(), "99".into()];
+        observed.sender_id = Some("99".into());
+        observed.created_at = Some(attempt_time.into());
+        let reconciled = channel.ambiguous.lock().unwrap().reconcile_event(
+            &observed,
+            "99",
+            Duration::from_secs(MIN_POLL_INTERVAL_SECONDS),
+        );
+        assert_eq!(
+            reconciled.and_then(|entry| entry.reconciled_event_id),
+            Some("110".into())
+        );
+
+        transport.release.notify_one();
+        let error = tokio::time::timeout(Duration::from_secs(2), send)
+            .await
+            .expect("send did not finish")
+            .unwrap()
+            .unwrap_err();
+        assert!(error.to_string().contains("ambiguous"));
+        let ambiguous = channel.ambiguous_sends();
+        assert_eq!(ambiguous.len(), 1);
+        assert_eq!(ambiguous[0].reconciled_event_id.as_deref(), Some("110"));
+        assert_eq!(transport.calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_definite_send_error_removes_pending_metadata() {
+        let transport = MockTransport::new();
+        *transport.send_result.lock().unwrap() = Some(Err(XApiError::NotSent {
+            detail: "connection refused before transmission".into(),
+        }));
+        let channel = channel(Arc::clone(&transport) as Arc<dyn XTransport>);
+        let text = SecretBytes::from_text("hello");
+        let preview = channel.prepare_send("user:42", &text).await.unwrap();
+        let error = channel
+            .send_text_confirmed(
+                "user:42",
+                &text,
+                &preview.approval_id,
+                &preview.confirmation_code,
+            )
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("not sent"));
+        assert!(channel.ambiguous_sends().is_empty());
+        assert_eq!(transport.sends.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn an_unresolved_identical_send_blocks_a_later_send_until_expiry() {
+        let transport = MockTransport::new();
+        *transport.send_result.lock().unwrap() = Some(Err(XApiError::Ambiguous {
+            detail: "connection lost",
+        }));
+        let channel = channel(Arc::clone(&transport) as Arc<dyn XTransport>);
+        let text = SecretBytes::from_text("hello");
+        let first = channel.prepare_send("user:42", &text).await.unwrap();
+        let _ = channel
+            .send_text_confirmed(
+                "user:42",
+                &text,
+                &first.approval_id,
+                &first.confirmation_code,
+            )
+            .await;
+
+        let second = channel.prepare_send("user:42", &text).await.unwrap();
+        let error = channel
+            .send_text_confirmed(
+                "user:42",
+                &text,
+                &second.approval_id,
+                &second.confirmation_code,
+            )
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("awaiting reconciliation"));
+        assert_eq!(transport.sends.lock().unwrap().len(), 1);
+        assert_eq!(channel.ambiguous_sends().len(), 1);
+
+        let interval_ms = i64::try_from(channel.config().poll_interval().as_millis())
+            .expect("poll interval fits in i64");
+        channel.ambiguous.lock().unwrap().entries[0]
+            .send
+            .attempted_at_unix_ms = now_unix_ms()
+            .saturating_sub(interval_ms.saturating_mul(2))
+            .saturating_sub(AMBIGUOUS_RECONCILE_MARGIN_MS)
+            .saturating_sub(1);
+        *transport.send_result.lock().unwrap() = None;
+        let third = channel.prepare_send("user:42", &text).await.unwrap();
+        channel
+            .send_text_confirmed(
+                "user:42",
+                &text,
+                &third.approval_id,
+                &third.confirmation_code,
+            )
+            .await
+            .unwrap();
+        assert_eq!(transport.sends.lock().unwrap().len(), 2);
+        assert!(channel.ambiguous_sends().is_empty());
+    }
+
+    #[tokio::test]
+    async fn confirmed_event_ids_cannot_reconcile_an_earlier_ambiguous_send() {
+        let mut ambiguous = Ambiguous::new();
+        ambiguous.push(AmbiguousSend {
+            target: SendTarget::Participant("42".into()),
+            authenticated_user_id: "99".into(),
+            body_hash: hash_text("hello"),
+            body_size: 5,
+            attempted_at_unix_ms: parse_created_at("2099-01-02T03:04:05Z")
+                .expect("valid fixed timestamp"),
+            reconciled_event_id: None,
+        });
+        ambiguous.record_confirmed_event("111");
+        let mut confirmed = event("111", "hello");
+        confirmed.participant_ids = vec!["42".into(), "99".into()];
+        confirmed.sender_id = Some("99".into());
+        confirmed.created_at = Some("2099-01-02T03:04:05Z".into());
+        assert!(
+            ambiguous
+                .reconcile_event(
+                    &confirmed,
+                    "99",
+                    Duration::from_secs(MIN_POLL_INTERVAL_SECONDS),
+                )
+                .is_none()
+        );
+
+        let mut candidate = event("112", "hello");
+        candidate.participant_ids = vec!["42".into(), "99".into()];
+        candidate.sender_id = Some("99".into());
+        candidate.created_at = Some("2099-01-02T03:04:05Z".into());
+        assert!(
+            ambiguous
+                .reconcile_event(
+                    &candidate,
+                    "99",
+                    Duration::from_secs(MIN_POLL_INTERVAL_SECONDS),
+                )
+                .is_some()
+        );
+    }
+
+    #[tokio::test]
     async fn an_ambiguous_send_only_reconciles_after_a_matching_own_event() {
         let transport = MockTransport::new();
         *transport.send_result.lock().unwrap() = Some(Err(XApiError::Ambiguous {
@@ -1575,7 +1922,7 @@ mod tests {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let attempt_time = "2099-01-02T03:04:05Z";
-        ambiguous.entries[0].attempted_at_unix_ms =
+        ambiguous.entries[0].send.attempted_at_unix_ms =
             parse_created_at(attempt_time).expect("valid fixed timestamp");
         let mut inbound = event("108", "hello");
         inbound.created_at = Some("2020-01-01T00:00:00Z".into());
@@ -1795,7 +2142,7 @@ mod tests {
         yield_until(
             || {
                 let entries = ambiguous.lock().unwrap();
-                entries.entries[0].reconciled_event_id.as_deref() == Some("110")
+                entries.entries[0].send.reconciled_event_id.as_deref() == Some("110")
             },
             "ambiguous send reconciliation",
         )
@@ -1915,49 +2262,67 @@ mod tests {
         ));
     }
 
-    #[tokio::test]
-    async fn nonnumeric_middle_event_is_skipped_and_valid_neighbors_advance_oldest_first() {
+    #[tokio::test(start_paused = true)]
+    async fn invalid_event_id_fails_the_page_and_the_corrected_page_replays() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("x-poll-cursor.json");
-        let mut newest = page(Some("OLDER"));
-        newest.data = vec![
+        let interval = Duration::from_secs(60);
+        let mut malformed_newest = page(Some("OLDER"));
+        malformed_newest.data = vec![
             event("103", "three"),
             event("not-numeric", "must not be delivered or reconciled"),
             event("101", "one"),
         ];
+        let mut corrected_newest = page(None);
+        corrected_newest.data = vec![
+            event("103", "three"),
+            event("102", "two"),
+            event("101", "one"),
+        ];
         let transport = PollingTransport::new(vec![
-            Ok((newest, RateLimitSnapshot::default())),
-            Ok((page(None), RateLimitSnapshot::default())),
-            Ok((page(None), RateLimitSnapshot::default())),
+            Ok((malformed_newest, RateLimitSnapshot::default())),
+            Ok((corrected_newest, RateLimitSnapshot::default())),
         ]);
-        let (task, stop, mut receiver) = polling_task(
+        let (task, _stop, mut receiver) = polling_task_with_interval(
             transport.clone(),
             Some(path.clone()),
             PollCursor::new("99".into()),
+            3,
+            interval,
         );
         let handle = tokio::spawn(run_polling(task));
+        tokio::task::yield_now().await;
+        tokio::time::advance(interval).await;
 
-        let first = tokio::time::timeout(Duration::from_secs(2), receiver.recv())
-            .await
-            .unwrap()
-            .unwrap();
-        let second = tokio::time::timeout(Duration::from_secs(2), receiver.recv())
-            .await
-            .unwrap()
-            .unwrap();
+        // Safe valid neighbors are still delivered oldest-first, but the
+        // invalid id prevents either cursor lane or the page token advancing.
+        let first = receive_event(&mut receiver).await;
+        let second = receive_event(&mut receiver).await;
         assert_eq!(first.envelope.message_id, "101");
         assert_eq!(second.envelope.message_id, "103");
-        wait_for_calls(&transport, 3).await;
-        let _ = stop.send(true);
-        tokio::time::timeout(Duration::from_secs(2), handle)
-            .await
-            .unwrap()
-            .unwrap();
+        finish_task(handle, "invalid event id page shutdown").await;
+        assert!(!path.exists());
+        assert_eq!(transport.tokens(), vec![None]);
 
-        let cursor = PollCursor::load(&path, "99").unwrap();
-        assert!(cursor.newest_event_is_seen("103"));
-        assert!(!cursor.newest_event_is_seen("104"));
-        assert_eq!(cursor.request_token().unwrap(), None);
+        // A corrected page replays from the untouched position and delivers
+        // every event, including the formerly invalid middle event.
+        let (task, stop, mut receiver) = polling_task_with_interval(
+            transport.clone(),
+            Some(path.clone()),
+            PollCursor::new("99".into()),
+            3,
+            interval,
+        );
+        let handle = tokio::spawn(run_polling(task));
+        tokio::task::yield_now().await;
+        tokio::time::advance(interval).await;
+        for expected in ["101", "102", "103"] {
+            let message = receive_event(&mut receiver).await;
+            assert_eq!(message.envelope.message_id, expected);
+        }
+        let _ = stop.send(true);
+        finish_task(handle, "corrected invalid event id page shutdown").await;
+        assert_eq!(transport.tokens(), vec![None, None]);
         assert!(matches!(
             receiver.try_recv(),
             Err(mpsc::error::TryRecvError::Empty | mpsc::error::TryRecvError::Disconnected)

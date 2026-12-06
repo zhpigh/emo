@@ -171,18 +171,18 @@ In particular, `dm_conversation_id`, `participant_ids`, and `sender_id` are even
 fields; the latter two are also requested through `expansions` for the
 corresponding User objects. Expansion-only requests do not populate the inline
 identity fields consumed by the adapter. Event ids must be nonempty ASCII decimal
-strings of at most 19 digits. A decodable event with an invalid id is skipped
-individually, and the poller continues through the remaining page events. An item
-that cannot be decoded rejects the whole page before either polling lane advances;
-replacing it with a placeholder would discard its raw id while valid neighbors
-could still become cursor boundaries. A `MessageCreate` with a valid numeric id
-but missing/invalid conversation, sender, or participant identity also fails the
-page before either polling lane advances; every participant id must be numeric.
-Safe valid neighbors may already have been delivered for this decodable malformed
-identity case, but the malformed event is never used as a cursor boundary and its
-page token is not persisted, so a corrected page can be replayed after restart.
-Individually skipped invalid-id events retain their page position so a full page
-remains full for overflow inference.
+strings of at most 19 digits. A decodable event with an invalid id fails the whole
+page before either polling lane advances; skipping it individually could let valid
+neighbors become cursor boundaries that permanently hide the invalid event. An
+item that cannot be decoded also rejects the whole page before either polling lane
+advances; replacing it with a placeholder would discard its raw id while valid
+neighbors could still become cursor boundaries. A `MessageCreate` with a valid
+numeric id but missing/invalid conversation, sender, or participant identity
+likewise fails the page before either polling lane advances; every participant id
+must be numeric. Safe valid neighbors may already have been delivered for these
+decodable malformed-page cases, but the malformed event is never used as a cursor
+boundary and its page token is not persisted, so a corrected page can be replayed
+after restart.
 
 The daemon persists a bounded, content-free cursor at
 `$EMO_HOME/run/x-poll-cursor.json` (or the selected home's `run` directory). It
@@ -222,22 +222,31 @@ There is no documented idempotency key or exactly-once send guarantee. A
 connection failure known to precede transmission is classified as not sent; a
 timeout (including HTTP 408), in-flight failure, HTTP 5xx response, or successful
 response with invalid conversation/event ids is ambiguous because X may have
-accepted the DM before the failure. Emo does not retry it. It records metadata
-and looks for an event sent by the authenticated user within a bounded window:
-its timestamp may be no more than one second before the attempt (to account for
-API timestamp precision) and no more than two configured polling intervals plus
-60 seconds after it. With the supported 180–3,600 second interval, that gives a
-bounded 420–7,260 second post-attempt window. Newest and backlog reads alternate
-and each cycle performs at most one read, so a send just after a newest read may
-not be observable until the newest read two intervals later; this window covers
-that worst-case polling schedule. Participant targets reconcile only against
-direct one-to-one events containing exactly the authenticated user and target
-participant; group conversations do not qualify.
-The event must also match the target and body hash during polling. Reconciliation
-remains best effort: poll failures, rate-limit backoff, cursor-stop conditions,
-or other scheduling interruptions can still prevent observation before expiry.
-It is not proof of exactly-once delivery, and emo never retries the ambiguous
-send.
+accepted the DM before the failure. Emo does not retry it. It registers
+metadata-only pending state before network I/O, so an own event observed while
+the send response is still in flight can reconcile the attempt. A definite
+failure removes that pending state; an ambiguous failure retains it. While a
+matching target/body outcome remains unresolved, another identical send is
+rejected rather than allowed to produce an event that could falsely reconcile
+the earlier attempt. Expired unresolved records are pruned using the same
+bounded window, so this conflict does not block sends forever. Event ids returned
+by later confirmed sends are retained in a bounded in-memory exclusion set and
+cannot reconcile an earlier ambiguous attempt.
+Emo then looks for an event sent by the authenticated user within a bounded
+window: its timestamp may be no more than one second before the attempt (to
+account for API timestamp precision) and no more than two configured polling
+intervals plus 60 seconds after it. With the supported 180–3,600 second interval,
+that gives a bounded 420–7,260 second post-attempt window. Newest and backlog
+reads alternate and each cycle performs at most one read, so a send just after a
+newest read may not be observable until the newest read two intervals later;
+this window covers that worst-case polling schedule. Participant targets
+reconcile only against direct one-to-one events containing exactly the
+authenticated user and target participant; group conversations do not qualify.
+The event must also match the target and body hash during polling.
+Reconciliation remains best effort: poll failures, rate-limit backoff,
+cursor-stop conditions, or other scheduling interruptions can still prevent
+observation before expiry. It is not proof of exactly-once delivery, and emo
+never retries the ambiguous send.
 
 ## Plugin v1 migration seam
 

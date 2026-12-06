@@ -871,6 +871,13 @@ async fn dispatch(shared: &Shared, request: Request) -> DispatchOutcome {
     }
 }
 
+fn decode_outbound_body(body_base64: &str) -> EmoResult<Zeroizing<Vec<u8>>> {
+    BASE64
+        .decode(body_base64)
+        .map(Zeroizing::new)
+        .map_err(|_| EmoError::InvalidInput("body_base64 is invalid".into()))
+}
+
 /// Prepare a send on a channel that requires explicit human confirmation.
 /// No network request is made here.
 async fn prepare_send(
@@ -879,9 +886,7 @@ async fn prepare_send(
     conversation_id: &str,
     body_base64: &str,
 ) -> EmoResult<emo_core::SendPreview> {
-    let bytes = BASE64
-        .decode(body_base64)
-        .map_err(|_| EmoError::InvalidInput("body_base64 is invalid".into()))?;
+    let mut bytes = decode_outbound_body(body_base64)?;
     if bytes.is_empty() {
         return Err(EmoError::InvalidInput("outbound body is empty".into()));
     }
@@ -902,7 +907,10 @@ async fn prepare_send(
         .send_approval()
         .ok_or(EmoError::SendConfirmationRequired)?;
     approval
-        .prepare_send(conversation_id, &SecretBytes::new(bytes))
+        .prepare_send(
+            conversation_id,
+            &SecretBytes::new(std::mem::take(&mut *bytes)),
+        )
         .await
 }
 
@@ -917,9 +925,7 @@ async fn send_message_confirmed(
     approval_id: &str,
     confirmation_code: &str,
 ) -> EmoResult<ConfirmedSendOutcome> {
-    let bytes = BASE64
-        .decode(body_base64)
-        .map_err(|_| EmoError::InvalidInput("body_base64 is invalid".into()))?;
+    let mut bytes = decode_outbound_body(body_base64)?;
     if bytes.is_empty() {
         return Err(EmoError::InvalidInput("outbound body is empty".into()));
     }
@@ -939,7 +945,7 @@ async fn send_message_confirmed(
     let approval = channel
         .send_approval()
         .ok_or(EmoError::SendConfirmationRequired)?;
-    let body = SecretBytes::new(bytes);
+    let body = SecretBytes::new(std::mem::take(&mut *bytes));
     // Invalid, expired, or already-used approvals must not consume the shared
     // budget. The channel atomically consumes the one-time approval and invokes
     // this callback before network I/O, so a losing concurrent replay cannot
@@ -1145,9 +1151,7 @@ async fn send_message(
     file_name: Option<&str>,
     reply_to: Option<&str>,
 ) -> EmoResult<SentRef> {
-    let bytes = BASE64
-        .decode(body_base64)
-        .map_err(|_| EmoError::InvalidInput("body_base64 is invalid".into()))?;
+    let mut bytes = decode_outbound_body(body_base64)?;
     if bytes.is_empty() {
         return Err(EmoError::InvalidInput("outbound body is empty".into()));
     }
@@ -1173,7 +1177,7 @@ async fn send_message(
         .lock()
         .unwrap()
         .check_and_record(shared.policy.rate, now)?;
-    let body = SecretBytes::new(bytes);
+    let body = SecretBytes::new(std::mem::take(&mut *bytes));
     let result = if let Some(file_name) = file_name {
         channel
             .send_file(conversation_id, file_name, &body, reply_to)
@@ -1481,6 +1485,19 @@ mod tests {
 
     fn shared_for_test(store: FactStore, channel: Arc<dyn Channel>) -> Arc<Shared> {
         shared_for_test_with_policy(store, channel, Policy::default())
+    }
+
+    #[tokio::test]
+    async fn direct_send_to_a_confirmation_channel_fails_closed_without_sending() {
+        let channel = FakeApprovalChannel::new();
+        let shared = shared_for_test(FactStore::open_in_memory().unwrap(), channel.clone());
+        let body = BASE64.encode(b"synthetic body");
+
+        let error = send_message(&shared, "x", "user:42", &body, None, None)
+            .await
+            .unwrap_err();
+        assert!(matches!(error, EmoError::SendConfirmationRequired));
+        assert_eq!(channel.send_calls.load(Ordering::SeqCst), 0);
     }
 
     #[tokio::test]
