@@ -13,6 +13,19 @@ use zeroize::{Zeroize, Zeroizing};
 use crate::ipc::{Command, Request, Response, ResponseBody};
 use crate::paths::EmoPaths;
 
+const DEFAULT_RESPONSE_TIMEOUT: Duration = Duration::from_secs(15);
+/// Sends may legitimately wait for a remote channel's bounded HTTP timeout and
+/// a local metadata write. Keep the IPC deadline above that whole operation so
+/// the client receives the daemon's explicit sent/ambiguous/failed outcome.
+const SEND_RESPONSE_TIMEOUT: Duration = Duration::from_secs(45);
+
+fn response_timeout(command: &Command) -> Duration {
+    match command {
+        Command::SendMessage { .. } | Command::SendMessageConfirmed { .. } => SEND_RESPONSE_TIMEOUT,
+        _ => DEFAULT_RESPONSE_TIMEOUT,
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct IpcClient {
     socket_path: PathBuf,
@@ -73,6 +86,10 @@ impl IpcClient {
             id,
             command,
         };
+        // A caller-supplied deadline covers server-side waits; a send needs at
+        // least the daemon's own send budget. Use whichever is longer so a
+        // slow but successful send is never reported as a disconnect.
+        let timeout = timeout.max(response_timeout(&request.command));
         let encoded = encode_line(&request)?;
         drop(request);
 
@@ -136,6 +153,8 @@ impl IpcClient {
                 },
                 "policy_denied" => EmoError::NotPermitted,
                 "rate_limited" => EmoError::BudgetExceeded { scope: "send" },
+                "send_confirmation_required" => EmoError::SendConfirmationRequired,
+                "invalid_send_confirmation" => EmoError::InvalidSendConfirmation,
                 "send_failed" => EmoError::Channel(message),
                 "response_too_large" => EmoError::MessageTooLarge {
                     size: MAX_IPC_LINE_BYTES.saturating_add(1),
@@ -317,6 +336,8 @@ fn response_kind(body: &ResponseBody) -> &'static str {
         ResponseBody::EmailPrepared { .. } => "email_prepared",
         ResponseBody::EmailReview { .. } => "email_review",
         ResponseBody::EmailApproved => "email_approved",
+        ResponseBody::SentButRecordingFailed { .. } => "sent_but_recording_failed",
+        ResponseBody::ApprovalPending { .. } => "approval_pending",
         ResponseBody::Subscribed => "subscribed",
         ResponseBody::Event { .. } => "event",
         ResponseBody::SubscriptionOverflow { .. } => "subscription_overflow",
@@ -399,5 +420,29 @@ mod tests {
         oversized.push(b'\n');
         let mut reader = IpcLineReader::new(oversized.as_slice());
         assert!(reader.read_line(true).await.is_err());
+    }
+
+    #[test]
+    fn send_commands_wait_longer_than_ordinary_ipc_commands() {
+        let direct = Command::SendMessage {
+            channel: "x".into(),
+            conversation_id: "user:42".into(),
+            body_base64: String::from("c3ludGhldGlj").into(),
+            file_name: None,
+            reply_to: None,
+            email: None,
+        };
+        let confirmed = Command::SendMessageConfirmed {
+            channel: "x".into(),
+            conversation_id: "user:42".into(),
+            body_base64: String::from("c3ludGhldGlj").into(),
+            approval_id: "synthetic-approval".into(),
+            confirmation_code: "00000000".into(),
+        };
+
+        assert_eq!(response_timeout(&direct), SEND_RESPONSE_TIMEOUT);
+        assert_eq!(response_timeout(&confirmed), SEND_RESPONSE_TIMEOUT);
+        assert_eq!(response_timeout(&Command::Ping), DEFAULT_RESPONSE_TIMEOUT);
+        assert!(SEND_RESPONSE_TIMEOUT > Duration::from_secs(30));
     }
 }

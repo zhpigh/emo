@@ -197,6 +197,7 @@ impl Channel for FakeChannel {
             can_send_text: true,
             can_send_file: true,
             can_download: true,
+            readiness: None,
         }
     }
 
@@ -325,6 +326,7 @@ impl Channel for FakeDesktopChannel {
             can_send_text: false,
             can_send_file: false,
             can_download: false,
+            readiness: None,
         }
     }
 

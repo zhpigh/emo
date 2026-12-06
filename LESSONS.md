@@ -36,6 +36,11 @@ event`.
   base, 2 at the reviewed head): a TCP accept was mistaken for a subscribed
   session. Wait for the channel's connected state before injecting a frame,
   and assert the expected reconnect before shutdown.
+- **Seen 2×** in X PR #32 review: paused-clock polling regressions first
+  asserted the advanced cursor instead of the persisted pre-request replay
+  checkpoint, then clock advances were found to race the poller's next sleep
+  registration. Assert the documented checkpoint semantics and advance only
+  until the expected request is observed.
 
 ## SQLite shutdown and benchmark scans
 

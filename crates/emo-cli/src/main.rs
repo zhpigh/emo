@@ -1,4 +1,4 @@
-use std::io::{IsTerminal, Read};
+use std::io::{IsTerminal, Read, Write};
 use std::os::fd::AsFd;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -9,7 +9,7 @@ use emo_api::{Application, Data, Operation, Outbound, ReadRequest, SendRequest, 
 use emo_audit::AuditOptions;
 use emo_audit::model::AuditMode;
 use emo_cli::setup;
-use emo_core::{EmoError, MessageView};
+use emo_core::{EmoError, MessageView, SecretString, SendOutcome};
 use emo_daemon::{Command as DaemonCommand, EmoPaths, IpcClient, ResponseBody, ensure_running};
 use emo_store::FactStore;
 use zeroize::{Zeroize, Zeroizing};
@@ -46,7 +46,7 @@ enum Command {
         #[command(subcommand)]
         action: HarnessAction,
     },
-    /// Send a text message or local file.
+    /// Send a text message or local file. X requires two-step human confirmation.
     Send(SendArgs),
     /// Read messages from the daemon's in-memory ring.
     Recv(RecvArgs),
@@ -177,7 +177,16 @@ struct SendArgs {
     text_stdin: bool,
     #[arg(long)]
     reply_to: Option<String>,
+    /// Approval id printed by the first X send invocation.
+    #[arg(long, requires = "confirmation_code")]
+    approval_id: Option<String>,
+    /// One-time confirmation code printed for this exact X target and body.
+    #[arg(long, requires = "approval_id", value_parser = clap::value_parser!(SecretString))]
+    confirmation_code: Option<SecretString>,
 }
+
+/// Stable non-success exit status for a send that only created an approval.
+const APPROVAL_PENDING_EXIT_CODE: u8 = 3;
 
 #[derive(Debug, Args)]
 struct ConnectionArgs {
@@ -483,6 +492,40 @@ async fn run(cli: Cli, operation: Operation, request_id: &str) -> Result<ExitCod
                 };
                 (outbound, None, conversation_id)
             };
+            // A confirmed send is the second half of the two-step human
+            // confirmation flow. It bypasses the email preparation path and
+            // goes straight to the daemon with the one-time code.
+            if let (Some(approval_id), Some(confirmation_code)) =
+                (args.approval_id.clone(), args.confirmation_code.clone())
+            {
+                if args.channel != "x" {
+                    anyhow::bail!("confirmed send is supported only for X text messages");
+                }
+                let conversation_id = args.conversation_id.clone().ok_or(
+                    EmoError::InvalidInput("non-email send requires --to".into()),
+                )?;
+                let outbound = if args.text_stdin {
+                    Outbound::Text(read_stdin_text().await?)
+                } else if let Some(text) = args.text.clone() {
+                    Outbound::Text(zeroize::Zeroizing::new(text))
+                } else {
+                    anyhow::bail!("provide exactly one of --text or --text-stdin");
+                };
+                let app =
+                    Application::connect_with_request_id(&paths, operation, request_id).await?;
+                let request = SendRequest {
+                    channel: args.channel.clone(),
+                    conversation_id,
+                    outbound,
+                    reply_to: None,
+                    email: None,
+                };
+                let sent = app
+                    .send_confirmed(&request, &approval_id, confirmation_code.as_str())
+                    .await?;
+                let outcome = SendOutcome::sent(sent);
+                return print_send_outcome(&outcome);
+            }
             let app = Application::connect_with_request_id(&paths, operation, request_id).await?;
             if args.channel == "email" {
                 let request = email.as_ref().ok_or(EmoError::InvalidInput(
@@ -531,7 +574,20 @@ async fn run(cli: Cli, operation: Operation, request_id: &str) -> Result<ExitCod
                 reply_to: args.reply_to.clone(),
                 email,
             };
-            let sent = app.send(&request).await?;
+            let sent = match app.send(&request).await {
+                Ok(sent) => sent,
+                Err(EmoError::SendConfirmationRequired) => {
+                    // The channel requires an explicit human confirmation. The
+                    // first call only creates a bounded in-memory approval;
+                    // nothing is transmitted until the code comes back.
+                    if args.channel != "x" {
+                        return Err(EmoError::SendConfirmationRequired);
+                    }
+                    let preview = app.prepare_send(&request).await?;
+                    return print_send_outcome(&SendOutcome::approval_pending(preview));
+                }
+                Err(error) => return Err(error),
+            };
             if json {
                 let data = Data::Sent { sent };
                 println!(
@@ -542,7 +598,6 @@ async fn run(cli: Cli, operation: Operation, request_id: &str) -> Result<ExitCod
                 // Preserve the pre-Phase-1 human send representation.
                 println!("{}", serde_json::to_string_pretty(&sent)?);
             }
-            Ok(ExitCode::SUCCESS)
         }
         Command::Recv(args) => {
             let app = Application::connect_with_request_id(&paths, operation, request_id).await?;
@@ -1144,6 +1199,51 @@ fn wait_until_readable(stdin: &impl AsFd, deadline: Instant) -> anyhow::Result<(
     }
 }
 
+fn print_send_outcome(outcome: &SendOutcome) -> anyhow::Result<ExitCode> {
+    // Write JSON directly to stdout. In particular, do not create an ordinary
+    // formatting String containing the one-time confirmation code.
+    let exit_code = {
+        let stdout = std::io::stdout();
+        let mut output = stdout.lock();
+        write_send_outcome(outcome, &mut output)?
+    };
+
+    if let Some(notice) = send_outcome_notice(outcome) {
+        eprintln!("{notice}");
+    }
+    Ok(exit_code)
+}
+
+fn write_send_outcome<W: Write>(outcome: &SendOutcome, output: &mut W) -> anyhow::Result<ExitCode> {
+    serde_json::to_writer_pretty(&mut *output, outcome)?;
+    writeln!(output)?;
+    output.flush()?;
+    Ok(send_outcome_exit_code(outcome))
+}
+
+fn send_outcome_notice(outcome: &SendOutcome) -> Option<&'static str> {
+    match outcome {
+        SendOutcome::ApprovalPending { .. } => Some(
+            "NOT SENT: explicit confirmation required for this exact target and body. \
+             Review the approval_pending preview, then repeat the exact command using \
+             its approval_id and confirmation_code. Both expire after two minutes.",
+        ),
+        SendOutcome::NotSent { .. } => Some("NOT SENT: human confirmation is required."),
+        SendOutcome::SentButRecordingFailed { .. } => {
+            Some("SENT, but task-fact recording failed; do not retry this approved send.")
+        }
+        SendOutcome::Sent { .. } => None,
+    }
+}
+
+fn send_outcome_exit_code(outcome: &SendOutcome) -> ExitCode {
+    if outcome.is_success() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(APPROVAL_PENDING_EXIT_CODE)
+    }
+}
+
 fn poll_readable(stdin: &impl AsFd, timeout: Duration) -> anyhow::Result<bool> {
     use rustix::event::{PollFd, PollFlags, Timespec, poll};
     use rustix::io::Errno;
@@ -1426,12 +1526,16 @@ async fn doctor(paths: &EmoPaths) -> Result<(), EmoError> {
         println!("  channels:");
         for channel in channels {
             println!(
-                "    {}: connected={} send_text={} send_file={} download={}",
+                "    {}: connected={} send_text={} send_file={} download={} readiness={}",
                 channel.id,
                 channel.connected,
                 channel.can_send_text,
                 channel.can_send_file,
-                channel.can_download
+                channel.can_download,
+                channel.readiness.map_or_else(
+                    || "not_reported".to_owned(),
+                    |value| value.code().to_owned()
+                )
             );
         }
     }
@@ -1602,102 +1706,148 @@ mod tests {
             self.stdin.as_fd()
         }
     }
+}
 
-    #[test]
-    fn discovery_results_leave_stdin_flags_unchanged() {
-        for (input, succeeds) in [
-            (b"alice@example.com\n".as_slice(), true),
-            (b"alice@example.com".as_slice(), true),
-            (b"alice@example.com\nextra\n".as_slice(), false),
-        ] {
-            let (reader, mut writer) = UnixStream::pair().unwrap();
-            writer.write_all(input).unwrap();
-            drop(writer);
-            let original_flags = fcntl_getfl(&reader).unwrap();
-
-            let result = read_discovery_address_from(&reader, Duration::from_secs(1));
-
-            assert_eq!(result.is_ok(), succeeds, "{result:?}");
-            assert_eq!(fcntl_getfl(&reader).unwrap(), original_flags);
-        }
+fn approval_preview() -> emo_core::SendPreview {
+    emo_core::SendPreview {
+        channel: "x".into(),
+        conversation_id: "user:private-target".into(),
+        target_display: "private target".into(),
+        body_size: 12,
+        body_hash: "synthetic-hash".into(),
+        approval_id: "synthetic-approval".into(),
+        confirmation_code: "synthetic-confirmation-code".into(),
+        expires_unix_ms: 1,
     }
+}
 
-    #[test]
-    fn discovery_timeout_leaves_stdin_flags_unchanged() {
-        let (reader, _writer) = UnixStream::pair().unwrap();
-        let original_flags = fcntl_getfl(&reader).unwrap();
-
-        let result = read_discovery_address_from(&reader, Duration::from_millis(25));
-
-        let error = result.unwrap_err();
-        assert!(
-            error
-                .to_string()
-                .contains("timed out waiting for one email address line")
-        );
-        assert_eq!(fcntl_getfl(&reader).unwrap(), original_flags);
-    }
-
-    #[test]
-    fn discovery_panic_leaves_stdin_flags_unchanged() {
+#[test]
+fn discovery_results_leave_stdin_flags_unchanged() {
+    for (input, succeeds) in [
+        (b"alice@example.com\n".as_slice(), true),
+        (b"alice@example.com".as_slice(), true),
+        (b"alice@example.com\nextra\n".as_slice(), false),
+    ] {
         let (reader, mut writer) = UnixStream::pair().unwrap();
-        writer.write_all(b"alice@example.com\n").unwrap();
+        writer.write_all(input).unwrap();
+        drop(writer);
         let original_flags = fcntl_getfl(&reader).unwrap();
-        let stdin = PanicOnThirdAccess {
-            fd: &reader,
-            accesses: Cell::new(0),
-        };
 
-        let result = catch_unwind(AssertUnwindSafe(|| {
-            read_discovery_address_from(&stdin, Duration::from_secs(1))
-        }));
+        let result = read_discovery_address_from(&reader, Duration::from_secs(1));
 
-        assert!(result.is_err(), "the injected stdin panic did not fire");
+        assert_eq!(result.is_ok(), succeeds, "{result:?}");
         assert_eq!(fcntl_getfl(&reader).unwrap(), original_flags);
+    }
+}
+
+#[test]
+fn discovery_timeout_leaves_stdin_flags_unchanged() {
+    let (reader, _writer) = UnixStream::pair().unwrap();
+    let original_flags = fcntl_getfl(&reader).unwrap();
+
+    let result = read_discovery_address_from(&reader, Duration::from_millis(25));
+
+    let error = result.unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("timed out waiting for one email address line")
+    );
+    assert_eq!(fcntl_getfl(&reader).unwrap(), original_flags);
+}
+
+#[test]
+fn discovery_panic_leaves_stdin_flags_unchanged() {
+    let (reader, mut writer) = UnixStream::pair().unwrap();
+    writer.write_all(b"alice@example.com\n").unwrap();
+    let original_flags = fcntl_getfl(&reader).unwrap();
+    let stdin = PanicOnThirdAccess {
+        fd: &reader,
+        accesses: Cell::new(0),
+    };
+
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        read_discovery_address_from(&stdin, Duration::from_secs(1))
+    }));
+
+    assert!(result.is_err(), "the injected stdin panic did not fire");
+    assert_eq!(fcntl_getfl(&reader).unwrap(), original_flags);
+}
+
+#[test]
+fn discovery_signal_leaves_inherited_stdin_flags_unchanged() {
+    for (name, signal) in [("INT", Signal::INT), ("TERM", Signal::TERM)] {
+        let (reader, writer) = UnixStream::pair().unwrap();
+        let inherited = reader.try_clone().unwrap();
+        let original_flags = fcntl_getfl(&inherited).unwrap();
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .arg("--exact")
+            .arg("tests::discovery_signal_probe_child")
+            .arg("--nocapture")
+            .env(SIGNAL_PROBE_ENV, "1")
+            .env(SIGNAL_PROBE_SIGNAL_ENV, name)
+            .stdin(Stdio::from(OwnedFd::from(reader)))
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn discovery signal probe");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while child
+            .try_wait()
+            .expect("check discovery signal probe")
+            .is_none()
+        {
+            if Instant::now() >= deadline {
+                let _ = child.kill();
+                child.wait().expect("reap discovery signal probe");
+                panic!("discovery signal probe did not terminate");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let output = child
+            .wait_with_output()
+            .expect("collect signal probe output");
+        drop(writer);
+
+        assert_eq!(fcntl_getfl(&inherited).unwrap(), original_flags);
+        assert_eq!(
+            output.status.signal(),
+            Some(signal.as_raw()),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 
     #[test]
-    fn discovery_signal_leaves_inherited_stdin_flags_unchanged() {
-        for (name, signal) in [("INT", Signal::INT), ("TERM", Signal::TERM)] {
-            let (reader, writer) = UnixStream::pair().unwrap();
-            let inherited = reader.try_clone().unwrap();
-            let original_flags = fcntl_getfl(&inherited).unwrap();
-            let mut child = Command::new(std::env::current_exe().unwrap())
-                .arg("--exact")
-                .arg("tests::discovery_signal_probe_child")
-                .arg("--nocapture")
-                .env(SIGNAL_PROBE_ENV, "1")
-                .env(SIGNAL_PROBE_SIGNAL_ENV, name)
-                .stdin(Stdio::from(OwnedFd::from(reader)))
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()
-                .expect("spawn discovery signal probe");
-            let deadline = Instant::now() + Duration::from_secs(5);
-            while child
-                .try_wait()
-                .expect("check discovery signal probe")
-                .is_none()
-            {
-                if Instant::now() >= deadline {
-                    let _ = child.kill();
-                    child.wait().expect("reap discovery signal probe");
-                    panic!("discovery signal probe did not terminate");
-                }
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            let output = child
-                .wait_with_output()
-                .expect("collect signal probe output");
-            drop(writer);
+    fn approval_pending_cli_output_is_typed_non_success_and_not_delivered() {
+        let outcome = SendOutcome::approval_pending(approval_preview());
+        let mut output = Vec::new();
+        let exit_code = write_send_outcome(&outcome, &mut output).unwrap();
+        assert_eq!(exit_code, ExitCode::from(APPROVAL_PENDING_EXIT_CODE));
 
-            assert_eq!(fcntl_getfl(&inherited).unwrap(), original_flags);
-            assert_eq!(
-                output.status.signal(),
-                Some(signal.as_raw()),
-                "{}",
-                String::from_utf8_lossy(&output.stderr)
-            );
+        let value: serde_json::Value = serde_json::from_slice(&output).unwrap();
+        assert_eq!(value["status"], "approval_pending");
+        assert_eq!(value["sent"], false);
+        assert_eq!(value["delivered"], false);
+        assert_eq!(
+            value["preview"]["confirmation_code"],
+            "synthetic-confirmation-code"
+        );
+    }
+
+    #[test]
+    #[test]
+    fn approval_pending_human_notice_is_truthful_and_redacted() {
+        let outcome = SendOutcome::approval_pending(approval_preview());
+        let notice = send_outcome_notice(&outcome).unwrap();
+        assert!(notice.contains("NOT SENT"));
+        for private in [
+            "user:private-target",
+            "private target",
+            "synthetic-approval",
+            "synthetic-confirmation-code",
+        ] {
+            assert!(!notice.contains(private));
         }
     }
 
@@ -1720,5 +1870,25 @@ mod tests {
         let result = read_discovery_address_from(&stdin, Duration::from_secs(2));
 
         panic!("discovery signal probe returned before termination: {result:?}");
+    }
+
+    #[test]
+    fn confirmed_send_cli_output_remains_successful() {
+        let sent = emo_core::SentRef {
+            channel: "x".into(),
+            conversation_id: "user:42".into(),
+            message_id: "synthetic-event".into(),
+            timestamp: 1,
+            size: 5,
+        };
+        let outcome = SendOutcome::sent(sent.clone());
+        let mut output = Vec::new();
+        let exit_code = write_send_outcome(&outcome, &mut output).unwrap();
+        assert_eq!(exit_code, ExitCode::SUCCESS);
+
+        let value: serde_json::Value = serde_json::from_slice(&output).unwrap();
+        assert_eq!(value["status"], "sent");
+        assert_eq!(value["sent"], serde_json::to_value(sent).unwrap());
+        assert!(send_outcome_notice(&outcome).is_none());
     }
 }

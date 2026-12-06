@@ -1,10 +1,13 @@
+use std::io::{self, Write};
+
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use crate::ring::RingStats;
 use emo_core::{
     ChannelInfo, ConversationInfo, DesktopConversation, DesktopConversationView, DesktopFailure,
-    DesktopStatus, EmailApprovalReview, EmailPreparation, MessageView, PROTOCOL_VERSION, SentRef,
+    DesktopStatus, EmailApprovalReview, EmailPreparation, MessageView, PROTOCOL_VERSION,
+    SecretString, SendPreview, SentRef,
 };
 use emo_webhook::ConnectionDiagnostic;
 
@@ -66,6 +69,21 @@ pub enum Command {
         /// are never accepted here.
         #[serde(default)]
         email: Option<serde_json::Value>,
+    },
+    /// Prepare an outbound message that requires an explicit human
+    /// confirmation. Nothing is transmitted.
+    PrepareSend {
+        channel: String,
+        conversation_id: String,
+        body_base64: zeroize::Zeroizing<String>,
+    },
+    /// Send a message that was prepared and confirmed by a human.
+    SendMessageConfirmed {
+        channel: String,
+        conversation_id: String,
+        body_base64: zeroize::Zeroizing<String>,
+        approval_id: String,
+        confirmation_code: SecretString,
     },
     Subscribe {
         conversation_id: Option<String>,
@@ -181,6 +199,15 @@ pub enum ResponseBody {
         review: EmailApprovalReview,
     },
     EmailApproved,
+    /// The send completed, but metadata-only task-fact recording failed. The
+    /// one-time approval is consumed, so clients must not retry automatically.
+    SentButRecordingFailed {
+        sent: SentRef,
+    },
+    /// A bounded in-memory approval was created. Nothing was sent or delivered.
+    ApprovalPending {
+        preview: SendPreview,
+    },
     Subscribed,
     Event {
         message: MessageView,

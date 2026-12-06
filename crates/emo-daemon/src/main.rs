@@ -1,9 +1,10 @@
 use std::io;
 
 use clap::{Parser, Subcommand};
-use emo_core::Policy;
+use emo_core::{Channel, EmoError, Policy};
 use emo_daemon::{EmoPaths, IpcClient, ServerConfig, start};
 use emo_webhook::WebhookConfig;
+use std::sync::Arc;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -55,6 +56,25 @@ fn comma_list(name: &str) -> Result<Vec<String>, Box<dyn std::error::Error>> {
             .collect()),
         Err(std::env::VarError::NotPresent) => Ok(Vec::new()),
         Err(error) => Err(Box::new(error)),
+    }
+}
+
+fn append_optional_channel(
+    channels: &mut Vec<Arc<dyn Channel>>,
+    result: Result<Option<Arc<dyn Channel>>, EmoError>,
+    channel_name: &'static str,
+) {
+    match result {
+        Ok(Some(channel)) => channels.push(channel),
+        Ok(None) => {}
+        Err(_) => {
+            // Configuration errors may contain user-provided values. Keep the
+            // diagnostic generic and leave only this optional channel disabled.
+            tracing::warn!(
+                channel = channel_name,
+                "channel configuration invalid; channel disabled"
+            );
+        }
     }
 }
 
@@ -246,6 +266,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             let mut webhook = WebhookConfig::from_env()?;
             emo_channel_xiaohongshu::register(&mut webhook.registry)?;
+            append_optional_channel(
+                &mut channels,
+                emo_channel_x::from_env(paths.run_dir().join("x-poll-cursor.json")),
+                "x",
+            );
             let config = ServerConfig {
                 policy: policy_from_env()?,
                 webhook,
@@ -288,4 +313,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn invalid_optional_x_configuration_does_not_abort_channel_registration() {
+        let mut channels = Vec::new();
+        append_optional_channel(
+            &mut channels,
+            Err(EmoError::InvalidInput("invalid poll interval".into())),
+            "x",
+        );
+        assert!(channels.is_empty());
+    }
 }

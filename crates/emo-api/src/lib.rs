@@ -394,6 +394,76 @@ impl Application {
         }
     }
 
+    /// Prepare a send on a channel that requires explicit human confirmation.
+    ///
+    /// Nothing is transmitted. The returned preview binds the approval to one
+    /// exact target and body hash and carries a one-time confirmation code.
+    pub async fn prepare_send(
+        &self,
+        request: &SendRequest,
+    ) -> Result<emo_core::SendPreview, EmoError> {
+        let body = match &request.outbound {
+            Outbound::Text(text) => text.as_bytes().to_vec(),
+            Outbound::Bytes(bytes) => bytes.as_bytes().to_vec(),
+            Outbound::File { path, .. } => {
+                let root = send_root()?;
+                let outbound = OutboundMessage::file_with_root("", "", path, Some(&root))?;
+                outbound.body.as_bytes().to_vec()
+            }
+        };
+        let body_base64 = zeroize::Zeroizing::new(BASE64.encode(body));
+        match self
+            .client
+            .request(Command::PrepareSend {
+                channel: request.channel.clone(),
+                conversation_id: request.conversation_id.clone(),
+                body_base64,
+            })
+            .await?
+        {
+            ResponseBody::ApprovalPending { preview } => Ok(preview),
+            _ => Err(EmoError::Ipc("unexpected prepare-send response".into())),
+        }
+    }
+
+    /// Send a prepared message after a human confirmed it.
+    ///
+    /// The daemon re-validates the approval id, the confirmation code, the
+    /// target, and the body hash, then consumes the one-time approval before
+    /// any network I/O.
+    pub async fn send_confirmed(
+        &self,
+        request: &SendRequest,
+        approval_id: &str,
+        confirmation_code: &str,
+    ) -> Result<SentRef, EmoError> {
+        let body = match &request.outbound {
+            Outbound::Text(text) => text.as_bytes().to_vec(),
+            Outbound::Bytes(bytes) => bytes.as_bytes().to_vec(),
+            Outbound::File { path, .. } => {
+                let root = send_root()?;
+                let outbound = OutboundMessage::file_with_root("", "", path, Some(&root))?;
+                outbound.body.as_bytes().to_vec()
+            }
+        };
+        let body_base64 = zeroize::Zeroizing::new(BASE64.encode(body));
+        match self
+            .client
+            .request(Command::SendMessageConfirmed {
+                channel: request.channel.clone(),
+                conversation_id: request.conversation_id.clone(),
+                body_base64,
+                approval_id: approval_id.to_owned(),
+                confirmation_code: emo_core::SecretString::from_text(confirmation_code),
+            })
+            .await?
+        {
+            ResponseBody::Sent { sent } => Ok(sent),
+            ResponseBody::SentButRecordingFailed { sent } => Ok(sent),
+            _ => Err(EmoError::Ipc("unexpected confirmed send response".into())),
+        }
+    }
+
     /// Prepare an external email send without delivering it.
     ///
     /// Preparation binds the request, the body, and the attachment name to a
@@ -486,6 +556,10 @@ pub fn error_code(error: &EmoError) -> &'static str {
         // The email channel fails closed without an owner-provenance broker.
         // The code is stable so a client can branch on it without parsing prose.
         EmoError::HumanApprovalUnavailable => "human_approval_unavailable",
+        // A channel that requires an explicit human confirmation refuses a
+        // direct send. The code is stable so a client can branch on it.
+        EmoError::SendConfirmationRequired => "send_confirmation_required",
+        EmoError::InvalidSendConfirmation => "invalid_send_confirmation",
         EmoError::DesktopNotFound(_) => "desktop_not_found",
         EmoError::DesktopUnsupported => "desktop_unsupported",
         EmoError::DesktopInternal(_) => "desktop_internal",
@@ -536,6 +610,9 @@ pub fn exit_code(error: &EmoError) -> u8 {
         // Approval is unavailable, not denied by policy. The send never
         // happened, so it is a usage problem rather than a permission one.
         EmoError::HumanApprovalUnavailable => exit::USAGE,
+        // A required confirmation and a rejected confirmation are both usage
+        // problems: the caller must prepare a fresh approval.
+        EmoError::SendConfirmationRequired | EmoError::InvalidSendConfirmation => exit::USAGE,
         EmoError::NotFound | EmoError::DesktopNotFound(_) => exit::NOT_FOUND,
         EmoError::TimedOut => exit::TIMEOUT,
         EmoError::Cancelled => exit::CANCELLED,

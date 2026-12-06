@@ -271,6 +271,7 @@ impl Channel for QqChannel {
             can_send_text: true,
             can_send_file: true,
             can_download: true,
+            readiness: None,
         }
     }
 

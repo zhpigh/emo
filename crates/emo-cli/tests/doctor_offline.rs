@@ -483,6 +483,7 @@ fn selected_summary_and_partial_pairs_are_selection_scoped() {
         ),
         ("qq", "EMO_QQ_APP_ID", "EMO_QQ_CLIENT_SECRET"),
         ("wecom", "EMO_WECOM_BOT_ID", "EMO_WECOM_BOT_SECRET"),
+        ("x", "EMO_X_ACCESS_TOKEN", "EMO_X_USER_ID"),
     ] {
         let output = isolated_command(home.path(), &[(identifier, Path::new("synthetic-id"))])
             .args(["--channel", channel_id])

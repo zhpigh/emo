@@ -711,6 +711,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "emo-channel-x"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "base64 0.22.1",
+ "bytes",
+ "emo-core",
+ "futures-util",
+ "hex",
+ "rand 0.9.5",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "subtle",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "url",
+ "zeroize",
+]
+
+[[package]]
 name = "emo-channel-xiaohongshu"
 version = "0.1.0"
 dependencies = [
@@ -796,6 +819,7 @@ dependencies = [
  "emo-channel-viber",
  "emo-channel-wechat-desktop",
  "emo-channel-wecom",
+ "emo-channel-x",
  "emo-channel-xiaohongshu",
  "emo-core",
  "emo-store",

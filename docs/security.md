@@ -75,7 +75,7 @@ to deny sending. A Harness can still be steered by a malicious message body, so
 use narrow channel and destination allowlists when enabling sends:
 
 - `EMO_ALLOW_SEND=0` is the global kill switch (`1`, `true`, `false`, and `0` are accepted).
-- `EMO_ALLOWED_CHANNELS=feishu,dingtalk,qq,discord,wecom,slack,telegram,googlechat,matrix,mastodon,messenger,viber,email,teams` is a comma-separated channel
+- `EMO_ALLOWED_CHANNELS=feishu,dingtalk,qq,discord,wecom,slack,telegram,googlechat,matrix,mastodon,messenger,viber,email,teams,x` is a comma-separated channel
   allowlist.
 - `EMO_ALLOWED_CONVERSATIONS` is a comma-separated destination allowlist. Feishu
   examples are `oc_one,oc_two`; DingTalk destinations use
@@ -87,7 +87,8 @@ use narrow channel and destination allowlists when enabling sends:
   Telegram destinations use `chat:<numeric_chat_id>` or
   `chat:<numeric_chat_id>:topic:<topic_id>` for forum topics; Google Chat uses
   `spaces/{space_id}`; Matrix uses the raw room ID, for example
-  `!room:example.org`; Mastodon uses `mention:<account_id>`; Messenger uses
+  `!room:example.org`; Mastodon uses `mention:<account_id>`; X destinations use
+  `user:<participant_id>,conversation:<dm_conversation_id>`; Messenger uses
   `psid:<PSID>` with a separate explicit Page-scoped PSID allowlist and
   `EMO_MESSENGER_SEND_AUTHORIZED=true`; Viber uses `user:<viber_user_id>` and
   also requires an exact match in `EMO_VIBER_ALLOWED_RECEIVERS`; Microsoft Teams
@@ -108,9 +109,11 @@ use narrow channel and destination allowlists when enabling sends:
   an authenticated mention notification. Synthesized or thread-parent-only
   references are not send authority. Viber uses only the official Bot API over
   outbound HTTPS, with redirects disabled and no callback receiver or public
-  listener. Teams accepts only the documented public Connector host on HTTPS
-  port 443, disables redirects, and does not read or download attachments. Its
-  ACS/SignalR URLs, bearer tokens, and raw frames are never logged or persisted.
+  listener. X uses only the official API and requires the two-step human CLI
+  confirmation flow. Teams accepts only the documented public Connector host on
+  HTTPS port 443, disables redirects, and does not read or download attachments.
+  Its ACS/SignalR URLs, bearer tokens, and raw frames are never logged or
+  persisted.
 
 Email uses a two-step draft flow. The first `send_message` prepares the intent
 without contacting SMTP; a subsequent call uses the returned opaque
@@ -159,6 +162,13 @@ directory. The path is canonicalized and must remain inside that root; symlink
 escapes are rejected. This blocks the common injection-to-exfiltration path
 where a Harness is tricked into uploading `~/.ssh/id_rsa` or an `.env` file.
 There is no implicit fallback to arbitrary paths.
+
+X sends have a stronger boundary: direct daemon and MCP sends are refused.
+Only the two-step human CLI flow can prepare a target-and-body-bound approval
+and confirm it once. X tokens enter through daemon environment variables,
+message bodies are never persisted or logged, group creation and attachments
+stay disabled, and ambiguous sends are reconciled rather than retried. See
+[the X subsystem](subsystems/emo-channel-x.md).
 
 ## Terminal output
 

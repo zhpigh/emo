@@ -8,18 +8,20 @@ CLI channel summary use this registry instead of maintaining separate lists.
 
 `CHANNELS` has a stable order and contains only adapters implemented on this
 branch: `feishu`, `dingtalk`, `qq`, `discord`, `wecom`, `wechat`, `telegram`,
-`googlechat`, `matrix`, `mastodon`, `messenger`, `viber`, `slack`, `email`.
+`googlechat`, `matrix`, `mastodon`, `messenger`, `viber`, `slack`, `email`, `x`.
 Mastodon provides official mention polling and reply-only text sends; Messenger
 is an official outbound-only text reply slice with receive disabled because the
 required public webhook path is not implemented. Viber is an official
 outbound-only text sender whose receive capability is false while public HTTPS
-webhook ingress remains blocked. Email is one unified top-level channel; its
-mailboxes remain internal accounts. Offline doctor checks `EMO_EMAIL_ACCOUNTS`,
-the shared authentication usernames, and the required per-account environment
-names derived from each account id. It applies the email crate's pure startup
-validation to account ids, identities, endpoints, auth modes, and watched
-folders. It reports credential references by name and presence only, never reads
-credential values, and does not contact a provider.
+webhook ingress remains blocked. Matrix provides official Client-Server API
+receive polling and explicitly authorized text sends. X provides official DM
+polling and human-confirmed text sends. Email is one unified top-level channel;
+its mailboxes remain internal accounts. Offline doctor checks
+`EMO_EMAIL_ACCOUNTS`, the shared authentication usernames, and the required
+per-account environment names derived from each account id. It applies the
+email crate's pure startup validation to account ids, identities, endpoints,
+auth modes, and watched folders. It reports credential references by name and
+presence only, never reads credential values, and does not contact a provider.
 Use [`emo email discover`](emo-email-onboarding.md) for offline provider
 discovery or the [email subsystem guide](emo-channel-email.md) for transport
 setup.
@@ -63,14 +65,17 @@ Each descriptor records:
 `official_api: false` is explicit for personal WeChat (`wechat`, 微信). WeCom
 (`wecom`, 企业微信) remains a separate official API channel and shares no
 configuration, credentials, destination syntax, or status semantics with it.
-Telegram, Slack, Google Chat, Matrix, Mastodon, Messenger, and Viber use official
-APIs; no webhook or public relay is introduced. Messenger advertises `send_text`
+Telegram, Slack, Google Chat, Matrix, Mastodon, Messenger, Viber, and X use
+official APIs; no public webhook or relay is introduced. Messenger advertises
+`send_text`
 only; receive, file send, and download are false. Viber also advertises outbound
 text only and keeps receive blocked. Google Chat pins its OAuth and Chat API
 hosts, Messenger pins the Graph API base, and Viber pins its Bot API host.
 Mastodon uses an operator-selected instance, but both the connector and doctor
 require a canonical HTTPS origin without credentials, query, fragment, port,
-path, IP literal, or localhost host.
+path, IP literal, or localhost host. X pins `api.x.com` and `x.com`, records its
+four exact OAuth scopes, and requires the authenticated numeric user id alongside
+the access token so own events are excluded from inbound delivery.
 
 The registry describes implementation, not live authorization. The
 `receive_only` field and the `outbound_only` / `send_only` exceptions are

@@ -16,6 +16,7 @@ and the [no-persistence decision](../adr/0002-no-message-storage.md).
 | [emo-channel-wechat-desktop](emo-channel-wechat-desktop.md) | Opt-in WeChat channel `wechat` / `微信` desktop AX connector |
 | [emo-channel-wecom](emo-channel-wecom.md) | Official WeCom Intelligent Bot channel `wecom` / `企业微信` |
 | [emo-channel-email](emo-channel-email.md) | Unified email channel over rustls IMAP/SMTP transports |
+| [emo-channel-x](emo-channel-x.md) | Official X API v2 DMs with PKCE and confirmed sends |
 | [emo-channel-slack](emo-channel-slack.md) | Official Slack Socket Mode channel and Web API text sender |
 | [emo-channel-teams](emo-channel-teams.md) | Microsoft Teams ACS Socket Mode preview and Connector REST text sends |
 | [emo-channel-telegram](emo-channel-telegram.md) | Official Telegram Bot API outbound long polling and text sends |

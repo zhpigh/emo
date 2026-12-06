@@ -280,6 +280,7 @@ impl Channel for SlackChannel {
             can_send_text: true,
             can_send_file: false,
             can_download: false,
+            readiness: None,
         }
     }
 

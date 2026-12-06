@@ -28,6 +28,10 @@ pub enum EmoError {
     NotPermitted,
     #[error("human approval is unavailable for this operation")]
     HumanApprovalUnavailable,
+    #[error("explicit per-send confirmation is required")]
+    SendConfirmationRequired,
+    #[error("send confirmation is invalid, expired, or already used")]
+    InvalidSendConfirmation,
     #[error("desktop connector {state:?}: {reason:?}")]
     Desktop {
         state: DesktopConnectorState,
@@ -182,6 +186,130 @@ fn decode_code_unit(escape: &str) -> Option<(u16, &str)> {
     let escape = escape.strip_prefix('u')?;
     let (hex, rest) = escape.split_at_checked(4)?;
     Some((u16::from_str_radix(hex, 16).ok()?, rest))
+}
+
+/// Plaintext text with redacted debug output and zeroization on drop.
+///
+/// Serialization is intentionally transparent so an authorized local IPC
+/// response can carry a one-time confirmation code. Deserialization moves or
+/// copies the input directly into zeroizing storage without an intermediate
+/// owned plaintext clone.
+#[derive(Clone, PartialEq, Eq)]
+pub struct SecretString(Zeroizing<String>);
+
+impl SecretString {
+    pub fn new(value: impl Into<String>) -> Self {
+        Self(Zeroizing::new(value.into()))
+    }
+
+    pub fn from_text(value: &str) -> Self {
+        let mut owned = Zeroizing::new(String::with_capacity(value.len()));
+        owned.push_str(value);
+        Self(owned)
+    }
+
+    pub fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl std::ops::Deref for SecretString {
+    type Target = str;
+
+    fn deref(&self) -> &Self::Target {
+        self.as_str()
+    }
+}
+
+impl From<&str> for SecretString {
+    fn from(value: &str) -> Self {
+        Self::from_text(value)
+    }
+}
+
+impl From<String> for SecretString {
+    fn from(value: String) -> Self {
+        Self::new(value)
+    }
+}
+
+impl From<Zeroizing<String>> for SecretString {
+    fn from(value: Zeroizing<String>) -> Self {
+        Self(value)
+    }
+}
+
+impl std::str::FromStr for SecretString {
+    type Err = std::convert::Infallible;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Ok(Self::from_text(value))
+    }
+}
+
+impl fmt::Debug for SecretString {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SecretString")
+            .field("len", &self.len())
+            .field("value", &"<redacted>")
+            .finish()
+    }
+}
+
+impl Serialize for SecretString {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for SecretString {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct SecretStringVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for SecretStringVisitor {
+            type Value = SecretString;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a secret string")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(SecretString::from_text(value))
+            }
+
+            fn visit_string<E>(self, value: String) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(SecretString::new(value))
+            }
+        }
+
+        deserializer.deserialize_str(SecretStringVisitor)
+    }
+}
+
+impl zeroize::Zeroize for SecretString {
+    fn zeroize(&mut self) {
+        self.0.zeroize();
+    }
 }
 
 pub fn hash_bytes(bytes: &[u8]) -> String {
@@ -524,6 +652,172 @@ pub trait Channel: EventSource + ChannelSender {
     fn desktop_connector(&self) -> Option<&dyn DesktopConnector> {
         None
     }
+
+    /// Channels with a human confirmation boundary expose it here. Ordinary
+    /// network channels keep the existing direct [`ChannelSender::send_text`]
+    /// behavior and return `None`.
+    fn send_approval(&self) -> Option<&dyn SendApprovalChannel> {
+        None
+    }
+}
+
+/// Honest operational readiness for adapters whose public API surface and live
+/// account entitlement are separate facts. `None` on [`ChannelInfo`] means a
+/// legacy channel that only exposes its connected bit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChannelReadiness {
+    MissingCredentials,
+    ImplementedButUnverified,
+    MissingEntitlement,
+    LiveVerified,
+}
+
+impl ChannelReadiness {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::MissingCredentials => "missing_credentials",
+            Self::ImplementedButUnverified => "implemented_but_unverified",
+            Self::MissingEntitlement => "missing_entitlement",
+            Self::LiveVerified => "live_verified",
+        }
+    }
+}
+
+/// Content-free preview returned before a confirmed send. The one-time
+/// confirmation code is deliberately redacted from `Debug`; it is displayed
+/// only by the explicit human CLI flow.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SendPreview {
+    pub channel: String,
+    pub conversation_id: String,
+    pub target_display: String,
+    pub body_size: usize,
+    pub body_hash: String,
+    pub approval_id: String,
+    pub confirmation_code: SecretString,
+    pub expires_unix_ms: i64,
+}
+
+/// Stable client-facing send outcomes. Approval creation is deliberately a
+/// non-success outcome: it proves only that a bounded in-memory approval exists,
+/// never that a message was sent or delivered.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum SendOutcome {
+    Sent {
+        sent: SentRef,
+    },
+    SentButRecordingFailed {
+        sent: SentRef,
+    },
+    ApprovalPending {
+        sent: bool,
+        delivered: bool,
+        preview: SendPreview,
+    },
+    NotSent {
+        sent: bool,
+        delivered: bool,
+        reason: &'static str,
+    },
+}
+
+impl SendOutcome {
+    pub fn sent(sent: SentRef) -> Self {
+        Self::Sent { sent }
+    }
+
+    pub fn sent_but_recording_failed(sent: SentRef) -> Self {
+        Self::SentButRecordingFailed { sent }
+    }
+
+    pub fn approval_pending(preview: SendPreview) -> Self {
+        Self::ApprovalPending {
+            sent: false,
+            delivered: false,
+            preview,
+        }
+    }
+
+    pub fn not_sent(reason: &'static str) -> Self {
+        Self::NotSent {
+            sent: false,
+            delivered: false,
+            reason,
+        }
+    }
+
+    pub fn is_success(&self) -> bool {
+        matches!(
+            self,
+            Self::Sent { .. } | Self::SentButRecordingFailed { .. }
+        )
+    }
+}
+
+impl fmt::Debug for SendPreview {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SendPreview")
+            .field("channel", &self.channel)
+            .field("conversation_id", &"<redacted>")
+            .field("target_display", &"<redacted>")
+            .field("body_size", &self.body_size)
+            .field("body_hash", &"<redacted>")
+            .field("approval_id", &"<redacted>")
+            .field("confirmation_code", &"<redacted>")
+            .field("expires_unix_ms", &self.expires_unix_ms)
+            .finish()
+    }
+}
+
+/// A per-send human confirmation boundary. Implementations keep pending
+/// approvals in bounded volatile memory, bind them to the exact target and
+/// body hash, expire them quickly, and consume them before any network send.
+/// [`SendApprovalChannel::send_text_confirmed`] must repeat validation even
+/// after a successful [`SendApprovalChannel::validate_send_confirmation`]
+/// because another caller may consume or expire the approval in between.
+#[async_trait::async_trait]
+pub trait SendApprovalChannel: Send + Sync {
+    async fn prepare_send(
+        &self,
+        conversation_id: &str,
+        text: &SecretBytes,
+    ) -> EmoResult<SendPreview>;
+
+    /// Validate a prepared send without consuming the approval or touching the
+    /// network. The daemon calls this before attempting atomic budget admission
+    /// so invalid confirmation attempts cannot throttle legitimate sends.
+    async fn validate_send_confirmation(
+        &self,
+        conversation_id: &str,
+        text: &SecretBytes,
+        approval_id: &str,
+        confirmation_code: &str,
+    ) -> EmoResult<()>;
+
+    /// Consume the one-time approval and perform the caller's budget admission
+    /// before any network I/O. Only the caller that atomically consumes the
+    /// approval may invoke `admit`; concurrent replays must fail without
+    /// charging budget or sending. If admission fails, the approval stays
+    /// consumed and no send is attempted, so the operator must prepare a fresh
+    /// approval rather than risk a replay.
+    async fn send_text_confirmed_with_admission<'a>(
+        &self,
+        conversation_id: &str,
+        text: &SecretBytes,
+        approval_id: &str,
+        confirmation_code: &str,
+        admit: Box<dyn FnOnce() -> EmoResult<()> + Send + 'a>,
+    ) -> EmoResult<SentRef>;
+
+    async fn send_text_confirmed(
+        &self,
+        conversation_id: &str,
+        text: &SecretBytes,
+        approval_id: &str,
+        confirmation_code: &str,
+    ) -> EmoResult<SentRef>;
 }
 
 /// Explicit operational state for a local desktop connector. A desktop UI is
@@ -796,6 +1090,9 @@ pub struct ChannelInfo {
     pub can_send_text: bool,
     pub can_send_file: bool,
     pub can_download: bool,
+    /// Optional honest readiness marker. `None` means the channel does not
+    /// distinguish "implemented" from "verified" and only exposes `connected`.
+    pub readiness: Option<ChannelReadiness>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -997,6 +1294,94 @@ mod tests {
         assert!(!format!("{secret:?}").contains("super-secret"));
         assert_eq!(secret.hash(), hash_bytes(b"super-secret"));
         assert_eq!(secret.len(), 12);
+    }
+
+    #[test]
+    fn secret_string_redacts_debug_and_zeroizes_in_place() {
+        use zeroize::Zeroize;
+
+        let mut secret = SecretString::from_text("synthetic-confirmation-code");
+        let debug = format!("{secret:?}");
+        assert!(debug.contains("<redacted>"));
+        assert!(!debug.contains("synthetic-confirmation-code"));
+
+        secret.zeroize();
+        assert!(secret.is_empty());
+    }
+
+    #[test]
+    fn secret_string_serde_round_trip_keeps_the_value() {
+        let secret = SecretString::from_text("synthetic-confirmation-code");
+        let encoded = serde_json::to_string(&secret).unwrap();
+        let decoded: SecretString = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded, secret);
+    }
+
+    fn send_preview() -> SendPreview {
+        SendPreview {
+            channel: "x".into(),
+            conversation_id: "user:private-target".into(),
+            target_display: "private target".into(),
+            body_size: 12,
+            body_hash: "synthetic-hash".into(),
+            approval_id: "synthetic-approval".into(),
+            confirmation_code: "synthetic-confirmation-code".into(),
+            expires_unix_ms: 1,
+        }
+    }
+
+    fn sent_ref() -> SentRef {
+        SentRef {
+            channel: "x".into(),
+            conversation_id: "user:42".into(),
+            message_id: "synthetic-event".into(),
+            timestamp: 1,
+            size: 5,
+        }
+    }
+
+    #[test]
+    fn send_preview_debug_redacts_content_identifiers_and_approval_state() {
+        let debug = format!("{:?}", send_preview());
+        assert!(debug.contains("<redacted>"));
+        for private in [
+            "user:private-target",
+            "private target",
+            "synthetic-hash",
+            "synthetic-approval",
+            "synthetic-confirmation-code",
+        ] {
+            assert!(!debug.contains(private));
+        }
+    }
+
+    #[test]
+    fn approval_pending_is_a_stable_non_success_outcome() {
+        let outcome = SendOutcome::approval_pending(send_preview());
+        assert!(!outcome.is_success());
+        let value = serde_json::to_value(outcome).unwrap();
+        assert_eq!(value["status"], "approval_pending");
+        assert_eq!(value["sent"], false);
+        assert_eq!(value["delivered"], false);
+        assert_eq!(
+            value["preview"]["confirmation_code"],
+            "synthetic-confirmation-code"
+        );
+    }
+
+    #[test]
+    fn confirmed_send_remains_a_distinct_successful_outcome() {
+        let sent = sent_ref();
+        let outcome = SendOutcome::sent(sent.clone());
+        assert!(outcome.is_success());
+        let value = serde_json::to_value(outcome).unwrap();
+        assert_eq!(value["status"], "sent");
+        assert_eq!(value["sent"], serde_json::to_value(sent).unwrap());
+
+        let recording_failed = SendOutcome::sent_but_recording_failed(sent_ref());
+        assert!(recording_failed.is_success());
+        let value = serde_json::to_value(recording_failed).unwrap();
+        assert_eq!(value["status"], "sent_but_recording_failed");
     }
 
     #[test]

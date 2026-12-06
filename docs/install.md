@@ -256,7 +256,7 @@ emo channels
 emo recv --conversation <conversation-id>
 emo recv --conversation <conversation-id> --wait --timeout 30 --wait-id incoming-1
 emo cancel-wait --wait-id incoming-1
-emo send --channel <feishu|dingtalk|qq|discord|wechat|wecom|slack|telegram|googlechat|matrix|mastodon|messenger|teams|viber> --to <conversation-id> [--reply-to <reference>] --text <text>
+emo send --channel <feishu|dingtalk|qq|discord|wechat|wecom|slack|telegram|googlechat|matrix|mastodon|messenger|teams|viber|x> --to <conversation-id> [--reply-to <reference>] --text <text>
 printf '%s\n%s' '<json-header>' '<body>' | emo send --channel email # metadata stays out of argv
 emo send --channel <feishu|dingtalk|qq|discord|wechat|wecom|slack|telegram> --to <conversation-id> --text-stdin
 emo desktop-status
@@ -374,6 +374,10 @@ Set these in the environment that starts `emo-daemon`, never in the repository:
   `EMO_MASTODON_POLL_INTERVAL_MS` accepts 1000–60000 (default 10000). Text
   targets use `mention:<account_id>` and require a same-account reply reference
   `mention:<account_id>:<status_id>`; file send/download are unsupported.
+- X: `EMO_X_ACCESS_TOKEN` and numeric `EMO_X_USER_ID` are required together;
+  `EMO_X_CLIENT_ID`, `EMO_X_REDIRECT_URI`, and the owner-attested
+  `EMO_X_READINESS` marker are optional. X sends require the two-step CLI
+  confirmation flow; see [X Direct Messages](subsystems/emo-channel-x.md).
 - Messenger (`messenger`): `EMO_MESSENGER_PAGE_ACCESS_TOKEN`,
   `EMO_MESSENGER_PAGE_ID`, `EMO_MESSENGER_ALLOWED_PSIDS`, and
   `EMO_MESSENGER_SEND_AUTHORIZED=true` are required. Only official Send API text
@@ -412,6 +416,7 @@ invitations are manual administrator work and cannot be automated by emo:
 - [Google Chat owner checklist](subsystems/emo-channel-googlechat.md#owner-supplied-requirements)
 - [Matrix owner checklist](subsystems/emo-channel-matrix.md#owner-supplied-requirements)
 - [Mastodon owner checklist](subsystems/emo-channel-mastodon.md#owner-supplied-requirements)
+- [X owner checklist](subsystems/emo-channel-x.md#readiness-and-live-acceptance)
 - [Messenger owner checklist](subsystems/emo-channel-messenger.md#owner-supplied-requirements)
 - [Microsoft Teams owner checklist](subsystems/emo-channel-teams.md#owner-supplied-requirements)
 - [Viber owner checklist](subsystems/emo-channel-viber.md#owner-supplied-requirements)

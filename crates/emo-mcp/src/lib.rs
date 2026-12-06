@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use emo_api::{Application, Operation, Outbound, ReadRequest, SendRequest};
-use emo_core::{EmoError, decode_secret_json_string};
+use emo_core::{EmoError, SendOutcome, decode_secret_json_string};
 use emo_daemon::client::{IpcLineReader, encode_line};
 use emo_daemon::{Command, IpcClient, ResponseBody};
 use serde::Deserialize;
@@ -306,14 +306,14 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "send_message",
-            "description": "Send a text message or a local file through a connected channel, including the unified email channel. Ask the user to confirm the channel, destination, and body first; the send cannot be undone. Google Chat (googlechat), Microsoft Teams (teams), Matrix (matrix), Mastodon (mastodon), and Viber (viber) are text-only; file_path is unsupported for all five. Microsoft Teams rejects reply_to; Matrix replies are also unsupported. Mastodon sends are replies only and require reply_to. Viber receive is blocked pending owner-approved public webhook ingress. Use wechat for WeChat, wecom for Enterprise WeChat, slack for Slack, googlechat for Google Chat, teams for Microsoft Teams, matrix for Matrix, mastodon for Mastodon, viber for Viber, and email for email; these are separate channels.",
+            "description": "Send a text message or a local file through a connected channel, including the unified email channel. Ask the user to confirm the channel, destination, and body first; the send cannot be undone. X sends fail closed here and require the human-confirmed emo CLI flow. Google Chat (googlechat), Microsoft Teams (teams), Matrix (matrix), Mastodon (mastodon), Viber (viber), and X (x) are text-only; file_path is unsupported for all six. Microsoft Teams rejects reply_to; Matrix replies are also unsupported. Mastodon sends are replies only and require reply_to. Viber receive is blocked pending owner-approved public webhook ingress. Use wechat for WeChat, wecom for Enterprise WeChat, slack for Slack, googlechat for Google Chat, teams for Microsoft Teams, matrix for Matrix, mastodon for Mastodon, viber for Viber, x for X, and email for email; these are separate channels.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "channel": { "type": "string", "description": "Channel id, for example feishu, dingtalk, qq, discord, slack, telegram, googlechat (official Google Chat API), teams (Microsoft Teams ACS Socket Mode), matrix (official Matrix Client-Server API), mastodon (official Mastodon API), viber (official Viber Bot API, outbound-only), wechat (WeChat), wecom (Enterprise WeChat), or email." },
-                    "conversation_id": { "type": "string", "description": "Feishu chat id; DingTalk, QQ, or WeCom user:<id> / group:<id>; Discord channel:<channel_id>; Slack channel:<channel_id> / dm:<app_dm_id>; Telegram chat:<numeric_chat_id> or chat:<numeric_chat_id>:topic:<topic_id>; Google Chat spaces/{space_id}; Teams <official-service-url>|conversation:<conversation-id>; Matrix raw room id such as !room:example.org; Mastodon mention:<account_id>; Viber user:<viber_user_id>; opaque email:draft:<random> handle returned by email preparation." },
+                    "channel": { "type": "string", "description": "Channel id, for example feishu, dingtalk, qq, discord, slack, telegram, googlechat (official Google Chat API), teams (Microsoft Teams ACS Socket Mode), matrix (official Matrix Client-Server API), mastodon (official Mastodon API), viber (official Viber Bot API, outbound-only), wechat (WeChat), wecom (Enterprise WeChat), x (X official API v2 DMs), or email. X requires the human CLI confirmation flow and is rejected here." },
+                    "conversation_id": { "type": "string", "description": "Feishu chat id; DingTalk, QQ, or WeCom user:<id> / group:<id>; Discord channel:<channel_id>; Slack channel:<channel_id> / dm:<app_dm_id>; Telegram chat:<numeric_chat_id> or chat:<numeric_chat_id>:topic:<topic_id>; Google Chat spaces/{space_id}; Teams <official-service-url>|conversation:<conversation-id>; Matrix raw room id such as !room:example.org; Mastodon mention:<account_id>; Viber user:<viber_user_id>; X user:<participant_id> / conversation:<dm_conversation_id>; opaque email:draft:<random> handle returned by email preparation." },
                     "text": { "type": "string" },
-                    "file_path": { "type": "string", "description": "Path inside EMO_SEND_ROOT for channels that support file sends; arbitrary local paths are rejected. Google Chat (googlechat), Microsoft Teams (teams), Matrix (matrix), Mastodon (mastodon), and Viber (viber) are text-only and reject file_path." },
+                    "file_path": { "type": "string", "description": "Path inside EMO_SEND_ROOT for channels that support file sends; arbitrary local paths are rejected. Google Chat (googlechat), Microsoft Teams (teams), Matrix (matrix), Mastodon (mastodon), Viber (viber), and X (x) are text-only and reject file_path." },
                     "reply_to": { "type": "string", "description": "Reply reference for channels that support replies; Microsoft Teams rejects it and Matrix replies are unsupported. Mastodon requires the inbound envelope message_id as reply_to: mention:<account_id>:<status_id> for a status observed in an authenticated mention notification." },
                     "email": {
                         "type": "object",
@@ -563,6 +563,13 @@ async fn call_tool(client: &IpcClient, params: Option<&Value>) -> Result<String,
         "send_message" => {
             let channel = required_string(&arguments, "channel")?;
             let mut conversation_id = required_string(&arguments, "conversation_id")?;
+            if channel == "x" {
+                // MCP is intentionally not the human-confirmation surface. Return
+                // a typed, non-success outcome without creating an approval,
+                // reading a file, contacting the daemon, or exposing identifiers.
+                let outcome = SendOutcome::not_sent("human_confirmation_required");
+                return serde_json::to_string_pretty(&outcome).map_err(|error| error.to_string());
+            }
             let reply_to = optional_string(&arguments, "reply_to")?;
             // Microsoft Teams is text-only and has no reply target.
             if channel == "teams" && reply_to.is_some() {
@@ -675,6 +682,55 @@ async fn call_tool(client: &IpcClient, params: Option<&Value>) -> Result<String,
         }
     };
     Ok(serde_json::to_string_pretty(&value).unwrap_or_else(|_| "{}".into()))
+}
+
+/// Render a daemon response as an MCP value.
+///
+/// Never format arbitrary responses with `Debug`: future variants may contain
+/// secret-bearing previews or message content. The approval shape deliberately
+/// omits the preview so a confirmation code never reaches a harness.
+fn response_value(response: ResponseBody) -> Value {
+    match response {
+        ResponseBody::Channels { channels } => json!({ "channels": channels }),
+        ResponseBody::Connections { connections } => json!({ "connections": connections }),
+        ResponseBody::Connection { connection } => json!({ "connection": connection }),
+        ResponseBody::Conversations { conversations } => {
+            json!({ "conversations": conversations })
+        }
+        ResponseBody::Messages { messages, .. } => json!({ "messages": messages }),
+        ResponseBody::Sent { sent } => json!({ "status": "sent", "sent": sent }),
+        ResponseBody::SentButRecordingFailed { sent } => json!({
+            "status": "sent_but_recording_failed",
+            "sent": sent
+        }),
+        ResponseBody::ApprovalPending { .. } => json!({
+            "status": "approval_pending",
+            "sent": false,
+            "delivered": false
+        }),
+        ResponseBody::DesktopStatus { status } => json!({ "status": status }),
+        ResponseBody::DesktopConversations {
+            status,
+            conversations,
+            error,
+        } => json!({
+            "status": status,
+            "conversations": conversations,
+            "error": error
+        }),
+        ResponseBody::DesktopConversation {
+            status,
+            conversation,
+            error,
+        } => json!({
+            "status": status,
+            "conversation": conversation,
+            "error": error
+        }),
+        // Never format arbitrary responses with `Debug`: future variants may
+        // contain secret-bearing previews or message content.
+        _ => json!({ "status": "unexpected_response" }),
+    }
 }
 
 /// The outbound body of a send, as the daemon expects it: a zeroizing byte
@@ -969,5 +1025,70 @@ mod tests {
         assert!(instructions.contains("including text-only and allowlisted mail"));
         assert!(instructions.contains("human_approval_unavailable"));
         assert!(instructions.contains("internal accounts, not channels"));
+    }
+
+    #[tokio::test]
+    async fn x_send_is_typed_not_sent_without_contacting_the_daemon() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = emo_daemon::EmoPaths::from_home(temp.path().join("emo"));
+        let client = IpcClient::new(&paths);
+        let rendered = call_tool(
+            &client,
+            &json!({
+                "name": "send_message",
+                "arguments": {
+                    "channel": "x",
+                    "conversation_id": "user:private-target",
+                    "text": "private body"
+                }
+            }),
+        )
+        .await
+        .expect("X rejection must not need a daemon connection");
+
+        let value: Value = serde_json::from_str(&rendered).unwrap();
+        assert_eq!(value["status"], "not_sent");
+        assert_eq!(value["sent"], false);
+        assert_eq!(value["delivered"], false);
+        assert_eq!(value["reason"], "human_confirmation_required");
+        assert!(!rendered.contains("private-target"));
+        assert!(!rendered.contains("private body"));
+    }
+
+    #[test]
+    fn approval_pending_mcp_response_never_exposes_the_preview_secret() {
+        let preview = emo_core::SendPreview {
+            channel: "x".into(),
+            conversation_id: "user:private-target".into(),
+            target_display: "private target".into(),
+            body_size: 12,
+            body_hash: "synthetic-hash".into(),
+            approval_id: "synthetic-approval".into(),
+            confirmation_code: "mcp-secret-code".into(),
+            expires_unix_ms: 1,
+        };
+        let value = response_value(ResponseBody::ApprovalPending { preview });
+        let rendered = value.to_string();
+
+        assert_eq!(value["status"], "approval_pending");
+        assert_eq!(value["sent"], false);
+        assert_eq!(value["delivered"], false);
+        assert!(!rendered.contains("mcp-secret-code"));
+        assert!(!rendered.contains("private-target"));
+        assert!(!rendered.contains("synthetic-approval"));
+    }
+
+    #[test]
+    fn confirmed_send_mcp_response_has_a_success_status() {
+        let sent = emo_core::SentRef {
+            channel: "x".into(),
+            conversation_id: "user:42".into(),
+            message_id: "synthetic-event".into(),
+            timestamp: 1,
+            size: 5,
+        };
+        let value = response_value(ResponseBody::Sent { sent: sent.clone() });
+        assert_eq!(value["status"], "sent");
+        assert_eq!(value["sent"], serde_json::to_value(sent).unwrap());
     }
 }
