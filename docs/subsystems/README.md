@@ -20,6 +20,7 @@ and the [no-persistence decision](../adr/0002-no-message-storage.md).
 | [emo-channel-googlechat](emo-channel-googlechat.md) | Official Google Chat API polling and text sends |
 | [emo-channel-mastodon](emo-channel-mastodon.md) | Official Mastodon API mention polling and reply-only text sends |
 | [emo-channel-messenger](emo-channel-messenger.md) | Official Messenger Send API text replies; receive blocked |
+| [emo-channel-viber](emo-channel-viber.md) | Official Viber Bot API outbound-only text sender; inbound remains blocked |
 | [emo-channel-weibo](emo-channel-weibo.md) | Official Weibo configuration/readiness only; direct-message send and receive remain blocked |
 | [emo-channel-bilibili](emo-channel-bilibili.md) | Corrected Bilibili messaging-adjacent taxonomy; shop chat, program-unverified live danmaku, and separate live WSS remain fail-closed |
 | [emo-cli](emo-cli.md) | `setup`, `send`, `recv`, `connections`, `doctor`, offline email discovery fallback |
@@ -51,6 +52,7 @@ Cross-cutting material:
 - [Google Chat owner checklist](emo-channel-googlechat.md#owner-supplied-requirements)
 - [Mastodon owner checklist](emo-channel-mastodon.md#owner-supplied-requirements)
 - [Messenger owner checklist](emo-channel-messenger.md#owner-supplied-requirements)
+- [Viber owner checklist](emo-channel-viber.md#owner-supplied-requirements)
 - [Weibo official facts and blockers](emo-channel-weibo.md#official-facts-and-missing-facts)
 - [Bilibili capability blocker](emo-channel-bilibili.md#minimum-owner-approval-before-implementation)
 - [Isolated runtime host ADR](../adr/0003-isolated-runtime-host.md)

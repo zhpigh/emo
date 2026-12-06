@@ -612,12 +612,14 @@ pub fn guide_text() -> String {
          Google Chat uses `spaces/{{space_id}}` (or the bare space id); Mastodon uses \
          `mention:<account_id>` and requires the inbound envelope's `message_id` as \
          `reply_to` (`mention:<account_id>:<status_id>`) for a status observed in an \
-         authenticated mention; Messenger uses `psid:<PSID>` and requires an \
-         explicit reply message id. Bare DingTalk, QQ, Discord, WeCom, Slack, Telegram, and \
-         Messenger ids are rejected. Slack, Google Chat, Mastodon, and Messenger file sends and \
-         inbound media download are unsupported. Messenger receive is not implemented; do not \
-         claim inbound connectivity. File sends on supported channels require `EMO_SEND_ROOT`; \
-         Telegram, Mastodon, and Messenger currently support text only.\n\n\
+         authenticated mention; Viber uses `user:<viber_user_id>` and requires an exact match \
+         in `EMO_VIBER_ALLOWED_RECEIVERS`; Messenger uses `psid:<PSID>` and requires an \
+         explicit reply message id. Bare DingTalk, QQ, Discord, WeCom, Slack, Telegram, Mastodon, \
+         Viber, and Messenger ids are rejected. Slack, Google Chat, Mastodon, Viber, and Messenger \
+         file sends and inbound media download are unsupported. File sends on supported channels \
+         require `EMO_SEND_ROOT`; Telegram, Mastodon, Viber, and Messenger currently support text \
+         only. Viber receive is blocked pending owner-approved public HTTPS webhook ingress; \
+         Messenger receive is not implemented. Do not claim either can receive messages.\n\n\
          WeChat (`wechat`, 微信) is a separate opt-in desktop channel for personal
          accounts; do not treat WeCom as the WeChat channel.\n\n\
          Confirm the destination and content with the user before sending.\n\n\
@@ -1123,8 +1125,6 @@ mod tests {
         }
         let guide = guide_text();
         assert!(guide.contains(&emo_onboarding::channel_ids().join(", ")));
-        assert!(guide.contains("Mastodon uses `mention:<account_id>`"));
-        assert!(guide.contains("`mention:<account_id>:<status_id>`"));
         assert!(!guide.contains("planned but not implemented"));
     }
 

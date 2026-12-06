@@ -508,7 +508,7 @@ fn is_permanent_error(error: &TransportError) -> bool {
             | TransportError::Malformed
     ) || matches!(
         error,
-        TransportError::Http { status } if (300..500).contains(status) && !matches!(status, 408 | 429)
+        TransportError::Http { status } if (300..500).contains(status) && !matches!(status, 408 | 425 | 429)
     )
 }
 
@@ -1007,8 +1007,9 @@ mod tests {
     }
 
     #[test]
-    fn request_timeout_and_rate_limit_statuses_are_retryable() {
+    fn request_timeout_too_early_and_rate_limit_statuses_are_retryable() {
         assert!(!is_permanent_error(&TransportError::Http { status: 408 }));
+        assert!(!is_permanent_error(&TransportError::Http { status: 425 }));
         assert!(!is_permanent_error(&TransportError::Http { status: 429 }));
         assert!(!is_permanent_error(&TransportError::Http { status: 500 }));
         assert!(!is_permanent_error(&TransportError::Network));

@@ -19,6 +19,7 @@ emo send --channel wechat --to <approved-desktop-target-id> --text <text>
 emo send --channel mastodon --to mention:<account_id> --reply-to mention:<account_id>:<status_id> --text <text>
 emo send --channel telegram --to chat:<numeric_chat_id> --text <text>
 emo send --channel slack --to channel:<channel_id> --text <text>
+emo send --channel viber --to user:<viber_user_id> --text <text>
 emo recv [--conversation <id>] [--after <message_id>] [--limit N] \
          [--wait] [--timeout SECONDS] [--json | --ids-only]
 emo connections [--connection <connection_id>]
@@ -69,7 +70,10 @@ Telegram text targets use `chat:<numeric_chat_id>`; forum topics use
 `chat:<numeric_chat_id>:topic:<topic_id>`. Replies append `:<message_id>` to
 the exact conversation id, so cross-topic replies are rejected. Mastodon text
 targets use `mention:<account_id>` and require a same-account reply reference
-`mention:<account_id>:<status_id>`; file sends are unsupported.
+`mention:<account_id>:<status_id>`; file sends are unsupported. Viber text
+targets use `user:<viber_user_id>` and must exactly match
+`EMO_VIBER_ALLOWED_RECEIVERS`; replies, files, and downloads are unsupported,
+and receive remains blocked pending owner-approved public HTTPS webhook ingress.
 
 ## setup
 
