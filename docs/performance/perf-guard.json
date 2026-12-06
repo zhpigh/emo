@@ -16,7 +16,7 @@
   "canary_disk_scan_max_hits": 0,
   "notes": [
     "Thresholds may only tighten or stay equal (ratchet); loosening requires owner review recorded in docs/adr/0007-perf-slo-and-canary.md.",
-    "send_message real sends and e2e canary round trips are recorded in this slice; they have no hard threshold.",
+    "live send_message and e2e canary round trips are not implemented or observed in this slice; any future live study requires separate owner approval and verified evidence, and no threshold is set.",
     "canary_disk_scan_max_hits is a hard gate, not an SLO: any body-shaped hit in benchmark artifacts fails the run."
   ]
 }

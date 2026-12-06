@@ -1,0 +1,182 @@
+#!/usr/bin/env bash
+# Offline: Bash exports fixture commands to the collector's child shell.
+set -euo pipefail
+
+git() {
+    [[ $* == 'rev-parse --verify HEAD' ]] || return 2
+    printf '%s\n' aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+}
+gh() {
+    if [[ $1 == pr && $2 == view ]]; then
+        [[ $# == 9 && $3 == 91 && $4 == --repo && $5 == example/emo && $6 == --json \
+            && $7 == statusCheckRollup && $8 == --jq ]] || return 2
+        jq -nc '{statusCheckRollup:[
+            {detailsUrl:"https://github.com/example/emo/actions/runs/4/job/1"},
+            {detailsUrl:"https://greptile.com/"}]}' \
+            | jq -c "$9"
+        return
+    fi
+    [[ $# -ge 6 && $1 == api && $2 == --method && $3 == GET ]] || return 2
+    local endpoint filter
+    if [[ $4 == --paginate ]]; then
+        [[ $# == 7 && $6 == --jq ]] || return 2
+        endpoint=$5
+        filter=$7
+    else
+        [[ $# == 6 && $5 == --jq ]] || return 2
+        endpoint=$4
+        filter=$6
+    fi
+    local head=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    local sha=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+    case $endpoint in
+        "repos/example/emo/commits/$head")
+            [[ ${FAIL_HEAD_OWNERSHIP:-0} != 1 ]] || exit 3
+            jq -nc --arg sha "$head" '{sha:$sha}' | jq -r "$filter"
+            ;;
+        'search/issues?q='*'&per_page=100')
+            if [[ -n ${SEARCH_SEQUENCE_FD:-} ]]; then
+                local response
+                IFS= read -r response <&"$SEARCH_SEQUENCE_FD" || return 2
+                printf '%s\n' "$response" | jq -c "$filter"
+                return
+            fi
+            if [[ ${EMPTY_SEARCH:-0} == 1 ]]; then
+                jq -nc '{total_count:0,incomplete_results:false,items:[]}' | jq -c "$filter"
+            elif [[ ${DUPLICATE_SEARCH:-0} == 1 ]]; then
+                jq -nc '{total_count:2,incomplete_results:false,items:[{number:91},{number:91}]}' | jq -c "$filter"
+            elif [[ ${FAIL_SEARCH_COUNT:-0} == 1 ]]; then
+                jq -nc '{total_count:2,incomplete_results:false,items:[{number:91}]}' | jq -c "$filter"
+            elif [[ ${INCOMPLETE_SEARCH:-0} == 1 ]]; then
+                jq -nc '{total_count:1,incomplete_results:true,items:[{number:91}]}' | jq -c "$filter"
+            else
+                jq -nc '{total_count:1,incomplete_results:false,items:[{number:91}]}' | jq -c "$filter"
+            fi
+            ;;
+        'repos/example/emo/pulls/91')
+            if [[ ${INVALID_PR_LIFECYCLE:-0} == 1 ]]; then
+                jq -nc --arg sha "$sha" '{number:91, created_at:"2026-12-01T12:00:00Z",
+                    merged_at:"2026-12-01T11:00:00Z", head:{sha:$sha}, user:{id:42}}' | jq -c "$filter"
+            else
+                jq -nc --arg sha "$sha" '{number:91, created_at:"2026-12-01T10:00:00Z",
+                    merged_at:"2026-12-01T11:00:00Z", head:{sha:$sha}, user:{id:42}, body:"SYNTHETIC_CANARY"}' \
+                    | jq -c "$filter"
+            fi
+            ;;
+        'repos/example/emo/pulls/91/commits?per_page=100')
+            if [[ ${FAIL_COMMIT_CAP:-0} == 1 ]]; then
+                jq -nr '[range(0;250) | {parents:[{}], commit:{author:{date:"2026-12-01T09:45:00Z"}}}]' \
+                    | jq -c "$filter"
+            else
+                jq -nr '[{parents:[{}], commit:{author:{date:"2026-12-01T09:45:00Z"}}},
+                    {parents:[{}, {}], commit:{author:{date:"2026-12-01T10:45:00Z"}}}]' | jq -c "$filter"
+            fi
+            ;;
+        'repos/example/emo/pulls/91/reviews?per_page=100')
+            [[ ${FAIL_REVIEWS:-0} != 1 ]] || exit 3
+            [[ $filter != *'42'* ]] || { printf 'Author ID leaked into gh argv\n' >&2; return 2; }
+            jq -nc '[
+                {user:{id:42,type:"User"}, submitted_at:"2026-12-01T10:01:00Z", state:"COMMENTED"},
+                {user:{id:1,type:"Bot"}, submitted_at:"2026-12-01T10:02:00Z", state:"COMMENTED"},
+                {user:{id:2,type:"User"}, submitted_at:"2026-12-01T10:15:00Z", state:"COMMENTED", body:"SYNTHETIC_CANARY"},
+                {user:{id:2,type:"User"}, submitted_at:"2026-12-01T10:20:00Z", state:"CHANGES_REQUESTED"}]' \
+                | jq -c "$filter"
+            ;;
+        "repos/example/emo/actions/workflows/ci.yml/runs?event=pull_request&head_sha=$sha&per_page=100")
+            jq -nc --arg sha "$sha" '{workflow_runs:[
+                {id:1, head_sha:"stale", status:"completed", run_attempt:1, created_at:"2026-12-01T10:01:00Z", updated_at:"2026-12-01T10:05:00Z", pull_requests:[{number:91}]},
+                {id:2, head_sha:$sha, status:"completed", run_attempt:2, created_at:"2026-12-01T10:02:00Z", updated_at:"2026-12-01T10:06:00Z", pull_requests:[{number:91}]},
+                {id:3, head_sha:$sha, status:"in_progress", run_attempt:1, created_at:"2026-12-01T10:03:00Z", updated_at:"2026-12-01T10:07:00Z", pull_requests:[{number:91}]},
+                {id:4, head_sha:$sha, status:"completed", run_attempt:1, created_at:"2026-12-01T10:04:00Z", updated_at:"2026-12-01T10:07:00Z", pull_requests:[]},
+                {id:5, head_sha:$sha, status:"completed", run_attempt:1, created_at:"2026-12-01T10:03:30Z", updated_at:"2026-12-01T10:06:30Z", pull_requests:[{number:92}]},
+                {id:6, head_sha:$sha, status:"completed", run_attempt:1, created_at:"2026-12-01T10:03:45Z", updated_at:"2026-12-01T10:06:45Z", pull_requests:[]}]}' \
+                | jq -c "$filter"
+            ;;
+        *) printf 'Unexpected fixture endpoint: %s\n' "$endpoint" >&2; exit 2 ;;
+    esac
+}
+export -f git gh
+
+script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+collector=$script_dir/collect-dev-speed.sh
+window=(example/emo 2026-12-01T00:00:00Z 2026-12-02T00:00:00Z)
+
+# The malformed number-1 row is unrelated to this cohort and must be ignored.
+report=$(jq -n '[
+    {number:1, requested_at:"not-a-date", unexpected:true},
+    {number:91, requested_at:"2026-12-01T09:00:00Z", spec_ready_at:"2026-12-01T09:10:00Z",
+     queued_at:"2026-12-01T09:10:00Z", worker_started_at:"2026-12-01T09:20:00Z", first_handoff_at:"2026-12-01T10:00:00Z",
+     reviewed_at:"2026-12-01T10:10:00Z", fix_ready_at:"2026-12-01T10:40:00Z",
+     blocked:[{start:"2026-12-01T10:25:00Z", end:"2026-12-01T10:26:00Z"}]}]' \
+    | bash -c 'exec 3<&0; exec "$@" /dev/fd/3' bash "$collector" "${window[@]}")
+[[ $report != *SYNTHETIC_CANARY* && $report != *author_id* ]]
+printf '%s\n' "$report" | jq -e '
+    .schema == "emo.dev-speed-baseline/v1" and .cohort.merged_pr_count == 1
+    and .summary.throughput_merged_prs_per_utc_day == 1
+    and .summary.rework == {classified:1, requested_changes:1, rate:1}
+    and .prs[0].ci_run_id == 4 and .prs[0].number == 91
+    and .prs[0].metrics == {
+        request_to_spec_seconds:600, worker_queue_wait_seconds:600, implementation_time_seconds:2400,
+        first_review_latency_seconds:600, fix_latency_seconds:1200, ci_wait_seconds:180,
+        merge_lead_time_seconds:3600, rework:true, blocked_time_seconds:60, commit_span_proxy_seconds:0
+    }' >/dev/null
+
+"$collector" "${window[@]}" | jq -e '.prs[0].metrics |
+    .request_to_spec_seconds == null and .fix_latency_seconds == null and .blocked_time_seconds == null
+    and .first_review_latency_seconds == 900' >/dev/null
+EMPTY_SEARCH=1 "$collector" example/emo 2026-11-01T00:00:00Z 2026-11-02T00:00:00Z \
+    | jq -e '.cohort.merged_pr_count == 0 and .summary.throughput_merged_prs_per_utc_day == 0' >/dev/null
+
+expect_failure() {
+    local label=$1
+    shift
+    local output
+    if output=$("$@" 2>/dev/null); then
+        printf 'Collector accepted %s\n' "$label" >&2
+        exit 1
+    fi
+    [[ -z $output ]]
+}
+expect_failure 'a failed metadata request' env FAIL_REVIEWS=1 "$collector" "${window[@]}"
+expect_failure 'the GitHub 250-commit cap' env FAIL_COMMIT_CAP=1 "$collector" "${window[@]}"
+expect_failure 'an unverified local HEAD' env FAIL_HEAD_OWNERSHIP=1 "$collector" "${window[@]}"
+expect_failure 'an incomplete merged-PR search' env FAIL_SEARCH_COUNT=1 "$collector" "${window[@]}"
+expect_failure 'an incomplete-search response' env INCOMPLETE_SEARCH=1 "$collector" "${window[@]}"
+expect_failure 'duplicate merged-PR search results' env DUPLICATE_SEARCH=1 "$collector" "${window[@]}"
+exec 4< <(printf '%s\n' \
+    '{"total_count":1,"incomplete_results":false,"items":[{"number":91}]}' \
+    '{"total_count":1,"incomplete_results":false,"items":[{"number":92}]}' \
+    '{"total_count":1,"incomplete_results":false,"items":[{"number":91}]}')
+if output=$(SEARCH_SEQUENCE_FD=4 "$collector" "${window[@]}" 2>&1); then
+    printf 'Collector accepted an unstable merged-PR search\n' >&2
+    exit 1
+fi
+[[ $output == *'Merged-PR search did not stabilize after 3 passes'* && $output != *'"schema"'* ]]
+exec 4<&-
+expect_failure 'an invalid PR lifecycle' env INVALID_PR_LIFECYCLE=1 "$collector" "${window[@]}"
+
+if "$collector" example/emo 2026-02-30T00:00:00Z 2026-12-02T00:00:00Z >/dev/null 2>&1; then
+    printf 'Collector accepted an invalid UTC date\n' >&2
+    exit 1
+fi
+if printf '%s\n' '[{"number":91,"blocked":[{"start":"2026-12-01T10:00:00Z","end":"2026-12-01T10:30:00Z"},{"start":"2026-12-01T10:20:00Z","end":"2026-12-01T10:40:00Z"}]}]' \
+    | bash -c 'exec 3<&0; exec "$@" /dev/fd/3' bash "$collector" "${window[@]}" >/dev/null 2>&1; then
+    printf 'Collector accepted overlapping blocked intervals\n' >&2
+    exit 1
+fi
+if printf '%s\n' '[{"number":91,"requested_at":"2026-12-01T10:00:00Z","spec_ready_at":"2026-12-01T09:00:00Z"}]' \
+    | bash -c 'exec 3<&0; exec "$@" /dev/fd/3' bash "$collector" "${window[@]}" >/dev/null 2>&1; then
+    printf 'Collector accepted reversed lifecycle events\n' >&2
+    exit 1
+fi
+if printf '%s\n' '[{"number":91,"worker_started_at":"2026-12-01T09:20:00Z","first_handoff_at":"2026-12-01T11:30:00Z"}]' \
+    | bash -c 'exec 3<&0; exec "$@" /dev/fd/3' bash "$collector" "${window[@]}" >/dev/null 2>&1; then
+    printf 'Collector accepted lifecycle events after merge\n' >&2
+    exit 1
+fi
+if printf '%s\n' '[{"number":91,"worker_started_at":"2026-12-01T09:20:00Z","first_handoff_at":"2026-12-01T10:00:00Z","reviewed_at":"2026-12-01T10:10:00Z","fix_ready_at":"2026-12-01T10:10:00Z"}]' \
+    | bash -c 'exec 3<&0; exec "$@" /dev/fd/3' bash "$collector" "${window[@]}" >/dev/null 2>&1; then
+    printf 'Collector accepted a fix handoff before the first change request\n' >&2
+    exit 1
+fi
+printf 'development-speed collector offline test: PASS\n'

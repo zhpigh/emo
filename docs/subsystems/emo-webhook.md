@@ -1,15 +1,21 @@
 # emo-webhook
 
 `crates/emo-webhook` is the shared foundation for Webhook-based channels such as
-Douyin, Kuaishou, Xiaohongshu, and future official platform integrations. It does
-not implement a platform adapter, sending, media handling, or a hosted relay.
+Douyin, Kuaishou, Xiaohongshu, and future official platform integrations. The
+foundation itself does not implement a platform adapter, sending, media
+handling, or a hosted relay. The separate `emo-channel-xiaohongshu` crate adds
+only the officially documented GET challenge verifier.
 
 Product channel ids remain `douyin`, `kuaishou`, and `xiaohongshu`; these are the
 only channel ids accepted by this foundation today. Subject type, application
 type, scopes, ingress, permissions, and connection state belong to an internal
 `ConnectionProfile`; they never create new user-visible channels. Existing
-outbound and desktop channels, including WeChat and WeCom, cannot be turned into
-Webhook profiles.
+outbound and desktop channels, including WeChat, WeCom, Messenger, and Viber,
+cannot be turned into Webhook profiles. Messenger's normal Meta webhook requires
+a public HTTPS callback and is deliberately not registered here while public
+ingress and relays are paused; its Page Send API slice remains outbound-only.
+Viber likewise remains outbound-only until an owner-approved public HTTPS webhook
+path exists; no Viber callback or `set_webhook` operation is registered here.
 
 ## Security boundary
 
@@ -64,20 +70,25 @@ an adapter has verified them):
       "inbound_event": true,
       "send_in_session": false,
       "recall": false,
-      "lead_notification": false
+      "lead_notification": false,
+      "attachment_receive": false,
+      "attachment_send": false
     },
     "signing_secret_env": "DOUYIN_WEBHOOK_SECRET"
   }
 ]
 ```
 
-`CapabilityManifest` defaults every flag to `false`. Effective capabilities are
-empty until both `verified` is true and all required scopes are granted, and are
-then intersected with operations the registered adapter actually implements.
-A verification-only adapter therefore cannot advertise sending, recall, or
-notifications as effective. Requested capabilities remain configuration
-metadata. The foundation intentionally has no generic broadcast or bulk-send
-capability.
+`CapabilityManifest` defaults every flag to `false`, including
+`attachment_receive` and `attachment_send`. Effective capabilities are empty
+until both `verified` is true and all required scopes are granted, and are then
+intersected with operations the registered adapter actually implements.
+Attachment receive requires `inbound_event`, and attachment send requires
+`send_in_session`; neither flag enables downloading, decoding, persistence, or
+sending by itself. A verification-only adapter therefore cannot advertise
+sending, attachments, recall, or notifications as effective. Requested
+capabilities remain configuration metadata. The foundation intentionally has no
+generic broadcast or bulk-send capability.
 Ingress requests are rejected unless their effective capability set contains
 `challenge` or `inbound_event` as appropriate; an event envelope cannot claim a
 capability outside that effective set.
@@ -96,8 +107,27 @@ A profile can be configured as ready only when its named signing-secret
 environment variable is present and non-empty. The value is never serialized or
 included in diagnostics. A runtime adapter must also be registered, and daemon
 diagnostics require the listener to be accepting. The foundation registers no
-real platform adapter, so unverified platform behavior is never presented as
-working.
+adapter by itself; the daemon currently registers the challenge-only
+Xiaohongshu adapter. Unverified or unimplemented platform behavior is never
+presented as working.
+
+## Domestic readiness model
+
+`DomesticChannelState` is an internal, fail-closed readiness model for `douyin`,
+`kuaishou`, and `xiaohongshu`. It is not a platform adapter, is not registered by
+the daemon, performs no network or file I/O, and cannot establish production
+connectivity. Every baseline starts with provider verification, scope, legal relationship,
+adapter availability, inbound, send, and both attachment flags set to `false`.
+
+Production inbound for all three channels is hard-disabled while
+`DOMESTIC_PRODUCTION_INGRESS` is `Paused`; local metadata cannot override it.
+The model exposes no effective capabilities and therefore never reports a
+production `ready` state. Its send gate additionally requires a verified provider,
+granted scope, verified legal recipient relationship, a concrete adapter, an
+enabled send capability, and either explicit owner confirmation or a narrow
+pre-authorized policy. Attachments remain separately opt-in. The separate
+Xiaohongshu challenge adapter adds no production message connectivity, and
+production public ingress remains paused under the no-cloud-relay decision.
 
 ## Listener configuration
 

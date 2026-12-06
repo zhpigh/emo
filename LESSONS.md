@@ -22,6 +22,13 @@ duplicate event `id` values and logs `Seen {count}× duplicate QQ event`; WeCom
 suppresses duplicate `msgid` values and logs `Seen {count}× duplicate WeCom
 event`.
 
+## Test readiness
+
+- **Seen 6×** across 200 full WeCom suite runs in the PR #13 review (4 at
+  base, 2 at the reviewed head): a TCP accept was mistaken for a subscribed
+  session. Wait for the channel's connected state before injecting a frame,
+  and assert the expected reconnect before shutdown.
+
 ## SQLite shutdown and benchmark scans
 
 Seen 2× or more: benchmark CLI tests failed before guard evaluation when the

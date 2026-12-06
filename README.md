@@ -2,10 +2,11 @@
 
 emo 是一个开源的本机 Harness 消息桥：一次安装，让 Claude Code、Codex、其他 Harness 和终端都能通过同一套本地服务收发渠道消息。
 
-当前阶段实现 **飞书、钉钉、QQ 机器人、Discord Bot、企业微信智能机器人、Slack Socket Mode 与 Telegram Bot 纵向切片** 与基础架构；
+当前阶段实现 **飞书、钉钉、QQ 机器人、Discord Bot、企业微信智能机器人、Slack Socket Mode、Telegram Bot、Google Chat、Matrix、Mastodon、Messenger 官方发送 API 与 Viber 官方出站切片** 与基础架构；Bilibili 当前仅有官方能力阻塞与 fail-closed 状态模型，不属于已实现渠道；
 QQ 仅使用官方 QQ 机器人网关与 OpenAPI，Discord 仅使用官方 Bot Gateway 与 REST API，
-Slack 仅使用官方应用与 bot token，Telegram 仅使用官方 Bot API。企业微信是独立渠道 `wecom`（显示名“企业微信”），
-仅使用官方智能机器人长连接，渠道 id、配置、凭据、状态与发送目标均不与微信共用。
+Slack 仅使用官方应用与 bot token，Telegram 仅使用官方 Bot API，Google Chat、Matrix、Mastodon、Messenger 与 Viber 仅使用各自官方 API。
+Messenger 仅实现官方 Page Send API 的显式文本回复；Viber 仅实现官方 Bot API 出站文本。两者接收均保持阻塞，因为当前没有获批的公网 webhook 入站路径。
+企业微信是独立渠道 `wecom`（显示名“企业微信”），仅使用官方智能机器人长连接，渠道 id、配置、凭据、状态与发送目标均不与微信共用。
 
 另提供 **opt-in 微信桌面连接器**（`wechat`，显示名“微信”）：macOS Accessibility
 仅驱动官方客户端，非官方 API、非个人号协议。微信连接器在隔离且保持解锁的 macOS
@@ -40,6 +41,9 @@ Claude Code / Codex / other Harness
                     |
    Feishu / DingTalk / QQ / Discord / WeCom / Slack WebSocket + HTTPS (outbound only)
    Telegram Bot API getUpdates long polling (outbound only)
+   Google Chat REST polling / Matrix Client-Server sync / Mastodon API polling (outbound only)
+   Messenger Page Send API text replies (outbound only; receive blocked)
+   Viber Bot API send_message (outbound only; public webhook receive blocked)
    WeChat desktop AX (opt-in, isolated unlocked macOS session)
 
 Optional owner-approved Webhook channels:
@@ -49,18 +53,20 @@ Optional owner-approved Webhook channels:
 只有一个 daemon 拥有渠道连接。直接渠道保持出站连接；Webhook 例外仅允许用户自己的
 网关把平台请求转发到私有 `0600` Unix socket（位于 `0700` run 目录），不监听 TCP 或
 公网地址。emo 不提供公网监听、public relay、云中继或托管回调服务，也不会在 daemon
-接受请求前替平台报告成功。
+接受请求前替平台报告成功。小红书目前只实现官方小程序客服 GET 握手验签；加密 POST、
+发送与附件保持关闭，不能把握手通过描述为生产客服消息已接通。详见
+[小红书子系统](docs/subsystems/emo-channel-xiaohongshu.md)。
 
 ## 构建与检查
 
-需要 Rust 1.89+ 和 `just`。
+需要 Rust 1.89+、`just` 和 `jq`（用于只读 worker 恢复脚本测试）。
 
 ```sh
 cargo build --workspace
 just check
 ```
 
-`just check` 是唯一完成门槛：格式检查、clippy `-D warnings`、全部测试、存储与 Webhook 架构测试、文档索引与链接检查。所有测试都不需要真实飞书、钉钉、QQ、Discord、企业微信、Slack、Telegram 或 Webhook 凭据或外部网络；Webhook 测试只使用合成请求和本机私有 Unix socket。
+`just check` 是唯一完成门槛：格式检查、clippy `-D warnings`、工作区全部 feature 测试、存储/Webhook/小红书架构测试、文档索引与链接测试、开发速度采集器测试、静态隔离 `audit-guard`、只读 worker 恢复脚本测试。所有测试都不需要真实飞书、钉钉、QQ、Discord、企业微信、Slack、Telegram、Google Chat、Mastodon、Messenger、Viber、小红书或 Webhook 凭据或外部网络；Webhook 测试只使用合成请求和本机私有 Unix socket。GitHub Actions 复用同一门禁并额外执行 `cargo build --workspace`，另用 Rust 1.89 构建工作区并运行企业微信测试，防止最低版本兼容性回归。开发过程改进循环、指标与复核清单见 [Development RSI](docs/engineering/development-rsi.md)。
 
 ## 安装到本机
 
@@ -230,8 +236,90 @@ emo-daemon run
 的 URL 和错误响应不会写入日志。真实账号行为仍需 Bot 所有者验证，见
 [Telegram 子系统文档](docs/subsystems/emo-channel-telegram.md#owner-supplied-requirements)。
 
-没有飞书、钉钉、QQ、Discord、企业微信、Slack 或 Telegram 凭据也可以运行 `emo doctor` 和所有测试；此时 daemon
-显示 `channels: none configured`。
+没有飞书、钉钉、QQ、Discord、企业微信、Slack、Telegram、Google Chat、Matrix、Mastodon、Messenger 或 Viber 凭据也可以运行 `emo doctor` 和所有测试；此时 daemon 显示 `channels: none configured`。
+
+## Matrix 配置
+
+Matrix 只使用官方 Client-Server API：通过环境变量提供 access token 和经校验的 HTTPS
+homeserver，daemon 取得独占锁后发起带接收房间过滤器的有界 `/sync` 出站长轮询，并在本地进行
+防御性房间过滤。游标与去重集合仅存在内存中，重启后的首次 sync 没有 `since`，近期事件可能重放，
+因此是至少一次而非精确一次语义，也不承诺补齐离线 backlog。遇到 `timeline.limited` 会停止而
+不跳过缺口，因为本切片未实现 backfill。
+
+```sh
+export EMO_MATRIX_ACCESS_TOKEN='...'
+export EMO_MATRIX_HOMESERVER='https://matrix.example.org'
+export EMO_MATRIX_ROOMS='!room:example.org'
+emo-daemon run
+```
+
+发送默认关闭。需要发送时显式设置 `EMO_MATRIX_SEND_ENABLED=true`，并在
+`EMO_MATRIX_SEND_ROOMS` 中列出已包含于 `EMO_MATRIX_ROOMS` 的允许房间。发送目标是带前导 `!`
+的原始 room id。文件、附件下载与回复格式不支持，正文和凭据只驻留内存。真实 homeserver
+兼容性和账号授权尚未验证，见
+[Matrix 子系统文档](docs/subsystems/emo-channel-matrix.md#owner-supplied-requirements)。
+
+## Viber 配置
+
+Viber 当前只实现官方 Bot API 的出站文本切片，入站仍被阻塞：Viber 通常需要公网
+HTTPS webhook，而 emo 的公网 ingress 与云中继保持暂停。此切片不监听公网端口、不调用
+`set_webhook`，也不声称可以收消息：
+
+```sh
+export EMO_VIBER_BOT_TOKEN='...'
+export EMO_VIBER_SENDER_NAME='emo'
+export EMO_VIBER_ALLOWED_RECEIVERS='<subscribed_viber_user_id>'
+emo-daemon run
+```
+
+三个变量都必须设置；接收者列表只接受 1–64 个精确的已订阅 Viber user id，不支持
+通配符、广播、群、回复或附件。发送目标使用 `user:<viber_user_id>`，只有 daemon 持锁后
+的 `get_account_info` readiness 成功才允许发送。所有者还必须拥有有效 Viber 账号和活跃
+bot（Viber 文档称 bot 目前只能按商业条款创建），并记录订阅者 id；完整 webhook、CA、
+事件与签名前置条件见 [Viber 子系统文档](docs/subsystems/emo-channel-viber.md#owner-supplied-requirements)。
+真实账号授权与投递仍未验证，完整 Viber 条目在所有者批准入站路径前不算完成。
+
+## 微博官方接入阻塞状态
+
+`emo-channel-weibo` 目前只是离线配置/就绪度切片，不是 `Channel` 适配器，也未注册到
+daemon 或已实现渠道列表。微博旧版公开私信发送接口已被官方标记为停止开放，当前官方
+资料没有核验到可用的有界私信轮询接收契约，因此发送、接收和附件全部保持关闭；不使用
+公网监听、云中继、爬取、个人号自动化或桌面模拟。完整证据、环境变量名称和解除阻塞条件见
+[微博子系统文档](docs/subsystems/emo-channel-weibo.md)。在官方收发契约与主人认可的入站
+路径成立前，微博整体事项仍未完成。
+
+## Mastodon 配置
+
+Mastodon 只使用所有者选定实例的官方 HTTPS REST API：`GET /api/v1/notifications`
+出站长轮询只接收 `mention`，`POST /api/v1/statuses` 只发送显式回复。没有 webhook、
+公网监听、中继、streaming replay 承诺或自动回复：
+
+```sh
+export EMO_MASTODON_BASE_URL='https://mastodon.example'
+export EMO_MASTODON_ACCESS_TOKEN='...'
+# 发送默认关闭；启用时还必须设置账号 allowlist
+# export EMO_MASTODON_ALLOW_SEND='true'
+# export EMO_MASTODON_ALLOWED_ACCOUNTS='7,8'
+# export EMO_MASTODON_VISIBILITY='unlisted'
+emo-daemon run
+```
+
+发送目标使用 `mention:<account_id>`，并且必须把入站 envelope 的 `message_id`
+（同账号的 `mention:<account_id>:<status_id>`）作为 `--reply-to`；该状态必须已在认证
+提及通知中实际观察到。后续轮询每轮最多回溯 8 页、640 条通知，达到上限后从最新页重新
+开始。游标、去重集合和已观察回复目标只保存在内存中；重启后只能看到实例仍保留的最新
+一页提及，可能遗漏已退出该页的通知，也可能在去重淘汰后重复投递。附件、媒体下载、
+主动发帖和自动回复均不支持。真实实例授权、保留窗口、限流与投递行为尚未验证，见
+[Mastodon 子系统文档](docs/subsystems/emo-channel-mastodon.md#owner-supplied-requirements)。
+
+## Messenger 官方发送切片
+
+Messenger (`messenger`) 仅实现 Page access token 认证的官方文本回复：需要
+`EMO_MESSENGER_PAGE_ACCESS_TOKEN`、`EMO_MESSENGER_PAGE_ID`、明确的
+`EMO_MESSENGER_ALLOWED_PSIDS` 和 `EMO_MESSENGER_SEND_AUTHORIZED=true`。目标为
+`psid:<PSID>`，并且必须提供回复消息 ID。仅允许策略范围内的显式发送，不自动回复或转发。
+接收能力保持关闭：Messenger 正常 webhook 需要公网 HTTPS callback，而 emo 当前暂停公网接入、隧道、VPS 代理和云中继；不应将本地 webhook socket 误认为已完成 Messenger 接收。Meta app、Page、权限、App Review、消息窗口与速率限制均需所有者自行确认，配置不代表已授权或投递成功。详见
+[Messenger 子系统与所有者清单](docs/subsystems/emo-channel-messenger.md)。
 
 ## 使用
 
@@ -248,6 +336,10 @@ emo send --channel wecom --to 'group:<chatid>' --text '你好'
 emo send --channel slack --to 'channel:<channel_id>' --text '你好'
 emo send --channel slack --to 'dm:<app_dm_id>' --text '你好'
 emo send --channel telegram --to 'chat:424242' --text '你好'
+emo send --channel matrix --to '!room:example.org' --text '你好'  # explicit send opt-in required
+emo send --channel mastodon --to 'mention:7' --reply-to 'mention:7:99' --text '你好'
+emo send --channel messenger --to 'psid:<PSID>' --reply-to '<message-id>' --text '你好'
+emo send --channel viber --to 'user:<viber_user_id>' --text '你好'
 emo recv --conversation '<chat_id>'
 emo recv --conversation '<chat_id>' --wait --timeout 30
 emo recv --conversation '<chat_id>' --json
@@ -255,13 +347,15 @@ emo recv --conversation '<chat_id>' --ids-only
 emo doctor
 ```
 
-钉钉、QQ、Discord、企业微信、Slack 和 Telegram 发送目标必须带显式前缀：Discord 的
+钉钉、QQ、Discord、企业微信、Slack、Telegram 和 Mastodon 发送目标必须带显式前缀：Discord 的
 `channel:` 同时用于群文本频道与私聊频道；钉钉 `user:` 表示单聊员工 id，`group:`
 表示群 `openConversationId`；QQ `user:` 表示 C2C `user_openid`，`group:` 表示
 `group_openid`；企业微信 `user:` 表示单聊 `userid`，`group:` 表示群 `chatid`；Slack `channel:` 表示频道，
 `dm:` 表示 bot 与用户的应用私聊（使用 Slack 的 `D...` 会话 id，而不是 `U...` 用户 id）；
 Telegram 使用 `chat:<numeric_chat_id>`，forum topic 使用
-`chat:<numeric_chat_id>:topic:<topic_id>`。裸 id 会被拒绝，避免把目标路由到错误的发送接口。
+`chat:<numeric_chat_id>:topic:<topic_id>`；Mastodon 使用 `mention:<account_id>`，回复引用使用
+`mention:<account_id>:<status_id>`；Messenger 使用 `psid:<PSID>` 并要求显式回复消息 ID；
+Viber 使用 `user:<viber_user_id>`，且必须精确命中 `EMO_VIBER_ALLOWED_RECEIVERS`。裸 id 会被拒绝，避免把目标路由到错误的发送接口。
 
 MCP Harness 使用 `list_channels`、`list_connections`、`connection_status`、
 `list_conversations`、`read_messages`、`send_message`。CLI 可用
@@ -290,5 +384,8 @@ MCP Harness 使用 `list_channels`、`list_connections`、`connection_status`、
 [ADR 0002](docs/adr/0002-no-message-storage.md) 与
 [ADR 0003](docs/adr/0003-isolated-runtime-host.md) 与
 [Slack Socket Mode ADR](docs/adr/0010-slack-socket-mode.md)、
-[Telegram Bot API ADR](docs/adr/0008-telegram-official-bot-api.md)。全部子系统文档见
-[索引](docs/subsystems/README.md)，贡献规则见 [AGENTS.md](AGENTS.md)。
+[Telegram Bot API ADR](docs/adr/0008-telegram-official-bot-api.md)、
+[Matrix Client-Server API ADR](docs/adr/0013-matrix-client-server-api.md)、
+[Mastodon Official API ADR](docs/adr/0013-mastodon-official-api.md) 与
+[Viber 官方出站切片 ADR](docs/adr/0014-viber-official-outbound-only.md)。全部子系统文档见
+[索引](docs/subsystems/README.md)。Bilibili 评估记录见 [官方能力切片](docs/channels/bilibili.md)；贡献规则见 [AGENTS.md](AGENTS.md)。

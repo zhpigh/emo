@@ -13,6 +13,9 @@ tests, store architecture tests, docs index/link tests, and the static
 isolation audit/guard (`just audit-guard`) must all pass. Report the exact
 command and result. Do not weaken or skip a gate to make a change pass.
 
+For development-speed pilots, start with the [worker spec and timing card](docs/engineering/worker-spec-template.md)
+and follow the [development-speed playbook](docs/engineering/development-speed.md).
+
 ## Non-negotiable product invariants
 
 - One resident `emo-daemon` owns all channel connections.

@@ -35,7 +35,7 @@
 | --- | --- |
 | 一个常驻 daemon 独占连接 | `kuaishou` 单渠道；一个连接 profile 对应一个开发者应用；多应用不拆产品渠道 |
 | 客户端无状态、本地 IPC | CLI/MCP 只发命令，不持有平台 WebSocket/凭证 |
-| 禁云中继 | 生产公网 Webhook 当前 **blocked**；只允许同机/隔离私网合成 fixture，不使用 VPS 反代或第三方隧道（见[暂停边界](local-webhook-gateway.md)） |
+| 禁云中继 | 生产公网 Webhook 当前 **blocked**；只允许同机合成 fixture，不使用 VPS 反代或第三方隧道（见[暂停边界](local-webhook-gateway.md)） |
 | 正文不落盘 | 原始 body、解密内容、媒体只在内存；持久化仅限 emo-store 当前任务事实字段，不新增 opaque 引用或发送台账 |
 | 出站确认 | 每次发送须主人显式确认或命中预授权窄范围策略；自动回复默认关闭，策略可撤销、可审计 |
 | 附件默认关闭 | `attachment_receive = false`、`attachment_send = false`；单独能力、平台权限和主人确认后才可启用 |
@@ -44,7 +44,7 @@
 
 ## 5. 最小验收标准
 
-1. 用同机/隔离私网合成 fixture 验证 Webhook 保存校验 POST 返回 `200 {"result":1}`；`kwaisign` 错误请求被拒绝且不回成功。报告不得把 fixture 通过写成生产 Webhook 已接通。
+1. 用同机合成 fixture 验证 Webhook 保存校验 POST 返回 `200 {"result":1}`；`kwaisign` 错误请求被拒绝且不回成功。报告不得把 fixture 通过写成生产 Webhook 已接通。
 2. 至少接收并处理控制台实际列出的验证/授权事件（公开资料常见示例为 `TEST` / `AUTHORIZE` / `UN_AUTHORIZE`，具体以控制台为准，**需登录控制台核验**），外层字段与重试能正确标准化。
 3. 重复推送不重复处理；用业务幂等键，不把随机 `message_id` 当业务主键。
 4. **若后台确认有会话/客服消息事件**：收到一条文本客服消息；无本次主人确认且无有效窄范围策略时发送被拒，确认后才可在官方窗口内回复。
@@ -74,9 +74,9 @@
 | 不知道有什么事件 | 主人登录管理中心，提供 Webhook 可订阅事件清单中是否存在客服/会话消息事件，并提供一个测试事件类型名 |
 | 不知道能否发送 | 后台确认客服/电商客服生产发送 API 文档、scope、环境地址与权限；不能只给第三方镜像 |
 | 自动回复合规 | 后台确认披露文案、目标用户范围、随时关闭入口与发送时段配置项；emo 侧策略默认关闭并可撤销 |
-| 公网入站 | **blocked**：主人须先作出新的 ingress 授权与架构决策；当前仅允许同机/隔离私网合成 fixture，不提供 VPS 反代或第三方隧道（见[暂停边界](local-webhook-gateway.md)） |
+| 公网入站 | **blocked**：主人须先作出新的 ingress 授权与架构决策；当前仅允许同机合成 fixture，不提供 VPS 反代或第三方隧道（见[暂停边界](local-webhook-gateway.md)） |
 | 发送确认 | 主人批准逐次确认流程，或提供默认关闭的窄范围自动回复策略模板、撤销责任与运行期审计要求 |
 | 附件 | 默认保持关闭；如确需启用，主人另行批准附件能力、平台权限和确认流程 |
-| 实施前置 | 主人批准 `AGENTS.md` webhook 例外与新的 ingress 架构；PR #12 合并后按公开契约绑定本地 ingress（本切片不依赖其接口） |
+| 实施前置 | 私有 Unix-socket webhook 基础已合并；生产公网 ingress 决策、真实 provider、客服事件/发送接口与平台适配器仍未验证 |
 
 相关：[快手应用管理规范](https://open.kuaishou.com/platformDocs/newGuide/applicationManagementSpecifica.html)、[快手电商开放平台](https://open.kwaixiaodian.com/dev)、[公网 Webhook 暂停边界](local-webhook-gateway.md)、[出站确认与合规群发](compliance-bulk-send.md)。

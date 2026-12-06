@@ -5,7 +5,7 @@
 ## Commands
 
 ```text
-emo setup [--dry-run]
+emo setup [--dry-run] [--acknowledge-project-overrides]
 emo send --channel feishu --to <chat_id> --text <text>
 emo send --channel feishu --to <chat_id> --file <path-inside-EMO_SEND_ROOT>
 emo send --channel dingtalk --to user:<staff_id> --text <text>
@@ -16,8 +16,10 @@ emo send --channel discord --to channel:<channel_id> --text <text>
 emo send --channel wecom --to user:<userid> --text <text>
 emo send --channel wecom --to group:<chatid> --text <text>
 emo send --channel wechat --to <approved-desktop-target-id> --text <text>
+emo send --channel mastodon --to mention:<account_id> --reply-to mention:<account_id>:<status_id> --text <text>
 emo send --channel telegram --to chat:<numeric_chat_id> --text <text>
 emo send --channel slack --to channel:<channel_id> --text <text>
+emo send --channel viber --to user:<viber_user_id> --text <text>
 emo recv [--conversation <id>] [--after <message_id>] [--limit N] \
          [--wait] [--timeout SECONDS] [--json | --ids-only]
 emo connections [--connection <connection_id>]
@@ -73,7 +75,12 @@ is the `wecom` / 企业微信 channel; WeChat (`wechat` / `微信`) is a
 separate opt-in desktop channel provided by `emo-channel-wechat-desktop`.
 Telegram text targets use `chat:<numeric_chat_id>`; forum topics use
 `chat:<numeric_chat_id>:topic:<topic_id>`. Replies append `:<message_id>` to
-the exact conversation id, so cross-topic replies are rejected.
+the exact conversation id, so cross-topic replies are rejected. Mastodon text
+targets use `mention:<account_id>` and require a same-account reply reference
+`mention:<account_id>:<status_id>`; file sends are unsupported. Viber text
+targets use `user:<viber_user_id>` and must exactly match
+`EMO_VIBER_ALLOWED_RECEIVERS`; replies, files, and downloads are unsupported,
+and receive remains blocked pending owner-approved public HTTPS webhook ingress.
 
 ## setup
 
@@ -89,9 +96,27 @@ Setup is split into a read-only planning phase and a transactional apply phase:
    touched.
 2. `apply` proves `$EMO_HOME/facts.db` exists, is nonzero, and has the
    `task_facts` schema, takes an exclusive cross-process `$EMO_HOME/setup.lock`,
-   verifies the schema again under the lock, then writes. On any failure,
-   completed writes are rolled back; a distinct message is printed if rollback
-   itself fails.
+   verifies the schema again under the lock, rechecks supported project-layer
+   overrides, then writes. On any failure, completed writes are rolled back; a
+   distinct message is printed if rollback itself fails.
+
+For detected Pi, T3 Code and gptme installs, planning and the pre-write recheck
+inspect only the bounded project scopes documented in the
+[Harness subsystem](emo-harness.md#emo-harness). A known `emo` shadowing or
+disablement fails closed unless `--acknowledge-project-overrides` is supplied;
+acknowledgment preserves the project file and prints an explicit warning that
+user-scope setup does not guarantee effective project behavior. Planning records
+the exact bytes of those layers and apply aborts before any write if they
+changed, so an acknowledgment cannot authorize a different state than the one
+reviewed. Workspace file/parent symlinks are rejected before contents are read,
+and T3 Code's final effective-settings symlink also fails closed.
+
+Pi honors absolute `PI_CODING_AGENT_DIR` as `<dir>/mcp.json`, and T3 Code honors
+absolute `T3CODE_HOME` as `<home>/userdata/settings.json`; the corresponding
+exact `EMO_*` file override wins. Invalid or empty native values fail with
+content-free diagnostics. gptme's project detection includes explicit
+`auto_start = false`; an absent optional value is not classified as an explicit
+project override, and emo writes `auto_start = true` in the user-scope entry.
 
 Prerequisite checks:
 
@@ -108,8 +133,11 @@ that `emo-mcp` answers MCP `initialize` and `tools/list` requests before applyin
 daemon or MCP failure exits nonzero and writes no Harness config.
 
 Automated Harness integrations, all written atomically (`0600` for config,
-`0644` for guides) via a temporary file and rename. Symlinked config files are
-canonicalized so the real target is updated and the link survives:
+`0644` for guides) via a temporary file and rename. Ordinary user-scope config
+symlinks are canonicalized so the real target is updated and the link survives;
+project-config inspection never follows workspace file/parent symlinks, and a
+T3 Code effective-settings symlink is rejected because that file is both project
+evidence and a write target:
 
 - Claude Code: the user config gets `mcpServers.emo`. With
   `CLAUDE_CONFIG_DIR` set, the config is
@@ -122,7 +150,7 @@ canonicalized so the real target is updated and the link survives:
   atomic write path.
 - Every setup also writes `$EMO_HOME/GUIDE.md`.
 
-The [Harness registry](emo-harness.md) also installs user-scope MCP entries for Gemini CLI, Qwen Code, current Kimi Code CLI, Cline CLI, and the JSON-based OpenHands CLI, without skills. See [detection rules and fallback](../install.md). Unknown tools are unsupported; no config is guessed.
+The [Harness registry](emo-harness.md) also installs user-scope MCP entries for Gemini CLI, Qwen Code, current Kimi Code CLI, Cline CLI, the JSON-based OpenHands CLI, Cursor, Junie CLI, Factory Droid, Amp and OpenCode, without skills. Amp requires an existing strict-JSON config. OpenCode default detection requires an existing strict-JSON config, while explicit `EMO_OPENCODE_CONFIG_DIR` may create `opencode.json` in an empty override directory. Their JSONC-capable directory/binary presence alone is not default detection evidence. `emo harness show` reports version/capability metadata and honest verification labels. See [detection rules and fallback](../install.md). Unknown tools are unsupported; no config is guessed.
 
 After writing, setup prints the configured channel ids. When none are
 configured it lists the implemented registry and registry-generated credential
