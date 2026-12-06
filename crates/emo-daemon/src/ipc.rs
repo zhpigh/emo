@@ -17,101 +17,147 @@ pub const SUBSCRIPTION_CAPACITY: usize = 64;
 pub const CONNECTION_QUEUE_CAPACITY: usize = 128;
 pub const MAX_CONNECTION_REQUESTS: usize = 128;
 
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(tag = "command", rename_all = "snake_case")]
-pub enum Command {
-    Ping,
-    Status,
-    Stop,
-    ListChannels,
-    ListConnections,
-    ConnectionStatus {
-        connection_id: String,
-    },
-    ListConversations,
-    ReadMessages {
-        conversation_id: Option<String>,
-        after: Option<String>,
-        limit: Option<usize>,
-    },
-    PrepareEmail {
-        email: serde_json::Value,
-        body_base64: zeroize::Zeroizing<String>,
-        file_name: Option<String>,
-    },
-    /// Owner-only CLI review path; never exposed by emo-mcp.
-    ReviewEmail {
-        draft: String,
-    },
-    /// Owner-only CLI approval path; never exposed by emo-mcp.
-    ApproveEmail {
-        draft: String,
-    },
-    WaitMessages {
-        wait_id: String,
-        conversation_id: Option<String>,
-        after: Option<String>,
-        limit: Option<usize>,
-        timeout_ms: u64,
-    },
-    CancelWait {
-        wait_id: String,
-    },
-    SendMessage {
-        channel: String,
-        conversation_id: String,
-        body_base64: zeroize::Zeroizing<String>,
-        file_name: Option<String>,
-        reply_to: Option<String>,
-        /// Namespaced email request. Internal account ids and provider names
-        /// are never accepted here.
-        #[serde(default)]
-        email: Option<serde_json::Value>,
-    },
-    /// Prepare an outbound message that requires an explicit human
-    /// confirmation. Nothing is transmitted.
-    PrepareSend {
-        channel: String,
-        conversation_id: String,
-        body_base64: zeroize::Zeroizing<String>,
-    },
-    /// Send a message that was prepared and confirmed by a human.
-    SendMessageConfirmed {
-        channel: String,
-        conversation_id: String,
-        body_base64: zeroize::Zeroizing<String>,
-        approval_id: String,
-        confirmation_code: SecretString,
-    },
-    /// Prepare an exact LINE text push for owner confirmation. This command
-    /// never charges budget or calls the channel adapter.
-    PrepareLineSend {
-        conversation_id: String,
-        body_base64: zeroize::Zeroizing<String>,
-    },
-    /// Retrieve a still-pending LINE operation by its unguessable operation id.
-    GetLineSendPending {
-        operation_id: String,
-    },
-    /// Confirm and execute exactly one prepared LINE operation.
-    ConfirmLineSend {
-        operation_id: String,
-        owner_confirmation: String,
-    },
-    Subscribe {
-        conversation_id: Option<String>,
-        after: Option<String>,
-    },
-    DesktopStatus {
-        connector: String,
-    },
-    ListDesktopConversations {
-        connector: String,
-    },
-    ReadDesktopConversation {
-        connector: String,
-        target_id: String,
-    },
+/// Define `Command` and derive its wire-tag set from the same definition.
+///
+/// The variant list is written exactly once, in the invocation below. The
+/// macro emits the enum, [`Command::wire_tag`], and [`Command::all_variants`]
+/// from that one list, so adding a variant automatically adds its tag to the
+/// variant set. A guard test compares concrete instances against that generated
+/// set, which makes a forgotten instance a failure instead of a silent gap.
+macro_rules! command_enum {
+    (
+        $(#[$meta:meta])*
+        pub enum Command {
+            $(
+                $(#[$vmeta:meta])*
+                $variant:ident $({ $($field:tt)* })? => $tag:literal,
+            )*
+        }
+    ) => {
+        $(#[$meta])*
+        pub enum Command {
+            $(
+                $(#[$vmeta])*
+                #[serde(rename = $tag)]
+                $variant $({ $($field)* })?
+            ),*
+        }
+
+        impl Command {
+            /// The wire tag for this command. The generated match is exhaustive,
+            /// so adding a variant without a tag is a compile error.
+            pub fn wire_tag(&self) -> &'static str {
+                match self {
+                    $(Self::$variant { .. } => $tag,)*
+                }
+            }
+
+            /// Every command variant's wire tag, in definition order. Derived
+            /// from the enum definition above, not a second hand-written list.
+            pub fn all_variants() -> Vec<&'static str> {
+                vec![$($tag),*]
+            }
+        }
+    };
+}
+
+command_enum! {
+    #[derive(Clone, Serialize, Deserialize)]
+    #[serde(tag = "command", rename_all = "snake_case")]
+    pub enum Command {
+        Ping => "ping",
+        Status => "status",
+        Stop => "stop",
+        ListChannels => "list_channels",
+        ListConnections => "list_connections",
+        ConnectionStatus {
+            connection_id: String,
+        } => "connection_status",
+        ListConversations => "list_conversations",
+        ReadMessages {
+            conversation_id: Option<String>,
+            after: Option<String>,
+            limit: Option<usize>,
+        } => "read_messages",
+        PrepareEmail {
+            email: serde_json::Value,
+            body_base64: zeroize::Zeroizing<String>,
+            file_name: Option<String>,
+        } => "prepare_email",
+        /// Owner-only CLI review path; never exposed by emo-mcp.
+        ReviewEmail {
+            draft: String,
+        } => "review_email",
+        /// Owner-only CLI approval path; never exposed by emo-mcp.
+        ApproveEmail {
+            draft: String,
+        } => "approve_email",
+        WaitMessages {
+            wait_id: String,
+            conversation_id: Option<String>,
+            after: Option<String>,
+            limit: Option<usize>,
+            timeout_ms: u64,
+        } => "wait_messages",
+        CancelWait {
+            wait_id: String,
+        } => "cancel_wait",
+        SendMessage {
+            channel: String,
+            conversation_id: String,
+            body_base64: zeroize::Zeroizing<String>,
+            file_name: Option<String>,
+            reply_to: Option<String>,
+            /// Namespaced email request. Internal account ids and provider names
+            /// are never accepted here.
+            #[serde(default)]
+            email: Option<serde_json::Value>,
+        } => "send_message",
+        /// Prepare an outbound message that requires an explicit human
+        /// confirmation. Nothing is transmitted.
+        PrepareSend {
+            channel: String,
+            conversation_id: String,
+            body_base64: zeroize::Zeroizing<String>,
+        } => "prepare_send",
+        /// Send a message that was prepared and confirmed by a human.
+        SendMessageConfirmed {
+            channel: String,
+            conversation_id: String,
+            body_base64: zeroize::Zeroizing<String>,
+            approval_id: String,
+            confirmation_code: SecretString,
+        } => "send_message_confirmed",
+        /// Prepare an exact LINE text push for owner confirmation. This command
+        /// never charges budget or calls the channel adapter.
+        PrepareLineSend {
+            conversation_id: String,
+            body_base64: zeroize::Zeroizing<String>,
+        } => "prepare_line_send",
+        /// Retrieve a still-pending LINE operation by its unguessable operation id.
+        GetLineSendPending {
+            operation_id: String,
+        } => "get_line_send_pending",
+        /// Confirm and execute exactly one prepared LINE operation.
+        ConfirmLineSend {
+            operation_id: String,
+            owner_confirmation: String,
+        } => "confirm_line_send",
+        Subscribe {
+            conversation_id: Option<String>,
+            after: Option<String>,
+        } => "subscribe",
+        DesktopStatus {
+            connector: String,
+        } => "desktop_status",
+        ListDesktopConversations {
+            connector: String,
+        } => "list_desktop_conversations",
+        ReadDesktopConversation {
+            connector: String,
+            target_id: String,
+        } => "read_desktop_conversation",
+    }
 }
 
 impl Command {
@@ -119,10 +165,10 @@ impl Command {
     /// wire field.
     ///
     /// The daemon wipes that field on the wire before deserialization and
-    /// restores it afterwards, so every body-carrying variant must be listed
-    /// in exactly one place. Deriving the answer from the command definition
-    /// keeps the two in step: a new body-carrying variant cannot be added
-    /// without this predicate noticing it.
+    /// restores it afterwards, so this predicate must match the wire shape. The
+    /// guard test serializes every command variant and asserts it does; a new
+    /// body-carrying variant missing here therefore fails that test instead of
+    /// arriving with an empty body.
     pub fn carries_body(&self) -> bool {
         matches!(
             self,
@@ -133,73 +179,14 @@ impl Command {
                 | Self::PrepareLineSend { .. }
         )
     }
-
-    /// Every command variant, as its wire tag.
-    ///
-    /// This is the complete variant list, derived from the enum definition
-    /// rather than a hand-written list, so a newly added variant shows up
-    /// here without anyone remembering to register it. The restore-set guard
-    /// test compares this list against the body-carrying set, which is what
-    /// makes a missed variant a test failure instead of a silent runtime
-    /// failure.
-    pub fn all_variants() -> Vec<&'static str> {
-        vec![
-            "ping",
-            "status",
-            "stop",
-            "list_channels",
-            "list_connections",
-            "connection_status",
-            "list_conversations",
-            "read_messages",
-            "prepare_email",
-            "review_email",
-            "approve_email",
-            "wait_messages",
-            "cancel_wait",
-            "send_message",
-            "prepare_send",
-            "send_message_confirmed",
-            "prepare_line_send",
-            "get_line_send_pending",
-            "confirm_line_send",
-            "subscribe",
-            "desktop_status",
-            "list_desktop_conversations",
-            "read_desktop_conversation",
-        ]
-    }
 }
 
 // IPC bodies and email fields are sensitive. Never expose their Debug values.
+// The wire tag is generated from the enum definition and is all a diagnostic
+// needs, so it cannot accidentally format a body, proof, or capability token.
 impl std::fmt::Debug for Command {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let name = match self {
-            Self::Ping => "ping",
-            Self::Status => "status",
-            Self::Stop => "stop",
-            Self::ListChannels => "list_channels",
-            Self::ListConnections => "list_connections",
-            Self::ConnectionStatus { .. } => "connection_status",
-            Self::ListConversations => "list_conversations",
-            Self::ReadMessages { .. } => "read_messages",
-            Self::PrepareEmail { .. } => "prepare_email",
-            Self::ReviewEmail { .. } => "review_email",
-            Self::ApproveEmail { .. } => "approve_email",
-            Self::WaitMessages { .. } => "wait_messages",
-            Self::CancelWait { .. } => "cancel_wait",
-            Self::SendMessage { .. } => "send_message",
-            Self::PrepareSend { .. } => "prepare_send",
-            Self::SendMessageConfirmed { .. } => "send_message_confirmed",
-            Self::PrepareLineSend { .. } => "prepare_line_send",
-            Self::GetLineSendPending { .. } => "get_line_send_pending",
-            Self::ConfirmLineSend { .. } => "confirm_line_send",
-            Self::Subscribe { .. } => "subscribe",
-            Self::DesktopStatus { .. } => "desktop_status",
-            Self::ListDesktopConversations { .. } => "list_desktop_conversations",
-            Self::ReadDesktopConversation { .. } => "read_desktop_conversation",
-        };
-        f.write_str(name)
+        f.write_str(self.wire_tag())
     }
 }
 
@@ -388,24 +375,11 @@ impl Response {
 mod tests {
     use super::*;
 
-    /// Every command variant that carries an outbound body must be listed in
-    /// `Command::carries_body`.
-    ///
-    /// The daemon wipes the `body_base64` wire field before deserializing and
-    /// restores it afterwards. A body-carrying variant missing from that set
-    /// arrives with an empty body, which silently breaks that command.
-    ///
-    /// The check is derived from the wire format rather than from a
-    /// hand-written list of variants. Every variant is serialized and the
-    /// ones that carry a `body_base64` field are compared against the restore
-    /// set. Adding a variant with a body therefore fails this test until the
-    /// restore set covers it: the test cannot pass by listing only the
-    /// variants that exist today.
-    #[test]
-    fn every_body_carrying_command_variant_is_covered_by_the_restore_set() {
-        // One instance of every variant. The body-carrying ones carry an
-        // empty body, which is enough to establish the wire shape.
-        let every_variant = [
+    /// One instance of every command variant, used to derive the concrete wire
+    /// shape. Body-carrying instances carry an empty body, which is enough to
+    /// establish the shape.
+    fn every_command_variant() -> Vec<Command> {
+        vec![
             Command::Ping,
             Command::Status,
             Command::Stop,
@@ -486,26 +460,58 @@ mod tests {
                 connector: "synthetic-connector".into(),
                 target_id: "synthetic-target".into(),
             },
-        ];
+        ]
+    }
 
-        // The variant list and the instances must stay in step: a new variant
-        // has to be added to both, so neither can silently fall behind.
-        assert_eq!(
-            every_variant.len(),
-            Command::all_variants().len(),
-            "every command variant needs an instance in this test"
-        );
+    /// Compare the set of tags produced by concrete instances against the set
+    /// the enum declares. Both sides are compared as sets, so a missing
+    /// instance and a duplicate instance both fail.
+    fn variant_coverage(instances: &[Command]) -> Result<(), String> {
+        let mut observed: Vec<&'static str> = instances.iter().map(Command::wire_tag).collect();
+        observed.sort_unstable();
+        let mut declared = Command::all_variants();
+        declared.sort_unstable();
+        if observed == declared {
+            Ok(())
+        } else {
+            Err(format!(
+                "command instances do not cover the enum exactly: instances {observed:?}, enum declares {declared:?}"
+            ))
+        }
+    }
+
+    /// Every command variant must have exactly one instance, and a
+    /// body-carrying variant must be in `Command::carries_body`.
+    ///
+    /// `Command::all_variants` and `Command::wire_tag` are generated from the
+    /// enum definition by `command_enum!`, so a newly added variant appears in
+    /// the declared set automatically. That is what makes a forgotten instance
+    /// fail here instead of passing silently: the declared set grows without a
+    /// matching observed tag.
+    #[test]
+    fn every_body_carrying_command_variant_is_covered_by_the_restore_set() {
+        let every_variant = every_command_variant();
+
+        variant_coverage(&every_variant)
+            .expect("every command variant needs exactly one instance in this test");
 
         for command in &every_variant {
+            let encoded = serde_json::to_value(command).expect("a command serializes");
+            // The serde tag and the generated wire tag must agree, so a
+            // variant cannot be renamed on one side only.
+            assert_eq!(
+                encoded.get("command").and_then(serde_json::Value::as_str),
+                Some(command.wire_tag()),
+                "the serde tag must match the generated wire tag"
+            );
             // The wire format is the source of truth for whether a variant
             // carries a body.
-            let encoded = serde_json::to_value(command).expect("a command serializes");
             let carries_body_on_the_wire = encoded.get("body_base64").is_some();
             assert_eq!(
                 carries_body_on_the_wire,
                 command.carries_body(),
                 "the restore set must match the wire shape of {:?}",
-                encoded.get("command").and_then(serde_json::Value::as_str)
+                command.wire_tag()
             );
         }
 
@@ -518,6 +524,20 @@ mod tests {
                 operation_id: "synthetic-operation".into(),
             }
             .carries_body()
+        );
+    }
+
+    /// Falsifiability: dropping one variant from the concrete instance list must
+    /// make the coverage check fail, naming the missing tag. This proves the
+    /// guard is not merely comparing today's list against itself.
+    #[test]
+    fn a_missing_command_instance_fails_the_coverage_check() {
+        let mut missing = every_command_variant();
+        missing.retain(|command| command.wire_tag() != "ping");
+        let error = variant_coverage(&missing).expect_err("a missing variant must fail");
+        assert!(
+            error.contains("ping"),
+            "the failure must name the missing variant: {error}"
         );
     }
     #[test]

@@ -526,7 +526,7 @@ async fn run(cli: Cli, operation: Operation, request_id: &str) -> Result<ExitCod
                 if std::io::stdin().is_terminal() && std::io::stderr().is_terminal() {
                     confirm_line_send_interactively(&client, prepared)
                         .await
-                        .map_err(|error| EmoError::InvalidInput(error.to_string()))?;
+                        .map_err(into_emo_error)?;
                 } else {
                     // Non-interactive callers receive metadata only. The
                     // owner retrieves the exact body in a visible terminal.
@@ -567,8 +567,7 @@ async fn run(cli: Cli, operation: Operation, request_id: &str) -> Result<ExitCod
                             .into(),
                     ));
                 }
-                let input = read_email_input()
-                    .map_err(|error| EmoError::InvalidInput(error.to_string()))?;
+                let input = read_email_input().map_err(into_emo_error)?;
                 email_body = Some(input.body.clone());
                 email_file_name = input.file_name.clone();
                 // The email body may carry a binary attachment, so it travels
@@ -645,8 +644,7 @@ async fn run(cli: Cli, operation: Operation, request_id: &str) -> Result<ExitCod
                     .send_confirmed(&request, &approval_id, confirmation_code.as_str())
                     .await?;
                 let outcome = SendOutcome::sent(sent);
-                return print_send_outcome(&outcome)
-                    .map_err(|error| EmoError::InvalidInput(error.to_string()));
+                return print_send_outcome(&outcome).map_err(into_emo_error);
             }
             let app = Application::connect_with_request_id(&paths, operation, request_id).await?;
             if args.channel == "email" {
@@ -707,7 +705,7 @@ async fn run(cli: Cli, operation: Operation, request_id: &str) -> Result<ExitCod
                     }
                     let preview = app.prepare_send(&request).await?;
                     return print_send_outcome(&SendOutcome::approval_pending(preview))
-                        .map_err(|error| EmoError::InvalidInput(error.to_string()));
+                        .map_err(into_emo_error);
                 }
                 Err(error) => return Err(error),
             };
@@ -728,7 +726,7 @@ async fn run(cli: Cli, operation: Operation, request_id: &str) -> Result<ExitCod
                 std::io::stdin().is_terminal(),
                 std::io::stderr().is_terminal(),
             )
-            .map_err(|error| EmoError::InvalidInput(error.to_string()))?;
+            .map_err(into_emo_error)?;
             let client = ensure_running(&paths).await?;
             let response = client
                 .request(DaemonCommand::GetLineSendPending {
@@ -741,16 +739,14 @@ async fn run(cli: Cli, operation: Operation, request_id: &str) -> Result<ExitCod
                 ));
             };
             if args.yes {
-                print_pending_line_send(&pending)
-                    .map_err(|error| EmoError::InvalidInput(error.to_string()))?;
+                print_pending_line_send(&pending).map_err(into_emo_error)?;
                 eprintln!("Explicit --yes approval was supplied for this exact LINE operation.");
             } else {
-                prompt_for_line_send_approval(&pending)
-                    .map_err(|error| EmoError::InvalidInput(error.to_string()))?;
+                prompt_for_line_send_approval(&pending).map_err(into_emo_error)?;
             }
             execute_confirmed_line_send(&client, &pending)
                 .await
-                .map_err(|error| EmoError::InvalidInput(error.to_string()))?;
+                .map_err(into_emo_error)?;
             Ok(ExitCode::SUCCESS)
         }
         Command::Recv(args) => {
@@ -972,8 +968,7 @@ async fn run(cli: Cli, operation: Operation, request_id: &str) -> Result<ExitCod
             channel,
         } => {
             if offline {
-                return doctor_offline(&paths.root, json, &channel)
-                    .map_err(|error| EmoError::InvalidInput(error.to_string()));
+                return doctor_offline(&paths.root, json, &channel).map_err(into_emo_error);
             }
             for id in &channel {
                 if emo_onboarding::channel(id).is_none() {
@@ -998,7 +993,7 @@ async fn run(cli: Cli, operation: Operation, request_id: &str) -> Result<ExitCod
                     out: options.out,
                     fail_on_violation: options.fail_on_violation,
                 })
-                .map_err(|error| EmoError::InvalidInput(error.to_string()))?;
+                .map_err(into_emo_error)?;
                 let rendered = serde_json::to_string_pretty(&outcome.report)?;
                 println!("{rendered}");
                 if outcome.blocking {
@@ -1009,10 +1004,9 @@ async fn run(cli: Cli, operation: Operation, request_id: &str) -> Result<ExitCod
         },
         Command::Email { command } => match command {
             EmailCommand::Discover { address, json } => {
-                let address = read_discovery_address(address)
-                    .map_err(|error| EmoError::InvalidInput(error.to_string()))?;
-                let result = emo_email_onboarding::discover_email(&address)
-                    .map_err(|error| EmoError::InvalidInput(error.to_string()))?;
+                let address = read_discovery_address(address).map_err(into_emo_error)?;
+                let result =
+                    emo_email_onboarding::discover_email(&address).map_err(into_emo_error)?;
                 if json {
                     println!("{}", serde_json::to_string_pretty(&result)?);
                 } else {
@@ -1068,13 +1062,30 @@ async fn run(cli: Cli, operation: Operation, request_id: &str) -> Result<ExitCod
                     ));
                 }
                 let draft = read_single_bounded_stdin_line("email draft handle", 1024)
-                    .map_err(|error| EmoError::InvalidInput(error.to_string()))?;
+                    .map_err(into_emo_error)?;
                 approve_email_draft(&paths, draft.as_str())
                     .await
-                    .map_err(|error| EmoError::InvalidInput(error.to_string()))?;
+                    .map_err(into_emo_error)?;
                 Ok(ExitCode::SUCCESS)
             }
         },
+    }
+}
+
+/// Convert a helper error into an `EmoError` without erasing a stable code.
+///
+/// Several CLI helpers return `anyhow::Result` even though the underlying
+/// failure is an `EmoError` that carries the machine-readable code (for example
+/// `delivery_outcome_unknown` or `channel_authorization_revoked`). Wrapping
+/// every such error as `InvalidInput` would drop that code and move the exit
+/// status into the usage class, which is wrong for a runtime delivery outcome.
+/// Recover the original `EmoError` when it is the concrete cause; only genuine
+/// input/parse failures become `InvalidInput`.
+fn into_emo_error(error: impl Into<anyhow::Error>) -> EmoError {
+    let error = error.into();
+    match error.downcast::<EmoError>() {
+        Ok(error) => error,
+        Err(error) => EmoError::InvalidInput(error.to_string()),
     }
 }
 
@@ -1500,9 +1511,16 @@ async fn execute_confirmed_line_send(
             owner_confirmation: proof,
         })
         .await?;
-    match response {
-        ResponseBody::Sent { sent } => println!("{}", serde_json::to_string_pretty(&sent)?),
+    // A delivered send is success even when only the task-fact recording
+    // failed. Do not turn it into an error that invites a duplicate retry.
+    let recording_failed = matches!(&response, ResponseBody::SentButRecordingFailed { .. });
+    let sent = match response {
+        ResponseBody::Sent { sent } | ResponseBody::SentButRecordingFailed { sent } => sent,
         _ => anyhow::bail!("unexpected LINE confirmation response"),
+    };
+    println!("{}", serde_json::to_string_pretty(&sent)?);
+    if recording_failed {
+        eprintln!("SENT, but task-fact recording failed; do not retry this approved send.");
     }
     Ok(())
 }
@@ -2068,6 +2086,33 @@ mod tests {
             confirmation_code: "synthetic-confirmation-code".into(),
             expires_unix_ms: 1,
         }
+    }
+
+    #[test]
+    fn helper_errors_keep_their_stable_codes_instead_of_becoming_invalid_input() {
+        // The LINE confirmation helpers return `anyhow::Result`, but the real
+        // failure is an `EmoError`. `main` renders the recovered code as
+        // `emo: <code>: <prose>`, so preserving it here is what puts the
+        // original code on stderr. These outcomes are runtime delivery states,
+        // not usage errors, so their exit status must not be the usage code.
+        for (original, code) in [
+            (EmoError::DeliveryOutcomeUnknown, "delivery_outcome_unknown"),
+            (
+                EmoError::ChannelAuthorizationRevoked,
+                "channel_authorization_revoked",
+            ),
+        ] {
+            let recovered = into_emo_error(anyhow::Error::from(original));
+            assert_eq!(emo_api::error_code(&recovered), code);
+            assert_ne!(emo_api::exit_code(&recovered), 2, "exit code for {code}");
+        }
+
+        // A helper failure with no underlying `EmoError` is still an input
+        // problem: it keeps the usage class unchanged.
+        let plain = into_emo_error(anyhow::anyhow!("bad stdin"));
+        assert!(matches!(plain, EmoError::InvalidInput(_)));
+        assert_eq!(emo_api::error_code(&plain), "invalid_input");
+        assert_eq!(emo_api::exit_code(&plain), 2);
     }
 
     #[test]

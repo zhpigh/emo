@@ -68,8 +68,10 @@ where
                 }
                 let request: RpcRequest<'_> = match serde_json::from_slice(&line) {
                     Ok(value) => value,
-                    Err(error) => {
-                        eprintln!("DEBUG parse error: {error}; bytes={:?}", String::from_utf8_lossy(&line));
+                    Err(_error) => {
+                        // Never echo the malformed line: it can carry a tool
+                        // argument, which may be a message body or recipient.
+                        // The caller still receives a structured parse error.
                         let response = json_rpc_error(Value::Null, -32700, "parse error");
                         let mut writer = writer.lock().await;
                         write_message(&mut *writer, &response).await?;

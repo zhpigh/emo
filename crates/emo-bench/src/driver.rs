@@ -243,7 +243,8 @@ impl McpClient {
             let writer = &mut self.writer;
             let reader = &mut self.reader;
             let request_response = async {
-                eprintln!("DEBUG bench write: {:?}", line.as_bytes());
+                // Never echo the request line: it carries the tool arguments,
+                // which may include a message body or recipient.
                 writer.write_all(line.as_bytes()).await?;
                 writer.flush().await?;
                 let mut response = String::new();

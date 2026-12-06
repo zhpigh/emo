@@ -232,8 +232,12 @@ impl IpcClient {
                     }
                 }
             }),
+            // The channel already accepted this send. Returning an error here
+            // would make a delivered message look like a failure, inviting a
+            // duplicate retry. Keep it a success and preserve the distinguishable
+            // `SentButRecordingFailed` body for callers that render it.
             ResponseBody::SentButRecordingFailed { sent } => {
-                Err(EmoError::SentButRecordingFailed { sent })
+                Ok(ResponseBody::SentButRecordingFailed { sent })
             }
             ResponseBody::Sent { sent } => Ok(ResponseBody::Sent { sent }),
             _body if line_confirmation => Err(EmoError::DeliveryOutcomeUnknown),
@@ -747,7 +751,7 @@ mod line_tests {
     }
 
     #[tokio::test]
-    async fn sent_but_recording_failed_maps_to_the_typed_error_with_reference() {
+    async fn sent_but_recording_failed_is_a_success_with_a_distinguishable_body() {
         let sent = emo_core::SentRef {
             channel: "line".into(),
             conversation_id: "user:U123".into(),
@@ -756,21 +760,23 @@ mod line_tests {
             size: 17,
         };
         let (_directory, client, server) = recording_failed_server(sent.clone()).await;
-        let error = client
+        let response = client
             .request(Command::ConfirmLineSend {
                 operation_id: "fixture-operation".into(),
                 owner_confirmation: "fixture-proof".into(),
             })
             .await
-            .unwrap_err();
-        let rendered = error.to_string();
-        assert!(rendered.contains("message was sent"));
-        assert!(rendered.contains("message_id: \"42\""));
-        assert!(rendered.contains("do not retry or reapprove automatically"));
-        match error {
-            EmoError::SentButRecordingFailed { sent: recorded } => assert_eq!(recorded, sent),
-            other => panic!("unexpected error: {other:?}"),
-        }
+            .expect("a delivered send must not be reported as an error");
+        let ResponseBody::SentButRecordingFailed { sent: recorded } = response else {
+            panic!("expected the recording-failed body, got {response:?}");
+        };
+        assert_eq!(recorded, sent);
+        // The caller can still tell this apart from a fully recorded send even
+        // though both are successes.
+        assert_eq!(
+            response_kind(&ResponseBody::SentButRecordingFailed { sent: recorded }),
+            "sent_but_recording_failed"
+        );
         server.await.unwrap();
     }
 

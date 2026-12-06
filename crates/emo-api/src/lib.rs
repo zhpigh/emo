@@ -389,6 +389,11 @@ impl Application {
             .await?
         {
             ResponseBody::Sent { sent } => Ok(sent),
+            // The message was delivered; only the metadata-only task fact
+            // failed to record. Treat it as success so callers do not retry a
+            // send that already happened. The daemon body stays distinguishable
+            // for callers that inspect `ResponseBody` directly.
+            ResponseBody::SentButRecordingFailed { sent } => Ok(sent),
             _ => Err(EmoError::Ipc("unexpected send response".into())),
         }
     }

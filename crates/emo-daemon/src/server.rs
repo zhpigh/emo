@@ -867,21 +867,36 @@ fn decode_request(line: &mut [u8]) -> Option<Request> {
 
     let mut request: Request = serde_json::from_slice(line).ok()?;
     request.token = token;
-    // Every command that carries a body must restore the wiped wire field.
-    // `Command::carries_body` is the single definition of that set, so a new
-    // body-carrying variant cannot silently miss this step.
-    if request.command.carries_body() {
-        let body = body?;
-        match &mut request.command {
-            Command::PrepareEmail { body_base64, .. }
-            | Command::SendMessage { body_base64, .. }
-            | Command::PrepareSend { body_base64, .. }
-            | Command::SendMessageConfirmed { body_base64, .. }
-            | Command::PrepareLineSend { body_base64, .. } => {
-                *body_base64 = body;
-            }
-            _ => {}
+    // Restore the wiped `body_base64` field for exactly the variants that carry
+    // one. This match is intentionally exhaustive (no wildcard): adding a
+    // command variant forces the author to place it here, so a body-carrying
+    // variant cannot silently fall through and arrive with an empty body.
+    match &mut request.command {
+        Command::PrepareEmail { body_base64, .. }
+        | Command::SendMessage { body_base64, .. }
+        | Command::PrepareSend { body_base64, .. }
+        | Command::SendMessageConfirmed { body_base64, .. }
+        | Command::PrepareLineSend { body_base64, .. } => {
+            *body_base64 = body?;
         }
+        Command::Ping
+        | Command::Status
+        | Command::Stop
+        | Command::ListChannels
+        | Command::ListConnections
+        | Command::ConnectionStatus { .. }
+        | Command::ListConversations
+        | Command::ReadMessages { .. }
+        | Command::ReviewEmail { .. }
+        | Command::ApproveEmail { .. }
+        | Command::WaitMessages { .. }
+        | Command::CancelWait { .. }
+        | Command::GetLineSendPending { .. }
+        | Command::ConfirmLineSend { .. }
+        | Command::Subscribe { .. }
+        | Command::DesktopStatus { .. }
+        | Command::ListDesktopConversations { .. }
+        | Command::ReadDesktopConversation { .. } => {}
     }
     Some(request)
 }

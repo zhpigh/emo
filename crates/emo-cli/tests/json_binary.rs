@@ -239,6 +239,74 @@ async fn json_envelopes_and_human_output_stay_on_separate_streams() {
     handle.shutdown().await.unwrap();
 }
 
+/// A message the channel accepted is success even when the daemon cannot
+/// record its task fact. The CLI must exit 0 and still report the sent
+/// reference so an agent does not retry a delivered message.
+#[tokio::test]
+async fn sent_but_recording_failed_still_exits_zero_and_reports_sent() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("emo-home");
+    let paths = EmoPaths::from_home(home.clone());
+    let (channel, _injector) = FakeChannel::new();
+    let handle = start(
+        paths.clone(),
+        ServerConfig {
+            policy: Policy {
+                allow_send: true,
+                ..Policy::default()
+            },
+            ..ServerConfig::default()
+        },
+        vec![Arc::new(channel)],
+    )
+    .await
+    .unwrap();
+
+    // Make the post-send task-fact insert fail, exactly as a full store would.
+    let trigger = rusqlite::Connection::open(paths.database()).unwrap();
+    trigger
+        .execute_batch(
+            "CREATE TRIGGER fail_outbound_sent
+             BEFORE INSERT ON task_facts
+             WHEN NEW.direction = 'outbound' AND NEW.status = 'sent'
+             BEGIN
+                 SELECT RAISE(ABORT, 'fixture fact-store failure');
+             END;",
+        )
+        .unwrap();
+    drop(trigger);
+
+    let body = "recording-failed-body-canary-31a0";
+    let output = cli(
+        &home,
+        &[
+            "--json",
+            "send",
+            "--channel",
+            "fake",
+            "--to",
+            "conv-recording",
+            "--text-stdin",
+        ],
+        Some(body.as_bytes()),
+    )
+    .await;
+    assert!(
+        output.status.success(),
+        "a delivered message must not exit non-zero: stdout={} stderr={}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let sent: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(sent["ok"], true);
+    assert_eq!(sent["data"]["kind"], "sent");
+    assert_eq!(sent["data"]["sent"]["channel"], "fake");
+    assert!(sent["data"]["sent"]["message_id"].is_string());
+    assert!(!sent.to_string().contains(body));
+
+    handle.shutdown().await.unwrap();
+}
+
 #[tokio::test]
 async fn json_errors_go_to_stderr_with_a_stable_code() {
     let temp = tempfile::tempdir().unwrap();
