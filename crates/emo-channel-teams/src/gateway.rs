@@ -508,7 +508,7 @@ impl AckWriter {
                 .await
                 .map_err(|_| ConnectError::Transport);
             match sent {
-                Ok(()) => receiver.await.map_err(|_| ConnectError::Transport),
+                Ok(()) => receiver.await.unwrap_or(Err(ConnectError::Transport)),
                 Err(error) => Err(error),
             }
         })
