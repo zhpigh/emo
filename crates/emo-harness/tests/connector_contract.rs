@@ -303,7 +303,9 @@ fn the_target_resolution_order_matches_the_cli() {
 #[test]
 fn a_browser_sign_in_stays_with_the_human() {
     let fixture = fixture();
-    assert!(!ORCA.requires_human_auth);
+    // The entry is a compile-time constant, so the check is a compile-time
+    // check rather than a runtime assertion on a constant value.
+    const { assert!(!ORCA.requires_human_auth) };
     assert_eq!(ORCA.human_auth_command, Some("orca bot tools connect emo"));
     assert_eq!(fixture["human_auth"]["requires_human_auth"], false);
     assert_eq!(
@@ -335,7 +337,7 @@ fn a_browser_sign_in_stays_with_the_human() {
     }
     for template in [ORCA.install_args, ORCA.remove_args, ORCA.preflight_args] {
         assert!(
-            !template.iter().any(|argument| *argument == "connect"),
+            !template.contains(&"connect"),
             "the argument templates never plan a browser sign-in"
         );
     }
