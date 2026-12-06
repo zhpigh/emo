@@ -97,27 +97,41 @@ impl Drop for SubscriptionGuard {
 
 #[derive(Debug, Default)]
 struct WaiterRegistry {
-    active: HashSet<String>,
+    active: HashMap<String, u64>,
+    cancelled: HashSet<(String, u64)>,
+    next_generation: u64,
 }
 
 struct WaiterGuard {
     id: String,
+    generation: u64,
     waiters: Arc<Mutex<WaiterRegistry>>,
-    cancelled: Arc<Mutex<HashSet<String>>>,
+    finished: bool,
 }
 
 impl WaiterGuard {
     fn cancelled(&self) -> bool {
-        self.cancelled.lock().unwrap().contains(&self.id)
+        self.waiters
+            .lock()
+            .unwrap()
+            .cancelled
+            .contains(&(self.id.clone(), self.generation))
     }
 
-    fn finish(&mut self) {
-        // Keep the active registry locked until its cancellation marker is
-        // cleared. This makes completion and cancellation one ordered critical
-        // section: an id cannot be reused while an old marker is still visible.
+    /// Atomically choose completion versus cancellation and release this exact
+    /// registration. `true` means cancellation won before terminal completion.
+    fn finish(&mut self) -> bool {
+        if self.finished {
+            return false;
+        }
         let mut waiters = self.waiters.lock().unwrap();
-        self.cancelled.lock().unwrap().remove(&self.id);
-        waiters.active.remove(&self.id);
+        let key = (self.id.clone(), self.generation);
+        let cancelled = waiters.cancelled.remove(&key);
+        if waiters.active.get(&self.id) == Some(&self.generation) {
+            waiters.active.remove(&self.id);
+        }
+        self.finished = true;
+        cancelled
     }
 }
 
@@ -133,7 +147,6 @@ struct Shared {
     subscribers: Mutex<Vec<Subscriber>>,
     next_subscriber_id: AtomicU64,
     waiters: Arc<Mutex<WaiterRegistry>>,
-    cancelled_waits: Arc<Mutex<HashSet<String>>>,
     cancel_events: watch::Sender<u64>,
     message_events: watch::Sender<u64>,
     channels: RwLock<HashMap<String, Arc<dyn Channel>>>,
@@ -187,29 +200,26 @@ impl Shared {
 
     fn register_waiter(&self, wait_id: &str) -> Option<WaiterGuard> {
         let mut waiters = self.waiters.lock().unwrap();
-        if waiters.active.len() >= MAX_WAITERS || !waiters.active.insert(wait_id.to_owned()) {
+        if waiters.active.len() >= MAX_WAITERS || waiters.active.contains_key(wait_id) {
             return None;
         }
-        drop(waiters);
+        waiters.next_generation = waiters.next_generation.wrapping_add(1);
+        let generation = waiters.next_generation;
+        waiters.active.insert(wait_id.to_owned(), generation);
         Some(WaiterGuard {
             id: wait_id.to_owned(),
+            generation,
             waiters: Arc::clone(&self.waiters),
-            cancelled: Arc::clone(&self.cancelled_waits),
+            finished: false,
         })
     }
 
     fn cancel_waiter(&self, wait_id: &str) -> bool {
-        let waiters = self.waiters.lock().unwrap();
-        if !waiters.active.contains(wait_id) {
+        let mut waiters = self.waiters.lock().unwrap();
+        let Some(generation) = waiters.active.get(wait_id).copied() else {
             return false;
-        }
-        // Keep the active registry locked until the cancellation marker is
-        // recorded. Otherwise the waiter could finish between these steps and
-        // leave an orphan marker in `cancelled_waits`.
-        self.cancelled_waits
-            .lock()
-            .unwrap()
-            .insert(wait_id.to_owned());
+        };
+        waiters.cancelled.insert((wait_id.to_owned(), generation));
         drop(waiters);
         self.cancel_events
             .send_modify(|version| *version = version.wrapping_add(1));
@@ -403,7 +413,6 @@ async fn start_with_accept_failure(
         subscribers: Mutex::new(Vec::new()),
         next_subscriber_id: AtomicU64::new(1),
         waiters: Arc::new(Mutex::new(WaiterRegistry::default())),
-        cancelled_waits: Arc::new(Mutex::new(HashSet::new())),
         cancel_events: watch::channel(0).0,
         message_events: watch::channel(0).0,
         channels: RwLock::new(channel_map),
@@ -770,6 +779,8 @@ async fn serve_connection(
         }
     });
     let mut request_tasks = JoinSet::new();
+    let mut peer_half_closed = false;
+    let mut drain_deadline = None;
 
     loop {
         tokio::select! {
@@ -778,11 +789,31 @@ async fn serve_connection(
                     break;
                 }
             }
-            line = lines.next_line() => {
+            result = request_tasks.join_next(), if !request_tasks.is_empty() && peer_half_closed => {
+                let _ = result;
+            }
+            _ = async {
+                if let Some(deadline) = drain_deadline {
+                    tokio::time::sleep_until(deadline).await;
+                } else {
+                    std::future::pending().await;
+                }
+            }, if peer_half_closed && !request_tasks.is_empty() => {
+                break;
+            }
+            line = lines.next_line(), if !peer_half_closed => {
                 let line = match line {
                     Ok(Some(line)) if !line.trim().is_empty() => line,
                     Ok(Some(_)) => continue,
-                    Ok(None) | Err(_) => break,
+                    Ok(None) => {
+                        peer_half_closed = true;
+                        drain_deadline = Some(tokio::time::Instant::now() + Duration::from_secs(1));
+                        if request_tasks.is_empty() {
+                            break;
+                        }
+                        continue;
+                    }
+                    Err(_) => break,
                 };
                 let request: Request = match serde_json::from_str(&line) {
                     Ok(request) => request,
@@ -904,10 +935,13 @@ async fn serve_connection(
                 });
             }
         }
+        if peer_half_closed && request_tasks.is_empty() {
+            break;
+        }
     }
 
-    // Abort and join every in-flight request. Wait futures and subscription
-    // guards live inside these tasks, so cancellation releases all registries.
+    // On EOF, accepted finite requests were drained (up to one second); on
+    // shutdown or drain timeout, cancellation releases wait/subscription slots.
     request_tasks.shutdown().await;
     drop(out_tx);
     if tokio::time::timeout(Duration::from_secs(1), &mut writer_task)
@@ -1099,38 +1133,56 @@ async fn dispatch(
         {
             Ok(sent) => Response::new(request.id, ResponseBody::Sent { sent }),
             Err(error) => {
-                let (code, message) = match &error {
+                let (code, message, size_limit) = match &error {
                     EmoError::InvalidInput(_) => (
                         "invalid_input".to_owned(),
                         "send arguments are invalid".to_owned(),
+                        None,
                     ),
-                    EmoError::MessageTooLarge { .. } => (
+                    EmoError::MessageTooLarge { size, limit } => (
                         "message_too_large".to_owned(),
                         "message exceeds policy limit".to_owned(),
+                        Some((*size, *limit)),
                     ),
                     EmoError::NotPermitted => (
                         "policy_denied".to_owned(),
                         "send is not permitted by policy".to_owned(),
+                        None,
                     ),
                     EmoError::BudgetExceeded { .. } => (
                         "rate_limited".to_owned(),
                         "send rate budget exceeded".to_owned(),
+                        None,
                     ),
                     EmoError::NotFound => (
                         "not_found".to_owned(),
                         "channel is not configured".to_owned(),
+                        None,
                     ),
                     EmoError::Desktop { state, reason } => (
                         format!("desktop_{}_{}", state.code(), reason.code()),
                         format!("desktop connector {state:?}: {reason:?}"),
+                        None,
                     ),
                     EmoError::DesktopUnsupported => (
                         "desktop_unsupported".to_owned(),
                         "desktop send is unsupported".to_owned(),
+                        None,
                     ),
-                    _ => ("send_failed".to_owned(), "channel send failed".to_owned()),
+                    _ => (
+                        "send_failed".to_owned(),
+                        "channel send failed".to_owned(),
+                        None,
+                    ),
                 };
-                Response::error(request.id, &code, message)
+                let mut response = Response::error(request.id, &code, message);
+                if let ResponseBody::Error { size, limit, .. } = &mut response.body
+                    && let Some((actual_size, actual_limit)) = size_limit
+                {
+                    *size = Some(actual_size);
+                    *limit = Some(actual_limit);
+                }
+                response
             }
         },
         Command::DesktopStatus { connector } => match desktop_status(&shared, &connector).await {
@@ -1222,7 +1274,7 @@ async fn spawn_wait(
     // Subscribe before the first cancellation check so a cancel that lands
     // between the check and the select cannot be missed.
     let mut cancels = shared.cancel_events.subscribe();
-    let response = loop {
+    let mut response = loop {
         if guard.cancelled() {
             break Response::error(request_id, "cancelled", "wait request was cancelled");
         }
@@ -1275,9 +1327,13 @@ async fn spawn_wait(
             _ = out_tx.closed() => return,
         }
     };
-    // Release the waiter slot before queueing the terminal response so a
-    // slow reader cannot hold the bounded waiter registry hostage.
-    guard.finish();
+    // Completion, cancellation, and timeout share this terminal decision.
+    // If cancellation acquired the registry first, it wins even when another
+    // wakeup (message/deadline/shutdown) completed the select simultaneously.
+    if guard.finish() {
+        response = Response::error(request_id, "cancelled", "wait request was cancelled");
+    }
+    // Release the bounded waiter slot before a potentially backpressured write.
     let _ = out_tx.send(response).await;
 }
 
@@ -1434,6 +1490,22 @@ async fn send_message(
     file_name: Option<&str>,
     reply_to: Option<&str>,
 ) -> EmoResult<SentRef> {
+    // Reject impossible wire sizes before allocating the decoded body. Base64
+    // input is untrusted and the daemon remains the final size authority. Use
+    // an upper-bound *wire length* check so malformed base64 is still reported
+    // as invalid input rather than as a size-policy violation.
+    let max_wire_bytes = shared
+        .policy
+        .max_message_bytes
+        .div_ceil(3)
+        .saturating_mul(4)
+        + 4;
+    if body_base64.len() > max_wire_bytes {
+        return Err(EmoError::MessageTooLarge {
+            size: shared.policy.max_message_bytes.saturating_add(1),
+            limit: shared.policy.max_message_bytes,
+        });
+    }
     let bytes = BASE64
         .decode(body_base64)
         .map_err(|_| EmoError::InvalidInput("body_base64 is invalid".into()))?;
@@ -1446,13 +1518,6 @@ async fn send_message(
     {
         return Err(EmoError::NotPermitted);
     }
-    let now = now_unix_ms();
-    shared
-        .budget
-        .lock()
-        .unwrap()
-        .check_and_record(shared.policy.rate, now)?;
-
     let channel = shared
         .channels
         .read()
@@ -1460,14 +1525,32 @@ async fn send_message(
         .get(channel_id)
         .cloned()
         .ok_or(EmoError::NotFound)?;
+    let file_send = file_name.is_some();
+    let capabilities = channel.info();
+    if (file_send && !capabilities.can_send_file) || (!file_send && !capabilities.can_send_text) {
+        return Err(EmoError::InvalidInput(
+            "channel capability does not support this send kind".into(),
+        ));
+    }
+    if !file_send {
+        std::str::from_utf8(&bytes)
+            .map_err(|_| EmoError::InvalidInput("text message is not UTF-8".into()))?;
+    }
+    // Charge only after every local validation and capability rejection. An
+    // unsupported file send must not consume the shared outbound send budget.
+    let now = now_unix_ms();
+    shared
+        .budget
+        .lock()
+        .unwrap()
+        .check_and_record(shared.policy.rate, now)?;
+
     let body = SecretBytes::new(bytes);
     let result = if let Some(file_name) = file_name {
         channel
             .send_file(conversation_id, file_name, &body, reply_to)
             .await
     } else {
-        std::str::from_utf8(body.as_bytes())
-            .map_err(|_| EmoError::InvalidInput("text message is not UTF-8".into()))?;
         channel.send_text(conversation_id, &body, reply_to).await
     };
     match result {
@@ -1507,6 +1590,28 @@ async fn send_message(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stale_waiter_guard_cannot_remove_or_cancel_reused_id() {
+        let waiters = Arc::new(Mutex::new(WaiterRegistry::default()));
+        waiters.lock().unwrap().active.insert("same-id".into(), 2);
+        waiters
+            .lock()
+            .unwrap()
+            .cancelled
+            .insert(("same-id".into(), 2));
+        let mut stale = WaiterGuard {
+            id: "same-id".into(),
+            generation: 1,
+            waiters: Arc::clone(&waiters),
+            finished: false,
+        };
+
+        assert!(!stale.finish());
+        let registry = waiters.lock().unwrap();
+        assert_eq!(registry.active.get("same-id"), Some(&2));
+        assert!(registry.cancelled.contains(&("same-id".into(), 2)));
+    }
 
     #[test]
     fn platform_identifiers_are_redacted_in_daemon_logs() {

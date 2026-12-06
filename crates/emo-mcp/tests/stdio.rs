@@ -266,3 +266,146 @@ async fn stdio_session_proxies_required_tools_to_the_daemon() {
         .unwrap();
     handle.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn saturation_preserves_request_ids_and_cancel_control_lane() {
+    let temp = tempfile::tempdir().unwrap();
+    let paths = EmoPaths::from_home(temp.path().join("emo-home"));
+    let (channel, _injector) = FakeChannel::new();
+    let handle = start(
+        paths.clone(),
+        ServerConfig::default(),
+        vec![Arc::new(channel)],
+    )
+    .await
+    .unwrap();
+    let client = IpcClient::new(&paths);
+    let (client_reader, server_writer) = duplex(128 * 1024);
+    let (server_reader, mut client_writer) = duplex(128 * 1024);
+    let server = tokio::spawn(serve(server_reader, server_writer, client.clone()));
+    let mut responses = BufReader::new(client_reader).lines();
+
+    for id in 1..=64 {
+        let request = json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "tools/call",
+            "params": {
+                "name": "wait_messages",
+                "arguments": {
+                    "conversation_id": "never",
+                    "timeout_seconds": 30,
+                    "wait_id": format!("saturation-{id}")
+                }
+            }
+        });
+        let mut bytes = serde_json::to_vec(&request).unwrap();
+        bytes.push(b'\n');
+        client_writer.write_all(&bytes).await.unwrap();
+    }
+    for _ in 0..200 {
+        let status = client.request(Command::Status).await.unwrap();
+        if matches!(status, ResponseBody::Status { waiters: 64, .. }) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(matches!(
+        client.request(Command::Status).await.unwrap(),
+        ResponseBody::Status { waiters: 64, .. }
+    ));
+
+    for request in [
+        json!({"jsonrpc":"2.0","id":900,"method":"tools/call","params":{"name":"list_channels","arguments":{}}}),
+        json!({"jsonrpc":"2.0","method":"notifications/initialized","params":{}}),
+        json!({"jsonrpc":"2.0","id":901,"method":"tools/call","params":{"name":"cancel_wait","arguments":{"wait_id":"not-active"}}}),
+    ] {
+        let mut bytes = serde_json::to_vec(&request).unwrap();
+        bytes.push(b'\n');
+        client_writer.write_all(&bytes).await.unwrap();
+    }
+
+    let mut correlated = Vec::new();
+    for _ in 0..2 {
+        let line = tokio::time::timeout(Duration::from_secs(2), responses.next_line())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        correlated.push(serde_json::from_str::<Value>(&line).unwrap());
+    }
+    assert!(
+        correlated
+            .iter()
+            .any(|response| { response["id"] == 900 && response["error"]["code"] == -32603 })
+    );
+    assert!(correlated.iter().any(|response| {
+        response["id"] == 901
+            && response["result"]["content"][0]["text"]
+                .as_str()
+                .is_some_and(|text| text.contains("cancelled"))
+    }));
+    assert!(
+        correlated
+            .iter()
+            .all(|response| response["id"] != Value::Null)
+    );
+
+    drop(client_writer);
+    tokio::time::timeout(Duration::from_secs(3), server)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    for _ in 0..100 {
+        if matches!(
+            client.request(Command::Status).await.unwrap(),
+            ResponseBody::Status { waiters: 0, .. }
+        ) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    handle.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn mcp_flushes_completed_response_after_peer_half_close() {
+    let temp = tempfile::tempdir().unwrap();
+    let paths = EmoPaths::from_home(temp.path().join("emo-home"));
+    let (channel, _injector) = FakeChannel::new();
+    let handle = start(
+        paths.clone(),
+        ServerConfig::default(),
+        vec![Arc::new(channel)],
+    )
+    .await
+    .unwrap();
+    let (client_reader, server_writer) = duplex(16 * 1024);
+    let (server_reader, mut client_writer) = duplex(16 * 1024);
+    let server = tokio::spawn(serve(server_reader, server_writer, IpcClient::new(&paths)));
+    let request = json!({"jsonrpc":"2.0","id":42,"method":"initialize","params":{}});
+    let mut bytes = serde_json::to_vec(&request).unwrap();
+    bytes.push(b'\n');
+    client_writer.write_all(&bytes).await.unwrap();
+    client_writer.shutdown().await.unwrap();
+
+    let mut lines = BufReader::new(client_reader).lines();
+    let line = tokio::time::timeout(Duration::from_secs(2), lines.next_line())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let response: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(response["id"], 42);
+    assert!(response["result"]["protocolVersion"].is_string());
+    assert!(
+        tokio::time::timeout(Duration::from_secs(2), lines.next_line())
+            .await
+            .unwrap()
+            .unwrap()
+            .is_none()
+    );
+    server.await.unwrap().unwrap();
+    handle.shutdown().await.unwrap();
+}

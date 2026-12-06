@@ -6,6 +6,7 @@
 //! same error code. The MCP adapter adds no policy of its own.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use emo_api::{Application, Operation, Outbound, ReadRequest, SendRequest};
 use emo_core::EmoError;
@@ -17,6 +18,8 @@ use tokio::task::JoinSet;
 
 const MCP_PROTOCOL_VERSION: &str = "2025-06-18";
 const MAX_IN_FLIGHT_REQUESTS: usize = 64;
+/// One extra slot above the normal limit, reserved exclusively for cancellation.
+const MAX_CONTROL_REQUESTS: usize = MAX_IN_FLIGHT_REQUESTS + 1;
 
 pub async fn serve<R, W>(reader: R, writer: W, client: IpcClient) -> anyhow::Result<()>
 where
@@ -26,26 +29,27 @@ where
     let writer = std::sync::Arc::new(Mutex::new(writer));
     let mut lines = BufReader::new(reader).lines();
     let mut requests = JoinSet::new();
+    let control_requests = Arc::new(AtomicUsize::new(0));
+    let mut peer_half_closed = false;
+    let mut drain_deadline = None;
     loop {
         tokio::select! {
-            line = lines.next_line() => {
-                let Some(line) = line? else { break };
+            line = lines.next_line(), if !peer_half_closed => {
+                let Some(line) = line? else {
+                    peer_half_closed = true;
+                    drain_deadline = Some(
+                        tokio::time::Instant::now() + std::time::Duration::from_secs(1),
+                    );
+                    continue;
+                };
                 if line.trim().is_empty() {
                     continue;
                 }
                 // Reap completed request tasks on every new input line.
                 while let Some(result) = requests.try_join_next() {
-                    result??;
-                }
-                if requests.len() >= MAX_IN_FLIGHT_REQUESTS {
-                    let response = json_rpc_error(
-                        Value::Null,
-                        -32603,
-                        "too many concurrent requests",
-                    );
-                    let mut writer = writer.lock().await;
-                    write_message(&mut *writer, &response).await?;
-                    continue;
+                    if let Err(error) = result {
+                        return Err(error.into());
+                    }
                 }
                 let request: Value = match serde_json::from_str(&line) {
                     Ok(value) => value,
@@ -57,7 +61,7 @@ where
                     }
                 };
                 let Some(id) = request.get("id").cloned() else {
-                    // Notifications (for example notifications/initialized) have no response.
+                    // Notifications never receive a response, including at saturation.
                     continue;
                 };
                 let method = request
@@ -65,8 +69,38 @@ where
                     .and_then(Value::as_str)
                     .unwrap_or("")
                     .to_owned();
+                // Parse and correlate before applying backpressure. Reserve a
+                // small control lane for cancel_wait so saturation cannot make a
+                // bounded wait impossible to interrupt.
+                let control = method == "tools/call"
+                    && request
+                        .get("params")
+                        .and_then(|params| params.get("name"))
+                        .and_then(Value::as_str)
+                        == Some("cancel_wait");
+                let active = requests.len();
+                let active_control = control_requests.load(Ordering::Acquire);
+                let saturated = if control {
+                    active >= MAX_CONTROL_REQUESTS || active_control > 0
+                } else {
+                    active.saturating_sub(active_control) >= MAX_IN_FLIGHT_REQUESTS
+                };
+                if saturated {
+                    let response = json_rpc_error(
+                        id,
+                        -32603,
+                        "too many concurrent requests",
+                    );
+                    let mut writer = writer.lock().await;
+                    write_message(&mut *writer, &response).await?;
+                    continue;
+                }
+                if control {
+                    control_requests.fetch_add(1, Ordering::AcqRel);
+                }
                 let request_client = client.clone();
                 let writer = Arc::clone(&writer);
+                let control_requests_for_task = Arc::clone(&control_requests);
                 requests.spawn(async move {
                     let response = match method.as_str() {
                         "initialize" => json_rpc_result(id, initialize_result()),
@@ -94,13 +128,28 @@ where
                         _ => json_rpc_error(id, -32601, "method not found"),
                     };
                     let mut writer = writer.lock().await;
-                    write_message(&mut *writer, &response).await
+                    let result = write_message(&mut *writer, &response).await;
+                    if control {
+                        control_requests_for_task.fetch_sub(1, Ordering::AcqRel);
+                    }
+                    result
                 });
             }
             result = requests.join_next(), if !requests.is_empty() => {
-                let Some(result) = result else { break };
-                result??;
+                let _ = result?;
             }
+            _ = async {
+                if let Some(deadline) = drain_deadline {
+                    tokio::time::sleep_until(deadline).await;
+                } else {
+                    std::future::pending().await;
+                }
+            }, if peer_half_closed && !requests.is_empty() => {
+                break;
+            }
+        }
+        if peer_half_closed && requests.is_empty() {
+            break;
         }
     }
     requests.shutdown().await;
@@ -254,7 +303,7 @@ impl ToolError {
         let message = message.into();
         let text = serde_json::to_string(&json!({
             "ok": false,
-            "error": { "code": code, "message": message }
+            "error": { "code": code, "message": message, "retryable": false }
         }))
         .unwrap_or_else(|_| format!("{code}: {message}"));
         Self { text }
@@ -263,8 +312,19 @@ impl ToolError {
 
 impl From<EmoError> for ToolError {
     fn from(error: EmoError) -> Self {
-        let code = emo_api::error_code(&error);
-        ToolError::new(code, error.to_string())
+        ToolError::for_operation(Operation::Unknown, error)
+    }
+}
+
+impl ToolError {
+    fn for_operation(operation: Operation, error: EmoError) -> Self {
+        let api_error = emo_api::api_error_for(operation, &error);
+        let text = serde_json::to_string(&json!({
+            "ok": false,
+            "error": api_error
+        }))
+        .unwrap_or_else(|_| format!("{}: {}", api_error.code, api_error.message));
+        Self { text }
     }
 }
 
@@ -466,30 +526,6 @@ async fn call_tool(client: &IpcClient, params: &Value) -> Result<String, ToolErr
                 }
                 (Some(text), None) => Outbound::Text(text.to_owned()),
                 (None, Some(path)) => {
-                    if channel == "googlechat" {
-                        return Err(ToolError::new(
-                            "invalid_input",
-                            "Google Chat supports text sends only; file_path is unsupported",
-                        ));
-                    }
-                    if channel == "mastodon" {
-                        return Err(ToolError::new(
-                            "invalid_input",
-                            "Mastodon supports reply text sends only; file_path is unsupported",
-                        ));
-                    }
-                    if channel == "viber" {
-                        return Err(ToolError::new(
-                            "invalid_input",
-                            "Viber supports text sends only; file_path is unsupported",
-                        ));
-                    }
-                    if channel == "matrix" {
-                        return Err(ToolError::new(
-                            "invalid_input",
-                            "Matrix supports text sends only; file_path is unsupported",
-                        ));
-                    }
                     let (path, file_name) =
                         emo_api::resolve_outbound_file(std::path::Path::new(path))
                             .map_err(ToolError::from)?;
@@ -506,7 +542,10 @@ async fn call_tool(client: &IpcClient, params: &Value) -> Result<String, ToolErr
                 reply_to,
             };
             let app = Application::with_client(client_for(client), Operation::MessagesSend);
-            let sent = app.send(&request).await?;
+            let sent = app
+                .send(&request)
+                .await
+                .map_err(|error| ToolError::for_operation(Operation::MessagesSend, error))?;
             json!({ "sent": sent })
         }
         _ => {

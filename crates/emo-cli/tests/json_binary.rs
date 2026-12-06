@@ -9,7 +9,7 @@ use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 
-async fn cli(home: &std::path::Path, args: &[&str], stdin: Option<&str>) -> std::process::Output {
+async fn cli(home: &std::path::Path, args: &[&str], stdin: Option<&[u8]>) -> std::process::Output {
     let mut command = Command::new(env!("CARGO_BIN_EXE_emo"));
     command
         .arg("--home")
@@ -24,13 +24,7 @@ async fn cli(home: &std::path::Path, args: &[&str], stdin: Option<&str>) -> std:
         .stderr(Stdio::piped());
     let mut child = command.spawn().unwrap();
     if let Some(text) = stdin {
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(text.as_bytes())
-            .await
-            .unwrap();
+        child.stdin.take().unwrap().write_all(text).await.unwrap();
     }
     child.wait_with_output().await.unwrap()
 }
@@ -135,7 +129,7 @@ async fn json_envelopes_and_human_output_stay_on_separate_streams() {
                 "conv-cli",
                 "--text-stdin",
             ],
-            Some(body),
+            Some(body.as_bytes()),
         )
         .await,
     );
@@ -165,6 +159,27 @@ async fn json_envelopes_and_human_output_stay_on_separate_streams() {
     );
     assert_eq!(read["meta"]["operation"], "messages_read");
     assert_eq!(read["data"]["messages"][0]["text"], "readable body");
+
+    let body_canary = "ids-only-body-canary-81c4";
+    injector
+        .inject_text("conv-cli", "msg-ids-only", body_canary)
+        .unwrap();
+    for extra_args in [vec![], vec!["--wait", "--timeout", "1"]] {
+        let mut args = vec!["--json", "recv", "--conversation", "conv-cli", "--ids-only"];
+        args.extend(extra_args);
+        let references = json_stdout(&cli(&home, &args, None).await);
+        let serialized = references.to_string();
+        assert!(!serialized.contains(body_canary));
+        assert!(references["data"].get("messages").is_none());
+        assert!(references["data"]["envelopes"].is_array());
+        assert!(
+            references["data"]["envelopes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|envelope| envelope["message_id"] == "msg-ids-only")
+        );
+    }
 
     let timed_out = json_stdout(
         &cli(
@@ -227,6 +242,37 @@ async fn json_errors_go_to_stderr_with_a_stable_code() {
 }
 
 #[tokio::test]
+async fn invalid_text_stdin_is_rejected_before_daemon_startup() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("emo-home");
+    for stdin in [b"".as_slice(), b"\xffinvalid-utf8".as_slice()] {
+        let output = cli(
+            &home,
+            &[
+                "--json",
+                "send",
+                "--channel",
+                "fake",
+                "--to",
+                "conv-cli",
+                "--text-stdin",
+            ],
+            Some(stdin),
+        )
+        .await;
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+        let error: Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert_eq!(error["error"]["code"], "invalid_input");
+        assert_eq!(error["error"]["retryable"], false);
+        assert!(
+            !home.exists(),
+            "validation must happen before daemon startup"
+        );
+    }
+}
+
+#[tokio::test]
 async fn text_stdin_is_bounded_before_it_reaches_the_daemon() {
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path().join("emo-home");
@@ -252,7 +298,7 @@ async fn text_stdin_is_bounded_before_it_reaches_the_daemon() {
             "conv-cli",
             "--text-stdin",
         ],
-        Some(&body),
+        Some(body.as_bytes()),
     )
     .await;
 

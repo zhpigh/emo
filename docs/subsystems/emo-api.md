@@ -60,4 +60,6 @@ responses are queued, so a slow reader cannot pin the registry.
 `tests/wait.rs` uses a fake channel and a temporary `EMO_HOME` to cover immediate
 matches, deadlines, conversation/cursor filtering, wake-up, cancellation,
 client disconnect, daemon restart, waiter limits, and bounded subscription
-overflow with cursor recovery. It requires no channel credentials or network.
+overflow. The overflow cursor is advisory: messages published between overflow
+removal and resubscription are not replayed and may be missed. Tests require no
+channel credentials or network.

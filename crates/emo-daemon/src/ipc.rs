@@ -137,6 +137,10 @@ pub enum ResponseBody {
     Error {
         code: String,
         message: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        size: Option<usize>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<usize>,
     },
 }
 
@@ -163,6 +167,8 @@ impl Response {
             ResponseBody::Error {
                 code: code.into(),
                 message: message.into(),
+                size: None,
+                limit: None,
             },
         )
     }

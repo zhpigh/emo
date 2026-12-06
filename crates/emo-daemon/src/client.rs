@@ -100,7 +100,12 @@ impl IpcClient {
             return Err(EmoError::Ipc("daemon response id mismatch".into()));
         }
         match response.body {
-            ResponseBody::Error { code, message } => Err(match code.as_str() {
+            ResponseBody::Error {
+                code,
+                message,
+                size,
+                limit,
+            } => Err(match code.as_str() {
                 "unauthorized" => EmoError::Unauthorized,
                 // Older daemons used this code before the explicit send call
                 // itself became the confirmation boundary.
@@ -111,6 +116,13 @@ impl IpcClient {
                 "daemon_stopping" => EmoError::DaemonStopping,
                 "not_found" => EmoError::NotFound,
                 "invalid_input" => EmoError::InvalidInput(message),
+                "message_too_large" => match (size, limit) {
+                    (Some(size), Some(limit)) => EmoError::MessageTooLarge { size, limit },
+                    // Older daemons did not carry structured details. Their
+                    // message is content-free, so use it as the stable class
+                    // diagnostic rather than inventing policy measurements.
+                    _ => EmoError::InvalidInput(message),
+                },
                 "policy_denied" => EmoError::NotPermitted,
                 "rate_limited" => EmoError::BudgetExceeded { scope: "send" },
                 "send_failed" => EmoError::Channel(message),

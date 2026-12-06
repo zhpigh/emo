@@ -24,7 +24,7 @@ emo send --channel telegram --to chat:<numeric_chat_id> --text <text>
 emo send --channel slack --to channel:<channel_id> --text <text>
 emo send --channel viber --to user:<viber_user_id> --text <text>
 emo recv [--conversation <id>] [--after <message_id>] [--limit N] \
-         [--wait] [--timeout SECONDS] [--wait-id ID] [--json | --ids-only]
+         [--wait] [--timeout SECONDS] [--wait-id ID] [--ids-only] [--json]
 emo cancel-wait --wait-id <id>
 emo connections [--connection <connection_id>]
 emo doctor [--offline [--json] [--channel <id> ...]]
@@ -50,9 +50,10 @@ positional argument may expose it through local process listings, shell history,
 or auditing tools. The process that supplies stdin may have its own exposure.
 
 `recv` reads the daemon's memory ring only. It cannot replay expired or
-pre-restart messages. Default human output is terminal-escaped text; `--json`
-emits the shared envelope and `--ids-only` emits envelope references. It does
-not write received bodies to disk.
+pre-restart messages. Default human output is terminal-escaped text. `--json`
+emits the shared envelope; combining it with `--ids-only` selects a distinct
+reference-only payload with no text-bearing message fields, including when used
+with `--wait`. It does not write received bodies to disk.
 
 With `--wait`, `recv` waits inside the daemon for the next matching message or
 the deadline. `--timeout` is in seconds; a deadline returns success with
@@ -62,7 +63,11 @@ waiters, timeout length, and wait-id length; see
 [ADR 0011](../adr/0011-shared-access-layer.md).
 
 Prefer `send --text-stdin` over `--text` so the body never enters argv or shell
-history:
+history. Stdin is read before the daemon is contacted, is limited to the default
+maximum message size plus one detection byte, must be valid non-empty UTF-8, and
+must reach EOF within 30 seconds. A pipe that stays open past the deadline fails
+without starting or contacting the daemon; trailing bytes beyond the size limit
+are rejected rather than truncated:
 
 ```sh
 printf '%s' 'message body' | emo send --channel feishu --to '<chat_id>' --text-stdin

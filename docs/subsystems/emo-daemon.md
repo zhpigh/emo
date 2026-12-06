@@ -76,8 +76,9 @@ without one receives all events. There are at most 64 subscribers, each with a
 most 128 requests in flight. When a subscriber queue fills, the daemon ends the
 subscription and emits an out-of-band
 `subscription_overflow` carrying the cursor of the last successfully enqueued
-event. Clients should resubscribe using that cursor as `after`; `after` is not a
-history replay request. Disconnected subscribers are pruned.
+event. Clients may resubscribe using that cursor as advisory `after` metadata;
+`after` is not a history replay request, and events published between removal
+and replacement registration can be missed. Disconnected subscribers are pruned.
 
 ## Message flow
 

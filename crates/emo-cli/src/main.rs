@@ -196,7 +196,7 @@ struct RecvArgs {
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    let json = std::env::args_os().skip(1).any(|arg| arg == "--json");
+    let requested_json = std::env::args_os().skip(1).any(|arg| arg == "--json");
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
         Err(error)
@@ -210,9 +210,8 @@ async fn main() -> ExitCode {
         Err(error) => {
             let operation = Operation::Unknown;
             let request_id = emo_api::new_request_id(operation);
-            if json {
+            if requested_json {
                 report_failure(
-                    true,
                     operation,
                     &request_id,
                     &EmoError::InvalidInput("invalid command line".into()),
@@ -223,6 +222,7 @@ async fn main() -> ExitCode {
             return ExitCode::from(emo_api::exit::USAGE);
         }
     };
+    let json = cli.json && uses_shared_envelope(&cli.command);
     if let Command::Doctor {
         offline: true,
         json: offline_json,
@@ -246,21 +246,35 @@ async fn main() -> ExitCode {
     match run(cli, operation, &request_id).await {
         Ok(code) => code,
         Err(error) => {
-            report_failure(json, operation, &request_id, &error);
+            if json {
+                report_failure(operation, &request_id, &error);
+            } else {
+                eprintln!("emo: {error}");
+            }
             ExitCode::from(emo_api::exit_code(&error))
         }
     }
 }
 
+/// Commands with a pre-existing presentation retain it even when global
+/// `--json` is present. Their own raw JSON (for example offline doctor) is
+/// handled inside the command rather than by the shared envelope.
+fn uses_shared_envelope(command: &Command) -> bool {
+    !matches!(
+        command,
+        Command::Setup { .. }
+            | Command::Doctor { .. }
+            | Command::DesktopStatus { .. }
+            | Command::DesktopConversations { .. }
+            | Command::DesktopConversation { .. }
+    )
+}
+
 /// Human and machine output never share a stream: JSON successes go to stdout,
 /// JSON failures go to stderr, and human diagnostics always go to stderr.
-fn report_failure(json: bool, operation: Operation, request_id: &str, error: &EmoError) {
-    if json {
-        let envelope = failure(operation, error, request_id);
-        eprintln!("{}", serde_json::to_string(&envelope).unwrap_or_default());
-    } else {
-        eprintln!("emo: {error}");
-    }
+fn report_failure(operation: Operation, request_id: &str, error: &EmoError) {
+    let envelope = failure(operation, error, request_id);
+    eprintln!("{}", serde_json::to_string(&envelope).unwrap_or_default());
 }
 
 fn operation_for(command: &Command) -> Operation {
@@ -393,9 +407,11 @@ async fn run(cli: Cli, operation: Operation, request_id: &str) -> Result<ExitCod
             Ok(ExitCode::SUCCESS)
         }
         Command::Send(args) => {
-            let app = Application::connect_with_request_id(&paths, operation, request_id).await?;
+            // Validate and materialize all local input before starting or
+            // contacting the daemon. Invalid stdin/files must have no daemon
+            // side effect, and must not be masked by daemon_unavailable.
             let outbound = if args.text_stdin {
-                Outbound::Text(read_stdin_text()?)
+                Outbound::Text(read_stdin_text().await?)
             } else if let Some(text) = args.text {
                 Outbound::Text(text)
             } else if let Some(path) = args.file {
@@ -406,6 +422,7 @@ async fn run(cli: Cli, operation: Operation, request_id: &str) -> Result<ExitCod
                     "provide exactly one of --text, --text-stdin, or --file".into(),
                 ));
             };
+            let app = Application::connect_with_request_id(&paths, operation, request_id).await?;
             let request = SendRequest {
                 channel: args.channel,
                 conversation_id: args.conversation_id,
@@ -439,9 +456,20 @@ async fn run(cli: Cli, operation: Operation, request_id: &str) -> Result<ExitCod
                     None => app.wait(&request, timeout).await?,
                 };
                 if json {
-                    let data = Data::Wait {
-                        messages: outcome.messages,
-                        timed_out: outcome.timed_out,
+                    let data = if args.ids_only {
+                        Data::WaitReferences {
+                            envelopes: outcome
+                                .messages
+                                .into_iter()
+                                .map(|message| message.envelope)
+                                .collect(),
+                            timed_out: outcome.timed_out,
+                        }
+                    } else {
+                        Data::Wait {
+                            messages: outcome.messages,
+                            timed_out: outcome.timed_out,
+                        }
                     };
                     println!(
                         "{}",
@@ -456,7 +484,16 @@ async fn run(cli: Cli, operation: Operation, request_id: &str) -> Result<ExitCod
             } else {
                 let messages = app.read(&request).await?;
                 if json {
-                    let data = Data::Messages { messages };
+                    let data = if args.ids_only {
+                        Data::MessageReferences {
+                            envelopes: messages
+                                .into_iter()
+                                .map(|message| message.envelope)
+                                .collect(),
+                        }
+                    } else {
+                        Data::Messages { messages }
+                    };
                     println!(
                         "{}",
                         serde_json::to_string(&success(operation, data, request_id))?
@@ -687,26 +724,54 @@ fn read_discovery_address(address: Option<String>) -> anyhow::Result<String> {
     }
 }
 
-/// Read the whole stdin as the message body. The body never reaches argv.
-fn read_stdin_text() -> Result<String, EmoError> {
+/// Read stdin to EOF without blocking the async runtime. The input is bounded
+/// to max+1 bytes and must terminate within 30 seconds; a reader thread may be
+/// detached on timeout, but it cannot retain more than this bounded buffer.
+async fn read_stdin_text() -> Result<String, EmoError> {
+    read_text_with_deadline(Duration::from_secs(30), || {
+        let mut bytes = Vec::with_capacity(emo_core::DEFAULT_MAX_MESSAGE_BYTES.min(8192));
+        std::io::stdin()
+            .take((emo_core::DEFAULT_MAX_MESSAGE_BYTES as u64).saturating_add(1))
+            .read_to_end(&mut bytes)
+            .map(|_| bytes)
+    })
+    .await
+}
+
+async fn read_text_with_deadline<F>(eof_deadline: Duration, read: F) -> Result<String, EmoError>
+where
+    F: FnOnce() -> std::io::Result<Vec<u8>> + Send + 'static,
+{
     let max_bytes = emo_core::DEFAULT_MAX_MESSAGE_BYTES;
-    let mut buffer = String::new();
-    std::io::stdin()
-        .take((max_bytes as u64).saturating_add(1))
-        .read_to_string(&mut buffer)
-        .map_err(EmoError::Io)?;
-    if buffer.is_empty() {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(read());
+    });
+    let bytes = match tokio::time::timeout(eof_deadline, rx).await {
+        Err(_) => {
+            return Err(EmoError::InvalidInput(
+                "--text-stdin did not reach EOF within 30 seconds".into(),
+            ));
+        }
+        Ok(Err(_)) => return Err(EmoError::Unavailable),
+        Ok(Ok(Err(error))) => return Err(EmoError::Io(error)),
+        Ok(Ok(Ok(bytes))) => bytes,
+    };
+    if bytes.is_empty() {
         return Err(EmoError::InvalidInput(
             "--text-stdin requires a non-empty body on stdin".into(),
         ));
     }
-    if buffer.len() > max_bytes {
+    if bytes.len() > max_bytes {
+        // Only max+1 bytes were read, so report the observed bounded size as
+        // "at least" rather than claiming the full stdin length.
         return Err(EmoError::MessageTooLarge {
-            size: buffer.len(),
+            size: max_bytes.saturating_add(1),
             limit: max_bytes,
         });
     }
-    Ok(buffer)
+    String::from_utf8(bytes)
+        .map_err(|_| EmoError::InvalidInput("--text-stdin must contain valid UTF-8".into()))
 }
 
 fn print_status(data: &Data) {
@@ -978,5 +1043,39 @@ fn token_is_private(path: &std::path::Path) -> Result<bool, EmoError> {
     {
         let _ = metadata;
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn setup_and_desktop_commands_keep_their_existing_presentation() {
+        assert!(!uses_shared_envelope(&Command::Setup {
+            dry_run: true,
+            acknowledge_project_overrides: false,
+        }));
+        assert!(!uses_shared_envelope(&Command::Doctor {
+            offline: true,
+            json: true,
+            channel: Vec::new(),
+        }));
+        assert!(!uses_shared_envelope(&Command::DesktopStatus {
+            connector: "wechat".into(),
+        }));
+        assert!(uses_shared_envelope(&Command::Status));
+    }
+
+    #[tokio::test]
+    async fn held_open_stdin_fails_at_the_eof_deadline() {
+        let (release, release_receiver) = std::sync::mpsc::channel::<()>();
+        let result = read_text_with_deadline(Duration::from_millis(20), move || {
+            let _ = release_receiver.recv();
+            Ok(vec![b'x'])
+        })
+        .await;
+        assert!(matches!(result, Err(EmoError::InvalidInput(_))));
+        drop(release);
     }
 }

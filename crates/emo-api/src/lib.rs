@@ -16,7 +16,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
-use emo_core::{ChannelInfo, EmoError, MessageView, OutboundMessage, SentRef};
+use emo_core::{
+    ChannelInfo, EmoError, Envelope as MessageEnvelope, MessageView, OutboundMessage, SentRef,
+};
 use emo_daemon::{Command, EmoPaths, IpcClient, ResponseBody, RingStats, ensure_running};
 use serde::{Deserialize, Serialize};
 
@@ -92,8 +94,19 @@ pub enum Data {
     Messages {
         messages: Vec<MessageView>,
     },
+    /// Reference-only payload used by `recv --json --ids-only`. No plaintext or
+    /// optional text field is serialized in this variant.
+    MessageReferences {
+        envelopes: Vec<MessageEnvelope>,
+    },
     Wait {
         messages: Vec<MessageView>,
+        timed_out: bool,
+    },
+    /// Reference-only wait payload. A reference-only response cannot be
+    /// accidentally downgraded to the body-bearing `wait` payload.
+    WaitReferences {
+        envelopes: Vec<MessageEnvelope>,
         timed_out: bool,
     },
     WaitCancelled {
@@ -382,17 +395,35 @@ pub fn error_code(error: &EmoError) -> &'static str {
     }
 }
 
+/// Default error classification for callers without an operation context.
+/// Prefer [`api_error_for`] at every adapter boundary.
 pub fn api_error(error: &EmoError) -> ApiError {
-    ApiError {
-        code: error_code(error).to_owned(),
-        message: error.to_string(),
-        retryable: matches!(
+    api_error_for(Operation::Unknown, error)
+}
+
+/// Operation-aware error classification. Send operations are never retryable:
+/// a failure can be ambiguous after the daemon has handed the message to the
+/// channel, and replay could duplicate a side effect. Other operations may retry
+/// transient transport, shutdown, and bounded-resource failures.
+pub fn api_error_for(operation: Operation, error: &EmoError) -> ApiError {
+    let retryable = if operation == Operation::MessagesSend {
+        false
+    } else {
+        matches!(
             error,
             EmoError::Unavailable
                 | EmoError::IpcDisconnected
                 | EmoError::TimedOut
+                | EmoError::DaemonStopping
+                | EmoError::Cancelled
                 | EmoError::BudgetExceeded { .. }
-        ),
+                | EmoError::WaiterLimit
+        )
+    };
+    ApiError {
+        code: error_code(error).to_owned(),
+        message: error.to_string(),
+        retryable,
     }
 }
 
@@ -435,7 +466,7 @@ pub fn failure(
     Envelope {
         ok: false,
         data: None,
-        error: Some(api_error(error)),
+        error: Some(api_error_for(operation, error)),
         meta: Meta {
             protocol: ENVELOPE_PROTOCOL,
             operation,
@@ -495,5 +526,79 @@ fn operation_code(operation: Operation) -> &'static str {
         Operation::DesktopStatus => "desktop-status",
         Operation::DesktopConversations => "desktop-conversations",
         Operation::DesktopConversation => "desktop-conversation",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reference_only_payloads_never_serialize_message_views() {
+        let message = MessageView {
+            envelope: MessageEnvelope::new(
+                "fake",
+                "reference-only-conversation",
+                "reference-only-message",
+                "synthetic-sender",
+                emo_core::MessageKind::Text,
+                16,
+                None,
+                Vec::new(),
+            ),
+            text: Some("body-canary-7b29".into()),
+        };
+        let read = serde_json::to_value(success(
+            Operation::MessagesRead,
+            Data::MessageReferences {
+                envelopes: vec![message.envelope.clone()],
+            },
+            "request-reference",
+        ))
+        .unwrap();
+        let serialized = read.to_string();
+        assert!(serialized.contains("reference-only-message"));
+        assert!(!serialized.contains("body-canary-7b29"));
+        assert!(read["data"]["envelopes"].is_array());
+        assert!(read["data"].get("messages").is_none());
+
+        let wait = serde_json::to_value(success(
+            Operation::MessagesWait,
+            Data::WaitReferences {
+                envelopes: vec![message.envelope],
+                timed_out: false,
+            },
+            "request-reference",
+        ))
+        .unwrap();
+        let serialized = wait.to_string();
+        assert!(!serialized.contains("body-canary-7b29"));
+        assert_eq!(wait["data"]["kind"], "wait_references");
+        assert_eq!(wait["data"]["timed_out"], false);
+    }
+
+    #[test]
+    fn send_failures_are_never_retryable() {
+        for error in [
+            EmoError::Unavailable,
+            EmoError::IpcDisconnected,
+            EmoError::TimedOut,
+            EmoError::DaemonStopping,
+            EmoError::Cancelled,
+            EmoError::BudgetExceeded { scope: "send" },
+            EmoError::WaiterLimit,
+            EmoError::InvalidInput("invalid send".into()),
+            EmoError::Channel("ambiguous channel failure".into()),
+        ] {
+            assert!(!api_error_for(Operation::MessagesSend, &error).retryable);
+        }
+        assert!(api_error_for(Operation::MessagesRead, &EmoError::Unavailable).retryable);
+        assert!(
+            !api_error_for(
+                Operation::MessagesRead,
+                &EmoError::InvalidInput("bad cursor".into())
+            )
+            .retryable
+        );
     }
 }

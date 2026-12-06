@@ -248,6 +248,49 @@ async fn wait_can_be_cancelled_from_a_separate_client() {
 }
 
 #[tokio::test]
+async fn cancellation_and_completion_have_one_terminal_result() {
+    let (_temp, paths, _channel, injector, handle) = fixture().await;
+    for round in 0..32 {
+        let wait_id = format!("terminal-race-{round}");
+        let waiting_paths = paths.clone();
+        let racing_id = wait_id.clone();
+        let waiting = tokio::spawn(async move {
+            app(&waiting_paths)
+                .wait_with_id(&racing_id, &ReadRequest::default(), Duration::from_secs(10))
+                .await
+        });
+        wait_for_waiters(&paths, 1).await;
+        let control = app(&paths);
+        let cancel_id = wait_id.clone();
+        let cancellation = tokio::spawn(async move { control.cancel(&cancel_id).await });
+        injector
+            .inject_text("conv", &format!("race-{round}"), "synthetic")
+            .unwrap();
+        let cancelled = cancellation.await.unwrap().unwrap();
+        let result = tokio::time::timeout(Duration::from_secs(2), waiting)
+            .await
+            .unwrap()
+            .unwrap();
+        match (cancelled, result) {
+            (true, Err(EmoError::Cancelled)) => {}
+            (false, Ok(outcome)) => {
+                assert!(!outcome.timed_out);
+                assert_eq!(outcome.messages.len(), 1);
+                assert_eq!(
+                    outcome.messages[0].envelope.message_id,
+                    format!("race-{round}")
+                );
+            }
+            (cancelled, result) => {
+                panic!("inconsistent terminal decision: cancelled={cancelled}, result={result:?}")
+            }
+        }
+        wait_for_waiters(&paths, 0).await;
+    }
+    handle.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn client_disconnect_removes_the_waiter() {
     let (_temp, paths, _channel, _injector, handle) = fixture().await;
     let waiting_paths = paths.clone();
@@ -300,6 +343,46 @@ async fn daemon_shutdown_and_restart_leave_no_waiters() {
     assert_eq!(waiter_count(&paths).await, 0);
     assert!(!app(&paths).cancel("restart-wait").await.unwrap());
     restarted.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn reused_wait_id_ignores_stale_registration_state() {
+    let (_temp, paths, _channel, _injector, handle) = fixture().await;
+    let stale_paths = paths.clone();
+    let stale = tokio::spawn(async move {
+        app(&stale_paths)
+            .wait_with_id(
+                "reused-id",
+                &ReadRequest::default(),
+                Duration::from_millis(50),
+            )
+            .await
+    });
+    let stale_result = stale.await.unwrap().unwrap();
+    assert!(stale_result.timed_out);
+
+    let waiting_paths = paths.clone();
+    let current = tokio::spawn(async move {
+        app(&waiting_paths)
+            .wait_with_id(
+                "reused-id",
+                &ReadRequest::default(),
+                Duration::from_secs(10),
+            )
+            .await
+    });
+    wait_for_waiters(&paths, 1).await;
+    assert!(!app(&paths).cancel("already-cancelled-id").await.unwrap());
+    assert_eq!(waiter_count(&paths).await, 1);
+    assert!(app(&paths).cancel("reused-id").await.unwrap());
+    assert!(matches!(
+        tokio::time::timeout(Duration::from_secs(2), current)
+            .await
+            .unwrap()
+            .unwrap(),
+        Err(EmoError::Cancelled)
+    ));
+    handle.shutdown().await.unwrap();
 }
 
 #[tokio::test]
@@ -415,6 +498,48 @@ async fn subscribe_is_bounded_and_reports_an_overflow_cursor() {
     .await
     .unwrap();
     assert_eq!(overflow.as_deref(), Some(last_delivered.as_str()));
+
+    // The old subscriber is gone. A message published before the replacement
+    // registration is not replayed, even though its cursor is supplied.
+    injector.inject_text("conv", "overflow-gap", "gap").unwrap();
+    let replacement = Request {
+        protocol: PROTOCOL_VERSION,
+        token: token.trim().to_owned(),
+        id: 2,
+        command: Command::Subscribe {
+            conversation_id: None,
+            after: overflow,
+        },
+    };
+    let mut bytes = serde_json::to_vec(&replacement).unwrap();
+    bytes.push(b'\n');
+    writer.write_all(&bytes).await.unwrap();
+    writer.flush().await.unwrap();
+    let replacement_ack: Response = serde_json::from_str(
+        &tokio::time::timeout(Duration::from_secs(2), lines.next_line())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(matches!(replacement_ack.body, ResponseBody::Subscribed));
+
+    injector
+        .inject_text("conv", "after-resubscribe", "after")
+        .unwrap();
+    let next_event: Response = serde_json::from_str(
+        &tokio::time::timeout(Duration::from_secs(2), lines.next_line())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap(),
+    )
+    .unwrap();
+    let ResponseBody::Event { message } = next_event.body else {
+        panic!("expected an event, got {next_event:?}");
+    };
+    assert_eq!(message.envelope.message_id, "after-resubscribe");
     drop(writer);
     handle.shutdown().await.unwrap();
 }

@@ -126,8 +126,10 @@ message successfully queued for delivery. The notification cannot be dropped by
 the full event queue. The subscription ends on overflow; the client can
 resubscribe with that cursor as its new `after` value.
 
-`after` is resume metadata, not a replay request: the daemon does not replay ring
-history, and a new subscription receives events published after registration.
+`after` is advisory resume metadata, not a replay request: the daemon does not
+replay ring history. Messages published after removal and before the replacement
+subscription is registered can be missed; a new subscription receives only
+events published after registration.
 Disconnected subscribers are pruned, and all subscription tasks are aborted on
 daemon shutdown.
 
