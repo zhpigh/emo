@@ -8,4 +8,4 @@ pub use capability::{
     Format, HarnessAdapter, InstallContext, McpServerSpec, ProjectConfigSnapshot,
 };
 pub use registry::ADAPTERS;
-pub use render::parse_strict_json;
+pub use render::{parse_jsonc, parse_strict_json};

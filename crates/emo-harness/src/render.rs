@@ -127,6 +127,329 @@ pub fn parse_strict_json(existing: &str) -> Result<Value> {
     Ok(value)
 }
 
+/// Parse the JSONC syntax documented by CodeBuddy while retaining the same
+/// duplicate-key checks as strict JSON. Comments are replaced with whitespace,
+/// not interpreted, so comment markers inside strings remain ordinary data.
+pub fn parse_jsonc(existing: &str) -> Result<Value> {
+    parse_strict_json(&sanitized_jsonc(existing)?)
+}
+
+/// Replace comments and trailing commas with whitespace while preserving byte
+/// offsets, so a validated JSONC document can also be edited losslessly.
+fn sanitized_jsonc(existing: &str) -> Result<String> {
+    let bytes = existing.as_bytes();
+    let mut output = bytes.to_vec();
+    let mut index = 0;
+    let mut in_string = false;
+    let mut escaped = false;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if byte == b'\\' {
+                escaped = true;
+            } else if byte == b'"' {
+                in_string = false;
+            }
+            index += 1;
+            continue;
+        }
+        if byte == b'"' {
+            in_string = true;
+            index += 1;
+            continue;
+        }
+        if byte == b'/' && bytes.get(index + 1) == Some(&b'/') {
+            output[index] = b' ';
+            output[index + 1] = b' ';
+            index += 2;
+            while index < bytes.len() && bytes[index] != b'\n' {
+                output[index] = b' ';
+                index += 1;
+            }
+            continue;
+        }
+        if byte == b'/' && bytes.get(index + 1) == Some(&b'*') {
+            output[index] = b' ';
+            output[index + 1] = b' ';
+            index += 2;
+            let mut closed = false;
+            while index < bytes.len() {
+                if bytes[index] == b'*' && bytes.get(index + 1) == Some(&b'/') {
+                    output[index] = b' ';
+                    output[index + 1] = b' ';
+                    index += 2;
+                    closed = true;
+                    break;
+                }
+                if bytes[index] != b'\n' && bytes[index] != b'\r' {
+                    output[index] = b' ';
+                }
+                index += 1;
+            }
+            if !closed {
+                return Err(anyhow!("invalid JSON"));
+            }
+            continue;
+        }
+        index += 1;
+    }
+    let text = String::from_utf8(output).map_err(|_| anyhow!("invalid JSON"))?;
+
+    // Remove only trailing commas after an actual value. A comma immediately
+    // after an opening delimiter or another comma is still invalid JSONC.
+    let bytes = text.as_bytes();
+    let mut output = bytes.to_vec();
+    let mut in_string = false;
+    let mut escaped = false;
+    let mut previous_significant: Option<u8> = None;
+    index = 0;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if byte == b'\\' {
+                escaped = true;
+            } else if byte == b'"' {
+                in_string = false;
+            }
+            index += 1;
+            continue;
+        }
+        if byte == b'"' {
+            in_string = true;
+            previous_significant = Some(byte);
+            index += 1;
+            continue;
+        }
+        if byte == b',' {
+            let next = bytes[index + 1..]
+                .iter()
+                .copied()
+                .find(|candidate| !candidate.is_ascii_whitespace());
+            if matches!(next, Some(b'}' | b']'))
+                && !matches!(previous_significant, None | Some(b'{' | b'[' | b',' | b':'))
+            {
+                output[index] = b' ';
+            } else {
+                previous_significant = Some(byte);
+            }
+        } else if !byte.is_ascii_whitespace() {
+            previous_significant = Some(byte);
+        }
+        index += 1;
+    }
+    String::from_utf8(output).map_err(|_| anyhow!("invalid JSON"))
+}
+
+fn skip_json_space(bytes: &[u8], mut index: usize) -> usize {
+    while bytes.get(index).is_some_and(u8::is_ascii_whitespace) {
+        index += 1;
+    }
+    index
+}
+
+fn skip_json_string(bytes: &[u8], mut index: usize) -> Result<usize> {
+    if bytes.get(index) != Some(&b'"') {
+        return Err(anyhow!("invalid JSON"));
+    }
+    index += 1;
+    let mut escaped = false;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'\\' => escaped = !escaped,
+            b'"' if !escaped => return Ok(index + 1),
+            _ => escaped = false,
+        }
+        index += 1;
+    }
+    Err(anyhow!("invalid JSON"))
+}
+
+fn skip_json_value(bytes: &[u8], index: usize) -> Result<usize> {
+    let mut index = skip_json_space(bytes, index);
+    match bytes.get(index) {
+        Some(b'"') => skip_json_string(bytes, index),
+        Some(b'{' | b'[') => {
+            let object = bytes[index] == b'{';
+            let close = if object { b'}' } else { b']' };
+            index += 1;
+            index = skip_json_space(bytes, index);
+            if bytes.get(index) == Some(&close) {
+                return Ok(index + 1);
+            }
+            loop {
+                if object {
+                    index = skip_json_string(bytes, skip_json_space(bytes, index))?;
+                    index = skip_json_space(bytes, index);
+                    if bytes.get(index) != Some(&b':') {
+                        return Err(anyhow!("invalid JSON"));
+                    }
+                    index += 1;
+                }
+                index = skip_json_value(bytes, index)?;
+                index = skip_json_space(bytes, index);
+                if bytes.get(index) == Some(&close) {
+                    return Ok(index + 1);
+                }
+                if bytes.get(index) != Some(&b',') {
+                    return Err(anyhow!("invalid JSON"));
+                }
+                index = skip_json_space(bytes, index + 1);
+                if bytes.get(index) == Some(&close) {
+                    return Ok(index + 1);
+                }
+            }
+        }
+        Some(_) => {
+            let start = index;
+            while index < bytes.len()
+                && !bytes[index].is_ascii_whitespace()
+                && !matches!(bytes[index], b',' | b'}' | b']')
+            {
+                index += 1;
+            }
+            if index == start {
+                return Err(anyhow!("invalid JSON"));
+            }
+            Ok(index)
+        }
+        None => Err(anyhow!("invalid JSON")),
+    }
+}
+
+/// Locate the root object's closing brace and a top-level property's value in
+/// already-sanitized JSONC. The returned offsets index the original bytes too,
+/// because comment removal preserves byte length.
+fn root_json_property_range(
+    existing: &str,
+    property: &str,
+) -> Result<(usize, Option<(usize, usize)>)> {
+    let bytes = existing.as_bytes();
+    let mut index = skip_json_space(bytes, 0);
+    if bytes.get(index) != Some(&b'{') {
+        return Err(anyhow!("config must be an object"));
+    }
+    index = skip_json_space(bytes, index + 1);
+    let mut found = None;
+    if bytes.get(index) == Some(&b'}') {
+        return Ok((index, found));
+    }
+    loop {
+        let key_start = skip_json_space(bytes, index);
+        let key_end = skip_json_string(bytes, key_start)?;
+        let key: String = serde_json::from_slice(&bytes[key_start..key_end])
+            .map_err(|_| anyhow!("invalid JSON"))?;
+        index = skip_json_space(bytes, key_end);
+        if bytes.get(index) != Some(&b':') {
+            return Err(anyhow!("invalid JSON"));
+        }
+        let value_start = skip_json_space(bytes, index + 1);
+        let value_end = skip_json_value(bytes, value_start)?;
+        if key == property {
+            // Strict JSON duplicate checking reports this before editing. Keep
+            // this guard so this helper is also safe if reused independently.
+            if found.is_some() {
+                return Err(anyhow!("invalid JSON"));
+            }
+            found = Some((value_start, value_end));
+        }
+        index = skip_json_space(bytes, value_end);
+        if bytes.get(index) == Some(&b'}') {
+            return Ok((index, found));
+        }
+        if bytes.get(index) != Some(&b',') {
+            return Err(anyhow!("invalid JSON"));
+        }
+        index = skip_json_space(bytes, index + 1);
+        if bytes.get(index) == Some(&b'}') {
+            return Ok((index, found));
+        }
+    }
+}
+
+fn object_insertion(
+    existing: &str,
+    sanitized: &str,
+    close: usize,
+    property: &str,
+    value: &str,
+) -> String {
+    let line_start = existing[..close].rfind('\n').map_or(0, |index| index + 1);
+    let indent = existing[line_start..close]
+        .bytes()
+        .take_while(|byte| matches!(byte, b' ' | b'\t'))
+        .count();
+    let previous = sanitized[..close]
+        .bytes()
+        .rfind(|byte| !byte.is_ascii_whitespace())
+        .map(|index| sanitized.as_bytes()[index]);
+    let comma = if matches!(previous, Some(b',')) {
+        ""
+    } else if previous == Some(b'{') {
+        ""
+    } else {
+        ","
+    };
+    let mut output = String::with_capacity(existing.len() + property.len() + value.len() + 32);
+    output.push_str(&existing[..close]);
+    output.push_str(comma);
+    output.push('\n');
+    output.push_str(&" ".repeat(indent + 2));
+    output.push_str(&serde_json::to_string(property).expect("static JSON key"));
+    output.push_str(": ");
+    output.push_str(value);
+    output.push('\n');
+    output.push_str(&" ".repeat(indent));
+    output.push_str(&existing[close..]);
+    output
+}
+
+/// CodeBuddy documents JSONC only inside `.mcp.json`; `.mcp.jsonc` is not an
+/// alternate config target. Edit only the former and retain all of its bytes,
+/// including comments and unrelated layout.
+fn render_codebuddy_jsonc(existing: &str, command: &str, home: &str) -> Result<Vec<u8>> {
+    let sanitized = sanitized_jsonc(existing)?;
+    let root = parse_strict_json(&sanitized).map_err(|_| anyhow!("invalid JSON"))?;
+    let root_object = root
+        .as_object()
+        .ok_or_else(|| anyhow!("config must be an object"))?;
+    let entry = json!({
+        "type": "stdio",
+        "command": command,
+        "args": [],
+        "env": {"EMO_HOME": home}
+    });
+    let servers = match root_object.get("mcpServers") {
+        None => {
+            let (close, _) = root_json_property_range(&sanitized, "mcpServers")?;
+            let value = json!({"mcpServers": {"emo": entry}})
+                .get("mcpServers")
+                .expect("constructed MCP container")
+                .to_string();
+            return Ok(
+                object_insertion(existing, &sanitized, close, "mcpServers", &value).into_bytes(),
+            );
+        }
+        Some(servers) => servers
+            .as_object()
+            .ok_or_else(|| anyhow!("mcpServers must be an object"))?,
+    };
+    if let Some(previous) = servers.get("emo") {
+        ensure!(
+            *previous == entry,
+            "existing emo entry differs; review it manually"
+        );
+        return Ok(existing.as_bytes().to_vec());
+    }
+    let (_, Some((_, close))) = root_json_property_range(&sanitized, "mcpServers")? else {
+        return Err(anyhow!("invalid JSON"));
+    };
+    Ok(object_insertion(existing, &sanitized, close, "emo", &entry.to_string()).into_bytes())
+}
+
 fn validate_yaml_mapping(mapping: &Mapping) -> Result<()> {
     let mut keys = Vec::new();
     for entry in mapping.entries() {
@@ -426,7 +749,7 @@ fn render_gptme_toml(existing: Option<&str>, command: &str, home: &str) -> Resul
 }
 
 impl HarnessAdapter {
-    /// Merge a single local server into strict JSON, lossless YAML or TOML.
+    /// Merge a single local server into JSON/JSONC, lossless YAML or TOML.
     /// Parsing errors are content-free (TOML diagnostics can quote the input line).
     pub fn render(&self, existing: Option<&str>, spec: &McpServerSpec<'_>) -> Result<Vec<u8>> {
         ensure!(
@@ -449,6 +772,9 @@ impl HarnessAdapter {
         }
         if self.format == Format::GptmeToml {
             return render_gptme_toml(existing, command, home);
+        }
+        if self.format == Format::CodeBuddyJson {
+            return render_codebuddy_jsonc(existing.unwrap_or("{}"), command, home);
         }
         if matches!(self.format, Format::CodexToml | Format::OpenInterpreterToml) {
             let mut doc = existing

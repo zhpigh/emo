@@ -185,13 +185,12 @@ impl HarnessAdapter {
         )
     }
 
-    /// JSONC-capable clients are ambiguous when both strict JSON and JSONC
-    /// files exist. Setup must not guess which file the client will read.
+    /// Amp and OpenCode accept an alternate sibling JSONC file, so setup must
+    /// not guess which one they will read. CodeBuddy instead documents JSONC
+    /// syntax inside `.mcp.json`; `.mcp.jsonc` is not a configured target.
     pub fn has_ambiguous_jsonc(&self, context: &InstallContext) -> bool {
-        matches!(
-            self.format,
-            Format::AmpJson | Format::OpenCodeJson | Format::CodeBuddyJson
-        ) && self.config_path(context).exists()
+        matches!(self.format, Format::AmpJson | Format::OpenCodeJson)
+            && self.config_path(context).exists()
             && self.config_path(context).with_extension("jsonc").exists()
     }
 
@@ -343,6 +342,14 @@ impl HarnessAdapter {
     /// Detect using local file metadata, never by executing a discovered CLI.
     pub fn detect(&self, context: &InstallContext) -> Vec<&'static str> {
         let file = self.config_path(context);
+        // The official TOML/MCP contract is documented on Open Interpreter's
+        // current mainline, while the released pip package still uses YAML
+        // profiles. A binary, settings directory or ignored/stale TOML file
+        // cannot distinguish those installations without executing the client.
+        // Fail closed unless the user explicitly selects this TOML adapter.
+        if self.format == Format::OpenInterpreterToml && self.custom_path(context).is_none() {
+            return vec![];
+        }
         // Warp documents its global CLI config only on macOS. An exact-file
         // override is portable, but the inferred default is not evidence of a
         // supported installation on other platforms.
@@ -354,9 +361,9 @@ impl HarnessAdapter {
         }
         // Continue's YAML schema requires user-owned metadata, Roo Code's
         // global storage can be redirected by the editor, CodeBuddy documents
-        // JSONC and deprecated fallback files, and Goose shares provider/model/
-        // permission policy. None of these contracts is safe to create at a
-        // merely inferred path.
+        // deprecated fallback files alongside `.mcp.json`, and Goose shares
+        // provider/model/permission policy. None of these contracts is safe to
+        // create at a merely inferred path.
         if matches!(
             self.format,
             Format::ContinueYaml | Format::RooJson | Format::CodeBuddyJson | Format::GooseYaml
@@ -381,12 +388,11 @@ impl HarnessAdapter {
                 | Format::CodeBuddyJson
                 | Format::WarpCliJson
         ) {
-            // Legacy OpenHands binaries are ambiguous. Amp, OpenCode and
-            // CodeBuddy also accept JSONC, and Warp documents only a macOS CLI
-            // path. A directory or executable alone proves neither that the
-            // strict writer can safely edit the user's real file. CodeBuddy's
-            // existing-file guard above handles its fallback files; this keeps
-            // both adapters conservative.
+            // Legacy OpenHands binaries are ambiguous. Amp and OpenCode accept
+            // alternate JSONC files, and Warp documents only a macOS CLI path.
+            // A directory or executable alone cannot identify a safe write
+            // target. CodeBuddy's existing-file guard above handles its
+            // current/deprecated-file precedence.
             return vec![];
         }
         let dir = if self.format == Format::ClaudeJson {

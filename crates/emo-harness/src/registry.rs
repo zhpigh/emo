@@ -280,7 +280,7 @@ pub const ADAPTERS: &[HarnessAdapter] = &[
         core_min_version: "0.1.0",
         core_max_version: "0.1.0",
         capabilities: &["harness.plan"],
-        verification: "official current CLI docs checked 2026-12-06; strict-JSON offline fixtures only; an existing ~/.codebuddy/.mcp.json is required because JSONC and deprecated fallback files are excluded, with EMO_CODEBUDDY_MCP_PATH as an exact file override; no live CodeBuddy session was used",
+        verification: "official current CLI docs and v2.42.0 release checked 2026-12-06; an existing .mcp.json is required; absolute CODEBUDDY_CONFIG_DIR selects <dir>/.mcp.json and EMO_CODEBUDDY_MCP_PATH wins; JSONC comments and trailing commas are accepted inside .mcp.json with unrelated bytes preserved, while .mcp.jsonc and deprecated fallback files are not targets or detection evidence; offline fixtures only; no live CodeBuddy session was used",
     },
     HarnessAdapter {
         id: "qoder",
@@ -296,7 +296,7 @@ pub const ADAPTERS: &[HarnessAdapter] = &[
         core_min_version: "0.1.0",
         core_max_version: "0.1.0",
         capabilities: &["harness.plan"],
-        verification: "official CLI MCP and connector docs checked 2026-12-06; user settings.json mcpServers stdio schema with command/args/env; strict-JSON offline fixtures only, exact-file EMO_QODER_SETTINGS_PATH override, and no live Qoder session",
+        verification: "official CLI settings and MCP docs checked 2026-12-06; absolute QODER_CONFIG_DIR selects <dir>/settings.json and EMO_QODER_SETTINGS_PATH wins; user settings.json mcpServers stdio schema with command/args/env; strict-JSON offline fixtures only and no live Qoder session",
     },
     HarnessAdapter {
         id: "warp-cli",
@@ -328,7 +328,7 @@ pub const ADAPTERS: &[HarnessAdapter] = &[
         core_min_version: "0.1.0",
         core_max_version: "0.1.0",
         capabilities: &["harness.plan"],
-        verification: "official MCP and config docs checked 2026-12-06; user ~/.openinterpreter/config.toml mcp_servers.emo stdio schema with command/args/env; offline TOML fixtures preserve comments and reject conflicts, exact-file EMO_OPEN_INTERPRETER_CONFIG_PATH override, and no live Open Interpreter session",
+        verification: "official current-mainline MCP and config docs checked 2026-12-06; the released pip package uses legacy YAML profiles, so default binary/directory/config evidence is unsupported and only exact-file EMO_OPEN_INTERPRETER_CONFIG_PATH explicitly opts into user mcp_servers.emo TOML with command/args/env; offline TOML fixtures preserve comments and reject conflicts; no live Open Interpreter session or released TOML package was verified",
     },
     HarnessAdapter {
         id: "pi",

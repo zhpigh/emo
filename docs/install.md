@@ -134,10 +134,10 @@ It also writes `$EMO_HOME/GUIDE.md`, the Harness-independent fallback guide.
 | Zed | `~/.config/zed/settings.json` on macOS and normal Linux, `~/.config/zed/`, `zed` on `PATH`, or exact `EMO_ZED_SETTINGS_PATH` | `context_servers.emo` with `command`/`args`/`env`; strict JSON only | Official docs + offline strict-JSON fixture; JSONC and live session excluded |
 | Devin Local | `~/.config/devin/mcp_config.json`, `~/.config/devin/`, `devin` on `PATH`, or exact `EMO_DEVIN_MCP_PATH` | `mcpServers.emo` with `command`/`args`/`env`; current Local 3.6 / v3000.3 path | Official docs + offline strict-JSON fixture; no live Devin or legacy Windsurf session |
 | Roo Code | Existing VS Code globalStorage `settings/mcp_settings.json`, or exact `EMO_ROO_MCP_SETTINGS_PATH` | `mcpServers.emo` with `command`/`args`/`env`; editor-redirected storage requires the override | Official docs/extension 3.53.0 + offline strict-JSON fixture; no live session |
-| CodeBuddy CLI | Existing `~/.codebuddy/.mcp.json`, or existing exact `EMO_CODEBUDDY_MCP_PATH` | `mcpServers.emo` with `type: stdio` and `command`/`args`/`env`; JSONC and deprecated fallback files are excluded | Official docs + offline strict-JSON fixture; no live session |
-| Qoder | `~/.qoder/settings.json`, `~/.qoder/`, `qoder` on `PATH`, or exact `EMO_QODER_SETTINGS_PATH` | User `mcpServers.emo` with `command`/`args`/`env`; project and local scopes are not written | Official CLI/connector docs + offline strict-JSON fixture; no live session |
+| CodeBuddy CLI | Existing `~/.codebuddy/.mcp.json`, absolute `CODEBUDDY_CONFIG_DIR` (selects `<dir>/.mcp.json`), or exact `EMO_CODEBUDDY_MCP_PATH` | `mcpServers.emo` with `type: stdio` and `command`/`args`/`env`; valid JSONC inside `.mcp.json` is accepted and comments/unrelated bytes are preserved; `.mcp.jsonc` and deprecated fallback files are not targets or detection evidence | Official docs/v2.42.0 + offline JSONC fixture; no live session |
+| Qoder | `~/.qoder/settings.json`, `~/.qoder/`, `qoder` on `PATH`, absolute `QODER_CONFIG_DIR` (selects `<dir>/settings.json`), or exact `EMO_QODER_SETTINGS_PATH` | User `mcpServers.emo` with `command`/`args`/`env`; project and local scopes are not written | Official CLI/connector docs + offline strict-JSON fixture; no live session |
 | Warp Agent CLI | Existing macOS `~/.warp_cli/.mcp.json`, or exact `EMO_WARP_CLI_MCP_PATH` | Global `mcpServers.emo` with `command`/`args`/`env`; project-scoped MCP files are not written | Official CLI/MCP docs + offline strict-JSON fixture; no live session |
-| Open Interpreter | `~/.openinterpreter/`, `interpreter` on `PATH`, or exact `EMO_OPEN_INTERPRETER_CONFIG_PATH` | User `[mcp_servers.emo]` with `command`/`args`/`env`; TOML comments preserved; project config and approval policy are not changed | Official MCP/config docs + offline TOML fixture; no live session |
+| Open Interpreter | Exact `EMO_OPEN_INTERPRETER_CONFIG_PATH` only; binary, directory and default-file evidence are unsupported | User `[mcp_servers.emo]` with `command`/`args`/`env`; TOML comments preserved; project config and approval policy are not changed | Official current-mainline MCP/config docs + offline TOML fixture; released pip YAML-profile installs fail closed; no live or released TOML-package verification |
 | Pi | `~/.pi/agent/mcp.json`, `~/.pi/agent/`, `pi` on `PATH`, absolute `PI_CODING_AGENT_DIR` (selects `<dir>/mcp.json`), or exact `EMO_PI_MCP_PATH` | `mcpServers.emo` with `type: stdio` and `command`/`args`/`env`; workspace-root `.pi/mcp.json` is checked read-only and never written; any same-name project entry, including `enabled: false`, may override or disable the user-scope server and requires explicit acknowledgment | Official docs + offline strict-JSON fixture; no live session |
 | T3 Code | `~/.t3/userdata/settings.json`, `~/.t3/userdata/`, `t3` on `PATH`, absolute `T3CODE_HOME` (selects `<home>/userdata/settings.json`), or exact `EMO_T3_CODE_SETTINGS_PATH` | `mcpServers.emo` with flattened `command`/`args`/`env`; any `projectSettingsOverrides` `emo` entry in the effective settings file requires explicit acknowledgment, project bytes must remain unchanged through apply, and project entries are never modified | Official docs/source + offline strict-JSON fixture; no live session |
 | gptme | `~/.config/gptme/config.toml`, `~/.config/gptme/`, `gptme` on `PATH`, installation evidence under absolute `XDG_CONFIG_HOME`, or exact `EMO_GPTME_CONFIG_PATH` | Comment-preserving `[[mcp.servers]]` entry named `emo`; missing MCP enablement is added, while explicit disablement and sibling runtime/local overlays abort; workspace `gptme.toml`/`gptme.local.toml` and `.github/gptme.toml`/`.github/gptme.local.toml` overrides, `enabled = false`, or explicit `auto_start = false` require acknowledgment and are never modified | Official docs/source + offline TOML fixture; no live session |
@@ -145,14 +145,18 @@ It also writes `$EMO_HOME/GUIDE.md`, the Harness-independent fallback guide.
 
 `emo harness list` and `emo harness show <id>` work offline. `show` also prints the adapter version, API/protocol version, inclusive core compatibility, declared capabilities and verification label. See the [support matrix](harness-matrix.md) for official sources and deferred tools. Other clients are **unsupported by setup**; consult their official configuration docs before using the generic recipe. New adapters do not overwrite conflicting `emo` entries, bypass approvals, or add skills. Use a trusted local path and confirm the target and content before sending. Reported paths are placeholders; the private MCP configuration uses real absolute paths so clients can launch the binary. No channel credential is passed in the generated server entry.
 
-Amp, OpenCode, CodeBuddy and Zed can use JSONC, but emo's renderer is intentionally
-strict JSON. For those clients, create or retain a strict-JSON config at the
-documented path; if an Amp, OpenCode or CodeBuddy sibling `.jsonc` file is present,
-setup fails closed rather than stripping comments or editing an ambiguous file.
-Zed JSONC is unsupported and fails closed. CodeBuddy's deprecated fallback files
-are not detection evidence. Setting `EMO_OPENCODE_CONFIG_DIR` explicitly is
-sufficient detection evidence and may create `opencode.json` in an empty override
-directory.
+Amp, OpenCode and Zed can use JSONC, but emo's renderer for those clients is
+intentionally strict JSON. If an Amp or OpenCode sibling `.jsonc` file is present,
+setup fails closed rather than editing an ambiguous file; Zed JSONC is unsupported
+and fails closed. CodeBuddy v2.42.0+ instead documents JSONC syntax inside
+`.mcp.json`: emo accepts `//` and `/* */` comments and trailing commas there,
+rejects duplicate keys and malformed JSONC, and preserves comments and unrelated
+bytes while adding `mcpServers.emo`. A sibling `.mcp.jsonc` is not an official
+alternate target: it is ignored, never written, and does not supply detection
+evidence or make an explicit override ambiguous. CodeBuddy's deprecated fallback
+files are also not detection evidence. Setting `EMO_OPENCODE_CONFIG_DIR`
+explicitly is sufficient detection evidence and may create `opencode.json` in an
+empty override directory.
 
 gptme uses strict TOML and preserves comments; it adds missing MCP enablement but
 never reverses an explicit disablement, and it aborts when sibling
@@ -160,8 +164,14 @@ never reverses an explicit disablement, and it aborts when sibling
 those sibling layers are rechecked under the setup lock before writes. Goose edits
 only an existing shared YAML file, preserves unrelated policy, and rejects
 aliases, tags or merge keys that could change the effective `extensions` mapping.
-Open Interpreter writes only the user-scope TOML config, preserves comments and
-never changes project-scoped TOML or approval policy.
+Open Interpreter writes only the explicitly selected user-scope TOML config,
+preserves comments and never changes project-scoped TOML or approval policy. The
+official TOML/MCP contract is documented on current mainline, while the released
+pip package uses legacy YAML profiles. Because detection never executes a client,
+a binary, settings directory or stale/ignored `config.toml` cannot prove TOML
+support: those default signals are unsupported, and setup reports the adapter as
+not detected rather than configured. Only the exact-file
+`EMO_OPEN_INTERPRETER_CONFIG_PATH` opt-in enables this TOML adapter.
 
 `EMO_CURSOR_MCP_PATH`, `EMO_CONTINUE_CONFIG_PATH`, `EMO_ZED_SETTINGS_PATH`,
 `EMO_DEVIN_MCP_PATH`, `EMO_ROO_MCP_SETTINGS_PATH`, `EMO_CODEBUDDY_MCP_PATH`,
@@ -177,10 +187,12 @@ verified file elsewhere. On Linux, emo does not infer a nonstandard
 `$XDG_CONFIG_HOME/zed/settings.json` when it differs from the normal
 `$HOME/.config/zed/settings.json` default.
 
-Pi's native `PI_CODING_AGENT_DIR` selects `<dir>/mcp.json`, and T3 Code's native
-`T3CODE_HOME` selects `<home>/userdata/settings.json`; both must be non-empty
-absolute paths, and invalid values fail with content-free diagnostics. The
-corresponding exact `EMO_*` file override wins over either native variable. Pi's
+CodeBuddy's native `CODEBUDDY_CONFIG_DIR` selects `<dir>/.mcp.json`, Qoder's
+native `QODER_CONFIG_DIR` selects `<dir>/settings.json`, Pi's native
+`PI_CODING_AGENT_DIR` selects `<dir>/mcp.json`, and T3 Code's native `T3CODE_HOME`
+selects `<home>/userdata/settings.json`. Each must be a non-empty absolute path,
+and invalid values fail with content-free diagnostics. The corresponding exact
+`EMO_*` file override wins over each native variable. Pi's
 own `--agent-dir` flag has higher runtime precedence than `PI_CODING_AGENT_DIR`,
 but setup cannot observe a future command-line flag; use `EMO_PI_MCP_PATH` when
 the runtime flag selects a different directory. For gptme, an absolute
@@ -202,7 +214,8 @@ Use these when a Harness stores configuration somewhere else, when setup could
 not detect it, or when you want to review the change first. Setup honors
 `CLAUDE_CONFIG_DIR` and `CODEX_HOME` automatically; a project-scoped
 `.mcp.json` is not written, so register `emo` there manually if that is the only
-scope your Claude Code session reads.
+scope your Claude Code session reads. Setup also honors `CODEBUDDY_CONFIG_DIR`,
+`QODER_CONFIG_DIR`, `PI_CODING_AGENT_DIR` and `T3CODE_HOME` automatically.
 
 ### Claude Code
 
