@@ -104,8 +104,10 @@ The D1/skip/D2–D5 work originally started from `4ef5bee`, then followed
 `2d6bbd3` and later master through merges. This branch is now rebased onto
 master `58bbac64e` (#56, integration batch 2), which folds in #50, #51, #53
 and #55. The old `2d6bbd3` reconciliation is not replayed; it conflicts with
-newer master code and its fixes are already upstream. `Cargo.lock` was
-regenerated after the rebase. Nothing here modified any other branch.
+newer master code and its fixes are already upstream. `Cargo.lock` stays at
+the base revision: this branch adds no dependency, so the unrelated
+transitive upgrades from the first regeneration were reverted. Nothing here
+modified any other branch.
 
 ## Base-blocking compile breaks (not introduced here)
 
