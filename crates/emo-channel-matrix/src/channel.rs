@@ -539,7 +539,6 @@ mod tests {
     use super::*;
     use crate::transport::SyncBatch;
     use serde_json::json;
-    use std::sync::atomic::AtomicUsize;
     use zeroize::Zeroizing;
 
     struct FakeTransport {
@@ -753,10 +752,12 @@ mod tests {
         let inbound = channel.next_event().await.unwrap();
         assert_eq!(inbound.envelope.conversation_id, "!room:example.org");
         wait_for(|| transport.sync_requests.lock().unwrap().len() >= 3).await;
-        let requests = transport.sync_requests.lock().unwrap();
-        assert_eq!(requests[0], None);
-        assert_eq!(requests[1].as_deref(), Some("cursor-1"));
-        assert_eq!(requests[2].as_deref(), Some("cursor-2"));
+        {
+            let requests = transport.sync_requests.lock().unwrap();
+            assert_eq!(requests[0], None);
+            assert_eq!(requests[1].as_deref(), Some("cursor-1"));
+            assert_eq!(requests[2].as_deref(), Some("cursor-2"));
+        }
         channel.shutdown().await;
     }
 
@@ -819,9 +820,11 @@ mod tests {
         let channel = MatrixChannel::with_transport(config(false), transport.clone()).unwrap();
         channel.connect().await.unwrap();
         wait_for(|| transport.sync_requests.lock().unwrap().len() >= 3).await;
-        let requests = transport.sync_requests.lock().unwrap();
-        assert_eq!(requests[1].as_deref(), Some("cursor-1"));
-        assert_eq!(requests[2].as_deref(), Some("cursor-1"));
+        {
+            let requests = transport.sync_requests.lock().unwrap();
+            assert_eq!(requests[1].as_deref(), Some("cursor-1"));
+            assert_eq!(requests[2].as_deref(), Some("cursor-1"));
+        }
         assert!(channel.info().connected);
         channel.shutdown().await;
     }
