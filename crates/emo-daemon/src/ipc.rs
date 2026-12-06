@@ -169,6 +169,11 @@ impl Command {
     /// guard test serializes every command variant and asserts it does; a new
     /// body-carrying variant missing here therefore fails that test instead of
     /// arriving with an empty body.
+    ///
+    /// It intentionally has no production caller after `decode_request` moved
+    /// to an exhaustive restore match. It is retained as the single named,
+    /// reviewable definition of the body-carrying set that the guard test checks
+    /// against the wire shape, instead of inlining that set into the test.
     pub fn carries_body(&self) -> bool {
         matches!(
             self,

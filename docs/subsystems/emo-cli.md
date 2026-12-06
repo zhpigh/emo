@@ -172,10 +172,11 @@ remains a separate confirmation rejection, and fresh preparation fails closed
 until the owner restores and reviews the grant.
 The preview neutralizes the full bidi-control set, including deprecated
 U+206A–U+206F.
-If LINE accepts the push but the daemon cannot store its sent fact, the IPC client
-maps `sent_but_recording_failed` to `EmoError::SentButRecordingFailed`; the CLI
-prints the authoritative sent reference and an explicit do-not-retry warning
-instead of claiming rejection. See [emo-channel-line](emo-channel-line.md).
+If LINE accepts the push but the daemon cannot store its sent fact, that is still
+a success: the IPC client returns the distinguishable `sent_but_recording_failed`
+body, and the CLI prints the authoritative sent reference with an explicit
+do-not-retry warning instead of claiming rejection. See
+[emo-channel-line](emo-channel-line.md).
 
 ## JSON output
 

@@ -59,12 +59,11 @@ single-use, operation-bound confirmation before budget charging or adapter
 execution. Pending bodies remain memory-only.
 
 If a proxied send is definitively accepted but its sent fact cannot be stored,
-the IPC client returns `EmoError::SentButRecordingFailed`; MCP surfaces that
-typed error text, including the authoritative sent reference and the instruction
-not to retry or reapprove automatically. Raw IPC exposes the corresponding
-`kind: sent_but_recording_failed` response. This remains an error, never a
-rejection or an invitation to send again, and does not give MCP any LINE approval
-capability. Ambiguous LINE outcomes—including post-submission timeout/body
+that is still a success. The IPC boundary returns the distinguishable
+`kind: sent_but_recording_failed` response carrying the authoritative sent
+reference; clients treat it as a delivered send, never as a rejection or an
+invitation to send again, and do not retry or reapprove automatically. This does
+not give MCP any LINE approval capability. Ambiguous LINE outcomes—including post-submission timeout/body
 failures, non-200 statuses such as 5xx, and malformed confirmation IPC
 responses—surface through the same typed `EmoError::DeliveryOutcomeUnknown`
 boundary, never as a definitive rejection.

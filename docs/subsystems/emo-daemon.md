@@ -144,9 +144,10 @@ Outbound:
    outcome writes neither fact; LINE confirmation returns
    `delivery_outcome_unknown`, clients map it to
    `EmoError::DeliveryOutcomeUnknown`, and no automatic retry or reapproval occurs.
-   `sent_but_recording_failed` maps to `EmoError::SentButRecordingFailed`; replay
-   remains rejected, and the integrated one-slot budget regression proves that
-   immediate fresh confirmation cannot issue a second POST. For ambiguous LINE
+   `sent_but_recording_failed` is a success outcome that stays distinguishable on
+   the wire and is never retried automatically; replay remains rejected, and the
+   integrated one-slot budget regression proves that immediate fresh
+   confirmation cannot issue a second POST. For ambiguous LINE
    HTTP statuses, including 5xx, or malformed confirmation IPC responses, clients
    likewise return the typed unknown outcome rather than a definitive rejection.
 5. Log channel, conversation id, message id, and size only.

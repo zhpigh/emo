@@ -744,11 +744,11 @@ fn response_value(response: ResponseBody) -> Value {
         }
         ResponseBody::Messages { messages, .. } => json!({ "messages": messages }),
         ResponseBody::Sent { sent } => json!({ "status": "sent", "sent": sent }),
-        ResponseBody::SentButRecordingFailed { sent } => json!({
-            "status": "sent_but_recording_failed",
-            "sent": sent,
-            "next_step": "Do not retry or reapprove automatically; the channel accepted the message but its task fact could not be recorded."
-        }),
+        // `SentButRecordingFailed` never reaches this renderer: MCP sends go
+        // through `Application::send`, which reports the same success reference
+        // for a delivered send whether or not the task fact was recorded, and
+        // the only other caller is the LINE prepare path (which never returns
+        // a sent body). The catch-all below keeps every other shape explicit.
         ResponseBody::ApprovalPending { .. } => json!({
             "status": "approval_pending",
             "sent": false,
