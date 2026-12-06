@@ -89,9 +89,15 @@ pub struct DmMeta {
     pub result_count: Option<i64>,
 }
 
+/// One page of documented DM events.
+///
+/// The documented `data` array is required. A response without it is not a DM
+/// event page, so it fails closed at the page level instead of being read as
+/// an empty page with no events. Individual events inside an otherwise valid
+/// page keep their own explicit malformed-event classification, so one bad
+/// event cannot reject the whole page.
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct DmEventPage {
-    #[serde(default)]
     pub data: Vec<DmEvent>,
     #[serde(default)]
     pub meta: DmMeta,
@@ -190,6 +196,22 @@ pub fn parse_target(conversation_id: &str) -> EmoResult<SendTarget> {
 
 /// The documented `participant_id` format: 1-19 digits.
 pub fn is_numeric_id(value: &str) -> bool {
+    is_ascii_decimal_id(value)
+}
+
+/// The documented DM event id format: a nonempty ASCII-decimal string of at
+/// most 19 digits.
+///
+/// Event ids are ordered numerically by the polling cursor, so an id outside
+/// this format is malformed data rather than an unusual identifier. The rule
+/// is kept separate from [`is_numeric_id`] so the event-id contract can be
+/// audited on its own.
+pub fn is_valid_event_id(value: &str) -> bool {
+    is_ascii_decimal_id(value)
+}
+
+/// The shared rule behind both documented numeric identifier formats.
+fn is_ascii_decimal_id(value: &str) -> bool {
     !value.is_empty() && value.len() <= 19 && value.bytes().all(|byte| byte.is_ascii_digit())
 }
 
@@ -232,7 +254,7 @@ pub(crate) enum InboundDisposition {
 /// events.
 pub(crate) fn message_create_is_malformed(event: &DmEvent) -> bool {
     event.event_type.as_deref() == Some(EVENT_TYPE_MESSAGE_CREATE)
-        && (event.id.is_empty()
+        && (!is_valid_event_id(&event.id)
             || !event
                 .dm_conversation_id
                 .as_deref()
@@ -368,6 +390,41 @@ mod tests {
         assert!(parse_target("user:").is_err());
         assert!(parse_target("user:a:b").is_err());
         assert!(parse_target("user:abc").is_err());
+    }
+
+    #[test]
+    fn event_ids_follow_the_documented_numeric_format() {
+        assert!(is_valid_event_id("0"));
+        assert!(is_valid_event_id("1234567890123456789"));
+        assert!(!is_valid_event_id(""));
+        assert!(!is_valid_event_id("evt-1"));
+        assert!(!is_valid_event_id("１２３"));
+        assert!(!is_valid_event_id("12345678901234567890"));
+
+        for id in ["evt-1", "", "12345678901234567890"] {
+            let event = DmEvent {
+                id: id.into(),
+                created_at: None,
+                dm_conversation_id: Some("123456789012345".into()),
+                event_type: Some(EVENT_TYPE_MESSAGE_CREATE.into()),
+                sender_id: Some("4".into()),
+                participant_ids: vec!["4".into()],
+                text: Some("hello".into()),
+                attachments: vec![],
+            };
+            assert!(message_create_is_malformed(&event));
+            assert!(matches!(
+                classify_inbound(event, "99"),
+                InboundDisposition::Malformed
+            ));
+        }
+    }
+
+    #[test]
+    fn event_pages_require_the_documented_data_array() {
+        assert!(serde_json::from_str::<DmEventPage>("{}").is_err());
+        assert!(serde_json::from_str::<DmEventPage>(r#"{"data":{}}"#).is_err());
+        assert!(serde_json::from_str::<DmEventPage>(r#"{"data":[]}"#).is_ok());
     }
 
     #[test]

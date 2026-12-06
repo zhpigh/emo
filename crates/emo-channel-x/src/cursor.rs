@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use emo_core::{EmoError, EmoResult};
 use serde::{Deserialize, Serialize};
 
-use crate::model::is_numeric_id;
+use crate::model::{is_numeric_id, is_valid_event_id};
 
 pub(crate) const CURSOR_VERSION: u8 = 1;
 pub(crate) const MAX_CURSOR_BYTES: u64 = 64 * 1024;
@@ -118,7 +118,7 @@ impl PollCursor {
     /// Backlog pages must not use this filter: their purpose is to deliver
     /// history older than the mark.
     pub(crate) fn newest_event_is_seen(&self, event_id: &str) -> bool {
-        is_numeric_id(event_id)
+        is_valid_event_id(event_id)
             && self
                 .seen_through_event_id
                 .as_deref()
@@ -143,18 +143,22 @@ impl PollCursor {
         if !self.backlog_initialized {
             self.backlog_initialized = true;
             self.backlog_token = next_token;
-        } else if self.backlog_token.is_none()
-            && page_full
-            && next_token.is_some()
-            && let Some(oldest_event_id) = oldest_event_id
-        {
-            let unseen_overflow = match self.seen_through_event_id.as_deref() {
-                Some(high_water) => event_id_is_newer_than(oldest_event_id, high_water),
-                // Legacy cursors predate the durable high-water mark. They
-                // have already initialized and drained a backlog, so do not
-                // infer unseen overflow from a full page whose history is
-                // unknown; this page still establishes the mark below.
-                None => false,
+        } else if self.backlog_token.is_none() && page_full && next_token.is_some() {
+            let unseen_overflow = match (self.seen_through_event_id.as_deref(), oldest_event_id) {
+                (Some(high_water), Some(oldest_event_id)) => {
+                    event_id_is_newer_than(oldest_event_id, high_water)
+                }
+                // Fresh or legacy cursors may not have a durable high-water
+                // mark yet. A full newest page with a token could hide unseen
+                // overflow, so walk it once conservatively. This page
+                // establishes the mark below; subsequent newest pages can then
+                // distinguish seen history from actual overflow without
+                // restarting the crawl.
+                (None, Some(_)) => true,
+                // Without a valid oldest id this page cannot prove whether it
+                // contains unseen overflow. Skip its opaque token rather than
+                // oscillating on the same invalid page forever.
+                (None, None) | (Some(_), None) => false,
             };
             if unseen_overflow {
                 self.backlog_token = next_token;
@@ -240,7 +244,7 @@ fn validate_token(token: Option<&str>) -> EmoResult<()> {
 
 fn validate_event_id(event_id: Option<&str>) -> EmoResult<()> {
     if let Some(event_id) = event_id
-        && (!is_numeric_id(event_id) || event_id.len() > MAX_CURSOR_TOKEN_BYTES)
+        && (!is_valid_event_id(event_id) || event_id.len() > MAX_CURSOR_TOKEN_BYTES)
     {
         return Err(EmoError::Channel(
             "X polling cursor contains an invalid event id boundary".into(),
@@ -491,7 +495,7 @@ mod tests {
     }
 
     #[test]
-    fn legacy_cursor_json_without_a_high_water_mark_remains_compatible() {
+    fn legacy_cursor_json_without_a_high_water_mark_checks_overflow_once() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("x-poll-cursor.json");
         std::fs::write(
@@ -504,12 +508,19 @@ mod tests {
         cursor
             .after_newest(Some("OLD-HISTORY".into()), true, Some("100"), Some("100"))
             .unwrap();
-        assert_eq!(cursor.next_poll(), PollKind::Newest);
-        assert_eq!(cursor.request_token().unwrap(), None);
+        assert_eq!(cursor.next_poll(), PollKind::Backlog);
+        assert_eq!(cursor.request_token().unwrap(), Some("OLD-HISTORY"));
         assert_eq!(cursor.seen_through_event_id.as_deref(), Some("100"));
 
-        // The first legacy page establishes the mark, so later entirely
-        // unseen overflow can still start a backlog.
+        // After the conservative backlog page drains, a repeated seen newest
+        // page does not restart the crawl; genuinely newer overflow still does.
+        cursor.after_backlog(None, Some("99")).unwrap();
+        cursor
+            .after_newest(Some("OLD-HISTORY".into()), true, Some("100"), Some("100"))
+            .unwrap();
+        assert_eq!(cursor.next_poll(), PollKind::Newest);
+        assert_eq!(cursor.request_token().unwrap(), None);
+
         cursor
             .after_newest(Some("OVERFLOW".into()), true, Some("101"), Some("102"))
             .unwrap();
@@ -518,9 +529,16 @@ mod tests {
     }
 
     #[test]
-    fn legacy_drained_cursor_without_a_high_water_mark_does_not_restart_a_backlog() {
+    fn legacy_drained_cursor_without_a_high_water_mark_checks_possible_overflow_once() {
         let mut cursor = PollCursor::new("42".into());
         cursor.backlog_initialized = true;
+        cursor
+            .after_newest(Some("OLD-HISTORY".into()), true, Some("100"), Some("100"))
+            .unwrap();
+        assert_eq!(cursor.next_poll(), PollKind::Backlog);
+        assert_eq!(cursor.request_token().unwrap(), Some("OLD-HISTORY"));
+
+        cursor.after_backlog(None, None).unwrap();
         cursor
             .after_newest(Some("OLD-HISTORY".into()), true, Some("100"), Some("100"))
             .unwrap();
@@ -538,20 +556,20 @@ mod tests {
         assert_eq!(cursor.seen_through_event_id, None);
 
         // The pre-upgrade newest page may already have contained ids above
-        // this older backlog page. Do not infer unseen overflow from that
-        // incomplete legacy mark; establish it from the newest page instead.
+        // this older backlog page. Without a high-water mark, conservatively
+        // walk the possible overflow once; the newest page establishes it.
         cursor
             .after_newest(Some("OLD-HISTORY".into()), true, Some("100"), Some("101"))
             .unwrap();
-        assert_eq!(cursor.next_poll(), PollKind::Newest);
-        assert_eq!(cursor.request_token().unwrap(), None);
+        assert_eq!(cursor.next_poll(), PollKind::Backlog);
+        assert_eq!(cursor.request_token().unwrap(), Some("OLD-HISTORY"));
         assert_eq!(cursor.seen_through_event_id.as_deref(), Some("101"));
     }
 
     #[test]
-    fn event_id_comparison_supports_ids_larger_than_u128() {
-        let newer = "340282366920938463463374607431768211456";
-        let older = "99999999999999999999999999999999999999";
+    fn event_id_comparison_handles_maximum_documented_ids() {
+        let newer = "9999999999999999999";
+        let older = "8888888888888888888";
         assert!(event_id_is_newer_than(newer, older));
         assert!(!event_id_is_newer_than(older, newer));
         assert!(!event_id_is_newer_than(newer, newer));

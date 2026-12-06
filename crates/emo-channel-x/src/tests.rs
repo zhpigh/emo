@@ -235,6 +235,25 @@ async fn the_pagination_token_is_passed_as_a_query_parameter() {
 }
 
 #[tokio::test]
+async fn read_pages_without_the_documented_data_array_fail_closed() {
+    for body in ["{}", r#"{"meta":{"next_token":"OLDER"}}"#, r#"{"data":{}}"#] {
+        let server = MockServer::start(vec![Scripted {
+            status: 200,
+            headers: vec![],
+            body: body.into(),
+        }])
+        .await;
+        let transport = transport(&server.base);
+        let error = transport
+            .fetch_events(&EventQuery::AllConversations, None, 25)
+            .await
+            .unwrap_err();
+        assert_eq!(error, crate::transport::XApiError::Malformed);
+        assert_eq!(server.requests().len(), 1);
+    }
+}
+
+#[tokio::test]
 async fn the_conversation_and_participant_read_routes_use_the_documented_paths() {
     let server = MockServer::start(vec![
         Scripted {
