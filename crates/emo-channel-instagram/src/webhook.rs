@@ -1020,6 +1020,8 @@ mod tests {
     }
 
     fn signature(body: &[u8]) -> String {
+        use hmac::{Hmac, Mac};
+
         let mut mac = Hmac::<sha2::Sha256>::new_from_slice(b"fixture-secret").unwrap();
         mac.update(body);
         format!("sha256={}", hex::encode(mac.finalize().into_bytes()))
@@ -1345,7 +1347,7 @@ mod tests {
         let mut too_many_entries = json!({
             "object": "instagram",
             "entry": (0..=MAX_EVENTS_PER_REQUEST)
-                .map(|index| json!({ "id": "account-1", "time": now_unix_ms(), "messaging": [] }))
+                .map(|_| json!({ "id": "account-1", "time": now_unix_ms(), "messaging": [] }))
                 .collect::<Vec<_>>()
         });
         let entry_body = serde_json::to_vec(&too_many_entries).unwrap();
