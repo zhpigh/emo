@@ -239,7 +239,7 @@ v1 manifest 共 13 个顶层字段，渠道与 Harness 共用：
 | `protocol_version` | 等于 registry 的 `protocol_version`（当前全为 `1`） |
 | `core_compatibility` | 恰好为 `{"min_core_version": <adapter.core_min_version>, "max_core_version": <adapter.core_max_version>}`；不能多键或少键 |
 | `entrypoint` | 恰好为 `bin/emo-plugin-{id}` |
-| `integrity` | 恰好为 `{"sha256": "@SHA256@"}`；模板阶段不是实际摘要，打包后才替换 |
+| `integrity` | 测试只断言 `integrity.sha256 == "@SHA256@"`；不要求整个 `integrity` 对象全等（当前模板仅有 `sha256` 成员）。模板阶段不是实际摘要，打包后才替换 |
 | `permissions` | 恰好为 `{"network_domains": [], "credential_variables": [], "environment_variables": [], "capabilities": ["harness.plan"], "attachments": false}`；不能出现 `send_scope` |
 | `config_schema` | 恰好为 `{"type":"object","additionalProperties":false,"properties":{}}` |
 | `lifecycle` | 恰好为 `{"startup":"on_demand","shutdown":"graceful_then_terminate","request_timeout_ms":5000,"max_in_flight":1,"crash_policy":"bounded_restart"}` |
@@ -319,7 +319,7 @@ v1 manifest 共 13 个顶层字段，渠道与 Harness 共用：
 | 10 | `crates/emo-harness/src/lib.rs` 的 `pub use` 导出 | — | ✓ | ✓ | 新模块/类型需导出给 CLI | 插件化后核心不应为新平台改导出 |
 | 11 | `crates/emo-cli/src/main.rs` 的 `HarnessAction::Show` 格式 match | — | ✓ | ✓ | `harness show` 对 10 种格式硬编码人类说明 | `[尚未实现]` 说明文本由适配器/插件提供且经 terminal-safe 过滤 |
 | 12 | `crates/emo-cli/src/setup.rs` 的 `SetupOptions::from_env`、`plan()`、`plan_with_plugins()` | — | ✓ | ✓ | native 路径 redirect、project override 校验、Codex 专用 overlay 都在核心 | `[尚未实现]` 通用 plan 管线 + 插件声明；删除 `plugin_id=="codex"` 和两路径硬编码 |
-| 13 | `crates/emo-harness/tests/fixtures/install.json` 与 `tests/install_contract.rs` | — | ✓ | — | 当前只为 13 个有 packaging descriptor 的 registry 条目建 fixture，并由测试枚举这些 descriptor 路径；新增 descriptor 要同时加 fixture/测试 | 可保留通用一致性测试，但不应枚举每个插件路径 |
+| 13 | `crates/emo-harness/tests/fixtures/install.json` 与 `tests/install_contract.rs` | — | ✓ | — | `install.json` fixture 实际包含全部 20 个 `ADAPTERS` 条目，`every_registered_adapter_has_a_local_install_contract` 断言 fixture ids 与 `ADAPTERS` ids 集合相等；13 只是 descriptor 测试枚举的 packaging descriptor 数，不是 fixture 条目数。新增 adapter/descriptor 要同步 fixture 或 descriptor 测试 | 可保留通用一致性测试，但不应枚举每个插件路径 |
 | 14 | `crates/emo-core/tests/docs_index.rs` 及 `docs/subsystems/*` 索引 | ✓ | ✓ | ✓ | 文档索引测试覆盖本地链接；新子系统文档必须挂进索引 | 插件目录自带文档链接，核心索引仅保留通用入口 |
 | 15 | `packaging/harness-adapters/README.md`、`docs/install.md`、`docs/security.md`、`docs/harness-matrix.md` | — | ✓ | ✓ | 支持矩阵/限制需人工维护 | 部分可声明式生成；本文不改这些正在集成的文档 |
 
