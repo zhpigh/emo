@@ -44,9 +44,20 @@ impl MessengerConfig {
         allowed_psids: impl Into<String>,
         send_authorized: bool,
     ) -> EmoResult<Self> {
-        let page_access_token = Zeroizing::new(page_access_token.into());
-        let page_id = page_id.into();
-        let allowed_psids = allowed_psids.into();
+        Self::new_zeroizing(
+            Zeroizing::new(page_access_token.into()),
+            page_id.into(),
+            allowed_psids.into(),
+            send_authorized,
+        )
+    }
+
+    fn new_zeroizing(
+        page_access_token: Zeroizing<String>,
+        page_id: String,
+        allowed_psids: String,
+        send_authorized: bool,
+    ) -> EmoResult<Self> {
         let config = Self {
             page_access_token,
             page_id,
@@ -74,14 +85,14 @@ impl MessengerConfig {
             return Ok(None);
         }
 
-        let page_access_token = read_required(ENV_PAGE_ACCESS_TOKEN)?;
+        let page_access_token = Zeroizing::new(read_required(ENV_PAGE_ACCESS_TOKEN)?);
         let page_id = read_required(ENV_PAGE_ID)?;
         let allowed_psids = read_required(ENV_ALLOWED_PSIDS)?;
         let send_authorized = read_required(ENV_SEND_AUTHORIZED)?;
         let send_authorized = parse_config_bool(&send_authorized).ok_or_else(|| {
             EmoError::InvalidInput(format!("{ENV_SEND_AUTHORIZED} must be true or false"))
         })?;
-        Ok(Some(Self::new(
+        Ok(Some(Self::new_zeroizing(
             page_access_token,
             page_id,
             allowed_psids,

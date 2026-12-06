@@ -86,8 +86,9 @@ failed or timed-out send may have ambiguous delivery.
 Message text exists only in transient process memory and the outbound request;
 emo does not persist or log it. Request bodies and bounded response bytes are
 zeroized on drop where owned, and API diagnostics retain only status/error codes.
-The token, Page ID, PSIDs, and raw response bodies are not logged. This does not
-control Meta's retention or any OS crash dump/swap.
+The token, Page ID, PSIDs, and raw response bodies are not logged. Messenger
+conversation IDs are redacted in daemon send logs. This does not control Meta's
+retention or any OS crash dump/swap.
 
 ## Official references
 

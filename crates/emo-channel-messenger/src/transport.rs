@@ -163,18 +163,16 @@ impl HttpTransport {
         let body = ZeroizingJson(body);
         let bytes =
             Zeroizing::new(serde_json::to_vec(&*body).map_err(|_| TransportError::Malformed)?);
-        let request =
-            self.client
-                .post(self.endpoint()?)
-                .header(reqwest::header::CONTENT_TYPE, "application/json")
-                .body(reqwest::Body::wrap_stream(futures_util::stream::once(
-                    async move {
-                        Ok::<_, std::io::Error>(bytes::Bytes::from_owner(ZeroizingBytes(bytes)))
-                    },
-                )))
-                .send()
-                .await
-                .map_err(|_| TransportError::Network)?;
+        let request = self
+            .client
+            .post(self.endpoint()?)
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body(reqwest::Body::from(bytes::Bytes::from_owner(
+                ZeroizingBytes(bytes),
+            )))
+            .send()
+            .await
+            .map_err(|_| TransportError::Network)?;
         let status = request.status().as_u16();
         let retry_after = retry_after_from_headers(request.headers());
         let bytes = read_limited(request).await?;

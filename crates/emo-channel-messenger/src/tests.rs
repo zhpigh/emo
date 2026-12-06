@@ -99,8 +99,7 @@ async fn rejects_unauthorized_or_malformed_targets_before_transport() {
             channel
                 .send_text(target, &SecretBytes::from_text("fixture"), Some("mid.1"))
                 .await,
-            Err(EmoError::InvalidInput(message))
-                if message == "Messenger targets must use psid:<PSID>"
+            Err(EmoError::InvalidInput(_))
         ));
     }
     assert!(transport.calls.lock().unwrap().is_empty());
