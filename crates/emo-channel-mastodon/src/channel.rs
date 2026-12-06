@@ -92,6 +92,20 @@ impl ReplyTargets {
     }
 }
 
+struct ReplyTargetPolicy {
+    allowed_accounts: BTreeSet<String>,
+    targets: Arc<Mutex<ReplyTargets>>,
+}
+
+impl ReplyTargetPolicy {
+    fn new(allowed_accounts: BTreeSet<String>, targets: Arc<Mutex<ReplyTargets>>) -> Self {
+        Self {
+            allowed_accounts,
+            targets,
+        }
+    }
+}
+
 pub struct MastodonChannel {
     config: MastodonConfig,
     transport: Arc<dyn MastodonTransport>,
@@ -145,8 +159,10 @@ impl MastodonChannel {
         let sender = self.sender.clone();
         let connected = Arc::clone(&self.connected);
         let seen = Arc::clone(&self.seen);
-        let reply_targets = Arc::clone(&self.reply_targets);
-        let allowed_accounts = self.config.allowed_accounts().clone();
+        let reply_target_policy = ReplyTargetPolicy::new(
+            self.config.allowed_accounts().clone(),
+            Arc::clone(&self.reply_targets),
+        );
         let interval = self.config.poll_interval();
         let stop = self.stop.subscribe();
         *task = Some(tokio::spawn(async move {
@@ -155,8 +171,7 @@ impl MastodonChannel {
                 sender,
                 connected,
                 seen,
-                reply_targets,
-                allowed_accounts,
+                reply_target_policy,
                 interval,
                 stop,
             )
@@ -383,11 +398,14 @@ async fn run_poll_loop(
     sender: mpsc::Sender<MastodonNotification>,
     connected: Arc<AtomicBool>,
     seen: Arc<Mutex<SeenIds>>,
-    reply_targets: Arc<Mutex<ReplyTargets>>,
-    allowed_accounts: BTreeSet<String>,
+    reply_target_policy: ReplyTargetPolicy,
     interval: Duration,
     mut stop: watch::Receiver<bool>,
 ) {
+    let ReplyTargetPolicy {
+        allowed_accounts,
+        targets: reply_targets,
+    } = reply_target_policy;
     let mut started = false;
     let mut backfill_cursor: Option<String> = None;
     let mut pages_this_cycle = 0_usize;
@@ -808,8 +826,10 @@ mod tests {
             sender,
             connected,
             seen,
-            Arc::new(Mutex::new(ReplyTargets::default())),
-            BTreeSet::new(),
+            ReplyTargetPolicy::new(
+                BTreeSet::new(),
+                Arc::new(Mutex::new(ReplyTargets::default())),
+            ),
             Duration::from_secs(60),
             stop_receiver,
         ));
@@ -847,8 +867,10 @@ mod tests {
             sender,
             connected,
             seen,
-            Arc::new(Mutex::new(ReplyTargets::default())),
-            BTreeSet::new(),
+            ReplyTargetPolicy::new(
+                BTreeSet::new(),
+                Arc::new(Mutex::new(ReplyTargets::default())),
+            ),
             Duration::from_millis(5),
             stop_receiver,
         ));
@@ -882,8 +904,10 @@ mod tests {
             sender,
             connected,
             seen,
-            Arc::new(Mutex::new(ReplyTargets::default())),
-            BTreeSet::new(),
+            ReplyTargetPolicy::new(
+                BTreeSet::new(),
+                Arc::new(Mutex::new(ReplyTargets::default())),
+            ),
             Duration::from_secs(60),
             stop_receiver,
         ));
@@ -926,8 +950,7 @@ mod tests {
             sender,
             connected,
             seen,
-            Arc::clone(&reply_targets),
-            BTreeSet::from(["7".to_owned()]),
+            ReplyTargetPolicy::new(BTreeSet::from(["7".to_owned()]), Arc::clone(&reply_targets)),
             Duration::from_secs(60),
             stop_receiver,
         ));
@@ -970,8 +993,10 @@ mod tests {
             sender,
             connected,
             seen,
-            Arc::new(Mutex::new(ReplyTargets::default())),
-            BTreeSet::new(),
+            ReplyTargetPolicy::new(
+                BTreeSet::new(),
+                Arc::new(Mutex::new(ReplyTargets::default())),
+            ),
             Duration::from_millis(1),
             stop_receiver,
         ));
@@ -1025,8 +1050,10 @@ mod tests {
             sender,
             connected,
             seen.clone(),
-            Arc::new(Mutex::new(ReplyTargets::default())),
-            BTreeSet::new(),
+            ReplyTargetPolicy::new(
+                BTreeSet::new(),
+                Arc::new(Mutex::new(ReplyTargets::default())),
+            ),
             Duration::from_millis(1),
             stop_receiver,
         ));
@@ -1099,8 +1126,10 @@ mod tests {
             sender,
             connected,
             seen,
-            Arc::new(Mutex::new(ReplyTargets::default())),
-            BTreeSet::new(),
+            ReplyTargetPolicy::new(
+                BTreeSet::new(),
+                Arc::new(Mutex::new(ReplyTargets::default())),
+            ),
             Duration::from_millis(1),
             stop_receiver,
         ));
@@ -1133,8 +1162,10 @@ mod tests {
                 sender,
                 connected.clone(),
                 seen,
-                Arc::new(Mutex::new(ReplyTargets::default())),
-                BTreeSet::new(),
+                ReplyTargetPolicy::new(
+                    BTreeSet::new(),
+                    Arc::new(Mutex::new(ReplyTargets::default())),
+                ),
                 Duration::from_millis(1),
                 stop,
             ),
@@ -1161,8 +1192,10 @@ mod tests {
                 sender,
                 connected.clone(),
                 seen,
-                Arc::new(Mutex::new(ReplyTargets::default())),
-                BTreeSet::new(),
+                ReplyTargetPolicy::new(
+                    BTreeSet::new(),
+                    Arc::new(Mutex::new(ReplyTargets::default())),
+                ),
                 Duration::from_millis(1),
                 stop,
             ),
