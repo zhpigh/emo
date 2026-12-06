@@ -44,6 +44,15 @@ enum Command {
         /// Repeat the flag to exclude more than one client.
         #[arg(long = "skip-harness", value_name = "ID")]
         skip_harness: Vec<String>,
+        /// Fail the whole run before any write when a detected client's config
+        /// is ambiguous. By default that client is isolated and reported, and
+        /// the healthy clients still run.
+        #[arg(long)]
+        strict: bool,
+        /// Write Harness configs and the guide without starting the daemon.
+        /// Setup initializes the task-fact store itself under the setup lock.
+        #[arg(long)]
+        config_only: bool,
     },
     /// Report resident daemon status.
     Status,
@@ -378,7 +387,19 @@ async fn run(cli: Cli, operation: Operation, request_id: &str) -> Result<ExitCod
             dry_run,
             acknowledge_project_overrides,
             skip_harness,
-        } => setup_command(&paths, dry_run, acknowledge_project_overrides, skip_harness).await,
+            strict,
+            config_only,
+        } => {
+            setup_command(
+                &paths,
+                dry_run,
+                acknowledge_project_overrides,
+                skip_harness,
+                strict,
+                config_only,
+            )
+            .await
+        }
         Command::Status => {
             let app = Application::connect_with_request_id(&paths, operation, request_id).await?;
             let status = app.status().await?;
@@ -1860,6 +1881,8 @@ async fn setup_command(
     dry_run: bool,
     acknowledge_project_overrides: bool,
     skip_harness: Vec<String>,
+    strict: bool,
+    config_only: bool,
 ) -> Result<ExitCode, EmoError> {
     let home = dirs::home_dir().ok_or_else(|| {
         EmoError::InvalidInput("could not determine the user home directory".into())
@@ -1878,13 +1901,32 @@ async fn setup_command(
     )
     .map_err(|error| EmoError::Channel(format!("{error:#}")))?;
     let plugins = PluginManager::new(paths.root.join("plugins"), env!("CARGO_PKG_VERSION"));
-    let mut report = setup::plan_with_plugins_excluding(&options, &plugins, &skip_harness)
+    let policy = setup::SetupPolicy {
+        strict,
+        config_only,
+    };
+    let mut report = setup::plan_with_plugins_and_policy(&options, &plugins, &skip_harness, policy)
         .await
         .map_err(|error| EmoError::Channel(format!("{error:#}")))?;
     if dry_run {
         println!("dry run: no files written; EMO_HOME and the daemon were not probed");
         setup::print_report(&report);
         return Ok(ExitCode::SUCCESS);
+    }
+
+    if config_only {
+        // Config-only setup never starts, pings, stops, or otherwise touches
+        // a daemon. `apply` initializes the task-fact store under the setup
+        // lock so the configs point at a valid home, and the daemon opens the
+        // same store later when the owner starts it.
+        setup::apply(&mut report).map_err(|error| EmoError::Channel(format!("{error:#}")))?;
+        setup::print_report(&report);
+        println!(
+            "config-only setup: Harness configs written; the daemon was not started. \
+             Start it later with `emo-daemon run`, or rerun `emo setup` without \
+             --config-only to verify the MCP handshake."
+        );
+        return Ok(());
     }
 
     // The daemon owns the exclusive home lock and initializes the

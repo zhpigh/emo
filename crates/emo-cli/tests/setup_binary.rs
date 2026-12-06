@@ -81,6 +81,63 @@ fn daemon_failure_exits_nonzero_without_writing_harness_config() {
     assert!(!emo.path().join("GUIDE.md").exists());
 }
 
+/// D4: a config-only install writes the Harness config and initializes the
+/// task-fact store without ever starting the daemon, so no process is left
+/// behind. The fake daemon records any spawn with a marker file. The test uses
+/// only its own exclusive temporary home and never touches an existing process.
+#[test]
+fn config_only_setup_writes_configs_without_starting_the_daemon() {
+    let user = tempfile::tempdir().unwrap();
+    let emo = tempfile::tempdir().unwrap();
+    let home = emo.path().join("fresh-home");
+    let bin = tempfile::tempdir().unwrap();
+    let marker = bin.path().join("daemon-was-spawned");
+    let mcp = bin.path().join("emo-mcp");
+    let daemon = bin.path().join("emo-daemon");
+    write_executable(&mcp, "#!/bin/sh\nexit 0\n");
+    write_executable(
+        &daemon,
+        &format!("#!/bin/sh\ntouch '{}'\nexit 0\n", marker.display()),
+    );
+    let claude_config = user.path().join(".claude.json");
+    std::fs::write(&claude_config, b"{\"keep\":true}\n").unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_emo"))
+        .args(["--home"])
+        .arg(&home)
+        .arg("setup")
+        .arg("--config-only")
+        .env_clear()
+        .env("HOME", user.path())
+        .env("PATH", bin.path())
+        .env("EMO_MCP_BIN", &mcp)
+        .env("EMO_DAEMON_BIN", &daemon)
+        .output()
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "config-only setup failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        !marker.exists(),
+        "config-only setup must never spawn the daemon"
+    );
+    let rendered = std::fs::read_to_string(&claude_config).unwrap();
+    assert!(rendered.contains("\"keep\""), "{rendered}");
+    assert!(rendered.contains("mcpServers"), "{rendered}");
+    assert!(rendered.contains("\"emo\""), "{rendered}");
+    assert!(
+        home.join("facts.db").is_file(),
+        "config-only setup must initialize the task-fact store, creating EMO_HOME"
+    );
+    assert!(
+        !home.join("run").exists(),
+        "config-only setup must not create a daemon runtime directory"
+    );
+}
+
 #[test]
 fn claude_mcp_get_sees_non_default_config_dir() {
     let Some(claude) = find_in_path("claude") else {
