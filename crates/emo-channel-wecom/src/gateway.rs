@@ -569,6 +569,10 @@ pub async fn run_gateway(
                         }
                     }
                 }
+                // A session has ended (malformed frame, disconnect event, or
+                // panic). Do not report it connected while the next connection
+                // is still opening or waiting for its subscribe acknowledgement.
+                connected.store(false, Ordering::SeqCst);
             }
             Err(error) => {
                 tracing::warn!(error = %error, "WeCom gateway connection failed");

@@ -161,6 +161,56 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .into());
                 }
             }
+            match emo_channel_viber::from_env() {
+                Ok(Some(channel)) => channels.push(channel),
+                Ok(None) => {}
+                Err(error) => {
+                    return Err(io::Error::other(format!(
+                        "Viber configuration is invalid: {error}"
+                    ))
+                    .into());
+                }
+            }
+            match emo_channel_googlechat::from_env() {
+                Ok(Some(channel)) => channels.push(channel),
+                Ok(None) => {}
+                Err(error) => {
+                    return Err(io::Error::other(format!(
+                        "Google Chat configuration is invalid: {error}"
+                    ))
+                    .into());
+                }
+            }
+            match emo_channel_matrix::from_env() {
+                Ok(Some(channel)) => channels.push(channel),
+                Ok(None) => {}
+                Err(error) => {
+                    return Err(io::Error::other(format!(
+                        "Matrix configuration is invalid: {error}"
+                    ))
+                    .into());
+                }
+            }
+            match emo_channel_mastodon::from_env() {
+                Ok(Some(channel)) => channels.push(channel),
+                Ok(None) => {}
+                Err(error) => {
+                    return Err(io::Error::other(format!(
+                        "Mastodon configuration is invalid: {error}"
+                    ))
+                    .into());
+                }
+            }
+            match emo_channel_messenger::from_env() {
+                Ok(Some(channel)) => channels.push(channel),
+                Ok(None) => {}
+                Err(error) => {
+                    return Err(io::Error::other(format!(
+                        "Messenger configuration is invalid: {error}"
+                    ))
+                    .into());
+                }
+            }
             match emo_channel_wechat_desktop::from_env() {
                 Ok(Some(channel)) => {
                     tracing::info!(
@@ -176,9 +226,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .into());
                 }
             }
+            let mut webhook = WebhookConfig::from_env()?;
+            emo_channel_xiaohongshu::register(&mut webhook.registry)?;
             let config = ServerConfig {
                 policy: policy_from_env()?,
-                webhook: WebhookConfig::from_env()?,
+                webhook,
                 ..ServerConfig::default()
             };
             let handle = start(paths, config, channels)

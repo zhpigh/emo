@@ -30,6 +30,7 @@ tokio = { workspace = true, features = ["process"] }
 
 [dev-dependencies]
 async-trait.workspace = true
+emo-channel-matrix.workspace = true
 emo-channel-wechat-desktop.workspace = true
 emo-testkit.workspace = true
 rusqlite.workspace = true

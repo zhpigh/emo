@@ -31,8 +31,9 @@ not ship.
    reported path.
 3. `perf-guard.json` records `canary_disk_scan_max_hits: 0`. It is a gate, not
    an SLO; it is never loosened.
-4. Scenario files contain no credentials; online-mode tokens come only from
-   owner-managed environment variables or keychains, never from the repository.
+4. Scenario files contain no credentials. Every mode uses the credential-free
+   fixture; the `online` and `e2e` skeletons do not read owner tokens, contact
+   real accounts or networks, run a real Harness, or perform real sends.
 5. Temporary benchmark homes are deleted after each run; they hold task facts
    (metadata only) and no bodies.
 

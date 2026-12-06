@@ -50,6 +50,20 @@ pub enum FieldValidation {
     VersionPrefix,
     PollMillis,
     Boolean,
+    GoogleChatSpaces,
+    GoogleChatPollMillis,
+    MatrixHomeserver,
+    MatrixRooms,
+    MatrixSendRooms,
+    MastodonBaseUrl,
+    MastodonAllowedAccounts,
+    MastodonPollMillis,
+    MastodonVisibility,
+    MessengerPageId,
+    MessengerPsids,
+    MessengerSendAuthorization,
+    ViberSenderName,
+    ViberReceivers,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -325,6 +339,147 @@ const TELEGRAM_FIELDS: &[ConfigField] = &[ConfigField {
     validation: None,
 }];
 
+const GOOGLECHAT_FIELDS: &[ConfigField] = &[
+    ConfigField {
+        name: "EMO_GOOGLE_CHAT_SERVICE_ACCOUNT_FILE",
+        required: true,
+        secret: false,
+        validation: Some(FieldValidation::NonEmpty),
+    },
+    ConfigField {
+        name: "EMO_GOOGLE_CHAT_SPACES",
+        required: false,
+        secret: false,
+        validation: Some(FieldValidation::GoogleChatSpaces),
+    },
+    ConfigField {
+        name: "EMO_GOOGLE_CHAT_POLL_INTERVAL_MS",
+        required: false,
+        secret: false,
+        validation: Some(FieldValidation::GoogleChatPollMillis),
+    },
+];
+
+const MATRIX_FIELDS: &[ConfigField] = &[
+    ConfigField {
+        name: emo_channel_matrix::ENV_ACCESS_TOKEN,
+        required: true,
+        secret: true,
+        validation: None,
+    },
+    ConfigField {
+        name: emo_channel_matrix::ENV_HOMESERVER,
+        required: true,
+        secret: false,
+        validation: Some(FieldValidation::MatrixHomeserver),
+    },
+    ConfigField {
+        name: emo_channel_matrix::ENV_ROOMS,
+        required: true,
+        secret: false,
+        validation: Some(FieldValidation::MatrixRooms),
+    },
+    ConfigField {
+        name: emo_channel_matrix::ENV_SEND_ENABLED,
+        required: false,
+        secret: false,
+        validation: Some(FieldValidation::Boolean),
+    },
+    ConfigField {
+        name: emo_channel_matrix::ENV_SEND_ROOMS,
+        required: false,
+        secret: false,
+        validation: Some(FieldValidation::MatrixSendRooms),
+    },
+];
+
+const MASTODON_FIELDS: &[ConfigField] = &[
+    ConfigField {
+        name: "EMO_MASTODON_BASE_URL",
+        required: true,
+        secret: false,
+        validation: Some(FieldValidation::MastodonBaseUrl),
+    },
+    ConfigField {
+        name: "EMO_MASTODON_ACCESS_TOKEN",
+        required: true,
+        secret: true,
+        validation: None,
+    },
+    ConfigField {
+        name: "EMO_MASTODON_ALLOW_SEND",
+        required: false,
+        secret: false,
+        validation: Some(FieldValidation::Boolean),
+    },
+    ConfigField {
+        name: "EMO_MASTODON_VISIBILITY",
+        required: false,
+        secret: false,
+        validation: Some(FieldValidation::MastodonVisibility),
+    },
+    ConfigField {
+        name: "EMO_MASTODON_ALLOWED_ACCOUNTS",
+        required: false,
+        secret: false,
+        validation: Some(FieldValidation::MastodonAllowedAccounts),
+    },
+    ConfigField {
+        name: "EMO_MASTODON_POLL_INTERVAL_MS",
+        required: false,
+        secret: false,
+        validation: Some(FieldValidation::MastodonPollMillis),
+    },
+];
+
+const MESSENGER_FIELDS: &[ConfigField] = &[
+    ConfigField {
+        name: "EMO_MESSENGER_PAGE_ACCESS_TOKEN",
+        required: true,
+        secret: true,
+        validation: None,
+    },
+    ConfigField {
+        name: "EMO_MESSENGER_PAGE_ID",
+        required: true,
+        secret: false,
+        validation: Some(FieldValidation::MessengerPageId),
+    },
+    ConfigField {
+        name: "EMO_MESSENGER_ALLOWED_PSIDS",
+        required: true,
+        secret: false,
+        validation: Some(FieldValidation::MessengerPsids),
+    },
+    ConfigField {
+        name: "EMO_MESSENGER_SEND_AUTHORIZED",
+        required: true,
+        secret: false,
+        validation: Some(FieldValidation::MessengerSendAuthorization),
+    },
+];
+
+const VIBER_FIELDS: &[ConfigField] = &[
+    ConfigField {
+        name: "EMO_VIBER_BOT_TOKEN",
+        required: true,
+        secret: true,
+        validation: None,
+    },
+    ConfigField {
+        name: "EMO_VIBER_SENDER_NAME",
+        required: true,
+        secret: false,
+        validation: Some(FieldValidation::ViberSenderName),
+    },
+    ConfigField {
+        name: "EMO_VIBER_ALLOWED_RECEIVERS",
+        required: true,
+        secret: false,
+        validation: Some(FieldValidation::ViberReceivers),
+    },
+];
+
 const SLACK_FIELDS: &[ConfigField] = &[
     ConfigField {
         name: "EMO_SLACK_APP_TOKEN",
@@ -397,6 +552,62 @@ const TELEGRAM_ENDPOINTS: &[EndpointProfile] = &[EndpointProfile {
     override_var: None,
     policy: None,
 }];
+
+const GOOGLECHAT_ENDPOINTS: &[EndpointProfile] = &[
+    EndpointProfile {
+        id: "google-chat-rest",
+        official_endpoint: "https://chat.googleapis.com",
+        override_var: None,
+        policy: None,
+    },
+    EndpointProfile {
+        id: "google-oauth",
+        official_endpoint: "https://oauth2.googleapis.com/token",
+        override_var: None,
+        policy: None,
+    },
+];
+
+const MATRIX_ENDPOINTS: &[EndpointProfile] = &[EndpointProfile {
+    id: "matrix-client-server",
+    official_endpoint: "https://<validated-homeserver>",
+    override_var: Some(emo_channel_matrix::ENV_HOMESERVER),
+    policy: None,
+}];
+
+const MASTODON_ENDPOINTS: &[EndpointProfile] = &[EndpointProfile {
+    id: "mastodon-instance",
+    official_endpoint: "https://mastodon.example",
+    override_var: Some("EMO_MASTODON_BASE_URL"),
+    policy: None,
+}];
+
+const MESSENGER_ENDPOINTS: &[EndpointProfile] = &[EndpointProfile {
+    id: "messenger-graph",
+    official_endpoint: "https://graph.facebook.com/v27.0",
+    override_var: None,
+    policy: None,
+}];
+
+const VIBER_ENDPOINTS: &[EndpointProfile] = &[EndpointProfile {
+    id: "viber-bot-api",
+    official_endpoint: "https://chatapi.viber.com/pa",
+    override_var: None,
+    policy: None,
+}];
+
+const VIBER_REASONS: &[ReasonMetadata] = &[
+    ReasonMetadata {
+        code: "inbound_blocked",
+        remediation: "approve_public_webhook_ingress",
+        summary: "Viber receive is blocked until an owner-approved public HTTPS webhook path exists.",
+    },
+    ReasonMetadata {
+        code: "authorization_not_checked",
+        remediation: "run_explicit_read_only_probe",
+        summary: "Offline diagnostics cannot prove platform authorization.",
+    },
+];
 
 const SLACK_ENDPOINTS: &[EndpointProfile] = &[EndpointProfile {
     id: "slack",
@@ -572,6 +783,125 @@ pub const CHANNELS: &[ChannelDescriptor] = &[
         reasons: REASON_METADATA,
     },
     ChannelDescriptor {
+        id: "googlechat",
+        display_name: "Google Chat",
+        official_api: true,
+        capabilities: Capabilities {
+            receive: true,
+            send_text: true,
+            send_file: false,
+            download: false,
+        },
+        fields: GOOGLECHAT_FIELDS,
+        credential_pairs: &[],
+        endpoints: GOOGLECHAT_ENDPOINTS,
+        authorizations: &[
+            "Google Workspace Chat app configured for service-account authentication",
+            "chat.bot and chat.app.messages.readonly scopes",
+            "Space resource names explicitly configured",
+        ],
+        default_mode: "receive_only",
+        target_format: "spaces/{space_id}",
+        docs_path: "docs/subsystems/emo-channel-googlechat.md",
+        reasons: REASON_METADATA,
+    },
+    ChannelDescriptor {
+        id: "matrix",
+        display_name: "Matrix",
+        official_api: true,
+        capabilities: Capabilities {
+            receive: true,
+            send_text: true,
+            send_file: false,
+            download: false,
+        },
+        fields: MATRIX_FIELDS,
+        credential_pairs: &[],
+        endpoints: MATRIX_ENDPOINTS,
+        authorizations: &[
+            "Owner-supplied Matrix access token",
+            "Bot joined to every explicitly allowed receive room",
+            "Explicit send enablement and send-room allowlist",
+        ],
+        default_mode: "receive_only",
+        target_format: "!<room_id>",
+        docs_path: "docs/subsystems/emo-channel-matrix.md",
+        reasons: REASON_METADATA,
+    },
+    ChannelDescriptor {
+        id: "mastodon",
+        display_name: "Mastodon",
+        official_api: true,
+        capabilities: Capabilities {
+            receive: true,
+            send_text: true,
+            send_file: false,
+            download: false,
+        },
+        fields: MASTODON_FIELDS,
+        credential_pairs: &[("EMO_MASTODON_BASE_URL", "EMO_MASTODON_ACCESS_TOKEN")],
+        endpoints: MASTODON_ENDPOINTS,
+        authorizations: &[
+            "Owner-provided OAuth user token with read:notifications; write:statuses only when sending",
+            "Explicit EMO_MASTODON_ALLOW_SEND=true opt-in",
+            "Explicit account allowlist for outbound sends",
+        ],
+        default_mode: "receive_only",
+        target_format: "mention:<account_id>",
+        docs_path: "docs/subsystems/emo-channel-mastodon.md",
+        reasons: REASON_METADATA,
+    },
+    ChannelDescriptor {
+        id: "messenger",
+        display_name: "Messenger",
+        official_api: true,
+        capabilities: Capabilities {
+            receive: false,
+            send_text: true,
+            send_file: false,
+            download: false,
+        },
+        fields: MESSENGER_FIELDS,
+        credential_pairs: &[],
+        endpoints: MESSENGER_ENDPOINTS,
+        authorizations: &[
+            "Published Meta app with Standard Access for app-role users or Advanced Access after App Review",
+            "Page access token requested by a user with MODERATE on the sending Page",
+            "pages_messaging and pages_manage_metadata permissions",
+            "App installed on the Page and the app platform enabled",
+            "Approved public HTTPS webhook subscribed to the messages field (not implemented by emo)",
+            "Explicit owner send authorization, PSID allowlist, and valid 24-hour response window",
+        ],
+        default_mode: "outbound_only",
+        target_format: "psid:<PSID>",
+        docs_path: "docs/subsystems/emo-channel-messenger.md",
+        reasons: REASON_METADATA,
+    },
+    ChannelDescriptor {
+        id: "viber",
+        display_name: "Viber",
+        official_api: true,
+        capabilities: Capabilities {
+            receive: false,
+            send_text: true,
+            send_file: false,
+            download: false,
+        },
+        fields: VIBER_FIELDS,
+        credential_pairs: &[],
+        endpoints: VIBER_ENDPOINTS,
+        authorizations: &[
+            "Active Viber account and active Bot API bot",
+            "Exact subscribed Viber user ids in EMO_VIBER_ALLOWED_RECEIVERS",
+            "Outbound readiness through get_account_info",
+            "Public HTTPS webhook ingress is blocked and not provided",
+        ],
+        default_mode: "send_only",
+        target_format: "user:<viber_user_id>",
+        docs_path: "docs/subsystems/emo-channel-viber.md",
+        reasons: VIBER_REASONS,
+    },
+    ChannelDescriptor {
         id: "slack",
         display_name: "Slack",
         official_api: true,
@@ -726,6 +1056,14 @@ pub struct DoctorReport {
     pub channels: Vec<ChannelDiagnostic>,
 }
 
+fn valid_messenger_numeric_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 32
+        && value.bytes().all(|byte| byte.is_ascii_digit())
+        && value.parse::<u64>().is_ok()
+        && value.bytes().any(|byte| byte != b'0')
+}
+
 fn validate_field(
     environment: &dyn Environment,
     descriptor: &ChannelDescriptor,
@@ -746,7 +1084,12 @@ fn validate_field(
     let Some(raw) = environment.value(field.name) else {
         return;
     };
-    let invalid_reason = if matches!(validation, FieldValidation::Endpoint(_)) {
+    let invalid_reason = if matches!(
+        validation,
+        FieldValidation::Endpoint(_)
+            | FieldValidation::MatrixHomeserver
+            | FieldValidation::MastodonBaseUrl
+    ) {
         "invalid_endpoint"
     } else {
         "invalid_value"
@@ -770,6 +1113,86 @@ fn validate_field(
         // The connector clamps any parsed integer into its supported range.
         FieldValidation::PollMillis => emo_core::config::parse_wechat_poll_ms(value).is_some(),
         FieldValidation::Boolean => emo_core::config::parse_config_bool(value).is_some(),
+        FieldValidation::GoogleChatSpaces => {
+            value.trim().is_empty()
+                || (value.split(',').count() <= 64
+                    && value.split(',').all(|space| {
+                        let space = space.trim().strip_prefix("spaces/").unwrap_or(space.trim());
+                        !space.is_empty()
+                            && space.len() <= 128
+                            && space.bytes().all(|byte| {
+                                byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-')
+                            })
+                    }))
+        }
+        FieldValidation::GoogleChatPollMillis => value
+            .parse::<u64>()
+            .is_ok_and(|millis| (1_000..=60_000).contains(&millis)),
+        FieldValidation::MatrixHomeserver => {
+            emo_channel_matrix::config::validate_homeserver(value).is_ok()
+        }
+        FieldValidation::MatrixRooms => {
+            emo_channel_matrix::config::parse_room_list(value, emo_channel_matrix::ENV_ROOMS)
+                .is_ok()
+        }
+        FieldValidation::MatrixSendRooms => {
+            emo_channel_matrix::config::parse_room_list(value, emo_channel_matrix::ENV_SEND_ROOMS)
+                .is_ok()
+        }
+        FieldValidation::MastodonBaseUrl => {
+            emo_channel_mastodon::config::validate_instance_base_url(value)
+                .is_ok_and(|normalized| normalized == value)
+        }
+        FieldValidation::MastodonAllowedAccounts => {
+            let accounts = value
+                .split(',')
+                .map(str::trim)
+                .filter(|account| !account.is_empty())
+                .collect::<BTreeSet<_>>();
+            accounts.len() <= 256
+                && accounts.iter().all(|account| {
+                    account.len() <= 128
+                        && account.bytes().any(|byte| byte.is_ascii_alphanumeric())
+                        && account.bytes().all(|byte| {
+                            byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.')
+                        })
+                })
+        }
+        FieldValidation::MastodonPollMillis => value
+            .parse::<u64>()
+            .is_ok_and(|millis| (1_000..=60_000).contains(&millis)),
+        FieldValidation::MastodonVisibility => {
+            matches!(value, "public" | "unlisted" | "private" | "direct")
+        }
+        FieldValidation::ViberSenderName => {
+            !value.trim().is_empty()
+                && value.chars().count() <= 28
+                && !value.chars().any(char::is_control)
+        }
+        FieldValidation::ViberReceivers => {
+            let receivers = value.split(',').map(str::trim).collect::<Vec<_>>();
+            value.len() <= 64 * 257
+                && (1..=64).contains(&receivers.len())
+                && receivers.iter().all(|receiver| {
+                    !receiver.is_empty()
+                        && receiver.len() <= 256
+                        && receiver.bytes().all(|byte| {
+                            byte.is_ascii_graphic() && !matches!(byte, b',' | b':' | b'*' | b'?')
+                        })
+                })
+                && receivers.iter().collect::<BTreeSet<_>>().len() == receivers.len()
+        }
+        FieldValidation::MessengerPageId => valid_messenger_numeric_id(value),
+        FieldValidation::MessengerPsids => {
+            value.len() <= 8_192
+                && value.split(',').count() <= 128
+                && value
+                    .split(',')
+                    .all(|item| valid_messenger_numeric_id(item.trim()))
+        }
+        FieldValidation::MessengerSendAuthorization => {
+            emo_core::config::parse_config_bool(value) == Some(true)
+        }
     };
     if !valid {
         issues.push(DiagnosticReason::new(
@@ -784,6 +1207,50 @@ fn validate_field(
         issues.push(DiagnosticReason::new(
             reason("app_not_found"),
             vec![field.name],
+        ));
+    }
+}
+
+fn validate_matrix_relationships(
+    environment: &dyn Environment,
+    issues: &mut Vec<DiagnosticReason>,
+) {
+    let send_enabled = environment
+        .value(emo_channel_matrix::ENV_SEND_ENABLED)
+        .and_then(|value| value.into_string().ok())
+        .as_deref()
+        .and_then(emo_core::config::parse_config_bool)
+        == Some(true);
+    let rooms = environment
+        .value(emo_channel_matrix::ENV_ROOMS)
+        .and_then(|value| value.into_string().ok())
+        .and_then(|value| {
+            emo_channel_matrix::config::parse_room_list(&value, emo_channel_matrix::ENV_ROOMS).ok()
+        });
+    let send_rooms = environment
+        .value(emo_channel_matrix::ENV_SEND_ROOMS)
+        .and_then(|value| value.into_string().ok())
+        .and_then(|value| {
+            emo_channel_matrix::config::parse_room_list(&value, emo_channel_matrix::ENV_SEND_ROOMS)
+                .ok()
+        });
+    if send_enabled && send_rooms.as_ref().is_none_or(Vec::is_empty) {
+        issues.push(DiagnosticReason::new(
+            reason("invalid_value"),
+            vec![emo_channel_matrix::ENV_SEND_ROOMS],
+        ));
+    }
+    if let (Some(rooms), Some(send_rooms)) = (rooms, send_rooms)
+        && send_rooms
+            .iter()
+            .any(|room| !rooms.iter().any(|allowed| allowed == room))
+    {
+        issues.push(DiagnosticReason::new(
+            reason("invalid_value"),
+            vec![
+                emo_channel_matrix::ENV_SEND_ROOMS,
+                emo_channel_matrix::ENV_ROOMS,
+            ],
         ));
     }
 }
@@ -805,10 +1272,10 @@ fn diagnose_channel(
                 .and_then(emo_core::config::parse_config_bool)
                 == Some(true)
     } else {
-        descriptor
-            .fields
-            .iter()
-            .any(|field| field.required && environment.present(field.name))
+        descriptor.fields.iter().any(|field| {
+            environment.present(field.name)
+                && (field.required || matches!(descriptor.id, "googlechat" | "matrix"))
+        })
     };
     let credential_refs = descriptor
         .fields
@@ -853,6 +1320,9 @@ fn diagnose_channel(
         }
         for field in descriptor.fields {
             validate_field(environment, descriptor, field, &mut reasons);
+        }
+        if descriptor.id == "matrix" {
+            validate_matrix_relationships(environment, &mut reasons);
         }
     }
     let configured = if !enabled {
@@ -1196,20 +1666,404 @@ mod tests {
         assert_eq!(
             channel_ids(),
             [
-                "feishu", "dingtalk", "qq", "discord", "wecom", "wechat", "telegram", "slack"
+                "feishu",
+                "dingtalk",
+                "qq",
+                "discord",
+                "wecom",
+                "wechat",
+                "telegram",
+                "googlechat",
+                "matrix",
+                "mastodon",
+                "messenger",
+                "viber",
+                "slack"
             ]
         );
         assert!(channel("email").is_none());
         assert!(channel("discord").is_some());
         for descriptor in CHANNELS {
             assert!(!descriptor.fields.is_empty());
-            assert_eq!(descriptor.default_mode, "receive_only");
+            let expected_mode = match descriptor.id {
+                "viber" => "send_only",
+                "messenger" => "outbound_only",
+                _ => "receive_only",
+            };
+            assert_eq!(descriptor.default_mode, expected_mode);
             assert!(
                 descriptor
                     .reasons
                     .iter()
                     .any(|item| item.code == "authorization_not_checked")
             );
+        }
+    }
+
+    #[test]
+    fn viber_registry_is_official_send_only_and_inbound_is_explicitly_blocked() {
+        let descriptor = channel("viber").unwrap();
+        assert!(descriptor.official_api);
+        assert_eq!(descriptor.default_mode, "send_only");
+        assert_eq!(descriptor.target_format, "user:<viber_user_id>");
+        assert_eq!(descriptor.endpoints[0].override_var, None);
+        assert_eq!(
+            descriptor.capabilities,
+            Capabilities {
+                receive: false,
+                send_text: true,
+                send_file: false,
+                download: false,
+            }
+        );
+        assert!(
+            descriptor
+                .reasons
+                .iter()
+                .any(|item| item.code == "inbound_blocked")
+        );
+        for other in CHANNELS
+            .iter()
+            .filter(|descriptor| descriptor.id != "viber")
+        {
+            assert!(
+                other
+                    .reasons
+                    .iter()
+                    .all(|item| item.code != "inbound_blocked"),
+                "{} must not advertise Viber inbound remediation",
+                other.id
+            );
+        }
+    }
+
+    #[test]
+    fn viber_offline_validates_allowlist_without_inspecting_token() {
+        let descriptor = channel("viber").unwrap();
+        let partial = FakeEnvironment::new(&[("EMO_VIBER_SENDER_NAME", "emo")]);
+        let report = diagnose_channel(descriptor, &partial);
+        assert_eq!(report.configured, ConfiguredState::Invalid);
+        assert_eq!(report.reasons[0].fields, ["EMO_VIBER_BOT_TOKEN"]);
+
+        let complete = FakeEnvironment::new(&[
+            ("EMO_VIBER_BOT_TOKEN", "viber-secret-canary"),
+            ("EMO_VIBER_SENDER_NAME", "emo"),
+            ("EMO_VIBER_ALLOWED_RECEIVERS", "abc123=, xyz-._+/"),
+        ]);
+        let report = diagnose_channel(descriptor, &complete);
+        assert_eq!(report.configured, ConfiguredState::Configured);
+        assert_eq!(report.authorized, "not_checked");
+        assert!(!report.capabilities.unwrap().receive);
+        assert!(!report.credential_refs[0].value_inspected);
+        let json = serde_json::to_string(&report).unwrap();
+        assert!(!json.contains("viber-secret-canary"));
+
+        for receivers in ["", "*", "user:abc", "one,,two", "one,one"] {
+            let invalid = FakeEnvironment::new(&[
+                ("EMO_VIBER_BOT_TOKEN", "viber-secret-canary"),
+                ("EMO_VIBER_SENDER_NAME", "emo"),
+                ("EMO_VIBER_ALLOWED_RECEIVERS", receivers),
+            ]);
+            let report = diagnose_channel(descriptor, &invalid);
+            assert_eq!(report.configured, ConfiguredState::Invalid, "{receivers:?}");
+        }
+    }
+
+    #[test]
+    fn googlechat_registry_capabilities_match_the_adapter() {
+        let descriptor = channel("googlechat").unwrap();
+        assert!(descriptor.official_api);
+        assert_eq!(
+            descriptor.capabilities,
+            Capabilities {
+                receive: true,
+                send_text: true,
+                send_file: false,
+                download: false,
+            }
+        );
+    }
+
+    #[test]
+    fn googlechat_offline_validates_settings_without_opening_key_file() {
+        let descriptor = channel("googlechat").unwrap();
+        let partial = FakeEnvironment::new(&[("EMO_GOOGLE_CHAT_SPACES", "spaces/AAA")]);
+        let report = diagnose_channel(descriptor, &partial);
+        assert_eq!(report.configured, ConfiguredState::Invalid);
+        assert_eq!(
+            report.reasons[0].fields,
+            ["EMO_GOOGLE_CHAT_SERVICE_ACCOUNT_FILE"]
+        );
+
+        let keyed = FakeEnvironment::new(&[
+            (
+                "EMO_GOOGLE_CHAT_SERVICE_ACCOUNT_FILE",
+                "/nonexistent/private-key-canary.json",
+            ),
+            ("EMO_GOOGLE_CHAT_SPACES", "spaces/AAA"),
+            ("EMO_GOOGLE_CHAT_POLL_INTERVAL_MS", "5000"),
+        ]);
+        let report = diagnose_channel(descriptor, &keyed);
+        assert_eq!(report.configured, ConfiguredState::Configured);
+        assert_eq!(report.authorized, "not_checked");
+        assert!(
+            !serde_json::to_string(&report)
+                .unwrap()
+                .contains("private-key-canary")
+        );
+    }
+
+    #[test]
+    fn matrix_registry_capabilities_match_the_adapter() {
+        let descriptor = channel("matrix").unwrap();
+        assert!(descriptor.official_api);
+        assert_eq!(descriptor.display_name, "Matrix");
+        assert_eq!(
+            descriptor.capabilities,
+            Capabilities {
+                receive: true,
+                send_text: true,
+                send_file: false,
+                download: false,
+            }
+        );
+        assert_eq!(descriptor.default_mode, "receive_only");
+    }
+
+    #[test]
+    fn matrix_offline_validation_never_inspects_the_access_token() {
+        struct MatrixEnvironment;
+        impl Environment for MatrixEnvironment {
+            fn present(&self, name: &str) -> bool {
+                matches!(
+                    name,
+                    "EMO_MATRIX_ACCESS_TOKEN" | "EMO_MATRIX_HOMESERVER" | "EMO_MATRIX_ROOMS"
+                )
+            }
+
+            fn value(&self, name: &str) -> Option<OsString> {
+                match name {
+                    "EMO_MATRIX_ACCESS_TOKEN" => panic!("secret value requested for {name}"),
+                    "EMO_MATRIX_HOMESERVER" => Some(OsString::from("https://matrix.example.org")),
+                    "EMO_MATRIX_ROOMS" => Some(OsString::from("!room:example.org")),
+                    _ => None,
+                }
+            }
+        }
+        let diagnostic = diagnose_channel(channel("matrix").unwrap(), &MatrixEnvironment);
+        assert_eq!(diagnostic.configured, ConfiguredState::Configured);
+        assert_eq!(diagnostic.authorized, "not_checked");
+        assert_eq!(diagnostic.credential_refs.len(), 1);
+        assert!(diagnostic.credential_refs[0].present);
+        assert!(!diagnostic.credential_refs[0].value_inspected);
+    }
+
+    #[test]
+    fn matrix_offline_validation_fails_closed_on_https_rooms_and_send_policy() {
+        let invalid = FakeEnvironment::new(&[
+            ("EMO_MATRIX_ACCESS_TOKEN", "synthetic-secret"),
+            ("EMO_MATRIX_HOMESERVER", "http://matrix.example.org"),
+            ("EMO_MATRIX_ROOMS", "!room:example.org"),
+            ("EMO_MATRIX_SEND_ENABLED", "true"),
+            ("EMO_MATRIX_SEND_ROOMS", "!other:example.org"),
+        ]);
+        let diagnostic = diagnose_channel(channel("matrix").unwrap(), &invalid);
+        assert_eq!(diagnostic.configured, ConfiguredState::Invalid);
+        assert!(
+            diagnostic
+                .reasons
+                .iter()
+                .any(|reason| reason.fields == ["EMO_MATRIX_HOMESERVER"])
+        );
+        assert!(
+            diagnostic
+                .reasons
+                .iter()
+                .any(|reason| reason.fields == ["EMO_MATRIX_SEND_ROOMS", "EMO_MATRIX_ROOMS"])
+        );
+        let json = serde_json::to_string(&diagnostic).unwrap();
+        assert!(!json.contains("synthetic-secret"));
+        assert!(!json.contains("matrix.example.org"));
+
+        let missing_send_rooms = FakeEnvironment::new(&[
+            ("EMO_MATRIX_ACCESS_TOKEN", "synthetic-secret"),
+            ("EMO_MATRIX_HOMESERVER", "https://matrix.example.org"),
+            ("EMO_MATRIX_ROOMS", "!room:example.org"),
+            ("EMO_MATRIX_SEND_ENABLED", "true"),
+        ]);
+        let diagnostic = diagnose_channel(channel("matrix").unwrap(), &missing_send_rooms);
+        assert_eq!(diagnostic.configured, ConfiguredState::Invalid);
+        assert!(
+            diagnostic
+                .reasons
+                .iter()
+                .any(|reason| reason.fields == ["EMO_MATRIX_SEND_ROOMS"])
+        );
+    }
+
+    #[test]
+    fn mastodon_registry_capabilities_match_the_adapter() {
+        let descriptor = channel("mastodon").unwrap();
+        assert!(descriptor.official_api);
+        assert_eq!(descriptor.display_name, "Mastodon");
+        assert_eq!(
+            descriptor.capabilities,
+            Capabilities {
+                receive: true,
+                send_text: true,
+                send_file: false,
+                download: false,
+            }
+        );
+        assert_eq!(descriptor.default_mode, "receive_only");
+        assert_eq!(descriptor.target_format, "mention:<account_id>");
+    }
+
+    #[test]
+    fn mastodon_offline_validates_partial_and_optional_settings() {
+        let descriptor = channel("mastodon").unwrap();
+        let optional_only = FakeEnvironment::new(&[("EMO_MASTODON_VISIBILITY", "direct")]);
+        let report = diagnose_channel(descriptor, &optional_only);
+        assert!(!report.enabled);
+        assert_eq!(report.configured, ConfiguredState::NotConfigured);
+        assert!(report.reasons.is_empty());
+
+        let partial =
+            FakeEnvironment::new(&[("EMO_MASTODON_BASE_URL", "https://mastodon.example")]);
+        let report = diagnose_channel(descriptor, &partial);
+        assert_eq!(report.configured, ConfiguredState::Invalid);
+        assert_eq!(report.reasons[0].code, "partial_credential_pair");
+        assert_eq!(
+            report.reasons[0].fields,
+            ["EMO_MASTODON_ACCESS_TOKEN", "EMO_MASTODON_BASE_URL"]
+        );
+
+        let configured = FakeEnvironment::new(&[
+            ("EMO_MASTODON_BASE_URL", "https://mastodon.example"),
+            ("EMO_MASTODON_ACCESS_TOKEN", "synthetic-token-canary"),
+            ("EMO_MASTODON_ALLOW_SEND", "TRUE"),
+            ("EMO_MASTODON_VISIBILITY", "direct"),
+            ("EMO_MASTODON_ALLOWED_ACCOUNTS", "7,, 8"),
+            ("EMO_MASTODON_POLL_INTERVAL_MS", "60000"),
+        ]);
+        let report = diagnose_channel(descriptor, &configured);
+        assert_eq!(report.configured, ConfiguredState::Configured);
+        assert_eq!(report.authorized, "not_checked");
+        assert!(!report.credential_refs[0].value_inspected);
+        assert!(
+            !serde_json::to_string(&report)
+                .unwrap()
+                .contains("synthetic-token-canary")
+        );
+
+        for (field, value) in [
+            ("EMO_MASTODON_BASE_URL", "http://private-canary.example"),
+            ("EMO_MASTODON_BASE_URL", "https://mastodon.example/"),
+            ("EMO_MASTODON_VISIBILITY", "followers"),
+            ("EMO_MASTODON_ALLOWED_ACCOUNTS", "7,../8"),
+            ("EMO_MASTODON_POLL_INTERVAL_MS", "999"),
+        ] {
+            let invalid = FakeEnvironment::new(&[
+                ("EMO_MASTODON_BASE_URL", "https://mastodon.example"),
+                ("EMO_MASTODON_ACCESS_TOKEN", "synthetic-token-canary"),
+                (field, value),
+            ]);
+            let report = diagnose_channel(descriptor, &invalid);
+            assert_eq!(report.configured, ConfiguredState::Invalid, "{field}");
+            assert_eq!(
+                report.reasons.last().unwrap().code,
+                if field == "EMO_MASTODON_BASE_URL" {
+                    "invalid_endpoint"
+                } else {
+                    "invalid_value"
+                }
+            );
+            let serialized = serde_json::to_string(&report).unwrap();
+            assert!(!serialized.contains("private-canary.example"));
+            assert!(!serialized.contains("synthetic-token-canary"));
+        }
+    }
+
+    #[test]
+    fn messenger_registry_is_outbound_only_and_doctor_never_reads_the_token() {
+        struct MessengerEnvironment;
+        impl Environment for MessengerEnvironment {
+            fn present(&self, name: &str) -> bool {
+                matches!(
+                    name,
+                    "EMO_MESSENGER_PAGE_ACCESS_TOKEN"
+                        | "EMO_MESSENGER_PAGE_ID"
+                        | "EMO_MESSENGER_ALLOWED_PSIDS"
+                        | "EMO_MESSENGER_SEND_AUTHORIZED"
+                )
+            }
+
+            fn value(&self, name: &str) -> Option<OsString> {
+                assert_ne!(name, "EMO_MESSENGER_PAGE_ACCESS_TOKEN");
+                Some(OsString::from(match name {
+                    "EMO_MESSENGER_PAGE_ID" => "123456789",
+                    "EMO_MESSENGER_ALLOWED_PSIDS" => "111222333,444555666",
+                    "EMO_MESSENGER_SEND_AUTHORIZED" => "true",
+                    _ => return None,
+                }))
+            }
+        }
+
+        let descriptor = channel("messenger").unwrap();
+        assert!(descriptor.official_api);
+        assert_eq!(descriptor.default_mode, "outbound_only");
+        assert_eq!(
+            descriptor.capabilities,
+            Capabilities {
+                receive: false,
+                send_text: true,
+                send_file: false,
+                download: false,
+            }
+        );
+        let report = diagnose_channel(descriptor, &MessengerEnvironment);
+        assert_eq!(report.configured, ConfiguredState::Configured);
+        assert_eq!(report.authorized, "not_checked");
+        assert!(report.credential_refs[0].present);
+        assert!(!report.credential_refs[0].value_inspected);
+        assert!(
+            !serde_json::to_string(&report)
+                .unwrap()
+                .contains("111222333")
+        );
+    }
+
+    #[test]
+    fn messenger_offline_validation_matches_the_connector_gates() {
+        let descriptor = channel("messenger").unwrap();
+        for (page_id, allowlist, authorized) in [
+            ("page-canary-invalid", "psid-canary-111", "true"),
+            ("0", "psid-canary-222", "true"),
+            ("987654321", "", "true"),
+            ("987654321", "psid-canary-333,", "true"),
+            ("987654321", "psid-canary-444,abc", "true"),
+            ("987654321", "psid-canary-555", "false"),
+        ] {
+            let env = FakeEnvironment::new(&[
+                ("EMO_MESSENGER_PAGE_ACCESS_TOKEN", "fixture-secret"),
+                ("EMO_MESSENGER_PAGE_ID", page_id),
+                ("EMO_MESSENGER_ALLOWED_PSIDS", allowlist),
+                ("EMO_MESSENGER_SEND_AUTHORIZED", authorized),
+            ]);
+            let report = diagnose_channel(descriptor, &env);
+            assert_eq!(report.configured, ConfiguredState::Invalid);
+            assert!(
+                report
+                    .reasons
+                    .iter()
+                    .any(|reason| reason.code == "invalid_value")
+            );
+            let json = serde_json::to_string(&report).unwrap();
+            assert!(!json.contains("fixture-secret"));
+            assert!(!json.contains(page_id));
+            if !allowlist.is_empty() {
+                assert!(!json.contains(allowlist));
+            }
         }
     }
 
@@ -1375,8 +2229,8 @@ mod tests {
             ]
         );
         assert_eq!(value["schema_version"], 2);
-        assert_eq!(value["summary"]["implemented"], 8);
-        assert_eq!(value["summary"]["registry_total"], 8);
+        assert_eq!(value["summary"]["implemented"], 13);
+        assert_eq!(value["summary"]["registry_total"], 13);
         assert_eq!(value["mode"], "offline");
         assert_eq!(value["status"], "warn");
         assert_eq!(value["exit_code"], 2);
@@ -1663,7 +2517,7 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(ids, ["feishu", "slack", "email"]);
         assert_eq!(report.summary.implemented, 2);
-        assert_eq!(report.summary.registry_total, 8);
+        assert_eq!(report.summary.registry_total, 13);
         assert_eq!(
             report.summary.implemented,
             report

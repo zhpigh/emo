@@ -30,6 +30,10 @@ enum Command {
     Setup {
         #[arg(long)]
         dry_run: bool,
+        /// Proceed after reviewing known project-layer emo MCP overrides;
+        /// setup still never rewrites or deletes those project settings.
+        #[arg(long)]
+        acknowledge_project_overrides: bool,
     },
     /// Report resident daemon status.
     Status,
@@ -285,8 +289,11 @@ async fn run(cli: Cli, operation: Operation, request_id: &str) -> Result<ExitCod
         .clone()
         .map_or_else(EmoPaths::discover, EmoPaths::from_home);
     match cli.command {
-        Command::Setup { dry_run } => {
-            setup_command(&paths, dry_run).await?;
+        Command::Setup {
+            dry_run,
+            acknowledge_project_overrides,
+        } => {
+            setup_command(&paths, dry_run, acknowledge_project_overrides).await?;
             Ok(ExitCode::SUCCESS)
         }
         Command::Status => {
@@ -333,11 +340,53 @@ async fn run(cli: Cli, operation: Operation, request_id: &str) -> Result<ExitCod
                         )
                     })?;
                     println!(
-                        "{}: local stdio, user scope\ndefault: ~/{}\nofficial docs: {}",
-                        a.label, a.file, a.docs_url
+                        "{}: local stdio, user scope\ndefault: ~/{}\nofficial docs: {}\nadapter version: {}\napi/protocol: {}/{}\ncore compatibility: {}..={}\ncapabilities: {}\nverification: {}",
+                        a.label,
+                        a.default_file(),
+                        a.docs_url,
+                        a.adapter_version,
+                        a.api_version,
+                        a.protocol_version,
+                        a.core_min_version,
+                        a.core_max_version,
+                        a.capabilities.join(", "),
+                        a.verification
                     );
                     if let Some(name) = a.location_override {
                         println!("location override: {name}");
+                    }
+                    match a.format {
+                        emo_harness::Format::AmpJson => println!(
+                            "configuration: existing strict-JSON file required; JSONC is unsupported and fails closed"
+                        ),
+                        emo_harness::Format::OpenCodeJson => println!(
+                            "configuration: default detection requires an existing strict-JSON file; EMO_OPENCODE_CONFIG_DIR may create opencode.json in an empty override directory; JSONC is unsupported and fails closed"
+                        ),
+                        emo_harness::Format::ContinueYaml => println!(
+                            "configuration: existing YAML with name, version and schema: v1 required; comments are preserved; EMO_CONTINUE_CONFIG_PATH is an exact file override"
+                        ),
+                        emo_harness::Format::ZedJson => println!(
+                            "configuration: strict JSON only; JSONC is unsupported and fails closed; EMO_ZED_SETTINGS_PATH is an exact file override and is required for nonstandard Linux XDG_CONFIG_HOME locations"
+                        ),
+                        emo_harness::Format::DevinJson => println!(
+                            "configuration: current Local 3.6 / v3000.3 path; strict JSON only; EMO_DEVIN_MCP_PATH is an exact file override"
+                        ),
+                        emo_harness::Format::RooJson => println!(
+                            "configuration: existing editor-globalStorage-specific file required; use EMO_ROO_MCP_SETTINGS_PATH for custom storage; strict JSON only"
+                        ),
+                        emo_harness::Format::PiJson => println!(
+                            "configuration: user-scope mcpServers stdio entry; strict JSON only; EMO_PI_MCP_PATH is an exact file override; any project .pi/mcp.json mcpServers.emo entry at the current workspace root, including enabled=false, may override or disable the user-scope server and requires --acknowledge-project-overrides without being modified"
+                        ),
+                        emo_harness::Format::T3CodeJson => println!(
+                            "configuration: user mcpServers flattened command/args/env entry; strict JSON only; EMO_T3_CODE_SETTINGS_PATH is an exact file override; any projectSettingsOverrides emo entry in the effective settings file requires --acknowledge-project-overrides because T3 project-id derivation is not available"
+                        ),
+                        emo_harness::Format::GptmeToml => println!(
+                            "configuration: comment-preserving [[mcp.servers]] TOML; missing MCP enablement is added, explicit disablement is not changed; sibling runtime/local overlays abort at plan and apply; workspace/.github gptme.toml and sibling gptme.local.toml emo overrides or MCP disablement require --acknowledge-project-overrides and are never modified; absolute XDG_CONFIG_HOME is honored only with gptme installation evidence; EMO_GPTME_CONFIG_PATH is an exact file override"
+                        ),
+                        emo_harness::Format::GooseYaml => println!(
+                            "configuration: existing shared YAML required; comment-preserving extensions.emo stdio entry; aliases, tags and merge keys are rejected; etcetera 0.11 uses XDG on macOS and Linux, so absolute XDG_CONFIG_HOME selects goose/config.yaml and absolute GOOSE_PATH_ROOT selects config/config.yaml; EMO_GOOSE_CONFIG_PATH is an exact file override"
+                        ),
+                        _ => {}
                     }
                 }
             }
@@ -720,7 +769,11 @@ fn safe_terminal_text(text: &str) -> String {
     output
 }
 
-async fn setup_command(paths: &EmoPaths, dry_run: bool) -> Result<(), EmoError> {
+async fn setup_command(
+    paths: &EmoPaths,
+    dry_run: bool,
+    acknowledge_project_overrides: bool,
+) -> Result<(), EmoError> {
     let home = dirs::home_dir().ok_or_else(|| {
         EmoError::InvalidInput("could not determine the user home directory".into())
     })?;
@@ -734,6 +787,7 @@ async fn setup_command(paths: &EmoPaths, dry_run: bool) -> Result<(), EmoError> 
         setup::resolve_daemon_command(&path_entries),
         path_entries,
         dry_run,
+        acknowledge_project_overrides,
     );
     let mut report =
         setup::plan(&options).map_err(|error| EmoError::Channel(format!("{error:#}")))?;
@@ -755,8 +809,8 @@ async fn setup_command(paths: &EmoPaths, dry_run: bool) -> Result<(), EmoError> 
         .await
         .map_err(|error| {
             EmoError::Channel(format!(
-                "MCP verification failed: {error}. The emo-mcp binary did not answer \
-                 initialize. No Harness config was written."
+                "MCP verification failed: {error:#}. The emo-mcp binary failed the \
+                 initialize/tools-list contract. No Harness config was written."
             ))
         })?;
     setup::apply(&mut report).map_err(|error| EmoError::Channel(format!("{error:#}")))?;

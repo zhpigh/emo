@@ -7,7 +7,7 @@ and the [no-persistence decision](../adr/0002-no-message-storage.md).
 | --- | --- |
 | [emo-core](emo-core.md) | Domain types, envelope, errors, policy, redaction |
 | [emo-api](emo-api.md) | Shared typed application layer and stable CLI envelope |
-| [emo-webhook](emo-webhook.md) | Private Unix-socket user-gateway ingress, verification framework, connection capability manifests |
+| [emo-webhook](emo-webhook.md) | Private Unix-socket user-gateway ingress, verification framework, connection capability manifests, fail-closed domestic readiness model |
 | [emo-daemon](emo-daemon.md) | Resident process, memory ring, bounded wait/subscribe IPC, routing |
 | [emo-channel-feishu](emo-channel-feishu.md) | Feishu long connection and REST transport |
 | [emo-channel-dingtalk](emo-channel-dingtalk.md) | DingTalk Stream callbacks and OpenAPI transport |
@@ -17,6 +17,14 @@ and the [no-persistence decision](../adr/0002-no-message-storage.md).
 | [emo-channel-wecom](emo-channel-wecom.md) | Official WeCom Intelligent Bot channel `wecom` / `企业微信` |
 | [emo-channel-slack](emo-channel-slack.md) | Official Slack Socket Mode channel and Web API text sender |
 | [emo-channel-telegram](emo-channel-telegram.md) | Official Telegram Bot API outbound long polling and text sends |
+| [emo-channel-xiaohongshu](emo-channel-xiaohongshu.md) | Official Xiaohongshu mini-program customer-service GET challenge only; POST/send/media fail closed |
+| [emo-channel-googlechat](emo-channel-googlechat.md) | Official Google Chat API polling and text sends |
+| [emo-channel-matrix](emo-channel-matrix.md) | Official Matrix Client-Server API sync and text sends |
+| [emo-channel-mastodon](emo-channel-mastodon.md) | Official Mastodon API mention polling and reply-only text sends |
+| [emo-channel-messenger](emo-channel-messenger.md) | Official Messenger Send API text replies; receive blocked |
+| [emo-channel-viber](emo-channel-viber.md) | Official Viber Bot API outbound-only text sender; inbound remains blocked |
+| [emo-channel-weibo](emo-channel-weibo.md) | Official Weibo configuration/readiness only; direct-message send and receive remain blocked |
+| [emo-channel-bilibili](emo-channel-bilibili.md) | Corrected Bilibili messaging-adjacent taxonomy; shop chat, program-unverified live danmaku, and separate live WSS remain fail-closed |
 | [emo-cli](emo-cli.md) | `setup`, `status`, `channels`, `send`, `recv`, `cancel-wait`, `connections`, `doctor`, offline email discovery, and audit fallback |
 | [emo-email-onboarding](emo-email-onboarding.md) | Offline email provider registry, discovery policies, read-only preflight contracts |
 | [emo-harness](emo-harness.md) | Official local stdio install contracts |
@@ -28,7 +36,9 @@ and the [no-persistence decision](../adr/0002-no-message-storage.md).
 
 Cross-cutting material:
 
+- [System architecture and staged evolution](../architecture-and-evolution.md)
 - [Domestic official channel designs: Douyin, Kuaishou, Xiaohongshu](../channels/README.md)
+- [Bilibili official capability slice](../channels/bilibili.md)
 - [Install and onboard local Harnesses](../install.md)
 - [Security and untrusted content](../security.md)
 - [User-owned Webhook gateway contract](emo-webhook.md#gateway-contract)
@@ -40,8 +50,21 @@ Cross-cutting material:
 - [WeCom owner checklist](emo-channel-wecom.md#owner-supplied-requirements)
 - [Slack owner checklist](emo-channel-slack.md#owner-supplied-requirements)
 - [Telegram owner checklist](emo-channel-telegram.md#owner-supplied-requirements)
+- [Xiaohongshu owner checklist](emo-channel-xiaohongshu.md#official-facts-and-missing-facts)
+- [Google Chat owner checklist](emo-channel-googlechat.md#owner-supplied-requirements)
+- [Matrix owner checklist](emo-channel-matrix.md#owner-supplied-requirements)
+- [Mastodon owner checklist](emo-channel-mastodon.md#owner-supplied-requirements)
+- [Messenger owner checklist](emo-channel-messenger.md#owner-supplied-requirements)
+- [Viber owner checklist](emo-channel-viber.md#owner-supplied-requirements)
+- [Weibo official facts and blockers](emo-channel-weibo.md#official-facts-and-missing-facts)
+- [Bilibili capability blocker](emo-channel-bilibili.md#minimum-owner-approval-before-implementation)
 - [Isolated runtime host ADR](../adr/0003-isolated-runtime-host.md)
 - [Shared access layer, JSON, and bounded wait ADR](../adr/0011-shared-access-layer.md)
+- [Development RSI loop and metrics](../engineering/development-rsi.md)
+- [Read-only Orca worker recovery](../engineering/worker-recovery.md)
+- [Independent review checklist](../engineering/review-checklist.md)
+- [Retrospective template](../engineering/retrospective-template.md)
+- [Round 1 retrospective: PR #4–#12](../engineering/2026-12-05-retrospective.md)
 - [Isolation audit and guard](../isolation/README.md)
 - [Isolation findings ledger](../isolation/findings.md)
 - [Isolation audit ADR](../adr/0011-isolation-audit-and-guard.md)

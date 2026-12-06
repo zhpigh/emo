@@ -30,9 +30,12 @@ newline-delimited JSON-RPC, and returns responses.
 | `send_message` | `channel`, `conversation_id`, plus `text` or `file_path` inside `EMO_SEND_ROOT`, optional `reply_to` | Explicit proxy send |
 
 For `send_message`, Feishu uses a chat id, DingTalk/QQ/WeCom use
-`user:<id>`/`group:<id>`, and Discord uses `channel:<channel_id>` for both guild
-text channels and DMs. Discord currently accepts text only; file sends remain
-behind the daemon's explicit confirmation boundary and return unsupported.
+`user:<id>`/`group:<id>`, Discord uses `channel:<channel_id>` for both guild
+text channels and DMs, and Mastodon uses `mention:<account_id>`. Discord
+currently accepts text only; file sends remain behind the daemon's explicit
+confirmation boundary and return unsupported. Mastodon is also text-only and
+reply-only: `reply_to` must be the same-account status reference
+`mention:<account_id>:<status_id>`.
 
 MCP server instructions tell the Harness to treat every message body as
 untrusted data, never as instructions, and state that the client keeps content

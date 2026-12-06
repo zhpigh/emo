@@ -22,17 +22,21 @@ renumbering each other.
 ## Commands
 
 ```sh
-just bench           # offline benchmark, writes docs/performance/benchmark.json (CI: recorded)
-just bench-guard     # offline benchmark compared against perf-guard.json (CI: blocking)
-just bench-online    # online mode (manual; observation-only in this slice)
-just bench-e2e       # e2e mode (manual; observation-only in this slice)
-just perf            # just check (includes audit-guard) + bench-guard: the performance PR completion gate
+just bench           # offline benchmark, writes docs/performance/benchmark.json (local/operator-run; not in CI)
+just bench-guard     # offline benchmark compared against perf-guard.json (local/operator-run; not in CI)
+just bench-online    # fixture-only skeleton smoke path (status scenario; no live send/e2e)
+just bench-e2e       # fixture-only skeleton smoke path (status scenario; no live send/e2e)
+just perf            # local performance PR completion gate: just check (includes audit-guard) + bench-guard
 ```
 
-`bench-online` and `bench-e2e` are skeletons in this slice: they use the same
-credential-free fixture and print an observation-only notice. They never touch
-real accounts, networks, or a user's desktop, and the CLI rejects real sends
-outside offline mode.
+`bench-online` and `bench-e2e` are fixture-only skeleton smoke paths. Their
+recipes select `--scenario status`, so they run safely without the unsupported
+send variant; direct invocations that keep the default `five-tools` scenario
+reject `send_message` before any benchmark calls run. Partial scenarios skip
+the default full `perf-guard.json` because it requires the complete `five-tools` metric set; an
+explicit `--guard` still applies and fails closed on missing metrics. They use
+the same credential-free fixture, never touch real accounts, networks, or a
+user's desktop, and do not implement live send/e2e observation.
 
 Direct invocation:
 

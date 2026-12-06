@@ -38,6 +38,10 @@ bytes to a caller-chosen destination and record references.
   connector and HTTP transport, then scans isolated files and logs for plaintext.
 - `slack_lock_order.rs`: asserts only exclusive lock owners start Slack Socket
   Mode and a losing daemon makes zero connector calls or HTTP requests.
+- `viber_canary.rs`: exercises real Viber outbound authorization with a fake
+  transport, then restarts and scans isolated files and logs for plaintext.
+- `viber_lock_order.rs`: asserts Viber readiness runs only after an exclusive
+  daemon lock and a losing daemon makes zero account-info calls.
 - `prompt_injection.rs`: injects `PROMPT_INJECTION_FIXTURES` and asserts they
   round-trip as opaque message data without execution.
 
