@@ -3005,10 +3005,9 @@ fn claude_and_codex_same_name_entries_are_never_overwritten() {
 /// byte-for-byte alone: apply must not rewrite or reformat the file and must
 /// not change its mtime. The configs are deliberately formatted differently
 /// from what emo emits, so a renderer that re-serialized a matching entry
-/// would change these bytes and `write_atomic` would then replace the file.
-/// Removing the identical-entry handling makes both the byte and the mtime
-/// assertions fail; the earlier rerun form could not, because `write_atomic`
-/// skips a byte-identical write even when the renderer reformatted the file.
+/// produces different bytes; `write_atomic` then replaces the file and moves
+/// the pinned mtime. The earlier rerun form could not distinguish this,
+/// because `write_atomic` skips a byte-identical write.
 #[test]
 fn claude_and_codex_leave_a_user_formatted_matching_entry_untouched() {
     let user = tempfile::tempdir().unwrap();

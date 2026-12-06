@@ -249,10 +249,6 @@ pub struct Prerequisite {
 pub struct HarnessReport {
     pub harness: &'static HarnessAdapter,
     pub detected: bool,
-    /// Some reason when the client is not written in this run. This covers an
-    /// explicit `--skip-harness` exclusion and a client-local ambiguity that
-    /// the default policy isolates instead of failing the whole run.
-    pub skipped_reason: Option<String>,
     pub evidence: Vec<&'static str>,
     /// Terminal-sanitized evidence returned by a Harness plugin. Keeping it
     /// separate preserves the built-in evidence API while zeroizing dynamic data.
@@ -260,8 +256,10 @@ pub struct HarnessReport {
     pub config_path: PathBuf,
     pub skill_path: Option<PathBuf>,
     pub configured: bool,
-    /// Per-client non-fatal failure (for example an uninitialized
-    /// Antigravity config); setup skips this client and continues.
+    /// Some reason when the client is not written in this run: an explicit
+    /// `--skip-harness` exclusion, a client-local ambiguity that the default
+    /// policy isolates, or a per-client non-fatal failure (for example an
+    /// uninitialized Antigravity config).
     pub skipped_reason: Option<String>,
 }
 
@@ -1126,8 +1124,6 @@ pub fn print_report(report: &SetupReport) {
             println!("skipped {}: {reason}", harness.harness.label);
         } else if harness.configured {
             println!("configured {} (user scope)", harness.harness.label);
-        } else if let Some(reason) = &harness.skipped_reason {
-            println!("skipped {}: {reason}", harness.harness.label);
         } else if harness.detected {
             let reason = if report.dry_run {
                 "detected, not written in dry run"

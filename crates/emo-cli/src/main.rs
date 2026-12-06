@@ -1926,7 +1926,7 @@ async fn setup_command(
              Start it later with `emo-daemon run`, or rerun `emo setup` without \
              --config-only to verify the MCP handshake."
         );
-        return Ok(());
+        return Ok(ExitCode::SUCCESS);
     }
 
     // The daemon owns the exclusive home lock and initializes the

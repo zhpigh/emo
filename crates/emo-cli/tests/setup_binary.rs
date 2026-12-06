@@ -146,14 +146,10 @@ fn config_only_setup_writes_configs_without_starting_the_daemon() {
 /// daemon out of the picture; a fake daemon records any spawn.
 #[test]
 fn ambiguous_clients_are_isolated_by_default_and_the_cli_succeeds() {
-    for (case, label, expected_reason) in [
-        ("opencode", "OpenCode", "multiple supported config files"),
-        (
-            "kilocode",
-            "Kilo Code CLI",
-            "multiple supported config files",
-        ),
-        ("gptme", "gptme", "sibling runtime/local config layers"),
+    for (case, label) in [
+        ("opencode", "OpenCode"),
+        ("kilocode", "Kilo Code CLI"),
+        ("gptme", "gptme"),
     ] {
         let user = tempfile::tempdir().unwrap();
         let project = tempfile::tempdir().unwrap();
@@ -239,7 +235,6 @@ fn ambiguous_clients_are_isolated_by_default_and_the_cli_succeeds() {
                 )
             }
         };
-        assert_eq!(reason, expected_reason, "{case}: test fixture");
 
         let output = command.output().unwrap();
         assert!(
@@ -248,18 +243,20 @@ fn ambiguous_clients_are_isolated_by_default_and_the_cli_succeeds() {
             String::from_utf8_lossy(&output.stderr)
         );
         let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let text = format!("{stdout}{stderr}");
         assert!(
-            stdout.contains(&format!("skipped {label}: ambiguous config")),
-            "{case}: the isolated client and its reason must be reported: {stdout}"
+            text.contains(&format!("skipped {label}: ambiguous config")),
+            "{case}: the isolated client and its reason must be reported: {text}"
         );
-        assert!(stdout.contains(reason), "{case}: {stdout}");
+        assert!(text.contains(reason), "{case}: {text}");
         assert!(
-            stdout.contains("configured Qwen Code"),
-            "{case}: the healthy client must still be installed: {stdout}"
+            text.contains("configured Qwen Code"),
+            "{case}: the healthy client must still be installed: {text}"
         );
         assert!(
-            !stdout.contains("private_canary"),
-            "{case}: the reason must not echo configuration contents: {stdout}"
+            !text.contains("private_canary"),
+            "{case}: the output must not echo configuration contents: {text}"
         );
         for (path, before) in &ambiguous_files {
             assert_eq!(
@@ -269,10 +266,21 @@ fn ambiguous_clients_are_isolated_by_default_and_the_cli_succeeds() {
                 path.display()
             );
         }
+        assert_ne!(
+            std::fs::read(&qwen).unwrap(),
+            qwen_before.as_bytes(),
+            "{case}: the healthy client config was not written"
+        );
         let qwen_after: Value = serde_json::from_slice(&std::fs::read(&qwen).unwrap()).unwrap();
-        assert!(
-            qwen_after["mcpServers"]["emo"]["command"].is_string(),
-            "{case}: the healthy client config was not written: {qwen_after}"
+        assert_eq!(
+            qwen_after["mcpServers"]["emo"]["command"],
+            mcp.to_str().unwrap(),
+            "{case}: the healthy client must point at emo-mcp: {qwen_after}"
+        );
+        assert_eq!(
+            qwen_after["mcpServers"]["emo"]["env"]["EMO_HOME"],
+            home.to_str().unwrap(),
+            "{case}: the healthy client must point at EMO_HOME: {qwen_after}"
         );
         assert!(
             !marker.exists(),

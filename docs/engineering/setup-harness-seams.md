@@ -5,20 +5,23 @@ D5 release-package check, the per-client skip, and the open branches #50
 (Antigravity adapter), #51 (ambiguous-config message design) and the
 integration batch #53.
 
-Base: `4ef5bee`. The work below lands on top of that base in
-`zhpigh/setup-stage1-isolated`.
+Base: `58bbac64e` (integration batch 2 / #56, which already contains #50, #51
+and #55). The D1–D5 commits were rebased onto that master from the earlier
+`4ef5bee` line. The integrator's obsolete `2d6bbd3` reconciliation was
+dropped: this master already carries those production fixes (the old commit
+still had `DEBUG` prints and the pre-`carries_body` match).
 
 ## What each change owns
 
 | Change | Commit | Files |
 | --- | --- | --- |
-| D1: never overwrite a differing same-name `emo` entry | `9c42c579` | `crates/emo-harness/src/render.rs`, `crates/emo-harness/tests/install_contract.rs`, `docs/subsystems/emo-harness.md` |
-| D1 CLI-level coverage (content + mtime) | `461945e3` | `crates/emo-cli/tests/harness_setup.rs` |
-| D5: release package content check | `7f186b5d` | `scripts/dev/check-release-package.sh`, `scripts/dev/test-release-package.sh`, `justfile`, `docs/install.md` |
-| D2/D3/D4: ambiguous isolation + `--strict`, dry-run target/field preview, `--config-only` | `079ebdba` + `531c0344` | `crates/emo-cli/src/setup.rs`, `crates/emo-cli/src/main.rs`, `crates/emo-cli/tests/{harness_setup,setup_binary}.rs`, `docs/subsystems/emo-cli.md` |
-| D5 real packaging flow + branch CI | `6715984b` | `justfile`, `scripts/dev/package-release.sh`, `.github/workflows/isolated-branch.yml`, `docs/install.md` |
-| Per-client skip (`--skip-harness`) | `95012d7c` | `crates/emo-cli/src/main.rs`, `crates/emo-cli/src/setup.rs`, `docs/install.md`, `docs/subsystems/emo-cli.md` |
-| `guide_text` quote escaping (baseline compile break) | `f2428689` | `crates/emo-cli/src/setup.rs` |
+| D1: never overwrite a differing same-name `emo` entry | `41ad9476` | `crates/emo-harness/src/render.rs`, `crates/emo-harness/tests/install_contract.rs`, `docs/subsystems/emo-harness.md` |
+| D1 CLI-level coverage (content + mtime) | `226eb048` | `crates/emo-cli/tests/harness_setup.rs` |
+| D5: release package content check | `4aba873a` | `scripts/dev/check-release-package.sh`, `scripts/dev/test-release-package.sh`, `justfile`, `docs/install.md` |
+| D2/D3/D4: ambiguous isolation + `--strict`, dry-run target/field preview, `--config-only` | `17cb9743` | `crates/emo-cli/src/setup.rs`, `crates/emo-cli/src/main.rs`, `crates/emo-cli/tests/{harness_setup,setup_binary}.rs`, `docs/subsystems/emo-cli.md` |
+| D5 real packaging flow + branch CI | `bc181524` | `justfile`, `scripts/dev/package-release.sh`, `.github/workflows/isolated-branch.yml`, `docs/install.md` |
+| Per-client skip (`--skip-harness`) | `2bf60cd8` | `crates/emo-cli/src/main.rs`, `crates/emo-cli/src/setup.rs`, `docs/install.md`, `docs/subsystems/emo-cli.md` |
+| CLI isolation/strict tests and a discriminating D1 rerun | `b53ec9bd` | `crates/emo-cli/tests/{setup_binary,harness_setup}.rs` |
 
 ## Seams with #50 (Antigravity adapter)
 
@@ -30,10 +33,12 @@ Base: `4ef5bee`. The work below lands on top of that base in
 `crates/emo-harness/tests/install_contract.rs` and adds
 `packaging/harness-adapters/antigravity/plugin.json.in`.
 
-Merging #50 into the **unmodified** `4ef5bee` base already conflicts in the
-same five files (`setup.rs`, `harness_setup.rs`, `capability.rs`,
-`render.rs`, `install_contract.rs`). The D1 and skip changes add **no new
-conflict surface** — the conflict set is identical with and without them.
+On the new master #50 is already merged. The rebase resolved the shared-file
+conflicts as a union: keep #50's `ConfigTarget` planning, its per-client
+Antigravity skips and every Antigravity test, then add D1's Claude/Codex
+byte-identical handling and D2's policy-aware ambiguity branches on top.
+`install_contract.rs` auto-merged. No conflict was resolved with `-X`; every
+hunk was inspected.
 
 The changes are semantically disjoint:
 
@@ -95,27 +100,19 @@ not rechecked because it is never written.
 
 ## Seams with the #53 integration batch
 
-#53 is the integration branch itself. The D1/skip/D2–D5 work was originally
-based on `4ef5bee`, #53's first published head. After the integrator published
-`2d6bbd3` ("reconcile cross-PR integration regressions in the batch tree"),
-which fixes the base compile breaks below, `2d6bbd3` was **merged** into this
-branch (`e7d57ae7`), not rebased, so every D1–D5 commit keeps its hash and the
-seam table stays accurate. The merge had no conflicts: the integrator's
-`guide_text` fix is byte-identical to `f2428689`, and their `main.rs` error
-conversions are in regions disjoint from the Setup command. Nothing here
-modified #53's branch.
-
-`2d6bbd3`'s exact-head PR run hit one unrelated flaky `emo-channel-x` timeout
-(`ambiguous_reconciliation_covers_an_intervening_backlog_poll_without_resending`),
-while its merge-candidate gate passed. The aligned isolated branch passed both
-hosted jobs on a fresh run; see the verification section.
+The D1/skip/D2–D5 work originally started from `4ef5bee`, then followed
+`2d6bbd3` and later master through merges. This branch is now rebased onto
+master `58bbac64e` (#56, integration batch 2), which folds in #50, #51, #53
+and #55. The old `2d6bbd3` reconciliation is not replayed; it conflicts with
+newer master code and its fixes are already upstream. `Cargo.lock` was
+regenerated after the rebase. Nothing here modified any other branch.
 
 ## Base-blocking compile breaks (not introduced here)
 
 The `4ef5bee` base did not compile. These were pre-existing on that base and
-were confirmed by stashing the local changes and rebuilding. The integrator's
-`2d6bbd3` reconciles them; the list is kept so the original block is
-distinguishable from this branch's changes:
+were confirmed by stashing the local changes and rebuilding. Current master
+resolves them; the list is kept so the original block stays distinguishable
+from this branch's changes:
 
 - `crates/emo-daemon/src/server.rs`: `line.zeroize()` on a non-value, an
   untyped `mpsc::channel`, and `Arc<Shared>` passed where `&Shared` is
@@ -132,9 +129,9 @@ distinguishable from this branch's changes:
   function returning `Result<_, EmoError>`, and `EmoError` has no
   `From<anyhow::Error>`.
 
-The `emo-cli` `guide_text` break (unescaped quotes in a `format!` string) is
-fixed here in `f2428689` because the same file is touched by the skip
-feature. The remaining breaks belong to the integration owner.
+The `emo-cli` `guide_text` fix (unescaped quotes in a `format!` string) is
+already upstream; the local commit that carried it was dropped during the
+rebase. The remaining listed breaks were fixed by the integration owner.
 
 ## Verification that ran on this branch
 
@@ -146,9 +143,10 @@ the integration owner, and `cargo build`, `cargo test`, `cargo clippy` and
 `.github/workflows/isolated-branch.yml`, because `ci.yml` triggers only on
 pushes to `master` and on pull requests.
 
-After merging `2d6bbd3`, hosted run
+Before the rebase onto `58bbac64e`, hosted run
 [47669121614](https://github.com/zhpigh/emo/actions/runs/47669121614) passed
-both jobs on commit `58d83fb9`:
+both jobs on commit `58d83fb9`; the rebased head is verified by the draft PR's
+two hosted gates:
 
 - **Completion gate on the isolated branch head** — `just check` (fmt, clippy
   with `-D warnings`, all tests including the new D2/D3/D4 tests, architecture,
