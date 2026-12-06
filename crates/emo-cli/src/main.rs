@@ -682,7 +682,7 @@ fn read_single_bounded_stdin_line(label: &str, limit: usize) -> anyhow::Result<Z
         let end = chunk[..count]
             .iter()
             .position(|byte| *byte == b'\n')
-            .map_or(count, |index| index);
+            .unwrap_or(count);
         anyhow::ensure!(
             bytes.len().saturating_add(end) <= limit,
             "{label} from stdin exceeds the size limit"
