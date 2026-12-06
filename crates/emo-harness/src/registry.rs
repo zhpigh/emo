@@ -4,8 +4,9 @@ use crate::{Format, HarnessAdapter};
 /// and extended on 2026-12-06. No match means unsupported by setup; never
 /// guess a path from a tool id.
 ///
-/// Batch-51, batch-52 and batch-55 metadata is mirrored by independent packaging
-/// descriptors under `packaging/harness-adapters/`. Those descriptors use the item-88 plugin-v1
+/// Batch-51, batch-52 and batch-54/55/56 metadata is mirrored by independent
+/// packaging descriptors under `packaging/harness-adapters/`. Those descriptors
+/// use the item-88 plugin-v1
 /// seam (`harness.plan` only) so a future plugin host can consume them without
 /// coupling this compatibility registry to plugin process execution.
 pub const ADAPTERS: &[HarnessAdapter] = &[
@@ -264,6 +265,70 @@ pub const ADAPTERS: &[HarnessAdapter] = &[
         core_max_version: "0.1.0",
         capabilities: &["harness.plan"],
         verification: "official docs and extension manifest 3.53.0 checked 2026-12-06; offline strict-JSON fixtures only; an existing editor-globalStorage-specific file is required, custom storage uses EMO_ROO_MCP_SETTINGS_PATH, and no live Roo Code session was used",
+    },
+    HarnessAdapter {
+        id: "codebuddy-cli",
+        label: "CodeBuddy CLI",
+        binary: "codebuddy",
+        file: ".codebuddy/.mcp.json",
+        format: Format::CodeBuddyJson,
+        location_override: Some("EMO_CODEBUDDY_MCP_PATH"),
+        docs_url: "https://www.codebuddy.ai/docs/cli/mcp",
+        adapter_version: "0.1.0",
+        api_version: 1,
+        protocol_version: 1,
+        core_min_version: "0.1.0",
+        core_max_version: "0.1.0",
+        capabilities: &["harness.plan"],
+        verification: "official current CLI docs and v2.42.0 release checked 2026-12-06; an existing .mcp.json is required; absolute CODEBUDDY_CONFIG_DIR selects <dir>/.mcp.json and EMO_CODEBUDDY_MCP_PATH wins; JSONC comments and trailing commas are accepted inside .mcp.json with unrelated bytes preserved, while .mcp.jsonc and deprecated fallback files are not targets or detection evidence; offline fixtures only; no live CodeBuddy session was used",
+    },
+    HarnessAdapter {
+        id: "qoder",
+        label: "Qoder",
+        binary: "qoder",
+        file: ".qoder/settings.json",
+        format: Format::QoderJson,
+        location_override: Some("EMO_QODER_SETTINGS_PATH"),
+        docs_url: "https://docs.qoder.com/cli/mcp-reference",
+        adapter_version: "0.1.0",
+        api_version: 1,
+        protocol_version: 1,
+        core_min_version: "0.1.0",
+        core_max_version: "0.1.0",
+        capabilities: &["harness.plan"],
+        verification: "official CLI settings and MCP docs checked 2026-12-06; absolute QODER_CONFIG_DIR selects <dir>/settings.json and EMO_QODER_SETTINGS_PATH wins; user settings.json mcpServers stdio schema with command/args/env; strict-JSON offline fixtures only and no live Qoder session",
+    },
+    HarnessAdapter {
+        id: "warp-cli",
+        label: "Warp Agent CLI",
+        binary: "warp",
+        file: ".warp_cli/.mcp.json",
+        format: Format::WarpCliJson,
+        location_override: Some("EMO_WARP_CLI_MCP_PATH"),
+        docs_url: "https://docs.warp.dev/agents/cli/configuration/",
+        adapter_version: "0.1.0",
+        api_version: 1,
+        protocol_version: 1,
+        core_min_version: "0.1.0",
+        core_max_version: "0.1.0",
+        capabilities: &["harness.plan"],
+        verification: "official Warp Agent CLI and MCP docs checked 2026-12-06; macOS ~/.warp_cli/.mcp.json global mcpServers schema with command/args/env; strict-JSON offline fixtures only, exact-file EMO_WARP_CLI_MCP_PATH override, and no live Warp session",
+    },
+    HarnessAdapter {
+        id: "open-interpreter",
+        label: "Open Interpreter",
+        binary: "interpreter",
+        file: ".openinterpreter/config.toml",
+        format: Format::OpenInterpreterToml,
+        location_override: Some("EMO_OPEN_INTERPRETER_CONFIG_PATH"),
+        docs_url: "https://www.openinterpreter.com/docs/terminal/mcp",
+        adapter_version: "0.1.0",
+        api_version: 1,
+        protocol_version: 1,
+        core_min_version: "0.1.0",
+        core_max_version: "0.1.0",
+        capabilities: &["harness.plan"],
+        verification: "official current-mainline MCP and config docs checked 2026-12-06; the released pip package uses legacy YAML profiles, so default binary/directory/config evidence is unsupported and only exact-file EMO_OPEN_INTERPRETER_CONFIG_PATH explicitly opts into user mcp_servers.emo TOML with command/args/env; offline TOML fixtures preserve comments and reject conflicts; no live Open Interpreter session or released TOML package was verified",
     },
     HarnessAdapter {
         id: "pi",

@@ -79,6 +79,106 @@ fn jsonc_ambiguity_aborts_planning_before_any_write() {
 }
 
 #[test]
+fn codebuddy_jsonc_mcp_json_is_configured_and_mcp_jsonc_is_irrelevant() {
+    let user = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let config = user.path().join(".codebuddy/.mcp.json");
+    let sibling = config.with_extension("jsonc");
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
+    let before = "{\n  // preserve this user comment\n  \"mcpServers\": {\n    \"other\": {\"command\": \"other\"},\n  },\n}\n";
+    fs::write(&config, before).unwrap();
+    let sibling_before = br#"{"mcpServers":{"emo":{"command":"shadow"}}}"#;
+    fs::write(&sibling, sibling_before).unwrap();
+    let options = SetupOptions {
+        user_home: user.path().into(),
+        config_overrides: [].into(),
+        emo_home: home.path().into(),
+        mcp_command: std::env::current_exe().unwrap(),
+        daemon_command: None,
+        path_entries: vec![],
+        project_root: None,
+        acknowledge_project_overrides: false,
+        dry_run: false,
+    };
+    emo_store::FactStore::open(home.path().join("facts.db")).unwrap();
+    let mut report = plan(&options).unwrap();
+    let harness = report
+        .harnesses
+        .iter()
+        .find(|harness| harness.harness.id == "codebuddy-cli")
+        .unwrap();
+    assert!(harness.detected);
+    assert_eq!(harness.config_path, config);
+    assert_eq!(harness.evidence, ["user config present"]);
+    apply(&mut report).unwrap();
+    let rendered = fs::read_to_string(&config).unwrap();
+    assert!(rendered.contains("// preserve this user comment"));
+    let parsed = emo_harness::parse_jsonc(&rendered).unwrap();
+    assert_eq!(parsed["mcpServers"]["other"]["command"], "other");
+    assert_eq!(parsed["mcpServers"]["emo"]["type"], "stdio");
+    assert_eq!(fs::read(&sibling).unwrap(), sibling_before);
+    assert!(
+        report
+            .harnesses
+            .iter()
+            .find(|harness| harness.harness.id == "codebuddy-cli")
+            .unwrap()
+            .configured
+    );
+}
+
+#[test]
+fn legacy_open_interpreter_is_not_reported_configured_or_modified() {
+    let user = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    let interpreter = bin.path().join("interpreter");
+    fs::write(&interpreter, b"#!/bin/sh\nexit 0\n").unwrap();
+    fs::set_permissions(&interpreter, fs::Permissions::from_mode(0o755)).unwrap();
+    let config_dir = user.path().join(".openinterpreter");
+    fs::create_dir_all(config_dir.join("profiles")).unwrap();
+    let yaml = config_dir.join("config.yaml");
+    let profile = config_dir.join("profiles/default.yaml");
+    let stale_toml = config_dir.join("config.toml");
+    fs::write(&yaml, b"model: legacy\n").unwrap();
+    fs::write(&profile, b"model: legacy\n").unwrap();
+    let stale = b"[mcp_servers.emo]\ncommand = 'stale'\n";
+    fs::write(&stale_toml, stale).unwrap();
+    let options = SetupOptions {
+        user_home: user.path().into(),
+        config_overrides: [].into(),
+        emo_home: home.path().into(),
+        mcp_command: std::env::current_exe().unwrap(),
+        daemon_command: None,
+        path_entries: vec![bin.path().into()],
+        project_root: None,
+        acknowledge_project_overrides: false,
+        dry_run: false,
+    };
+    emo_store::FactStore::open(home.path().join("facts.db")).unwrap();
+    let mut report = plan(&options).unwrap();
+    let harness = report
+        .harnesses
+        .iter()
+        .find(|harness| harness.harness.id == "open-interpreter")
+        .unwrap();
+    assert!(!harness.detected);
+    assert!(!harness.configured);
+    apply(&mut report).unwrap();
+    assert!(
+        !report
+            .harnesses
+            .iter()
+            .find(|harness| harness.harness.id == "open-interpreter")
+            .unwrap()
+            .configured
+    );
+    assert_eq!(fs::read(&yaml).unwrap(), b"model: legacy\n");
+    assert_eq!(fs::read(&profile).unwrap(), b"model: legacy\n");
+    assert_eq!(fs::read(&stale_toml).unwrap(), stale);
+}
+
+#[test]
 fn duplicate_json_keys_abort_planning_before_any_write() {
     for (target, duplicate, override_name, exact_file) in [
         (
@@ -118,6 +218,24 @@ fn duplicate_json_keys_abort_planning_before_any_write() {
             true,
         ),
         (
+            "codebuddy-cli/.mcp.json",
+            r#"{"mcpServers":{"other":{"disabled":true}},"mcpServers":{"emo":{"command":"shadow"}}}"#,
+            Some("EMO_CODEBUDDY_MCP_PATH"),
+            true,
+        ),
+        (
+            "qoder/settings.json",
+            r#"{"mcpServers":{"other":{"disabled":true}},"mcpServers":{"emo":{"command":"shadow"}}}"#,
+            Some("EMO_QODER_SETTINGS_PATH"),
+            true,
+        ),
+        (
+            "warp-cli/.mcp.json",
+            r#"{"mcpServers":{"other":{"disabled":true}},"mcpServers":{"emo":{"command":"shadow"}}}"#,
+            Some("EMO_WARP_CLI_MCP_PATH"),
+            true,
+        ),
+        (
             "pi/mcp.json",
             r#"{"mcpServers":{"other":{"disabled":true}},"mcpServers":{"emo":{"command":"shadow"}}}"#,
             Some("EMO_PI_MCP_PATH"),
@@ -127,6 +245,12 @@ fn duplicate_json_keys_abort_planning_before_any_write() {
             "t3/settings.json",
             r#"{"mcpServers":{"other":{"disabled":true}},"mcpServers":{"emo":{"command":"shadow"}}}"#,
             Some("EMO_T3_CODE_SETTINGS_PATH"),
+            true,
+        ),
+        (
+            "open-interpreter/config.toml",
+            "model = \"first\"\nmodel = \"second\"\n",
+            Some("EMO_OPEN_INTERPRETER_CONFIG_PATH"),
             true,
         ),
     ] {
@@ -164,7 +288,14 @@ fn duplicate_json_keys_abort_planning_before_any_write() {
 
         let error = plan(&options).unwrap_err();
         let message = format!("{error:#}");
-        assert!(message.contains("invalid JSON"), "{message}");
+        if target_path
+            .extension()
+            .is_some_and(|extension| extension == "toml")
+        {
+            assert!(message.contains("invalid TOML"), "{message}");
+        } else {
+            assert!(message.contains("invalid JSON"), "{message}");
+        }
         assert_eq!(fs::read(&target_path).unwrap(), duplicate.as_bytes());
         assert_eq!(fs::read(&claude).unwrap(), claude_before.as_bytes());
         assert_eq!(fs::read_dir(home.path()).unwrap().count(), 0);
@@ -1177,6 +1308,10 @@ fn registry_queries_and_setup_preview_are_read_only_and_redacted() {
         (&["harness", "show", "zed"], true),
         (&["harness", "show", "devin-local"], true),
         (&["harness", "show", "roo-code"], true),
+        (&["harness", "show", "codebuddy-cli"], true),
+        (&["harness", "show", "qoder"], true),
+        (&["harness", "show", "warp-cli"], true),
+        (&["harness", "show", "open-interpreter"], true),
         (&["harness", "show", "pi"], true),
         (&["harness", "show", "t3-code"], true),
         (&["harness", "show", "gptme"], true),
@@ -1190,6 +1325,13 @@ fn registry_queries_and_setup_preview_are_read_only_and_redacted() {
             .env("PATH", root.path())
             .env("CLINE_MCP_SETTINGS_PATH", private.join("cline.json"))
             .env("EMO_MCP_BIN", std::env::current_exe().unwrap())
+            .env("EMO_CODEBUDDY_MCP_PATH", private.join("codebuddy.json"))
+            .env("EMO_QODER_SETTINGS_PATH", private.join("qoder.json"))
+            .env("EMO_WARP_CLI_MCP_PATH", private.join("warp.json"))
+            .env(
+                "EMO_OPEN_INTERPRETER_CONFIG_PATH",
+                private.join("interpreter.toml"),
+            )
             .env("EMO_FEISHU_APP_SECRET", "env-value-canary")
             .args(args)
             .output()
@@ -1239,6 +1381,22 @@ fn registry_queries_and_setup_preview_are_read_only_and_redacted() {
             (
                 "roo-code",
                 "existing editor-globalStorage-specific file required",
+            ),
+            (
+                "codebuddy-cli",
+                "JSONC comments and trailing commas are accepted inside .mcp.json",
+            ),
+            (
+                "qoder",
+                "absolute QODER_CONFIG_DIR selects <dir>/settings.json",
+            ),
+            (
+                "warp-cli",
+                "macOS ~/.warp_cli/.mcp.json global mcpServers stdio schema",
+            ),
+            (
+                "open-interpreter",
+                "released pip package uses legacy YAML profiles",
             ),
             (
                 "pi",
