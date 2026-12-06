@@ -643,9 +643,11 @@ wait_for_inbound() {
         fi
         if json=$(child "$EMO_CLI" --home "$EMO_HOME" \
             recv --conversation "$TARGET" --limit 100 --json 2>"$DIAG/recv.err"); then
+            # `recv --json` emits the shared success envelope:
+            # {"ok":true,"data":{"kind":"messages","messages":[...]},...}.
             message_id=$(printf '%s\n' "$json" |
                 jq -r --arg marker "$INBOUND_MARKER" \
-                    '.[] | select(.text != null and (.text | contains($marker))) | .envelope.message_id' 2>/dev/null |
+                    '.data.messages[] | select(.text != null and (.text | contains($marker))) | .envelope.message_id' 2>/dev/null |
                 head -n 1 || true)
             if [ -n "$message_id" ]; then
                 INBOUND_MESSAGE_ID="$message_id"
