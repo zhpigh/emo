@@ -1415,6 +1415,7 @@ fn native_pi_and_t3_path_redirects_are_honored_with_emo_overrides_winning() {
     let output = run(&[]);
     assert!(output.contains("detected Pi"), "{output}");
     assert!(output.contains("detected T3 Code"), "{output}");
+    assert!(!output.contains("detected oh-my-pi"), "{output}");
     assert!(!output.contains("default_pi_canary"), "{output}");
     assert!(!output.contains("default_t3_canary"), "{output}");
     assert!(!root.path().join("emo-home").exists());
@@ -1438,6 +1439,7 @@ fn native_pi_and_t3_path_redirects_are_honored_with_emo_overrides_winning() {
     ]);
     assert!(output.contains("detected Pi"), "{output}");
     assert!(output.contains("detected T3 Code"), "{output}");
+    assert!(!output.contains("detected oh-my-pi"), "{output}");
     assert!(!output.contains("native_pi_canary"), "{output}");
     assert!(!output.contains("native_t3_canary"), "{output}");
 }

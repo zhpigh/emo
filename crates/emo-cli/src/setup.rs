@@ -50,20 +50,9 @@ impl SetupOptions {
             .chain(["PI_CODING_AGENT_DIR", "OMP_PROFILE", "PI_PROFILE"])
             .filter_map(|name| std::env::var_os(name).map(|value| (name, PathBuf::from(value))))
             .collect();
-        // Pi's native config-directory redirect is a directory, not an exact
-        // file path. An explicit emo override always wins. PI_CODING_AGENT_DIR
-        // is shared with oh-my-pi, whose default-profile resolver also accepts
-        // relative paths and whose named profiles ignore it; adapter-specific
-        // validation therefore stays in emo-harness instead of rejecting the
-        // variable globally here.
-        if !config_overrides.contains_key("EMO_PI_MCP_PATH")
-            && let Some(value) = std::env::var_os("PI_CODING_AGENT_DIR")
-        {
-            let base = PathBuf::from(value);
-            if !base.as_os_str().is_empty() && base.is_absolute() {
-                config_overrides.insert("EMO_PI_MCP_PATH", base.join("mcp.json"));
-            }
-        }
+        // PI_CODING_AGENT_DIR is shared by Pi and oh-my-pi. Keep the native
+        // value intact so emo-harness can apply each client's official
+        // precedence and avoid treating an oh-my-pi selector as a Pi redirect.
         // T3 Code derives userdata/settings.json from its native home directory.
         if !config_overrides.contains_key("EMO_T3_CODE_SETTINGS_PATH")
             && let Some(value) = std::env::var_os("T3CODE_HOME")

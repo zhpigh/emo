@@ -173,30 +173,32 @@ impl HarnessAdapter {
                 || context
                     .overrides
                     .get("PI_CODING_AGENT_DIR")
-                    .is_some_and(|path| !path.as_os_str().is_empty() && path.is_absolute());
+                    .is_some_and(|path| {
+                        !path.as_os_str().is_empty()
+                            && path.is_absolute()
+                            && !self.has_oh_my_pi_context(context)
+                    });
         }
         if self.format == Format::OhMyPiJson {
-            [
-                "PI_CONFIG_DIR",
-                "PI_CODING_AGENT_DIR",
-                "OMP_PROFILE",
-                "PI_PROFILE",
-            ]
-            .into_iter()
-            .any(|name| context.overrides.contains_key(name))
-        } else {
-            self.custom_path(context).is_some()
+            if ["PI_CONFIG_DIR", "OMP_PROFILE", "PI_PROFILE"]
+                .into_iter()
+                .any(|name| context.overrides.contains_key(name))
+            {
+                return true;
+            }
+            // The agent-directory variable is shared. Pi-owned evidence keeps
+            // it Pi-only unless oh-my-pi has independent context of its own.
+            return context.overrides.contains_key("PI_CODING_AGENT_DIR")
+                && (self.has_oh_my_pi_context(context) || !self.has_pi_context(context));
         }
+        self.custom_path(context).is_some()
     }
 
     /// PI_CODING_AGENT_DIR is shared by Pi and oh-my-pi, but the official
-    /// resolvers differ. Invalid Pi-only values must still fail closed without
-    /// preventing an otherwise isolated oh-my-pi installation from using its
-    /// documented relative/default-profile semantics.
+    /// resolvers differ. Oh-my-pi-specific selectors or installation evidence
+    /// make the shared value an oh-my-pi selector; Pi then uses its own default
+    /// path unless EMO_PI_MCP_PATH explicitly selects another file.
     fn has_oh_my_pi_context(&self, context: &InstallContext) -> bool {
-        if self.format != Format::PiJson {
-            return false;
-        }
         if ["PI_CONFIG_DIR", "OMP_PROFILE", "PI_PROFILE"]
             .into_iter()
             .any(|name| context.overrides.contains_key(name))
@@ -209,6 +211,23 @@ impl HarnessAdapter {
         context.path_entries.iter().any(|dir| {
             use std::os::unix::fs::PermissionsExt;
             dir.join("omp").metadata().is_ok_and(|metadata| {
+                metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
+            })
+        })
+    }
+
+    /// Independent Pi evidence prevents an otherwise ambiguous shared agent
+    /// selector from creating a second, overlapping oh-my-pi destination.
+    fn has_pi_context(&self, context: &InstallContext) -> bool {
+        if context.overrides.contains_key("EMO_PI_MCP_PATH") {
+            return true;
+        }
+        if context.user_home.join(".pi/agent").is_dir() {
+            return true;
+        }
+        context.path_entries.iter().any(|dir| {
+            use std::os::unix::fs::PermissionsExt;
+            dir.join("pi").metadata().is_ok_and(|metadata| {
                 metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
             })
         })
@@ -228,14 +247,21 @@ impl HarnessAdapter {
         if self.format == Format::PiJson
             && self.custom_path(context).is_none()
             && let Some(agent_dir) = context.overrides.get("PI_CODING_AGENT_DIR")
-            && (agent_dir.as_os_str().is_empty() || !agent_dir.is_absolute())
         {
-            let mut pi_context = context.clone();
-            pi_context.overrides.remove("PI_CODING_AGENT_DIR");
-            ensure!(
-                self.has_oh_my_pi_context(context) && self.detect(&pi_context).is_empty(),
-                "PI_CODING_AGENT_DIR must be a non-empty absolute path"
-            );
+            let oh_my_pi_named_profile =
+                self.has_oh_my_pi_context(context) && self.oh_my_pi_profile(context).is_some();
+            if !oh_my_pi_named_profile {
+                ensure!(
+                    is_representable_path(agent_dir),
+                    "invalid mcp.json agent selector"
+                );
+            }
+            if agent_dir.as_os_str().is_empty() || !agent_dir.is_absolute() {
+                ensure!(
+                    self.has_oh_my_pi_context(context),
+                    "PI_CODING_AGENT_DIR must be a non-empty absolute path for mcp.json"
+                );
+            }
         }
         if self.format != Format::OhMyPiJson {
             return Ok(());
@@ -292,6 +318,7 @@ impl HarnessAdapter {
             .overrides
             .get("PI_CODING_AGENT_DIR")
             .filter(|path| !path.as_os_str().is_empty())
+            .filter(|_| !self.has_pi_context(context) || self.has_oh_my_pi_context(context))
         {
             let agent_dir = if agent_dir.is_absolute() {
                 normalize_path(agent_dir)
@@ -367,6 +394,7 @@ impl HarnessAdapter {
             && let Some(agent_dir) = context.overrides.get("PI_CODING_AGENT_DIR")
             && !agent_dir.as_os_str().is_empty()
             && agent_dir.is_absolute()
+            && !self.has_oh_my_pi_context(context)
         {
             return agent_dir.join("mcp.json");
         }

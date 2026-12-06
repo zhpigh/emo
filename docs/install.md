@@ -168,6 +168,10 @@ exist. Pi's native `PI_CODING_AGENT_DIR` selects `<dir>/mcp.json`, and T3 Code's
 native `T3CODE_HOME` selects `<home>/userdata/settings.json`; both must be
 non-empty absolute paths, and invalid values fail with content-free diagnostics.
 The corresponding exact `EMO_*` file override wins over either native variable.
+Because `PI_CODING_AGENT_DIR` is shared with oh-my-pi, oh-my-pi-specific
+selectors or installation evidence make it an oh-my-pi selector; Pi then uses
+its own default path unless `EMO_PI_MCP_PATH` selects another file. Pi-only
+evidence prevents the shared value from creating a second oh-my-pi target.
 Pi's own `--agent-dir` flag has higher runtime precedence than
 `PI_CODING_AGENT_DIR`, but setup cannot observe a future command-line flag; use
 `EMO_PI_MCP_PATH` when the runtime flag selects a different directory.
