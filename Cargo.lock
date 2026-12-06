@@ -494,6 +494,7 @@ name = "emo-channel-messenger"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "bytes",
  "emo-core",
  "futures-util",
  "reqwest",
