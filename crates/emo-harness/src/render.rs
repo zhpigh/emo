@@ -282,12 +282,8 @@ fn is_valid_grok_oauth(item: &Item) -> bool {
         && table
             .get("clientSecretEnvVar")
             .is_none_or(|value| value.as_str().is_some())
-        && table
-            .get("scopes")
-            .is_none_or(|value| is_string_array(value))
-        && table
-            .get("callbackPort")
-            .is_none_or(|value| is_u16_toml_integer(value))
+        && table.get("scopes").is_none_or(is_string_array)
+        && table.get("callbackPort").is_none_or(is_u16_toml_integer)
 }
 
 fn is_valid_grok_setup_field(field: &dyn TableLike) -> bool {
@@ -303,9 +299,7 @@ fn is_valid_grok_setup_field(field: &dyn TableLike) -> bool {
         && field
             .get("default")
             .is_none_or(|value| value.as_str().is_some())
-        && field
-            .get("options")
-            .is_none_or(|value| is_valid_grok_setup_options(value))
+        && field.get("options").is_none_or(is_valid_grok_setup_options)
 }
 
 fn is_valid_grok_setup_options(item: &Item) -> bool {
@@ -324,11 +318,7 @@ fn is_valid_grok_setup_options(item: &Item) -> bool {
 }
 
 fn is_valid_grok_setup_fields(item: &Item) -> bool {
-    table_array_items(item).is_some_and(|fields| {
-        fields
-            .into_iter()
-            .all(|field| is_valid_grok_setup_field(field))
-    })
+    table_array_items(item).is_some_and(|fields| fields.into_iter().all(is_valid_grok_setup_field))
 }
 
 fn is_valid_grok_setup_variables(item: &Item) -> bool {
@@ -339,9 +329,7 @@ fn is_valid_grok_setup_variables(item: &Item) -> bool {
                     .get("from")
                     .and_then(|value| value.as_str())
                     .is_some()
-                    && derived
-                        .get("map")
-                        .is_some_and(|value| is_string_to_string_map(value))
+                    && derived.get("map").is_some_and(is_string_to_string_map)
             })
         })
     })
@@ -353,13 +341,11 @@ fn is_valid_grok_setup(item: &Item) -> bool {
     };
     let variables = table.get("variables");
     let values = table.get("values");
-    table
-        .get("fields")
-        .is_some_and(|value| is_valid_grok_setup_fields(value))
+    table.get("fields").is_some_and(is_valid_grok_setup_fields)
         && !(variables.is_some() && values.is_some())
         && variables
             .or(values)
-            .is_some_and(|value| is_valid_grok_setup_variables(value))
+            .is_some_and(is_valid_grok_setup_variables)
 }
 
 /// Grok Build keeps personal disable state in this top-level user-config
@@ -640,12 +626,8 @@ impl HarnessAdapter {
                     && previous
                         .get("expose_image_base64")
                         .is_none_or(|item| item.as_bool().is_some())
-                    && previous
-                        .get("oauth")
-                        .is_none_or(|item| is_valid_grok_oauth(item))
-                    && previous
-                        .get("setup")
-                        .is_none_or(|item| is_valid_grok_setup(item));
+                    && previous.get("oauth").is_none_or(is_valid_grok_oauth)
+                    && previous.get("setup").is_none_or(is_valid_grok_setup);
                 let timeout_values_valid = ["startup_timeout_sec", "tool_timeout_sec"]
                     .into_iter()
                     .all(|key| previous.get(key).is_none_or(is_unsigned_toml_integer))
