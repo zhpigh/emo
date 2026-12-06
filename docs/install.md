@@ -70,6 +70,20 @@ client as skipped and continues with the others. The run prints
 An unknown adapter id fails the run rather than silently doing nothing. Use
 `emo harness list` for the supported ids.
 
+### Ambiguous clients
+
+When a detected client's config is ambiguous — for example both
+`opencode.json` and `opencode.jsonc` are present, a Kilo install has more than
+one supported global filename, or a gptme runtime/local sibling layer exists —
+`emo setup` does not guess which file the client will read. By default it
+isolates that client: the files are left byte-for-byte unchanged, the run
+prints `skipped <client>: ambiguous config: ...; left unchanged`, and every
+healthy client is still configured.
+
+Pass `--strict` to keep the fail-closed behavior: the whole run stops with the
+same diagnostic before **any** file is written. A client excluded with
+`--skip-harness` is never inspected, so it cannot trigger either path.
+
 ## Checking a release package
 
 A usable release ships all three binaries: `emo` (the CLI and install
@@ -100,21 +114,45 @@ Distinguish the two failure modes before filing a defect:
   predates a workspace change. The build must be re-run for the whole
   workspace (`cargo build --release --workspace`) and the check repeated.
 
-`just release-package-test` runs the offline contract test for the check
-itself; it builds synthetic package layouts and never builds or runs a real
-emo binary.
+The check is wired into the real build flow, not only synthetic layout tests:
+
+- `just install` runs `cargo build --release --workspace`, checks
+  `target/release` with this script, and only then runs `emo setup`.
+- `just package` builds the real workspace, stages `dist/emo/` and
+  `dist/emo.tar.gz` with `scripts/dev/package-release.sh`, and checks both. It
+  never publishes a release.
+- `just release-package-test` is the offline contract test for the checker
+  itself; it builds synthetic package layouts (including missing-binary
+  negative cases) and never builds or runs a real emo binary. A synthetic
+  package is not evidence that a real build shipped all three binaries.
 
 A dry run writes nothing and does not start the daemon, so it reports
 `EMO_HOME` as `UNVERIFIED` and labels any generic MCP recipe as a candidate.
-Run without `--dry-run` to prove the store and MCP handshake before relying on
-the recipe.
+It prints every planned destination and the entry **field names** it would set
+(`planned writes (dry run; no files written): ... fields: ... (values
+omitted)`), but never echoes a field value, the `emo-mcp` path, `EMO_HOME`, or
+a credential. The `$EMO_HOME/GUIDE.md` destination is shown symbolically for
+the same reason. Run without `--dry-run` to prove the store and MCP handshake
+before relying on the recipe.
+
+### Config-only installs
+
+`emo setup --config-only` writes the Harness configs and the guide without
+starting, pinging, or stopping the resident daemon. Setup initializes the
+task-fact store itself under the setup lock, so the generated configs point at
+a valid home that the daemon opens later. This mode does not verify the MCP
+handshake: start the daemon yourself (`emo-daemon run`) and rerun `emo setup`
+without `--config-only` to verify it. On a temporary exclusive home it leaves
+no daemon process behind, and it never operates on an existing process.
 
 `emo setup` is non-interactive and idempotent: rerunning it rewrites only files
 whose content changed, preserves unrelated JSON/TOML settings, and keeps
 comments in the Codex, Open Interpreter and gptme TOML configs and the Continue,
 Hermes and Goose YAML configs. It exits nonzero with a diagnostic when a
-prerequisite, daemon start, or MCP handshake fails; in that case it does not
-report the Harnesses as configured and writes no Harness config.
+prerequisite, daemon start, or MCP handshake fails, or when `--strict` meets an
+ambiguous client; in that case it does not report the Harnesses as configured
+and writes no Harness config. Without `--strict`, an ambiguous client is
+isolated and the remaining clients are still written.
 
 ## What `emo setup` does
 
@@ -131,7 +169,8 @@ report the Harnesses as configured and writes no Harness config.
    already reachable, waits for it to initialize the task-fact store, then
    spawns `emo-mcp` once and requires a valid MCP `initialize` response and the six core tools from `tools/list`. Only
    the daemon opens channel connections, and only after it owns the exclusive
-   home lock.
+   home lock. `--config-only` skips this step entirely: it never starts or
+   contacts the daemon and initializes the store itself under the setup lock.
 5. **Applies transactionally** — takes a cross-process lock, re-checks that the
    store schema exists, then writes the MCP server entry and skill/guide files
    with mode `0600`/`0644` via temporary files and rename. Symlinked user-scope
