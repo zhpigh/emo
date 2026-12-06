@@ -2010,6 +2010,9 @@ mod tests {
         assert!(!uses_shared_envelope(&Command::Setup {
             dry_run: true,
             acknowledge_project_overrides: false,
+            skip_harness: Vec::new(),
+            strict: false,
+            config_only: false,
         }));
         assert!(!uses_shared_envelope(&Command::Doctor {
             offline: true,
