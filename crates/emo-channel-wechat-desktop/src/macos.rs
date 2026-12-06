@@ -17,9 +17,11 @@ use crate::config::WeChatDesktopConfig;
 use crate::model::{
     DesktopUi, UiObservation, VisibleConversation, VisibleTarget, sanitize_ui_text, target_id_for,
 };
+#[cfg(test)]
+use crate::readiness::positively_empty_after_send;
 use crate::readiness::{
     AxReadiness, AxReadinessInput, AxTraversalStatus, ComposerStatus,
-    evaluate as evaluate_readiness, positively_empty_after_send,
+    evaluate as evaluate_readiness,
 };
 
 type CFTypeRef = *const c_void;

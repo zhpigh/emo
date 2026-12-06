@@ -336,6 +336,7 @@ fn desktop_status_diagnostics_are_process_specific_and_metadata_only() {
     let status = DesktopConnector::status(channel.as_ref());
     let diagnostics = status
         .diagnostics
+        .as_ref()
         .expect("ready status must expose diagnostics");
 
     assert_eq!(diagnostics.observer_process_id, std::process::id());
