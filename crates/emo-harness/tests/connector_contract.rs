@@ -335,7 +335,7 @@ fn a_browser_sign_in_stays_with_the_human() {
     }
     for template in [ORCA.install_args, ORCA.remove_args, ORCA.preflight_args] {
         assert!(
-            !template.iter().any(|argument| argument == "connect"),
+            !template.iter().any(|argument| *argument == "connect"),
             "the argument templates never plan a browser sign-in"
         );
     }
