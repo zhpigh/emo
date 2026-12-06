@@ -51,7 +51,7 @@ All commands accept global `--home <path>` or `EMO_HOME`. Daemon-backed
 commands start the daemon if it is not already reachable. The explicit
 `doctor --offline` mode is the exception and never starts or contacts a daemon.
 The first runtime channel packages are `feishu` and `wecom`; the other channel
-adapters remain staged and are not loaded until runtime wrappers are added.
+adapters keep their host-native environment load path in this slice.
 
 Sending is denied by default. Set `EMO_ALLOW_SEND=1` in the daemon environment
 and configure explicit channel/conversation allowlists before using `send`.
@@ -202,7 +202,8 @@ always use stderr. Error codes and exit codes are defined in
 
 `setup`, `doctor`, and desktop inspection commands retain their existing
 presentation and are outside the Phase 1 shared envelope.
-Only Feishu and WeCom currently have runtime channel plugin wrappers; the other adapters are staged.
+Only Feishu and WeCom currently have runtime channel plugin wrappers; the other
+base adapters are loaded host-native from the daemon environment.
 
 ## setup
 

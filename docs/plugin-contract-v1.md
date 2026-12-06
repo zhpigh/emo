@@ -41,8 +41,8 @@ git cat-file -e 6efdf6e5e79c60d246c7eac6bac624ae7088c7d9:crates/emo-plugin-host/
 
 ## 0.1 先说结论：契约还没有达到“只写插件”
 
-- **候选已实现**：`6efdf6e5` 中，运行时渠道通过插件宿主装载；`emo-daemon` 不静态链接渠道适配器；CLI/daemon 通过本地 IPC 使用 channel；Harness 插件可返回声明式 plan，由 CLI 做路径授权、符号链接边界检查和事务写入。以上都不是 `master` 的现状。
-- **还没有做到**：新增一个渠道仍要手改 onboarding 的静态 `CHANNELS` 表、字段校验分支、staged adapter 警示表、默认 profile、文档索引等；新增一个普通文件型 Harness 仍要手改 `emo-harness` 的注册表、`Format` 枚举、`render`/`capability` 分支和 CLI `harness show` 的格式说明。
+- **候选已实现**：`6efdf6e5` 中，plugin-backed 渠道（Feishu、WeCom）通过插件宿主装载；`emo-daemon` 不静态链接这两个渠道的适配器，其余 base 渠道按 ADR 0015 迁移期保留 host-native 装载；CLI/daemon 通过本地 IPC 使用 channel；Harness 插件可返回声明式 plan，由 CLI 做路径授权、符号链接边界检查和事务写入。以上都不是 `master` 的现状。
+- **还没有做到**：新增一个渠道仍要手改 onboarding 的静态 `CHANNELS` 表、字段校验分支、plugin-backed adapter 警示表、默认 profile、文档索引等；新增一个普通文件型 Harness 仍要手改 `emo-harness` 的注册表、`Format` 枚举、`render`/`capability` 分支和 CLI `harness show` 的格式说明。
 - **协议外条款**：附件的收发/下载、`install_args`/`remove_args` 连接器命令插件化、邮件两阶段草稿/审批、动态凭据名、OS 级沙箱，当前 v1 不支持，不能宣称支持。
 - 因此本文一部分是 **候选 v1 约束**，一部分是 **v1 必须补齐的契约目标**。凡未实现之处均在文中明确标注 `[尚未实现]`。
 
@@ -307,10 +307,10 @@ v1 manifest 共 13 个顶层字段，渠道与 Harness 共用：
 
 | # | 必须手改的核心位置 | 新增渠道 | 新增文件型 Harness | 新增 connector Harness | 今天为什么必须改 | v1 目标如何消灭 |
 | --- | --- | --- | --- | --- | --- | --- |
-| 1 | `Cargo.toml` workspace `members` / `[workspace.dependencies]` | ✓ | — | — | staged channel crate 必须编译进 workspace | 插件独立构建，不放 workspace member |
+| 1 | `Cargo.toml` workspace `members` / `[workspace.dependencies]` | ✓ | — | — | channel crate（含 host-native 与 plugin-backed）必须编译进 workspace | 插件独立构建，不放 workspace member |
 | 2 | `crates/emo-onboarding/src/lib.rs` 的 `ChannelDescriptor`、`CHANNELS`、`ConfigField`、`FieldValidation`、`validate_field()`、`diagnose_channel()` | ✓ | — | — | doctor/channel ids/credential guide 依赖静态表；新字段校验类型要加 enum 变体与 match 分支 | `[尚未实现]` 从插件 manifest 声明式生成 descriptor；校验用受控规则集/插件自述，不写平台分支 |
-| 3 | `crates/emo-plugin-host/src/lib.rs` 的 `STAGED_CHANNEL_ADAPTERS` | ✓ | — | — | frozen base adapter 警示表硬编码 id/display/env 名 | `[尚未实现]` 由内置/历史适配器声明文件生成，新增插件不进该表 |
-| 4 | `crates/emo-daemon/src/staged.rs` 与 `crates/emo-daemon/src/main.rs` 的插件装载入口 | ✓ | — | — | 当前装载入口虽已统一为 `PluginManager::enabled_channels()`，但 staged 警示路径仍与各渠道配置名耦合 | 保持通用 factory，不再加渠道分支；本行应变成“无需改” |
+| 3 | `crates/emo-plugin-host/src/lib.rs` 的 `PLUGIN_BACKED_CHANNEL_ADAPTERS` | ✓ | — | — | plugin-backed adapter 警示表硬编码 id/display/env 名 | `[尚未实现]` 由内置/历史适配器声明文件生成，新增插件不进该表 |
+| 4 | `crates/emo-daemon/src/host_channels.rs` 与 `crates/emo-daemon/src/main.rs` 的装载入口 | ✓ | — | — | 工厂合并 host-native 适配器表与 `PluginManager::enabled_channels()`；host-native 表仍硬编码通道 crate、id、env 名 | 保持通用 factory；每迁移一个 wrapper 就从 host-native 表移入 plugin-backed 表 |
 | 5 | `plugins/default-profile.json` | ✓ | ✓（参考） | ✓（参考） | 默认 profile 是审核过的显式列表；新增插件若要推荐安装必须登记 | `[尚未实现]` profile 可声明式引用插件包，但上线前仍应人工审核；这行最多保留声明式一条 |
 | 6 | `packaging/plugins/<id>/plugin.json.in` 与 `scripts/package-plugins.sh` 的 `package()` 清单 | ✓ | ✓ | ✓ | 打包脚本显式列出三个可构建 plugin 包 | `[尚未实现]` 根据包目录约定自动发现，或 CI 声明式清单；不要改脚本内产品分支 |
 | 7 | `crates/emo-harness/src/registry.rs` 的 `ADAPTERS` | — | ✓ | ✓（另一 registry） | 20 个官方配置契约硬编码；`emo setup` 只认这里的 id | `[尚未实现]` 改为从插件 descriptor 装载 |
@@ -353,7 +353,7 @@ v1 manifest 共 13 个顶层字段，渠道与 Harness 共用：
 
 1. 修复已有安全边界的通用加固；
 2. 契约版本升级时新增通用规则类型；
-3. host-native email 这类明确记录的例外，且不得扩散到 v1 channel 插件。
+3. host-native 渠道（email 以及尚无 runtime wrapper 的 base 渠道）这类明确记录、集中在 `HOST_NATIVE_ADAPTERS` 表的迁移期例外；它们不得扩散进 v1 channel 插件。
 
 ## 5. 一页接入指南
 

@@ -12,12 +12,16 @@ connections.
 4. Generate a fresh 32-byte capability token and write `run/capability` with
    mode `0600`.
 5. Bind `run/emo.sock` with mode `0600`.
-6. Validate enabled plugin packages and construct channel objects. No plugin
-   child is started and no outbound channel connection is opened here.
+6. Inside the lock, validate enabled plugin packages and construct the channel
+   set: configured host-native adapters are built from the daemon environment,
+   plugin-backed channels (Feishu, WeCom) come from enabled plugins, and the two
+   sets are merged. A channel id supplied by both paths fails startup instead of
+   loading twice. No plugin child is started and no outbound channel connection
+   is opened here.
 7. If Webhook ingress is configured, bind the private `0600` Unix-domain socket
    `run/webhook.sock` and start its bounded in-memory event pump. No TCP host or
-   port is configurable. Channel-specific adapters still require a runtime
-   plugin wrapper; the daemon does not statically register them.
+   port is configurable. The Xiaohongshu GET-handshake handler is registered
+   from its Webhook connection profiles.
 8. Start one pump per configured channel and accept IPC connections. A channel
    pump starts its plugin child lazily on the first receive/send request.
 
@@ -59,8 +63,8 @@ the pending registry is bounded to 64 operations. MCP cannot confirm. Set explic
 grants before exposing the daemon to a Harness that reads untrusted channel
 messages.
 
-When configured, LINE registers an outbound-only adapter after the exclusive lock
-is acquired. It performs no connection or live verification during construction,
+When configured through `EMO_LINE_CHANNEL_ACCESS_TOKEN`, LINE registers an
+outbound-only host-native adapter after the exclusive lock is acquired. It performs no connection or live verification during construction,
 reports `connected: false`, and its `EventSource::next_event()` immediately
 returns `None`, so the daemon pump exits without creating inbound events or
 spinning. Text sends still pass through the same policy/budget path with the

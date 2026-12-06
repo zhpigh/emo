@@ -443,25 +443,30 @@ Set these in the environment that starts `emo-daemon`, never in the repository:
 - Personal WeChat (`wechat`, 微信): only `EMO_WECHAT_DESKTOP=1` explicitly
   enables this opt-in non-official desktop connector. Optional
   `EMO_WECHAT_DESKTOP_APP_PATH`, `EMO_WECHAT_DESKTOP_ALLOWED_TARGETS`,
-Runtime channel plugins currently cover Feishu (`feishu`) and WeCom (`wecom`); install and enable those plugins before relying on them. The remaining adapters are staged and are not loaded until runtime plugin wrappers are available.
+Feishu (`feishu`) and WeCom (`wecom`) are loaded only through runtime channel
+plugins; install and enable those plugins before relying on them. Every other
+channel below keeps its host-native load path: setting its environment
+variables on the process that starts `emo-daemon` loads the channel directly,
+with no plugin required.
   `EMO_WECHAT_DESKTOP_SUPPORTED_VERSION_PREFIX`, and
   `EMO_WECHAT_DESKTOP_POLL_MS` tune the connector; an empty target allowlist
   forbids sends. It requires an isolated unlocked macOS host, Accessibility
   permission for the exact daemon, manual login, and acceptance of ToS and
   account-ban risk. WeCom and WeChat credentials are never shared.
-- Slack adapter (staged): `EMO_SLACK_APP_TOKEN` (`xapp-`), `EMO_SLACK_BOT_TOKEN`
+- Slack adapter: `EMO_SLACK_APP_TOKEN` (`xapp-`), `EMO_SLACK_BOT_TOKEN`
   (`xoxb-`); both are required by the official Socket Mode adapter.
-- Telegram adapter (staged): `EMO_TELEGRAM_BOT_TOKEN`; text targets use
+- Telegram adapter: `EMO_TELEGRAM_BOT_TOKEN`; text targets use
   `chat:<numeric_chat_id>` or `chat:<numeric_chat_id>:topic:<topic_id>` for forum
   topics, and no webhook or public callback is required.
-- Xiaohongshu adapter (staged): `XIAOHONGSHU_WEBHOOK_TOKEN` holds the official
+- Xiaohongshu webhook adapter: `XIAOHONGSHU_WEBHOOK_TOKEN` holds the official
   mini-program customer-service `Token` used only to verify the GET callback
   challenge; `EMO_WEBHOOK_CONNECTIONS_JSON` describes the connection profiles
   and `EMO_WEBHOOK_GATEWAY_TOKEN` authenticates the user-owned gateway to the
-  daemon's private socket. Encrypted POST callbacks, sending, attachments, and
-  automatic runtime registration are not implemented. See
+  daemon's private socket. The GET-handshake handler is registered at daemon
+  startup from enabled profiles; encrypted POST callbacks, sending, and
+  attachments are not implemented. See
   [emo-channel-xiaohongshu](subsystems/emo-channel-xiaohongshu.md).
-- Google Chat adapter (staged): `EMO_GOOGLE_CHAT_SERVICE_ACCOUNT_FILE` points to
+- Google Chat adapter: `EMO_GOOGLE_CHAT_SERVICE_ACCOUNT_FILE` points to
   a private (`0600` or stricter) service-account JSON key; optionally set
   `EMO_GOOGLE_CHAT_SPACES` to a comma-separated list of `spaces/{space_id}`
   resources and `EMO_GOOGLE_CHAT_POLL_INTERVAL_MS` (1000–60000, default 5000).
@@ -499,7 +504,7 @@ Runtime channel plugins currently cover Feishu (`feishu`) and WeCom (`wecom`); i
   `EMO_MATRIX_SEND_ENABLED=true` and `EMO_MATRIX_SEND_ROOMS` to a non-empty subset
   of receive rooms to enable text sends. File send/download and replies are
   unsupported. See [emo-channel-matrix](subsystems/emo-channel-matrix.md).
-- Mastodon adapter (`mastodon`; staged): `EMO_MASTODON_BASE_URL` is the owner-selected canonical
+- Mastodon adapter (`mastodon`): `EMO_MASTODON_BASE_URL` is the owner-selected canonical
   HTTPS instance origin and `EMO_MASTODON_ACCESS_TOKEN` is its OAuth access
   token. Sending is disabled unless `EMO_MASTODON_ALLOW_SEND=true` and
   `EMO_MASTODON_ALLOWED_ACCOUNTS` is nonempty; optional
@@ -537,8 +542,9 @@ Runtime channel plugins currently cover Feishu (`feishu`) and WeCom (`wecom`); i
 The Feishu and WeCom manifests explicitly declare their credential and
 non-secret endpoint variables, so the host forwards only those names without
 forwarding unrelated environment variables. The official defaults remain in the
-adapter crates. Variables for staged adapters do not cause the daemon to load
-those adapters.
+adapter crates. Variables for the plugin-backed adapters (Feishu and WeCom) do
+not cause the daemon to load those channels without an enabled plugin.
+Host-native adapter variables load their channels directly.
 
 Platform-side app creation, event subscription, permissions, and bot
 invitations are manual administrator work and cannot be automated by emo:
@@ -569,11 +575,12 @@ emo-daemon stop
 emo setup
 ```
 
-`emo setup` reports `channels: none configured` until at least one channel plugin
-is installed, enabled, and has its required credentials. Its manual credential
+`emo setup` reports `channels: none configured` until at least one channel has
+its required configuration: either a host-native adapter configured in the
+daemon environment, or an installed and enabled Feishu/WeCom plugin. Its manual credential
 names and guide still come from the single
 [implemented-channel registry](subsystems/emo-onboarding.md), but the guide
-labels adapters without runtime plugin wrappers as staged. No credentials are
+labels the plugin-backed adapters (Feishu and WeCom). No credentials are
 needed for tests, `emo doctor --offline`, or `emo setup --dry-run`.
 
 ## Verify

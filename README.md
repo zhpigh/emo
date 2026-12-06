@@ -83,7 +83,7 @@ Claude Code / Codex / other Harness
        Feishu    WeCom     Codex plan
        WSS/HTTPS WSS      declarative only
 
-   Other channel adapters: independently buildable; runtime wrappers staged
+   Other channel adapters: host-native from the daemon environment; wrappers staged
      DingTalk / QQ / Discord / Slack WebSocket + HTTPS (outbound only)
      Telegram Bot API getUpdates long polling (outbound only)
      Google Chat REST polling / Matrix Client-Server sync / Mastodon API polling (outbound only)

@@ -72,8 +72,9 @@ There is no disk spool. Unverified platform capabilities default off. An ingress
 profile is not `ready` unless its named signing-secret environment variable is
 present and non-empty; the value is never returned in diagnostics. The full
 contract is in [emo-webhook](subsystems/emo-webhook.md#gateway-contract).
-Channel-specific Webhook adapters remain independently buildable; adapters
-without a runtime plugin wrapper are not statically registered by the daemon.
+The Xiaohongshu Webhook handshake adapter is registered from its enabled
+connection profile when the daemon starts. No other channel-specific Webhook
+adapter is registered.
 
 ## Send authorization and send-file root
 
@@ -83,10 +84,12 @@ to deny sending. A Harness can still be steered by a malicious message body, so
 use narrow channel and destination allowlists when enabling sends:
 
 - `EMO_ALLOW_SEND=0` is the global kill switch (`1`, `true`, `false`, and `0` are accepted).
-- `EMO_ALLOWED_CHANNELS=feishu,dingtalk,qq,discord,wecom,slack,telegram,googlechat,matrix,whatsapp,mastodon,messenger,viber,email,teams,x` is a comma-separated channel
-- `EMO_ALLOWED_CHANNELS=feishu,dingtalk,qq,discord,wecom,wechat,telegram,googlechat,matrix,whatsapp,mastodon,messenger,viber,slack,line` is a comma-separated channel
-  allowlist.
-  Only channels supplied by installed, enabled runtime plugins can send; listing a staged adapter id does not load it.
+- `EMO_ALLOWED_CHANNELS=feishu,dingtalk,qq,discord,wecom,wechat,telegram,googlechat,matrix,whatsapp,mastodon,messenger,viber,slack,line,email,teams,x`
+  is a comma-separated channel allowlist.
+  Only channels the daemon actually loaded can send: configured host-native
+  adapters, and plugin-backed channels whose plugin is installed and enabled.
+  Listing an id in the allowlist never loads a channel, and a channel id
+  supplied by both an enabled plugin and the host-native loader fails startup.
 - `EMO_ALLOWED_CONVERSATIONS` is a comma-separated destination allowlist. Feishu
   examples are `oc_one,oc_two`; DingTalk destinations use
   `user:staff_one,group:cid_one`; QQ destinations use

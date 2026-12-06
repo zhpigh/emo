@@ -4,7 +4,6 @@ use clap::{Parser, Subcommand};
 use emo_core::Policy;
 use emo_daemon::confirmation::confirmation_key_from_env;
 use emo_daemon::{ChannelSource, EmoPaths, IpcClient, ServerConfig, start_with_channels};
-use emo_plugin_host::PluginManager;
 use emo_webhook::WebhookConfig;
 
 #[derive(Debug, Parser)]
@@ -93,9 +92,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     match Args::parse().command {
         Command::Run { home } => {
             let paths = home.map_or_else(EmoPaths::discover, EmoPaths::from_home);
-            // The webhook ingress remains available, but channel-specific adapters
-            // are loaded only through independently installed runtime plugins.
-            let webhook = WebhookConfig::from_env()?;
+            // The webhook ingress remains available. Feishu and WeCom channels
+            // load only through independently installed runtime plugins; email
+            // stays host-native per ADR 0015, and the remaining base adapters
+            // keep their host-native load path until wrappers exist.
+            let mut webhook = WebhookConfig::from_env()?;
+            emo_channel_xiaohongshu::register(&mut webhook.registry)?;
             let config = ServerConfig {
                 policy: policy_from_env()?,
                 webhook,
@@ -103,23 +105,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 ..ServerConfig::default()
             };
             let plugin_root = paths.root.join("plugins");
-            // Plugin discovery runs inside the daemon's exclusive home lock. A
-            // concurrent `emo plugin enable|disable|remove` therefore either
-            // completes before the daemon owns the home or fails, and the
-            // daemon never observes a half-applied plugin state.
+            let factory_paths = paths.clone();
+            // Plugin discovery and host-native construction run inside the
+            // daemon's exclusive home lock. A concurrent
+            // `emo plugin enable|disable|remove` therefore either completes
+            // before the daemon owns the home or fails, and the daemon never
+            // observes a half-applied plugin state. A channel id supplied by
+            // both paths fails closed instead of loading twice.
             let source = ChannelSource::Factory(Box::new(move || {
-                let plugins = PluginManager::new(plugin_root, env!("CARGO_PKG_VERSION"));
-                let channels = plugins.enabled_channels().map_err(|error| {
-                    io::Error::other(format!(
-                        "installed channel plugin validation failed: {error}"
-                    ))
-                })?;
-                let enabled: Vec<String> = channels
-                    .iter()
-                    .map(|channel| channel.id().to_owned())
-                    .collect();
-                emo_daemon::staged::warn_unbacked_staged_adapters(&enabled);
-                Ok(channels)
+                emo_daemon::host_channels::load_channels(plugin_root, &factory_paths)
             }));
             let handle = start_with_channels(paths, config, source)
                 .await

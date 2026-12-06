@@ -2041,9 +2041,9 @@ async fn print_channel_summary(client: &IpcClient) -> Result<(), EmoError> {
             println!("  {line}");
         }
         println!(
-            "runtime: install and enable a channel plugin, set only its declared \
-             credentials in the environment that starts emo-daemon, then run \
-             `emo-daemon stop` and `emo setup` again; staged adapters are not loaded"
+            "runtime: set a host-native adapter's credentials in the environment \
+             that starts emo-daemon, or install and enable the Feishu/WeCom channel \
+             plugin, then run `emo-daemon stop` and `emo setup` again"
         );
     } else {
         let ids: Vec<&str> = channels.iter().map(|channel| channel.id.as_str()).collect();

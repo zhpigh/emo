@@ -775,8 +775,9 @@ pub fn plan(options: &SetupOptions) -> Result<SetupReport> {
 
     manual_steps.push(format!(
         "Set channel credentials in the environment that starts emo-daemon, never in the \
-         repository. Runtime channel plugins currently cover Feishu (`feishu`) and WeCom \
-         (`wecom`); install and enable those plugins before relying on them. Other adapters are not loaded until their runtime plugin wrappers are available. The offline doctor registry is:\n{}",
+         repository. Feishu (`feishu`) and WeCom (`wecom`) are loaded only through runtime \
+         channel plugins; install and enable those plugins before relying on them. Every other \
+         adapter keeps its host-native environment load path. The offline doctor registry is:\n{}",
         emo_onboarding::credential_guide()
     ));
     manual_steps.push(
@@ -1948,9 +1949,9 @@ pub fn guide_text() -> String {
          opt-in non-official desktop connector; WeCom (`wecom`, 企业微信) is not WeChat.\n\n\
          emo runs one resident daemon at `$EMO_HOME` and exposes the standard tools through the stateless `emo` MCP server:\n\n\
          - `list_channels`\n- `list_conversations`\n- `read_messages`\n- `wait_messages`\n- `cancel_wait`\n- `send_message`\n- `desktop_status`\n- `list_desktop_conversations`\n- `read_desktop_conversation`\n\n\
-         Runtime channel plugins currently cover Feishu (`feishu`) and WeCom (`wecom`); install \
-         and enable those plugins before relying on them. Other adapters are not loaded until \
-         their runtime plugin wrappers are available. The desktop tools require the opt-in WeChat connector \
+         Feishu (`feishu`) and WeCom (`wecom`) are loaded only through runtime channel \
+         plugins; install and enable those plugins before relying on them. Every other adapter \
+         keeps its host-native environment load path. The desktop tools require the opt-in WeChat connector \
          (`wechat`) with `EMO_WECHAT_DESKTOP=1`, an unlocked isolated macOS session, daemon \
          Accessibility permission, and an explicit target allowlist for sends. `wecom` is a \
          separate enterprise-WeChat channel.\n\n\

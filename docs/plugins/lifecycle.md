@@ -112,37 +112,31 @@ failure to three attempts within a 60-second window. Retries use exponential
 backoff from 100 ms, capped at 1 second. Permanent package and credential
 failures become terminal immediately rather than rehashing or respawning.
 
-### Staged adapters
+### Plugin-backed adapters
 
-The adapters the frozen base loaded from the environment remain independently
-buildable and tested, but this slice does not yet ship runtime plugin wrappers
-for them. If their legacy environment configuration is present, `emo-daemon`
-emits a value-free migration warning and does not load a static fallback.
-Install and enable a reviewed plugin wrapper once one is available; do not infer
-runtime support from the presence of the adapter crate.
+Only Feishu and WeCom are plugin-backed in this slice: their adapter crates are
+not linked into `emo-daemon`, and an installed, enabled runtime plugin is their
+only load path. If their legacy environment configuration is present while no
+enabled plugin provides the channel, `emo-daemon` emits a value-free migration
+warning. Install and enable the reviewed plugin wrapper; do not infer runtime
+support from the presence of the adapter crate.
 
-The staged set is one shared table (`STAGED_CHANNEL_ADAPTERS` in
-`emo-plugin-host`), so the diagnostic cannot drift from the adapters the base
-used to load:
+The plugin-backed set is one shared table (`PLUGIN_BACKED_CHANNEL_ADAPTERS` in
+`emo-plugin-host`), so the diagnostic cannot drift from the plugin-backed
+adapters:
 
 | Channel | Configuration variables |
 | --- | --- |
-| `dingtalk` | `EMO_DINGTALK_CLIENT_ID`, `EMO_DINGTALK_CLIENT_SECRET`, `EMO_DINGTALK_ROBOT_CODE` |
-| `discord` | `EMO_DISCORD_BOT_TOKEN`, `EMO_DISCORD_MESSAGE_CONTENT` |
-| `qq` | `EMO_QQ_APP_ID`, `EMO_QQ_CLIENT_SECRET` |
-| `slack` | `EMO_SLACK_APP_TOKEN`, `EMO_SLACK_BOT_TOKEN` |
-| `telegram` | `EMO_TELEGRAM_BOT_TOKEN` |
-| `viber` | `EMO_VIBER_BOT_TOKEN`, `EMO_VIBER_SENDER_NAME`, `EMO_VIBER_ALLOWED_RECEIVERS` |
-| `googlechat` | `EMO_GOOGLE_CHAT_SERVICE_ACCOUNT_FILE`, `EMO_GOOGLE_CHAT_SPACES` |
-| `matrix` | `EMO_MATRIX_ACCESS_TOKEN`, `EMO_MATRIX_HOMESERVER`, `EMO_MATRIX_ROOMS` |
-| `mastodon` | `EMO_MASTODON_BASE_URL`, `EMO_MASTODON_ACCESS_TOKEN` |
-| `messenger` | `EMO_MESSENGER_PAGE_ACCESS_TOKEN`, `EMO_MESSENGER_PAGE_ID` |
-| `wechat` | `EMO_WECHAT_DESKTOP`, `EMO_WECHAT_DESKTOP_APP_PATH` |
+| `feishu` | `EMO_FEISHU_APP_ID`, `EMO_FEISHU_APP_SECRET` |
+| `wecom` | `EMO_WECOM_BOT_ID`, `EMO_WECOM_BOT_SECRET` |
 
-The warning is emitted once per configured staged adapter that no enabled
-plugin already provides. Feishu and WeCom are absent from the table on purpose:
-both ship a runtime plugin wrapper, so they never need a staged-adapter
-warning.
+The warning is emitted once per configured plugin-backed adapter that no enabled
+plugin already provides. Every other adapter the base loaded keeps its
+host-native environment load path (see
+[emo-daemon](../subsystems/emo-daemon.md)), so its configuration is never
+silently ignored. That host-native table (`HOST_NATIVE_ADAPTERS` in
+`emo-daemon`) is the single source for the host-native set; moving an adapter to
+a plugin means moving it from that table to this one.
 
 ## Installation rollback
 

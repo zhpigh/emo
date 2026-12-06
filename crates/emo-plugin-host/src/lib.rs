@@ -54,141 +54,53 @@ pub enum PluginError {
 
 pub type Result<T> = std::result::Result<T, PluginError>;
 
-/// One channel adapter that the frozen base loaded from the environment and
-/// that the plugin architecture stages behind an installed runtime plugin.
+/// One channel adapter whose only runtime load path is an installed plugin.
+///
+/// The frozen base built these adapters from the environment. The plugin
+/// architecture stages them behind the matching runtime plugin; if the
+/// legacy environment configuration is present without an enabled plugin, the
+/// daemon emits a value-free migration warning instead of silently ignoring it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct StagedChannelAdapter {
-    /// Channel id of the staged adapter.
+pub struct PluginBackedChannelAdapter {
+    /// Channel id of the adapter.
     pub id: &'static str,
-    /// Display name of the staged adapter.
+    /// Display name of the adapter.
     pub display_name: &'static str,
-    /// Environment variables that configure the staged adapter.
+    /// Environment variables that configure the adapter.
     pub variables: &'static [&'static str],
 }
 
-/// Every staged channel adapter, in one table.
+/// Every plugin-backed channel adapter, in one table.
 ///
-/// The table is the single source of truth for the staged-adapter diagnostic
-/// so it cannot drift from the adapters the base used to load. Feishu and
-/// WeCom are absent on purpose: both ship a runtime plugin wrapper.
-pub const STAGED_CHANNEL_ADAPTERS: &[StagedChannelAdapter] = &[
-    StagedChannelAdapter {
-        id: "dingtalk",
-        display_name: "DingTalk",
-        variables: &[
-            "EMO_DINGTALK_CLIENT_ID",
-            "EMO_DINGTALK_CLIENT_SECRET",
-            "EMO_DINGTALK_ROBOT_CODE",
-        ],
+/// This table lists exactly the adapters whose only daemon load path is an
+/// installed, enabled runtime plugin. Host-native adapters are not listed:
+/// they are built by `emo-daemon` from the environment, so a configured legacy
+/// variable never needs a warning. The table is the single source of truth for
+/// the diagnostic so it cannot drift from the plugin-backed set.
+pub const PLUGIN_BACKED_CHANNEL_ADAPTERS: &[PluginBackedChannelAdapter] = &[
+    PluginBackedChannelAdapter {
+        id: "feishu",
+        display_name: "Feishu",
+        variables: &["EMO_FEISHU_APP_ID", "EMO_FEISHU_APP_SECRET"],
     },
-    StagedChannelAdapter {
-        id: "discord",
-        display_name: "Discord",
-        variables: &["EMO_DISCORD_BOT_TOKEN", "EMO_DISCORD_MESSAGE_CONTENT"],
-    },
-    StagedChannelAdapter {
-        id: "qq",
-        display_name: "QQ",
-        variables: &["EMO_QQ_APP_ID", "EMO_QQ_CLIENT_SECRET"],
-    },
-    StagedChannelAdapter {
-        id: "slack",
-        display_name: "Slack",
-        variables: &["EMO_SLACK_APP_TOKEN", "EMO_SLACK_BOT_TOKEN"],
-    },
-    StagedChannelAdapter {
-        id: "telegram",
-        display_name: "Telegram",
-        variables: &["EMO_TELEGRAM_BOT_TOKEN"],
-    },
-    StagedChannelAdapter {
-        id: "viber",
-        display_name: "Viber",
-        variables: &[
-            "EMO_VIBER_BOT_TOKEN",
-            "EMO_VIBER_SENDER_NAME",
-            "EMO_VIBER_ALLOWED_RECEIVERS",
-        ],
-    },
-    StagedChannelAdapter {
-        id: "googlechat",
-        display_name: "Google Chat",
-        variables: &[
-            "EMO_GOOGLE_CHAT_SERVICE_ACCOUNT_FILE",
-            "EMO_GOOGLE_CHAT_SPACES",
-        ],
-    },
-    StagedChannelAdapter {
-        id: "matrix",
-        display_name: "Matrix",
-        variables: &[
-            "EMO_MATRIX_ACCESS_TOKEN",
-            "EMO_MATRIX_HOMESERVER",
-            "EMO_MATRIX_ROOMS",
-        ],
-    },
-    StagedChannelAdapter {
-        id: "mastodon",
-        display_name: "Mastodon",
-        variables: &["EMO_MASTODON_BASE_URL", "EMO_MASTODON_ACCESS_TOKEN"],
-    },
-    StagedChannelAdapter {
-        id: "messenger",
-        display_name: "Messenger",
-        variables: &["EMO_MESSENGER_PAGE_ACCESS_TOKEN", "EMO_MESSENGER_PAGE_ID"],
-    },
-    StagedChannelAdapter {
-        id: "wechat",
-        display_name: "WeChat",
-        variables: &["EMO_WECHAT_DESKTOP", "EMO_WECHAT_DESKTOP_APP_PATH"],
-    },
-    StagedChannelAdapter {
-        id: "email",
-        display_name: "Email",
-        variables: &["EMO_EMAIL_ACCOUNTS"],
-    },
-    StagedChannelAdapter {
-        id: "x",
-        display_name: "X",
-        variables: &["EMO_X_ACCESS_TOKEN", "EMO_X_USER_ID"],
-    },
-    StagedChannelAdapter {
-        id: "teams",
-        display_name: "Microsoft Teams",
-        variables: &[
-            "EMO_TEAMS_TENANT_ID",
-            "EMO_TEAMS_CLIENT_ID",
-            "EMO_TEAMS_CLIENT_SECRET",
-        ],
-    },
-    StagedChannelAdapter {
-        id: "whatsapp",
-        display_name: "WhatsApp Cloud",
-        variables: &["EMO_WHATSAPP_ACCESS_TOKEN", "EMO_WHATSAPP_PHONE_NUMBER_ID"],
-    },
-    StagedChannelAdapter {
-        id: "line",
-        display_name: "LINE",
-        variables: &["EMO_LINE_CHANNEL_ACCESS_TOKEN", "EMO_LINE_CHANNEL_SECRET"],
-    },
-    StagedChannelAdapter {
-        id: "weibo",
-        display_name: "Weibo",
-        variables: &["EMO_WEIBO_ACCESS_TOKEN", "EMO_WEIBO_APP_KEY"],
+    PluginBackedChannelAdapter {
+        id: "wecom",
+        display_name: "WeCom",
+        variables: &["EMO_WECOM_BOT_ID", "EMO_WECOM_BOT_SECRET"],
     },
 ];
 
-/// Staged adapters whose configuration is present but that no enabled plugin
-/// provides.
+/// Plugin-backed adapters whose configuration is present but that no enabled
+/// plugin provides.
 ///
 /// `is_configured` reports whether one environment variable is set. An adapter
 /// that an enabled plugin already backs is never reported: the plugin is the
 /// runtime path for that channel.
-pub fn unbacked_staged_adapters<'a>(
-    adapters: &'a [StagedChannelAdapter],
+pub fn unbacked_plugin_adapters<'a>(
+    adapters: &'a [PluginBackedChannelAdapter],
     enabled_channel_ids: &[String],
     is_configured: impl Fn(&str) -> bool,
-) -> Vec<&'a StagedChannelAdapter> {
+) -> Vec<&'a PluginBackedChannelAdapter> {
     adapters
         .iter()
         .filter(|adapter| {

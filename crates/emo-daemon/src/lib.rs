@@ -5,6 +5,7 @@
 
 pub mod client;
 pub mod confirmation;
+pub mod host_channels;
 pub mod ipc;
 pub mod paths;
 pub mod ring;

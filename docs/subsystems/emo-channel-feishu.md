@@ -86,10 +86,11 @@ The app owner must provide/perform all of the following outside this repo:
 7. For file download, grant the app access to the message resource. For file
    send, ensure the bot can upload to the target chat.
 
-If credentials are absent, the daemon starts with no channels and all other
-functionality (doctor, CLI guidance, fake-channel tests) still works. Tests
-never read real credentials and use recorded JSON fixtures plus a mock
-transport.
+If Feishu credentials are absent and no enabled plugin provides `feishu`, the
+daemon simply does not load a Feishu channel; other configured channels still
+load and all other functionality (doctor, CLI guidance, fake-channel tests)
+still works. Tests never read real credentials and use recorded JSON fixtures
+plus a mock transport.
 
 ## Format assumptions
 

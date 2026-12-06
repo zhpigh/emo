@@ -51,9 +51,16 @@ The first reference plugins are:
 - `emo-plugin-codex`: the existing Codex setup planner, changed to return a
   declarative write plan.
 
-DingTalk, QQ, and WeChat adapters remain independently buildable and tested,
-but this slice does not yet package runtime wrappers for them. They are not
-silently loaded by the daemon. Adding those wrappers is staged follow-up work.
+Every other base adapter — DingTalk, Discord, Google Chat, LINE, Mastodon,
+Matrix, Messenger, QQ, Slack, Microsoft Teams, Telegram, Viber, WeChat desktop,
+WhatsApp Cloud, and X — remains host-native in this slice and keeps its
+previous environment load path (`emo-daemon` constructs it from the daemon
+environment before opening any connection). Only Feishu and WeCom are
+plugin-backed. A channel id provided by both an enabled plugin and the
+host-native loader aborts daemon startup instead of being loaded twice.
+Packaging runtime wrappers for the remaining adapters is staged follow-up work:
+each wrapper moves its adapter out of the host-native table and into the
+plugin-backed set.
 
 ## Alternatives considered
 
