@@ -377,6 +377,7 @@ async fn ambient_proxy_environment_cannot_reroute_official_transport_traffic() {
             .output()
     })
     .await
+    .unwrap()
     .unwrap();
     proxy_task.abort();
 
