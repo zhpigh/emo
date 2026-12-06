@@ -112,3 +112,6 @@ zeroize = { version = "1", features = ["derive"] }
 url = "2"
 feishu-ws = "0.1"
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["rustls-tls-webpki-roots", "connect"] }
+
+[profile.release]
+strip = "symbols"
