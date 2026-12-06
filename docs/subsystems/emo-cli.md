@@ -46,10 +46,18 @@ commands start the daemon if it is not already reachable. The explicit
 compiled-in static provider registry, does not start the daemon, make network
 requests, or write to `EMO_HOME`. Its results are **not live verified** and
 always require user confirmation before any future account setup. Use
-`emo email discover - [--json]` or omit the address to read one line from stdin;
-this keeps the address out of `emo`'s argument vector. Supplying the address as a
-positional argument may expose it through local process listings, shell history,
-or auditing tools. The process that supplies stdin may have its own exposure.
+`emo email discover - [--json]` or omit the address to read one line from stdin.
+Stdin accepts up to 254 address bytes (the SMTP path limit minus its enclosing
+angle brackets), excluding an LF or CRLF line ending. Discovery completes after
+Enter without waiting for EOF; an unterminated line is accepted at EOF. An open
+producer that supplies no complete line fails after five seconds. Embedded
+controls and trailing data in the same read or queued before/during the
+trailing-data drain are rejected; bytes delivered only after the drain observes
+no queued data (EAGAIN for an already-nonblocking stdin) are not inspected. The
+CLI never changes the inherited stdin descriptor's flags. Stdin keeps the
+address out of `emo`'s argument vector. Supplying the address as a positional
+argument may expose it through local process listings, shell history, or
+auditing tools. The process that supplies stdin may have its own exposure.
 
 `recv` reads the daemon's memory ring only. It cannot replay expired or
 pre-restart messages. Default human output is terminal-escaped text. `--json`
