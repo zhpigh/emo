@@ -9,6 +9,7 @@ use crate::config::valid_account_id;
 pub const MAX_TEXT_BYTES: usize = 64 * 1024;
 pub const MAX_NOTIFICATION_ID_BYTES: usize = 128;
 const MAX_HTML_TAG_DEPTH: usize = 64;
+const MAX_MENTIONS_PER_STATUS: usize = 128;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StatusVisibility {
@@ -89,7 +90,8 @@ pub fn parse_notification(value: &Value) -> Option<MastodonNotification> {
     let status = value.get("status")?;
     let status_id = bounded_id(status.get("id")?.as_str()?)?;
     let account_id = bounded_id(value.pointer("/account/id")?.as_str()?)?;
-    if !valid_account_id(&account_id) {
+    let status_account_id = bounded_id(status.pointer("/account/id")?.as_str()?)?;
+    if !valid_account_id(&account_id) || status_account_id != account_id {
         return None;
     }
     let content = status.get("content")?.as_str()?;
@@ -107,15 +109,15 @@ pub fn parse_notification(value: &Value) -> Option<MastodonNotification> {
             Some(message_reference(&account_id, &parent))
         }
     };
-    let mentions = status
-        .get("mentions")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
+    let mention_values = status.get("mentions")?.as_array()?;
+    if mention_values.len() > MAX_MENTIONS_PER_STATUS {
+        return None;
+    }
+    let mentions = mention_values
+        .iter()
         .filter_map(|mention| mention.get("id").and_then(Value::as_str))
         .filter_map(bounded_id)
         .filter(|id| valid_account_id(id))
-        .take(128)
         .collect();
     let created_at_ms = parse_datetime_ms(value.get("created_at")?.as_str()?)?;
     Some(MastodonNotification {
@@ -129,14 +131,14 @@ pub fn parse_notification(value: &Value) -> Option<MastodonNotification> {
     })
 }
 
+pub const MAX_NOTIFICATIONS_PER_PAGE: usize = 80;
+
 pub fn parse_notifications_response(value: &Value) -> Result<NotificationPage, EmoError> {
-    let notifications = value
+    let values = value
         .as_array()
-        .ok_or_else(|| EmoError::Channel("invalid Mastodon notification response".into()))?
-        .iter()
-        .filter_map(parse_notification)
-        .take(80)
-        .collect();
+        .filter(|values| values.len() <= MAX_NOTIFICATIONS_PER_PAGE)
+        .ok_or_else(|| EmoError::Channel("invalid Mastodon notification response".into()))?;
+    let notifications = values.iter().filter_map(parse_notification).collect();
     Ok(NotificationPage {
         notifications,
         next_max_id: None,
@@ -159,27 +161,8 @@ pub fn html_to_text(html: &str) -> Option<String> {
     while index < bytes.len() {
         match bytes[index] {
             b'<' => {
-                let end = html[index + 1..].find('>')? + index + 1;
-                let tag = &html[index + 1..end];
-                let (closing, tag_body) = match tag.strip_prefix('/') {
-                    Some(body) => (true, body),
-                    None => (false, tag),
-                };
-                let tag_body = tag_body.trim();
-                let self_closing = tag_body.ends_with('/');
-                if closing && self_closing {
-                    return None;
-                }
-                let tag_body = if self_closing {
-                    tag_body.strip_suffix('/')?.trim_end()
-                } else {
-                    tag_body
-                };
-                let mut parts = tag_body.split_whitespace();
-                let name = parts.next()?.to_ascii_lowercase();
-                if !valid_html_tag_name(&name) || (closing && parts.next().is_some()) {
-                    return None;
-                }
+                let end = find_tag_end(bytes, index + 1)?;
+                let (closing, name, self_closing) = parse_tag(&html[index + 1..end])?;
                 if closing {
                     if open_tags.pop().as_deref() != Some(name.as_str()) {
                         return None;
@@ -255,6 +238,116 @@ pub fn html_to_text(html: &str) -> Option<String> {
     Some(output)
 }
 
+fn find_tag_end(bytes: &[u8], mut index: usize) -> Option<usize> {
+    let mut quote = None;
+    while let Some(&byte) = bytes.get(index) {
+        match (quote, byte) {
+            (Some(current), value) if current == value => quote = None,
+            (Some(_), b'<') => return None,
+            (Some(_), _) => {}
+            (None, b'\'' | b'"') => quote = Some(byte),
+            (None, b'<') => return None,
+            (None, b'>') => return Some(index),
+            (None, value) if value.is_ascii_control() => return None,
+            (None, _) => {}
+        }
+        index += 1;
+    }
+    None
+}
+
+fn parse_tag(tag: &str) -> Option<(bool, String, bool)> {
+    let (closing, body) = match tag.strip_prefix('/') {
+        Some(body) => (true, body),
+        None => (false, tag),
+    };
+    if body.is_empty() || body.starts_with(char::is_whitespace) {
+        return None;
+    }
+    let name_end = body
+        .find(|character: char| character.is_ascii_whitespace() || character == '/')
+        .unwrap_or(body.len());
+    let name = body[..name_end].to_ascii_lowercase();
+    if !valid_html_tag_name(&name) {
+        return None;
+    }
+    let rest = &body[name_end..];
+    if closing {
+        return rest.trim().is_empty().then_some((true, name, false));
+    }
+    let self_closing = valid_html_attributes(rest)?;
+    Some((false, name, self_closing))
+}
+
+fn valid_html_attributes(rest: &str) -> Option<bool> {
+    let bytes = rest.as_bytes();
+    let mut index = 0;
+    loop {
+        while bytes.get(index).is_some_and(u8::is_ascii_whitespace) {
+            index += 1;
+        }
+        if index == bytes.len() {
+            return Some(false);
+        }
+        if bytes[index] == b'/' {
+            return (index + 1 == bytes.len()).then_some(true);
+        }
+        let name_start = index;
+        while bytes.get(index).is_some_and(|byte| {
+            byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b':' | b'.')
+        }) {
+            index += 1;
+        }
+        if index == name_start || !bytes[name_start].is_ascii_alphabetic() {
+            return None;
+        }
+        while bytes.get(index).is_some_and(u8::is_ascii_whitespace) {
+            index += 1;
+        }
+        if bytes.get(index) != Some(&b'=') {
+            continue;
+        }
+        index += 1;
+        while bytes.get(index).is_some_and(u8::is_ascii_whitespace) {
+            index += 1;
+        }
+        match *bytes.get(index)? {
+            quote @ (b'\'' | b'"') => {
+                index += 1;
+                while bytes.get(index) != Some(&quote) {
+                    let byte = *bytes.get(index)?;
+                    if byte == b'<' || byte.is_ascii_control() {
+                        return None;
+                    }
+                    index += 1;
+                }
+                index += 1;
+            }
+            _ => {
+                let start = index;
+                while let Some(&byte) = bytes.get(index) {
+                    if byte.is_ascii_whitespace() {
+                        break;
+                    }
+                    if matches!(byte, b'"' | b'\'' | b'`' | b'=' | b'<' | b'>') {
+                        return None;
+                    }
+                    index += 1;
+                }
+                if index == start {
+                    return None;
+                }
+            }
+        }
+        if bytes
+            .get(index)
+            .is_some_and(|byte| !byte.is_ascii_whitespace() && *byte != b'/')
+        {
+            return None;
+        }
+    }
+}
+
 fn valid_html_tag_name(name: &str) -> bool {
     let mut bytes = name.bytes();
     matches!(bytes.next(), Some(byte) if byte.is_ascii_alphabetic())
@@ -302,15 +395,25 @@ fn parse_datetime_ms(value: &str) -> Option<i64> {
     {
         return None;
     }
-    let days = days_from_civil(
-        value[0..4].parse().ok()?,
-        value[5..7].parse().ok()?,
-        value[8..10].parse().ok()?,
-    )?;
+    if ![0..4, 5..7, 8..10, 11..13, 14..16, 17..19, 20..23]
+        .iter()
+        .all(|range| bytes[range.clone()].iter().all(u8::is_ascii_digit))
+    {
+        return None;
+    }
+    let year: i64 = value[0..4].parse().ok()?;
+    if year == 0 {
+        return None;
+    }
+    let days = days_from_civil(year, value[5..7].parse().ok()?, value[8..10].parse().ok()?)?;
     let hours: i64 = value[11..13].parse().ok()?;
     let minutes: i64 = value[14..16].parse().ok()?;
     let seconds: i64 = value[17..19].parse().ok()?;
-    if hours > 23 || minutes > 59 || seconds > 60 || value[20..23].parse::<u16>().ok()? > 999 {
+    if !(0..=23).contains(&hours)
+        || !(0..=59).contains(&minutes)
+        || !(0..=59).contains(&seconds)
+        || value[20..23].parse::<u16>().ok()? > 999
+    {
         return None;
     }
     days.checked_mul(86_400_000)?
@@ -357,6 +460,7 @@ mod tests {
             "account": {"id": "7"},
             "status": {
                 "id": "99",
+                "account": {"id": "7"},
                 "content": "<p>Hello &amp; welcome</p><p>Second line<br>third</p>",
                 "in_reply_to_id": "98",
                 "mentions": [{"id": "8"}]
@@ -378,10 +482,39 @@ mod tests {
         assert!(parse_notification(&json!({"type": "mention", "id": "1"})).is_none());
         let mut value = json!({
             "id": "1", "type": "mention", "created_at": "2026-12-06T12:34:56.000Z",
-            "account": {"id": "7"}, "status": {"id": "9", "content": "<p>x</p>"}
+            "account": {"id": "7"},
+            "status": {
+                "id": "9", "account": {"id": "7"}, "content": "<p>x</p>", "mentions": []
+            }
         });
         value["status"]["id"] = json!("../../escape");
         assert!(parse_notification(&value).is_none());
+        value["status"]["id"] = json!("9");
+        value["status"]["account"]["id"] = json!("8");
+        assert!(parse_notification(&value).is_none());
+    }
+
+    #[test]
+    fn notification_and_mention_arrays_have_explicit_item_caps() {
+        assert!(
+            parse_notifications_response(&Value::Array(vec![
+                Value::Null;
+                MAX_NOTIFICATIONS_PER_PAGE + 1
+            ]))
+            .is_err()
+        );
+
+        let mut value = json!({
+            "id": "1", "type": "mention", "created_at": "2026-12-06T12:34:56.000Z",
+            "account": {"id": "7"},
+            "status": {
+                "id": "9", "account": {"id": "7"}, "content": "<p>x</p>",
+                "mentions": vec![json!({"id": "8"}); MAX_MENTIONS_PER_STATUS + 1]
+            }
+        });
+        assert!(parse_notification(&value).is_none());
+        value["status"]["mentions"] = json!([]);
+        assert!(parse_notification(&value).is_some());
     }
 
     #[test]
@@ -415,6 +548,16 @@ mod tests {
         assert!(html_to_text("<p>unterminated").is_none());
         assert!(html_to_text("<p>mismatched</div>").is_none());
         assert!(html_to_text("<a href=\"https://example.test\">unterminated").is_none());
+        for malformed in [
+            "<span title=x\"y>text</span>",
+            "<span title=>text</span>",
+            "<span =broken>text</span>",
+            "<span title=\"unterminated>text</span>",
+            "< span>text</span>",
+            "<span title=\"x\"broken>text</span>",
+        ] {
+            assert!(html_to_text(malformed).is_none(), "accepted {malformed:?}");
+        }
         assert!(html_to_text("<p><div>too deep</p></div>").is_none());
         let deeply_nested = format!(
             "{}text{}",
@@ -435,6 +578,11 @@ mod tests {
             "not-a-date",
             "2026-13-06T12:34:56.000Z",
             "2026-02-30T12:34:56.000Z",
+            "2026-12-06T24:00:00.000Z",
+            "2026-12-06T12:60:00.000Z",
+            "2026-12-06T12:34:61.000Z",
+            "2026-12-06T12:34:56.00aZ",
+            "0000-01-01T00:00:00.000Z",
             "2026-12-06 12:34:56.000Z",
             "2026-12-06T12:34:56.000Z\n",
         ] {

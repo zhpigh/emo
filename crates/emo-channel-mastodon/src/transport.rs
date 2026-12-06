@@ -476,7 +476,7 @@ mod tests {
     #[tokio::test]
     async fn mock_server_receives_official_bearer_notification_request() {
         let (address, server) = spawn_mock_server(
-            r#"[{"id":"43","type":"mention","created_at":"2026-12-06T12:35:00.000Z","account":{"id":"7"},"status":{"id":"99","content":"<p>synthetic</p>"}}]"#,
+            r#"[{"id":"43","type":"mention","created_at":"2026-12-06T12:35:00.000Z","account":{"id":"7"},"status":{"id":"99","account":{"id":"7"},"mentions":[],"content":"<p>synthetic</p>"}}]"#,
         )
         .await;
         let page = local_transport(address)

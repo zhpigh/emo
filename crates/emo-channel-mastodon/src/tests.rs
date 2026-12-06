@@ -98,6 +98,48 @@ async fn fixtures_parse_and_normalize_without_network_or_persistence() {
 async fn sends_use_the_documented_form_and_explicit_visibility() {
     let transport = fake_transport(Vec::new());
     let channel = MastodonChannel::with_transport(config(true, &["7"]), transport.clone()).unwrap();
+    assert!(matches!(
+        channel
+            .send_text(
+                "mention:7",
+                &SecretBytes::from_text("synthetic outbound"),
+                Some("mention:7:fabricated")
+            )
+            .await,
+        Err(EmoError::NotPermitted)
+    ));
+    assert!(
+        channel.enqueue_notification(crate::normalize::MastodonNotification {
+            id: "1".into(),
+            status_id: "99".into(),
+            account_id: "7".into(),
+            body: zeroize::Zeroizing::new("synthetic inbound".into()),
+            reply_to: None,
+            mentions: Vec::new(),
+            created_at_ms: 1_796_560_496_000,
+        })
+    );
+    assert!(
+        !channel.enqueue_notification(crate::normalize::MastodonNotification {
+            id: "1".into(),
+            status_id: "fabricated".into(),
+            account_id: "7".into(),
+            body: zeroize::Zeroizing::new("duplicate synthetic inbound".into()),
+            reply_to: None,
+            mentions: Vec::new(),
+            created_at_ms: 1_796_560_496_000,
+        })
+    );
+    assert!(matches!(
+        channel
+            .send_text(
+                "mention:7",
+                &SecretBytes::from_text("synthetic outbound"),
+                Some("mention:7:fabricated")
+            )
+            .await,
+        Err(EmoError::NotPermitted)
+    ));
     let sent = channel
         .send_text(
             "mention:7",

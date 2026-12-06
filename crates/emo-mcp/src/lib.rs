@@ -164,7 +164,7 @@ pub fn tool_definitions() -> Vec<Value> {
                     "conversation_id": { "type": "string", "description": "Feishu chat id; DingTalk, QQ, or WeCom user:<id> / group:<id>; Discord channel:<channel_id>; Slack channel:<channel_id> / dm:<app_dm_id>; Telegram chat:<numeric_chat_id> or chat:<numeric_chat_id>:topic:<topic_id>; Google Chat spaces/{space_id}; Mastodon mention:<account_id>" },
                     "text": { "type": "string" },
                     "file_path": { "type": "string", "description": "Path inside EMO_SEND_ROOT for channels that support file sends; arbitrary local paths are rejected. Google Chat (googlechat) and Mastodon (mastodon) are text-only and rejects file_path." },
-                    "reply_to": { "type": "string", "description": "Mastodon requires a same-conversation status reference: mention:<account_id>:<status_id>." }
+                    "reply_to": { "type": "string", "description": "Mastodon requires the inbound envelope message_id as reply_to: mention:<account_id>:<status_id> for a status observed in an authenticated mention notification." }
                 },
                 "required": ["channel", "conversation_id"],
                 "additionalProperties": false
@@ -474,6 +474,12 @@ mod tests {
                 .as_str()
                 .unwrap()
                 .contains("mention:<account_id>:<status_id>")
+        );
+        assert!(
+            send["inputSchema"]["properties"]["reply_to"]["description"]
+                .as_str()
+                .unwrap()
+                .contains("inbound envelope message_id")
         );
         assert!(
             send["inputSchema"]["properties"]["file_path"]["description"]

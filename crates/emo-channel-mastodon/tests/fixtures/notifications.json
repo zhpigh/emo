@@ -12,6 +12,7 @@
     "account": {"id": "7"},
     "status": {
       "id": "99",
+      "account": {"id": "7"},
       "content": "<p>Hello from a fixture</p>",
       "in_reply_to_id": null,
       "mentions": [{"id": "8", "username": "emo", "acct": "emo"}]

@@ -610,11 +610,14 @@ pub fn guide_text() -> String {
          `channel:<channel_id>` or `dm:<app_dm_id>` for DMs; Telegram uses \
          `chat:<numeric_chat_id>`, with forum topics using `chat:<numeric_chat_id>:topic:<topic_id>`; \
          Google Chat uses `spaces/{{space_id}}` (or the bare space id); Mastodon uses \
-         `mention:<account_id>` and requires a same-conversation `reply_to` of \
-         `mention:<account_id>:<status_id>`. Bare DingTalk, QQ, Discord, WeCom, Slack, and \
-         Telegram ids are rejected. Slack, Google Chat, and Mastodon file sends and inbound \
-         media download are unsupported. File sends on supported channels require \
-         `EMO_SEND_ROOT`; Telegram currently supports text only.\n\n\
+         `mention:<account_id>` and requires the inbound envelope's `message_id` as \
+         `reply_to` (`mention:<account_id>:<status_id>`) for a status observed in an \
+         authenticated mention; Messenger uses `psid:<PSID>` and requires an \
+         explicit reply message id. Bare DingTalk, QQ, Discord, WeCom, Slack, Telegram, and \
+         Messenger ids are rejected. Slack, Google Chat, Mastodon, and Messenger file sends and \
+         inbound media download are unsupported. Messenger receive is not implemented; do not \
+         claim inbound connectivity. File sends on supported channels require `EMO_SEND_ROOT`; \
+         Telegram, Mastodon, and Messenger currently support text only.\n\n\
          WeChat (`wechat`, 微信) is a separate opt-in desktop channel for personal
          accounts; do not treat WeCom as the WeChat channel.\n\n\
          Confirm the destination and content with the user before sending.\n\n\

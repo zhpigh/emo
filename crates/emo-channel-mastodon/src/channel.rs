@@ -1,4 +1,4 @@
-use std::collections::{HashSet, VecDeque};
+use std::collections::{BTreeSet, HashSet, VecDeque};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -17,6 +17,9 @@ use crate::transport::{MastodonTransport, TransportError};
 
 pub const EVENT_QUEUE_CAPACITY: usize = 1_024;
 pub const SEEN_CAPACITY: usize = 2_048;
+const MAX_BACKFILL_PAGES: usize = 8;
+const MAX_BACKFILL_ITEMS: usize = 640;
+const REPLY_TARGET_CAPACITY: usize = 4_096;
 const INITIAL_BACKOFF: Duration = Duration::from_secs(1);
 const MAX_BACKOFF: Duration = Duration::from_secs(30);
 
@@ -46,6 +49,29 @@ impl SeenIds {
     }
 }
 
+#[derive(Default)]
+struct ReplyTargets {
+    ids: HashSet<String>,
+    order: VecDeque<String>,
+}
+
+impl ReplyTargets {
+    fn contains(&self, id: &str) -> bool {
+        self.ids.contains(id)
+    }
+
+    fn insert(&mut self, id: String) {
+        if self.ids.insert(id.clone()) {
+            self.order.push_back(id);
+            while self.order.len() > REPLY_TARGET_CAPACITY {
+                if let Some(old) = self.order.pop_front() {
+                    self.ids.remove(&old);
+                }
+            }
+        }
+    }
+}
+
 pub struct MastodonChannel {
     config: MastodonConfig,
     transport: Arc<dyn MastodonTransport>,
@@ -53,6 +79,7 @@ pub struct MastodonChannel {
     sender: mpsc::Sender<MastodonNotification>,
     connected: Arc<AtomicBool>,
     seen: Arc<Mutex<SeenIds>>,
+    reply_targets: Arc<Mutex<ReplyTargets>>,
     stop: watch::Sender<bool>,
     poll_task: tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
@@ -77,6 +104,7 @@ impl MastodonChannel {
             sender,
             connected: Arc::new(AtomicBool::new(false)),
             seen: Arc::new(Mutex::new(SeenIds::default())),
+            reply_targets: Arc::new(Mutex::new(ReplyTargets::default())),
             stop: watch::channel(false).0,
             poll_task: tokio::sync::Mutex::new(None),
         }))
@@ -97,24 +125,48 @@ impl MastodonChannel {
         let sender = self.sender.clone();
         let connected = Arc::clone(&self.connected);
         let seen = Arc::clone(&self.seen);
+        let reply_targets = Arc::clone(&self.reply_targets);
+        let allowed_accounts = Arc::new(self.config.allowed_accounts().clone());
         let interval = self.config.poll_interval();
         let stop = self.stop.subscribe();
         *task = Some(tokio::spawn(async move {
-            run_poll_loop(transport, sender, connected, seen, interval, stop).await;
+            run_poll_loop(
+                transport,
+                sender,
+                connected,
+                seen,
+                reply_targets,
+                allowed_accounts,
+                interval,
+                stop,
+            )
+            .await;
         }));
         Ok(())
     }
 
     /// Test/recording seam: enqueue an already normalized notification.
-    #[doc(hidden)]
+    #[cfg(test)]
     pub fn enqueue_notification(&self, notification: MastodonNotification) -> bool {
         let id = notification.id.clone();
+        let target = self
+            .config
+            .account_allowed(&notification.account_id)
+            .then(|| {
+                format!(
+                    "mention:{}:{}",
+                    notification.account_id, notification.status_id
+                )
+            });
         let mut seen = self.seen.lock().unwrap();
         if seen.contains(&id) {
             return false;
         }
         if self.sender.try_send(notification).is_err() {
             return false;
+        }
+        if let Some(target) = target {
+            self.reply_targets.lock().unwrap().insert(target);
         }
         seen.insert(id);
         true
@@ -177,6 +229,15 @@ impl ChannelSender for MastodonChannel {
                 )
             })
             .and_then(|reference| parse_message_reference(reference, account_id))?;
+        let canonical_reference = format!("mention:{account_id}:{reply_id}");
+        if !self
+            .reply_targets
+            .lock()
+            .unwrap()
+            .contains(&canonical_reference)
+        {
+            return Err(EmoError::NotPermitted);
+        }
         let message_id = self
             .transport
             .create_status(text, &reply_id, self.config.visibility().as_str())
@@ -282,21 +343,26 @@ pub fn parse_message_reference(reference: &str, account_id: &str) -> EmoResult<S
 /// never parses them as numbers or assumes response ordering.
 ///
 /// The first page after process start is a bounded snapshot of the instance's
-/// latest retained mentions. Later polls drain backward until they reach an
-/// already-seen page. Cursors and dedupe ids are memory-only: delivery is
-/// at-least-once while the process remains alive and notifications stay within
-/// the instance's retained window, duplicates are possible after dedupe eviction,
-/// and a restart can miss notifications that are no longer in the latest page.
+/// latest retained mentions. Later polling cycles drain backward for at most a
+/// fixed number of pages and items, then restart at the latest page. Cursors,
+/// dedupe ids, and observed reply targets are memory-only: delivery is at-least-once
+/// while the process remains alive and notifications stay within the instance's
+/// retained window, duplicates are possible after dedupe eviction, and a restart
+/// can miss notifications that are no longer in the latest page.
 async fn run_poll_loop(
     transport: Arc<dyn MastodonTransport>,
     sender: mpsc::Sender<MastodonNotification>,
     connected: Arc<AtomicBool>,
     seen: Arc<Mutex<SeenIds>>,
+    reply_targets: Arc<Mutex<ReplyTargets>>,
+    allowed_accounts: Arc<BTreeSet<String>>,
     interval: Duration,
     mut stop: watch::Receiver<bool>,
 ) {
     let mut started = false;
     let mut backfill_cursor: Option<String> = None;
+    let mut pages_this_cycle = 0_usize;
+    let mut cycle_items = 0_usize;
     let mut failures = 0_u32;
     loop {
         if *stop.borrow() {
@@ -316,12 +382,26 @@ async fn run_poll_loop(
             Ok(page) => {
                 connected.store(true, Ordering::SeqCst);
                 failures = 0;
+                pages_this_cycle += 1;
+                let page_items = page.notifications.len();
+                let process_count = page_items.min(MAX_BACKFILL_ITEMS.saturating_sub(cycle_items));
+                let item_cap_reached = process_count < page_items;
                 let mut unseen = 0_usize;
-                for notification in page.notifications {
+                for notification in page.notifications.into_iter().take(process_count) {
+                    cycle_items += 1;
                     if seen.lock().unwrap().contains(&notification.id) {
                         continue;
                     }
                     let id = notification.id.clone();
+                    let reply_target =
+                        allowed_accounts
+                            .contains(&notification.account_id)
+                            .then(|| {
+                                format!(
+                                    "mention:{}:{}",
+                                    notification.account_id, notification.status_id
+                                )
+                            });
                     tokio::select! {
                         _ = stop.changed() => {
                             connected.store(false, Ordering::SeqCst);
@@ -334,6 +414,9 @@ async fn run_poll_loop(
                             }
                         }
                     }
+                    if let Some(target) = reply_target {
+                        reply_targets.lock().unwrap().insert(target);
+                    }
                     seen.lock().unwrap().insert(id);
                     unseen += 1;
                 }
@@ -341,10 +424,21 @@ async fn run_poll_loop(
                     // Do not walk the complete retained history on first start.
                     started = true;
                     backfill_cursor = None;
-                } else if unseen > 0 {
+                    pages_this_cycle = 0;
+                    cycle_items = 0;
+                } else if unseen > 0
+                    && !item_cap_reached
+                    && cycle_items < MAX_BACKFILL_ITEMS
+                    && page.next_max_id.is_some()
+                    && pages_this_cycle < MAX_BACKFILL_PAGES
+                {
                     backfill_cursor = page.next_max_id;
                 } else {
+                    // Hitting either deterministic work cap discards the
+                    // remainder of this burst; the next tick starts at latest.
                     backfill_cursor = None;
+                    pages_this_cycle = 0;
+                    cycle_items = 0;
                 }
             }
             Err(error) => {
@@ -489,6 +583,19 @@ mod tests {
         }
     }
 
+    fn generated_page(prefix: &str, count: usize, next_max_id: Option<&str>) -> NotificationPage {
+        NotificationPage {
+            notifications: (0..count)
+                .map(|index| notification(&format!("{prefix}-{index}")))
+                .collect(),
+            next_max_id: next_max_id.map(str::to_owned),
+        }
+    }
+
+    fn allowed_accounts() -> Arc<std::collections::BTreeSet<String>> {
+        Arc::new(std::collections::BTreeSet::from(["7".to_owned()]))
+    }
+
     fn config(allow_send: bool, accounts: &[&str]) -> MastodonConfig {
         MastodonConfig::new(
             "https://mastodon.example",
@@ -538,6 +645,17 @@ mod tests {
                 .await,
             Err(EmoError::InvalidInput(_))
         ));
+        assert!(matches!(
+            enabled
+                .send_text(
+                    "mention:7",
+                    &SecretBytes::from_text("synthetic"),
+                    Some("mention:7:fabricated")
+                )
+                .await,
+            Err(EmoError::NotPermitted)
+        ));
+        assert!(enabled.enqueue_notification(notification("99")));
         let sent = enabled
             .send_text(
                 "mention:7",
@@ -592,6 +710,8 @@ mod tests {
             sender,
             connected,
             seen,
+            Arc::new(Mutex::new(ReplyTargets::default())),
+            allowed_accounts(),
             Duration::from_secs(60),
             stop_receiver,
         ));
@@ -629,6 +749,8 @@ mod tests {
             sender,
             connected,
             seen,
+            Arc::new(Mutex::new(ReplyTargets::default())),
+            allowed_accounts(),
             Duration::from_millis(5),
             stop_receiver,
         ));
@@ -648,6 +770,144 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn receive_only_mode_delivers_mentions_outside_the_send_allowlist() {
+        let transport = Arc::new(SequenceTransport {
+            requests: StdMutex::new(Vec::new()),
+            pages: StdMutex::new([page(&["receive-only"], None)].into()),
+        });
+        let (sender, mut receiver) = mpsc::channel(EVENT_QUEUE_CAPACITY);
+        let connected = Arc::new(AtomicBool::new(false));
+        let seen = Arc::new(Mutex::new(SeenIds::default()));
+        let (stop_sender, stop_receiver) = watch::channel(false);
+        let task = tokio::spawn(run_poll_loop(
+            transport,
+            sender,
+            connected,
+            seen,
+            Arc::new(Mutex::new(ReplyTargets::default())),
+            Arc::new(BTreeSet::new()),
+            Duration::from_secs(60),
+            stop_receiver,
+        ));
+        let received = tokio::time::timeout(Duration::from_secs(1), receiver.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(received.status_id, "receive-only");
+        let _ = stop_sender.send(true);
+        task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn backfill_page_cap_resets_to_the_latest_page() {
+        let mut pages = VecDeque::from([page(&[], None)]);
+        pages.push_back(generated_page("latest", 80, Some("cursor-0")));
+        for index in 0..MAX_BACKFILL_PAGES - 1 {
+            pages.push_back(generated_page(
+                &format!("page-{index}"),
+                80,
+                Some(&format!("cursor-{}", index + 1)),
+            ));
+        }
+        let transport = Arc::new(SequenceTransport {
+            requests: StdMutex::new(Vec::new()),
+            pages: StdMutex::new(pages),
+        });
+        let (sender, _receiver) = mpsc::channel(EVENT_QUEUE_CAPACITY);
+        let connected = Arc::new(AtomicBool::new(false));
+        let seen = Arc::new(Mutex::new(SeenIds::default()));
+        let (stop_sender, stop_receiver) = watch::channel(false);
+        let task = tokio::spawn(run_poll_loop(
+            transport.clone(),
+            sender,
+            connected,
+            seen,
+            Arc::new(Mutex::new(ReplyTargets::default())),
+            allowed_accounts(),
+            Duration::from_secs(60),
+            stop_receiver,
+        ));
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while transport.requests.lock().unwrap().len() < MAX_BACKFILL_PAGES + 1 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let _ = stop_sender.send(true);
+        task.await.unwrap();
+        let requests = transport.requests.lock().unwrap();
+        assert_eq!(requests.len(), MAX_BACKFILL_PAGES + 1);
+        assert_eq!(requests[0], None);
+        assert_eq!(requests[1], None);
+        for (index, cursor) in requests[2..].iter().enumerate() {
+            assert_eq!(cursor.as_deref(), Some(format!("cursor-{index}").as_str()));
+        }
+    }
+
+    #[tokio::test]
+    async fn backfill_item_cap_resets_even_if_the_page_has_more_items() {
+        let transport = Arc::new(SequenceTransport {
+            requests: StdMutex::new(Vec::new()),
+            pages: StdMutex::new(
+                [
+                    page(&[], None),
+                    generated_page("large", MAX_BACKFILL_ITEMS + 1, Some("old-cursor")),
+                    page(&[], None),
+                ]
+                .into(),
+            ),
+        });
+        let (sender, _receiver) = mpsc::channel(EVENT_QUEUE_CAPACITY);
+        let connected = Arc::new(AtomicBool::new(false));
+        let seen = Arc::new(Mutex::new(SeenIds::default()));
+        let (stop_sender, stop_receiver) = watch::channel(false);
+        let task = tokio::spawn(run_poll_loop(
+            transport.clone(),
+            sender,
+            connected,
+            seen.clone(),
+            Arc::new(Mutex::new(ReplyTargets::default())),
+            allowed_accounts(),
+            Duration::from_millis(1),
+            stop_receiver,
+        ));
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while transport.requests.lock().unwrap().len() < 3 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let _ = stop_sender.send(true);
+        task.await.unwrap();
+        assert_eq!(
+            transport.requests.lock().unwrap().as_slice(),
+            &[None, None, None]
+        );
+        assert_eq!(seen.lock().unwrap().ids.len(), MAX_BACKFILL_ITEMS);
+    }
+
+    #[test]
+    fn dedupe_and_reply_target_sets_are_bounded() {
+        let mut seen = SeenIds::default();
+        for index in 0..=SEEN_CAPACITY {
+            seen.insert(format!("notification-{index}"));
+        }
+        assert_eq!(seen.ids.len(), SEEN_CAPACITY);
+        assert!(!seen.contains("notification-0"));
+        assert!(seen.contains(&format!("notification-{SEEN_CAPACITY}")));
+
+        let mut targets = ReplyTargets::default();
+        for index in 0..=REPLY_TARGET_CAPACITY {
+            targets.insert(format!("mention:7:{index}"));
+        }
+        assert_eq!(targets.ids.len(), REPLY_TARGET_CAPACITY);
+        assert!(!targets.contains("mention:7:0"));
+        assert!(targets.contains(&format!("mention:7:{REPLY_TARGET_CAPACITY}")));
+    }
+
+    #[tokio::test]
     async fn oversized_responses_pause_instead_of_retrying_forever() {
         let transport = Arc::new(FakeTransport {
             requests: StdMutex::new(Vec::new()),
@@ -664,6 +924,8 @@ mod tests {
                 sender,
                 connected.clone(),
                 seen,
+                Arc::new(Mutex::new(ReplyTargets::default())),
+                Arc::new(BTreeSet::new()),
                 Duration::from_millis(1),
                 stop,
             ),
@@ -690,6 +952,8 @@ mod tests {
                 sender,
                 connected.clone(),
                 seen,
+                Arc::new(Mutex::new(ReplyTargets::default())),
+                Arc::new(BTreeSet::new()),
                 Duration::from_millis(1),
                 stop,
             ),
