@@ -173,9 +173,11 @@ pub struct HarnessReport {
     pub config_path: PathBuf,
     pub skill_path: Option<PathBuf>,
     pub configured: bool,
+    /// Per-client non-fatal failure (for example an uninitialized
+    /// Antigravity config); setup skips this client and continues.
+    pub skipped_reason: Option<String>,
 }
 
-#[derive(Debug)]
 struct PlannedWrite {
     path: PathBuf,
     bytes: Vec<u8>,
@@ -183,6 +185,18 @@ struct PlannedWrite {
     /// Config writes are bound to the directory handle captured while
     /// planning. Non-config artifacts use `None` and the path-based writer.
     config: Option<ConfigTarget>,
+}
+
+impl std::fmt::Debug for PlannedWrite {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("PlannedWrite")
+            .field("path", &self.path)
+            .field("bytes_len", &self.bytes.len())
+            .field("mode", &self.mode)
+            .field("config", &self.config)
+            .finish()
+    }
 }
 
 #[derive(Debug)]
@@ -196,10 +210,25 @@ struct HarnessValidationTarget {
 /// The exact state observed while planning a config file. `Regular` keeps the
 /// bytes and permission bits so apply can prove nothing changed and rollback
 /// can restore the original.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 enum ConfigState {
     Missing,
     Regular { bytes: Vec<u8>, mode: u32 },
+}
+
+impl std::fmt::Debug for ConfigState {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Config bytes can contain third-party MCP credentials; Debug output
+        // must never expose them.
+        match self {
+            Self::Missing => formatter.write_str("Missing"),
+            Self::Regular { bytes, mode } => formatter
+                .debug_struct("Regular")
+                .field("bytes_len", &bytes.len())
+                .field("mode", mode)
+                .finish(),
+        }
+    }
 }
 
 impl ConfigState {
@@ -217,8 +246,9 @@ impl ConfigState {
 /// A planned config write pinned to the directory that held the file while
 /// planning. Every read, commit, and restore walks from a trusted base with
 /// `O_NOFOLLOW`, so a symlink or non-regular file introduced later fails
-/// closed instead of redirecting the write.
-#[derive(Debug)]
+/// closed instead of redirecting the write. For non-Antigravity adapters the
+/// pinned directory is the canonicalized real parent of an existing symlink,
+/// preserving the documented "resolve and update in place" behavior.
 struct ConfigTarget {
     label: &'static str,
     path: PathBuf,
@@ -230,6 +260,19 @@ struct ConfigTarget {
     base: PathBuf,
     #[cfg(unix)]
     relative_parent: Vec<OsString>,
+}
+
+impl std::fmt::Debug for ConfigTarget {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Never print the plan-state bytes or their contents; third-party
+        // configs can hold credentials.
+        formatter
+            .debug_struct("ConfigTarget")
+            .field("label", &self.label)
+            .field("path", &self.path)
+            .field("plan_state", &self.plan_state)
+            .finish_non_exhaustive()
+    }
 }
 
 #[cfg(unix)]
@@ -258,7 +301,15 @@ impl SetupReport {
     }
 
     pub fn unknown_harness(&self) -> bool {
-        self.detected_count() == 0
+        self.harnesses.iter().all(|item| !item.detected)
+    }
+
+    /// True when at least one detected client was skipped for a client-local
+    /// reason. The CLI exits nonzero after applying the remaining clients.
+    pub fn has_skipped_harnesses(&self) -> bool {
+        self.harnesses
+            .iter()
+            .any(|item| item.skipped_reason.is_some())
     }
 
     /// True only after the daemon has initialized the task-fact store.
@@ -379,9 +430,11 @@ pub fn plan(options: &SetupOptions) -> Result<SetupReport> {
                 config_path: harness.config_path(&context),
                 skill_path: harness.skill_path(&context),
                 configured: false,
+                skipped_reason: None,
             }
         })
         .collect();
+    let mut harnesses = harnesses;
     let mut planned_writes = Vec::new();
     let mut guide_paths = Vec::new();
     let mut harness_validation_targets = Vec::new();
@@ -395,18 +448,33 @@ pub fn plan(options: &SetupOptions) -> Result<SetupReport> {
         emo_home: &options.emo_home,
     };
 
-    for report in &harnesses {
+    let mut index = 0;
+    while index < harnesses.len() {
+        let report = harnesses[index].clone();
+        index += 1;
         if !report.detected {
             continue;
         }
-        if report.harness.has_unsafe_config_target(&context) {
-            bail!(
-                "{} config path is a symlink or cannot be inspected as a regular path; refusing \
-                 to follow it. Replace the symlinked file or directory with a regular one and \
-                 rerun setup",
+        let strict = report.harness.id == "antigravity";
+        let non_strict_override = report
+            .harness
+            .config_path(&context)
+            .strip_prefix(&context.user_home)
+            .is_err();
+        if strict && non_strict_override {
+            let reason = format!(
+                "{} config path is outside the user home, which its approved contract does not support",
                 report.harness.label
             );
+            harnesses[index - 1].skipped_reason = Some(reason.clone());
+            manual_steps.push(reason);
+            continue;
         }
+        // Antigravity's approved contract rejects symlinked targets and parent
+        // components. Other adapters keep the documented behavior: resolve the
+        // final symlink once and write the real target in place.
+        // Preflight for Antigravity happens in ConfigTarget::plan below, which
+        // pins the safe fd chain and skips the client if a link is present.
         let project_paths = report.harness.project_override_paths(&context);
         let mut project_override = false;
         let mut project_snapshots = Vec::with_capacity(project_paths.len());
@@ -445,15 +513,6 @@ pub fn plan(options: &SetupOptions) -> Result<SetupReport> {
                 report.harness.label
             ));
         }
-        // Every detected Harness gets an apply-time validation target, even
-        // when it has no project-layer paths. Sibling runtime/local or JSONC
-        // layers can appear after planning and must still fail closed.
-        harness_validation_targets.push(HarnessValidationTarget {
-            harness: report.harness,
-            harness_config: context.clone(),
-            project_paths,
-            project_snapshots,
-        });
         if report.harness.has_ambiguous_jsonc(&context) {
             bail!(
                 "{} config is ambiguous: both strict JSON and JSONC files are present; \
@@ -470,18 +529,31 @@ pub fn plan(options: &SetupOptions) -> Result<SetupReport> {
         }
         // Read through a pinned directory handle without following links. This
         // also avoids blocking when the target is a FIFO.
-        let config_target = ConfigTarget::plan(
+        let config_target = match ConfigTarget::plan(
             report.harness.label,
             &report.config_path,
             &context.user_home,
-        )
-        .with_context(|| {
-            format!(
-                "inspect {} config {}",
-                report.harness.label,
-                report.harness.default_file()
-            )
-        })?;
+            strict,
+        ) {
+            Ok(target) => target,
+            Err(error) => {
+                // Symlink/fd-chain failures are client-local for Antigravity;
+                // other adapters must still fail closed on unsafe config.
+                let reason = format!("{error:#}");
+                if strict {
+                    harnesses[index - 1].skipped_reason = Some(reason.clone());
+                    manual_steps.push(reason);
+                    continue;
+                }
+                return Err(error).with_context(|| {
+                    format!(
+                        "inspect {} config {}",
+                        report.harness.label,
+                        report.harness.default_file()
+                    )
+                });
+            }
+        };
         let existing = match &config_target.plan_state {
             ConfigState::Missing => None,
             ConfigState::Regular { bytes, .. } => {
@@ -494,18 +566,32 @@ pub fn plan(options: &SetupOptions) -> Result<SetupReport> {
                 })?)
             }
         };
-        let bytes = report.harness.render(existing, &spec).with_context(|| {
-            format!(
-                "invalid {} config {}",
-                report.harness.label,
-                report.harness.default_file()
-            )
-        })?;
+        let bytes = match report.harness.render(existing, &spec) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                // A client-local uninitialized config must not prevent other
+                // Harness adapters from being configured. Keep the actionable
+                // remedy and mark only this client as skipped.
+                let reason = format!("{error:#}");
+                harnesses[index - 1].skipped_reason = Some(reason.clone());
+                manual_steps.push(reason);
+                continue;
+            }
+        };
         planned_writes.push(PlannedWrite {
-            path: report.config_path.clone(),
+            path: config_target.path.clone(),
             bytes,
             mode: 0o600,
             config: Some(config_target),
+        });
+        // Only a client that survived planning gets an apply-time validation
+        // target. Sibling runtime/local or JSONC layers can appear after
+        // planning and must still fail closed.
+        harness_validation_targets.push(HarnessValidationTarget {
+            harness: report.harness,
+            harness_config: context.clone(),
+            project_paths,
+            project_snapshots,
         });
         if let Some(skill_path) = &report.skill_path {
             planned_writes.push(PlannedWrite {
@@ -619,7 +705,9 @@ pub fn print_report(report: &SetupReport) {
     }
     println!("harnesses detected: {}", report.detected_count());
     for harness in &report.harnesses {
-        if harness.configured {
+        if let Some(reason) = &harness.skipped_reason {
+            println!("skipped {}: {reason}", harness.harness.label);
+        } else if harness.configured {
             println!("configured {} (user scope)", harness.harness.label);
         } else if harness.detected {
             let reason = if report.dry_run {
@@ -646,6 +734,41 @@ pub fn print_report(report: &SetupReport) {
     }
 }
 
+pub struct SkippedHarnesses(Vec<(String, String)>);
+
+impl SkippedHarnesses {
+    pub fn summarize(report: &SetupReport) -> Self {
+        Self(
+            report
+                .harnesses
+                .iter()
+                .filter_map(|item| {
+                    item.skipped_reason
+                        .as_ref()
+                        .map(|reason| (item.harness.label.to_string(), reason.clone()))
+                })
+                .collect(),
+        )
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl std::fmt::Display for SkippedHarnesses {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        writeln!(
+            formatter,
+            "setup completed with skipped Harnesses (exit status 1):"
+        )?;
+        for (label, reason) in &self.0 {
+            writeln!(formatter, "  - {label}: {reason}")?;
+        }
+        Ok(())
+    }
+}
+
 /// Write the planned configuration. Requires the daemon to have initialized
 /// the task-fact store first, and holds a cross-process lock for the duration.
 /// On a write failure every completed write is rolled back.
@@ -661,17 +784,6 @@ pub fn apply(report: &mut SetupReport) -> Result<()> {
     verify_store_initialized(&report.emo_home)?;
 
     for target in &report.harness_validation_targets {
-        if target
-            .harness
-            .has_unsafe_config_target(&target.harness_config)
-        {
-            bail!(
-                "{} config path is a symlink or cannot be inspected as a regular path; refusing \
-                 to follow it. Replace the symlinked file or directory with a regular one and \
-                 rerun setup",
-                target.harness.label
-            );
-        }
         let mut present = false;
         for (path, planned) in target.project_paths.iter().zip(&target.project_snapshots) {
             let current = target
@@ -758,7 +870,7 @@ pub fn apply(report: &mut SetupReport) -> Result<()> {
     }
 
     for harness in &mut report.harnesses {
-        if harness.detected {
+        if harness.detected && harness.skipped_reason.is_none() {
             harness.configured = true;
         }
     }
@@ -897,7 +1009,21 @@ fn acquire_setup_lock(emo_home: &Path) -> Result<File> {
 
 #[cfg(unix)]
 impl ConfigTarget {
-    fn plan(label: &'static str, path: &Path, user_home: &Path) -> Result<Self> {
+    fn plan(label: &'static str, path: &Path, user_home: &Path, strict: bool) -> Result<Self> {
+        let canonical = if strict {
+            path.to_path_buf()
+        } else {
+            // Documented behavior for non-Antigravity adapters: resolve the
+            // final symlink and update the real target in place so the link
+            // survives. Canonicalize once here, then pin the real parent fd;
+            // apply never re-resolves the path, closing the TOCTOU window.
+            match std::fs::canonicalize(path) {
+                Ok(real) => real,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => path.to_path_buf(),
+                Err(error) => return Err(error).context("canonicalize config target"),
+            }
+        };
+        let path = canonical;
         let file_name = path
             .file_name()
             .ok_or_else(|| anyhow!("{label} config path has no file name"))?
@@ -907,7 +1033,7 @@ impl ConfigTarget {
                 user_home.to_path_buf(),
                 normal_components(relative.parent().unwrap_or(Path::new("")))?,
             ),
-            Err(_) => override_base(path)?,
+            Err(_) => override_base(&path)?,
         };
         let mut target = Self {
             label,
@@ -956,6 +1082,7 @@ impl ConfigTarget {
                 None => return Err(self.changed_error()),
             },
         };
+        self.verify_parent_unchanged(&parent)?;
         let current = read_state_at(&parent, &self.file_name)
             .with_context(|| format!("inspect {} config", self.label))?;
         let acceptable = self.plan_state.same_content(&current)
@@ -974,6 +1101,29 @@ impl ConfigTarget {
         )
     }
 
+    /// A pinned fd survives `renameat` of its directory. Compare its identity
+    /// to the current path so a deleted/replaced parent fails before any write.
+    fn verify_parent_unchanged(&self, pinned: &OwnedFd) -> Result<()> {
+        use std::os::unix::fs::MetadataExt;
+        let pinned_metadata = pinned
+            .metadata()
+            .context("inspect pinned config directory")?;
+        let current = self
+            .base
+            .iter()
+            .chain(self.relative_parent.iter())
+            .collect::<PathBuf>();
+        let current_metadata = std::fs::symlink_metadata(&current)
+            .with_context(|| format!("inspect {} config directory", self.label))?;
+        if !current_metadata.is_dir()
+            || current_metadata.dev() != pinned_metadata.dev()
+            || current_metadata.ino() != pinned_metadata.ino()
+        {
+            return Err(self.changed_error());
+        }
+        Ok(())
+    }
+
     fn commit(&self, bytes: &[u8], mode: u32) -> Result<()> {
         let parent = match &self.parent {
             Some(parent) => parent
@@ -981,7 +1131,13 @@ impl ConfigTarget {
                 .context("clone config directory handle")?,
             None => self.open_parent_for_create()?,
         };
-        write_atomic_at(&parent, &self.file_name, bytes, mode)
+        write_atomic_at(
+            &parent,
+            &self.file_name,
+            bytes,
+            mode,
+            Some(&self.plan_state),
+        )
     }
 
     fn restore(&self) -> Result<()> {
@@ -996,7 +1152,7 @@ impl ConfigTarget {
         };
         match &self.plan_state {
             ConfigState::Regular { bytes, mode } => {
-                write_atomic_at(&parent, &self.file_name, bytes, *mode)
+                write_atomic_at(&parent, &self.file_name, bytes, *mode, None)
             }
             ConfigState::Missing => unlink_at(&parent, &self.file_name),
         }
@@ -1044,7 +1200,7 @@ impl ConfigTarget {
 
 #[cfg(not(unix))]
 impl ConfigTarget {
-    fn plan(label: &'static str, path: &Path, _user_home: &Path) -> Result<Self> {
+    fn plan(label: &'static str, path: &Path, _user_home: &Path, _strict: bool) -> Result<Self> {
         let file_name = path
             .file_name()
             .ok_or_else(|| anyhow!("{label} config path has no file name"))?
@@ -1072,7 +1228,7 @@ impl ConfigTarget {
     }
 
     fn try_clone(&self) -> Result<Self> {
-        Self::plan(self.label, &self.path, Path::new(""))
+        Self::plan(self.label, &self.path, Path::new(""), false)
     }
 
     fn recheck(&self, planned_bytes: &[u8]) -> Result<()> {
@@ -1246,10 +1402,28 @@ fn read_state_at(directory: &OwnedFd, name: &OsStr) -> Result<ConfigState> {
 }
 
 #[cfg(unix)]
-fn write_atomic_at(directory: &OwnedFd, name: &OsStr, bytes: &[u8], mode: u32) -> Result<()> {
+fn write_atomic_at(
+    directory: &OwnedFd,
+    name: &OsStr,
+    bytes: &[u8],
+    mode: u32,
+    expected: Option<&ConfigState>,
+) -> Result<()> {
+    // Compare-and-swap against the state observed at plan time. The separate
+    // recheck still gives a clear "changed after planning" error, but this
+    // closes the remaining window between recheck and commit.
+    let current = read_state_at(directory, name)?;
+    if let Some(expected) = expected
+        && !expected.same_content(&current)
+        && !matches!(&current, ConfigState::Regular { bytes: written, .. } if written.as_slice() == bytes)
+    {
+        bail!(
+            "config changed after planning; rerun setup to review the current state before any write"
+        );
+    }
     if let ConfigState::Regular {
         bytes: existing, ..
-    } = read_state_at(directory, name)?
+    } = &current
         && existing == bytes
     {
         return set_mode_at(directory, name, mode);
@@ -1293,10 +1467,13 @@ fn create_temp_at(directory: &OwnedFd, name: &OsStr, mode: u32) -> Result<(File,
             return Err(error).context("create temporary file next to config target");
         }
         // The process umask may narrow the requested mode; force the exact
-        // bits before the rename installs the file.
+        // bits before the rename installs the file. On failure the temp file
+        // is removed so no `.emo-tmp` artifact survives.
         let file = unsafe { File::from_raw_fd(fd) };
-        file.set_permissions(std::fs::Permissions::from_mode(mode))
-            .context("set mode on temporary config file")?;
+        if let Err(error) = file.set_permissions(std::fs::Permissions::from_mode(mode)) {
+            let _ = unlink_at(directory, OsStr::from_bytes(temp.as_bytes()));
+            return Err(error).context("set mode on temporary config file");
+        }
         return Ok((file, temp));
     }
     bail!("could not create a unique temporary config file after 32 attempts")
@@ -2075,7 +2252,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn symlinked_config_target_is_rejected_without_writing() {
+    fn symlinked_config_target_is_resolved_and_updated_in_place() {
         let user = tempfile::tempdir().unwrap();
         let emo = tempfile::tempdir().unwrap();
         let bin = tempfile::tempdir().unwrap();
@@ -2086,11 +2263,7 @@ mod tests {
         std::os::unix::fs::symlink(&real, user.path().join(".claude.json")).unwrap();
         let mut setup_options = options(user.path(), emo.path(), &mcp);
         setup_options.daemon_command = Some(daemon);
-        let error = run_sync(&setup_options).unwrap_err();
-        assert!(
-            format!("{error:#}").contains("symlink"),
-            "expected a symlink refusal: {error:#}"
-        );
+        run_sync(&setup_options).unwrap();
 
         let link = user.path().join(".claude.json");
         assert!(
@@ -2098,15 +2271,27 @@ mod tests {
                 .unwrap()
                 .file_type()
                 .is_symlink(),
-            "setup must not replace the symlink with a regular file"
+            "the link must survive"
         );
         assert_eq!(std::fs::read_link(&link).unwrap(), real);
+        let merged: Value = serde_json::from_slice(&std::fs::read(&real).unwrap()).unwrap();
+        assert_eq!(merged["keep"], true);
         assert_eq!(
-            std::fs::read(&real).unwrap(),
-            b"{\"keep\":true}\n",
-            "the symlink target must be left untouched"
+            merged["mcpServers"]["emo"]["command"].as_str().unwrap(),
+            mcp.to_string_lossy()
         );
-        assert!(!emo.path().join("GUIDE.md").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn config_debug_output_never_contains_file_bytes() {
+        let state = ConfigState::Regular {
+            bytes: b"private-credential-canary".to_vec(),
+            mode: 0o600,
+        };
+        let debug = format!("{state:?}");
+        assert!(!debug.contains("private-credential-canary"));
+        assert!(debug.contains("bytes_len"));
     }
 
     #[cfg(unix)]

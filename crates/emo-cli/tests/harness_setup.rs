@@ -1261,6 +1261,10 @@ fn registry_queries_and_setup_preview_are_read_only_and_redacted() {
                 "workspace/.github gptme.toml and sibling gptme.local.toml emo overrides or MCP disablement",
             ),
             ("goose", "aliases, tags and merge keys are rejected"),
+            (
+                "antigravity",
+                "existing non-empty strict-JSON ~/.gemini/config/mcp_config.json required",
+            ),
         ] {
             if args == ["harness", "show", id] {
                 assert!(text.contains(diagnostic), "{text}");
@@ -1320,84 +1324,132 @@ fn snapshot_tree(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
 }
 
 #[test]
-fn antigravity_missing_config_fails_without_writing() {
+fn antigravity_missing_config_is_skipped_without_blocking_other_clients() {
     let root = tempfile::tempdir().unwrap();
     let user = root.path().join("home");
     let home = root.path().join("emo-home");
     let config = user.join(".gemini/config/mcp_config.json");
-    let options = antigravity_options(&user, &home);
-
-    // The client directory proves Antigravity is present, but emo never creates
-    // the missing MCP config on the app's behalf.
+    let claude = user.join(".claude.json");
     fs::create_dir_all(config.parent().unwrap()).unwrap();
-    let before = snapshot_tree(root.path());
+    fs::write(&claude, b"{\"keep\":true}\n").unwrap();
+    let mut options = antigravity_options(&user, &home);
+    emo_store::FactStore::open(home.join("facts.db")).unwrap();
+    let before = snapshot_tree(&user);
 
-    let error = format!("{:#}", plan(&options).unwrap_err());
-    assert!(error.contains("Google Antigravity"), "{error}");
+    let mut report = plan(&options).unwrap();
+    let skipped = report
+        .harnesses
+        .iter()
+        .find(|item| item.harness.id == "antigravity")
+        .unwrap();
+    assert!(skipped.detected);
+    assert!(!skipped.configured);
+    let reason = skipped.skipped_reason.as_deref().unwrap();
     assert!(
-        error.contains("Antigravity MCP config is missing"),
-        "{error}"
+        reason.contains("Antigravity MCP config is missing"),
+        "{reason}"
     );
-    assert!(error.contains("official UI"), "{error}");
+    assert!(reason.contains("official UI"), "{reason}");
+    assert!(report.has_skipped_harnesses());
     assert!(!config.exists());
 
-    assert_eq!(
-        snapshot_tree(root.path()),
-        before,
-        "a failed missing-config plan must not write anything"
+    apply(&mut report).unwrap();
+    assert!(
+        report
+            .harnesses
+            .iter()
+            .find(|item| item.harness.id == "claude-code")
+            .unwrap()
+            .configured,
+        "other clients must still be configured"
     );
-    assert!(!home.exists());
+    let value: Value = serde_json::from_slice(&fs::read(&claude).unwrap()).unwrap();
+    assert_eq!(value["keep"], true);
+    assert_eq!(
+        value["mcpServers"]["emo"]["command"],
+        std::env::current_exe().unwrap().to_str().unwrap()
+    );
+    let mut after = before;
+    after.insert(PathBuf::from("claude.json"), fs::read(&claude).unwrap());
+    after.insert(
+        PathBuf::from(".claude/skills/emo/SKILL.md"),
+        fs::read(user.join(".claude/skills/emo/SKILL.md")).unwrap(),
+    );
+    assert_eq!(
+        snapshot_tree(&user),
+        after,
+        "only the healthy client changed"
+    );
+    assert!(!config.exists());
 }
 
 #[test]
-fn antigravity_zero_byte_config_fails_without_writing() {
+fn antigravity_zero_byte_config_is_skipped_without_writing() {
     let root = tempfile::tempdir().unwrap();
     let user = root.path().join("home");
     let home = root.path().join("emo-home");
     let config = user.join(".gemini/config/mcp_config.json");
-    let options = antigravity_options(&user, &home);
-
-    // A zero-byte file is the app's uninitialized placeholder; emo must not
-    // treat it as an empty config it may populate.
+    let claude = user.join(".claude.json");
     fs::create_dir_all(config.parent().unwrap()).unwrap();
     fs::write(&config, b"").unwrap();
-    let before = snapshot_tree(root.path());
+    fs::write(&claude, b"{\"keep\":true}\n").unwrap();
+    let mut options = antigravity_options(&user, &home);
+    emo_store::FactStore::open(home.join("facts.db")).unwrap();
 
-    let error = format!("{:#}", plan(&options).unwrap_err());
-    assert!(error.contains("Google Antigravity"), "{error}");
-    assert!(error.contains("zero bytes"), "{error}");
+    let mut report = plan(&options).unwrap();
+    let skipped = report
+        .harnesses
+        .iter()
+        .find(|item| item.harness.id == "antigravity")
+        .unwrap();
+    let reason = skipped.skipped_reason.as_deref().unwrap();
+    assert!(reason.contains("zero bytes"), "{reason}");
     assert!(
-        error.contains("initialize it in the Antigravity UI"),
-        "{error}"
+        reason.contains("initialize it in the Antigravity UI"),
+        "{reason}"
     );
     assert_eq!(fs::read(&config).unwrap(), b"");
-
-    assert_eq!(
-        snapshot_tree(root.path()),
-        before,
-        "a failed zero-byte plan must not write anything"
+    apply(&mut report).unwrap();
+    assert_eq!(fs::read(&config).unwrap(), b"");
+    assert!(
+        report
+            .harnesses
+            .iter()
+            .find(|item| item.harness.id == "claude-code")
+            .unwrap()
+            .configured
     );
-    assert!(!home.exists());
 }
 
 #[test]
-fn antigravity_symlinked_config_fails_without_writing() {
+fn antigravity_symlinked_config_skips_only_that_client() {
     let root = tempfile::tempdir().unwrap();
     let user = root.path().join("home");
     let home = root.path().join("emo-home");
     let config = user.join(".gemini/config/mcp_config.json");
-    let options = antigravity_options(&user, &home);
-
-    // A symlinked target is never followed or replaced.
+    let claude = user.join(".claude.json");
     fs::create_dir_all(config.parent().unwrap()).unwrap();
+    fs::write(&claude, b"{\"keep\":true}\n").unwrap();
     let outside = root.path().join("outside.json");
     fs::write(&outside, b"{}").unwrap();
     std::os::unix::fs::symlink(&outside, &config).unwrap();
-    let before = snapshot_tree(root.path());
+    let mut options = antigravity_options(&user, &home);
+    emo_store::FactStore::open(home.join("facts.db")).unwrap();
 
-    let error = format!("{:#}", plan(&options).unwrap_err());
-    assert!(error.contains("Google Antigravity"), "{error}");
-    assert!(error.contains("symlink"), "{error}");
+    let mut report = plan(&options).unwrap();
+    let skipped = report
+        .harnesses
+        .iter()
+        .find(|item| item.harness.id == "antigravity")
+        .unwrap();
+    assert!(
+        skipped
+            .skipped_reason
+            .as_deref()
+            .unwrap()
+            .contains("symlink")
+    );
+    apply(&mut report).unwrap();
     assert_eq!(fs::read(&outside).unwrap(), b"{}");
     assert!(
         fs::symlink_metadata(&config)
@@ -1406,13 +1458,14 @@ fn antigravity_symlinked_config_fails_without_writing() {
             .is_symlink()
     );
     assert_eq!(fs::read_link(&config).unwrap(), outside);
-
-    assert_eq!(
-        snapshot_tree(root.path()),
-        before,
-        "a failed symlink plan must not write anything"
+    assert!(
+        report
+            .harnesses
+            .iter()
+            .find(|item| item.harness.id == "claude-code")
+            .unwrap()
+            .configured
     );
-    assert!(!home.exists());
 }
 
 #[test]
@@ -1531,11 +1584,13 @@ fn antigravity_gemini_detection_is_isolated() {
 }
 
 #[test]
-fn antigravity_dangling_parent_symlink_fails_without_writing() {
+fn antigravity_dangling_parent_symlink_skips_only_that_client() {
     let root = tempfile::tempdir().unwrap();
     let user = root.path().join("home");
     let home = root.path().join("emo-home");
     fs::create_dir_all(&user).unwrap();
+    let claude = user.join(".claude.json");
+    fs::write(&claude, b"{\"keep\":true}\n").unwrap();
     let missing = root.path().join("does-not-exist");
     std::os::unix::fs::symlink(&missing, user.join(".gemini")).unwrap();
 
@@ -1548,26 +1603,46 @@ fn antigravity_dangling_parent_symlink_fails_without_writing() {
 
     let mut options = antigravity_options(&user, &home);
     options.path_entries = vec![bin];
+    emo_store::FactStore::open(home.join("facts.db")).unwrap();
     let before = snapshot_tree(root.path());
 
-    let error = format!("{:#}", plan(&options).unwrap_err());
-    assert!(error.contains("Google Antigravity"), "{error}");
-    assert!(error.contains("symlink"), "{error}");
-    assert_eq!(
-        snapshot_tree(root.path()),
-        before,
-        "a dangling parent symlink must not be followed or written"
+    let mut report = plan(&options).unwrap();
+    let skipped = report
+        .harnesses
+        .iter()
+        .find(|item| item.harness.id == "antigravity")
+        .unwrap();
+    assert!(
+        skipped
+            .skipped_reason
+            .as_deref()
+            .unwrap()
+            .contains("symlink")
     );
-    assert!(!home.exists());
+    apply(&mut report).unwrap();
+    assert_eq!(
+        snapshot_tree(root.path()).get(&PathBuf::from("home/.gemini")),
+        before.get(&PathBuf::from("home/.gemini"))
+    );
+    assert!(
+        report
+            .harnesses
+            .iter()
+            .find(|item| item.harness.id == "claude-code")
+            .unwrap()
+            .configured
+    );
 }
 
 #[test]
-fn antigravity_fifo_config_fails_without_blocking() {
+fn antigravity_fifo_config_skips_only_that_client() {
     let root = tempfile::tempdir().unwrap();
     let user = root.path().join("home");
     let home = root.path().join("emo-home");
     let config = user.join(".gemini/config/mcp_config.json");
+    let claude = user.join(".claude.json");
     fs::create_dir_all(config.parent().unwrap()).unwrap();
+    fs::write(&claude, b"{\"keep\":true}\n").unwrap();
     let path = std::ffi::CString::new(config.as_os_str().as_bytes()).unwrap();
     let result = unsafe { libc::mkfifo(path.as_ptr(), 0o600) };
     assert_eq!(
@@ -1577,17 +1652,36 @@ fn antigravity_fifo_config_fails_without_blocking() {
         std::io::Error::last_os_error()
     );
 
-    let options = antigravity_options(&user, &home);
+    let mut options = antigravity_options(&user, &home);
+    emo_store::FactStore::open(home.join("facts.db")).unwrap();
     let before = snapshot_tree(root.path());
 
-    let error = format!("{:#}", plan(&options).unwrap_err());
-    assert!(error.contains("not a regular file"), "{error}");
-    assert_eq!(
-        snapshot_tree(root.path()),
-        before,
-        "a FIFO config must not be opened, blocked on, or written"
+    let mut report = plan(&options).unwrap();
+    let skipped = report
+        .harnesses
+        .iter()
+        .find(|item| item.harness.id == "antigravity")
+        .unwrap();
+    assert!(
+        skipped
+            .skipped_reason
+            .as_deref()
+            .unwrap()
+            .contains("not a regular file")
     );
-    assert!(!home.exists());
+    apply(&mut report).unwrap();
+    assert_eq!(
+        snapshot_tree(root.path()).get(&PathBuf::from("home/.gemini/config/mcp_config.json")),
+        before.get(&PathBuf::from("home/.gemini/config/mcp_config.json"))
+    );
+    assert!(
+        report
+            .harnesses
+            .iter()
+            .find(|item| item.harness.id == "claude-code")
+            .unwrap()
+            .configured
+    );
 }
 
 fn assert_apply_rejects_changed_config(
@@ -1655,6 +1749,20 @@ fn apply_rejects_config_changed_after_planning() {
         |config, _| {
             fs::remove_file(config).unwrap();
             fs::create_dir(config).unwrap();
+        },
+        "not a regular file",
+    );
+    assert_apply_rejects_changed_config(
+        "replaced with FIFO",
+        |config, _| {
+            fs::remove_file(config).unwrap();
+            let path = std::ffi::CString::new(config.as_os_str().as_bytes()).unwrap();
+            assert_eq!(
+                unsafe { libc::mkfifo(path.as_ptr(), 0o600) },
+                0,
+                "mkfifo failed: {}",
+                std::io::Error::last_os_error()
+            );
         },
         "not a regular file",
     );

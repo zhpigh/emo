@@ -1079,40 +1079,15 @@ fn antigravity_requires_an_existing_initialized_config_and_writes_only_documente
 }
 
 #[test]
-fn antigravity_rejects_symlinked_config_target_and_parent_directories() {
+fn antigravity_config_path_uses_the_documented_location() {
     let adapter = ADAPTERS.iter().find(|a| a.id == "antigravity").unwrap();
     let root = tempfile::tempdir().unwrap();
-    let user_home = root.path().join("home");
-    let outside = root.path().join("outside");
-    fs::create_dir_all(&user_home).unwrap();
-    fs::create_dir_all(&outside).unwrap();
     let ctx = InstallContext {
-        user_home: user_home.clone(),
+        user_home: root.path().join("home"),
         ..InstallContext::default()
     };
     let config = adapter.config_path(&ctx);
-    assert_eq!(config, user_home.join(".gemini/config/mcp_config.json"));
-    fs::create_dir_all(config.parent().unwrap()).unwrap();
-    fs::write(&config, b"{}").unwrap();
-    assert!(!adapter.has_unsafe_config_target(&ctx));
-
-    let outside_file = outside.join("mcp_config.json");
-    fs::write(&outside_file, b"{}").unwrap();
-    fs::remove_file(&config).unwrap();
-    std::os::unix::fs::symlink(&outside_file, &config).unwrap();
-    assert!(adapter.has_unsafe_config_target(&ctx));
-
-    fs::remove_file(&config).unwrap();
-    let config_dir = config.parent().unwrap();
-    fs::remove_dir(config_dir).unwrap();
-    std::os::unix::fs::symlink(&outside, config_dir).unwrap();
-    assert!(adapter.has_unsafe_config_target(&ctx));
-
-    fs::remove_file(config_dir).unwrap();
-    let gemini = config_dir.parent().unwrap();
-    fs::remove_dir(gemini).unwrap();
-    std::os::unix::fs::symlink(&outside, gemini).unwrap();
-    assert!(adapter.has_unsafe_config_target(&ctx));
+    assert_eq!(config, ctx.user_home.join(".gemini/config/mcp_config.json"));
 }
 
 #[test]
