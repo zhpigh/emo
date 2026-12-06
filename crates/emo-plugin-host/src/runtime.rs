@@ -743,7 +743,7 @@ fn decode_next_event_result(mut value: Value) -> Result<(bool, Option<Value>), (
     if object.len() != 2
         || !object.contains_key("connected")
         || !object.contains_key("event")
-        || !object.get("connected").and_then(Value::as_bool).is_some()
+        || object.get("connected").and_then(Value::as_bool).is_none()
     {
         zeroize_json_strings(&mut value);
         return Err(());
