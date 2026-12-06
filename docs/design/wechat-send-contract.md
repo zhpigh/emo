@@ -261,7 +261,7 @@ pub trait DesktopConnector: Send + Sync {
 
 文件：`crates/emo-channel-wechat-desktop/src/channel.rs` 中的 `send_text_verified` 实现（约第 459 行起）。判重只使用 `list_visible_conversations()` 的返回，不读取选中会话来“猜”目标。
 
-显示名比较采用精确、逐字符相等；先对调用方给的显示名做 trimming 和字符校验，对 AX 返回的 `DesktopConversation.label` 只做同样的规范化，不做模糊匹配、子串匹配、前缀匹配、大小写折叠或排序取第一个。label 为 `None` 的可见会话不参与匹配。判定顺序先解析显示名在可见列表中的唯一匹配，再核对 active 会话：因此调用方标签在真实 Ready 观察中不存在时，稳定返回 `DesktopTargetNotFound`。
+显示名比较采用精确、逐字符相等；先对调用方给的显示名做 trimming 和字符校验，对 AX 返回的 `DesktopConversation.label` 只做同样的规范化，不做模糊匹配、子串匹配、前缀匹配、大小写折叠或排序取第一个。label 为 `None` 的可见会话不参与匹配。判定顺序先解析显示名在可见列表中的唯一匹配，再核对 active 会话：因此调用方标签在真实 Ready 观察中不存在时，稳定返回 `DesktopTargetNotFound`。**unknown-label 优先于 mismatch**：只要调用方标签在可见列表中匹配 0 个会话，即使当前 active 会话也不是调用方 `conversation_id`，也返回 `DesktopTargetNotFound`，而不是 `ActiveTargetMismatch`；只有标签唯一存在但 ID 不符时才返回 `ActiveTargetMismatch`。
 
 完整判定表：
 

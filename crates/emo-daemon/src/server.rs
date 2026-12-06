@@ -2357,9 +2357,6 @@ async fn execute_send(
             if matches!(&error, EmoError::DeliveryOutcomeUnknown) {
                 return Err(error);
             }
-            if send_outcome_is_unconfirmed(&error) {
-                return Err(error);
-            }
             let failed = SentRef {
                 channel: channel_id.into(),
                 conversation_id: conversation_id.into(),
@@ -3357,12 +3354,9 @@ mod tests {
         let store = FactStore::open_existing(paths.database()).unwrap();
         let facts = store.list(10).unwrap();
         assert!(
-            !facts.iter().any(|fact| fact.status == TaskStatus::Failed),
-            "an unconfirmed send must not become a Failed fact that invites a retry"
-        );
-        assert!(
-            facts.iter().all(|fact| fact.status != TaskStatus::Sent),
-            "an unconfirmed send must not be recorded as Sent"
+            facts.is_empty(),
+            "an unconfirmed send must leave the task fact table empty: neither Sent nor \
+             Failed may be written, because the bubble may already be delivered"
         );
     }
 
