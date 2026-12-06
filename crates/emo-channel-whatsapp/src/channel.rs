@@ -336,6 +336,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn unconfirmed_provider_status_never_produces_a_sent_reference() {
+        struct UnconfirmedTransport;
+
+        #[async_trait]
+        impl WhatsAppTransport for UnconfirmedTransport {
+            async fn send_text(
+                &self,
+                _phone_number_id: &str,
+                _graph_version: &str,
+                _to: &str,
+                _text: &str,
+            ) -> Result<String, TransportError> {
+                Err(TransportError::Unconfirmed)
+            }
+        }
+
+        let channel = WhatsAppChannel::with_transport(
+            WhatsAppConfig::new(
+                "synthetic-token-canary",
+                "106540352242922",
+                DEFAULT_GRAPH_VERSION,
+                vec!["phone:8613812345678".to_owned()],
+                true,
+            ),
+            Arc::new(UnconfirmedTransport),
+        )
+        .unwrap();
+        let error = channel
+            .send_text(
+                "phone:8613812345678",
+                &SecretBytes::from_text("synthetic fixture body"),
+                None,
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(error, EmoError::Channel(_)));
+    }
+
+    #[tokio::test]
     async fn receive_is_pending_and_never_fabricates_an_event() {
         let (channel, transport) = channel();
         assert!(
