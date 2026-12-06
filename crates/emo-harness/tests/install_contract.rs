@@ -250,19 +250,18 @@ fn batch_56_overrides_respect_the_official_config_scopes() {
 
     let codewhale_file = root.path().join("custom/codewhale.json");
     let deepcode_home = root.path().join("custom/deepcode");
-    let pi_config = root.path().join("custom/pi-config");
     let grok_home = root.path().join("custom/grok");
     ctx.overrides = [
         ("CODEWHALE_MCP_CONFIG", codewhale_file.clone()),
         ("DEEPCODE_HOME", deepcode_home.clone()),
-        ("PI_CONFIG_DIR", pi_config.clone()),
+        ("PI_CONFIG_DIR", ".config/omp".into()),
         ("GROK_HOME", grok_home.clone()),
     ]
     .into();
     for (id, expected) in [
         ("codewhale", codewhale_file),
         ("deepcode", deepcode_home.join("deepcode_config.json")),
-        ("oh-my-pi", pi_config.join("agent/mcp.json")),
+        ("oh-my-pi", user.join(".config/omp/agent/mcp.json")),
         ("grok-build", grok_home.join("config.toml")),
     ] {
         let adapter = ADAPTERS.iter().find(|adapter| adapter.id == id).unwrap();
@@ -272,6 +271,129 @@ fn batch_56_overrides_respect_the_official_config_scopes() {
             ["official location override set"],
             "{id}"
         );
+    }
+}
+
+#[test]
+fn oh_my_pi_config_root_uses_node_home_join_semantics() {
+    let user = tempfile::tempdir().unwrap();
+    let adapter = ADAPTERS.iter().find(|a| a.id == "oh-my-pi").unwrap();
+    for (value, expected) in [
+        (
+            ".config/omp",
+            user.path().join(".config/omp/agent/mcp.json"),
+        ),
+        ("/tmp/omp", user.path().join("tmp/omp/agent/mcp.json")),
+        (
+            ".config/scratch/../omp",
+            user.path().join(".config/omp/agent/mcp.json"),
+        ),
+        ("", user.path().join(".omp/agent/mcp.json")),
+    ] {
+        let ctx = InstallContext {
+            user_home: user.path().to_owned(),
+            overrides: [("PI_CONFIG_DIR", value.into())].into(),
+            ..Default::default()
+        };
+        adapter.validate_overrides(&ctx).unwrap();
+        assert_eq!(adapter.config_path(&ctx), expected, "{value:?}");
+        assert_eq!(adapter.detect(&ctx), ["official location override set"]);
+    }
+}
+
+#[test]
+fn oh_my_pi_agent_and_profile_selectors_follow_official_precedence() {
+    let root = tempfile::tempdir().unwrap();
+    let user = root.path().join("user");
+    let custom_agent = root.path().join("custom/agent");
+    let adapter = ADAPTERS.iter().find(|a| a.id == "oh-my-pi").unwrap();
+    let mut ctx = InstallContext {
+        user_home: user.clone(),
+        overrides: [
+            ("PI_CONFIG_DIR", ".config/omp".into()),
+            ("PI_CODING_AGENT_DIR", custom_agent.clone()),
+        ]
+        .into(),
+        ..Default::default()
+    };
+    adapter.validate_overrides(&ctx).unwrap();
+    assert_eq!(adapter.config_path(&ctx), custom_agent.join("mcp.json"));
+
+    ctx.overrides.insert("OMP_PROFILE", " work ".into());
+    ctx.overrides.insert("PI_PROFILE", "../ignored".into());
+    adapter.validate_overrides(&ctx).unwrap();
+    assert_eq!(
+        adapter.config_path(&ctx),
+        user.join(".config/omp/profiles/work/agent/mcp.json")
+    );
+    assert_eq!(adapter.detect(&ctx), ["official location override set"]);
+
+    ctx.overrides.insert("OMP_PROFILE", "".into());
+    adapter.validate_overrides(&ctx).unwrap();
+    assert_eq!(adapter.config_path(&ctx), custom_agent.join("mcp.json"));
+
+    ctx.overrides.insert("PI_PROFILE", "legacy".into());
+    adapter.validate_overrides(&ctx).unwrap();
+    assert_eq!(adapter.config_path(&ctx), custom_agent.join("mcp.json"));
+
+    ctx.overrides.remove("OMP_PROFILE");
+    adapter.validate_overrides(&ctx).unwrap();
+    assert_eq!(
+        adapter.config_path(&ctx),
+        user.join(".config/omp/profiles/legacy/agent/mcp.json")
+    );
+
+    ctx.overrides.remove("PI_PROFILE");
+    ctx.overrides
+        .insert("PI_CODING_AGENT_DIR", "relative-agent".into());
+    adapter.validate_overrides(&ctx).unwrap();
+    assert_eq!(
+        adapter.config_path(&ctx),
+        std::env::current_dir()
+            .unwrap()
+            .join("relative-agent/mcp.json")
+    );
+}
+
+#[test]
+fn oh_my_pi_invalid_selectors_fail_closed_without_echoing_values() {
+    let user = tempfile::tempdir().unwrap();
+    let adapter = ADAPTERS.iter().find(|a| a.id == "oh-my-pi").unwrap();
+    let too_long = "a".repeat(65);
+    for (name, value) in [
+        ("OMP_PROFILE", "../secret-canary"),
+        ("OMP_PROFILE", "Work"),
+        ("OMP_PROFILE", "default."),
+        ("OMP_PROFILE", "con"),
+        ("OMP_PROFILE", "com1"),
+        ("OMP_PROFILE", too_long.as_str()),
+        ("PI_PROFILE", "secret-canary/child"),
+        ("PI_CONFIG_DIR", "secret\0canary"),
+        ("PI_CODING_AGENT_DIR", "secret\0canary"),
+    ] {
+        let ctx = InstallContext {
+            user_home: user.path().to_owned(),
+            overrides: [(name, value.into())].into(),
+            ..Default::default()
+        };
+        let error = adapter.validate_overrides(&ctx).unwrap_err();
+        let message = format!("{error:#}");
+        assert!(message.contains("mcp.json"), "{message}");
+        assert!(!message.contains("secret-canary"), "{message}");
+        assert!(!message.contains("secret\0canary"), "{message}");
+    }
+
+    #[cfg(unix)]
+    {
+        use std::{ffi::OsString, os::unix::ffi::OsStringExt};
+        for name in ["PI_CONFIG_DIR", "PI_CODING_AGENT_DIR", "OMP_PROFILE"] {
+            let ctx = InstallContext {
+                user_home: user.path().to_owned(),
+                overrides: [(name, OsString::from_vec(vec![0xff]).into())].into(),
+                ..Default::default()
+            };
+            assert!(adapter.validate_overrides(&ctx).is_err(), "{name}");
+        }
     }
 }
 
@@ -635,8 +757,9 @@ fn batch_56_renderers_fail_closed_on_policy_conflicts() {
         .unwrap();
     for input in [
         r#"{"disabledServers":["emo"]}"#,
-        r#"{"enabledServers":["other"]}"#,
         r#"{"disabledServers":"emo"}"#,
+        r#"{"disabledServers":[1]}"#,
+        r#"{"enabledServers":"emo"}"#,
         r#"{"enabledServers":[1]}"#,
     ] {
         assert!(
@@ -644,6 +767,24 @@ fn batch_56_renderers_fail_closed_on_policy_conflicts() {
             "{input}"
         );
     }
+    for input in [
+        r#"{"enabledServers":["other"]}"#,
+        r#"{"disabledServers":["other"],"enabledServers":[]}"#,
+    ] {
+        let before: Value = serde_json::from_str(input).unwrap();
+        let rendered = oh_my_pi.render(Some(input), &fixture_spec()).unwrap();
+        let config: Value = serde_json::from_slice(&rendered).unwrap();
+        assert!(config["mcpServers"]["emo"].is_object());
+        for key in ["disabledServers", "enabledServers"] {
+            if let Some(policy) = before.get(key) {
+                assert_eq!(&config[key], policy);
+            }
+        }
+    }
+    let error = oh_my_pi
+        .render(Some(r#"{"disabledServers":["emo"]}"#), &fixture_spec())
+        .unwrap_err();
+    assert!(format!("{error:#}").contains("disabledServers"));
 
     let grok = ADAPTERS
         .iter()
@@ -654,15 +795,68 @@ fn batch_56_renderers_fail_closed_on_policy_conflicts() {
 command = '/fixture/bin/emo-mcp'
 args = []
 enabled = true
-startup_timeout_sec = 45
+startup_timeout_sec = 0
+tool_timeout_sec = 9223372036854775807
+tool_timeouts = { slow_op = 120, zero = 0, boundary = 9223372036854775807 }
 [mcp_servers.emo.env]
 EMO_HOME = '/fixture/data dir'
 "#;
-    let rendered = String::from_utf8(grok.render(Some(policy), &fixture_spec()).unwrap()).unwrap();
-    assert!(rendered.contains("# keep policy comment"));
-    assert!(rendered.contains("startup_timeout_sec = 45"));
-    let conflict = policy.replace("startup_timeout_sec = 45", "unknown_policy = true");
+    for valid in [
+        policy.to_owned(),
+        policy.replace(
+            "tool_timeouts = { slow_op = 120, zero = 0, boundary = 9223372036854775807 }",
+            "[mcp_servers.emo.tool_timeouts]\nslow_op = 120\nzero = 0\nboundary = 9223372036854775807",
+        ),
+        policy.replace(
+            "[mcp_servers.emo.env]\nEMO_HOME = '/fixture/data dir'",
+            "env = { EMO_HOME = '/fixture/data dir' }",
+        ),
+    ] {
+        let rendered = grok.render(Some(&valid), &fixture_spec()).unwrap();
+        assert_eq!(rendered, valid.as_bytes());
+    }
+    let conflict = policy.replace("startup_timeout_sec = 0", "unknown_policy = true");
     assert!(grok.render(Some(&conflict), &fixture_spec()).is_err());
+
+    for malformed in [
+        "startup_timeout_sec = 'secret-canary'",
+        "startup_timeout_sec = -1",
+        "startup_timeout_sec = 1.5",
+        "startup_timeout_sec = true",
+        "startup_timeout_sec = [1]",
+        "startup_timeout_sec = { nested = 1 }",
+        "startup_timeout_sec = 9223372036854775808",
+        "tool_timeout_sec = 'secret-canary'",
+        "tool_timeout_sec = -1",
+        "tool_timeout_sec = 1.5",
+        "tool_timeout_sec = false",
+        "tool_timeout_sec = [1]",
+        "tool_timeout_sec = 18446744073709551615",
+        "tool_timeouts = 'secret-canary'",
+        "tool_timeouts = [1]",
+        "tool_timeouts = 1",
+        "tool_timeouts = { slow_op = 'secret-canary' }",
+        "tool_timeouts = { slow_op = -1 }",
+        "tool_timeouts = { slow_op = 1.5 }",
+        "tool_timeouts = { slow_op = true }",
+        "tool_timeouts = { slow_op = [1] }",
+        "tool_timeouts = { slow_op = { nested = 1 } }",
+        "tool_timeouts = { slow_op = 1, slow_op = 2 }",
+        "tool_timeouts = { slow_op = 18446744073709551615 }",
+    ] {
+        let target = if malformed.starts_with("tool_timeouts") {
+            "tool_timeouts = { slow_op = 120, zero = 0, boundary = 9223372036854775807 }"
+        } else if malformed.starts_with("tool_timeout_sec") {
+            "tool_timeout_sec = 9223372036854775807"
+        } else {
+            "startup_timeout_sec = 0"
+        };
+        let invalid = policy.replace(target, malformed);
+        let error = grok.render(Some(&invalid), &fixture_spec()).unwrap_err();
+        let message = format!("{error:#}");
+        assert!(!message.contains("secret-canary"), "{message}");
+        assert!(!message.contains("slow_op"), "{message}");
+    }
 }
 
 #[test]

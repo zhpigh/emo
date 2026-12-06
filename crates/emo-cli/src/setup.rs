@@ -39,6 +39,7 @@ impl SetupOptions {
         let config_overrides = ADAPTERS
             .iter()
             .filter_map(|a| a.location_override)
+            .chain(["PI_CODING_AGENT_DIR", "OMP_PROFILE", "PI_PROFILE"])
             .filter_map(|name| std::env::var_os(name).map(|value| (name, PathBuf::from(value))))
             .collect();
         Self {
@@ -140,10 +141,20 @@ impl SetupReport {
 /// filesystem beyond reads. Malformed existing configs fail here, before any
 /// file is changed.
 pub fn plan(options: &SetupOptions) -> Result<SetupReport> {
+    let context = options.install_context();
     for (name, path) in &options.config_overrides {
+        if matches!(
+            *name,
+            "PI_CONFIG_DIR" | "PI_CODING_AGENT_DIR" | "OMP_PROFILE" | "PI_PROFILE"
+        ) {
+            continue;
+        }
         if !path.is_absolute() {
             bail!("{name} must be an absolute path");
         }
+    }
+    for harness in ADAPTERS {
+        harness.validate_overrides(&context)?;
     }
 
     let mut prerequisites = Vec::new();
@@ -230,7 +241,6 @@ pub fn plan(options: &SetupOptions) -> Result<SetupReport> {
         );
     }
 
-    let context = options.install_context();
     let harnesses: Vec<HarnessReport> = ADAPTERS
         .iter()
         .map(|harness| {

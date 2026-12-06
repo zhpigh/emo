@@ -209,6 +209,197 @@ fn batch_56_errors_abort_planning_before_any_write() {
 }
 
 #[test]
+fn oh_my_pi_selectors_write_the_active_user_config_in_isolated_homes() {
+    let agent_marker = PathBuf::from("agent-override");
+    let cases: Vec<(Vec<(&'static str, PathBuf)>, &'static str)> = vec![
+        (
+            vec![("PI_CONFIG_DIR", ".config/omp".into())],
+            "user/.config/omp/agent/mcp.json",
+        ),
+        (
+            vec![("PI_CONFIG_DIR", "/tmp/omp".into())],
+            "user/tmp/omp/agent/mcp.json",
+        ),
+        (
+            vec![
+                ("PI_CONFIG_DIR", ".config/omp".into()),
+                ("PI_CODING_AGENT_DIR", agent_marker.clone()),
+            ],
+            "custom-agent/mcp.json",
+        ),
+        (
+            vec![
+                ("PI_CONFIG_DIR", ".config/omp".into()),
+                ("OMP_PROFILE", "work".into()),
+            ],
+            "user/.config/omp/profiles/work/agent/mcp.json",
+        ),
+        (
+            vec![
+                ("PI_CONFIG_DIR", ".config/omp".into()),
+                ("PI_PROFILE", "work".into()),
+            ],
+            "user/.config/omp/profiles/work/agent/mcp.json",
+        ),
+        (
+            vec![
+                ("PI_CONFIG_DIR", ".config/omp".into()),
+                ("OMP_PROFILE", "work".into()),
+                ("PI_PROFILE", "legacy".into()),
+                ("PI_CODING_AGENT_DIR", agent_marker.clone()),
+            ],
+            "user/.config/omp/profiles/work/agent/mcp.json",
+        ),
+        (
+            vec![
+                ("PI_CONFIG_DIR", ".config/omp".into()),
+                ("OMP_PROFILE", "".into()),
+                ("PI_PROFILE", "work".into()),
+                ("PI_CODING_AGENT_DIR", agent_marker.clone()),
+            ],
+            "custom-agent/mcp.json",
+        ),
+        (
+            vec![("PI_CONFIG_DIR", "".into())],
+            "user/.omp/agent/mcp.json",
+        ),
+    ];
+    for (selectors, expected_relative) in cases {
+        let root = tempfile::tempdir().unwrap();
+        let user = root.path().join("user");
+        let home = root.path().join("emo-home");
+        let config_overrides = selectors
+            .into_iter()
+            .map(|(name, value)| {
+                let value = if value == agent_marker {
+                    root.path().join("custom-agent")
+                } else {
+                    value
+                };
+                (name, value)
+            })
+            .collect();
+        let options = SetupOptions {
+            user_home: user,
+            config_overrides,
+            emo_home: home.clone(),
+            mcp_command: std::env::current_exe().unwrap(),
+            daemon_command: None,
+            path_entries: vec![],
+            dry_run: false,
+        };
+        let mut report = plan(&options).unwrap();
+        assert_eq!(report.detected_count(), 1);
+        let oh_my_pi = report
+            .harnesses
+            .iter()
+            .find(|item| item.harness.id == "oh-my-pi")
+            .unwrap();
+        assert!(oh_my_pi.detected);
+        assert_eq!(oh_my_pi.evidence, ["official location override set"]);
+        let expected = root.path().join(expected_relative);
+        assert_eq!(oh_my_pi.config_path, expected);
+        assert!(!expected.exists());
+
+        emo_store::FactStore::open(home.join("facts.db")).unwrap();
+        apply(&mut report).unwrap();
+        assert_eq!(
+            fs::metadata(&expected).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        let snapshot = fs::read(&expected).unwrap();
+        let config: Value = serde_json::from_slice(&snapshot).unwrap();
+        assert_eq!(
+            config["mcpServers"]["emo"]["command"],
+            std::env::current_exe().unwrap().to_str().unwrap()
+        );
+        assert_eq!(
+            config["mcpServers"]["emo"]["env"]["EMO_HOME"],
+            home.to_str().unwrap()
+        );
+        apply(&mut plan(&options).unwrap()).unwrap();
+        assert_eq!(fs::read(expected).unwrap(), snapshot);
+    }
+}
+
+#[test]
+fn oh_my_pi_invalid_selectors_abort_before_any_write_and_are_redacted() {
+    for (name, value) in [
+        ("OMP_PROFILE", "../secret-canary"),
+        ("PI_PROFILE", "Work"),
+        ("PI_CONFIG_DIR", "secret\0canary"),
+        ("PI_CODING_AGENT_DIR", "secret\0canary"),
+    ] {
+        let user = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let qwen = user.path().join(".qwen/settings.json");
+        fs::create_dir_all(qwen.parent().unwrap()).unwrap();
+        let qwen_before = r#"{"mcpServers":{"other":{"command":"other"}}}"#;
+        fs::write(&qwen, qwen_before).unwrap();
+        let options = SetupOptions {
+            user_home: user.path().into(),
+            config_overrides: [(name, value.into())].into(),
+            emo_home: home.path().into(),
+            mcp_command: std::env::current_exe().unwrap(),
+            daemon_command: None,
+            path_entries: vec![],
+            dry_run: false,
+        };
+        let error = plan(&options).unwrap_err();
+        let message = format!("{error:#}");
+        assert!(message.contains("mcp.json"), "{message}");
+        assert!(!message.contains("secret-canary"), "{message}");
+        assert!(!message.contains(value), "{message}");
+        assert_eq!(fs::read(qwen).unwrap(), qwen_before.as_bytes());
+        assert_eq!(fs::read_dir(home.path()).unwrap().count(), 0);
+    }
+}
+
+#[test]
+fn oh_my_pi_environment_selectors_are_collected_and_invalid_values_are_redacted() {
+    let agent_marker = PathBuf::from("agent-override");
+    for (name, value, valid) in [
+        ("PI_CONFIG_DIR", PathBuf::from(".config/omp"), true),
+        ("PI_CONFIG_DIR", PathBuf::from("/tmp/omp"), true),
+        ("PI_CODING_AGENT_DIR", agent_marker.clone(), true),
+        ("OMP_PROFILE", PathBuf::from("work"), true),
+        ("PI_PROFILE", PathBuf::from("work"), true),
+        ("OMP_PROFILE", PathBuf::from("../secret-canary"), false),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let private = root.path().join("private-home");
+        let value = if value == agent_marker {
+            root.path().join("custom-agent")
+        } else {
+            value
+        };
+        let output = Command::new(env!("CARGO_BIN_EXE_emo"))
+            .env_clear()
+            .env("HOME", root.path())
+            .env("EMO_HOME", &private)
+            .env("PATH", root.path())
+            .env("EMO_MCP_BIN", std::env::current_exe().unwrap())
+            .env(name, &value)
+            .args(["setup", "--dry-run"])
+            .output()
+            .unwrap();
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(output.status.success(), valid, "{text}");
+        if valid {
+            assert!(text.contains("detected oh-my-pi"), "{text}");
+        } else {
+            assert!(text.contains("mcp.json"), "{text}");
+            assert!(!text.contains(value.to_string_lossy().as_ref()), "{text}");
+        }
+        assert!(!private.exists());
+    }
+}
+
+#[test]
 fn jsonc_ambiguity_aborts_planning_before_any_write() {
     let user = tempfile::tempdir().unwrap();
     let home = tempfile::tempdir().unwrap();

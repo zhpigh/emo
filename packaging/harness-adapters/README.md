@@ -37,8 +37,8 @@ intercept prompts, execute hooks, or persist credentials or message content.
 | `codewhale` | `~/.codewhale/mcp.json` | canonical `servers` strict JSON; `CODEWHALE_MCP_CONFIG` exact-file override; compatibility `mcpServers`, project trust/digest approval and live session excluded |
 | `jcode` | `~/.jcode/mcp.json` | strict JSON; project `.jcode/mcp.json` and live session excluded |
 | `deepcode` | `~/.deepcode/deepcode_config.json` | strict JSON; `DEEPCODE_HOME` directory override; project config and live session excluded |
-| `oh-my-pi` | `~/.omp/agent/mcp.json` | strict JSON; `PI_CONFIG_DIR` root override; conflicting server policy, project config and live session excluded |
-| `grok-build` | `~/.grok/config.toml` | comment-preserving TOML; `GROK_HOME` directory override; conflicting entries, project config and live session excluded |
+| `oh-my-pi` | `~/.omp/agent/mcp.json` | strict JSON; home-joined `PI_CONFIG_DIR`, default-agent and named-profile selectors; `disabledServers` naming `emo`, invalid selectors, project config and live session excluded |
+| `grok-build` | `~/.grok/config.toml` | comment-preserving TOML; `GROK_HOME` directory override; valid enabled/unsigned-timeout policy including `tool_timeouts` preserved; malformed policy, conflicting entries, project config and live session excluded |
 
 Official sources and verification labels are recorded in the Rust registry and
 [the Harness matrix](../../docs/harness-matrix.md). Descriptor values are mirrored

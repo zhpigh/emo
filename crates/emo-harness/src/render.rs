@@ -6,7 +6,7 @@ use serde::{
     de::{self, MapAccess, SeqAccess, Visitor},
 };
 use serde_json::{Value, json};
-use toml_edit::{Array, DocumentMut, Item, Table, value};
+use toml_edit::{Array, DocumentMut, Item, Table, TableLike, value};
 use yaml_edit::{Mapping, ScalarType, ScalarValue, Sequence, YamlFile, YamlNode, yaml_eq};
 
 use crate::{Format, HarnessAdapter, McpServerSpec};
@@ -179,6 +179,22 @@ fn continue_server_entry(command: &str, home: &str) -> Mapping {
     entry
 }
 
+fn is_unsigned_toml_integer(item: &Item) -> bool {
+    item.as_value()
+        .and_then(toml_edit::Value::as_integer)
+        .is_some_and(|value| value >= 0)
+}
+
+/// Grok Build deserializes both inline and expanded TOML tables into the same
+/// map types. Validate the logical map, not its surface syntax.
+fn is_string_to_unsigned_integer_map(item: &Item) -> bool {
+    item.as_table_like().is_some_and(|table| {
+        table
+            .iter()
+            .all(|(_, value)| is_unsigned_toml_integer(value))
+    })
+}
+
 /// Continue requires user-owned metadata and accepts a YAML list of MCP
 /// servers. Edit that list losslessly so unrelated comments and layout remain
 /// intact, and reject duplicate mapping keys before making any mutation.
@@ -286,13 +302,12 @@ impl HarnessAdapter {
                     .get("args")
                     .and_then(|item| item.as_array())
                     .is_some_and(|args| args.is_empty());
-                let env_matches = previous
-                    .get("env")
-                    .and_then(|item| item.as_table())
-                    .is_some_and(|env| {
+                let env_matches = previous.get("env").is_some_and(|env| {
+                    env.as_table_like().is_some_and(|env| {
                         env.len() == 1
                             && env.get("EMO_HOME").and_then(|item| item.as_str()) == Some(home)
-                    });
+                    })
+                });
                 let allowed_keys = [
                     "command",
                     "args",
@@ -300,11 +315,22 @@ impl HarnessAdapter {
                     "enabled",
                     "startup_timeout_sec",
                     "tool_timeout_sec",
+                    "tool_timeouts",
                 ];
                 let only_known_keys = previous.iter().all(|(key, _)| allowed_keys.contains(&key));
                 let enabled_matches = previous
                     .get("enabled")
                     .is_none_or(|item| item.as_bool() == Some(true));
+                let timeout_values_valid = ["startup_timeout_sec", "tool_timeout_sec"]
+                    .into_iter()
+                    .all(|key| previous.get(key).is_none_or(is_unsigned_toml_integer))
+                    && previous
+                        .get("tool_timeouts")
+                        .is_none_or(is_string_to_unsigned_integer_map);
+                ensure!(
+                    timeout_values_valid,
+                    "existing Grok Build emo timeout policy is invalid; review it manually"
+                );
                 ensure!(
                     command_matches
                         && args_empty
@@ -339,15 +365,12 @@ impl HarnessAdapter {
                         policy.iter().all(Value::is_string),
                         "oh-my-pi server policy must contain only strings"
                     );
-                    let includes_emo = policy.iter().any(|name| name.as_str() == Some("emo"));
-                    ensure!(
-                        if key == "disabledServers" {
-                            !includes_emo
-                        } else {
-                            includes_emo
-                        },
-                        "existing oh-my-pi server policy disables emo; review it manually"
-                    );
+                    if key == "disabledServers" {
+                        ensure!(
+                            !policy.iter().any(|name| name.as_str() == Some("emo")),
+                            "existing oh-my-pi disabledServers policy disables emo; review it manually"
+                        );
+                    }
                 }
             }
         }

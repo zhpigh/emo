@@ -93,8 +93,8 @@ It also writes `$EMO_HOME/GUIDE.md`, the Harness-independent fallback guide.
 | Codewhale | `~/.codewhale/mcp.json`, `~/.codewhale/`, `codewhale` on `PATH`, or exact `CODEWHALE_MCP_CONFIG` | Canonical `servers.emo` with `command`/`args`/`env`; compatibility `mcpServers` requires manual review | Official MCP docs + offline strict-JSON fixture; no live session |
 | Jcode | `~/.jcode/mcp.json`, `~/.jcode/`, or `jcode` on `PATH` | `mcpServers.emo` with `command`/`args`/`env`; project config is not written | Official usage guide + offline strict-JSON fixture; no live session |
 | DeepCode | `~/.deepcode/deepcode_config.json`, `~/.deepcode/`, `deepcode` on `PATH`, or `DEEPCODE_HOME` | `mcpServers.emo` in `$DEEPCODE_HOME/deepcode_config.json`; project config is not written | Official MCP/configuration docs + offline strict-JSON fixture; no live session |
-| oh-my-pi | `~/.omp/agent/mcp.json`, `~/.omp/agent/`, `omp` on `PATH`, or `PI_CONFIG_DIR` | `mcpServers.emo` in `$PI_CONFIG_DIR/agent/mcp.json`; conflicting enabled/disabled server policy fails closed | Official OMP MCP guide + offline strict-JSON fixture; no live session |
-| Grok Build | `~/.grok/config.toml`, `~/.grok/`, `grok` on `PATH`, or `GROK_HOME` | `[mcp_servers.emo]` in `$GROK_HOME/config.toml`; comments and non-conflicting policy preserved | Official MCP/configuration docs + offline TOML fixture; no live session |
+| oh-my-pi | `~/.omp/agent/mcp.json`, `~/.omp/agent/`, `omp` on `PATH`, or an official directory/profile selector | `mcpServers.emo` in the active user file: home-joined `PI_CONFIG_DIR`, default-profile `PI_CODING_AGENT_DIR`, or `OMP_PROFILE`/legacy `PI_PROFILE` named-profile path; `disabledServers` containing `emo` fails closed, while `enabledServers` is only a force-enable list | Official OMP MCP/directory sources + isolated-home strict-JSON fixtures; no live session |
+| Grok Build | `~/.grok/config.toml`, `~/.grok/`, `grok` on `PATH`, or `GROK_HOME` | `[mcp_servers.emo]` in `$GROK_HOME/config.toml`; comments and valid enabled/unsigned-timeout policy, including `tool_timeouts`, are preserved | Official MCP/configuration schema + offline TOML fixtures; no live session |
 
 `emo harness list` and `emo harness show <id>` work offline. `show` also prints the adapter version, API/protocol version, inclusive core compatibility, declared capabilities and verification label. See the [support matrix](harness-matrix.md) for official sources and deferred tools, including Goose. Other clients are **unsupported by setup**; consult their official configuration docs before using the generic recipe. New adapters do not overwrite conflicting `emo` entries, bypass approvals, or add skills. Use a trusted local path and confirm the target and content before sending. Reported paths are placeholders; the private MCP configuration uses real absolute paths so clients can launch the binary. No channel credential is passed in the generated server entry.
 
@@ -108,14 +108,24 @@ override directory. `EMO_CURSOR_MCP_PATH`, `CODEWHALE_MCP_CONFIG`,
 `EMO_CONTINUE_CONFIG_PATH`, `EMO_ZED_SETTINGS_PATH`, `EMO_DEVIN_MCP_PATH` and
 `EMO_ROO_MCP_SETTINGS_PATH` are exact config-file overrides.
 `EMO_OPENCODE_CONFIG_DIR` is a directory containing `opencode.json`;
-`DEEPCODE_HOME`, `PI_CONFIG_DIR` and `GROK_HOME` are official client config-root
-overrides. Continue and Roo Code still require the override file to exist.
+`DEEPCODE_HOME` and `GROK_HOME` are official client config-root overrides.
+Continue and Roo Code still require the override file to exist.
+`PI_CONFIG_DIR` is also official, but OMP treats it as a value joined to the
+user home rather than a generic absolute override: `.config/omp` selects
+`$HOME/.config/omp`, and `/tmp/omp` selects `$HOME/tmp/omp`. For the default
+profile, a non-empty `PI_CODING_AGENT_DIR` is resolved as OMP resolves it.
+`OMP_PROFILE` takes precedence whenever present, including an empty value;
+otherwise legacy `PI_PROFILE` is used. A named profile selects
+`$config_root/profiles/<name>/agent/mcp.json` and ignores
+`PI_CODING_AGENT_DIR`. Invalid or unrepresentable selectors abort before any
+write with filename-only, content-free diagnostics.
 On Linux, emo does not infer a nonstandard `XDG_CONFIG_HOME` for Zed; set
 `EMO_ZED_SETTINGS_PATH` to `$XDG_CONFIG_HOME/zed/settings.json` when it differs
 from the normal `$HOME/.config/zed/settings.json` default. The `EMO_*` override
-names are emo-specific; `CODEWHALE_MCP_CONFIG`, `DEEPCODE_HOME`, `PI_CONFIG_DIR`
-and `GROK_HOME` are official client variables. Project-layer MCP files are not
-written; review them separately because they can override user scope.
+names are emo-specific; `CODEWHALE_MCP_CONFIG`, `DEEPCODE_HOME`, `PI_CONFIG_DIR`,
+`PI_CODING_AGENT_DIR`, `OMP_PROFILE`, `PI_PROFILE` and `GROK_HOME` are official
+client variables. Project-layer MCP files are not written; review them
+separately because they can override user scope.
 
 Do not configure a Harness to run `emo-daemon` or to open a channel connection.
 Every Harness connects to the same resident daemon over the local Unix socket.
