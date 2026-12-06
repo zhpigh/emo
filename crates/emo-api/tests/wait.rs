@@ -73,23 +73,6 @@ async fn wait_for_message(paths: &EmoPaths, message_id: &str) {
     panic!("message {message_id} was not accepted");
 }
 
-async fn wait_for_ring_messages(paths: &EmoPaths, expected: usize) {
-    for _ in 0..1_000 {
-        let response = IpcClient::new(paths)
-            .request(Command::Status)
-            .await
-            .unwrap();
-        let ResponseBody::Status { ring, .. } = response else {
-            panic!("expected status response");
-        };
-        if ring.messages >= expected {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    panic!("ring never reached {expected} messages");
-}
-
 #[tokio::test]
 async fn wait_returns_an_immediate_match_without_polling() {
     let (_temp, paths, _channel, injector, handle) = fixture().await;
@@ -252,11 +235,16 @@ async fn cancellation_and_completion_have_one_terminal_result() {
     let (_temp, paths, _channel, injector, handle) = fixture().await;
     for round in 0..32 {
         let wait_id = format!("terminal-race-{round}");
+        let conversation = format!("race-conv-{round}");
+        let request = ReadRequest {
+            conversation_id: Some(conversation.clone()),
+            ..ReadRequest::default()
+        };
         let waiting_paths = paths.clone();
         let racing_id = wait_id.clone();
         let waiting = tokio::spawn(async move {
             app(&waiting_paths)
-                .wait_with_id(&racing_id, &ReadRequest::default(), Duration::from_secs(10))
+                .wait_with_id(&racing_id, &request, Duration::from_secs(10))
                 .await
         });
         wait_for_waiters(&paths, 1).await;
@@ -264,7 +252,7 @@ async fn cancellation_and_completion_have_one_terminal_result() {
         let cancel_id = wait_id.clone();
         let cancellation = tokio::spawn(async move { control.cancel(&cancel_id).await });
         injector
-            .inject_text("conv", &format!("race-{round}"), "synthetic")
+            .inject_text(&conversation, &format!("race-{round}"), "synthetic")
             .unwrap();
         let cancelled = cancellation.await.unwrap().unwrap();
         let result = tokio::time::timeout(Duration::from_secs(2), waiting)
@@ -478,10 +466,9 @@ async fn subscribe_is_bounded_and_reports_an_overflow_cursor() {
             .inject_text("conv", &format!("flood-{index}"), "x")
             .unwrap();
     }
-    // Keep the subscription socket unread until the flood has been accepted.
-    // Otherwise a fast reader can drain the bounded queues as quickly as the
-    // publisher fills them, making overflow depend on socket buffering.
-    wait_for_ring_messages(&paths, 512).await;
+    // Wait until the final injected message reaches the ring. This ensures
+    // every earlier flood message has been processed before resubscribing.
+    wait_for_message(&paths, "flood-1023").await;
     let overflow = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             let line = lines.next_line().await.unwrap().unwrap();
