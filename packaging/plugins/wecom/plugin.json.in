@@ -5,7 +5,7 @@
   "version": "0.1.0",
   "plugin_type": "channel",
   "api_version": 1,
-  "protocol_version": 1,
+  "protocol_version": 2,
   "core_compatibility": {
     "min_core_version": "0.1.0",
     "max_core_version": "0.1.0"

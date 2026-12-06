@@ -1,4 +1,4 @@
-# Plugin contract v1
+# Plugin contract
 
 This is the trust and wire boundary between emo and independently built
 plugins. It is intentionally small and versioned. The normative manifest types
@@ -30,7 +30,7 @@ manifest-driven command execution.
   "version": "0.1.0",
   "plugin_type": "channel",
   "api_version": 1,
-  "protocol_version": 1,
+  "protocol_version": 2,
   "core_compatibility": {
     "min_core_version": "0.1.0",
     "max_core_version": "0.1.0"
@@ -65,7 +65,9 @@ manifest-driven command execution.
 
 Validation is fail-closed:
 
-- `manifest_version`, `api_version`, and `protocol_version` must be `1`.
+- `manifest_version` and `api_version` must be `1`.
+- Channel `protocol_version` must be `1` or `2`. Harness plugins remain
+  protocol v1 only.
 - The core version must be within the inclusive semantic-version range.
 - `id` is 1–64 lowercase ASCII letters, digits, or hyphens and starts with a
   letter. `display_name` is a non-empty, control-free label of at most 64
@@ -97,8 +99,17 @@ Validation is fail-closed:
 ### Permissions are declarations, not self-authorization
 
 `network_domains` records the expected outbound destinations for review. The
-portable v1 host does **not** provide an OS network sandbox, so this is not an
-enforced firewall. A plugin remains executable code trusted by the local user.
+manifest and protocol grant no network capability, and emo does not intentionally
+provide network authority through the plugin contract. This is not an enforced
+firewall: a plugin remains native executable code running as the local OS user
+and inherits that user's OS permissions, including any filesystem and network
+access those permissions already allow. Process separation is not an OS sandbox,
+so this slice does not establish OS-level confinement.
+
+Likewise, Harness plan output is data evaluated by `emo-cli`; the contract does
+not intentionally grant the plugin a host-mediated filesystem capability. That
+statement does not mean the native child cannot access files allowed by its
+inherited OS permissions.
 
 `credential_variables` contains secret environment-variable **names**, never
 values. `environment_variables` declares non-secret configuration such as an
@@ -161,7 +172,7 @@ Request:
 
 ```json
 {
-  "protocol_version": 1,
+  "protocol_version": 2,
   "request_id": 1,
   "method": "channel.next_event",
   "params": { "wait_ms": 1000 }
@@ -172,10 +183,10 @@ Response:
 
 ```json
 {
-  "protocol_version": 1,
+  "protocol_version": 2,
   "request_id": 1,
   "ok": true,
-  "result": {}
+  "result": { "connected": true, "event": null }
 }
 ```
 
@@ -183,7 +194,7 @@ Failure:
 
 ```json
 {
-  "protocol_version": 1,
+  "protocol_version": 2,
   "request_id": 1,
   "ok": false,
   "result": null,
@@ -191,9 +202,11 @@ Failure:
 }
 ```
 
-The host checks protocol version and matching request id. Plugin error strings
-are not forwarded to callers or logs; the host returns a generic category such
-as `plugin request timed out` or `plugin process failed`.
+The host checks protocol version and matching request id, and the response must
+echo the request's protocol version. Channel plugins may accept protocol v1 or
+v2; Harness plugins use v1. Plugin error strings are not forwarded to callers or
+logs; the host returns a generic category such as `plugin request timed out` or
+`plugin process failed`.
 
 Stable `error_code` values have host-side lifecycle semantics:
 
@@ -209,20 +222,33 @@ Stable `error_code` values have host-side lifecycle semantics:
 
 | Method | Params | Result |
 | --- | --- | --- |
-| `channel.next_event` | `{ "wait_ms": 1000 }` | `null` for timeout/non-text, or `{ "envelope": {...}, "body_base64": "..." }` |
+| `channel.next_event` (v1) | `{ "wait_ms": 1000 }` | `null` for timeout/non-text, or `{ "envelope": {...}, "body_base64": "..." }` |
+| `channel.next_event` (v2) | `{ "wait_ms": 1000 }` | `{ "connected": boolean, "event": null }` or `{ "connected": true, "event": { "envelope": {...}, "body_base64": "..." } }` |
 | `channel.send_text` | `{ "conversation_id": "...", "text_base64": "...", "reply_to": null }` | serialized `SentRef` |
 | `shutdown` | `null` | `null`, then exit |
 
 The envelope contains references and metadata only. It must not contain a body,
 text, content, payload, raw platform event, credential, or attachment key. The
 base64 field is the only body carrier and exists only for the lifetime of the
-request/response exchange. v1 channel plugins drop non-text events.
+request/response exchange. Channel plugins drop non-text events.
 
-Process existence is not platform connectivity. The host keeps those states
-separate and reports `connected=true` only after a successful channel response:
-a null poll, a validated inbound message, or a validated send reference. Spawn,
-package validation, and unrelated protocol successes never mark a channel
-connected.
+Process existence is not platform connectivity. Protocol v1's bare `null` result
+is ambiguous between timeout and disconnect, so the host fails closed and keeps
+`connected=false`. Protocol v2 makes idle connectivity explicit: an idle result
+reports the adapter's current `connected` value, including `false` after a
+disconnect or close; a v2 event must report `connected=true`. A validated inbound
+message or successful send reference also confirms connectivity. Errors, child
+exit, protocol failure, and shutdown clear the connected state. Spawn, package
+validation, and unrelated protocol successes never mark a channel connected.
+
+Host-side deduplication records a message id only after the daemon confirms
+acceptance through the host-owned acknowledgement callback. A rejection or
+cancelled acceptance therefore leaves the same id retryable if the platform
+redelivers it; accepted duplicates remain suppressed by the bounded in-memory
+set. Protocol-v2 channel plugins must not suppress a redelivered id before host
+acceptance: they return platform retries, and the host is the authoritative
+post-acceptance deduplicator. The Feishu and WeCom reference adapters follow this
+rule so a rejected delivery cannot be lost inside the plugin.
 
 ### Harness methods
 
@@ -231,19 +257,24 @@ connected.
 | `harness.plan` | setup context supplied by `emo-cli` | declarative plan |
 | `shutdown` | `null` | `null`, then exit |
 
-A Harness plugin cannot write files. The Codex reference plan returns
-`plugin_id`, `label`, `detected`, `evidence`, `writes`, and `restart`. Each write
-contains an exact `path`, base64 `bytes_base64`, and integer `mode`. The CLI
-accepts only the two exact Codex paths, requires exactly `0600` for the config
-and `0644` for the skill, validates base64, rejects symlink traversal at or below
-the Codex home, and applies the plan through the existing locked
-rollback-capable setup writer.
+The Harness protocol does not intentionally grant a plugin host-mediated
+filesystem capability: a plan is data, not an executable write instruction. The
+native plugin process still inherits its OS user's permissions and is not
+sandboxed by this slice. The Codex reference plan returns `plugin_id`, `label`,
+`detected`, `evidence`, `writes`, and `restart`. Each write contains an exact
+`path`, base64 `bytes_base64`, and integer `mode`. The CLI accepts only the two
+exact Codex paths, requires exactly `0600` for the config and `0644` for the
+skill, validates base64, rejects symlink traversal at or below the Codex home,
+and applies the plan through the existing locked rollback-capable setup writer.
 
 ## Versioning and compatibility
 
 - Manifest version changes when the package format changes incompatibly.
 - Host API version changes when manifest semantics change incompatibly.
 - Protocol version changes when the JSON wire format changes incompatibly.
+  Channel protocol v2 deliberately changes `channel.next_event`'s idle result to
+  carry explicit connectivity; the host retains v1 support for existing channel
+  plugins. Harness protocol remains v1.
 - Plugin `version` is independent and uses semantic versioning.
 - Core compatibility is an inclusive `min`/`max` range. Unknown or incompatible
   versions are rejected before execution.

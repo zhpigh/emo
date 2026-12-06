@@ -14,7 +14,8 @@ use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use emo_channel_wecom::from_env;
 use emo_core::{Channel, EmoError, InboundMessage, MessageKind, SecretBytes};
 use emo_plugin_host::{
-    MAX_FRAME_BYTES, ProtocolRequest, ProtocolResponse, read_protocol_frame, zeroize_json_strings,
+    MAX_FRAME_BYTES, PROTOCOL_VERSION_V1, PROTOCOL_VERSION_V2, ProtocolRequest, ProtocolResponse,
+    read_protocol_frame, zeroize_json_strings,
 };
 use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt;
@@ -39,7 +40,14 @@ async fn main() -> io::Result<()> {
 
     while let Some(mut frame) = read_protocol_frame(&mut stdin).await? {
         let mut request: ProtocolRequest = match serde_json::from_slice::<ProtocolRequest>(&frame) {
-            Ok(request) if request.protocol_version == 1 => request,
+            Ok(request)
+                if matches!(
+                    request.protocol_version,
+                    PROTOCOL_VERSION_V1 | PROTOCOL_VERSION_V2
+                ) =>
+            {
+                request
+            }
             _ => {
                 frame.zeroize();
                 write_response(
@@ -57,11 +65,12 @@ async fn main() -> io::Result<()> {
             }
         };
         frame.zeroize();
+        let protocol_version = request.protocol_version;
         let (result, error_code) = match request.method.as_str() {
             "channel.next_event" => {
                 zeroize_json_strings(&mut request.params);
                 match ensure_channel(&mut channel, true).await {
-                    Ok(()) => next_event(channel.as_mut().unwrap()).await,
+                    Ok(()) => next_event(channel.as_mut().unwrap(), protocol_version).await,
                     Err(code) => (Value::Null, Some(code)),
                 }
             }
@@ -90,7 +99,7 @@ async fn main() -> io::Result<()> {
         write_response(
             &mut stdout,
             ProtocolResponse {
-                protocol_version: 1,
+                protocol_version,
                 request_id: request.request_id,
                 ok: error_code.is_none(),
                 result,
@@ -131,7 +140,16 @@ async fn ensure_channel(slot: &mut Option<ChannelState>, connect: bool) -> Resul
     Ok(())
 }
 
-async fn next_event(state: &mut ChannelState) -> (Value, Option<String>) {
+fn idle_result(channel: &Arc<dyn Channel>, protocol_version: u32) -> Value {
+    let connected = channel.info().connected;
+    match protocol_version {
+        PROTOCOL_VERSION_V2 => json!({"connected": connected, "event": null}),
+        PROTOCOL_VERSION_V1 => Value::Null,
+        _ => unreachable!("validated request protocol version"),
+    }
+}
+
+async fn next_event(state: &mut ChannelState, protocol_version: u32) -> (Value, Option<String>) {
     if state.pending_event.is_none() {
         let channel = state.channel.clone();
         state.pending_event = Some(Box::pin(async move { channel.next_event().await }));
@@ -140,17 +158,24 @@ async fn next_event(state: &mut ChannelState) -> (Value, Option<String>) {
     tokio::pin!(wait);
     let event = tokio::select! {
         event = state.pending_event.as_mut().unwrap() => event,
-        _ = &mut wait => return (Value::Null, None),
+        _ = &mut wait => return (idle_result(&state.channel, protocol_version), None),
     };
     state.pending_event = None;
     match event {
-        None => (Value::Null, None),
-        Some(message) if message.envelope.kind != MessageKind::Text => (Value::Null, None),
+        None => (idle_result(&state.channel, protocol_version), None),
+        Some(message) if message.envelope.kind != MessageKind::Text => {
+            (idle_result(&state.channel, protocol_version), None)
+        }
         Some(message) => {
             let envelope = message.envelope;
             let mut body_base64 = BASE64.encode(message.body.as_bytes());
-            let value = json!({"envelope": envelope, "body_base64": body_base64});
+            let event = json!({"envelope": envelope, "body_base64": body_base64});
             body_base64.zeroize();
+            let value = match protocol_version {
+                PROTOCOL_VERSION_V2 => json!({"connected": true, "event": event}),
+                PROTOCOL_VERSION_V1 => event,
+                _ => unreachable!("validated request protocol version"),
+            };
             (value, None)
         }
     }

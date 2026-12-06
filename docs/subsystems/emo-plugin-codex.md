@@ -2,7 +2,10 @@
 
 `crates/emo-plugin-codex` is the reference Harness plugin. The independent
 `emo-plugin-codex` executable accepts one `harness.plan` request and returns a
-declarative setup plan; it does not write files or execute commands.
+declarative setup plan. The reference implementation does not write files or
+execute commands, and the protocol intentionally grants no host-mediated
+filesystem or network capability. The native process still inherits its OS
+user's permissions; this slice does not establish an OS sandbox.
 
 The plan preserves the existing Codex behavior:
 

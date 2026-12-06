@@ -25,7 +25,10 @@ use tokio::sync::{Mutex as AsyncMutex, Notify};
 use tracing::warn;
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::{InstalledPlugin, PluginError, PluginManager, PluginType};
+use crate::{
+    InstalledPlugin, PROTOCOL_VERSION_V1, PROTOCOL_VERSION_V2, PluginError, PluginManager,
+    PluginType,
+};
 
 pub const MAX_FRAME_BYTES: usize = 2 * 1024 * 1024;
 const MAX_ATTEMPTS: usize = 3;
@@ -149,7 +152,7 @@ pub struct PluginChannel {
     stopped: AtomicBool,
     /// Process existence is runtime state, not platform connectivity.
     running: AtomicBool,
-    /// Set only after a successful channel response confirms platform access.
+    /// Confirmed platform connectivity, distinct from process existence.
     connected: AtomicBool,
     child_handle: Mutex<Option<Arc<AsyncMutex<Child>>>>,
     seen: Mutex<(HashSet<String>, VecDeque<String>)>,
@@ -223,7 +226,7 @@ impl PluginChannel {
         }
         let id = state.process.as_ref().map_or(1, |process| process.next_id);
         let mut request = ProtocolRequest {
-            protocol_version: 1,
+            protocol_version: self.installed.manifest.protocol_version,
             request_id: id,
             method: method.to_owned(),
             params,
@@ -251,7 +254,7 @@ impl PluginChannel {
                 .flush()
                 .await
                 .map_err(|_| ResponseError::Protocol)?;
-            read_response(&mut process.stdout, id).await
+            read_response(&mut process.stdout, id, request.protocol_version).await
         };
         let shutdown = self.shutdown_notify.notified();
         tokio::pin!(shutdown);
@@ -281,6 +284,7 @@ impl PluginChannel {
                     }
                 }
                 ApplicationError::Other => {
+                    self.connected.store(false, Ordering::SeqCst);
                     if method == "channel.next_event" && record_failure(&mut state) {
                         self.stop_process(&mut state).await;
                         Err(EmoError::Unavailable)
@@ -448,7 +452,7 @@ impl PluginChannel {
             next_id,
         } = process;
         let request = ProtocolRequest {
-            protocol_version: 1,
+            protocol_version: self.installed.manifest.protocol_version,
             request_id: next_id,
             method: "shutdown".into(),
             params: Value::Null,
@@ -491,19 +495,21 @@ impl PluginChannel {
         }
     }
 
-    fn remember(&self, id: &str) -> bool {
+    fn is_seen(&self, id: &str) -> bool {
+        self.seen.lock().unwrap().0.contains(id)
+    }
+
+    fn remember(&self, id: &str) {
         let mut seen = self.seen.lock().unwrap();
-        if seen.0.contains(id) {
-            return false;
+        if !seen.0.insert(id.to_owned()) {
+            return;
         }
-        seen.0.insert(id.to_owned());
         seen.1.push_back(id.to_owned());
         while seen.1.len() > DEDUPE_CAPACITY {
             if let Some(old) = seen.1.pop_front() {
                 seen.0.remove(&old);
             }
         }
-        true
     }
 }
 
@@ -513,23 +519,43 @@ impl emo_core::EventSource for PluginChannel {
         self.channel_id()
     }
 
+    fn acknowledge(&self, message_id: &str) {
+        self.remember(message_id);
+    }
+
     async fn next_event(&self) -> Option<InboundMessage> {
         while !self.stopped.load(Ordering::SeqCst) {
             let result = self
                 .request("channel.next_event", json!({"wait_ms": 1000}))
                 .await;
             match result {
-                Ok(Value::Null) => {
-                    // A successful poll is the plugin's confirmation that its
-                    // platform connection completed. Process existence alone is
-                    // never reported as connected.
-                    self.connected.store(true, Ordering::SeqCst);
-                    // `null` is the normal timeout/non-text result. A small
-                    // delay prevents a hostile plugin from creating a tight
-                    // local loop without treating healthy idle polls as crashes.
-                    tokio::time::sleep(Duration::from_millis(10)).await;
-                }
                 Ok(value) => {
+                    let (poll_connected, event) = match self.installed.manifest.protocol_version {
+                        PROTOCOL_VERSION_V2 => match decode_next_event_result(value) {
+                            Ok(result) => result,
+                            Err(()) => {
+                                warn!(
+                                    channel_id = self.channel_id(),
+                                    "plugin returned an invalid next-event result; restarting child"
+                                );
+                                self.stop_for_protocol_failure().await;
+                                tokio::time::sleep(self.backoff_delay().await).await;
+                                continue;
+                            }
+                        },
+                        PROTOCOL_VERSION_V1 if value.is_null() => (false, None),
+                        PROTOCOL_VERSION_V1 => (false, Some(value)),
+                        _ => unreachable!("validated plugin protocol version"),
+                    };
+                    self.connected.store(poll_connected, Ordering::SeqCst);
+                    let Some(value) = event else {
+                        // A v2 idle result carries explicit connectivity. Legacy
+                        // v1 null polls remain ambiguous and therefore fail
+                        // closed as non-connected. The delay prevents a
+                        // hostile plugin from creating a tight local loop.
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                        continue;
+                    };
                     let Ok(message) = decode_inbound_message(value) else {
                         warn!(
                             channel_id = self.channel_id(),
@@ -552,10 +578,10 @@ impl emo_core::EventSource for PluginChannel {
                         continue;
                     }
                     self.connected.store(true, Ordering::SeqCst);
-                    if !self.remember(&message.envelope.message_id) {
-                        // Duplicates are expected after reconnects. Suppress them
-                        // without consuming the crash-restart budget or creating
-                        // a tight local loop.
+                    if self.is_seen(&message.envelope.message_id) {
+                        // Only daemon-acknowledged ids are suppressed. An event
+                        // whose acceptance failed remains retryable on platform
+                        // redelivery.
                         tokio::time::sleep(Duration::from_millis(10)).await;
                         continue;
                     }
@@ -635,14 +661,22 @@ impl ChannelSender for PluginChannel {
         });
         encoded_text.zeroize();
         let value = self.request("channel.send_text", params).await?;
-        let sent: SentRef = serde_json::from_value(value)
-            .map_err(|_| EmoError::Channel("plugin returned an invalid send reference".into()))?;
+        let sent: SentRef = match serde_json::from_value(value) {
+            Ok(sent) => sent,
+            Err(_) => {
+                self.connected.store(false, Ordering::SeqCst);
+                return Err(EmoError::Channel(
+                    "plugin returned an invalid send reference".into(),
+                ));
+            }
+        };
         if sent.channel != self.channel_id()
             || sent.conversation_id != conversation_id
             || sent.message_id.is_empty()
             || sent.timestamp <= 0
             || sent.size != text.len()
         {
+            self.connected.store(false, Ordering::SeqCst);
             return Err(EmoError::Channel(
                 "plugin returned a send reference outside the authorized request".into(),
             ));
@@ -695,6 +729,38 @@ impl Channel for PluginChannel {
             return Err(EmoError::NotPermitted);
         }
         validate_required_credentials(&current.manifest)
+    }
+}
+
+/// Decode the protocol-v2 polling result. `connected` is an explicit platform
+/// signal for idle polls; an event is itself proof of connectivity and must be
+/// accompanied by `connected: true`.
+fn decode_next_event_result(mut value: Value) -> Result<(bool, Option<Value>), ()> {
+    let Some(object) = value.as_object_mut() else {
+        zeroize_json_strings(&mut value);
+        return Err(());
+    };
+    if object.len() != 2
+        || !object.contains_key("connected")
+        || !object.contains_key("event")
+        || !object.get("connected").and_then(Value::as_bool).is_some()
+    {
+        zeroize_json_strings(&mut value);
+        return Err(());
+    }
+    let connected = object
+        .get("connected")
+        .and_then(Value::as_bool)
+        .expect("checked above");
+    let event = object.remove("event").expect("event key checked above");
+    zeroize_json_strings(&mut value);
+    match event {
+        Value::Null => Ok((connected, None)),
+        event if connected => Ok((true, Some(event))),
+        mut event => {
+            zeroize_json_strings(&mut event);
+            Err(())
+        }
     }
 }
 
@@ -765,7 +831,7 @@ pub async fn invoke_harness_plugin(
         }
     };
     let mut request = ProtocolRequest {
-        protocol_version: 1,
+        protocol_version: installed.manifest.protocol_version,
         request_id: 1,
         method: "harness.plan".into(),
         params,
@@ -810,7 +876,7 @@ pub async fn invoke_harness_plugin(
             .map_err(|_| ResponseError::Protocol)?;
         stdin.flush().await.map_err(|_| ResponseError::Protocol)?;
         drop(stdin);
-        read_response(&mut stdout, 1).await
+        read_response(&mut stdout, 1, installed.manifest.protocol_version).await
     };
     let result = tokio::time::timeout(timeout, exchange).await;
     let _ = child.start_kill();
@@ -922,6 +988,7 @@ where
 async fn read_response<R>(
     reader: &mut R,
     expected_id: u64,
+    expected_protocol_version: u32,
 ) -> std::result::Result<Value, ResponseError>
 where
     R: AsyncRead + Unpin,
@@ -934,7 +1001,8 @@ where
     };
     let mut response: ProtocolResponse =
         serde_json::from_slice(&line).map_err(|_| ResponseError::Protocol)?;
-    if response.protocol_version != 1 || response.request_id != expected_id {
+    if response.protocol_version != expected_protocol_version || response.request_id != expected_id
+    {
         zeroize_json_strings(&mut response.result);
         if let Some(error_code) = &mut response.error_code {
             error_code.zeroize();
@@ -1030,6 +1098,28 @@ mod tests {
         credentials: &[&str],
         environment: &[&str],
     ) -> (PluginManager, InstalledPlugin, PathBuf) {
+        install_script_with_protocol(
+            root,
+            id,
+            script,
+            timeout_ms,
+            send,
+            credentials,
+            environment,
+            PROTOCOL_VERSION_V1,
+        )
+    }
+
+    fn install_script_with_protocol(
+        root: &Path,
+        id: &str,
+        script: &str,
+        timeout_ms: u64,
+        send: bool,
+        credentials: &[&str],
+        environment: &[&str],
+        protocol_version: u32,
+    ) -> (PluginManager, InstalledPlugin, PathBuf) {
         let source = root.join(format!("source-{id}"));
         let executable = source.join("bin/plugin");
         fs::create_dir_all(executable.parent().unwrap()).unwrap();
@@ -1041,7 +1131,7 @@ mod tests {
             version: "1.0.0".into(),
             plugin_type: PluginType::Channel,
             api_version: HOST_API_VERSION,
-            protocol_version: 1,
+            protocol_version,
             core_compatibility: Compatibility {
                 min_core_version: "0.1.0".into(),
                 max_core_version: "0.9.0".into(),
@@ -1093,23 +1183,31 @@ mod tests {
     }
 
     fn correlated_response_script(result: &str) -> String {
+        correlated_response_script_with_protocol(PROTOCOL_VERSION_V1, result)
+    }
+
+    fn correlated_response_script_with_protocol(protocol_version: u32, result: &str) -> String {
         format!(
             "#!/bin/sh\nprintf 'x\\n' >> starts\nresult='{result}'\n\
              while IFS= read -r line; do\n\
                id=${{line#*\\\"request_id\\\":}}\n\
                id=${{id%%,*}}\n\
-               printf '%s\\n' \"{{\\\"protocol_version\\\":1,\\\"request_id\\\":$id,\\\"ok\\\":true,\\\"result\\\":$result,\\\"error_code\\\":null}}\"\n\
+               printf '%s\\n' \"{{\\\"protocol_version\\\":{protocol_version},\\\"request_id\\\":$id,\\\"ok\\\":true,\\\"result\\\":$result,\\\"error_code\\\":null}}\"\n\
              done\n"
         )
     }
 
     fn correlated_error_script(error_code: &str) -> String {
+        correlated_error_script_with_protocol(PROTOCOL_VERSION_V1, error_code)
+    }
+
+    fn correlated_error_script_with_protocol(protocol_version: u32, error_code: &str) -> String {
         format!(
             "#!/bin/sh\nprintf 'x\\n' >> starts\nwhile IFS= read -r line; do\n\
                printf 'x\\n' >> requests\n\
                id=${{line#*\\\"request_id\\\":}}\n\
                id=${{id%%,*}}\n\
-               printf '%s\\n' \"{{\\\"protocol_version\\\":1,\\\"request_id\\\":$id,\\\"ok\\\":false,\\\"result\\\":null,\\\"error_code\\\":\\\"{error_code}\\\"}}\"\n\
+               printf '%s\\n' \"{{\\\"protocol_version\\\":{protocol_version},\\\"request_id\\\":$id,\\\"ok\\\":false,\\\"result\\\":null,\\\"error_code\\\":\\\"{error_code}\\\"}}\"\n\
              done\n"
         )
     }
@@ -1194,7 +1292,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn idle_null_polls_do_not_restart_the_child() {
+    async fn legacy_idle_null_polls_fail_closed_without_restarting_the_child() {
         let temp = tempfile::tempdir().unwrap();
         let script = correlated_response_script("null");
         let (manager, installed, directory) =
@@ -1211,9 +1309,120 @@ mod tests {
             1,
             "normal empty polls must not exhaust the restart budget"
         );
-        assert!(channel.info().connected);
+        assert!(
+            !channel.info().connected,
+            "legacy null polls cannot prove platform connectivity"
+        );
         channel.shutdown().await;
         assert!(!channel.info().connected);
+        assert!(pump.await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn protocol_v2_idle_poll_reports_explicit_connected_state() {
+        let temp = tempfile::tempdir().unwrap();
+        let result = json!({"connected": true, "event": null}).to_string();
+        let script = correlated_response_script_with_protocol(PROTOCOL_VERSION_V2, &result);
+        let (manager, installed, directory) = install_script_with_protocol(
+            temp.path(),
+            "idle-connected",
+            &script,
+            1_000,
+            false,
+            &[],
+            &[],
+            PROTOCOL_VERSION_V2,
+        );
+        let channel = PluginChannel::new(installed, directory, manager).unwrap();
+
+        let pump_channel = channel.clone();
+        let pump = tokio::spawn(async move { pump_channel.next_event().await });
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert!(
+            channel.info().connected,
+            "an explicit v2 connected idle result must report connectivity"
+        );
+        channel.shutdown().await;
+        assert!(!channel.info().connected);
+        assert!(pump.await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn protocol_v2_disconnected_or_closed_idle_stays_non_connected() {
+        let temp = tempfile::tempdir().unwrap();
+        let result = json!({"connected": false, "event": null}).to_string();
+        let script = correlated_response_script_with_protocol(PROTOCOL_VERSION_V2, &result);
+        let (manager, installed, directory) = install_script_with_protocol(
+            temp.path(),
+            "idle-disconnected",
+            &script,
+            1_000,
+            false,
+            &[],
+            &[],
+            PROTOCOL_VERSION_V2,
+        );
+        let channel = PluginChannel::new(installed, directory, manager).unwrap();
+        let pump_channel = channel.clone();
+        let pump = tokio::spawn(async move { pump_channel.next_event().await });
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert!(!channel.info().connected);
+        assert!(
+            !pump.is_finished(),
+            "a disconnected or closed idle poll remains bounded instead of ending the pump"
+        );
+        channel.shutdown().await;
+        assert!(pump.await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn process_exit_after_confirmed_connectivity_clears_state() {
+        let temp = tempfile::tempdir().unwrap();
+        let event = inbound_result("exit-connected", "eA==").to_string();
+        let connected = json!({"connected": true, "event": null}).to_string();
+        let result = format!("{{\"connected\":true,\"event\":{event}}}");
+        let script = format!(
+            "#!/bin/sh\nprintf 'x\\n' >> starts\n\
+             while IFS= read -r line; do\n\
+               count=0\n\
+               if [ -f polls ]; then read count < polls; fi\n\
+               count=$((count + 1))\n\
+               printf '%s\\n' \"$count\" > polls\n\
+               id=${{line#*\\\"request_id\\\":}}\n\
+               id=${{id%%,*}}\n\
+               if [ \"$count\" -eq 1 ]; then result='{result}'; else result='{connected}'; fi\n\
+               printf '%s\\n' \"{{\\\"protocol_version\\\":2,\\\"request_id\\\":$id,\\\"ok\\\":true,\\\"result\\\":$result,\\\"error_code\\\":null}}\"\n\
+               if [ \"$count\" -ge 2 ]; then exit 0; fi\n\
+             done\n"
+        );
+        let (manager, installed, directory) = install_script_with_protocol(
+            temp.path(),
+            "exit-connected",
+            &script,
+            1_000,
+            false,
+            &[],
+            &[],
+            PROTOCOL_VERSION_V2,
+        );
+        let channel = PluginChannel::new(installed, directory.clone(), manager).unwrap();
+        let message = channel.next_event().await.unwrap();
+        assert!(channel.info().connected);
+        channel.acknowledge(&message.envelope.message_id);
+
+        let pump_channel = channel.clone();
+        let pump = tokio::spawn(async move { pump_channel.next_event().await });
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if !channel.info().connected {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("child exit must clear confirmed connectivity");
+        channel.shutdown().await;
         assert!(pump.await.unwrap().is_none());
     }
 
@@ -1704,7 +1913,8 @@ mod tests {
             &[],
         );
         let channel = PluginChannel::new(installed, directory.clone(), manager).unwrap();
-        assert!(channel.next_event().await.is_some());
+        let message = channel.next_event().await.unwrap();
+        channel.acknowledge(&message.envelope.message_id);
         channel.stop_for_protocol_failure().await;
 
         let pump_channel = channel.clone();
@@ -1726,6 +1936,40 @@ mod tests {
         assert!(
             !pump.is_finished(),
             "duplicate events must keep polling instead of ending the pump"
+        );
+        channel.shutdown().await;
+        assert!(pump.await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn unacknowledged_event_is_redelivered_before_accepted_duplicates_are_suppressed() {
+        let temp = tempfile::tempdir().unwrap();
+        let result = inbound_result("redelivery", "eA==").to_string();
+        let (manager, installed, directory) = install_script(
+            temp.path(),
+            "redelivery",
+            &correlated_response_script(&result),
+            1_000,
+            false,
+            &[],
+            &[],
+        );
+        let channel = PluginChannel::new(installed, directory.clone(), manager).unwrap();
+
+        // Simulate transient daemon rejection: receiving the event does not
+        // acknowledge it, so the next platform redelivery remains retryable.
+        let first = channel.next_event().await.unwrap();
+        let second = channel.next_event().await.unwrap();
+        assert_eq!(first.envelope.message_id, second.envelope.message_id);
+
+        // Once the daemon accepts the event, later duplicates are suppressed.
+        channel.acknowledge(&first.envelope.message_id);
+        let pump_channel = channel.clone();
+        let pump = tokio::spawn(async move { pump_channel.next_event().await });
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert!(
+            !pump.is_finished(),
+            "an accepted duplicate must keep polling instead of ending the pump"
         );
         channel.shutdown().await;
         assert!(pump.await.unwrap().is_none());

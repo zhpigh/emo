@@ -28,7 +28,7 @@ The boundaries are:
 | `emo-core` | Domain types, metadata-only envelopes, policy, redaction | Know channel or Harness implementations |
 | `emo-plugin-host` | Manifest validation, integrity, local installation, lifecycle, bounded process protocol | Statically link channel or Harness adapters |
 | Channel plugin | Own one adapter and translate its events/sends to the protocol | Open a second daemon, persist bodies, choose host policy |
-| Harness plugin | Return declarative setup write plans | Write files directly or execute commands |
+| Harness plugin | Return declarative setup write plans | Treat plan data as host authorization or execute commands through the host |
 | `emo-daemon` | Own channel plugin processes, memory ring, IPC, routing, send policy | Link plugin-backed channel crates or trust plugin self-authorization |
 | `emo-cli` | Install/manage packages, authorize Harness plans, invoke transactional writes | Give a Harness plugin arbitrary filesystem access |
 
@@ -64,8 +64,8 @@ reproducible measurement plan is in [plugin performance](../plugins/performance.
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | Static Rust adapters (previous design) | One large daemon; every adapter linked | Fast process start, all code resident | All adapter code and state in daemon RSS | Lowest call overhead | A panic or memory bug can stop every channel | Good within Rust targets | Tightly coupled to one build; not independently replaceable |
 | In-process Rust `cdylib` / C ABI | Smaller daemon, separate plugin files | Dynamic load on first use | Shared address space; code pages may be shared | Low call overhead, but still in-process | Poor crash isolation; unsafe ABI mistakes can corrupt host | Platform-specific dynamic loading and symbol rules | Rust has no stable C ABI; every rebuild risks mismatch |
-| Subprocess + stdio/local IPC (chosen) | Small host; each plugin carries its adapter | Process spawn on first request; measurable but bounded | Disabled plugins use none; enabled idle plugins have separate RSS | JSON and pipe add overhead; acceptable for channel I/O | Strong process isolation; host can time out, terminate, and restart | stdin/stdout and environment are portable; Unix-socket daemon remains host-specific | Only versioned JSON contract; no shared Rust ABI |
-| Subprocess + local socket | Similar to stdio | Additional socket setup | Similar to stdio | Similar, with socket framing | Strong isolation | More platform-specific addressing and lifecycle code | Same stable contract benefit |
+| Subprocess + stdio/local IPC (chosen) | Small host; each plugin carries its adapter | Process spawn on first request; measurable but bounded | Disabled plugins use none; enabled idle plugins have separate RSS | JSON and pipe add overhead; acceptable for channel I/O | Strong crash isolation; host can time out, terminate, and restart | stdin/stdout and environment are portable; Unix-socket daemon remains host-specific | Only versioned JSON contract; no shared Rust ABI |
+| Subprocess + local socket | Similar to stdio | Additional socket setup | Similar to stdio | Similar, with socket framing | Strong crash isolation | More platform-specific addressing and lifecycle code | Same stable contract benefit |
 | WASM / sandboxed runtime | Compact artifacts possible | Fast instantiation | Can be very low | Often good | Strong when sandbox is complete | Runtime and host API availability vary | Language-neutral, but adds a runtime and capability system |
 
 The subprocess/stdio option is the least complex mechanism that provides
@@ -87,12 +87,16 @@ initial request/response protocol.
   process and retain no significant runtime memory.
 - Requests are serialized, bounded to 2 MiB, and timed out. A child crash is
   isolated and restarted only within a bounded budget. Host-side message-id
-  deduplication survives child restarts.
+  deduplication survives child restarts and records ids only after daemon
+  acceptance, leaving rejected deliveries retryable.
 - Enable, disable, and remove require the daemon lock, proving the daemon is
   stopped and its plugin children have been joined. Start the daemon after
   enabling. This is deliberately restart-based rather than unsafe hot reload.
-- Harness plugins run once per setup plan. The host authorizes exact output
-  paths and performs locked, rollback-capable writes; the plugin cannot write.
+- Harness plugins run once per setup plan. The protocol does not intentionally
+  grant host-mediated filesystem authority: the CLI authorizes exact output
+  paths and performs locked, rollback-capable writes. The native child still
+  inherits its OS user's permissions, so this slice does not establish an OS
+  filesystem sandbox.
 
 ## Consequences
 
@@ -108,8 +112,10 @@ Positive:
 Costs and limitations:
 
 - Process startup, JSON serialization, and separate RSS have a measurable cost.
-- The portable host does not yet provide an OS network sandbox. Declared
-  network domains are review metadata, not an enforced firewall.
+- The portable host does not yet provide OS network or filesystem confinement.
+  The manifest and protocol intentionally grant no host-mediated network or
+  filesystem capability, but native children inherit OS-user permissions.
+  Declared network domains are review metadata, not an enforced firewall.
 - Initial channel plugins support text only. Attachments fail closed. Email
   remains host-native until a future plugin contract preserves its draft,
   per-send attachment approval, and dynamic credential semantics.

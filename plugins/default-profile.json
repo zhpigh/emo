@@ -7,7 +7,7 @@
       "plugin_type": "harness",
       "package": "codex",
       "recommended_enabled": true,
-      "rationale": "Moves Codex setup planning behind the versioned plugin contract without giving the plugin filesystem or network authority."
+      "rationale": "Moves Codex setup planning behind the versioned plugin contract. The manifest and protocol intentionally grant no host-mediated filesystem or network capability; the native child still inherits OS-user permissions, and this slice does not establish an OS sandbox."
     },
     {
       "id": "feishu",

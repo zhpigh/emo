@@ -21,7 +21,7 @@ All commands accept global `--home <path>` or `EMO_HOME`.
 | `info` | Revalidates one package and prints its manifest plus effective enabled state |
 | `install <local-dir>` | Copies only `plugin.json` and the declared entrypoint into a staging directory, revalidates, then atomically renames; installs disabled |
 | `enable <id>` | Requires the daemon lock, proving the daemon and its plugin children are stopped; creates the enabled marker |
-| `disable <id>` | Requires the daemon lock, proving the daemon and its plugin children are stopped; removes the enabled marker |
+| `disable <id>` | Requires the daemon lock, proving the daemon and its plugin children are stopped; removes a regular enabled marker, or quarantines a malformed marker without deleting its contents |
 | `remove <id>` | Requires a disabled plugin and the daemon lock, then removes the package directory |
 
 There is no network install source. A package cannot supply an installer,
@@ -43,6 +43,13 @@ daemon is running. They never change an enabled marker or unlink an executable
 from under a live plugin process. A running process is stopped and joined by
 daemon shutdown before the lock is released.
 
+A non-regular `enabled` marker is never treated as enabled and does not prevent
+daemon startup or package inspection. Run `emo plugin disable <id>` while the
+daemon is stopped to quarantine it as `.enabled.malformed-*`; emo renames the
+marker rather than recursively deleting operator-controlled content or following
+a symlink. Inspect or move the quarantined content yourself before retrying
+`emo plugin enable <id>` or `emo plugin remove <id>`.
+
 Hot reload is not implemented. Adding it later requires an IPC command that
 quiesces sends, stops and joins the old child, validates the new package, and
 only then publishes the replacement. File watching alone is not sufficient.
@@ -55,8 +62,10 @@ only then publishes the replacement. File watching alone is not sufficient.
 - `PluginChannel::connect` revalidates the package and required credentials but
   does not spawn. The first `next_event` or `send_text` request spawns the child.
 - Process existence and platform connectivity are separate. A newly spawned
-  child is not reported as connected; only a successful channel response marks
-  the channel connected.
+  child is not reported as connected. Channel protocol v2 reports explicit
+  connectivity for idle polls; legacy v1 null polls fail closed as non-connected.
+  A validated inbound event or successful send confirms connectivity, while
+  errors, child exit, and shutdown clear it.
 - A disabled plugin has no child process and no significant retained runtime
   memory.
 - Shutdown first interrupts in-flight I/O, then sends a best-effort `shutdown`
@@ -83,7 +92,9 @@ only then publishes the replacement. File watching alone is not sufficient.
 | Child crash | Isolated from daemon and other plugins; bounded restart budget applies |
 | Validation or spawn failure | Charged before validation/spawn; permanent package failures are terminal |
 | Repeated restart beyond budget | Channel fails closed until the daemon restarts after any needed repair |
-| Duplicate inbound message id after restart | Dropped by host-side bounded deduplication |
+| Duplicate inbound message id after daemon acceptance | Dropped by host-side bounded deduplication |
+| Inbound message rejected by the daemon | Id remains unacknowledged and is retryable on platform redelivery |
+| Malformed enabled marker (directory, symlink, or other non-regular file) | Package fails closed as disabled; startup, `list`, and `info` remain available. Explicit `disable` quarantines the marker by rename, preserving its contents or symlink target; `enable` and `remove` require recovery first |
 | Enable/disable/remove while daemon runs | Rejected by the daemon lock |
 
 Requests are serialized per plugin, providing backpressure instead of an

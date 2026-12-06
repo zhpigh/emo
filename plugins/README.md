@@ -13,6 +13,10 @@ This directory contains two different kinds of reviewable inputs:
   installed explicitly with `emo plugin install`. They are independent
   executables, not files in this directory.
 
+The plugin manifest and protocol intentionally grant no host-mediated filesystem
+or network capability. Plugins are native subprocesses, however, and inherit
+their OS user's permissions; this slice does not establish an OS sandbox.
+
 Only Claude Code and Codex receive equivalent guides under the user's home.
 Additional verified adapters receive only an official MCP server entry. Setup
 does not read this directory at runtime. Unknown Harnesses receive the generic

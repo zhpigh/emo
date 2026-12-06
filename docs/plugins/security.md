@@ -4,8 +4,8 @@
 
 Installing a plugin is an explicit trust decision by the local operating-system
 user. A plugin is native executable code. Process separation provides crash
-isolation and a narrow data channel; it is not a sandbox against malicious code,
-root, or a compromised account.
+isolation and a narrow data channel. Process separation is not a sandbox against
+malicious code, root, or a compromised account.
 
 The host reduces accidental privilege and data exposure:
 
@@ -20,9 +20,13 @@ The host reduces accidental privilege and data exposure:
   diagnostics are not forwarded;
 - the host revalidates the installed package immediately before every spawn.
 
-`network_domains` is declarative review metadata. The portable v1 host does not
-install firewall rules or provide an OS network sandbox. Operators must treat
-the declared domains as the plugin's expected behavior, not as enforcement.
+`network_domains` is declarative review metadata. The manifest and protocol
+grant no network capability, and emo does not intentionally provide network
+authority through the plugin contract. The host does not install firewall rules
+or provide an OS network sandbox; the native child inherits the local user's OS
+permissions. Operators must treat the declared domains as expected behavior, not
+as enforcement. The same limitation applies to filesystem access: process
+isolation does not establish OS-level confinement in this slice.
 
 ## No message persistence
 
@@ -41,7 +45,7 @@ Forbidden:
 - filenames, mention text, attachment keys or bytes in logs;
 - app secrets, tenant tokens, capability tokens, or credential values.
 
-The v1 wire protocol carries a body only as `body_base64` in the immediate
+The plugin wire protocol carries a body only as `body_base64` in the immediate
 `channel.next_event` or `channel.send_text` exchange. It is never written to a
 plugin package, manifest, SQLite database, log, trace, fixture, snapshot, or
 error. Host and reference plugins zeroize encoded frame buffers where
@@ -94,10 +98,13 @@ host-mediated credentials. Until then, email remains a host-native exception;
 v1 plugins remain text-only and must not claim email draft, attachment, or
 approval capabilities.
 
-## Harness plans are not filesystem authority
+## Harness plans grant no host-mediated filesystem authority
 
-Harness plugins return data. They do not receive a writable filesystem handle
-and cannot execute a plan. `emo-cli` checks the plugin id and method result,
+Harness plugins return data. The protocol does not intentionally provide a
+writable filesystem capability or let a plan execute itself; `emo-cli` is the
+authority that may apply an approved plan. This is a host-mediated capability
+statement, not an OS sandbox claim: a native plugin child still inherits its OS
+user's filesystem permissions. `emo-cli` checks the plugin id and method result,
 accepts only exact authorized paths, validates base64, requires exactly `0600`
 for the Codex config and `0644` for the emo skill, and uses the existing locked
 transactional writer with rollback. Plugin-controlled writes

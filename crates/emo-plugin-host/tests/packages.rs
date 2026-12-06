@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use emo_plugin_host::{PluginManifest, PluginType};
+use emo_plugin_host::{PROTOCOL_VERSION_V1, PROTOCOL_VERSION_V2, PluginManifest, PluginType};
 use serde_json::Value;
 
 fn repository_root() -> &'static Path {
@@ -28,6 +28,7 @@ fn feishu_template_preserves_identity_and_domain_configuration() {
     assert_eq!(manifest.id, "feishu");
     assert_eq!(manifest.display_name, "飞书");
     assert_eq!(manifest.plugin_type, PluginType::Channel);
+    assert_eq!(manifest.protocol_version, PROTOCOL_VERSION_V2);
     assert!(
         manifest
             .permissions
@@ -44,6 +45,7 @@ fn wecom_template_remains_a_distinct_channel_with_its_display_name() {
     assert_eq!(manifest.id, "wecom");
     assert_eq!(manifest.display_name, "企业微信");
     assert_eq!(manifest.plugin_type, PluginType::Channel);
+    assert_eq!(manifest.protocol_version, PROTOCOL_VERSION_V2);
     assert!(
         manifest
             .permissions
@@ -52,6 +54,14 @@ fn wecom_template_remains_a_distinct_channel_with_its_display_name() {
             .any(|name| name == "EMO_WECOM_WS_URL")
     );
     assert!(!manifest.permissions.attachments);
+}
+
+#[test]
+fn codex_template_keeps_the_harness_on_protocol_v1() {
+    let manifest = template("codex");
+    assert_eq!(manifest.id, "codex");
+    assert_eq!(manifest.plugin_type, PluginType::Harness);
+    assert_eq!(manifest.protocol_version, PROTOCOL_VERSION_V1);
 }
 
 #[test]
@@ -79,4 +89,20 @@ fn default_profile_covers_a_harness_and_two_opt_in_channels() {
             .filter(|plugin| plugin["plugin_type"] == "channel")
             .all(|plugin| { plugin["recommended_enabled"] == Value::Bool(false) })
     );
+
+    let rationale = plugins
+        .iter()
+        .find(|plugin| plugin["plugin_type"] == "harness")
+        .and_then(|plugin| plugin["rationale"].as_str())
+        .unwrap();
+    assert!(rationale.contains("no host-mediated filesystem or network capability"));
+    assert!(rationale.contains("inherits OS-user permissions"));
+    assert!(rationale.contains("does not establish an OS sandbox"));
+
+    let security =
+        std::fs::read_to_string(repository_root().join("docs/plugins/security.md")).unwrap();
+    let security = security.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(security.contains("Process separation is not a sandbox against malicious code"));
+    assert!(security.contains("native child inherits the local user's OS permissions"));
+    assert!(security.contains("process isolation does not establish OS-level confinement"));
 }

@@ -14,9 +14,12 @@ Harness adapters.
 - Construct enabled channel objects lazily without spawning children.
 - Start children with a cleared environment and declared credential names only.
 - Bound frames, serialize requests, enforce timeouts, isolate crashes, and
-  deduplicate inbound message ids across restarts.
-- Keep process existence separate from confirmed platform connectivity and
-  charge startup/operation failures to a bounded backoff budget.
+  deduplicate inbound message ids across restarts only after daemon acceptance.
+- Keep process existence separate from confirmed platform connectivity, honor
+  explicit channel-protocol-v2 idle connectivity, and charge startup/operation
+  failures to a bounded backoff budget.
+- Treat malformed enabled markers as disabled and preserve them through explicit
+  `disable` quarantine rather than deleting operator-controlled content.
 - Invoke one-shot Harness planning plugins.
 
 ## Public surface
@@ -34,8 +37,10 @@ The full package and wire rules are in the
 
 The daemon depends on this crate, not on `emo-channel-*`. Installed executables
 are revalidated before spawn. Disabled plugins have no process. Attachment
-operations are rejected. Declared network domains are metadata, not an OS
-sandbox. See [plugin security](../plugins/security.md).
+operations are rejected. The manifest and protocol intentionally grant no
+host-mediated filesystem or network capability, but native children inherit
+OS-user permissions; declared network domains are metadata, and this slice does
+not establish an OS sandbox. See [plugin security](../plugins/security.md).
 
 ## Tests
 

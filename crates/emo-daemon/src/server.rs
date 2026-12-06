@@ -496,17 +496,20 @@ async fn spawn_channel_pump(
             }
             event = channel.next_event() => {
                 let Some(message) = event else { break };
-                if let Err(error) = accept_inbound(&shared, &message).await {
-                    tracing::warn!(
-                        channel = %channel_id,
-                        message_id = %log_message_id(
-                            channel_id.as_str(),
-                            message.envelope.message_id.as_str()
-                        ),
-                        size = message.envelope.size,
-                        error = %error,
-                        "rejected inbound message"
-                    );
+                match accept_inbound(&shared, &message).await {
+                    Ok(()) => channel.acknowledge(&message.envelope.message_id),
+                    Err(error) => {
+                        tracing::warn!(
+                            channel = %channel_id,
+                            message_id = %log_message_id(
+                                channel_id.as_str(),
+                                message.envelope.message_id.as_str()
+                            ),
+                            size = message.envelope.size,
+                            error = %error,
+                            "rejected inbound message"
+                        );
+                    }
                 }
             }
         }
@@ -1045,6 +1048,12 @@ async fn send_message(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::VecDeque;
+    use std::sync::atomic::AtomicUsize;
+
+    use emo_core::{AttachmentRef, ChannelInfo, ChannelSender, Envelope, EventSource, MessageKind};
+    use tokio::sync::Notify;
+
     use super::*;
 
     #[test]
@@ -1054,6 +1063,169 @@ mod tests {
         assert_eq!(log_conversation_id("messenger", "psid:7"), "<redacted>");
         assert_eq!(log_message_id("feishu", "om_7"), "om_7");
         assert_eq!(log_conversation_id("feishu", "oc_7"), "oc_7");
+    }
+
+    #[tokio::test]
+    async fn rejected_inbound_delivery_is_acknowledged_only_after_redelivery_is_accepted() {
+        struct ProbeChannel {
+            events: Mutex<VecDeque<InboundMessage>>,
+            polls: AtomicUsize,
+            redelivery_waiting: Notify,
+            release_redelivery: Notify,
+            acknowledged: Mutex<Vec<String>>,
+            acknowledgement_ready: Notify,
+        }
+
+        #[async_trait::async_trait]
+        impl EventSource for ProbeChannel {
+            fn id(&self) -> &str {
+                "acceptance-probe"
+            }
+
+            async fn next_event(&self) -> Option<InboundMessage> {
+                match self.polls.fetch_add(1, Ordering::SeqCst) {
+                    0 => self.events.lock().unwrap().pop_front(),
+                    1 => {
+                        self.redelivery_waiting.notify_one();
+                        self.release_redelivery.notified().await;
+                        self.events.lock().unwrap().pop_front()
+                    }
+                    _ => None,
+                }
+            }
+
+            fn acknowledge(&self, message_id: &str) {
+                self.acknowledged
+                    .lock()
+                    .unwrap()
+                    .push(message_id.to_owned());
+                self.acknowledgement_ready.notify_one();
+            }
+        }
+
+        #[async_trait::async_trait]
+        impl ChannelSender for ProbeChannel {
+            async fn send_text(
+                &self,
+                _conversation_id: &str,
+                _text: &SecretBytes,
+                _reply_to: Option<&str>,
+            ) -> EmoResult<SentRef> {
+                Err(EmoError::NotPermitted)
+            }
+
+            async fn send_file(
+                &self,
+                _file_name: &str,
+                _bytes: &SecretBytes,
+                _reply_to: Option<&str>,
+            ) -> EmoResult<SentRef> {
+                Err(EmoError::NotPermitted)
+            }
+
+            async fn download_file(
+                &self,
+                _attachment: &AttachmentRef,
+                _destination: &std::path::Path,
+            ) -> EmoResult<u64> {
+                Err(EmoError::NotPermitted)
+            }
+        }
+
+        #[async_trait::async_trait]
+        impl Channel for ProbeChannel {
+            fn info(&self) -> ChannelInfo {
+                ChannelInfo {
+                    id: self.id().into(),
+                    display_name: "Acceptance probe".into(),
+                    connected: true,
+                    can_send_text: false,
+                    can_send_file: false,
+                    can_download: false,
+                }
+            }
+
+            async fn connect(&self) -> EmoResult<()> {
+                Ok(())
+            }
+        }
+
+        let message = InboundMessage::new(
+            Envelope::new(
+                "acceptance-probe",
+                "synthetic-conversation",
+                "synthetic-message",
+                "synthetic-sender",
+                MessageKind::Text,
+                2,
+                None,
+                Vec::new(),
+            ),
+            SecretBytes::from_text("xx"),
+        );
+        let channel = Arc::new(ProbeChannel {
+            events: Mutex::new(VecDeque::from([message.clone(), message])),
+            polls: AtomicUsize::new(0),
+            redelivery_waiting: Notify::new(),
+            release_redelivery: Notify::new(),
+            acknowledged: Mutex::new(Vec::new()),
+            acknowledgement_ready: Notify::new(),
+        });
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let shared = Arc::new(Shared {
+            token: Zeroizing::new("synthetic-token".into()),
+            ring: Mutex::new(BoundedRing::new(RingConfig {
+                max_bytes: 1,
+                ..ServerConfig::default().ring
+            })),
+            subscribers: Mutex::new(Vec::new()),
+            channels: RwLock::new(HashMap::new()),
+            webhooks: WebhookRegistry::default(),
+            webhook_listener_ready: AtomicBool::new(false),
+            policy: Policy::default(),
+            budget: Mutex::new(BudgetTracker::default()),
+            store: Arc::new(tokio::sync::Mutex::new(
+                FactStore::open_in_memory().unwrap(),
+            )),
+            started_unix_ms: 0,
+            shutdown: Mutex::new(Some(shutdown_tx.clone())),
+        });
+        let pump = tokio::spawn(spawn_channel_pump(
+            channel.id().into(),
+            channel.clone(),
+            Arc::clone(&shared),
+            shutdown_rx,
+        ));
+
+        // The first delivery is rejected by the ring's byte budget. The pump
+        // asks for the next event only after that rejection has completed.
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            channel.redelivery_waiting.notified(),
+        )
+        .await
+        .expect("the rejected event must be polled again");
+        assert!(channel.acknowledged.lock().unwrap().is_empty());
+        *shared.ring.lock().unwrap() = BoundedRing::new(ServerConfig::default().ring);
+        channel.release_redelivery.notify_one();
+
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            channel.acknowledgement_ready.notified(),
+        )
+        .await
+        .expect("accepted redelivery must be acknowledged");
+        assert_eq!(
+            channel.acknowledged.lock().unwrap().as_slice(),
+            &["synthetic-message".to_owned()]
+        );
+        assert_eq!(shared.ring_stats().messages, 1);
+
+        let _ = shutdown_tx.send(true);
+        tokio::time::timeout(Duration::from_secs(2), pump)
+            .await
+            .expect("channel pump must stop")
+            .unwrap();
     }
 
     #[tokio::test]

@@ -310,6 +310,12 @@ pub struct SentRef {
 pub trait EventSource: Send + Sync {
     fn id(&self) -> &str;
     async fn next_event(&self) -> Option<InboundMessage>;
+
+    /// Confirm that the daemon accepted an inbound message. Sources with
+    /// host-side deduplication must record the id only after this callback;
+    /// rejected or cancelled acceptance therefore leaves redelivery retryable.
+    fn acknowledge(&self, _message_id: &str) {}
+
     async fn shutdown(&self) {}
 }
 

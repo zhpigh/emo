@@ -3,8 +3,9 @@
 //! Plugins are separate executables, never Rust `cdylib`s. The host validates
 //! manifests and package integrity, passes only declared credentials, and uses
 //! a bounded versioned stdio protocol. Installing a package is an explicit
-//! local trust decision; declared network domains are metadata because the
-//! portable host does not itself provide an OS network sandbox.
+//! local trust decision; the manifest and protocol intentionally grant no
+//! host-mediated filesystem or network capability, but native children inherit
+//! OS-user permissions and this crate does not establish an OS sandbox.
 
 mod runtime;
 
@@ -25,6 +26,8 @@ use sha2::{Digest, Sha256};
 
 pub const MANIFEST_FILE: &str = "plugin.json";
 pub const HOST_API_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION_V1: u32 = 1;
+pub const PROTOCOL_VERSION_V2: u32 = 2;
 pub const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
 pub const MAX_EXECUTABLE_BYTES: u64 = 256 * 1024 * 1024;
 const HASH_BUFFER_BYTES: usize = 64 * 1024;
@@ -37,6 +40,10 @@ pub enum PluginError {
     NotInstalled,
     #[error("plugin must be disabled before removal")]
     MustDisableBeforeRemoval,
+    #[error(
+        "plugin enabled marker is malformed; disable the plugin to quarantine it before retrying"
+    )]
+    MalformedEnabledMarker,
     #[error("plugin source is not a directory")]
     InvalidSource,
     #[error("plugin filesystem operation failed")]
@@ -279,8 +286,13 @@ impl PluginManager {
         if installed.enabled {
             return Ok(());
         }
-        let marker = self.plugin_dir(id).join("enabled");
-        write_atomic(&marker, b"enabled\n")?;
+        let directory = self.plugin_dir(id);
+        match enabled_marker(&directory)? {
+            EnabledMarker::Absent => {}
+            EnabledMarker::Regular => return Ok(()),
+            EnabledMarker::Malformed => return Err(PluginError::MalformedEnabledMarker),
+        }
+        write_atomic(&directory.join("enabled"), b"enabled\n")?;
         Ok(())
     }
 
@@ -298,8 +310,10 @@ impl PluginManager {
     /// A damaged package can still be disabled and removed for recovery.
     pub fn remove(&self, id: &str) -> Result<()> {
         let directory = self.require_package_dir(id)?;
-        if package_enabled(&directory)? {
-            return Err(PluginError::MustDisableBeforeRemoval);
+        match enabled_marker(&directory)? {
+            EnabledMarker::Absent => {}
+            EnabledMarker::Regular => return Err(PluginError::MustDisableBeforeRemoval),
+            EnabledMarker::Malformed => return Err(PluginError::MalformedEnabledMarker),
         }
         fs::remove_dir_all(directory)?;
         Ok(())
@@ -362,24 +376,61 @@ fn package_exists(directory: &Path) -> Result<bool> {
     Ok(true)
 }
 
-fn package_enabled(directory: &Path) -> Result<bool> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EnabledMarker {
+    Absent,
+    Regular,
+    Malformed,
+}
+
+fn enabled_marker(directory: &Path) -> Result<EnabledMarker> {
     let marker = directory.join("enabled");
     if !path_present(&marker)? {
-        return Ok(false);
+        return Ok(EnabledMarker::Absent);
     }
     let metadata = fs::symlink_metadata(&marker)?;
-    if !metadata.file_type().is_file() {
-        return Err(PluginError::InvalidPackage);
-    }
-    Ok(true)
+    Ok(if metadata.file_type().is_file() {
+        EnabledMarker::Regular
+    } else {
+        EnabledMarker::Malformed
+    })
+}
+
+fn package_enabled(directory: &Path) -> Result<bool> {
+    Ok(matches!(enabled_marker(directory)?, EnabledMarker::Regular))
 }
 
 fn remove_enabled_marker(directory: &Path) -> Result<()> {
-    let marker = directory.join("enabled");
-    if path_present(&marker)? {
-        fs::remove_file(marker)?;
+    match enabled_marker(directory)? {
+        EnabledMarker::Absent => Ok(()),
+        EnabledMarker::Regular => fs::remove_file(directory.join("enabled")).map_err(Into::into),
+        EnabledMarker::Malformed => quarantine_enabled_marker(directory),
     }
-    Ok(())
+}
+
+/// Preserve a malformed marker and anything it contains instead of recursively
+/// deleting operator-controlled content. The caller reaches this only through
+/// the explicit `disable` recovery operation.
+fn quarantine_enabled_marker(directory: &Path) -> Result<()> {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let marker = directory.join("enabled");
+    for _ in 0..32 {
+        let counter = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let quarantine = directory.join(format!(
+            ".enabled.malformed-{}-{counter}",
+            std::process::id()
+        ));
+        if path_present(&quarantine)? {
+            continue;
+        }
+        match fs::rename(&marker, &quarantine) {
+            Ok(()) => return Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Err(PluginError::InvalidPackage)
 }
 
 fn create_staging_directory(root: &Path, id: &str) -> Result<PathBuf> {
@@ -414,7 +465,7 @@ fn validate_manifest(
 ) -> Result<()> {
     if manifest.manifest_version != 1
         || manifest.api_version != HOST_API_VERSION
-        || manifest.protocol_version != 1
+        || !valid_protocol_version(manifest)
         || manifest.id.is_empty()
         || !valid_id(&manifest.id)
         || !valid_display_name(&manifest.display_name)
@@ -517,6 +568,16 @@ fn sha256_reader(reader: impl Read) -> Result<String> {
         hasher.update(&buffer[..count]);
     }
     Ok(hex::encode(hasher.finalize()))
+}
+
+fn valid_protocol_version(manifest: &PluginManifest) -> bool {
+    match manifest.plugin_type {
+        PluginType::Channel => matches!(
+            manifest.protocol_version,
+            PROTOCOL_VERSION_V1 | PROTOCOL_VERSION_V2
+        ),
+        PluginType::Harness => manifest.protocol_version == PROTOCOL_VERSION_V1,
+    }
 }
 
 fn capabilities_match_type(manifest: &PluginManifest) -> bool {
@@ -799,6 +860,148 @@ mod tests {
             manager.info("test-channel"),
             Err(PluginError::NotInstalled)
         ));
+    }
+
+    #[test]
+    fn channel_protocol_v2_is_valid_and_harness_remains_v1_only() {
+        let temp = tempfile::tempdir().unwrap();
+        let manager = PluginManager::new(temp.path().join("plugins"), "0.1.0");
+
+        let source = package(temp.path(), "channel-v2");
+        let mut manifest: PluginManifest =
+            serde_json::from_slice(&fs::read(source.join(MANIFEST_FILE)).unwrap()).unwrap();
+        manifest.protocol_version = PROTOCOL_VERSION_V2;
+        fs::write(
+            source.join(MANIFEST_FILE),
+            serde_json::to_vec(&manifest).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            manager.install(&source).unwrap().manifest.protocol_version,
+            PROTOCOL_VERSION_V2
+        );
+
+        let source = package(temp.path(), "harness-v2");
+        let mut manifest: PluginManifest =
+            serde_json::from_slice(&fs::read(source.join(MANIFEST_FILE)).unwrap()).unwrap();
+        manifest.plugin_type = PluginType::Harness;
+        manifest.protocol_version = PROTOCOL_VERSION_V2;
+        manifest.permissions.capabilities = vec!["harness.plan".into()];
+        fs::write(
+            source.join(MANIFEST_FILE),
+            serde_json::to_vec(&manifest).unwrap(),
+        )
+        .unwrap();
+        assert!(matches!(
+            manager.install(&source),
+            Err(PluginError::InvalidPackage)
+        ));
+    }
+
+    #[test]
+    fn malformed_directory_marker_fails_closed_and_explicit_disable_preserves_content() {
+        let temp = tempfile::tempdir().unwrap();
+        let manager = PluginManager::new(temp.path().join("plugins"), "0.1.0");
+        manager
+            .install(&package(temp.path(), "good-channel"))
+            .unwrap();
+        manager.enable("good-channel").unwrap();
+        manager
+            .install(&package(temp.path(), "directory-marker"))
+            .unwrap();
+        let package_dir = manager.root().join("directory-marker");
+        let marker = package_dir.join("enabled");
+        fs::create_dir_all(marker.join("operator-content")).unwrap();
+        fs::write(marker.join("operator-content/keep"), b"preserve me").unwrap();
+
+        assert!(!manager.info("directory-marker").unwrap().enabled);
+        assert_eq!(manager.list().unwrap().len(), 2);
+        assert_eq!(
+            manager
+                .list()
+                .unwrap()
+                .iter()
+                .find(|plugin| plugin.manifest.id == "directory-marker")
+                .unwrap()
+                .enabled,
+            false
+        );
+        assert_eq!(manager.enabled_channels().unwrap().len(), 1);
+        assert!(matches!(
+            manager.enable("directory-marker"),
+            Err(PluginError::MalformedEnabledMarker)
+        ));
+        assert!(matches!(
+            manager.remove("directory-marker"),
+            Err(PluginError::MalformedEnabledMarker)
+        ));
+
+        manager.disable("directory-marker").unwrap();
+        assert!(!marker.exists());
+        let quarantines: Vec<_> = fs::read_dir(&package_dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| {
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.starts_with(".enabled.malformed-"))
+            })
+            .collect();
+        assert_eq!(quarantines.len(), 1);
+        assert_eq!(
+            fs::read(quarantines[0].join("operator-content/keep")).unwrap(),
+            b"preserve me"
+        );
+        assert!(!manager.info("directory-marker").unwrap().enabled);
+        manager.remove("directory-marker").unwrap();
+        assert!(matches!(
+            manager.info("directory-marker"),
+            Err(PluginError::NotInstalled)
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn malformed_symlink_marker_fails_closed_and_explicit_disable_preserves_target() {
+        let temp = tempfile::tempdir().unwrap();
+        let manager = PluginManager::new(temp.path().join("plugins"), "0.1.0");
+        manager
+            .install(&package(temp.path(), "symlink-marker"))
+            .unwrap();
+        let package_dir = manager.root().join("symlink-marker");
+        let target = temp.path().join("operator-target");
+        fs::write(&target, b"preserve target").unwrap();
+        let marker = package_dir.join("enabled");
+        std::os::unix::fs::symlink(&target, &marker).unwrap();
+
+        assert!(!manager.info("symlink-marker").unwrap().enabled);
+        assert!(!manager.list().unwrap()[0].enabled);
+        assert!(manager.enabled_channels().unwrap().is_empty());
+        assert!(matches!(
+            manager.enable("symlink-marker"),
+            Err(PluginError::MalformedEnabledMarker)
+        ));
+        assert!(matches!(
+            manager.remove("symlink-marker"),
+            Err(PluginError::MalformedEnabledMarker)
+        ));
+
+        manager.disable("symlink-marker").unwrap();
+        assert!(!marker.exists());
+        let quarantines: Vec<_> = fs::read_dir(&package_dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| {
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.starts_with(".enabled.malformed-"))
+            })
+            .collect();
+        assert_eq!(quarantines.len(), 1);
+        assert_eq!(fs::read_link(&quarantines[0]).unwrap(), target);
+        assert_eq!(fs::read(&target).unwrap(), b"preserve target");
+        manager.remove("symlink-marker").unwrap();
+        assert_eq!(fs::read(target).unwrap(), b"preserve target");
     }
 
     #[test]
