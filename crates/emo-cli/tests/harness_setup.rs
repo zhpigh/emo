@@ -185,9 +185,69 @@ fn jsonc_ambiguity_aborts_planning_before_any_write() {
         "{message}"
     );
     assert!(message.contains("settings.jsonc"), "{message}");
+    assert!(
+        !message.contains(user.path().to_str().unwrap()),
+        "{message}"
+    );
+    assert!(
+        !message.contains(amp.parent().unwrap().to_str().unwrap()),
+        "{message}"
+    );
     assert_eq!(fs::read(&qwen).unwrap(), qwen_before.as_bytes());
     assert_eq!(fs::read(&amp).unwrap(), amp_before);
     assert_eq!(fs::read(&amp_jsonc).unwrap(), b"{}");
+    assert_eq!(fs::read_dir(home.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn opencode_jsonc_only_override_aborts_planning_before_any_write() {
+    let user = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let config_dir = user.path().join("custom-opencode");
+    fs::create_dir_all(&config_dir).unwrap();
+    let json = config_dir.join("opencode.json");
+    let jsonc = config_dir.join("opencode.jsonc");
+    let jsonc_before = b"{\n  // intentional-jsonc-canary\n}\n";
+    fs::write(&jsonc, jsonc_before).unwrap();
+    let claude = user.path().join(".claude.json");
+    let claude_before = r#"{"mcpServers":{"other":{"command":"other"}}}"#;
+    fs::write(&claude, claude_before).unwrap();
+    let options = SetupOptions {
+        user_home: user.path().into(),
+        config_overrides: [("EMO_OPENCODE_CONFIG_DIR", config_dir.clone())].into(),
+        emo_home: home.path().into(),
+        mcp_command: std::env::current_exe().unwrap(),
+        daemon_command: None,
+        path_entries: vec![],
+        dry_run: false,
+    };
+
+    let error = plan(&options).unwrap_err();
+    let message = format!("{error:#}");
+    assert!(
+        message.contains("OpenCode config is ambiguous"),
+        "{message}"
+    );
+    assert!(
+        message.contains("multiple supported config files"),
+        "{message}"
+    );
+    assert!(message.contains("opencode.jsonc"), "{message}");
+    assert!(
+        !message.contains(user.path().to_str().unwrap()),
+        "{message}"
+    );
+    assert!(!message.contains(config_dir.to_str().unwrap()), "{message}");
+    assert!(
+        !message.contains(home.path().to_str().unwrap()),
+        "{message}"
+    );
+    assert!(
+        !json.exists(),
+        "setup must not create a second active filename"
+    );
+    assert_eq!(fs::read(&jsonc).unwrap(), jsonc_before);
+    assert_eq!(fs::read(&claude).unwrap(), claude_before.as_bytes());
     assert_eq!(fs::read_dir(home.path()).unwrap().count(), 0);
 }
 
@@ -226,6 +286,14 @@ fn kilo_alternate_config_ambiguity_aborts_planning_before_any_write() {
             "{message}"
         );
         assert!(message.contains(alternate), "{message}");
+        assert!(
+            !message.contains(user.path().to_str().unwrap()),
+            "{message}"
+        );
+        assert!(
+            !message.contains(kilo.parent().unwrap().to_str().unwrap()),
+            "{message}"
+        );
         assert_eq!(fs::read(&kilo).unwrap(), kilo_before.as_bytes());
         assert_eq!(fs::read(&alternate_path).unwrap(), b"{}");
         assert_eq!(fs::read(&claude).unwrap(), claude_before.as_bytes());
@@ -610,6 +678,10 @@ fn registry_queries_and_setup_preview_are_read_only_and_redacted() {
                 text.contains(
                     "EMO_OPENCODE_CONFIG_DIR may create opencode.json in an empty override directory"
                 ),
+                "{text}"
+            );
+            assert!(
+                text.contains("an existing opencode.jsonc fails closed"),
                 "{text}"
             );
         }

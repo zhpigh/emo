@@ -265,7 +265,11 @@ pub fn plan(options: &SetupOptions) -> Result<SetupReport> {
         if !ambiguous_files.is_empty() {
             let filenames = ambiguous_files
                 .iter()
-                .map(|path| path.display().to_string())
+                .map(|path| {
+                    path.file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| "alternate config".to_owned())
+                })
                 .collect::<Vec<_>>()
                 .join(", ");
             bail!(

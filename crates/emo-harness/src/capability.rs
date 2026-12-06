@@ -156,9 +156,21 @@ impl HarnessAdapter {
     pub fn ambiguous_config_files(&self, context: &InstallContext) -> Vec<PathBuf> {
         let target = self.config_path(context);
         match self.format {
-            Format::AmpJson | Format::OpenCodeJson => {
+            Format::AmpJson => {
                 let jsonc = target.with_extension("jsonc");
                 if target.exists() && jsonc.exists() {
+                    vec![jsonc]
+                } else {
+                    vec![]
+                }
+            }
+            Format::OpenCodeJson => {
+                let jsonc = target.with_extension("jsonc");
+                // A JSONC-only default is not detected. An explicit directory
+                // override is sufficient detection evidence even before the
+                // strict-JSON target exists, so refuse to create a second
+                // active filename beside an intentional JSONC config.
+                if jsonc.exists() && (target.exists() || self.custom_path(context).is_some()) {
                     vec![jsonc]
                 } else {
                     vec![]

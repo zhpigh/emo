@@ -421,10 +421,21 @@ fn jsonc_ambiguity_is_checked_against_the_effective_config_path() {
     let opencode = ADAPTERS.iter().find(|a| a.id == "opencode").unwrap();
     assert!(opencode.ambiguous_config_files(&ctx).is_empty());
     fs::create_dir_all(&custom).unwrap();
+    assert!(
+        opencode.ambiguous_config_files(&ctx).is_empty(),
+        "an empty override directory must remain eligible for opencode.json"
+    );
     let json = custom.join("opencode.json");
     let jsonc = custom.join("opencode.jsonc");
-    fs::write(&json, b"{}").unwrap();
     fs::write(&jsonc, b"{}").unwrap();
+    assert_eq!(
+        opencode.ambiguous_config_files(&ctx),
+        [jsonc.clone()],
+        "an override must not create opencode.json beside an existing JSONC config"
+    );
+    assert_eq!(opencode.detect(&ctx), ["official location override set"]);
+    assert!(!json.exists());
+    fs::write(&json, b"{}").unwrap();
     assert_eq!(opencode.ambiguous_config_files(&ctx), [jsonc]);
     assert_eq!(opencode.detect(&ctx), ["official location override set"]);
 

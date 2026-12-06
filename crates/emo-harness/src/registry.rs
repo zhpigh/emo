@@ -199,7 +199,7 @@ pub const ADAPTERS: &[HarnessAdapter] = &[
         core_min_version: "0.1.0",
         core_max_version: "0.1.0",
         capabilities: &["harness.plan"],
-        verification: "official docs and release v2.4.5 checked 2026-12-06; default detection requires an existing strict-JSON config, while EMO_OPENCODE_CONFIG_DIR may create opencode.json in an empty override directory; offline fixtures only, JSONC and live OpenCode excluded",
+        verification: "official docs and release v2.4.5 checked 2026-12-06; default detection requires an existing strict-JSON config, while EMO_OPENCODE_CONFIG_DIR may create opencode.json in an empty override directory but rejects an existing opencode.jsonc before any write; offline fixtures only, JSONC and live OpenCode excluded",
     },
     HarnessAdapter {
         id: "continue",

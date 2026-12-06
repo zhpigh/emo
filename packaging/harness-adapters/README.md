@@ -29,7 +29,7 @@ intercept prompts, execute hooks, or persist credentials or message content.
 | `junie-cli` | `~/.junie/mcp/mcp.json` | strict JSON; no live session |
 | `factory-droid` | `~/.factory/mcp.json` | strict JSON; no live session |
 | `amp` | `~/.config/amp/settings.json` | existing strict JSON only; JSONC and live session excluded |
-| `opencode` | `~/.config/opencode/opencode.json` | default detection requires existing strict JSON; `EMO_OPENCODE_CONFIG_DIR` may create `opencode.json` in an empty override directory; JSONC and live session excluded |
+| `opencode` | `~/.config/opencode/opencode.json` | default detection requires existing strict JSON; `EMO_OPENCODE_CONFIG_DIR` may create `opencode.json` in an empty override directory, but an existing `opencode.jsonc` fails closed before any write; JSONC and live session excluded |
 | `continue` | `~/.continue/config.yaml` | existing `name`/`version`/`schema: v1` YAML required; comments preserved; duplicate keys and live session excluded |
 | `zed` | `~/.config/zed/settings.json` (macOS and normal Linux) | nonstandard Linux `XDG_CONFIG_HOME` requires `EMO_ZED_SETTINGS_PATH`; strict JSON only; JSONC and live session excluded |
 | `devin-local` | `~/.config/devin/mcp_config.json` | current Local 3.6 / v3000.3 path; strict JSON and no live Devin or legacy Windsurf session |

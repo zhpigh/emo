@@ -84,7 +84,7 @@ It also writes `$EMO_HOME/GUIDE.md`, the Harness-independent fallback guide.
 | Junie CLI | `~/.junie/mcp/mcp.json`, `~/.junie/mcp/`, or `junie` on `PATH` | `mcpServers.emo` with `command`/`args`/`env` | Official docs + offline strict-JSON fixture; no live session |
 | Factory Droid | `~/.factory/mcp.json`, `~/.factory/`, or `droid` on `PATH` | `mcpServers.emo` with `type: stdio` and four-tool `enabledTools` | Official docs + offline strict-JSON fixture; no live session |
 | Amp | Existing `~/.config/amp/settings.json` | `amp.mcpServers.emo`; JSONC and binary/directory-only detection are excluded | Official docs + offline strict-JSON fixture; no live session |
-| OpenCode | Existing `~/.config/opencode/opencode.json` for default detection, or explicit `EMO_OPENCODE_CONFIG_DIR` (which may create `opencode.json` in an empty override directory) | `mcp.servers.emo` with `type: local`, command array and `environment`; JSONC and binary/directory-only default detection are excluded | Official docs/release v2.4.5 + offline strict-JSON fixture; no live session |
+| OpenCode | Existing `~/.config/opencode/opencode.json` for default detection, or explicit `EMO_OPENCODE_CONFIG_DIR` (which may create `opencode.json` in an empty override directory but fails closed if `opencode.jsonc` already exists) | `mcp.servers.emo` with `type: local`, command array and `environment`; JSONC and binary/directory-only default detection are excluded | Official docs/release v2.4.5 + offline strict-JSON fixture; no live session |
 | Continue | Existing `~/.continue/config.yaml`, or exact `EMO_CONTINUE_CONFIG_PATH` | `mcpServers` sequence entry named `emo`; requires `name`, `version`, `schema: v1`; comments preserved | Official docs + offline YAML fixtures; no live session |
 | Zed | `~/.config/zed/settings.json` on macOS and normal Linux, `~/.config/zed/`, `zed` on `PATH`, or exact `EMO_ZED_SETTINGS_PATH` | `context_servers.emo` with `command`/`args`/`env`; strict JSON only | Official docs + offline strict-JSON fixture; JSONC and live session excluded |
 | Devin Local | `~/.config/devin/mcp_config.json`, `~/.config/devin/`, `devin` on `PATH`, or exact `EMO_DEVIN_MCP_PATH` | `mcpServers.emo` with `command`/`args`/`env`; current Local 3.6 / v3000.3 path | Official docs + offline strict-JSON fixture; no live Devin or legacy Windsurf session |
@@ -99,8 +99,10 @@ It also writes `$EMO_HOME/GUIDE.md`, the Harness-independent fallback guide.
 
 Amp, OpenCode, Kilo and Zed can use JSONC, but emo's renderer is intentionally
 strict JSON. For those clients, create or retain a strict-JSON config at the
-documented path; if an Amp or OpenCode sibling `.jsonc` file is present, setup
-fails closed rather than stripping comments or editing an ambiguous file. Kilo
+documented path; if an Amp or OpenCode sibling `.jsonc` file is present alongside
+the selected strict-JSON file, or if an OpenCode directory override contains
+`opencode.jsonc`, setup fails closed rather than stripping comments or editing an
+ambiguous file. Kilo
 also fails closed when `kilo.jsonc`, `config.json`, `opencode.json`, or
 `opencode.jsonc` coexists with the selected file: its CLI docs recommend
 `kilo.json`, its settings docs call `kilo.jsonc` standard, and neither pins
@@ -123,7 +125,8 @@ merge keys in the direct `mcp_servers` subtree, and anchors on `mcp_servers`
 that an outbound alias or merge can observe also fail closed before any write.
 
 Setting `EMO_OPENCODE_CONFIG_DIR` explicitly is sufficient detection evidence and
-may create `opencode.json` in an empty override directory.
+may create `opencode.json` in an empty override directory; an existing
+`opencode.jsonc` makes that override ambiguous and aborts before any write.
 `EMO_CURSOR_MCP_PATH`, `EMO_CONTINUE_CONFIG_PATH`, `EMO_ZED_SETTINGS_PATH`,
 `EMO_DEVIN_MCP_PATH`, `EMO_ROO_MCP_SETTINGS_PATH`, `EMO_COPILOT_MCP_PATH`,
 `EMO_AMAZON_Q_MCP_PATH`, `EMO_KILO_CONFIG_PATH`, `EMO_OPENCLAW_CONFIG_PATH` and

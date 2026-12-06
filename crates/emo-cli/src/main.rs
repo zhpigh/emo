@@ -266,7 +266,7 @@ async fn run() -> anyhow::Result<ExitCode> {
                             "configuration: existing strict-JSON file required; JSONC is unsupported and fails closed"
                         ),
                         emo_harness::Format::OpenCodeJson => println!(
-                            "configuration: default detection requires an existing strict-JSON file; EMO_OPENCODE_CONFIG_DIR may create opencode.json in an empty override directory; JSONC is unsupported and fails closed"
+                            "configuration: default detection requires an existing strict-JSON file; EMO_OPENCODE_CONFIG_DIR may create opencode.json in an empty override directory; an existing opencode.jsonc fails closed; JSONC is unsupported"
                         ),
                         emo_harness::Format::ContinueYaml => println!(
                             "configuration: existing YAML with name, version and schema: v1 required; comments are preserved; EMO_CONTINUE_CONFIG_PATH is an exact file override"
