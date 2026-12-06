@@ -342,7 +342,7 @@ async fn read_limited(response: reqwest::Response) -> Result<Zeroizing<Vec<u8>>,
     Ok(bytes)
 }
 
-pub fn parse_json_response(
+fn parse_json_response(
     status: u16,
     retry_after: Option<Duration>,
     body: &[u8],

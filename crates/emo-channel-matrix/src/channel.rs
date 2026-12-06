@@ -250,8 +250,7 @@ impl ChannelSender for MatrixChannel {
                     if !retryable || attempt + 1 == MAX_SEND_ATTEMPTS {
                         break;
                     }
-                    let delay =
-                        retry_delay(last_error.as_ref().expect("error set"), attempt as u32);
+                    let delay = retry_delay(last_error.as_ref().expect("error set"), attempt);
                     tokio::select! {
                         biased;
                         _ = stop.changed() => return Err(EmoError::Unavailable),
