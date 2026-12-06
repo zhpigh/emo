@@ -182,17 +182,16 @@ impl Envelope {
                 limit: DEFAULT_MAX_MESSAGE_BYTES,
             });
         }
-        if let Some(event_type) = &self.event_type {
-            if event_type.is_empty()
+        if let Some(event_type) = &self.event_type
+            && (event_type.is_empty()
                 || event_type.len() > 64
                 || !event_type
                     .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
-            {
-                return Err(EmoError::InvalidInput(
-                    "envelope event type must be a bounded stable identifier".into(),
-                ));
-            }
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.')))
+        {
+            return Err(EmoError::InvalidInput(
+                "envelope event type must be a bounded stable identifier".into(),
+            ));
         }
         Ok(())
     }
