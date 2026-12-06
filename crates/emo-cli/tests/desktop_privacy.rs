@@ -82,7 +82,7 @@ async fn cli_desktop_commands_expose_read_view_without_persisting_bodies() {
     assert_eq!(code, 0, "desktop-status failed: {stderr}");
     assert_ne!(
         client_pid,
-        std::process::id() as u32,
+        std::process::id(),
         "the CLI client must be a distinct process from the daemon"
     );
     let status: serde_json::Value =

@@ -562,12 +562,12 @@ async fn desktop_status_observer_pid_comes_from_the_daemon_process() {
     );
     assert_ne!(
         client_pid,
-        std::process::id() as u32,
+        std::process::id(),
         "the client must be a distinct process from the daemon"
     );
     assert_eq!(
         observed,
-        std::process::id() as u32,
+        std::process::id(),
         "the diagnostic must be produced by the daemon process"
     );
     assert_ne!(

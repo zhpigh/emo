@@ -167,7 +167,7 @@ async fn mcp_desktop_read_returns_opaque_ids_without_persisting_the_body() {
     let mut responses = BufReader::new(client_stdout).lines();
     assert_ne!(
         client_pid,
-        std::process::id() as u32,
+        std::process::id(),
         "the MCP client must be a distinct process from the daemon"
     );
 

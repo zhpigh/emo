@@ -4550,7 +4550,8 @@ mod tests {
             assert!(diagnostic.reasons.iter().any(|reason| {
                 reason
                     .fields
-                    .contains(&"EMO_WECHAT_DESKTOP_SUPPORTED_VERSION_PREFIX")
+                    .iter()
+                    .any(|field| field == "EMO_WECHAT_DESKTOP_SUPPORTED_VERSION_PREFIX")
             }));
             let report = doctor_offline(root.path(), &env, &["wechat".into()]);
             assert_eq!(
