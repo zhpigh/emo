@@ -379,17 +379,10 @@ impl HarnessAdapter {
                     .map_err(|_| anyhow!("cannot resolve oh-my-pi mcp.json agent selector"))?;
             }
         }
-        let config_selector = context
-            .overrides
-            .get("PI_CONFIG_DIR")
-            .filter(|path| !path.as_os_str().is_empty());
-        if (config_selector.is_some()
-            || (agent_selector.is_some() && has_oh_my_pi_context(context)))
-            && let Some(project_root) = context.project_root.as_deref()
-        {
+        if let Some(project_root) = context.project_root.as_deref() {
             ensure!(
                 !path_is_within_project(&self.oh_my_pi_config_path(context), project_root)?,
-                "oh-my-pi mcp.json selector resolves inside the project; \
+                "oh-my-pi mcp.json destination resolves inside the project; \
                  project-layer writes are not supported"
             );
         }

@@ -616,6 +616,42 @@ fn oh_my_pi_selector_paths_cannot_resolve_into_the_project() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn oh_my_pi_default_destination_cannot_follow_symlink_into_project() {
+    use std::os::unix::fs::symlink;
+
+    let root = tempfile::tempdir().unwrap();
+    let user = root.path().join("user");
+    let project = root.path().join("project");
+    fs::create_dir_all(&user).unwrap();
+    fs::create_dir_all(&project).unwrap();
+    let adapter = ADAPTERS
+        .iter()
+        .find(|adapter| adapter.id == "oh-my-pi")
+        .unwrap();
+    let context = InstallContext {
+        user_home: user.clone(),
+        project_root: Some(project.clone()),
+        ..Default::default()
+    };
+    adapter.validate_overrides(&context).unwrap();
+
+    fs::create_dir_all(user.join(".omp")).unwrap();
+    let target = project.join("agent");
+    fs::create_dir_all(&target).unwrap();
+    symlink(&target, user.join(".omp/agent")).unwrap();
+    let message = format!("{:#}", adapter.validate_overrides(&context).unwrap_err());
+    assert!(
+        message.contains("project-layer writes are not supported"),
+        "{message}"
+    );
+    assert!(
+        !message.contains(target.to_string_lossy().as_ref()),
+        "{message}"
+    );
+}
+
 #[test]
 fn oh_my_pi_config_root_uses_node_home_join_semantics() {
     let user = tempfile::tempdir().unwrap();
