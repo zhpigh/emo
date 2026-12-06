@@ -225,13 +225,14 @@ mod tests {
         assert_eq!(sent.conversation_id, "phone:8613812345678");
         assert_eq!(sent.message_id, "wamid.SYNTHETIC_CHANNEL_ID");
         assert_eq!(sent.size, "synthetic fixture body".len());
-        let sends = transport.sends.lock().unwrap();
-        assert_eq!(sends.len(), 1);
-        assert_eq!(sends[0].0, "106540352242922");
-        assert_eq!(sends[0].1, DEFAULT_GRAPH_VERSION);
-        assert_eq!(sends[0].2, "8613812345678");
-        assert_eq!(sends[0].3, "synthetic fixture body");
-        drop(sends);
+        {
+            let sends = transport.sends.lock().unwrap();
+            assert_eq!(sends.len(), 1);
+            assert_eq!(sends[0].0, "106540352242922");
+            assert_eq!(sends[0].1, DEFAULT_GRAPH_VERSION);
+            assert_eq!(sends[0].2, "8613812345678");
+            assert_eq!(sends[0].3, "synthetic fixture body");
+        }
         channel.shutdown().await;
         assert!(!channel.info().connected);
     }
