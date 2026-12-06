@@ -884,7 +884,7 @@ pub fn apply(report: &mut SetupReport) -> Result<()> {
     }
 
     for harness in &mut report.harnesses {
-        if harness.detected {
+        if harness.detected && harness.skipped_reason.is_none() {
             harness.configured = true;
         }
     }
