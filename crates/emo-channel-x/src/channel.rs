@@ -1017,7 +1017,7 @@ mod tests {
             Arc::new(Self {
                 calls: std::sync::Mutex::new(Vec::new()),
                 results: std::sync::Mutex::new(results.into()),
-                call_notify: tokio::sync::Notify,
+                call_notify: tokio::sync::Notify::new(),
                 send_calls: std::sync::atomic::AtomicUsize::new(0),
             })
         }
@@ -1761,7 +1761,7 @@ mod tests {
         let mut reconciled = false;
         for _ in 0..100 {
             let entries = ambiguous.lock().unwrap();
-            if entries[0].reconciled_event_id.as_deref() == Some("110") {
+            if entries.entries[0].reconciled_event_id.as_deref() == Some("110") {
                 reconciled = true;
                 break;
             }
