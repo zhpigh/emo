@@ -239,6 +239,15 @@ emo-daemon run
 的 URL 和错误响应不会写入日志。真实账号行为仍需 Bot 所有者验证，见
 [Telegram 子系统文档](docs/subsystems/emo-channel-telegram.md#owner-supplied-requirements)。
 
+## 微博官方接入阻塞状态
+
+`emo-channel-weibo` 目前只是离线配置/就绪度切片，不是 `Channel` 适配器，也未注册到
+daemon 或已实现渠道列表。微博旧版公开私信发送接口已被官方标记为停止开放，当前官方
+资料没有核验到可用的有界私信轮询接收契约，因此发送、接收和附件全部保持关闭；不使用
+公网监听、云中继、爬取、个人号自动化或桌面模拟。完整证据、环境变量名称和解除阻塞条件见
+[微博子系统文档](docs/subsystems/emo-channel-weibo.md)。在官方收发契约与主人认可的入站
+路径成立前，微博整体事项仍未完成。
+
 没有飞书、钉钉、QQ、Discord、企业微信、Slack、Telegram 或 Messenger 凭据也可以运行 `emo doctor` 和所有测试；此时 daemon
 显示 `channels: none configured`。
 
