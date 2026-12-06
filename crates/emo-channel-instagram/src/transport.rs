@@ -243,8 +243,9 @@ pub(crate) fn parse_send_response(
     if body.len() > MAX_RESPONSE_BYTES {
         return Err(TransportError::ResponseTooLarge);
     }
-    let value: ZeroizingJson =
-        serde_json::from_slice(body).map_err(|_| TransportError::Malformed)?;
+    let value = ZeroizingJson(
+        serde_json::from_slice::<Value>(body).map_err(|_| TransportError::Malformed)?,
+    );
     let recipient_id = value
         .get("recipient_id")
         .and_then(Value::as_str)
