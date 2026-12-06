@@ -302,9 +302,9 @@ fn render_goose_yaml(existing: Option<&str>, command: &str, home: &str) -> Resul
     } else {
         root.entry("extensions").or_insert_mapping()
     };
-    let mut envs = Mapping::new();
+    let envs = Mapping::new();
     envs.set("EMO_HOME", home);
-    let mut entry = Mapping::new();
+    let entry = Mapping::new();
     entry.set("name", "emo");
     entry.set("type", "stdio");
     entry.set("cmd", command);
