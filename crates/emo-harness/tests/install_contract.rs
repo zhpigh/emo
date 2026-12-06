@@ -447,7 +447,11 @@ fn invalid_oh_my_pi_profile_does_not_suppress_pi_agent_selector() {
             custom_agent.join("mcp.json"),
             "{name}"
         );
-        assert_eq!(pi.detect(&context), ["user config present"], "{name}");
+        assert_eq!(
+            pi.detect(&context),
+            ["official location override set"],
+            "{name}"
+        );
         assert!(oh_my_pi.detect(&context).is_empty(), "{name}");
         assert!(oh_my_pi.validate_overrides(&context).is_err(), "{name}");
     }
