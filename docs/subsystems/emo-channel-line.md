@@ -155,13 +155,13 @@ The confirmation flow is:
    fact for it. A new attempt requires a newly prepared operation and fresh owner
    confirmation. If LINE instead returns a valid sent-message id but SQLite then
    fails to record the metadata-only sent fact, the daemon returns the distinct
-   `sent_but_recording_failed` IPC response with the authoritative `SentRef` and
-   clients expose `EmoError::SentButRecordingFailed`. This is a definitive
-   acceptance, not a rejection or an unknown delivery outcome. The daemon writes
-   no failed fact and never retries automatically; replay is rejected, and the
-   integrated one-slot budget regression proves that immediate fresh reapproval
-   cannot issue a second POST. Clients must preserve the sent reference and must
-   not retry or reapprove automatically.
+   `sent_but_recording_failed` IPC response with the authoritative `SentRef`.
+   Clients treat that as a successful delivery that stays distinguishable from a
+   fully recorded send; it is not a rejection or an unknown delivery outcome.
+   The daemon writes no failed fact and never retries automatically; replay is
+   rejected, and the integrated one-slot budget regression proves that immediate
+   fresh reapproval cannot issue a second POST. Clients must preserve the sent
+   reference and must not retry or reapprove automatically.
 
 The daemon keeps at most 64 pending LINE operations in memory. Pending bodies,
 owner proofs, and confirmation keys are never persisted or logged; protocol

@@ -147,11 +147,11 @@ through MCP fail closed; use the human CLI path. Existing direct-send channels
 retain their current behavior.
 
 If X accepts a confirmed send but the subsequent metadata-only task-fact write
-fails, the daemon returns `sent_but_recording_failed` with the sent reference.
-That SQLite write runs on a blocking worker rather than the async executor.
-The one-time approval is already consumed, so the CLI prints the reference,
-warns the operator not to retry, and exits successfully rather than inviting a
-duplicate send.
+fails, the daemon returns `sent_but_recording_failed` and the send still counts
+as delivered. That SQLite write runs on a blocking worker rather than the async
+executor. The one-time approval is already consumed, so the CLI prints the sent
+reference and exits successfully rather than inviting a duplicate send; it does
+not print a do-not-retry warning for this success path.
 
 ## Privacy, polling, and retries
 

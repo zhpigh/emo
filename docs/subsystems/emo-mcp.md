@@ -38,14 +38,9 @@ also text-only and reply-only: `reply_to` must be the same-account status
 reference `mention:<account_id>:<status_id>`. Email preparation and delivery are
 bound by the owner's per-account recipient allowlist; a draft is not a
 Harness-visible approval capability.
-`user:<id>`/`group:<id>`, and Discord uses `channel:<channel_id>` for both guild
-text channels and DMs. Discord currently accepts text only; file sends remain
-behind the daemon's explicit confirmation boundary and return unsupported.
 LINE accepts `user:U<userId>`, `group:C<groupId>`, or `room:R<roomId>` for
 explicit text push only. MCP rejects LINE `file_path`; LINE receive and
-`reply_to` remain unavailable pending an owner-approved inbound path. Mastodon
-uses `mention:<account_id>` and is also text-only and reply-only: `reply_to` must
-be the same-account status reference `mention:<account_id>:<status_id>`.
+`reply_to` remain unavailable pending an owner-approved inbound path.
 
 For LINE, `send_message` only calls `prepare_line_send` and returns
 `status: owner_confirmation_required` with the exact pending operation and the
@@ -62,11 +57,12 @@ If a proxied send is definitively accepted but its sent fact cannot be stored,
 that is still a success. The IPC boundary returns the distinguishable
 `kind: sent_but_recording_failed` response carrying the authoritative sent
 reference; clients treat it as a delivered send, never as a rejection or an
-invitation to send again, and do not retry or reapprove automatically. This does
-not give MCP any LINE approval capability. Ambiguous LINE outcomes—including post-submission timeout/body
-failures, non-200 statuses such as 5xx, and malformed confirmation IPC
-responses—surface through the same typed `EmoError::DeliveryOutcomeUnknown`
-boundary, never as a definitive rejection.
+invitation to send again, and do not retry or reapprove automatically. This
+does not give MCP any LINE approval capability. Ambiguous LINE
+outcomes—including post-submission timeout/body failures, non-200 statuses
+such as 5xx, and malformed confirmation IPC responses—surface through the same
+typed `EmoError::DeliveryOutcomeUnknown` boundary, never as a definitive
+rejection.
 
 WhatsApp Cloud uses canonical `phone:<8-15 decimal digits>` targets and is also
 text-only; WhatsApp file requests are rejected before file or IPC access.
@@ -90,7 +86,7 @@ message bodies to disk.
 daemon backed by the fake channel. It covers initialize, tool discovery,
 receive, send, wait timeout, active wait cancellation, and idempotent cancellation
 of an inactive wait.
-receive, and send. A hermetic unit test starts the daemon with a local fake LINE
+A hermetic unit test starts the daemon with a local fake LINE
 channel and proves MCP returns `owner_confirmation_required` without adapter
 execution, while direct LINE IPC is still rejected. File/reply rejection tests
 prove LINE limitations fail before IPC.

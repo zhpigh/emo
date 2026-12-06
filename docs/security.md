@@ -237,12 +237,12 @@ reapproval. A new attempt requires a newly prepared operation and fresh explicit
 owner confirmation. Pending bodies, proofs, and keys are never persisted or
 logged, and protocol `Debug` output is redacted. A valid LINE sent-message id
 followed by sent-fact storage failure is a separate
-`sent_but_recording_failed` outcome carrying the authoritative sent reference; it
-is a successful delivery that stays distinguishable from a fully recorded send,
-not a rejection or an unknown delivery outcome. No failed fact is written and no automatic retry occurs.
-Replay is rejected; the integrated one-slot budget regression proves that
-immediate fresh reapproval cannot issue a second POST. Clients must not retry or
-reapprove automatically.
+`sent_but_recording_failed` outcome carrying the authoritative sent reference;
+it is a successful delivery that stays distinguishable from a fully recorded
+send, not a rejection or an unknown delivery outcome. No failed fact is written
+and no automatic retry occurs. Replay is rejected; the integrated one-slot
+budget regression proves that immediate fresh reapproval cannot issue a second
+POST. Clients must not retry or reapprove automatically.
 
 Deny-by-default deployment should set explicit allowlists before accepting
 untrusted traffic. Same-user processes that can read the Unix-socket capability
