@@ -4,7 +4,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
-use emo_core::{MessageKind, SecretBytes, now_unix_ms};
+use emo_core::{
+    AttachmentRef, ChannelInfo, EmoError, EmoResult, EventSource, MessageKind, SecretBytes,
+    SentRef, now_unix_ms,
+};
 use emo_daemon::{Command, EmoPaths, IpcClient, ResponseBody, ServerConfig, start};
 use emo_webhook::{
     AckResponse, ConnectionProfile, ConnectionStatus, ContentScope, RawWebhookRequest,
@@ -80,6 +83,62 @@ impl WebhookAdapter for CanaryAdapter {
     }
 }
 
+struct CanaryChannel;
+
+#[async_trait::async_trait]
+impl emo_core::EventSource for CanaryChannel {
+    fn id(&self) -> &str {
+        "douyin"
+    }
+
+    async fn next_event(&self) -> Option<emo_core::InboundMessage> {
+        std::future::pending().await
+    }
+}
+
+#[async_trait::async_trait]
+impl emo_core::ChannelSender for CanaryChannel {
+    async fn send_text(
+        &self,
+        _conversation_id: &str,
+        _text: &SecretBytes,
+        _reply_to: Option<&str>,
+    ) -> EmoResult<SentRef> {
+        Err(EmoError::Channel("canary channel does not send".into()))
+    }
+
+    async fn send_file(
+        &self,
+        _conversation_id: &str,
+        _file_name: &str,
+        _bytes: &SecretBytes,
+        _reply_to: Option<&str>,
+    ) -> EmoResult<SentRef> {
+        Err(EmoError::Channel("canary channel does not send".into()))
+    }
+
+    async fn download_file(
+        &self,
+        _attachment: &AttachmentRef,
+        _destination: &Path,
+    ) -> EmoResult<u64> {
+        Err(EmoError::Channel("canary channel does not download".into()))
+    }
+}
+
+impl emo_core::Channel for CanaryChannel {
+    fn info(&self) -> ChannelInfo {
+        ChannelInfo {
+            id: self.id().into(),
+            display_name: "Canary channel".into(),
+            connected: true,
+            can_send_text: false,
+            can_send_file: false,
+            can_download: false,
+        }
+    }
+}
+
 fn ready_profile() -> ConnectionProfile {
     let mut profile = ConnectionProfile::new("canary-conn", "douyin", "enterprise", "mini_app");
     profile.enabled = true;
@@ -110,6 +169,10 @@ fn webhook_config() -> WebhookConfig {
             accept_timeout: Duration::from_secs(1),
         }),
     }
+}
+
+fn canary_channels() -> Vec<Arc<dyn emo_core::Channel>> {
+    vec![Arc::new(CanaryChannel)]
 }
 
 fn signature(body: &[u8]) -> String {
@@ -161,7 +224,7 @@ async fn webhook_listener_waits_for_the_exclusive_daemon_lock() {
             webhook: webhook_config(),
             ..ServerConfig::default()
         },
-        Vec::new(),
+        canary_channels(),
     )
     .await
     .unwrap();
@@ -178,7 +241,7 @@ async fn webhook_listener_waits_for_the_exclusive_daemon_lock() {
             webhook: webhook_config(),
             ..ServerConfig::default()
         },
-        Vec::new(),
+        canary_channels(),
     )
     .await
     {
@@ -207,7 +270,7 @@ async fn webhook_socket_replaces_stale_crash_state_and_is_removed_on_shutdown() 
             webhook: webhook_config(),
             ..ServerConfig::default()
         },
-        Vec::new(),
+        canary_channels(),
     )
     .await
     .unwrap();
@@ -248,7 +311,7 @@ async fn ring_capacity_rejection_is_not_acked_stored_or_deduplicated() {
             webhook: webhook_config(),
             ..ServerConfig::default()
         },
-        Vec::new(),
+        canary_channels(),
     )
     .await
     .unwrap();
@@ -285,7 +348,7 @@ async fn daemon_policy_rejection_is_not_acked_or_retained() {
             webhook: webhook_config(),
             ..ServerConfig::default()
         },
-        Vec::new(),
+        canary_channels(),
     )
     .await
     .unwrap();
@@ -339,7 +402,7 @@ async fn webhook_canary_stays_in_memory_through_daemon_and_restart() {
             webhook: webhook_config(),
             ..ServerConfig::default()
         },
-        Vec::new(),
+        canary_channels(),
     )
     .await
     .unwrap();

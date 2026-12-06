@@ -569,7 +569,6 @@ impl InstagramConfig {
             validate_recipients(self.allowed_recipients.iter().cloned().collect())?;
             validate_secret(ENV_ACCESS_TOKEN, &self.access_token)?;
         } else if self.send_authorized
-            || self.attachment_send_authorized
             || !self.allowed_recipients.is_empty()
             || self.inbound.is_none()
         {
@@ -1083,6 +1082,36 @@ mod tests {
                 .to_string()
                 .contains("requires send authorization")
         );
+
+        let inbound = inbound_only_config(Some("true"), None)
+            .unwrap()
+            .unwrap()
+            .inbound()
+            .unwrap()
+            .clone();
+        let unauthorized_complete = outbound_config(Some("false"))
+            .unwrap()
+            .unwrap()
+            .with_inbound(inbound.clone())
+            .with_attachment_send_authorized(true);
+        assert!(
+            unauthorized_complete
+                .validate()
+                .unwrap_err()
+                .to_string()
+                .contains("requires send authorization")
+        );
+
+        let authorized_complete = outbound_config(Some("true"))
+            .unwrap()
+            .unwrap()
+            .with_inbound(inbound)
+            .with_attachment_send_authorized(true);
+        authorized_complete.validate().unwrap();
+        assert!(authorized_complete.send_authorized());
+        assert!(authorized_complete.attachment_send_authorized());
+        assert!(authorized_complete.inbound().unwrap().ingress_configured());
+
         assert!(
             InstagramConfig::from_env_complete(
                 None,

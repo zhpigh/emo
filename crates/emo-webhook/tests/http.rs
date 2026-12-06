@@ -520,20 +520,19 @@ async fn per_connection_dedup_config_is_used_instead_of_listener_defaults() {
         ttl: Duration::from_secs(60),
     };
     let mut started = start_with_limited_adapter(4, None, Some(dedup)).await;
-    for event_id in ["event-dedup-1", "event-dedup-2"] {
-        assert_eq!(
-            accepted_request(&mut started.server, &started.path, event_id)
-                .await
-                .0,
-            200
-        );
-    }
-    assert_eq!(
-        accepted_request(&mut started.server, &started.path, "event-dedup-3")
-            .await
-            .0,
-        429
-    );
+    let first = tokio::spawn({
+        let path = started.path.clone();
+        async move { signed_request(&path, "event-dedup-1").await }
+    });
+    let pending = started.server.inbound.recv().await.unwrap();
+    assert!(pending.acceptance().try_start());
+
+    // The adapter's capacity of one pins the pending event and backpressures a
+    // different id; the listener default of four would admit the second event.
+    assert_eq!(signed_request(&started.path, "event-dedup-2").await.0, 429);
+
+    pending.acceptance().finish(EventAcceptance::Accepted);
+    assert_eq!(first.await.unwrap().0, 200);
     started.server.shutdown().await.unwrap();
 }
 

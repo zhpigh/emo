@@ -2257,10 +2257,18 @@ mod tests {
         ] {
             assert!(descriptor.fields.iter().any(|field| field.name == name));
         }
-        assert!(descriptor.authorizations.iter().any(|item| {
-            item.contains("EMO_INSTAGRAM_SEND_AUTHORIZED=true")
-                && item.contains("EMO_INSTAGRAM_INGRESS_CONFIGURED=true")
-        }));
+        assert!(
+            descriptor
+                .authorizations
+                .iter()
+                .any(|item| item.contains("EMO_INSTAGRAM_SEND_AUTHORIZED=true"))
+        );
+        assert!(
+            descriptor
+                .authorizations
+                .iter()
+                .any(|item| item.contains("EMO_INSTAGRAM_INGRESS_CONFIGURED=true"))
+        );
     }
 
     #[test]
