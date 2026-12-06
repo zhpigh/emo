@@ -599,6 +599,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "emo-channel-weibo"
+version = "0.1.0"
+dependencies = [
+ "emo-core",
+ "serde",
+ "serde_json",
+ "zeroize",
+]
+
+[[package]]
 name = "emo-channel-xiaohongshu"
 version = "0.1.0"
 dependencies = [
