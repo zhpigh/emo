@@ -10,7 +10,7 @@ repository.workspace = true
 async-trait.workspace = true
 emo-core.workspace = true
 futures-util.workspace = true
-reqwest.workspace = true
+reqwest = { workspace = true, features = ["form"] }
 serde_json.workspace = true
 tokio.workspace = true
 tracing.workspace = true
