@@ -1418,14 +1418,18 @@ fn override_base(path: &Path) -> Result<(PathBuf, Vec<OsString>)> {
 #[cfg(unix)]
 fn verify_parent_matches_path(pinned: &OwnedFd, path: &Path) -> Result<()> {
     use std::os::unix::fs::MetadataExt;
-    let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
-    if unsafe { libc::fstat(pinned.as_raw_fd(), stat.as_mut_ptr()) } != 0 {
-        return Err(std::io::Error::last_os_error()).context("inspect pinned config directory");
-    }
-    // SAFETY: fstat succeeded and initialized the structure.
-    let pinned_stat = unsafe { stat.assume_init() };
+    // Raw `libc::stat` field widths differ by platform (`st_dev` is `i32` on
+    // Apple targets and `u64` on Linux). Compare through `MetadataExt`, which
+    // normalizes both identifiers to `u64`, instead of the raw fields.
+    let pinned_metadata = File::from(
+        pinned
+            .try_clone()
+            .context("clone pinned config directory handle")?,
+    )
+    .metadata()
+    .context("inspect pinned config directory")?;
     let current = std::fs::symlink_metadata(path).context("inspect config directory")?;
-    if current.dev() != pinned_stat.st_dev || current.ino() != pinned_stat.st_ino {
+    if current.dev() != pinned_metadata.dev() || current.ino() != pinned_metadata.ino() {
         bail!("config parent directory changed after planning");
     }
     Ok(())
@@ -2720,6 +2724,29 @@ mod tests {
             std::fs::set_permissions(&mcp, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
         verify_mcp_surface(&mcp, dir.path()).await.unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn parent_identity_check_detects_directory_replacement() {
+        let root = tempfile::tempdir().unwrap();
+        let parent = root.path().join("config");
+        fs::create_dir(&parent).unwrap();
+        let DirOpen::Open(pinned) = open_trusted_dir(&parent).unwrap() else {
+            panic!("an existing directory must open");
+        };
+        verify_parent_matches_path(&pinned, &parent).unwrap();
+
+        // Replacing the pinned directory at the same path yields a new inode.
+        let moved = root.path().join("moved");
+        fs::rename(&parent, &moved).unwrap();
+        fs::create_dir(&parent).unwrap();
+
+        let error = verify_parent_matches_path(&pinned, &parent).unwrap_err();
+        assert!(
+            error.to_string().contains("changed after planning"),
+            "unexpected error: {error}"
+        );
     }
 
     #[tokio::test]
