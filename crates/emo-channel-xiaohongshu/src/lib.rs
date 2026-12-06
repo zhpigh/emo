@@ -2,9 +2,9 @@
 //!
 //! The registered adapter implements only the officially documented GET
 //! challenge. The Token is read from the daemon environment at verification time
-//! and never stored in diagnostics. `customer_service` contains separate
-//! memory-only plaintext and send-plan contracts, not callback
-//! authentication/decryption or sending transport. Encrypted POST callbacks,
+//! and never stored in diagnostics. `customer_service` contains a separate
+//! memory-only send-plan contract, not a callback parser, callback
+//! authentication/decryption, or sending transport. Encrypted POST callbacks,
 //! actual sending, media, and production public ingress remain unavailable until
 //! their official specifications and owner approvals are present.
 

@@ -103,18 +103,41 @@ fn customer_service_contracts_are_memory_only_and_not_platform_transport() {
         .unwrap_or_default();
 
     // Production registration remains challenge-only even though a separate
-    // crate-local module contains documented plaintext and send-plan contracts.
+    // crate-local module contains a documented send-plan contract.
     assert!(lib.contains("vec![WebhookCapability::Challenge]"));
     assert!(!lib.contains("customer_service::"));
+
+    // Callback parsing is expressly out of scope until the owner authorizes a
+    // separately specified implementation.
+    assert!(!contract.contains("parse_documented_plaintext"));
+    assert!(!contract.contains("InboundMessage"));
+    assert!(!contract.contains("Envelope"));
+    assert!(!contract.contains("emo_webhook::opaque_ref"));
+    assert!(!contract.contains("deny_unknown_fields"));
+
+    // Approval is exact-bound and consumed before a plan can be constructed.
     assert!(contract.contains("pub struct ReplyAuthorization"));
+    assert!(contract.contains("content_sha256: Zeroizing<[u8; 32]>"));
+    assert!(contract.contains("app_id: Zeroizing<String>"));
+    assert!(contract.contains("connection_id: Zeroizing<String>"));
     assert!(contract.contains("recipient_openid: Zeroizing<String>"));
-    assert!(contract.contains("openid != authorization.recipient_openid.as_str()"));
+    assert!(contract.contains("operation: &'static str"));
+    assert!(contract.contains("self.approval.take()"));
+    assert!(contract.contains("authorization: &mut ReplyAuthorization"));
+    assert!(contract.contains("Sha256::digest(text.as_bytes())"));
+    assert!(contract.contains(".ct_eq("));
+    assert!(contract.contains("approval.operation != TEXT_REPLY_OPERATION"));
+    assert!(contract.contains("fn authorization_rejects_changed_content()"));
+    assert!(contract.contains("fn authorization_rejects_changed_recipient()"));
+    assert!(contract.contains("fn authorization_rejects_changed_app()"));
+    assert!(contract.contains("fn authorization_rejects_changed_connection()"));
+    assert!(contract.contains("fn authorization_is_single_use_and_rejects_replay()"));
+    assert!(contract.contains("app_id != approval.app_id.as_str()"));
+    assert!(contract.contains("connection_id != approval.connection_id.as_str()"));
+    assert!(contract.contains("openid != approval.recipient_openid.as_str()"));
     assert!(contract.contains("(0..REPLY_WINDOW_SECS).contains(&elapsed)"));
     assert!(contract.contains("explicitly_approved: bool"));
-    assert!(contract.contains("emo_webhook::opaque_ref"));
     assert!(contract.contains("SecretBytes::new(encoded)"));
-    assert!(contract.contains("deny_unknown_fields"));
-    assert!(contract.contains("timestamp: received_at_unix_ms"));
     assert!(contract.contains("text.len() > emo_core::DEFAULT_MAX_MESSAGE_BYTES"));
 
     for forbidden in [

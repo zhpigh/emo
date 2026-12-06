@@ -16,7 +16,7 @@ and the [no-persistence decision](../adr/0002-no-message-storage.md).
 | [emo-channel-wecom](emo-channel-wecom.md) | Official WeCom Intelligent Bot channel `wecom` / `企业微信` |
 | [emo-channel-slack](emo-channel-slack.md) | Official Slack Socket Mode channel and Web API text sender |
 | [emo-channel-telegram](emo-channel-telegram.md) | Official Telegram Bot API outbound long polling and text sends |
-| [emo-channel-xiaohongshu](emo-channel-xiaohongshu.md) | Official GET challenge plus memory-only customer-service parser/send contracts; callback transport, sending, and media remain blocked |
+| [emo-channel-xiaohongshu](emo-channel-xiaohongshu.md) | Official GET challenge plus a memory-only customer-service send-plan contract; callback parsing/transport, sending, and media remain blocked |
 | [emo-channel-googlechat](emo-channel-googlechat.md) | Official Google Chat API polling and text sends |
 | [emo-channel-messenger](emo-channel-messenger.md) | Official Messenger Send API text replies; receive blocked |
 | [emo-channel-viber](emo-channel-viber.md) | Official Viber Bot API outbound-only text sender; inbound remains blocked |

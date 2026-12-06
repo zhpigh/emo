@@ -2,9 +2,9 @@
 
 Fail-closed Xiaohongshu mini-program customer-service crate. This crate uses
 only the public official mini-program documentation. The registered adapter
-implements the documented GET callback challenge. A separate local module adds
-memory-only callback plaintext and send-plan contracts, not transport: encrypted
-POST callbacks, actual sending, attachments, and production public ingress remain
+implements the documented GET callback challenge. A separate local module adds a
+memory-only send-plan contract, not a callback parser or transport: encrypted POST
+callbacks, actual sending, attachments, and production public ingress remain
 disabled or blocked.
 
 The adapter is registered by `emo-daemon` for profiles whose channel is
@@ -86,29 +86,27 @@ stateless GET challenges.
 
 ## Customer-service contracts (not transport)
 
-`customer_service` adds crate-local typed contracts only; the daemon still registers
-only the existing challenge adapter. The plaintext callback parser accepts the
-documented text-message fields only after a caller has independently authenticated
-and decrypted them; unknown fields are rejected. It does **not** implement that
-authentication/decryption, does not create webhook events, and is not wired to
-production ingress. The official page defines `CreateTime` only as seconds, not
-its epoch or timezone, so the parser validates but does not reinterpret it. The
-caller supplies a trusted local receipt timestamp for the in-memory envelope.
-Identifier, JSON-input, and content-size bounds are local defensive limits, not
-documented platform quotas. Callback and production-ingress capability therefore
-remain blocked/unverified.
+`customer_service` adds a crate-local send-plan contract only; the daemon still
+registers only the existing challenge adapter. There is **no callback parser** in
+this slice. Callback authentication, decryption, parsing, and event normalization
+remain blocked until their official specifications are available and the owner
+separately authorizes that work. Callback and production-ingress capability
+therefore remain blocked/unverified.
 
 The send-plan builder emits only the documented business JSON for the official
 send URL. It performs no HTTP request and deliberately omits common `app_id` and
 `access_token` parameters because the public send page does not define their
 placement. A local authorization value carries an owner/policy approval decision
-and binds it to one recipient and one initiating-message timestamp; the builder
-rejects another recipient and enforces the documented 48-hour reply window. The
-caller must derive that decision from trusted local state, never message content.
-The builder also applies emo's local defensive text-size limit; it is not a
-documented platform quota. This is a contract check, not a platform permission or
-production send authorization. Text and the serialized request body use zeroizing
-memory wrappers and redacted `Debug`; tests use synthetic values only.
+and binds it to the SHA-256 digest of the exact content bytes, app identity,
+connection identity, recipient, text-reply operation, and the initiating-message
+timestamp. The builder consumes that approval before constructing a plan, rejects
+changed content or context, and rejects replay. It also enforces the documented
+48-hour reply window. The caller must derive the decision from trusted local
+state, never message content. Identifier and text-size bounds are local defensive
+limits, not documented platform quotas. This is a contract check, not a platform
+permission or production send authorization. Sensitive values, text, and the
+serialized request body use zeroizing memory wrappers and redacted `Debug`; tests
+use synthetic values only.
 
 ## Fail-closed boundaries
 
@@ -149,8 +147,8 @@ Not specified by the accessible official pages, and therefore not implemented:
 - Callback cipher algorithm/mode/padding, key derivation, IV, ciphertext
   envelope schema, and validation rules for event types beyond documented text
   messages.
-- The epoch and timezone of callback `CreateTime`; the local parser therefore
-  uses a caller-supplied receipt timestamp instead of guessing.
+- The epoch and timezone of callback `CreateTime`; no callback parser is
+  implemented in this slice, so emo does not guess or consume that value.
 - Official scope names, qualification/authorization prerequisites, numerical
   quotas/backoff, size limits, and detailed error semantics beyond the four
   documented codes.
@@ -171,9 +169,9 @@ proves a valid challenge is echoed, an invalid signature receives `401`, a POST
 ciphertext receives `400` rather than `success`, requested unsupported
 capabilities do not become effective, diagnostics redact the Token, and no
 regular file is left in the isolated test home. Contract tests use synthetic
-plaintext to cover metadata normalization, opaque references, redacted debug
-output, malformed/unknown-field/wrong-app/non-text rejection, single-recipient
-approval, invalid text and identifiers, and both sides of the 48-hour boundary.
-Static guards keep the registered adapter challenge-only and the contract module
-free of transport, persistence, logging, and credential access. No test uses real
-credentials or network access.
+values to cover redacted debug output, exact content/app/connection/recipient
+binding, single-use replay rejection, invalid text and identifiers, and both
+sides of the 48-hour boundary. Static guards assert that no callback parser or
+envelope construction exists, keep the registered adapter challenge-only, and
+keep the contract module free of transport, persistence, logging, and credential
+access. No test uses real credentials or network access.
