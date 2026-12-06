@@ -6,10 +6,11 @@
   "app_version": "4.2.1.0",
   "supported_version_prefix": "4.2.1",
   "node_count": 86,
+  "visible_row_count": 3,
   "conversation_count": 3,
   "identity_count": 3,
   "selected_count": 1,
-  "draft_len": 0,
+  "composer_status": "empty",
   "send_controls": 1,
   "expected_send_structure_ready": true
 }

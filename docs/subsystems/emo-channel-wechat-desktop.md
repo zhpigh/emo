@@ -57,7 +57,10 @@ AX verification on a blocking worker rather than a Tokio runtime thread.
    change the main desktop's lock or login security settings.
 2. Install the official WeChat app and sign in in that isolated session.
 3. Grant Accessibility permission to the exact `emo-daemon` binary in that
-   session. Re-approve after rebuild/re-sign.
+   session when running the daemon. For a separately scoped probe-only
+   diagnostic, grant to the exact `emo-wechat-ax-probe` executable instead; the
+   two grants are not interchangeable and must not be combined in the one-grant
+   audit. Re-approve after rebuild/re-sign.
 4. Run the isolated daemon with:
 
    ```sh
@@ -99,10 +102,14 @@ This first slice uses conservative AX heuristics and fails closed when they no
 longer match:
 
 - The conversation list is a set of `AXRow`/`AXOutlineRow` elements in the left
-  portion of the main window. A row's first non-empty sanitized text is its
-  label; a selected row is the active conversation.
+  portion of the main window. All visible rows are counted before text
+  filtering; a row's first non-empty sanitized text is its label, and a selected
+  row is the active conversation. Structural readiness requires every visible
+  row to have both a representable label and a distinct stable client identity.
 - The composer is the largest `AXTextArea`/`AXTextField` in the lower-right
-  portion of the window.
+  portion of the window. Readiness requires exactly one candidate with a
+  readable empty `AXValue`; absent, unreadable, multiple, or non-empty composers
+  cannot satisfy the empty-composer gate.
 - Exactly one enabled `AXButton` whose text is exactly `Send` or `发送` is
   accepted. Zero or multiple candidates is `error`.
 - Duplicate visible labels collapse to the same target hash; that ambiguity is
@@ -163,8 +170,11 @@ as `unstable_target_identity`.
 ### Readiness and recovery contract
 
 The crate's `readiness` module evaluates only the probe's metadata (lock state,
-AX trust, app/version presence, node and row counts, distinct row-identity
-count, selected-row count, draft length, and recognized Send-control count).
+AX trust, app/version presence, node count, pre-filter visible-row count,
+represented row count, distinct row-identity count, selected-row count, explicit
+composer observation status, and recognized Send-control count). The probe also
+reports draft length as metadata, but draft length never substitutes for a
+positive composer observation.
 Its synthetic fixtures are offline contract tests—not recordings of a real
 WeChat tree. A positive structural result is not authorization to send and is
 not evidence of a dedicated host, zero desktop occupancy, or successful
@@ -174,10 +184,11 @@ for host/session attestations; missing host evidence must remain `unverified`.
 `RecoveryTracker` is a bounded, in-memory diagnostic with only these valid
 transitions: `unverified -> ready|blocked`, `ready -> ready|blocked`,
 `blocked -> blocked|recovering`, `recovering -> recovering|ready|failed`.
-`failed` is terminal and requires a new tracker/process. The counter saturates
-at eight accepted transitions; a further valid transition attempt moves the
-tracker to `failed` and is rejected. Invalid transitions are rejected without
-changing state or counter. The tracker neither starts processes nor repairs
+`failed` is terminal and requires a new tracker/process. The counter permits at
+most eight actual state changes; repeated same-state observations are accepted
+without consuming the budget. A further valid state-changing transition attempt
+moves the tracker to `failed` and is rejected. Invalid transitions are rejected
+without changing state or counter. The tracker neither starts processes nor repairs
 permissions; it records explicit observations and owner/host actions without
 retaining event history or content. This is a pure crate-level contract, not yet
 wired into the daemon or audit CLI; it does not persist transitions or replace
@@ -192,16 +203,27 @@ otherwise.
    disable lock/login security on the main desktop. Keep the automation session
    unlocked only under owner supervision and the conditions in ADR 0003.
 2. Install the official WeChat client and sign in only in that isolated session.
-   Grant Accessibility to the exact `emo-daemon` executable, then restart it after
-   every rebuild/re-sign so the new binary identity can be approved. Never copy
-   the permission decision to another process or session.
+   macOS Accessibility trust is process-specific: `AXIsProcessTrusted()` checks
+   the process making the AX call and does not transfer between the daemon and
+   probe. For daemon acceptance, grant Accessibility only to the exact
+   `emo-daemon` executable that performs AX calls, then restart it after every
+   rebuild/re-sign. For a separately authorized, probe-only diagnostic, grant
+   only to the exact `emo-wechat-ax-probe` executable instead; that grant does
+   not establish daemon trust. Preserve the one-grant audit constraint: do not
+   grant both processes or broad helper identities as part of one audit, and do
+   not copy a permission decision across processes or sessions.
 3. Supply the existing host attestations without inventing new variables:
    `EMO_ISOLATION_SESSION_ID`, `EMO_ISOLATION_HOST_UNLOCK_ATTESTED=1`,
    `EMO_ISOLATION_HOST_SHARED_WITH_MAIN=0`, `EMO_ISOLATION_HOST_READY=1`, and
    `EMO_ISOLATION_HOST_RECOVERY=ready` (or `recovering` while recovery is in
    progress). Missing evidence stays `unverified`; `failed` is a violation.
-4. Run `emo audit isolation --mode host`, then the metadata-only AX probe. Do not
-   operate the probe against the main desktop. Re-probe after a WeChat update,
+4. Run `emo audit isolation --mode host` for the single process grant under
+   audit. In daemon-acceptance mode, do not use the probe's trust result as
+   evidence for the daemon; any probe run is a separate process and must not be
+   given an additional grant during the same one-grant audit. A probe-only
+   diagnostic may be performed in a separately scoped audit with the grant
+   assigned to `emo-wechat-ax-probe` and no daemon-trust claim. Never operate
+   either executable against the main desktop. Re-probe after a WeChat update,
    permission change, cold start, and app restart. A supported version prefix is
    not proof that the live AX tree is unchanged.
 5. On lock, permission loss, unsupported version, ambiguous AX structure, or host
@@ -226,10 +248,14 @@ findings ledger:
    unlock, boundary, readiness, or recovery checks; AX scope is observed and
    within the dedicated-host scope (a grant count does not identify the client,
    so the owner must separately confirm the exact grant).
-2. Run `emo-wechat-ax-probe` in that isolated session. It exits 0 and reports
-   `ready`, the expected supported version, nonzero node/conversation counts,
-   exactly one selected row and Send control, and identity coverage for every
-   visible row. Do not save raw AX strings; the probe must not emit any.
+2. Observe the same structural contract through the AX-calling executable under
+   audit: `ready`, expected supported version, nonzero node and pre-filter
+   visible-row/conversation counts, exactly one selected row and Send control, a
+   positively observed empty composer, and identity/label coverage for every
+   visible row. A separately scoped `emo-wechat-ax-probe` pass is acceptable only
+   for probe-process trust and never as daemon-trust evidence; do not add its
+   grant to the daemon's one-grant audit. Do not save raw AX strings; the probe
+   must not emit any.
 3. Re-run after cold start, app restart, and recovery from a deliberately
    reported host failure. Confirm blocked/unavailable states fail closed and
    the recovery state is recorded by the owner through the existing audit
