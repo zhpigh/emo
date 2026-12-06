@@ -199,6 +199,8 @@ pub struct Prerequisite {
 pub struct HarnessReport {
     pub harness: &'static HarnessAdapter,
     pub detected: bool,
+    /// True when the caller excluded this client from the run.
+    pub skipped: bool,
     pub evidence: Vec<&'static str>,
     pub config_path: PathBuf,
     pub skill_path: Option<PathBuf>,
@@ -259,9 +261,24 @@ impl SetupReport {
 /// filesystem beyond reads. Malformed existing configs fail here, before any
 /// file is changed.
 pub fn plan(options: &SetupOptions) -> Result<SetupReport> {
+    plan_excluding(options, &[])
+}
+
+/// Plan the same writes as [`plan`], excluding the named Harness adapters.
+/// A skipped client is neither detected nor written, and its config is never
+/// read, so a malformed or ambiguous config for an excluded client cannot
+/// block this run.
+pub fn plan_excluding(options: &SetupOptions, skip_harnesses: &[String]) -> Result<SetupReport> {
     for (name, path) in &options.config_overrides {
         if !path.is_absolute() {
             bail!("{name} must be an absolute path");
+        }
+    }
+    // An unknown adapter id is a caller mistake, not a silent no-op: the
+    // user asked to skip something that does not exist.
+    for id in skip_harnesses {
+        if !ADAPTERS.iter().any(|adapter| adapter.id == id) {
+            bail!("unknown Harness id: {id}; run `emo harness list` for the supported ids");
         }
     }
 
@@ -353,10 +370,19 @@ pub fn plan(options: &SetupOptions) -> Result<SetupReport> {
     let harnesses: Vec<HarnessReport> = ADAPTERS
         .iter()
         .map(|harness| {
-            let evidence = harness.detect(&context);
+            // A skipped client is not detected at all: its config is never
+            // read, so a malformed or ambiguous config for a client the user
+            // excluded cannot block this run.
+            let skipped = skip_harnesses.iter().any(|id| id == harness.id);
+            let evidence = if skipped {
+                Vec::new()
+            } else {
+                harness.detect(&context)
+            };
             HarnessReport {
                 harness,
                 detected: !evidence.is_empty(),
+                skipped,
                 evidence,
                 config_path: harness.config_path(&context),
                 skill_path: harness.skill_path(&context),
@@ -607,6 +633,8 @@ pub fn print_report(report: &SetupReport) {
     for harness in &report.harnesses {
         if harness.configured {
             println!("configured {} (user scope)", harness.harness.label);
+        } else if harness.skipped {
+            println!("skipped {}: excluded for this run", harness.harness.label);
         } else if harness.detected {
             let reason = if report.dry_run {
                 "detected, not written in dry run"
@@ -1377,6 +1405,115 @@ mod tests {
     }
 
     #[test]
+    fn a_skipped_client_is_neither_detected_nor_written() {
+        let user = tempfile::tempdir().unwrap();
+        let emo = tempfile::tempdir().unwrap();
+        let bin = tempfile::tempdir().unwrap();
+        let (mcp, daemon) = fake_binaries(bin.path());
+        std::fs::write(
+            user.path().join(".claude.json"),
+            b"{\n  \"theme\": \"dark\"\n}\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(user.path().join(".codex")).unwrap();
+        std::fs::write(
+            user.path().join(".codex/config.toml"),
+            "# keep me\nmodel = \"x\"\n",
+        )
+        .unwrap();
+        let mut setup_options = options(user.path(), emo.path(), &mcp);
+        setup_options.daemon_command = Some(daemon);
+
+        let report = plan_excluding(&setup_options, &["codex".to_owned()]).unwrap();
+        let claude = report
+            .harnesses
+            .iter()
+            .find(|item| item.harness.id == "claude-code")
+            .unwrap();
+        let codex = report
+            .harnesses
+            .iter()
+            .find(|item| item.harness.id == "codex")
+            .unwrap();
+        assert!(claude.detected, "an unskipped client is still detected");
+        assert!(!claude.skipped);
+        assert!(!codex.detected, "a skipped client must not be detected");
+        assert!(codex.skipped);
+        assert!(
+            codex.evidence.is_empty(),
+            "a skipped client must not be inspected"
+        );
+        assert_eq!(report.detected_count(), 1);
+
+        let mut report = plan_excluding(&setup_options, &["codex".to_owned()]).unwrap();
+        ensure_store(emo.path());
+        apply(&mut report).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(user.path().join(".codex/config.toml")).unwrap(),
+            "# keep me\nmodel = \"x\"\n",
+            "a skipped client's config must be left exactly as it was"
+        );
+        assert!(
+            user.path().join(".claude.json").exists(),
+            "an unskipped client is still written"
+        );
+        assert!(
+            !user
+                .path()
+                .join(".codex")
+                .join("skills/emo/SKILL.md")
+                .exists(),
+            "a skipped client gets no skill file"
+        );
+    }
+
+    #[test]
+    fn a_skipped_client_may_have_a_broken_config_without_blocking_the_run() {
+        let user = tempfile::tempdir().unwrap();
+        let emo = tempfile::tempdir().unwrap();
+        let bin = tempfile::tempdir().unwrap();
+        let (mcp, daemon) = fake_binaries(bin.path());
+        std::fs::write(user.path().join(".claude.json"), b"{}").unwrap();
+        std::fs::create_dir_all(user.path().join(".codex")).unwrap();
+        std::fs::write(
+            user.path().join(".codex/config.toml"),
+            b"this is not = valid [[[\n",
+        )
+        .unwrap();
+        let mut setup_options = options(user.path(), emo.path(), &mcp);
+        setup_options.daemon_command = Some(daemon);
+
+        // Without the skip, the malformed Codex config aborts the run.
+        let error = plan(&setup_options).unwrap_err();
+        assert!(error.to_string().contains("Codex"));
+
+        // With the skip, the excluded client is never read and the run
+        // proceeds for the remaining clients.
+        let report = plan_excluding(&setup_options, &["codex".to_owned()]).unwrap();
+        assert_eq!(report.detected_count(), 1);
+        assert_eq!(
+            std::fs::read(user.path().join(".codex/config.toml")).unwrap(),
+            b"this is not = valid [[[\n",
+            "an excluded client's config is left untouched"
+        );
+    }
+
+    #[test]
+    fn an_unknown_skipped_harness_id_fails_closed() {
+        let user = tempfile::tempdir().unwrap();
+        let emo = tempfile::tempdir().unwrap();
+        let bin = tempfile::tempdir().unwrap();
+        let (mcp, daemon) = fake_binaries(bin.path());
+        let mut setup_options = options(user.path(), emo.path(), &mcp);
+        setup_options.daemon_command = Some(daemon);
+
+        let error = plan_excluding(&setup_options, &["not-a-harness".to_owned()]).unwrap_err();
+        let message = format!("{error:#}");
+        assert!(message.contains("unknown Harness id"), "{message}");
+        assert!(message.contains("not-a-harness"), "{message}");
+    }
+
+    #[test]
     fn detects_both_harnesses_and_is_idempotent() {
         let user = tempfile::tempdir().unwrap();
         let emo = tempfile::tempdir().unwrap();
@@ -1606,6 +1743,49 @@ mod tests {
         assert_eq!(
             std::fs::read(user.path().join(".claude.json")).unwrap(),
             b"{}"
+        );
+    }
+
+    #[test]
+    fn a_dry_run_honors_the_skip_list_and_writes_nothing() {
+        let user = tempfile::tempdir().unwrap();
+        let emo = tempfile::tempdir().unwrap();
+        let bin = tempfile::tempdir().unwrap();
+        let (mcp, daemon) = fake_binaries(bin.path());
+        std::fs::write(user.path().join(".claude.json"), b"{}").unwrap();
+        std::fs::create_dir_all(user.path().join(".codex")).unwrap();
+        std::fs::write(
+            user.path().join(".codex/config.toml"),
+            "# keep me\nmodel = \"x\"\n",
+        )
+        .unwrap();
+        let mut setup_options = options(user.path(), emo.path(), &mcp);
+        setup_options.daemon_command = Some(daemon);
+        setup_options.dry_run = true;
+
+        let report = plan_excluding(&setup_options, &["codex".to_owned()]).unwrap();
+        assert_eq!(report.detected_count(), 1);
+        assert!(!report.home_verified());
+        assert!(
+            report
+                .harnesses
+                .iter()
+                .find(|item| item.harness.id == "codex")
+                .unwrap()
+                .skipped
+        );
+        assert_eq!(
+            std::fs::read_dir(emo.path()).unwrap().count(),
+            0,
+            "a dry run must not create EMO_HOME contents such as GUIDE.md"
+        );
+        assert_eq!(
+            std::fs::read(user.path().join(".claude.json")).unwrap(),
+            b"{}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(user.path().join(".codex/config.toml")).unwrap(),
+            "# keep me\nmodel = \"x\"\n"
         );
     }
 

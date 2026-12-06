@@ -5,7 +5,7 @@
 ## Commands
 
 ```text
-emo setup [--dry-run] [--acknowledge-project-overrides]
+emo setup [--dry-run] [--acknowledge-project-overrides] [--skip-harness <id>]
 emo status
 emo channels
 emo send --channel feishu --to <chat_id> --text <text>
@@ -197,6 +197,11 @@ preserved, and comments in Codex TOML survive through `toml_edit`.
 
 Setup is split into a read-only planning phase and a transactional apply phase:
 
+0. `--skip-harness <id>` excludes a client from the run. An excluded client
+   is not detected at all: its config is never read and never written, and it
+   gets no skill file, so a malformed or ambiguous config for an excluded
+   client cannot block the run. An unknown adapter id fails the run instead
+   of silently doing nothing.
 1. `plan` validates absolute `CLAUDE_CONFIG_DIR`/`CODEX_HOME` values, checks
    prerequisites, detects Harnesses, and pre-parses every existing config into
    the exact bytes to write. Malformed JSON/TOML fails here, before any file is

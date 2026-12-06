@@ -38,6 +38,11 @@ enum Command {
         /// setup still never rewrites or deletes those project settings.
         #[arg(long)]
         acknowledge_project_overrides: bool,
+        /// Exclude a Harness from this run by adapter id. The client is
+        /// neither detected nor written, and its config is never read.
+        /// Repeat the flag to exclude more than one client.
+        #[arg(long = "skip-harness", value_name = "ID")]
+        skip_harness: Vec<String>,
     },
     /// Report resident daemon status.
     Status,
@@ -340,8 +345,9 @@ async fn run(cli: Cli, operation: Operation, request_id: &str) -> Result<ExitCod
         Command::Setup {
             dry_run,
             acknowledge_project_overrides,
+            skip_harness,
         } => {
-            setup_command(&paths, dry_run, acknowledge_project_overrides).await?;
+            setup_command(&paths, dry_run, acknowledge_project_overrides, skip_harness).await?;
             Ok(ExitCode::SUCCESS)
         }
         Command::Status => {
@@ -1673,6 +1679,7 @@ async fn setup_command(
     paths: &EmoPaths,
     dry_run: bool,
     acknowledge_project_overrides: bool,
+    skip_harness: Vec<String>,
 ) -> Result<(), EmoError> {
     let home = dirs::home_dir().ok_or_else(|| {
         EmoError::InvalidInput("could not determine the user home directory".into())
@@ -1690,8 +1697,8 @@ async fn setup_command(
         acknowledge_project_overrides,
     )
     .map_err(|error| EmoError::Channel(format!("{error:#}")))?;
-    let mut report =
-        setup::plan(&options).map_err(|error| EmoError::Channel(format!("{error:#}")))?;
+    let mut report = setup::plan_excluding(&options, &skip_harness)
+        .map_err(|error| EmoError::Channel(format!("{error:#}")))?;
     if dry_run {
         println!("dry run: no files written; EMO_HOME and the daemon were not probed");
         setup::print_report(&report);
