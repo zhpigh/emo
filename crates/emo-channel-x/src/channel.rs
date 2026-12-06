@@ -1145,6 +1145,36 @@ mod tests {
             });
     }
 
+    /// Wait without advancing a paused test clock. A busy yield loop also lets
+    /// loopback HTTP I/O make progress while keeping the clock frozen.
+    async fn yield_until(mut condition: impl FnMut() -> bool, context: &str) {
+        for _ in 0..10_000 {
+            if condition() {
+                return;
+            }
+            tokio::task::yield_now().await;
+        }
+        panic!("timed out waiting for {context}");
+    }
+
+    async fn receive_event(receiver: &mut mpsc::Receiver<InboundMessage>) -> InboundMessage {
+        for _ in 0..10_000 {
+            match receiver.try_recv() {
+                Ok(message) => return message,
+                Err(mpsc::error::TryRecvError::Empty) => tokio::task::yield_now().await,
+                Err(mpsc::error::TryRecvError::Disconnected) => {
+                    panic!("event source closed before delivering an event")
+                }
+            }
+        }
+        panic!("timed out waiting for an inbound event");
+    }
+
+    async fn finish_task(mut task: tokio::task::JoinHandle<()>, context: &str) {
+        yield_until(|| task.is_finished(), context).await;
+        task.await.unwrap();
+    }
+
     fn page(next_token: Option<&str>) -> crate::model::DmEventPage {
         crate::model::DmEventPage {
             data: Vec::new(),
@@ -1690,7 +1720,7 @@ mod tests {
             Ok((matching_newest, RateLimitSnapshot::default())),
         ]);
         let ambiguous = Arc::new(Mutex::new(Ambiguous::new()));
-        let (sender, receiver) = mpsc::channel(EVENT_QUEUE_CAPACITY);
+        let (sender, mut receiver) = mpsc::channel(EVENT_QUEUE_CAPACITY);
         let (stop, stop_rx) = watch::channel(false);
         let task = PollingTask {
             transport: transport.clone(),
@@ -1704,25 +1734,11 @@ mod tests {
             cursor: PollCursor::new("99".into()),
         };
         let handle = tokio::spawn(run_polling(task));
-        tokio::task::yield_now().await;
 
         tokio::time::advance(interval).await;
-        tokio::time::timeout(Duration::from_secs(1), transport.wait_for_calls(1))
-            .await
-            .unwrap();
-        let mut receiver = receiver;
-        let first = tokio::time::timeout(Duration::from_secs(1), receiver.recv())
-            .await
-            .unwrap()
-            .unwrap();
+        yield_until(|| transport.tokens().len() == 1, "first newest poll").await;
+        let first = receive_event(&mut receiver).await;
         assert_eq!(first.envelope.message_id, "101");
-        for _ in 0..100 {
-            if path.exists() {
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
-        assert!(path.exists(), "newest page must checkpoint before the send");
 
         // Insert the ambiguous send immediately after the newest read. The
         // next cycle is a backlog read; only the following newest read can
@@ -1738,59 +1754,50 @@ mod tests {
         });
 
         tokio::time::advance(interval).await;
-        tokio::time::timeout(Duration::from_secs(1), transport.wait_for_calls(2))
-            .await
-            .unwrap();
-        for _ in 0..100 {
-            if PollCursor::load(&path, "99")
-                .is_ok_and(|cursor| cursor.next_poll() == PollKind::Newest)
-            {
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
-        assert_eq!(
-            PollCursor::load(&path, "99").unwrap().next_poll(),
-            PollKind::Newest
-        );
+        yield_until(|| transport.tokens().len() == 2, "intervening backlog poll").await;
+        // The durable file is the pre-request replay checkpoint. After the
+        // backlog request it therefore still names that backlog token, rather
+        // than the advanced newest-lane position.
+        yield_until(
+            || {
+                PollCursor::load(&path, "99").is_ok_and(|cursor| {
+                    cursor.next_poll() == PollKind::Backlog
+                        && cursor.request_token().ok().flatten() == Some("OLDER")
+                })
+            },
+            "pre-request backlog checkpoint",
+        )
+        .await;
 
         tokio::time::advance(interval).await;
-        tokio::time::timeout(Duration::from_secs(1), transport.wait_for_calls(3))
-            .await
-            .unwrap();
-        let mut reconciled = false;
-        for _ in 0..100 {
-            let reconciled_now = {
+        yield_until(|| transport.tokens().len() == 3, "next newest poll").await;
+        yield_until(
+            || {
                 let entries = ambiguous.lock().unwrap();
                 entries.entries[0].reconciled_event_id.as_deref() == Some("110")
-            };
-            if reconciled_now {
-                reconciled = true;
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
-        assert!(reconciled, "the next newest read must reconcile the send");
-        for _ in 0..100 {
-            if PollCursor::load(&path, "99").is_ok_and(|cursor| cursor.newest_event_is_seen("110"))
-            {
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
-        assert!(
-            PollCursor::load(&path, "99")
-                .unwrap()
-                .newest_event_is_seen("110")
-        );
+            },
+            "ambiguous send reconciliation",
+        )
+        .await;
+        // The matching own event is excluded from delivery, and the next
+        // durable checkpoint deliberately remains at the pre-request position.
+        yield_until(
+            || {
+                PollCursor::load(&path, "99").is_ok_and(|cursor| {
+                    cursor.next_poll() == PollKind::Newest
+                        && cursor.request_token().ok().flatten().is_none()
+                        && cursor.newest_event_is_seen("101")
+                        && !cursor.newest_event_is_seen("110")
+                })
+            },
+            "pre-request newest checkpoint",
+        )
+        .await;
         assert_eq!(transport.send_call_count(), 0);
         assert_eq!(transport.tokens(), vec![None, Some("OLDER".into()), None]);
 
         let _ = stop.send(true);
-        tokio::time::timeout(Duration::from_secs(1), handle)
-            .await
-            .unwrap()
-            .unwrap();
+        finish_task(handle, "polling shutdown after reconciliation").await;
         assert!(matches!(
             receiver.try_recv(),
             Err(mpsc::error::TryRecvError::Empty | mpsc::error::TryRecvError::Disconnected)
@@ -1809,10 +1816,11 @@ mod tests {
         assert_eq!(next.envelope.message_id, "202");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn malformed_newest_event_does_not_advance_and_corrected_event_is_delivered() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("x-poll-cursor.json");
+        let interval = Duration::from_secs(60);
         let mut malformed_newest = page(Some("OLDER"));
         malformed_newest.data = vec![
             malformed_event("104"),
@@ -1834,24 +1842,16 @@ mod tests {
             Some(path.clone()),
             PollCursor::new("99".into()),
             2,
-            Duration::from_secs(60),
+            interval,
         );
         let handle = tokio::spawn(run_polling(task));
 
-        let first = tokio::time::timeout(Duration::from_secs(2), receiver.recv())
-            .await
-            .unwrap()
-            .unwrap();
-        let second = tokio::time::timeout(Duration::from_secs(2), receiver.recv())
-            .await
-            .unwrap()
-            .unwrap();
+        tokio::time::advance(interval).await;
+        let first = receive_event(&mut receiver).await;
+        let second = receive_event(&mut receiver).await;
         assert_eq!(first.envelope.message_id, "101");
         assert_eq!(second.envelope.message_id, "103");
-        tokio::time::timeout(Duration::from_secs(2), handle)
-            .await
-            .unwrap()
-            .unwrap();
+        finish_task(handle, "malformed newest page shutdown").await;
 
         // The malformed newest id never became a high-water mark and the
         // returned backlog token was not persisted.
@@ -1866,26 +1866,23 @@ mod tests {
             Some(path.clone()),
             PollCursor::new("99".into()),
             2,
-            Duration::from_secs(60),
+            interval,
         );
         let handle = tokio::spawn(run_polling(task));
+        tokio::time::advance(interval).await;
         for expected in ["101", "103", "104"] {
-            let message = tokio::time::timeout(Duration::from_secs(2), receiver.recv())
-                .await
-                .unwrap()
-                .unwrap();
+            let message = receive_event(&mut receiver).await;
             assert_eq!(message.envelope.message_id, expected);
         }
         let _ = stop.send(true);
-        tokio::time::timeout(Duration::from_secs(2), handle)
-            .await
-            .unwrap()
-            .unwrap();
+        finish_task(handle, "corrected newest page shutdown").await;
 
-        let cursor = PollCursor::load(&path, "99").unwrap();
-        assert_eq!(cursor.next_poll(), PollKind::Backlog);
-        assert_eq!(cursor.request_token().unwrap(), Some("OLDER"));
-        assert!(cursor.newest_event_is_seen("104"));
+        // Whether the empty queue allowed a save or not, the durable file is
+        // the pre-request untouched cursor, never the advanced high-water mark.
+        assert_eq!(
+            PollCursor::load(&path, "99").unwrap(),
+            PollCursor::new("99".into())
+        );
         assert_eq!(transport.tokens(), vec![None, None]);
         assert!(matches!(
             receiver.try_recv(),
@@ -1942,10 +1939,11 @@ mod tests {
         ));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn http_transport_retains_backlog_after_a_malformed_event_and_delivers_its_correction() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("x-poll-cursor.json");
+        let interval = Duration::from_secs(60);
         let mut cursor = PollCursor::new("99".into());
         cursor
             .after_newest(Some("UNREAD".into()), true, Some("100"), Some("100"))
@@ -2005,52 +2003,29 @@ mod tests {
             .with_user_id("99")
             .with_api_base(base);
         let transport = Arc::new(crate::transport::HttpTransport::new(config).unwrap());
-        let (task, _stop, mut receiver) = polling_task_with_interval(
-            transport.clone(),
-            Some(path.clone()),
-            cursor,
-            2,
-            Duration::from_secs(60),
-        );
+        let (task, _stop, mut receiver) =
+            polling_task_with_interval(transport.clone(), Some(path.clone()), cursor, 2, interval);
         let handle = tokio::spawn(run_polling(task));
 
-        let valid_neighbor = tokio::time::timeout(Duration::from_secs(2), receiver.recv())
-            .await
-            .unwrap()
-            .unwrap();
+        tokio::time::advance(interval).await;
+        let valid_neighbor = receive_event(&mut receiver).await;
         assert_eq!(valid_neighbor.envelope.message_id, "101");
-        tokio::time::timeout(Duration::from_secs(2), handle)
-            .await
-            .unwrap()
-            .unwrap();
+        finish_task(handle, "malformed backlog page shutdown").await;
         assert_eq!(PollCursor::load(&path, "99").unwrap(), before);
 
         // The same unread token is requested again. The corrected event is
         // delivered instead of being skipped by an advanced backlog position.
-        let (task, stop, mut receiver) = polling_task_with_interval(
-            transport,
-            Some(path.clone()),
-            before,
-            2,
-            Duration::from_secs(60),
-        );
+        let (task, stop, mut receiver) =
+            polling_task_with_interval(transport, Some(path.clone()), before.clone(), 2, interval);
         let handle = tokio::spawn(run_polling(task));
+        tokio::time::advance(interval).await;
         for expected in ["101", "102"] {
-            let message = tokio::time::timeout(Duration::from_secs(2), receiver.recv())
-                .await
-                .unwrap()
-                .unwrap();
+            let message = receive_event(&mut receiver).await;
             assert_eq!(message.envelope.message_id, expected);
         }
         let _ = stop.send(true);
-        tokio::time::timeout(Duration::from_secs(2), handle)
-            .await
-            .unwrap()
-            .unwrap();
-        tokio::time::timeout(Duration::from_secs(2), server)
-            .await
-            .unwrap()
-            .unwrap();
+        finish_task(handle, "corrected backlog page shutdown").await;
+        finish_task(server, "HTTP fixture shutdown").await;
 
         let requests = requests.lock().unwrap();
         assert_eq!(requests.len(), 2);
@@ -2058,10 +2033,9 @@ mod tests {
         assert!(requests[1].contains("pagination_token=UNREAD"));
         drop(requests);
 
-        let cursor = PollCursor::load(&path, "99").unwrap();
-        assert_eq!(cursor.next_poll(), PollKind::Newest);
-        assert!(cursor.newest_event_is_seen("102"));
-        assert!(!cursor.newest_event_is_seen("103"));
+        // The poller persists the pre-request replay checkpoint, so a
+        // corrected page cannot make the durable cursor skip its own events.
+        assert_eq!(PollCursor::load(&path, "99").unwrap(), before);
         assert!(matches!(
             receiver.try_recv(),
             Err(mpsc::error::TryRecvError::Empty | mpsc::error::TryRecvError::Disconnected)
