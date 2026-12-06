@@ -8,7 +8,9 @@ CLI channel summary use this registry instead of maintaining separate lists.
 
 `CHANNELS` has a stable order and contains only adapters implemented on this
 branch: `feishu`, `dingtalk`, `qq`, `discord`, `wecom`, `wechat`, `telegram`,
-`googlechat`, `slack`. The planned `email` adapter is deliberately absent;
+`googlechat`, `messenger`, `slack`. Messenger is an official outbound-only text
+reply slice; its receive capability is false because the required public webhook
+path is not implemented. The planned `email` adapter is deliberately absent;
 requesting it produces an `unknown_channel` diagnostic.
 
 `googlechat` is an official Google Chat API channel with receive polling and
@@ -28,18 +30,20 @@ Each descriptor records:
 - explicit credential pairs shared by every multi-field channel;
 - official endpoint profiles and host/path override allowlists;
 - platform-side authorization requirements;
-- recommended onboarding mode (`receive_only`), target format, and owner guide;
+- recommended onboarding mode (`receive_only`, or `outbound_only` for Messenger), target format, and owner guide;
 - stable reason codes and remediation ids.
 
 `official_api: false` is explicit for personal WeChat (`wechat`, 微信). WeCom
 (`wecom`, 企业微信) remains a separate official API channel and shares no
 configuration, credentials, destination syntax, or status semantics with it.
-Telegram, Slack, and Google Chat use official outbound APIs; no webhook or
-public relay is introduced. Google Chat pins its OAuth and Chat API hosts.
+Telegram, Slack, Google Chat, and Messenger use official APIs; no public
+webhook or relay is introduced. Messenger advertises `send_text` only; receive,
+file send, and download are false. Google Chat pins its OAuth and Chat API hosts,
+and Messenger pins the Graph API base.
 
 The registry describes implementation, not live authorization. The
-`receive_only` field is onboarding metadata for this slice: it does not change
-the existing daemon send policy.
+`receive_only` / `outbound_only` field is onboarding metadata for this slice: it
+does not change the existing daemon send policy.
 
 ## Offline doctor
 
@@ -108,12 +112,12 @@ remediation ids are stable; schema changes require incrementing
   "status": "warn",
   "exit_code": 2,
   "summary": {
-    "implemented": 9,
-    "registry_total": 9,
+    "implemented": 10,
+    "registry_total": 10,
     "enabled": 0,
     "configured": 0,
     "invalid": 0,
-    "not_configured": 9
+    "not_configured": 10
   },
   "checks": [
     {
@@ -161,7 +165,7 @@ remediation ids are stable; schema changes require incrementing
 ```
 
 The example is abbreviated to one channel; the real all-channel report contains
-all nine in registry order. Check evidence contains fixed labels and counts,
+all ten in registry order. Check evidence contains fixed labels and counts,
 not credential values, configuration values, row data, or schema column names.
 Unknown channels have `implemented: false`, `configured: "invalid"`, and an
 `unknown_channel` reason.
