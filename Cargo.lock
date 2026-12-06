@@ -677,6 +677,7 @@ dependencies = [
  "emo-testkit",
  "fs2",
  "rusqlite",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",

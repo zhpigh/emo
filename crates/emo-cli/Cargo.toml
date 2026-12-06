@@ -23,6 +23,7 @@ emo-onboarding.workspace = true
 emo-email-onboarding.workspace = true
 emo-store.workspace = true
 fs2.workspace = true
+rustix = { version = "1", features = ["event", "fs", "process"] }
 serde.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["process"] }

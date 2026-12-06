@@ -33,10 +33,10 @@ makes no network request, and does not write to `EMO_HOME`. Its human output
 explicitly says `static registry only`, `not live verified`, and `requires user
 confirmation`. Unknown domains fall back to the generic IMAP/SMTP profile and
 always require confirmation. Use `emo email discover - [--json]` or omit the
-positional address to read one line from stdin and avoid placing the address in
-`emo`'s argv. Direct positional input remains supported but may be visible in
-local process listings, shell history, or audit logs; stdin producers may have
-their own exposure.
+positional address to read [one bounded line from stdin](emo-cli.md#commands)
+and avoid placing the address in `emo`'s argv. Direct positional input remains
+supported but may be visible in local process listings, shell history, or audit
+logs; stdin producers may have their own exposure.
 
 ## Boundaries
 
