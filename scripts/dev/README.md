@@ -9,10 +9,10 @@ scripts/dev/verify-harness.sh  <harness> [options]
 
 Both commands run inside a temporary `HOME` and `EMO_HOME`, print one citable
 evidence line per phase, and remove the temporary directory unless `--keep` is
-given (or a daemon process survived SIGKILL, or the process table cannot be
-read; then the work directory is kept as evidence). Credential **values** are
-never printed or written to any file; only the names of missing variables are
-reported.
+given. `verify-harness.sh` additionally keeps the work directory as evidence
+when a daemon process survives SIGKILL or the process table cannot be read.
+Credential **values** are never printed or written to any file; only the names
+of missing variables are reported.
 
 Every emo child process gets a constructed environment: the launcher removes
 every inherited exported variable, then exports a short, explicit allowlist.
@@ -237,7 +237,8 @@ never enabled for a live channel run.
 Common:
 
 - `--bin-dir DIR` — where `emo`, `emo-mcp`, and `emo-daemon` live (defaults to
-  `target/release`, then `target/debug`, then `PATH`).
+  `target/release`, then `target/debug`, then `PATH`). `mock` needs the
+  `emo-verify-fixture` there; `--loopback` needs `emo` and `python3`.
 - `--keep` — keep the temporary home and logs for inspection.
 
 Channel:

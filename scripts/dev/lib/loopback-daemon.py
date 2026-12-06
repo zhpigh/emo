@@ -113,6 +113,7 @@ class LoopbackDaemon:
         self.token = secrets.token_hex(32)
         self.stop_event = threading.Event()
         self.listener = None
+        self.bound = False
 
     # --- setup ---------------------------------------------------------
 
@@ -139,6 +140,7 @@ class LoopbackDaemon:
         listener.listen(64)
         listener.settimeout(0.5)
         self.listener = listener
+        self.bound = True
 
     # --- environment evidence ------------------------------------------
 
@@ -396,10 +398,11 @@ class LoopbackDaemon:
                 self.listener.close()
             except OSError:
                 pass
-        try:
-            os.unlink(self.socket_path)
-        except OSError:
-            pass
+        if self.bound:
+            try:
+                os.unlink(self.socket_path)
+            except OSError:
+                pass
 
 
 def main(argv) -> int:
