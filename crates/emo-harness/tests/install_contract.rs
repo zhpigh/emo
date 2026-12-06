@@ -1168,6 +1168,71 @@ fn antigravity_project_config_is_read_only_and_fails_closed_on_an_emo_entry() {
 }
 
 #[test]
+fn project_json_root_and_container_shape_fail_closed() {
+    // Both Pi and Antigravity document an object root with an object
+    // `mcpServers` container. Any other shape is not understood, so it must
+    // fail closed rather than silently report "no emo entry".
+    for (id, relative) in [
+        ("pi", ".pi/mcp.json"),
+        ("antigravity", ".agents/mcp_config.json"),
+    ] {
+        let adapter = ADAPTERS.iter().find(|a| a.id == id).unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("project");
+        fs::create_dir_all(&project).unwrap();
+        let ctx = InstallContext {
+            user_home: root.path().join("home"),
+            project_root: Some(project.clone()),
+            ..InstallContext::default()
+        };
+        let path = project.join(relative);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+
+        for shape in [
+            r#"[]"#,
+            r#""text""#,
+            r#"42"#,
+            r#"null"#,
+            r#"{"mcpServers":"x"}"#,
+            r#"{"mcpServers":[]}"#,
+            r#"{"mcpServers":null}"#,
+            r#"{"mcpServers":42}"#,
+        ] {
+            fs::write(&path, shape).unwrap();
+            let error = format!("{:#}", adapter.has_project_emo_override(&ctx).unwrap_err());
+            assert!(
+                error.contains("invalid project JSON"),
+                "{id} {shape}: {error}"
+            );
+            assert!(!error.contains("mcpServers"), "{id} {shape}: {error}");
+        }
+
+        fs::write(&path, r#"{"mcpServers":{"other":{"command":"other"}}}"#).unwrap();
+        assert!(!adapter.has_project_emo_override(&ctx).unwrap(), "{id}");
+        fs::write(&path, r#"{"mcpServers":{"emo":{"command":"emo"}}}"#).unwrap();
+        assert!(adapter.has_project_emo_override(&ctx).unwrap(), "{id}");
+    }
+}
+
+#[test]
+fn gemini_cli_is_not_detected_from_the_antigravity_directory() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    // Antigravity creates `~/.gemini/config`; that alone must not imply the
+    // separate Gemini CLI adapter is installed.
+    fs::create_dir_all(home.join(".gemini/config")).unwrap();
+    let ctx = InstallContext {
+        user_home: home.clone(),
+        ..InstallContext::default()
+    };
+    let gemini = ADAPTERS.iter().find(|a| a.id == "gemini-cli").unwrap();
+    assert!(gemini.detect(&ctx).is_empty());
+
+    fs::write(home.join(".gemini/settings.json"), b"{}").unwrap();
+    assert!(!gemini.detect(&ctx).is_empty());
+}
+
+#[test]
 fn new_adapter_renderers_use_the_official_server_containers_and_shapes() {
     let fixtures: Vec<Value> = serde_json::from_str(include_str!("fixtures/install.json")).unwrap();
     for id in [

@@ -1,7 +1,8 @@
 use std::{
     collections::BTreeMap,
     fs,
-    os::unix::fs::PermissionsExt,
+    os::unix::ffi::OsStrExt,
+    os::unix::fs::{FileTypeExt, PermissionsExt},
     path::{Path, PathBuf},
     process::Command,
 };
@@ -1302,6 +1303,9 @@ fn snapshot_tree(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
                     relative,
                     format!("symlink:{}", target.display()).into_bytes(),
                 );
+            } else if metadata.file_type().is_fifo() {
+                // Reading a FIFO here would block; record its existence only.
+                out.insert(relative, b"fifo".to_vec());
             } else if metadata.is_dir() {
                 out.insert(relative, b"directory".to_vec());
                 walk(base, &path, out);
@@ -1493,4 +1497,165 @@ fn antigravity_project_config_emo_entry_requires_acknowledgment() {
         "an unacknowledged project override must not write anything"
     );
     assert!(!home.exists());
+}
+
+#[test]
+fn antigravity_gemini_detection_is_isolated() {
+    let root = tempfile::tempdir().unwrap();
+    let user = root.path().join("home");
+    let home = root.path().join("emo-home");
+    let config = user.join(".gemini/config/mcp_config.json");
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
+    fs::write(&config, r#"{"mcpServers":{}}"#).unwrap();
+    let options = antigravity_options(&user, &home);
+    emo_store::FactStore::open(home.join("facts.db")).unwrap();
+
+    let mut report = plan(&options).unwrap();
+    let detected: Vec<&str> = report
+        .harnesses
+        .iter()
+        .filter(|item| item.detected)
+        .map(|item| item.harness.id)
+        .collect();
+    assert_eq!(
+        detected,
+        ["antigravity"],
+        "the shared .gemini directory must not imply Gemini CLI"
+    );
+
+    apply(&mut report).unwrap();
+    assert!(
+        !user.join(".gemini/settings.json").exists(),
+        "setup must not write a Gemini settings file"
+    );
+}
+
+#[test]
+fn antigravity_dangling_parent_symlink_fails_without_writing() {
+    let root = tempfile::tempdir().unwrap();
+    let user = root.path().join("home");
+    let home = root.path().join("emo-home");
+    fs::create_dir_all(&user).unwrap();
+    let missing = root.path().join("does-not-exist");
+    std::os::unix::fs::symlink(&missing, user.join(".gemini")).unwrap();
+
+    // Binary evidence keeps the adapter detectable despite the dangling dir.
+    let bin = root.path().join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let binary = bin.join("antigravity");
+    fs::write(&binary, b"#!/bin/sh\nexit 0\n").unwrap();
+    fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let mut options = antigravity_options(&user, &home);
+    options.path_entries = vec![bin];
+    let before = snapshot_tree(root.path());
+
+    let error = format!("{:#}", plan(&options).unwrap_err());
+    assert!(error.contains("Google Antigravity"), "{error}");
+    assert!(error.contains("symlink"), "{error}");
+    assert_eq!(
+        snapshot_tree(root.path()),
+        before,
+        "a dangling parent symlink must not be followed or written"
+    );
+    assert!(!home.exists());
+}
+
+#[test]
+fn antigravity_fifo_config_fails_without_blocking() {
+    let root = tempfile::tempdir().unwrap();
+    let user = root.path().join("home");
+    let home = root.path().join("emo-home");
+    let config = user.join(".gemini/config/mcp_config.json");
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
+    let path = std::ffi::CString::new(config.as_os_str().as_bytes()).unwrap();
+    let result = unsafe { libc::mkfifo(path.as_ptr(), 0o600) };
+    assert_eq!(
+        result,
+        0,
+        "mkfifo failed: {}",
+        std::io::Error::last_os_error()
+    );
+
+    let options = antigravity_options(&user, &home);
+    let before = snapshot_tree(root.path());
+
+    let error = format!("{:#}", plan(&options).unwrap_err());
+    assert!(error.contains("not a regular file"), "{error}");
+    assert_eq!(
+        snapshot_tree(root.path()),
+        before,
+        "a FIFO config must not be opened, blocked on, or written"
+    );
+    assert!(!home.exists());
+}
+
+fn assert_apply_rejects_changed_config(
+    label: &str,
+    mutate: impl FnOnce(&Path, &Path),
+    expected: &str,
+) {
+    let root = tempfile::tempdir().unwrap();
+    let user = root.path().join("home");
+    let home = root.path().join("emo-home");
+    let config = user.join(".gemini/config/mcp_config.json");
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
+    fs::write(&config, r#"{"mcpServers":{}}"#).unwrap();
+    let options = antigravity_options(&user, &home);
+    emo_store::FactStore::open(home.join("facts.db")).unwrap();
+
+    let mut report = plan(&options).unwrap();
+    mutate(&config, root.path());
+    let before = snapshot_tree(&user);
+
+    let error = format!("{:#}", apply(&mut report).unwrap_err());
+    assert!(error.contains(expected), "{label}: {error}");
+    assert_eq!(
+        snapshot_tree(&user),
+        before,
+        "{label}: apply must not write after the config changed"
+    );
+    assert!(
+        !home.join("GUIDE.md").exists(),
+        "{label}: apply must not write the guide after the config changed"
+    );
+}
+
+#[test]
+fn apply_rejects_config_changed_after_planning() {
+    assert_apply_rejects_changed_config(
+        "deleted",
+        |config, _| fs::remove_file(config).unwrap(),
+        "changed after planning",
+    );
+    assert_apply_rejects_changed_config(
+        "emptied",
+        |config, _| fs::write(config, b"").unwrap(),
+        "changed after planning",
+    );
+    assert_apply_rejects_changed_config(
+        "replaced",
+        |config, _| {
+            fs::write(config, r#"{"mcpServers":{"other":{"command":"x"}}}"#).unwrap();
+        },
+        "changed after planning",
+    );
+    assert_apply_rejects_changed_config(
+        "replaced with symlink",
+        |config, root| {
+            let outside = root.join("outside.json");
+            fs::write(&outside, b"{}").unwrap();
+            fs::remove_file(config).unwrap();
+            std::os::unix::fs::symlink(&outside, config).unwrap();
+        },
+        "symlink",
+    );
+    assert_apply_rejects_changed_config(
+        "replaced with directory",
+        |config, _| {
+            fs::remove_file(config).unwrap();
+            fs::create_dir(config).unwrap();
+        },
+        "not a regular file",
+    );
 }
