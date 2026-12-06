@@ -113,6 +113,30 @@ fn duplicate_json_keys_abort_planning_before_any_write() {
             Some("EMO_ROO_MCP_SETTINGS_PATH"),
             true,
         ),
+        (
+            "codebuddy-cli/.mcp.json",
+            r#"{"mcpServers":{"other":{"disabled":true}},"mcpServers":{"emo":{"command":"shadow"}}}"#,
+            Some("EMO_CODEBUDDY_MCP_PATH"),
+            true,
+        ),
+        (
+            "qoder/settings.json",
+            r#"{"mcpServers":{"other":{"disabled":true}},"mcpServers":{"emo":{"command":"shadow"}}}"#,
+            Some("EMO_QODER_SETTINGS_PATH"),
+            true,
+        ),
+        (
+            "warp-cli/.mcp.json",
+            r#"{"mcpServers":{"other":{"disabled":true}},"mcpServers":{"emo":{"command":"shadow"}}}"#,
+            Some("EMO_WARP_CLI_MCP_PATH"),
+            true,
+        ),
+        (
+            "open-interpreter/config.toml",
+            "model = \"first\"\nmodel = \"second\"\n",
+            Some("EMO_OPEN_INTERPRETER_CONFIG_PATH"),
+            true,
+        ),
     ] {
         let user = tempfile::tempdir().unwrap();
         let home = tempfile::tempdir().unwrap();
@@ -146,7 +170,14 @@ fn duplicate_json_keys_abort_planning_before_any_write() {
 
         let error = plan(&options).unwrap_err();
         let message = format!("{error:#}");
-        assert!(message.contains("invalid JSON"), "{message}");
+        if target_path
+            .extension()
+            .is_some_and(|extension| extension == "toml")
+        {
+            assert!(message.contains("invalid TOML"), "{message}");
+        } else {
+            assert!(message.contains("invalid JSON"), "{message}");
+        }
         assert_eq!(fs::read(&target_path).unwrap(), duplicate.as_bytes());
         assert_eq!(fs::read(&claude).unwrap(), claude_before.as_bytes());
         assert_eq!(fs::read_dir(home.path()).unwrap().count(), 0);
@@ -202,6 +233,10 @@ fn registry_queries_and_setup_preview_are_read_only_and_redacted() {
         (&["harness", "show", "zed"], true),
         (&["harness", "show", "devin-local"], true),
         (&["harness", "show", "roo-code"], true),
+        (&["harness", "show", "codebuddy-cli"], true),
+        (&["harness", "show", "qoder"], true),
+        (&["harness", "show", "warp-cli"], true),
+        (&["harness", "show", "open-interpreter"], true),
         (&["harness", "show", "unknown-input-canary"], false),
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_emo"))
@@ -211,6 +246,13 @@ fn registry_queries_and_setup_preview_are_read_only_and_redacted() {
             .env("PATH", root.path())
             .env("CLINE_MCP_SETTINGS_PATH", private.join("cline.json"))
             .env("EMO_MCP_BIN", std::env::current_exe().unwrap())
+            .env("EMO_CODEBUDDY_MCP_PATH", private.join("codebuddy.json"))
+            .env("EMO_QODER_SETTINGS_PATH", private.join("qoder.json"))
+            .env("EMO_WARP_CLI_MCP_PATH", private.join("warp.json"))
+            .env(
+                "EMO_OPEN_INTERPRETER_CONFIG_PATH",
+                private.join("interpreter.toml"),
+            )
             .env("EMO_FEISHU_APP_SECRET", "env-value-canary")
             .args(args)
             .output()
@@ -260,6 +302,19 @@ fn registry_queries_and_setup_preview_are_read_only_and_redacted() {
             (
                 "roo-code",
                 "existing editor-globalStorage-specific file required",
+            ),
+            (
+                "codebuddy-cli",
+                "existing strict-JSON ~/.codebuddy/.mcp.json required",
+            ),
+            ("qoder", "user settings.json mcpServers stdio schema"),
+            (
+                "warp-cli",
+                "macOS ~/.warp_cli/.mcp.json global mcpServers stdio schema",
+            ),
+            (
+                "open-interpreter",
+                "user ~/.openinterpreter/config.toml mcp_servers.emo stdio schema",
             ),
         ] {
             if args == ["harness", "show", id] {

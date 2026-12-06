@@ -14,5 +14,9 @@
   {"id":"continue", "file":".continue/config.yaml", "yaml":true},
   {"id":"zed", "file":".config/zed/settings.json", "container":"context_servers", "extra":{}},
   {"id":"devin-local", "file":".config/devin/mcp_config.json", "extra":{}},
-  {"id":"roo-code", "file":"Library/Application Support/Code/User/globalStorage/rooveterinaryinc.roo-cline/settings/mcp_settings.json", "file_linux":".config/Code/User/globalStorage/rooveterinaryinc.roo-cline/settings/mcp_settings.json", "extra":{}}
+  {"id":"roo-code", "file":"Library/Application Support/Code/User/globalStorage/rooveterinaryinc.roo-cline/settings/mcp_settings.json", "file_linux":".config/Code/User/globalStorage/rooveterinaryinc.roo-cline/settings/mcp_settings.json", "extra":{}},
+  {"id":"codebuddy-cli", "file":".codebuddy/.mcp.json", "extra":{"type":"stdio"}},
+  {"id":"qoder", "file":".qoder/settings.json", "extra":{}},
+  {"id":"warp-cli", "file":".warp_cli/.mcp.json", "extra":{}},
+  {"id":"open-interpreter", "file":".openinterpreter/config.toml", "toml":true, "extra":{}}
 ]

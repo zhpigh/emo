@@ -280,6 +280,18 @@ async fn run() -> anyhow::Result<ExitCode> {
                         emo_harness::Format::RooJson => println!(
                             "configuration: existing editor-globalStorage-specific file required; use EMO_ROO_MCP_SETTINGS_PATH for custom storage; strict JSON only"
                         ),
+                        emo_harness::Format::CodeBuddyJson => println!(
+                            "configuration: existing strict-JSON ~/.codebuddy/.mcp.json required; JSONC and deprecated fallback files are excluded; EMO_CODEBUDDY_MCP_PATH is an exact file override"
+                        ),
+                        emo_harness::Format::QoderJson => println!(
+                            "configuration: user settings.json mcpServers stdio schema; strict JSON only; EMO_QODER_SETTINGS_PATH is an exact file override"
+                        ),
+                        emo_harness::Format::WarpCliJson => println!(
+                            "configuration: macOS ~/.warp_cli/.mcp.json global mcpServers stdio schema; strict JSON only; EMO_WARP_CLI_MCP_PATH is an exact file override"
+                        ),
+                        emo_harness::Format::OpenInterpreterToml => println!(
+                            "configuration: user ~/.openinterpreter/config.toml mcp_servers.emo stdio schema; comments are preserved; EMO_OPEN_INTERPRETER_CONFIG_PATH is an exact file override"
+                        ),
                         _ => {}
                     }
                 }

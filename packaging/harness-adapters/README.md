@@ -34,6 +34,10 @@ intercept prompts, execute hooks, or persist credentials or message content.
 | `zed` | `~/.config/zed/settings.json` (macOS and normal Linux) | nonstandard Linux `XDG_CONFIG_HOME` requires `EMO_ZED_SETTINGS_PATH`; strict JSON only; JSONC and live session excluded |
 | `devin-local` | `~/.config/devin/mcp_config.json` | current Local 3.6 / v3000.3 path; strict JSON and no live Devin or legacy Windsurf session |
 | `roo-code` | VS Code globalStorage `settings/mcp_settings.json` | existing editor-specific file required; custom storage uses `EMO_ROO_MCP_SETTINGS_PATH`; strict JSON and no live session |
+| `codebuddy-cli` | `~/.codebuddy/.mcp.json` | existing strict JSON required; JSONC and deprecated fallback files excluded; `EMO_CODEBUDDY_MCP_PATH` is an exact file override; no live session |
+| `qoder` | `~/.qoder/settings.json` | user scope only; strict JSON; `EMO_QODER_SETTINGS_PATH` is an exact file override; no live session |
+| `warp-cli` | `~/.warp_cli/.mcp.json` (macOS) | existing global config required; strict JSON; `EMO_WARP_CLI_MCP_PATH` is an exact file override; no live session |
+| `open-interpreter` | `~/.openinterpreter/config.toml` | user scope only; TOML comments preserved and conflicts rejected; `EMO_OPEN_INTERPRETER_CONFIG_PATH` is an exact file override; no live session |
 
 Official sources and verification labels are recorded in the Rust registry and
 [the Harness matrix](../../docs/harness-matrix.md). Descriptor values are mirrored

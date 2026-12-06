@@ -6,7 +6,7 @@ use serde::{
     de::{self, MapAccess, SeqAccess, Visitor},
 };
 use serde_json::{Value, json};
-use toml_edit::{Array, DocumentMut, Item, Table, value};
+use toml_edit::{Array, DocumentMut, Item, Table, Value, value};
 use yaml_edit::{Mapping, ScalarType, ScalarValue, Sequence, YamlFile, YamlNode, yaml_eq};
 
 use crate::{Format, HarnessAdapter, McpServerSpec};
@@ -243,10 +243,41 @@ fn render_continue_yaml(existing: Option<&str>, command: &str, home: &str) -> Re
     Ok(file.to_string().into_bytes())
 }
 
+fn open_interpreter_entry_matches(previous: &Item, command: &str, home: &str) -> bool {
+    let Some(server) = previous.as_table() else {
+        return false;
+    };
+    if server.len() != 3 {
+        return false;
+    }
+    let command_matches = server
+        .get("command")
+        .and_then(Item::as_value)
+        .and_then(Value::as_str)
+        == Some(command);
+    let args_match = server
+        .get("args")
+        .and_then(Item::as_value)
+        .and_then(Value::as_array)
+        .is_some_and(|args| args.is_empty());
+    let env_matches = server
+        .get("env")
+        .and_then(Item::as_table)
+        .is_some_and(|env| {
+            env.len() == 1
+                && env
+                    .get("EMO_HOME")
+                    .and_then(Item::as_value)
+                    .and_then(Value::as_str)
+                    == Some(home)
+        });
+    command_matches && args_match && env_matches
+}
+
 impl HarnessAdapter {
-    /// Merge a single local server into strict JSON, lossless YAML or Codex
-    /// TOML. Parsing errors are content-free (TOML diagnostics can quote the
-    /// input line).
+    /// Merge a single local server into strict JSON, lossless YAML or TOML.
+    /// Parsing errors are content-free (TOML diagnostics can quote the input
+    /// line).
     pub fn render(&self, existing: Option<&str>, spec: &McpServerSpec<'_>) -> Result<Vec<u8>> {
         ensure!(
             spec.command.is_absolute() && spec.emo_home.is_absolute(),
@@ -263,7 +294,7 @@ impl HarnessAdapter {
         if self.format == Format::ContinueYaml {
             return render_continue_yaml(existing, command, home);
         }
-        if self.format == Format::CodexToml {
+        if matches!(self.format, Format::CodexToml | Format::OpenInterpreterToml) {
             let mut doc = existing
                 .unwrap_or("")
                 .parse::<DocumentMut>()
@@ -280,7 +311,23 @@ impl HarnessAdapter {
             let mut env = Table::new();
             env["EMO_HOME"] = value(home);
             emo["env"] = Item::Table(env);
-            servers["emo"] = Item::Table(emo);
+            match self.format {
+                Format::CodexToml => {
+                    // Keep the pre-existing Codex replacement behavior.
+                    servers["emo"] = Item::Table(emo);
+                }
+                Format::OpenInterpreterToml => {
+                    if let Some(previous) = servers.get("emo") {
+                        ensure!(
+                            open_interpreter_entry_matches(previous, command, home),
+                            "existing emo entry differs; review it manually"
+                        );
+                    } else {
+                        servers["emo"] = Item::Table(emo);
+                    }
+                }
+                _ => unreachable!("TOML format checked above"),
+            }
             return Ok(doc.to_string().into_bytes());
         }
         let mut root = parse_unique_json(existing.unwrap_or("{}"))?;
@@ -333,7 +380,7 @@ impl HarnessAdapter {
             _ => json!({"command": command, "args": [], "env": {"EMO_HOME": home}}),
         };
         match self.format {
-            Format::ClaudeJson => entry["type"] = json!("stdio"),
+            Format::ClaudeJson | Format::CodeBuddyJson => entry["type"] = json!("stdio"),
             Format::IncludeToolsJson => {
                 entry["includeTools"] = tools;
                 entry["trust"] = json!(false);
@@ -347,8 +394,14 @@ impl HarnessAdapter {
                 entry["enabledTools"] = tools;
             }
             Format::AmpJson => (),
-            Format::OpenCodeJson | Format::CodexToml => (),
-            Format::ContinueYaml | Format::ZedJson | Format::DevinJson | Format::RooJson => (),
+            Format::OpenCodeJson | Format::CodexToml | Format::OpenInterpreterToml => (),
+            Format::ContinueYaml
+            | Format::ZedJson
+            | Format::DevinJson
+            | Format::RooJson
+            | Format::CodeBuddyJson
+            | Format::QoderJson
+            | Format::WarpCliJson => (),
         }
         // Existing third-party policy (including disabled servers, tool
         // filters and approvals) must not silently be reset by a rerun.

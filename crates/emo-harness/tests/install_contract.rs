@@ -181,7 +181,7 @@ mcpServers:
                 server_entry(&actual, container),
                 &expected_entry(id, &fixture["extra"])
             );
-            if id != "claude-code" {
+            if id != "claude-code" && id != "open-interpreter" {
                 let conflict = match container {
                     Some("amp.mcpServers") => r#"{"amp.mcpServers":{"emo":{"disabled":true}}}"#,
                     Some("mcp.servers") => r#"{"mcp":{"servers":{"emo":{"disabled":true}}}}"#,
@@ -247,6 +247,8 @@ fn ambiguous_or_jsonc_only_installation_evidence_is_not_detected() {
         "opencode",
         "continue",
         "roo-code",
+        "codebuddy-cli",
+        "warp-cli",
     ] {
         let adapter = ADAPTERS.iter().find(|a| a.id == id).unwrap();
         let exe = bin.join(adapter.binary);
@@ -261,14 +263,22 @@ fn ambiguous_or_jsonc_only_installation_evidence_is_not_detected() {
         ("kimi-code-cli", "KIMI_CODE_HOME", "mcp.json"),
         ("cursor", "EMO_CURSOR_MCP_PATH", "custom/mcp.json"),
         ("opencode", "EMO_OPENCODE_CONFIG_DIR", "opencode.json"),
+        ("qoder", "EMO_QODER_SETTINGS_PATH", "custom/settings.json"),
+        ("warp-cli", "EMO_WARP_CLI_MCP_PATH", "custom/mcp.json"),
+        (
+            "open-interpreter",
+            "EMO_OPEN_INTERPRETER_CONFIG_PATH",
+            "custom/config.toml",
+        ),
     ] {
         let custom = root.path().join("custom").join(id);
-        let override_value = if id == "cline" {
-            custom.join("custom-cline.json")
-        } else if id == "cursor" {
-            custom.join("custom/mcp.json")
-        } else {
-            custom.clone()
+        let override_value = match id {
+            "cline" => custom.join("custom-cline.json"),
+            "cursor" => custom.join("custom/mcp.json"),
+            "qoder" => custom.join("custom/settings.json"),
+            "warp-cli" => custom.join("custom/mcp.json"),
+            "open-interpreter" => custom.join("custom/config.toml"),
+            _ => custom.clone(),
         };
         ctx.overrides.insert(var, override_value);
         let adapter = ADAPTERS.iter().find(|a| a.id == id).unwrap();
@@ -293,6 +303,12 @@ fn ambiguous_or_jsonc_only_installation_evidence_is_not_detected() {
             "roo-code",
             "EMO_ROO_MCP_SETTINGS_PATH",
             "roo-code/mcp_settings.json",
+            "{}",
+        ),
+        (
+            "codebuddy-cli",
+            "EMO_CODEBUDDY_MCP_PATH",
+            "codebuddy-cli/.mcp.json",
             "{}",
         ),
     ] {
@@ -325,7 +341,7 @@ fn jsonc_ambiguity_is_checked_against_the_effective_config_path() {
     assert!(opencode.has_ambiguous_jsonc(&ctx));
     assert_eq!(opencode.detect(&ctx), ["official location override set"]);
 
-    for id in ["amp", "opencode"] {
+    for id in ["amp", "opencode", "codebuddy-cli"] {
         let adapter = ADAPTERS.iter().find(|a| a.id == id).unwrap();
         let isolated = tempfile::tempdir().unwrap();
         let ctx = InstallContext {
@@ -337,6 +353,17 @@ fn jsonc_ambiguity_is_checked_against_the_effective_config_path() {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path.with_extension("jsonc"), b"{}").unwrap();
         assert!(adapter.detect(&ctx).is_empty(), "{id}");
+        if id == "codebuddy-cli" {
+            // Deprecated fallbacks are not evidence for the strict writer.
+            fs::write(path.with_file_name("mcp.json"), b"{}").unwrap();
+            fs::write(
+                path.parent().unwrap().with_file_name(".codebuddy.json"),
+                b"{}",
+            )
+            .unwrap();
+            fs::write(path.with_file_name(".mcp.jsonc"), b"{}").unwrap();
+            assert!(adapter.detect(&ctx).is_empty(), "{id}");
+        }
         assert!(!adapter.has_ambiguous_jsonc(&ctx), "{id}");
         fs::write(&path, b"{}").unwrap();
         assert!(adapter.has_ambiguous_jsonc(&ctx), "{id}");
@@ -344,7 +371,7 @@ fn jsonc_ambiguity_is_checked_against_the_effective_config_path() {
 }
 
 #[test]
-fn batch_51_52_packaging_descriptors_match_registry_metadata_and_closed_contract() {
+fn batch_51_52_54_packaging_descriptors_match_registry_metadata_and_closed_contract() {
     let fixtures: Vec<Value> = serde_json::from_str(include_str!("fixtures/install.json")).unwrap();
     let fields: BTreeSet<&str> = [
         "manifest_version",
@@ -399,6 +426,22 @@ fn batch_51_52_packaging_descriptors_match_registry_metadata_and_closed_contract
         (
             "roo-code",
             include_str!("../../../packaging/harness-adapters/roo-code/plugin.json.in"),
+        ),
+        (
+            "codebuddy-cli",
+            include_str!("../../../packaging/harness-adapters/codebuddy-cli/plugin.json.in"),
+        ),
+        (
+            "qoder",
+            include_str!("../../../packaging/harness-adapters/qoder/plugin.json.in"),
+        ),
+        (
+            "warp-cli",
+            include_str!("../../../packaging/harness-adapters/warp-cli/plugin.json.in"),
+        ),
+        (
+            "open-interpreter",
+            include_str!("../../../packaging/harness-adapters/open-interpreter/plugin.json.in"),
         ),
     ] {
         let descriptor: Value = serde_json::from_str(descriptor_json).unwrap();
@@ -466,7 +509,15 @@ fn batch_51_52_packaging_descriptors_match_registry_metadata_and_closed_contract
 
 #[test]
 fn duplicate_json_keys_are_rejected_at_every_depth() {
-    for id in ["cursor", "zed", "devin-local", "roo-code"] {
+    for id in [
+        "cursor",
+        "zed",
+        "devin-local",
+        "roo-code",
+        "codebuddy-cli",
+        "qoder",
+        "warp-cli",
+    ] {
         let adapter = ADAPTERS.iter().find(|a| a.id == id).unwrap();
         let container = if id == "zed" {
             "context_servers"
@@ -537,6 +588,9 @@ fn new_adapter_renderers_use_the_official_server_containers_and_shapes() {
         "zed",
         "devin-local",
         "roo-code",
+        "codebuddy-cli",
+        "qoder",
+        "warp-cli",
     ] {
         let fixture = fixtures.iter().find(|f| f["id"] == id).unwrap();
         let adapter = ADAPTERS.iter().find(|a| a.id == id).unwrap();
@@ -558,6 +612,10 @@ fn new_adapter_renderers_use_the_official_server_containers_and_shapes() {
         ("zed", Format::ZedJson),
         ("devin-local", Format::DevinJson),
         ("roo-code", Format::RooJson),
+        ("codebuddy-cli", Format::CodeBuddyJson),
+        ("qoder", Format::QoderJson),
+        ("warp-cli", Format::WarpCliJson),
+        ("open-interpreter", Format::OpenInterpreterToml),
     ] {
         assert_eq!(ADAPTERS.iter().find(|a| a.id == id).unwrap().format, format);
     }
@@ -565,4 +623,70 @@ fn new_adapter_renderers_use_the_official_server_containers_and_shapes() {
         ADAPTERS.iter().find(|a| a.id == "opencode").unwrap().format,
         Format::OpenCodeJson
     );
+}
+
+#[test]
+fn open_interpreter_preserves_toml_and_rejects_existing_entry_conflicts() {
+    let adapter = ADAPTERS
+        .iter()
+        .find(|adapter| adapter.id == "open-interpreter")
+        .unwrap();
+    let before = "# keep this user comment\nmodel = \"fixture-model\"\n\n[mcp_servers.other]\ncommand = \"other\"\n";
+    let rendered =
+        String::from_utf8(adapter.render(Some(before), &fixture_spec()).unwrap()).unwrap();
+    assert!(rendered.contains("# keep this user comment"));
+    let document = rendered.parse::<toml_edit::DocumentMut>().unwrap();
+    assert_eq!(document["model"].as_str(), Some("fixture-model"));
+    assert_eq!(
+        document["mcp_servers"]["other"]["command"].as_str(),
+        Some("other")
+    );
+    let server = document["mcp_servers"]["emo"].as_table().unwrap();
+    assert_eq!(server.len(), 3);
+    assert_eq!(server["command"].as_str(), Some("/fixture/bin/emo-mcp"));
+    assert!(server["args"].as_array().unwrap().is_empty());
+    assert_eq!(
+        server["env"]["EMO_HOME"].as_str(),
+        Some("/fixture/data dir")
+    );
+    assert_eq!(
+        adapter.render(Some(&rendered), &fixture_spec()).unwrap(),
+        rendered.as_bytes()
+    );
+
+    let equivalent = "# equivalent user formatting\n[mcp_servers.emo]\nargs = []\ncommand = '/fixture/bin/emo-mcp'\n\n[mcp_servers.emo.env]\nEMO_HOME = '/fixture/data dir'\n";
+    let equivalent_rendered =
+        String::from_utf8(adapter.render(Some(equivalent), &fixture_spec()).unwrap()).unwrap();
+    assert!(equivalent_rendered.contains("# equivalent user formatting"));
+    assert_eq!(
+        adapter
+            .render(Some(&equivalent_rendered), &fixture_spec())
+            .unwrap(),
+        equivalent_rendered.as_bytes()
+    );
+
+    for conflict in [
+        "[mcp_servers.emo]\ncommand = \"shadow\"\nargs = []\nenv = { EMO_HOME = \"/fixture/data dir\" }\n",
+        "[mcp_servers.emo]\ncommand = \"/fixture/bin/emo-mcp\"\nargs = []\nenv = { EMO_HOME = \"/fixture/data dir\" }\ndefault_tools_approval_mode = \"prompt\"\n",
+        "[mcp_servers.emo]\ncommand = \"shadow\"\n",
+    ] {
+        let error = adapter.render(Some(conflict), &fixture_spec()).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("existing emo entry differs"),
+            "{error:#}"
+        );
+    }
+    for duplicate in [
+        "model = \"first\"\nmodel = \"second\"\n",
+        "[mcp_servers]\n[mcp_servers]\n",
+        "[mcp_servers.emo]\ncommand = \"first\"\ncommand = \"second\"\n",
+        "[mcp_servers.emo.env]\nEMO_HOME = \"first\"\nEMO_HOME = \"second\"\n",
+    ] {
+        let error = adapter
+            .render(Some(duplicate), &fixture_spec())
+            .unwrap_err();
+        assert_eq!(format!("{error:#}"), "invalid TOML");
+        assert!(!format!("{error:#}").contains("first"));
+        assert!(!format!("{error:#}").contains("second"));
+    }
 }

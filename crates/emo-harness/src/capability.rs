@@ -21,6 +21,10 @@ pub enum Format {
     ZedJson,
     DevinJson,
     RooJson,
+    CodeBuddyJson,
+    QoderJson,
+    WarpCliJson,
+    OpenInterpreterToml,
 }
 
 #[derive(Debug)]
@@ -88,6 +92,10 @@ impl HarnessAdapter {
             if matches!(
                 self.format,
                 Format::ClineJson
+                    | Format::CodeBuddyJson
+                    | Format::QoderJson
+                    | Format::WarpCliJson
+                    | Format::OpenInterpreterToml
                     | Format::CursorJson
                     | Format::ContinueYaml
                     | Format::ZedJson
@@ -124,7 +132,11 @@ impl HarnessAdapter {
             | Format::RooJson
             | Format::IncludeToolsJson
             | Format::KimiJson
-            | Format::ClineJson => return None,
+            | Format::ClineJson
+            | Format::CodeBuddyJson
+            | Format::QoderJson
+            | Format::WarpCliJson
+            | Format::OpenInterpreterToml => return None,
         };
         Some(
             self.custom_path(context)
@@ -137,8 +149,10 @@ impl HarnessAdapter {
     /// JSONC-capable clients are ambiguous when both strict JSON and JSONC
     /// files exist. Setup must not guess which file the client will read.
     pub fn has_ambiguous_jsonc(&self, context: &InstallContext) -> bool {
-        matches!(self.format, Format::AmpJson | Format::OpenCodeJson)
-            && self.config_path(context).exists()
+        matches!(
+            self.format,
+            Format::AmpJson | Format::OpenCodeJson | Format::CodeBuddyJson
+        ) && self.config_path(context).exists()
             && self.config_path(context).with_extension("jsonc").exists()
     }
 
@@ -146,9 +160,15 @@ impl HarnessAdapter {
     pub fn detect(&self, context: &InstallContext) -> Vec<&'static str> {
         let file = self.config_path(context);
         // Continue's YAML schema requires user-owned metadata, and Roo Code's
-        // global storage can be redirected by the editor. Neither contract is
-        // safe to create at a merely inferred path, even with an override.
-        if matches!(self.format, Format::ContinueYaml | Format::RooJson) && !file.is_file() {
+        // global storage can be redirected by the editor. CodeBuddy documents
+        // JSONC and deprecated fallback files, so a directory or executable is
+        // not enough evidence for its strict-JSON writer. None of these
+        // contracts is safe to create at a merely inferred path.
+        if matches!(
+            self.format,
+            Format::ContinueYaml | Format::RooJson | Format::CodeBuddyJson
+        ) && !file.is_file()
+        {
             return vec![];
         }
         if self.custom_path(context).is_some() {
@@ -162,11 +182,18 @@ impl HarnessAdapter {
         // support for the JSON contract.
         if matches!(
             self.format,
-            Format::OpenHandsJson | Format::AmpJson | Format::OpenCodeJson
+            Format::OpenHandsJson
+                | Format::AmpJson
+                | Format::OpenCodeJson
+                | Format::CodeBuddyJson
+                | Format::WarpCliJson
         ) {
-            // Legacy OpenHands binaries are ambiguous. Amp and OpenCode also
-            // accept JSONC: a directory or executable alone proves neither
-            // that a strict-JSON adapter can safely edit the user's real file.
+            // Legacy OpenHands binaries are ambiguous. Amp, OpenCode and
+            // CodeBuddy also accept JSONC, and Warp documents only a macOS CLI
+            // path. A directory or executable alone proves neither that the
+            // strict writer can safely edit the user's real file. CodeBuddy's
+            // existing-file guard above handles its fallback files; this keeps
+            // both adapters conservative.
             return vec![];
         }
         let dir = if self.format == Format::ClaudeJson {
@@ -182,6 +209,7 @@ impl HarnessAdapter {
             Format::KimiJson
                 | Format::AmpJson
                 | Format::OpenCodeJson
+                | Format::WarpCliJson
                 | Format::ContinueYaml
                 | Format::RooJson
         ) && context.path_entries.iter().any(|d| {
