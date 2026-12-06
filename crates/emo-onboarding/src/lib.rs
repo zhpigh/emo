@@ -1643,7 +1643,7 @@ mod tests {
     #[test]
     fn email_invalid_account_selection_is_never_configured() {
         let descriptor = channel("email").unwrap();
-        for accounts in [",,", "work,work!"] {
+        for accounts in [",,", "work!,work?"] {
             let environment = FakeEnvironment::new(&[
                 ("EMO_EMAIL_ACCOUNTS", accounts),
                 ("EMO_EMAIL_IMAP_USERNAME", "imap-user"),
