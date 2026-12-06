@@ -1617,7 +1617,8 @@ fn jcode_uses_canonical_servers_and_preserves_a_sole_compatibility_alias() {
         expected_entry("jcode", &json!({}))
     );
     assert!(created.get("mcpServers").is_none());
-    let created = serde_json::to_vec_pretty(&created).unwrap();
+    let mut created = serde_json::to_vec_pretty(&created).unwrap();
+    created.push(b'\n');
     assert_eq!(
         jcode
             .render(
