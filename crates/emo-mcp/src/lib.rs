@@ -148,7 +148,8 @@ where
                 }
             }, if peer_half_closed && !requests.is_empty() => {
                 break;
-            } else {
+            },
+            else => {
                 break;
             }
         }
