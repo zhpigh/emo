@@ -302,6 +302,16 @@ impl HarnessAdapter {
             if !doc.contains_key("mcp_servers") {
                 doc["mcp_servers"] = Item::Table(Table::new());
             }
+            if self.format == Format::OpenInterpreterToml
+                && let Some(servers) = doc.get_mut("mcp_servers")
+                && servers.is_inline_table()
+            {
+                let table = match std::mem::take(servers).into_table() {
+                    Ok(table) => table,
+                    Err(_) => bail!("mcp_servers must be a table"),
+                };
+                *servers = Item::Table(table);
+            }
             let servers = doc["mcp_servers"]
                 .as_table_mut()
                 .ok_or_else(|| anyhow!("mcp_servers must be a table"))?;

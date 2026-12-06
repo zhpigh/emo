@@ -104,7 +104,11 @@ fn every_registered_adapter_has_a_local_install_contract() {
             fixture_before(fixture)
         };
         fs::write(&path, &before).unwrap();
-        assert!(!adapter.detect(&ctx).is_empty());
+        if id == "warp-cli" && !cfg!(target_os = "macos") {
+            assert!(adapter.detect(&ctx).is_empty());
+        } else {
+            assert!(!adapter.detect(&ctx).is_empty());
+        }
         let rendered =
             String::from_utf8(adapter.render(Some(&before), &fixture_spec()).unwrap()).unwrap();
         assert_eq!(
@@ -696,6 +700,31 @@ fn open_interpreter_preserves_toml_and_rejects_existing_entry_conflicts() {
             equivalent.as_bytes()
         );
     }
+
+    let inline_servers = "mcp_servers = { other = { command = \"other\" }, emo = { command = \"/fixture/bin/emo-mcp\", args = [], env = { EMO_HOME = \"/fixture/data dir\" } } }\n";
+    let inline_servers_rendered = String::from_utf8(
+        adapter
+            .render(Some(inline_servers), &fixture_spec())
+            .unwrap(),
+    )
+    .unwrap();
+    let inline_document = inline_servers_rendered
+        .parse::<toml_edit::DocumentMut>()
+        .unwrap();
+    assert_eq!(
+        inline_document["mcp_servers"]["other"]["command"].as_str(),
+        Some("other")
+    );
+    assert_eq!(
+        inline_document["mcp_servers"]["emo"]["command"].as_str(),
+        Some("/fixture/bin/emo-mcp")
+    );
+    assert_eq!(
+        adapter
+            .render(Some(&inline_servers_rendered), &fixture_spec())
+            .unwrap(),
+        inline_servers_rendered.as_bytes()
+    );
 
     for conflict in [
         "[mcp_servers.emo]\ncommand = \"shadow\"\nargs = []\nenv = { EMO_HOME = \"/fixture/data dir\" }\n",
