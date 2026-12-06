@@ -198,14 +198,20 @@ fn yaml_value_contains_anchor(node: &YamlNode) -> bool {
 }
 
 fn yaml_document_root_contains_anchor(document: &Document) -> bool {
-    // Root anchors are siblings of the root mapping in the DOCUMENT node, not
-    // descendants of the mapping itself. Setup mutates that mapping when it
+    // Root anchors are either direct DOCUMENT children or properties of a
+    // tagged root (`!!map &root`). Setup mutates that root mapping when it
     // inserts mcp_servers or emo, so an outbound alias to it would observe a
     // change that validation did not approve.
     document.as_node().is_some_and(|syntax| {
         syntax
             .children_with_tokens()
             .any(|child| child.kind() == SyntaxKind::ANCHOR)
+            || syntax.children().any(|child| {
+                child.kind() == SyntaxKind::TAGGED_NODE
+                    && child
+                        .children_with_tokens()
+                        .any(|property| property.kind() == SyntaxKind::ANCHOR)
+            })
     })
 }
 

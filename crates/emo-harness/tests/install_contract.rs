@@ -899,6 +899,7 @@ fn hermes_yaml_rejects_document_root_anchor_aliases_before_mutation() {
     for input in [
         "&root\nmodel: fixture-model\nbackup: *root\n",
         "&root\nmcp_servers:\n  other:\n    command: other\nbackup: *root\n",
+        "!!map &root\nmcp_servers: {}\nbackup: *root\n",
     ] {
         let error = adapter.render(Some(input), &fixture_spec()).unwrap_err();
         let message = format!("{error:#}");

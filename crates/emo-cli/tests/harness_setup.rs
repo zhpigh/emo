@@ -658,6 +658,37 @@ fn hermes_document_root_anchor_aborts_planning_before_any_write() {
 }
 
 #[test]
+fn hermes_tagged_document_root_anchor_aborts_planning_before_any_write() {
+    let user = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let target = user.path().join("hermes/config.yaml");
+    fs::create_dir_all(target.parent().unwrap()).unwrap();
+    let original = "!!map &root\nmcp_servers: {}\nbackup: *root\n";
+    fs::write(&target, original).unwrap();
+
+    let claude = user.path().join(".claude.json");
+    let claude_before = r#"{"mcpServers":{"other":{"command":"other"}}}"#;
+    fs::write(&claude, claude_before).unwrap();
+    let options = SetupOptions {
+        user_home: user.path().into(),
+        config_overrides: [("EMO_HERMES_CONFIG_PATH", target.clone())].into(),
+        emo_home: home.path().into(),
+        mcp_command: std::env::current_exe().unwrap(),
+        daemon_command: None,
+        path_entries: vec![],
+        dry_run: false,
+    };
+
+    let error = plan(&options).unwrap_err();
+    let message = format!("{error:#}");
+    assert!(message.contains("document root"), "{message}");
+    assert!(!message.contains(original), "{message}");
+    assert_eq!(fs::read(&target).unwrap(), original.as_bytes());
+    assert_eq!(fs::read(&claude).unwrap(), claude_before.as_bytes());
+    assert_eq!(fs::read_dir(home.path()).unwrap().count(), 0);
+}
+
+#[test]
 fn registry_queries_and_setup_preview_are_read_only_and_redacted() {
     let root = tempfile::tempdir().unwrap();
     let private = root.path().join("private-location-canary");
