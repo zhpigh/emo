@@ -703,11 +703,21 @@ const MAX_DESKTOP_TARGET_LABEL_BYTES: usize = 1024;
 /// there is no case folding, Unicode width folding, prefix matching, or
 /// substring matching. The value is never echoed in an error.
 ///
+/// The forbidden-character check runs on the raw value before trimming, so an
+/// invisible or bidirectional character at either boundary is rejected rather
+/// than silently stripped. Only ordinary Unicode whitespace is trimmed.
+///
 /// Pending integration: call this from `send_message` after the IPC
 /// `SendMessage` command carries `desktop_target_label`. It is implemented and
 /// tested here so the batch that adds the IPC field only adds the call.
 #[allow(dead_code)]
 fn normalize_desktop_target_label(raw: &str) -> EmoResult<&str> {
+    if raw.chars().any(is_forbidden_desktop_label_char) {
+        return Err(EmoError::InvalidInput(
+            "desktop_target_label must not contain control, invisible, bidi formatting, or line/paragraph separator characters"
+                .into(),
+        ));
+    }
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err(EmoError::InvalidInput(
@@ -721,22 +731,24 @@ fn normalize_desktop_target_label(raw: &str) -> EmoResult<&str> {
             "desktop_target_label must be at most {MAX_DESKTOP_TARGET_LABEL_CHARS} characters"
         )));
     }
-    if trimmed.chars().any(|character| {
-        character.is_control()
-            || matches!(
-                character,
-                '\u{200B}'..='\u{200F}'
-                    | '\u{202A}'..='\u{202E}'
-                    | '\u{2060}'..='\u{2064}'
-                    | '\u{2066}'..='\u{206F}'
-                    | '\u{FEFF}'
-            )
-    }) {
-        return Err(EmoError::InvalidInput(
-            "desktop_target_label must not contain control or bidi formatting characters".into(),
-        ));
-    }
     Ok(trimmed)
+}
+
+fn is_forbidden_desktop_label_char(character: char) -> bool {
+    character.is_control()
+        || matches!(
+            character,
+            '\u{00AD}'                  // soft hyphen
+                | '\u{061C}'            // Arabic letter mark
+                | '\u{180E}'            // Mongolian vowel separator
+                | '\u{200B}'..='\u{200F}' // zero-width and bidi marks
+                | '\u{2028}' | '\u{2029}' // line and paragraph separators
+                | '\u{202A}'..='\u{202E}' // bidi embedding/override
+                | '\u{2060}'..='\u{2064}' // word joiner and invisible operators
+                | '\u{2066}'..='\u{206F}' // bidi isolates and deprecated controls
+                | '\u{FEFF}'             // zero-width no-break space / BOM
+                | '\u{FFF9}'..='\u{FFFB}' // interlinear annotation
+        )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -833,6 +845,19 @@ mod tests {
             normalize_desktop_target_label("Alice Bob").unwrap(),
             "Alice Bob"
         );
+        assert_eq!(normalize_desktop_target_label("  张伟  ").unwrap(), "张伟");
+        assert_eq!(
+            normalize_desktop_target_label("\u{3000}张伟\u{3000}").unwrap(),
+            "张伟"
+        );
+        assert_eq!(
+            normalize_desktop_target_label("产品讨论群").unwrap(),
+            "产品讨论群"
+        );
+        assert_eq!(
+            normalize_desktop_target_label("Alice & Bob").unwrap(),
+            "Alice & Bob"
+        );
         let max = "a".repeat(MAX_DESKTOP_TARGET_LABEL_CHARS);
         assert_eq!(normalize_desktop_target_label(&max).unwrap(), max.as_str());
         let too_long = "a".repeat(MAX_DESKTOP_TARGET_LABEL_CHARS + 1);
@@ -860,11 +885,35 @@ mod tests {
     }
 
     #[test]
+    fn desktop_target_label_rejects_invisible_bidi_and_separator_characters() {
+        let forbidden: &[char] = &[
+            '\u{00AD}', '\u{061C}', '\u{180E}', '\u{200B}', '\u{200C}', '\u{200D}', '\u{200E}',
+            '\u{200F}', '\u{2028}', '\u{2029}', '\u{202A}', '\u{202B}', '\u{202C}', '\u{202D}',
+            '\u{202E}', '\u{2060}', '\u{2061}', '\u{2062}', '\u{2063}', '\u{2064}', '\u{2066}',
+            '\u{2067}', '\u{2068}', '\u{2069}', '\u{206A}', '\u{206B}', '\u{206C}', '\u{206D}',
+            '\u{206E}', '\u{206F}', '\u{FEFF}', '\u{FFF9}', '\u{FFFA}', '\u{FFFB}',
+        ];
+        for &character in forbidden {
+            for raw in [
+                format!("A{character}B"),
+                format!("{character}Alice"),
+                format!("Alice{character}"),
+            ] {
+                assert!(
+                    normalize_desktop_target_label(&raw).is_err(),
+                    "must reject U+{:04X} in {raw:?}",
+                    character as u32
+                );
+            }
+        }
+    }
+
+    #[test]
     fn desktop_target_label_errors_do_not_echo_the_value() {
-        let error = normalize_desktop_target_label("Secret Contact\u{200B}\n")
+        let error = normalize_desktop_target_label("秘密联系人\u{061C}")
             .unwrap_err()
             .to_string();
-        assert!(!error.contains("Secret Contact"));
+        assert!(!error.contains("秘密联系人"));
         assert!(error.contains("desktop_target_label"));
     }
 }

@@ -181,9 +181,11 @@ Fail-closed 分支：
 
 `crates/emo-daemon/src/server.rs` 已在 `send_message` 旁边实现 `normalize_desktop_target_label`：
 
-- 只做首尾 `trim`，空值拒绝；
-- 最多 256 个字符且最多 1024 字节；
-- 拒绝控制字符、零宽字符、双向文本控制字符和 BOM；
+- 字符检查在 `trim` **之前**执行：位于首尾边界的不可见/双向/行段分隔字符同样拒绝，不会被 `trim` 静默删除；只有普通 Unicode 首尾空白（包括 U+3000 全角空格）会被裁剪；
+- 裁剪后必须非空，最多 256 个字符且最多 1024 字节；
+- 拒绝 Cc 控制字符；
+- 明确拒绝以下不可见/双向/分隔字符：U+00AD、U+061C、U+180E、U+200B–U+200F、U+2028、U+2029、U+202A–U+202E、U+2060–U+2064、U+2066–U+206F、U+FEFF、U+FFF9–U+FFFB；
+- 保留有效中文、字母、普通空格和常见可见标点；不做大小写折叠、宽度折叠、Unicode 规范化、前缀或子串匹配；
 - 返回 `EmoError::InvalidInput`，错误文本只写字段名与规则，不回显显示名。
 
 该函数及其单元测试已在 `e6201c0` 之后的分支提交中落地，但当前 IPC `SendMessage` 还没有 `desktop_target_label` 字段，因此 `send_message` 尚未调用它。批次落地 `desktop_target_label: Option<DesktopTargetLabel>` 时，按下面精确位置接入即可：
@@ -281,10 +283,10 @@ pub trait DesktopConnector: Send + Sync {
 2. `click_send` 后每 100 ms 观察一次；每次仍要求状态 `Ready`、active 目标 ID 不变、唯一性仍成立。
 3. 比较新的 `active.messages` 与 baseline：只有“前缀逐字节不变、长度恰好增加 1、最后一条正文与本次正文逐字节相等”才算是新的出站证据。
 4. 草稿必须为空，且上述尾部差异成立，才返回 `SentRef`；只看草稿清空、只看消息数增加、或正文不完全相同都不算成功。
-5. 若出现 reorder、旧消息被丢弃、一次出现多条新消息、正文不符，返回 `SendUnverified`；不得把“草稿清空”当作成功。
+5. 若出现 reorder、旧消息被丢弃、一次出现多条新消息、正文不符，返回 `SendConfirmationMissing`；不得把“草稿清空”当作成功，也不得自动重试。
 6. 返回的 `message_id` 继续用非内容派生的 `desktop-<nonce>-<serial>`，不提交正文哈希。
 
-等待窗口：沿用现有 `SEND_SETTLE_ATTEMPTS = 25` 与 100 ms 间隔，即最多约 2.5 秒。超时返回 `SendUnverified`，不做自动重试，避免第二次发送。清理草稿保持现有 best-effort 语义：只在 active 目标仍匹配时清理，不覆盖用户切换到其他会话后的草稿。
+等待窗口：沿用现有 `SEND_SETTLE_ATTEMPTS = 25` 与 100 ms 间隔，即最多约 2.5 秒。超时返回 `SendConfirmationMissing`，表示“无法确认”而不是“确认未发送”，不得自动重试，避免第二次发送。清理草稿保持现有 best-effort 语义：只在 active 目标仍匹配时清理，不覆盖用户切换到其他会话后的草稿。
 
 拒绝与“未确认”必须分开理解：`click_send` 之前的拒绝（状态非 Ready、显示名空/多义/不一致、allowlist、identity、draft、send control）没有按下发送，保留各自的原因码；`click_send` 之后的任何失败（失焦、目标切换、状态变化、气泡缺失/错误/多条、超时）统一返回 `SendConfirmationMissing`，只表示无法确认，不保证消息未发送，调用方不得据此自动重试。该原因码已在当前分支的 `emo-core` 中实现，所有点击后失败路径也已改用它。
 
