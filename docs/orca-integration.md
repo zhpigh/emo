@@ -89,6 +89,12 @@ The adapter builds the argument vector directly, without a shell:
 ["orca", "bot", "tools", "add", "<absolute path>", "--name", "emo", "--bot", "<handle>"]
 ```
 
+The planner checks the add and remove templates against the supported Orca
+command shapes. `<NAME>` must occupy the value after `--name` for add, or the
+positional name for remove. The planner substitutes the same `tool_name` it
+checks for conflicts or ownership, and refuses hardcoded or misplaced names
+before returning any argv.
+
 The target is the absolute path of the local `emo-mcp` executable. It is
 resolved with the same order the CLI already uses: `EMO_MCP_BIN`, then a
 sibling of the running binary, then `PATH`. A candidate that is not an
@@ -126,12 +132,12 @@ the bot only inherits is therefore refused for an install and is also not
 removable through `orca bot tools rm`, because it belongs to the owner's
 setup rather than to the bot.
 
-An error envelope (`"ok":false` with an `error` object) and any listed entry
-without a readable name fail closed, so a conflict can never be missed by
-reading a listing that was not really read. On the machine where the shape was
-checked, every bot's `own` list was empty, so the exact field set of an `own`
-entry is still unobserved; the parser reads only a non-empty `name` string and
-fails closed on every other shape.
+The envelope is accepted only when `ok` is the boolean `true`. Any other
+value or a missing `ok`, any `error` field, duplicate JSON keys, and any listed
+entry without a readable name are rejected rather than treated as an empty
+listing. On the machine where the shape was checked, every bot's `own` list
+was empty, so the exact field set of an `own` entry is still unobserved; the
+parser requires a non-empty `name` string.
 
 ### Remove
 

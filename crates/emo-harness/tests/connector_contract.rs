@@ -189,6 +189,103 @@ fn install_remove_and_preflight_match_the_offline_argv_fixture() {
 }
 
 #[test]
+fn mismatched_adapter_names_do_not_produce_a_command() {
+    let fixture = fixture();
+    let bot = fixture["bot"].as_str().unwrap();
+    let target = target(&fixture["target"]);
+    let existing_other = [RegisteredTool {
+        name: "other".to_owned(),
+        source: None,
+        origin: ToolOrigin::Own,
+    }];
+    let owned_emo = [RegisteredTool {
+        name: "emo".to_owned(),
+        source: None,
+        origin: ToolOrigin::Own,
+    }];
+
+    let hardcoded = ConnectorAdapter {
+        install_args: &[
+            "bot", "tools", "add", "<TARGET>", "--name", "other", "--bot", "<BOT>",
+        ],
+        remove_args: &["bot", "tools", "rm", "other", "--bot", "<BOT>"],
+        ..ORCA
+    };
+    // One placeholder is not enough when it is outside the tool-name slot.
+    let misplaced = ConnectorAdapter {
+        install_args: &[
+            "bot", "tools", "add", "<TARGET>", "--name", "other", "--bot", "<NAME>",
+        ],
+        remove_args: &["bot", "tools", "rm", "other", "--bot", "<NAME>"],
+        ..ORCA
+    };
+    for adapter in [hardcoded, misplaced] {
+        assert!(matches!(
+            plan_install(&adapter, &target, bot, &existing_other).unwrap_err(),
+            ConnectorError::ToolNameNotGuarded { tool, .. } if tool == "emo"
+        ));
+        assert!(matches!(
+            plan_remove(&adapter, bot, &owned_emo).unwrap_err(),
+            ConnectorError::ToolNameNotGuarded { tool, .. } if tool == "emo"
+        ));
+    }
+}
+
+#[test]
+fn unusable_tool_names_do_not_produce_a_command() {
+    let fixture = fixture();
+    let bot = fixture["bot"].as_str().unwrap();
+    let target = target(&fixture["target"]);
+    for name in ["", " emo ", "--name", "emo\0"] {
+        let adapter = ConnectorAdapter {
+            tool_name: name,
+            ..ORCA
+        };
+        let owned = [RegisteredTool {
+            name: name.to_owned(),
+            source: None,
+            origin: ToolOrigin::Own,
+        }];
+        assert!(matches!(
+            plan_install(&adapter, &target, bot, &[]).unwrap_err(),
+            ConnectorError::ToolNameNotGuarded { .. }
+        ));
+        assert!(matches!(
+            plan_remove(&adapter, bot, &owned).unwrap_err(),
+            ConnectorError::ToolNameNotGuarded { .. }
+        ));
+    }
+}
+
+#[test]
+fn changing_the_adapter_name_updates_both_checks_and_commands() {
+    let fixture = fixture();
+    let bot = fixture["bot"].as_str().unwrap();
+    let target = target(&fixture["target"]);
+    let adapter = ConnectorAdapter {
+        tool_name: "other",
+        ..ORCA
+    };
+    let owned = [RegisteredTool {
+        name: "other".to_owned(),
+        source: None,
+        origin: ToolOrigin::Own,
+    }];
+
+    let install = plan_install(&adapter, &target, bot, &[]).unwrap();
+    assert_eq!(install.argv[5..7], ["--name", "other"]);
+    assert!(matches!(
+        plan_install(&adapter, &target, bot, &owned).unwrap_err(),
+        ConnectorError::AlreadyInstalled { tool, .. } if tool == "other"
+    ));
+    assert!(matches!(
+        plan_remove(&adapter, bot, &[]).unwrap_err(),
+        ConnectorError::NotInstalled { tool } if tool == "other"
+    ));
+    assert_eq!(plan_remove(&adapter, bot, &owned).unwrap().argv[4], "other");
+}
+
+#[test]
 fn an_existing_same_name_tool_is_never_replaced() {
     let fixture = fixture();
     let bot = fixture["bot"].as_str().unwrap();
@@ -617,6 +714,19 @@ fn the_listing_parser_is_tolerant_but_fails_closed() {
         parse_registered_tools("not json").unwrap_err(),
         ConnectorError::PreflightUnreadable { .. }
     ));
+}
+
+#[test]
+fn ambiguous_listing_fields_fail_closed() {
+    for sample in [
+        r#"{"ok":0,"ok":true,"result":{"own":[],"inherited":[]}}"#,
+        r#"{"ok":true,"result":{"own":[{"name":"emo"}],"own":[],"inherited":[]}}"#,
+    ] {
+        assert!(matches!(
+            parse_registered_tools(sample).unwrap_err(),
+            ConnectorError::PreflightUnreadable { .. }
+        ));
+    }
 }
 
 /// An error envelope is a failed listing, not an empty one.

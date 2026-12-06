@@ -1,4 +1,6 @@
-use crate::connector::{ConnectorAdapter, InstallTargetKind};
+use crate::connector::{
+    ConnectorAdapter, InstallTargetKind, ORCA_ADD_ARGS, ORCA_BINARY, ORCA_REMOVE_ARGS,
+};
 
 /// Connector-style adapters, separate from the file-writing
 /// [`crate::ADAPTERS`] registry.
@@ -23,13 +25,11 @@ pub const CONNECTOR_ADAPTERS: &[ConnectorAdapter] = &[ORCA];
 pub const ORCA: ConnectorAdapter = ConnectorAdapter {
     id: "orca",
     label: "Orca",
-    cli_binary: "orca",
+    cli_binary: ORCA_BINARY,
     tool_name: "emo",
     install_target: InstallTargetKind::McpBinary,
-    install_args: &[
-        "bot", "tools", "add", "<TARGET>", "--name", "emo", "--bot", "<BOT>",
-    ],
-    remove_args: &["bot", "tools", "rm", "emo", "--bot", "<BOT>"],
+    install_args: ORCA_ADD_ARGS,
+    remove_args: ORCA_REMOVE_ARGS,
     preflight_args: &["bot", "tools", "--bot", "<BOT>", "--json"],
     requires_human_auth: false,
     // Documentation hint only. The local stdio emo-mcp server needs no browser

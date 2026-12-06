@@ -187,6 +187,65 @@
       },
       {
         "tools": "not-a-list"
+      },
+      {
+        "ok": false,
+        "result": {
+          "own": [],
+          "inherited": []
+        }
+      },
+      {
+        "ok": 0,
+        "result": {
+          "own": [],
+          "inherited": []
+        }
+      },
+      {
+        "ok": "true",
+        "result": {
+          "own": [],
+          "inherited": []
+        }
+      },
+      {
+        "ok": null,
+        "result": {
+          "own": [],
+          "inherited": []
+        }
+      },
+      {
+        "result": {
+          "own": [],
+          "inherited": []
+        }
+      },
+      {
+        "error": {
+          "code": "invalid_argument"
+        },
+        "result": {
+          "own": [],
+          "inherited": []
+        },
+        "tools": []
+      },
+      {
+        "result": {
+          "own": [],
+          "inherited": []
+        },
+        "tools": []
+      },
+      {
+        "ok": true,
+        "error": null,
+        "result": {
+          "own": [],
+          "inherited": []
+        }
       }
     ]
   }

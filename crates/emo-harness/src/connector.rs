@@ -17,6 +17,9 @@
 //! * the Harness's own listing is read first, and a tool with the same name
 //!   is never overwritten, never removed first, and never replaced;
 //! * a target that cannot be resolved is an error, never a guess;
+//! * an argument template that does not name the tool through the `<NAME>`
+//!   placeholder is refused, so a command can never act on a name the
+//!   planner did not check;
 //! * a sign-in that needs a browser stays with the human.
 
 use std::{
@@ -28,6 +31,35 @@ use std::{
 const TARGET_PLACEHOLDER: &str = "<TARGET>";
 /// Placeholder replaced with the Harness-side bot handle.
 const BOT_PLACEHOLDER: &str = "<BOT>";
+/// Placeholder replaced with the adapter's guarded tool name.
+///
+/// The name of the tool a command acts on is never written into a template.
+/// It comes from the adapter's `tool_name` through this placeholder, so the
+/// name the planner checks for a conflict and the name the command registers
+/// or removes are the same name by construction.
+const NAME_PLACEHOLDER: &str = "<NAME>";
+
+// The only write grammar this planner supports. The registry uses the same
+// templates so validation and the default command cannot drift apart.
+pub(crate) const ORCA_ADD_ARGS: &[&str] = &[
+    "bot",
+    "tools",
+    "add",
+    TARGET_PLACEHOLDER,
+    "--name",
+    NAME_PLACEHOLDER,
+    "--bot",
+    BOT_PLACEHOLDER,
+];
+pub(crate) const ORCA_REMOVE_ARGS: &[&str] = &[
+    "bot",
+    "tools",
+    "rm",
+    NAME_PLACEHOLDER,
+    "--bot",
+    BOT_PLACEHOLDER,
+];
+pub(crate) const ORCA_BINARY: &str = "orca";
 
 /// Which local artifact a connector adapter registers with its Harness.
 ///
@@ -83,8 +115,14 @@ impl InstallTarget {
 ///
 /// The argument templates are argument vectors without the leading binary.
 /// `<TARGET>` is replaced with the resolved absolute path of the local
-/// executable and `<BOT>` with the Harness-side bot handle. Any other
-/// placeholder is rejected rather than passed through literally.
+/// executable, `<BOT>` with the Harness-side bot handle and `<NAME>` with the
+/// adapter's `tool_name`. Any other placeholder is rejected rather than
+/// passed through literally.
+///
+/// The `add` and `rm` templates must match the supported CLI grammar, with
+/// `<NAME>` in the actual tool-name slot. The planner uses `tool_name` for
+/// both that argument and the conflict or ownership check. Orca is currently
+/// the only supported CLI grammar for these operations.
 #[derive(Debug, Clone, Copy)]
 pub struct ConnectorAdapter {
     pub id: &'static str,
@@ -92,12 +130,15 @@ pub struct ConnectorAdapter {
     /// The Harness's own command line binary.
     pub cli_binary: &'static str,
     /// Name the tool is registered under on the Harness side.
+    ///
+    /// The templates carry this name through the `<NAME>` placeholder, so the
+    /// guarded name and the name a command acts on cannot drift apart.
     pub tool_name: &'static str,
     /// Which local artifact this connector registers.
     pub install_target: InstallTargetKind,
-    /// `add` template.
+    /// `add` template. It must carry `<NAME>` exactly once.
     pub install_args: &'static [&'static str],
-    /// `rm` template.
+    /// `rm` template. It must carry `<NAME>` exactly once.
     pub remove_args: &'static [&'static str],
     /// Listing template used as the preflight read.
     pub preflight_args: &'static [&'static str],
@@ -178,6 +219,15 @@ pub enum ConnectorError {
     PreflightUnreadable { reason: &'static str },
     /// An argument template still contains an unknown placeholder.
     InvalidTemplate { placeholder: String },
+    /// The argument template does not act on the tool name the planner
+    /// guards, so the command would touch a tool whose name was never
+    /// checked.
+    ToolNameNotGuarded {
+        /// The name the planner guards.
+        tool: String,
+        /// Why the template does not act on it.
+        reason: &'static str,
+    },
 }
 
 impl fmt::Display for ConnectorError {
@@ -223,6 +273,12 @@ impl fmt::Display for ConnectorError {
                 write!(
                     formatter,
                     "the argument template still contains {placeholder}"
+                )
+            }
+            ConnectorError::ToolNameNotGuarded { tool, reason } => {
+                write!(
+                    formatter,
+                    "the argument template does not act on the guarded tool name '{tool}': {reason}"
                 )
             }
         }
@@ -331,7 +387,7 @@ pub fn plan_preflight(
 ) -> Result<ConnectorCommand, ConnectorError> {
     let bot = validate_bot(bot)?;
     Ok(ConnectorCommand {
-        argv: render(adapter.cli_binary, adapter.preflight_args, None, &bot)?,
+        argv: render(adapter.cli_binary, adapter.preflight_args, None, &bot, None)?,
         target: None,
     })
 }
@@ -342,6 +398,9 @@ pub fn plan_preflight(
 /// registered. No add, no remove and no overwrite is planned in that case.
 /// A name the bot inherits counts as taken too: registering the same name
 /// again would collide with the inherited tool.
+///
+/// The template must name the tool through the `<NAME>` placeholder, so the
+/// name that is registered is the name the conflict check guards.
 pub fn plan_install(
     adapter: &ConnectorAdapter,
     target: &InstallTarget,
@@ -366,6 +425,9 @@ pub fn plan_install(
                 .unwrap_or("the Harness's own sign-in command"),
         });
     }
+    // Bind the placeholder to Orca's actual `--name` value. Counting it
+    // alone would allow it in an unrelated argument while `--name` is fixed.
+    require_guarded_tool_name(adapter, adapter.install_args, ORCA_ADD_ARGS)?;
     if let Some(existing) = registered
         .iter()
         .find(|tool| tool.name == adapter.tool_name)
@@ -382,6 +444,7 @@ pub fn plan_install(
             adapter.install_args,
             Some(target.path()),
             &bot,
+            Some(adapter.tool_name),
         )?,
         target: Some(target.clone()),
     })
@@ -393,12 +456,16 @@ pub fn plan_install(
 /// [`ConnectorError::NotInstalled`] so the caller can stay idempotent. Only
 /// a tool the bot owns is removable: a name it inherits belongs to the
 /// owner's setup, not to the bot.
+///
+/// The template must name the tool through the `<NAME>` placeholder, so the
+/// name that is removed is the name the ownership check guards.
 pub fn plan_remove(
     adapter: &ConnectorAdapter,
     bot: &str,
     registered: &[RegisteredTool],
 ) -> Result<ConnectorCommand, ConnectorError> {
     let bot = validate_bot(bot)?;
+    require_guarded_tool_name(adapter, adapter.remove_args, ORCA_REMOVE_ARGS)?;
     if !registered
         .iter()
         .any(|tool| tool.name == adapter.tool_name && tool.origin == ToolOrigin::Own)
@@ -408,8 +475,37 @@ pub fn plan_remove(
         });
     }
     Ok(ConnectorCommand {
-        argv: render(adapter.cli_binary, adapter.remove_args, None, &bot)?,
+        argv: render(
+            adapter.cli_binary,
+            adapter.remove_args,
+            None,
+            &bot,
+            Some(adapter.tool_name),
+        )?,
         target: None,
+    })
+}
+
+fn require_guarded_tool_name(
+    adapter: &ConnectorAdapter,
+    template: &[&str],
+    expected: &[&str],
+) -> Result<(), ConnectorError> {
+    // Do not apply Orca's argument semantics to a different executable.
+    let name = adapter.tool_name;
+    let reason = if adapter.cli_binary != ORCA_BINARY || template != expected {
+        "the template must match the supported Orca grammar with <NAME> in the tool-name slot"
+    } else if name.is_empty()
+        || name.starts_with('-')
+        || name.chars().any(|ch| ch.is_whitespace() || ch.is_control())
+    {
+        "the tool name must be a non-empty, unambiguous argument"
+    } else {
+        return Ok(());
+    };
+    Err(ConnectorError::ToolNameNotGuarded {
+        tool: name.to_owned(),
+        reason,
     })
 }
 
@@ -428,15 +524,19 @@ pub fn plan_remove(
 ///
 /// An error envelope (`"ok":false` with an `error` object) and any entry
 /// without a readable name fail closed, because a missed name would hide a
-/// conflict. The tool name is the only field the parser reads; the other
-/// fields Orca reports are diagnostics.
+/// conflict. `ok` has to be the boolean `true`: every other value, including
+/// a missing field, is an unreadable listing rather than a successful empty
+/// one. The tool name is the only field the parser reads; the other fields
+/// Orca reports are diagnostics.
 pub fn parse_registered_tools(json_text: &str) -> Result<Vec<RegisteredTool>, ConnectorError> {
-    let value: serde_json::Value =
-        serde_json::from_str(json_text).map_err(|_| ConnectorError::PreflightUnreadable {
-            reason: "the listing is not valid JSON",
+    let value =
+        crate::parse_strict_json(json_text).map_err(|_| ConnectorError::PreflightUnreadable {
+            reason: "the listing is not valid JSON with unique object keys",
         })?;
     if let Some(object) = value.as_object()
-        && (object.contains_key("ok") || object.contains_key("error"))
+        && (object.contains_key("ok")
+            || object.contains_key("error")
+            || object.contains_key("result"))
     {
         return parse_listing_envelope(object);
     }
@@ -454,15 +554,23 @@ pub fn parse_registered_tools(json_text: &str) -> Result<Vec<RegisteredTool>, Co
 fn parse_listing_envelope(
     object: &serde_json::Map<String, serde_json::Value>,
 ) -> Result<Vec<RegisteredTool>, ConnectorError> {
-    if object.get("ok").and_then(serde_json::Value::as_bool) == Some(false) {
-        return Err(ConnectorError::PreflightUnreadable {
-            reason: "the listing reports that the command failed",
-        });
-    }
     if object.contains_key("error") {
         return Err(ConnectorError::PreflightUnreadable {
             reason: "the listing carries an error",
         });
+    }
+    match object.get("ok") {
+        Some(serde_json::Value::Bool(true)) => {}
+        Some(_) => {
+            return Err(ConnectorError::PreflightUnreadable {
+                reason: "the listing does not report ok: true",
+            });
+        }
+        None => {
+            return Err(ConnectorError::PreflightUnreadable {
+                reason: "the listing envelope has no ok field",
+            });
+        }
     }
     let result = object
         .get("result")
@@ -615,6 +723,7 @@ fn render(
     template: &[&str],
     target: Option<&Path>,
     bot: &str,
+    name: Option<&str>,
 ) -> Result<Vec<String>, ConnectorError> {
     let mut argv = Vec::with_capacity(template.len() + 1);
     argv.push(binary.to_owned());
@@ -626,6 +735,11 @@ fn render(
                     placeholder: TARGET_PLACEHOLDER.to_owned(),
                 })?,
             BOT_PLACEHOLDER => bot.to_owned(),
+            NAME_PLACEHOLDER => name
+                .map(str::to_owned)
+                .ok_or(ConnectorError::InvalidTemplate {
+                    placeholder: NAME_PLACEHOLDER.to_owned(),
+                })?,
             other if other.starts_with('<') && other.ends_with('>') => {
                 return Err(ConnectorError::InvalidTemplate {
                     placeholder: other.to_owned(),
