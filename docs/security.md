@@ -72,8 +72,8 @@ Text send is denied by default. The daemon owner must explicitly set
 to deny sending. A Harness can still be steered by a malicious message body, so
 use narrow channel and destination allowlists when enabling sends:
 
-- `EMO_ALLOW_SEND` is the global send authorization (`1`/`true` enables; `0`/`false` disables).
-- `EMO_ALLOWED_CHANNELS=feishu,dingtalk,qq,discord,wecom,slack,telegram,googlechat,teams` is a comma-separated channel
+- `EMO_ALLOW_SEND=0` is the global kill switch (`1`, `true`, `false`, and `0` are accepted).
+- `EMO_ALLOWED_CHANNELS=feishu,dingtalk,qq,discord,wecom,slack,telegram,googlechat,messenger,teams` is a comma-separated channel
   allowlist.
 - `EMO_ALLOWED_CONVERSATIONS` is a comma-separated destination allowlist. Feishu
   examples are `oc_one,oc_two`; DingTalk destinations use
@@ -85,7 +85,11 @@ use narrow channel and destination allowlists when enabling sends:
   Telegram destinations use `chat:<numeric_chat_id>` or
   `chat:<numeric_chat_id>:topic:<topic_id>` for forum topics; Google Chat uses
   `spaces/{space_id}`. Google Chat uses a local service-account key file and
-  pins requests to official Google OAuth and Chat API endpoints.
+  pins requests to official Google OAuth and Chat API endpoints. Messenger uses
+  `psid:<PSID>` with a separate explicit Page-scoped PSID allowlist and
+  `EMO_MESSENGER_SEND_AUTHORIZED=true`; its safe slice permits only explicit
+  text replies with a reply message id and permanently disables receive. The
+  Page token, Page ID, PSIDs, URLs, bodies, and raw responses are not logged.
   Telegram uses only the official Bot API; its token-bearing request URLs are
   never logged, redirects are disabled, and no personal-account history or
   webhook is used. Microsoft Teams destinations use the full
@@ -133,6 +137,15 @@ is explicit opt-in.
   assertions, service-account key bytes, and message bodies are never logged or
   persisted by emo; the key file must be private. There is no personal-account
   access, history import, webhook, or public listener.
+- Messenger uses only the official Page Messages Send API in the safe slice.
+  Page access tokens are distinct from user tokens; destinations are Page-scoped
+  PSIDs and sends are limited to an explicit PSID allowlist, explicit local send
+  authorization, and explicit text replies. Receive is blocked because the
+  ordinary public HTTPS webhook has no approved path under the current ingress
+  pause. No public listener, tunnel, VPS proxy, or cloud relay is added. Meta's
+  app review, Page permissions, messaging window, and rate limits remain owner
+  responsibilities; successful local configuration is not evidence of access or
+  delivery.
 - The WeChat desktop connector reads accessibility text from an
   unlocked isolated session. Labels, drafts, message bodies, and contact names
   are never logged or persisted. Sending requires an explicit target allowlist

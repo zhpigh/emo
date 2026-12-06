@@ -5,5 +5,14 @@
   {"id":"qwen-code", "file":".qwen/settings.json", "extra":{"trust":false,"includeTools":["list_channels","list_conversations","read_messages","send_message"]}},
   {"id":"kimi-code-cli", "file":".kimi-code/mcp.json", "extra":{"enabledTools":["list_channels","list_conversations","read_messages","send_message"]}},
   {"id":"cline", "file":".cline/data/settings/cline_mcp_settings.json", "extra":{"autoApprove":[]}},
-  {"id":"openhands-cli", "file":".openhands/mcp.json", "extra":{}}
+  {"id":"openhands-cli", "file":".openhands/mcp.json", "extra":{}},
+  {"id":"cursor", "file":".cursor/mcp.json", "extra":{}},
+  {"id":"junie-cli", "file":".junie/mcp/mcp.json", "extra":{}},
+  {"id":"factory-droid", "file":".factory/mcp.json", "extra":{"type":"stdio","enabledTools":["list_channels","list_conversations","read_messages","send_message"]}},
+  {"id":"amp", "file":".config/amp/settings.json", "container":"amp.mcpServers", "extra":{}},
+  {"id":"opencode", "file":".config/opencode/opencode.json", "container":"mcp.servers", "extra":{"type":"local","command":["/fixture/bin/emo-mcp"],"environment":{"EMO_HOME":"/fixture/data dir"}}},
+  {"id":"continue", "file":".continue/config.yaml", "yaml":true},
+  {"id":"zed", "file":".config/zed/settings.json", "container":"context_servers", "extra":{}},
+  {"id":"devin-local", "file":".config/devin/mcp_config.json", "extra":{}},
+  {"id":"roo-code", "file":"Library/Application Support/Code/User/globalStorage/rooveterinaryinc.roo-cline/settings/mcp_settings.json", "file_linux":".config/Code/User/globalStorage/rooveterinaryinc.roo-cline/settings/mcp_settings.json", "extra":{}}
 ]

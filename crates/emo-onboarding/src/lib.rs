@@ -55,6 +55,9 @@ pub enum FieldValidation {
     EntraGuid,
     TeamsTenant,
     TeamsRegion,
+    MessengerPageId,
+    MessengerPsids,
+    MessengerSendAuthorization,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -351,6 +354,33 @@ const GOOGLECHAT_FIELDS: &[ConfigField] = &[
     },
 ];
 
+const MESSENGER_FIELDS: &[ConfigField] = &[
+    ConfigField {
+        name: "EMO_MESSENGER_PAGE_ACCESS_TOKEN",
+        required: true,
+        secret: true,
+        validation: None,
+    },
+    ConfigField {
+        name: "EMO_MESSENGER_PAGE_ID",
+        required: true,
+        secret: false,
+        validation: Some(FieldValidation::MessengerPageId),
+    },
+    ConfigField {
+        name: "EMO_MESSENGER_ALLOWED_PSIDS",
+        required: true,
+        secret: false,
+        validation: Some(FieldValidation::MessengerPsids),
+    },
+    ConfigField {
+        name: "EMO_MESSENGER_SEND_AUTHORIZED",
+        required: true,
+        secret: false,
+        validation: Some(FieldValidation::MessengerSendAuthorization),
+    },
+];
+
 const SLACK_FIELDS: &[ConfigField] = &[
     ConfigField {
         name: "EMO_SLACK_APP_TOKEN",
@@ -471,6 +501,13 @@ const GOOGLECHAT_ENDPOINTS: &[EndpointProfile] = &[
         policy: None,
     },
 ];
+
+const MESSENGER_ENDPOINTS: &[EndpointProfile] = &[EndpointProfile {
+    id: "messenger-graph",
+    official_endpoint: "https://graph.facebook.com/v27.0",
+    override_var: None,
+    policy: None,
+}];
 
 const SLACK_ENDPOINTS: &[EndpointProfile] = &[EndpointProfile {
     id: "slack",
@@ -696,6 +733,32 @@ pub const CHANNELS: &[ChannelDescriptor] = &[
         reasons: REASON_METADATA,
     },
     ChannelDescriptor {
+        id: "messenger",
+        display_name: "Messenger",
+        official_api: true,
+        capabilities: Capabilities {
+            receive: false,
+            send_text: true,
+            send_file: false,
+            download: false,
+        },
+        fields: MESSENGER_FIELDS,
+        credential_pairs: &[],
+        endpoints: MESSENGER_ENDPOINTS,
+        authorizations: &[
+            "Published Meta app with Standard Access for app-role users or Advanced Access after App Review",
+            "Page access token requested by a user with MODERATE on the sending Page",
+            "pages_messaging and pages_manage_metadata permissions",
+            "App installed on the Page and the app platform enabled",
+            "Approved public HTTPS webhook subscribed to the messages field (not implemented by emo)",
+            "Explicit owner send authorization, PSID allowlist, and valid 24-hour response window",
+        ],
+        default_mode: "outbound_only",
+        target_format: "psid:<PSID>",
+        docs_path: "docs/subsystems/emo-channel-messenger.md",
+        reasons: REASON_METADATA,
+    },
+    ChannelDescriptor {
         id: "slack",
         display_name: "Slack",
         official_api: true,
@@ -873,6 +936,14 @@ pub struct DoctorReport {
     pub channels: Vec<ChannelDiagnostic>,
 }
 
+fn valid_messenger_numeric_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 32
+        && value.bytes().all(|byte| byte.is_ascii_digit())
+        && value.parse::<u64>().is_ok()
+        && value.bytes().any(|byte| byte != b'0')
+}
+
 fn validate_field(
     environment: &dyn Environment,
     descriptor: &ChannelDescriptor,
@@ -935,6 +1006,17 @@ fn validate_field(
         FieldValidation::EntraGuid => emo_core::config::is_entra_guid(value),
         FieldValidation::TeamsTenant => emo_core::config::is_teams_tenant(value),
         FieldValidation::TeamsRegion => emo_core::config::TEAMS_REGIONS.contains(&value),
+        FieldValidation::MessengerPageId => valid_messenger_numeric_id(value),
+        FieldValidation::MessengerPsids => {
+            value.len() <= 8_192
+                && value.split(',').count() <= 128
+                && value
+                    .split(',')
+                    .all(|item| valid_messenger_numeric_id(item.trim()))
+        }
+        FieldValidation::MessengerSendAuthorization => {
+            emo_core::config::parse_config_bool(value) == Some(true)
+        }
     };
     if !valid {
         issues.push(DiagnosticReason::new(
@@ -1388,6 +1470,7 @@ mod tests {
                 "wechat",
                 "telegram",
                 "googlechat",
+                "messenger",
                 "slack",
                 "teams"
             ]
@@ -1396,7 +1479,12 @@ mod tests {
         assert!(channel("discord").is_some());
         for descriptor in CHANNELS {
             assert!(!descriptor.fields.is_empty());
-            assert_eq!(descriptor.default_mode, "receive_only");
+            let expected_mode = if descriptor.id == "messenger" {
+                "outbound_only"
+            } else {
+                "receive_only"
+            };
+            assert_eq!(descriptor.default_mode, expected_mode);
             assert!(
                 descriptor
                     .reasons
@@ -1448,6 +1536,89 @@ mod tests {
                 .unwrap()
                 .contains("private-key-canary")
         );
+    }
+
+    #[test]
+    fn messenger_registry_is_outbound_only_and_doctor_never_reads_the_token() {
+        struct MessengerEnvironment;
+        impl Environment for MessengerEnvironment {
+            fn present(&self, name: &str) -> bool {
+                matches!(
+                    name,
+                    "EMO_MESSENGER_PAGE_ACCESS_TOKEN"
+                        | "EMO_MESSENGER_PAGE_ID"
+                        | "EMO_MESSENGER_ALLOWED_PSIDS"
+                        | "EMO_MESSENGER_SEND_AUTHORIZED"
+                )
+            }
+
+            fn value(&self, name: &str) -> Option<OsString> {
+                assert_ne!(name, "EMO_MESSENGER_PAGE_ACCESS_TOKEN");
+                Some(OsString::from(match name {
+                    "EMO_MESSENGER_PAGE_ID" => "123456789",
+                    "EMO_MESSENGER_ALLOWED_PSIDS" => "111222333,444555666",
+                    "EMO_MESSENGER_SEND_AUTHORIZED" => "true",
+                    _ => return None,
+                }))
+            }
+        }
+
+        let descriptor = channel("messenger").unwrap();
+        assert!(descriptor.official_api);
+        assert_eq!(descriptor.default_mode, "outbound_only");
+        assert_eq!(
+            descriptor.capabilities,
+            Capabilities {
+                receive: false,
+                send_text: true,
+                send_file: false,
+                download: false,
+            }
+        );
+        let report = diagnose_channel(descriptor, &MessengerEnvironment);
+        assert_eq!(report.configured, ConfiguredState::Configured);
+        assert_eq!(report.authorized, "not_checked");
+        assert!(report.credential_refs[0].present);
+        assert!(!report.credential_refs[0].value_inspected);
+        assert!(
+            !serde_json::to_string(&report)
+                .unwrap()
+                .contains("111222333")
+        );
+    }
+
+    #[test]
+    fn messenger_offline_validation_matches_the_connector_gates() {
+        let descriptor = channel("messenger").unwrap();
+        for (page_id, allowlist, authorized) in [
+            ("page-canary-invalid", "psid-canary-111", "true"),
+            ("0", "psid-canary-222", "true"),
+            ("987654321", "", "true"),
+            ("987654321", "psid-canary-333,", "true"),
+            ("987654321", "psid-canary-444,abc", "true"),
+            ("987654321", "psid-canary-555", "false"),
+        ] {
+            let env = FakeEnvironment::new(&[
+                ("EMO_MESSENGER_PAGE_ACCESS_TOKEN", "fixture-secret"),
+                ("EMO_MESSENGER_PAGE_ID", page_id),
+                ("EMO_MESSENGER_ALLOWED_PSIDS", allowlist),
+                ("EMO_MESSENGER_SEND_AUTHORIZED", authorized),
+            ]);
+            let report = diagnose_channel(descriptor, &env);
+            assert_eq!(report.configured, ConfiguredState::Invalid);
+            assert!(
+                report
+                    .reasons
+                    .iter()
+                    .any(|reason| reason.code == "invalid_value")
+            );
+            let json = serde_json::to_string(&report).unwrap();
+            assert!(!json.contains("fixture-secret"));
+            assert!(!json.contains(page_id));
+            if !allowlist.is_empty() {
+                assert!(!json.contains(allowlist));
+            }
+        }
     }
 
     #[test]

@@ -261,12 +261,20 @@ pub fn plan(options: &SetupOptions) -> Result<SetupReport> {
         if !report.detected {
             continue;
         }
+        if report.harness.has_ambiguous_jsonc(&context) {
+            bail!(
+                "{} config is ambiguous: both strict JSON and JSONC files are present; \
+                 remove or rename one before running setup",
+                report.harness.label
+            );
+        }
         let existing = if report.config_path.exists() {
             Some(
                 std::fs::read_to_string(&report.config_path).with_context(|| {
                     format!(
                         "read {} config {}",
-                        report.harness.label, report.harness.file
+                        report.harness.label,
+                        report.harness.default_file()
                     )
                 })?,
             )
@@ -279,7 +287,8 @@ pub fn plan(options: &SetupOptions) -> Result<SetupReport> {
             .with_context(|| {
                 format!(
                     "invalid {} config {}",
-                    report.harness.label, report.harness.file
+                    report.harness.label,
+                    report.harness.default_file()
                 )
             })?;
         planned_writes.push(PlannedWrite {
@@ -600,11 +609,13 @@ pub fn guide_text() -> String {
          (`wecom`, 企业微信) uses `user:<userid>` or `group:<chatid>`; Slack (`slack`) uses \
          `channel:<channel_id>` or `dm:<app_dm_id>` for DMs; Telegram uses \
          `chat:<numeric_chat_id>`, with forum topics using `chat:<numeric_chat_id>:topic:<topic_id>`; \
-         Google Chat uses `spaces/{{space_id}}` (or the bare space id). Microsoft Teams (`teams`, ACS Socket Mode preview) uses \
+         Google Chat uses `spaces/{{space_id}}` (or the bare space id); Messenger uses \
+         `psid:<PSID>` and requires an explicit reply message id. Microsoft Teams (`teams`, ACS Socket Mode preview) uses \
          `<official-service-url>|conversation:<conversation-id>`; use the reference from an approved conversation. \
-         Teams send is text-only; no files or downloads. Bare DingTalk, QQ, Discord, WeCom, Slack, Telegram, and Teams ids are rejected. \
-         Slack and Google Chat file sends and inbound media download are unsupported. File sends on supported channels require \
-         `EMO_SEND_ROOT`; Telegram currently supports text only.\n\n\
+         Teams send is text-only; no files or downloads. Bare DingTalk, QQ, Discord, WeCom, Slack, Telegram, Teams, and Messenger ids are rejected. \
+         Slack, Google Chat, and Messenger file sends and inbound media download are unsupported. Messenger receive is not implemented; \
+         do not claim inbound connectivity. File sends on supported channels require \
+         `EMO_SEND_ROOT`; Telegram and Messenger currently support text only.\n\n\
          WeChat (`wechat`, 微信) is a separate opt-in desktop channel for personal
          accounts; do not treat WeCom as the WeChat channel.\n\n\
          Confirm the destination and content with the user before sending.\n\n\
