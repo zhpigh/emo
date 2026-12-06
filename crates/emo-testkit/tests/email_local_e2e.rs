@@ -27,9 +27,7 @@ use emo_daemon::{
 use rcgen::{BasicConstraints, CertificateParams, IsCa, KeyPair, KeyUsagePurpose};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use tokio::io::{
-    AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader,
-};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 use tokio::process::Child;
 use tokio_rustls::TlsAcceptor;
@@ -226,7 +224,7 @@ where
     }
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 struct SmtpSubmission {
     envelope_sender: String,
     recipients: Vec<String>,
