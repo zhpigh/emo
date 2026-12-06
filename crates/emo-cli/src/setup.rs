@@ -7,7 +7,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
-use emo_harness::{ADAPTERS, HarnessAdapter, InstallContext, McpServerSpec, ProjectConfigSnapshot};
+use emo_harness::{
+    ADAPTERS, Format, HarnessAdapter, InstallContext, McpServerSpec, ProjectConfigSnapshot,
+};
 use fs2::FileExt;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -149,6 +151,19 @@ impl SetupOptions {
     }
 }
 
+/// How one setup run treats clients it cannot configure safely.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SetupPolicy {
+    /// Fail the whole run before any write when a detected client's config is
+    /// ambiguous. Without it, that client is isolated, its reason is reported,
+    /// and the healthy clients still run.
+    pub strict: bool,
+    /// Write Harness configs and the guide without starting the resident
+    /// daemon. Setup initializes the task-fact store itself under the setup
+    /// lock; it never spawns or contacts a daemon for this mode.
+    pub config_only: bool,
+}
+
 fn insert_native_config_redirect(
     overrides: &mut BTreeMap<&'static str, PathBuf>,
     exact_override: &'static str,
@@ -199,8 +214,10 @@ pub struct Prerequisite {
 pub struct HarnessReport {
     pub harness: &'static HarnessAdapter,
     pub detected: bool,
-    /// True when the caller excluded this client from the run.
-    pub skipped: bool,
+    /// Some reason when the client is not written in this run. This covers an
+    /// explicit `--skip-harness` exclusion and a client-local ambiguity that
+    /// the default policy isolates instead of failing the whole run.
+    pub skipped_reason: Option<String>,
     pub evidence: Vec<&'static str>,
     pub config_path: PathBuf,
     pub skill_path: Option<PathBuf>,
@@ -212,6 +229,12 @@ struct PlannedWrite {
     path: PathBuf,
     bytes: Vec<u8>,
     mode: u32,
+    /// Field names the planned MCP entry sets. Values are never stored here,
+    /// so a dry-run preview cannot echo a command path, EMO_HOME or a secret.
+    fields: &'static [&'static str],
+    /// Symbolic display for a destination whose absolute path embeds a value
+    /// the preview must not echo, such as `EMO_HOME`.
+    symbolic: Option<&'static str>,
 }
 
 #[derive(Debug)]
@@ -231,6 +254,7 @@ pub struct SetupReport {
     pub manual_steps: Vec<String>,
     pub guide_paths: Vec<PathBuf>,
     dry_run: bool,
+    config_only: bool,
     acknowledge_project_overrides: bool,
     harness_validation_targets: Vec<HarnessValidationTarget>,
     planned_writes: Vec<PlannedWrite>,
@@ -261,7 +285,7 @@ impl SetupReport {
 /// filesystem beyond reads. Malformed existing configs fail here, before any
 /// file is changed.
 pub fn plan(options: &SetupOptions) -> Result<SetupReport> {
-    plan_excluding(options, &[])
+    plan_with_policy(options, &[], SetupPolicy::default())
 }
 
 /// Plan the same writes as [`plan`], excluding the named Harness adapters.
@@ -269,6 +293,30 @@ pub fn plan(options: &SetupOptions) -> Result<SetupReport> {
 /// read, so a malformed or ambiguous config for an excluded client cannot
 /// block this run.
 pub fn plan_excluding(options: &SetupOptions, skip_harnesses: &[String]) -> Result<SetupReport> {
+    plan_with_policy(options, skip_harnesses, SetupPolicy::default())
+}
+
+/// Strict planning: any detected client with an ambiguous config fails the
+/// whole run before a single file is written.
+pub fn plan_strict(options: &SetupOptions) -> Result<SetupReport> {
+    plan_with_policy(
+        options,
+        &[],
+        SetupPolicy {
+            strict: true,
+            config_only: false,
+        },
+    )
+}
+
+/// Plan with an explicit policy. The default (`SetupPolicy::default`)
+/// isolates an ambiguous client and reports why, while continuing with the
+/// clients it can configure safely.
+pub fn plan_with_policy(
+    options: &SetupOptions,
+    skip_harnesses: &[String],
+    policy: SetupPolicy,
+) -> Result<SetupReport> {
     for (name, path) in &options.config_overrides {
         if !path.is_absolute() {
             bail!("{name} must be an absolute path");
@@ -367,14 +415,14 @@ pub fn plan_excluding(options: &SetupOptions, skip_harnesses: &[String]) -> Resu
     }
 
     let context = options.install_context();
-    let harnesses: Vec<HarnessReport> = ADAPTERS
+    let mut harnesses: Vec<HarnessReport> = ADAPTERS
         .iter()
         .map(|harness| {
             // A skipped client is not detected at all: its config is never
             // read, so a malformed or ambiguous config for a client the user
             // excluded cannot block this run.
-            let skipped = skip_harnesses.iter().any(|id| id == harness.id);
-            let evidence = if skipped {
+            let explicitly_skipped = skip_harnesses.iter().any(|id| id == harness.id);
+            let evidence = if explicitly_skipped {
                 Vec::new()
             } else {
                 harness.detect(&context)
@@ -382,7 +430,7 @@ pub fn plan_excluding(options: &SetupOptions, skip_harnesses: &[String]) -> Resu
             HarnessReport {
                 harness,
                 detected: !evidence.is_empty(),
-                skipped,
+                skipped_reason: explicitly_skipped.then(|| "excluded for this run".to_owned()),
                 evidence,
                 config_path: harness.config_path(&context),
                 skill_path: harness.skill_path(&context),
@@ -403,8 +451,8 @@ pub fn plan_excluding(options: &SetupOptions, skip_harnesses: &[String]) -> Resu
         emo_home: &options.emo_home,
     };
 
-    for report in &harnesses {
-        if !report.detected {
+    for report in &mut harnesses {
+        if !report.detected || report.skipped_reason.is_some() {
             continue;
         }
         let ambiguous_files = report.harness.ambiguous_config_files(&context);
@@ -418,11 +466,16 @@ pub fn plan_excluding(options: &SetupOptions, skip_harnesses: &[String]) -> Resu
                 })
                 .collect::<Vec<_>>()
                 .join(", ");
-            bail!(
-                "{} config is ambiguous: multiple supported config files are present ({filenames}); \
-                 remove or rename the inactive files before running setup",
-                report.harness.label
-            );
+            let reason = format!("multiple supported config files are present ({filenames})");
+            if policy.strict {
+                bail!(
+                    "{} config is ambiguous: {reason}; remove or rename the inactive files \
+                     before running setup",
+                    report.harness.label
+                );
+            }
+            report.skipped_reason = Some(format!("ambiguous config: {reason}; left unchanged"));
+            continue;
         }
         let project_paths = report.harness.project_override_paths(&context);
         let mut project_override = false;
@@ -462,22 +515,28 @@ pub fn plan_excluding(options: &SetupOptions, skip_harnesses: &[String]) -> Resu
                 report.harness.label
             ));
         }
-        // Every detected Harness gets an apply-time validation target, even
-        // when it has no project-layer paths. Sibling runtime/local or JSONC
-        // layers can appear after planning and must still fail closed.
+        if report.harness.has_unsafe_config_layers(&context) {
+            let reason = "sibling runtime/local config layers are present";
+            if policy.strict {
+                bail!(
+                    "{} config is ambiguous: {reason}; remove or consolidate them before \
+                     running setup",
+                    report.harness.label
+                );
+            }
+            report.skipped_reason = Some(format!("ambiguous config: {reason}; left unchanged"));
+            continue;
+        }
+        // Every client that survived planning gets an apply-time validation
+        // target, even when it has no project-layer paths. Sibling
+        // runtime/local or JSONC layers can appear after planning and must
+        // still fail closed before any write.
         harness_validation_targets.push(HarnessValidationTarget {
             harness: report.harness,
             harness_config: context.clone(),
             project_paths,
             project_snapshots,
         });
-        if report.harness.has_unsafe_config_layers(&context) {
-            bail!(
-                "{} config is ambiguous: sibling runtime/local config layers are present; \
-                 remove or consolidate them before running setup",
-                report.harness.label
-            );
-        }
         let existing = if report.config_path.exists() {
             Some(
                 std::fs::read_to_string(&report.config_path).with_context(|| {
@@ -505,12 +564,16 @@ pub fn plan_excluding(options: &SetupOptions, skip_harnesses: &[String]) -> Resu
             path: report.config_path.clone(),
             bytes,
             mode: 0o600,
+            fields: entry_fields(report.harness.format),
+            symbolic: None,
         });
         if let Some(skill_path) = &report.skill_path {
             planned_writes.push(PlannedWrite {
                 path: skill_path.clone(),
                 bytes: guide_text().into_bytes(),
                 mode: 0o644,
+                fields: &[],
+                symbolic: None,
             });
             guide_paths.push(skill_path.clone());
         }
@@ -525,6 +588,8 @@ pub fn plan_excluding(options: &SetupOptions, skip_harnesses: &[String]) -> Resu
         path: shared_guide.clone(),
         bytes: guide_text().into_bytes(),
         mode: 0o644,
+        fields: &[],
+        symbolic: Some("$EMO_HOME/GUIDE.md"),
     });
     guide_paths.push(shared_guide);
 
@@ -595,10 +660,35 @@ pub fn plan_excluding(options: &SetupOptions, skip_harnesses: &[String]) -> Resu
         manual_steps,
         guide_paths,
         dry_run: options.dry_run,
+        config_only: policy.config_only,
         acknowledge_project_overrides: options.acknowledge_project_overrides,
         harness_validation_targets,
         planned_writes,
     })
+}
+
+/// Field names emo writes into a client's MCP entry. Only names are returned:
+/// a dry run must show what changes without echoing the command path,
+/// `EMO_HOME`, or any credential. `render.rs` stays the source of truth for
+/// the actual values; this is a preview label only.
+fn entry_fields(format: Format) -> &'static [&'static str] {
+    match format {
+        Format::OpenCodeJson => &["type", "command", "environment.EMO_HOME"],
+        Format::KiloJson => &["type", "command", "environment.EMO_HOME", "enabled"],
+        Format::ClaudeJson | Format::CodeBuddyJson | Format::PiJson => {
+            &["type", "command", "args", "env.EMO_HOME"]
+        }
+        Format::FactoryDroidJson => &["type", "command", "args", "env.EMO_HOME", "enabledTools"],
+        Format::CopilotJson => &["type", "command", "args", "env.EMO_HOME", "tools"],
+        Format::KimiJson => &["command", "args", "env.EMO_HOME", "enabledTools"],
+        Format::ClineJson => &["command", "args", "env.EMO_HOME", "autoApprove"],
+        Format::IncludeToolsJson => &["command", "args", "env.EMO_HOME", "includeTools", "trust"],
+        Format::OpenClawJson => &["command", "args", "env.EMO_HOME", "enabled"],
+        Format::ContinueYaml => &["name", "command", "args", "env.EMO_HOME"],
+        Format::GooseYaml => &["name", "type", "cmd", "args", "envs.EMO_HOME", "enabled"],
+        Format::GptmeToml => &["enabled", "command", "args", "env.EMO_HOME"],
+        _ => &["command", "args", "env.EMO_HOME"],
+    }
 }
 
 fn manual_mcp_recipe(mcp_command: &Path, emo_home: &Path) -> String {
@@ -633,8 +723,8 @@ pub fn print_report(report: &SetupReport) {
     for harness in &report.harnesses {
         if harness.configured {
             println!("configured {} (user scope)", harness.harness.label);
-        } else if harness.skipped {
-            println!("skipped {}: excluded for this run", harness.harness.label);
+        } else if let Some(reason) = &harness.skipped_reason {
+            println!("skipped {}: {reason}", harness.harness.label);
         } else if harness.detected {
             let reason = if report.dry_run {
                 "detected, not written in dry run"
@@ -649,6 +739,28 @@ pub fn print_report(report: &SetupReport) {
             println!("  evidence: {item}");
         }
     }
+    // A dry run shows every destination and the entry fields it would set,
+    // but never a field value: the entry carries the emo-mcp path and
+    // EMO_HOME, and the same preview path must stay safe for any future
+    // secret-bearing field.
+    if report.dry_run {
+        println!("planned writes (dry run; no files written):");
+        for write in &report.planned_writes {
+            let shown = match write.symbolic {
+                Some(path) => path.to_owned(),
+                None => write.path.display().to_string(),
+            };
+            if write.fields.is_empty() {
+                println!("  {shown} [mode {:o}]", write.mode);
+            } else {
+                println!(
+                    "  {shown} [mode {:o}] fields: {} (values omitted)",
+                    write.mode,
+                    write.fields.join(", ")
+                );
+            }
+        }
+    }
     println!("guide: $EMO_HOME/GUIDE.md");
     if !report.manual_steps.is_empty() {
         println!("manual steps:");
@@ -660,16 +772,33 @@ pub fn print_report(report: &SetupReport) {
     }
 }
 
-/// Write the planned configuration. Requires the daemon to have initialized
-/// the task-fact store first, and holds a cross-process lock for the duration.
-/// On a write failure every completed write is rolled back.
+/// Write the planned configuration. A normal run requires the resident daemon
+/// to have initialized the task-fact store first. A config-only run instead
+/// initializes that same store under the setup lock and never starts or
+/// contacts a daemon. Both hold a cross-process lock for the duration, and on
+/// a write failure every completed write is rolled back.
 pub fn apply(report: &mut SetupReport) -> Result<()> {
     if report.dry_run {
         bail!("internal error: apply must not run for a dry run");
     }
 
-    verify_store_initialized(&report.emo_home)?;
+    if !report.config_only {
+        verify_store_initialized(&report.emo_home)?;
+    } else {
+        // No daemon will create EMO_HOME in this mode; the setup lock and the
+        // store live under it, and the configs reference it.
+        std::fs::create_dir_all(&report.emo_home)
+            .with_context(|| "create EMO_HOME for a config-only setup")?;
+    }
     let _lock = acquire_setup_lock(&report.emo_home)?;
+    if report.config_only && verify_store_initialized(&report.emo_home).is_err() {
+        // Config-only installs never spawn a daemon, so they must not depend
+        // on one to create the store. Create the same schema the daemon will
+        // later open, while holding the setup lock, before any Harness write.
+        emo_store::FactStore::open(report.emo_home.join("facts.db")).map_err(|error| {
+            anyhow!("initialize the task-fact store for a config-only setup: {error}")
+        })?;
+    }
     // Re-check under the lock: another setup may have raced, and this proves
     // the schema exists before any Harness file is touched.
     verify_store_initialized(&report.emo_home)?;
@@ -1436,9 +1565,9 @@ mod tests {
             .find(|item| item.harness.id == "codex")
             .unwrap();
         assert!(claude.detected, "an unskipped client is still detected");
-        assert!(!claude.skipped);
+        assert!(claude.skipped_reason.is_none());
         assert!(!codex.detected, "a skipped client must not be detected");
-        assert!(codex.skipped);
+        assert!(codex.skipped_reason.is_some());
         assert!(
             codex.evidence.is_empty(),
             "a skipped client must not be inspected"
@@ -1772,7 +1901,8 @@ mod tests {
                 .iter()
                 .find(|item| item.harness.id == "codex")
                 .unwrap()
-                .skipped
+                .skipped_reason
+                .is_some()
         );
         assert_eq!(
             std::fs::read_dir(emo.path()).unwrap().count(),

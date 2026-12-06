@@ -1,6 +1,6 @@
 use std::{fs, os::unix::fs::PermissionsExt, process::Command};
 
-use emo_cli::setup::{SetupOptions, apply, plan};
+use emo_cli::setup::{SetupOptions, apply, plan, plan_strict};
 
 use serde_json::Value;
 
@@ -239,7 +239,7 @@ fn jsonc_ambiguity_aborts_planning_before_any_write() {
         acknowledge_project_overrides: false,
         dry_run: false,
     };
-    let error = plan(&options).unwrap_err();
+    let error = plan_strict(&options).unwrap_err();
     let message = format!("{error:#}");
     assert!(message.contains("Amp config is ambiguous"), "{message}");
     assert!(
@@ -259,6 +259,92 @@ fn jsonc_ambiguity_aborts_planning_before_any_write() {
     assert_eq!(fs::read(&amp).unwrap(), amp_before);
     assert_eq!(fs::read(&amp_jsonc).unwrap(), b"{}");
     assert_eq!(fs::read_dir(home.path()).unwrap().count(), 0);
+}
+
+/// D2: an ambiguous client is isolated by default, its reason is reported, and
+/// the healthy clients still run. The ambiguous and healthy files are compared
+/// byte-for-byte around the whole plan/apply cycle.
+#[test]
+fn an_ambiguous_client_is_isolated_by_default_and_healthy_clients_still_run() {
+    let user = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let qwen = user.path().join(".qwen/settings.json");
+    fs::create_dir_all(qwen.parent().unwrap()).unwrap();
+    let qwen_before = r#"{"mcpServers":{"other":{"command":"other"}}}"#;
+    fs::write(&qwen, qwen_before).unwrap();
+    let amp = user.path().join(".config/amp/settings.json");
+    let amp_jsonc = amp.with_extension("jsonc");
+    fs::create_dir_all(amp.parent().unwrap()).unwrap();
+    let amp_before = br#"{"amp.mcpServers":{"other":{"command":"other"}}}"#;
+    fs::write(&amp, amp_before).unwrap();
+    fs::write(&amp_jsonc, b"{}").unwrap();
+    let options = SetupOptions {
+        user_home: user.path().into(),
+        config_overrides: [].into(),
+        emo_home: home.path().into(),
+        mcp_command: std::env::current_exe().unwrap(),
+        daemon_command: None,
+        path_entries: vec![],
+        project_root: None,
+        acknowledge_project_overrides: false,
+        dry_run: false,
+    };
+
+    let mut report = plan(&options).unwrap();
+    let amp_report = report
+        .harnesses
+        .iter()
+        .find(|item| item.harness.id == "amp")
+        .unwrap();
+    assert!(
+        amp_report.detected,
+        "the ambiguous client is still detected"
+    );
+    let reason = amp_report.skipped_reason.as_deref().unwrap();
+    assert!(reason.contains("ambiguous config"), "{reason}");
+    assert!(reason.contains("settings.jsonc"), "{reason}");
+    assert!(
+        !reason.contains("amp.mcpServers"),
+        "the isolation reason must not echo configuration contents: {reason}"
+    );
+    let qwen_report = report
+        .harnesses
+        .iter()
+        .find(|item| item.harness.id == "qwen-code")
+        .unwrap();
+    assert!(qwen_report.detected);
+    assert!(qwen_report.skipped_reason.is_none());
+
+    emo_store::FactStore::open(home.path().join("facts.db")).unwrap();
+    apply(&mut report).unwrap();
+
+    let qwen_after = fs::read_to_string(&qwen).unwrap();
+    let parsed = emo_harness::parse_jsonc(&qwen_after).unwrap();
+    assert_eq!(parsed["mcpServers"]["other"]["command"], "other");
+    assert!(
+        parsed["mcpServers"]["emo"]["command"].is_string(),
+        "the healthy client must be written: {qwen_after}"
+    );
+    assert_eq!(fs::read(&amp).unwrap(), amp_before);
+    assert_eq!(fs::read(&amp_jsonc).unwrap(), b"{}");
+    assert!(
+        !report
+            .harnesses
+            .iter()
+            .find(|item| item.harness.id == "amp")
+            .unwrap()
+            .configured,
+        "an isolated client must not be reported configured"
+    );
+    assert!(
+        report
+            .harnesses
+            .iter()
+            .find(|item| item.harness.id == "qwen-code")
+            .unwrap()
+            .configured,
+        "a healthy client is written"
+    );
 }
 
 #[test]
@@ -337,7 +423,7 @@ fn opencode_jsonc_only_override_aborts_planning_before_any_write() {
         dry_run: false,
     };
 
-    let error = plan(&options).unwrap_err();
+    let error = plan_strict(&options).unwrap_err();
     let message = format!("{error:#}");
     assert!(
         message.contains("OpenCode config is ambiguous"),
@@ -393,7 +479,7 @@ fn kilo_alternate_config_ambiguity_aborts_planning_before_any_write() {
             dry_run: false,
         };
 
-        let error = plan(&options).unwrap_err();
+        let error = plan_strict(&options).unwrap_err();
         let message = format!("{error:#}");
         assert!(
             message.contains("Kilo Code CLI config is ambiguous"),
@@ -1107,7 +1193,7 @@ fn gptme_sibling_layers_abort_planning_before_any_write() {
         acknowledge_project_overrides: false,
         dry_run: false,
     };
-    let error = format!("{:#}", plan(&options).unwrap_err());
+    let error = format!("{:#}", plan_strict(&options).unwrap_err());
     assert!(
         error.contains("sibling runtime/local config layers"),
         "{error}"
@@ -1935,6 +2021,7 @@ fn goose_xdg_config_home_redirect_uses_the_etcetera_default() {
 fn registry_queries_and_setup_preview_are_read_only_and_redacted() {
     let root = tempfile::tempdir().unwrap();
     let private = root.path().join("private-location-canary");
+    let overrides = root.path().join("override-base");
     let qwen = root.path().join(".qwen");
     fs::create_dir(&qwen).unwrap();
     for (args, ok) in [
@@ -1967,11 +2054,11 @@ fn registry_queries_and_setup_preview_are_read_only_and_redacted() {
             .env("HOME", root.path())
             .env("EMO_HOME", &private)
             .env("PATH", root.path())
-            .env("CLINE_MCP_SETTINGS_PATH", private.join("cline.json"))
+            .env("CLINE_MCP_SETTINGS_PATH", overrides.join("cline.json"))
             .env("EMO_MCP_BIN", std::env::current_exe().unwrap())
-            .env("EMO_CODEBUDDY_MCP_PATH", private.join("codebuddy.json"))
-            .env("EMO_QODER_SETTINGS_PATH", private.join("qoder.json"))
-            .env("EMO_WARP_CLI_MCP_PATH", private.join("warp.json"))
+            .env("EMO_CODEBUDDY_MCP_PATH", overrides.join("codebuddy.json"))
+            .env("EMO_QODER_SETTINGS_PATH", overrides.join("qoder.json"))
+            .env("EMO_WARP_CLI_MCP_PATH", overrides.join("warp.json"))
             .env("EMO_FEISHU_APP_SECRET", "env-value-canary")
             .args(args)
             .output()
@@ -1982,8 +2069,14 @@ fn registry_queries_and_setup_preview_are_read_only_and_redacted() {
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
+        // A dry run now prints the detected client's target path, which lives
+        // under the fake HOME. Allow only that HOME prefix for this command;
+        // EMO_HOME, its private guide path, and credential values must still
+        // never appear.
+        if args != ["setup", "--dry-run"] {
+            assert!(!text.contains(root.path().to_str().unwrap()));
+        }
         for hidden in [
-            root.path().to_str().unwrap(),
             "private-location-canary",
             "unknown-input-canary",
             "env-value-canary",
@@ -2080,6 +2173,72 @@ fn registry_queries_and_setup_preview_are_read_only_and_redacted() {
     }
     assert!(!private.exists());
     assert!(fs::read_dir(qwen).unwrap().next().is_none());
+}
+
+/// D3: a dry run names every destination and the entry fields it would set,
+/// but never field values, EMO_HOME, or a credential, and it writes nothing.
+#[test]
+fn dry_run_shows_target_paths_and_fields_without_values_or_writes() {
+    let user = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    fs::create_dir(user.path().join(".qwen")).unwrap();
+    let mcp = std::env::current_exe().unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_emo"))
+        .env_clear()
+        .env("HOME", user.path())
+        .env("EMO_HOME", home.path())
+        .env("PATH", user.path())
+        .env("EMO_MCP_BIN", &mcp)
+        .env("EMO_FEISHU_APP_SECRET", "credential-canary")
+        .args(["setup", "--dry-run"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let target = user.path().join(".qwen/settings.json");
+    assert!(
+        text.contains("planned writes (dry run; no files written):"),
+        "{text}"
+    );
+    assert!(
+        text.contains(&target.display().to_string()),
+        "the dry run must name the target path: {text}"
+    );
+    assert!(text.contains("fields:"), "{text}");
+    assert!(text.contains("env.EMO_HOME"), "{text}");
+    assert!(
+        !text.contains(mcp.to_str().unwrap()),
+        "the dry run must not echo the command value: {text}"
+    );
+    assert!(
+        !text.contains(home.path().to_str().unwrap()),
+        "the dry run must not echo the EMO_HOME value: {text}"
+    );
+    assert!(!text.contains("credential-canary"), "{text}");
+
+    // Zero writes: no client config, no guide, and an empty EMO_HOME.
+    assert!(
+        !target.exists(),
+        "a dry run must not create the client config"
+    );
+    assert_eq!(
+        fs::read_dir(user.path().join(".qwen")).unwrap().count(),
+        0,
+        "a dry run must not write inside the client directory"
+    );
+    assert_eq!(
+        fs::read_dir(home.path()).unwrap().count(),
+        0,
+        "a dry run must not create GUIDE.md or facts.db in EMO_HOME"
+    );
 }
 
 /// D1: Claude Code and Codex must not overwrite a same-named `emo` entry that
