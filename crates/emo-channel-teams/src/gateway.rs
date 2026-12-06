@@ -635,7 +635,7 @@ pub(crate) async fn run_gateway(
                     retired_done = None;
                     break;
                 }
-                outcome = next(&mut current), if current.is_some() => {
+                outcome = next(&mut current), if current.is_some() && open_at.is_none() => {
                     let socket = current.as_mut().expect("enabled only with a current socket");
                     if let Ok(Some(activity)) = outcome
                         && deliver(&mut **socket, activity, &sender).await.is_ok()
@@ -872,7 +872,7 @@ mod tests {
         let acknowledged = Arc::new(AtomicUsize::new(0));
         let closed = Arc::new(AtomicBool::new(false));
         let (sender, mut receiver) = mpsc::channel(1);
-        let (_, stop) = watch::channel(false);
+        let (_stop_tx, stop) = watch::channel(false);
 
         drain_retired(
             Box::new(DrainSession {
@@ -901,7 +901,7 @@ mod tests {
         let acknowledged = Arc::new(AtomicUsize::new(0));
         let closed = Arc::new(AtomicBool::new(false));
         let (sender, _receiver) = mpsc::channel(1);
-        let (_, stop) = watch::channel(false);
+        let (_stop_tx, stop) = watch::channel(false);
 
         drain_retired(
             Box::new(DrainSession {
