@@ -29,10 +29,38 @@ def submitted_reviews:
     # It is excluded from submitted-review metrics so an ordinary pending
     # GitHub review cannot make an otherwise valid cohort uncollectable.
     [.[] | select(.state != "PENDING")];
+def unique_ids:
+    # One identity per record. A record ID is the key that binds a change
+    # request to the handoff that answers it, so two records may not share one
+    # ID: a repeated ID would make two change requests look like one, and a
+    # single handoff would then look like it answered both.
+    #
+    # Null IDs carry no identity. They are excluded from the comparison so a
+    # shape that carries more than one null-ID record is not mis-killed as a
+    # conflict, and a null ID is never usable as a matching key. The local
+    # change-request placeholder is exactly such a record, so the legitimate
+    # local-only request shape must survive this rule.
+    if type == "array" then
+        ([.[] | .id | select(. != null)]) as $ids
+        | ($ids | length) == ($ids | unique | length)
+    else false end;
+def unique_observation_ids:
+    # One row per observed CI job. A CI observation is identified by its
+    # (run_id, job_id) pair, so two rows naming the same job would be one
+    # observation counted twice. The pair is the identity, so uniqueness is
+    # checked on the pair rather than on either half alone: two jobs in the
+    # same run are two observations, and one job observed twice is one.
+    if type == "array" then
+        ([.[] | [.run_id, .job_id]]) as $keys
+        | ($keys | length) == ($keys | unique | length)
+    else false end;
 def valid_review:
     type == "object" and keys == ["at", "commit_id", "id", "state"]
     # The stable GitHub review ID keeps each review individually traceable.
     # Two change requests that share an instant stay two distinct requests.
+    # A review must carry a positive integer ID: a null ID carries no
+    # identity, so it could never be matched to the handoff that answers it
+    # and is rejected instead of being kept as an unusable row.
     and (.id | valid_number)
     and (.state | valid_review_state)
     # The commit binding is optional only when GitHub reports none; a review
@@ -47,7 +75,11 @@ def valid_review:
          then .at == null
          else (.at | utc) end);
 def valid_reviews:
-    type == "array" and all(.[]; valid_review);
+    # Uniqueness is enforced here, in the reviewer layer, because this is the
+    # layer that hands the review IDs to the handoff matching below. A
+    # duplicate ID would let one handoff stand in for two change requests, so
+    # an incomplete fix lifecycle could look complete.
+    type == "array" and all(.[]; valid_review) and unique_ids;
 def valid_timestamp_keys:
     ["enrolled_at", "requested_at", "spec_ready_at", "queued_at", "dispatch_at", "worker_started_at",
      "first_handoff_at", "review_started_at", "reviewed_at", "fix_requested_at",
@@ -77,12 +109,18 @@ def valid_ci_observations:
     type == "array" and all(.[];
         type == "object" and keys == ["conclusion", "head_sha", "job_id", "run_id"]
         and (.run_id | valid_number) and (.job_id | valid_number)
-        and (.head_sha | sha) and (.conclusion | valid_ci_conclusion));
+        and (.head_sha | sha) and (.conclusion | valid_ci_conclusion))
+    # The (run_id, job_id) pair is the identity of an observation, so it is
+    # checked for uniqueness in the layer that defines the observation.
+    and unique_observation_ids;
 def valid_flake_observations:
     type == "array" and all(.[];
         type == "object" and keys == ["category", "job_id", "observed_at", "run_id"]
         and (.run_id | valid_number) and (.job_id | valid_number)
-        and (.observed_at | utc) and (.category | IN("retry", "infrastructure", "flaky_test")));
+        and (.observed_at | utc) and (.category | IN("retry", "infrastructure", "flaky_test")))
+    # A flake observation identifies one job of one run, so the same identity
+    # rule applies here.
+    and unique_observation_ids;
 def base_sync_identity:
     [.base_sha, .head_sha];
 def valid_base_sync_evidence:
@@ -132,7 +170,18 @@ def valid_subsequent_fix_handoffs:
         and (.requested_at | utc) and (.ready_at | utc)
         and (.review_id | valid_number)
         and .requested_at <= .ready_at)
-    and ((map(.review_id)) == (map(.review_id) | unique))
+    # The stable review ID is the identity of the request a handoff answers,
+    # so two handoffs may not name the same request.
+    #
+    # The uniqueness check compares LENGTHS rather than the arrays themselves.
+    # `unique` sorts its input, so comparing the two arrays would silently
+    # require the IDs to be listed in ascending order as well. Identity and
+    # order are different properties: identity says a request is named once,
+    # order says which request a later handoff answers. Folding the order into
+    # the identity check would mask the request-order check in the metric
+    # layer, where the order is actually decided. The order of the handoffs is
+    # therefore decided by the request order there, by request time.
+    and ((map(.review_id) | length) == (map(.review_id) | unique | length))
     and ((map(.requested_at)) == (map(.requested_at) | sort))
     and ((map(.ready_at)) == (map(.ready_at) | sort));
 def valid_fix_handoff_rounds:
@@ -275,10 +324,14 @@ def pr_metrics($event):
     . as $pr
     | if ($event | valid_event_for_pr($pr)) then . else error("Invalid lifecycle events for PR \($pr.number)") end
     | ($pr.reviews | submitted_reviews
-        | map(select(.at >= $pr.created_at and .at <= $pr.merged_at))
-        | sort_by([.at, .id])) as $reviews
+        | map(select(.at >= $pr.created_at and .at <= $pr.merged_at))) as $reviews
+    # The latest and the earliest review are decided by time value, never by
+    # list position. GitHub's review list order is not a contract, so the
+    # order the reviews arrive in must never decide which review is the
+    # first one.
     | ([$reviews[].at] | max) as $latest_review
-    | ([($reviews[0].at // empty), ($event.reviewed_at // empty), ($event.fix_requested_at // empty)]
+    | ([$reviews[].at] | min) as $first_review_at
+    | ([($first_review_at // empty), ($event.reviewed_at // empty), ($event.fix_requested_at // empty)]
         | map(select(. >= $pr.created_at and . <= $pr.merged_at)) | min) as $review
     # Submitted independent GitHub reviews are authoritative for change-request
     # timing. Local evidence may fill a GitHub gap, but contradictory sources
@@ -289,19 +342,53 @@ def pr_metrics($event):
     | [$reviews[] | select(.state == "CHANGES_REQUESTED") | {id, at}] as $github_requests
     | (if ($event | has("fix_requested_at")) and ($github_requests | length) > 0
         and $event.fix_requested_at >= $pr.created_at and $event.fix_requested_at <= $pr.merged_at
-        and $event.fix_requested_at != $github_requests[0].at
+        and $event.fix_requested_at != ([$github_requests[].at] | min)
        then error("Conflicting change-request evidence for PR \($pr.number)")
        else true end) as $fix_evidence_consistent
     | (if ($event | has("fix_requested_at"))
             and $event.fix_requested_at >= $pr.created_at and $event.fix_requested_at <= $pr.merged_at
        then {id: null, at: $event.fix_requested_at} else null end) as $local_fix_request
-    # The known change requests, in request order. GitHub evidence is
-    # authoritative; a local request that agrees with the first GitHub request
-    # describes that same request instead of adding a second one.
+    # The known change requests. GitHub evidence is authoritative; a local
+    # request that agrees with the first GitHub request describes that same
+    # request instead of adding a second one.
+    # The list is NOT sorted here: sorting it would make the last element and
+    # the latest request the same thing, which would let a position silently
+    # stand in for a time. Every "first request" and "last request" below is
+    # therefore selected by time value, so the order the evidence was
+    # assembled in cannot decide a boundary.
     | (if ($github_requests | length) > 0 then $github_requests
        elif $local_fix_request != null then [$local_fix_request]
        else [] end) as $requests
-    | ($requests[0].at // null) as $fix
+    # The request identities are unique by construction: every request is
+    # either a GitHub change request, whose stable review ID is already unique
+    # because `valid_reviews` rejects a repeated review ID, or the single
+    # local placeholder, which carries no review ID at all. So a null ID is
+    # never a matching key, and no request can share an identity with another.
+    # The first known request anchors first-fix latency, and the last known
+    # request bounds the ready evidence. Both times are taken as the minimum
+    # and the maximum over ALL known requests, never from a list position:
+    # the request list is built from two sources with different shapes (GitHub
+    # rows carrying a stable review ID, and a local placeholder without one),
+    # so a position must never decide a time boundary.
+    # The local placeholder carries a null review ID. It is only used when
+    # GitHub reported no change request, so it never mixes with the GitHub
+    # rows, and the minimum and the maximum stay correct either way. A null
+    # ID is never usable as a matching key, so the placeholder can never be
+    # matched to a handoff by identity.
+    | ([$requests[].at] | min) as $fix
+    # The request order used to number the rounds is the time order, decided
+    # by value. The numbering exists only to compare rounds with each other,
+    # so it is derived from the time ordering rather than from the order the
+    # evidence arrived in.
+    | ($requests | sort_by([.at, .id])) as $ordered_requests
+    | ($requests | min_by([.at, .id])) as $first_request
+    # The LAST request is the latest one by time, taken as the maximum over
+    # all known requests. It is deliberately not the last element of the
+    # request list: the list is assembled from two sources with different
+    # shapes and arrives in whatever order the evidence was collected, so a
+    # position must never decide a time boundary.
+    | ($requests | max_by([.at, .id])) as $last_request
+    | ($last_request.at // null) as $last_request_at
     | (if ($event | has("subsequent_fix_handoffs")) then $event.subsequent_fix_handoffs
        else [] end) as $subsequent_handoffs
     | (if ($event | has("fix_ready_at")) and $fix == null
@@ -312,23 +399,27 @@ def pr_metrics($event):
        else true end) as $subsequent_requires_change_request
     # Every later handoff names the change request it answers by its stable
     # GitHub review ID. A handoff that names no known request fails closed
-    # instead of being matched to a request by timestamp alone.
+    # instead of being matched to a request by timestamp alone. The requests
+    # are matched in time order, so a round's number means "the Nth request
+    # by time" and the round ordering below compares rounds the same way.
     | ([$subsequent_handoffs[] as $handoff
-        | ($requests | map(.id == $handoff.review_id) | index(true)) as $index
+        | ($ordered_requests | map(.id == $handoff.review_id) | index(true)) as $index
         | if $index == null then
             error("Subsequent fix handoff lacks change-request evidence for PR \($pr.number)")
           else
-            {index: $index, id: $requests[$index].id, at: $requests[$index].at,
+            {index: $index, id: $ordered_requests[$index].id,
+             at: $ordered_requests[$index].at,
              requested_at: $handoff.requested_at, ready_at: $handoff.ready_at}
           end]) as $resolved_handoffs
     | (if any($resolved_handoffs[]; .requested_at != .at)
        then error("Fix handoff names a change request with another timestamp for PR \($pr.number)")
        else true end) as $handoff_request_times
     # The first candidate answers the first request. It is evidence only when
-    # that request exists.
+    # that request exists. The request is taken by its time rather than by its
+    # position in the list, so the identity and the time always agree.
     | (if $fix == null or $event.fix_ready_at == null then []
-       else [{index: 0, id: $requests[0].id, at: $fix, requested_at: $fix,
-              ready_at: $event.fix_ready_at}]
+       else [{index: 0, id: $first_request.id, at: $fix,
+              requested_at: $fix, ready_at: $event.fix_ready_at}]
        end) as $first_handoffs
     | ($first_handoffs + $resolved_handoffs) as $handoffs
     # Handoffs follow the request order: no handoff is handed back before its
@@ -343,6 +434,27 @@ def pr_metrics($event):
     | (if any(range(1; ($handoffs | length)); $handoffs[.].ready_at < $handoffs[. - 1].ready_at)
        then error("Fix handoff precedes the previous round for PR \($pr.number)")
        else true end) as $handoff_round_order
+    # Every known request must be answered by exactly one handoff. This is
+    # enforced here, on the complete request/handoff set, rather than assumed:
+    # without it a request that was never handed back could be covered by a
+    # later request's handoff, and the last-handoff boundary would then no
+    # longer imply that every request was answered.
+    #
+    # The check is an exact set equality: the handoff request indices must be
+    # exactly the request indices, each once. A missing handoff leaves an
+    # index uncovered, and a redundant handoff repeats or adds one, so both
+    # directions fail here.
+    #
+    # A handoff set that is present but incomplete is contradictory evidence
+    # about the fix lifecycle, so it fails closed. A PR that supplies no
+    # handoff evidence at all is not contradictory: the fix lifecycle is
+    # simply unknown, and the missing endpoints stay null instead of becoming
+    # a measured zero. The ready branch below requires the same coverage,
+    # because a ready observation claims the whole fix lifecycle was answered.
+    | (([$handoffs[].index] | sort) == [range(0; ($requests | length))]) as $handoff_coverage
+    | (if (($handoffs | length) > 0) and ($handoff_coverage | not)
+       then error("Incomplete fix handoff evidence for PR \($pr.number)")
+       else true end) as $handoff_coverage_checked
     # First-fix latency measures the candidate handed back for the first known
     # request, and only while the handoff ordering above holds. Later requests
     # never move it.
@@ -354,7 +466,7 @@ def pr_metrics($event):
     # fresh independent exact-head review must approve the final head.
     | (if $event.ready_to_merge_at != null
        then ($latest_review == null or $latest_review <= $event.ready_to_merge_at)
-            and (([$handoffs[].index] | sort) == [range(0; ($requests | length))])
+            and $handoff_coverage
             and (all($handoffs[]; .ready_at <= $event.ready_to_merge_at))
        else true end) as $ready_state_valid
     | (if $ready_state_valid then true
@@ -372,11 +484,13 @@ def pr_metrics($event):
     # rework is not evidence for this head. Both boundaries are inclusive, so
     # an approval at the same instant as the request or the handoff is ordered
     # evidence. Every known request is answered by exactly one handoff at or
-    # after that request, so covering the last handoff also covers the last
-    # request; the request boundary is still stated explicitly.
+    # after that request (enforced above), so covering the last handoff also
+    # covers the last request; the request boundary is still stated
+    # explicitly.
     | ([$reviews[] | select(.state == "APPROVED"
         and (.commit_id | sha) and .commit_id == $pr.head_sha)]) as $exact_head_approvals
-    | ($requests[-1].at // null) as $last_request_at
+    # The last handoff is the LATEST handoff by time, taken as the maximum
+    # over all handoffs for the same reason the last request is a maximum.
     | ([$handoffs[].ready_at] | max) as $last_handoff_at
     | (if $event.ready_to_merge_at != null
        then any($exact_head_approvals[];
@@ -389,13 +503,20 @@ def pr_metrics($event):
        end) as $ready_review_checked
     # The collector has already associated each run with this PR; repeat the
     # head and lifecycle bounds here so the metric layer stays fail-closed.
+    # The qualifying run is the earliest one by (created_at, ID). The list is
+    # sorted by that same key immediately before the position is taken, so the
+    # position is derived from the value rather than assuming an order.
     | ($pr.ci | map(select(.sha == $pr.head_sha
         and .created_at >= $pr.created_at and .updated_at <= $pr.merged_at))
         | sort_by(.created_at, .id) | .[0]) as $ci
     | ($pr.commits | sort) as $commits
+    # The commit span endpoints are the earliest and the latest commit time.
+    # The list is sorted immediately before, so the positions are derived from
+    # the values.
     | {
         number, head_sha, created_at, merged_at,
-        first_commit_at: $commits[0], last_commit_at: $commits[-1], non_merge_commit_count: ($commits | length),
+        first_commit_at: $commits[0], last_commit_at: $commits[-1],
+        non_merge_commit_count: ($commits | length),
         first_review_at: $review, ci_run_id: $ci.id,
         metrics: {
             request_to_spec_seconds: elapsed($event.requested_at; $event.spec_ready_at),

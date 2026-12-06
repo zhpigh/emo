@@ -109,8 +109,12 @@ merge. In particular:
   non-author `User` rows reach metrics, while valid author
   and bot rows are excluded. Each review also keeps its `commit_id`, so a review
   can be bound to the exact head it inspected, and its stable `id`, so each
-  change request stays individually traceable to the handoff that answers it. A
-  pending GitHub review carries no
+  change request stays individually traceable to the handoff that answers it.
+  Review IDs are unique within one PR: the ID is the matching key between a
+  change request and the handoff that answers it, so two reviews sharing one ID
+  would make two change requests look like one and let a single handoff stand
+  in for both. A repeated ID fails the whole evidence instead of being resolved
+  by guessing. A pending GitHub review carries no
   submitted timestamp; it is excluded from submitted-review metrics instead of
   making the cohort uncollectable, and a pending row that does carry one
   contradicts that contract and fails the whole evidence instead of being
@@ -131,7 +135,20 @@ merge. In particular:
   share an instant stay two distinct requests. A handoff without that ID, one
   naming an unknown request, one whose `requested_at` contradicts the request it
   names, and two handoffs for one request are each rejected instead of being
-  guessed. All handoffs, the first round included, are ordered: every handoff is
+  guessed. The `review_id` is the handoff's identity, and identity is checked
+  separately from order: two handoffs may not name the same request, but the
+  order in which the ledger lists them does not decide which request a later
+  handoff answers. The request order is decided by request time, with the
+  stable review ID breaking ties between requests that share an instant, so a
+  ledger that lists two simultaneous later requests in the opposite order is
+  rejected rather than accepted as the request order.
+  Every known change request must be answered by exactly one handoff:
+  a request that was never handed back cannot be covered by another request's
+  handoff, and more handoffs than requests is equally unresolvable, so both fail
+  closed instead of letting an incomplete fix lifecycle look complete. A PR that
+  records no handoff evidence at all is not contradictory — its fix lifecycle is
+  simply unknown, and the missing endpoints stay absent rather than becoming a
+  measured zero. All handoffs, the first round included, are ordered: every handoff is
   at or after its own request, a later handoff answers a later request, and no
   later round is handed back before the round before it.
   `ready_to_merge_at` is the final ready observation, recorded
@@ -142,7 +159,10 @@ merge. In particular:
   is stale evidence, and no review is no evidence. That approval must also cover
   the last change request and its fix handoff: its timestamp must be at or after
   both, so an approval from before the final rework is stale evidence for this
-  head even when it names the final SHA. The PR head SHA must be a valid 40-hex
+  head even when it names the final SHA. Both boundaries are decided by time
+  value, never by list position: the last request is the latest request by time
+  and the last handoff is the latest handoff by time, so the boundary holds
+  however the evidence was assembled. The PR head SHA must be a valid 40-hex
   value before it is compared with a review binding, so an empty SHA never
   matches another empty value. No authoritative GitHub review
   may postdate the final ready timestamp. If a review or change request invalidates an earlier
@@ -162,7 +182,10 @@ merge. In particular:
   `conclusion`, never logs or message text. `conclusion` is exactly `success`,
   `failure`, `neutral`, `cancelled`, `skipped`, `timed_out`, `action_required`,
   or `stale`; every observation's `head_sha` must equal the PR's final
-  `head_sha`, or the row is rejected.
+  `head_sha`, or the row is rejected. The `(run_id`, `job_id)` pair identifies
+  one observed job, so that pair must be unique within the array: two rows
+  naming the same job are one observation counted twice and are rejected.
+  Two different jobs of the same run are two observations and stay valid.
 - `base_sync_evidence` is an array with `base_sha`, `head_sha`, `old_patch_id`,
   `new_patch_id`, `equivalent`, and `conflict` for each sync, plus `review_sha`
   only when targeted review evidence exists. `conflict` is `true` when the base

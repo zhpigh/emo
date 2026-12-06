@@ -207,7 +207,14 @@ independent approval bound to the final head SHA, so a review of an earlier
 commit is stale evidence and no review at all is no evidence. That approval must
 also cover the last change request and its fix handoff, so an approval from
 before the final rework is stale evidence for this head even when it names the
-final SHA.
+final SHA. The coverage is enforced, not assumed: every known change request
+must be answered by exactly one handoff, so a request that was never handed
+back cannot be covered by another request's handoff, and the last-request and
+last-handoff boundaries are decided by time value rather than by list position.
+A handoff's identity and its order are separate properties: the stable review
+ID says which request a handoff answers, and the request order is decided by
+request time, so a ledger that lists two simultaneous later requests in the
+opposite order is rejected instead of redefining the request order.
 
 RSI improves the process by making this contract executable and by measuring
 where it still fails.

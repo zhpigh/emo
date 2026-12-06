@@ -142,6 +142,74 @@ gh() {
                     {id:104,user:{id:2,type:"User"}, submitted_at:"2026-12-01T10:20:00Z", state:"CHANGES_REQUESTED", commit_id:"cccccccccccccccccccccccccccccccccccccccc"},
                     {id:106,user:{id:2,type:"User"}, submitted_at:"2026-12-01T10:20:00Z", state:"CHANGES_REQUESTED", commit_id:"cccccccccccccccccccccccccccccccccccccccc"},
                     {id:107,user:{id:2,type:"User"}, submitted_at:"2026-12-01T10:45:00Z", state:"APPROVED", commit_id:$sha}]' | jq -c "$filter"
+            elif [[ ${DUPLICATE_REVIEW_ID:-0} == 1 ]]; then
+                # Two different change requests carrying the SAME stable review
+                # ID. The ID is the matching key between a request and the
+                # handoff that answers it, so a repeated ID makes two distinct
+                # requests look like one and lets a single handoff stand in
+                # for both. The reviewer layer must reject the duplicate
+                # identity rather than resolve it by guessing.
+                jq -nc --arg sha "$sha" '[
+                    {id:104,user:{id:2,type:"User"}, submitted_at:"2026-12-01T10:20:00Z", state:"CHANGES_REQUESTED", commit_id:"cccccccccccccccccccccccccccccccccccccccc"},
+                    {id:104,user:{id:2,type:"User"}, submitted_at:"2026-12-01T10:40:00Z", state:"CHANGES_REQUESTED", commit_id:"cccccccccccccccccccccccccccccccccccccccc"},
+                    {id:107,user:{id:2,type:"User"}, submitted_at:"2026-12-01T10:45:00Z", state:"APPROVED", commit_id:$sha}]' | jq -c "$filter"
+            elif [[ ${DUPLICATE_REVIEW_ID_COMMENTS:-0} == 1 ]]; then
+                # Two different reviews carrying the SAME stable review ID.
+                # Uniqueness is a property of the whole review history, not
+                # only of the change requests.
+                jq -nc --arg sha "$sha" '[
+                    {id:104,user:{id:2,type:"User"}, submitted_at:"2026-12-01T10:10:00Z", state:"COMMENTED", commit_id:$sha},
+                    {id:104,user:{id:2,type:"User"}, submitted_at:"2026-12-01T10:11:00Z", state:"COMMENTED", commit_id:$sha}]' | jq -c "$filter"
+            elif [[ ${NULL_REVIEW_ID:-0} == 1 ]]; then
+                # A review without a stable ID. It carries no identity, so it
+                # can never be matched to the handoff that answers it, and it
+                # is rejected rather than kept as an unusable row.
+                jq -nc --arg sha "$sha" '[
+                    {id:null,user:{id:2,type:"User"}, submitted_at:"2026-12-01T10:10:00Z", state:"COMMENTED", commit_id:$sha}]' | jq -c "$filter"
+            elif [[ ${UNANSWERED_CHANGE_REQUEST:-0} == 1 ]]; then
+                # Three change requests, but only the first two are handed
+                # back. The third request is never answered, so a later
+                # request's handoff must not be allowed to cover it: without an
+                # enforced one-handoff-per-request rule, the last-handoff
+                # boundary would stop implying that every request was
+                # answered, and an incomplete fix lifecycle would look
+                # complete.
+                jq -nc --arg sha "$sha" '[
+                    {id:104,user:{id:2,type:"User"}, submitted_at:"2026-12-01T10:20:00Z", state:"CHANGES_REQUESTED", commit_id:"cccccccccccccccccccccccccccccccccccccccc"},
+                    {id:106,user:{id:2,type:"User"}, submitted_at:"2026-12-01T10:30:00Z", state:"CHANGES_REQUESTED", commit_id:"cccccccccccccccccccccccccccccccccccccccc"},
+                    {id:108,user:{id:2,type:"User"}, submitted_at:"2026-12-01T10:55:00Z", state:"CHANGES_REQUESTED", commit_id:"cccccccccccccccccccccccccccccccccccccccc"},
+                    {id:107,user:{id:2,type:"User"}, submitted_at:"2026-12-01T11:00:00Z", state:"APPROVED", commit_id:$sha}]' | jq -c "$filter"
+            elif [[ ${REDUNDANT_HANDOFF:-0} == 1 ]]; then
+                # One request but two handoffs. A redundant handoff is
+                # unresolvable evidence about the fix lifecycle and must not
+                # be accepted as a normal one-to-one match.
+                jq -nc --arg sha "$sha" '[
+                    {id:104,user:{id:2,type:"User"}, submitted_at:"2026-12-01T10:20:00Z", state:"CHANGES_REQUESTED", commit_id:"cccccccccccccccccccccccccccccccccccccccc"},
+                    {id:107,user:{id:2,type:"User"}, submitted_at:"2026-12-01T10:45:00Z", state:"APPROVED", commit_id:$sha}]' | jq -c "$filter"
+            elif [[ ${SIMULTANEOUS_LATER_REQUESTS:-0} == 1 ]]; then
+                # Two later change requests that share an instant. Their stable
+                # review IDs keep them two distinct requests, and the request
+                # order between them is decided by that ID, so the ledger may
+                # hand them back in the opposite order. The handoff order must
+                # still follow the request order.
+                jq -nc --arg sha "$sha" '[
+                    {id:104,user:{id:2,type:"User"}, submitted_at:"2026-12-01T10:20:00Z", state:"CHANGES_REQUESTED", commit_id:"cccccccccccccccccccccccccccccccccccccccc"},
+                    {id:106,user:{id:2,type:"User"}, submitted_at:"2026-12-01T10:30:00Z", state:"CHANGES_REQUESTED", commit_id:"cccccccccccccccccccccccccccccccccccccccc"},
+                    {id:108,user:{id:2,type:"User"}, submitted_at:"2026-12-01T10:30:00Z", state:"CHANGES_REQUESTED", commit_id:"cccccccccccccccccccccccccccccccccccccccc"},
+                    {id:107,user:{id:2,type:"User"}, submitted_at:"2026-12-01T11:00:00Z", state:"APPROVED", commit_id:$sha}]' | jq -c "$filter"
+            elif [[ ${REVIEW_ID_AGAINST_TIME:-0} == 1 ]]; then
+                # Two later change requests whose stable review IDs run AGAINST
+                # their request times. The request order is decided by request
+                # time, so this ledger is written in DESCENDING review-ID
+                # order, which is the correct handoff order for this history.
+                # The review ID is the handoff's identity, so the ledger check
+                # must not also require the IDs to be listed in ascending
+                # order: that would reject a legitimate lifecycle.
+                jq -nc --arg sha "$sha" '[
+                    {id:104,user:{id:2,type:"User"}, submitted_at:"2026-12-01T10:20:00Z", state:"CHANGES_REQUESTED", commit_id:"cccccccccccccccccccccccccccccccccccccccc"},
+                    {id:108,user:{id:2,type:"User"}, submitted_at:"2026-12-01T10:30:00Z", state:"CHANGES_REQUESTED", commit_id:"cccccccccccccccccccccccccccccccccccccccc"},
+                    {id:106,user:{id:2,type:"User"}, submitted_at:"2026-12-01T10:55:00Z", state:"CHANGES_REQUESTED", commit_id:"cccccccccccccccccccccccccccccccccccccccc"},
+                    {id:107,user:{id:2,type:"User"}, submitted_at:"2026-12-01T11:00:00Z", state:"APPROVED", commit_id:$sha}]' | jq -c "$filter"
             elif [[ -n ${APPROVED_REVIEW_AT:-} ]]; then
                 jq -nc --arg at "$APPROVED_REVIEW_AT" --arg sha "$sha" \
                     '[{id:104,user:{id:2,type:"User"}, submitted_at:$at, state:"APPROVED", commit_id:$sha}]' | jq -c "$filter"
@@ -155,6 +223,25 @@ gh() {
                 jq -nc --arg at "$STALE_HEAD_REVIEW_AT" \
                     '[{id:104,user:{id:2,type:"User"}, submitted_at:$at, state:"APPROVED", commit_id:"cccccccccccccccccccccccccccccccccccccccc"}]' \
                     | jq -c "$filter"
+            elif [[ ${OUT_OF_ORDER_REVIEWS:-0} == 1 ]]; then
+                # The review history arrives in an order that is NOT its time
+                # order: the later change request is listed before the earlier
+                # one. GitHub's list order is not a contract, so a guard that
+                # decided "the first" or "the last" request or review from a
+                # list position would pick the wrong one here.
+                jq -nc --arg sha "$sha" '[
+                    {id:106,user:{id:2,type:"User"}, submitted_at:"2026-12-01T10:55:00Z", state:"CHANGES_REQUESTED", commit_id:"cccccccccccccccccccccccccccccccccccccccc"},
+                    {id:104,user:{id:2,type:"User"}, submitted_at:"2026-12-01T10:20:00Z", state:"CHANGES_REQUESTED", commit_id:"cccccccccccccccccccccccccccccccccccccccc"},
+                    {id:107,user:{id:2,type:"User"}, submitted_at:"2026-12-01T11:00:00Z", state:"APPROVED", commit_id:$sha}]' | jq -c "$filter"
+            elif [[ ${OUT_OF_ORDER_APPROVAL:-0} == 1 ]]; then
+                # The same unsorted history, but the approval is stale: it
+                # predates the later change request. A guard that takes the
+                # "last request" from a list position would see the earlier
+                # request and accept this stale approval.
+                jq -nc --arg sha "$sha" '[
+                    {id:106,user:{id:2,type:"User"}, submitted_at:"2026-12-01T10:55:00Z", state:"CHANGES_REQUESTED", commit_id:"cccccccccccccccccccccccccccccccccccccccc"},
+                    {id:104,user:{id:2,type:"User"}, submitted_at:"2026-12-01T10:20:00Z", state:"CHANGES_REQUESTED", commit_id:"cccccccccccccccccccccccccccccccccccccccc"},
+                    {id:107,user:{id:2,type:"User"}, submitted_at:"2026-12-01T10:40:00Z", state:"APPROVED", commit_id:$sha}]' | jq -c "$filter"
             else
                 # The default review history: an independent comment, an
                 # independent change request, and a fresh independent approval
@@ -511,6 +598,126 @@ if output=$(event_json '{"first_handoff_at":"2026-12-01T10:00:00Z","review_start
     exit 1
 fi
 [[ -z $output ]]
+# Two later requests that share an instant stay two distinct requests, and
+# the request order between them is decided by their stable review IDs. The
+# ledger hands them back in the opposite order. The handoff order must still
+# follow the request order, so this is rejected: it is decided by the request
+# order, not by the order the ledger happened to record.
+if output=$(event_json '{"first_handoff_at":"2026-12-01T10:00:00Z","review_started_at":"2026-12-01T10:05:00Z","reviewed_at":"2026-12-01T10:10:00Z","fix_requested_at":"2026-12-01T10:20:00Z","fix_ready_at":"2026-12-01T10:35:00Z","subsequent_fix_handoffs":[{"requested_at":"2026-12-01T10:30:00Z","ready_at":"2026-12-01T10:40:00Z","review_id":108},{"requested_at":"2026-12-01T10:30:00Z","ready_at":"2026-12-01T10:45:00Z","review_id":106}],"ready_to_merge_at":"2026-12-01T11:00:00Z"}' \
+    | SIMULTANEOUS_LATER_REQUESTS=1 bash -c 'exec 3<&0; exec "$@"' bash "$collector" "${window[@]}" /dev/fd/3 "$fixture_roster" 2>/dev/null); then
+    printf 'Collector accepted handoffs that do not follow the change-request order\n' >&2
+    exit 1
+fi
+[[ -z $output ]]
+# The same two simultaneous later requests handed back in the request order
+# are valid, and every request is still answered by exactly one handoff.
+if ! event_json '{"first_handoff_at":"2026-12-01T10:00:00Z","review_started_at":"2026-12-01T10:05:00Z","reviewed_at":"2026-12-01T10:10:00Z","fix_requested_at":"2026-12-01T10:20:00Z","fix_ready_at":"2026-12-01T10:35:00Z","subsequent_fix_handoffs":[{"requested_at":"2026-12-01T10:30:00Z","ready_at":"2026-12-01T10:40:00Z","review_id":106},{"requested_at":"2026-12-01T10:30:00Z","ready_at":"2026-12-01T10:45:00Z","review_id":108}],"ready_to_merge_at":"2026-12-01T11:00:00Z"}' \
+    | SIMULTANEOUS_LATER_REQUESTS=1 bash -c 'exec 3<&0; exec "$@"' bash "$collector" "${window[@]}" /dev/fd/3 "$fixture_roster" \
+    | jq -e '.prs[0].metrics.fix_latency_seconds == 900
+        and .prs[0].metrics.ready_to_merge_time_seconds == 3600' >/dev/null; then
+    printf 'Collector rejected simultaneous later requests handed back in request order\n' >&2
+    exit 1
+fi
+# Two later requests whose stable review IDs run against their request times.
+# The request order is decided by request time, so the correct handoff order
+# is a DESCENDING review-ID list. The review ID is the handoff's identity, so
+# the ledger check must not also require ascending IDs: rejecting this would
+# reject a legitimate lifecycle.
+if ! event_json '{"first_handoff_at":"2026-12-01T10:00:00Z","review_started_at":"2026-12-01T10:05:00Z","reviewed_at":"2026-12-01T10:10:00Z","fix_requested_at":"2026-12-01T10:20:00Z","fix_ready_at":"2026-12-01T10:35:00Z","subsequent_fix_handoffs":[{"requested_at":"2026-12-01T10:30:00Z","ready_at":"2026-12-01T10:40:00Z","review_id":108},{"requested_at":"2026-12-01T10:55:00Z","ready_at":"2026-12-01T10:58:00Z","review_id":106}],"ready_to_merge_at":"2026-12-01T11:00:00Z"}' \
+    | REVIEW_ID_AGAINST_TIME=1 bash -c 'exec 3<&0; exec "$@"' bash "$collector" "${window[@]}" /dev/fd/3 "$fixture_roster" \
+    | jq -e '.prs[0].metrics.fix_latency_seconds == 900
+        and .prs[0].metrics.ready_to_merge_time_seconds == 3600' >/dev/null; then
+    printf 'Collector rejected a valid lifecycle whose review IDs run against the request times\n' >&2
+    exit 1
+fi
+# The review history arrives in an order that is not its time order. The
+# later change request is listed first. A guard that took the "last request"
+# or the "first request" from a list position would pick the wrong one here.
+# The stale approval predates the later request, so it must be rejected: the
+# last request is the latest one by TIME, not the last one in the list.
+if output=$(event_json '{"first_handoff_at":"2026-12-01T10:00:00Z","review_started_at":"2026-12-01T10:05:00Z","reviewed_at":"2026-12-01T10:10:00Z","fix_requested_at":"2026-12-01T10:20:00Z","fix_ready_at":"2026-12-01T10:30:00Z","subsequent_fix_handoffs":[{"requested_at":"2026-12-01T10:55:00Z","ready_at":"2026-12-01T10:58:00Z","review_id":106}],"ready_to_merge_at":"2026-12-01T11:00:00Z"}' \
+    | OUT_OF_ORDER_APPROVAL=1 bash -c 'exec 3<&0; exec "$@"' bash "$collector" "${window[@]}" /dev/fd/3 "$fixture_roster" 2>/dev/null); then
+    printf 'Collector accepted a stale approval from an unsorted review history\n' >&2
+    exit 1
+fi
+[[ -z $output ]]
+# The same unsorted history with a fresh approval is valid, and the fix
+# latency still anchors to the EARLIEST request, not to the first one in the
+# list. The first-review latency anchors to the earliest REVIEW the same way.
+if ! event_json '{"first_handoff_at":"2026-12-01T10:00:00Z","review_started_at":"2026-12-01T10:05:00Z","fix_ready_at":"2026-12-01T10:30:00Z","subsequent_fix_handoffs":[{"requested_at":"2026-12-01T10:55:00Z","ready_at":"2026-12-01T10:58:00Z","review_id":106}],"ready_to_merge_at":"2026-12-01T11:00:00Z"}' \
+    | OUT_OF_ORDER_REVIEWS=1 bash -c 'exec 3<&0; exec "$@"' bash "$collector" "${window[@]}" /dev/fd/3 "$fixture_roster" \
+    | jq -e '.prs[0].metrics.first_review_latency_seconds == 1200
+        and .prs[0].metrics.fix_latency_seconds == 600
+        and .prs[0].metrics.ready_to_merge_time_seconds == 3600' >/dev/null; then
+    printf 'Collector rejected a valid lifecycle from an unsorted review history\n' >&2
+    exit 1
+fi
+# The same unsorted history with the local change-request timestamp present.
+# The local timestamp identifies the FIRST request, which is the earliest one
+# by time. In an unsorted history the first row is not the earliest request,
+# so the agreement check must compare against the earliest request by time
+# and not against the first row.
+if ! event_json '{"first_handoff_at":"2026-12-01T10:00:00Z","review_started_at":"2026-12-01T10:05:00Z","reviewed_at":"2026-12-01T10:10:00Z","fix_requested_at":"2026-12-01T10:20:00Z","fix_ready_at":"2026-12-01T10:30:00Z","subsequent_fix_handoffs":[{"requested_at":"2026-12-01T10:55:00Z","ready_at":"2026-12-01T10:58:00Z","review_id":106}],"ready_to_merge_at":"2026-12-01T11:00:00Z"}' \
+    | OUT_OF_ORDER_REVIEWS=1 bash -c 'exec 3<&0; exec "$@"' bash "$collector" "${window[@]}" /dev/fd/3 "$fixture_roster" \
+    | jq -e '.prs[0].metrics.fix_latency_seconds == 600
+        and .prs[0].metrics.ready_to_merge_time_seconds == 3600' >/dev/null; then
+    printf 'Collector rejected a local change request matching the earliest GitHub request\n' >&2
+    exit 1
+fi
+# A change request that was never handed back cannot be covered by another
+# request's handoff. Every known request must be answered by exactly one
+# handoff, so the last-handoff boundary keeps implying that every request was
+# answered. Three requests are recorded here and only two are handed back, so
+# the gap is a genuinely unanswered request rather than a count mismatch.
+if output=$(event_json '{"first_handoff_at":"2026-12-01T10:00:00Z","review_started_at":"2026-12-01T10:05:00Z","reviewed_at":"2026-12-01T10:10:00Z","fix_requested_at":"2026-12-01T10:20:00Z","fix_ready_at":"2026-12-01T10:35:00Z","subsequent_fix_handoffs":[{"requested_at":"2026-12-01T10:30:00Z","ready_at":"2026-12-01T10:40:00Z","review_id":106}],"ready_to_merge_at":"2026-12-01T11:00:00Z"}' \
+    | UNANSWERED_CHANGE_REQUEST=1 bash -c 'exec 3<&0; exec "$@"' bash "$collector" "${window[@]}" /dev/fd/3 "$fixture_roster" 2>/dev/null); then
+    printf 'Collector accepted a change request that was never handed back\n' >&2
+    exit 1
+fi
+[[ -z $output ]]
+# The same gap is rejected without a ready observation too: an incomplete
+# handoff set is contradictory evidence about the fix lifecycle on its own.
+if output=$(event_json '{"first_handoff_at":"2026-12-01T10:00:00Z","review_started_at":"2026-12-01T10:05:00Z","reviewed_at":"2026-12-01T10:10:00Z","fix_requested_at":"2026-12-01T10:20:00Z","fix_ready_at":"2026-12-01T10:35:00Z","subsequent_fix_handoffs":[{"requested_at":"2026-12-01T10:30:00Z","ready_at":"2026-12-01T10:40:00Z","review_id":106}]}' \
+    | UNANSWERED_CHANGE_REQUEST=1 bash -c 'exec 3<&0; exec "$@"' bash "$collector" "${window[@]}" /dev/fd/3 "$fixture_roster" 2>/dev/null); then
+    printf 'Collector accepted an unanswered change request without a ready observation\n' >&2
+    exit 1
+fi
+[[ -z $output ]]
+# A redundant handoff for one request is more handoffs than requests. It is
+# unresolvable evidence about the fix lifecycle and is rejected instead of
+# being accepted as a normal one-to-one match.
+if output=$(event_json '{"first_handoff_at":"2026-12-01T10:00:00Z","review_started_at":"2026-12-01T10:05:00Z","reviewed_at":"2026-12-01T10:10:00Z","fix_requested_at":"2026-12-01T10:20:00Z","fix_ready_at":"2026-12-01T10:30:00Z","subsequent_fix_handoffs":[{"requested_at":"2026-12-01T10:20:00Z","ready_at":"2026-12-01T10:40:00Z","review_id":104}],"ready_to_merge_at":"2026-12-01T10:50:00Z"}' \
+    | REDUNDANT_HANDOFF=1 bash -c 'exec 3<&0; exec "$@"' bash "$collector" "${window[@]}" /dev/fd/3 "$fixture_roster" 2>/dev/null); then
+    printf 'Collector accepted more handoffs than change requests\n' >&2
+    exit 1
+fi
+[[ -z $output ]]
+# Two different change requests carrying the same stable review ID make the
+# matching key ambiguous: one handoff could then stand in for both requests.
+# The reviewer layer rejects the duplicate identity instead of resolving it.
+if output=$(event_json '{"first_handoff_at":"2026-12-01T10:00:00Z","review_started_at":"2026-12-01T10:05:00Z","reviewed_at":"2026-12-01T10:10:00Z","fix_requested_at":"2026-12-01T10:20:00Z","fix_ready_at":"2026-12-01T10:30:00Z","subsequent_fix_handoffs":[{"requested_at":"2026-12-01T10:40:00Z","ready_at":"2026-12-01T10:42:00Z","review_id":104}],"ready_to_merge_at":"2026-12-01T10:50:00Z"}' \
+    | DUPLICATE_REVIEW_ID=1 bash -c 'exec 3<&0; exec "$@"' bash "$collector" "${window[@]}" /dev/fd/3 "$fixture_roster" 2>/dev/null); then
+    printf 'Collector accepted two change requests sharing one review ID\n' >&2
+    exit 1
+fi
+[[ -z $output ]]
+# The same duplicate identity on two ordinary reviews is rejected as well:
+# uniqueness is a property of the whole review history, not only of the
+# change requests.
+expect_failure 'two reviews sharing one stable review ID' \
+    env DUPLICATE_REVIEW_ID_COMMENTS=1 "$collector" "${window[@]}"
+# The legitimate local-only change request carries no review ID at all: it is
+# recorded as a request without a GitHub identity and is never matched to a
+# handoff by one. That shape must survive, so the duplicate-identity rule
+# cannot be a blanket "any repeated ID" check.
+if ! event_json '{"first_handoff_at":"2026-12-01T10:00:00Z","review_started_at":"2026-12-01T10:05:00Z","reviewed_at":"2026-12-01T10:10:00Z","fix_requested_at":"2026-12-01T10:20:00Z","fix_ready_at":"2026-12-01T10:30:00Z","ready_to_merge_at":"2026-12-01T10:50:00Z"}' \
+    | APPROVED_REVIEW_AT=2026-12-01T10:35:00Z bash -c 'exec 3<&0; exec "$@"' bash "$collector" "${window[@]}" /dev/fd/3 "$fixture_roster" \
+    | jq -e '.prs[0].metrics.fix_latency_seconds == 600
+        and .prs[0].metrics.ready_to_merge_time_seconds == 3000
+        and .prs[0].metrics.rework == true' >/dev/null; then
+    printf 'Collector rejected the legitimate local-only change request\n' >&2
+    exit 1
+fi
 # Two independent change requests at the same instant stay two distinct
 # requests. One handoff cannot answer both, so the single-handoff lifecycle is
 # rejected instead of collapsing the pair into one request.
@@ -626,6 +833,11 @@ if output=$(event_json '{"first_handoff_at":"2026-12-01T10:00:00Z","review_start
     exit 1
 fi
 [[ -z $output ]]
+# A review that carries no stable ID has no identity: it can never be matched
+# to the handoff that answers it, so it is rejected rather than kept as an
+# unusable row.
+expect_failure 'a review without a stable review ID' \
+    env NULL_REVIEW_ID=1 "$collector" "${window[@]}"
 # The standalone validator is an entry point of its own, so it verifies both
 # sides of the head binding before comparing them. A null or malformed head SHA
 # is rejected instead of matching another empty value.
@@ -671,6 +883,31 @@ if ! printf '%s\n' '{"number":91,"created_at":"2026-12-01T10:00:00Z","merged_at"
     printf 'The standalone validator rejected a valid exact-head approval\n' >&2
     exit 1
 fi
+# The standalone validator is also an entry point of its own for the review
+# identity rule: it is the layer that hands the review IDs to the handoff
+# matching, so two reviews sharing one ID must fail there. The input has no
+# change request, so only the identity rule can reject it.
+if printf '%s\n' '{"number":91,"created_at":"2026-12-01T10:00:00Z","merged_at":"2026-12-01T11:00:00Z","head_sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","commits":["2026-12-01T09:45:00Z"],"reviews":[{"at":"2026-12-01T10:45:00Z","state":"APPROVED","commit_id":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","id":105},{"at":"2026-12-01T10:46:00Z","state":"COMMENTED","commit_id":null,"id":105}],"ci":[]}' \
+    | jq -es --arg repository example/emo --arg head aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa \
+        --arg from 2026-12-01T00:00:00Z --arg until 2026-12-02T00:00:00Z \
+        --slurpfile events "$tmp/standalone-ready-event.json" \
+        --argjson roster "$(jq -c . "$fixture_roster")" --argjson open_prs null \
+        -f "$script_dir/dev-speed-metrics.jq" >/dev/null 2>&1; then
+    printf 'The standalone validator accepted two reviews sharing one stable review ID\n' >&2
+    exit 1
+fi
+# A review without a stable ID has no identity at all: it can never be matched
+# to the handoff that answers it, so the standalone validator rejects it
+# instead of keeping it as an unusable row.
+if printf '%s\n' '{"number":91,"created_at":"2026-12-01T10:00:00Z","merged_at":"2026-12-01T11:00:00Z","head_sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","commits":["2026-12-01T09:45:00Z"],"reviews":[{"at":"2026-12-01T10:45:00Z","state":"APPROVED","commit_id":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","id":null}],"ci":[]}' \
+    | jq -es --arg repository example/emo --arg head aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa \
+        --arg from 2026-12-01T00:00:00Z --arg until 2026-12-02T00:00:00Z \
+        --slurpfile events "$tmp/standalone-ready-event.json" \
+        --argjson roster "$(jq -c . "$fixture_roster")" --argjson open_prs null \
+        -f "$script_dir/dev-speed-metrics.jq" >/dev/null 2>&1; then
+    printf 'The standalone validator accepted a review without a stable review ID\n' >&2
+    exit 1
+fi
 # Local and authoritative GitHub change-request evidence must identify the same
 # first request; neither source may be silently preferred.
 expect_event_failure 'contradictory local and GitHub change-request evidence' \
@@ -700,8 +937,10 @@ for invalid in \
     '{"defect_categories":["SYNTHETIC_CANARY"]}' \
     '{"ci_observations":[{"run_id":4,"job_id":1,"head_sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","conclusion":"SYNTHETIC_CANARY"}]}' \
     '{"ci_observations":[{"run_id":4,"job_id":1,"head_sha":"cccccccccccccccccccccccccccccccccccccccc","conclusion":"success"}]}' \
+    '{"ci_observations":[{"run_id":4,"job_id":1,"head_sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","conclusion":"success"},{"run_id":4,"job_id":1,"head_sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","conclusion":"success"}]}' \
     '{"ci_flake_observations":[{"run_id":4,"job_id":1,"observed_at":"2026-12-01T10:20:00Z","category":"SYNTHETIC_CANARY"}]}' \
     '{"ci_flake_observations":[{"run_id":4,"job_id":1,"observed_at":"not-a-date","category":"retry"}]}' \
+    '{"ci_flake_observations":[{"run_id":4,"job_id":1,"observed_at":"2026-12-01T10:20:00Z","category":"retry"},{"run_id":4,"job_id":1,"observed_at":"2026-12-01T10:21:00Z","category":"flaky_test"}]}' \
     '{"base_sync_count":1,"base_sync_equivalence":true,"base_sync_evidence":[]}' \
     '{"first_handoff_at":"2026-12-01T10:00:00Z","ready_to_merge_at":"2026-12-01T09:59:59Z"}' \
     '{"ready_to_merge_at":"2026-12-01T11:00:01Z"}' \

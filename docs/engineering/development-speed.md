@@ -21,9 +21,9 @@ sum them into a lead time.
 | Worker queue wait | `queued_at` when spec and dependencies are ready and the worker enters the dispatch queue → `worker_started_at` when the assigned worker acknowledges starting; coordinator/worker receipts recorded on the card. Not the build-slot queue. |
 | Implementation time | `worker_started_at` → `first_handoff_at` when the worker publishes the first reviewable head; worker records the handoff timestamp and SHA in the work record. This is elapsed time, not effort. |
 | First-review latency | GitHub PR `created_at` → earliest formal, submitted, non-bot, non-author GitHub review `submitted_at` or independent decision recorded as `reviewed_at`/`fix_requested_at` on the card, within the PR's open-to-merge window. A comment or receipt alone is not a review. Pre-PR review can reduce wait, but is outside this measure. |
-| Fix latency | First authoritative GitHub `CHANGES_REQUESTED` review, or independent `fix_requested_at` only when GitHub has no such evidence → `fix_ready_at` when a candidate addressing that first request is handed back for review, no later than merge. If both sources exist they must agree on the first request. Both endpoints must be known; no request is not a zero-second fix. Later change requests never move this measure. Every known change request keeps its stable GitHub review ID, and every handoff names the request it answers by that ID, so two requests that share an instant stay two distinct requests and one handoff never answers two requests. |
+| Fix latency | First authoritative GitHub `CHANGES_REQUESTED` review, or independent `fix_requested_at` only when GitHub has no such evidence → `fix_ready_at` when a candidate addressing that first request is handed back for review, no later than merge. If both sources exist they must agree on the first request. Both endpoints must be known; no request is not a zero-second fix. Later change requests never move this measure. Every known change request keeps its stable GitHub review ID, and every handoff names the request it answers by that ID, so two requests that share an instant stay two distinct requests and one handoff never answers two requests. Review IDs are unique within one PR, so two change requests sharing one ID fail closed instead of letting one handoff stand in for both. |
 | CI wait | For the earliest qualifying `ci.yml` Actions run (by `created_at`, then ID), `created_at` → `updated_at`, a completion-time proxy. Require `pull_request`, final PR head SHA, completed, attempt 1, association with this PR through the run's `pull_requests` list or the PR check rollup's Actions run links, and both endpoints in the open-to-merge window. Includes queue and run time; excludes reruns, push runs, stale heads, runs for another PR and checks finishing after merge. It does not prove a green gate. |
-| Ready-to-merge time | The first reviewable `first_handoff_at` → final `ready_to_merge_at`, when all emo non-waivable project gates are green on the same final head/base cutoff, exact-head independent review is fresh, and unresolved review threads are zero. Recording a ready observation requires a submitted independent approval bound to the final head SHA; a review of any earlier commit is stale evidence and no review at all is no evidence. That approval must also cover the last change request and its fix handoff: its timestamp must be at or after both, so an approval that predates the final rework is stale evidence for this head even though it names the final SHA. Every known change request requires its own verified handoff at or after that request and at or before the final ready timestamp; any authoritative GitHub review after the ready timestamp, including a later approval or change request, invalidates that ready observation until a later final ready timestamp is recorded. Both endpoints are local metadata; this is not merge lead time. |
+| Ready-to-merge time | The first reviewable `first_handoff_at` → final `ready_to_merge_at`, when all emo non-waivable project gates are green on the same final head/base cutoff, exact-head independent review is fresh, and unresolved review threads are zero. Recording a ready observation requires a submitted independent approval bound to the final head SHA; a review of any earlier commit is stale evidence and no review at all is no evidence. That approval must also cover the last change request and its fix handoff: its timestamp must be at or after both, so an approval that predates the final rework is stale evidence for this head even though it names the final SHA. Every known change request requires its own verified handoff at or after that request and at or before the final ready timestamp, so a request that was never handed back cannot be covered by another request's handoff; more handoffs than requests is equally unresolvable and fails closed. Any authoritative GitHub review after the ready timestamp, including a later approval or change request, invalidates that ready observation until a later final ready timestamp is recorded. The last request and the last handoff are decided by time value, never by list position, so the approval boundary holds however the evidence was assembled. Both endpoints are local metadata; this is not merge lead time. |
 | Merge lead time | GitHub PR `created_at` → `merged_at`. This remains the baseline's lead-time measure and must not be relabeled ready-to-merge time. |
 | Throughput | PRs with `merged_at` in `[from, until)` divided by the window length in 24-hour days, including quiet time. Count each PR once, regardless of base branch. |
 | Rework rate | PRs with at least one recorded change request / PRs classifiable for the window. A change request is sufficient positive evidence. A PR is a known negative only if an independent review exists and the owner attests `review_cycle_complete`; silent or partial review history is unknown. Report coverage alongside the rate. |
@@ -55,14 +55,31 @@ first-fix latency therefore stays independent of the latest request. Handoffs ar
 matched to requests one by one through the stable GitHub review ID: a handoff
 without that ID, one naming an unknown request, one whose timestamp contradicts
 the request it names, and two handoffs for one request are each rejected instead
-of being guessed. All handoffs, the first round included, take part in one
+of being guessed. The stable review ID is the handoff's identity, and identity
+is checked separately from order: two handoffs may not name the same request,
+but the order the ledger lists them in never decides which request a later
+handoff answers. The request order is decided by request time, with the stable
+review ID breaking ties between requests that share an instant, so a ledger
+listing two simultaneous later requests in the opposite order is rejected.
+Review IDs are unique within one PR, so two change requests
+sharing one ID fail closed at the reviewer layer rather than being resolved by
+guessing. Every known change request must be answered by exactly one handoff: a
+request that was never handed back cannot be covered by another request's
+handoff, and more handoffs than requests is equally unresolvable, so both fail
+closed instead of letting an incomplete fix lifecycle look complete. A PR that
+records no handoff evidence at all is not contradictory: its fix lifecycle is
+simply unknown, and the missing endpoints stay absent rather than becoming a
+measured zero. All handoffs, the first round included, take part in one
 ordering: every handoff is at or after its own request, a later handoff answers
 a later request, and no later round is handed back before the round before it.
 First-fix latency is measured only while that ordering holds. A ready
 observation also requires an independent approval of the final head whose
 timestamp is at or after the last change request and at or after the last fix
 handoff, so an approval from before the final rework is stale evidence for this
-head. Those two boundaries are inclusive, matching the ordering above. In
+head. Both boundaries are decided by time value and never by list position: the
+last request is the latest request by time and the last handoff is the latest
+handoff by time, so the boundary holds however the evidence was assembled.
+Those two boundaries are inclusive, matching the ordering above. In
 particular, a GitHub review or change request after an earlier ready
 observation invalidates that observation until the timestamp is replaced by a
 later verified re-ready; a stale timestamp never produces a duration. Every
@@ -194,8 +211,11 @@ Metadata vocabularies are closed. Defect categories are `correctness`,
 CI conclusions are `success`, `failure`, `neutral`, `cancelled`, `skipped`,
 `timed_out`, `action_required`, and `stale`; flake categories are `retry`,
 `infrastructure`, and `flaky_test`. Every `ci_observations[].head_sha` must equal
-the PR's final `head_sha`. Unknown values are omitted rather than replaced with a
-synthetic category, and malformed metadata fails collection.
+the PR's final `head_sha`. The `(run_id`, `job_id)` pair identifies one observed
+job, so that pair must be unique within `ci_observations` and within
+`ci_flake_observations`; two rows naming the same job are one observation
+counted twice and fail collection. Unknown values are omitted rather than
+replaced with a synthetic category, and malformed metadata fails collection.
 
 ## Gate enforcement: live GitHub versus emo policy
 
