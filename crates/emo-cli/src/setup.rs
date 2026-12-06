@@ -23,6 +23,10 @@ pub struct SetupOptions {
     /// Directories searched for documented Harness binaries. Tests pass an
     /// empty list so detection is hermetic.
     pub path_entries: Vec<PathBuf>,
+    /// Workspace root used only for read-only project-layer diagnostics.
+    pub project_root: Option<PathBuf>,
+    /// Explicit consent to proceed despite known project-layer shadowing.
+    pub acknowledge_project_overrides: bool,
     pub dry_run: bool,
 }
 
@@ -35,7 +39,11 @@ impl SetupOptions {
         daemon_command: Option<PathBuf>,
         path_entries: Vec<PathBuf>,
         dry_run: bool,
-    ) -> Self {
+        acknowledge_project_overrides: bool,
+    ) -> Result<Self> {
+        let project_root = std::env::current_dir().context(
+            "cannot resolve the current workspace for project-layer config validation; no Harness config was written",
+        )?;
         let mut config_overrides: BTreeMap<&'static str, PathBuf> = ADAPTERS
             .iter()
             .filter_map(|a| a.location_override)
@@ -63,15 +71,17 @@ impl SetupOptions {
         {
             config_overrides.insert("EMO_GOOSE_CONFIG_PATH", base.join("config/config.yaml"));
         }
-        Self {
+        Ok(Self {
             user_home,
             config_overrides,
             emo_home,
             mcp_command,
             daemon_command,
             path_entries,
+            project_root: Some(project_root),
+            acknowledge_project_overrides,
             dry_run,
-        }
+        })
     }
 
     fn install_context(&self) -> InstallContext {
@@ -79,6 +89,7 @@ impl SetupOptions {
             user_home: self.user_home.clone(),
             overrides: self.config_overrides.clone(),
             path_entries: self.path_entries.clone(),
+            project_root: self.project_root.clone(),
         }
     }
 }
@@ -126,6 +137,13 @@ struct PlannedWrite {
 }
 
 #[derive(Debug)]
+struct ProjectOverrideTarget {
+    harness: &'static HarnessAdapter,
+    path: PathBuf,
+    present_when_planned: bool,
+}
+
+#[derive(Debug)]
 pub struct SetupReport {
     pub emo_home: PathBuf,
     pub mcp_command: PathBuf,
@@ -134,6 +152,8 @@ pub struct SetupReport {
     pub manual_steps: Vec<String>,
     pub guide_paths: Vec<PathBuf>,
     dry_run: bool,
+    acknowledge_project_overrides: bool,
+    project_override_targets: Vec<ProjectOverrideTarget>,
     planned_writes: Vec<PlannedWrite>,
 }
 
@@ -269,6 +289,7 @@ pub fn plan(options: &SetupOptions) -> Result<SetupReport> {
         .collect();
     let mut planned_writes = Vec::new();
     let mut guide_paths = Vec::new();
+    let mut project_override_targets = Vec::new();
     let spec = McpServerSpec {
         // Dry runs must still report detection if the binary is missing.
         command: if !mcp_ok && options.dry_run {
@@ -282,6 +303,37 @@ pub fn plan(options: &SetupOptions) -> Result<SetupReport> {
     for report in &harnesses {
         if !report.detected {
             continue;
+        }
+        let project_path = report.harness.project_override_path(&context);
+        if let Some(path) = &project_path {
+            let project_override = report
+                .harness
+                .has_project_emo_override_at(path)
+                .with_context(|| {
+                    format!(
+                        "{} project-layer config cannot be validated",
+                        report.harness.label
+                    )
+                })?;
+            if project_override {
+                if !options.acknowledge_project_overrides {
+                    bail!(
+                        "{} has a project-layer emo MCP override that may disable or shadow the user-scope entry; \
+                         review it without modifying it, then rerun with --acknowledge-project-overrides to proceed",
+                        report.harness.label
+                    );
+                }
+                manual_steps.push(format!(
+                    "WARNING: {} project-layer emo MCP override was detected and left unchanged; \
+                     user-scope installation does not guarantee this project will use emo.",
+                    report.harness.label
+                ));
+            }
+            project_override_targets.push(ProjectOverrideTarget {
+                harness: report.harness,
+                path: path.clone(),
+                present_when_planned: project_override,
+            });
         }
         if report.harness.has_ambiguous_jsonc(&context) {
             bail!(
@@ -399,6 +451,8 @@ pub fn plan(options: &SetupOptions) -> Result<SetupReport> {
         manual_steps,
         guide_paths,
         dry_run: options.dry_run,
+        acknowledge_project_overrides: options.acknowledge_project_overrides,
+        project_override_targets,
         planned_writes,
     })
 }
@@ -473,6 +527,32 @@ pub fn apply(report: &mut SetupReport) -> Result<()> {
     // Re-check under the lock: another setup may have raced, and this proves
     // the schema exists before any Harness file is touched.
     verify_store_initialized(&report.emo_home)?;
+
+    for target in &report.project_override_targets {
+        let present = target
+            .harness
+            .has_project_emo_override_at(&target.path)
+            .with_context(|| {
+                format!(
+                    "{} project-layer config cannot be validated",
+                    target.harness.label
+                )
+            })?;
+        if present && !report.acknowledge_project_overrides {
+            bail!(
+                "{} has a project-layer emo MCP override that may disable or shadow the user-scope entry; \
+                 review it without modifying it, then rerun with --acknowledge-project-overrides to proceed",
+                target.harness.label
+            );
+        }
+        if present && !target.present_when_planned {
+            report.manual_steps.push(format!(
+                "WARNING: {} project-layer emo MCP override appeared after planning and was left unchanged; \
+                 user-scope installation does not guarantee this project will use emo.",
+                target.harness.label
+            ));
+        }
+    }
 
     let writes: Vec<ResolvedWrite> = report
         .planned_writes
@@ -913,6 +993,8 @@ mod tests {
             mcp_command: mcp.to_path_buf(),
             daemon_command: Some(mcp.with_file_name("emo-daemon")),
             path_entries: Vec::new(),
+            project_root: None,
+            acknowledge_project_overrides: false,
             dry_run: false,
         }
     }

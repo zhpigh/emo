@@ -109,6 +109,36 @@ fn every_registered_adapter_has_a_local_install_contract() {
         let adapter = ADAPTERS.iter().find(|a| a.id == id).unwrap();
         let path = root.path().join(fixture_file(fixture));
         assert_eq!(adapter.config_path(&ctx), path);
+        let project_root = root.path().join("workspace");
+        let project_ctx = InstallContext {
+            project_root: Some(project_root.clone()),
+            ..ctx.clone()
+        };
+        match fixture["project_override"].as_str() {
+            Some("<workspace>/.pi/mcp.json") => {
+                assert_eq!(
+                    adapter.project_override_path(&project_ctx),
+                    Some(project_root.join(".pi/mcp.json"))
+                );
+            }
+            Some("effective-settings:projectSettingsOverrides[*].mcpServers.emo") => {
+                assert_eq!(
+                    adapter.project_override_path(&project_ctx),
+                    Some(path.clone())
+                );
+            }
+            Some("<workspace>/gptme.toml") => {
+                assert_eq!(
+                    adapter.project_override_path(&project_ctx),
+                    Some(project_root.join("gptme.toml"))
+                );
+            }
+            Some(other) => panic!("unexpected project override fixture for {id}: {other}"),
+            None => assert!(
+                adapter.project_override_path(&project_ctx).is_none(),
+                "{id}"
+            ),
+        }
         assert!(adapter.detect(&ctx).is_empty());
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         let toml = fixture["toml"] == true;
@@ -418,6 +448,119 @@ fn jsonc_ambiguity_is_checked_against_the_effective_config_path() {
         fs::write(&path, b"{}").unwrap();
         assert!(adapter.has_ambiguous_jsonc(&ctx), "{id}");
     }
+}
+
+#[test]
+fn project_layer_detection_is_bounded_and_content_redacted() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("project");
+    fs::create_dir_all(&project).unwrap();
+    let pi = ADAPTERS.iter().find(|adapter| adapter.id == "pi").unwrap();
+    let t3 = ADAPTERS.find(|adapter| adapter.id == "t3-code").unwrap();
+    let gptme = ADAPTERS
+        .iter()
+        .find(|adapter| adapter.id == "gptme")
+        .unwrap();
+    let mut ctx = InstallContext {
+        user_home: root.path().join("home"),
+        project_root: Some(project.clone()),
+        ..Default::default()
+    };
+    let t3_path = t3.config_path(&ctx);
+    fs::create_dir_all(t3_path.parent().unwrap()).unwrap();
+
+    assert!(!pi.has_project_emo_override(&ctx).unwrap());
+    fs::create_dir_all(project.join(".pi")).unwrap();
+    let pi_project = project.join(".pi/mcp.json");
+    fs::write(
+        &pi_project,
+        r#"{"mcpServers":{"other":{"command":"other"}}}"#,
+    )
+    .unwrap();
+    assert!(!pi.has_project_emo_override(&ctx).unwrap());
+    fs::write(&pi_project, r#"{"mcpServers":{"emo":{"enabled":false}}}"#).unwrap();
+    assert!(pi.has_project_emo_override(&ctx).unwrap());
+
+    fs::write(
+        &t3_path,
+        r#"{"projectSettingsOverrides":{"opaque-id":{"mcpServers":{"emo":{"command":"shadow"}}}}}"#,
+    )
+    .unwrap();
+    assert!(t3.has_project_emo_override(&ctx).unwrap());
+    fs::write(
+        &t3_path,
+        r#"{"projectSettingsOverrides":{"opaque-id":{"mcpServers":{"other":{"command":"other"}}}}}"#,
+    )
+    .unwrap();
+    assert!(!t3.has_project_emo_override(&ctx).unwrap());
+
+    let gptme_project = project.join("gptme.toml");
+    fs::write(
+        &gptme_project,
+        "[[mcp.servers]]\nname = 'other'\ncommand = 'other'\n",
+    )
+    .unwrap();
+    assert!(!gptme.has_project_emo_override(&ctx).unwrap());
+    fs::write(
+        &gptme_project,
+        "[[mcp.servers]]\nname = 'emo'\nenabled = false\n",
+    )
+    .unwrap();
+    assert!(gptme.has_project_emo_override(&ctx).unwrap());
+    fs::write(&gptme_project, "[mcp]\nenabled = false\n").unwrap();
+    assert!(gptme.has_project_emo_override(&ctx).unwrap());
+    fs::write(&gptme_project, "mcp = { enabled = false }\n").unwrap();
+    assert!(gptme.has_project_emo_override(&ctx).unwrap());
+    fs::write(
+        &gptme_project,
+        "mcp = { servers = [{ name = 'emo', enabled = false }] }\n",
+    )
+    .unwrap();
+    assert!(gptme.has_project_emo_override(&ctx).unwrap());
+
+    // The supported scope is the supplied workspace only, not its parents.
+    ctx.project_root = None;
+    assert!(!pi.has_project_emo_override(&ctx).unwrap());
+    assert!(!t3.has_project_emo_override(&ctx).unwrap());
+    assert!(!gptme.has_project_emo_override(&ctx).unwrap());
+    ctx.project_root = Some(project.clone());
+
+    for (adapter, path, contents, expected) in [
+        (
+            pi,
+            &pi_project,
+            r#"{"mcpServers":{"emo":{},"emo":{}}}"#,
+            "invalid project JSON",
+        ),
+        (
+            t3,
+            &t3_path,
+            r#"{"projectSettingsOverrides":{"id":{"mcpServers":{"emo":{},"emo":{}}}}}"#,
+            "invalid T3 Code settings JSON",
+        ),
+        (
+            gptme,
+            &gptme_project,
+            "[mcp]\nenabled = false\nenabled = true\n",
+            "invalid project TOML",
+        ),
+    ] {
+        fs::write(path, contents).unwrap();
+        let error = format!(
+            "{:#}",
+            adapter.has_project_emo_override_at(path).unwrap_err()
+        );
+        assert!(error.contains(expected), "{error}");
+    }
+    fs::write(&pi_project, "{\"private_canary\":").unwrap();
+    let error = format!("{:#}", pi.has_project_emo_override(&ctx).unwrap_err());
+    assert!(error.contains("invalid project JSON"), "{error}");
+    assert!(!error.contains("private_canary"), "{error}");
+
+    fs::remove_file(&pi_project).unwrap();
+    fs::create_dir(&pi_project).unwrap();
+    let error = format!("{:#}", pi.has_project_emo_override(&ctx).unwrap_err());
+    assert!(error.contains("not a regular file"), "{error}");
 }
 
 #[test]

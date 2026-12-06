@@ -52,6 +52,9 @@ pub struct InstallContext {
     pub user_home: PathBuf,
     pub overrides: BTreeMap<&'static str, PathBuf>,
     pub path_entries: Vec<PathBuf>,
+    /// Current workspace root supplied by setup; project-layer inspection is
+    /// limited to this directory and never walks parent directories.
+    pub project_root: Option<PathBuf>,
 }
 
 pub struct McpServerSpec<'a> {
@@ -163,6 +166,88 @@ impl HarnessAdapter {
             && ["config.runtime.toml", "config.local.toml"]
                 .iter()
                 .any(|name| self.config_path(context).with_file_name(name).exists())
+    }
+
+    /// Project files are inspected only at the supplied workspace root. This
+    /// intentionally does not search parents or execute Harness binaries.
+    pub fn project_override_path(&self, context: &InstallContext) -> Option<PathBuf> {
+        let root = context.project_root.as_ref()?;
+        match self.format {
+            Format::PiJson => Some(root.join(".pi/mcp.json")),
+            // T3 Code stores project-specific settings in the user settings file.
+            Format::T3CodeJson => Some(self.config_path(context)),
+            Format::GptmeToml => Some(root.join("gptme.toml")),
+            _ => None,
+        }
+    }
+
+    /// Detect a possible project override without exposing its contents. T3's
+    /// docs do not define project-id derivation, so any project override for
+    /// `emo` is conservatively treated as applicable to the current workspace.
+    pub fn has_project_emo_override(&self, context: &InstallContext) -> anyhow::Result<bool> {
+        let Some(path) = self.project_override_path(context) else {
+            return Ok(false);
+        };
+        self.has_project_emo_override_at(&path)
+    }
+
+    /// Recheck a previously selected project-layer path before setup writes.
+    pub fn has_project_emo_override_at(&self, path: &Path) -> anyhow::Result<bool> {
+        match std::fs::metadata(path) {
+            Ok(metadata) if metadata.is_file() => {}
+            Ok(_) => return Err(anyhow::anyhow!("project config is not a regular file")),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(_) => return Err(anyhow::anyhow!("cannot inspect project config")),
+        }
+        let text = std::fs::read_to_string(path)
+            .map_err(|_| anyhow::anyhow!("cannot read project config"))?;
+        match self.format {
+            Format::PiJson => {
+                let root = crate::parse_strict_json(&text)
+                    .map_err(|_| anyhow::anyhow!("invalid project JSON"))?;
+                Ok(root.pointer("/mcpServers/emo").is_some())
+            }
+            Format::T3CodeJson => {
+                let root = crate::parse_strict_json(&text)
+                    .map_err(|_| anyhow::anyhow!("invalid T3 Code settings JSON"))?;
+                Ok(root
+                    .get("projectSettingsOverrides")
+                    .and_then(serde_json::Value::as_object)
+                    .is_some_and(|projects| {
+                        projects
+                            .values()
+                            .any(|project| project.pointer("/mcpServers/emo").is_some())
+                    }))
+            }
+            Format::GptmeToml => {
+                let doc = text
+                    .parse::<toml_edit::DocumentMut>()
+                    .map_err(|_| anyhow::anyhow!("invalid project TOML"))?;
+                let Some(mcp) = doc.get("mcp") else {
+                    return Ok(false);
+                };
+                if mcp.get("enabled").and_then(toml_edit::Item::as_bool) == Some(false) {
+                    return Ok(true);
+                }
+                let Some(servers) = mcp.get("servers") else {
+                    return Ok(false);
+                };
+                Ok(servers.as_array_of_tables().is_some_and(|servers| {
+                    servers.iter().any(|server| {
+                        server.get("name").and_then(toml_edit::Item::as_str) == Some("emo")
+                    })
+                }) || servers.as_array().is_some_and(|servers| {
+                    servers.iter().any(|server| {
+                        server
+                            .as_inline_table()
+                            .and_then(|server| server.get("name"))
+                            .and_then(toml_edit::Value::as_str)
+                            == Some("emo")
+                    })
+                }))
+            }
+            _ => Ok(false),
+        }
     }
 
     /// Detect using local file metadata, never by executing a discovered CLI.

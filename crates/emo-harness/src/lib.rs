@@ -6,3 +6,4 @@ mod render;
 
 pub use capability::{Format, HarnessAdapter, InstallContext, McpServerSpec};
 pub use registry::ADAPTERS;
+pub use render::parse_strict_json;

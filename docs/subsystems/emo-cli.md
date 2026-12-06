@@ -5,7 +5,7 @@
 ## Commands
 
 ```text
-emo setup [--dry-run]
+emo setup [--dry-run] [--acknowledge-project-overrides]
 emo send --channel feishu --to <chat_id> --text <text>
 emo send --channel feishu --to <chat_id> --file <path-inside-EMO_SEND_ROOT>
 emo send --channel dingtalk --to user:<staff_id> --text <text>
@@ -82,9 +82,16 @@ Setup is split into a read-only planning phase and a transactional apply phase:
    touched.
 2. `apply` proves `$EMO_HOME/facts.db` exists, is nonzero, and has the
    `task_facts` schema, takes an exclusive cross-process `$EMO_HOME/setup.lock`,
-   verifies the schema again under the lock, then writes. On any failure,
-   completed writes are rolled back; a distinct message is printed if rollback
-   itself fails.
+   verifies the schema again under the lock, rechecks supported project-layer
+   overrides, then writes. On any failure, completed writes are rolled back; a
+   distinct message is printed if rollback itself fails.
+
+For detected Pi, T3 Code and gptme installs, planning and the pre-write recheck
+inspect only the bounded project scopes documented in the
+[Harness subsystem](emo-harness.md#emo-harness). A known `emo` shadowing or
+disablement fails closed unless `--acknowledge-project-overrides` is supplied;
+acknowledgment preserves the project file and prints an explicit warning that
+user-scope setup does not guarantee effective project behavior.
 
 Prerequisite checks:
 

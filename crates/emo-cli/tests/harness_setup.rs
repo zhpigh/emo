@@ -18,6 +18,8 @@ fn new_clients_share_the_transaction_without_getting_skills() {
         mcp_command: std::env::current_exe().unwrap(),
         daemon_command: None,
         path_entries: vec![],
+        project_root: None,
+        acknowledge_project_overrides: false,
         dry_run: false,
     };
     emo_store::FactStore::open(home.path().join("facts.db")).unwrap();
@@ -62,6 +64,8 @@ fn jsonc_ambiguity_aborts_planning_before_any_write() {
         mcp_command: std::env::current_exe().unwrap(),
         daemon_command: None,
         path_entries: vec![],
+        project_root: None,
+        acknowledge_project_overrides: false,
         dry_run: false,
     };
     let error = plan(&options).unwrap_err();
@@ -153,6 +157,8 @@ fn duplicate_json_keys_abort_planning_before_any_write() {
             mcp_command: std::env::current_exe().unwrap(),
             daemon_command: None,
             path_entries: vec![],
+            project_root: None,
+            acknowledge_project_overrides: false,
             dry_run: false,
         };
 
@@ -186,6 +192,8 @@ fn continue_yaml_errors_abort_planning_before_any_write() {
             mcp_command: std::env::current_exe().unwrap(),
             daemon_command: None,
             path_entries: vec![],
+            project_root: None,
+            acknowledge_project_overrides: false,
             dry_run: false,
         };
 
@@ -228,6 +236,8 @@ fn batch_55_clients_share_the_transaction_without_skills_or_policy_resets() {
         mcp_command: std::env::current_exe().unwrap(),
         daemon_command: None,
         path_entries: vec![],
+        project_root: None,
+        acknowledge_project_overrides: false,
         dry_run: false,
     };
     emo_store::FactStore::open(home.path().join("facts.db")).unwrap();
@@ -309,6 +319,8 @@ fn gptme_and_goose_errors_abort_planning_before_any_write() {
             mcp_command: std::env::current_exe().unwrap(),
             daemon_command: None,
             path_entries: vec![],
+            project_root: None,
+            acknowledge_project_overrides: false,
             dry_run: false,
         };
         let error = plan(&options).unwrap_err();
@@ -336,6 +348,8 @@ fn gptme_sibling_layers_abort_planning_before_any_write() {
         mcp_command: std::env::current_exe().unwrap(),
         daemon_command: None,
         path_entries: vec![],
+        project_root: None,
+        acknowledge_project_overrides: false,
         dry_run: false,
     };
     let error = format!("{:#}", plan(&options).unwrap_err());
@@ -346,6 +360,329 @@ fn gptme_sibling_layers_abort_planning_before_any_write() {
     assert_eq!(fs::read(target).unwrap(), b"[mcp]\nenabled = true\n");
     assert_eq!(fs::read(local).unwrap(), b"[mcp]\nenabled = false\n");
     assert_eq!(fs::read_dir(home.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn project_layer_emo_overrides_fail_closed_before_any_write() {
+    for (
+        case,
+        user_relative,
+        user_before,
+        project_relative,
+        project_before,
+        override_name,
+        label,
+    ) in [
+        (
+            "pi",
+            "pi/mcp.json",
+            r#"{"mcpServers":{"other":{"command":"other"}}}"#,
+            ".pi/mcp.json",
+            r#"{"mcpServers":{"emo":{"enabled":false}}}"#,
+            Some("EMO_PI_MCP_PATH"),
+            "Pi",
+        ),
+        (
+            "t3",
+            "t3/settings.json",
+            r#"{"mcpServers":{"other":{"command":"other"}},"projectSettingsOverrides":{"opaque-project-id":{"mcpServers":{"emo":{"command":"shadow"}}}}}"#,
+            "unused",
+            "",
+            Some("EMO_T3_CODE_SETTINGS_PATH"),
+            "T3 Code",
+        ),
+        (
+            "gptme",
+            "gptme/config.toml",
+            "# keep user config\nmodel = 'other'\n",
+            "gptme.toml",
+            "# keep project config\n[[mcp.servers]]\nname = 'emo'\nenabled = false\n",
+            Some("EMO_GPTME_CONFIG_PATH"),
+            "gptme",
+        ),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let user = root.path().join("home");
+        let project = root.path().join("project");
+        let home = root.path().join("emo-home");
+        let user_config = user.join(user_relative);
+        fs::create_dir_all(user_config.parent().unwrap()).unwrap();
+        fs::create_dir_all(&project).unwrap();
+        fs::write(&user_config, user_before).unwrap();
+        let project_config = project.join(project_relative);
+        if !project_config.ends_with("unused") {
+            fs::create_dir_all(project_config.parent().unwrap()).unwrap();
+            fs::write(&project_config, project_before).unwrap();
+        }
+        let claude = user.join(".claude.json");
+        fs::write(&claude, b"{\"keep\":true}\n").unwrap();
+        let mut overrides = std::collections::BTreeMap::new();
+        overrides.insert(override_name.unwrap(), user_config.clone());
+        let options = SetupOptions {
+            user_home: user,
+            config_overrides: overrides,
+            emo_home: home.clone(),
+            mcp_command: std::env::current_exe().unwrap(),
+            daemon_command: None,
+            path_entries: vec![],
+            project_root: Some(project.clone()),
+            acknowledge_project_overrides: false,
+            dry_run: false,
+        };
+
+        let error = format!("{:#}", plan(&options).unwrap_err());
+        assert!(error.contains(label), "{case}: {error}");
+        assert!(
+            error.contains("--acknowledge-project-overrides"),
+            "{case}: {error}"
+        );
+        assert!(
+            !error.contains("shadow"),
+            "{case}: project contents leaked: {error}"
+        );
+        assert_eq!(fs::read(&user_config).unwrap(), user_before.as_bytes());
+        assert_eq!(fs::read(&claude).unwrap(), b"{\"keep\":true}\n");
+        if !project_config.ends_with("unused") {
+            assert_eq!(
+                fs::read(&project_config).unwrap(),
+                project_before.as_bytes()
+            );
+        }
+        assert!(!home.exists(), "{case}: failure must not create EMO_HOME");
+    }
+}
+
+#[test]
+fn acknowledged_project_layer_emo_overrides_warn_without_rewriting_them() {
+    for (case, user_relative, user_before, project_relative, project_before, override_name) in [
+        (
+            "pi",
+            "pi/mcp.json",
+            r#"{"mcpServers":{"other":{"command":"other"}}}"#,
+            ".pi/mcp.json",
+            r#"{"mcpServers":{"emo":{"command":"project-emo"}}}"#,
+            "EMO_PI_MCP_PATH",
+        ),
+        (
+            "t3",
+            "t3/settings.json",
+            r#"{"mcpServers":{"other":{"command":"other"}},"projectSettingsOverrides":{"opaque-project-id":{"mcpServers":{"emo":{"enabled":false}}}}}"#,
+            "unused",
+            "",
+            "EMO_T3_CODE_SETTINGS_PATH",
+        ),
+        (
+            "gptme",
+            "gptme/config.toml",
+            "# keep user config\nmodel = 'other'\n",
+            "gptme.toml",
+            "[mcp]\nenabled = false\n",
+            "EMO_GPTME_CONFIG_PATH",
+        ),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let user = root.path().join("home");
+        let project = root.path().join("project");
+        let home = root.path().join("emo-home");
+        let user_config = user.join(user_relative);
+        fs::create_dir_all(user_config.parent().unwrap()).unwrap();
+        fs::create_dir_all(&project).unwrap();
+        fs::write(&user_config, user_before).unwrap();
+        let project_config = project.join(project_relative);
+        if !project_config.ends_with("unused") {
+            fs::create_dir_all(project_config.parent().unwrap()).unwrap();
+            fs::write(&project_config, project_before).unwrap();
+        }
+        emo_store::FactStore::open(home.join("facts.db")).unwrap();
+        let options = SetupOptions {
+            user_home: user,
+            config_overrides: [(override_name, user_config.clone())].into(),
+            emo_home: home,
+            mcp_command: std::env::current_exe().unwrap(),
+            daemon_command: None,
+            path_entries: vec![],
+            project_root: Some(project.clone()),
+            acknowledge_project_overrides: true,
+            dry_run: false,
+        };
+        let mut report = plan(&options).unwrap();
+        let steps = report.manual_steps.join("\n");
+        assert!(steps.contains("WARNING:"), "{case}: {steps}");
+        assert!(steps.contains("does not guarantee"), "{case}: {steps}");
+        apply(&mut report).unwrap();
+        if !project_config.ends_with("unused") {
+            assert_eq!(
+                fs::read(&project_config).unwrap(),
+                project_before.as_bytes()
+            );
+        }
+        let rendered = fs::read_to_string(&user_config).unwrap();
+        assert!(rendered.contains("EMO_HOME"), "{case}: {rendered}");
+        if case == "t3" {
+            let value: Value = serde_json::from_str(&rendered).unwrap();
+            assert_eq!(
+                value["projectSettingsOverrides"],
+                serde_json::from_str::<Value>(user_before).unwrap()["projectSettingsOverrides"]
+            );
+        }
+    }
+}
+
+#[test]
+fn setup_cli_requires_explicit_project_override_acknowledgment() {
+    let root = tempfile::tempdir().unwrap();
+    let user = root.path().join("home");
+    let project = root.path().join("project");
+    let pi = user.join("pi/mcp.json");
+    fs::create_dir_all(pi.parent().unwrap()).unwrap();
+    fs::create_dir_all(project.join(".pi")).unwrap();
+    fs::write(&pi, b"{}").unwrap();
+    let project_before = br#"{"mcpServers":{"emo":{"enabled":false}}}"#;
+    fs::write(project.join(".pi/mcp.json"), project_before).unwrap();
+    let run = |acknowledge: bool| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_emo"));
+        command
+            .current_dir(&project)
+            .env_clear()
+            .env("HOME", &user)
+            .env("PATH", root.path())
+            .env("EMO_HOME", root.path().join("emo-home"))
+            .env("EMO_MCP_BIN", std::env::current_exe().unwrap())
+            .env("EMO_PI_MCP_PATH", &pi)
+            .args(["setup", "--dry-run"]);
+        if acknowledge {
+            command.arg("--acknowledge-project-overrides");
+        }
+        command.output().unwrap()
+    };
+    let denied = run(false);
+    assert!(!denied.status.success());
+    let denied = format!(
+        "{}{}",
+        String::from_utf8_lossy(&denied.stdout),
+        String::from_utf8_lossy(&denied.stderr)
+    );
+    assert!(
+        denied.contains("--acknowledge-project-overrides"),
+        "{denied}"
+    );
+    assert_eq!(fs::read(&pi).unwrap(), b"{}");
+    assert_eq!(
+        fs::read(project.join(".pi/mcp.json")).unwrap(),
+        project_before
+    );
+
+    let accepted = run(true);
+    assert!(
+        accepted.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&accepted.stdout),
+        String::from_utf8_lossy(&accepted.stderr)
+    );
+    let accepted = String::from_utf8(accepted.stdout).unwrap();
+    assert!(accepted.contains("WARNING:"), "{accepted}");
+    assert!(accepted.contains("does not guarantee"), "{accepted}");
+    assert_eq!(fs::read(&pi).unwrap(), b"{}", "dry run must not write");
+    assert_eq!(
+        fs::read(project.join(".pi/mcp.json")).unwrap(),
+        project_before
+    );
+}
+
+#[test]
+fn malformed_project_layer_config_aborts_without_leaking_contents() {
+    let root = tempfile::tempdir().unwrap();
+    let user = root.path().join("home");
+    let project = root.path().join("project");
+    let home = root.path().join("emo-home");
+    let pi = user.join("pi/mcp.json");
+    fs::create_dir_all(pi.parent().unwrap()).unwrap();
+    fs::create_dir_all(project.join(".pi")).unwrap();
+    fs::write(&pi, b"{}").unwrap();
+    let canary = "private_project_canary";
+    fs::write(project.join(".pi/mcp.json"), format!("{{\"{canary}\":")).unwrap();
+    let options = SetupOptions {
+        user_home: user,
+        config_overrides: [("EMO_PI_MCP_PATH", pi.clone())].into(),
+        emo_home: home.clone(),
+        mcp_command: std::env::current_exe().unwrap(),
+        daemon_command: None,
+        path_entries: vec![],
+        project_root: Some(project),
+        acknowledge_project_overrides: true,
+        dry_run: false,
+    };
+    let error = format!("{:#}", plan(&options).unwrap_err());
+    assert!(
+        error.contains("project-layer config cannot be validated"),
+        "{error}"
+    );
+    assert!(!error.contains(canary), "{error}");
+    assert_eq!(fs::read(pi).unwrap(), b"{}");
+    assert!(!home.exists());
+}
+
+#[test]
+fn project_override_appearing_after_planning_aborts_before_harness_writes() {
+    let root = tempfile::tempdir().unwrap();
+    let user = root.path().join("home");
+    let project = root.path().join("project");
+    let home = root.path().join("emo-home");
+    let pi = user.join("pi/mcp.json");
+    fs::create_dir_all(pi.parent().unwrap()).unwrap();
+    fs::create_dir_all(project.join(".pi")).unwrap();
+    fs::write(&pi, b"{}").unwrap();
+    emo_store::FactStore::open(home.join("facts.db")).unwrap();
+    let options = SetupOptions {
+        user_home: user,
+        config_overrides: [("EMO_PI_MCP_PATH", pi.clone())].into(),
+        emo_home: home.clone(),
+        mcp_command: std::env::current_exe().unwrap(),
+        daemon_command: None,
+        path_entries: vec![],
+        project_root: Some(project.clone()),
+        acknowledge_project_overrides: false,
+        dry_run: false,
+    };
+    let mut report = plan(&options).unwrap();
+    fs::write(
+        project.join(".pi/mcp.json"),
+        br#"{"mcpServers":{"emo":{"enabled":false}}}"#,
+    )
+    .unwrap();
+
+    let error = format!("{:#}", apply(&mut report).unwrap_err());
+    assert!(error.contains("--acknowledge-project-overrides"), "{error}");
+    assert_eq!(fs::read(&pi).unwrap(), b"{}");
+    assert!(!home.join("GUIDE.md").exists());
+    assert!(!report.harnesses.iter().any(|harness| harness.configured));
+}
+
+#[test]
+fn undetected_harness_project_config_does_not_block_detected_setup() {
+    let root = tempfile::tempdir().unwrap();
+    let user = root.path().join("home");
+    let project = root.path().join("project");
+    let claude = user.join(".claude.json");
+    fs::create_dir_all(&user).unwrap();
+    fs::create_dir_all(project.join(".pi")).unwrap();
+    fs::write(&claude, b"{\"keep\":true}\n").unwrap();
+    fs::write(project.join(".pi/mcp.json"), b"{\"private_canary\":").unwrap();
+    let options = SetupOptions {
+        user_home: user,
+        config_overrides: Default::default(),
+        emo_home: root.path().join("emo-home"),
+        mcp_command: std::env::current_exe().unwrap(),
+        daemon_command: None,
+        path_entries: vec![],
+        project_root: Some(project),
+        acknowledge_project_overrides: false,
+        dry_run: true,
+    };
+
+    let report = plan(&options).unwrap();
+    assert_eq!(report.detected_count(), 1, "{report:?}");
+    assert_eq!(fs::read(claude).unwrap(), b"{\"keep\":true}\n");
 }
 
 #[test]
@@ -493,9 +830,18 @@ fn registry_queries_and_setup_preview_are_read_only_and_redacted() {
                 "roo-code",
                 "existing editor-globalStorage-specific file required",
             ),
-            ("pi", "project .pi/mcp.json is not written"),
-            ("t3-code", "flattened command/args/env entry"),
-            ("gptme", "sibling runtime/local overlays abort"),
+            (
+                "pi",
+                "project .pi/mcp.json at the current workspace root is checked",
+            ),
+            (
+                "t3-code",
+                "projectSettingsOverrides emo entry in the effective settings file",
+            ),
+            (
+                "gptme",
+                "workspace-root gptme.toml emo overrides or MCP disablement",
+            ),
             ("goose", "aliases, tags and merge keys are rejected"),
         ] {
             if args == ["harness", "show", id] {

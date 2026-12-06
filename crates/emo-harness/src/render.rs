@@ -118,7 +118,7 @@ impl<'de> Deserialize<'de> for UniqueJsonValue {
 /// Parse strict JSON while rejecting duplicate object keys at every depth.
 /// `serde_json::Value` alone keeps only the last duplicate, which could drop
 /// security-relevant policy before setup decides what to preserve.
-fn parse_unique_json(existing: &str) -> Result<Value> {
+pub fn parse_strict_json(existing: &str) -> Result<Value> {
     let mut deserializer = serde_json::Deserializer::from_str(existing);
     let value = UniqueJsonValue::deserialize(&mut deserializer)
         .map_err(|_| anyhow!("invalid JSON"))?
@@ -439,7 +439,7 @@ impl HarnessAdapter {
             servers["emo"] = Item::Table(emo);
             return Ok(doc.to_string().into_bytes());
         }
-        let mut root = parse_unique_json(existing.unwrap_or("{}"))?;
+        let mut root = parse_strict_json(existing.unwrap_or("{}"))?;
         let root_object = root
             .as_object_mut()
             .ok_or_else(|| anyhow!("config must be an object"))?;

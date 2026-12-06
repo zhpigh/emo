@@ -34,9 +34,9 @@ intercept prompts, execute hooks, or persist credentials or message content.
 | `zed` | `~/.config/zed/settings.json` (macOS and normal Linux) | nonstandard Linux `XDG_CONFIG_HOME` requires `EMO_ZED_SETTINGS_PATH`; strict JSON only; JSONC and live session excluded |
 | `devin-local` | `~/.config/devin/mcp_config.json` | current Local 3.6 / v3000.3 path; strict JSON and no live Devin or legacy Windsurf session |
 | `roo-code` | VS Code globalStorage `settings/mcp_settings.json` | existing editor-specific file required; custom storage uses `EMO_ROO_MCP_SETTINGS_PATH`; strict JSON and no live session |
-| `pi` | `~/.pi/agent/mcp.json` | exact `EMO_PI_MCP_PATH` override; project `.pi/mcp.json` is not written; strict JSON and no live session |
-| `t3-code` | `~/.t3/userdata/settings.json` | exact `EMO_T3_CODE_SETTINGS_PATH` override; flattened stdio schema; strict JSON and no live session |
-| `gptme` | `$XDG_CONFIG_HOME/gptme/config.toml` or `~/.config/gptme/config.toml` | exact `EMO_GPTME_CONFIG_PATH` override; XDG redirect requires installation evidence; comment-preserving TOML; explicit disablement and sibling runtime/local overlays abort; no live session |
+| `pi` | `~/.pi/agent/mcp.json` | exact `EMO_PI_MCP_PATH` override; checks only workspace-root `.pi/mcp.json`; known `emo` override requires acknowledgment; project config is never written; strict JSON and no live session |
+| `t3-code` | `~/.t3/userdata/settings.json` | exact `EMO_T3_CODE_SETTINGS_PATH` override; flattened stdio schema; any opaque `projectSettingsOverrides[*].mcpServers.emo` entry requires acknowledgment; strict JSON and no live session |
+| `gptme` | `$XDG_CONFIG_HOME/gptme/config.toml` or `~/.config/gptme/config.toml` | exact `EMO_GPTME_CONFIG_PATH` override; XDG redirect requires installation evidence; comment-preserving TOML; explicit disablement and sibling runtime/local overlays abort; checks only workspace-root `gptme.toml` for project override/disablement; no live session |
 | `goose` | existing source-supported shared `config.yaml` | exact `EMO_GOOSE_CONFIG_PATH` override; aliases, tags and merge keys rejected; provider/model/permission policy preserved; no live session |
 
 Official sources and verification labels are recorded in the Rust registry and
