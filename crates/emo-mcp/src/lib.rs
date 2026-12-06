@@ -156,7 +156,7 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "send_message",
-            "description": "Send a text message or a local file through a connected channel. Google Chat (googlechat), Microsoft Teams (teams), Mastodon (mastodon), and Viber (viber) are text-only; Matrix (matrix) is also text-only. file_path is unsupported for all five. Microsoft Teams and Matrix reject reply_to. Mastodon sends are replies only and require reply_to. Viber receive is blocked pending owner-approved public webhook ingress. Use wechat for WeChat, wecom for Enterprise WeChat, slack for Slack, googlechat for Google Chat, teams for Microsoft Teams, matrix for Matrix, mastodon for Mastodon, and viber for Viber; these are separate channels.",
+            "description": "Send a text message or a local file through a connected channel. Google Chat (googlechat), Microsoft Teams (teams), Mastodon (mastodon), and Viber (viber) are text-only; Matrix (matrix) is also text-only. file_path is unsupported for all five. Microsoft Teams rejects reply_to; Matrix replies are also unsupported. Mastodon sends are replies only and require reply_to. Viber receive is blocked pending owner-approved public webhook ingress. Use wechat for WeChat, wecom for Enterprise WeChat, slack for Slack, googlechat for Google Chat, teams for Microsoft Teams, matrix for Matrix, mastodon for Mastodon, and viber for Viber; these are separate channels.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
