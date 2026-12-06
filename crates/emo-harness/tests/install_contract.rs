@@ -966,6 +966,43 @@ emo = { command = '/fixture/bin/emo-mcp', args = [], env = { EMO_HOME = '/fixtur
 }
 
 #[test]
+fn grok_build_rejects_user_disabled_server_policy() {
+    let grok = ADAPTERS
+        .iter()
+        .find(|adapter| adapter.id == "grok-build")
+        .unwrap();
+    let valid = "disabled_mcp_servers = ['other']\n";
+    let rendered = grok.render(Some(valid), &fixture_spec()).unwrap();
+    let document = String::from_utf8(rendered).unwrap();
+    let parsed = document.parse::<toml_edit::DocumentMut>().unwrap();
+    let disabled = parsed["disabled_mcp_servers"].as_array().unwrap();
+    assert_eq!(
+        disabled
+            .iter()
+            .map(|value| value.as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["other"]
+    );
+    assert_eq!(
+        grok.render(Some(&document), &fixture_spec()).unwrap(),
+        document.as_bytes()
+    );
+
+    for invalid in [
+        "disabled_mcp_servers = ['emo']\n",
+        "disabled_mcp_servers = 'secret-canary'\n",
+        "disabled_mcp_servers = [1]\n",
+        "disabled_mcp_servers = [{ name = 'emo' }]\n",
+    ] {
+        let error = grok.render(Some(invalid), &fixture_spec()).unwrap_err();
+        let message = format!("{error:#}");
+        assert!(message.contains("disabled_mcp_servers"), "{message}");
+        assert!(!message.contains("secret-canary"), "{message}");
+        assert!(!message.contains("other"), "{message}");
+    }
+}
+
+#[test]
 fn new_adapter_renderers_use_the_official_server_containers_and_shapes() {
     let fixtures: Vec<Value> = serde_json::from_str(include_str!("fixtures/install.json")).unwrap();
     for id in [

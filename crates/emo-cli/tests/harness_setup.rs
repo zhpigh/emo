@@ -625,6 +625,13 @@ fn registry_queries_and_setup_preview_are_read_only_and_redacted() {
                 "{text}"
             );
         }
+        if args == ["harness", "show", "grok-build"] {
+            assert!(text.contains("comment-preserving TOML"), "{text}");
+            assert!(
+                text.contains("disabled_mcp_servers containing emo"),
+                "{text}"
+            );
+        }
         for (id, diagnostic) in [
             (
                 "continue",

@@ -283,6 +283,9 @@ async fn run() -> anyhow::Result<ExitCode> {
                         emo_harness::Format::OhMyPiJson => println!(
                             "configuration: strict JSON only; PI_CONFIG_DIR is home-relative; PI_CODING_AGENT_DIR applies to the default profile; OMP_PROFILE wins over legacy PI_PROFILE; named profiles use <config root>/profiles/<name>/agent/mcp.json"
                         ),
+                        emo_harness::Format::GrokToml => println!(
+                            "configuration: comment-preserving TOML with inline or expanded tables; disabled_mcp_servers containing emo and invalid enabled/timeout policy fail closed"
+                        ),
                         _ => {}
                     }
                 }

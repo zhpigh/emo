@@ -195,6 +195,28 @@ fn is_string_to_unsigned_integer_map(item: &Item) -> bool {
     })
 }
 
+/// Grok Build keeps personal disable state in this top-level user-config
+/// denylist. Setup must not claim an `emo` server is configured while that
+/// policy still prevents Grok from starting it.
+fn validate_grok_disabled_servers(doc: &DocumentMut) -> Result<()> {
+    if let Some(policy) = doc.get("disabled_mcp_servers") {
+        let policy = policy.as_array().ok_or_else(|| {
+            anyhow!(
+                "existing Grok Build disabled_mcp_servers policy is invalid; review it manually"
+            )
+        })?;
+        ensure!(
+            policy.iter().all(|value| value.as_str().is_some()),
+            "existing Grok Build disabled_mcp_servers policy is invalid; review it manually"
+        );
+        ensure!(
+            !policy.iter().any(|value| value.as_str() == Some("emo")),
+            "existing Grok Build disabled_mcp_servers policy disables emo; review it manually"
+        );
+    }
+    Ok(())
+}
+
 /// Continue requires user-owned metadata and accepts a YAML list of MCP
 /// servers. Edit that list losslessly so unrelated comments and layout remain
 /// intact, and reject duplicate mapping keys before making any mutation.
@@ -284,6 +306,9 @@ impl HarnessAdapter {
                 .unwrap_or("")
                 .parse::<DocumentMut>()
                 .map_err(|_| anyhow!("invalid TOML"))?;
+            if self.format == Format::GrokToml {
+                validate_grok_disabled_servers(&doc)?;
+            }
             if !doc.contains_key("mcp_servers") {
                 doc["mcp_servers"] = Item::Table(Table::new());
             }
