@@ -1227,6 +1227,12 @@ mod tests {
         event
     }
 
+    fn malformed_participant_event(id: &str) -> DmEvent {
+        let mut event = event(id, "malformed participant");
+        event.participant_ids = vec!["42".into(), "not-numeric".into()];
+        event
+    }
+
     /// Mirror X's documented DM-event selector contract in the hermetic HTTP
     /// fixture. Invalid selectors receive HTTP 400, which makes cursor-save
     /// regressions fail visibly instead of silently accepting a bad request.
@@ -1838,12 +1844,14 @@ mod tests {
         let interval = Duration::from_secs(60);
         let mut malformed_newest = page(Some("OLDER"));
         malformed_newest.data = vec![
+            malformed_participant_event("105"),
             malformed_event("104"),
             event("103", "three"),
             event("101", "one"),
         ];
         let mut corrected_newest = page(Some("OLDER"));
         corrected_newest.data = vec![
+            event("105", "five"),
             event("104", "four"),
             event("103", "three"),
             event("101", "one"),
@@ -1856,7 +1864,7 @@ mod tests {
             transport.clone(),
             Some(path.clone()),
             PollCursor::new("99".into()),
-            2,
+            4,
             interval,
         );
         let handle = tokio::spawn(run_polling(task));
@@ -1881,13 +1889,13 @@ mod tests {
             transport.clone(),
             Some(path.clone()),
             PollCursor::new("99".into()),
-            2,
+            4,
             interval,
         );
         let handle = tokio::spawn(run_polling(task));
         tokio::task::yield_now().await;
         tokio::time::advance(interval).await;
-        for expected in ["101", "103", "104"] {
+        for expected in ["101", "103", "104", "105"] {
             let message = receive_event(&mut receiver).await;
             assert_eq!(message.envelope.message_id, expected);
         }
@@ -2061,11 +2069,12 @@ mod tests {
         ));
     }
 
-    #[tokio::test]
-    async fn http_transport_skips_wrong_typed_items_and_preserves_page_cardinality() {
+    #[tokio::test(start_paused = true)]
+    async fn http_transport_rejects_undecodable_items_and_replays_the_corrected_page() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("x-poll-cursor.json");
-        let newest = serde_json::json!({
+        let interval = Duration::from_secs(60);
+        let malformed = serde_json::json!({
             "data": [
                 {
                     "id": "103",
@@ -2076,7 +2085,6 @@ mod tests {
                     "text": "three"
                 },
                 { "id": 102, "text": "wrong typed id" },
-                null,
                 {
                     "id": "101",
                     "event_type": "MessageCreate",
@@ -2089,57 +2097,91 @@ mod tests {
             "meta": { "next_token": "OLDER" }
         })
         .to_string();
-        let empty = serde_json::json!({ "data": [], "meta": {} }).to_string();
-        let (base, requests, server) = spawn_http_server(vec![
-            (200, newest, None),
-            (200, empty.clone(), None),
-            (200, empty, None),
-        ])
-        .await;
+        let corrected = serde_json::json!({
+            "data": [
+                {
+                    "id": "103",
+                    "event_type": "MessageCreate",
+                    "dm_conversation_id": "123456789012345",
+                    "sender_id": "42",
+                    "participant_ids": ["42"],
+                    "text": "three"
+                },
+                {
+                    "id": "102",
+                    "event_type": "MessageCreate",
+                    "dm_conversation_id": "123456789012345",
+                    "sender_id": "42",
+                    "participant_ids": ["42"],
+                    "text": "two"
+                },
+                {
+                    "id": "101",
+                    "event_type": "MessageCreate",
+                    "dm_conversation_id": "123456789012345",
+                    "sender_id": "42",
+                    "participant_ids": ["42"],
+                    "text": "one"
+                }
+            ],
+            "meta": { "next_token": "OLDER" }
+        })
+        .to_string();
+        let (base, requests, server) =
+            spawn_http_server(vec![(200, malformed, None), (200, corrected, None)]).await;
         let config = XConfig::new("test-token")
             .with_user_id("99")
             .with_api_base(base);
         let transport = Arc::new(crate::transport::HttpTransport::new(config).unwrap());
-        let (task, stop, mut receiver) = polling_task_with_max_results(
+
+        let (task, _stop, mut receiver) = polling_task_with_interval(
+            transport.clone(),
+            Some(path.clone()),
+            PollCursor::new("99".into()),
+            3,
+            interval,
+        );
+        let handle = tokio::spawn(run_polling(task));
+        tokio::task::yield_now().await;
+        tokio::time::advance(interval).await;
+        finish_task(handle, "undecodable page shutdown").await;
+        assert!(!path.exists());
+        assert!(matches!(
+            receiver.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty | mpsc::error::TryRecvError::Disconnected)
+        ));
+
+        // The raw id on the undecodable item never became a cursor boundary.
+        // Restarting from the untouched position replays the corrected item
+        // together with its valid neighbors instead of permanently losing it.
+        let (task, stop, mut receiver) = polling_task_with_interval(
             transport,
             Some(path.clone()),
             PollCursor::new("99".into()),
-            4,
+            3,
+            interval,
         );
         let handle = tokio::spawn(run_polling(task));
-
-        let first = tokio::time::timeout(Duration::from_secs(2), receiver.recv())
-            .await
-            .unwrap()
-            .unwrap();
-        let second = tokio::time::timeout(Duration::from_secs(2), receiver.recv())
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(first.envelope.message_id, "101");
-        assert_eq!(second.envelope.message_id, "103");
-
-        tokio::time::timeout(Duration::from_secs(2), server)
-            .await
-            .unwrap()
-            .unwrap();
+        tokio::task::yield_now().await;
+        tokio::time::advance(interval).await;
+        for expected in ["101", "102", "103"] {
+            let message = receive_event(&mut receiver).await;
+            assert_eq!(message.envelope.message_id, expected);
+        }
         let _ = stop.send(true);
-        tokio::time::timeout(Duration::from_secs(2), handle)
-            .await
-            .unwrap()
-            .unwrap();
+        finish_task(handle, "corrected page shutdown").await;
+        finish_task(server, "HTTP fixture shutdown").await;
 
         let requests = requests.lock().unwrap();
-        assert_eq!(requests.len(), 3);
+        assert_eq!(requests.len(), 2);
         assert!(!requests[0].contains("pagination_token"));
-        assert!(requests[1].contains("pagination_token=OLDER"));
-        assert!(!requests[2].contains("pagination_token"));
+        assert!(!requests[1].contains("pagination_token"));
         drop(requests);
 
-        let cursor = PollCursor::load(&path, "99").unwrap();
-        assert_eq!(cursor.next_poll(), PollKind::Newest);
-        assert!(cursor.newest_event_is_seen("103"));
-        assert!(!cursor.newest_event_is_seen("104"));
+        assert_eq!(
+            PollCursor::load(&path, "99").unwrap(),
+            PollCursor::new("99".into())
+        );
     }
 
     #[tokio::test]

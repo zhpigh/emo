@@ -7,6 +7,11 @@ X API v2 routes at `https://api.x.com`. It uses OAuth 2.0 Authorization Code
 with PKCE and user-context access tokens. Implementation does not imply that a
 particular app, account, subscription, or endpoint entitlement is available.
 
+The HTTP client explicitly disables reqwest's automatic system/environment
+proxies. `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, their lowercase variants, and
+OS proxy configuration cannot reroute official X API credential- or body-bearing
+traffic through an intermediary. Redirects remain disabled.
+
 Enabled locally:
 
 - Bounded polling of `GET /2/dm_events` with the documented pagination token.
@@ -166,15 +171,18 @@ In particular, `dm_conversation_id`, `participant_ids`, and `sender_id` are even
 fields; the latter two are also requested through `expansions` for the
 corresponding User objects. Expansion-only requests do not populate the inline
 identity fields consumed by the adapter. Event ids must be nonempty ASCII decimal
-strings of at most 19 digits. An invalid event id or an item that
-cannot be decoded is skipped individually, and the poller continues through the
-remaining page events. A `MessageCreate` with a valid numeric id but
-missing/invalid conversation, sender, or participant identity instead fails the
-page before either polling lane advances. Safe valid neighbors may already have
-been delivered, but the malformed event is never used as a cursor boundary and
-its page token is not persisted, so a corrected page can be replayed after
-restart. Individually skipped non-identity items retain their page position so a
-full page remains full for overflow inference.
+strings of at most 19 digits. A decodable event with an invalid id is skipped
+individually, and the poller continues through the remaining page events. An item
+that cannot be decoded rejects the whole page before either polling lane advances;
+replacing it with a placeholder would discard its raw id while valid neighbors
+could still become cursor boundaries. A `MessageCreate` with a valid numeric id
+but missing/invalid conversation, sender, or participant identity also fails the
+page before either polling lane advances; every participant id must be numeric.
+Safe valid neighbors may already have been delivered for this decodable malformed
+identity case, but the malformed event is never used as a cursor boundary and its
+page token is not persisted, so a corrected page can be replayed after restart.
+Individually skipped invalid-id events retain their page position so a full page
+remains full for overflow inference.
 
 The daemon persists a bounded, content-free cursor at
 `$EMO_HOME/run/x-poll-cursor.json` (or the selected home's `run` directory). It

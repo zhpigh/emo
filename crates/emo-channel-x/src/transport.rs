@@ -192,6 +192,9 @@ impl HttpTransport {
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(30))
             .user_agent(USER_AGENT)
+            // Credential- and body-bearing requests must never be rerouted by
+            // ambient HTTP(S)_PROXY/ALL_PROXY or OS proxy configuration.
+            .no_proxy()
             // A bearer token must never be forwarded to a redirect target.
             .redirect(reqwest::redirect::Policy::none())
             .build()

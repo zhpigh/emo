@@ -263,36 +263,130 @@ async fn read_pages_without_the_documented_data_array_fail_closed() {
 }
 
 #[tokio::test]
-async fn read_pages_skip_wrong_typed_items_without_rejecting_valid_neighbors() {
-    let server = MockServer::start(vec![Scripted {
-        status: 200,
-        headers: vec![],
-        body: json!({
-            "data": [
-                { "id": "103" },
-                { "id": 102 },
-                null,
-                { "id": "101", "participant_ids": null },
-                { "id": "100" }
-            ],
-            "meta": { "next_token": "OLDER" }
-        })
-        .to_string(),
-    }])
-    .await;
-    let transport = transport(&server.base);
+async fn read_pages_with_undecodable_items_fail_closed() {
+    for malformed in [
+        json!({ "id": 102 }),
+        json!(null),
+        json!({ "id": "101", "participant_ids": null }),
+    ] {
+        let server = MockServer::start(vec![Scripted {
+            status: 200,
+            headers: vec![],
+            body: json!({
+                "data": [
+                    { "id": "103" },
+                    malformed,
+                    { "id": "100" }
+                ],
+                "meta": { "next_token": "OLDER" }
+            })
+            .to_string(),
+        }])
+        .await;
+        let transport = transport(&server.base);
 
-    let (page, _snapshot) = transport
-        .fetch_events(&EventQuery::AllConversations, None, 5)
-        .await
-        .unwrap();
-    assert_eq!(page.data.len(), 5);
-    assert_eq!(page.data[0].id, "103");
-    assert_eq!(page.data[1].id, "");
-    assert_eq!(page.data[2].id, "");
-    assert_eq!(page.data[3].id, "");
-    assert_eq!(page.data[4].id, "100");
-    assert_eq!(page.meta.next_token.as_deref(), Some("OLDER"));
+        let error = transport
+            .fetch_events(&EventQuery::AllConversations, None, 3)
+            .await
+            .unwrap_err();
+        assert_eq!(error, crate::transport::XApiError::Malformed);
+        assert_eq!(server.requests().len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn ambient_proxy_environment_cannot_reroute_official_transport_traffic() {
+    const CHILD_MARKER: &str = "EMO_X_PROXY_REGRESSION_CHILD";
+
+    if std::env::var_os(CHILD_MARKER).is_some() {
+        let server = MockServer::start(vec![
+            Scripted {
+                status: 200,
+                headers: vec![],
+                body: json!({ "data": [], "meta": {} }).to_string(),
+            },
+            Scripted {
+                status: 201,
+                headers: vec![],
+                body: json!({
+                    "data": {
+                        "dm_conversation_id": "123456789012345",
+                        "dm_event_id": "1900000000000000006"
+                    }
+                })
+                .to_string(),
+            },
+        ])
+        .await;
+        let config = XConfig::new("test-token")
+            .with_user_id("99")
+            .with_api_base(&server.base);
+        let transport = HttpTransport::new(config).unwrap();
+
+        let (page, _snapshot) = transport
+            .fetch_events(&EventQuery::AllConversations, None, 1)
+            .await
+            .unwrap();
+        assert!(page.data.is_empty());
+        let sent = transport
+            .send_text(&SendTarget::Participant("42".into()), "synthetic body")
+            .await
+            .unwrap();
+        assert_eq!(sent.dm_event_id, "1900000000000000006");
+        assert_eq!(server.requests().len(), 2);
+        return;
+    }
+
+    use std::process::Command;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    // Run the environment-sensitive half in a fresh test process so proxy
+    // variables cannot race parallel tests in this process. The trap proxy
+    // returns 502 and records any accidental use.
+    let trap = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let trap_address = trap.local_addr().unwrap();
+    let proxy_hits = Arc::new(AtomicUsize::new(0));
+    let recorded_hits = Arc::clone(&proxy_hits);
+    let proxy_task = tokio::spawn(async move {
+        while let Ok((mut socket, _)) = trap.accept().await {
+            recorded_hits.fetch_add(1, Ordering::SeqCst);
+            let mut buffer = [0_u8; 1_024];
+            let _ = socket.read(&mut buffer).await;
+            let _ = socket
+                .write_all(
+                    b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .await;
+        }
+    });
+    let proxy_url = format!("http://{trap_address}");
+    let output = tokio::task::spawn_blocking(move || {
+        Command::new(std::env::current_exe().unwrap())
+            .arg("--exact")
+            .arg("tests::ambient_proxy_environment_cannot_reroute_official_transport_traffic")
+            .arg("--nocapture")
+            .env(CHILD_MARKER, "1")
+            .env("HTTP_PROXY", &proxy_url)
+            .env("http_proxy", &proxy_url)
+            .env("HTTPS_PROXY", &proxy_url)
+            .env("https_proxy", &proxy_url)
+            .env("ALL_PROXY", &proxy_url)
+            .env("all_proxy", &proxy_url)
+            .env("NO_PROXY", "example.invalid")
+            .env("no_proxy", "example.invalid")
+            .output()
+    })
+    .await
+    .unwrap();
+    proxy_task.abort();
+
+    assert!(
+        output.status.success(),
+        "proxy-isolated child failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(proxy_hits.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test]

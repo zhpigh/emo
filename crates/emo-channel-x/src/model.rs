@@ -14,7 +14,7 @@ use std::fmt;
 use emo_core::{
     EmoError, EmoResult, Envelope, InboundMessage, MessageKind, SecretBytes, now_unix_ms,
 };
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, de::Error as _};
 
 /// One DM event as returned by the read endpoints.
 #[derive(Clone, Default, Deserialize)]
@@ -93,9 +93,10 @@ pub struct DmMeta {
 ///
 /// The documented `data` array is required. A response without it is not a DM
 /// event page, so it fails closed at the page level instead of being read as
-/// an empty page with no events. Individual events inside an otherwise valid
-/// page keep their own explicit malformed-event classification, so one bad
-/// event cannot reject the whole page.
+/// an empty page with no events. An item that cannot be decoded also rejects the
+/// whole page: replacing it with a placeholder would discard its raw id and
+/// could let neighboring ids advance the cursor past an unread event. Decodable
+/// events keep their own explicit malformed-event classification.
 #[derive(Debug, Clone, Default)]
 pub struct DmEventPage {
     pub data: Vec<DmEvent>,
@@ -115,15 +116,15 @@ impl<'de> Deserialize<'de> for DmEventPage {
         }
 
         let raw = RawPage::deserialize(deserializer)?;
-        // Decode each item independently so one wrong-typed event cannot
-        // reject an otherwise valid page. Failed items become malformed
-        // placeholders: the poller skips their empty ids individually, while
-        // retaining the original page cardinality for overflow inference.
-        let data = raw
-            .data
-            .into_iter()
-            .map(|value| serde_json::from_value::<DmEvent>(value).unwrap_or_default())
-            .collect();
+        let mut data = Vec::with_capacity(raw.data.len());
+        for value in raw.data {
+            // Never replace an undecodable item with a default event. Doing so
+            // drops its raw id while valid neighbors can still become cursor
+            // boundaries, permanently hiding the malformed item on replay.
+            let event = serde_json::from_value::<DmEvent>(value)
+                .map_err(|_| D::Error::custom("malformed DM event item"))?;
+            data.push(event);
+        }
         Ok(Self {
             data,
             meta: raw.meta,
@@ -288,7 +289,8 @@ pub(crate) fn message_create_is_malformed(event: &DmEvent) -> bool {
                 .as_deref()
                 .is_some_and(is_valid_conversation_id)
             || !event.sender_id.as_deref().is_some_and(is_numeric_id)
-            || event.participant_ids.is_empty())
+            || event.participant_ids.is_empty()
+            || event.participant_ids.iter().any(|id| !is_numeric_id(id)))
 }
 
 /// Classify one documented DM event without retaining its body.
@@ -456,31 +458,23 @@ mod tests {
     }
 
     #[test]
-    fn event_pages_skip_wrong_typed_items_without_losing_valid_neighbors() {
-        let page: DmEventPage = serde_json::from_value(serde_json::json!({
-            "data": [
-                { "id": "103" },
-                { "id": 102 },
-                null,
-                {
-                    "id": "101",
-                    "participant_ids": null
-                },
-                { "id": "100" }
-            ],
-            "meta": { "next_token": "OLDER" }
-        }))
-        .unwrap();
-
-        // Placeholders preserve the raw page length so a full page remains
-        // full for overflow inference even when one item is malformed.
-        assert_eq!(page.data.len(), 5);
-        assert_eq!(page.data[0].id, "103");
-        assert_eq!(page.data[1].id, "");
-        assert_eq!(page.data[2].id, "");
-        assert_eq!(page.data[3].id, "");
-        assert_eq!(page.data[4].id, "100");
-        assert_eq!(page.meta.next_token.as_deref(), Some("OLDER"));
+    fn event_pages_reject_undecodable_items_without_losing_their_ids() {
+        for malformed in [
+            serde_json::json!({ "id": 102 }),
+            serde_json::json!(null),
+            serde_json::json!({ "id": "101", "participant_ids": null }),
+        ] {
+            let error = serde_json::from_value::<DmEventPage>(serde_json::json!({
+                "data": [
+                    { "id": "103" },
+                    malformed,
+                    { "id": "100" }
+                ],
+                "meta": { "next_token": "OLDER" }
+            }))
+            .unwrap_err();
+            assert!(error.to_string().contains("malformed DM event item"));
+        }
     }
 
     #[test]
@@ -635,6 +629,35 @@ mod tests {
             classify_inbound(join, "99"),
             InboundDisposition::Ignored
         ));
+    }
+
+    #[test]
+    fn message_create_requires_every_participant_id_to_be_numeric() {
+        let mut event = DmEvent {
+            id: "3".into(),
+            created_at: None,
+            dm_conversation_id: Some("123456789012345".into()),
+            event_type: Some(EVENT_TYPE_MESSAGE_CREATE.into()),
+            sender_id: Some("4".into()),
+            participant_ids: vec!["4".into(), "5".into()],
+            text: Some("hello".into()),
+            attachments: vec![],
+        };
+        assert!(!message_create_is_malformed(&event));
+
+        for participant_ids in [
+            vec!["not-numeric".to_owned()],
+            vec!["4".to_owned(), "５".to_owned()],
+            vec!["12345678901234567890".to_owned()],
+            vec![],
+        ] {
+            event.participant_ids = participant_ids;
+            assert!(message_create_is_malformed(&event));
+            assert!(matches!(
+                classify_inbound(event.clone(), "99"),
+                InboundDisposition::Malformed
+            ));
+        }
     }
 
     #[test]
