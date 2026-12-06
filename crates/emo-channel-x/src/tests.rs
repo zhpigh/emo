@@ -200,10 +200,18 @@ async fn the_read_route_matches_the_documented_endpoint() {
         .find(|(name, _)| name == "dm_event.fields")
         .map(|(_, value)| value.as_str())
         .unwrap();
-    assert!(fields.split(',').any(|field| field == "sender_id"));
-    assert!(fields.split(',').any(|field| field == "participant_ids"));
-    assert!(fields.split(',').any(|field| field == "dm_conversation_id"));
-    assert!(fields.split(',').any(|field| field == "event_type"));
+    assert_eq!(
+        fields,
+        "attachments,created_at,dm_conversation_id,entities,event_type,id,text"
+    );
+    assert!(!fields.split(',').any(|field| field == "sender_id"));
+    assert!(!fields.split(',').any(|field| field == "participant_ids"));
+    let expansions = query
+        .iter()
+        .find(|(name, _)| name == "expansions")
+        .map(|(_, value)| value.as_str())
+        .unwrap();
+    assert_eq!(expansions, "participant_ids,sender_id");
 }
 
 #[tokio::test]

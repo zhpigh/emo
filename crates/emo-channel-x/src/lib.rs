@@ -29,7 +29,10 @@
 //! Readiness is reported honestly. An adapter that is implemented but not
 //! live-verified says so, and the owner-attested `live_verified` marker must
 //! only be set after the acceptance steps in
-//! `docs/subsystems/emo-channel-x.md` have been completed.
+//! `docs/subsystems/emo-channel-x.md` have been completed. The owner-attested
+//! `missing_entitlement` marker is a local fail-closed gate: it disables reads
+//! and sends and is not a live entitlement, billing, account-activity, XAA, or
+//! delivery check.
 
 pub mod channel;
 pub mod config;

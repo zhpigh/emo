@@ -63,13 +63,17 @@ emo does not retain or revoke tokens automatically.
 - `missing_credentials`: no access token is configured.
 - `implemented_but_unverified`: adapter code exists, but live access has not
   been verified (the default).
-- `missing_entitlement`: the owner has verified credentials but not the
-  required product/API entitlement.
+- `missing_entitlement`: the owner has recorded that the required product/API
+  entitlement is missing. This is an owner-attested local fail-closed marker,
+  not an automated or live entitlement check: it disables polling, preparation,
+  validation, confirmed sending, and the advertised text-send capability, and no
+  request may leave the process while it is set.
 - `live_verified`: owner-attested only; set `EMO_X_READINESS=live_verified`
   after completing the acceptance steps below.
 
 The marker is not an automated X entitlement check and must not be used to
-claim support before evidence exists. Exact live acceptance steps:
+claim support before evidence exists. It also does not verify account activity,
+billing, XAA availability, or delivery. Exact live acceptance steps:
 
 1. In the X Developer Console, verify an authorized app and user-context OAuth
    configuration with precisely the four scopes above.
@@ -93,8 +97,9 @@ claim support before evidence exists. Exact live acceptance steps:
    account/app evidence outside this repository. Never commit tokens or evidence
    containing private account information.
 
-No live account, token, send, entitlement check, or billing check was used to
-build or locally validate this adapter.
+No live account, account activity, token, send, entitlement check, billing check,
+XAA check, or delivery verification was used to build or locally validate this
+adapter.
 
 ## CLI send confirmation
 
@@ -113,7 +118,11 @@ hash, approval id, short-lived confirmation code, and expiry. Review the
 recipient and exact command, then repeat it with `--approval-id` and
 `--confirmation-code` from that preview. The daemon binds the approval to the
 exact target and body hash, consumes it once before network I/O, and expires it
-after two minutes. Do not forward confirmation codes or put them in logs.
+after two minutes. The daemon's shared send-budget admission runs only after that
+atomic consumption, so concurrent replays cannot double-charge or double-send.
+If budget admission fails, the approval remains consumed and no send is attempted;
+the operator must prepare a fresh approval. Do not forward confirmation codes or
+put them in logs.
 
 The MCP send tool does not expose approval creation or confirmation. X sends
 through MCP fail closed; use the human CLI path. Existing direct-send channels
@@ -150,7 +159,9 @@ all unseen ids on that page and does not restart the crawl. Newest-page events
 at or below the high-water mark are treated as already observed even after the
 volatile dedupe window evicts them; backlog pages still deliver older history.
 A DM event response must contain the documented `data` array; a page missing it
-is rejected as malformed without cursor advancement. Event ids must be nonempty
+is rejected as malformed without cursor advancement. Read requests select only
+documented `dm_event.fields`; `participant_ids` and `sender_id` are requested
+through `expansions`, never as event-field selectors. Event ids must be nonempty
 ASCII decimal strings of at most 19 digits. An invalid event id, an item that
 cannot be decoded, or a `MessageCreate` with missing/invalid conversation or
 sender references is skipped individually; the poller continues through the
@@ -196,9 +207,12 @@ response with invalid conversation/event ids is ambiguous because X may have
 accepted the DM before the failure. Emo does not retry it. It records metadata
 and looks for an event sent by the authenticated user within a bounded window:
 its timestamp may be no more than one second before the attempt (to account for
-API timestamp precision) and no more than 60 seconds after it. Participant
-targets reconcile only against direct one-to-one events containing exactly the
-authenticated user and target participant; group conversations do not qualify.
+API timestamp precision) and no more than one configured polling interval plus
+60 seconds after it. With the supported 180–3,600 second interval, that gives a
+bounded 240–3,660 second post-attempt window so the next normal read can observe
+the sent event. Participant targets reconcile only against direct one-to-one
+events containing exactly the authenticated user and target participant; group
+conversations do not qualify.
 The event must also match the target and body hash during polling. This is
 best-effort reconciliation, not proof of exactly-once delivery.
 

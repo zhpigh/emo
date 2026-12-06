@@ -434,8 +434,8 @@ pub trait SendApprovalChannel: Send + Sync {
     ) -> EmoResult<SendPreview>;
 
     /// Validate a prepared send without consuming the approval or touching the
-    /// network. The daemon calls this before charging its shared send budget so
-    /// invalid confirmation attempts cannot throttle legitimate sends.
+    /// network. The daemon calls this before attempting atomic budget admission
+    /// so invalid confirmation attempts cannot throttle legitimate sends.
     async fn validate_send_confirmation(
         &self,
         conversation_id: &str,
@@ -443,6 +443,21 @@ pub trait SendApprovalChannel: Send + Sync {
         approval_id: &str,
         confirmation_code: &str,
     ) -> EmoResult<()>;
+
+    /// Consume the one-time approval and perform the caller's budget admission
+    /// before any network I/O. Only the caller that atomically consumes the
+    /// approval may invoke `admit`; concurrent replays must fail without
+    /// charging budget or sending. If admission fails, the approval stays
+    /// consumed and no send is attempted, so the operator must prepare a fresh
+    /// approval rather than risk a replay.
+    async fn send_text_confirmed_with_admission<'a>(
+        &self,
+        conversation_id: &str,
+        text: &SecretBytes,
+        approval_id: &str,
+        confirmation_code: &str,
+        admit: Box<dyn FnOnce() -> EmoResult<()> + Send + 'a>,
+    ) -> EmoResult<SentRef>;
 
     async fn send_text_confirmed(
         &self,

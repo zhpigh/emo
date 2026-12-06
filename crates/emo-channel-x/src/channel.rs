@@ -52,8 +52,11 @@ pub const APPROVAL_CAPACITY: usize = 32;
 /// Bounded number of sends whose outcome is unknown.
 pub const AMBIGUOUS_CAPACITY: usize = 64;
 
-/// Maximum time after an attempt that an event may reconcile the send.
-const AMBIGUOUS_RECONCILE_WINDOW_MS: i64 = 60_000;
+/// Extra time beyond one configured polling interval for an ambiguous send's
+/// event to become visible. The interval itself is supplied by the poller, so
+/// the window covers the actual cadence without allowing an hour-old match on
+/// the default three-minute cadence.
+const AMBIGUOUS_RECONCILE_MARGIN_MS: i64 = 60_000;
 
 /// How long a prepared send confirmation stays valid.
 pub const APPROVAL_TTL: Duration = Duration::from_secs(120);
@@ -161,6 +164,24 @@ impl Approvals {
         self.order.retain(|entry| entry != id);
         Some(approval)
     }
+
+    /// Atomically validate and consume a matching approval. A wrong target,
+    /// body, code, or expired approval must not consume someone else's valid
+    /// preparation, so validation and removal happen under the same lock.
+    fn take_matching(
+        &mut self,
+        id: &str,
+        conversation_id: &str,
+        body_hash: &str,
+        code: &str,
+        now: Instant,
+    ) -> Option<PendingApproval> {
+        let approval = self.pending.get(id)?;
+        if now > approval.expires_at || !approval.matches(conversation_id, body_hash, code) {
+            return None;
+        }
+        self.take(id)
+    }
 }
 
 /// Bounded list of sends with an unknown outcome.
@@ -192,6 +213,7 @@ impl Ambiguous {
         &mut self,
         event: &DmEvent,
         authenticated_user_id: &str,
+        poll_interval: Duration,
     ) -> Option<AmbiguousSend> {
         let body_hash = hash_text(event.text.as_deref().unwrap_or_default());
         let position = self.entries.iter().position(|entry| {
@@ -203,10 +225,11 @@ impl Ambiguous {
                 && event.created_at.as_deref().is_some_and(|created_at| {
                     parse_created_at(created_at).is_some_and(|timestamp| {
                         // X timestamps have one-second precision; tolerate only
-                        // that rounding before the attempt and a short delay after it.
+                        // that rounding before the attempt. After the attempt,
+                        // cover one full configured poll interval plus margin so
+                        // the next normal read can observe the sent event.
                         timestamp + 1_000 >= entry.attempted_at_unix_ms
-                            && timestamp
-                                <= entry.attempted_at_unix_ms + AMBIGUOUS_RECONCILE_WINDOW_MS
+                            && timestamp <= ambiguous_reconcile_deadline(entry, poll_interval)
                     })
                 })
         })?;
@@ -215,6 +238,14 @@ impl Ambiguous {
         self.entries[position] = entry.clone();
         Some(entry)
     }
+}
+
+fn ambiguous_reconcile_deadline(entry: &AmbiguousSend, poll_interval: Duration) -> i64 {
+    let poll_interval_ms = i64::try_from(poll_interval.as_millis()).unwrap_or(i64::MAX);
+    entry
+        .attempted_at_unix_ms
+        .saturating_add(poll_interval_ms)
+        .saturating_add(AMBIGUOUS_RECONCILE_MARGIN_MS)
 }
 
 /// Does a delivered event belong to the target of an ambiguous send?
@@ -293,11 +324,26 @@ impl XChannel {
         self.config.readiness()
     }
 
+    /// Apply the owner-attested local readiness gate before any read or send.
+    /// `missing_entitlement` is deliberately not merely informational: without
+    /// the required product/API entitlement, no polling or outbound capability
+    /// is exposed and no request may leave the process.
+    fn ensure_ready(&self) -> EmoResult<()> {
+        match self.readiness() {
+            ChannelReadiness::MissingCredentials => {
+                Err(EmoError::Channel("X access token is not configured".into()))
+            }
+            ChannelReadiness::MissingEntitlement => Err(EmoError::Channel(
+                "X access is disabled because the owner marked the required entitlement missing"
+                    .into(),
+            )),
+            ChannelReadiness::ImplementedButUnverified | ChannelReadiness::LiveVerified => Ok(()),
+        }
+    }
+
     /// Start the bounded polling loop.
     pub async fn start_polling(&self) -> EmoResult<()> {
-        if self.config.access_token().is_empty() {
-            return Err(EmoError::Channel("X access token is not configured".into()));
-        }
+        self.ensure_ready()?;
         let mut poll_task = self.poll_task.lock().await;
         if let Some(task) = poll_task.as_mut()
             && task.is_finished()
@@ -471,7 +517,7 @@ async fn run_polling(task: PollingTask) {
                             && let Some(entry) = ambiguous
                                 .lock()
                                 .unwrap_or_else(|poisoned| poisoned.into_inner())
-                                .reconcile_event(&event, cursor.authenticated_user_id())
+                                .reconcile_event(&event, cursor.authenticated_user_id(), interval)
                         {
                             tracing::info!(
                                 event_id = %event.id,
@@ -646,6 +692,7 @@ impl ChannelSender for XChannel {
         _text: &SecretBytes,
         _reply_to: Option<&str>,
     ) -> EmoResult<SentRef> {
+        self.ensure_ready()?;
         Err(EmoError::SendConfirmationRequired)
     }
 
@@ -681,9 +728,7 @@ impl SendApprovalChannel for XChannel {
         conversation_id: &str,
         text: &SecretBytes,
     ) -> EmoResult<SendPreview> {
-        if self.readiness() == ChannelReadiness::MissingCredentials {
-            return Err(EmoError::Channel("X access token is not configured".into()));
-        }
+        self.ensure_ready()?;
         let target = parse_target(conversation_id)?;
         let body = std::str::from_utf8(text.as_bytes())
             .map_err(|_| EmoError::InvalidInput("X DM text must be UTF-8".into()))?;
@@ -724,7 +769,7 @@ impl SendApprovalChannel for XChannel {
     }
 
     /// Validate a prepared message without consuming its one-time approval.
-    /// The daemon uses this before charging the shared send budget.
+    /// The daemon uses this before attempting atomic shared-budget admission.
     async fn validate_send_confirmation(
         &self,
         conversation_id: &str,
@@ -732,6 +777,7 @@ impl SendApprovalChannel for XChannel {
         approval_id: &str,
         confirmation_code: &str,
     ) -> EmoResult<()> {
+        self.ensure_ready()?;
         parse_target(conversation_id)?;
         let body = std::str::from_utf8(text.as_bytes())
             .map_err(|_| EmoError::InvalidInput("X DM text must be UTF-8".into()))?;
@@ -754,37 +800,39 @@ impl SendApprovalChannel for XChannel {
         Ok(())
     }
 
-    /// Send a prepared message. The confirmation is consumed before any
-    /// network call, so a code can never be replayed.
-    async fn send_text_confirmed(
+    /// Atomically consume a matching approval, then perform budget admission
+    /// before any network I/O. A losing replay never invokes `admit`; an
+    /// admission failure still consumes the approval and sends nothing.
+    async fn send_text_confirmed_with_admission<'a>(
         &self,
         conversation_id: &str,
         text: &SecretBytes,
         approval_id: &str,
         confirmation_code: &str,
+        admit: Box<dyn FnOnce() -> EmoResult<()> + Send + 'a>,
     ) -> EmoResult<SentRef> {
-        // Repeat the non-consuming check here because the daemon's preflight
-        // and this consuming send are separate operations.
         self.validate_send_confirmation(conversation_id, text, approval_id, confirmation_code)
             .await?;
         let target = parse_target(conversation_id)?;
         let body = std::str::from_utf8(text.as_bytes())
             .map_err(|_| EmoError::InvalidInput("X DM text must be UTF-8".into()))?;
         let body_hash = text.hash();
-        let approval = {
+        {
             let mut approvals = self
                 .approvals
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             approvals
-                .take(approval_id)
-                .ok_or(EmoError::InvalidSendConfirmation)?
-        };
-        if Instant::now() > approval.expires_at
-            || !approval.matches(conversation_id, &body_hash, confirmation_code)
-        {
-            return Err(EmoError::InvalidSendConfirmation);
+                .take_matching(
+                    approval_id,
+                    conversation_id,
+                    &body_hash,
+                    confirmation_code,
+                    Instant::now(),
+                )
+                .ok_or(EmoError::InvalidSendConfirmation)?;
         }
+        admit()?;
 
         let attempted_at_unix_ms = now_unix_ms();
         match self.transport.send_text(&target, body).await {
@@ -816,19 +864,41 @@ impl SendApprovalChannel for XChannel {
             Err(error) => Err(EmoError::Channel(error.to_string())),
         }
     }
+
+    /// Send a prepared message without shared daemon budget admission.
+    async fn send_text_confirmed(
+        &self,
+        conversation_id: &str,
+        text: &SecretBytes,
+        approval_id: &str,
+        confirmation_code: &str,
+    ) -> EmoResult<SentRef> {
+        self.send_text_confirmed_with_admission(
+            conversation_id,
+            text,
+            approval_id,
+            confirmation_code,
+            Box::new(|| Ok(())),
+        )
+        .await
+    }
 }
 
 #[async_trait]
 impl Channel for XChannel {
     fn info(&self) -> ChannelInfo {
+        let readiness = self.readiness();
         ChannelInfo {
             id: self.id().into(),
             display_name: "X".into(),
             connected: self.connected.load(Ordering::SeqCst),
-            can_send_text: true,
+            can_send_text: !matches!(
+                readiness,
+                ChannelReadiness::MissingCredentials | ChannelReadiness::MissingEntitlement
+            ),
             can_send_file: false,
             can_download: false,
-            readiness: Some(self.readiness()),
+            readiness: Some(readiness),
         }
     }
 
@@ -852,12 +922,14 @@ fn random_hex(bytes: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::{MAX_POLL_INTERVAL_SECONDS, MIN_POLL_INTERVAL_SECONDS};
     use crate::transport::RateLimitSnapshot;
 
     struct MockTransport {
         pages: std::sync::Mutex<Vec<crate::model::DmEventPage>>,
         sends: std::sync::Mutex<Vec<(SendTarget, String)>>,
         send_result: std::sync::Mutex<Option<Result<String, XApiError>>>,
+        fetches: std::sync::atomic::AtomicUsize,
     }
 
     impl MockTransport {
@@ -866,6 +938,7 @@ mod tests {
                 pages: std::sync::Mutex::new(Vec::new()),
                 sends: std::sync::Mutex::new(Vec::new()),
                 send_result: std::sync::Mutex::new(None),
+                fetches: std::sync::atomic::AtomicUsize::new(0),
             })
         }
     }
@@ -878,6 +951,7 @@ mod tests {
             _pagination_token: Option<&str>,
             _max_results: usize,
         ) -> Result<(crate::model::DmEventPage, RateLimitSnapshot), XApiError> {
+            self.fetches.fetch_add(1, Ordering::SeqCst);
             let mut pages = self.pages.lock().unwrap();
             let page = if pages.is_empty() {
                 crate::model::DmEventPage::default()
@@ -1048,6 +1122,36 @@ mod tests {
         event
     }
 
+    /// Mirror X's documented DM-event selector contract in the hermetic HTTP
+    /// fixture. Invalid selectors receive HTTP 400, which makes cursor-save
+    /// regressions fail visibly instead of silently accepting a bad request.
+    fn dm_event_query_is_documented(request_line: &str) -> bool {
+        let Some(target) = request_line.split_whitespace().nth(1) else {
+            return false;
+        };
+        let (path, query) = target.split_once('?').unwrap_or((target, ""));
+        if !(path.starts_with("/2/dm_events")
+            || (path.starts_with("/2/dm_conversations/") && path.ends_with("/dm_events")))
+        {
+            return true;
+        }
+        let query = url::form_urlencoded::parse(query.as_bytes())
+            .map(|(name, value)| (name.into_owned(), value.into_owned()))
+            .collect::<Vec<_>>();
+        let fields = query
+            .iter()
+            .find(|(name, _)| name == "dm_event.fields")
+            .map(|(_, value)| value.as_str())
+            .unwrap_or_default();
+        let expansions = query
+            .iter()
+            .find(|(name, _)| name == "expansions")
+            .map(|(_, value)| value.as_str())
+            .unwrap_or_default();
+        fields == "attachments,created_at,dm_conversation_id,entities,event_type,id,text"
+            && expansions == "participant_ids,sender_id"
+    }
+
     async fn spawn_http_server(
         responses: Vec<(u16, String, Option<usize>)>,
     ) -> (String, Arc<Mutex<Vec<String>>>, tokio::task::JoinHandle<()>) {
@@ -1096,8 +1200,16 @@ mod tests {
                     request.extend_from_slice(&buffer[..read]);
                 }
                 let request_line = request_text.lines().next().unwrap_or_default().to_owned();
-                server_requests.lock().unwrap().push(request_line);
+                server_requests.lock().unwrap().push(request_line.clone());
 
+                let (status, body) = if dm_event_query_is_documented(&request_line) {
+                    (status, body)
+                } else {
+                    (
+                        400,
+                        r#"{"errors":[{"type":"about:blank","title":"Invalid Request","detail":"invalid dm_event selectors","status":400}]}"#.into(),
+                    )
+                };
                 let reason = reqwest::StatusCode::from_u16(status)
                     .ok()
                     .and_then(|status| status.canonical_reason())
@@ -1176,6 +1288,86 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(error, EmoError::InvalidSendConfirmation));
+    }
+
+    #[tokio::test]
+    async fn concurrent_confirmation_replay_admits_and_sends_only_once() {
+        let transport = MockTransport::new();
+        let channel = channel(Arc::clone(&transport) as Arc<dyn XTransport>);
+        let text = SecretBytes::from_text("hello");
+        let preview = channel.prepare_send("user:42", &text).await.unwrap();
+        let admissions = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+
+        let first = channel.send_text_confirmed_with_admission(
+            "user:42",
+            &text,
+            &preview.approval_id,
+            &preview.confirmation_code,
+            Box::new(|| {
+                admissions.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }),
+        );
+        let second = channel.send_text_confirmed_with_admission(
+            "user:42",
+            &text,
+            &preview.approval_id,
+            &preview.confirmation_code,
+            Box::new(|| {
+                admissions.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }),
+        );
+        let (first, second) = tokio::join!(first, second);
+        let results = [first, second];
+        assert_eq!(results.iter().filter(|result| result.is_ok()).count(), 1);
+        assert_eq!(
+            results
+                .iter()
+                .filter(|result| matches!(result, Err(EmoError::InvalidSendConfirmation)))
+                .count(),
+            1
+        );
+        assert_eq!(admissions.load(Ordering::SeqCst), 1);
+        assert_eq!(transport.sends.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn failed_admission_consumes_the_approval_without_sending() {
+        let transport = MockTransport::new();
+        let channel = channel(Arc::clone(&transport) as Arc<dyn XTransport>);
+        let text = SecretBytes::from_text("hello");
+        let preview = channel.prepare_send("user:42", &text).await.unwrap();
+        let error = channel
+            .send_text_confirmed_with_admission(
+                "user:42",
+                &text,
+                &preview.approval_id,
+                &preview.confirmation_code,
+                Box::new(|| Err(EmoError::BudgetExceeded { scope: "send" })),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(error, EmoError::BudgetExceeded { scope: "send" }));
+        assert!(transport.sends.lock().unwrap().is_empty());
+
+        let admissions = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let replay = channel
+            .send_text_confirmed_with_admission(
+                "user:42",
+                &text,
+                &preview.approval_id,
+                &preview.confirmation_code,
+                Box::new(|| {
+                    admissions.fetch_add(1, Ordering::SeqCst);
+                    Ok(())
+                }),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(replay, EmoError::InvalidSendConfirmation));
+        assert_eq!(admissions.load(Ordering::SeqCst), 0);
+        assert!(transport.sends.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
@@ -1277,35 +1469,56 @@ mod tests {
             parse_created_at(attempt_time).expect("valid fixed timestamp");
         let mut inbound = event("108", "hello");
         inbound.created_at = Some("2020-01-01T00:00:00Z".into());
-        assert!(ambiguous.reconcile_event(&inbound, "99").is_none());
+        let poll_interval = Duration::from_secs(MIN_POLL_INTERVAL_SECONDS);
+        assert!(
+            ambiguous
+                .reconcile_event(&inbound, "99", poll_interval)
+                .is_none()
+        );
         let mut recipient_copy = event("108", "hello");
         recipient_copy.participant_ids = vec!["42".into(), "99".into()];
         recipient_copy.created_at = Some(attempt_time.into());
-        assert!(ambiguous.reconcile_event(&recipient_copy, "99").is_none());
+        assert!(
+            ambiguous
+                .reconcile_event(&recipient_copy, "99", poll_interval)
+                .is_none()
+        );
 
         let mut group_copy = event("109", "hello");
         group_copy.participant_ids = vec!["42".into(), "99".into(), "77".into()];
         group_copy.sender_id = Some("99".into());
         group_copy.created_at = Some(attempt_time.into());
-        assert!(ambiguous.reconcile_event(&group_copy, "99").is_none());
+        assert!(
+            ambiguous
+                .reconcile_event(&group_copy, "99", poll_interval)
+                .is_none()
+        );
 
         let mut late_event = event("110", "hello");
         late_event.participant_ids = vec!["42".into(), "99".into()];
         late_event.sender_id = Some("99".into());
-        late_event.created_at = Some("2099-01-02T03:05:06Z".into());
-        assert!(ambiguous.reconcile_event(&late_event, "99").is_none());
+        late_event.created_at = Some("2099-01-02T03:08:06Z".into());
+        assert!(
+            ambiguous
+                .reconcile_event(&late_event, "99", poll_interval)
+                .is_none()
+        );
 
         let mut candidate = event("111", "hello");
         candidate.participant_ids = vec!["42".into(), "99".into()];
         candidate.sender_id = Some("99".into());
         candidate.created_at = Some(attempt_time.into());
-        let reconciled = ambiguous.reconcile_event(&candidate, "99");
+        let reconciled = ambiguous.reconcile_event(&candidate, "99", poll_interval);
         assert_eq!(
             reconciled.and_then(|entry| entry.reconciled_event_id),
             Some("111".to_owned())
         );
         // A second event with the same body does not reconcile twice.
-        assert!(ambiguous.reconcile_event(&candidate, "99").is_none());
+        assert!(
+            ambiguous
+                .reconcile_event(&candidate, "99", poll_interval)
+                .is_none()
+        );
     }
 
     #[tokio::test]
@@ -1332,9 +1545,70 @@ mod tests {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         assert!(
             ambiguous
-                .reconcile_event(&event("109", "different"), "99")
+                .reconcile_event(
+                    &event("109", "different"),
+                    "99",
+                    Duration::from_secs(MIN_POLL_INTERVAL_SECONDS),
+                )
                 .is_none()
         );
+    }
+
+    #[tokio::test]
+    async fn ambiguous_reconciliation_covers_each_configured_polling_cadence() {
+        for (interval_seconds, at_deadline, one_second_late) in [
+            (
+                MIN_POLL_INTERVAL_SECONDS,
+                "2099-01-02T03:08:05Z",
+                "2099-01-02T03:08:06Z",
+            ),
+            (
+                MAX_POLL_INTERVAL_SECONDS,
+                "2099-01-02T04:05:05Z",
+                "2099-01-02T04:05:06Z",
+            ),
+        ] {
+            let interval = Duration::from_secs(interval_seconds);
+            let attempted_at_unix_ms =
+                parse_created_at("2099-01-02T03:04:05Z").expect("valid fixed timestamp");
+            let mut ambiguous = Ambiguous::new();
+            ambiguous.push(AmbiguousSend {
+                target: SendTarget::Participant("42".into()),
+                authenticated_user_id: "99".into(),
+                body_hash: hash_text("hello"),
+                body_size: 5,
+                attempted_at_unix_ms,
+                reconciled_event_id: None,
+            });
+            let mut on_time = event("111", "hello");
+            on_time.participant_ids = vec!["42".into(), "99".into()];
+            on_time.sender_id = Some("99".into());
+            on_time.created_at = Some(at_deadline.into());
+            assert!(
+                ambiguous
+                    .reconcile_event(&on_time, "99", interval)
+                    .is_some(),
+                "the event at the exact {interval_seconds}s cadence deadline must reconcile"
+            );
+
+            let mut late = Ambiguous::new();
+            late.push(AmbiguousSend {
+                target: SendTarget::Participant("42".into()),
+                authenticated_user_id: "99".into(),
+                body_hash: hash_text("hello"),
+                body_size: 5,
+                attempted_at_unix_ms,
+                reconciled_event_id: None,
+            });
+            let mut late_event = event("112", "hello");
+            late_event.participant_ids = vec!["42".into(), "99".into()];
+            late_event.sender_id = Some("99".into());
+            late_event.created_at = Some(one_second_late.into());
+            assert!(
+                late.reconcile_event(&late_event, "99", interval).is_none(),
+                "an event beyond the bounded cadence window must not reconcile"
+            );
+        }
     }
 
     #[tokio::test]
@@ -1643,6 +1917,56 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(requests.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn documented_dm_event_query_avoids_http_400_and_saves_the_cursor() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("x-poll-cursor.json");
+        let empty = r#"{"data":[],"meta":{}}"#.into();
+        let (base, requests, server) =
+            spawn_http_server(vec![(200, empty.clone(), None), (200, empty, None)]).await;
+        let config = XConfig::new("test-token")
+            .with_user_id("99")
+            .with_api_base(base);
+        let transport = Arc::new(crate::transport::HttpTransport::new(config).unwrap());
+        let (task, stop, _receiver) = polling_task_with_max_results(
+            transport,
+            Some(path.clone()),
+            PollCursor::new("99".into()),
+            2,
+        );
+        let handle = tokio::spawn(run_polling(task));
+
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while requests.lock().unwrap().len() < 2 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("documented selectors must keep polling instead of receiving HTTP 400");
+        let _ = stop.send(true);
+        tokio::time::timeout(Duration::from_secs(2), handle)
+            .await
+            .unwrap()
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(2), server)
+            .await
+            .unwrap()
+            .unwrap();
+
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert!(
+            requests
+                .iter()
+                .all(|request| dm_event_query_is_documented(request))
+        );
+        drop(requests);
+
+        let cursor = PollCursor::load(&path, "99").unwrap();
+        assert_eq!(cursor.next_poll(), PollKind::Newest);
+        assert_eq!(cursor.request_token().unwrap(), None);
     }
 
     #[tokio::test]
@@ -2186,6 +2510,40 @@ mod tests {
             Some(ChannelReadiness::MissingCredentials)
         );
         assert!(channel.start_polling().await.is_err());
+    }
+
+    #[tokio::test]
+    async fn missing_entitlement_disables_capabilities_reads_and_sends() {
+        let transport = MockTransport::new();
+        let config = XConfig::new("token")
+            .with_user_id("99")
+            .with_readiness(ChannelReadiness::MissingEntitlement);
+        let channel = XChannel::new(config, Arc::clone(&transport) as Arc<dyn XTransport>).unwrap();
+        let info = channel.info();
+        assert_eq!(info.readiness, Some(ChannelReadiness::MissingEntitlement));
+        assert!(!info.connected);
+        assert!(!info.can_send_text);
+
+        assert!(channel.start_polling().await.is_err());
+        assert_eq!(transport.fetches.load(Ordering::SeqCst), 0);
+
+        let text = SecretBytes::from_text("hello");
+        assert!(channel.prepare_send("user:42", &text).await.is_err());
+        assert!(
+            channel
+                .validate_send_confirmation("user:42", &text, "synthetic", "synthetic")
+                .await
+                .is_err()
+        );
+        assert!(channel.send_text("user:42", &text, None).await.is_err());
+        assert!(
+            channel
+                .send_text_confirmed("user:42", &text, "synthetic", "synthetic")
+                .await
+                .is_err()
+        );
+        assert_eq!(transport.fetches.load(Ordering::SeqCst), 0);
+        assert!(transport.sends.lock().unwrap().is_empty());
     }
 
     #[tokio::test]

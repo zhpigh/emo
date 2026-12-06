@@ -916,19 +916,27 @@ async fn send_message_confirmed(
         .ok_or(EmoError::SendConfirmationRequired)?;
     let body = SecretBytes::new(bytes);
     // Invalid, expired, or already-used approvals must not consume the shared
-    // budget. The channel repeats this validation when it atomically consumes
-    // the approval before network I/O.
+    // budget. The channel atomically consumes the one-time approval and invokes
+    // this callback before network I/O, so a losing concurrent replay cannot
+    // charge the budget or send.
     approval
         .validate_send_confirmation(conversation_id, &body, approval_id, confirmation_code)
         .await?;
-    let now = now_unix_ms();
-    shared
-        .budget
-        .lock()
-        .unwrap()
-        .check_and_record(shared.policy.rate, now)?;
     let sent = approval
-        .send_text_confirmed(conversation_id, &body, approval_id, confirmation_code)
+        .send_text_confirmed_with_admission(
+            conversation_id,
+            &body,
+            approval_id,
+            confirmation_code,
+            Box::new(|| {
+                let now = now_unix_ms();
+                shared
+                    .budget
+                    .lock()
+                    .unwrap()
+                    .check_and_record(shared.policy.rate, now)
+            }),
+        )
         .await?;
     let recording = shared
         .store
@@ -1251,7 +1259,39 @@ mod tests {
         assert!(!paths.webhook_socket().exists());
     }
 
-    struct FakeApprovalChannel;
+    struct FakeApprovalChannel {
+        consumed: AtomicBool,
+        send_calls: std::sync::atomic::AtomicUsize,
+        validation_barrier: Arc<tokio::sync::Barrier>,
+    }
+
+    impl FakeApprovalChannel {
+        fn new() -> Arc<Self> {
+            Self::with_validation_barrier(1)
+        }
+
+        fn with_validation_barrier(parties: usize) -> Arc<Self> {
+            Arc::new(Self {
+                consumed: AtomicBool::new(false),
+                send_calls: std::sync::atomic::AtomicUsize::new(0),
+                validation_barrier: Arc::new(tokio::sync::Barrier::new(parties)),
+            })
+        }
+
+        fn validate_known_confirmation(
+            &self,
+            approval_id: &str,
+            confirmation_code: &str,
+        ) -> EmoResult<()> {
+            if approval_id != "synthetic-approval"
+                || confirmation_code != "synthetic-code"
+                || self.consumed.load(Ordering::SeqCst)
+            {
+                return Err(EmoError::InvalidSendConfirmation);
+            }
+            Ok(())
+        }
+    }
 
     #[async_trait::async_trait]
     impl emo_core::EventSource for FakeApprovalChannel {
@@ -1339,10 +1379,32 @@ mod tests {
             approval_id: &str,
             confirmation_code: &str,
         ) -> EmoResult<()> {
-            if approval_id != "synthetic-approval" || confirmation_code != "synthetic-code" {
-                return Err(EmoError::InvalidSendConfirmation);
-            }
+            self.validate_known_confirmation(approval_id, confirmation_code)?;
+            self.validation_barrier.wait().await;
             Ok(())
+        }
+
+        async fn send_text_confirmed_with_admission<'a>(
+            &self,
+            conversation_id: &str,
+            text: &SecretBytes,
+            approval_id: &str,
+            confirmation_code: &str,
+            admit: Box<dyn FnOnce() -> EmoResult<()> + Send + 'a>,
+        ) -> EmoResult<SentRef> {
+            self.validate_known_confirmation(approval_id, confirmation_code)?;
+            self.consumed
+                .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                .map_err(|_| EmoError::InvalidSendConfirmation)?;
+            admit()?;
+            self.send_calls.fetch_add(1, Ordering::SeqCst);
+            Ok(SentRef {
+                channel: "x".into(),
+                conversation_id: conversation_id.into(),
+                message_id: "synthetic-send".into(),
+                timestamp: now_unix_ms(),
+                size: text.len(),
+            })
         }
 
         async fn send_text_confirmed(
@@ -1352,15 +1414,14 @@ mod tests {
             approval_id: &str,
             confirmation_code: &str,
         ) -> EmoResult<SentRef> {
-            self.validate_send_confirmation(conversation_id, text, approval_id, confirmation_code)
-                .await?;
-            Ok(SentRef {
-                channel: "x".into(),
-                conversation_id: conversation_id.into(),
-                message_id: "synthetic-send".into(),
-                timestamp: now_unix_ms(),
-                size: text.len(),
-            })
+            self.send_text_confirmed_with_admission(
+                conversation_id,
+                text,
+                approval_id,
+                confirmation_code,
+                Box::new(|| Ok(())),
+            )
+            .await
         }
     }
 
@@ -1395,7 +1456,7 @@ mod tests {
         let database = temp.path().join("facts.sqlite3");
         FactStore::open(&database).unwrap();
         let store = FactStore::open_read_only(&database).unwrap();
-        let shared = shared_for_test(store, Arc::new(FakeApprovalChannel));
+        let shared = shared_for_test(store, FakeApprovalChannel::new());
         let body = BASE64.encode(b"synthetic body");
 
         let outcome = send_message_confirmed(
@@ -1423,7 +1484,7 @@ mod tests {
     async fn confirmed_send_records_metadata_when_the_store_is_writable() {
         let shared = shared_for_test(
             FactStore::open_in_memory().unwrap(),
-            Arc::new(FakeApprovalChannel),
+            FakeApprovalChannel::new(),
         );
         let body = BASE64.encode(b"synthetic body");
 
@@ -1452,7 +1513,7 @@ mod tests {
         };
         let shared = shared_for_test_with_policy(
             FactStore::open_in_memory().unwrap(),
-            Arc::new(FakeApprovalChannel),
+            FakeApprovalChannel::new(),
             policy,
         );
         let body = BASE64.encode(b"synthetic body");
@@ -1491,6 +1552,129 @@ mod tests {
         )
         .await
         .unwrap_err();
+        assert!(matches!(error, EmoError::InvalidSendConfirmation));
+    }
+
+    #[tokio::test]
+    async fn concurrent_confirmed_replay_charges_budget_and_sends_once() {
+        let channel = FakeApprovalChannel::with_validation_barrier(2);
+        let policy = Policy {
+            rate: emo_core::RateBudget {
+                per_minute: 1,
+                per_hour: 10,
+            },
+            ..Policy::default()
+        };
+        let shared = shared_for_test_with_policy(
+            FactStore::open_in_memory().unwrap(),
+            channel.clone(),
+            policy,
+        );
+        let body = BASE64.encode(b"synthetic body");
+
+        let (first, second) = tokio::join!(
+            send_message_confirmed(
+                &shared,
+                "x",
+                "user:42",
+                &body,
+                "synthetic-approval",
+                "synthetic-code",
+            ),
+            send_message_confirmed(
+                &shared,
+                "x",
+                "user:42",
+                &body,
+                "synthetic-approval",
+                "synthetic-code",
+            ),
+        );
+        let results = [first, second];
+        assert_eq!(
+            results
+                .iter()
+                .filter(|result| matches!(result, Ok(ConfirmedSendOutcome::Recorded(_))))
+                .count(),
+            1
+        );
+        assert_eq!(
+            results
+                .iter()
+                .filter(|result| { matches!(result, Err(EmoError::InvalidSendConfirmation)) })
+                .count(),
+            1
+        );
+        assert_eq!(channel.send_calls.load(Ordering::SeqCst), 1);
+
+        // The winning admission charged the shared budget exactly once.
+        let budget_error = shared
+            .budget
+            .lock()
+            .unwrap()
+            .check_and_record(shared.policy.rate, now_unix_ms())
+            .unwrap_err();
+        assert!(matches!(
+            budget_error,
+            EmoError::BudgetExceeded { scope: "send" }
+        ));
+    }
+
+    #[tokio::test]
+    async fn failed_budget_admission_consumes_approval_without_sending() {
+        let channel = FakeApprovalChannel::new();
+        let policy = Policy {
+            rate: emo_core::RateBudget {
+                per_minute: 0,
+                per_hour: 10,
+            },
+            ..Policy::default()
+        };
+        let shared = shared_for_test_with_policy(
+            FactStore::open_in_memory().unwrap(),
+            channel.clone(),
+            policy,
+        );
+        let body = BASE64.encode(b"synthetic body");
+
+        let error = send_message_confirmed(
+            &shared,
+            "x",
+            "user:42",
+            &body,
+            "synthetic-approval",
+            "synthetic-code",
+        )
+        .await
+        .unwrap_err();
         assert!(matches!(error, EmoError::BudgetExceeded { scope: "send" }));
+        assert!(channel.consumed.load(Ordering::SeqCst));
+        assert_eq!(channel.send_calls.load(Ordering::SeqCst), 0);
+
+        let replay = send_message_confirmed(
+            &shared,
+            "x",
+            "user:42",
+            &body,
+            "synthetic-approval",
+            "synthetic-code",
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(replay, EmoError::InvalidSendConfirmation));
+
+        // The denied admission did not record a send against the shared budget.
+        shared
+            .budget
+            .lock()
+            .unwrap()
+            .check_and_record(
+                emo_core::RateBudget {
+                    per_minute: 1,
+                    per_hour: 10,
+                },
+                now_unix_ms(),
+            )
+            .unwrap();
     }
 }
