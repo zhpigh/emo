@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use emo_channel_wechat_desktop::{
     DesktopUi, UiObservation, VisibleConversation, VisibleTarget, WeChatDesktopChannel,
-    config::WeChatDesktopConfig, target_id_for,
+    config::WeChatDesktopConfig, readiness::ComposerStatus, target_id_for,
 };
 use emo_core::{DesktopConnectorState, DesktopFailure, DesktopReasonCode, Policy, SecretBytes};
 use emo_daemon::{EmoPaths, ServerConfig, start};
@@ -96,6 +96,8 @@ async fn mcp_desktop_read_returns_opaque_ids_without_persisting_the_body() {
         state: DesktopConnectorState::Ready,
         reason: DesktopReasonCode::None,
         app_version: Some("4.2.1".into()),
+        visible_row_count: 1,
+        composer_status: ComposerStatus::Empty,
         conversations: vec![VisibleTarget {
             target_id: target.clone(),
             label: label.into(),

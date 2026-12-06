@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use emo_channel_wechat_desktop::{
     DesktopUi, UiObservation, VisibleConversation, VisibleTarget, WeChatDesktopChannel,
-    config::WeChatDesktopConfig,
+    config::WeChatDesktopConfig, readiness::ComposerStatus,
 };
 use emo_core::{DesktopConnectorState, DesktopFailure, DesktopReasonCode, SecretBytes};
 use emo_daemon::IpcClient;
@@ -97,6 +97,8 @@ fn fake_channel() -> Arc<WeChatDesktopChannel> {
         state: DesktopConnectorState::Ready,
         reason: DesktopReasonCode::None,
         app_version: Some("4.2.1".into()),
+        visible_row_count: 1,
+        composer_status: ComposerStatus::Empty,
         conversations: vec![VisibleTarget {
             target_id: target_id.clone(),
             label: "cli-contact".into(),

@@ -5,7 +5,7 @@ use async_trait::async_trait;
 use base64::Engine as _;
 use emo_channel_wechat_desktop::{
     DesktopUi, UiObservation, VisibleConversation, VisibleTarget, WeChatDesktopChannel,
-    config::WeChatDesktopConfig, target_id_for,
+    config::WeChatDesktopConfig, readiness::ComposerStatus, target_id_for,
 };
 use emo_core::{
     AttachmentRef, Channel, ChannelSender, DesktopConnectorState, DesktopFailure,
@@ -29,6 +29,8 @@ impl FakeDesktopUi {
                 state: DesktopConnectorState::Ready,
                 reason: DesktopReasonCode::None,
                 app_version: Some("4.2.1".into()),
+                visible_row_count: 1,
+                composer_status: ComposerStatus::Empty,
                 conversations: vec![VisibleTarget {
                     target_id: target_id.clone(),
                     label: label.to_owned(),
