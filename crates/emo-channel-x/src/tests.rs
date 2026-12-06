@@ -15,7 +15,7 @@ use tokio::net::{TcpListener, TcpStream};
 
 use crate::channel::XChannel;
 use crate::config::XConfig;
-use crate::model::{EVENT_TYPE_MESSAGE_CREATE, SendTarget};
+use crate::model::{EVENT_TYPE_MESSAGE_CREATE, SendTarget, message_create_is_malformed};
 use crate::transport::{EventQuery, HttpTransport, XTransport};
 
 /// A recorded HTTP request.
@@ -485,10 +485,10 @@ async fn an_inbound_event_becomes_a_message_without_leaking_the_body() {
 }
 
 #[tokio::test]
-async fn default_fields_without_identity_are_rejected_instead_of_dropped() {
-    // X can omit fields that were not explicitly requested. A MessageCreate
-    // without routing and own-event-filtering identities is not safe to turn
-    // into an emo message, and must not disappear as an empty inbound page.
+async fn default_fields_without_identity_are_classified_as_malformed() {
+    // X can omit fields that were not explicitly requested. Transport keeps
+    // the page readable, while the poller explicitly skips a MessageCreate
+    // without routing and own-event-filtering identities.
     let server = MockServer::start(vec![Scripted {
         status: 200,
         headers: vec![],
@@ -507,11 +507,12 @@ async fn default_fields_without_identity_are_rejected_instead_of_dropped() {
     .await;
     let transport = transport(&server.base);
 
-    let error = transport
+    let (page, _snapshot) = transport
         .fetch_events(&EventQuery::AllConversations, None, 10)
         .await
-        .unwrap_err();
-    assert!(matches!(error, crate::transport::XApiError::Malformed));
+        .unwrap();
+    assert_eq!(page.data.len(), 1);
+    assert!(message_create_is_malformed(&page.data[0]));
 }
 
 #[tokio::test]
