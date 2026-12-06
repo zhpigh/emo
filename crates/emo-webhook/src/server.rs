@@ -580,7 +580,7 @@ async fn read_request(stream: &mut UnixStream, shared: &Shared) -> io::Result<Ra
         if bytes.len() > MAX_HEADER_BYTES {
             return Err(invalid_request());
         }
-        let read = stream.read(&mut chunk).await?;
+        let read = stream.read(&mut chunk[..]).await?;
         if read == 0 {
             return Err(invalid_request());
         }
@@ -658,7 +658,7 @@ async fn read_request(stream: &mut UnixStream, shared: &Shared) -> io::Result<Ra
         .checked_add(content_length)
         .ok_or_else(invalid_request)?;
     while bytes.len() < expected {
-        let read = stream.read(&mut chunk).await?;
+        let read = stream.read(&mut chunk[..]).await?;
         if read == 0 {
             return Err(invalid_request());
         }
