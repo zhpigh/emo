@@ -473,6 +473,75 @@ fn selected_summary_and_partial_pairs_are_selection_scoped() {
 }
 
 #[test]
+fn matrix_offline_doctor_is_redacted_and_fails_closed_on_send_policy() {
+    let home = private_tempdir();
+    emo_store::FactStore::open(home.path().join("facts.db")).unwrap();
+    let output = isolated_command(
+        home.path(),
+        &[
+            (
+                emo_channel_matrix::ENV_ACCESS_TOKEN,
+                Path::new("matrix-secret-canary"),
+            ),
+            (
+                emo_channel_matrix::ENV_HOMESERVER,
+                Path::new("http://matrix.example.org"),
+            ),
+            (
+                emo_channel_matrix::ENV_ROOMS,
+                Path::new("!room:example.org"),
+            ),
+        ],
+    )
+    .args(["--channel", "matrix"])
+    .output()
+    .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert_secret_free(&output, &["matrix-secret-canary"]);
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json["channels"][0]["id"], "matrix");
+    assert_eq!(json["channels"][0]["configured"], "invalid");
+    assert_eq!(
+        json["channels"][0]["reasons"][0]["code"],
+        "invalid_endpoint"
+    );
+    assert_eq!(
+        json["channels"][0]["credential_refs"][0]["value_inspected"],
+        false
+    );
+
+    let output = isolated_command(
+        home.path(),
+        &[
+            (
+                emo_channel_matrix::ENV_ACCESS_TOKEN,
+                Path::new("matrix-secret-canary"),
+            ),
+            (
+                emo_channel_matrix::ENV_HOMESERVER,
+                Path::new("https://matrix.example.org"),
+            ),
+            (
+                emo_channel_matrix::ENV_ROOMS,
+                Path::new("!room:example.org"),
+            ),
+            (emo_channel_matrix::ENV_SEND_ENABLED, Path::new("true")),
+            (
+                emo_channel_matrix::ENV_SEND_ROOMS,
+                Path::new("!other:example.org"),
+            ),
+        ],
+    )
+    .args(["--channel", "matrix"])
+    .output()
+    .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert_secret_free(&output, &["matrix-secret-canary"]);
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json["channels"][0]["configured"], "invalid");
+}
+
+#[test]
 fn arbitrary_https_endpoint_override_fails_closed_without_echoing_it() {
     let home = private_tempdir();
     emo_store::FactStore::open(home.path().join("facts.db")).unwrap();

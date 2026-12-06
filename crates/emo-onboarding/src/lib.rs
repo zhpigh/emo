@@ -55,6 +55,9 @@ pub enum FieldValidation {
     EntraGuid,
     TeamsTenant,
     TeamsRegion,
+    MatrixHomeserver,
+    MatrixRooms,
+    MatrixSendRooms,
     MastodonBaseUrl,
     MastodonAllowedAccounts,
     MastodonPollMillis,
@@ -360,6 +363,39 @@ const GOOGLECHAT_FIELDS: &[ConfigField] = &[
     },
 ];
 
+const MATRIX_FIELDS: &[ConfigField] = &[
+    ConfigField {
+        name: emo_channel_matrix::ENV_ACCESS_TOKEN,
+        required: true,
+        secret: true,
+        validation: None,
+    },
+    ConfigField {
+        name: emo_channel_matrix::ENV_HOMESERVER,
+        required: true,
+        secret: false,
+        validation: Some(FieldValidation::MatrixHomeserver),
+    },
+    ConfigField {
+        name: emo_channel_matrix::ENV_ROOMS,
+        required: true,
+        secret: false,
+        validation: Some(FieldValidation::MatrixRooms),
+    },
+    ConfigField {
+        name: emo_channel_matrix::ENV_SEND_ENABLED,
+        required: false,
+        secret: false,
+        validation: Some(FieldValidation::Boolean),
+    },
+    ConfigField {
+        name: emo_channel_matrix::ENV_SEND_ROOMS,
+        required: false,
+        secret: false,
+        validation: Some(FieldValidation::MatrixSendRooms),
+    },
+];
+
 const MASTODON_FIELDS: &[ConfigField] = &[
     ConfigField {
         name: "EMO_MASTODON_BASE_URL",
@@ -567,6 +603,13 @@ const GOOGLECHAT_ENDPOINTS: &[EndpointProfile] = &[
         policy: None,
     },
 ];
+
+const MATRIX_ENDPOINTS: &[EndpointProfile] = &[EndpointProfile {
+    id: "matrix-client-server",
+    official_endpoint: "https://<validated-homeserver>",
+    override_var: Some(emo_channel_matrix::ENV_HOMESERVER),
+    policy: None,
+}];
 
 const MASTODON_ENDPOINTS: &[EndpointProfile] = &[EndpointProfile {
     id: "mastodon-instance",
@@ -823,6 +866,29 @@ pub const CHANNELS: &[ChannelDescriptor] = &[
         default_mode: "receive_only",
         target_format: "spaces/{space_id}",
         docs_path: "docs/subsystems/emo-channel-googlechat.md",
+        reasons: REASON_METADATA,
+    },
+    ChannelDescriptor {
+        id: "matrix",
+        display_name: "Matrix",
+        official_api: true,
+        capabilities: Capabilities {
+            receive: true,
+            send_text: true,
+            send_file: false,
+            download: false,
+        },
+        fields: MATRIX_FIELDS,
+        credential_pairs: &[],
+        endpoints: MATRIX_ENDPOINTS,
+        authorizations: &[
+            "Owner-supplied Matrix access token",
+            "Bot joined to every explicitly allowed receive room",
+            "Explicit send enablement and send-room allowlist",
+        ],
+        default_mode: "receive_only",
+        target_format: "!<room_id>",
+        docs_path: "docs/subsystems/emo-channel-matrix.md",
         reasons: REASON_METADATA,
     },
     ChannelDescriptor {
@@ -1106,7 +1172,9 @@ fn validate_field(
     };
     let invalid_reason = if matches!(
         validation,
-        FieldValidation::Endpoint(_) | FieldValidation::MastodonBaseUrl
+        FieldValidation::Endpoint(_)
+            | FieldValidation::MatrixHomeserver
+            | FieldValidation::MastodonBaseUrl
     ) {
         "invalid_endpoint"
     } else {
@@ -1149,6 +1217,17 @@ fn validate_field(
         FieldValidation::EntraGuid => emo_core::config::is_entra_guid(value),
         FieldValidation::TeamsTenant => emo_core::config::is_teams_tenant(value),
         FieldValidation::TeamsRegion => emo_core::config::TEAMS_REGIONS.contains(&value),
+        FieldValidation::MatrixHomeserver => {
+            emo_channel_matrix::config::validate_homeserver(value).is_ok()
+        }
+        FieldValidation::MatrixRooms => {
+            emo_channel_matrix::config::parse_room_list(value, emo_channel_matrix::ENV_ROOMS)
+                .is_ok()
+        }
+        FieldValidation::MatrixSendRooms => {
+            emo_channel_matrix::config::parse_room_list(value, emo_channel_matrix::ENV_SEND_ROOMS)
+                .is_ok()
+        }
         FieldValidation::MastodonBaseUrl => {
             emo_channel_mastodon::config::validate_instance_base_url(value)
                 .is_ok_and(|normalized| normalized == value)
@@ -1221,6 +1300,50 @@ fn validate_field(
     }
 }
 
+fn validate_matrix_relationships(
+    environment: &dyn Environment,
+    issues: &mut Vec<DiagnosticReason>,
+) {
+    let send_enabled = environment
+        .value(emo_channel_matrix::ENV_SEND_ENABLED)
+        .and_then(|value| value.into_string().ok())
+        .as_deref()
+        .and_then(emo_core::config::parse_config_bool)
+        == Some(true);
+    let rooms = environment
+        .value(emo_channel_matrix::ENV_ROOMS)
+        .and_then(|value| value.into_string().ok())
+        .and_then(|value| {
+            emo_channel_matrix::config::parse_room_list(&value, emo_channel_matrix::ENV_ROOMS).ok()
+        });
+    let send_rooms = environment
+        .value(emo_channel_matrix::ENV_SEND_ROOMS)
+        .and_then(|value| value.into_string().ok())
+        .and_then(|value| {
+            emo_channel_matrix::config::parse_room_list(&value, emo_channel_matrix::ENV_SEND_ROOMS)
+                .ok()
+        });
+    if send_enabled && send_rooms.as_ref().is_none_or(Vec::is_empty) {
+        issues.push(DiagnosticReason::new(
+            reason("invalid_value"),
+            vec![emo_channel_matrix::ENV_SEND_ROOMS],
+        ));
+    }
+    if let (Some(rooms), Some(send_rooms)) = (rooms, send_rooms)
+        && send_rooms
+            .iter()
+            .any(|room| !rooms.iter().any(|allowed| allowed == room))
+    {
+        issues.push(DiagnosticReason::new(
+            reason("invalid_value"),
+            vec![
+                emo_channel_matrix::ENV_SEND_ROOMS,
+                emo_channel_matrix::ENV_ROOMS,
+            ],
+        ));
+    }
+}
+
 fn diagnose_channel(
     descriptor: &ChannelDescriptor,
     environment: &dyn Environment,
@@ -1240,7 +1363,7 @@ fn diagnose_channel(
     } else {
         descriptor.fields.iter().any(|field| {
             environment.present(field.name)
-                && (field.required || matches!(descriptor.id, "googlechat" | "teams"))
+                && (field.required || matches!(descriptor.id, "googlechat" | "teams" | "matrix"))
         })
     };
     let credential_refs = descriptor
@@ -1305,6 +1428,9 @@ fn diagnose_channel(
                     vec!["EMO_TEAMS_TENANT_IN_PATH", "EMO_TEAMS_TENANT_ID"],
                 ));
             }
+        }
+        if descriptor.id == "matrix" {
+            validate_matrix_relationships(environment, &mut reasons);
         }
     }
     let configured = if !enabled {
@@ -1656,6 +1782,7 @@ mod tests {
                 "wechat",
                 "telegram",
                 "googlechat",
+                "matrix",
                 "mastodon",
                 "messenger",
                 "viber",
@@ -1792,6 +1919,94 @@ mod tests {
             !serde_json::to_string(&report)
                 .unwrap()
                 .contains("private-key-canary")
+        );
+    }
+
+    #[test]
+    fn matrix_registry_capabilities_match_the_adapter() {
+        let descriptor = channel("matrix").unwrap();
+        assert!(descriptor.official_api);
+        assert_eq!(descriptor.display_name, "Matrix");
+        assert_eq!(
+            descriptor.capabilities,
+            Capabilities {
+                receive: true,
+                send_text: true,
+                send_file: false,
+                download: false,
+            }
+        );
+        assert_eq!(descriptor.default_mode, "receive_only");
+    }
+
+    #[test]
+    fn matrix_offline_validation_never_inspects_the_access_token() {
+        struct MatrixEnvironment;
+        impl Environment for MatrixEnvironment {
+            fn present(&self, name: &str) -> bool {
+                matches!(
+                    name,
+                    "EMO_MATRIX_ACCESS_TOKEN" | "EMO_MATRIX_HOMESERVER" | "EMO_MATRIX_ROOMS"
+                )
+            }
+
+            fn value(&self, name: &str) -> Option<OsString> {
+                match name {
+                    "EMO_MATRIX_ACCESS_TOKEN" => panic!("secret value requested for {name}"),
+                    "EMO_MATRIX_HOMESERVER" => Some(OsString::from("https://matrix.example.org")),
+                    "EMO_MATRIX_ROOMS" => Some(OsString::from("!room:example.org")),
+                    _ => None,
+                }
+            }
+        }
+        let diagnostic = diagnose_channel(channel("matrix").unwrap(), &MatrixEnvironment);
+        assert_eq!(diagnostic.configured, ConfiguredState::Configured);
+        assert_eq!(diagnostic.authorized, "not_checked");
+        assert_eq!(diagnostic.credential_refs.len(), 1);
+        assert!(diagnostic.credential_refs[0].present);
+        assert!(!diagnostic.credential_refs[0].value_inspected);
+    }
+
+    #[test]
+    fn matrix_offline_validation_fails_closed_on_https_rooms_and_send_policy() {
+        let invalid = FakeEnvironment::new(&[
+            ("EMO_MATRIX_ACCESS_TOKEN", "synthetic-secret"),
+            ("EMO_MATRIX_HOMESERVER", "http://matrix.example.org"),
+            ("EMO_MATRIX_ROOMS", "!room:example.org"),
+            ("EMO_MATRIX_SEND_ENABLED", "true"),
+            ("EMO_MATRIX_SEND_ROOMS", "!other:example.org"),
+        ]);
+        let diagnostic = diagnose_channel(channel("matrix").unwrap(), &invalid);
+        assert_eq!(diagnostic.configured, ConfiguredState::Invalid);
+        assert!(
+            diagnostic
+                .reasons
+                .iter()
+                .any(|reason| reason.fields == ["EMO_MATRIX_HOMESERVER"])
+        );
+        assert!(
+            diagnostic
+                .reasons
+                .iter()
+                .any(|reason| reason.fields == ["EMO_MATRIX_SEND_ROOMS", "EMO_MATRIX_ROOMS"])
+        );
+        let json = serde_json::to_string(&diagnostic).unwrap();
+        assert!(!json.contains("synthetic-secret"));
+        assert!(!json.contains("matrix.example.org"));
+
+        let missing_send_rooms = FakeEnvironment::new(&[
+            ("EMO_MATRIX_ACCESS_TOKEN", "synthetic-secret"),
+            ("EMO_MATRIX_HOMESERVER", "https://matrix.example.org"),
+            ("EMO_MATRIX_ROOMS", "!room:example.org"),
+            ("EMO_MATRIX_SEND_ENABLED", "true"),
+        ]);
+        let diagnostic = diagnose_channel(channel("matrix").unwrap(), &missing_send_rooms);
+        assert_eq!(diagnostic.configured, ConfiguredState::Invalid);
+        assert!(
+            diagnostic
+                .reasons
+                .iter()
+                .any(|reason| reason.fields == ["EMO_MATRIX_SEND_ROOMS"])
         );
     }
 

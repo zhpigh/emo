@@ -156,15 +156,15 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "send_message",
-            "description": "Send a text message or a local file through a connected channel. Google Chat (googlechat), Microsoft Teams (teams), Mastodon (mastodon), and Viber (viber) are text-only; file_path is unsupported for all four. Microsoft Teams rejects reply_to. Mastodon sends are replies only and require reply_to. Viber receive is blocked pending owner-approved public webhook ingress. Use wechat for WeChat, wecom for Enterprise WeChat, slack for Slack, googlechat for Google Chat, teams for Microsoft Teams, mastodon for Mastodon, and viber for Viber; these are separate channels.",
+            "description": "Send a text message or a local file through a connected channel. Google Chat (googlechat), Microsoft Teams (teams), Mastodon (mastodon), and Viber (viber) are text-only; Matrix (matrix) is also text-only. file_path is unsupported for all five. Microsoft Teams and Matrix reject reply_to. Mastodon sends are replies only and require reply_to. Viber receive is blocked pending owner-approved public webhook ingress. Use wechat for WeChat, wecom for Enterprise WeChat, slack for Slack, googlechat for Google Chat, teams for Microsoft Teams, matrix for Matrix, mastodon for Mastodon, and viber for Viber; these are separate channels.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "channel": { "type": "string", "description": "Channel id, for example feishu, dingtalk, qq, discord, slack, telegram, googlechat (official Google Chat API), teams (Microsoft Teams ACS Socket Mode), mastodon (official Mastodon API), viber (official Viber Bot API, outbound-only), wechat (WeChat), or wecom (Enterprise WeChat)." },
-                    "conversation_id": { "type": "string", "description": "Feishu chat id; DingTalk, QQ, or WeCom user:<id> / group:<id>; Discord channel:<channel_id>; Slack channel:<channel_id> / dm:<app_dm_id>; Telegram chat:<numeric_chat_id> or chat:<numeric_chat_id>:topic:<topic_id>; Google Chat spaces/{space_id}; Teams <official-service-url>|conversation:<conversation-id>; Mastodon mention:<account_id>; Viber user:<viber_user_id>" },
+                    "channel": { "type": "string", "description": "Channel id, for example feishu, dingtalk, qq, discord, slack, telegram, googlechat (official Google Chat API), teams (Microsoft Teams ACS Socket Mode), matrix (official Matrix Client-Server API), mastodon (official Mastodon API), viber (official Viber Bot API, outbound-only), wechat (WeChat), or wecom (Enterprise WeChat)." },
+                    "conversation_id": { "type": "string", "description": "Feishu chat id; DingTalk, QQ, or WeCom user:<id> / group:<id>; Discord channel:<channel_id>; Slack channel:<channel_id> / dm:<app_dm_id>; Telegram chat:<numeric_chat_id> or chat:<numeric_chat_id>:topic:<topic_id>; Google Chat spaces/{space_id}; Teams <official-service-url>|conversation:<conversation-id>; Matrix raw room id such as !room:example.org; Mastodon mention:<account_id>; Viber user:<viber_user_id>" },
                     "text": { "type": "string" },
-                    "file_path": { "type": "string", "description": "Path inside EMO_SEND_ROOT for channels that support file sends; arbitrary local paths are rejected. Google Chat (googlechat), Microsoft Teams (teams), Mastodon (mastodon), and Viber (viber) are text-only and reject file_path." },
-                    "reply_to": { "type": "string", "description": "Reply reference for channels that support replies; Microsoft Teams rejects it. Mastodon requires the inbound envelope message_id as reply_to: mention:<account_id>:<status_id> for a status observed in an authenticated mention notification." }
+                    "file_path": { "type": "string", "description": "Path inside EMO_SEND_ROOT for channels that support file sends; arbitrary local paths are rejected. Google Chat (googlechat), Microsoft Teams (teams), Mastodon (mastodon), and Viber (viber) are text-only and reject file_path. Matrix (matrix) is also text-only and rejects file_path." },
+                    "reply_to": { "type": "string", "description": "Reply reference for channels that support replies; Microsoft Teams rejects it and Matrix replies are unsupported. Mastodon requires the inbound envelope message_id as reply_to: mention:<account_id>:<status_id> for a status observed in an authenticated mention notification." }
                 },
                 "required": ["channel", "conversation_id"],
                 "additionalProperties": false
@@ -273,6 +273,7 @@ async fn call_tool(client: &IpcClient, params: &Value) -> Result<String, String>
                     let text_only_channel = match channel.as_str() {
                         "googlechat" => Some("Google Chat"),
                         "teams" => Some("Microsoft Teams"),
+                        "matrix" => Some("Matrix"),
                         "viber" => Some("Viber"),
                         _ => None,
                     };
@@ -491,6 +492,29 @@ mod tests {
                 .as_str()
                 .unwrap()
                 .contains("Viber user:<viber_user_id>")
+        );
+    }
+
+    #[test]
+    fn matrix_is_advertised_with_raw_room_ids_and_text_only_support() {
+        let send = tool_definitions()
+            .into_iter()
+            .find(|tool| tool["name"] == "send_message")
+            .unwrap();
+        assert!(send["description"].as_str().unwrap().contains("matrix"));
+        let channel = send["inputSchema"]["properties"]["channel"]["description"]
+            .as_str()
+            .unwrap();
+        assert!(channel.contains("matrix"));
+        let target = send["inputSchema"]["properties"]["conversation_id"]["description"]
+            .as_str()
+            .unwrap();
+        assert!(target.contains("!room:example.org"));
+        assert!(
+            send["inputSchema"]["properties"]["file_path"]["description"]
+                .as_str()
+                .unwrap()
+                .contains("Matrix (matrix)")
         );
     }
 
