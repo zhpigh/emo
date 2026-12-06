@@ -8,7 +8,7 @@ Official WhatsApp Business Platform Cloud API adapter (`whatsapp`, display name 
 - After the daemon acquires its exclusive home lock, `connect` marks the adapter ready without making a live account request.
 - Text sends use the official Cloud API endpoint `POST https://graph.facebook.com/{graph_version}/{phone_number_id}/messages` with bearer-token authentication.
 - The production Graph API host is pinned to `https://graph.facebook.com`; there is no endpoint override. Redirects are disabled, requests and response reads are bounded, and transport diagnostics are redacted.
-- Request and response JSON use zeroizing in-memory storage. Live message bodies are never logged, persisted, placed in task facts, or written to test artifacts; tests use synthetic bodies only.
+- Adapter-owned JSON values, serialized request-body bytes, and accumulated response bytes use zeroizing in-memory storage. `reqwest`/`hyper`/TLS and OS-owned transient buffers may still contain plaintext and are not globally zeroized. Live message bodies are never logged, persisted, placed in task facts, or written to test artifacts; tests use synthetic bodies only.
 - `next_event` stays pending and never fabricates inbound events. Receive is therefore **not implemented** and remains fail-closed.
 - File sends, reply references, and attachment downloads return explicit unsupported errors. There is no auto-reply, forwarding, polling, scraping, desktop automation, personal-account protocol, or live-account test path.
 

@@ -2,6 +2,7 @@ use std::fmt;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use bytes::Bytes;
 use serde_json::{Value, json};
 use zeroize::{Zeroize, Zeroizing};
 
@@ -61,8 +62,9 @@ impl From<TransportError> for emo_core::EmoError {
     }
 }
 
-/// JSON storage whose strings are overwritten before deallocation. It is used
-/// for both request and response values; debug output never includes contents.
+/// JSON value storage whose strings are overwritten before deallocation.
+/// Serialized request bytes are separately held by a zeroizing `Bytes` owner;
+/// debug output never includes contents.
 pub(crate) struct ZeroizingJson(Value);
 
 impl std::ops::Deref for ZeroizingJson {
@@ -209,11 +211,29 @@ impl WhatsAppTransport for HttpTransport {
                 "preview_url": false
             }
         }));
+        let (request_body, request_body_len) = zeroizing_json_body(&body)?;
+        drop(body);
         let response = self
-            .response_json(self.client.post(url).json(&*body))
+            .response_json(
+                self.client
+                    .post(url)
+                    .header(reqwest::header::CONTENT_TYPE, "application/json")
+                    .header(reqwest::header::CONTENT_LENGTH, request_body_len)
+                    .body(request_body),
+            )
             .await?;
         parse_send_response(&response)
     }
+}
+
+fn zeroizing_json_body(value: &Value) -> Result<(reqwest::Body, usize), TransportError> {
+    let serialized =
+        Zeroizing::new(serde_json::to_vec(value).map_err(|_| TransportError::Malformed)?);
+    let length = serialized.len();
+    // Bytes retains this owner until the HTTP body is dropped; the owner's
+    // Zeroizing destructor overwrites the serialized message bytes then.
+    let body = reqwest::Body::from(Bytes::from_owner(serialized));
+    Ok((body, length))
 }
 
 fn valid_recipient(value: &str) -> bool {
