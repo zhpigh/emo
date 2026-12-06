@@ -26,7 +26,7 @@ use crate::model::{
     EmailMessageMetadata, EmailSendRequest, RawEnvelope, address_list, parse_raw_envelope,
     sanitize_name, transport_copy_key, transport_space_key,
 };
-use crate::transport::{ImapConnector, SmtpConnector};
+use crate::transport::{ImapConnector, MAX_MESSAGES_PER_POLL, SmtpConnector};
 
 pub const CHANNEL_ID: &str = "email";
 pub const DISPLAY_NAME: &str = "邮件";
