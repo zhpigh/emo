@@ -358,7 +358,13 @@ pub fn plan(options: &SetupOptions) -> Result<SetupReport> {
         emo_onboarding::credential_guide()
     ));
     manual_steps.push(
-        "Email starts with EMO_EMAIL_ACCOUNTS and per-account settings; see docs/subsystems/emo-channel-email.md.".into(),
+        "Email starts with EMO_EMAIL_ACCOUNTS. For each <PREFIX>, set \
+         EMO_EMAIL_ACCOUNT_<PREFIX>_IMAP_HOST, EMO_EMAIL_ACCOUNT_<PREFIX>_SMTP_HOST, \
+         EMO_EMAIL_ACCOUNT_<PREFIX>_AUTH_MODE, EMO_EMAIL_ACCOUNT_<PREFIX>_CREDENTIAL, and \
+         EMO_EMAIL_ACCOUNT_<PREFIX>_FROM, plus EMO_EMAIL_IMAP_USERNAME and \
+         EMO_EMAIL_SMTP_USERNAME. Run `emo doctor --offline --channel email` for \
+         environment-only readiness guidance; see docs/subsystems/emo-channel-email.md."
+            .into(),
     );
     manual_steps.push(
         "After adding credentials, restart the daemon with `emo-daemon stop` and rerun \
@@ -593,7 +599,7 @@ pub fn guide_text() -> String {
     let implemented = emo_onboarding::channel_ids().join(", ");
     format!(
         "---\nname: emo\ndescription: Read and send messages through the local emo daemon. \
-         Implemented channels: {implemented}, email.\n---\n\n\
+         Implemented channels: {implemented}.\n---\n\n\
          # emo\n\n\
          Official API channels: {official}. Personal WeChat (`wechat`, 微信) is a separate \
          opt-in non-official desktop connector; WeCom (`wecom`, 企业微信) is not WeChat.\n\n\

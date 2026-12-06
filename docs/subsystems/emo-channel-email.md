@@ -210,7 +210,9 @@ the next free ADR number rather than reuse or renumber it.
 
 Configuration is environment-only and read by `emo-daemon run`. Documentation
 lists names, never credential values. Credentials stay in the daemon process
-environment only.
+environment only. Run `emo doctor --offline --channel email` for a
+side-effect-free readiness report; it checks environment-variable names and
+presence without printing values or contacting a provider.
 
 | Variable | Meaning |
 | --- | --- |

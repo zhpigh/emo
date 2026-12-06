@@ -309,12 +309,15 @@ network:
 
 ```sh
 emo doctor --offline --json
+emo doctor --offline --channel email
 ```
 
 This checks configuration completeness, credential-reference presence without
 reading secret values, non-secret endpoint constraints, local permissions, and
-the task-fact schema. It separates `implemented`, `configured`, and
-`authorized`; offline authorization is always `not_checked`. Exit codes are
+the task-fact schema. For email, it derives the required per-account environment
+names from `EMO_EMAIL_ACCOUNTS` and reports missing names without printing
+account configuration or credential values. It separates `implemented`,
+`configured`, and `authorized`; offline authorization is always `not_checked`. Exit codes are
 `0` healthy, `1` invalid enabled/unknown channel, `2` incomplete offline
 evidence, and `3` local privacy/schema/permission failure. A missing store or
 uncheckpointed WAL is reported as skipped, never as a privacy pass. See the

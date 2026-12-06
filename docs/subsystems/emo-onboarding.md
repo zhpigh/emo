@@ -8,10 +8,12 @@ CLI channel summary use this registry instead of maintaining separate lists.
 
 `CHANNELS` is the offline doctor's supported adapter registry, in stable order:
 `feishu`, `dingtalk`, `qq`, `discord`, `wecom`, `wechat`, `telegram`,
-`googlechat`, `slack`. The unified email transport is available in the daemon,
-but its dynamic per-account configuration is not checked by this offline
-doctor. Selecting `--channel email` in offline mode returns `unknown_channel`;
-use [`emo email discover`](emo-email-onboarding.md) for offline provider
+`googlechat`, `slack`, `email`. Email is one unified top-level channel; its
+mailboxes remain internal accounts. Offline doctor checks `EMO_EMAIL_ACCOUNTS`,
+the shared authentication usernames, and the required per-account environment
+names derived from each account id. It reports credential references by name and
+presence only, never reads credential values, and does not contact a provider.
+Use [`emo email discover`](emo-email-onboarding.md) for offline provider
 discovery or the [email subsystem guide](emo-channel-email.md) for transport
 setup.
 
@@ -72,6 +74,12 @@ references are present and locally validated non-secret fields satisfy their
 profiles; it does not prove platform authorization, reachability, target
 validity, or permission to send.
 
+For email, an unconfigured selection reports `email_not_configured` with
+`EMO_EMAIL_ACCOUNTS` as the next environment-only step. Once accounts are
+present, missing `EMO_EMAIL_ACCOUNT_<PREFIX>_*` fields are reported by their
+concrete environment-variable names. OAuth refresh client settings are checked
+only when an account selects `oauth2`, matching daemon startup behavior.
+
 Credential-bearing endpoint overrides fail closed to explicit official host
 and path allowlists. Feishu additionally accepts the official Lark international
 host. Arbitrary HTTPS overrides are rejected by both the connector and doctor;
@@ -107,12 +115,12 @@ remediation ids are stable; schema changes require incrementing
   "status": "warn",
   "exit_code": 2,
   "summary": {
-    "implemented": 9,
-    "registry_total": 9,
+    "implemented": 10,
+    "registry_total": 10,
     "enabled": 0,
     "configured": 0,
     "invalid": 0,
-    "not_configured": 9
+    "not_configured": 10
   },
   "checks": [
     {
@@ -160,7 +168,7 @@ remediation ids are stable; schema changes require incrementing
 ```
 
 The example is abbreviated to one channel; the real all-channel report contains
-all nine in registry order. Check evidence contains fixed labels and counts,
+all ten in registry order. Check evidence contains fixed labels and counts,
 not credential values, configuration values, row data, or schema column names.
 Unknown channels have `implemented: false`, `configured: "invalid"`, and an
 `unknown_channel` reason.
@@ -180,11 +188,12 @@ same report and process exit code.
 
 ## Tests
 
-Registry tests pin the implemented set/order and exclude planned channels.
-Diagnostic tests cover exact partial-pair reasons, secret non-access, endpoint
-redaction, schema key stability, exit-code precedence, unknown/filter ordering,
-WeChat poll bounds, Discord intent-flag values, empty schemas, forbidden
-columns, permissions, and missing or uncheckpointed stores. CLI integration tests run with a fake daemon that
-would leave a marker if spawned, verify byte-for-byte database and directory
-snapshots, and assert secret canaries never reach stdout or stderr. No test
-requires channel credentials or network access.
+Registry tests pin the implemented set/order, including the single `email`
+channel. Diagnostic tests cover exact partial-pair reasons, secret non-access,
+email account readiness and OAuth refresh dependencies, endpoint redaction,
+schema key stability, exit-code precedence, unknown/filter ordering, WeChat
+poll bounds, Discord intent-flag values, empty schemas, forbidden columns,
+permissions, and missing or uncheckpointed stores. CLI integration tests run
+with a fake daemon that would leave a marker if spawned, verify byte-for-byte
+database and directory snapshots, and assert secret canaries never reach stdout
+or stderr. No test requires channel credentials or network access.
