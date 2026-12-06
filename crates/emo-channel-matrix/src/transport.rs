@@ -13,6 +13,14 @@ use crate::config::{
 pub const API_PATH: &str = "/_matrix/client/v3";
 pub const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_EVENTS_PER_SYNC: usize = 1_024;
+/// Matrix limits the complete canonical event, including signatures, to 64 KiB.
+pub const MAX_SEND_EVENT_BYTES: usize = 65_536;
+// The send endpoint accepts content, while the server adds the event envelope,
+// hashes, and signatures. Reserve a conservative 8 KiB for those server-assigned
+// bytes instead of allowing content to consume the complete-event budget.
+const SEND_EVENT_OVERHEAD_RESERVE_BYTES: usize = 8 * 1024;
+pub(crate) const MAX_SEND_CONTENT_BYTES: usize =
+    MAX_SEND_EVENT_BYTES - SEND_EVENT_OVERHEAD_RESERVE_BYTES;
 const MAX_CURSOR_BYTES: usize = 4_096;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(45);
 pub(crate) const MAX_RATE_LIMIT_DELAY: Duration = Duration::from_secs(300);
@@ -168,6 +176,27 @@ pub(crate) fn zeroize_json(value: &mut Value) {
     }
 }
 
+pub(crate) fn validate_send_text(text: &str) -> Result<(), TransportError> {
+    if text.is_empty() {
+        return Err(TransportError::Malformed);
+    }
+    let mut body = json!({"msgtype":"m.text","body":text});
+    let encoded = match serde_json::to_vec(&body) {
+        Ok(encoded) => Zeroizing::new(encoded),
+        Err(_) => {
+            zeroize_json(&mut body);
+            return Err(TransportError::Malformed);
+        }
+    };
+    let within_limit = encoded.len() <= MAX_SEND_CONTENT_BYTES;
+    zeroize_json(&mut body);
+    if within_limit {
+        Ok(())
+    } else {
+        Err(TransportError::Malformed)
+    }
+}
+
 pub struct HttpTransport {
     client: reqwest::Client,
     homeserver: reqwest::Url,
@@ -294,11 +323,10 @@ impl MatrixTransport for HttpTransport {
             || !transaction_id
                 .bytes()
                 .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
-            || text.is_empty()
-            || text.len() > emo_core::DEFAULT_MAX_MESSAGE_BYTES
         {
             return Err(TransportError::Malformed);
         }
+        validate_send_text(text)?;
         let room_id = percent_encoding_component(room_id);
         let transaction_id = percent_encoding_component(transaction_id);
         let path = format!("/rooms/{room_id}/send/m.room.message/{transaction_id}");
@@ -421,10 +449,12 @@ pub(crate) fn parse_sync_batch(value: &Value) -> Result<SyncBatch, TransportErro
                 continue;
             };
             let timeline = timeline.as_object().ok_or(TransportError::Malformed)?;
-            limited |= timeline
-                .get("limited")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
+            let timeline_limited = match timeline.get("limited") {
+                None => false,
+                Some(Value::Bool(limited)) => *limited,
+                Some(_) => return Err(TransportError::Malformed),
+            };
+            limited |= timeline_limited;
             let events_array = timeline
                 .get("events")
                 .and_then(Value::as_array)
@@ -582,6 +612,28 @@ mod tests {
             TransportError::RateLimited {
                 retry_after: MAX_RATE_LIMIT_DELAY
             }
+        );
+    }
+
+    #[test]
+    fn send_size_bound_counts_serialized_content_and_reserves_event_envelope() {
+        let empty_content = json!({"msgtype":"m.text","body":""});
+        let content_overhead = serde_json::to_vec(&empty_content).unwrap().len();
+        let exact_text_len = MAX_SEND_CONTENT_BYTES - content_overhead;
+        let exact = "x".repeat(exact_text_len);
+        assert!(validate_send_text(&exact).is_ok());
+
+        let too_large = format!("{exact}x");
+        assert_eq!(
+            validate_send_text(&too_large).unwrap_err(),
+            TransportError::Malformed
+        );
+
+        let escaped_text_len = (MAX_SEND_CONTENT_BYTES - content_overhead) / 2 + 1;
+        let escaped = "\"".repeat(escaped_text_len);
+        assert_eq!(
+            validate_send_text(&escaped).unwrap_err(),
+            TransportError::Malformed
         );
     }
 
@@ -791,6 +843,10 @@ mod tests {
             "rooms": {
                 "join": {
                     "!empty:example.org": {},
+                    "!unlimited:example.org": {"timeline": {"events": []}},
+                    "!explicit-unlimited:example.org": {
+                        "timeline": {"limited": false, "events": []}
+                    },
                     "!limited:example.org": {"timeline": {"limited": true, "events": []}}
                 }
             }
@@ -798,6 +854,33 @@ mod tests {
         let batch = parse_sync_batch(&value).unwrap();
         assert!(batch.events.is_empty());
         assert!(batch.limited);
+    }
+
+    #[test]
+    fn sync_batch_rejects_non_boolean_limited_flags() {
+        for limited in [
+            json!(null),
+            json!("false"),
+            json!(0),
+            json!(1),
+            json!([]),
+            json!({}),
+        ] {
+            let value = json!({
+                "next_batch": "cursor",
+                "rooms": {
+                    "join": {
+                        "!room:example.org": {
+                            "timeline": {"limited": limited, "events": []}
+                        }
+                    }
+                }
+            });
+            assert_eq!(
+                parse_sync_batch(&value).unwrap_err(),
+                TransportError::Malformed
+            );
+        }
     }
 
     #[test]

@@ -22,6 +22,7 @@ use crate::{
     config::{MatrixConfig, SYNC_TIMEOUT, valid_event_id, valid_room_id, valid_user_id_for_sync},
     transport::{
         MAX_EVENTS_PER_SYNC, MAX_RATE_LIMIT_DELAY, MatrixTransport, SyncEvent, TransportError,
+        validate_send_text,
     },
 };
 
@@ -207,11 +208,11 @@ impl ChannelSender for MatrixChannel {
         }
         let text = std::str::from_utf8(text.as_bytes())
             .map_err(|_| EmoError::InvalidInput("Matrix text must be UTF-8".into()))?;
-        if text.is_empty() || text.len() > DEFAULT_MAX_MESSAGE_BYTES {
-            return Err(EmoError::InvalidInput(
-                "Matrix text must be non-empty and bounded".into(),
-            ));
-        }
+        validate_send_text(text).map_err(|_| {
+            EmoError::InvalidInput(
+                "Matrix text must be non-empty and within the complete-event size limit".into(),
+            )
+        })?;
         if reply_to.is_some() {
             return Err(EmoError::InvalidInput(
                 "Matrix replies are not implemented in this slice".into(),
@@ -544,7 +545,7 @@ fn transaction_id() -> EmoResult<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::transport::SyncBatch;
+    use crate::transport::{MAX_SEND_CONTENT_BYTES, SyncBatch};
     use serde_json::json;
     use zeroize::Zeroizing;
 
@@ -932,6 +933,34 @@ mod tests {
         assert_eq!(
             attempts[0].1, attempts[1].1,
             "transaction ID changed on retry"
+        );
+    }
+
+    #[tokio::test]
+    async fn send_size_limit_is_enforced_before_transport() {
+        let transport = Arc::new(FakeTransport::new("@bot:example.org", Vec::new()));
+        let channel = MatrixChannel::with_transport(config(true), transport.clone()).unwrap();
+        let empty_content = json!({"msgtype":"m.text","body":""});
+        let content_overhead = serde_json::to_vec(&empty_content).unwrap().len();
+        let exact_text_len = MAX_SEND_CONTENT_BYTES - content_overhead;
+        let exact = SecretBytes::from_text("x".repeat(exact_text_len));
+        channel
+            .send_text("!room:example.org", &exact, None)
+            .await
+            .unwrap();
+        assert_eq!(transport.send_attempts.lock().unwrap().len(), 1);
+
+        let too_large = SecretBytes::from_text("x".repeat(exact_text_len + 1));
+        assert!(matches!(
+            channel
+                .send_text("!room:example.org", &too_large, None)
+                .await,
+            Err(EmoError::InvalidInput(_))
+        ));
+        assert_eq!(
+            transport.send_attempts.lock().unwrap().len(),
+            1,
+            "oversized send reached the transport"
         );
     }
 

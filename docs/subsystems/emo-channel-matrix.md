@@ -25,7 +25,9 @@ call in the automated tests. See [ADR 0013](../adr/0013-matrix-client-server-api
   within that bound. A repeated `next_batch` is valid when nothing changed and
   causes bounded backoff rather than termination. Malformed responses, room-key
   mismatches, invalid references, invalid cursors, authorization failures, and
-  oversized pages fail closed with redacted diagnostics.
+  oversized pages fail closed with redacted diagnostics. A present
+  `timeline.limited` value that is not a JSON boolean is malformed; absence and
+  `false` are accepted.
 - This slice does not implement timeline backfill. If the homeserver reports
   `timeline.limited: true`, the adapter stops without advancing the cursor or
   delivering that incomplete batch. This can expose a timeline gap, so delivery
@@ -40,7 +42,11 @@ call in the automated tests. See [ADR 0013](../adr/0013-matrix-client-server-api
   Sending requires both `EMO_MATRIX_SEND_ENABLED=true` and an explicit
   `EMO_MATRIX_SEND_ROOMS` allowlist that is a subset of receive rooms. A single
   transaction ID is reused across bounded retries so retransmission is
-  idempotent.
+  idempotent. Matrix limits a complete canonical event, including server-added
+  metadata and signatures, to 65,536 bytes. Because this endpoint submits only
+  message content, the adapter bounds the serialized JSON content to 57,344
+  bytes, reserving a conservative 8 KiB for the event envelope; oversized sends
+  are rejected before transport invocation.
 - File sends, attachment downloads, reply formatting, auto-reply, and forwarding
   are unsupported. MCP `file_path` calls for `matrix` fail closed.
 - Redirects are disabled. HTTP requests, connection setup, response sizes, queue
