@@ -474,6 +474,13 @@ async fn run(cli: Cli, operation: Operation, request_id: &str) -> Result<ExitCod
                     "Microsoft Teams replies are unsupported".into(),
                 ));
             }
+            // WhatsApp Cloud is outbound-only: it supports neither replies nor
+            // file sends. Both are rejected before the daemon is contacted.
+            if args.channel == "whatsapp" && args.reply_to.is_some() {
+                return Err(EmoError::InvalidInput(
+                    "WhatsApp Cloud replies are unsupported".into(),
+                ));
+            }
             // The LINE channel is owner-confirmed. A LINE send is always
             // prepared first and is only transmitted after the owner confirms
             // that exact operation, so it never shares the direct-send path.
@@ -559,12 +566,17 @@ async fn run(cli: Cli, operation: Operation, request_id: &str) -> Result<ExitCod
                 } else if let Some(text) = args.text {
                     Outbound::Text(zeroize::Zeroizing::new(text))
                 } else if let Some(path) = args.file {
-                    // Google Chat and Microsoft Teams are text-only channels.
-                    if matches!(args.channel.as_str(), "googlechat" | "teams") {
-                        return Err(EmoError::InvalidInput(
-                            "Google Chat and Microsoft Teams support text sends only; --file is unsupported"
-                                .into(),
-                        ));
+                    // Google Chat, Microsoft Teams, and WhatsApp Cloud are
+                    // text-only channels.
+                    if matches!(args.channel.as_str(), "googlechat" | "teams" | "whatsapp") {
+                        let display_name = match args.channel.as_str() {
+                            "whatsapp" => "WhatsApp Cloud",
+                            "googlechat" => "Google Chat",
+                            _ => "Microsoft Teams",
+                        };
+                        return Err(EmoError::InvalidInput(format!(
+                            "{display_name} supports text sends only; file_path is unsupported"
+                        )));
                     }
                     let (_, file_name) = emo_api::resolve_outbound_file(&path)?;
                     Outbound::File { path, file_name }

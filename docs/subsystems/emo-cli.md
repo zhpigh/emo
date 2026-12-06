@@ -21,6 +21,7 @@ emo send --channel wecom --to group:<chatid> --text <text>
 printf '%s\n%s' '<json-header>' '<body>' | emo send --channel email
 emo send --channel slack --to dm:<app_dm_id> --text <text>
 emo send --channel wechat --to <approved-desktop-target-id> --text <text>
+emo send --channel whatsapp --to phone:<8-15-decimal-digits> --text <text>
 emo send --channel mastodon --to mention:<account_id> --reply-to mention:<account_id>:<status_id> --text <text>
 emo send --channel telegram --to chat:<numeric_chat_id> --text <text>
 emo send --channel slack --to channel:<channel_id> --text <text>
@@ -138,6 +139,11 @@ file sends are unsupported. Viber text targets use `user:<viber_user_id>` and
 must exactly match `EMO_VIBER_ALLOWED_RECEIVERS`; replies, files, and downloads
 are unsupported, and receive remains blocked pending owner-approved public HTTPS
 webhook ingress.
+
+WhatsApp Cloud text targets use canonical `phone:<8-15 decimal digits>` and must
+exactly match `EMO_WHATSAPP_ALLOWED_RECIPIENTS` with
+`EMO_WHATSAPP_SEND_AUTHORIZED=true`; file sends are rejected before file access
+and daemon startup, and replies are unsupported.
 
 `emo send --channel line` prepares an exact pending operation. In an interactive
 owner session it retrieves and prints the destination and full content, escaping

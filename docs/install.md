@@ -334,10 +334,10 @@ emo channels
 emo recv --conversation <conversation-id>
 emo recv --conversation <conversation-id> --wait --timeout 30 --wait-id incoming-1
 emo cancel-wait --wait-id incoming-1
-emo send --channel <feishu|dingtalk|qq|discord|wechat|wecom|slack|telegram|googlechat|matrix|mastodon|messenger|teams|viber|x> --to <conversation-id> [--reply-to <reference>] --text <text>
+emo send --channel <feishu|dingtalk|qq|discord|wechat|wecom|slack|telegram|googlechat|matrix|whatsapp|mastodon|messenger|teams|viber|x> --to <conversation-id> [--reply-to <reference>] --text <text>
 printf '%s\n%s' '<json-header>' '<body>' | emo send --channel email # metadata stays out of argv
 emo send --channel <feishu|dingtalk|qq|discord|wechat|wecom|slack|telegram> --to <conversation-id> --text-stdin
-emo send --channel <feishu|dingtalk|qq|discord|wecom|wechat|telegram|googlechat|matrix|mastodon|messenger|viber|slack|line> --to <conversation-id> [--reply-to <reference>] --text <text>
+emo send --channel <feishu|dingtalk|qq|discord|wecom|wechat|telegram|googlechat|matrix|whatsapp|mastodon|messenger|viber|slack|line> --to <conversation-id> [--reply-to <reference>] --text <text>
 emo approve-line-send <operation_id> [--yes]
 emo desktop-status
 emo desktop-conversations
@@ -457,6 +457,16 @@ Set these in the environment that starts `emo-daemon`, never in the repository:
   webhook, and public ingress/cloud relays remain paused. File send/download are
   unsupported. See
   [emo-channel-line](subsystems/emo-channel-line.md) before enabling sends.
+- WhatsApp Cloud (`whatsapp`): `EMO_WHATSAPP_ACCESS_TOKEN`,
+  `EMO_WHATSAPP_PHONE_NUMBER_ID`, `EMO_WHATSAPP_ALLOWED_RECIPIENTS`, and
+  `EMO_WHATSAPP_SEND_AUTHORIZED=true` are required; optional
+  `EMO_WHATSAPP_GRAPH_VERSION` defaults to `v27.0`. The allowlist is a bounded,
+  non-empty comma-separated list of exact canonical `phone:<8-15 decimal
+  digits>` targets, and the adapter rejects every other recipient before
+  transport. Only explicitly authorized outbound text is implemented; receive,
+  file send, downloads, replies, and templates are not. Meta normally requires
+  a public HTTPS webhook for inbound, and public ingress/cloud relays remain
+  paused. See [emo-channel-whatsapp](subsystems/emo-channel-whatsapp.md).
 - Matrix (`matrix`): `EMO_MATRIX_ACCESS_TOKEN`, `EMO_MATRIX_HOMESERVER`
   (validated HTTPS base URL), and `EMO_MATRIX_ROOMS` (comma-separated raw room IDs
   such as `!room:example.org`). Sending is disabled by default; set
@@ -512,6 +522,7 @@ invitations are manual administrator work and cannot be automated by emo:
 - [Xiaohongshu owner checklist](subsystems/emo-channel-xiaohongshu.md#official-facts-and-missing-facts)
 - [Google Chat owner checklist](subsystems/emo-channel-googlechat.md#owner-supplied-requirements)
 - [LINE boundary and future inbound prerequisites](subsystems/emo-channel-line.md#prerequisites-for-a-future-inbound-slice)
+- [WhatsApp Cloud owner and inbound checklist](subsystems/emo-channel-whatsapp.md#owner-supplied-outbound-requirements)
 - [Matrix owner checklist](subsystems/emo-channel-matrix.md#owner-supplied-requirements)
 - [Mastodon owner checklist](subsystems/emo-channel-mastodon.md#owner-supplied-requirements)
 - [X owner checklist](subsystems/emo-channel-x.md#readiness-and-live-acceptance)

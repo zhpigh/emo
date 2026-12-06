@@ -2,10 +2,10 @@
 
 emo 是一个开源的本机 Harness 消息桥：一次安装，让 Claude Code、Codex、其他 Harness 和终端都能通过同一套本地服务收发渠道消息。
 
-当前阶段实现 **飞书、钉钉、QQ 机器人、Discord Bot、企业微信智能机器人、Slack Socket Mode、Telegram Bot、Google Chat、Matrix、Mastodon、Microsoft Teams ACS Socket Mode（公开预览）、Messenger 官方发送 API 与 Viber 官方出站切片** 与基础架构；Bilibili 当前仅有官方能力阻塞与 fail-closed 状态模型，不属于已实现渠道；
+当前阶段实现 **飞书、钉钉、QQ 机器人、Discord Bot、企业微信智能机器人、Slack Socket Mode、Telegram Bot、Google Chat、Matrix、WhatsApp Cloud 出站文本、Mastodon、Microsoft Teams ACS Socket Mode（公开预览）、Messenger 官方发送 API 与 Viber 官方出站切片** 与基础架构；Weibo 和 Bilibili 当前仅有官方能力阻塞与 fail-closed 状态模型，不属于已实现渠道；
 QQ 仅使用官方 QQ 机器人网关与 OpenAPI，Discord 仅使用官方 Bot Gateway 与 REST API，
-Slack 仅使用官方应用与 bot token，Telegram 仅使用官方 Bot API，Google Chat、Matrix、Mastodon、Microsoft Teams、Messenger 与 Viber 仅使用各自官方 API。
-Messenger 仅实现官方 Page Send API 的显式文本回复；Viber 仅实现官方 Bot API 出站文本。两者接收均保持阻塞，因为当前没有获批的公网 webhook 入站路径。
+Slack 仅使用官方应用与 bot token，Telegram 与 Google Chat 仅使用官方 API，WhatsApp Cloud 仅使用官方 Cloud API 且当前只发送文本，Mastodon 仅使用所有者选定实例的官方 API，Matrix 仅使用官方 Client-Server API，Microsoft Teams、Messenger 与 Viber 仅使用各自官方 API。
+Messenger 仅实现官方 Page Send API 的显式文本回复；Viber 仅实现官方 Bot API 出站文本。WhatsApp Cloud、Messenger 与 Viber 的接收均保持阻塞，因为当前没有获批的公网 webhook 入站路径。
 企业微信是独立渠道 `wecom`（显示名“企业微信”），仅使用官方智能机器人长连接，渠道 id、配置、凭据、状态与发送目标均不与微信共用。
 
 **邮件** 是统一渠道 `email`（显示名“邮件”）：Gmail、Outlook、个人邮箱、企业邮箱、
@@ -71,6 +71,7 @@ Claude Code / Codex / other Harness
    Microsoft Teams ACS + Azure SignalR / Connector REST (outbound only, public preview)
    LINE Messaging API explicit text push only (receive blocked)
    Google Chat API / Matrix Client-Server sync / Mastodon API polling (outbound only)
+   WhatsApp Cloud API text sends (outbound only)
    Messenger Page Send API text replies (outbound only; receive blocked)
    Viber Bot API send_message (outbound only; public webhook receive blocked)
    WeChat desktop AX (opt-in, isolated unlocked macOS session)
@@ -95,8 +96,7 @@ cargo build --workspace
 just check
 ```
 
-`just check` 是唯一完成门槛：格式检查、clippy `-D warnings`、工作区全部 feature 测试、存储/Webhook/小红书架构测试、文档索引与链接检查、开发速度采集器测试、静态隔离 `audit-guard`、只读 worker 恢复脚本测试。所有测试都不需要真实飞书、钉钉、QQ、Discord、企业微信、Slack、Telegram、Google Chat、Matrix、Mastodon、Messenger、Viber、小红书、Webhook 或邮件 provider 凭据或外部网络；Webhook 测试只使用合成请求和本机私有 Unix socket，邮件自动化测试使用 mock transport 与本地 loopback TLS。GitHub Actions 复用同一门禁并额外执行 `cargo build --workspace`，另用 Rust 1.89 构建工作区并运行企业微信测试，防止最低版本兼容性回归。开发过程改进循环、指标与复核清单见 [Development RSI](docs/engineering/development-rsi.md)。
-`just check` 是唯一完成门槛：格式检查、clippy `-D warnings`、工作区全部 feature 测试、存储/Webhook/小红书/LINE/Viber 架构测试、文档索引与链接测试、开发速度采集器测试、静态隔离 `audit-guard`、只读 worker 恢复脚本测试。所有测试都不需要真实飞书、钉钉、QQ、Discord、企业微信、Slack、Telegram、Google Chat、LINE、Mastodon、Messenger、Viber、小红书或 Webhook 凭据或外部网络；Webhook 测试只使用合成请求和本机私有 Unix socket，LINE 只使用 fake transport 与同机 loopback mock。GitHub Actions 复用同一门禁并额外执行 `cargo build --workspace`，另用 Rust 1.89 构建工作区并运行企业微信测试，防止最低版本兼容性回归。开发过程改进循环、指标与复核清单见 [Development RSI](docs/engineering/development-rsi.md)。
+`just check` 是唯一完成门槛：格式检查、clippy `-D warnings`、工作区全部 feature 测试、存储/Webhook/小红书/LINE/Viber 架构测试、文档索引与链接检查、开发速度采集器测试、静态隔离 `audit-guard`、只读 worker 恢复脚本测试。所有测试都不需要真实飞书、钉钉、QQ、Discord、企业微信、Slack、Telegram、Google Chat、LINE、Matrix、Mastodon、Messenger、Viber、小红书、Webhook、WhatsApp Cloud 或邮件 provider 凭据或外部网络；Webhook 测试只使用合成请求和本机私有 Unix socket，LINE 只使用 fake transport 与同机 loopback mock，邮件自动化测试使用 mock transport 与本地 loopback TLS。GitHub Actions 复用同一门禁并额外执行 `cargo build --workspace`，另用 Rust 1.89 构建工作区并运行企业微信测试，防止最低版本兼容性回归。开发过程改进循环、指标与复核清单见 [Development RSI](docs/engineering/development-rsi.md)。
 
 ## 安装到本机
 
@@ -310,6 +310,36 @@ sent/failed fact，也不得自动重试或重新审批。可见预览会转义�
 
 没有飞书、钉钉、QQ、Discord、企业微信、Telegram、Google Chat、Matrix、Mastodon、Messenger、Viber、Slack 或 LINE 凭据也可以运行 `emo doctor` 和所有测试；此时 daemon 显示 `channels: none configured`。
 
+## WhatsApp Cloud 配置
+
+WhatsApp Cloud 当前只实现官方 Cloud API 的显式授权文本发送，不实现接收。Meta 的入站
+Webhook 通常要求公网 HTTPS 回调，而所有者已暂停公网 ingress 和所有云中继，因此
+`receive` 保持关闭，不能把握手、配置就绪或 API 接受请求描述为完整收发已接通：
+
+```sh
+export EMO_WHATSAPP_ACCESS_TOKEN='...'
+export EMO_WHATSAPP_PHONE_NUMBER_ID='...'
+export EMO_WHATSAPP_ALLOWED_RECIPIENTS='phone:8613812345678'
+export EMO_WHATSAPP_SEND_AUTHORIZED=true
+# 可选；默认 v27.0
+# export EMO_WHATSAPP_GRAPH_VERSION='v27.0'
+emo-daemon run
+```
+
+发送目标使用 `phone:<8-15 decimal digits>`，例如 `phone:8613812345678`，并且必须精确匹配
+1–128 个非空、无重复、最多 8192 字节的允许接收者列表之一；适配器会在网络传输前同时检查
+该列表和显式发送授权。只有响应中恰好一个 `messages[]` 对象含有效 id、官方
+`messaging_product` 与接收者元数据不矛盾时才记录为已发送；嵌套 `message_status` 是可选字段，
+缺失或显式 `accepted` 均表示 API 接受，显式 `failed` 表示未接受。挂起、暂停、null、非字符串、
+未知值、意外的顶层 `message_status` 或其他矛盾结果不会记录为已发送；接受状态未知或歧义时
+不会自动重试。确认的限流信号仅包括 HTTP 429 和文档化错误码 80008；未确认的数字错误码不作限流
+判断。文件、下载、回复引用和消息模板均未实现；
+免费文本发送还受 Meta 的收件人 opt-in 与 24 小时客服窗口约束。完整 WABA、号码注册、令牌权限、
+公网 HTTPS 回调、验签、订阅、重试与去重前提见
+[WhatsApp Cloud 子系统文档](docs/subsystems/emo-channel-whatsapp.md)，整体能力状态见
+[渠道能力矩阵](docs/channel-capability-matrix.md)。仓库内尚未使用真实 WhatsApp 凭据做
+端到端验证。
+
 ## Matrix 配置
 
 Matrix 只使用官方 Client-Server API：通过环境变量提供 access token 和经校验的 HTTPS
@@ -360,10 +390,13 @@ daemon 或已实现渠道列表。微博旧版公开私信发送接口已被官�
 [微博子系统文档](docs/subsystems/emo-channel-weibo.md)。在官方收发契约与主人认可的入站
 路径成立前，微博整体事项仍未完成。
 
-没有飞书、钉钉、QQ、Discord、企业微信、Slack、Telegram、Google Chat、Matrix、Mastodon、Messenger、Viber 或 X 凭据也可以运行 `emo doctor` 和所有测试；此时 daemon
+没有飞书、钉钉、QQ、Discord、企业微信、Slack、Telegram、Google Chat、Matrix、Mastodon、Messenger、Viber、WhatsApp Cloud 或 X 凭据也可以运行 `emo doctor` 和所有测试；此时 daemon
 显示 `channels: none configured`。
-没有飞书、钉钉、QQ、Discord、企业微信、Slack、Telegram、Google Chat、Bilibili、微博、LINE、Matrix、Mastodon、Messenger 或 Viber 凭据也可以运行
+没有飞书、钉钉、QQ、Discord、企业微信、Slack、Telegram、Google Chat、Bilibili、微博、LINE、Matrix、Mastodon、Messenger、WhatsApp Cloud 或 Viber 凭据也可以运行
 `emo doctor` 和所有测试；此时 daemon 显示 `channels: none configured`。
+没有飞书、钉钉、QQ、Discord、企业微信、Slack、Telegram、Google Chat、Matrix、WhatsApp Cloud、
+Mastodon、Messenger 或 Viber 凭据也可以运行 `emo doctor` 和所有测试；此时 daemon 显示
+`channels: none configured`。
 
 ## Mastodon 配置
 

@@ -8,12 +8,15 @@ CLI channel summary use this registry instead of maintaining separate lists.
 
 `CHANNELS` has a stable order and contains only adapters implemented on this
 branch: `feishu`, `dingtalk`, `qq`, `discord`, `wecom`, `wechat`, `telegram`,
-`googlechat`, `matrix`, `mastodon`, `messenger`, `viber`, `slack`, `email`, `x`.
+`googlechat`, `matrix`, `mastodon`, `messenger`, `viber`, `slack`, `email`, `x`,
+`whatsapp`.
 Mastodon provides official mention polling and reply-only text sends; Messenger
 is an official outbound-only text reply slice with receive disabled because the
 required public webhook path is not implemented. Viber is an official
 outbound-only text sender whose receive capability is false while public HTTPS
-webhook ingress remains blocked. Matrix provides official Client-Server API
+webhook ingress remains blocked. WhatsApp Cloud is an official outbound-only
+text sender whose receive capability stays false while public HTTPS webhook
+ingress remains blocked. Matrix provides official Client-Server API
 receive polling and explicitly authorized text sends. X provides official DM
 polling and human-confirmed text sends. Email is one unified top-level channel;
 its mailboxes remain internal accounts. Offline doctor checks
@@ -47,6 +50,16 @@ registry records `receive: false`, `send_text: true`, `send_file: false`, and
 explicitly authorized targets, but receive and daemon reply remain fail closed
 because LINE requires a public HTTPS webhook and public ingress/cloud relays are
 paused. Offline configuration never proves LINE authorization or delivery.
+`whatsapp` is an official WhatsApp Cloud API channel with outbound text sends
+only. Receive is false because Meta normally requires a public HTTPS webhook
+and public ingress/cloud relays remain paused. File send and download are also
+unsupported. The registry requires `EMO_WHATSAPP_ALLOWED_RECIPIENTS` to contain
+1–128 unique exact canonical `phone:<8-15 decimal digits>` targets within 8192
+bytes and `EMO_WHATSAPP_SEND_AUTHORIZED` to parse as true; offline doctor validates
+both without reading the access-token value. The adapter enforces the same
+allowlist and explicit authorization before transport. Its `send_only`
+onboarding mode and local configuration readiness do not claim live token
+authorization or delivery.
 
 `matrix` is an official Matrix Client-Server API channel with bounded outbound
 `/sync` receive polling and explicitly authorized text sends. File send and
@@ -76,15 +89,17 @@ Each descriptor records:
 - official endpoint profiles and host/path override allowlists;
 - platform-side authorization requirements;
 - recommended onboarding mode (`receive_only`, `outbound_only` for Messenger, or
-  `send_only` for LINE and Viber while inbound is blocked), target format, and
-  owner guide;
+  `send_only` for LINE, Viber, and WhatsApp while inbound is blocked), target
+  format, and owner guide;
 - stable reason codes and remediation ids.
 
 `official_api: false` is explicit for personal WeChat (`wechat`, 微信). WeCom
 (`wecom`, 企业微信) remains a separate official API channel and shares no
 configuration, credentials, destination syntax, or status semantics with it.
-Telegram, Slack, Google Chat, Matrix, Mastodon, Messenger, Viber, and X use
-official APIs; no public webhook or relay is introduced. Messenger advertises
+Telegram, Slack, Google Chat, Matrix, Mastodon, Messenger, Viber, WhatsApp
+Cloud, and X use official APIs; no public webhook or relay is introduced.
+WhatsApp Cloud pins the Graph API host and exposes only outbound text in this
+slice; its receive capability stays false. Messenger advertises
 `send_text`
 only; receive, file send, and download are false. Viber also advertises outbound
 text only and keeps receive blocked. Google Chat pins its OAuth and Chat API
@@ -253,8 +268,9 @@ remediation ids are stable; schema changes require incrementing
 ```
 
 The example is abbreviated to one channel; the real all-channel report contains
-all fourteen in registry order. Check evidence contains fixed labels and counts,
-not credential values, configuration values, row data, or schema column names.
+all implemented channels in registry order. Check evidence contains fixed labels
+and counts, not credential values, configuration values, row data, or schema
+column names.
 Unknown channels have `implemented: false`, `configured: "invalid"`, and an
 `unknown_channel` reason.
 
@@ -290,9 +306,17 @@ LINE pure-validation exception, LINE invalid-pair/shape and non-UTF-8 redaction,
 endpoint redaction, schema key stability, exit-code precedence,
 unknown/filter ordering, WeChat poll bounds, Discord intent-flag values,
 Mastodon configuration and
-redaction, Viber's exact receiver allowlist and blocked receive state, empty
+redaction, WhatsApp's send-only capability and metadata validation, Viber's
+exact receiver allowlist and blocked receive state, empty
 schemas, forbidden columns, permissions, and missing or uncheckpointed stores.
 CLI integration tests run with a fake daemon that
+Diagnostic tests cover exact partial-pair reasons, secret non-access, endpoint
+redaction, schema key stability, exit-code precedence, unknown/filter ordering,
+WeChat poll bounds, Discord intent-flag values, WhatsApp's send-only capability
+and metadata validation, Mastodon configuration and redaction, Viber's exact
+receiver allowlist and blocked receive state, empty schemas, forbidden columns,
+permissions, and missing or uncheckpointed stores. CLI integration tests run with
+a fake daemon that
 would leave a marker if spawned, verify byte-for-byte database and directory
 snapshots, and assert secret canaries never reach stdout or stderr. No test
 requires channel credentials or external network access.

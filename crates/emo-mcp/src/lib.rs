@@ -307,15 +307,15 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "send_message",
-            "description": "Send a text message or a local file through a connected channel, including the unified email channel. Ask the user to confirm the channel, destination, and body first; the send cannot be undone. X sends fail closed here and require the human-confirmed emo CLI flow. Google Chat (googlechat), Microsoft Teams (teams), LINE (line), Matrix (matrix), Mastodon (mastodon), Viber (viber), and X (x) are text-only; file_path is unsupported for all seven. Microsoft Teams rejects reply_to; Matrix replies are also unsupported. LINE supports explicit push only; receive and reply are unavailable pending an owner-approved inbound path. LINE sends are prepared by the daemon but not executed until the owner approves the exact pending operation with `emo approve-line-send`; MCP cannot approve it. Mastodon sends are replies only and require reply_to. Viber receive is blocked pending owner-approved public webhook ingress. Use wechat for WeChat, wecom for Enterprise WeChat, slack for Slack, googlechat for Google Chat, teams for Microsoft Teams, line for LINE, matrix for Matrix, mastodon for Mastodon, viber for Viber, x for X, and email for email; these are separate channels.",
+            "description": "Send a text message or a local file through a connected channel, including the unified email channel. Ask the user to confirm the channel, destination, and body first; the send cannot be undone. X sends fail closed here and require the human-confirmed emo CLI flow. Google Chat (googlechat), Microsoft Teams (teams), LINE (line), Matrix (matrix), WhatsApp Cloud (whatsapp), Mastodon (mastodon), Viber (viber), and X (x) are text-only; file_path is unsupported for all eight. Microsoft Teams rejects reply_to; Matrix replies are also unsupported. LINE supports explicit push only; receive and reply are unavailable pending an owner-approved inbound path. LINE sends are prepared by the daemon but not executed until the owner approves the exact pending operation with `emo approve-line-send`; MCP cannot approve it. WhatsApp Cloud is outbound-only and does not support receive, replies, or templates. Mastodon sends are replies only and require reply_to. Viber receive is blocked pending owner-approved public webhook ingress. Use wechat for WeChat, wecom for Enterprise WeChat, slack for Slack, googlechat for Google Chat, teams for Microsoft Teams, line for LINE, matrix for Matrix, whatsapp for WhatsApp Cloud, mastodon for Mastodon, viber for Viber, x for X, and email for email; these are separate channels.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "channel": { "type": "string", "description": "Channel id, for example feishu, dingtalk, qq, discord, slack, telegram, googlechat (official Google Chat API), teams (Microsoft Teams ACS Socket Mode), line (official LINE Messaging API push only), matrix (official Matrix Client-Server API), mastodon (official Mastodon API), viber (official Viber Bot API, outbound-only), wechat (WeChat), wecom (Enterprise WeChat), x (X official API v2 DMs), or email. X requires the human CLI confirmation flow and is rejected here." },
-                    "conversation_id": { "type": "string", "description": "Feishu chat id; DingTalk, QQ, or WeCom user:<id> / group:<id>; Discord channel:<channel_id>; Slack channel:<channel_id> / dm:<app_dm_id>; Telegram chat:<numeric_chat_id> or chat:<numeric_chat_id>:topic:<topic_id>; Google Chat spaces/{space_id}; Teams <official-service-url>|conversation:<conversation-id>; LINE user:U<userId>, group:C<groupId>, or room:R<roomId>; Matrix raw room id such as !room:example.org; Mastodon mention:<account_id>; Viber user:<viber_user_id>; X user:<participant_id> / conversation:<dm_conversation_id>; opaque email:draft:<random> handle returned by email preparation." },
+                    "channel": { "type": "string", "description": "Channel id, for example feishu, dingtalk, qq, discord, slack, telegram, googlechat (official Google Chat API), teams (Microsoft Teams ACS Socket Mode), line (official LINE Messaging API push only), matrix (official Matrix Client-Server API), whatsapp (official WhatsApp Cloud API, outbound-only), mastodon (official Mastodon API), viber (official Viber Bot API, outbound-only), wechat (WeChat), wecom (Enterprise WeChat), x (X official API v2 DMs), or email. X requires the human CLI confirmation flow and is rejected here." },
+                    "conversation_id": { "type": "string", "description": "Feishu chat id; DingTalk, QQ, or WeCom user:<id> / group:<id>; Discord channel:<channel_id>; Slack channel:<channel_id> / dm:<app_dm_id>; Telegram chat:<numeric_chat_id> or chat:<numeric_chat_id>:topic:<topic_id>; Google Chat spaces/{space_id}; Teams <official-service-url>|conversation:<conversation-id>; LINE user:U<userId>, group:C<groupId>, or room:R<roomId>; Matrix raw room id such as !room:example.org; WhatsApp Cloud phone:<8-15 decimal digits>; Mastodon mention:<account_id>; Viber user:<viber_user_id>; X user:<participant_id> / conversation:<dm_conversation_id>; opaque email:draft:<random> handle returned by email preparation." },
                     "text": { "type": "string" },
-                    "file_path": { "type": "string", "description": "Path inside EMO_SEND_ROOT for channels that support file sends; arbitrary local paths are rejected. Google Chat (googlechat), Microsoft Teams (teams), LINE (line), Matrix (matrix), Mastodon (mastodon), Viber (viber), and X (x) are text-only and reject file_path." },
-                    "reply_to": { "type": "string", "description": "Reply reference for channels that support replies; Microsoft Teams rejects it, LINE reply is unavailable pending an owner-approved inbound path, and Matrix replies are unsupported. Mastodon requires the inbound envelope message_id as reply_to: mention:<account_id>:<status_id> for a status observed in an authenticated mention notification." },
+                    "file_path": { "type": "string", "description": "Path inside EMO_SEND_ROOT for channels that support file sends; arbitrary local paths are rejected. Google Chat (googlechat), Microsoft Teams (teams), LINE (line), Matrix (matrix), WhatsApp Cloud (whatsapp), Mastodon (mastodon), Viber (viber), and X (x) are text-only and reject file_path." },
+                    "reply_to": { "type": "string", "description": "Reply reference for channels that support replies; Microsoft Teams rejects it, LINE reply is unavailable pending an owner-approved inbound path, Matrix replies are unsupported, and WhatsApp Cloud replies are unsupported. Mastodon requires the inbound envelope message_id as reply_to: mention:<account_id>:<status_id> for a status observed in an authenticated mention notification." },
                     "email": {
                         "type": "object",
                         "description": "Email-only namespaced request. Multiple mailboxes are internal accounts, not channels. Use from only to select an identity when several are configured; the first call prepares an opaque draft, and a later call with that draft can deliver only to allowlisted recipients with exact per-send owner approval. Every external send, including text-only and allowlisted mail, requires approval. No trustworthy owner-provenance broker is configured, so delivery fails closed with human_approval_unavailable; MCP, CLI, TTY input, strings, and raw IPC cannot mint or satisfy approval.",
@@ -587,6 +587,14 @@ async fn call_tool(client: &IpcClient, params: Option<&Value>) -> Result<String,
                     "LINE reply is unavailable until an owner-approved inbound path exists",
                 ));
             }
+            // WhatsApp Cloud is outbound-only: receive, replies, and templates
+            // are not supported, so a reply request fails closed here.
+            if channel == "whatsapp" && reply_to.is_some() {
+                return Err(ToolError::new(
+                    "invalid_input",
+                    "WhatsApp Cloud replies are unsupported",
+                ));
+            }
             let mut email = arguments
                 .get("email")
                 .and_then(|raw| serde_json::from_str::<Value>(raw.get()).ok());
@@ -610,6 +618,7 @@ async fn call_tool(client: &IpcClient, params: Option<&Value>) -> Result<String,
                         "teams" => Some("Microsoft Teams"),
                         "line" => Some("LINE"),
                         "matrix" => Some("Matrix"),
+                        "whatsapp" => Some("WhatsApp Cloud"),
                         "mastodon" => Some("Mastodon"),
                         "viber" => Some("Viber"),
                         _ => None,
@@ -1078,14 +1087,14 @@ mod tests {
     }
 
     #[test]
-    fn googlechat_teams_line_mastodon_and_viber_are_advertised_as_text_only() {
+    fn googlechat_teams_line_whatsapp_mastodon_and_viber_are_advertised_as_text_only() {
         let send = tool_definitions()
             .into_iter()
             .find(|tool| tool["name"] == "send_message")
             .unwrap();
         let description = send["description"].as_str().unwrap();
         assert!(description.contains(
-            "Google Chat (googlechat), Microsoft Teams (teams), LINE (line), Matrix (matrix), Mastodon (mastodon), Viber (viber), and X (x) are text-only"
+            "Google Chat (googlechat), Microsoft Teams (teams), LINE (line), Matrix (matrix), WhatsApp Cloud (whatsapp), Mastodon (mastodon), Viber (viber), and X (x) are text-only"
         ));
         assert!(description.contains("Viber receive is blocked"));
         assert!(description.contains("Microsoft Teams rejects reply_to"));
@@ -1102,7 +1111,7 @@ mod tests {
             schema["file_path"]["description"]
                 .as_str()
                 .unwrap()
-                .contains("Google Chat (googlechat), Microsoft Teams (teams), LINE (line), Matrix (matrix), Mastodon (mastodon), Viber (viber), and X (x) are text-only and reject file_path")
+                .contains("Google Chat (googlechat), Microsoft Teams (teams), LINE (line), Matrix (matrix), WhatsApp Cloud (whatsapp), Mastodon (mastodon), Viber (viber), and X (x) are text-only and reject file_path")
         );
         assert!(
             schema["conversation_id"]["description"]
@@ -1224,6 +1233,61 @@ mod tests {
         .unwrap_err();
         assert!(reply_error.contains("owner-approved inbound path"));
         assert!(!reply_error.contains("unverified-token"));
+    }
+
+    #[test]
+    fn whatsapp_is_advertised_as_outbound_text_only() {
+        let send = tool_definitions()
+            .into_iter()
+            .find(|tool| tool["name"] == "send_message")
+            .unwrap();
+        assert!(
+            send["description"]
+                .as_str()
+                .unwrap()
+                .contains("outbound-only")
+        );
+        assert!(
+            send["inputSchema"]["properties"]["conversation_id"]["description"]
+                .as_str()
+                .unwrap()
+                .contains("phone:<8-15 decimal digits>")
+        );
+        assert!(
+            send["inputSchema"]["properties"]["file_path"]["description"]
+                .as_str()
+                .unwrap()
+                .contains("WhatsApp Cloud (whatsapp)")
+        );
+    }
+
+    #[tokio::test]
+    async fn whatsapp_file_send_is_rejected_before_file_or_ipc_access() {
+        let directory = tempfile::tempdir().unwrap();
+        let client = IpcClient::from_paths(
+            directory.path().join("missing.sock"),
+            directory.path().join("missing.token"),
+        );
+        let error = call_tool(
+            &client,
+            &json!({
+                "name": "send_message",
+                "arguments": {
+                    "channel": "whatsapp",
+                    "conversation_id": "phone:8613812345678",
+                    "file_path": directory.path().join("missing.txt")
+                }
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            error
+                .text
+                .contains("WhatsApp Cloud supports text sends only; file_path is unsupported")
+        );
+        assert!(!directory.path().join("missing.sock").exists());
+        assert!(!directory.path().join("missing.token").exists());
     }
 
     #[test]

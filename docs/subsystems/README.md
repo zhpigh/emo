@@ -23,6 +23,7 @@ and the [no-persistence decision](../adr/0002-no-message-storage.md).
 | [emo-channel-xiaohongshu](emo-channel-xiaohongshu.md) | Official Xiaohongshu mini-program customer-service GET challenge only; POST/send/media fail closed |
 | [emo-channel-googlechat](emo-channel-googlechat.md) | Official Google Chat API polling and text sends |
 | [emo-channel-line](emo-channel-line.md) | Official LINE Messaging API text push only with per-send owner confirmation; receive/reply fail closed pending approved public webhook ingress |
+| [emo-channel-whatsapp](emo-channel-whatsapp.md) | Official WhatsApp Cloud API outbound text only; receive remains fail-closed pending owner-approved public HTTPS ingress |
 | [emo-channel-matrix](emo-channel-matrix.md) | Official Matrix Client-Server API sync and text sends |
 | [emo-channel-mastodon](emo-channel-mastodon.md) | Official Mastodon API mention polling and reply-only text sends |
 | [emo-channel-messenger](emo-channel-messenger.md) | Official Messenger Send API text replies; receive blocked |
@@ -41,6 +42,7 @@ and the [no-persistence decision](../adr/0002-no-message-storage.md).
 Cross-cutting material:
 
 - [System architecture and staged evolution](../architecture-and-evolution.md)
+- [Channel capability matrix](../channel-capability-matrix.md)
 - [Domestic official channel designs: Douyin, Kuaishou, Xiaohongshu](../channels/README.md)
 - [Bilibili official capability slice](../channels/bilibili.md)
 - [Install and onboard local Harnesses](../install.md)
@@ -59,6 +61,7 @@ Cross-cutting material:
 - [Xiaohongshu owner checklist](emo-channel-xiaohongshu.md#official-facts-and-missing-facts)
 - [Google Chat owner checklist](emo-channel-googlechat.md#owner-supplied-requirements)
 - [LINE boundary and future inbound prerequisites](emo-channel-line.md#prerequisites-for-a-future-inbound-slice)
+- [WhatsApp Cloud owner and inbound checklist](emo-channel-whatsapp.md#owner-supplied-outbound-requirements)
 - [Matrix owner checklist](emo-channel-matrix.md#owner-supplied-requirements)
 - [Mastodon owner checklist](emo-channel-mastodon.md#owner-supplied-requirements)
 - [Messenger owner checklist](emo-channel-messenger.md#owner-supplied-requirements)
