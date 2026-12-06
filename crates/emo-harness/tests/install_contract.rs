@@ -907,7 +907,13 @@ mcp_servers:
     ] {
         let error = adapter.render(Some(input), &fixture_spec()).unwrap_err();
         let message = format!("{error:#}");
-        assert!(message.contains("aliases or merge keys"), "{message}");
+        // Some alias/merge forms are rejected by yaml-edit's parser before the
+        // Hermes-specific guard runs. Both diagnostics are intentionally
+        // content-free and fail closed before any write.
+        assert!(
+            message.contains("aliases or merge keys") || message.contains("invalid YAML"),
+            "{message}"
+        );
         assert!(!message.contains("shadow-secret-canary"), "{message}");
         assert!(!message.contains("keep-secret-canary"), "{message}");
         assert!(!message.contains("defaults"), "{message}");
