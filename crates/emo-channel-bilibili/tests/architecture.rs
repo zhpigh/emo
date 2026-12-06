@@ -52,7 +52,7 @@ fn bilibili_source_preserves_distinct_official_surface_identifiers() {
         "ShopBaChatSendMsgReceive",
         "SEND_MSG",
         "OPEN_LIVEROOM_DM",
-        "MainPlatformOpenLiveroomDmReceive",
+        "OfficialHostLiveroomDmReceive",
         "RestrictedDanmakuSend",
         "MainPlatformNonMessageWebhook",
         "SeparateLivePlatformWssReceive",

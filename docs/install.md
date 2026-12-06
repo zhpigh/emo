@@ -235,7 +235,7 @@ Set these in the environment that starts `emo-daemon`, never in the repository:
   [emo-channel-messenger](subsystems/emo-channel-messenger.md).
 - Bilibili (`bilibili`): no credentials are read and no daemon channel is enabled.
   Documented `SHOP_BA_CHAT`/`SEND_MSG` customer-service, `OPEN_LIVEROOM_DM`
-  danmaku receive, and restricted danmaku-send surfaces remain blocked on
+  danmaku receive (developer program unverified), and restricted danmaku-send surfaces remain blocked on
   surface-specific permissions, contracts, and owner approval; non-message public
   callbacks remain blocked by paused ingress, and separate Live Open Platform WSS
   receive is not enabled. See [Bilibili capability review](channels/bilibili.md).

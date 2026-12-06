@@ -13,7 +13,7 @@ owner approval are verified and implemented.
 | --- | --- | --- |
 | Receive shop customer-service messages | **Blocked** | The `SHOP_BA_CHAT` surface includes a `SEND_MSG` receive event, but its official event contract, subscription/delivery path, scope, account authorization, and emo integration are not complete. |
 | Send shop customer-service messages | **Blocked** | `SHOP_BA_CHAT` documents a permission-gated customer-service send surface; app review, scope approval, business/user authorization, recipient policy, limits, and explicit send approval are outstanding. |
-| Receive main-platform live-room danmaku | **Blocked** | Official-hosted CMD documentation confirms `OPEN_LIVEROOM_DM`; the applicable app/program, event entitlement, target-room scope, connection contract, and owner approval remain open. |
+| Receive live-room danmaku (`OPEN_LIVEROOM_DM`) | **Blocked** | Official-hosted CMD documentation confirms the event; its developer program, app entitlement, target-room scope, connection contract, and owner approval remain unverified. |
 | Send live danmaku | **Blocked** | A restricted `发送弹幕` surface exists; public eligibility, exact API contract, scope, limits, and owner-approved send policy are not established for emo. |
 | Send files / download | **Off** | No emo attachment capability is implemented or approved. Customer-service message types do not by themselves authorize attachments. |
 | Public webhook ingress | **Blocked** | Main-platform authorization/video webhooks require public HTTPS ingress, which is paused; the reviewed event list is not a chat feed. |
@@ -23,7 +23,7 @@ owner approval are verified and implemented.
 The model in `crates/emo-channel-bilibili` captures this baseline as all-false
 capabilities, `InboundPath::None`, and explicit blockers. It records six distinct
 surfaces: `ShopBaChatSend`, `ShopBaChatSendMsgReceive`,
-`MainPlatformOpenLiveroomDmReceive`, `RestrictedDanmakuSend`,
+`OfficialHostLiveroomDmReceive`, `RestrictedDanmakuSend`,
 `MainPlatformNonMessageWebhook`, and `SeparateLivePlatformWssReceive`.
 `OfficialSurface::enabled_for_emo()` is false for every surface.
 
@@ -57,17 +57,18 @@ active-message restrictions, subscription/delivery path, and rate limits.
 This is not a general personal-account DM capability. Generic OAuth scopes and
 creator/account APIs do not grant it.
 
-### Main-platform live-room danmaku (`OPEN_LIVEROOM_DM`)
+### Official-hosted live-room danmaku (`OPEN_LIVEROOM_DM`)
 
 The official-hosted [CMD documentation](https://bilibili.apifox.cn/doc-7499813)
 states that `OPEN_LIVEROOM_DM` triggers when someone sends danmaku in the live
 room. The event carries sender, message, room, timestamp, and related metadata.
 This is an official receive event, not a send API.
 
-The applicable developer program, app approval, event permission, target-room
-scope, authentication/connection method, and quota still require verification and
-owner approval. It must not be assumed to use the separate Live Open Platform
-credential/protocol merely because both surfaces concern live danmaku.
+The accessible event page does not identify the applicable developer program.
+App approval, event permission, target-room scope, authentication/connection
+method, and quota require verification and owner approval. Do not infer that this
+event belongs to either the main-platform program or the separate Live Open
+Platform, or assume it shares the latter's credentials/protocol.
 
 The restricted `发送弹幕` surface is a separate send capability. No public,
 verified send contract and entitlement has been established here. The

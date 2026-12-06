@@ -1,8 +1,8 @@
 //! Fail-closed Bilibili official-platform capability state.
 //!
 //! Official documentation describes several permission-gated messaging-adjacent
-//! surfaces: shop customer-service send/receive, main-platform live-room danmaku
-//! events, and a restricted danmaku-send surface. This crate records those
+//! surfaces: shop customer-service send/receive, an official-hosted live-room
+//! danmaku event, and a restricted danmaku-send surface. This crate records those
 //! distinctions without treating documentation as an entitlement or enabling a
 //! channel. No transport, credentials, listener, or live API call is implemented.
 
@@ -13,8 +13,8 @@ pub enum OfficialSurface {
     ShopBaChatSend,
     /// Shop customer-service inbound event identified as `SEND_MSG`.
     ShopBaChatSendMsgReceive,
-    /// Main-platform live-room danmaku event identified as `OPEN_LIVEROOM_DM`.
-    MainPlatformOpenLiveroomDmReceive,
+    /// Official-hosted live-room danmaku event `OPEN_LIVEROOM_DM`; program unverified.
+    OfficialHostLiveroomDmReceive,
     /// Restricted live danmaku-sending surface; eligibility is not verified.
     RestrictedDanmakuSend,
     /// Main Open Platform authorization/video webhooks; not chat events.
@@ -113,7 +113,7 @@ mod tests {
         for surface in [
             OfficialSurface::ShopBaChatSend,
             OfficialSurface::ShopBaChatSendMsgReceive,
-            OfficialSurface::MainPlatformOpenLiveroomDmReceive,
+            OfficialSurface::OfficialHostLiveroomDmReceive,
             OfficialSurface::RestrictedDanmakuSend,
             OfficialSurface::MainPlatformNonMessageWebhook,
             OfficialSurface::SeparateLivePlatformWssReceive,
