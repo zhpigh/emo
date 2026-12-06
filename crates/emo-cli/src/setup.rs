@@ -610,10 +610,12 @@ pub fn guide_text() -> String {
          `channel:<channel_id>` or `dm:<app_dm_id>` for DMs; Telegram uses \
          `chat:<numeric_chat_id>`, with forum topics using `chat:<numeric_chat_id>:topic:<topic_id>`; \
          Google Chat uses `spaces/{{space_id}}` (or the bare space id); Matrix uses the raw room id, \
-         for example `!room:example.org`. Bare DingTalk, QQ, Discord, WeCom, Slack, Telegram, and \
-         Matrix ids without the leading `!` are rejected. Slack, Google Chat, and Matrix file sends \
-         and inbound media download are unsupported. File sends on supported channels require \
-         `EMO_SEND_ROOT`; Telegram currently supports text only.\n\n\
+         for example `!room:example.org`; Messenger uses `psid:<PSID>` and requires an explicit reply \
+         message id. Bare DingTalk, QQ, Discord, WeCom, Slack, Telegram, and Messenger ids are rejected; \
+         Matrix ids without the leading `!` are rejected. Slack, Google Chat, Matrix, and Messenger \
+         file sends and inbound media download are unsupported. Messenger receive is not implemented; \
+         do not claim inbound connectivity. File sends on supported channels require `EMO_SEND_ROOT`; \
+         Telegram and Messenger currently support text only.\n\n\
          WeChat (`wechat`, 微信) is a separate opt-in desktop channel for personal
          accounts; do not treat WeCom as the WeChat channel.\n\n\
          Confirm the destination and content with the user before sending.\n\n\
