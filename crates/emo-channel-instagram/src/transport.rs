@@ -259,9 +259,10 @@ fn is_graph_rate_limit_response(body: &[u8]) -> bool {
     if body.len() > MAX_RESPONSE_BYTES {
         return false;
     }
-    let Ok(ZeroizingJson(value)) = serde_json::from_slice::<Value>(body) else {
+    let Ok(value) = serde_json::from_slice::<Value>(body) else {
         return false;
     };
+    let value = ZeroizingJson(value);
     value
         .get("error")
         .and_then(|error| error.get("code"))
