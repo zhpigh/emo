@@ -15,6 +15,8 @@ Base: `4ef5bee`. The work below lands on top of that base in
 | D1: never overwrite a differing same-name `emo` entry | `9c42c579` | `crates/emo-harness/src/render.rs`, `crates/emo-harness/tests/install_contract.rs`, `docs/subsystems/emo-harness.md` |
 | D1 CLI-level coverage (content + mtime) | `461945e3` | `crates/emo-cli/tests/harness_setup.rs` |
 | D5: release package content check | `7f186b5d` | `scripts/dev/check-release-package.sh`, `scripts/dev/test-release-package.sh`, `justfile`, `docs/install.md` |
+| D2/D3/D4: ambiguous isolation + `--strict`, dry-run target/field preview, `--config-only` | `079ebdba` | `crates/emo-cli/src/setup.rs`, `crates/emo-cli/src/main.rs`, `crates/emo-cli/tests/{harness_setup,setup_binary}.rs`, `docs/subsystems/emo-cli.md` |
+| D5 real packaging flow + branch CI | `6715984b` | `justfile`, `scripts/dev/package-release.sh`, `.github/workflows/isolated-branch.yml`, `docs/install.md` |
 | Per-client skip (`--skip-harness`) | `95012d7c` | `crates/emo-cli/src/main.rs`, `crates/emo-cli/src/setup.rs`, `docs/install.md`, `docs/subsystems/emo-cli.md` |
 | `guide_text` quote escaping (baseline compile break) | `f2428689` | `crates/emo-cli/src/setup.rs` |
 
@@ -43,10 +45,15 @@ The changes are semantically disjoint:
   from the conflict check, and return the user's bytes when the entry
   already matches) and the Codex TOML path (compare instead of replace, and
   return the user's bytes when the table already matches).
-- The skip feature adds `plan_excluding` next to `plan` and filters
-  detection by adapter id. #50's `plan` hunk adds the
-  `has_unsafe_config_target` check at the top of the per-harness loop; the
-  skip hunk changes the `ADAPTERS` map closure above it. Both can be kept.
+- The skip feature adds `plan_excluding`/`plan_with_policy` next to `plan`
+  and filters detection by adapter id. It reports an exclusion through
+  `HarnessReport.skipped_reason: Option<String>`, the same field name and
+  type #50 introduces, so the rebase keeps one field instead of two. #50's
+  `plan` hunk adds the `has_unsafe_config_target` check at the top of the
+  per-harness loop; the skip hunk changes the `ADAPTERS` map closure above
+  it. Both can be kept. D2 also writes `skipped_reason` for a client-local
+  ambiguity instead of failing that client; #50's Antigravity path does the
+  same for its own client-local reasons.
 - #50's `install_contract.rs` hunk extends the fixture-driven contract test.
   D1 extends the same test with three named tests and relaxes the
   `id != "claude-code"` exemption in the shared conflict loop. The named
@@ -72,6 +79,19 @@ for it. If #51's implementation later changes the wording of that message,
 the D1 assertions in `install_contract.rs` and `crates/emo-cli/src/setup.rs`
 that check `contains("existing emo entry differs")` must be updated in the
 same change.
+
+**Behavior seam.** #51's design says plan and apply always fail closed on an
+ambiguous config. D2 changes the default CLI behavior to isolate that client
+and continue with the healthy ones; `--strict` preserves the fail-closed
+behavior the design describes. The strict branches keep the existing
+`<client> config is ambiguous: ...` wording, so #51's templates still fit the
+strict path. The default isolation reason is a shorter, content-free
+`ambiguous config: <reason>; left unchanged` line that names files only, and
+never configuration contents. If #51 implements its path-rich templates, apply
+them to the strict error and keep the isolation reason value-free. Apply's
+pre-write recheck still fails the whole run for a *non-isolated* client when
+a sibling layer or JSONC file appears after planning; an isolated client is
+not rechecked because it is never written.
 
 ## Seams with the #53 integration batch
 
@@ -104,6 +124,19 @@ fixed here in `f2428689` because the same file is touched by the skip
 feature. The remaining breaks belong to the integration owner.
 
 ## Verification that ran on this branch
+
+For the D2–D5 batch the machine's only heavy compile slot was reserved for
+the integration owner, and `cargo build`, `cargo test`, `cargo clippy` and
+`just check` were forbidden locally. Only static checks ran on the edits:
+`rustfmt --edition 2024 --check`, `bash -n` on the scripts, and
+`git diff --check`. Hosted verification is branch-scoped in
+`.github/workflows/isolated-branch.yml`, because `ci.yml` triggers only on
+pushes to `master` and on pull requests. Until the integration owner lands a
+compiling base, the hosted `check` job fails on the pre-existing
+`4ef5bee` breakage recorded below, and the hosted `package` job cannot build
+the real artifact; a synthetic package is not a substitute for that run.
+
+The D1 batch ran these before the heavy-slot restriction:
 
 - `cargo test -p emo-harness --all-features` — 34 passed.
 - `cargo test -p emo-cli --lib` — 26 passed. Run with the base-blocking
