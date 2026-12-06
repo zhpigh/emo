@@ -739,11 +739,13 @@ mod tests {
         release_ack: Arc<Notify>,
         acknowledged: Arc<AtomicUsize>,
         dropped: Arc<AtomicBool>,
+        drop_signal: Arc<Notify>,
     }
 
     impl Drop for SlowRetiredSession {
         fn drop(&mut self) {
             self.dropped.store(true, Ordering::SeqCst);
+            self.drop_signal.notify_one();
         }
     }
 
@@ -834,6 +836,7 @@ mod tests {
         release_ack: Arc<Notify>,
         acknowledged: Arc<AtomicUsize>,
         retired_dropped: Arc<AtomicBool>,
+        retired_drop_signal: Arc<Notify>,
         third_connected: Arc<Notify>,
     }
 
@@ -857,6 +860,7 @@ mod tests {
                         release_ack: self.release_ack.clone(),
                         acknowledged: self.acknowledged.clone(),
                         dropped: self.retired_dropped.clone(),
+                        drop_signal: self.retired_drop_signal.clone(),
                     }))
                 }
                 1 => {
@@ -1090,6 +1094,7 @@ mod tests {
         let release_ack = Arc::new(Notify::new());
         let acknowledged = Arc::new(AtomicUsize::new(0));
         let retired_dropped = Arc::new(AtomicBool::new(false));
+        let retired_drop_signal = Arc::new(Notify::new());
         let third_connected = Arc::new(Notify::new());
         let connector = Arc::new(FairnessConnector {
             calls: AtomicUsize::new(0),
@@ -1102,6 +1107,7 @@ mod tests {
             release_ack: release_ack.clone(),
             acknowledged: acknowledged.clone(),
             retired_dropped: retired_dropped.clone(),
+            retired_drop_signal: retired_drop_signal.clone(),
             third_connected: third_connected.clone(),
         });
         let (sender, mut receiver) = mpsc::channel(8);
@@ -1164,6 +1170,7 @@ mod tests {
         let release_ack = Arc::new(Notify::new());
         let acknowledged = Arc::new(AtomicUsize::new(0));
         let retired_dropped = Arc::new(AtomicBool::new(false));
+        let retired_drop_signal = Arc::new(Notify::new());
         let third_connected = Arc::new(Notify::new());
         let connector = Arc::new(FairnessConnector {
             calls: AtomicUsize::new(0),
@@ -1176,6 +1183,7 @@ mod tests {
             release_ack: release_ack.clone(),
             acknowledged: acknowledged.clone(),
             retired_dropped: retired_dropped.clone(),
+            retired_drop_signal: retired_drop_signal.clone(),
             third_connected: third_connected.clone(),
         });
         let (sender, mut receiver) = mpsc::channel(8);
@@ -1245,6 +1253,7 @@ mod tests {
         let release_ack = Arc::new(Notify::new());
         let acknowledged = Arc::new(AtomicUsize::new(0));
         let retired_dropped = Arc::new(AtomicBool::new(false));
+        let retired_drop_signal = Arc::new(Notify::new());
         let third_connected = Arc::new(Notify::new());
         let connector = Arc::new(FairnessConnector {
             calls: AtomicUsize::new(0),
@@ -1257,6 +1266,7 @@ mod tests {
             release_ack: release_ack.clone(),
             acknowledged: acknowledged.clone(),
             retired_dropped: retired_dropped.clone(),
+            retired_drop_signal: retired_drop_signal.clone(),
             third_connected: third_connected.clone(),
         });
         let (sender, _receiver) = mpsc::channel(8);
@@ -1297,6 +1307,9 @@ mod tests {
             .expect("gateway did not terminate after the shutdown grace")
             .unwrap();
         assert!(Instant::now() - stop_at <= Duration::from_secs(3));
+        timeout(Duration::from_secs(1), retired_drop_signal.notified())
+            .await
+            .expect("aborted retired drain was not dropped");
         assert!(retired_dropped.load(Ordering::SeqCst));
         assert!(!connected.load(Ordering::SeqCst));
         assert_eq!(connector.calls.load(Ordering::SeqCst), 2);
