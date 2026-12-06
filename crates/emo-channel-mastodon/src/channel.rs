@@ -262,7 +262,7 @@ pub fn parse_conversation(conversation_id: &str) -> EmoResult<&str> {
         .strip_prefix("mention:")
         .ok_or_else(invalid)?;
     if !valid_account_id(account_id) {
-        return Err(invalid);
+        return Err(invalid());
     }
     Ok(account_id)
 }
@@ -272,7 +272,7 @@ pub fn parse_message_reference(reference: &str, account_id: &str) -> EmoResult<S
     let prefix = format!("mention:{account_id}:");
     let status_id = reference.strip_prefix(&prefix).ok_or_else(invalid)?;
     if !valid_account_id(status_id) {
-        return Err(invalid);
+        return Err(invalid());
     }
     Ok(status_id.to_owned())
 }
@@ -302,7 +302,8 @@ async fn run_poll_loop(
         if *stop.borrow() {
             break;
         }
-        let request = transport.mention_notifications(backfill_cursor.as_deref());
+        let request_cursor = backfill_cursor.clone();
+        let request = transport.mention_notifications(request_cursor.as_deref());
         tokio::pin!(request);
         let result = tokio::select! {
             _ = stop.changed() => {
