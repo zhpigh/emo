@@ -1700,6 +1700,15 @@ mod tests {
         channel.shutdown().await;
     }
 
+    /// Read the dedupe table's retained key counts under the synchronous lock.
+    ///
+    /// Keeping the guard inside a synchronous helper ensures that no
+    /// `std::sync::MutexGuard` is ever live across an await point in the caller.
+    fn dedupe_stats(channel: &PluginChannel) -> (usize, usize) {
+        let seen = channel.seen.lock().unwrap();
+        (seen.0.len(), seen.1.len())
+    }
+
     #[tokio::test]
     async fn dedupe_retains_bounded_bytes_for_oversized_identifiers() {
         let temp = tempfile::tempdir().unwrap();
@@ -1722,16 +1731,15 @@ mod tests {
             channel.remember(&oversized);
         }
 
-        let seen = channel.seen.lock().unwrap();
-        assert_eq!(seen.0.len(), DEDUPE_CAPACITY);
-        assert_eq!(seen.1.len(), DEDUPE_CAPACITY);
-        let retained = seen.0.len() * std::mem::size_of::<DedupeKey>()
-            + seen.1.len() * std::mem::size_of::<DedupeKey>();
+        let (entries, order) = dedupe_stats(&channel);
+        assert_eq!(entries, DEDUPE_CAPACITY);
+        assert_eq!(order, DEDUPE_CAPACITY);
+        let retained =
+            entries * std::mem::size_of::<DedupeKey>() + order * std::mem::size_of::<DedupeKey>();
         assert!(
             retained <= DEDUPE_BYTE_BUDGET,
             "dedupe retained {retained} bytes, budget is {DEDUPE_BYTE_BUDGET}"
         );
-        drop(seen);
         channel.shutdown().await;
     }
 
