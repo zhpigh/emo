@@ -25,18 +25,26 @@ pub struct WeChatDesktopConfig {
 }
 
 impl WeChatDesktopConfig {
+    /// Build a configuration without performing platform I/O.
+    ///
+    /// The supported-version prefix is trimmed and must be non-empty and
+    /// non-wildcard. Invalid values fail here before a desktop UI, readiness
+    /// evaluation, or send path can be constructed.
     pub fn new(
         app_path: impl Into<PathBuf>,
         supported_version_prefix: impl Into<String>,
         allowed_targets: impl IntoIterator<Item = String>,
         poll_interval: Duration,
-    ) -> Self {
-        Self {
+    ) -> Result<Self, EmoError> {
+        let supported_version_prefix = supported_version_prefix.into();
+        let supported_version_prefix =
+            normalize_supported_version_prefix(&supported_version_prefix)?;
+        Ok(Self {
             app_path: app_path.into(),
-            supported_version_prefix: supported_version_prefix.into(),
+            supported_version_prefix,
             allowed_targets: allowed_targets.into_iter().collect(),
             poll_interval,
-        }
+        })
     }
 
     /// Returns `None` unless the owner explicitly sets `EMO_WECHAT_DESKTOP=1`.
@@ -56,17 +64,6 @@ impl WeChatDesktopConfig {
             .unwrap_or_else(|| PathBuf::from(DEFAULT_APP_PATH));
         let supported_version_prefix = std::env::var(ENV_SUPPORTED_VERSION)
             .unwrap_or_else(|_| DEFAULT_SUPPORTED_VERSION_PREFIX.to_owned());
-        if supported_version_prefix.trim() == "*" {
-            return Err(EmoError::InvalidInput(
-                "wildcard WeChat desktop version prefix is not supported; set an exact tested prefix"
-                    .into(),
-            ));
-        }
-        if supported_version_prefix.trim().is_empty() {
-            return Err(EmoError::InvalidInput(
-                "WeChat desktop supported version prefix must not be empty".into(),
-            ));
-        }
         let allowed_targets = comma_list(ENV_ALLOWED_TARGETS)?;
         let poll_interval = match std::env::var(ENV_POLL_MS) {
             Ok(value) => {
@@ -85,10 +82,10 @@ impl WeChatDesktopConfig {
 
         Ok(Some(Self::new(
             app_path,
-            supported_version_prefix.trim(),
+            supported_version_prefix,
             allowed_targets,
             poll_interval,
-        )))
+        )?))
     }
 
     pub fn app_path(&self) -> &std::path::Path {
@@ -131,6 +128,22 @@ impl DesktopFailureError {
     }
 }
 
+fn normalize_supported_version_prefix(prefix: &str) -> Result<String, EmoError> {
+    let normalized = prefix.trim();
+    if normalized == "*" {
+        return Err(EmoError::InvalidInput(
+            "wildcard WeChat desktop version prefix is not supported; set an exact tested prefix"
+                .into(),
+        ));
+    }
+    if normalized.is_empty() {
+        return Err(EmoError::InvalidInput(
+            "WeChat desktop supported version prefix must not be empty".into(),
+        ));
+    }
+    Ok(normalized.to_owned())
+}
+
 fn comma_list(name: &str) -> Result<Vec<String>, EmoError> {
     match std::env::var(name) {
         Ok(value) => Ok(value
@@ -151,13 +164,42 @@ mod tests {
     use super::*;
 
     #[test]
+    fn public_constructor_rejects_invalid_prefixes_before_any_consumer() {
+        for prefix in ["", " ", " \t\n", "*", " * "] {
+            let result = WeChatDesktopConfig::new(
+                "/Applications/WeChat.app",
+                prefix,
+                Vec::new(),
+                Duration::from_millis(500),
+            );
+            assert!(
+                matches!(result, Err(EmoError::InvalidInput(_))),
+                "prefix {prefix:?} must fail configuration before a UI or send path exists"
+            );
+        }
+    }
+
+    #[test]
+    fn public_constructor_normalizes_a_valid_prefix() {
+        let config = WeChatDesktopConfig::new(
+            "/Applications/WeChat.app",
+            " 4.2.1\t",
+            Vec::new(),
+            Duration::from_millis(500),
+        )
+        .unwrap();
+        assert_eq!(config.supported_version_prefix(), "4.2.1");
+    }
+
+    #[test]
     fn send_allowlist_is_exact_and_empty_means_no_send() {
         let config = WeChatDesktopConfig::new(
             "/Applications/WeChat.app",
             "4.2.",
             vec!["abc".to_owned()],
             Duration::from_millis(500),
-        );
+        )
+        .unwrap();
         assert!(config.allows_target("abc"));
         assert!(!config.allows_target("abcd"));
         let empty = WeChatDesktopConfig::new(
@@ -165,7 +207,8 @@ mod tests {
             "4.2.",
             Vec::new(),
             Duration::from_millis(500),
-        );
+        )
+        .unwrap();
         assert!(!empty.send_allowlist_configured());
         assert!(!empty.allows_target("abc"));
     }

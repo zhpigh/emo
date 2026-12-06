@@ -300,6 +300,7 @@ fn config(allowed: &[&str]) -> WeChatDesktopConfig {
         allowed.iter().map(|value| (*value).to_owned()),
         Duration::from_millis(250),
     )
+    .expect("test version prefix must be valid")
 }
 
 fn channel(ui: &Arc<FakeUi>, allowed: &[&str]) -> Arc<WeChatDesktopChannel> {

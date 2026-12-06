@@ -117,7 +117,8 @@ async fn mcp_desktop_read_returns_opaque_ids_without_persisting_the_body() {
         "4.2.",
         Vec::new(),
         Duration::from_millis(250),
-    );
+    )
+    .expect("test version prefix must be valid");
     let channel = WeChatDesktopChannel::with_ui(
         config,
         Arc::new(FakeDesktopUi {
