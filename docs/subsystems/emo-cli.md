@@ -18,6 +18,7 @@ emo send --channel wecom --to group:<chatid> --text <text>
 emo send --channel wechat --to <approved-desktop-target-id> --text <text>
 emo send --channel telegram --to chat:<numeric_chat_id> --text <text>
 emo send --channel slack --to channel:<channel_id> --text <text>
+emo send --channel line --to user:U<userId> --text <text>
 emo recv [--conversation <id>] [--after <message_id>] [--limit N] \
          [--wait] [--timeout SECONDS] [--json | --ids-only]
 emo connections [--connection <connection_id>]
@@ -67,6 +68,10 @@ separate opt-in desktop channel provided by `emo-channel-wechat-desktop`.
 Telegram text targets use `chat:<numeric_chat_id>`; forum topics use
 `chat:<numeric_chat_id>:topic:<topic_id>`. Replies append `:<message_id>` to
 the exact conversation id, so cross-topic replies are rejected.
+LINE supports explicit text push to `user:U<userId>`, `group:C<groupId>`, or
+`room:R<roomId>`. Receive is unavailable and daemon reply is rejected because
+LINE requires a public HTTPS webhook and public ingress/cloud relays are paused;
+file send/download are unsupported. See [emo-channel-line](emo-channel-line.md).
 
 ## setup
 
@@ -121,8 +126,8 @@ After writing, setup prints the configured channel ids. When none are
 configured it lists the implemented registry and registry-generated credential
 names; otherwise it lists implemented-but-not-configured ids. The fallback
 send recipe and generated guide also derive their channel lists from
-[emo-onboarding](emo-onboarding.md), including WeCom and the separate opt-in
-WeChat connector. Setup prints manual steps for restarting each Harness and
+[emo-onboarding](emo-onboarding.md), including WeCom, the separate opt-in
+WeChat connector, and outbound-only LINE. Setup prints manual steps for restarting each Harness and
 restarting the daemon after credentials change. Configs contain the `emo-mcp`
 command and `EMO_HOME`, never app secrets or message content.
 

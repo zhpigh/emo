@@ -156,14 +156,14 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "send_message",
-            "description": "Send a text message or a local file through a connected channel. Google Chat is text-only; file_path is unsupported for googlechat. Use wechat for WeChat, wecom for Enterprise WeChat, slack for Slack, and googlechat for Google Chat; these are separate channels.",
+            "description": "Send a text message or a local file through a connected channel. Google Chat and LINE are text-only; file_path is unsupported for googlechat and line. LINE supports explicit push only; receive and reply are unavailable pending an owner-approved inbound path. Use wechat for WeChat, wecom for Enterprise WeChat, slack for Slack, googlechat for Google Chat, and line for LINE; these are separate channels.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "channel": { "type": "string", "description": "Channel id, for example feishu, dingtalk, qq, discord, slack, telegram, googlechat (official Google Chat API), wechat (WeChat), or wecom (Enterprise WeChat)." },
-                    "conversation_id": { "type": "string", "description": "Feishu chat id; DingTalk, QQ, or WeCom user:<id> / group:<id>; Discord channel:<channel_id>; Slack channel:<channel_id> / dm:<app_dm_id>; Telegram chat:<numeric_chat_id> or chat:<numeric_chat_id>:topic:<topic_id>; Google Chat spaces/{space_id}" },
+                    "channel": { "type": "string", "description": "Channel id, for example feishu, dingtalk, qq, discord, slack, telegram, googlechat (official Google Chat API), line (official LINE Messaging API push only), wechat (WeChat), or wecom (Enterprise WeChat)." },
+                    "conversation_id": { "type": "string", "description": "Feishu chat id; DingTalk, QQ, or WeCom user:<id> / group:<id>; Discord channel:<channel_id>; Slack channel:<channel_id> / dm:<app_dm_id>; Telegram chat:<numeric_chat_id> or chat:<numeric_chat_id>:topic:<topic_id>; Google Chat spaces/{space_id}; LINE user:U<userId>, group:C<groupId>, or room:R<roomId>" },
                     "text": { "type": "string" },
-                    "file_path": { "type": "string", "description": "Path inside EMO_SEND_ROOT for channels that support file sends; arbitrary local paths are rejected. Google Chat (googlechat) is text-only and rejects file_path." },
+                    "file_path": { "type": "string", "description": "Path inside EMO_SEND_ROOT for channels that support file sends; arbitrary local paths are rejected. Google Chat (googlechat) is text-only and rejects file_path; LINE (line) is also text-only and rejects file_path." },
                     "reply_to": { "type": "string" }
                 },
                 "required": ["channel", "conversation_id"],
@@ -259,6 +259,11 @@ async fn call_tool(client: &IpcClient, params: &Value) -> Result<String, String>
             let channel = required_string(&arguments, "channel")?;
             let conversation_id = required_string(&arguments, "conversation_id")?;
             let reply_to = optional_string(&arguments, "reply_to")?;
+            if channel == "line" && reply_to.is_some() {
+                return Err(
+                    "LINE reply is unavailable until an owner-approved inbound path exists".into(),
+                );
+            }
             let text = arguments.get("text").and_then(Value::as_str);
             let file_path = arguments.get("file_path").and_then(Value::as_str);
             let (body_base64, file_name) = match (text, file_path) {
@@ -267,10 +272,10 @@ async fn call_tool(client: &IpcClient, params: &Value) -> Result<String, String>
                 }
                 (Some(text), None) => (BASE64.encode(text.as_bytes()), None),
                 (None, Some(path)) => {
-                    if channel == "googlechat" {
-                        return Err(
-                            "Google Chat supports text sends only; file_path is unsupported".into(),
-                        );
+                    if channel == "googlechat" || channel == "line" {
+                        return Err(format!(
+                            "{channel} supports text sends only; file_path is unsupported"
+                        ));
                     }
                     let root = std::env::var_os("EMO_SEND_ROOT")
                         .map(std::path::PathBuf::from)
@@ -424,6 +429,7 @@ mod tests {
         assert!(description.contains("wechat"));
         assert!(description.contains("wecom"));
         assert!(description.contains("slack"));
+        assert!(description.contains("line"));
         assert!(description.contains("separate channels"));
         assert!(
             send["inputSchema"]["properties"]["conversation_id"]["description"]
@@ -446,6 +452,62 @@ mod tests {
                 .unwrap()
                 .contains("rejects file_path")
         );
+    }
+
+    #[test]
+    fn line_is_advertised_as_outbound_text_push_only() {
+        let send = tool_definitions()
+            .into_iter()
+            .find(|tool| tool["name"] == "send_message")
+            .unwrap();
+        let description = send["description"].as_str().unwrap();
+        assert!(description.contains("LINE supports explicit push only"));
+        assert!(description.contains("receive and reply are unavailable"));
+        assert!(
+            send["inputSchema"]["properties"]["conversation_id"]["description"]
+                .as_str()
+                .unwrap()
+                .contains("LINE user:U<userId>, group:C<groupId>, or room:R<roomId>")
+        );
+    }
+
+    #[tokio::test]
+    async fn line_rejects_file_and_reply_before_ipc() {
+        let client = IpcClient::from_paths(
+            std::path::PathBuf::from("unused-line-socket"),
+            std::path::PathBuf::from("unused-line-token"),
+        );
+        let file_error = call_tool(
+            &client,
+            &json!({
+                "name": "send_message",
+                "arguments": {
+                    "channel": "line",
+                    "conversation_id": "user:U123",
+                    "file_path": "unused.txt"
+                }
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert!(file_error.contains("file_path is unsupported"));
+
+        let reply_error = call_tool(
+            &client,
+            &json!({
+                "name": "send_message",
+                "arguments": {
+                    "channel": "line",
+                    "conversation_id": "user:U123",
+                    "text": "fixture",
+                    "reply_to": "unverified-token"
+                }
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert!(reply_error.contains("owner-approved inbound path"));
+        assert!(!reply_error.contains("unverified-token"));
     }
 
     #[test]

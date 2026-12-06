@@ -1,0 +1,540 @@
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use serde_json::{Value, json};
+use zeroize::Zeroize;
+
+use emo_core::SecretBytes;
+
+pub const API_BASE: &str = "https://api.line.me";
+pub const PUSH_PATH: &str = "/v2/bot/message/push";
+pub const REPLY_PATH: &str = "/v2/bot/message/reply";
+pub const MAX_TEXT_CHARS: usize = 5_000;
+pub const MAX_RESPONSE_BYTES: usize = 64 * 1024;
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const MAX_TARGET_BYTES: usize = 129;
+const MAX_REPLY_TOKEN_BYTES: usize = 4_096;
+
+/// Content-free transport failures. Response bodies, URLs, targets, tokens and
+/// message text never appear in these errors.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TransportError {
+    InvalidTarget,
+    InvalidReplyToken,
+    InvalidText,
+    Credentials,
+    RateLimited { retry_after: Duration },
+    Permission,
+    InvalidRequest,
+    Http { status: u16 },
+    Malformed,
+    ResponseTooLarge,
+    Network,
+}
+
+impl std::fmt::Display for TransportError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidTarget => formatter.write_str("invalid LINE push target"),
+            Self::InvalidReplyToken => formatter.write_str("invalid LINE reply token"),
+            Self::InvalidText => formatter.write_str("invalid LINE text message"),
+            Self::Credentials => formatter.write_str("LINE channel access token is invalid"),
+            Self::RateLimited { retry_after } => {
+                write!(formatter, "LINE rate limited; retry after {retry_after:?}")
+            }
+            Self::Permission => formatter.write_str("LINE permission denied"),
+            Self::InvalidRequest => formatter.write_str("LINE rejected the request"),
+            Self::Http { status } => write!(formatter, "LINE HTTP status {status}"),
+            Self::Malformed => formatter.write_str("invalid LINE API response"),
+            Self::ResponseTooLarge => {
+                formatter.write_str("LINE response exceeds the 64 KiB safety limit")
+            }
+            Self::Network => formatter.write_str("LINE transport error (details redacted)"),
+        }
+    }
+}
+
+impl std::error::Error for TransportError {}
+
+impl From<TransportError> for emo_core::EmoError {
+    fn from(error: TransportError) -> Self {
+        Self::Channel(error.to_string())
+    }
+}
+
+/// A push request. `to` is the raw LINE `userId`, `groupId`, or `roomId`.
+pub struct PushRequest {
+    pub to: String,
+    pub text: SecretBytes,
+}
+
+/// A reply request. Reply tokens are short-lived and single-use; this low-level
+/// client does not infer or manufacture them.
+pub struct ReplyRequest {
+    pub reply_token: String,
+    pub text: SecretBytes,
+}
+
+#[async_trait]
+pub trait LineTransport: Send + Sync {
+    async fn push(
+        &self,
+        access_token: &SecretBytes,
+        request: PushRequest,
+    ) -> Result<String, TransportError>;
+
+    async fn reply(
+        &self,
+        access_token: &SecretBytes,
+        request: ReplyRequest,
+    ) -> Result<String, TransportError>;
+}
+
+pub struct HttpTransport {
+    client: reqwest::Client,
+    base_url: String,
+}
+
+impl HttpTransport {
+    /// Construct the client pinned to the official LINE API host.
+    ///
+    /// This performs no network I/O and exposes no endpoint override. The daemon
+    /// uses only push; reply remains unavailable without a verified token source.
+    pub fn official() -> Result<Self, TransportError> {
+        Self::with_base_url(API_BASE)
+    }
+
+    fn with_base_url(base_url: &str) -> Result<Self, TransportError> {
+        let client = reqwest::Client::builder()
+            .timeout(REQUEST_TIMEOUT)
+            .connect_timeout(CONNECT_TIMEOUT)
+            .redirect(reqwest::redirect::Policy::none())
+            .user_agent(concat!("emo-line/", env!("CARGO_PKG_VERSION")))
+            .build()
+            .map_err(|_| TransportError::Network)?;
+        Ok(Self {
+            client,
+            base_url: base_url.to_owned(),
+        })
+    }
+
+    async fn execute(
+        &self,
+        path: &str,
+        access_token: &SecretBytes,
+        body: Value,
+    ) -> Result<String, TransportError> {
+        let token = std::str::from_utf8(access_token.as_bytes())
+            .map_err(|_| TransportError::Credentials)?;
+        if token.is_empty()
+            || token.len() > MAX_REPLY_TOKEN_BYTES
+            || !token.bytes().all(|byte| (0x21..=0x7e).contains(&byte))
+        {
+            return Err(TransportError::Credentials);
+        }
+        let mut body = ZeroizingJson(body);
+        let serialized = zeroize::Zeroizing::new(
+            serde_json::to_string(&body).map_err(|_| TransportError::InvalidText)?,
+        );
+        body.zeroize();
+        let response = self
+            .client
+            .post(format!("{}{path}", self.base_url))
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .header(reqwest::header::ACCEPT, "application/json")
+            .bearer_auth(token)
+            .body(serialized.as_str())
+            .send()
+            .await
+            .map_err(|_| TransportError::Network)?;
+        let status = response.status().as_u16();
+        if status == 429 {
+            let retry_after = response
+                .headers()
+                .get(reqwest::header::RETRY_AFTER)
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| value.parse::<u64>().ok())
+                .filter(|seconds| *seconds <= 3_600)
+                .map(Duration::from_secs)
+                .unwrap_or(Duration::from_secs(1));
+            return Err(TransportError::RateLimited { retry_after });
+        }
+        if status == 401 || status == 403 {
+            return Err(TransportError::Permission);
+        }
+        if status == 400 {
+            return Err(TransportError::InvalidRequest);
+        }
+        if status != 200 {
+            return Err(TransportError::Http { status });
+        }
+        let bytes = read_limited(response).await?;
+        parse_sent_message(&bytes)
+    }
+}
+
+#[async_trait]
+impl LineTransport for HttpTransport {
+    async fn push(
+        &self,
+        access_token: &SecretBytes,
+        request: PushRequest,
+    ) -> Result<String, TransportError> {
+        if !valid_raw_target(&request.to) {
+            return Err(TransportError::InvalidTarget);
+        }
+        let text = validate_text(&request.text)?;
+        let body = json!({
+            "to": request.to,
+            "messages": [{ "type": "text", "text": text }]
+        });
+        self.execute(PUSH_PATH, access_token, body).await
+    }
+
+    async fn reply(
+        &self,
+        access_token: &SecretBytes,
+        request: ReplyRequest,
+    ) -> Result<String, TransportError> {
+        if !valid_reply_token(&request.reply_token) {
+            return Err(TransportError::InvalidReplyToken);
+        }
+        let text = validate_text(&request.text)?;
+        let body = json!({
+            "replyToken": request.reply_token,
+            "messages": [{ "type": "text", "text": text }]
+        });
+        self.execute(REPLY_PATH, access_token, body).await
+    }
+}
+
+pub(crate) fn valid_raw_target(target: &str) -> bool {
+    let Some((&prefix, id)) = target.as_bytes().split_first() else {
+        return false;
+    };
+    if !matches!(prefix, b'U' | b'C' | b'R') {
+        return false;
+    }
+    target.len() <= MAX_TARGET_BYTES
+        && id.len() >= 1
+        && id
+            .iter()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(*byte, b'_' | b'-'))
+}
+
+fn valid_reply_token(token: &str) -> bool {
+    !token.is_empty()
+        && token.len() <= MAX_REPLY_TOKEN_BYTES
+        && token.bytes().all(|byte| (0x21..=0x7e).contains(&byte))
+}
+
+pub(crate) fn validate_text(text: &SecretBytes) -> Result<&str, TransportError> {
+    let text = std::str::from_utf8(text.as_bytes()).map_err(|_| TransportError::InvalidText)?;
+    if text.is_empty() || text.chars().count() > MAX_TEXT_CHARS {
+        return Err(TransportError::InvalidText);
+    }
+    Ok(text)
+}
+
+async fn read_limited(
+    response: reqwest::Response,
+) -> Result<zeroize::Zeroizing<Vec<u8>>, TransportError> {
+    use futures_util::StreamExt;
+    let mut stream = response.bytes_stream();
+    let mut bytes = zeroize::Zeroizing::new(Vec::new());
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|_| TransportError::Network)?;
+        if bytes.len().saturating_add(chunk.len()) > MAX_RESPONSE_BYTES {
+            return Err(TransportError::ResponseTooLarge);
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
+
+fn parse_sent_message(body: &[u8]) -> Result<String, TransportError> {
+    if body.len() > MAX_RESPONSE_BYTES {
+        return Err(TransportError::ResponseTooLarge);
+    }
+    let value: Value = serde_json::from_slice(body).map_err(|_| TransportError::Malformed)?;
+    let mut value = ZeroizingJson(value);
+    let messages = value
+        .get_mut("sentMessages")
+        .and_then(Value::as_array_mut)
+        .filter(|messages| (1..=5).contains(&messages.len()))
+        .ok_or(TransportError::Malformed)?;
+    let id = messages[0]
+        .get("id")
+        .and_then(Value::as_u64)
+        .filter(|id| *id > 0)
+        .ok_or(TransportError::Malformed)?;
+    Ok(id.to_string())
+}
+
+struct ZeroizingJson(Value);
+
+impl ZeroizingJson {
+    fn zeroize(&mut self) {
+        zeroize_json(&mut self.0);
+    }
+}
+
+impl std::ops::Deref for ZeroizingJson {
+    type Target = Value;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for ZeroizingJson {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+impl Drop for ZeroizingJson {
+    fn drop(&mut self) {
+        self.zeroize();
+    }
+}
+
+fn zeroize_json(value: &mut Value) {
+    match value {
+        Value::Null | Value::Bool(_) | Value::Number(_) => {}
+        Value::String(string) => string.zeroize(),
+        Value::Array(values) => {
+            for value in values {
+                zeroize_json(value);
+            }
+        }
+        Value::Object(values) => {
+            for (mut key, mut value) in std::mem::take(values) {
+                key.zeroize();
+                zeroize_json(&mut value);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io;
+
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{TcpListener, TcpStream};
+
+    use super::*;
+
+    #[derive(Debug)]
+    struct CapturedRequest {
+        start_line: String,
+        headers: BTreeMap<String, String>,
+        body: String,
+    }
+
+    async fn serve_once(
+        status: &str,
+        response_body: String,
+    ) -> (String, tokio::task::JoinHandle<CapturedRequest>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let status = status.to_owned();
+        let task = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let request = read_request(&mut stream).await.unwrap();
+            let response = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response_body}",
+                response_body.len()
+            );
+            stream.write_all(response.as_bytes()).await.unwrap();
+            stream.shutdown().await.unwrap();
+            request
+        });
+        (format!("http://{address}"), task)
+    }
+
+    async fn read_request(stream: &mut TcpStream) -> io::Result<CapturedRequest> {
+        let mut bytes = Vec::new();
+        let mut chunk = [0_u8; 1_024];
+        let header_end = loop {
+            let count = stream.read(&mut chunk).await?;
+            if count == 0 {
+                return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "headers"));
+            }
+            bytes.extend_from_slice(&chunk[..count]);
+            if let Some(position) = bytes.windows(4).position(|window| window == b"\r\n\r\n") {
+                break position + 4;
+            }
+            if bytes.len() > 16 * 1024 {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "headers"));
+            }
+        };
+        let header_text = std::str::from_utf8(&bytes[..header_end]).unwrap();
+        let mut lines = header_text.split("\r\n");
+        let start_line = lines.next().unwrap().to_owned();
+        let mut headers = BTreeMap::new();
+        for line in lines.filter(|line| !line.is_empty()) {
+            let (name, value) = line.split_once(':').unwrap();
+            headers.insert(name.to_ascii_lowercase(), value.trim().to_owned());
+        }
+        let content_length = headers
+            .get("content-length")
+            .and_then(|value| value.parse::<usize>().ok())
+            .unwrap_or_default();
+        while bytes.len() < header_end + content_length {
+            let count = stream.read(&mut chunk).await?;
+            if count == 0 {
+                return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "body"));
+            }
+            bytes.extend_from_slice(&chunk[..count]);
+        }
+        let body =
+            String::from_utf8(bytes[header_end..header_end + content_length].to_vec()).unwrap();
+        Ok(CapturedRequest {
+            start_line,
+            headers,
+            body,
+        })
+    }
+
+    fn token() -> SecretBytes {
+        SecretBytes::from_text("synthetic-token")
+    }
+
+    #[tokio::test]
+    async fn push_uses_official_path_headers_and_json() {
+        let (base, server) = serve_once(
+            "200 OK",
+            r#"{"sentMessages":[{"id":42,"quoteToken":"ignored"}]}"#.into(),
+        )
+        .await;
+        let transport = HttpTransport::with_base_url(&base).unwrap();
+        let id = transport
+            .push(
+                &token(),
+                PushRequest {
+                    to: "U123".into(),
+                    text: SecretBytes::from_text("fixture-canary"),
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(id, "42");
+        let request = server.await.unwrap();
+        assert_eq!(request.start_line, "POST /v2/bot/message/push HTTP/1.1");
+        assert_eq!(request.headers["authorization"], "Bearer synthetic-token");
+        assert_eq!(request.headers["content-type"], "application/json");
+        let body: Value = serde_json::from_str(&request.body).unwrap();
+        assert_eq!(body["to"], "U123");
+        assert_eq!(body["messages"][0]["type"], "text");
+        assert_eq!(body["messages"][0]["text"], "fixture-canary");
+    }
+
+    #[tokio::test]
+    async fn reply_uses_the_official_reply_shape() {
+        let (base, server) = serve_once("200 OK", r#"{"sentMessages":[{"id":43}]}"#.into()).await;
+        let transport = HttpTransport::with_base_url(&base).unwrap();
+        let id = transport
+            .reply(
+                &token(),
+                ReplyRequest {
+                    reply_token: "synthetic-reply-token".into(),
+                    text: SecretBytes::from_text("reply-canary"),
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(id, "43");
+        let request = server.await.unwrap();
+        assert_eq!(request.start_line, "POST /v2/bot/message/reply HTTP/1.1");
+        let body: Value = serde_json::from_str(&request.body).unwrap();
+        assert_eq!(body["replyToken"], "synthetic-reply-token");
+        assert_eq!(body["messages"][0]["text"], "reply-canary");
+    }
+
+    #[tokio::test]
+    async fn http_errors_and_response_bodies_are_redacted() {
+        for (status, expected) in [
+            ("400 Bad Request", TransportError::InvalidRequest),
+            ("401 Unauthorized", TransportError::Permission),
+            ("403 Forbidden", TransportError::Permission),
+            (
+                "500 Internal Server Error",
+                TransportError::Http { status: 500 },
+            ),
+        ] {
+            let (base, server) = serve_once(status, "response-canary".into()).await;
+            let transport = HttpTransport::with_base_url(&base).unwrap();
+            let error = transport
+                .push(
+                    &token(),
+                    PushRequest {
+                        to: "U123".into(),
+                        text: SecretBytes::from_text("request-canary"),
+                    },
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(error, expected);
+            assert!(!error.to_string().contains("canary"));
+            server.await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn oversized_and_malformed_success_responses_fail_closed() {
+        let (base, server) = serve_once("200 OK", "x".repeat(MAX_RESPONSE_BYTES + 1)).await;
+        let transport = HttpTransport::with_base_url(&base).unwrap();
+        let error = transport
+            .push(
+                &token(),
+                PushRequest {
+                    to: "U123".into(),
+                    text: SecretBytes::from_text("fixture"),
+                },
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error, TransportError::ResponseTooLarge);
+        server.await.unwrap();
+
+        let (base, server) = serve_once("200 OK", r#"{"sentMessages":[]}"#.into()).await;
+        let transport = HttpTransport::with_base_url(&base).unwrap();
+        let error = transport
+            .push(
+                &token(),
+                PushRequest {
+                    to: "U123".into(),
+                    text: SecretBytes::from_text("fixture"),
+                },
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error, TransportError::Malformed);
+        server.await.unwrap();
+    }
+
+    #[test]
+    fn targets_reply_tokens_and_text_are_bounded() {
+        assert!(valid_raw_target("U123"));
+        assert!(valid_raw_target("C123"));
+        assert!(valid_raw_target("R123"));
+        for target in ["", "U", "X123", "U123:extra", "U 123"] {
+            assert!(!valid_raw_target(target));
+        }
+        assert!(valid_reply_token("abc-123_ABC"));
+        assert!(!valid_reply_token(""));
+        assert!(!valid_reply_token("token with spaces"));
+        assert_eq!(
+            validate_text(&SecretBytes::from_text("x".repeat(5_000)))
+                .unwrap()
+                .len(),
+            5_000
+        );
+        assert!(validate_text(&SecretBytes::from_text("x".repeat(5_001))).is_err());
+        assert!(validate_text(&SecretBytes::new(vec![0xff])).is_err());
+    }
+}

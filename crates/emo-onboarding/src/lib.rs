@@ -363,6 +363,21 @@ const SLACK_FIELDS: &[ConfigField] = &[
     },
 ];
 
+const LINE_FIELDS: &[ConfigField] = &[
+    ConfigField {
+        name: "EMO_LINE_CHANNEL_ACCESS_TOKEN",
+        required: true,
+        secret: true,
+        validation: None,
+    },
+    ConfigField {
+        name: "EMO_LINE_CHANNEL_SECRET",
+        required: true,
+        secret: true,
+        validation: None,
+    },
+];
+
 const FEISHU_ENDPOINTS: &[EndpointProfile] = &[EndpointProfile {
     id: "feishu",
     official_endpoint: FEISHU_ENDPOINT.default,
@@ -439,6 +454,13 @@ const GOOGLECHAT_ENDPOINTS: &[EndpointProfile] = &[
 const SLACK_ENDPOINTS: &[EndpointProfile] = &[EndpointProfile {
     id: "slack",
     official_endpoint: "wss://wss-slack.com",
+    override_var: None,
+    policy: None,
+}];
+
+const LINE_ENDPOINTS: &[EndpointProfile] = &[EndpointProfile {
+    id: "line-messaging-api",
+    official_endpoint: "https://api.line.me",
     override_var: None,
     policy: None,
 }];
@@ -654,6 +676,30 @@ pub const CHANNELS: &[ChannelDescriptor] = &[
         default_mode: "receive_only",
         target_format: "channel:<channel_id> | dm:<app_dm_id>",
         docs_path: "docs/subsystems/emo-channel-slack.md",
+        reasons: REASON_METADATA,
+    },
+    ChannelDescriptor {
+        id: "line",
+        display_name: "LINE",
+        official_api: true,
+        capabilities: Capabilities {
+            receive: false,
+            send_text: true,
+            send_file: false,
+            download: false,
+        },
+        fields: LINE_FIELDS,
+        credential_pairs: &[("EMO_LINE_CHANNEL_ACCESS_TOKEN", "EMO_LINE_CHANNEL_SECRET")],
+        endpoints: LINE_ENDPOINTS,
+        authorizations: &[
+            "Official LINE provider and Messaging API channel",
+            "Channel access token permitted to push to approved targets",
+            "Target user, group, or room satisfies LINE delivery conditions",
+            "Public webhook ingress remains blocked by owner policy",
+        ],
+        default_mode: "send_only",
+        target_format: "user:U<userId> | group:C<groupId> | room:R<roomId>",
+        docs_path: "docs/subsystems/emo-channel-line.md",
         reasons: REASON_METADATA,
     },
 ];
@@ -1279,14 +1325,20 @@ mod tests {
                 "wechat",
                 "telegram",
                 "googlechat",
-                "slack"
+                "slack",
+                "line"
             ]
         );
         assert!(channel("email").is_none());
         assert!(channel("discord").is_some());
         for descriptor in CHANNELS {
             assert!(!descriptor.fields.is_empty());
-            assert_eq!(descriptor.default_mode, "receive_only");
+            let expected_mode = if descriptor.id == "line" {
+                "send_only"
+            } else {
+                "receive_only"
+            };
+            assert_eq!(descriptor.default_mode, expected_mode);
             assert!(
                 descriptor
                     .reasons
@@ -1308,6 +1360,53 @@ mod tests {
                 send_file: false,
                 download: false,
             }
+        );
+    }
+
+    #[test]
+    fn line_registry_is_outbound_only_and_presence_only() {
+        struct PresenceOnly;
+        impl Environment for PresenceOnly {
+            fn present(&self, name: &str) -> bool {
+                matches!(
+                    name,
+                    "EMO_LINE_CHANNEL_ACCESS_TOKEN" | "EMO_LINE_CHANNEL_SECRET"
+                )
+            }
+
+            fn value(&self, name: &str) -> Option<OsString> {
+                panic!("secret value requested for {name}")
+            }
+        }
+
+        let descriptor = channel("line").unwrap();
+        assert!(descriptor.official_api);
+        assert_eq!(descriptor.default_mode, "send_only");
+        assert_eq!(
+            descriptor.capabilities,
+            Capabilities {
+                receive: false,
+                send_text: true,
+                send_file: false,
+                download: false,
+            }
+        );
+        assert_eq!(descriptor.endpoints.len(), 1);
+        assert!(descriptor.endpoints[0].override_var.is_none());
+        let diagnostic = diagnose_channel(descriptor, &PresenceOnly);
+        assert_eq!(diagnostic.configured, ConfiguredState::Configured);
+        assert_eq!(diagnostic.authorized, "not_checked");
+        assert_eq!(diagnostic.credential_refs.len(), 2);
+        assert!(
+            diagnostic
+                .credential_refs
+                .iter()
+                .all(|item| item.present && !item.value_inspected)
+        );
+        assert!(
+            !serde_json::to_string(&diagnostic)
+                .unwrap()
+                .contains("synthetic-secret")
         );
     }
 
@@ -1502,8 +1601,8 @@ mod tests {
             ]
         );
         assert_eq!(value["schema_version"], 2);
-        assert_eq!(value["summary"]["implemented"], 9);
-        assert_eq!(value["summary"]["registry_total"], 9);
+        assert_eq!(value["summary"]["implemented"], 10);
+        assert_eq!(value["summary"]["registry_total"], 10);
         assert_eq!(value["mode"], "offline");
         assert_eq!(value["status"], "warn");
         assert_eq!(value["exit_code"], 2);
@@ -1790,7 +1889,7 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(ids, ["feishu", "slack", "email"]);
         assert_eq!(report.summary.implemented, 2);
-        assert_eq!(report.summary.registry_total, 9);
+        assert_eq!(report.summary.registry_total, 10);
         assert_eq!(
             report.summary.implemented,
             report

@@ -7,6 +7,11 @@ QQ 仅使用官方 QQ 机器人网关与 OpenAPI，Discord 仅使用官方 Bot G
 Slack 仅使用官方应用与 bot token，Telegram 仅使用官方 Bot API。企业微信是独立渠道 `wecom`（显示名“企业微信”），
 仅使用官方智能机器人长连接，渠道 id、配置、凭据、状态与发送目标均不与微信共用。
 
+另实现 **LINE 官方 Messaging API 的出站文本推送切片**：仅支持显式 push，
+接收与 daemon 回复因公网 Webhook 入口仍被主人暂停而保持关闭；这不是完整
+LINE 双向接入，也不代表平台权限或投递已经验证。详见
+[LINE 子系统](docs/subsystems/emo-channel-line.md)。
+
 另提供 **opt-in 微信桌面连接器**（`wechat`，显示名“微信”）：macOS Accessibility
 仅驱动官方客户端，非官方 API、非个人号协议。微信连接器在隔离且保持解锁的 macOS
 会话中运行；主桌面锁屏不会绕过。emo 不实现微信个人号非官方协议、注入、Hook、缓存提取、
@@ -40,6 +45,7 @@ Claude Code / Codex / other Harness
                     |
    Feishu / DingTalk / QQ / Discord / WeCom / Slack WebSocket + HTTPS (outbound only)
    Telegram Bot API getUpdates long polling (outbound only)
+   LINE Messaging API explicit text push only (receive blocked)
    WeChat desktop AX (opt-in, isolated unlocked macOS session)
 
 Optional owner-approved Webhook channels:
@@ -62,7 +68,7 @@ cargo build --workspace
 just check
 ```
 
-`just check` 是唯一完成门槛：格式检查、clippy `-D warnings`、工作区全部 feature 测试、存储/Webhook/小红书架构测试、文档索引与链接测试、开发速度采集器测试、静态隔离 `audit-guard`、只读 worker 恢复脚本测试。所有测试都不需要真实飞书、钉钉、QQ、Discord、企业微信、Slack、Telegram、小红书或 Webhook 凭据或外部网络；Webhook 测试只使用合成请求和本机私有 Unix socket。GitHub Actions 复用同一门禁并额外执行 `cargo build --workspace`，另用 Rust 1.89 构建工作区并运行企业微信测试，防止最低版本兼容性回归。开发过程改进循环、指标与复核清单见 [Development RSI](docs/engineering/development-rsi.md)。
+`just check` 是唯一完成门槛：格式检查、clippy `-D warnings`、工作区全部 feature 测试、存储/Webhook/小红书/LINE 架构测试、文档索引与链接测试、开发速度采集器测试、静态隔离 `audit-guard`、只读 worker 恢复脚本测试。所有测试都不需要真实飞书、钉钉、QQ、Discord、企业微信、Slack、Telegram、LINE、小红书或 Webhook 凭据或外部网络；Webhook 测试只使用合成请求和本机私有 Unix socket，LINE 只使用 fake transport 与同机 loopback mock。GitHub Actions 复用同一门禁并额外执行 `cargo build --workspace`，另用 Rust 1.89 构建工作区并运行企业微信测试，防止最低版本兼容性回归。开发过程改进循环、指标与复核清单见 [Development RSI](docs/engineering/development-rsi.md)。
 
 ## 安装到本机
 
@@ -232,8 +238,26 @@ emo-daemon run
 的 URL 和错误响应不会写入日志。真实账号行为仍需 Bot 所有者验证，见
 [Telegram 子系统文档](docs/subsystems/emo-channel-telegram.md#owner-supplied-requirements)。
 
-没有飞书、钉钉、QQ、Discord、企业微信、Slack 或 Telegram 凭据也可以运行 `emo doctor` 和所有测试；此时 daemon
-显示 `channels: none configured`。
+## LINE 出站配置（接收关闭）
+
+LINE 使用官方 Messaging API，但只实现显式文本 push。接收需要公网 HTTPS
+Webhook，而当前公网 ingress 与云中继仍被暂停；`emo recv` 不会收到 LINE 消息，
+daemon 也拒绝 LINE `reply_to`，不会猜测、缓存或重放 reply token：
+
+```sh
+export EMO_LINE_CHANNEL_ACCESS_TOKEN='...'
+export EMO_LINE_CHANNEL_SECRET='...'
+export EMO_ALLOWED_CHANNELS=line
+export EMO_ALLOWED_CONVERSATIONS='user:UExample,group:CExample,room:RExample'
+emo-daemon run
+```
+
+目标必须分别使用 `user:U...`、`group:C...`、`room:R...`，裸 id 或错配前缀会被
+拒绝。附件、文件发送和下载未实现。完整前置条件、阻塞原因与剩余风险见
+[LINE 子系统文档](docs/subsystems/emo-channel-line.md)。
+
+没有飞书、钉钉、QQ、Discord、企业微信、Slack、Telegram 或 LINE 凭据也可以运行
+`emo doctor` 和所有测试；此时 daemon 显示 `channels: none configured`。
 
 ## 使用
 
@@ -250,6 +274,7 @@ emo send --channel wecom --to 'group:<chatid>' --text '你好'
 emo send --channel slack --to 'channel:<channel_id>' --text '你好'
 emo send --channel slack --to 'dm:<app_dm_id>' --text '你好'
 emo send --channel telegram --to 'chat:424242' --text '你好'
+emo send --channel line --to 'user:UExample' --text '你好'   # outbound push only
 emo recv --conversation '<chat_id>'
 emo recv --conversation '<chat_id>' --wait --timeout 30
 emo recv --conversation '<chat_id>' --json
@@ -263,7 +288,9 @@ emo doctor
 `group_openid`；企业微信 `user:` 表示单聊 `userid`，`group:` 表示群 `chatid`；Slack `channel:` 表示频道，
 `dm:` 表示 bot 与用户的应用私聊（使用 Slack 的 `D...` 会话 id，而不是 `U...` 用户 id）；
 Telegram 使用 `chat:<numeric_chat_id>`，forum topic 使用
-`chat:<numeric_chat_id>:topic:<topic_id>`。裸 id 会被拒绝，避免把目标路由到错误的发送接口。
+`chat:<numeric_chat_id>:topic:<topic_id>`；LINE 使用 `user:U<userId>`、
+`group:C<groupId>` 或 `room:R<roomId>`，且只支持 push。裸 id 会被拒绝，避免把目标
+路由到错误的发送接口。
 
 MCP Harness 使用 `list_channels`、`list_connections`、`connection_status`、
 `list_conversations`、`read_messages`、`send_message`。CLI 可用

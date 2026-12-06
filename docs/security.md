@@ -72,7 +72,7 @@ be steered by a malicious message body. The owner can narrow sending without
 recompiling:
 
 - `EMO_ALLOW_SEND=0` is the global kill switch (`1`, `true`, `false`, and `0` are accepted).
-- `EMO_ALLOWED_CHANNELS=feishu,dingtalk,qq,discord,wecom,slack,telegram,googlechat` is a comma-separated channel
+- `EMO_ALLOWED_CHANNELS=feishu,dingtalk,qq,discord,wecom,slack,telegram,googlechat,line` is a comma-separated channel
   allowlist.
 - `EMO_ALLOWED_CONVERSATIONS` is a comma-separated destination allowlist. Feishu
   examples are `oc_one,oc_two`; DingTalk destinations use
@@ -87,7 +87,8 @@ recompiling:
   pins requests to official Google OAuth and Chat API endpoints.
   Telegram uses only the official Bot API; its token-bearing request URLs are
   never logged, redirects are disabled, and no personal-account history or
-  webhook is used.
+  webhook is used. LINE targets use `user:U<userId>`, `group:C<groupId>`, or
+  `room:R<roomId>`; allow only the exact targets the owner intends to authorize.
 
 These are read by `emo-daemon run` at startup; empty allowlists mean no
 restriction. Deny-by-default deployment should set explicit allowlists before
@@ -111,8 +112,8 @@ is explicit opt-in.
 - Any same-user process that reads the token can use the daemon.
 - Plaintext exists in process memory while being handled and in responses to
   authorized Harnesses.
-- Feishu, DingTalk, QQ, Discord, WeCom, Slack, Telegram, WeChat, and other platforms retain messages
-  independently.
+- Feishu, DingTalk, QQ, Discord, WeCom, Slack, Telegram, LINE, WeChat, and other
+  platforms retain messages independently.
 - Slack uses only official app/bot credentials and outbound Socket Mode. The
   signed AppsNet URL, tokens, frame payloads, and bodies are never logged or
   persisted. There is no personal-account access or history import.
@@ -128,6 +129,15 @@ is explicit opt-in.
   assertions, service-account key bytes, and message bodies are never logged or
   persisted by emo; the key file must be private. There is no personal-account
   access, history import, webhook, or public listener.
+- LINE uses only the official Messaging API for explicitly authorized text push.
+  The channel access token and channel secret are zeroizing, redacted
+  `SecretBytes`; production requests are pinned to `https://api.line.me`, redirects
+  are disabled, and error bodies are never logged. The low-level reply client
+  exists, but the daemon rejects `reply_to` because no verified reply-token source
+  exists. Receive remains fail closed: LINE requires a public HTTPS webhook,
+  while public ingress, tunnels, VPS proxies, and cloud relays are paused. emo
+  adds no listener, relay, scraping, desktop automation, unofficial protocol,
+  attachment path, telemetry, or live-account shortcut.
 - The WeChat desktop connector reads accessibility text from an
   unlocked isolated session. Labels, drafts, message bodies, and contact names
   are never logged or persisted. Sending requires an explicit target allowlist

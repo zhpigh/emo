@@ -609,10 +609,13 @@ pub fn guide_text() -> String {
          (`wecom`, 企业微信) uses `user:<userid>` or `group:<chatid>`; Slack (`slack`) uses \
          `channel:<channel_id>` or `dm:<app_dm_id>` for DMs; Telegram uses \
          `chat:<numeric_chat_id>`, with forum topics using `chat:<numeric_chat_id>:topic:<topic_id>`; \
-         Google Chat uses `spaces/{{space_id}}` (or the bare space id). Bare DingTalk, QQ, Discord, \
-         WeCom, Slack, and Telegram ids are rejected. Slack and Google Chat file sends and inbound \
-         media download are unsupported. File sends on supported channels require \
-         `EMO_SEND_ROOT`; Telegram currently supports text only.\n\n\
+         Google Chat uses `spaces/{{space_id}}` (or the bare space id); LINE uses \
+         `user:U<userId>`, `group:C<groupId>`, or `room:R<roomId>` for explicit text push only. \
+         Bare DingTalk, QQ, Discord, WeCom, Slack, Telegram, and LINE ids are rejected. \
+         LINE receive and daemon reply remain unavailable pending an owner-approved inbound path. \
+         Slack, Google Chat, and LINE file sends and inbound media download are unsupported. \
+         File sends on supported channels require `EMO_SEND_ROOT`; Telegram currently supports \
+         text only.\n\n\
          WeChat (`wechat`, 微信) is a separate opt-in desktop channel for personal
          accounts; do not treat WeCom as the WeChat channel.\n\n\
          Confirm the destination and content with the user before sending.\n\n\

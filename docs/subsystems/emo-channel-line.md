@@ -1,0 +1,175 @@
+# emo-channel-line
+
+## Status and boundary
+
+`emo-channel-line` is an **outbound-only, partial** official LINE Messaging API
+slice. It implements the official push client, configuration, local readiness,
+and a fail-closed receive state. The public low-level transport also implements the
+official reply client, but the daemon cannot supply a verified reply token in
+this slice and does not expose reply through CLI or MCP.
+
+**Full item completion remains blocked until an owner-approved inbound path
+exists.** LINE inbound normally requires a public HTTPS webhook. The owner has
+paused public ingress and all cloud relays, so this crate adds no public
+listener, TCP socket, tunnel, VPS reverse proxy, relay, or desktop/unofficial
+fallback. A local mock server is test evidence only, not platform connectivity.
+
+The channel id is `line` and the display name is `LINE`.
+
+## Official facts used
+
+Verified against LY Corporation's official LINE documentation:
+
+- [Messaging API reference](https://developers.line.biz/en/reference/messaging-api/)
+- [Send messages](https://developers.line.biz/en/docs/messaging-api/sending-messages)
+- [Receive messages](https://developers.line.biz/en/docs/messaging-api/receiving-messages)
+- [Verify webhook signatures](https://developers.line.biz/en/docs/messaging-api/verify-webhook-signature)
+- [Channel access tokens](https://developers.line.biz/en/docs/basics/channel-access-token/)
+- [Development guidelines](https://developers.line.biz/en/docs/messaging-api/development-guidelines/)
+
+The implemented endpoints are:
+
+- `POST https://api.line.me/v2/bot/message/push`
+- `POST https://api.line.me/v2/bot/message/reply`
+
+Requests use `Content-Type: application/json` and
+`Authorization: Bearer {channel access token}`. The API base is not
+configurable. Redirects are disabled, responses are bounded to 64 KiB, and
+transport errors never include response bodies, URLs, targets, tokens, or
+message text.
+
+Push accepts a raw `userId`, `groupId`, or `roomId`. Reply accepts a
+`replyToken`. Both requests contain one text message in this slice; LINE permits
+up to five message objects, but emo does not expose batching. Outbound text is
+limited to 5,000 Unicode characters. Success requires HTTP 200 and a numeric
+`sentMessages[].id`; emo stores only that returned reference in task facts.
+
+Reply tokens are single-use and short-lived. LINE documents a one-minute limit
+and says callers should not rely on that limit. Because receive is blocked, emo
+has no authenticated source for a fresh token and the daemon rejects
+`reply_to` rather than guessing, caching, or replaying one.
+
+## Configuration
+
+Set these environment variables in the daemon process. The repository contains
+only their names, never values:
+
+- `EMO_LINE_CHANNEL_ACCESS_TOKEN` — official channel access token.
+- `EMO_LINE_CHANNEL_SECRET` — official channel secret required by the future
+  webhook signature verifier.
+
+Both are required together. Missing, partial, empty, non-UTF-8, whitespace, or
+oversized values fail closed with content-free diagnostics. Values are held in
+zeroizing secret storage and redacted from `Debug`. Configuration parsing does
+not perform network I/O; channel construction happens before the daemon lock,
+and no connection is opened by this slice.
+
+The token is sent only to the pinned official `api.line.me` host. The secret is
+accepted as a required credential reference but is not used to claim receive
+works.
+
+## Send authorization and destinations
+
+All sends still pass through the daemon's existing policy and sliding-window
+budget. There is no auto-reply, forwarding, bulk send, or send-on-receive path.
+For a deny-by-default deployment, configure all of:
+
+```sh
+EMO_ALLOW_SEND=1
+EMO_ALLOWED_CHANNELS=line
+EMO_ALLOWED_CONVERSATIONS=user:UExample,group:CExample,room:RExample
+```
+
+The values above are placeholders, not usable LINE ids. Empty daemon allowlists
+mean no restriction, so operators should set explicit narrow lists before
+allowing untrusted callers.
+
+emo destination syntax is deliberately explicit:
+
+| emo destination | LINE API target |
+| --- | --- |
+| `user:U...` | `userId` |
+| `group:C...` | `groupId` |
+| `room:R...` | `roomId` |
+
+Bare ids, mismatched prefixes, whitespace, and extra path segments are rejected.
+The destination allowlist matches the full emo destination string.
+
+Push remains subject to LINE's relationship and delivery conditions, including
+whether the user is a friend, has joined the target group or multi-person chat,
+or has messaged the official account within the applicable platform window.
+Local configuration does not prove those conditions, quotas, or permission.
+
+## Readiness and capabilities
+
+`LineChannel::readiness()` reports implementation state only:
+
+| Operation | State |
+| --- | --- |
+| Outbound push | `Configured` |
+| Outbound reply | `BlockedNoReplyTokenSource` |
+| Inbound receive | `BlockedNoApprovedIngress` |
+| Attachments | `Unsupported` |
+
+`ChannelInfo.connected` remains `false`: there is no persistent LINE connection
+and no live verification. `can_send_text` is true; `can_send_file` and
+`can_download` are false. The onboarding registry likewise records
+`receive: false`, `send_text: true`, `send_file: false`, and `download: false`.
+Offline doctor reports platform authorization as `not_checked`.
+
+`EventSource::next_event()` returns `None` immediately. This is intentional
+fail-closed behavior, not an empty successful receive.
+
+## Prerequisites for a future inbound slice
+
+None of the following is implemented or approved by this document. A future
+change must first obtain a new owner decision that explicitly permits an inbound
+architecture; the current no-public-ingress/no-cloud-relay policy remains in
+force.
+
+1. Create the appropriate official LINE provider and Messaging API channel in
+   LINE Developers, and grant only the required bot scopes.
+2. Provision a valid public HTTPS webhook URL of at most 500 characters through
+   an owner-approved architecture. A user VPS proxy, third-party tunnel, or
+   cloud relay is not authorized by the current policy.
+3. Verify `x-line-signature` as HMAC-SHA256 over the exact received UTF-8 body
+   using the channel secret, before parsing or reformatting JSON.
+4. Define an explicit event allowlist and normalize only approved event types.
+   Treat every body, user id, group id, room id, mention, filename, and
+   attachment key as untrusted data.
+5. Bind allowed `userId`, `groupId`, and `roomId` destinations to an explicit
+   owner allowlist. Inbound content must never widen send authorization.
+6. Preserve fail-closed acknowledgment: return success only after emo accepts
+   the event; malformed or unverifiable requests must not be acknowledged as
+   accepted. Handle redelivery as at-least-once and dedupe bounded in memory by
+   `webhookEventId` without persisting bodies.
+7. Keep attachments default-off and require separate explicit approval before
+   adding download or send support.
+8. Add hermetic signature, redelivery, queue-pressure, and privacy tests before
+   any owner-approved live verification.
+
+The existing private `run/webhook.sock` is a local-only boundary. It does not
+make a public LINE webhook reachable and does not lift the current blocker.
+
+## Tests and evidence
+
+Tests use an in-process fake transport and a same-machine loopback HTTP mock.
+They cover official paths, headers, JSON shape, numeric sent references,
+content-free errors, response bounds, target parsing, text limits, reply
+fail-closed behavior, unsupported attachments, readiness, and static
+no-public-listener invariants. Synthetic canaries are never written to logs or
+artifacts.
+
+No test uses real LINE credentials or external network access. No live LINE
+call has been made. Hosted CI is the heavy validation gate for this change.
+
+## Residual risks
+
+- Push delivery, scopes, quotas, friend/group/room relationships, and platform
+  windows are unverified until the owner performs an approved live check.
+- A successful API response does not prove human receipt.
+- Network failure after LINE accepts a request is ambiguous; emo does not retry
+  automatically or claim exactly-once delivery.
+- Reply cannot be offered through the daemon until a verified inbound token
+  source exists.
+- Full item 41 completion remains blocked by the inbound policy decision.

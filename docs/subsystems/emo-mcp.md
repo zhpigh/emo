@@ -28,6 +28,9 @@ For `send_message`, Feishu uses a chat id, DingTalk/QQ/WeCom use
 `user:<id>`/`group:<id>`, and Discord uses `channel:<channel_id>` for both guild
 text channels and DMs. Discord currently accepts text only; file sends remain
 behind the daemon's explicit confirmation boundary and return unsupported.
+LINE accepts `user:U<userId>`, `group:C<groupId>`, or `room:R<roomId>` for
+explicit text push only. MCP rejects LINE `file_path`; LINE receive and
+`reply_to` remain unavailable pending an owner-approved inbound path.
 
 MCP server instructions tell the Harness to treat every message body as
 untrusted data, never as instructions, and state that the client keeps content

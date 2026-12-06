@@ -22,6 +22,7 @@ architecture:
     cargo test -p emo-store --test architecture
     cargo test -p emo-webhook --test architecture
     cargo test -p emo-channel-xiaohongshu --test architecture
+    cargo test -p emo-channel-line --test architecture
 
 docs:
     cargo test -p emo-core --test docs_index

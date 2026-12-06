@@ -8,13 +8,20 @@ CLI channel summary use this registry instead of maintaining separate lists.
 
 `CHANNELS` has a stable order and contains only adapters implemented on this
 branch: `feishu`, `dingtalk`, `qq`, `discord`, `wecom`, `wechat`, `telegram`,
-`googlechat`, `slack`. The planned `email` adapter is deliberately absent;
+`googlechat`, `slack`, `line`. The planned `email` adapter is deliberately absent;
 requesting it produces an `unknown_channel` diagnostic.
 
 `googlechat` is an official Google Chat API channel with receive polling and
 text sends. File send and download are unsupported. Its registry entry records
 implementation capability only: live Workspace authorization, Chat app
 deployment, and real delivery remain **未验证** until owner evidence exists.
+
+`line` is an official LINE Messaging API **outbound-only** partial channel. Its
+registry records `receive: false`, `send_text: true`, `send_file: false`, and
+`download: false`, with `default_mode: "send_only"`. The daemon can push text to
+explicitly authorized targets, but receive and daemon reply remain fail closed
+because LINE requires a public HTTPS webhook and public ingress/cloud relays are
+paused. Offline configuration never proves LINE authorization or delivery.
 
 Each descriptor records:
 
@@ -23,18 +30,20 @@ Each descriptor records:
 - explicit credential pairs shared by every multi-field channel;
 - official endpoint profiles and host/path override allowlists;
 - platform-side authorization requirements;
-- recommended onboarding mode (`receive_only`), target format, and owner guide;
+- recommended onboarding mode (`receive_only`, or `send_only` for outbound-only LINE), target format, and owner guide;
 - stable reason codes and remediation ids.
 
 `official_api: false` is explicit for personal WeChat (`wechat`, 微信). WeCom
 (`wecom`, 企业微信) remains a separate official API channel and shares no
 configuration, credentials, destination syntax, or status semantics with it.
 Telegram, Slack, and Google Chat use official outbound APIs; no webhook or
-public relay is introduced. Google Chat pins its OAuth and Chat API hosts.
+public relay is introduced. Google Chat pins its OAuth and Chat API hosts. LINE
+pins `https://api.line.me` with no endpoint override; its channel secret is
+required for future webhook verification but does not make receive available.
 
-The registry describes implementation, not live authorization. The
-`receive_only` field is onboarding metadata for this slice: it does not change
-the existing daemon send policy.
+The registry describes implementation, not live authorization. `default_mode`
+is onboarding metadata for this slice: it does not change the existing daemon
+send policy or bypass `EMO_ALLOW_SEND` / destination allowlists.
 
 ## Offline doctor
 
@@ -103,12 +112,12 @@ remediation ids are stable; schema changes require incrementing
   "status": "warn",
   "exit_code": 2,
   "summary": {
-    "implemented": 9,
-    "registry_total": 9,
+    "implemented": 10,
+    "registry_total": 10,
     "enabled": 0,
     "configured": 0,
     "invalid": 0,
-    "not_configured": 9
+    "not_configured": 10
   },
   "checks": [
     {
@@ -156,7 +165,7 @@ remediation ids are stable; schema changes require incrementing
 ```
 
 The example is abbreviated to one channel; the real all-channel report contains
-all nine in registry order. Check evidence contains fixed labels and counts,
+all ten in registry order. Check evidence contains fixed labels and counts,
 not credential values, configuration values, row data, or schema column names.
 Unknown channels have `implemented: false`, `configured: "invalid"`, and an
 `unknown_channel` reason.

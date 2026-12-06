@@ -38,6 +38,13 @@ bytes to a caller-chosen destination and record references.
   connector and HTTP transport, then scans isolated files and logs for plaintext.
 - `slack_lock_order.rs`: asserts only exclusive lock owners start Slack Socket
   Mode and a losing daemon makes zero connector calls or HTTP requests.
+- LINE crate tests: an in-process recording transport verifies push requests,
+  destination mapping, metadata-only sent references, reply rejection, and
+  fail-closed receive. Same-machine loopback mock servers verify the official
+  push/reply paths, JSON shapes, bearer/header handling, bounded responses, and
+  redacted failures. Architecture tests inspect production source for listener,
+  network-override, and capability violations. None contacts LINE or requires
+  real credentials.
 - `prompt_injection.rs`: injects `PROMPT_INJECTION_FIXTURES` and asserts they
   round-trip as opaque message data without execution.
 

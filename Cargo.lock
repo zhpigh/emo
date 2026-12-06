@@ -490,6 +490,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "emo-channel-line"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "emo-core",
+ "futures-util",
+ "reqwest",
+ "serde_json",
+ "tokio",
+ "zeroize",
+]
+
+[[package]]
 name = "emo-channel-qq"
 version = "0.1.0"
 dependencies = [
@@ -637,6 +650,7 @@ dependencies = [
  "emo-channel-discord",
  "emo-channel-feishu",
  "emo-channel-googlechat",
+ "emo-channel-line",
  "emo-channel-qq",
  "emo-channel-slack",
  "emo-channel-telegram",
