@@ -25,6 +25,7 @@ import perf_common
 import perf_compare
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
+TESTDATA = Path(__file__).resolve().parent / "testdata"
 HASH_A = "a" * 64
 HASH_B = "b" * 64
 HASH_C = "c" * 64
@@ -357,12 +358,96 @@ class CompareTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertNotIn("/nonexistent", err.getvalue())
 
+    def test_missing_metric_cannot_pass_gate(self):
+        """A metric present in the baseline but absent later fails the gate.
+
+        The tolerance is large enough that no remaining metric can regress, so
+        the only reason to fail is the missing metric (and the lost capability).
+        """
+        baseline = make_report()
+        candidate = make_report(e2e_supported=False)
+        code, out, _err = self.run_compare(
+            baseline, candidate, "--max-regression-pct", "1000"
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("missing metrics:", out)
+        self.assertIn("e2e.send_ack.min_ms", out)
+        self.assertIn("incomplete reports:", out)
+
     def test_metric_names_are_not_a_roundtrip(self):
         metrics = perf_compare.collect_metrics(make_report())
         self.assertIn("e2e.send_ack.median_ms", metrics)
         self.assertIn("e2e.inbound_read.median_ms", metrics)
         self.assertIn("e2e.two_leg_sum.median_ms", metrics)
         self.assertFalse(any("roundtrip" in key for key in metrics))
+
+
+class FixtureComparisonTests(unittest.TestCase):
+    """Two checked-in, self-consistent samples with different artifact hashes."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.baseline = json.loads(
+            (TESTDATA / "baseline.json").read_text(encoding="utf-8")
+        )
+        cls.candidate = json.loads(
+            (TESTDATA / "candidate.json").read_text(encoding="utf-8")
+        )
+
+    def run_compare_files(self, *extra):
+        out = io.StringIO()
+        err = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = perf_compare.main(
+                [
+                    str(TESTDATA / "baseline.json"),
+                    str(TESTDATA / "candidate.json"),
+                    *extra,
+                ]
+            )
+        return code, out.getvalue(), err.getvalue()
+
+    def test_samples_are_self_consistent_but_different_artifacts(self):
+        self.assertEqual(perf_compare.validate_report(self.baseline, "baseline"), [])
+        self.assertEqual(perf_compare.validate_report(self.candidate, "candidate"), [])
+        base_hashes = {
+            name: info["sha256"]
+            for name, info in self.baseline["artifacts"].items()
+            if info["exists"]
+        }
+        cand_hashes = {
+            name: info["sha256"]
+            for name, info in self.candidate["artifacts"].items()
+            if info["exists"]
+        }
+        self.assertTrue(base_hashes)
+        self.assertEqual(set(base_hashes), set(cand_hashes))
+        for name in base_hashes:
+            self.assertNotEqual(base_hashes[name], cand_hashes[name])
+        self.assertNotEqual(
+            self.baseline["artifact_set_sha256"],
+            self.candidate["artifact_set_sha256"],
+        )
+        for report in (self.baseline, self.candidate):
+            self.assertTrue(report["completion"]["complete"])
+            self.assertEqual(
+                report["artifact_set_sha256"],
+                perf_common.artifact_set_sha256(report["artifacts"]),
+            )
+
+    def test_candidate_slowdown_fails_gate_with_exit_two(self):
+        code, out, _err = self.run_compare_files("--max-regression-pct", "10")
+        self.assertEqual(code, 2)
+        self.assertIn("artifacts: different sets", out)
+        self.assertIn("result: FAIL", out)
+        self.assertIn("startup.emo_version.median_ms", out)
+        self.assertIn("e2e.send_ack.median_ms", out)
+
+    def test_fixture_compare_without_gate_is_report_only(self):
+        code, out, _err = self.run_compare_files()
+        self.assertEqual(code, 0)
+        self.assertIn("report only", out)
+        self.assertIn("artifacts: different sets", out)
 
 
 class HelperTests(unittest.TestCase):

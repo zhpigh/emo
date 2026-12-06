@@ -1,0 +1,363 @@
+{
+  "schema": "emo-perf-baseline/2",
+  "metric_contract": "emo-perf-metrics/2",
+  "kind": "baseline",
+  "label": "synthetic",
+  "generated_at": "2026-01-01T00:00:00Z",
+  "scripts_checkout": {
+    "head": "1111111111111111111111111111111111111111",
+    "branch": "synthetic-branch",
+    "dirty": false
+  },
+  "bin_dir": {
+    "label": "target/release",
+    "external": false
+  },
+  "artifacts": {
+    "emo": {
+      "label": "emo",
+      "role": "cli",
+      "exists": true,
+      "bytes": 1000,
+      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "mtime_utc": "2026-01-01T00:00:00Z",
+      "mtime_epoch": 0.0
+    },
+    "emo-mcp": {
+      "label": "emo-mcp",
+      "role": "mcp",
+      "exists": true,
+      "bytes": 2000,
+      "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "mtime_utc": "2026-01-01T00:00:00Z",
+      "mtime_epoch": 0.0
+    },
+    "emo-daemon": {
+      "label": "emo-daemon",
+      "role": "daemon",
+      "exists": true,
+      "bytes": 3000,
+      "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "mtime_utc": "2026-01-01T00:00:00Z",
+      "mtime_epoch": 0.0
+    },
+    "emo-verify-fixture": {
+      "label": "emo-verify-fixture",
+      "role": "mock-fixture",
+      "exists": true,
+      "bytes": 4000,
+      "sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "mtime_utc": "2026-01-01T00:00:00Z",
+      "mtime_epoch": 0.0
+    }
+  },
+  "artifact_set_sha256": "b9890548924fa42a88329e0079e680604c4f1002256b9e534845d02491f5824e",
+  "artifact_provenance": {
+    "status": "unknown",
+    "reason": "synthetic no trusted build metadata",
+    "version_output": "emo 0.1.0",
+    "version_exit_code": 0
+  },
+  "machine": {
+    "arch": "arm64",
+    "os": "synthetic",
+    "cpu_count": 8
+  },
+  "startup": {
+    "emo_version": {
+      "supported": true,
+      "status": "supported",
+      "command": [
+        "emo",
+        "--version"
+      ],
+      "count": 10,
+      "samples_ms": [
+        2.0,
+        2.0,
+        2.0,
+        2.0,
+        2.0,
+        2.0,
+        2.0,
+        2.0,
+        2.0,
+        2.0
+      ],
+      "min_ms": 2.0,
+      "median_ms": 2.0,
+      "p95_ms": 2.0,
+      "max_ms": 2.0,
+      "exit_codes": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "nonzero_exit_runs": []
+    },
+    "doctor_offline": {
+      "supported": true,
+      "status": "supported",
+      "command": [
+        "emo",
+        "doctor",
+        "--offline"
+      ],
+      "count": 10,
+      "samples_ms": [
+        4.0,
+        4.0,
+        4.0,
+        4.0,
+        4.0,
+        4.0,
+        4.0,
+        4.0,
+        4.0,
+        4.0
+      ],
+      "min_ms": 4.0,
+      "median_ms": 4.0,
+      "p95_ms": 4.0,
+      "max_ms": 4.0,
+      "exit_codes": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "nonzero_exit_runs": [],
+      "probe": {
+        "method": "help probe plus isolated actual invocation",
+        "help_lists_offline": true,
+        "help_exit_code": 0,
+        "help_probe_ms": 1.0,
+        "actual_exit_code": 2,
+        "actual_probe_ms": 1.0,
+        "actual_stderr_category": "none",
+        "classification": "supported",
+        "offline_isolation": {
+          "minimal_env": true,
+          "daemon_binary_blocked": true,
+          "mcp_binary_blocked": true,
+          "network_proxy_blocked": true,
+          "emo_home_entries_after": 0,
+          "socket_created": false,
+          "isolated": true
+        }
+      }
+    }
+  },
+  "memory": {
+    "supported": true,
+    "status": "supported",
+    "count": 15,
+    "samples": [
+      100,
+      100,
+      100,
+      100,
+      100,
+      100,
+      100,
+      100,
+      100,
+      100,
+      100,
+      100,
+      100,
+      100,
+      100
+    ],
+    "min": 100,
+    "median": 100,
+    "p95": 100,
+    "max": 100,
+    "unit": "KiB"
+  },
+  "e2e": {
+    "supported": true,
+    "status": "supported",
+    "mode": "mock-fake-channel",
+    "same_message_roundtrip": false,
+    "definition": "independent legs",
+    "samples": 10,
+    "failed_runs": 0,
+    "exit_codes": [
+      {
+        "send": 0,
+        "recv": 0
+      },
+      {
+        "send": 0,
+        "recv": 0
+      },
+      {
+        "send": 0,
+        "recv": 0
+      },
+      {
+        "send": 0,
+        "recv": 0
+      },
+      {
+        "send": 0,
+        "recv": 0
+      },
+      {
+        "send": 0,
+        "recv": 0
+      },
+      {
+        "send": 0,
+        "recv": 0
+      },
+      {
+        "send": 0,
+        "recv": 0
+      },
+      {
+        "send": 0,
+        "recv": 0
+      },
+      {
+        "send": 0,
+        "recv": 0
+      }
+    ],
+    "fixture": {
+      "label": "emo-verify-fixture",
+      "role": "mock-fixture",
+      "exists": true,
+      "bytes": 4000,
+      "sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "mtime_utc": "2026-01-01T00:00:00Z",
+      "mtime_epoch": 0.0
+    },
+    "send_ack": {
+      "count": 10,
+      "samples_ms": [
+        5.0,
+        5.0,
+        5.0,
+        5.0,
+        5.0,
+        5.0,
+        5.0,
+        5.0,
+        5.0,
+        5.0
+      ],
+      "min_ms": 5.0,
+      "median_ms": 5.0,
+      "p95_ms": 5.0,
+      "max_ms": 5.0,
+      "exit_codes": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "nonzero_exit_runs": []
+    },
+    "inbound_read": {
+      "count": 10,
+      "samples_ms": [
+        5.0,
+        5.0,
+        5.0,
+        5.0,
+        5.0,
+        5.0,
+        5.0,
+        5.0,
+        5.0,
+        5.0
+      ],
+      "min_ms": 5.0,
+      "median_ms": 5.0,
+      "p95_ms": 5.0,
+      "max_ms": 5.0,
+      "exit_codes": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "nonzero_exit_runs": []
+    },
+    "two_leg_sum": {
+      "count": 10,
+      "samples_ms": [
+        10.0,
+        10.0,
+        10.0,
+        10.0,
+        10.0,
+        10.0,
+        10.0,
+        10.0,
+        10.0,
+        10.0
+      ],
+      "min_ms": 10.0,
+      "median_ms": 10.0,
+      "p95_ms": 10.0,
+      "max_ms": 10.0,
+      "exit_codes": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "nonzero_exit_runs": []
+    }
+  },
+  "complete": true,
+  "completion": {
+    "complete": true,
+    "required_groups": {
+      "startup.emo_version": "supported",
+      "startup.doctor_offline": "supported",
+      "memory": "supported",
+      "e2e": "supported"
+    },
+    "unsupported": [],
+    "skipped": [],
+    "failed": []
+  },
+  "notes": [
+    "synthetic"
+  ]
+}

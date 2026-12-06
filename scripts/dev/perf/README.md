@@ -199,10 +199,18 @@ consistency, the doctor-probe classifier (including a hidden flag and an actual
 rejection), the `same_message_roundtrip: false` rule, and default path
 sanitization.
 
-The repository's hosted completion gate (`just check` in GitHub Actions) remains
-the heavy gate. This directory is scoped to `scripts/dev/perf/`, so the
-synthetic test is provided as a standalone script rather than being wired into
-`just` or the workflow in this PR.
+The checked-in samples in `testdata/baseline.json` and
+`testdata/candidate.json` are two self-consistent schema-v2 reports with
+different artifact hashes and different artifact-set hashes. The candidate's
+timings are slower, so `perf-compare --max-regression-pct 10` exits `2`; without
+the gate the same pair is report-only. Another test removes a supported metric
+(the e2e group becomes unsupported) and proves that even a 1000% tolerance exits
+`2` on the missing metrics and the incomplete report.
+
+A narrow hosted workflow, `.github/workflows/perf-scripts.yml`, runs exactly
+this script on changes under `scripts/dev/perf/`. It runs no cargo build, no
+product binary, no benchmark, no network service, and does not replace the
+repository's shared completion gate (`just check` in `ci.yml`).
 
 ## What counts as noise
 

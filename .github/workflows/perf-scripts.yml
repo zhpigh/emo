@@ -1,0 +1,50 @@
+name: Perf scripts
+
+# Narrow synthetic gate for scripts/dev/perf only. It runs no cargo build, no
+# product binary, and no benchmark, and it does not replace or modify the
+# repository's shared completion gate in ci.yml.
+on:
+  pull_request:
+    paths:
+      - 'scripts/dev/perf/**'
+      - '.github/workflows/perf-scripts.yml'
+  push:
+    branches:
+      - master
+    paths:
+      - 'scripts/dev/perf/**'
+      - '.github/workflows/perf-scripts.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: perf-scripts-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  synthetic:
+    name: Synthetic perf-script tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out and prove the exact PR head SHA
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Check out
+        if: github.event_name != 'pull_request'
+        uses: actions/checkout@v7
+      - name: Prove checkout identity
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          actual=$(git rev-parse HEAD)
+          printf 'expected_sha=%s\nactual_checkout_sha=%s\n' "$EXPECTED_SHA" "$actual"
+          [[ "$actual" == "$EXPECTED_SHA" ]]
+      - name: Run synthetic tests (no cargo, no emo binary, no network service)
+        run: |
+          python3 --version
+          scripts/dev/perf/test-perf-scripts.sh
