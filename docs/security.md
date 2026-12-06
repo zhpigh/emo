@@ -91,8 +91,12 @@ recompiling:
   `room:R<roomId>`; allow only the exact targets the owner intends to authorize.
 
 These are read by `emo-daemon run` at startup; empty allowlists mean no
-restriction. Deny-by-default deployment should set explicit allowlists before
-accepting untrusted traffic.
+restriction for existing channels. LINE is the explicit-grant exception: the
+daemon requires an exact `line` channel entry and an exact destination entry
+before budget is charged or the adapter is called. Credentials alone, a
+channel-only grant, or wildcard entries do not authorize LINE sends. The IPC
+path has no per-send confirmation mechanism. Deny-by-default deployment should
+set explicit allowlists before accepting untrusted traffic.
 
 File send is deliberately stricter: `emo send --file` and the MCP
 `send_message(file_path=...)` both require `EMO_SEND_ROOT` to name an allowed
@@ -130,14 +134,18 @@ is explicit opt-in.
   persisted by emo; the key file must be private. There is no personal-account
   access, history import, webhook, or public listener.
 - LINE uses only the official Messaging API for explicitly authorized text push.
-  The channel access token and channel secret are zeroizing, redacted
-  `SecretBytes`; production requests are pinned to `https://api.line.me`, redirects
-  are disabled, and error bodies are never logged. The low-level reply client
-  exists, but the daemon rejects `reply_to` because no verified reply-token source
-  exists. Receive remains fail closed: LINE requires a public HTTPS webhook,
-  while public ingress, tunnels, VPS proxies, and cloud relays are paused. emo
-  adds no listener, relay, scraping, desktop automation, unofficial protocol,
-  attachment path, telemetry, or live-account shortcut.
+  The channel access token is required and the channel secret is optional for
+  push; when supplied, both are zeroizing, redacted `SecretBytes`. The secret is
+  reserved for a future fail-closed webhook signature verifier and is not
+  required by the official push contract. Production requests are pinned to
+  `https://api.line.me`, redirects are disabled, and error bodies are never
+  logged. Invalid or expired bearer-token 401 responses are credential failures;
+  403 responses are permission denials. The low-level reply client exists, but
+  the daemon rejects `reply_to` because no verified reply-token source exists.
+  Receive remains fail closed: LINE requires a public HTTPS webhook, while public
+  ingress, tunnels, VPS proxies, and cloud relays are paused. emo adds no
+  listener, relay, scraping, desktop automation, unofficial protocol, attachment
+  path, telemetry, or live-account shortcut.
 - The WeChat desktop connector reads accessibility text from an
   unlocked isolated session. Labels, drafts, message bodies, and contact names
   are never logged or persisted. Sending requires an explicit target allowlist

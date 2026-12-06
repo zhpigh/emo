@@ -246,14 +246,18 @@ daemon 也拒绝 LINE `reply_to`，不会猜测、缓存或重放 reply token：
 
 ```sh
 export EMO_LINE_CHANNEL_ACCESS_TOKEN='...'
+# 可选：仅在未来获准的 inbound Webhook 签名验证路径中需要
 export EMO_LINE_CHANNEL_SECRET='...'
+export EMO_ALLOW_SEND=1
 export EMO_ALLOWED_CHANNELS=line
 export EMO_ALLOWED_CONVERSATIONS='user:UExample,group:CExample,room:RExample'
 emo-daemon run
 ```
 
 目标必须分别使用 `user:U...`、`group:C...`、`room:R...`，裸 id 或错配前缀会被
-拒绝。附件、文件发送和下载未实现。完整前置条件、阻塞原因与剩余风险见
+拒绝。LINE 是发送策略的显式授权例外：即使通用 allowlist 为空表示不限制，LINE
+仍必须同时精确列出 `line` 和目标 destination；仅有凭据或 channel allowlist 不会
+放行发送。附件、文件发送和下载未实现。完整前置条件、阻塞原因与剩余风险见
 [LINE 子系统文档](docs/subsystems/emo-channel-line.md)。
 
 没有飞书、钉钉、QQ、Discord、企业微信、Slack、Telegram 或 LINE 凭据也可以运行

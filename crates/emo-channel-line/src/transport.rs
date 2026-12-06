@@ -9,7 +9,7 @@ use emo_core::SecretBytes;
 pub const API_BASE: &str = "https://api.line.me";
 pub const PUSH_PATH: &str = "/v2/bot/message/push";
 pub const REPLY_PATH: &str = "/v2/bot/message/reply";
-pub const MAX_TEXT_CHARS: usize = 5_000;
+pub const MAX_TEXT_UTF16_UNITS: usize = 5_000;
 pub const MAX_RESPONSE_BYTES: usize = 64 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -160,7 +160,10 @@ impl HttpTransport {
                 .unwrap_or(Duration::from_secs(1));
             return Err(TransportError::RateLimited { retry_after });
         }
-        if status == 401 || status == 403 {
+        if status == 401 {
+            return Err(TransportError::Credentials);
+        }
+        if status == 403 {
             return Err(TransportError::Permission);
         }
         if status == 400 {
@@ -217,7 +220,7 @@ pub(crate) fn valid_raw_target(target: &str) -> bool {
         return false;
     }
     target.len() <= MAX_TARGET_BYTES
-        && id.len() >= 1
+        && !id.is_empty()
         && id
             .iter()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(*byte, b'_' | b'-'))
@@ -231,7 +234,7 @@ fn valid_reply_token(token: &str) -> bool {
 
 pub(crate) fn validate_text(text: &SecretBytes) -> Result<&str, TransportError> {
     let text = std::str::from_utf8(text.as_bytes()).map_err(|_| TransportError::InvalidText)?;
-    if text.is_empty() || text.chars().count() > MAX_TEXT_CHARS {
+    if text.is_empty() || text.encode_utf16().count() > MAX_TEXT_UTF16_UNITS {
         return Err(TransportError::InvalidText);
     }
     Ok(text)
@@ -264,12 +267,23 @@ fn parse_sent_message(body: &[u8]) -> Result<String, TransportError> {
         .and_then(Value::as_array_mut)
         .filter(|messages| (1..=5).contains(&messages.len()))
         .ok_or(TransportError::Malformed)?;
-    let id = messages[0]
-        .get("id")
-        .and_then(Value::as_u64)
-        .filter(|id| *id > 0)
-        .ok_or(TransportError::Malformed)?;
-    Ok(id.to_string())
+    let id = match messages[0].get("id") {
+        Some(Value::String(id))
+            if !id.is_empty()
+                && id.len() <= 20
+                && id.bytes().all(|byte| byte.is_ascii_digit())
+                && id.bytes().any(|byte| byte != b'0') =>
+        {
+            id.clone()
+        }
+        Some(Value::Number(number)) => number
+            .as_u64()
+            .filter(|id| *id > 0)
+            .map(|id| id.to_string())
+            .ok_or(TransportError::Malformed)?,
+        _ => return Err(TransportError::Malformed),
+    };
+    Ok(id)
 }
 
 struct ZeroizingJson(Value);
@@ -435,7 +449,7 @@ mod tests {
 
     #[tokio::test]
     async fn reply_uses_the_official_reply_shape() {
-        let (base, server) = serve_once("200 OK", r#"{"sentMessages":[{"id":43}]}"#.into()).await;
+        let (base, server) = serve_once("200 OK", r#"{"sentMessages":[{"id":"43"}]}"#.into()).await;
         let transport = HttpTransport::with_base_url(&base).unwrap();
         let id = transport
             .reply(
@@ -459,7 +473,7 @@ mod tests {
     async fn http_errors_and_response_bodies_are_redacted() {
         for (status, expected) in [
             ("400 Bad Request", TransportError::InvalidRequest),
-            ("401 Unauthorized", TransportError::Permission),
+            ("401 Unauthorized", TransportError::Credentials),
             ("403 Forbidden", TransportError::Permission),
             (
                 "500 Internal Server Error",
@@ -535,6 +549,41 @@ mod tests {
             5_000
         );
         assert!(validate_text(&SecretBytes::from_text("x".repeat(5_001))).is_err());
+        assert!(
+            validate_text(&SecretBytes::from_text("😀".repeat(2_500)))
+                .unwrap()
+                .encode_utf16()
+                .count()
+                == 5_000
+        );
+        assert!(validate_text(&SecretBytes::from_text("😀".repeat(2_501))).is_err());
         assert!(validate_text(&SecretBytes::new(vec![0xff])).is_err());
+    }
+
+    #[test]
+    fn sent_message_references_accept_official_strings_and_numbers() {
+        assert_eq!(
+            parse_sent_message(br#"{"sentMessages":[{"id":"42"}]}"#).unwrap(),
+            "42"
+        );
+        assert_eq!(
+            parse_sent_message(br#"{"sentMessages":[{"id":42}]}"#).unwrap(),
+            "42"
+        );
+        for body in [
+            br#"{"sentMessages":[{"id":""}]}"#.as_slice(),
+            br#"{"sentMessages":[{"id":"0"}]}"#.as_slice(),
+            br#"{"sentMessages":[{"id":"000"}]}"#.as_slice(),
+            br#"{"sentMessages":[{"id":"not-a-reference"}]}"#.as_slice(),
+            br#"{"sentMessages":[{"id":0}]}"#.as_slice(),
+            br#"{"sentMessages":[{"id":-1}]}"#.as_slice(),
+        ] {
+            assert_eq!(
+                parse_sent_message(body),
+                Err(TransportError::Malformed),
+                "accepted {}",
+                String::from_utf8_lossy(body)
+            );
+        }
     }
 }

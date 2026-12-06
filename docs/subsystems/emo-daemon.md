@@ -35,16 +35,22 @@ fails, every channel is shut down and the socket/token are removed before
 | `EMO_ALLOWED_CHANNELS` | Optional comma-separated channel allowlist |
 | `EMO_ALLOWED_CONVERSATIONS` | Optional comma-separated destination allowlist |
 
-An empty allowlist means no restriction. Set these before exposing the daemon
-to a Harness that reads untrusted channel messages.
+An empty allowlist means no restriction for existing channels. LINE is stricter:
+the daemon requires an exact `line` channel grant and an exact destination grant,
+even when both lists would otherwise be empty. The check happens before budget
+charging or channel lookup, so an unapproved LINE request cannot execute or
+consume a send slot. There is no per-send confirmation mechanism on this IPC
+path. Set these before exposing the daemon to a Harness that reads untrusted
+channel messages.
 
 When configured, LINE registers an outbound-only adapter after the exclusive lock
 is acquired. It performs no connection or live verification during construction,
 reports `connected: false`, and its `EventSource::next_event()` immediately
 returns `None`, so the daemon pump exits without creating inbound events or
-spinning. Text sends still pass through the same policy/budget path and can only
-use explicit LINE push targets; `reply_to` is rejected. This is not a connected
-LINE receive channel. See [emo-channel-line](emo-channel-line.md).
+spinning. Text sends still pass through the same policy/budget path with the
+stricter LINE grant and can only use explicit LINE push targets; `reply_to` is
+rejected. This is not a connected LINE receive channel. See
+[emo-channel-line](emo-channel-line.md).
 
 ## Ring
 

@@ -8,13 +8,13 @@ const MAX_CREDENTIAL_BYTES: usize = 4_096;
 
 /// Environment-backed LINE credentials.
 ///
-/// Both values are required so configuration cannot silently omit the secret
-/// needed by the future, owner-approved webhook verifier. This slice does not
-/// use the secret for receive because receive is not implemented.
+/// Push requires only the channel access token. The channel secret is optional
+/// until a future owner-approved webhook verifier exists; receive remains blocked
+/// whether or not the secret is present.
 #[derive(Clone)]
 pub struct LineConfig {
     access_token: SecretBytes,
-    channel_secret: SecretBytes,
+    channel_secret: Option<SecretBytes>,
 }
 
 impl LineConfig {
@@ -23,44 +23,59 @@ impl LineConfig {
     }
 
     #[allow(dead_code)]
-    pub(crate) fn channel_secret(&self) -> &SecretBytes {
-        &self.channel_secret
+    pub(crate) fn channel_secret(&self) -> Option<&SecretBytes> {
+        self.channel_secret.as_ref()
     }
 
     pub fn from_env() -> EmoResult<Option<Self>> {
         let token = std::env::var_os(LINE_ACCESS_TOKEN_ENV);
         let secret = std::env::var_os(LINE_CHANNEL_SECRET_ENV);
         match (token, secret) {
-            (None, None) => return Ok(None),
-            (Some(_), None) | (None, Some(_)) => {
-                return Err(EmoError::InvalidInput(
-                    "LINE requires both channel access token and channel secret references".into(),
-                ));
-            }
-            (Some(token), Some(secret)) => {
+            (None, None) => Ok(None),
+            (None, Some(_)) => Err(EmoError::InvalidInput(
+                "LINE channel secret requires a channel access token".into(),
+            )),
+            (Some(token), secret) => {
                 let token = zeroize::Zeroizing::new(token.into_string().map_err(|_| {
                     EmoError::InvalidInput("LINE channel access token must be UTF-8".into())
                 })?);
-                let secret = zeroize::Zeroizing::new(secret.into_string().map_err(|_| {
-                    EmoError::InvalidInput("LINE channel secret must be UTF-8".into())
-                })?);
-                Ok(Some(Self::from_values(token.as_str(), secret.as_str())?))
+                let secret = secret
+                    .map(|secret| {
+                        let secret =
+                            zeroize::Zeroizing::new(secret.into_string().map_err(|_| {
+                                EmoError::InvalidInput("LINE channel secret must be UTF-8".into())
+                            })?);
+                        Ok::<_, EmoError>(secret)
+                    })
+                    .transpose()?;
+                Ok(Some(Self::from_values(
+                    token.as_str(),
+                    secret.as_ref().map(|secret| secret.as_str()),
+                )?))
             }
         }
     }
 
-    pub(crate) fn from_values(access_token: &str, channel_secret: &str) -> EmoResult<Self> {
+    pub(crate) fn from_values(access_token: &str, channel_secret: Option<&str>) -> EmoResult<Self> {
         validate_credential(access_token, "channel access token")?;
-        validate_credential(channel_secret, "channel secret")?;
+        let channel_secret = channel_secret
+            .map(|secret| {
+                validate_credential(secret, "channel secret")?;
+                Ok::<_, EmoError>(SecretBytes::from_text(secret))
+            })
+            .transpose()?;
         Ok(Self {
             access_token: SecretBytes::from_text(access_token),
-            channel_secret: SecretBytes::from_text(channel_secret),
+            channel_secret,
         })
     }
 
     pub fn validate(&self) -> EmoResult<()> {
         validate_credential_bytes(self.access_token.as_bytes(), "channel access token")?;
-        validate_credential_bytes(self.channel_secret.as_bytes(), "channel secret")
+        if let Some(secret) = &self.channel_secret {
+            validate_credential_bytes(secret.as_bytes(), "channel secret")?;
+        }
+        Ok(())
     }
 }
 
@@ -97,21 +112,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn credentials_are_required_redacted_and_bounded() {
-        let config = LineConfig::from_values("synthetic-token", "synthetic-secret").unwrap();
+    fn access_token_is_required_redacted_and_bounded() {
+        let config = LineConfig::from_values("synthetic-token", Some("synthetic-secret")).unwrap();
         assert_eq!(config.access_token().as_bytes(), b"synthetic-token");
-        assert_eq!(config.channel_secret().as_bytes(), b"synthetic-secret");
+        assert_eq!(
+            config.channel_secret().unwrap().as_bytes(),
+            b"synthetic-secret"
+        );
         let debug = format!("{config:?}");
         assert!(!debug.contains("synthetic-token"));
         assert!(!debug.contains("synthetic-secret"));
         assert!(debug.contains("<redacted>"));
 
         for (token, secret) in [
-            ("", "synthetic-secret"),
-            ("synthetic-token", ""),
-            ("token with spaces", "synthetic-secret"),
-            ("synthetic-token", "secret\nvalue"),
-            (&"x".repeat(4_097), "synthetic-secret"),
+            ("", Some("synthetic-secret")),
+            ("synthetic-token", Some("")),
+            ("token with spaces", Some("synthetic-secret")),
+            ("synthetic-token", Some("secret\nvalue")),
+            (&"x".repeat(4_097), None),
+            ("synthetic-token", Some(&"x".repeat(4_097))),
         ] {
             let error = LineConfig::from_values(token, secret)
                 .unwrap_err()
@@ -119,5 +138,15 @@ mod tests {
             assert!(!error.contains("synthetic-secret"));
             assert!(!error.contains("secret\nvalue"));
         }
+    }
+
+    #[test]
+    fn push_configuration_does_not_require_the_future_webhook_secret() {
+        let config = LineConfig::from_values("synthetic-token", None).unwrap();
+        config.validate().unwrap();
+        assert!(config.channel_secret().is_none());
+        let debug = format!("{config:?}");
+        assert!(!debug.contains("synthetic-token"));
+        assert!(debug.contains("channel_secret: None"));
     }
 }

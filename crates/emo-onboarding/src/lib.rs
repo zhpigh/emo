@@ -372,7 +372,7 @@ const LINE_FIELDS: &[ConfigField] = &[
     },
     ConfigField {
         name: "EMO_LINE_CHANNEL_SECRET",
-        required: true,
+        required: false,
         secret: true,
         validation: None,
     },
@@ -689,7 +689,7 @@ pub const CHANNELS: &[ChannelDescriptor] = &[
             download: false,
         },
         fields: LINE_FIELDS,
-        credential_pairs: &[("EMO_LINE_CHANNEL_ACCESS_TOKEN", "EMO_LINE_CHANNEL_SECRET")],
+        credential_pairs: &[],
         endpoints: LINE_ENDPOINTS,
         authorizations: &[
             "Official LINE provider and Messaging API channel",
@@ -1365,13 +1365,17 @@ mod tests {
 
     #[test]
     fn line_registry_is_outbound_only_and_presence_only() {
-        struct PresenceOnly;
+        struct PresenceOnly {
+            token: bool,
+            secret: bool,
+        }
         impl Environment for PresenceOnly {
             fn present(&self, name: &str) -> bool {
-                matches!(
-                    name,
-                    "EMO_LINE_CHANNEL_ACCESS_TOKEN" | "EMO_LINE_CHANNEL_SECRET"
-                )
+                match name {
+                    "EMO_LINE_CHANNEL_ACCESS_TOKEN" => self.token,
+                    "EMO_LINE_CHANNEL_SECRET" => self.secret,
+                    _ => false,
+                }
             }
 
             fn value(&self, name: &str) -> Option<OsString> {
@@ -1382,6 +1386,8 @@ mod tests {
         let descriptor = channel("line").unwrap();
         assert!(descriptor.official_api);
         assert_eq!(descriptor.default_mode, "send_only");
+        assert!(descriptor.credential_pairs.is_empty());
+        assert!(!descriptor.fields[1].required);
         assert_eq!(
             descriptor.capabilities,
             Capabilities {
@@ -1393,7 +1399,14 @@ mod tests {
         );
         assert_eq!(descriptor.endpoints.len(), 1);
         assert!(descriptor.endpoints[0].override_var.is_none());
-        let diagnostic = diagnose_channel(descriptor, &PresenceOnly);
+
+        let diagnostic = diagnose_channel(
+            descriptor,
+            &PresenceOnly {
+                token: true,
+                secret: true,
+            },
+        );
         assert_eq!(diagnostic.configured, ConfiguredState::Configured);
         assert_eq!(diagnostic.authorized, "not_checked");
         assert_eq!(diagnostic.credential_refs.len(), 2);
@@ -1403,8 +1416,35 @@ mod tests {
                 .iter()
                 .all(|item| item.present && !item.value_inspected)
         );
+
+        let token_only = diagnose_channel(
+            descriptor,
+            &PresenceOnly {
+                token: true,
+                secret: false,
+            },
+        );
+        assert_eq!(token_only.configured, ConfiguredState::Configured);
+        assert!(token_only.credential_refs[0].present);
+        assert!(!token_only.credential_refs[1].present);
         assert!(
-            !serde_json::to_string(&diagnostic)
+            token_only
+                .credential_refs
+                .iter()
+                .all(|item| !item.value_inspected)
+        );
+
+        let secret_only = diagnose_channel(
+            descriptor,
+            &PresenceOnly {
+                token: false,
+                secret: true,
+            },
+        );
+        assert!(!secret_only.enabled);
+        assert_eq!(secret_only.configured, ConfiguredState::NotConfigured);
+        assert!(
+            !serde_json::to_string(&token_only)
                 .unwrap()
                 .contains("synthetic-secret")
         );

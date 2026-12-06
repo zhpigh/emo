@@ -166,22 +166,21 @@ pub fn parse_target(conversation_id: &str) -> EmoResult<String> {
         EmoError::InvalidInput("LINE target must use user:/group:/room: prefix".into())
     })?;
     let prefix = match kind {
-        "user" => 'U',
-        "group" => 'C',
-        "room" => 'R',
+        "user" => b'U',
+        "group" => b'C',
+        "room" => b'R',
         _ => {
             return Err(EmoError::InvalidInput(
                 "LINE target must use user:/group:/room: prefix".into(),
             ));
         }
     };
-    let target = format!("{prefix}{raw}");
-    if !valid_raw_target(&target) {
+    if !raw.starts_with(char::from(prefix)) || !valid_raw_target(raw) {
         return Err(EmoError::InvalidInput(
             "LINE target must contain a valid user, group, or room id".into(),
         ));
     }
-    Ok(target)
+    Ok(raw.to_owned())
 }
 
 #[cfg(test)]
@@ -228,7 +227,7 @@ mod tests {
 
     fn channel() -> (Arc<LineChannel>, Arc<RecordingTransport>) {
         let transport = Arc::new(RecordingTransport::default());
-        let config = LineConfig::from_values("synthetic-token", "synthetic-secret").unwrap();
+        let config = LineConfig::from_values("synthetic-token", Some("synthetic-secret")).unwrap();
         let channel = LineChannel::with_transport(config, transport.clone()).unwrap();
         (channel, transport)
     }
@@ -271,6 +270,23 @@ mod tests {
         assert_eq!(pushes[0].0, b"synthetic-token");
         assert_eq!(pushes[0].1, "U123");
         assert_eq!(pushes[0].2, b"fixture-canary");
+    }
+
+    #[tokio::test]
+    async fn push_works_without_secret_while_receive_remains_blocked() {
+        let transport = Arc::new(RecordingTransport::default());
+        let config = LineConfig::from_values("synthetic-token", None).unwrap();
+        let channel = LineChannel::with_transport(config, transport.clone()).unwrap();
+        assert!(channel.next_event().await.is_none());
+        assert_eq!(
+            channel.readiness().inbound,
+            LineCapabilityState::BlockedNoApprovedIngress
+        );
+        channel
+            .send_text("user:U123", &SecretBytes::from_text("fixture-canary"), None)
+            .await
+            .unwrap();
+        assert_eq!(transport.pushes.lock().unwrap().len(), 1);
     }
 
     #[tokio::test]
@@ -328,8 +344,21 @@ mod tests {
         assert_eq!(parse_target("user:U123").unwrap(), "U123");
         assert_eq!(parse_target("group:C123").unwrap(), "C123");
         assert_eq!(parse_target("room:R123").unwrap(), "R123");
-        for target in ["U123", "user:C123", "group:R123", "room:U123", "user:U 123"] {
-            assert!(parse_target(target).is_err());
+        assert_eq!(parse_target("user:UU123").unwrap(), "UU123");
+        for target in [
+            "U123",
+            "user:C123",
+            "group:R123",
+            "room:U123",
+            "user:",
+            "group:",
+            "room:",
+            "user:U 123",
+            "user:U123:extra",
+            "user:U123/extra",
+            "user:U💥",
+        ] {
+            assert!(parse_target(target).is_err(), "accepted {target}");
         }
     }
 }

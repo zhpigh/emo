@@ -18,11 +18,12 @@ use emo_core::EmoResult;
 
 /// Construct a LINE channel from environment-variable references only.
 ///
-/// Returning `None` means neither credential is present. A partial pair or an
-/// invalid value fails closed without including the value in diagnostics.
+/// Returning `None` means no LINE configuration is present. Push requires the
+/// channel access token; the channel secret is optional until an inbound path is
+/// approved. Invalid values fail closed without appearing in diagnostics.
 pub fn from_env() -> EmoResult<Option<Arc<LineChannel>>> {
     let Some(config) = LineConfig::from_env()? else {
         return Ok(None);
     };
-    LineChannel::new(config).map(|channel| Some(channel))
+    LineChannel::new(config).map(Some)
 }

@@ -228,11 +228,15 @@ Set these in the environment that starts `emo-daemon`, never in the repository:
   `EMO_GOOGLE_CHAT_SPACES` to a comma-separated list of `spaces/{space_id}`
   resources and `EMO_GOOGLE_CHAT_POLL_INTERVAL_MS` (1000–60000, default 5000).
   Text targets use `spaces/{space_id}`; file send/download are unsupported.
-- LINE (`line`): `EMO_LINE_CHANNEL_ACCESS_TOKEN` and `EMO_LINE_CHANNEL_SECRET`
-  are both required. This slice supports explicit text push only, using
-  `user:U<userId>`, `group:C<groupId>`, or `room:R<roomId>` targets. Receive and
-  daemon reply are fail closed: LINE requires a public HTTPS webhook, and public
-  ingress/cloud relays remain paused. File send/download are unsupported. See
+- LINE (`line`): `EMO_LINE_CHANNEL_ACCESS_TOKEN` is required for push;
+  `EMO_LINE_CHANNEL_SECRET` is optional until an owner-approved inbound webhook
+  verifier exists, when it becomes mandatory. This slice supports explicit text
+  push only, using `user:U<userId>`, `group:C<groupId>`, or `room:R<roomId>`
+  targets. LINE sends require exact `line` and destination entries in
+  `EMO_ALLOWED_CHANNELS` / `EMO_ALLOWED_CONVERSATIONS`, even when empty allowlists
+  are otherwise unrestricted. Receive and daemon reply are fail closed: LINE
+  requires a public HTTPS webhook, and public ingress/cloud relays remain paused.
+  File send/download are unsupported. See
   [emo-channel-line](subsystems/emo-channel-line.md) before enabling sends.
 
 Platform-side app creation, event subscription, permissions, and bot

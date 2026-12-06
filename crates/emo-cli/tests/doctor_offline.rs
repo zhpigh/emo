@@ -129,6 +129,33 @@ fn offline_json_starts_no_daemon_writes_nothing_and_never_prints_secrets() {
 }
 
 #[test]
+fn line_push_is_configured_with_only_the_access_token() {
+    let home = private_tempdir();
+    emo_store::FactStore::open(home.path().join("facts.db")).unwrap();
+    let output = isolated_command(
+        home.path(),
+        &[(
+            "EMO_LINE_CHANNEL_ACCESS_TOKEN",
+            Path::new("line-token-only-canary"),
+        )],
+    )
+    .args(["--channel", "line"])
+    .output()
+    .unwrap();
+
+    assert_eq!(output.status.code(), Some(0));
+    assert_secret_free(&output, &["line-token-only-canary"]);
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json["channels"][0]["configured"], "configured");
+    assert_eq!(json["channels"][0]["credential_refs"][0]["present"], true);
+    assert_eq!(json["channels"][0]["credential_refs"][1]["present"], false);
+    assert_eq!(
+        json["channels"][0]["credential_refs"][1]["value_inspected"],
+        false
+    );
+}
+
+#[test]
 fn invalid_endpoint_value_is_not_echoed() {
     let home = private_tempdir();
     emo_store::FactStore::open(home.path().join("facts.db")).unwrap();

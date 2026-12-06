@@ -951,9 +951,19 @@ async fn send_message(
         return Err(EmoError::InvalidInput("outbound body is empty".into()));
     }
     shared.policy.check_size(bytes.len())?;
-    if !shared.policy.permits_channel(channel_id)
-        || !shared.policy.permits_conversation(conversation_id)
-    {
+    // LINE credentials configure an API client but do not authorize a send.
+    // There is no per-send confirmation protocol on this IPC path, so require
+    // exact owner grants even when the inherited policy treats empty allowlists
+    // as unrestricted. Check before charging budget or looking up the channel.
+    let permitted = if channel_id == "line" {
+        shared
+            .policy
+            .permits_explicit_grant(channel_id, conversation_id)
+    } else {
+        shared.policy.permits_channel(channel_id)
+            && shared.policy.permits_conversation(conversation_id)
+    };
+    if !permitted {
         return Err(EmoError::NotPermitted);
     }
     let now = now_unix_ms();
@@ -1013,7 +1023,255 @@ async fn send_message(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+
+    use async_trait::async_trait;
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use emo_core::{AttachmentRef, ChannelInfo, ChannelSender, EventSource, RateBudget};
+
     use super::*;
+
+    struct RecordingChannel {
+        id: &'static str,
+        sends: AtomicUsize,
+        targets: Mutex<Vec<String>>,
+    }
+
+    impl RecordingChannel {
+        fn new(id: &'static str) -> Arc<Self> {
+            Arc::new(Self {
+                id,
+                sends: AtomicUsize::new(0),
+                targets: Mutex::new(Vec::new()),
+            })
+        }
+    }
+
+    #[async_trait]
+    impl EventSource for RecordingChannel {
+        fn id(&self) -> &str {
+            self.id
+        }
+
+        async fn next_event(&self) -> Option<InboundMessage> {
+            None
+        }
+    }
+
+    #[async_trait]
+    impl ChannelSender for RecordingChannel {
+        async fn send_text(
+            &self,
+            conversation_id: &str,
+            text: &SecretBytes,
+            _reply_to: Option<&str>,
+        ) -> EmoResult<SentRef> {
+            self.sends.fetch_add(1, AtomicOrdering::SeqCst);
+            self.targets.lock().unwrap().push(conversation_id.into());
+            Ok(SentRef {
+                channel: self.id.into(),
+                conversation_id: conversation_id.into(),
+                message_id: "synthetic-message".into(),
+                timestamp: now_unix_ms(),
+                size: text.len(),
+            })
+        }
+
+        async fn send_file(
+            &self,
+            _conversation_id: &str,
+            _file_name: &str,
+            _bytes: &SecretBytes,
+            _reply_to: Option<&str>,
+        ) -> EmoResult<SentRef> {
+            Err(EmoError::Channel(
+                "fixture file sends are unsupported".into(),
+            ))
+        }
+
+        async fn download_file(
+            &self,
+            _attachment: &AttachmentRef,
+            _destination: &std::path::Path,
+        ) -> EmoResult<u64> {
+            Err(EmoError::Channel(
+                "fixture downloads are unsupported".into(),
+            ))
+        }
+    }
+
+    impl Channel for RecordingChannel {
+        fn info(&self) -> ChannelInfo {
+            ChannelInfo {
+                id: self.id.into(),
+                display_name: self.id.into(),
+                connected: false,
+                can_send_text: true,
+                can_send_file: false,
+                can_download: false,
+            }
+        }
+    }
+
+    fn send_fixture(channel: &str, conversation_id: &str) -> Command {
+        Command::SendMessage {
+            channel: channel.into(),
+            conversation_id: conversation_id.into(),
+            body_base64: STANDARD.encode("fixture-body-canary"),
+            file_name: None,
+            reply_to: None,
+        }
+    }
+
+    fn assert_policy_denial_is_redacted(error: EmoError) {
+        let message = error.to_string();
+        assert!(message.contains("not permitted"), "{message}");
+        assert!(!message.contains("fixture-body-canary"), "{message}");
+    }
+
+    #[tokio::test]
+    async fn line_requires_exact_grants_before_channel_execution() {
+        let policies = [
+            Policy::default(),
+            Policy {
+                allowed_channels: vec!["line".into()],
+                ..Policy::default()
+            },
+            Policy {
+                allowed_conversations: vec!["user:U123".into()],
+                ..Policy::default()
+            },
+            Policy {
+                allowed_channels: vec!["line".into()],
+                allowed_conversations: vec!["user:U456".into()],
+                ..Policy::default()
+            },
+            Policy {
+                allowed_channels: vec!["*".into()],
+                allowed_conversations: vec!["*".into()],
+                ..Policy::default()
+            },
+        ];
+
+        for policy in policies {
+            let temp = tempfile::tempdir().unwrap();
+            let paths = EmoPaths::from_home(temp.path().join("emo"));
+            let channel = RecordingChannel::new("line");
+            let config = ServerConfig {
+                policy,
+                ..ServerConfig::default()
+            };
+            let mut daemon = start(
+                paths.clone(),
+                config,
+                vec![channel.clone() as Arc<dyn Channel>],
+            )
+            .await
+            .unwrap();
+            let client = crate::IpcClient::new(&paths);
+            let error = client
+                .request(send_fixture("line", "user:U123"))
+                .await
+                .unwrap_err();
+            assert_policy_denial_is_redacted(error);
+            assert_eq!(channel.sends.load(AtomicOrdering::SeqCst), 0);
+            assert!(channel.targets.lock().unwrap().is_empty());
+            daemon.shutdown().await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn denied_line_send_does_not_consume_budget_or_change_other_channels() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = EmoPaths::from_home(temp.path().join("emo"));
+        let line = RecordingChannel::new("line");
+        let feishu = RecordingChannel::new("feishu");
+        let config = ServerConfig {
+            policy: Policy {
+                allowed_channels: vec!["line".into(), "feishu".into()],
+                rate: RateBudget {
+                    per_minute: 1,
+                    per_hour: 1,
+                },
+                ..Policy::default()
+            },
+            ..ServerConfig::default()
+        };
+        let mut daemon = start(
+            paths.clone(),
+            config,
+            vec![
+                line.clone() as Arc<dyn Channel>,
+                feishu.clone() as Arc<dyn Channel>,
+            ],
+        )
+        .await
+        .unwrap();
+        let client = crate::IpcClient::new(&paths);
+
+        let error = client
+            .request(send_fixture("line", "user:U123"))
+            .await
+            .unwrap_err();
+        assert_policy_denial_is_redacted(error);
+        assert_eq!(line.sends.load(AtomicOrdering::SeqCst), 0);
+
+        // The denied LINE request must not consume the only budget slot, and
+        // non-LINE channels retain the inherited allowlist behavior.
+        let response = client
+            .request(send_fixture("feishu", "oc_any"))
+            .await
+            .unwrap();
+        assert!(matches!(response, ResponseBody::Sent { .. }));
+        assert_eq!(feishu.sends.load(AtomicOrdering::SeqCst), 1);
+        daemon.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn line_send_executes_only_for_the_exact_granted_destination() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = EmoPaths::from_home(temp.path().join("emo"));
+        let channel = RecordingChannel::new("line");
+        let config = ServerConfig {
+            policy: Policy {
+                allowed_channels: vec!["line".into()],
+                allowed_conversations: vec!["user:U123".into()],
+                ..Policy::default()
+            },
+            ..ServerConfig::default()
+        };
+        let mut daemon = start(
+            paths.clone(),
+            config,
+            vec![channel.clone() as Arc<dyn Channel>],
+        )
+        .await
+        .unwrap();
+        let client = crate::IpcClient::new(&paths);
+
+        let response = client
+            .request(send_fixture("line", "user:U123"))
+            .await
+            .unwrap();
+        let ResponseBody::Sent { sent } = response else {
+            panic!("granted LINE send did not execute");
+        };
+        assert_eq!(sent.channel, "line");
+        assert_eq!(sent.conversation_id, "user:U123");
+        assert_eq!(channel.sends.load(AtomicOrdering::SeqCst), 1);
+
+        let error = client
+            .request(send_fixture("line", "user:U456"))
+            .await
+            .unwrap_err();
+        assert_policy_denial_is_redacted(error);
+        assert_eq!(channel.sends.load(AtomicOrdering::SeqCst), 1);
+        let targets = channel.targets.lock().unwrap();
+        assert_eq!(targets.len(), 1);
+        assert_eq!(targets[0], "user:U123");
+        drop(targets);
+        daemon.shutdown().await.unwrap();
+    }
 
     #[tokio::test]
     async fn ipc_accept_failure_closes_daemon_and_releases_home_lock() {

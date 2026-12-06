@@ -38,12 +38,16 @@ Each descriptor records:
 configuration, credentials, destination syntax, or status semantics with it.
 Telegram, Slack, and Google Chat use official outbound APIs; no webhook or
 public relay is introduced. Google Chat pins its OAuth and Chat API hosts. LINE
-pins `https://api.line.me` with no endpoint override; its channel secret is
-required for future webhook verification but does not make receive available.
+pins `https://api.line.me` with no endpoint override. Its access token is required
+for push; its channel secret is optional for push and mandatory before any future
+webhook verifier can be enabled, but does not make receive available.
 
 The registry describes implementation, not live authorization. `default_mode`
 is onboarding metadata for this slice: it does not change the existing daemon
-send policy or bypass `EMO_ALLOW_SEND` / destination allowlists.
+send policy or bypass `EMO_ALLOW_SEND` / destination allowlists. LINE additionally
+requires exact channel and destination grants in the daemon; token-only
+configuration can be reported as configured while sends remain denied until
+those grants exist.
 
 ## Offline doctor
 

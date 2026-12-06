@@ -50,6 +50,7 @@ fn credentials_are_environment_references_and_docs_keep_inbound_blocked() {
 
     assert!(config.contains("EMO_LINE_CHANNEL_ACCESS_TOKEN"));
     assert!(config.contains("EMO_LINE_CHANNEL_SECRET"));
+    assert!(config.contains("channel_secret: Option<SecretBytes>"));
     assert!(config.contains("SecretBytes"));
     assert!(config.contains("impl fmt::Debug for LineConfig"));
     assert!(normalized.contains("Full item completion remains blocked"));
@@ -57,4 +58,7 @@ fn credentials_are_environment_references_and_docs_keep_inbound_blocked() {
     assert!(normalized.contains("owner-approved inbound path"));
     assert!(normalized.contains("EMO_ALLOWED_CONVERSATIONS"));
     assert!(normalized.contains("x-line-signature"));
+    assert!(normalized.contains("5,000 UTF-16 code units"));
+    assert!(normalized.contains("exact `line` channel grant and an exact destination grant"));
+    assert!(normalized.contains("Push does not require the channel secret"));
 }

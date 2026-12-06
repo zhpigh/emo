@@ -21,6 +21,7 @@ The channel id is `line` and the display name is `LINE`.
 Verified against LY Corporation's official LINE documentation:
 
 - [Messaging API reference](https://developers.line.biz/en/reference/messaging-api/)
+- [Messaging API no-JavaScript reference](https://developers.line.biz/en/reference/messaging-api/nojs/)
 - [Send messages](https://developers.line.biz/en/docs/messaging-api/sending-messages)
 - [Receive messages](https://developers.line.biz/en/docs/messaging-api/receiving-messages)
 - [Verify webhook signatures](https://developers.line.biz/en/docs/messaging-api/verify-webhook-signature)
@@ -41,8 +42,12 @@ message text.
 Push accepts a raw `userId`, `groupId`, or `roomId`. Reply accepts a
 `replyToken`. Both requests contain one text message in this slice; LINE permits
 up to five message objects, but emo does not expose batching. Outbound text is
-limited to 5,000 Unicode characters. Success requires HTTP 200 and a numeric
-`sentMessages[].id`; emo stores only that returned reference in task facts.
+limited to 5,000 UTF-16 code units, so astral characters count as two units.
+Success requires HTTP 200 and a positive numeric `sentMessages[].id`; emo accepts
+both the string id in LINE's OpenAPI schema and the numeric id shown in LINE's
+no-JavaScript reference, and stores only that returned reference in task facts.
+HTTP 401 is an invalid or expired credential failure; HTTP 403 is a permission
+denial. Neither response body is included in diagnostics.
 
 Reply tokens are single-use and short-lived. LINE documents a one-minute limit
 and says callers should not rely on that limit. Because receive is blocked, emo
@@ -54,25 +59,34 @@ has no authenticated source for a fresh token and the daemon rejects
 Set these environment variables in the daemon process. The repository contains
 only their names, never values:
 
-- `EMO_LINE_CHANNEL_ACCESS_TOKEN` — official channel access token.
-- `EMO_LINE_CHANNEL_SECRET` — official channel secret required by the future
-  webhook signature verifier.
+- `EMO_LINE_CHANNEL_ACCESS_TOKEN` — official channel access token, required for
+  push.
+- `EMO_LINE_CHANNEL_SECRET` — official channel secret, optional for push and
+  required before any future inbound webhook signature verifier can be enabled.
 
-Both are required together. Missing, partial, empty, non-UTF-8, whitespace, or
-oversized values fail closed with content-free diagnostics. Values are held in
-zeroizing secret storage and redacted from `Debug`. Configuration parsing does
-not perform network I/O; channel construction happens before the daemon lock,
-and no connection is opened by this slice.
+The access token alone is a valid push configuration. A secret without a token
+fails closed. Missing both values disables LINE; empty, non-UTF-8, whitespace, or
+oversized supplied values fail closed with content-free diagnostics. Values are
+held in zeroizing secret storage and redacted from `Debug`. Configuration
+parsing does not perform network I/O; channel construction happens before the
+daemon lock, and no connection is opened by this slice.
 
-The token is sent only to the pinned official `api.line.me` host. The secret is
-accepted as a required credential reference but is not used to claim receive
-works.
+The token is sent only to the pinned official `api.line.me` host. The optional
+secret is retained only as a credential reference for future verification and is
+not used to claim receive works. Push does not require the channel secret under
+the official API contract.
 
 ## Send authorization and destinations
 
 All sends still pass through the daemon's existing policy and sliding-window
 budget. There is no auto-reply, forwarding, bulk send, or send-on-receive path.
-For a deny-by-default deployment, configure all of:
+LINE is deliberately stricter than the inherited policy: credentials alone never
+authorize a send, and empty allowlists do not grant LINE access. The daemon
+requires an exact `line` channel grant and an exact destination grant before it
+charges budget or calls the adapter. The IPC protocol has no per-send confirmation
+mechanism, so this slice supports only the narrow owner-grant path.
+
+Configure all of:
 
 ```sh
 EMO_ALLOW_SEND=1
@@ -80,9 +94,10 @@ EMO_ALLOWED_CHANNELS=line
 EMO_ALLOWED_CONVERSATIONS=user:UExample,group:CExample,room:RExample
 ```
 
-The values above are placeholders, not usable LINE ids. Empty daemon allowlists
-mean no restriction, so operators should set explicit narrow lists before
-allowing untrusted callers.
+The values above are placeholders, not usable LINE ids. Other channels retain
+the existing behavior where empty daemon allowlists mean no restriction;
+operators should still set explicit narrow lists before allowing untrusted
+callers.
 
 emo destination syntax is deliberately explicit:
 
@@ -154,11 +169,15 @@ make a public LINE webhook reachable and does not lift the current blocker.
 ## Tests and evidence
 
 Tests use an in-process fake transport and a same-machine loopback HTTP mock.
-They cover official paths, headers, JSON shape, numeric sent references,
-content-free errors, response bounds, target parsing, text limits, reply
-fail-closed behavior, unsupported attachments, readiness, and static
-no-public-listener invariants. Synthetic canaries are never written to logs or
-artifacts.
+They cover official paths, headers, JSON shape, quoted and numeric sent
+references, UTF-16 code-unit boundaries including astral emoji, 401 credential
+versus 403 permission classification, content-free errors, response bounds,
+exact destination-prefix validation and unchanged forwarding, token-only push,
+reply fail-closed behavior, unsupported attachments, readiness, and static
+no-public-listener invariants. Daemon policy tests prove that unapproved LINE
+sends never reach the adapter or consume budget, exact channel/destination grants
+work, and denial diagnostics contain no body or credential canaries. Synthetic
+canaries are never written to logs or artifacts.
 
 No test uses real LINE credentials or external network access. No live LINE
 call has been made. Hosted CI is the heavy validation gate for this change.
