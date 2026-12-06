@@ -635,7 +635,9 @@ pub(crate) async fn run_gateway(
                     retired_done = None;
                     break;
                 }
-                outcome = next(&mut current), if current.is_some() && open_at.is_none() => {
+                // AcsSession services its 15-second SignalR ping timer inside
+                // next_activity(), so keep reading while refresh is pending.
+                outcome = next(&mut current), if current.is_some() => {
                     let socket = current.as_mut().expect("enabled only with a current socket");
                     if let Ok(Some(activity)) = outcome
                         && deliver(&mut **socket, activity, &sender).await.is_ok()
@@ -731,6 +733,8 @@ mod tests {
 
     struct SlowRetiredSession {
         activities: VecDeque<ActivityFrame>,
+        release_activities: Arc<Notify>,
+        released: bool,
         ack_started: Arc<Notify>,
         release_ack: Arc<Notify>,
         acknowledged: Arc<AtomicUsize>,
@@ -739,6 +743,10 @@ mod tests {
     #[async_trait]
     impl TeamsSocketSession for SlowRetiredSession {
         async fn next_activity(&mut self) -> EmoResult<Option<ActivityFrame>> {
+            if !self.released {
+                self.release_activities.notified().await;
+                self.released = true;
+            }
             match self.activities.pop_front() {
                 Some(activity) => Ok(Some(activity)),
                 None => std::future::pending().await,
@@ -754,30 +762,67 @@ mod tests {
         }
 
         fn refresh(&self) -> Option<(Instant, String)> {
-            Some((Instant::now(), "retired-connection".into()))
+            Some((
+                Instant::now() - Duration::from_secs(1),
+                "retired-connection".into(),
+            ))
         }
     }
 
     struct ActiveSession {
-        activity: Option<ActivityFrame>,
+        activities: VecDeque<ActivityFrame>,
+        release_activity: Arc<Notify>,
+        released: bool,
+        active_started: Arc<Notify>,
+        started: bool,
+        refresh_at: Instant,
+        next_keepalive: Instant,
+        keepalive_progress: Arc<AtomicUsize>,
+        keepalive_sent: Arc<Notify>,
     }
 
     #[async_trait]
     impl TeamsSocketSession for ActiveSession {
         async fn next_activity(&mut self) -> EmoResult<Option<ActivityFrame>> {
-            match self.activity.take() {
-                Some(activity) => Ok(Some(activity)),
-                None => std::future::pending().await,
+            if !self.started {
+                self.started = true;
+                self.active_started.notify_one();
+            }
+            if !self.released {
+                self.release_activity.notified().await;
+                self.released = true;
+            }
+            loop {
+                if let Some(activity) = self.activities.pop_front() {
+                    return Ok(Some(activity));
+                }
+                tokio::select! {
+                    _ = sleep_until(self.next_keepalive) => {
+                        self.keepalive_progress.fetch_add(1, Ordering::SeqCst);
+                        self.keepalive_sent.notify_one();
+                        self.next_keepalive = Instant::now() + PING_INTERVAL;
+                    }
+                    _ = self.release_activity.notified() => {}
+                }
             }
         }
 
         async fn acknowledge(&mut self, _: &ActivityFrame, _: u16) -> EmoResult<()> {
             Ok(())
         }
+
+        fn refresh(&self) -> Option<(Instant, String)> {
+            Some((self.refresh_at, "active-connection".into()))
+        }
     }
 
     struct FairnessConnector {
         calls: AtomicUsize,
+        release_activities: Arc<Notify>,
+        release_active: Arc<Notify>,
+        active_started: Arc<Notify>,
+        keepalive_progress: Arc<AtomicUsize>,
+        keepalive_sent: Arc<Notify>,
         ack_started: Arc<Notify>,
         release_ack: Arc<Notify>,
         acknowledged: Arc<AtomicUsize>,
@@ -797,6 +842,8 @@ mod tests {
                             message_with_id("retired-1"),
                             message_with_id("retired-2"),
                         ]),
+                        release_activities: self.release_activities.clone(),
+                        released: false,
                         ack_started: self.ack_started.clone(),
                         release_ack: self.release_ack.clone(),
                         acknowledged: self.acknowledged.clone(),
@@ -805,11 +852,49 @@ mod tests {
                 1 => {
                     assert_eq!(replaces, Some("retired-connection"));
                     Ok(Box::new(ActiveSession {
-                        activity: Some(message_with_id("active-1")),
+                        activities: VecDeque::from([message_with_id("active-1")]),
+                        release_activity: self.release_active.clone(),
+                        released: false,
+                        active_started: self.active_started.clone(),
+                        started: false,
+                        refresh_at: Instant::now() + Duration::from_secs(60),
+                        next_keepalive: Instant::now() + PING_INTERVAL,
+                        keepalive_progress: self.keepalive_progress.clone(),
+                        keepalive_sent: self.keepalive_sent.clone(),
                     }))
                 }
                 _ => Err(ConnectError::Transport),
             }
+        }
+    }
+
+    struct RefreshPendingConnector {
+        calls: AtomicUsize,
+        release_active: Arc<Notify>,
+        active_started: Arc<Notify>,
+        keepalive_progress: Arc<AtomicUsize>,
+        keepalive_sent: Arc<Notify>,
+    }
+
+    #[async_trait]
+    impl TeamsConnector for RefreshPendingConnector {
+        async fn connect(
+            &self,
+            replaces: Option<&str>,
+        ) -> Result<Box<dyn TeamsSocketSession>, ConnectError> {
+            assert!(replaces.is_none());
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Ok(Box::new(ActiveSession {
+                activities: VecDeque::from([message_with_id("active-1")]),
+                release_activity: self.release_active.clone(),
+                released: false,
+                active_started: self.active_started.clone(),
+                started: false,
+                refresh_at: Instant::now() + Duration::from_secs(60),
+                next_keepalive: Instant::now() + PING_INTERVAL,
+                keepalive_progress: self.keepalive_progress.clone(),
+                keepalive_sent: self.keepalive_sent.clone(),
+            }))
         }
     }
 
@@ -920,13 +1005,72 @@ mod tests {
         assert!(closed.load(Ordering::SeqCst));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
+    async fn refresh_pending_active_session_keeps_reading_and_keepalive_progress() {
+        let release_active = Arc::new(Notify::new());
+        let active_started = Arc::new(Notify::new());
+        let keepalive_progress = Arc::new(AtomicUsize::new(0));
+        let keepalive_sent = Arc::new(Notify::new());
+        let connector = Arc::new(RefreshPendingConnector {
+            calls: AtomicUsize::new(0),
+            release_active: release_active.clone(),
+            active_started: active_started.clone(),
+            keepalive_progress: keepalive_progress.clone(),
+            keepalive_sent: keepalive_sent.clone(),
+        });
+        let (sender, mut receiver) = mpsc::channel(2);
+        let connected = Arc::new(AtomicBool::new(false));
+        let (stop_tx, stop) = watch::channel(false);
+        let gateway = tokio::spawn(run_gateway(
+            connector.clone(),
+            sender,
+            connected.clone(),
+            stop,
+        ));
+
+        timeout(Duration::from_secs(1), active_started.notified())
+            .await
+            .expect("refresh-pending active socket was not polled");
+        release_active.notify_one();
+        let active = timeout(Duration::from_secs(1), receiver.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(active.envelope.message_id, "active-1");
+        assert_eq!(connector.calls.load(Ordering::SeqCst), 1);
+
+        tokio::time::advance(PING_INTERVAL).await;
+        timeout(Duration::from_secs(1), keepalive_sent.notified())
+            .await
+            .expect("active keepalive stalled while refresh was pending");
+        assert!(keepalive_progress.load(Ordering::SeqCst) >= 1);
+        assert_eq!(connector.calls.load(Ordering::SeqCst), 1);
+
+        stop_tx.send_replace(true);
+        timeout(Duration::from_secs(2), gateway)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!connected.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn retired_ack_does_not_block_active_reads_and_retired_work_still_drains() {
+        let release_activities = Arc::new(Notify::new());
+        let release_active = Arc::new(Notify::new());
+        let active_started = Arc::new(Notify::new());
+        let keepalive_progress = Arc::new(AtomicUsize::new(0));
+        let keepalive_sent = Arc::new(Notify::new());
         let ack_started = Arc::new(Notify::new());
         let release_ack = Arc::new(Notify::new());
         let acknowledged = Arc::new(AtomicUsize::new(0));
         let connector = Arc::new(FairnessConnector {
             calls: AtomicUsize::new(0),
+            release_activities: release_activities.clone(),
+            release_active: release_active.clone(),
+            active_started: active_started.clone(),
+            keepalive_progress: keepalive_progress.clone(),
+            keepalive_sent: keepalive_sent.clone(),
             ack_started: ack_started.clone(),
             release_ack: release_ack.clone(),
             acknowledged: acknowledged.clone(),
@@ -936,37 +1080,40 @@ mod tests {
         let (stop_tx, stop) = watch::channel(false);
         let gateway = tokio::spawn(run_gateway(connector, sender, connected.clone(), stop));
 
-        timeout(Duration::from_secs(2), ack_started.notified())
+        timeout(Duration::from_secs(1), active_started.notified())
             .await
-            .unwrap();
-        let mut retired_one_seen = false;
-        let active = loop {
-            let inbound = timeout(Duration::from_secs(1), receiver.recv())
-                .await
-                .expect("active read blocked by retired ACK")
-                .unwrap();
-            match inbound.envelope.message_id.as_str() {
-                "active-1" => break inbound,
-                "retired-1" => retired_one_seen = true,
-                other => panic!("unexpected fixture message {other}"),
-            }
-        };
-        assert_eq!(active.envelope.message_id, "active-1");
-        assert_eq!(acknowledged.load(Ordering::SeqCst), 1);
+            .expect("replacement active socket was not polled");
+        release_activities.notify_one();
+        timeout(Duration::from_secs(1), ack_started.notified())
+            .await
+            .expect("retired activity did not reach its blocked ACK");
+        release_active.notify_one();
 
-        release_ack.notify_one();
-        if !retired_one_seen {
-            let retired = timeout(Duration::from_secs(1), receiver.recv())
-                .await
-                .unwrap()
-                .unwrap();
-            assert_eq!(retired.envelope.message_id, "retired-1");
-        }
-        let retired = timeout(Duration::from_secs(1), receiver.recv())
+        let retired_one = timeout(Duration::from_secs(1), receiver.recv())
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(retired.envelope.message_id, "retired-2");
+        assert_eq!(retired_one.envelope.message_id, "retired-1");
+        let active = timeout(Duration::from_secs(1), receiver.recv())
+            .await
+            .expect("active read blocked by retired ACK")
+            .unwrap();
+        assert_eq!(active.envelope.message_id, "active-1");
+        assert_eq!(acknowledged.load(Ordering::SeqCst), 1);
+
+        tokio::time::advance(PING_INTERVAL).await;
+        timeout(Duration::from_secs(1), keepalive_sent.notified())
+            .await
+            .expect("active keepalive blocked by retired ACK");
+        assert!(keepalive_progress.load(Ordering::SeqCst) >= 1);
+        assert_eq!(acknowledged.load(Ordering::SeqCst), 1);
+
+        release_ack.notify_one();
+        let retired_two = timeout(Duration::from_secs(1), receiver.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(retired_two.envelope.message_id, "retired-2");
         assert_eq!(acknowledged.load(Ordering::SeqCst), 2);
 
         stop_tx.send_replace(true);

@@ -61,8 +61,9 @@ for global delivery; connectivity in one geo does not establish it for the other
   to 30 seconds for `SocketReady`, sends a SignalR keepalive every 15 seconds,
   and reconnects on socket inactivity or loss. It reconnects with a fresh ACS
   token after drops and requests replacement about 60 seconds before expiry,
-  keeping the retired socket for five seconds of inactivity after its last
-  received activity so pending client invocations can drain. An explicit
+  while continuing to poll the active socket for inbound activities and
+  keepalives. It keeps the retired socket for five seconds of inactivity after
+  its last received activity so pending client invocations can drain. An explicit
   `reconnect: false` close notice is terminal, including `Replaced`; the gateway
   does not reconnect after an external replacement. ACS `401`/`403` stop retries
   until restart; `429` honors a numeric `Retry-After` (capped at 24 hours), and

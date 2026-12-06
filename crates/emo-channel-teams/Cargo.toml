@@ -19,3 +19,6 @@ tokio-tungstenite.workspace = true
 tracing.workspace = true
 url = "2"
 zeroize.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
