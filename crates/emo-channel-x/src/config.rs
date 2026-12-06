@@ -229,7 +229,7 @@ impl XConfig {
         let loopback = url.scheme() == "http"
             && (host == "127.0.0.1" || host == "localhost" || host == "::1")
             && cfg!(test);
-        if (url.scheme() != "https" && !loopback) || (host != "api.x.com" && !loopback) {
+        if (host != "api.x.com" || url.scheme() != "https") && !loopback {
             return Err(EmoError::InvalidInput(
                 "X API base must use api.x.com over HTTPS (loopback is test-only)".into(),
             ));

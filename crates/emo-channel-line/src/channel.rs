@@ -8,9 +8,7 @@ use emo_core::{
 };
 
 use crate::config::LineConfig;
-use crate::transport::{
-    HttpTransport, LineTransport, PushRequest, valid_raw_target, validate_text,
-};
+use crate::transport::{HttpTransport, LineTransport, PushRequest, validate_text};
 
 /// Local implementation readiness, not platform authorization or delivery.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -172,25 +170,7 @@ impl Channel for LineChannel {
 /// Accepted forms are `user:U...`, `group:C...`, and `room:R...`. Bare ids and
 /// mismatched kind prefixes are rejected so allowlists remain unambiguous.
 pub fn parse_target(conversation_id: &str) -> EmoResult<String> {
-    let (kind, raw) = conversation_id.split_once(':').ok_or_else(|| {
-        EmoError::InvalidInput("LINE target must use user:/group:/room: prefix".into())
-    })?;
-    let prefix = match kind {
-        "user" => b'U',
-        "group" => b'C',
-        "room" => b'R',
-        _ => {
-            return Err(EmoError::InvalidInput(
-                "LINE target must use user:/group:/room: prefix".into(),
-            ));
-        }
-    };
-    if !raw.starts_with(char::from(prefix)) || !valid_raw_target(raw) {
-        return Err(EmoError::InvalidInput(
-            "LINE target must contain a valid user, group, or room id".into(),
-        ));
-    }
-    Ok(raw.to_owned())
+    emo_core::line::parse_target(conversation_id)
 }
 
 #[cfg(test)]

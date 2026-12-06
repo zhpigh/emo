@@ -7,6 +7,7 @@ QQ 仅使用官方 QQ 机器人网关与 OpenAPI，Discord 仅使用官方 Bot G
 Slack 仅使用官方应用与 bot token，Telegram 与 Google Chat 仅使用官方 API，WhatsApp Cloud 仅使用官方 Cloud API 且当前只发送文本，Mastodon 仅使用所有者选定实例的官方 API，Matrix 仅使用官方 Client-Server API，Microsoft Teams、Messenger 与 Viber 仅使用各自官方 API。
 Messenger 仅实现官方 Page Send API 的显式文本回复；Viber 仅实现官方 Bot API 出站文本。WhatsApp Cloud、Messenger 与 Viber 的接收均保持阻塞，因为当前没有获批的公网 webhook 入站路径。
 企业微信是独立渠道 `wecom`（显示名“企业微信”），仅使用官方智能机器人长连接，渠道 id、配置、凭据、状态与发送目标均不与微信共用。
+首批独立运行时插件为飞书、企业微信和 Codex Harness；其余适配器仍可独立构建和测试，但尚未包装为运行时插件，daemon 不会静默静态加载它们。
 
 **邮件** 是统一渠道 `email`（显示名“邮件”）：Gmail、Outlook、个人邮箱、企业邮箱、
 IMAP/SMTP 只是 daemon 内部账号配置，不拆分为多个顶层渠道。生产构造使用真实
@@ -75,17 +76,32 @@ Claude Code / Codex / other Harness
    Messenger Page Send API text replies (outbound only; receive blocked)
    Viber Bot API send_message (outbound only; public webhook receive blocked)
    WeChat desktop AX (opt-in, isolated unlocked macOS session)
+                plugin host
+                    |
+        independent plugin executables
+          |        |          |
+       Feishu    WeCom     Codex plan
+       WSS/HTTPS WSS      declarative only
 
-Optional owner-approved Webhook channels:
-   platform -> user-owned gateway -> private Unix socket emo-webhook listener
+   Other channel adapters: independently buildable; runtime wrappers staged
+     DingTalk / QQ / Discord / Slack WebSocket + HTTPS (outbound only)
+     Telegram Bot API getUpdates long polling (outbound only)
+     Google Chat REST polling / Matrix Client-Server sync / Mastodon API polling (outbound only)
+     Messenger Page Send API text replies (outbound only; receive blocked)
+     Viber Bot API send_message (outbound only; public webhook receive blocked)
+     WeChat desktop AX (opt-in, isolated unlocked macOS session)
+   Optional owner-approved Webhook ingress:
+     platform -> user-owned gateway -> private Unix socket
 ```
 
-只有一个 daemon 拥有渠道连接。直接渠道保持出站连接；Webhook 例外仅允许用户自己的
-网关把平台请求转发到私有 `0600` Unix socket（位于 `0700` run 目录），不监听 TCP 或
-公网地址。emo 不提供公网监听、public relay、云中继或托管回调服务，也不会在 daemon
-接受请求前替平台报告成功。小红书目前只实现官方小程序客服 GET 握手验签；加密 POST、
-发送与附件保持关闭，不能把握手通过描述为生产客服消息已接通。详见
-[小红书子系统](docs/subsystems/emo-channel-xiaohongshu.md)。
+只有一个 daemon 拥有渠道连接；渠道插件是 daemon 按需启动的独立进程。直接渠道保持
+出站连接；Webhook 例外仅允许用户自己的网关把平台请求转发到私有 `0600` Unix socket
+（位于 `0700` run 目录），不监听 TCP 或公网地址。emo 不提供公网监听、public relay、
+云中继或托管回调服务，也不会在 daemon 接受请求前替平台报告成功。小红书适配器目前
+只实现官方小程序客服 GET 握手验签；加密 POST、发送与附件保持关闭，且运行时注册等待
+对应插件包装，不能把握手通过描述为生产客服消息已接通。详见
+[小红书子系统](docs/subsystems/emo-channel-xiaohongshu.md)。插件机制、契约和默认配置见
+[插件架构](docs/plugins/README.md)与 [ADR 0015](docs/adr/0015-plugin-process-architecture.md)。
 
 ## 构建与检查
 
@@ -122,11 +138,32 @@ Harness 不会写入猜测配置，而是只打印手工 MCP stdio 配方与 CLI
 Harness、版本、手工回退和卸载步骤见
 [安装与 Harness 接入](docs/install.md)。
 
+## 插件安装
+
+插件是独立可执行文件，不是 daemon 内的动态库。构建本地插件包并安装：
+
+```sh
+just plugin-packages                    # 输出到 target/plugin-packages
+emo plugin install ./target/plugin-packages/feishu
+emo plugin install ./target/plugin-packages/wecom
+emo plugin install ./target/plugin-packages/codex
+emo-daemon stop
+emo plugin enable feishu                # 按需启用；默认发送仍关闭
+emo plugin enable codex
+emo setup
+```
+
+`emo plugin list/info/install/remove/enable/disable` 只接受显式本地包。安装后默认禁用；
+启用、禁用和卸载都要求先停止 daemon，完成后再启动 daemon。默认配置文件
+[`plugins/default-profile.json`](plugins/default-profile.json)推荐 Codex、飞书和企业微信三个插件，
+其中渠道插件在设置凭据并审查 manifest 前保持禁用。发送必须显式设置 `EMO_ALLOW_SEND=1`，
+建议同时设置 `EMO_ALLOWED_CHANNELS` 与 `EMO_ALLOWED_CONVERSATIONS`。附件能力在 v1 中关闭。
+
 微信通道（`channel="wechat"`，显示名 `微信`）桌面连接器位于独立 crate `emo-channel-wechat-desktop`。它默认关闭：
 必须设置 `EMO_WECHAT_DESKTOP=1` 才会启用，并且需要为 daemon 显式授予
 Accessibility 权限、使用保持解锁的隔离 macOS 会话、配置发送目标 allowlist。
 锁定、权限缺失、版本不匹配或 UI 结构无法识别时会报告明确状态与原因，而不是
-返回空结果。WeChat 更新可能破坏适配器；腾讯条款禁止第三方自动化，可能导致
+返回空结果。首批插件尚未包装微信桌面连接器，daemon 当前不会自动加载它。WeChat 更新可能破坏适配器；腾讯条款禁止第三方自动化，可能导致
 账号限制或封禁。详见
 [微信子系统文档](docs/subsystems/emo-channel-wechat-desktop.md) 和
 [隔离运行宿主 ADR](docs/adr/0003-isolated-runtime-host.md)。
@@ -139,7 +176,7 @@ Microsoft Teams（`teams`）仅支持官方 ACS Socket Mode 公开预览：需�
 
 ## 飞书配置
 
-在启动 daemon 的进程中设置环境变量，不要写入仓库：
+先安装并启用 `feishu` 插件，再在启动 daemon 的进程中设置环境变量，不要写入仓库：
 
 ```sh
 export EMO_FEISHU_APP_ID='cli_...'
@@ -155,7 +192,8 @@ emo-daemon run
 
 ## 钉钉配置
 
-钉钉接收使用官方 Stream 模式长连接，发送使用机器人 OpenAPI，同样只需要出站连接：
+钉钉适配器使用官方 Stream 模式长连接，发送使用机器人 OpenAPI，同样只需要出站连接。
+首批插件尚未包装钉钉；下列环境变量供适配器测试和后续插件使用，daemon 当前不会自动加载它：
 
 ```sh
 export EMO_DINGTALK_CLIENT_ID='ding...'
@@ -171,7 +209,7 @@ emo-daemon run
 
 ## QQ 配置
 
-QQ 接收使用官方 QQ 机器人 WebSocket 网关，发送使用官方 OpenAPI v2，同样只需要
+QQ 适配器接收使用官方 QQ 机器人 WebSocket 网关，发送使用官方 OpenAPI v2，同样只需要
 出站连接，不使用 webhook、公网地址或个人号协议：
 
 ```sh
@@ -189,7 +227,7 @@ emo-daemon run
 的 URL/分片上传，emo 不增加公网中继，因此会明确拒绝。完整权限清单、API 基址差异
 与当前限制见
 [QQ 子系统文档](docs/subsystems/emo-channel-qq.md#owner-supplied-requirements)。
-仓库内尚未使用真实 QQ 租户凭据做端到端验证。
+仓库内尚未使用真实 QQ 租户凭据做端到端验证。首批插件尚未包装 QQ；daemon 当前不会自动加载它。
 
 ## Discord 配置
 
@@ -214,7 +252,7 @@ Discord；配置解析不进行网络请求，只有 daemon 持锁后才连接�
 
 ## 企业微信配置
 
-企业微信接收使用官方**智能机器人长连接**，发送也走同一条出站 WebSocket，不使用
+先安装并启用 `wecom` 插件。企业微信接收使用官方**智能机器人长连接**，发送也走同一条出站 WebSocket，不使用
 webhook、公网地址、回调 URL 或微信个人号非官方协议。这是企业微信机器人，不是微信
 桌面连接器（后者是另一条独立渠道）：
 
@@ -339,6 +377,7 @@ emo-daemon run
 [WhatsApp Cloud 子系统文档](docs/subsystems/emo-channel-whatsapp.md)，整体能力状态见
 [渠道能力矩阵](docs/channel-capability-matrix.md)。仓库内尚未使用真实 WhatsApp 凭据做
 端到端验证。
+首批运行时渠道插件为飞书和企业微信；钉钉、QQ、Discord、Slack、Telegram、Google Chat、Matrix、Mastodon、Messenger、Viber、微信和小红书的运行时插件包装属于后续工作；其余适配器尚未包装为运行时插件，daemon 不会静默静态加载它们。
 
 ## Matrix 配置
 
@@ -433,14 +472,11 @@ Messenger (`messenger`) 仅实现 Page access token 认证的官方文本回复�
 
 ## 使用
 
+发送默认关闭。先设置 `EMO_ALLOW_SEND=1`，并按需设置 `EMO_ALLOWED_CHANNELS` 和
+`EMO_ALLOWED_CONVERSATIONS`；只安装或启用渠道插件不会自动授权发送。
+
 ```sh
 emo send --channel feishu --to '<chat_id>' --text '你好'
-emo send --channel feishu --to '<chat_id>' --file './report.pdf'   # requires EMO_SEND_ROOT
-emo send --channel dingtalk --to 'user:<staff_id>' --text '你好'
-emo send --channel dingtalk --to 'group:<open_conversation_id>' --text '你好'
-emo send --channel qq --to 'user:<user_openid>' --text '你好'
-emo send --channel qq --to 'group:<group_openid>' --text '你好'
-emo send --channel discord --to 'channel:<channel_id>' --text '你好'
 emo send --channel wecom --to 'user:<userid>' --text '你好'
 emo send --channel wecom --to 'group:<chatid>' --text '你好'
 printf '%s\n%s' '{"from":"me@example.com","to":["friend@example.com"],"subject":"主题"}' '你好' | emo send --channel email
@@ -455,6 +491,8 @@ emo send --channel matrix --to '!room:example.org' --text '你好'  # explicit s
 emo send --channel mastodon --to 'mention:7' --reply-to 'mention:7:99' --text '你好'
 emo send --channel messenger --to 'psid:<PSID>' --reply-to '<message-id>' --text '你好'
 emo send --channel viber --to 'user:<viber_user_id>' --text '你好'
+# Feishu and WeCom require their installed, enabled runtime plugins.
+# Attachment sends remain disabled for v1 channel plugins.
 emo recv --conversation '<chat_id>'
 emo recv --conversation '<chat_id>' --wait --timeout 30 --wait-id 'incoming-1'
 emo cancel-wait --wait-id 'incoming-1'

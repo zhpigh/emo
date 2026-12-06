@@ -32,6 +32,10 @@ fn subsystem_index_covers_every_page_and_crate() {
     let expected_pages: BTreeSet<String> = [
         "emo-core",
         "emo-api",
+        "emo-plugin-host",
+        "emo-plugin-feishu",
+        "emo-plugin-wecom",
+        "emo-plugin-codex",
         "emo-webhook",
         "emo-daemon",
         "emo-channel-feishu",

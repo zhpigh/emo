@@ -5,7 +5,7 @@ use emo_channel_wechat_desktop::{
     DesktopUi, UiObservation, VisibleConversation, VisibleTarget, WeChatDesktopChannel,
     config::WeChatDesktopConfig, target_id_for,
 };
-use emo_core::{DesktopConnectorState, DesktopFailure, DesktopReasonCode, SecretBytes};
+use emo_core::{DesktopConnectorState, DesktopFailure, DesktopReasonCode, Policy, SecretBytes};
 use emo_daemon::{EmoPaths, ServerConfig, start};
 use emo_mcp::serve;
 use serde_json::{Value, json};
@@ -125,11 +125,11 @@ async fn mcp_desktop_read_returns_opaque_ids_without_persisting_the_body() {
     let handle = start(
         paths.clone(),
         ServerConfig {
-            policy: emo_core::Policy {
+            policy: Policy {
                 allow_send: true,
-                ..Default::default()
+                ..Policy::default()
             },
-            ..Default::default()
+            ..ServerConfig::default()
         },
         vec![channel],
     )

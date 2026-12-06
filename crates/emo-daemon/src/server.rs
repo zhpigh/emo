@@ -298,6 +298,14 @@ struct RuntimeFiles {
     paths: EmoPaths,
 }
 
+async fn shutdown_channels(channels: Vec<Arc<dyn Channel>>) {
+    let mut shutdowns = JoinSet::new();
+    for channel in channels {
+        shutdowns.spawn(async move { channel.shutdown().await });
+    }
+    while shutdowns.join_next().await.is_some() {}
+}
+
 impl Drop for RuntimeFiles {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(self.paths.socket());
@@ -361,18 +369,58 @@ enum ConfirmedSendOutcome {
     SentButRecordingFailed(SentRef),
 }
 
+/// A factory that discovers the daemon's channels.
+///
+/// The factory runs while the daemon holds the exclusive home lock, so it must
+/// not perform any other locking or long-lived work.
+pub type ChannelFactory = Box<dyn FnOnce() -> EmoResult<Vec<Arc<dyn Channel>>> + Send>;
+
+/// Source of the daemon's channel set.
+///
+/// The daemon resolves the source only after it owns the exclusive home lock.
+/// Plugin discovery therefore cannot interleave with a concurrent
+/// `emo plugin enable|disable|remove` mutation of the same home: the daemon
+/// either observes the mutation or fails to start.
+pub enum ChannelSource {
+    /// Channels that were built before the lock was taken.
+    Prebuilt(Vec<Arc<dyn Channel>>),
+    /// A factory that discovers channels while the home lock is held.
+    Factory(ChannelFactory),
+}
+
+impl ChannelSource {
+    fn resolve(self) -> EmoResult<Vec<Arc<dyn Channel>>> {
+        match self {
+            ChannelSource::Prebuilt(channels) => Ok(channels),
+            ChannelSource::Factory(factory) => factory(),
+        }
+    }
+}
+
 pub async fn start(
     paths: EmoPaths,
     config: ServerConfig,
     channels: Vec<Arc<dyn Channel>>,
 ) -> EmoResult<DaemonHandle> {
-    start_with_accept_failure(paths, config, channels, false).await
+    start_with_accept_failure(paths, config, ChannelSource::Prebuilt(channels), false).await
+}
+
+/// Start the daemon with a channel source that is resolved under the exclusive
+/// home lock. The daemon holds the lock from before discovery until the
+/// channels are connected, so a concurrent CLI plugin mutation cannot produce
+/// a half-applied plugin state.
+pub async fn start_with_channels(
+    paths: EmoPaths,
+    config: ServerConfig,
+    source: ChannelSource,
+) -> EmoResult<DaemonHandle> {
+    start_with_accept_failure(paths, config, source, false).await
 }
 
 async fn start_with_accept_failure(
     paths: EmoPaths,
     config: ServerConfig,
-    channels: Vec<Arc<dyn Channel>>,
+    source: ChannelSource,
     inject_accept_failure: bool,
 ) -> EmoResult<DaemonHandle> {
     let ServerConfig {
@@ -400,6 +448,11 @@ async fn start_with_accept_failure(
         .try_lock_exclusive()
         .map_err(|_| EmoError::Channel("emo-daemon is already running for this home".into()))?;
     set_file_private_permissions(&paths.lock())?;
+
+    // Discovery runs only after this process owns the home. A concurrent CLI
+    // plugin mutation either completes before the lock is taken, or fails
+    // because the daemon already owns the home.
+    let channels = source.resolve()?;
 
     // Hold the lock through a guard so every later failure removes the socket
     // and capability token. It is also the proof that this process owns the
@@ -433,9 +486,7 @@ async fn start_with_accept_failure(
     // already returned above without touching the platform.
     for channel in &channels {
         if let Err(error) = channel.connect().await {
-            for channel in &channels {
-                channel.shutdown().await;
-            }
+            shutdown_channels(channels.clone()).await;
             return Err(error);
         }
     }
@@ -586,9 +637,7 @@ async fn start_with_accept_failure(
             let _ = pump.await;
         }
         while pump_join.join_next().await.is_some() {}
-        for channel in channels {
-            channel.shutdown().await;
-        }
+        shutdown_channels(channels).await;
         // Let connection tasks observe shutdown and abort their own request,
         // subscription, and writer tasks. Abort only the slow clients that do
         // not finish within the bounded grace period.
@@ -722,17 +771,20 @@ async fn spawn_channel_pump(
             }
             event = channel.next_event() => {
                 let Some(message) = event else { break };
-                if let Err(error) = accept_inbound(&shared, &message).await {
-                    tracing::warn!(
-                        channel = %channel_id,
-                        message_id = %log_message_id(
-                            channel_id.as_str(),
-                            message.envelope.message_id.as_str()
-                        ),
-                        size = message.envelope.size,
-                        error = %error,
-                        "rejected inbound message"
-                    );
+                match accept_inbound(&shared, &message).await {
+                    Ok(()) => channel.acknowledge(&message.envelope.message_id),
+                    Err(error) => {
+                        tracing::warn!(
+                            channel = %channel_id,
+                            message_id = %log_message_id(
+                                channel_id.as_str(),
+                                message.envelope.message_id.as_str()
+                            ),
+                            size = message.envelope.size,
+                            error = %error,
+                            "rejected inbound message"
+                        );
+                    }
                 }
             }
         }
@@ -2162,7 +2214,7 @@ fn prepare_line_send(
     {
         return Err(EmoError::NotPermitted);
     }
-    emo_channel_line::parse_target(&conversation_id)?;
+    emo_core::line::parse_target(&conversation_id)?;
     let bytes = BASE64
         .decode(body_base64)
         .map_err(|_| EmoError::InvalidInput("body_base64 is invalid".into()))?;
@@ -2224,7 +2276,7 @@ fn validate_send_recipient(channel_id: &str, conversation_id: &str) -> EmoResult
         ));
     }
     if channel_id == "line" {
-        emo_channel_line::parse_target(conversation_id)?;
+        emo_core::line::parse_target(conversation_id)?;
     }
     Ok(())
 }
@@ -2658,16 +2710,20 @@ async fn record_outbound_result(
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+    use std::collections::VecDeque;
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::Ordering as AtomicOrdering;
 
     use async_trait::async_trait;
     use base64::engine::general_purpose::STANDARD;
-    use emo_core::{AttachmentRef, ChannelInfo, ChannelSender, EventSource, RateBudget};
+    use emo_core::{
+        AttachmentRef, ChannelInfo, ChannelSender, Envelope, EventSource, MessageKind, RateBudget,
+    };
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+    use tokio::sync::Notify;
 
     use super::*;
     use crate::client::MAX_IPC_LINE_BYTES;
-    use emo_core::{Envelope, MessageKind};
 
     fn ring_message(id: &str, body_len: usize) -> InboundMessage {
         let envelope = Envelope::new(
@@ -4655,13 +4711,191 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn rejected_inbound_delivery_is_acknowledged_only_after_redelivery_is_accepted() {
+        struct ProbeChannel {
+            events: Mutex<VecDeque<InboundMessage>>,
+            polls: AtomicUsize,
+            redelivery_waiting: Notify,
+            release_redelivery: Notify,
+            acknowledged: Mutex<Vec<String>>,
+            acknowledgement_ready: Notify,
+        }
+
+        #[async_trait::async_trait]
+        impl EventSource for ProbeChannel {
+            fn id(&self) -> &str {
+                "acceptance-probe"
+            }
+
+            async fn next_event(&self) -> Option<InboundMessage> {
+                match self.polls.fetch_add(1, Ordering::SeqCst) {
+                    0 => self.events.lock().unwrap().pop_front(),
+                    1 => {
+                        self.redelivery_waiting.notify_one();
+                        self.release_redelivery.notified().await;
+                        self.events.lock().unwrap().pop_front()
+                    }
+                    _ => None,
+                }
+            }
+
+            fn acknowledge(&self, message_id: &str) {
+                self.acknowledged
+                    .lock()
+                    .unwrap()
+                    .push(message_id.to_owned());
+                self.acknowledgement_ready.notify_one();
+            }
+        }
+
+        #[async_trait::async_trait]
+        impl ChannelSender for ProbeChannel {
+            async fn send_text(
+                &self,
+                _conversation_id: &str,
+                _text: &SecretBytes,
+                _reply_to: Option<&str>,
+            ) -> EmoResult<SentRef> {
+                Err(EmoError::NotPermitted)
+            }
+
+            async fn send_file(
+                &self,
+                _conversation_id: &str,
+                _file_name: &str,
+                _bytes: &SecretBytes,
+                _reply_to: Option<&str>,
+            ) -> EmoResult<SentRef> {
+                Err(EmoError::NotPermitted)
+            }
+
+            async fn download_file(
+                &self,
+                _attachment: &AttachmentRef,
+                _destination: &std::path::Path,
+            ) -> EmoResult<u64> {
+                Err(EmoError::NotPermitted)
+            }
+        }
+
+        #[async_trait::async_trait]
+        impl Channel for ProbeChannel {
+            fn info(&self) -> ChannelInfo {
+                ChannelInfo {
+                    id: self.id().into(),
+                    display_name: "Acceptance probe".into(),
+                    connected: true,
+                    degraded: false,
+                    can_send_text: false,
+                    can_send_file: false,
+                    can_download: false,
+                    readiness: None,
+                }
+            }
+
+            async fn connect(&self) -> EmoResult<()> {
+                Ok(())
+            }
+        }
+
+        let message = InboundMessage::new(
+            Envelope::new(
+                "acceptance-probe",
+                "synthetic-conversation",
+                "synthetic-message",
+                "synthetic-sender",
+                MessageKind::Text,
+                2,
+                None,
+                Vec::new(),
+            ),
+            SecretBytes::from_text("xx"),
+        );
+        let channel = Arc::new(ProbeChannel {
+            events: Mutex::new(VecDeque::from([message.clone(), message])),
+            polls: AtomicUsize::new(0),
+            redelivery_waiting: Notify::new(),
+            release_redelivery: Notify::new(),
+            acknowledged: Mutex::new(Vec::new()),
+            acknowledgement_ready: Notify::new(),
+        });
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let shared = Arc::new(Shared {
+            token: Zeroizing::new("synthetic-token".into()),
+            ring: Mutex::new(BoundedRing::new(RingConfig {
+                max_bytes: 1,
+                ..ServerConfig::default().ring
+            })),
+            subscribers: Mutex::new(Vec::new()),
+            next_subscriber_id: AtomicU64::new(1),
+            waiters: Arc::new(Mutex::new(WaiterRegistry::default())),
+            cancel_events: watch::channel(0).0,
+            message_events: watch::channel(0).0,
+            channels: RwLock::new(HashMap::new()),
+            webhooks: WebhookRegistry::default(),
+            webhook_listener_ready: AtomicBool::new(false),
+            policy: Policy::default(),
+            line_send_confirmation_key: None,
+            line_send_confirmation_ttl_ms: 0,
+            line_sends: LineSendRegistry::default(),
+            budget: Mutex::new(BudgetTracker::default()),
+            email_send_lock: tokio::sync::Mutex::new(()),
+            store: Arc::new(tokio::sync::Mutex::new(
+                FactStore::open_in_memory().unwrap(),
+            )),
+            started_unix_ms: 0,
+            shutdown: Mutex::new(Some(shutdown_tx.clone())),
+        });
+        let pump = tokio::spawn(spawn_channel_pump(
+            channel.id().into(),
+            channel.clone(),
+            Arc::clone(&shared),
+            shutdown_rx,
+        ));
+
+        // The first delivery is rejected by the ring's byte budget. The pump
+        // asks for the next event only after that rejection has completed.
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            channel.redelivery_waiting.notified(),
+        )
+        .await
+        .expect("the rejected event must be polled again");
+        assert!(channel.acknowledged.lock().unwrap().is_empty());
+        *shared.ring.lock().unwrap() = BoundedRing::new(ServerConfig::default().ring);
+        channel.release_redelivery.notify_one();
+
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            channel.acknowledgement_ready.notified(),
+        )
+        .await
+        .expect("accepted redelivery must be acknowledged");
+        assert_eq!(
+            channel.acknowledged.lock().unwrap().as_slice(),
+            &["synthetic-message".to_owned()]
+        );
+        assert_eq!(shared.ring_stats().messages, 1);
+
+        let _ = shutdown_tx.send(true);
+        tokio::time::timeout(Duration::from_secs(2), pump)
+            .await
+            .expect("channel pump must stop")
+            .unwrap();
+    }
+
+    #[tokio::test]
     async fn ipc_accept_failure_closes_daemon_and_releases_home_lock() {
         let temp = tempfile::tempdir().unwrap();
         let paths = EmoPaths::from_home(temp.path().join("emo"));
-        let mut handle =
-            start_with_accept_failure(paths.clone(), ServerConfig::default(), Vec::new(), true)
-                .await
-                .unwrap();
+        let mut handle = start_with_accept_failure(
+            paths.clone(),
+            ServerConfig::default(),
+            ChannelSource::Prebuilt(Vec::new()),
+            true,
+        )
+        .await
+        .unwrap();
         let error = tokio::time::timeout(Duration::from_secs(2), handle.wait_closed())
             .await
             .expect("daemon must notice the accept failure promptly")

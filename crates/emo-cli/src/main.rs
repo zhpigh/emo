@@ -13,6 +13,7 @@ use emo_cli::setup;
 use emo_core::{EmoError, MessageView, SecretString, SendOutcome};
 use emo_daemon::confirmation::{confirmation_key_from_env, line_send_confirmation_proof};
 use emo_daemon::{Command as DaemonCommand, EmoPaths, IpcClient, ResponseBody, ensure_running};
+use emo_plugin_host::PluginManager;
 use emo_store::FactStore;
 use zeroize::{Zeroize, Zeroizing};
 
@@ -78,7 +79,7 @@ enum Command {
         #[arg(long)]
         target: String,
     },
-    /// Audit local state; --offline never starts a daemon or accesses the network.
+    /// Audit daemon state and the no-message-persistence invariant.
     Doctor {
         #[arg(long)]
         offline: bool,
@@ -87,6 +88,11 @@ enum Command {
         /// Limit offline diagnostics to an implemented channel (repeatable).
         #[arg(long, value_name = "CHANNEL", requires = "offline")]
         channel: Vec<String>,
+    },
+    /// Manage local, explicitly trusted plugins.
+    Plugin {
+        #[command(subcommand)]
+        command: PluginCommand,
     },
     /// Read-only audit command family.
     Audit(AuditArgs),
@@ -154,6 +160,22 @@ enum EmailCommand {
         #[arg(long)]
         draft: String,
     },
+}
+
+#[derive(Debug, Subcommand)]
+enum PluginCommand {
+    /// List locally installed plugins.
+    List,
+    /// Install a plugin from an explicit local package directory.
+    Install { path: PathBuf },
+    /// Remove a disabled local plugin while the daemon is stopped.
+    Remove { id: String },
+    /// Enable a locally installed plugin while the daemon is stopped.
+    Enable { id: String },
+    /// Disable a plugin while the daemon is stopped.
+    Disable { id: String },
+    /// Show a plugin manifest and effective enabled state.
+    Info { id: String },
 }
 
 #[derive(Debug, Subcommand)]
@@ -333,7 +355,7 @@ fn operation_for(command: &Command) -> Operation {
         Command::CancelWait { .. } => Operation::MessagesCancel,
         Command::Connections(_) => Operation::Unknown,
         Command::Doctor { .. } => Operation::Doctor,
-        Command::Audit(_) | Command::Email { .. } => Operation::Unknown,
+        Command::Audit(_) | Command::Email { .. } | Command::Plugin { .. } => Operation::Unknown,
         Command::DesktopStatus { .. } => Operation::DesktopStatus,
         Command::DesktopConversations { .. } => Operation::DesktopConversations,
         Command::DesktopConversation { .. } => Operation::DesktopConversation,
@@ -991,6 +1013,10 @@ async fn run(cli: Cli, operation: Operation, request_id: &str) -> Result<ExitCod
             doctor(&paths).await?;
             Ok(ExitCode::SUCCESS)
         }
+        Command::Plugin { command } => {
+            manage_plugin(&paths, command).map_err(into_emo_error)?;
+            Ok(ExitCode::SUCCESS)
+        }
         Command::Audit(args) => match args.command {
             AuditCommand::Isolation(options) => {
                 let outcome = emo_audit::execute(AuditOptions {
@@ -1137,6 +1163,62 @@ fn read_single_bounded_stdin_line(label: &str, limit: usize) -> anyhow::Result<Z
         anyhow::bail!("{label} from stdin has surrounding whitespace");
     }
     Ok(Zeroizing::new(value))
+}
+
+fn manage_plugin(paths: &EmoPaths, command: PluginCommand) -> anyhow::Result<()> {
+    let manager = PluginManager::new(paths.root.join("plugins"), env!("CARGO_PKG_VERSION"));
+    match command {
+        PluginCommand::List => {
+            for plugin in manager.list()? {
+                println!(
+                    "{} {} {:?} {}",
+                    plugin.manifest.id,
+                    plugin.manifest.version,
+                    plugin.manifest.plugin_type,
+                    if plugin.enabled {
+                        "enabled"
+                    } else {
+                        "disabled"
+                    }
+                );
+            }
+        }
+        PluginCommand::Install { path } => {
+            let plugin = manager.install(&path)?;
+            println!(
+                "installed {} {}; disabled until explicitly enabled",
+                plugin.manifest.id, plugin.manifest.version
+            );
+        }
+        PluginCommand::Remove { id } => {
+            let _daemon_stopped = require_stopped_daemon(paths)?;
+            manager.remove(&id)?;
+            println!("removed {id}");
+        }
+        PluginCommand::Enable { id } => {
+            let _daemon_stopped = require_stopped_daemon(paths)?;
+            manager.enable(&id)?;
+            println!("enabled {id}; start emo-daemon to apply");
+        }
+        PluginCommand::Disable { id } => {
+            let _daemon_stopped = require_stopped_daemon(paths)?;
+            manager.disable(&id)?;
+            println!("disabled {id}");
+        }
+        PluginCommand::Info { id } => {
+            let plugin = manager.info(&id)?;
+            let mut manifest = serde_json::to_value(plugin.manifest)?;
+            if let Some(object) = manifest.as_object_mut() {
+                object.insert("enabled".into(), plugin.enabled.into());
+            }
+            println!("{}", serde_json::to_string_pretty(&manifest)?);
+        }
+    }
+    Ok(())
+}
+
+fn require_stopped_daemon(paths: &EmoPaths) -> anyhow::Result<std::fs::File> {
+    emo_cli::plugin::require_stopped_daemon(paths)
 }
 
 async fn approve_email_draft(paths: &emo_daemon::EmoPaths, draft: &str) -> anyhow::Result<()> {
@@ -1788,8 +1870,10 @@ async fn setup_command(
         acknowledge_project_overrides,
     )
     .map_err(|error| EmoError::Channel(format!("{error:#}")))?;
-    let mut report =
-        setup::plan(&options).map_err(|error| EmoError::Channel(format!("{error:#}")))?;
+    let plugins = PluginManager::new(paths.root.join("plugins"), env!("CARGO_PKG_VERSION"));
+    let mut report = setup::plan_with_plugins(&options, &plugins)
+        .await
+        .map_err(|error| EmoError::Channel(format!("{error:#}")))?;
     if dry_run {
         println!("dry run: no files written; EMO_HOME and the daemon were not probed");
         setup::print_report(&report);
@@ -1957,8 +2041,9 @@ async fn print_channel_summary(client: &IpcClient) -> Result<(), EmoError> {
             println!("  {line}");
         }
         println!(
-            "set credentials in the environment that starts emo-daemon, then run \
-             `emo-daemon stop` and `emo setup` again"
+            "runtime: install and enable a channel plugin, set only its declared \
+             credentials in the environment that starts emo-daemon, then run \
+             `emo-daemon stop` and `emo setup` again; staged adapters are not loaded"
         );
     } else {
         let ids: Vec<&str> = channels.iter().map(|channel| channel.id.as_str()).collect();

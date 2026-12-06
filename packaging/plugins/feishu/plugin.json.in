@@ -1,0 +1,57 @@
+{
+  "manifest_version": 1,
+  "id": "feishu",
+  "display_name": "飞书",
+  "version": "0.1.0",
+  "plugin_type": "channel",
+  "api_version": 1,
+  "protocol_version": 2,
+  "core_compatibility": {
+    "min_core_version": "0.1.0",
+    "max_core_version": "0.1.0"
+  },
+  "entrypoint": "bin/emo-plugin-feishu",
+  "integrity": {
+    "sha256": "@SHA256@"
+  },
+  "permissions": {
+    "network_domains": [
+      "open.feishu.cn"
+    ],
+    "credential_variables": [
+      {
+        "name": "EMO_FEISHU_APP_ID",
+        "required": true
+      },
+      {
+        "name": "EMO_FEISHU_APP_SECRET",
+        "required": true
+      },
+      {
+        "name": "EMO_FEISHU_BOT_OPEN_ID",
+        "required": false
+      }
+    ],
+    "environment_variables": [
+      "EMO_FEISHU_DOMAIN"
+    ],
+    "capabilities": [
+      "channel.receive_text",
+      "channel.send_text"
+    ],
+    "send_scope": "conversation",
+    "attachments": false
+  },
+  "config_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {}
+  },
+  "lifecycle": {
+    "startup": "on_demand",
+    "shutdown": "graceful_then_terminate",
+    "request_timeout_ms": 5000,
+    "max_in_flight": 1,
+    "crash_policy": "bounded_restart"
+  }
+}

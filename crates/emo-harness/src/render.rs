@@ -646,8 +646,8 @@ fn validate_goose_yaml_node(node: &YamlNode) -> Result<()> {
                     .key_node()
                     .ok_or_else(|| anyhow!("invalid YAML: mapping key missing"))?;
                 ensure!(
-                    !key.as_scalar()
-                        .is_some_and(|scalar| scalar.as_string() == "<<"),
+                    key.as_scalar()
+                        .is_none_or(|scalar| scalar.as_string() != "<<"),
                     "Goose YAML merge keys are unsupported"
                 );
                 validate_goose_yaml_node(&key)?;

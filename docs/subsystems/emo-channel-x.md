@@ -290,13 +290,15 @@ never retries the ambiguous send.
 
 ## Plugin v1 migration seam
 
-The X crate currently implements the unified host `Channel` interface, but the
-daemon still statically links and registers the adapter when its environment is
-configured. That is a deliberate interim mismatch with plugin v1: a future
-channel plugin must be an independently installed artifact, disabled by
-default, started on demand as a versioned NDJSON subprocess, and governed by
-the daemon's existing policy and explicit send authorization. This lane does not
-add a plugin runtime or couple `emo-core` to one.
+The X crate implements the unified host `Channel` interface, but the daemon
+does not statically link adapters: it loads channels only through installed
+runtime plugins. X is therefore staged. Its credential environment variables
+are detected at startup and reported as an unbacked staged adapter, and no X
+traffic flows until a runtime plugin wrapper is installed. A channel plugin
+must be an independently installed artifact, disabled by default, started on
+demand as a versioned NDJSON subprocess, and governed by the daemon's existing
+policy and explicit send authorization. This lane does not add X's plugin
+runtime or couple `emo-core` to one.
 
 The adapter's future plugin capability mapping is `channel.receive_text` plus
 `channel.send_text` with `send_scope: conversation`; sending remains off unless

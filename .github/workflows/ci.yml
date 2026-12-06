@@ -67,6 +67,20 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
+      - name: Prove the event base and synthetic merge identities before checkout
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          MERGE_CANDIDATE_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$EVENT_NAME" == pull_request ]]
+          [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$MERGE_CANDIDATE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          printf 'event=%s\nhead_sha=%s\nbase_sha=%s\nmerge_candidate_sha=%s\n' \
+            "$EVENT_NAME" "$HEAD_SHA" "$BASE_SHA" "$MERGE_CANDIDATE_SHA"
       - name: Check out and prove the synthetic merge candidate
         uses: actions/checkout@v7
         with:
@@ -98,6 +112,7 @@ jobs:
           [[ "$merge_parent2" == "$HEAD_SHA" ]]
           [[ "$merge_parent1" == "$base_tip" ]]
           git merge-base --is-ancestor "$EVENT_BASE_SHA" "$merge_parent1"
+
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy

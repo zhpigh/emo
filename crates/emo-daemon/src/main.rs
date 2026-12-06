@@ -1,11 +1,11 @@
 use std::io;
 
 use clap::{Parser, Subcommand};
-use emo_core::{Channel, EmoError, Policy};
+use emo_core::Policy;
 use emo_daemon::confirmation::confirmation_key_from_env;
-use emo_daemon::{EmoPaths, IpcClient, ServerConfig, start};
+use emo_daemon::{ChannelSource, EmoPaths, IpcClient, ServerConfig, start_with_channels};
+use emo_plugin_host::PluginManager;
 use emo_webhook::WebhookConfig;
-use std::sync::Arc;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -60,25 +60,6 @@ fn comma_list(name: &str) -> Result<Vec<String>, Box<dyn std::error::Error>> {
     }
 }
 
-fn append_optional_channel(
-    channels: &mut Vec<Arc<dyn Channel>>,
-    result: Result<Option<Arc<dyn Channel>>, EmoError>,
-    channel_name: &'static str,
-) {
-    match result {
-        Ok(Some(channel)) => channels.push(channel),
-        Ok(None) => {}
-        Err(_) => {
-            // Configuration errors may contain user-provided values. Keep the
-            // diagnostic generic and leave only this optional channel disabled.
-            tracing::warn!(
-                channel = channel_name,
-                "channel configuration invalid; channel disabled"
-            );
-        }
-    }
-}
-
 fn policy_from_env() -> Result<Policy, Box<dyn std::error::Error>> {
     let allow_send = match std::env::var("EMO_ALLOW_SEND") {
         Ok(value) => match value.as_str() {
@@ -112,193 +93,35 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     match Args::parse().command {
         Command::Run { home } => {
             let paths = home.map_or_else(EmoPaths::discover, EmoPaths::from_home);
-            let mut channels = Vec::new();
-            match emo_channel_feishu::from_env() {
-                Ok(Some(channel)) => channels.push(channel),
-                Ok(None) => {}
-                Err(error) => {
-                    return Err(io::Error::other(format!(
-                        "Feishu configuration is invalid: {error}"
-                    ))
-                    .into());
-                }
-            }
-            match emo_channel_dingtalk::from_env() {
-                Ok(Some(channel)) => channels.push(channel),
-                Ok(None) => {}
-                Err(error) => {
-                    return Err(io::Error::other(format!(
-                        "DingTalk configuration is invalid: {error}"
-                    ))
-                    .into());
-                }
-            }
-            match emo_channel_discord::from_env() {
-                Ok(Some(channel)) => channels.push(channel),
-                Ok(None) => {}
-                Err(error) => {
-                    return Err(io::Error::other(format!(
-                        "Discord configuration is invalid: {error}"
-                    ))
-                    .into());
-                }
-            }
-            match emo_channel_qq::from_env() {
-                Ok(Some(channel)) => channels.push(channel),
-                Ok(None) => {}
-                Err(error) => {
-                    return Err(
-                        io::Error::other(format!("QQ configuration is invalid: {error}")).into(),
-                    );
-                }
-            }
-            match emo_channel_wecom::from_env() {
-                Ok(Some(channel)) => channels.push(channel),
-                Ok(None) => {}
-                Err(error) => {
-                    return Err(io::Error::other(format!(
-                        "WeCom configuration is invalid: {error}"
-                    ))
-                    .into());
-                }
-            }
-            match emo_channel_email::from_env() {
-                Ok(Some(channel)) => channels.push(channel),
-                Ok(None) => {}
-                Err(error) => {
-                    return Err(io::Error::other(format!(
-                        "email configuration is invalid: {error}"
-                    ))
-                    .into());
-                }
-            }
-            match emo_channel_slack::from_env() {
-                Ok(Some(channel)) => channels.push(channel),
-                Ok(None) => {}
-                Err(error) => {
-                    return Err(io::Error::other(format!(
-                        "Slack configuration is invalid: {error}"
-                    ))
-                    .into());
-                }
-            }
-            match emo_channel_teams::from_env() {
-                Ok(Some(channel)) => channels.push(channel),
-                Ok(None) => {}
-                Err(error) => {
-                    return Err(io::Error::other(format!(
-                        "Microsoft Teams configuration is invalid: {error}"
-                    ))
-                    .into());
-                }
-            }
-            match emo_channel_telegram::from_env() {
-                Ok(Some(channel)) => channels.push(channel),
-                Ok(None) => {}
-                Err(error) => {
-                    return Err(io::Error::other(format!(
-                        "Telegram configuration is invalid: {error}"
-                    ))
-                    .into());
-                }
-            }
-            match emo_channel_viber::from_env() {
-                Ok(Some(channel)) => channels.push(channel),
-                Ok(None) => {}
-                Err(error) => {
-                    return Err(io::Error::other(format!(
-                        "Viber configuration is invalid: {error}"
-                    ))
-                    .into());
-                }
-            }
-            match emo_channel_googlechat::from_env() {
-                Ok(Some(channel)) => channels.push(channel),
-                Ok(None) => {}
-                Err(error) => {
-                    return Err(io::Error::other(format!(
-                        "Google Chat configuration is invalid: {error}"
-                    ))
-                    .into());
-                }
-            }
-            match emo_channel_line::from_env() {
-                Ok(Some(channel)) => channels.push(channel),
-                Ok(None) => {}
-                Err(error) => {
-                    return Err(io::Error::other(format!(
-                        "LINE configuration is invalid: {error}"
-                    ))
-                    .into());
-                }
-            }
-            match emo_channel_whatsapp::from_env() {
-                Ok(Some(channel)) => channels.push(channel),
-                Ok(None) => {}
-                Err(error) => {
-                    return Err(io::Error::other(format!(
-                        "WhatsApp Cloud configuration is invalid: {error}"
-                    ))
-                    .into());
-                }
-            }
-            match emo_channel_matrix::from_env() {
-                Ok(Some(channel)) => channels.push(channel),
-                Ok(None) => {}
-                Err(error) => {
-                    return Err(io::Error::other(format!(
-                        "Matrix configuration is invalid: {error}"
-                    ))
-                    .into());
-                }
-            }
-            match emo_channel_mastodon::from_env() {
-                Ok(Some(channel)) => channels.push(channel),
-                Ok(None) => {}
-                Err(error) => {
-                    return Err(io::Error::other(format!(
-                        "Mastodon configuration is invalid: {error}"
-                    ))
-                    .into());
-                }
-            }
-            match emo_channel_messenger::from_env() {
-                Ok(Some(channel)) => channels.push(channel),
-                Ok(None) => {}
-                Err(error) => {
-                    return Err(io::Error::other(format!(
-                        "Messenger configuration is invalid: {error}"
-                    ))
-                    .into());
-                }
-            }
-            match emo_channel_wechat_desktop::from_env() {
-                Ok(Some(channel)) => {
-                    tracing::info!("WeChat desktop connector enabled (opt-in accessibility)");
-                    channels.push(channel);
-                }
-                Ok(None) => {}
-                Err(error) => {
-                    return Err(io::Error::other(format!(
-                        "WeChat desktop configuration is invalid: {error}"
-                    ))
-                    .into());
-                }
-            }
-            let mut webhook = WebhookConfig::from_env()?;
-            emo_channel_xiaohongshu::register(&mut webhook.registry)?;
-            append_optional_channel(
-                &mut channels,
-                emo_channel_x::from_env(paths.run_dir().join("x-poll-cursor.json")),
-                "x",
-            );
+            // The webhook ingress remains available, but channel-specific adapters
+            // are loaded only through independently installed runtime plugins.
+            let webhook = WebhookConfig::from_env()?;
             let config = ServerConfig {
                 policy: policy_from_env()?,
                 webhook,
                 line_send_confirmation_key: confirmation_key_from_env()?,
                 ..ServerConfig::default()
             };
-            let handle = start(paths, config, channels)
+            let plugin_root = paths.root.join("plugins");
+            // Plugin discovery runs inside the daemon's exclusive home lock. A
+            // concurrent `emo plugin enable|disable|remove` therefore either
+            // completes before the daemon owns the home or fails, and the
+            // daemon never observes a half-applied plugin state.
+            let source = ChannelSource::Factory(Box::new(move || {
+                let plugins = PluginManager::new(plugin_root, env!("CARGO_PKG_VERSION"));
+                let channels = plugins.enabled_channels().map_err(|error| {
+                    io::Error::other(format!(
+                        "installed channel plugin validation failed: {error}"
+                    ))
+                })?;
+                let enabled: Vec<String> = channels
+                    .iter()
+                    .map(|channel| channel.id().to_owned())
+                    .collect();
+                emo_daemon::staged::warn_unbacked_staged_adapters(&enabled);
+                Ok(channels)
+            }));
+            let handle = start_with_channels(paths, config, source)
                 .await
                 .map_err(|error| io::Error::other(error.to_string()))?;
             eprintln!(
@@ -335,20 +158,4 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn invalid_optional_x_configuration_does_not_abort_channel_registration() {
-        let mut channels = Vec::new();
-        append_optional_channel(
-            &mut channels,
-            Err(EmoError::InvalidInput("invalid poll interval".into())),
-            "x",
-        );
-        assert!(channels.is_empty());
-    }
 }

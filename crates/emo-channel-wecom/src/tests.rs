@@ -179,7 +179,7 @@ fn default_max_message_bytes_plus_one() -> usize {
 }
 
 #[tokio::test]
-async fn channel_dedupes_and_keeps_reply_target_metadata_only() {
+async fn channel_preserves_retries_and_keeps_reply_target_metadata_only() {
     let transport = MockTransport::new();
     let channel = channel(transport.clone());
     let payload = fixture(TEXT);
@@ -190,12 +190,12 @@ async fn channel_dedupes_and_keeps_reply_target_metadata_only() {
     assert!(channel.enqueue_event(req_id, cmd, body.clone()));
     assert!(channel.enqueue_event(req_id, cmd, body));
     let first = channel.next_event().await.unwrap();
+    let retry = tokio::time::timeout(Duration::from_millis(50), channel.next_event())
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(first.envelope.message_id, "wecom-msg-text-1");
-    assert!(
-        tokio::time::timeout(Duration::from_millis(50), channel.next_event())
-            .await
-            .is_err()
-    );
+    assert_eq!(retry.envelope.message_id, first.envelope.message_id);
     assert_eq!(
         channel
             .reply_target("wecom-msg-text-1", "user:user-one")
