@@ -679,7 +679,7 @@ fn composer_status(inputs: &[&Node], input: Option<&Node>) -> ComposerStatus {
         return ComposerStatus::Ambiguous;
     }
     match input.and_then(|node| node.value.as_deref()) {
-        Some(value) if value.is_empty() => ComposerStatus::Empty,
+        Some("") => ComposerStatus::Empty,
         Some(_) => ComposerStatus::NonEmpty,
         None => ComposerStatus::Unreadable,
     }
