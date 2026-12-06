@@ -192,14 +192,21 @@ impl fmt::Debug for ReplyPolicy {
 
 impl ReplyPolicyInner {
     fn advance_generation(&self) {
-        if self
-            .generation
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |generation| {
-                generation.checked_add(1)
-            })
-            .is_err()
-        {
-            self.enabled.store(false, Ordering::SeqCst);
+        let mut current = self.generation.load(Ordering::SeqCst);
+        loop {
+            if current == u64::MAX {
+                self.enabled.store(false, Ordering::SeqCst);
+                return;
+            }
+            match self.generation.compare_exchange_weak(
+                current,
+                current + 1,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            ) {
+                Ok(_) => return,
+                Err(updated) => current = updated,
+            }
         }
     }
 }
