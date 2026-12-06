@@ -570,15 +570,6 @@ pub fn plan(options: &SetupOptions) -> Result<SetupReport> {
                 report.harness.label
             ));
         }
-        // Every detected Harness gets an apply-time validation target, even
-        // when it has no project-layer paths. Sibling runtime/local or JSONC
-        // layers can appear after planning and must still fail closed.
-        harness_validation_targets.push(HarnessValidationTarget {
-            harness: report.harness,
-            harness_config: context.clone(),
-            project_paths,
-            project_snapshots,
-        });
         if report.harness.has_ambiguous_jsonc(&context) {
             bail!(
                 "{} config is ambiguous: both strict JSON and JSONC files are present; \
