@@ -445,6 +445,52 @@ fn oh_my_pi_relative_agent_selector_is_not_rejected_as_a_pi_redirect() {
 }
 
 #[test]
+fn pi_selector_ownership_appearing_after_planning_aborts_apply_before_writes() {
+    let root = tempfile::tempdir().unwrap();
+    let user = root.path().join("home");
+    let home = root.path().join("emo-home");
+    let shared_agent = root.path().join("shared-agent");
+    let planned_pi = shared_agent.join("mcp.json");
+    let default_pi = user.join(".pi/agent/mcp.json");
+    fs::create_dir_all(&default_pi).unwrap();
+    fs::create_dir_all(&shared_agent).unwrap();
+    let before = br#"{"keep":true}"#;
+    fs::write(&planned_pi, before).unwrap();
+    emo_store::FactStore::open(home.join("facts.db")).unwrap();
+    let options = SetupOptions {
+        user_home: user.clone(),
+        config_overrides: [("PI_CODING_AGENT_DIR", shared_agent)].into(),
+        emo_home: home.clone(),
+        mcp_command: std::env::current_exe().unwrap(),
+        daemon_command: None,
+        path_entries: vec![],
+        project_root: None,
+        acknowledge_project_overrides: false,
+        dry_run: false,
+    };
+    let mut report = plan(&options).unwrap();
+    assert_eq!(report.detected_count(), 1, "{report:?}");
+    let pi = report
+        .harnesses
+        .iter()
+        .find(|item| item.harness.id == "pi")
+        .unwrap();
+    assert!(pi.detected);
+    assert_eq!(pi.config_path, planned_pi);
+
+    // oh-my-pi evidence appears after planning. A fresh plan would keep Pi at
+    // its default path and assign the shared agent directory to oh-my-pi.
+    fs::create_dir_all(user.join(".omp/agent")).unwrap();
+    let error = format!("{:#}", apply(&mut report).unwrap_err());
+    assert!(error.contains("changed after planning"), "{error}");
+    assert!(error.contains("before any write"), "{error}");
+    assert_eq!(fs::read(&planned_pi).unwrap(), before);
+    assert!(!default_pi.exists());
+    assert!(!home.join("GUIDE.md").exists());
+    assert!(!report.harnesses.iter().any(|harness| harness.configured));
+}
+
+#[test]
 fn shared_pi_agent_selector_without_ownership_evidence_fails_before_writes() {
     for relative in [true, false] {
         let root = tempfile::tempdir().unwrap();

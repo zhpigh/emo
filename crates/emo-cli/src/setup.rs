@@ -171,6 +171,7 @@ struct PlannedWrite {
 struct HarnessValidationTarget {
     harness: &'static HarnessAdapter,
     harness_config: InstallContext,
+    config_path: PathBuf,
     project_paths: Vec<PathBuf>,
     project_snapshots: Vec<ProjectConfigSnapshot>,
 }
@@ -390,6 +391,7 @@ pub fn plan(options: &SetupOptions) -> Result<SetupReport> {
         harness_validation_targets.push(HarnessValidationTarget {
             harness: report.harness,
             harness_config: context.clone(),
+            config_path: report.config_path.clone(),
             project_paths,
             project_snapshots,
         });
@@ -587,6 +589,28 @@ pub fn apply(report: &mut SetupReport) -> Result<()> {
     verify_store_initialized(&report.emo_home)?;
 
     for target in &report.harness_validation_targets {
+        validate_shared_agent_selector(&target.harness_config).with_context(|| {
+            format!(
+                "{} selector ownership changed after planning; rerun setup before any write",
+                target.harness.label
+            )
+        })?;
+        target
+            .harness
+            .validate_overrides(&target.harness_config)
+            .with_context(|| {
+                format!(
+                    "{} selector validation changed after planning; rerun setup before any write",
+                    target.harness.label
+                )
+            })?;
+        if target.harness.config_path(&target.harness_config) != target.config_path {
+            bail!(
+                "{} config path changed after planning because selector ownership changed; \
+                 rerun setup to review the current destination before any write",
+                target.harness.label
+            );
+        }
         let mut present = false;
         for (path, planned) in target.project_paths.iter().zip(&target.project_snapshots) {
             let current = target
