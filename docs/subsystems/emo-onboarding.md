@@ -6,9 +6,14 @@ CLI channel summary use this registry instead of maintaining separate lists.
 
 ## Registry contract
 
-`CHANNELS` is the offline doctor's supported adapter registry, in stable order:
-`feishu`, `dingtalk`, `qq`, `discord`, `wecom`, `wechat`, `telegram`,
-`googlechat`, `slack`, `email`. Email is one unified top-level channel; its
+`CHANNELS` has a stable order and contains only adapters implemented on this
+branch: `feishu`, `dingtalk`, `qq`, `discord`, `wecom`, `wechat`, `telegram`,
+`googlechat`, `matrix`, `mastodon`, `messenger`, `viber`, `slack`, `email`.
+Mastodon provides official mention polling and reply-only text sends; Messenger
+is an official outbound-only text reply slice with receive disabled because the
+required public webhook path is not implemented. Viber is an official
+outbound-only text sender whose receive capability is false while public HTTPS
+webhook ingress remains blocked. Email is one unified top-level channel; its
 mailboxes remain internal accounts. Offline doctor checks `EMO_EMAIL_ACCOUNTS`,
 the shared authentication usernames, and the required per-account environment
 names derived from each account id. It reports credential references by name and
@@ -22,6 +27,26 @@ text sends. File send and download are unsupported. Its registry entry records
 implementation capability only: live Workspace authorization, Chat app
 deployment, and real delivery remain **未验证** until owner evidence exists.
 
+`matrix` is an official Matrix Client-Server API channel with bounded outbound
+`/sync` receive polling and explicitly authorized text sends. File send and
+download are unsupported. Its registry records the access token as a secret
+reference, validates the HTTPS homeserver and room lists offline, and enforces
+that send rooms are a subset of receive rooms. Live homeserver compatibility and
+delivery remain **未验证** until owner evidence exists.
+
+`viber` is an official Viber Bot API channel with outbound text sends only. Its
+`receive` capability is false and its default mode is `send_only`; public HTTPS
+webhook ingress is paused. File send and download are unsupported. Its registry
+descriptor associates `inbound_blocked` with `approve_public_webhook_ingress`;
+offline doctor reports `receive: false` but does not claim that receive can be
+enabled. Live account authorization and delivery remain **未验证** until owner
+evidence exists.
+
+`weibo` is deliberately absent from `CHANNELS`. The
+[Weibo readiness crate](emo-channel-weibo.md) is not a daemon adapter and has no
+send or receive capability, so listing it as an implemented channel would be
+misleading. Its documented capability matrix remains fail-closed.
+
 Each descriptor records:
 
 - implementation capabilities: `receive`, `send_text`, `send_file`, `download`;
@@ -29,18 +54,26 @@ Each descriptor records:
 - explicit credential pairs shared by every multi-field channel;
 - official endpoint profiles and host/path override allowlists;
 - platform-side authorization requirements;
-- recommended onboarding mode (`receive_only`), target format, and owner guide;
+- recommended onboarding mode (`receive_only`, `outbound_only` for Messenger, or
+  `send_only` for Viber while inbound is blocked), target format, and owner guide;
 - stable reason codes and remediation ids.
 
 `official_api: false` is explicit for personal WeChat (`wechat`, 微信). WeCom
 (`wecom`, 企业微信) remains a separate official API channel and shares no
 configuration, credentials, destination syntax, or status semantics with it.
-Telegram, Slack, and Google Chat use official outbound APIs; no webhook or
-public relay is introduced. Google Chat pins its OAuth and Chat API hosts.
+Telegram, Slack, Google Chat, Matrix, Mastodon, Messenger, and Viber use official
+APIs; no webhook or public relay is introduced. Messenger advertises `send_text`
+only; receive, file send, and download are false. Viber also advertises outbound
+text only and keeps receive blocked. Google Chat pins its OAuth and Chat API
+hosts, Messenger pins the Graph API base, and Viber pins its Bot API host.
+Mastodon uses an operator-selected instance, but both the connector and doctor
+require a canonical HTTPS origin without credentials, query, fragment, port,
+path, IP literal, or localhost host.
 
 The registry describes implementation, not live authorization. The
-`receive_only` field is onboarding metadata for this slice: it does not change
-the existing daemon send policy.
+`receive_only` field and the `outbound_only` / `send_only` exceptions are
+onboarding metadata for this slice: they do not change the existing daemon send
+policy.
 
 ## Offline doctor
 
@@ -115,12 +148,12 @@ remediation ids are stable; schema changes require incrementing
   "status": "warn",
   "exit_code": 2,
   "summary": {
-    "implemented": 10,
-    "registry_total": 10,
+    "implemented": 14,
+    "registry_total": 14,
     "enabled": 0,
     "configured": 0,
     "invalid": 0,
-    "not_configured": 10
+    "not_configured": 14
   },
   "checks": [
     {
@@ -168,7 +201,7 @@ remediation ids are stable; schema changes require incrementing
 ```
 
 The example is abbreviated to one channel; the real all-channel report contains
-all ten in registry order. Check evidence contains fixed labels and counts,
+all fourteen in registry order. Check evidence contains fixed labels and counts,
 not credential values, configuration values, row data, or schema column names.
 Unknown channels have `implemented: false`, `configured: "invalid"`, and an
 `unknown_channel` reason.
@@ -192,8 +225,10 @@ Registry tests pin the implemented set/order, including the single `email`
 channel. Diagnostic tests cover exact partial-pair reasons, secret non-access,
 email account readiness and OAuth refresh dependencies, endpoint redaction,
 schema key stability, exit-code precedence, unknown/filter ordering, WeChat
-poll bounds, Discord intent-flag values, empty schemas, forbidden columns,
-permissions, and missing or uncheckpointed stores. CLI integration tests run
-with a fake daemon that would leave a marker if spawned, verify byte-for-byte
-database and directory snapshots, and assert secret canaries never reach stdout
-or stderr. No test requires channel credentials or network access.
+poll bounds, Discord intent-flag values, Mastodon configuration and redaction,
+Viber's exact receiver allowlist and blocked receive state, empty schemas,
+forbidden columns, permissions, and missing or uncheckpointed stores. CLI
+integration tests run with a fake daemon that would leave a marker if spawned,
+verify byte-for-byte database and directory snapshots, and assert secret
+canaries never reach stdout or stderr. No test requires channel credentials or
+external network access.
