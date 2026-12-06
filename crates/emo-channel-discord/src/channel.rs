@@ -313,13 +313,22 @@ impl Channel for DiscordChannel {
             id: self.id().into(),
             display_name: "Discord".into(),
             connected: self.connected.load(Ordering::SeqCst),
+            degraded: false,
             can_send_text: true,
             can_send_file: false,
             can_download: false,
+            readiness: None,
         }
     }
 
     async fn connect(&self) -> EmoResult<()> {
+        let mut gateway_task = self.gateway_task.lock().await;
+        if gateway_task
+            .as_ref()
+            .is_some_and(|task| !task.is_finished())
+        {
+            return Ok(());
+        }
         let connector = Arc::clone(&self.connector);
         let sender = self.sender.clone();
         let connected = Arc::clone(&self.connected);
@@ -336,7 +345,7 @@ impl Channel for DiscordChannel {
             .await;
             connected.store(false, Ordering::SeqCst);
         });
-        *self.gateway_task.lock().await = Some(task);
+        *gateway_task = Some(task);
         Ok(())
     }
 }
@@ -354,7 +363,7 @@ pub fn parse_message(event_type: &str, data: &Value) -> Option<InboundMessage> {
     if data.pointer("/author/bot").and_then(Value::as_bool) == Some(true) {
         return None;
     }
-    if data.get("type").and_then(Value::as_u64).unwrap_or(0) != 0 {
+    if data.get("type").and_then(Value::as_u64) != Some(0) {
         return None;
     }
     let message_id = data.get("id").and_then(Value::as_str)?;
@@ -406,7 +415,9 @@ pub fn parse_message(event_type: &str, data: &Value) -> Option<InboundMessage> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gateway::{DiscordGatewaySession, GatewayConnectError, ResumeState};
+    use crate::gateway::{
+        DiscordGatewaySession, DiscordStreamEvent, GatewayConnectError, ResumeState,
+    };
     use crate::transport::MAX_DISCORD_MESSAGE_CHARS;
     use serde_json::json;
 
@@ -576,6 +587,92 @@ mod tests {
         let channel = channel();
         channel.connected.store(true, Ordering::SeqCst);
         channel.shutdown().await;
+        assert!(!channel.info().connected);
+    }
+
+    #[test]
+    fn rejects_missing_non_integer_and_nonzero_message_types() {
+        for invalid in [
+            json!(null),
+            json!("0"),
+            json!(0.5),
+            json!(-1),
+            json!(1),
+            json!(6),
+            json!(true),
+        ] {
+            let mut value = message("123", "456", "hello");
+            value["type"] = invalid.clone();
+            assert!(
+                parse_message("MESSAGE_CREATE", &value).is_none(),
+                "accepted invalid message type {invalid}"
+            );
+        }
+        let mut missing = message("123", "456", "hello");
+        missing.as_object_mut().unwrap().remove("type");
+        assert!(parse_message("MESSAGE_CREATE", &missing).is_none());
+        assert!(parse_message("MESSAGE_CREATE", &message("123", "456", "hello")).is_some());
+    }
+
+    struct IdleConnector {
+        sessions: Mutex<usize>,
+        stopped: Arc<tokio::sync::Notify>,
+    }
+
+    #[async_trait]
+    impl DiscordGatewayConnector for IdleConnector {
+        async fn connect(
+            &self,
+            _resume: Option<&ResumeState>,
+        ) -> Result<Box<dyn DiscordGatewaySession>, GatewayConnectError> {
+            *self.sessions.lock().unwrap() += 1;
+            self.stopped.notify_one();
+            Ok(Box::new(WaitingSession))
+        }
+    }
+
+    struct WaitingSession;
+
+    #[async_trait]
+    impl DiscordGatewaySession for WaitingSession {
+        fn session_id(&self) -> &str {
+            "session"
+        }
+
+        fn last_seq(&self) -> Option<i64> {
+            None
+        }
+
+        async fn next(&mut self) -> EmoResult<DiscordStreamEvent> {
+            std::future::pending().await
+        }
+    }
+
+    #[tokio::test]
+    async fn repeated_connect_is_idempotent_and_shutdown_stops_the_gateway() {
+        let connector = Arc::new(IdleConnector {
+            sessions: Mutex::new(0),
+            stopped: Arc::new(tokio::sync::Notify::new()),
+        });
+        let channel = DiscordChannel::with_connector(
+            DiscordConfig::new("synthetic-discord-token-1234567890", true).unwrap(),
+            Arc::new(RecordingTransport {
+                texts: Mutex::new(Vec::new()),
+            }),
+            connector.clone(),
+        )
+        .unwrap();
+
+        channel.connect().await.unwrap();
+        for _ in 0..5 {
+            channel.connect().await.unwrap();
+        }
+        tokio::time::timeout(Duration::from_secs(2), connector.stopped.notified())
+            .await
+            .unwrap();
+        assert_eq!(*connector.sessions.lock().unwrap(), 1);
+        channel.shutdown().await;
+        assert!(channel.gateway_task.lock().await.is_none());
         assert!(!channel.info().connected);
     }
 }

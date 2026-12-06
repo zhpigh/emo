@@ -329,9 +329,11 @@ impl Channel for MastodonChannel {
             id: self.id().into(),
             display_name: "Mastodon".into(),
             connected: self.connected.load(Ordering::SeqCst),
+            degraded: false,
             can_send_text: self.config.allow_send() && !self.config.allowed_accounts().is_empty(),
             can_send_file: false,
             can_download: false,
+            readiness: None,
         }
     }
 }

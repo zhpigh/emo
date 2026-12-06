@@ -276,13 +276,22 @@ impl Channel for SlackChannel {
             id: self.id().into(),
             display_name: "Slack".into(),
             connected: self.connected.load(Ordering::SeqCst),
+            degraded: false,
             can_send_text: true,
             can_send_file: false,
             can_download: false,
+            readiness: None,
         }
     }
 
     async fn connect(&self) -> EmoResult<()> {
+        let mut gateway_task = self.gateway_task.lock().await;
+        if gateway_task
+            .as_ref()
+            .is_some_and(|task| !task.is_finished())
+        {
+            return Ok(());
+        }
         let connector = Arc::clone(&self.connector);
         let sender = self.sender.clone();
         let connected = Arc::clone(&self.connected);
@@ -299,7 +308,7 @@ impl Channel for SlackChannel {
             .await;
             connected.store(false, Ordering::SeqCst);
         });
-        *self.gateway_task.lock().await = Some(task);
+        *gateway_task = Some(task);
         Ok(())
     }
 }
@@ -536,6 +545,42 @@ mod tests {
         )
         .unwrap();
         (channel, transport)
+    }
+
+    struct WaitingConnector;
+
+    #[async_trait]
+    impl SlackConnector for WaitingConnector {
+        async fn open_url(&self) -> EmoResult<String> {
+            std::future::pending().await
+        }
+    }
+
+    #[tokio::test]
+    async fn repeated_connect_is_idempotent_and_shutdown_stops_the_gateway() {
+        let channel = SlackChannel::with_transport_and_connector(
+            SlackConfig::new("xapp-test", "xoxb-test"),
+            Arc::new(MockTransport {
+                calls: Mutex::new(Vec::new()),
+                fail: false,
+            }),
+            Arc::new(WaitingConnector),
+        )
+        .unwrap();
+
+        channel.connect().await.unwrap();
+        let original_task = channel.gateway_task.lock().await.as_ref().unwrap().id();
+        for _ in 0..5 {
+            channel.connect().await.unwrap();
+        }
+        assert_eq!(
+            channel.gateway_task.lock().await.as_ref().unwrap().id(),
+            original_task,
+            "repeated connect calls must not replace the owned gateway task"
+        );
+        channel.shutdown().await;
+        assert!(channel.gateway_task.lock().await.is_none());
+        assert!(!channel.info().connected);
     }
 
     #[tokio::test]

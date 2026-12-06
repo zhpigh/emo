@@ -31,12 +31,36 @@ fails, every channel is shut down and the socket/token are removed before
 
 | Variable | Meaning |
 | --- | --- |
-| `EMO_ALLOW_SEND` | `1`/`true` (default) or `0`/`false` global send switch |
+| `EMO_ALLOW_SEND` | `1`/`true` to explicitly enable sending; `0`/`false` or unset (default) denies sending |
 | `EMO_ALLOWED_CHANNELS` | Optional comma-separated channel allowlist |
 | `EMO_ALLOWED_CONVERSATIONS` | Optional comma-separated destination allowlist |
+| `EMO_LINE_SEND_CONFIRMATION_KEY` | Owner-only LINE operation confirmation key, at least 32 bytes |
 
-An empty allowlist means no restriction. Set these before exposing the daemon
-to a Harness that reads untrusted channel messages.
+An empty allowlist means no restriction for existing channels. LINE is stricter:
+the daemon requires an exact `line` channel grant and an exact destination grant,
+even when both lists would otherwise be empty. It also requires
+`EMO_LINE_SEND_CONFIRMATION_KEY` (at least 32 bytes), loaded into daemon memory
+at startup and shared only with the owner approval terminal. Direct LINE
+`send_message` requests are rejected after authorization but before decoding,
+budget charging, or channel lookup. A `prepare_line_send` request returns an
+expiring, memory-only operation; `confirm_line_send` requires an HMAC-SHA256 proof
+bound to operation id and the operation digest, then atomically consumes the
+operation before post-approval authorization, request/channel checks, budget, and
+the adapter path. Missing or incapable channels report `channel_unavailable`
+before budget charging; desktop text readiness remains adapter-authoritative so
+detailed desktop failures are preserved. The default expiry is five minutes, and
+the pending registry is bounded to 64 operations. MCP cannot confirm. Set explicit
+grants before exposing the daemon to a Harness that reads untrusted channel
+messages.
+
+When configured, LINE registers an outbound-only adapter after the exclusive lock
+is acquired. It performs no connection or live verification during construction,
+reports `connected: false`, and its `EventSource::next_event()` immediately
+returns `None`, so the daemon pump exits without creating inbound events or
+spinning. Text sends still pass through the same policy/budget path with the
+stricter LINE grant and can only use explicit LINE push targets; `reply_to` is
+rejected. This is not a connected LINE receive channel. See
+[emo-channel-line](emo-channel-line.md).
 
 ## Ring
 
@@ -58,12 +82,29 @@ Newline-delimited JSON over a Unix domain socket. Every request carries
 A wrong token or protocol receives `unauthorized` and the connection closes.
 
 Commands: `ping`, `status`, `stop`, `list_channels`, `list_connections`,
+`connection_status`, `list_conversations`, `read_messages`, `wait_messages`,
+`cancel_wait`, `send_message`, `subscribe`.
+
+`wait_messages` checks the ring first, then waits on a message-generation watch
+for a matching event or deadline. Conversation, `after`, and limit filters are
+applied by the daemon. At most 64 waiters may be active; wait ids are 1..=128
+bytes and unique while active; deadlines are 1..=300000 ms. A terminal timeout
+returns an empty result with `timed_out: true`. `cancel_wait` returns whether an
+active id was cancelled. Client disconnect and daemon shutdown remove waiters;
+waiter state is never persisted.
 `connection_status`, `list_conversations`, `read_messages`, `send_message`,
-`subscribe`.
+`prepare_line_send`, `get_line_send_pending`, `confirm_line_send`, `subscribe`.
 
 `subscribe` registers an in-process subscriber filter. A subscription with a
 conversation id receives only events for that conversation; a subscription
-without one receives all events. Disconnected subscribers are pruned.
+without one receives all events. There are at most 64 subscribers, each with a
+64-event queue, plus a 128-response connection queue. A connection may have at
+most 128 requests in flight. When a subscriber queue fills, the daemon ends the
+subscription and emits an out-of-band
+`subscription_overflow` carrying the cursor of the last successfully enqueued
+event. Clients may resubscribe using that cursor as advisory `after` metadata;
+`after` is not a history replay request, and events published between removal
+and replacement registration can be missed. Disconnected subscribers are pruned.
 
 ## Message flow
 
@@ -90,21 +131,51 @@ Outbound:
 1. Decode base64 IPC body into `SecretBytes`.
 2. Check policy size, allowlists, and rate budget.
 3. Delegate to the channel's text/file send.
-4. Persist a sent/failed task fact (no body).
+4. Persist a sent task fact on success, or a failed task fact only for a
+   definitive channel failure (no body). If the channel definitively accepted the
+   send but sent-fact storage fails, return `sent_but_recording_failed` with the
+   authoritative `SentRef`, write no failed fact, and never retry automatically.
+   If the exact LINE channel or destination grant is revoked or unavailable after
+   preparation, confirmation returns `channel_authorization_revoked`, clients map
+   it to `EmoError::ChannelAuthorizationRevoked`, and the consumed approval
+   neither charges budget nor calls the adapter. Malformed, expired, or replayed
+   proof remains `line_confirmation_rejected`; fresh preparation fails closed
+   until the owner restores and reviews the grant. An indeterminate delivery
+   outcome writes neither fact; LINE confirmation returns
+   `delivery_outcome_unknown`, clients map it to
+   `EmoError::DeliveryOutcomeUnknown`, and no automatic retry or reapproval occurs.
+   `sent_but_recording_failed` maps to `EmoError::SentButRecordingFailed`; replay
+   remains rejected, and the integrated one-slot budget regression proves that
+   immediate fresh confirmation cannot issue a second POST. For ambiguous LINE
+   HTTP statuses, including 5xx, or malformed confirmation IPC responses, clients
+   likewise return the typed unknown outcome rather than a definitive rejection.
 5. Log channel, conversation id, message id, and size only.
 
 ## Shutdown
 
 `stop` or SIGTERM triggers the watch channel. The accept loop stops, the
-Webhook listener and pump stop, channel `shutdown` hooks run, subscribers are
-aborted, and the lock/socket/token are released. The Webhook queue and ring are
-dropped with the process; neither is spooled to disk.
+Webhook listener and pump stop, channel `shutdown` hooks run, and connection
+tasks get a bounded grace period to abort their in-flight requests,
+subscriptions, and writer tasks. Slow clients that do not finish are aborted
+before the lock/socket/token are released. Pending blocking store work finishes
+before runtime files are released. The Webhook queue and ring are dropped with
+the process; neither is spooled to disk.
 
 ## Tests
 
 `crates/emo-testkit/tests/daemon_e2e.rs` exercises the fake channel round trip,
 restart behavior, token rejection, subscription filtering, and token rotation.
-`canary.rs` scans the isolated home and log files for plaintext.
+`emo-api/tests/wait.rs` covers server-side wait matching, timeout, cancellation,
+client disconnect, daemon restart, waiter limits, and bounded subscription
+overflow/cursor behavior. `canary.rs` scans the isolated home and log files for
+plaintext. `crates/emo-testkit/tests/webhook_canary.rs` sends a unique body
+through HTTP over the private Webhook Unix socket, verifies memory-ring delivery,
+restarts the daemon, and scans the isolated home and captured logs for the canary.
+`canary.rs` scans the isolated home and log files for plaintext. A daemon unit
+regression combines the real LINE transport with a loopback HTTP mock and a
+SQLite failure trigger to prove post-success fact-storage failure returns the
+sent reference, writes no fact, and never issues a second POST on replay or
+immediate reapproval.
 `crates/emo-testkit/tests/webhook_canary.rs` sends a unique body through HTTP
 over the private Webhook Unix socket, verifies memory-ring delivery, restarts the
 daemon, and scans the isolated home and captured logs for the canary.

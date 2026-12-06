@@ -1,9 +1,11 @@
 use std::{fs, os::unix::fs::PermissionsExt, process::Command};
 
 use emo_cli::setup::{SetupOptions, apply, plan};
+
 use serde_json::Value;
 
 #[test]
+
 fn new_clients_share_the_transaction_without_getting_skills() {
     let user = tempfile::tempdir().unwrap();
     let home = tempfile::tempdir().unwrap();
@@ -44,6 +46,175 @@ fn new_clients_share_the_transaction_without_getting_skills() {
 }
 
 #[test]
+
+fn batch_53_clients_share_the_transaction_without_getting_skills() {
+    let user = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let copilot = user.path().join("batch53/copilot/mcp-config.json");
+    let amazon_q = user.path().join("batch53/amazon-q/mcp.json");
+    let kilo = user.path().join("batch53/kilo/kilo.json");
+    let openclaw = user.path().join("batch53/openclaw/openclaw.json");
+    let hermes = user.path().join("batch53/hermes/config.yaml");
+    for (path, before) in [
+        (
+            &copilot,
+            r#"{"theme":"dark","mcpServers":{"other":{"command":"other"}}}"#,
+        ),
+        (
+            &amazon_q,
+            r#"{"theme":"dark","mcpServers":{"other":{"command":"other"}}}"#,
+        ),
+        (
+            &kilo,
+            r#"{"theme":"dark","mcp":{"other":{"command":"other"}}}"#,
+        ),
+        (
+            &openclaw,
+            r#"{"theme":"dark","mcp":{"servers":{"other":{"command":"other"}}}}"#,
+        ),
+        (
+            &hermes,
+            "# keep this user comment\ndefaults: &defaults\n  model: fixture-model\nmcp_servers:\n  other:\n    command: other\n<<: *defaults\n",
+        ),
+    ] {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, before).unwrap();
+    }
+    let options = SetupOptions {
+        user_home: user.path().into(),
+        config_overrides: [
+            ("EMO_COPILOT_MCP_PATH", copilot.clone()),
+            ("EMO_AMAZON_Q_MCP_PATH", amazon_q.clone()),
+            ("EMO_KILO_CONFIG_PATH", kilo.clone()),
+            ("EMO_OPENCLAW_CONFIG_PATH", openclaw.clone()),
+            ("EMO_HERMES_CONFIG_PATH", hermes.clone()),
+        ]
+        .into(),
+        emo_home: home.path().into(),
+        mcp_command: std::env::current_exe().unwrap(),
+        daemon_command: None,
+        path_entries: vec![],
+        project_root: None,
+        acknowledge_project_overrides: false,
+        dry_run: false,
+    };
+    emo_store::FactStore::open(home.path().join("facts.db")).unwrap();
+    let mut report = plan(&options).unwrap();
+    assert_eq!(report.detected_count(), 5);
+    apply(&mut report).unwrap();
+    assert_eq!(report.guide_paths, [home.path().join("GUIDE.md")]);
+    assert!(
+        report
+            .harnesses
+            .iter()
+            .all(|item| !item.detected || item.configured)
+    );
+
+    let copilot_json: Value = serde_json::from_slice(&fs::read(&copilot).unwrap()).unwrap();
+    assert_eq!(copilot_json["theme"], "dark");
+    assert_eq!(copilot_json["mcpServers"]["other"]["command"], "other");
+    assert_eq!(copilot_json["mcpServers"]["emo"]["type"], "local");
+    assert_eq!(
+        copilot_json["mcpServers"]["emo"]["tools"],
+        serde_json::json!([
+            "list_channels",
+            "list_conversations",
+            "read_messages",
+            "send_message"
+        ])
+    );
+    let amazon_json: Value = serde_json::from_slice(&fs::read(&amazon_q).unwrap()).unwrap();
+    assert_eq!(amazon_json["mcpServers"]["other"]["command"], "other");
+    assert_eq!(
+        amazon_json["mcpServers"]["emo"]["env"]["EMO_HOME"],
+        home.path().to_str().unwrap()
+    );
+    let kilo_json: Value = serde_json::from_slice(&fs::read(&kilo).unwrap()).unwrap();
+    assert_eq!(kilo_json["mcp"]["other"]["command"], "other");
+    assert_eq!(kilo_json["mcp"]["emo"]["type"], "local");
+    assert_eq!(kilo_json["mcp"]["emo"]["enabled"], true);
+    assert_eq!(
+        kilo_json["mcp"]["emo"]["command"],
+        serde_json::json!([std::env::current_exe().unwrap().to_str().unwrap()])
+    );
+    let openclaw_json: Value = serde_json::from_slice(&fs::read(&openclaw).unwrap()).unwrap();
+    assert_eq!(openclaw_json["mcp"]["servers"]["other"]["command"], "other");
+    assert_eq!(openclaw_json["mcp"]["servers"]["emo"]["enabled"], true);
+    let hermes_yaml = fs::read_to_string(&hermes).unwrap();
+    assert!(hermes_yaml.contains("# keep this user comment"));
+    assert!(hermes_yaml.contains("model: fixture-model"));
+    assert!(hermes_yaml.contains("<<: *defaults"));
+    assert!(hermes_yaml.contains("other:"));
+    assert!(hermes_yaml.contains("emo:"));
+    assert!(!hermes_yaml.contains("lazy:"));
+
+    let paths = [&copilot, &amazon_q, &kilo, &openclaw, &hermes];
+    for path in paths {
+        assert_eq!(
+            fs::metadata(path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+    let first: Vec<Vec<u8>> = paths.iter().map(|path| fs::read(path).unwrap()).collect();
+    apply(&mut plan(&options).unwrap()).unwrap();
+    let second: Vec<Vec<u8>> = paths.iter().map(|path| fs::read(path).unwrap()).collect();
+    assert_eq!(first, second, "batch-53 configs must be byte-idempotent");
+}
+
+#[test]
+
+fn legacy_open_interpreter_is_not_reported_configured_or_modified() {
+    let user = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    let interpreter = bin.path().join("interpreter");
+    fs::write(&interpreter, b"#!/bin/sh\nexit 0\n").unwrap();
+    fs::set_permissions(&interpreter, fs::Permissions::from_mode(0o755)).unwrap();
+    let config_dir = user.path().join(".openinterpreter");
+    fs::create_dir_all(config_dir.join("profiles")).unwrap();
+    let yaml = config_dir.join("config.yaml");
+    let profile = config_dir.join("profiles/default.yaml");
+    let stale_toml = config_dir.join("config.toml");
+    fs::write(&yaml, b"model: legacy\n").unwrap();
+    fs::write(&profile, b"model: legacy\n").unwrap();
+    let stale = b"[mcp_servers.emo]\ncommand = 'stale'\n";
+    fs::write(&stale_toml, stale).unwrap();
+    let options = SetupOptions {
+        user_home: user.path().into(),
+        config_overrides: [].into(),
+        emo_home: home.path().into(),
+        mcp_command: std::env::current_exe().unwrap(),
+        daemon_command: None,
+        path_entries: vec![bin.path().into()],
+        project_root: None,
+        acknowledge_project_overrides: false,
+        dry_run: false,
+    };
+    emo_store::FactStore::open(home.path().join("facts.db")).unwrap();
+    let mut report = plan(&options).unwrap();
+    let harness = report
+        .harnesses
+        .iter()
+        .find(|harness| harness.harness.id == "open-interpreter")
+        .unwrap();
+    assert!(!harness.detected);
+    assert!(!harness.configured);
+    apply(&mut report).unwrap();
+    assert!(
+        !report
+            .harnesses
+            .iter()
+            .find(|harness| harness.harness.id == "open-interpreter")
+            .unwrap()
+            .configured
+    );
+    assert_eq!(fs::read(&yaml).unwrap(), b"model: legacy\n");
+    assert_eq!(fs::read(&profile).unwrap(), b"model: legacy\n");
+    assert_eq!(fs::read(&stale_toml).unwrap(), stale);
+}
+
+#[test]
+
 fn jsonc_ambiguity_aborts_planning_before_any_write() {
     let user = tempfile::tempdir().unwrap();
     let home = tempfile::tempdir().unwrap();
@@ -71,7 +242,19 @@ fn jsonc_ambiguity_aborts_planning_before_any_write() {
     let error = plan(&options).unwrap_err();
     let message = format!("{error:#}");
     assert!(message.contains("Amp config is ambiguous"), "{message}");
-    assert!(message.contains("strict JSON and JSONC"), "{message}");
+    assert!(
+        message.contains("multiple supported config files"),
+        "{message}"
+    );
+    assert!(message.contains("settings.jsonc"), "{message}");
+    assert!(
+        !message.contains(user.path().to_str().unwrap()),
+        "{message}"
+    );
+    assert!(
+        !message.contains(amp.parent().unwrap().to_str().unwrap()),
+        "{message}"
+    );
     assert_eq!(fs::read(&qwen).unwrap(), qwen_before.as_bytes());
     assert_eq!(fs::read(&amp).unwrap(), amp_before);
     assert_eq!(fs::read(&amp_jsonc).unwrap(), b"{}");
@@ -79,6 +262,192 @@ fn jsonc_ambiguity_aborts_planning_before_any_write() {
 }
 
 #[test]
+
+fn codebuddy_jsonc_mcp_json_is_configured_and_mcp_jsonc_is_irrelevant() {
+    let user = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let config = user.path().join(".codebuddy/.mcp.json");
+    let sibling = config.with_extension("jsonc");
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
+    let before = "{\n  // preserve this user comment\n  \"mcpServers\": {\n    \"other\": {\"command\": \"other\"},\n  },\n}\n";
+    fs::write(&config, before).unwrap();
+    let sibling_before = br#"{"mcpServers":{"emo":{"command":"shadow"}}}"#;
+    fs::write(&sibling, sibling_before).unwrap();
+    let options = SetupOptions {
+        user_home: user.path().into(),
+        config_overrides: [].into(),
+        emo_home: home.path().into(),
+        mcp_command: std::env::current_exe().unwrap(),
+        daemon_command: None,
+        path_entries: vec![],
+        project_root: None,
+        acknowledge_project_overrides: false,
+        dry_run: false,
+    };
+    emo_store::FactStore::open(home.path().join("facts.db")).unwrap();
+    let mut report = plan(&options).unwrap();
+    let harness = report
+        .harnesses
+        .iter()
+        .find(|harness| harness.harness.id == "codebuddy-cli")
+        .unwrap();
+    assert!(harness.detected);
+    assert_eq!(harness.config_path, config);
+    assert_eq!(harness.evidence, ["user config present"]);
+    apply(&mut report).unwrap();
+    let rendered = fs::read_to_string(&config).unwrap();
+    assert!(rendered.contains("// preserve this user comment"));
+    let parsed = emo_harness::parse_jsonc(&rendered).unwrap();
+    assert_eq!(parsed["mcpServers"]["other"]["command"], "other");
+    assert_eq!(parsed["mcpServers"]["emo"]["type"], "stdio");
+    assert_eq!(fs::read(&sibling).unwrap(), sibling_before);
+    assert!(
+        report
+            .harnesses
+            .iter()
+            .find(|harness| harness.harness.id == "codebuddy-cli")
+            .unwrap()
+            .configured
+    );
+}
+
+#[test]
+
+fn opencode_jsonc_only_override_aborts_planning_before_any_write() {
+    let user = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let config_dir = user.path().join("custom-opencode");
+    fs::create_dir_all(&config_dir).unwrap();
+    let json = config_dir.join("opencode.json");
+    let jsonc = config_dir.join("opencode.jsonc");
+    let jsonc_before = b"{\n  // intentional-jsonc-canary\n}\n";
+    fs::write(&jsonc, jsonc_before).unwrap();
+    let claude = user.path().join(".claude.json");
+    let claude_before = r#"{"mcpServers":{"other":{"command":"other"}}}"#;
+    fs::write(&claude, claude_before).unwrap();
+    let options = SetupOptions {
+        user_home: user.path().into(),
+        config_overrides: [("EMO_OPENCODE_CONFIG_DIR", config_dir.clone())].into(),
+        emo_home: home.path().into(),
+        mcp_command: std::env::current_exe().unwrap(),
+        daemon_command: None,
+        path_entries: vec![],
+        project_root: None,
+        acknowledge_project_overrides: false,
+        dry_run: false,
+    };
+
+    let error = plan(&options).unwrap_err();
+    let message = format!("{error:#}");
+    assert!(
+        message.contains("OpenCode config is ambiguous"),
+        "{message}"
+    );
+    assert!(
+        message.contains("multiple supported config files"),
+        "{message}"
+    );
+    assert!(message.contains("opencode.jsonc"), "{message}");
+    assert!(
+        !message.contains(user.path().to_str().unwrap()),
+        "{message}"
+    );
+    assert!(!message.contains(config_dir.to_str().unwrap()), "{message}");
+    assert!(
+        !message.contains(home.path().to_str().unwrap()),
+        "{message}"
+    );
+    assert!(
+        !json.exists(),
+        "setup must not create a second active filename"
+    );
+    assert_eq!(fs::read(&jsonc).unwrap(), jsonc_before);
+    assert_eq!(fs::read(&claude).unwrap(), claude_before.as_bytes());
+    assert_eq!(fs::read_dir(home.path()).unwrap().count(), 0);
+}
+
+#[test]
+
+fn kilo_alternate_config_ambiguity_aborts_planning_before_any_write() {
+    for alternate in ["kilo.jsonc", "config.json"] {
+        let user = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let kilo = user.path().join("kilo/kilo.json");
+        let alternate_path = kilo.parent().unwrap().join(alternate);
+        fs::create_dir_all(kilo.parent().unwrap()).unwrap();
+        let kilo_before = r#"{"mcp":{"other":{"command":"other"}}}"#;
+        fs::write(&kilo, kilo_before).unwrap();
+        fs::write(&alternate_path, b"{}").unwrap();
+        let claude = user.path().join(".claude.json");
+        let claude_before = r#"{"mcpServers":{"other":{"command":"other"}}}"#;
+        fs::write(&claude, claude_before).unwrap();
+        let options = SetupOptions {
+            user_home: user.path().into(),
+            config_overrides: [("EMO_KILO_CONFIG_PATH", kilo.clone())].into(),
+            emo_home: home.path().into(),
+            mcp_command: std::env::current_exe().unwrap(),
+            daemon_command: None,
+            path_entries: vec![],
+            project_root: None,
+            acknowledge_project_overrides: false,
+            dry_run: false,
+        };
+
+        let error = plan(&options).unwrap_err();
+        let message = format!("{error:#}");
+        assert!(
+            message.contains("Kilo Code CLI config is ambiguous"),
+            "{message}"
+        );
+        assert!(
+            message.contains("multiple supported config files"),
+            "{message}"
+        );
+        assert!(message.contains(alternate), "{message}");
+        assert!(
+            !message.contains(user.path().to_str().unwrap()),
+            "{message}"
+        );
+        assert!(
+            !message.contains(kilo.parent().unwrap().to_str().unwrap()),
+            "{message}"
+        );
+        assert_eq!(fs::read(&kilo).unwrap(), kilo_before.as_bytes());
+        assert_eq!(fs::read(&alternate_path).unwrap(), b"{}");
+        assert_eq!(fs::read(&claude).unwrap(), claude_before.as_bytes());
+        assert_eq!(fs::read_dir(home.path()).unwrap().count(), 0);
+    }
+}
+
+#[test]
+
+fn kilo_jsonc_only_default_is_not_detected_or_written() {
+    let user = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let kilo_jsonc = user.path().join(".config/kilo/kilo.jsonc");
+    fs::create_dir_all(kilo_jsonc.parent().unwrap()).unwrap();
+    fs::write(&kilo_jsonc, b"{}").unwrap();
+    let options = SetupOptions {
+        user_home: user.path().into(),
+        config_overrides: [].into(),
+        emo_home: home.path().into(),
+        mcp_command: std::env::current_exe().unwrap(),
+        daemon_command: None,
+        path_entries: vec![],
+        project_root: None,
+        acknowledge_project_overrides: false,
+        dry_run: false,
+    };
+
+    let report = plan(&options).unwrap();
+    assert_eq!(report.detected_count(), 0);
+    assert_eq!(fs::read(&kilo_jsonc).unwrap(), b"{}");
+    assert!(!kilo_jsonc.with_extension("json").exists());
+    assert_eq!(fs::read_dir(home.path()).unwrap().count(), 0);
+}
+
+#[test]
+
 fn duplicate_json_keys_abort_planning_before_any_write() {
     for (target, duplicate, override_name, exact_file) in [
         (
@@ -118,6 +487,30 @@ fn duplicate_json_keys_abort_planning_before_any_write() {
             true,
         ),
         (
+            "copilot/mcp-config.json",
+            r#"{"mcpServers":{"other":{"disabled":true}},"mcpServers":{"emo":{"command":"shadow"}}}"#,
+            Some("EMO_COPILOT_MCP_PATH"),
+            true,
+        ),
+        (
+            "amazon-q/mcp.json",
+            r#"{"mcpServers":{"other":{"disabled":true}},"mcpServers":{"emo":{"command":"shadow"}}}"#,
+            Some("EMO_AMAZON_Q_MCP_PATH"),
+            true,
+        ),
+        (
+            "kilo/kilo.json",
+            r#"{"mcp":{"other":{"disabled":true}},"mcp":{"emo":{"command":"shadow"}}}"#,
+            Some("EMO_KILO_CONFIG_PATH"),
+            true,
+        ),
+        (
+            "openclaw/openclaw.json",
+            r#"{"mcp":{"servers":{"other":{"disabled":true}},"servers":{"emo":{"command":"shadow"}}}}"#,
+            Some("EMO_OPENCLAW_CONFIG_PATH"),
+            true,
+        ),
+        (
             "pi/mcp.json",
             r#"{"mcpServers":{"other":{"disabled":true}},"mcpServers":{"emo":{"command":"shadow"}}}"#,
             Some("EMO_PI_MCP_PATH"),
@@ -127,6 +520,12 @@ fn duplicate_json_keys_abort_planning_before_any_write() {
             "t3/settings.json",
             r#"{"mcpServers":{"other":{"disabled":true}},"mcpServers":{"emo":{"command":"shadow"}}}"#,
             Some("EMO_T3_CODE_SETTINGS_PATH"),
+            true,
+        ),
+        (
+            "open-interpreter/config.toml",
+            "model = \"first\"\nmodel = \"second\"\n",
+            Some("EMO_OPEN_INTERPRETER_CONFIG_PATH"),
             true,
         ),
     ] {
@@ -164,7 +563,14 @@ fn duplicate_json_keys_abort_planning_before_any_write() {
 
         let error = plan(&options).unwrap_err();
         let message = format!("{error:#}");
-        assert!(message.contains("invalid JSON"), "{message}");
+        if target_path
+            .extension()
+            .is_some_and(|extension| extension == "toml")
+        {
+            assert!(message.contains("invalid TOML"), "{message}");
+        } else {
+            assert!(message.contains("invalid JSON"), "{message}");
+        }
         assert_eq!(fs::read(&target_path).unwrap(), duplicate.as_bytes());
         assert_eq!(fs::read(&claude).unwrap(), claude_before.as_bytes());
         assert_eq!(fs::read_dir(home.path()).unwrap().count(), 0);
@@ -172,6 +578,70 @@ fn duplicate_json_keys_abort_planning_before_any_write() {
 }
 
 #[test]
+
+fn openclaw_include_ambiguity_aborts_planning_before_any_write() {
+    for (target_json, included_name, included_json) in [
+        (
+            r#"{"$include":"./root.json","mcp":{"servers":{"other":{"command":"other"}}}}"#,
+            "root.json",
+            r#"{"mcp":{"servers":{"emo":{"enabled":false,"command":"/managed/bin/emo-mcp"}}}}"#,
+        ),
+        (
+            r#"{"mcp":{"$include":"./mcp.json","servers":{"other":{"command":"other"}}}}"#,
+            "mcp.json",
+            r#"{"servers":{"emo":{"enabled":false,"command":"/managed/bin/emo-mcp"}}}"#,
+        ),
+        (
+            r#"{"mcp":{"servers":{"$include":"./servers.json","other":{"command":"other"}}}}"#,
+            "servers.json",
+            r#"{"emo":{"enabled":false,"command":"/managed/bin/emo-mcp"}}"#,
+        ),
+    ] {
+        let user = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let target = user.path().join("openclaw/openclaw.json");
+        fs::create_dir_all(target.parent().unwrap()).unwrap();
+        fs::write(&target, target_json).unwrap();
+        let included = target.parent().unwrap().join(included_name);
+        fs::write(&included, included_json).unwrap();
+
+        let claude = user.path().join(".claude.json");
+        let claude_before = r#"{"mcpServers":{"other":{"command":"other"}}}"#;
+        fs::write(&claude, claude_before).unwrap();
+        let options = SetupOptions {
+            user_home: user.path().into(),
+            config_overrides: [("EMO_OPENCLAW_CONFIG_PATH", target.clone())].into(),
+            emo_home: home.path().into(),
+            mcp_command: std::env::current_exe().unwrap(),
+            daemon_command: None,
+            path_entries: vec![],
+            project_root: None,
+            acknowledge_project_overrides: false,
+            dry_run: false,
+        };
+
+        let error = plan(&options).unwrap_err();
+        let message = format!("{error:#}");
+        assert!(message.contains("$include"), "{message}");
+        assert!(
+            message.contains("effective server configuration"),
+            "{message}"
+        );
+        assert!(!message.contains(included_name), "{message}");
+        assert!(!message.contains("/managed/bin/emo-mcp"), "{message}");
+        assert!(
+            !message.contains(user.path().to_str().unwrap()),
+            "{message}"
+        );
+        assert_eq!(fs::read(&target).unwrap(), target_json.as_bytes());
+        assert_eq!(fs::read(&included).unwrap(), included_json.as_bytes());
+        assert_eq!(fs::read(&claude).unwrap(), claude_before.as_bytes());
+        assert_eq!(fs::read_dir(home.path()).unwrap().count(), 0);
+    }
+}
+
+#[test]
+
 fn continue_yaml_errors_abort_planning_before_any_write() {
     for duplicate in [
         "name: first\nname: second\nversion: 1.0.0\nschema: v1\n",
@@ -207,6 +677,289 @@ fn continue_yaml_errors_abort_planning_before_any_write() {
 }
 
 #[test]
+
+fn hermes_yaml_errors_abort_planning_before_any_write() {
+    for invalid in [
+        "model: first\nmodel: second\n",
+        "model: [unterminated\n",
+        "mcp_servers: []\n",
+        "defaults: &defaults\n  model: first\n  model: second\nmcp_servers: {}\n<<: *defaults\n",
+        "first: &first\n  model: first\nsecond: &second\n  model: second\n<<: *first\n<<: *second\n",
+    ] {
+        let user = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let target = user.path().join("hermes/config.yaml");
+        fs::create_dir_all(target.parent().unwrap()).unwrap();
+        fs::write(&target, invalid).unwrap();
+        let claude = user.path().join(".claude.json");
+        let claude_before = r#"{"mcpServers":{"other":{"command":"other"}}}"#;
+        fs::write(&claude, claude_before).unwrap();
+        let options = SetupOptions {
+            user_home: user.path().into(),
+            config_overrides: [("EMO_HERMES_CONFIG_PATH", target.clone())].into(),
+            emo_home: home.path().into(),
+            mcp_command: std::env::current_exe().unwrap(),
+            daemon_command: None,
+            path_entries: vec![],
+            project_root: None,
+            acknowledge_project_overrides: false,
+            dry_run: false,
+        };
+
+        let error = plan(&options).unwrap_err();
+        let message = format!("{error:#}");
+        assert!(
+            message.contains("YAML") || message.contains("mcp_servers"),
+            "{message}"
+        );
+        assert_eq!(fs::read(&target).unwrap(), invalid.as_bytes());
+        assert_eq!(fs::read(&claude).unwrap(), claude_before.as_bytes());
+        assert_eq!(fs::read_dir(home.path()).unwrap().count(), 0);
+    }
+}
+
+#[test]
+
+fn hermes_yaml_11_key_errors_abort_planning_before_any_write() {
+    for invalid in [
+        "settings: {y: first, yes: second}\n",
+        "settings: {Y: first, YES: second}\n",
+        "settings: {n: first, no: second}\n",
+        "settings: {N: first, NO: second}\n",
+        "settings: {yes: first, true: second}\n",
+        "settings:\n  &label theme: first\n  *label : second\n",
+    ] {
+        let user = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let target = user.path().join("hermes/config.yaml");
+        fs::create_dir_all(target.parent().unwrap()).unwrap();
+        fs::write(&target, invalid).unwrap();
+        let claude = user.path().join(".claude.json");
+        let claude_before = r#"{"mcpServers":{"other":{"command":"other"}}}"#;
+        fs::write(&claude, claude_before).unwrap();
+        let options = SetupOptions {
+            user_home: user.path().into(),
+            config_overrides: [("EMO_HERMES_CONFIG_PATH", target.clone())].into(),
+            emo_home: home.path().into(),
+            mcp_command: std::env::current_exe().unwrap(),
+            daemon_command: None,
+            path_entries: vec![],
+            project_root: None,
+            acknowledge_project_overrides: false,
+            dry_run: false,
+        };
+
+        let error = plan(&options).unwrap_err();
+        let message = format!("{error:#}");
+        assert!(message.contains("invalid YAML"), "{message}");
+        assert!(!message.contains("first"), "{message}");
+        assert!(!message.contains("second"), "{message}");
+        assert!(!message.contains("label"), "{message}");
+        assert_eq!(fs::read(&target).unwrap(), invalid.as_bytes());
+        assert_eq!(fs::read(&claude).unwrap(), claude_before.as_bytes());
+        assert_eq!(fs::read_dir(home.path()).unwrap().count(), 0);
+    }
+}
+
+#[test]
+
+fn hermes_merge_errors_abort_planning_before_any_write() {
+    for ambiguous in [
+        r#"defaults: &defaults
+  mcp_servers:
+    emo:
+      command: shadow-secret-canary
+other_setting: preserve
+<<: *defaults
+"#,
+        r#"defaults: &defaults
+  mcp_servers:
+    other:
+      command: keep-secret-canary
+<<: *defaults
+"#,
+        r#"defaults: &defaults
+  emo:
+    command: shadow-secret-canary
+  other:
+    command: keep-secret-canary
+mcp_servers:
+  <<: *defaults
+"#,
+        r#"mcp_servers: &shared
+  other:
+    command: keep-secret-canary
+backup: *shared
+"#,
+        r#"mcp_servers: &shared
+  other:
+    command: keep-secret-canary
+backup:
+  <<: *shared
+"#,
+        r#"defaults: &defaults
+  model: fixture-model
+  mcp_servers:
+    other:
+      command: keep-secret-canary
+mcp_servers:
+  direct:
+    command: direct-secret-canary
+<<: *defaults
+"#,
+        r#"base: &base
+  mcp_servers:
+    other:
+      command: keep-secret-canary
+defaults: &defaults
+  model: fixture-model
+  <<: *base
+mcp_servers:
+  direct:
+    command: direct-secret-canary
+<<: *defaults
+"#,
+        r#"first: &first
+  mcp_servers:
+    emo:
+      command: shadow-secret-canary
+second: &second
+  mcp_servers:
+    other:
+      command: keep-secret-canary
+mcp_servers:
+  direct:
+    command: direct-secret-canary
+<<: [*first, *second]
+"#,
+        r#"defaults: &defaults
+  model: fixture-model
+mcp_servers: &shared
+  other:
+    command: keep-secret-canary
+backup: *shared
+<<: *defaults
+"#,
+        r#"defaults: &defaults
+  model: fixture-model
+mcp_servers:
+  emo:
+    command: shadow-secret-canary
+<<: *defaults
+"#,
+    ] {
+        let user = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let target = user.path().join("hermes/config.yaml");
+        fs::create_dir_all(target.parent().unwrap()).unwrap();
+        fs::write(&target, ambiguous).unwrap();
+        let claude = user.path().join(".claude.json");
+        let claude_before = r#"{"mcpServers":{"other":{"command":"other"}}}"#;
+        fs::write(&claude, claude_before).unwrap();
+        let options = SetupOptions {
+            user_home: user.path().into(),
+            config_overrides: [("EMO_HERMES_CONFIG_PATH", target.clone())].into(),
+            emo_home: home.path().into(),
+            mcp_command: std::env::current_exe().unwrap(),
+            daemon_command: None,
+            path_entries: vec![],
+            project_root: None,
+            acknowledge_project_overrides: false,
+            dry_run: false,
+        };
+
+        let error = plan(&options).unwrap_err();
+        let message = format!("{error:#}");
+        assert!(
+            message.contains("aliases or merge keys")
+                || message.contains("existing emo entry differs"),
+            "{message}"
+        );
+        assert!(!message.contains("shadow-secret-canary"), "{message}");
+        assert!(!message.contains("keep-secret-canary"), "{message}");
+        assert!(!message.contains("direct-secret-canary"), "{message}");
+        assert!(!message.contains("defaults"), "{message}");
+        assert!(!message.contains("shared"), "{message}");
+        assert_eq!(fs::read(&target).unwrap(), ambiguous.as_bytes());
+        assert_eq!(fs::read(&claude).unwrap(), claude_before.as_bytes());
+        assert_eq!(fs::read_dir(home.path()).unwrap().count(), 0);
+    }
+}
+
+#[test]
+
+fn hermes_document_root_anchor_aborts_planning_before_any_write() {
+    let user = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let target = user.path().join("hermes/config.yaml");
+    fs::create_dir_all(target.parent().unwrap()).unwrap();
+    let original = "&root\nmodel: fixture-model\nbackup: *root\n";
+    fs::write(&target, original).unwrap();
+
+    let claude = user.path().join(".claude.json");
+    let claude_before = r#"{"mcpServers":{"other":{"command":"other"}}}"#;
+    fs::write(&claude, claude_before).unwrap();
+    let options = SetupOptions {
+        user_home: user.path().into(),
+        config_overrides: [("EMO_HERMES_CONFIG_PATH", target.clone())].into(),
+        emo_home: home.path().into(),
+        mcp_command: std::env::current_exe().unwrap(),
+        daemon_command: None,
+        path_entries: vec![],
+        project_root: None,
+        acknowledge_project_overrides: false,
+        dry_run: false,
+    };
+
+    let error = plan(&options).unwrap_err();
+    let message = format!("{error:#}");
+    assert!(message.contains("document root"), "{message}");
+    assert!(!message.contains("fixture-model"), "{message}");
+    assert!(
+        !message.contains(user.path().to_str().unwrap()),
+        "{message}"
+    );
+    assert_eq!(fs::read(&target).unwrap(), original.as_bytes());
+    assert_eq!(fs::read(&claude).unwrap(), claude_before.as_bytes());
+    assert_eq!(fs::read_dir(home.path()).unwrap().count(), 0);
+}
+
+#[test]
+
+fn hermes_tagged_document_root_anchor_aborts_planning_before_any_write() {
+    let user = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let target = user.path().join("hermes/config.yaml");
+    fs::create_dir_all(target.parent().unwrap()).unwrap();
+    let original = "!!map &root\nmcp_servers: {}\nbackup: *root\n";
+    fs::write(&target, original).unwrap();
+
+    let claude = user.path().join(".claude.json");
+    let claude_before = r#"{"mcpServers":{"other":{"command":"other"}}}"#;
+    fs::write(&claude, claude_before).unwrap();
+    let options = SetupOptions {
+        user_home: user.path().into(),
+        config_overrides: [("EMO_HERMES_CONFIG_PATH", target.clone())].into(),
+        emo_home: home.path().into(),
+        mcp_command: std::env::current_exe().unwrap(),
+        daemon_command: None,
+        path_entries: vec![],
+        project_root: None,
+        acknowledge_project_overrides: false,
+        dry_run: false,
+    };
+
+    let error = plan(&options).unwrap_err();
+    let message = format!("{error:#}");
+    assert!(message.contains("document root"), "{message}");
+    assert!(!message.contains(original), "{message}");
+    assert_eq!(fs::read(&target).unwrap(), original.as_bytes());
+    assert_eq!(fs::read(&claude).unwrap(), claude_before.as_bytes());
+    assert_eq!(fs::read_dir(home.path()).unwrap().count(), 0);
+}
+
+#[test]
+
 fn batch_55_clients_share_the_transaction_without_skills_or_policy_resets() {
     let user = tempfile::tempdir().unwrap();
     let home = tempfile::tempdir().unwrap();
@@ -270,6 +1023,7 @@ fn batch_55_clients_share_the_transaction_without_skills_or_policy_resets() {
 }
 
 #[test]
+
 fn gptme_and_goose_errors_abort_planning_before_any_write() {
     for (relative, before, override_name, message) in [
         (
@@ -333,6 +1087,7 @@ fn gptme_and_goose_errors_abort_planning_before_any_write() {
 }
 
 #[test]
+
 fn gptme_sibling_layers_abort_planning_before_any_write() {
     let user = tempfile::tempdir().unwrap();
     let home = tempfile::tempdir().unwrap();
@@ -363,6 +1118,7 @@ fn gptme_sibling_layers_abort_planning_before_any_write() {
 }
 
 #[test]
+
 fn gptme_sibling_layers_appearing_after_planning_abort_apply_before_writes() {
     for layer in ["config.runtime.toml", "config.local.toml"] {
         let user = tempfile::tempdir().unwrap();
@@ -404,6 +1160,7 @@ fn gptme_sibling_layers_appearing_after_planning_abort_apply_before_writes() {
 }
 
 #[test]
+
 fn project_layer_emo_overrides_fail_closed_before_any_write() {
     for (
         case,
@@ -549,6 +1306,7 @@ fn project_layer_emo_overrides_fail_closed_before_any_write() {
 }
 
 #[test]
+
 fn acknowledged_project_layer_emo_overrides_warn_without_rewriting_them() {
     for (case, user_relative, user_before, project_relative, project_before, override_name) in [
         (
@@ -657,6 +1415,7 @@ fn acknowledged_project_layer_emo_overrides_warn_without_rewriting_them() {
 }
 
 #[test]
+
 fn setup_cli_requires_explicit_project_override_acknowledgment() {
     let root = tempfile::tempdir().unwrap();
     let user = root.path().join("home");
@@ -718,6 +1477,7 @@ fn setup_cli_requires_explicit_project_override_acknowledgment() {
 }
 
 #[test]
+
 fn malformed_project_layer_config_aborts_without_leaking_contents() {
     let root = tempfile::tempdir().unwrap();
     let user = root.path().join("home");
@@ -751,6 +1511,7 @@ fn malformed_project_layer_config_aborts_without_leaking_contents() {
 }
 
 #[test]
+
 fn project_config_symlink_escapes_abort_planning_without_leaking_or_writing() {
     for parent_escape in [false, true] {
         let root = tempfile::tempdir().unwrap();
@@ -802,6 +1563,7 @@ fn project_config_symlink_escapes_abort_planning_without_leaking_or_writing() {
 }
 
 #[test]
+
 fn project_override_appearing_after_planning_aborts_before_harness_writes() {
     let root = tempfile::tempdir().unwrap();
     let user = root.path().join("home");
@@ -839,6 +1601,7 @@ fn project_override_appearing_after_planning_aborts_before_harness_writes() {
 }
 
 #[test]
+
 fn t3_project_override_appearing_after_acknowledged_plan_aborts_before_overwrite() {
     let root = tempfile::tempdir().unwrap();
     let user = root.path().join("home");
@@ -874,6 +1637,7 @@ fn t3_project_override_appearing_after_acknowledged_plan_aborts_before_overwrite
 }
 
 #[test]
+
 fn undetected_harness_project_config_does_not_block_detected_setup() {
     let root = tempfile::tempdir().unwrap();
     let user = root.path().join("home");
@@ -901,6 +1665,7 @@ fn undetected_harness_project_config_does_not_block_detected_setup() {
 }
 
 #[test]
+
 fn native_gptme_and_goose_path_redirects_are_honored_with_emo_overrides_winning() {
     let root = tempfile::tempdir().unwrap();
     let user = root.path().join("home");
@@ -967,6 +1732,7 @@ fn native_gptme_and_goose_path_redirects_are_honored_with_emo_overrides_winning(
 }
 
 #[test]
+
 fn native_pi_and_t3_path_redirects_are_honored_with_emo_overrides_winning() {
     let root = tempfile::tempdir().unwrap();
     let user = root.path().join("home");
@@ -1042,6 +1808,7 @@ fn native_pi_and_t3_path_redirects_are_honored_with_emo_overrides_winning() {
 }
 
 #[test]
+
 fn native_pi_and_t3_redirected_writes_leave_default_paths_untouched() {
     let root = tempfile::tempdir().unwrap();
     let user = root.path().join("home");
@@ -1092,6 +1859,7 @@ fn native_pi_and_t3_redirected_writes_leave_default_paths_untouched() {
 }
 
 #[test]
+
 fn invalid_native_pi_and_t3_path_redirects_fail_without_echoing_values() {
     let root = tempfile::tempdir().unwrap();
     for (name, value) in [
@@ -1127,6 +1895,7 @@ fn invalid_native_pi_and_t3_path_redirects_fail_without_echoing_values() {
 }
 
 #[test]
+
 fn goose_xdg_config_home_redirect_uses_the_etcetera_default() {
     let root = tempfile::tempdir().unwrap();
     let user = root.path().join("home");
@@ -1162,6 +1931,7 @@ fn goose_xdg_config_home_redirect_uses_the_etcetera_default() {
 }
 
 #[test]
+
 fn registry_queries_and_setup_preview_are_read_only_and_redacted() {
     let root = tempfile::tempdir().unwrap();
     let private = root.path().join("private-location-canary");
@@ -1177,10 +1947,19 @@ fn registry_queries_and_setup_preview_are_read_only_and_redacted() {
         (&["harness", "show", "zed"], true),
         (&["harness", "show", "devin-local"], true),
         (&["harness", "show", "roo-code"], true),
+        (&["harness", "show", "github-copilot-cli"], true),
+        (&["harness", "show", "amazon-q-developer-cli"], true),
+        (&["harness", "show", "kilocode"], true),
+        (&["harness", "show", "openclaw"], true),
+        (&["harness", "show", "hermes-agent"], true),
         (&["harness", "show", "pi"], true),
         (&["harness", "show", "t3-code"], true),
         (&["harness", "show", "gptme"], true),
         (&["harness", "show", "goose"], true),
+        (&["harness", "show", "codebuddy-cli"], true),
+        (&["harness", "show", "qoder"], true),
+        (&["harness", "show", "warp-cli"], true),
+        (&["harness", "show", "open-interpreter"], true),
         (&["harness", "show", "unknown-input-canary"], false),
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_emo"))
@@ -1190,6 +1969,9 @@ fn registry_queries_and_setup_preview_are_read_only_and_redacted() {
             .env("PATH", root.path())
             .env("CLINE_MCP_SETTINGS_PATH", private.join("cline.json"))
             .env("EMO_MCP_BIN", std::env::current_exe().unwrap())
+            .env("EMO_CODEBUDDY_MCP_PATH", private.join("codebuddy.json"))
+            .env("EMO_QODER_SETTINGS_PATH", private.join("qoder.json"))
+            .env("EMO_WARP_CLI_MCP_PATH", private.join("warp.json"))
             .env("EMO_FEISHU_APP_SECRET", "env-value-canary")
             .args(args)
             .output()
@@ -1218,6 +2000,10 @@ fn registry_queries_and_setup_preview_are_read_only_and_redacted() {
                 ),
                 "{text}"
             );
+            assert!(
+                text.contains("an existing opencode.jsonc fails closed"),
+                "{text}"
+            );
         }
         if args == ["harness", "show", "zed"] {
             assert!(
@@ -1241,6 +2027,23 @@ fn registry_queries_and_setup_preview_are_read_only_and_redacted() {
                 "existing editor-globalStorage-specific file required",
             ),
             (
+                "github-copilot-cli",
+                "default detection requires an existing user config",
+            ),
+            (
+                "amazon-q-developer-cli",
+                "certified only for the built-in default agent's legacy global mcp.json",
+            ),
+            (
+                "kilocode",
+                "default detection requires an existing kilo.json",
+            ),
+            ("openclaw", "normal JSON5 fails closed"),
+            (
+                "hermes-agent",
+                "lazy mode is omitted without a prior live schema cache",
+            ),
+            (
                 "pi",
                 "any project .pi/mcp.json mcpServers.emo entry at the current workspace root, including enabled=false, may override or disable the user-scope server",
             ),
@@ -1251,6 +2054,22 @@ fn registry_queries_and_setup_preview_are_read_only_and_redacted() {
             (
                 "gptme",
                 "workspace/.github gptme.toml and sibling gptme.local.toml emo overrides or MCP disablement",
+            ),
+            (
+                "codebuddy-cli",
+                "JSONC comments and trailing commas are accepted inside .mcp.json",
+            ),
+            (
+                "qoder",
+                "absolute QODER_CONFIG_DIR selects <dir>/settings.json",
+            ),
+            (
+                "warp-cli",
+                "macOS ~/.warp_cli/.mcp.json global mcpServers stdio schema",
+            ),
+            (
+                "open-interpreter",
+                "released pip package uses legacy YAML profiles",
             ),
             ("goose", "aliases, tags and merge keys are rejected"),
         ] {

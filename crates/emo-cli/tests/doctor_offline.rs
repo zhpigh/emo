@@ -76,6 +76,11 @@ fn offline_json_starts_no_daemon_writes_nothing_and_never_prints_secrets() {
                 "EMO_TELEGRAM_BOT_TOKEN",
                 Path::new("telegram-secret-canary"),
             ),
+            (
+                "EMO_LINE_CHANNEL_ACCESS_TOKEN",
+                Path::new("line-token-canary"),
+            ),
+            ("EMO_LINE_CHANNEL_SECRET", Path::new("line-secret-canary")),
             ("EMO_FEISHU_DOMAIN", Path::new(endpoint)),
             ("EMO_VIBER_BOT_TOKEN", Path::new("viber-secret-canary")),
             ("EMO_VIBER_SENDER_NAME", Path::new("emo")),
@@ -110,6 +115,8 @@ fn offline_json_starts_no_daemon_writes_nothing_and_never_prints_secrets() {
         &[
             "feishu-secret-canary",
             "telegram-secret-canary",
+            "line-token-canary",
+            "line-secret-canary",
             "viber-secret-canary",
         ],
     );
@@ -118,7 +125,10 @@ fn offline_json_starts_no_daemon_writes_nothing_and_never_prints_secrets() {
     assert_eq!(json["schema_version"], 2);
     assert_eq!(json["mode"], "offline");
     assert_eq!(json["exit_code"], 0);
-    assert_eq!(json["channels"].as_array().unwrap().len(), 13);
+    assert_eq!(
+        json["channels"].as_array().unwrap().len(),
+        emo_onboarding::CHANNELS.len()
+    );
     assert_eq!(
         json["channels"][0]["credential_refs"][0]["value_inspected"],
         false
@@ -132,6 +142,72 @@ fn offline_json_starts_no_daemon_writes_nothing_and_never_prints_secrets() {
     assert_eq!(viber["configured"], "configured");
     assert_eq!(viber["capabilities"]["receive"], false);
     assert_eq!(viber["capabilities"]["send_text"], true);
+}
+
+#[test]
+fn line_push_is_configured_with_only_the_access_token() {
+    let home = private_tempdir();
+    emo_store::FactStore::open(home.path().join("facts.db")).unwrap();
+    let output = isolated_command(
+        home.path(),
+        &[(
+            "EMO_LINE_CHANNEL_ACCESS_TOKEN",
+            Path::new("line-token-only-canary"),
+        )],
+    )
+    .args(["--channel", "line"])
+    .output()
+    .unwrap();
+
+    assert_eq!(output.status.code(), Some(0));
+    assert_secret_free(&output, &["line-token-only-canary"]);
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json["channels"][0]["configured"], "configured");
+    assert_eq!(json["channels"][0]["credential_refs"][0]["present"], true);
+    assert_eq!(
+        json["channels"][0]["credential_refs"][0]["value_inspected"],
+        true
+    );
+    assert_eq!(json["channels"][0]["credential_refs"][1]["present"], false);
+    assert_eq!(
+        json["channels"][0]["credential_refs"][1]["value_inspected"],
+        false
+    );
+}
+
+#[test]
+fn line_secret_without_access_token_is_invalid_and_redacted() {
+    let home = private_tempdir();
+    emo_store::FactStore::open(home.path().join("facts.db")).unwrap();
+    let output = isolated_command(
+        home.path(),
+        &[(
+            "EMO_LINE_CHANNEL_SECRET",
+            Path::new("line-secret-only-canary"),
+        )],
+    )
+    .args(["--channel", "line"])
+    .output()
+    .unwrap();
+
+    assert_eq!(output.status.code(), Some(1));
+    assert_secret_free(&output, &["line-secret-only-canary"]);
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json["channels"][0]["enabled"], true);
+    assert_eq!(json["channels"][0]["configured"], "invalid");
+    assert_eq!(json["channels"][0]["credential_refs"][0]["present"], false);
+    assert_eq!(json["channels"][0]["credential_refs"][1]["present"], true);
+    assert_eq!(
+        json["channels"][0]["credential_refs"][1]["value_inspected"],
+        true
+    );
+    assert!(
+        json["channels"][0]["reasons"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|reason| reason["code"] == "invalid_value")
+    );
 }
 
 #[test]
@@ -172,7 +248,7 @@ fn offline_json_has_stable_top_level_schema_and_structured_unknown_channel() {
     let home = private_tempdir();
     emo_store::FactStore::open(home.path().join("facts.db")).unwrap();
     let output = isolated_command(home.path(), &[])
-        .args(["--channel", "slack", "--channel", "email"])
+        .args(["--channel", "slack", "--channel", "not-a-channel"])
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(1));
@@ -199,12 +275,47 @@ fn offline_json_has_stable_top_level_schema_and_structured_unknown_channel() {
         .collect()
     );
     assert_eq!(json["channels"][0]["id"], "slack");
-    assert_eq!(json["channels"][1]["id"], "email");
+    assert_eq!(json["channels"][1]["id"], "not-a-channel");
     assert_eq!(json["channels"][1]["implemented"], false);
     assert_eq!(json["channels"][1]["reasons"][0]["code"], "unknown_channel");
     assert_eq!(
         json["channels"][1]["reasons"][0]["remediation"],
         "select_implemented_channel"
+    );
+}
+
+#[test]
+fn offline_json_reports_email_as_implemented_with_environment_only_guidance() {
+    let home = private_tempdir();
+    emo_store::FactStore::open(home.path().join("facts.db")).unwrap();
+    let output = isolated_command(home.path(), &[])
+        .args(["--channel", "email"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json["channels"][0]["id"], "email");
+    assert_eq!(json["channels"][0]["display_name"], "邮件");
+    assert_eq!(json["channels"][0]["implemented"], true);
+    assert_eq!(json["channels"][0]["configured"], "not_configured");
+    assert_eq!(
+        json["channels"][0]["reasons"][0]["code"],
+        "email_not_configured"
+    );
+    assert_eq!(
+        json["channels"][0]["reasons"][0]["remediation"],
+        "configure_email_account_environment"
+    );
+    assert_eq!(
+        json["channels"][0]["reasons"][0]["fields"],
+        serde_json::json!(["EMO_EMAIL_ACCOUNTS"])
+    );
+    assert!(
+        json["channels"][0]["credential_refs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|reference| reference["value_inspected"] == false)
     );
 }
 
@@ -239,6 +350,42 @@ fn offline_json_distinguishes_partial_config_and_missing_store() {
         serde_json::json!(["EMO_SLACK_BOT_TOKEN", "EMO_SLACK_APP_TOKEN"])
     );
     assert_eq!(json["channels"][0]["authorized"], "not_checked");
+}
+
+#[test]
+fn teams_offline_doctor_checks_config_without_reading_the_secret() {
+    let home = private_tempdir();
+    emo_store::FactStore::open(home.path().join("facts.db")).unwrap();
+    let secret = "synthetic-teams-secret";
+    let configured = [
+        ("EMO_TEAMS_TENANT_ID", Path::new("botframework.com")),
+        (
+            "EMO_TEAMS_CLIENT_ID",
+            Path::new("22222222-2222-2222-2222-222222222222"),
+        ),
+        ("EMO_TEAMS_CLIENT_SECRET", Path::new(secret)),
+        ("EMO_TEAMS_REGION", Path::new("emea")),
+    ];
+    let mut tenant_path = configured.to_vec();
+    tenant_path.push(("EMO_TEAMS_TENANT_IN_PATH", Path::new("1")));
+    for (env, state, code) in [
+        (&configured[..], "configured", 0),
+        (&configured[3..], "invalid", 1),
+        (&tenant_path[..], "invalid", 1),
+    ] {
+        let output = isolated_command(home.path(), env)
+            .args(["--channel", "teams"])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(code));
+        assert_secret_free(&output, &[secret]);
+        let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let channel = &json["channels"][0];
+        assert_eq!(channel["configured"], state);
+        assert_eq!(channel["authorized"], "not_checked");
+        assert_eq!(channel["credential_refs"][0]["value_inspected"], false);
+        assert_eq!(channel["capabilities"]["send_file"], false);
+    }
 }
 
 #[test]
@@ -409,6 +556,12 @@ fn selected_summary_and_partial_pairs_are_selection_scoped() {
         ),
         ("qq", "EMO_QQ_APP_ID", "EMO_QQ_CLIENT_SECRET"),
         ("wecom", "EMO_WECOM_BOT_ID", "EMO_WECOM_BOT_SECRET"),
+        ("x", "EMO_X_ACCESS_TOKEN", "EMO_X_USER_ID"),
+        (
+            "whatsapp",
+            "EMO_WHATSAPP_ACCESS_TOKEN",
+            "EMO_WHATSAPP_PHONE_NUMBER_ID",
+        ),
     ] {
         let output = isolated_command(home.path(), &[(identifier, Path::new("synthetic-id"))])
             .args(["--channel", channel_id])
@@ -417,7 +570,10 @@ fn selected_summary_and_partial_pairs_are_selection_scoped() {
         assert_eq!(output.status.code(), Some(1));
         let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(json["summary"]["implemented"], 1);
-        assert_eq!(json["summary"]["registry_total"], 13);
+        assert_eq!(
+            json["summary"]["registry_total"],
+            emo_onboarding::CHANNELS.len()
+        );
         assert_eq!(json["summary"]["invalid"], 1);
         assert_eq!(
             json["channels"][0]["reasons"][0]["code"],
@@ -426,6 +582,87 @@ fn selected_summary_and_partial_pairs_are_selection_scoped() {
         assert_eq!(
             json["channels"][0]["reasons"][0]["fields"],
             serde_json::json!([secret, identifier])
+        );
+    }
+}
+
+#[test]
+fn whatsapp_doctor_requires_bounded_allowlist_and_explicit_authorization() {
+    let home = private_tempdir();
+    emo_store::FactStore::open(home.path().join("facts.db")).unwrap();
+    for (field, value) in [
+        ("EMO_WHATSAPP_ALLOWED_RECIPIENTS", ""),
+        ("EMO_WHATSAPP_ALLOWED_RECIPIENTS", "8613812345678"),
+        (
+            "EMO_WHATSAPP_ALLOWED_RECIPIENTS",
+            "phone:12345678,phone:12345678",
+        ),
+        ("EMO_WHATSAPP_SEND_AUTHORIZED", "false"),
+        ("EMO_WHATSAPP_SEND_AUTHORIZED", "yes"),
+    ] {
+        let output = isolated_command(
+            home.path(),
+            &[
+                ("EMO_WHATSAPP_ACCESS_TOKEN", Path::new("synthetic-token")),
+                ("EMO_WHATSAPP_PHONE_NUMBER_ID", Path::new("106540352242922")),
+                (
+                    "EMO_WHATSAPP_ALLOWED_RECIPIENTS",
+                    Path::new("phone:8613812345678"),
+                ),
+                ("EMO_WHATSAPP_SEND_AUTHORIZED", Path::new("true")),
+                (field, Path::new(value)),
+            ],
+        )
+        .args(["--channel", "whatsapp"])
+        .output()
+        .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{field}={value:?}");
+        let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(json["channels"][0]["configured"], "invalid");
+        assert!(
+            json["channels"][0]["reasons"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|reason| reason["fields"]
+                    .as_array()
+                    .is_some_and(|fields| { fields.iter().any(|item| item == field) }))
+        );
+        assert_secret_free(&output, &["synthetic-token"]);
+    }
+
+    for missing in [
+        "EMO_WHATSAPP_ALLOWED_RECIPIENTS",
+        "EMO_WHATSAPP_SEND_AUTHORIZED",
+    ] {
+        let mut environment = vec![
+            ("EMO_WHATSAPP_ACCESS_TOKEN", Path::new("synthetic-token")),
+            ("EMO_WHATSAPP_PHONE_NUMBER_ID", Path::new("106540352242922")),
+            (
+                "EMO_WHATSAPP_ALLOWED_RECIPIENTS",
+                Path::new("phone:8613812345678"),
+            ),
+            ("EMO_WHATSAPP_SEND_AUTHORIZED", Path::new("true")),
+        ];
+        environment.retain(|(name, _)| *name != missing);
+        let output = isolated_command(home.path(), &environment)
+            .args(["--channel", "whatsapp"])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "missing {missing}");
+        let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(json["channels"][0]["configured"], "invalid");
+        assert!(
+            json["channels"][0]["reasons"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|reason| {
+                    reason["code"] == "missing_field"
+                        && reason["fields"]
+                            .as_array()
+                            .is_some_and(|fields| fields.iter().any(|item| item == missing))
+                })
         );
     }
 }

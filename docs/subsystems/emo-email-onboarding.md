@@ -2,7 +2,7 @@
 
 Offline capability registry and discovery contracts for email setup. This
 crate is intentionally separate from the transport: it defines the single
-`email` channel's future account metadata, never a new channel id.
+`email` channel's account-discovery metadata, never a new channel id.
 
 ## What exists in this slice
 
@@ -33,10 +33,10 @@ makes no network request, and does not write to `EMO_HOME`. Its human output
 explicitly says `static registry only`, `not live verified`, and `requires user
 confirmation`. Unknown domains fall back to the generic IMAP/SMTP profile and
 always require confirmation. Use `emo email discover - [--json]` or omit the
-positional address to read one line from stdin and avoid placing the address in
-`emo`'s argv. Direct positional input remains supported but may be visible in
-local process listings, shell history, or audit logs; stdin producers may have
-their own exposure.
+positional address to read [one bounded line from stdin](emo-cli.md#commands)
+and avoid placing the address in `emo`'s argv. Direct positional input remains
+supported but may be visible in local process listings, shell history, or audit
+logs; stdin producers may have their own exposure.
 
 ## Boundaries
 
@@ -89,8 +89,8 @@ personal 163 entry explicitly labels its NetEase enterprise page as an
 unconfirmed general reference, Tencent Exmail labels `service.rtxmail.net` as an
 unconfirmed non-canonical reference, and QQ Mail labels Tencent HiFlow as a
 secondary integration reference. All three require user confirmation.
-The separate, still-unmerged channel work owns transport and send semantics;
-this slice does not change or claim those interfaces.
+The unified email channel owns transport and send semantics; this discovery
+slice does not change or claim those interfaces.
 
 ## Owner-supplied requirements
 

@@ -250,6 +250,7 @@ impl WeChatDesktopChannel {
         MessageView {
             envelope: Self::message_envelope(target_id, body, message_id),
             text: Some(String::from_utf8_lossy(body.as_bytes()).into_owned()),
+            email: None,
         }
     }
 
@@ -588,9 +589,11 @@ impl Channel for WeChatDesktopChannel {
             id: CONNECTOR_ID.into(),
             display_name: "微信".into(),
             connected: status.state == DesktopConnectorState::Ready,
+            degraded: false,
             can_send_text: status.capabilities.send_text,
             can_send_file: false,
             can_download: false,
+            readiness: None,
         }
     }
 

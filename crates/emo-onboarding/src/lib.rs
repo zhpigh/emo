@@ -2,16 +2,23 @@
 //! onboarding diagnostics.
 //!
 //! The registry describes implementation capability, not live authorization.
-//! Offline checks never open a channel, start a process, or inspect credential
-//! values. Secret fields are presence-only; their values are never requested.
+//! Offline checks never open a channel, start a process, or perform network I/O.
+//! Offline checks never open a channel, start a process, or retain/emit
+//! credential values. Email secrets receive only a redacted shape validation so
+//! diagnostics fail closed exactly like daemon startup; other secret fields
+//! remain presence-only and their values are never requested.
+//! Secret fields are presence-only except where a channel has an explicit local
+//! pure-validation contract; LINE validates credential shape without echoing it.
 
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::path::Path;
 
+use emo_core::SecretBytes;
 use emo_core::config::{
     DINGTALK_ENDPOINT, FEISHU_ENDPOINT, OfficialEndpoint, QQ_API_ENDPOINT, QQ_TOKEN_ENDPOINT,
-    WECOM_ENDPOINT,
+    WECOM_ENDPOINT, WHATSAPP_GRAPH_ENDPOINT, parse_whatsapp_allowed_recipients,
+    valid_whatsapp_account_id, valid_whatsapp_graph_version,
 };
 use serde::Serialize;
 
@@ -52,6 +59,22 @@ pub enum FieldValidation {
     Boolean,
     GoogleChatSpaces,
     GoogleChatPollMillis,
+    WhatsAppPhoneNumberId,
+    WhatsAppGraphVersion,
+    WhatsAppAllowedRecipients,
+    WhatsAppSendAuthorization,
+    EmailConfirmationTtl,
+    EmailPollMillis,
+    EmailBoolean,
+    EmailImapUsername,
+    EmailSmtpUsername,
+    EntraGuid,
+    TeamsTenant,
+    TeamsRegion,
+    XUserId,
+    XReadiness,
+    XPollSeconds,
+    XMaxResults,
     MatrixHomeserver,
     MatrixRooms,
     MatrixSendRooms,
@@ -130,7 +153,7 @@ const REASON_METADATA: &[ReasonMetadata] = &[
     ReasonMetadata {
         code: "invalid_value",
         remediation: "correct_config_field",
-        summary: "A non-secret configuration field has an invalid value.",
+        summary: "A configuration field has an invalid value.",
     },
     ReasonMetadata {
         code: "app_not_found",
@@ -171,6 +194,11 @@ const REASON_METADATA: &[ReasonMetadata] = &[
         code: "authorization_not_checked",
         remediation: "run_explicit_read_only_probe",
         summary: "Offline diagnostics cannot prove platform authorization.",
+    },
+    ReasonMetadata {
+        code: "email_not_configured",
+        remediation: "configure_email_account_environment",
+        summary: "Email is implemented but no account environment is configured.",
     },
 ];
 
@@ -495,6 +523,201 @@ const SLACK_FIELDS: &[ConfigField] = &[
     },
 ];
 
+const EMAIL_FIELDS: &[ConfigField] = &[
+    ConfigField {
+        name: "EMO_EMAIL_ACCOUNTS",
+        required: true,
+        secret: false,
+        validation: Some(FieldValidation::NonEmpty),
+    },
+    ConfigField {
+        name: "EMO_EMAIL_IMAP_USERNAME",
+        required: true,
+        secret: false,
+        validation: Some(FieldValidation::EmailImapUsername),
+    },
+    ConfigField {
+        name: "EMO_EMAIL_SMTP_USERNAME",
+        required: true,
+        secret: false,
+        validation: Some(FieldValidation::EmailSmtpUsername),
+    },
+    ConfigField {
+        name: "EMO_EMAIL_ALLOW_ATTACHMENTS",
+        required: false,
+        secret: false,
+        validation: Some(FieldValidation::EmailBoolean),
+    },
+    ConfigField {
+        name: "EMO_EMAIL_ALLOW_BCC",
+        required: false,
+        secret: false,
+        validation: Some(FieldValidation::EmailBoolean),
+    },
+    ConfigField {
+        name: "EMO_EMAIL_CONFIRM_TTL_SECONDS",
+        required: false,
+        secret: false,
+        validation: Some(FieldValidation::EmailConfirmationTtl),
+    },
+    ConfigField {
+        name: "EMO_EMAIL_POLL_MS",
+        required: false,
+        secret: false,
+        validation: Some(FieldValidation::EmailPollMillis),
+    },
+    ConfigField {
+        name: "EMO_EMAIL_OAUTH_TOKEN_URL",
+        required: false,
+        secret: false,
+        validation: None,
+    },
+    ConfigField {
+        name: "EMO_EMAIL_OAUTH_CLIENT_ID",
+        required: false,
+        secret: true,
+        validation: None,
+    },
+    ConfigField {
+        name: "EMO_EMAIL_OAUTH_CLIENT_SECRET",
+        required: false,
+        secret: true,
+        validation: None,
+    },
+    ConfigField {
+        name: "EMO_EMAIL_OAUTH_SCOPE",
+        required: false,
+        secret: false,
+        validation: None,
+    },
+];
+
+const TEAMS_FIELDS: &[ConfigField] = &[
+    ConfigField {
+        name: "EMO_TEAMS_TENANT_ID",
+        required: true,
+        secret: false,
+        validation: Some(FieldValidation::TeamsTenant),
+    },
+    ConfigField {
+        name: "EMO_TEAMS_CLIENT_ID",
+        required: true,
+        secret: false,
+        validation: Some(FieldValidation::EntraGuid),
+    },
+    ConfigField {
+        name: "EMO_TEAMS_CLIENT_SECRET",
+        required: true,
+        secret: true,
+        validation: None,
+    },
+    ConfigField {
+        name: "EMO_TEAMS_REGION",
+        required: false,
+        secret: false,
+        validation: Some(FieldValidation::TeamsRegion),
+    },
+    ConfigField {
+        name: "EMO_TEAMS_TENANT_IN_PATH",
+        required: false,
+        secret: false,
+        validation: Some(FieldValidation::Boolean),
+    },
+];
+
+const X_FIELDS: &[ConfigField] = &[
+    ConfigField {
+        name: "EMO_X_ACCESS_TOKEN",
+        required: true,
+        secret: true,
+        validation: None,
+    },
+    ConfigField {
+        name: "EMO_X_USER_ID",
+        required: true,
+        secret: false,
+        validation: Some(FieldValidation::XUserId),
+    },
+    ConfigField {
+        name: "EMO_X_CLIENT_ID",
+        required: false,
+        secret: false,
+        validation: None,
+    },
+    ConfigField {
+        name: "EMO_X_REDIRECT_URI",
+        required: false,
+        secret: false,
+        validation: None,
+    },
+    ConfigField {
+        name: "EMO_X_READINESS",
+        required: false,
+        secret: false,
+        validation: Some(FieldValidation::XReadiness),
+    },
+    ConfigField {
+        name: "EMO_X_POLL_INTERVAL_SECONDS",
+        required: false,
+        secret: false,
+        validation: Some(FieldValidation::XPollSeconds),
+    },
+    ConfigField {
+        name: "EMO_X_MAX_RESULTS",
+        required: false,
+        secret: false,
+        validation: Some(FieldValidation::XMaxResults),
+    },
+];
+
+const LINE_FIELDS: &[ConfigField] = &[
+    ConfigField {
+        name: "EMO_LINE_CHANNEL_ACCESS_TOKEN",
+        required: true,
+        secret: true,
+        validation: None,
+    },
+    ConfigField {
+        name: "EMO_LINE_CHANNEL_SECRET",
+        required: false,
+        secret: true,
+        validation: None,
+    },
+];
+
+const WHATSAPP_FIELDS: &[ConfigField] = &[
+    ConfigField {
+        name: "EMO_WHATSAPP_ACCESS_TOKEN",
+        required: true,
+        secret: true,
+        validation: None,
+    },
+    ConfigField {
+        name: "EMO_WHATSAPP_PHONE_NUMBER_ID",
+        required: true,
+        secret: false,
+        validation: Some(FieldValidation::WhatsAppPhoneNumberId),
+    },
+    ConfigField {
+        name: "EMO_WHATSAPP_GRAPH_VERSION",
+        required: false,
+        secret: false,
+        validation: Some(FieldValidation::WhatsAppGraphVersion),
+    },
+    ConfigField {
+        name: "EMO_WHATSAPP_ALLOWED_RECIPIENTS",
+        required: true,
+        secret: false,
+        validation: Some(FieldValidation::WhatsAppAllowedRecipients),
+    },
+    ConfigField {
+        name: "EMO_WHATSAPP_SEND_AUTHORIZED",
+        required: true,
+        secret: false,
+        validation: Some(FieldValidation::WhatsAppSendAuthorization),
+    },
+];
+
 const FEISHU_ENDPOINTS: &[EndpointProfile] = &[EndpointProfile {
     id: "feishu",
     official_endpoint: FEISHU_ENDPOINT.default,
@@ -616,8 +839,78 @@ const SLACK_ENDPOINTS: &[EndpointProfile] = &[EndpointProfile {
     policy: None,
 }];
 
-/// Stable order is part of the CLI and JSON contract. Only channels present on
-/// the implementation branch belong here; the planned email adapter does not.
+const TEAMS_ENDPOINTS: &[EndpointProfile] = &[
+    EndpointProfile {
+        id: "teams-entra",
+        official_endpoint: "https://login.microsoftonline.com",
+        override_var: None,
+        policy: None,
+    },
+    EndpointProfile {
+        id: "teams-acs",
+        official_endpoint: "https://amer.botapi.skype.com",
+        override_var: None,
+        policy: None,
+    },
+    EndpointProfile {
+        id: "teams-signalr",
+        official_endpoint: "wss://<instance>.service.signalr.net",
+        override_var: None,
+        policy: None,
+    },
+    EndpointProfile {
+        id: "teams-rest",
+        official_endpoint: "https://smba.trafficmanager.net",
+        override_var: None,
+        policy: None,
+    },
+];
+
+const X_ENDPOINTS: &[EndpointProfile] = &[
+    EndpointProfile {
+        id: "x-api",
+        official_endpoint: "https://api.x.com",
+        override_var: None,
+        policy: None,
+    },
+    EndpointProfile {
+        id: "x-oauth-authorize",
+        official_endpoint: "https://x.com/i/oauth2/authorize",
+        override_var: None,
+        policy: None,
+    },
+    EndpointProfile {
+        id: "x-oauth-token",
+        official_endpoint: "https://api.x.com/2/oauth2/token",
+        override_var: None,
+        policy: None,
+    },
+    EndpointProfile {
+        id: "x-oauth-revoke",
+        official_endpoint: "https://api.x.com/2/oauth2/revoke",
+        override_var: None,
+        policy: None,
+    },
+];
+
+const LINE_ENDPOINTS: &[EndpointProfile] = &[EndpointProfile {
+    id: "line-messaging-api",
+    official_endpoint: "https://api.line.me",
+    override_var: None,
+    policy: None,
+}];
+
+/// Stable order is part of the CLI and JSON contract. Only implemented channels
+/// belong here; mailboxes remain internal accounts of the single email channel.
+/// Only channels present on the implementation branch belong here; the planned
+/// email adapter does not.
+const WHATSAPP_ENDPOINTS: &[EndpointProfile] = &[EndpointProfile {
+    id: "whatsapp-cloud-graph",
+    official_endpoint: WHATSAPP_GRAPH_ENDPOINT.default,
+    override_var: None,
+    policy: Some(WHATSAPP_GRAPH_ENDPOINT),
+}];
+
 pub const CHANNELS: &[ChannelDescriptor] = &[
     ChannelDescriptor {
         id: "feishu",
@@ -925,6 +1218,123 @@ pub const CHANNELS: &[ChannelDescriptor] = &[
         docs_path: "docs/subsystems/emo-channel-slack.md",
         reasons: REASON_METADATA,
     },
+    ChannelDescriptor {
+        id: "email",
+        display_name: "邮件",
+        official_api: true,
+        capabilities: Capabilities {
+            receive: true,
+            send_text: true,
+            send_file: true,
+            download: false,
+        },
+        fields: EMAIL_FIELDS,
+        credential_pairs: &[],
+        endpoints: &[],
+        authorizations: &[
+            "Environment-only account configuration; no credential values are inspected offline",
+            "Per-account implicit-TLS IMAP/SMTP hosts and explicit OAuth2 or app-password mode",
+            "Owner-controlled recipient allowlist for every To/Cc/Bcc recipient",
+            "Live provider authorization and delivery remain not checked",
+        ],
+        default_mode: "receive_only",
+        target_format: "email:prepare",
+        docs_path: "docs/subsystems/emo-channel-email.md",
+        reasons: REASON_METADATA,
+    },
+    ChannelDescriptor {
+        id: "teams",
+        display_name: "Microsoft Teams",
+        official_api: true,
+        capabilities: Capabilities {
+            receive: true,
+            send_text: true,
+            send_file: false,
+            download: false,
+        },
+        fields: TEAMS_FIELDS,
+        credential_pairs: &[("EMO_TEAMS_CLIENT_ID", "EMO_TEAMS_CLIENT_SECRET")],
+        endpoints: TEAMS_ENDPOINTS,
+        authorizations: &[
+            "Microsoft Entra app with client credentials and api.botframework.com/.default",
+            "Teams agent/bot registration with ACS Socket Mode enabled (public preview)",
+            "Tenant/team installation and bot permission to send messages",
+        ],
+        default_mode: "receive_only",
+        target_format: "<official-service-url>|conversation:<conversation-id>",
+        docs_path: "docs/subsystems/emo-channel-teams.md",
+        reasons: REASON_METADATA,
+    },
+    ChannelDescriptor {
+        id: "x",
+        display_name: "X",
+        official_api: true,
+        capabilities: Capabilities {
+            receive: true,
+            send_text: true,
+            send_file: false,
+            download: false,
+        },
+        fields: X_FIELDS,
+        credential_pairs: &[("EMO_X_ACCESS_TOKEN", "EMO_X_USER_ID")],
+        endpoints: X_ENDPOINTS,
+        authorizations: &["dm.read", "dm.write", "tweet.read", "users.read"],
+        default_mode: "receive_only",
+        target_format: "user:<participant_id> | conversation:<dm_conversation_id>",
+        docs_path: "docs/subsystems/emo-channel-x.md",
+        reasons: REASON_METADATA,
+    },
+    ChannelDescriptor {
+        id: "line",
+        display_name: "LINE",
+        official_api: true,
+        capabilities: Capabilities {
+            receive: false,
+            send_text: true,
+            send_file: false,
+            download: false,
+        },
+        fields: LINE_FIELDS,
+        credential_pairs: &[],
+        endpoints: LINE_ENDPOINTS,
+        authorizations: &[
+            "Official LINE provider and Messaging API channel",
+            "Channel access token permitted to push to approved targets",
+            "Target user, group, or room satisfies LINE delivery conditions",
+            "Public webhook ingress remains blocked by owner policy",
+        ],
+        default_mode: "send_only",
+        target_format: "user:U<userId> | group:C<groupId> | room:R<roomId>",
+        docs_path: "docs/subsystems/emo-channel-line.md",
+        reasons: REASON_METADATA,
+    },
+    ChannelDescriptor {
+        id: "whatsapp",
+        display_name: "WhatsApp Cloud",
+        official_api: true,
+        capabilities: Capabilities {
+            receive: false,
+            send_text: true,
+            send_file: false,
+            download: false,
+        },
+        fields: WHATSAPP_FIELDS,
+        credential_pairs: &[("EMO_WHATSAPP_ACCESS_TOKEN", "EMO_WHATSAPP_PHONE_NUMBER_ID")],
+        endpoints: WHATSAPP_ENDPOINTS,
+        authorizations: &[
+            "Meta Business portfolio and WhatsApp Business Account",
+            "Business phone number registered to the WhatsApp Business Account",
+            "Cloud API access token with messaging permission for the configured phone-number id",
+            "Exact canonical recipients in the bounded EMO_WHATSAPP_ALLOWED_RECIPIENTS allowlist",
+            "Explicit EMO_WHATSAPP_SEND_AUTHORIZED=true before any transport request",
+            "Recipient opt-in and the customer-service window or an approved template",
+            "Owner-approved public HTTPS webhook ingress is required before receive can be enabled",
+        ],
+        default_mode: "send_only",
+        target_format: "phone:<8-15 decimal digits>",
+        docs_path: "docs/subsystems/emo-channel-whatsapp.md",
+        reasons: REASON_METADATA,
+    },
 ];
 
 pub fn channel(id: &str) -> Option<&'static ChannelDescriptor> {
@@ -968,22 +1378,79 @@ pub fn credential_guide() -> String {
     lines.join("\n")
 }
 
-/// Existence-only environment access. Implementations must not call `value`
-/// for fields marked `secret`.
+/// Local environment access. Implementations must not call `value` for fields
+/// marked `secret`; email diagnostics use [`Environment::validate_secret`] to
+/// inspect only presence/shape and never receive the secret value.
+/// Environment access for offline diagnostics. Secret fields are normally
+/// existence-only; a channel may opt into a documented local pure-validation
+/// contract such as LINE and must report those reads via `value_inspected`.
 pub trait Environment {
     fn present(&self, name: &str) -> bool;
     fn value(&self, name: &str) -> Option<OsString>;
+
+    /// Classify a secret without returning or retaining its bytes. The default
+    /// preserves presence-only behavior for unrelated channel diagnostics.
+    fn validate_secret(&self, name: &str) -> SecretValidation {
+        if self.present(name) {
+            SecretValidation::Valid
+        } else {
+            SecretValidation::Absent
+        }
+    }
+}
+
+/// Redacted result of inspecting a secret's environment representation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SecretValidation {
+    Absent,
+    Empty,
+    Invalid,
+    Valid,
+}
+
+impl SecretValidation {
+    fn present(self) -> bool {
+        !matches!(self, Self::Absent)
+    }
+}
+
+/// Inspect only UTF-8 validity and emptiness/whitespace without copying the
+/// value. The system environment path moves its owned representation into a
+/// zeroizing owner before dropping it.
+fn classify_secret(value: Option<&std::ffi::OsStr>) -> SecretValidation {
+    let Some(value) = value else {
+        return SecretValidation::Absent;
+    };
+    match value.to_str() {
+        None => SecretValidation::Invalid,
+        Some("") => SecretValidation::Empty,
+        Some(value) if value.trim().is_empty() => SecretValidation::Invalid,
+        Some(_) => SecretValidation::Valid,
+    }
 }
 
 pub struct SystemEnvironment;
 
 impl Environment for SystemEnvironment {
     fn present(&self, name: &str) -> bool {
-        std::env::var_os(name).is_some()
+        let Some(value) = std::env::var_os(name) else {
+            return false;
+        };
+        drop(SecretBytes::new(value.into_encoded_bytes()));
+        true
     }
 
     fn value(&self, name: &str) -> Option<OsString> {
         std::env::var_os(name)
+    }
+
+    fn validate_secret(&self, name: &str) -> SecretValidation {
+        let Some(value) = std::env::var_os(name) else {
+            return SecretValidation::Absent;
+        };
+        let validation = classify_secret(Some(value.as_os_str()));
+        drop(SecretBytes::new(value.into_encoded_bytes()));
+        validation
     }
 }
 
@@ -991,22 +1458,26 @@ impl Environment for SystemEnvironment {
 pub struct DiagnosticReason {
     pub code: &'static str,
     pub remediation: &'static str,
-    pub fields: Vec<&'static str>,
+    pub fields: Vec<String>,
 }
 
 impl DiagnosticReason {
-    fn new(metadata: ReasonMetadata, fields: Vec<&'static str>) -> Self {
+    fn new<I, S>(metadata: ReasonMetadata, fields: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
         Self {
             code: metadata.code,
             remediation: metadata.remediation,
-            fields,
+            fields: fields.into_iter().map(Into::into).collect(),
         }
     }
 }
 
 #[derive(Debug, Clone, Serialize)]
 pub struct CredentialReference {
-    pub name: &'static str,
+    pub name: String,
     pub present: bool,
     pub value_inspected: bool,
 }
@@ -1128,6 +1599,51 @@ fn validate_field(
         FieldValidation::GoogleChatPollMillis => value
             .parse::<u64>()
             .is_ok_and(|millis| (1_000..=60_000).contains(&millis)),
+        FieldValidation::WhatsAppPhoneNumberId => valid_whatsapp_account_id(value),
+        FieldValidation::WhatsAppGraphVersion => valid_whatsapp_graph_version(value),
+        FieldValidation::WhatsAppAllowedRecipients => {
+            parse_whatsapp_allowed_recipients(value).is_some()
+        }
+        FieldValidation::WhatsAppSendAuthorization => {
+            emo_core::config::parse_config_bool(value) == Some(true)
+        }
+        FieldValidation::EmailConfirmationTtl => value
+            .parse::<u64>()
+            .is_ok_and(|seconds| (1..=300).contains(&seconds)),
+        FieldValidation::EmailPollMillis => value
+            .parse::<u64>()
+            .is_ok_and(|millis| (250..=300_000).contains(&millis)),
+        FieldValidation::EmailBoolean => {
+            emo_channel_email::config::parse_email_flag(value).is_some()
+        }
+        FieldValidation::EmailImapUsername => {
+            emo_channel_email::transport::validate_imap_username(value).is_ok()
+        }
+        FieldValidation::EmailSmtpUsername => {
+            emo_channel_email::transport::validate_smtp_username(value).is_ok()
+        }
+        FieldValidation::EntraGuid => emo_core::config::is_entra_guid(value),
+        FieldValidation::TeamsTenant => emo_core::config::is_teams_tenant(value),
+        FieldValidation::TeamsRegion => emo_core::config::TEAMS_REGIONS.contains(&value),
+        FieldValidation::XUserId => {
+            !value.is_empty()
+                && value.len() <= 19
+                && value.bytes().all(|byte| byte.is_ascii_digit())
+        }
+        FieldValidation::XReadiness => {
+            matches!(
+                value,
+                "" | "implemented_but_unverified" | "missing_entitlement" | "live_verified"
+            )
+        }
+        FieldValidation::XPollSeconds => value
+            .trim()
+            .parse::<u64>()
+            .is_ok_and(|seconds| (180..=3_600).contains(&seconds)),
+        FieldValidation::XMaxResults => value
+            .trim()
+            .parse::<usize>()
+            .is_ok_and(|results| (1..=100).contains(&results)),
         FieldValidation::MatrixHomeserver => {
             emo_channel_matrix::config::validate_homeserver(value).is_ok()
         }
@@ -1255,7 +1771,7 @@ fn validate_matrix_relationships(
     }
 }
 
-fn diagnose_channel(
+fn diagnose_channel_fields(
     descriptor: &ChannelDescriptor,
     environment: &dyn Environment,
 ) -> ChannelDiagnostic {
@@ -1271,24 +1787,63 @@ fn diagnose_channel(
                 .and_then(std::ffi::OsStr::to_str)
                 .and_then(emo_core::config::parse_config_bool)
                 == Some(true)
+    } else if descriptor.id == "email" {
+        environment
+            .value(emo_channel_email::ENV_ACCOUNTS)
+            .is_some_and(|raw| raw.to_str().is_none_or(|value| !value.trim().is_empty()))
     } else {
         descriptor.fields.iter().any(|field| {
             environment.present(field.name)
-                && (field.required || matches!(descriptor.id, "googlechat" | "matrix"))
+                && (field.required
+                    || matches!(
+                        descriptor.id,
+                        "googlechat" | "teams" | "matrix" | "x" | "line" | "whatsapp"
+                    ))
         })
+    };
+    let line_credentials = if descriptor.id == "line" && enabled {
+        let read_present = |name| {
+            environment
+                .present(name)
+                .then(|| environment.value(name))
+                .flatten()
+        };
+        Some((
+            read_present(emo_channel_line::LINE_ACCESS_TOKEN_ENV),
+            read_present(emo_channel_line::LINE_CHANNEL_SECRET_ENV),
+        ))
+    } else {
+        None
     };
     let credential_refs = descriptor
         .fields
         .iter()
         .filter(|field| field.secret)
         .map(|field| CredentialReference {
-            name: field.name,
+            name: field.name.to_owned(),
             present: environment.present(field.name),
-            value_inspected: false,
+            value_inspected: descriptor.id == "line" && environment.present(field.name),
         })
         .collect();
     let mut reasons = Vec::new();
     if enabled {
+        if let Some((access_token, channel_secret)) = &line_credentials
+            && emo_channel_line::validate_credentials(
+                access_token.as_deref(),
+                channel_secret.as_deref(),
+            )
+            .is_err()
+        {
+            reasons.push(DiagnosticReason::new(
+                reason("invalid_value"),
+                descriptor
+                    .fields
+                    .iter()
+                    .filter(|field| field.secret && environment.present(field.name))
+                    .map(|field| field.name)
+                    .collect::<Vec<&'static str>>(),
+            ));
+        }
         for field in descriptor.fields.iter().filter(|field| field.required) {
             if !environment.present(field.name) {
                 let pair = descriptor
@@ -1321,6 +1876,25 @@ fn diagnose_channel(
         for field in descriptor.fields {
             validate_field(environment, descriptor, field, &mut reasons);
         }
+        if descriptor.id == "teams" {
+            let value = |field| {
+                environment
+                    .value(field)
+                    .and_then(|value| value.into_string().ok())
+            };
+            if value("EMO_TEAMS_TENANT_IN_PATH")
+                .as_deref()
+                .and_then(emo_core::config::parse_config_bool)
+                == Some(true)
+                && value("EMO_TEAMS_TENANT_ID")
+                    .is_some_and(|tenant| tenant.eq_ignore_ascii_case("botframework.com"))
+            {
+                reasons.push(DiagnosticReason::new(
+                    reason("invalid_value"),
+                    vec!["EMO_TEAMS_TENANT_IN_PATH", "EMO_TEAMS_TENANT_ID"],
+                ));
+            }
+        }
         if descriptor.id == "matrix" {
             validate_matrix_relationships(environment, &mut reasons);
         }
@@ -1342,6 +1916,397 @@ fn diagnose_channel(
         capabilities: Some(descriptor.capabilities),
         credential_refs,
         reasons,
+    }
+}
+
+fn diagnose_channel(
+    descriptor: &ChannelDescriptor,
+    environment: &dyn Environment,
+) -> ChannelDiagnostic {
+    let mut diagnostic = diagnose_channel_fields(descriptor, environment);
+    if descriptor.id == "email" {
+        diagnose_email_accounts(environment, &mut diagnostic);
+        diagnostic.configured = if !diagnostic.enabled {
+            ConfiguredState::NotConfigured
+        } else if diagnostic.reasons.is_empty() {
+            ConfiguredState::Configured
+        } else {
+            ConfiguredState::Invalid
+        };
+    }
+    diagnostic
+}
+
+fn email_global_setting<T: Default>(
+    environment: &dyn Environment,
+    diagnostic: &mut ChannelDiagnostic,
+    name: &str,
+    parse: impl FnOnce(Option<&str>) -> emo_core::EmoResult<T>,
+) -> T {
+    let raw = environment.value(name);
+    let value = match raw.as_ref().and_then(|value| value.to_str()) {
+        Some(value) => Some(value),
+        None if raw.is_some() => {
+            diagnostic
+                .reasons
+                .push(DiagnosticReason::new(reason("invalid_value"), [name]));
+            return T::default();
+        }
+        None => None,
+    };
+    parse(value).unwrap_or_else(|_| {
+        diagnostic
+            .reasons
+            .push(DiagnosticReason::new(reason("invalid_value"), [name]));
+        T::default()
+    })
+}
+
+fn diagnose_email_accounts(environment: &dyn Environment, diagnostic: &mut ChannelDiagnostic) {
+    use emo_channel_email::config::{
+        EmailAccount, EmailConfig, account_env_prefix, parse_account_list, parse_email_flag,
+        parse_global_duration, parse_global_flag, parse_watched_folders, validate_account_id,
+        validate_auth_mode, validate_from_identity, validate_watched_folders,
+    };
+    use emo_channel_email::transport::{AuthCredentials, Endpoint, validate_oauth_token_url};
+
+    const ACCOUNTS: &str = "EMO_EMAIL_ACCOUNTS";
+    if !diagnostic.enabled {
+        diagnostic.reasons.push(DiagnosticReason::new(
+            reason("email_not_configured"),
+            [ACCOUNTS],
+        ));
+        return;
+    }
+
+    let Some(raw_accounts) = environment.value(ACCOUNTS) else {
+        return;
+    };
+    let Some(accounts) = raw_accounts.to_str() else {
+        diagnostic
+            .reasons
+            .push(DiagnosticReason::new(reason("invalid_value"), [ACCOUNTS]));
+        return;
+    };
+    let account_ids = match parse_account_list(accounts) {
+        Ok(account_ids) => account_ids,
+        Err(_) => {
+            diagnostic
+                .reasons
+                .push(DiagnosticReason::new(reason("invalid_value"), [ACCOUNTS]));
+            return;
+        }
+    };
+
+    let oauth_selected = account_ids.iter().any(|account_id| {
+        let prefix = account_env_prefix(account_id);
+        environment
+            .value(&format!("EMO_EMAIL_ACCOUNT_{prefix}_AUTH_MODE"))
+            .is_some_and(|raw| raw.to_str() == Some("oauth2"))
+    });
+    let mut prefixes = BTreeSet::new();
+    let mut parsed = Vec::with_capacity(account_ids.len());
+    let mut collision = false;
+    for account_id in &account_ids {
+        let prefix = account_env_prefix(account_id);
+        collision |= !prefixes.insert(prefix.clone());
+        if validate_account_id(account_id).is_err() {
+            diagnostic
+                .reasons
+                .push(DiagnosticReason::new(reason("invalid_value"), [ACCOUNTS]));
+        }
+        parsed.push(prefix);
+    }
+    if collision {
+        diagnostic
+            .reasons
+            .push(DiagnosticReason::new(reason("invalid_value"), [ACCOUNTS]));
+        return;
+    }
+
+    let mut config = EmailConfig {
+        allow_attachments: email_global_setting(
+            environment,
+            diagnostic,
+            emo_channel_email::ENV_ALLOW_ATTACHMENTS,
+            |value| parse_global_flag(emo_channel_email::ENV_ALLOW_ATTACHMENTS, value),
+        ),
+        allow_bcc: email_global_setting(
+            environment,
+            diagnostic,
+            emo_channel_email::ENV_ALLOW_BCC,
+            |value| parse_global_flag(emo_channel_email::ENV_ALLOW_BCC, value),
+        ),
+        confirmation_ttl: email_global_setting(
+            environment,
+            diagnostic,
+            emo_channel_email::ENV_CONFIRM_TTL,
+            |value| {
+                parse_global_duration(
+                    emo_channel_email::ENV_CONFIRM_TTL,
+                    value,
+                    120,
+                    1,
+                    300,
+                    std::time::Duration::from_secs(1),
+                )
+            },
+        ),
+        poll_interval: email_global_setting(
+            environment,
+            diagnostic,
+            emo_channel_email::ENV_POLL_MS,
+            |value| {
+                parse_global_duration(
+                    emo_channel_email::ENV_POLL_MS,
+                    value,
+                    30_000,
+                    250,
+                    300_000,
+                    std::time::Duration::from_millis(1),
+                )
+            },
+        ),
+        ..EmailConfig::default()
+    };
+    let mut default_identities = 0_usize;
+    for (account_id, prefix) in account_ids.into_iter().zip(parsed) {
+        let mut account_config_valid = true;
+        for (suffix, secret) in [
+            ("IMAP_HOST", false),
+            ("SMTP_HOST", false),
+            ("AUTH_MODE", false),
+            ("CREDENTIAL", true),
+            ("FROM", false),
+        ] {
+            let name = format!("EMO_EMAIL_ACCOUNT_{prefix}_{suffix}");
+            if secret {
+                let validation = environment.validate_secret(&name);
+                diagnostic.credential_refs.push(CredentialReference {
+                    name: name.clone(),
+                    present: validation.present(),
+                    value_inspected: validation.present(),
+                });
+                match validation {
+                    SecretValidation::Absent => {
+                        diagnostic
+                            .reasons
+                            .push(DiagnosticReason::new(reason("missing_field"), [name]));
+                        account_config_valid = false;
+                    }
+                    SecretValidation::Empty | SecretValidation::Invalid => {
+                        diagnostic
+                            .reasons
+                            .push(DiagnosticReason::new(reason("invalid_value"), [name]));
+                        account_config_valid = false;
+                    }
+                    SecretValidation::Valid => {}
+                }
+                continue;
+            }
+            if !environment.present(&name) {
+                diagnostic
+                    .reasons
+                    .push(DiagnosticReason::new(reason("missing_field"), [name]));
+                account_config_valid = false;
+                continue;
+            }
+            let value = environment
+                .value(&name)
+                .and_then(|raw| raw.to_str().map(str::to_owned));
+            let valid = match suffix {
+                "AUTH_MODE" => value
+                    .as_deref()
+                    .is_some_and(|value| validate_auth_mode(value).is_ok()),
+                "FROM" => value
+                    .as_deref()
+                    .is_some_and(|value| validate_from_identity(value).is_ok()),
+                _ => value
+                    .as_deref()
+                    .is_some_and(|value| !value.trim().is_empty()),
+            };
+            if !valid {
+                diagnostic
+                    .reasons
+                    .push(DiagnosticReason::new(reason("invalid_value"), [name]));
+                account_config_valid = false;
+            }
+        }
+
+        let default_name = format!("EMO_EMAIL_ACCOUNT_{prefix}_DEFAULT_IDENTITY");
+        let default_identity = match environment.value(&default_name) {
+            None => false,
+            Some(raw) => raw.to_str().and_then(parse_email_flag).unwrap_or_else(|| {
+                diagnostic.reasons.push(DiagnosticReason::new(
+                    reason("invalid_value"),
+                    [default_name],
+                ));
+                account_config_valid = false;
+                false
+            }),
+        };
+        default_identities += usize::from(default_identity);
+
+        let folders_name = format!("EMO_EMAIL_ACCOUNT_{prefix}_WATCH_FOLDERS");
+        let watched_folders = environment
+            .value(&folders_name)
+            .map(|raw| match raw.to_str() {
+                Some(value) => parse_watched_folders(value),
+                None => {
+                    diagnostic.reasons.push(DiagnosticReason::new(
+                        reason("invalid_value"),
+                        [folders_name.clone()],
+                    ));
+                    account_config_valid = false;
+                    Vec::new()
+                }
+            })
+            .unwrap_or_else(|| vec!["INBOX".to_owned()]);
+        if validate_watched_folders(&watched_folders).is_err() {
+            diagnostic.reasons.push(DiagnosticReason::new(
+                reason("invalid_value"),
+                [folders_name],
+            ));
+            account_config_valid = false;
+        }
+
+        if account_config_valid {
+            let imap_host = environment
+                .value(&format!("EMO_EMAIL_ACCOUNT_{prefix}_IMAP_HOST"))
+                .and_then(|raw| raw.to_str().map(str::to_owned))
+                .unwrap_or_default();
+            let smtp_host = environment
+                .value(&format!("EMO_EMAIL_ACCOUNT_{prefix}_SMTP_HOST"))
+                .and_then(|raw| raw.to_str().map(str::to_owned))
+                .unwrap_or_default();
+            let auth_mode = environment
+                .value(&format!("EMO_EMAIL_ACCOUNT_{prefix}_AUTH_MODE"))
+                .and_then(|raw| raw.to_str().map(str::to_owned))
+                .unwrap_or_default();
+            let from = environment
+                .value(&format!("EMO_EMAIL_ACCOUNT_{prefix}_FROM"))
+                .and_then(|raw| raw.to_str().map(str::to_owned))
+                .unwrap_or_default();
+            // The placeholder is never read from the environment or exposed; it
+            // only lets the shared pure validator check the account shape.
+            let credential = SecretBytes::from_text("offline-presence-only");
+            let credentials = match auth_mode.as_str() {
+                "oauth2" => AuthCredentials::OAuth2(credential),
+                "app_password" => AuthCredentials::AppPassword(credential),
+                _ => unreachable!("validated email auth mode"),
+            };
+            config.accounts.push(EmailAccount {
+                account_id: account_id.to_owned(),
+                imap: Endpoint {
+                    host: imap_host,
+                    port: 993,
+                    implicit_tls: true,
+                },
+                smtp: Endpoint {
+                    host: smtp_host,
+                    port: 465,
+                    implicit_tls: true,
+                },
+                credentials,
+                from,
+                watched_folders,
+                default_identity,
+                external_recipients: BTreeSet::new(),
+            });
+        }
+    }
+    if default_identities > 1 {
+        diagnostic.reasons.push(DiagnosticReason::new(
+            reason("invalid_value"),
+            ["EMO_EMAIL_ACCOUNTS"],
+        ));
+    }
+    if config.validate().is_err() {
+        diagnostic
+            .reasons
+            .push(DiagnosticReason::new(reason("invalid_value"), [ACCOUNTS]));
+    }
+
+    if oauth_selected {
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum TokenUrl {
+            Absent,
+            Configured,
+            Invalid,
+        }
+
+        let token_url = environment.value("EMO_EMAIL_OAUTH_TOKEN_URL");
+        let token_url_state = match token_url.as_ref().and_then(|raw| raw.to_str()) {
+            None if token_url.is_some() => {
+                diagnostic.reasons.push(DiagnosticReason::new(
+                    reason("invalid_value"),
+                    ["EMO_EMAIL_OAUTH_TOKEN_URL"],
+                ));
+                TokenUrl::Invalid
+            }
+            None => TokenUrl::Absent,
+            Some(value) if value.trim().is_empty() => TokenUrl::Absent,
+            Some(value) if validate_oauth_token_url(value).is_ok() => TokenUrl::Configured,
+            Some(_) => {
+                diagnostic.reasons.push(DiagnosticReason::new(
+                    reason("invalid_value"),
+                    ["EMO_EMAIL_OAUTH_TOKEN_URL"],
+                ));
+                TokenUrl::Invalid
+            }
+        };
+
+        let client_id = environment.validate_secret("EMO_EMAIL_OAUTH_CLIENT_ID");
+        let client_secret = environment.validate_secret("EMO_EMAIL_OAUTH_CLIENT_SECRET");
+        for (name, validation) in [
+            ("EMO_EMAIL_OAUTH_CLIENT_ID", client_id),
+            ("EMO_EMAIL_OAUTH_CLIENT_SECRET", client_secret),
+        ] {
+            if let Some(reference) = diagnostic
+                .credential_refs
+                .iter_mut()
+                .find(|reference| reference.name == name)
+            {
+                reference.value_inspected = validation.present();
+            }
+        }
+        for (name, validation) in [
+            ("EMO_EMAIL_OAUTH_CLIENT_ID", client_id),
+            ("EMO_EMAIL_OAUTH_CLIENT_SECRET", client_secret),
+        ] {
+            if matches!(
+                validation,
+                SecretValidation::Empty | SecretValidation::Invalid
+            ) {
+                diagnostic
+                    .reasons
+                    .push(DiagnosticReason::new(reason("invalid_value"), [name]));
+            }
+        }
+
+        if token_url_state == TokenUrl::Configured && client_id == SecretValidation::Absent {
+            diagnostic.reasons.push(DiagnosticReason::new(
+                reason("missing_field"),
+                ["EMO_EMAIL_OAUTH_CLIENT_ID"],
+            ));
+        }
+        if token_url_state == TokenUrl::Absent
+            && (client_id == SecretValidation::Valid || client_secret == SecretValidation::Valid)
+        {
+            diagnostic.reasons.push(DiagnosticReason::new(
+                reason("invalid_value"),
+                ["EMO_EMAIL_OAUTH_TOKEN_URL"],
+            ));
+        }
+        if environment
+            .value("EMO_EMAIL_OAUTH_SCOPE")
+            .is_some_and(|raw| raw.to_str().is_none())
+        {
+            diagnostic.reasons.push(DiagnosticReason::new(
+                reason("invalid_value"),
+                ["EMO_EMAIL_OAUTH_SCOPE"],
+            ));
+        }
     }
 }
 
@@ -1368,6 +2333,8 @@ fn check_permissions(root: &Path) -> Check {
         (root.join("run/capability"), "capability"),
         (root.join("run/daemon.lock"), "daemon_lock"),
         (root.join("run/emo.sock"), "socket"),
+        (root.join("run/x-poll-cursor.json"), "x_poll_cursor"),
+        (root.join("run/x-poll-cursor.json.tmp"), "x_poll_cursor_tmp"),
         (root.join("setup.lock"), "setup_lock"),
         (root.join("facts.db"), "facts_db"),
         (root.join("facts.db-wal"), "facts_db_wal"),
@@ -1391,7 +2358,7 @@ fn check_permissions(root: &Path) -> Check {
         id: "local_permissions",
         status,
         reason: (!too_open.is_empty())
-            .then(|| DiagnosticReason::new(reason("permission_too_open"), Vec::new())),
+            .then(|| DiagnosticReason::new(reason("permission_too_open"), Vec::<&str>::new())),
         evidence,
     }
 }
@@ -1402,7 +2369,10 @@ fn check_schema(root: &Path) -> Check {
         return Check {
             id: "no_message_persistence",
             status: CheckStatus::Skipped,
-            reason: Some(DiagnosticReason::new(reason("store_missing"), Vec::new())),
+            reason: Some(DiagnosticReason::new(
+                reason("store_missing"),
+                Vec::<&str>::new(),
+            )),
             evidence: vec!["store: absent".into()],
         };
     }
@@ -1413,7 +2383,7 @@ fn check_schema(root: &Path) -> Check {
             status: CheckStatus::Skipped,
             reason: Some(DiagnosticReason::new(
                 reason("store_wal_pending"),
-                Vec::new(),
+                Vec::<&str>::new(),
             )),
             evidence: vec!["store: uncheckpointed WAL".into()],
         };
@@ -1425,7 +2395,7 @@ fn check_schema(root: &Path) -> Check {
             status: CheckStatus::Fail,
             reason: Some(DiagnosticReason::new(
                 reason("schema_unreadable"),
-                Vec::new(),
+                Vec::<&str>::new(),
             )),
             evidence: vec!["store: unreadable".into()],
         };
@@ -1441,7 +2411,7 @@ pub fn audit_store_schema(store: &emo_store::FactStore) -> Check {
             status: CheckStatus::Fail,
             reason: Some(DiagnosticReason::new(
                 reason("schema_unreadable"),
-                Vec::new(),
+                Vec::<&str>::new(),
             )),
             evidence: vec!["schema: unreadable".into()],
         };
@@ -1452,7 +2422,7 @@ pub fn audit_store_schema(store: &emo_store::FactStore) -> Check {
             status: CheckStatus::Fail,
             reason: Some(DiagnosticReason::new(
                 reason("schema_unreadable"),
-                Vec::new(),
+                Vec::<&str>::new(),
             )),
             evidence: vec!["task_facts: absent".into()],
         };
@@ -1506,7 +2476,7 @@ pub fn audit_store_schema(store: &emo_store::FactStore) -> Check {
     Check {
         id: "no_message_persistence",
         status,
-        reason: reason.map(|metadata| DiagnosticReason::new(metadata, Vec::new())),
+        reason: reason.map(|metadata| DiagnosticReason::new(metadata, Vec::<&str>::new())),
         // Column names are schema metadata, never row values. Keep evidence
         // bounded and omit actual names so malformed schemas cannot smuggle data.
         evidence: vec![
@@ -1537,7 +2507,10 @@ pub fn unknown_channel_diagnostic(id: &str) -> ChannelDiagnostic {
         authorized: "not_checked",
         capabilities: None,
         credential_refs: Vec::new(),
-        reasons: vec![DiagnosticReason::new(reason("unknown_channel"), Vec::new())],
+        reasons: vec![DiagnosticReason::new(
+            reason("unknown_channel"),
+            Vec::<&str>::new(),
+        )],
     }
 }
 
@@ -1627,16 +2600,32 @@ mod tests {
 
     use super::*;
 
-    struct FakeEnvironment(BTreeMap<&'static str, OsString>);
+    #[cfg(unix)]
+    use std::os::unix::ffi::OsStringExt;
+
+    #[derive(Clone)]
+    struct FakeEnvironment(BTreeMap<String, OsString>);
 
     impl FakeEnvironment {
-        fn new(values: &[(&'static str, &str)]) -> Self {
+        fn new(values: &[(&str, &str)]) -> Self {
             Self(
                 values
                     .iter()
-                    .map(|(name, value)| (*name, OsString::from(value)))
+                    .map(|(name, value)| ((*name).to_owned(), OsString::from(value)))
                     .collect(),
             )
+        }
+
+        fn set(&mut self, name: &str, value: &str) {
+            self.0.insert(name.to_owned(), OsString::from(value));
+        }
+
+        fn set_os(&mut self, name: &str, value: OsString) {
+            self.0.insert(name.to_owned(), value);
+        }
+
+        fn remove(&mut self, name: &str) {
+            self.0.remove(name);
         }
     }
 
@@ -1647,6 +2636,10 @@ mod tests {
 
         fn value(&self, name: &str) -> Option<OsString> {
             self.0.get(name).cloned()
+        }
+
+        fn validate_secret(&self, name: &str) -> SecretValidation {
+            classify_secret(self.0.get(name).map(OsString::as_os_str))
         }
     }
 
@@ -1659,6 +2652,40 @@ mod tests {
                 .unwrap();
         }
         directory
+    }
+
+    fn email_environment_for_account(account_id: &str) -> FakeEnvironment {
+        let prefix = emo_channel_email::config::account_env_prefix(account_id);
+        let mut environment = FakeEnvironment::new(&[
+            ("EMO_EMAIL_ACCOUNTS", account_id),
+            ("EMO_EMAIL_IMAP_USERNAME", "imap-user"),
+            ("EMO_EMAIL_SMTP_USERNAME", "smtp-user"),
+        ]);
+        for (suffix, value) in [
+            ("IMAP_HOST", "imap.example.test"),
+            ("SMTP_HOST", "smtp.example.test"),
+            ("AUTH_MODE", "app_password"),
+            ("CREDENTIAL", "credential-canary"),
+            ("FROM", "owner@example.test"),
+        ] {
+            environment.set(&format!("EMO_EMAIL_ACCOUNT_{prefix}_{suffix}"), value);
+        }
+        environment
+    }
+
+    fn valid_email_environment() -> FakeEnvironment {
+        email_environment_for_account("work")
+    }
+
+    fn assert_email_reason(diagnostic: &ChannelDiagnostic, code: &str, field: &str) {
+        assert!(
+            diagnostic
+                .reasons
+                .iter()
+                .any(|reason| { reason.code == code && reason.fields == [field.to_owned()] }),
+            "missing {code} reason for {field}: {:?}",
+            diagnostic.reasons
+        );
     }
 
     #[test]
@@ -1678,15 +2705,21 @@ mod tests {
                 "mastodon",
                 "messenger",
                 "viber",
-                "slack"
+                "slack",
+                "email",
+                "teams",
+                "x",
+                "line",
+                "whatsapp"
             ]
         );
-        assert!(channel("email").is_none());
+        assert!(channel("email").is_some());
+        assert_eq!(channel("email").unwrap().display_name, "邮件");
         assert!(channel("discord").is_some());
         for descriptor in CHANNELS {
             assert!(!descriptor.fields.is_empty());
             let expected_mode = match descriptor.id {
-                "viber" => "send_only",
+                "line" | "viber" | "whatsapp" => "send_only",
                 "messenger" => "outbound_only",
                 _ => "receive_only",
             };
@@ -1698,6 +2731,453 @@ mod tests {
                     .any(|item| item.code == "authorization_not_checked")
             );
         }
+    }
+
+    #[test]
+    fn email_offline_readiness_is_actionable_and_secret_values_stay_redacted() {
+        let descriptor = channel("email").unwrap();
+        let empty = diagnose_channel(descriptor, &FakeEnvironment::new(&[]));
+        assert!(empty.implemented);
+        assert!(!empty.enabled);
+        assert_eq!(empty.configured, ConfiguredState::NotConfigured);
+        assert_eq!(empty.reasons[0].code, "email_not_configured");
+        assert_eq!(
+            empty.reasons[0].remediation,
+            "configure_email_account_environment"
+        );
+        assert_eq!(
+            empty.reasons[0].fields,
+            vec!["EMO_EMAIL_ACCOUNTS".to_owned()]
+        );
+
+        struct PresenceOnlySecrets<'a>(&'a FakeEnvironment);
+        impl Environment for PresenceOnlySecrets<'_> {
+            fn present(&self, name: &str) -> bool {
+                self.0.present(name)
+            }
+
+            fn value(&self, name: &str) -> Option<OsString> {
+                assert!(
+                    !name.ends_with("_CREDENTIAL")
+                        && name != "EMO_EMAIL_OAUTH_CLIENT_ID"
+                        && name != "EMO_EMAIL_OAUTH_CLIENT_SECRET",
+                    "secret value requested for {name}"
+                );
+                self.0.value(name)
+            }
+        }
+
+        let partial_env = FakeEnvironment::new(&[
+            ("EMO_EMAIL_ACCOUNTS", "work"),
+            ("EMO_EMAIL_IMAP_USERNAME", "imap-user"),
+            ("EMO_EMAIL_SMTP_USERNAME", "smtp-user"),
+        ]);
+        let partial = diagnose_channel(descriptor, &PresenceOnlySecrets(&partial_env));
+        assert_eq!(partial.configured, ConfiguredState::Invalid);
+        for missing in [
+            "EMO_EMAIL_ACCOUNT_WORK_IMAP_HOST",
+            "EMO_EMAIL_ACCOUNT_WORK_SMTP_HOST",
+            "EMO_EMAIL_ACCOUNT_WORK_AUTH_MODE",
+            "EMO_EMAIL_ACCOUNT_WORK_CREDENTIAL",
+            "EMO_EMAIL_ACCOUNT_WORK_FROM",
+        ] {
+            assert!(
+                partial
+                    .reasons
+                    .iter()
+                    .any(|reason| reason.fields == [missing.to_owned()]),
+                "missing readiness field {missing}"
+            );
+        }
+
+        let complete_env = FakeEnvironment::new(&[
+            ("EMO_EMAIL_ACCOUNTS", "work"),
+            ("EMO_EMAIL_IMAP_USERNAME", "imap-user"),
+            ("EMO_EMAIL_SMTP_USERNAME", "smtp-user"),
+            ("EMO_EMAIL_ACCOUNT_WORK_IMAP_HOST", "imap.example.test"),
+            ("EMO_EMAIL_ACCOUNT_WORK_SMTP_HOST", "smtp.example.test"),
+            ("EMO_EMAIL_ACCOUNT_WORK_AUTH_MODE", "app_password"),
+            ("EMO_EMAIL_ACCOUNT_WORK_CREDENTIAL", "credential-canary"),
+            ("EMO_EMAIL_ACCOUNT_WORK_FROM", "owner@example.test"),
+        ]);
+        let complete = diagnose_channel(descriptor, &PresenceOnlySecrets(&complete_env));
+        assert_eq!(complete.configured, ConfiguredState::Configured);
+        assert_eq!(complete.authorized, "not_checked");
+        assert!(complete.credential_refs.iter().any(|reference| {
+            reference.name == "EMO_EMAIL_ACCOUNT_WORK_CREDENTIAL"
+                && reference.present
+                && reference.value_inspected
+        }));
+        let json = serde_json::to_string(&complete).unwrap();
+        assert!(!json.contains("credential-canary"));
+        assert!(!json.contains("owner@example.test"));
+    }
+
+    #[test]
+    fn email_empty_account_selection_matches_startup_as_unconfigured() {
+        let descriptor = channel("email").unwrap();
+        for accounts in ["", "   "] {
+            let environment = FakeEnvironment::new(&[
+                ("EMO_EMAIL_ACCOUNTS", accounts),
+                ("EMO_EMAIL_IMAP_USERNAME", "imap-user"),
+                ("EMO_EMAIL_SMTP_USERNAME", "smtp-user"),
+            ]);
+            let diagnostic = diagnose_channel(descriptor, &environment);
+            assert!(!diagnostic.enabled, "{accounts:?}");
+            assert_eq!(diagnostic.configured, ConfiguredState::NotConfigured);
+        }
+    }
+
+    #[test]
+    fn email_invalid_account_selection_is_never_configured() {
+        let descriptor = channel("email").unwrap();
+        for accounts in [",,", "work!,work?"] {
+            let environment = FakeEnvironment::new(&[
+                ("EMO_EMAIL_ACCOUNTS", accounts),
+                ("EMO_EMAIL_IMAP_USERNAME", "imap-user"),
+                ("EMO_EMAIL_SMTP_USERNAME", "smtp-user"),
+            ]);
+            let diagnostic = diagnose_channel(descriptor, &environment);
+            assert!(diagnostic.enabled);
+            assert_eq!(diagnostic.configured, ConfiguredState::Invalid);
+            assert!(diagnostic.reasons.iter().any(|reason| {
+                reason.code == "invalid_value" && reason.fields == ["EMO_EMAIL_ACCOUNTS".to_owned()]
+            }));
+        }
+    }
+
+    #[test]
+    fn email_offline_validation_rejects_startup_invalid_fields() {
+        let descriptor = channel("email").unwrap();
+        for (field, value) in [
+            ("EMO_EMAIL_ACCOUNT_WORK_IMAP_HOST", ""),
+            ("EMO_EMAIL_ACCOUNT_WORK_IMAP_HOST", "   "),
+            ("EMO_EMAIL_ACCOUNT_WORK_SMTP_HOST", ""),
+            ("EMO_EMAIL_ACCOUNT_WORK_SMTP_HOST", "   "),
+            ("EMO_EMAIL_ACCOUNT_WORK_AUTH_MODE", "password"),
+            ("EMO_EMAIL_ACCOUNT_WORK_FROM", "not-an-address"),
+            ("EMO_EMAIL_ACCOUNT_WORK_CREDENTIAL", ""),
+            ("EMO_EMAIL_ACCOUNT_WORK_CREDENTIAL", "   "),
+            ("EMO_EMAIL_ACCOUNT_WORK_DEFAULT_IDENTITY", "yes"),
+            ("EMO_EMAIL_ACCOUNT_WORK_WATCH_FOLDERS", ""),
+            ("EMO_EMAIL_ACCOUNT_WORK_WATCH_FOLDERS", "INBOX,inbox"),
+            ("EMO_EMAIL_ACCOUNT_WORK_WATCH_FOLDERS", "INBOX,InBoX"),
+            ("EMO_EMAIL_ACCOUNT_WORK_WATCH_FOLDERS", "Archive,Archive"),
+            ("EMO_EMAIL_IMAP_USERNAME", ""),
+            ("EMO_EMAIL_IMAP_USERNAME", "bad\nname"),
+            ("EMO_EMAIL_SMTP_USERNAME", "last,first"),
+            ("EMO_EMAIL_ALLOW_ATTACHMENTS", "yes"),
+            ("EMO_EMAIL_ALLOW_BCC", "yes"),
+            ("EMO_EMAIL_CONFIRM_TTL_SECONDS", "0"),
+            ("EMO_EMAIL_CONFIRM_TTL_SECONDS", "301"),
+            ("EMO_EMAIL_POLL_MS", "249"),
+            ("EMO_EMAIL_POLL_MS", "300001"),
+        ] {
+            let mut environment = valid_email_environment();
+            environment.set(field, value);
+            let diagnostic = diagnose_channel(descriptor, &environment);
+            assert_eq!(
+                diagnostic.configured,
+                ConfiguredState::Invalid,
+                "{field}={value:?}"
+            );
+            assert_email_reason(&diagnostic, "invalid_value", field);
+        }
+
+        let mut imap_comma = valid_email_environment();
+        imap_comma.set("EMO_EMAIL_IMAP_USERNAME", "last,first");
+        let diagnostic = diagnose_channel(descriptor, &imap_comma);
+        assert_eq!(diagnostic.configured, ConfiguredState::Configured);
+
+        let mut missing_credential = valid_email_environment();
+        missing_credential.remove("EMO_EMAIL_ACCOUNT_WORK_CREDENTIAL");
+        let diagnostic = diagnose_channel(descriptor, &missing_credential);
+        assert_eq!(diagnostic.configured, ConfiguredState::Invalid);
+        assert_email_reason(
+            &diagnostic,
+            "missing_field",
+            "EMO_EMAIL_ACCOUNT_WORK_CREDENTIAL",
+        );
+        assert!(diagnostic.credential_refs.iter().any(|reference| {
+            reference.name == "EMO_EMAIL_ACCOUNT_WORK_CREDENTIAL"
+                && !reference.present
+                && !reference.value_inspected
+        }));
+    }
+
+    #[test]
+    fn email_global_settings_match_daemon_startup_validation_contract() {
+        let descriptor = channel("email").unwrap();
+        for (field, value) in [
+            (emo_channel_email::ENV_ALLOW_ATTACHMENTS, "yes"),
+            (emo_channel_email::ENV_ALLOW_BCC, "2"),
+            (emo_channel_email::ENV_CONFIRM_TTL, "not-a-number"),
+            (emo_channel_email::ENV_CONFIRM_TTL, "0"),
+            (emo_channel_email::ENV_CONFIRM_TTL, "301"),
+            (emo_channel_email::ENV_POLL_MS, "not-a-number"),
+            (emo_channel_email::ENV_POLL_MS, "249"),
+            (emo_channel_email::ENV_POLL_MS, "300001"),
+        ] {
+            let mut environment = valid_email_environment();
+            environment.set(field, value);
+            let diagnostic = diagnose_channel(descriptor, &environment);
+            assert_eq!(diagnostic.configured, ConfiguredState::Invalid, "{field}");
+            assert_email_reason(&diagnostic, "invalid_value", field);
+            let startup = emo_channel_email::config::parse_global_email_settings(|name| {
+                Ok::<_, emo_core::EmoError>(
+                    environment
+                        .0
+                        .get(name)
+                        .and_then(|value| value.to_str())
+                        .map(str::to_owned),
+                )
+            });
+            assert!(startup.is_err(), "startup accepted malformed {field}");
+        }
+
+        for (field, value) in [
+            (emo_channel_email::ENV_ALLOW_ATTACHMENTS, "true"),
+            (emo_channel_email::ENV_ALLOW_BCC, ""),
+            (emo_channel_email::ENV_CONFIRM_TTL, "1"),
+            (emo_channel_email::ENV_CONFIRM_TTL, "300"),
+            (emo_channel_email::ENV_POLL_MS, "250"),
+            (emo_channel_email::ENV_POLL_MS, "300000"),
+        ] {
+            let mut environment = valid_email_environment();
+            environment.set(field, value);
+            let diagnostic = diagnose_channel(descriptor, &environment);
+            assert_eq!(
+                diagnostic.configured,
+                ConfiguredState::Configured,
+                "{field}"
+            );
+            assert!(
+                emo_channel_email::config::parse_global_email_settings(|name| {
+                    Ok::<_, emo_core::EmoError>(
+                        environment
+                            .0
+                            .get(name)
+                            .and_then(|value| value.to_str())
+                            .map(str::to_owned),
+                    )
+                })
+                .is_ok()
+            );
+        }
+    }
+
+    #[test]
+    fn email_offline_validation_rejects_invalid_account_ids_and_prefix_collisions() {
+        let descriptor = channel("email").unwrap();
+        let invalid_id = email_environment_for_account("work:personal");
+        let diagnostic = diagnose_channel(descriptor, &invalid_id);
+        assert_eq!(diagnostic.configured, ConfiguredState::Invalid);
+        assert_email_reason(&diagnostic, "invalid_value", "EMO_EMAIL_ACCOUNTS");
+
+        for accounts in ["work,work", "work,WORK", "work!,work?"] {
+            let mut environment = valid_email_environment();
+            environment.set("EMO_EMAIL_ACCOUNTS", accounts);
+            let diagnostic = diagnose_channel(descriptor, &environment);
+            assert_eq!(
+                diagnostic.configured,
+                ConfiguredState::Invalid,
+                "{accounts:?}"
+            );
+            assert_email_reason(&diagnostic, "invalid_value", "EMO_EMAIL_ACCOUNTS");
+        }
+    }
+
+    #[test]
+    fn email_offline_folder_validation_preserves_case_sensitive_non_inbox_names() {
+        let descriptor = channel("email").unwrap();
+        for folders in [
+            "inbox",
+            "InBoX",
+            "INBOX,Archive,archive,Inbox.Archive",
+            "Archive,archive",
+        ] {
+            let mut environment = valid_email_environment();
+            environment.set("EMO_EMAIL_ACCOUNT_WORK_WATCH_FOLDERS", folders);
+            let diagnostic = diagnose_channel(descriptor, &environment);
+            assert_eq!(
+                diagnostic.configured,
+                ConfiguredState::Configured,
+                "{folders:?}: {:?}",
+                diagnostic.reasons
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn email_offline_non_unicode_watched_folders_and_secrets_fail_closed() {
+        let descriptor = channel("email").unwrap();
+        let invalid_unicode = OsString::from_vec(b"\xffnon-unicode-canary".to_vec());
+        for field in [
+            "EMO_EMAIL_ACCOUNT_WORK_WATCH_FOLDERS",
+            "EMO_EMAIL_ACCOUNT_WORK_CREDENTIAL",
+            "EMO_EMAIL_ALLOW_ATTACHMENTS",
+            "EMO_EMAIL_ALLOW_BCC",
+            "EMO_EMAIL_CONFIRM_TTL_SECONDS",
+            "EMO_EMAIL_POLL_MS",
+        ] {
+            let mut environment = valid_email_environment();
+            environment.set_os(field, invalid_unicode.clone());
+            let diagnostic = diagnose_channel(descriptor, &environment);
+            assert_eq!(diagnostic.configured, ConfiguredState::Invalid, "{field}");
+            assert_email_reason(&diagnostic, "invalid_value", field);
+            let json = serde_json::to_string(&diagnostic).unwrap();
+            assert!(!json.contains("non-unicode-canary"));
+            if [
+                emo_channel_email::ENV_ALLOW_ATTACHMENTS,
+                emo_channel_email::ENV_ALLOW_BCC,
+                emo_channel_email::ENV_CONFIRM_TTL,
+                emo_channel_email::ENV_POLL_MS,
+            ]
+            .contains(&field)
+            {
+                let startup = emo_channel_email::config::parse_global_email_settings(|name| {
+                    environment
+                        .0
+                        .get(name)
+                        .map(|raw| {
+                            raw.to_str()
+                                .map(str::to_owned)
+                                .ok_or_else(|| emo_core::EmoError::InvalidInput(name.to_owned()))
+                        })
+                        .transpose()
+                });
+                assert!(startup.is_err(), "startup accepted non-Unicode {field}");
+            }
+            if field.ends_with("_CREDENTIAL") {
+                assert!(diagnostic.credential_refs.iter().any(|reference| {
+                    reference.name == field && reference.present && reference.value_inspected
+                }));
+            }
+        }
+    }
+
+    #[test]
+    fn email_offline_oauth_secret_shape_matches_startup() {
+        let descriptor = channel("email").unwrap();
+        #[cfg(unix)]
+        let invalid_unicode = OsString::from_vec(b"\xffoauth-client-canary".to_vec());
+        for (field, value, expected) in [
+            ("EMO_EMAIL_OAUTH_CLIENT_ID", "", ConfiguredState::Invalid),
+            ("EMO_EMAIL_OAUTH_CLIENT_ID", "   ", ConfiguredState::Invalid),
+            (
+                "EMO_EMAIL_OAUTH_CLIENT_SECRET",
+                "",
+                ConfiguredState::Invalid,
+            ),
+            (
+                "EMO_EMAIL_OAUTH_CLIENT_SECRET",
+                "   ",
+                ConfiguredState::Invalid,
+            ),
+        ] {
+            let mut environment = valid_email_environment();
+            environment.set("EMO_EMAIL_ACCOUNT_WORK_AUTH_MODE", "oauth2");
+            environment.set(
+                "EMO_EMAIL_OAUTH_TOKEN_URL",
+                "https://provider.example/token",
+            );
+            environment.set("EMO_EMAIL_OAUTH_CLIENT_ID", "client-id");
+            environment.set(field, value);
+            let diagnostic = diagnose_channel(descriptor, &environment);
+            assert_eq!(diagnostic.configured, expected, "{field}={value:?}");
+            let json = serde_json::to_string(&diagnostic).unwrap();
+            assert!(!json.contains("client-id-canary"));
+            assert!(!json.contains("credential-canary"));
+        }
+
+        #[cfg(unix)]
+        for field in ["EMO_EMAIL_OAUTH_CLIENT_ID", "EMO_EMAIL_OAUTH_CLIENT_SECRET"] {
+            let mut environment = valid_email_environment();
+            environment.set("EMO_EMAIL_ACCOUNT_WORK_AUTH_MODE", "oauth2");
+            environment.set(
+                "EMO_EMAIL_OAUTH_TOKEN_URL",
+                "https://provider.example/token",
+            );
+            environment.set("EMO_EMAIL_OAUTH_CLIENT_ID", "client-id");
+            environment.set_os(field, invalid_unicode.clone());
+            let diagnostic = diagnose_channel(descriptor, &environment);
+            assert_eq!(diagnostic.configured, ConfiguredState::Invalid, "{field}");
+            assert_email_reason(&diagnostic, "invalid_value", field);
+            let json = serde_json::to_string(&diagnostic).unwrap();
+            assert!(!json.contains("oauth-client-canary"));
+        }
+
+        for field in ["EMO_EMAIL_OAUTH_CLIENT_ID", "EMO_EMAIL_OAUTH_CLIENT_SECRET"] {
+            let mut environment = valid_email_environment();
+            environment.set("EMO_EMAIL_ACCOUNT_WORK_AUTH_MODE", "oauth2");
+            environment.set(field, "");
+            let diagnostic = diagnose_channel(descriptor, &environment);
+            assert_eq!(diagnostic.configured, ConfiguredState::Invalid, "{field}");
+            assert_email_reason(&diagnostic, "invalid_value", field);
+
+            environment.set(field, "client-without-url");
+            let diagnostic = diagnose_channel(descriptor, &environment);
+            assert_eq!(diagnostic.configured, ConfiguredState::Invalid, "{field}");
+            assert_email_reason(&diagnostic, "invalid_value", "EMO_EMAIL_OAUTH_TOKEN_URL");
+        }
+    }
+
+    #[test]
+    fn email_offline_validation_rejects_multiple_default_identities() {
+        let descriptor = channel("email").unwrap();
+        let mut environment = email_environment_for_account("work");
+        environment
+            .0
+            .extend(email_environment_for_account("personal").0);
+        environment.set("EMO_EMAIL_ACCOUNTS", "work,personal");
+        environment.set("EMO_EMAIL_ACCOUNT_WORK_DEFAULT_IDENTITY", "1");
+        environment.set("EMO_EMAIL_ACCOUNT_PERSONAL_DEFAULT_IDENTITY", "true");
+
+        let diagnostic = diagnose_channel(descriptor, &environment);
+        assert_eq!(diagnostic.configured, ConfiguredState::Invalid);
+        assert_email_reason(&diagnostic, "invalid_value", "EMO_EMAIL_ACCOUNTS");
+
+        environment.remove("EMO_EMAIL_ACCOUNT_PERSONAL_DEFAULT_IDENTITY");
+        let diagnostic = diagnose_channel(descriptor, &environment);
+        assert_eq!(diagnostic.configured, ConfiguredState::Configured);
+    }
+
+    #[test]
+    fn email_offline_diagnostics_do_not_expose_raw_configuration_values() {
+        let descriptor = channel("email").unwrap();
+        let mut environment = valid_email_environment();
+        environment.set(
+            "EMO_EMAIL_ACCOUNT_WORK_IMAP_HOST",
+            "imap-canary.example.test",
+        );
+        environment.set(
+            "EMO_EMAIL_ACCOUNT_WORK_SMTP_HOST",
+            "smtp-canary.example.test",
+        );
+        environment.set("EMO_EMAIL_ACCOUNT_WORK_FROM", "owner-canary@example.test");
+        environment.set(
+            "EMO_EMAIL_ACCOUNT_WORK_WATCH_FOLDERS",
+            "FolderCanary,archive",
+        );
+        let diagnostic = diagnose_channel(descriptor, &environment);
+        assert_eq!(diagnostic.configured, ConfiguredState::Configured);
+        let json = serde_json::to_string(&diagnostic).unwrap();
+        for canary in [
+            "credential-canary",
+            "imap-canary.example.test",
+            "smtp-canary.example.test",
+            "owner-canary@example.test",
+            "FolderCanary",
+        ] {
+            assert!(!json.contains(canary), "diagnostic exposed {canary}");
+        }
+
+        environment.set("EMO_EMAIL_ACCOUNT_WORK_FROM", "invalid-from-canary");
+        let diagnostic = diagnose_channel(descriptor, &environment);
+        assert_eq!(diagnostic.configured, ConfiguredState::Invalid);
+        let json = serde_json::to_string(&diagnostic).unwrap();
+        assert!(!json.contains("invalid-from-canary"));
     }
 
     #[test]
@@ -1770,6 +3250,93 @@ mod tests {
     }
 
     #[test]
+    fn email_offline_oauth_refresh_requires_a_client_id_only_when_selected() {
+        let descriptor = channel("email").unwrap();
+        let mut values = vec![
+            ("EMO_EMAIL_ACCOUNTS", "work"),
+            ("EMO_EMAIL_IMAP_USERNAME", "imap-user"),
+            ("EMO_EMAIL_SMTP_USERNAME", "smtp-user"),
+            ("EMO_EMAIL_ACCOUNT_WORK_IMAP_HOST", "imap.example.test"),
+            ("EMO_EMAIL_ACCOUNT_WORK_SMTP_HOST", "smtp.example.test"),
+            ("EMO_EMAIL_ACCOUNT_WORK_AUTH_MODE", "oauth2"),
+            ("EMO_EMAIL_ACCOUNT_WORK_CREDENTIAL", "credential-canary"),
+            ("EMO_EMAIL_ACCOUNT_WORK_FROM", "owner@example.test"),
+            (
+                "EMO_EMAIL_OAUTH_TOKEN_URL",
+                "https://provider.example/token",
+            ),
+        ];
+        let missing = diagnose_channel(descriptor, &FakeEnvironment::new(&values));
+        assert_eq!(missing.configured, ConfiguredState::Invalid);
+        assert!(missing.reasons.iter().any(|reason| {
+            reason.code == "missing_field"
+                && reason.fields == ["EMO_EMAIL_OAUTH_CLIENT_ID".to_owned()]
+        }));
+
+        values.push(("EMO_EMAIL_OAUTH_CLIENT_ID", "client-id-canary"));
+        let complete = diagnose_channel(descriptor, &FakeEnvironment::new(&values));
+        assert_eq!(complete.configured, ConfiguredState::Configured);
+        let json = serde_json::to_string(&complete).unwrap();
+        assert!(!json.contains("client-id-canary"));
+        assert!(!json.contains("credential-canary"));
+    }
+
+    #[test]
+    fn email_offline_oauth_validation_matches_startup_scope() {
+        let descriptor = channel("email").unwrap();
+        let mut oauth = valid_email_environment();
+        oauth.set("EMO_EMAIL_ACCOUNT_WORK_AUTH_MODE", "oauth2");
+        oauth.set(
+            "EMO_EMAIL_OAUTH_TOKEN_URL",
+            "https://provider.example/token",
+        );
+        oauth.set("EMO_EMAIL_OAUTH_CLIENT_ID", "client-id-canary");
+
+        let complete = diagnose_channel(descriptor, &oauth);
+        assert_eq!(complete.configured, ConfiguredState::Configured);
+
+        for token_url in [
+            "http://provider.example/token",
+            "https://user:password@provider.example/token",
+            "https://provider.example/token?query=canary",
+            "https://provider.example/token#fragment",
+            "not-a-url",
+        ] {
+            let mut invalid = oauth.clone();
+            invalid.set("EMO_EMAIL_OAUTH_TOKEN_URL", token_url);
+            let diagnostic = diagnose_channel(descriptor, &invalid);
+            assert_eq!(
+                diagnostic.configured,
+                ConfiguredState::Invalid,
+                "{token_url:?}"
+            );
+            assert_email_reason(&diagnostic, "invalid_value", "EMO_EMAIL_OAUTH_TOKEN_URL");
+        }
+
+        let mut static_oauth = valid_email_environment();
+        static_oauth.set("EMO_EMAIL_ACCOUNT_WORK_AUTH_MODE", "oauth2");
+        let diagnostic = diagnose_channel(descriptor, &static_oauth);
+        assert_eq!(diagnostic.configured, ConfiguredState::Configured);
+
+        let mut client_without_url = static_oauth.clone();
+        client_without_url.set("EMO_EMAIL_OAUTH_CLIENT_ID", "client-id-canary");
+        let diagnostic = diagnose_channel(descriptor, &client_without_url);
+        assert_eq!(diagnostic.configured, ConfiguredState::Invalid);
+        assert_email_reason(&diagnostic, "invalid_value", "EMO_EMAIL_OAUTH_TOKEN_URL");
+
+        let mut app_password = valid_email_environment();
+        app_password.set("EMO_EMAIL_OAUTH_TOKEN_URL", "not-a-url");
+        app_password.set("EMO_EMAIL_OAUTH_CLIENT_ID", "client-id-canary");
+        app_password.set("EMO_EMAIL_OAUTH_CLIENT_SECRET", "client-secret-canary");
+        let diagnostic = diagnose_channel(descriptor, &app_password);
+        assert_eq!(diagnostic.configured, ConfiguredState::Configured);
+        let json = serde_json::to_string(&diagnostic).unwrap();
+        assert!(!json.contains("client-id-canary"));
+        assert!(!json.contains("client-secret-canary"));
+        assert!(!json.contains("not-a-url"));
+    }
+
+    #[test]
     fn googlechat_registry_capabilities_match_the_adapter() {
         let descriptor = channel("googlechat").unwrap();
         assert!(descriptor.official_api);
@@ -1785,6 +3352,279 @@ mod tests {
     }
 
     #[test]
+    fn x_registry_capabilities_and_scopes_match_the_adapter() {
+        let descriptor = channel("x").unwrap();
+        assert!(descriptor.official_api);
+        assert_eq!(
+            descriptor.capabilities,
+            Capabilities {
+                receive: true,
+                send_text: true,
+                send_file: false,
+                download: false,
+            }
+        );
+        assert_eq!(
+            descriptor.authorizations,
+            ["dm.read", "dm.write", "tweet.read", "users.read"]
+        );
+        assert_eq!(
+            descriptor
+                .endpoints
+                .iter()
+                .map(|endpoint| endpoint.official_endpoint)
+                .collect::<Vec<_>>(),
+            [
+                "https://api.x.com",
+                "https://x.com/i/oauth2/authorize",
+                "https://api.x.com/2/oauth2/token",
+                "https://api.x.com/2/oauth2/revoke",
+            ]
+        );
+        assert!(
+            descriptor
+                .endpoints
+                .iter()
+                .all(|endpoint| { endpoint.override_var.is_none() && endpoint.policy.is_none() })
+        );
+    }
+
+    #[test]
+    fn x_offline_validates_identity_and_polling_without_reading_the_token() {
+        struct XEnvironment {
+            user_id: &'static str,
+            poll_seconds: &'static str,
+            max_results: &'static str,
+            readiness: &'static str,
+        }
+        impl Environment for XEnvironment {
+            fn present(&self, name: &str) -> bool {
+                matches!(
+                    name,
+                    "EMO_X_ACCESS_TOKEN"
+                        | "EMO_X_USER_ID"
+                        | "EMO_X_POLL_INTERVAL_SECONDS"
+                        | "EMO_X_MAX_RESULTS"
+                        | "EMO_X_READINESS"
+                )
+            }
+
+            fn value(&self, name: &str) -> Option<OsString> {
+                assert_ne!(name, "EMO_X_ACCESS_TOKEN", "secret value requested");
+                Some(OsString::from(match name {
+                    "EMO_X_USER_ID" => self.user_id,
+                    "EMO_X_POLL_INTERVAL_SECONDS" => self.poll_seconds,
+                    "EMO_X_MAX_RESULTS" => self.max_results,
+                    "EMO_X_READINESS" => self.readiness,
+                    _ => return None,
+                }))
+            }
+        }
+
+        let descriptor = channel("x").unwrap();
+        let valid = XEnvironment {
+            user_id: "42",
+            poll_seconds: "180",
+            max_results: "100",
+            readiness: "implemented_but_unverified",
+        };
+        let report = diagnose_channel(descriptor, &valid);
+        assert_eq!(report.configured, ConfiguredState::Configured);
+        assert_eq!(report.authorized, "not_checked");
+        assert!(report.credential_refs[0].present);
+        assert!(!report.credential_refs[0].value_inspected);
+
+        for invalid in [
+            XEnvironment {
+                user_id: "not-numeric",
+                poll_seconds: "180",
+                max_results: "50",
+                readiness: "live_verified",
+            },
+            XEnvironment {
+                user_id: "42",
+                poll_seconds: "179",
+                max_results: "50",
+                readiness: "live_verified",
+            },
+            XEnvironment {
+                user_id: "42",
+                poll_seconds: "3601",
+                max_results: "50",
+                readiness: "live_verified",
+            },
+            XEnvironment {
+                user_id: "42",
+                poll_seconds: "180",
+                max_results: "0",
+                readiness: "live_verified",
+            },
+            XEnvironment {
+                user_id: "42",
+                poll_seconds: "180",
+                max_results: "101",
+                readiness: "live_verified",
+            },
+            XEnvironment {
+                user_id: "42",
+                poll_seconds: "180",
+                max_results: "50",
+                readiness: "verified",
+            },
+        ] {
+            let report = diagnose_channel(descriptor, &invalid);
+            assert_eq!(report.configured, ConfiguredState::Invalid);
+            assert!(!report.reasons.is_empty());
+        }
+
+        let optional_only = FakeEnvironment::new(&[("EMO_X_CLIENT_ID", "synthetic-client")]);
+        let report = diagnose_channel(descriptor, &optional_only);
+        assert!(report.enabled);
+        assert_eq!(report.configured, ConfiguredState::Invalid);
+        assert!(
+            report
+                .reasons
+                .iter()
+                .any(|reason| reason.fields == ["EMO_X_ACCESS_TOKEN"])
+        );
+        assert!(
+            report
+                .reasons
+                .iter()
+                .any(|reason| reason.fields == ["EMO_X_USER_ID"])
+        );
+    }
+
+    #[test]
+    fn line_registry_is_outbound_only_and_uses_shared_pure_validation() {
+        let descriptor = channel("line").unwrap();
+        assert!(descriptor.official_api);
+        assert_eq!(descriptor.default_mode, "send_only");
+        assert!(descriptor.credential_pairs.is_empty());
+        assert!(!descriptor.fields[1].required);
+        assert_eq!(
+            descriptor.capabilities,
+            Capabilities {
+                receive: false,
+                send_text: true,
+                send_file: false,
+                download: false,
+            }
+        );
+        assert_eq!(descriptor.endpoints.len(), 1);
+        assert!(descriptor.endpoints[0].override_var.is_none());
+
+        let absent = diagnose_channel(descriptor, &FakeEnvironment::new(&[]));
+        assert!(!absent.enabled);
+        assert_eq!(absent.configured, ConfiguredState::NotConfigured);
+        assert!(
+            absent
+                .credential_refs
+                .iter()
+                .all(|item| !item.present && !item.value_inspected)
+        );
+
+        let token_only = diagnose_channel(
+            descriptor,
+            &FakeEnvironment::new(&[("EMO_LINE_CHANNEL_ACCESS_TOKEN", "synthetic-token")]),
+        );
+        assert_eq!(token_only.configured, ConfiguredState::Configured);
+        assert_eq!(token_only.authorized, "not_checked");
+        assert_eq!(token_only.credential_refs.len(), 2);
+        assert!(token_only.credential_refs[0].present);
+        assert!(token_only.credential_refs[0].value_inspected);
+        assert!(!token_only.credential_refs[1].present);
+        assert!(!token_only.credential_refs[1].value_inspected);
+
+        let complete = diagnose_channel(
+            descriptor,
+            &FakeEnvironment::new(&[
+                ("EMO_LINE_CHANNEL_ACCESS_TOKEN", "synthetic-token"),
+                ("EMO_LINE_CHANNEL_SECRET", "synthetic-secret-canary"),
+            ]),
+        );
+        assert_eq!(complete.configured, ConfiguredState::Configured);
+        assert!(
+            complete
+                .credential_refs
+                .iter()
+                .all(|item| item.present && item.value_inspected)
+        );
+        let json = serde_json::to_string(&complete).unwrap();
+        assert!(!json.contains("synthetic-token"));
+        assert!(!json.contains("synthetic-secret-canary"));
+
+        let secret_only = diagnose_channel(
+            descriptor,
+            &FakeEnvironment::new(&[("EMO_LINE_CHANNEL_SECRET", "synthetic-secret-canary")]),
+        );
+        assert!(secret_only.enabled);
+        assert_eq!(secret_only.configured, ConfiguredState::Invalid);
+        assert!(
+            secret_only
+                .reasons
+                .iter()
+                .any(|reason| reason.code == "invalid_value")
+        );
+        assert!(!secret_only.credential_refs[0].present);
+        assert!(secret_only.credential_refs[1].present);
+        assert!(secret_only.credential_refs[1].value_inspected);
+        let json = serde_json::to_string(&secret_only).unwrap();
+        assert!(!json.contains("synthetic-secret-canary"));
+    }
+
+    #[test]
+    fn line_offline_rejects_the_same_invalid_credential_shapes_as_startup() {
+        let descriptor = channel("line").unwrap();
+        let oversized = "x".repeat(4_097);
+        for (token, secret) in [
+            ("", None),
+            ("token with spaces", None),
+            (&oversized, None),
+            ("synthetic-token", Some("")),
+            ("synthetic-token", Some("secret\nvalue")),
+            ("synthetic-token", Some(oversized.as_str())),
+        ] {
+            let values = match secret {
+                Some(secret) => vec![
+                    ("EMO_LINE_CHANNEL_ACCESS_TOKEN", token),
+                    ("EMO_LINE_CHANNEL_SECRET", secret),
+                ],
+                None => vec![("EMO_LINE_CHANNEL_ACCESS_TOKEN", token)],
+            };
+            let report = diagnose_channel(descriptor, &FakeEnvironment::new(&values));
+            assert_eq!(report.configured, ConfiguredState::Invalid);
+            assert!(
+                report
+                    .reasons
+                    .iter()
+                    .any(|reason| reason.code == "invalid_value")
+            );
+            let json = serde_json::to_string(&report).unwrap();
+            assert!(!json.contains("secret\nvalue"));
+            assert!(!json.contains(&oversized));
+        }
+    }
+
+    #[test]
+    fn line_offline_rejects_non_utf8_credentials_without_echoing_them() {
+        use std::os::unix::ffi::OsStringExt;
+
+        let descriptor = channel("line").unwrap();
+        let mut environment = FakeEnvironment::new(&[]);
+        environment.set_os(
+            "EMO_LINE_CHANNEL_ACCESS_TOKEN",
+            OsString::from_vec(b"synthetic-\xff-token".to_vec()),
+        );
+        let report = diagnose_channel(descriptor, &environment);
+        assert_eq!(report.configured, ConfiguredState::Invalid);
+        assert!(report.credential_refs[0].value_inspected);
+        let json = serde_json::to_string(&report).unwrap();
+        assert!(!json.contains("synthetic-"));
+        assert!(!json.contains("\u{fffd}"));
+    }
+
+    #[test]
     fn googlechat_offline_validates_settings_without_opening_key_file() {
         let descriptor = channel("googlechat").unwrap();
         let partial = FakeEnvironment::new(&[("EMO_GOOGLE_CHAT_SPACES", "spaces/AAA")]);
@@ -1792,7 +3632,7 @@ mod tests {
         assert_eq!(report.configured, ConfiguredState::Invalid);
         assert_eq!(
             report.reasons[0].fields,
-            ["EMO_GOOGLE_CHAT_SERVICE_ACCOUNT_FILE"]
+            vec!["EMO_GOOGLE_CHAT_SERVICE_ACCOUNT_FILE".to_owned()]
         );
 
         let keyed = FakeEnvironment::new(&[
@@ -2083,7 +3923,10 @@ mod tests {
         assert_eq!(diagnostic.reasons[0].code, "partial_credential_pair");
         assert_eq!(
             diagnostic.reasons[0].fields,
-            ["EMO_SLACK_BOT_TOKEN", "EMO_SLACK_APP_TOKEN"]
+            vec![
+                "EMO_SLACK_BOT_TOKEN".to_owned(),
+                "EMO_SLACK_APP_TOKEN".to_owned()
+            ]
         );
         assert!(diagnostic.credential_refs[0].present);
         assert!(
@@ -2098,21 +3941,53 @@ mod tests {
     fn partial_credential_pairs_cover_all_multi_field_channels() {
         for descriptor in CHANNELS
             .iter()
-            .filter(|item| !item.credential_pairs.is_empty())
+            .filter(|item| !item.credential_pairs.is_empty() && item.id != "teams")
         {
             for (identifier, secret) in descriptor.credential_pairs {
                 let identifier_only = FakeEnvironment::new(&[(identifier, "synthetic-id")]);
                 let diagnostic = diagnose_channel(descriptor, &identifier_only);
                 assert_eq!(diagnostic.configured, ConfiguredState::Invalid);
                 assert_eq!(diagnostic.reasons[0].code, "partial_credential_pair");
-                assert_eq!(diagnostic.reasons[0].fields, [*secret, *identifier]);
+                assert_eq!(
+                    diagnostic.reasons[0].fields,
+                    vec![(*secret).to_owned(), (*identifier).to_owned()]
+                );
 
                 let secret_only = FakeEnvironment::new(&[(secret, "synthetic-secret")]);
                 let diagnostic = diagnose_channel(descriptor, &secret_only);
                 assert_eq!(diagnostic.configured, ConfiguredState::Invalid);
                 assert_eq!(diagnostic.reasons[0].code, "partial_credential_pair");
-                assert_eq!(diagnostic.reasons[0].fields, [*identifier, *secret]);
+                assert_eq!(
+                    diagnostic.reasons[0].fields,
+                    vec![(*identifier).to_owned(), (*secret).to_owned()]
+                );
             }
+        }
+    }
+
+    #[test]
+    fn teams_partial_credential_sets_are_reported_without_reading_the_secret() {
+        let descriptor = channel("teams").unwrap();
+        for values in [
+            vec![("EMO_TEAMS_CLIENT_ID", "synthetic-id")],
+            vec![("EMO_TEAMS_CLIENT_SECRET", "synthetic-secret")],
+            vec![(
+                "EMO_TEAMS_TENANT_ID",
+                "11111111-1111-1111-1111-111111111111",
+            )],
+        ] {
+            let environment = FakeEnvironment::new(&values);
+            let diagnostic = diagnose_channel(descriptor, &environment);
+            assert_eq!(diagnostic.configured, ConfiguredState::Invalid);
+            assert!(diagnostic.reasons.iter().any(|reason| {
+                reason.code == "missing_field" || reason.code == "partial_credential_pair"
+            }));
+            assert!(
+                diagnostic
+                    .credential_refs
+                    .iter()
+                    .all(|credential| !credential.value_inspected)
+            );
         }
     }
 
@@ -2229,8 +4104,8 @@ mod tests {
             ]
         );
         assert_eq!(value["schema_version"], 2);
-        assert_eq!(value["summary"]["implemented"], 13);
-        assert_eq!(value["summary"]["registry_total"], 13);
+        assert_eq!(value["summary"]["implemented"], CHANNELS.len());
+        assert_eq!(value["summary"]["registry_total"], CHANNELS.len());
         assert_eq!(value["mode"], "offline");
         assert_eq!(value["status"], "warn");
         assert_eq!(value["exit_code"], 2);
@@ -2289,11 +4164,17 @@ mod tests {
         let partial = FakeEnvironment::new(&[("EMO_FEISHU_APP_ID", "cli_example")]);
         assert_eq!(doctor_offline(root.path(), &partial, &[]).exit_code, 1);
 
-        let unknown = doctor_offline(root.path(), &empty, &["email".into()]);
+        let unknown = doctor_offline(root.path(), &empty, &["not-a-channel".into()]);
         assert_eq!(unknown.exit_code, 1);
         assert_eq!(unknown.channels.len(), 1);
         assert!(!unknown.channels[0].implemented);
         assert_eq!(unknown.channels[0].reasons[0].code, "unknown_channel");
+
+        let email = doctor_offline(root.path(), &empty, &["email".into()]);
+        assert_eq!(email.exit_code, 0);
+        assert!(email.channels[0].implemented);
+        assert_eq!(email.channels[0].configured, ConfiguredState::NotConfigured);
+        assert_eq!(email.channels[0].reasons[0].code, "email_not_configured");
 
         #[cfg(unix)]
         {
@@ -2301,6 +4182,25 @@ mod tests {
             std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
             assert_eq!(doctor_offline(root.path(), &empty, &[]).exit_code, 3);
         }
+    }
+
+    #[test]
+    fn email_exit_codes_preserve_valid_and_invalid_offline_results() {
+        let root = private_tempdir();
+        emo_store::FactStore::open(root.path().join("facts.db")).unwrap();
+        let selected = vec!["email".to_owned()];
+
+        let valid = doctor_offline(root.path(), &valid_email_environment(), &selected);
+        assert_eq!(valid.exit_code, 0);
+        assert_eq!(valid.status, CheckStatus::Pass);
+        assert_eq!(valid.channels[0].configured, ConfiguredState::Configured);
+
+        let mut invalid = valid_email_environment();
+        invalid.set("EMO_EMAIL_ACCOUNT_WORK_WATCH_FOLDERS", "INBOX,inbox");
+        let invalid = doctor_offline(root.path(), &invalid, &selected);
+        assert_eq!(invalid.exit_code, 1);
+        assert_eq!(invalid.status, CheckStatus::Fail);
+        assert_eq!(invalid.channels[0].configured, ConfiguredState::Invalid);
     }
 
     #[test]
@@ -2435,6 +4335,31 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn permissions_audit_checks_x_poll_cursor_files() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = private_tempdir();
+        let run = root.path().join("run");
+        std::fs::create_dir(&run).unwrap();
+        std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let cursor = run.join("x-poll-cursor.json");
+        std::fs::write(&cursor, b"{}").unwrap();
+        std::fs::set_permissions(&cursor, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(check_permissions(root.path()).status, CheckStatus::Pass);
+
+        std::fs::set_permissions(&cursor, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let check = check_permissions(root.path());
+        assert_eq!(check.status, CheckStatus::Fail);
+        assert!(
+            check
+                .evidence
+                .iter()
+                .any(|item| item == "x_poll_cursor: checked")
+        );
+    }
+
     #[test]
     fn offline_inspection_does_not_mutate_home_or_database() {
         let root = private_tempdir();
@@ -2516,8 +4441,10 @@ mod tests {
             .map(|item| item.id.as_str())
             .collect::<Vec<_>>();
         assert_eq!(ids, ["feishu", "slack", "email"]);
-        assert_eq!(report.summary.implemented, 2);
-        assert_eq!(report.summary.registry_total, 13);
+        // The merged registry implements feishu, slack, and email, so three of
+        // the three selected channels are implemented.
+        assert_eq!(report.summary.implemented, 3);
+        assert_eq!(report.summary.registry_total, CHANNELS.len());
         assert_eq!(
             report.summary.implemented,
             report
@@ -2526,7 +4453,7 @@ mod tests {
                 .filter(|item| item.implemented)
                 .count()
         );
-        assert_eq!(report.summary.not_configured, 2);
+        assert_eq!(report.summary.not_configured, 3);
     }
 
     #[test]
@@ -2611,6 +4538,184 @@ mod tests {
                 expected,
                 "unexpected validation for {value:?}"
             );
+        }
+    }
+
+    #[test]
+    fn capability_matrix_matches_the_onboarding_registry() {
+        let matrix = include_str!("../../../docs/channel-capability-matrix.md");
+        let rows = matrix
+            .lines()
+            .filter_map(|line| {
+                let cells = line.split('|').map(str::trim).collect::<Vec<_>>();
+                (cells.len() >= 9 && cells[1].starts_with('`') && cells[1].ends_with('`'))
+                    .then_some(cells)
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(rows.len(), CHANNELS.len());
+        for descriptor in CHANNELS {
+            let row = rows
+                .iter()
+                .find(|row| row[1].trim_matches('`') == descriptor.id)
+                .unwrap_or_else(|| panic!("matrix row missing for {}", descriptor.id));
+            assert_eq!(row[2], descriptor.display_name);
+            if descriptor.official_api {
+                assert_eq!(row[3], "Yes", "{}", descriptor.id);
+            } else {
+                assert!(row[3].starts_with("No"), "{}", descriptor.id);
+            }
+            for (cell, enabled, name) in [
+                (row[4], descriptor.capabilities.receive, "receive"),
+                (row[5], descriptor.capabilities.send_text, "send_text"),
+                (row[6], descriptor.capabilities.send_file, "send_file"),
+                (row[7], descriptor.capabilities.download, "download"),
+            ] {
+                assert_eq!(
+                    cell.replace("**", ""),
+                    if enabled { "Yes" } else { "No" },
+                    "{} {name}",
+                    descriptor.id
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn whatsapp_registry_is_official_outbound_only_and_fail_closed() {
+        let descriptor = channel("whatsapp").unwrap();
+        assert!(descriptor.official_api);
+        assert_eq!(
+            descriptor.capabilities,
+            Capabilities {
+                receive: false,
+                send_text: true,
+                send_file: false,
+                download: false,
+            }
+        );
+        assert_eq!(descriptor.default_mode, "send_only");
+        assert_eq!(descriptor.target_format, "phone:<8-15 decimal digits>");
+        for required in [
+            "EMO_WHATSAPP_ALLOWED_RECIPIENTS",
+            "EMO_WHATSAPP_SEND_AUTHORIZED",
+        ] {
+            assert!(
+                descriptor
+                    .fields
+                    .iter()
+                    .any(|field| { field.name == required && field.required && !field.secret })
+            );
+        }
+        assert_eq!(descriptor.endpoints.len(), 1);
+        assert_eq!(descriptor.endpoints[0].override_var, None);
+        assert_eq!(
+            descriptor.endpoints[0].official_endpoint,
+            "https://graph.facebook.com"
+        );
+        assert!(descriptor.authorizations.iter().any(|item| item.contains(
+            "Owner-approved public HTTPS webhook ingress is required before receive can be enabled"
+        )));
+    }
+
+    #[test]
+    fn whatsapp_offline_validates_metadata_without_reading_the_token() {
+        struct TokenPresenceOnly {
+            token_present: bool,
+            values: BTreeMap<&'static str, OsString>,
+        }
+
+        impl Environment for TokenPresenceOnly {
+            fn present(&self, name: &str) -> bool {
+                name == "EMO_WHATSAPP_ACCESS_TOKEN" && self.token_present
+                    || self.values.contains_key(name)
+            }
+
+            fn value(&self, name: &str) -> Option<OsString> {
+                assert_ne!(name, "EMO_WHATSAPP_ACCESS_TOKEN", "secret value requested");
+                self.values.get(name).cloned()
+            }
+        }
+
+        let descriptor = channel("whatsapp").unwrap();
+        let configured = TokenPresenceOnly {
+            token_present: true,
+            values: BTreeMap::from([
+                (
+                    "EMO_WHATSAPP_PHONE_NUMBER_ID",
+                    OsString::from("106540352242922"),
+                ),
+                ("EMO_WHATSAPP_GRAPH_VERSION", OsString::from("v27.0")),
+                (
+                    "EMO_WHATSAPP_ALLOWED_RECIPIENTS",
+                    OsString::from("phone:8613812345678"),
+                ),
+                ("EMO_WHATSAPP_SEND_AUTHORIZED", OsString::from("true")),
+            ]),
+        };
+        let report = diagnose_channel(descriptor, &configured);
+        assert_eq!(report.configured, ConfiguredState::Configured);
+        assert_eq!(report.authorized, "not_checked");
+        assert!(report.credential_refs[0].present);
+        assert!(!report.credential_refs[0].value_inspected);
+        assert!(
+            !serde_json::to_string(&report)
+                .unwrap()
+                .contains("EMO_WHATSAPP_ACCESS_TOKEN=synthetic")
+        );
+
+        let optional_only = diagnose_channel(
+            descriptor,
+            &TokenPresenceOnly {
+                token_present: false,
+                values: BTreeMap::from([("EMO_WHATSAPP_GRAPH_VERSION", OsString::from("v27.0"))]),
+            },
+        );
+        assert!(optional_only.enabled);
+        assert_eq!(optional_only.configured, ConfiguredState::Invalid);
+
+        for (field, invalid_values) in [
+            ("EMO_WHATSAPP_PHONE_NUMBER_ID", &["+106540352242922"][..]),
+            ("EMO_WHATSAPP_GRAPH_VERSION", &["latest"][..]),
+            (
+                "EMO_WHATSAPP_ALLOWED_RECIPIENTS",
+                &[
+                    "",
+                    "8613812345678",
+                    "phone:12345678, phone:87654321",
+                    "phone:12345678,phone:12345678",
+                    "phone:12345678,*",
+                ][..],
+            ),
+            ("EMO_WHATSAPP_SEND_AUTHORIZED", &["", "false", "yes"][..]),
+        ] {
+            for invalid in invalid_values {
+                let mut values = BTreeMap::from([
+                    (
+                        "EMO_WHATSAPP_PHONE_NUMBER_ID",
+                        OsString::from("106540352242922"),
+                    ),
+                    ("EMO_WHATSAPP_GRAPH_VERSION", OsString::from("v27.0")),
+                    (
+                        "EMO_WHATSAPP_ALLOWED_RECIPIENTS",
+                        OsString::from("phone:8613812345678"),
+                    ),
+                    ("EMO_WHATSAPP_SEND_AUTHORIZED", OsString::from("true")),
+                ]);
+                values.insert(field, OsString::from(*invalid));
+                let report = diagnose_channel(
+                    descriptor,
+                    &TokenPresenceOnly {
+                        token_present: true,
+                        values,
+                    },
+                );
+                assert_eq!(
+                    report.configured,
+                    ConfiguredState::Invalid,
+                    "{field}={invalid:?}"
+                );
+                assert_eq!(report.reasons[0].fields, [field]);
+            }
         }
     }
 }
