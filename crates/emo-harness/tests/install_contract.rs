@@ -452,15 +452,15 @@ fn jsonc_ambiguity_is_checked_against_the_effective_config_path() {
 #[test]
 fn kilo_rejects_every_coexisting_documented_global_filename() {
     let isolated = tempfile::tempdir().unwrap();
-    let directory = isolated.path().join("kilo");
-    fs::create_dir_all(&directory).unwrap();
-    let target = directory.join("kilo.json");
-    fs::write(&target, b"{}").unwrap();
     let ctx = InstallContext {
         user_home: isolated.path().to_owned(),
         ..Default::default()
     };
     let kilo = ADAPTERS.iter().find(|a| a.id == "kilocode").unwrap();
+    let target = kilo.config_path(&ctx);
+    let directory = target.parent().unwrap().to_owned();
+    fs::create_dir_all(&directory).unwrap();
+    fs::write(&target, b"{}").unwrap();
 
     for alternate in [
         "kilo.jsonc",
