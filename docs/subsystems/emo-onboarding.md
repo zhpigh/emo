@@ -8,8 +8,10 @@ CLI channel summary use this registry instead of maintaining separate lists.
 
 `CHANNELS` has a stable order and contains only adapters implemented on this
 branch: `feishu`, `dingtalk`, `qq`, `discord`, `wecom`, `wechat`, `telegram`,
-`googlechat`, `slack`, `x`. The planned `email` adapter is deliberately absent;
-requesting it produces an `unknown_channel` diagnostic.
+`googlechat`, `messenger`, `slack`, `x`. The planned `email` adapter is
+deliberately absent; requesting it produces an `unknown_channel` diagnostic.
+Messenger is an official outbound-only text reply slice; its receive capability
+is false because the required public webhook path is not implemented.
 
 `googlechat` is an official Google Chat API channel with receive polling and
 text sends. File send and download are unsupported. Its registry entry records
@@ -23,21 +25,22 @@ Each descriptor records:
 - explicit credential pairs shared by every multi-field channel;
 - official endpoint profiles and host/path override allowlists;
 - platform-side authorization requirements;
-- recommended onboarding mode (`receive_only`), target format, and owner guide;
+- recommended onboarding mode (`receive_only`, or `outbound_only` for Messenger), target format, and owner guide;
 - stable reason codes and remediation ids.
 
 `official_api: false` is explicit for personal WeChat (`wechat`, 微信). WeCom
 (`wecom`, 企业微信) remains a separate official API channel and shares no
 configuration, credentials, destination syntax, or status semantics with it.
-Telegram, Slack, Google Chat, and X use official outbound APIs; no webhook or
-public relay is introduced. Google Chat pins its OAuth and Chat API hosts. X
-pins `api.x.com` and `x.com`, records its four exact OAuth scopes, and requires
-the authenticated numeric user id alongside the access token so own events are
-excluded from inbound delivery.
+Telegram, Slack, Google Chat, Messenger, and X use official APIs; no public
+webhook or relay is introduced. Messenger advertises `send_text` only; receive,
+file send, and download are false. Google Chat pins its OAuth and Chat API hosts,
+and Messenger pins the Graph API base. X pins `api.x.com` and `x.com`, records
+its four exact OAuth scopes, and requires the authenticated numeric user id
+alongside the access token so own events are excluded from inbound delivery.
 
 The registry describes implementation, not live authorization. The
-`receive_only` field is onboarding metadata for this slice: it does not change
-the existing daemon send policy.
+`receive_only` / `outbound_only` field is onboarding metadata for this slice: it
+does not change the existing daemon send policy.
 
 ## Offline doctor
 

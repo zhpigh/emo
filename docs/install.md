@@ -181,7 +181,7 @@ Enterprise WeChat channel. It owns no channel connection; see
 emo doctor --offline --json
 emo doctor
 emo recv --conversation <conversation-id>
-emo send --channel <feishu|dingtalk|qq|discord|wechat|wecom|slack|telegram|googlechat|x> --to <conversation-id> --text <text>
+emo send --channel <feishu|dingtalk|qq|discord|wechat|wecom|slack|telegram|googlechat|messenger|x> --to <conversation-id> --text <text>
 emo desktop-status
 emo desktop-conversations
 emo desktop-conversation --target <desktop-target-id>
@@ -232,6 +232,11 @@ Set these in the environment that starts `emo-daemon`, never in the repository:
   `EMO_X_CLIENT_ID`, `EMO_X_REDIRECT_URI`, and the owner-attested
   `EMO_X_READINESS` marker are optional. X sends require the two-step CLI
   confirmation flow; see [X Direct Messages](subsystems/emo-channel-x.md).
+- Messenger (`messenger`): `EMO_MESSENGER_PAGE_ACCESS_TOKEN`, `EMO_MESSENGER_PAGE_ID`,
+  `EMO_MESSENGER_ALLOWED_PSIDS`, and `EMO_MESSENGER_SEND_AUTHORIZED=true` are required.
+  Only official Send API text replies to `psid:<PSID>` are implemented; receive,
+  attachments, and public webhook ingress are blocked. See
+  [emo-channel-messenger](subsystems/emo-channel-messenger.md).
 
 Platform-side app creation, event subscription, permissions, and bot
 invitations are manual administrator work and cannot be automated by emo:
@@ -247,6 +252,7 @@ invitations are manual administrator work and cannot be automated by emo:
 - [Xiaohongshu owner checklist](subsystems/emo-channel-xiaohongshu.md#official-facts-and-missing-facts)
 - [Google Chat owner checklist](subsystems/emo-channel-googlechat.md#owner-supplied-requirements)
 - [X owner checklist](subsystems/emo-channel-x.md#readiness-and-live-acceptance)
+- [Messenger owner checklist](subsystems/emo-channel-messenger.md#owner-supplied-requirements)
 
 After adding credentials, restart the daemon so it reads them:
 
