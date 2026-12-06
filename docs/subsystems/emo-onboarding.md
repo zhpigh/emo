@@ -18,8 +18,8 @@ deployment, and real delivery remain **未验证** until owner evidence exists.
 
 `viber` is an official Viber Bot API channel with outbound text sends only. Its
 `receive` capability is false and its default mode is `send_only`; public HTTPS
-webhook ingress is paused. File send and download are unsupported. The
-Its registry descriptor associates the `inbound_blocked` reason with
+webhook ingress is paused. File send and download are unsupported. Its registry descriptor associates
+`inbound_blocked` with
 `approve_public_webhook_ingress`; offline doctor reports `receive: false` but
 does not claim that receive can be enabled. Live account authorization and
 delivery remain **未验证** until owner evidence exists.
