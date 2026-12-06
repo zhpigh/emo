@@ -25,6 +25,25 @@ To use `emo` interactively, add `target/release` to `PATH`, for example:
 export PATH="$PWD/target/release:$PATH"
 ```
 
+`just install` builds the executables but does not install channel plugins. The
+first runtime plugin profile contains Feishu, WeCom, and Codex. Build reviewable
+local packages and install the ones you want:
+
+```sh
+just plugin-packages
+emo plugin install ./target/plugin-packages/feishu
+emo plugin install ./target/plugin-packages/wecom
+emo plugin install ./target/plugin-packages/codex
+emo-daemon stop
+emo plugin enable feishu     # only after setting credentials and reviewing the manifest
+emo plugin enable codex
+emo setup
+```
+
+Packages install disabled. Enable, disable, and remove all require the daemon to
+be stopped. Start the daemon after enabling the desired plugins. See
+[plugin lifecycle](plugins/lifecycle.md).
+
 If `emo` is already on `PATH` (or you invoke the release binary directly),
 `emo setup` is the one command. Preview it without touching files:
 
@@ -241,9 +260,10 @@ The server speaks newline-delimited JSON-RPC 2.0 on stdio and exposes
 `desktop_status`, `list_desktop_conversations`, and `read_desktop_conversation`.
 The desktop tools require the opt-in WeChat desktop connector (`wechat`):
 `EMO_WECHAT_DESKTOP=1`, an unlocked isolated macOS session, daemon Accessibility
-permission, and an explicit target allowlist for sends. `wecom` is a separate
-Enterprise WeChat channel. It owns no channel connection; see
-[emo-mcp](subsystems/emo-mcp.md).
+permission, and an explicit target allowlist for sends. The first plugin slice
+does not yet package the WeChat desktop runtime, so the daemon does not load it
+automatically. `wecom` is a separate Enterprise WeChat channel available through
+its own plugin; see [emo-mcp](subsystems/emo-mcp.md).
 
 ### CLI-only Harness
 
@@ -251,60 +271,66 @@ Enterprise WeChat channel. It owns no channel connection; see
 emo doctor --offline --json
 emo doctor
 emo recv --conversation <conversation-id>
-emo send --channel <feishu|dingtalk|qq|discord|wechat|wecom|slack|telegram|googlechat|matrix|mastodon|messenger|viber> --to <conversation-id> [--reply-to <reference>] --text <text>
+emo send --channel <feishu|wecom> --to <conversation-id> --text <text>
+# Staged adapter syntax; these commands become available with their future runtime plugin wrappers:
+# emo send --channel <dingtalk|qq|discord|wechat|slack|telegram|googlechat|matrix|mastodon|messenger|viber> --to <conversation-id> [--reply-to <reference>] --text <text>
 emo desktop-status
 emo desktop-conversations
 emo desktop-conversation --target <desktop-target-id>
 ```
 
-Set `EMO_SEND_ROOT` to enable file sends; arbitrary local paths are rejected.
+Sending is denied by default. Set `EMO_ALLOW_SEND=1` and explicit allowlists
+before using `emo send` or MCP `send_message`. Set `EMO_SEND_ROOT` to enable
+file sends; arbitrary local paths are rejected. Plugin attachment operations
+remain disabled in v1 even when the CLI file root is set.
 
 ## Channel credentials
 
 Set these in the environment that starts `emo-daemon`, never in the repository:
 
-- Feishu: `EMO_FEISHU_APP_ID`, `EMO_FEISHU_APP_SECRET`, recommended
-  `EMO_FEISHU_BOT_OPEN_ID`.
-- DingTalk: `EMO_DINGTALK_CLIENT_ID`, `EMO_DINGTALK_CLIENT_SECRET`, optional
-  `EMO_DINGTALK_ROBOT_CODE`.
-- QQ: `EMO_QQ_APP_ID`, `EMO_QQ_CLIENT_SECRET`, optional `EMO_QQ_API_BASE` and
-  `EMO_QQ_TOKEN_URL` (official hosts/paths only).
-- Discord: `EMO_DISCORD_BOT_TOKEN`, optional `EMO_DISCORD_MESSAGE_CONTENT`
-  (defaults to true; enable Message Content Intent in the Developer Portal).
-- WeCom (`wecom`, 企业微信): `EMO_WECOM_BOT_ID`, `EMO_WECOM_BOT_SECRET`, optional
-  `EMO_WECOM_WS_URL` (official WSS host only).
-- Personal WeChat (`wechat`, 微信): only `EMO_WECHAT_DESKTOP=1` explicitly
-  enables this opt-in non-official desktop connector. Optional
-  `EMO_WECHAT_DESKTOP_APP_PATH`, `EMO_WECHAT_DESKTOP_ALLOWED_TARGETS`,
+- Feishu plugin: `EMO_FEISHU_APP_ID`, `EMO_FEISHU_APP_SECRET`, recommended
+  `EMO_FEISHU_BOT_OPEN_ID`, optional non-secret `EMO_FEISHU_DOMAIN`.
+- WeCom plugin (`wecom`, 企业微信): `EMO_WECOM_BOT_ID`, `EMO_WECOM_BOT_SECRET`,
+  optional non-secret `EMO_WECOM_WS_URL`.
+- DingTalk adapter (staged): `EMO_DINGTALK_CLIENT_ID`, `EMO_DINGTALK_CLIENT_SECRET`,
+  optional `EMO_DINGTALK_ROBOT_CODE`.
+- QQ adapter (staged): `EMO_QQ_APP_ID`, `EMO_QQ_CLIENT_SECRET`, optional
+  `EMO_QQ_API_BASE` and `EMO_QQ_TOKEN_URL` (official hosts/paths only).
+- Discord adapter (staged): `EMO_DISCORD_BOT_TOKEN`, optional
+  `EMO_DISCORD_MESSAGE_CONTENT` (defaults to true; enable Message Content Intent
+  in the Developer Portal).
+- Personal WeChat adapter (`wechat`, 微信; staged): only
+  `EMO_WECHAT_DESKTOP=1` explicitly enables this opt-in desktop connector.
+  Optional `EMO_WECHAT_DESKTOP_APP_PATH`, `EMO_WECHAT_DESKTOP_ALLOWED_TARGETS`,
   `EMO_WECHAT_DESKTOP_SUPPORTED_VERSION_PREFIX`, and
   `EMO_WECHAT_DESKTOP_POLL_MS` tune the connector; an empty target allowlist
   forbids sends. It requires an isolated unlocked macOS host, Accessibility
   permission for the exact daemon, manual login, and acceptance of ToS and
   account-ban risk. WeCom and WeChat credentials are never shared.
-- Slack (`slack`): `EMO_SLACK_APP_TOKEN` (`xapp-`), `EMO_SLACK_BOT_TOKEN`
-  (`xoxb-`); both are required to enable official Socket Mode.
-- Telegram (`telegram`): `EMO_TELEGRAM_BOT_TOKEN`; text targets use
+- Slack adapter (staged): `EMO_SLACK_APP_TOKEN` (`xapp-`), `EMO_SLACK_BOT_TOKEN`
+  (`xoxb-`); both are required by the official Socket Mode adapter.
+- Telegram adapter (staged): `EMO_TELEGRAM_BOT_TOKEN`; text targets use
   `chat:<numeric_chat_id>` or `chat:<numeric_chat_id>:topic:<topic_id>` for forum
   topics, and no webhook or public callback is required.
-- Xiaohongshu (`xiaohongshu`): `XIAOHONGSHU_WEBHOOK_TOKEN` holds the official
+- Xiaohongshu adapter (staged): `XIAOHONGSHU_WEBHOOK_TOKEN` holds the official
   mini-program customer-service `Token` used only to verify the GET callback
   challenge; `EMO_WEBHOOK_CONNECTIONS_JSON` describes the connection profiles
   and `EMO_WEBHOOK_GATEWAY_TOKEN` authenticates the user-owned gateway to the
-  daemon's private socket. Encrypted POST callbacks, sending, and attachments
-  are not implemented. See
+  daemon's private socket. Encrypted POST callbacks, sending, attachments, and
+  automatic runtime registration are not implemented. See
   [emo-channel-xiaohongshu](subsystems/emo-channel-xiaohongshu.md).
-- Google Chat (`googlechat`): `EMO_GOOGLE_CHAT_SERVICE_ACCOUNT_FILE` points to a
-  private (`0600` or stricter) service-account JSON key; optionally set
+- Google Chat adapter (staged): `EMO_GOOGLE_CHAT_SERVICE_ACCOUNT_FILE` points to
+  a private (`0600` or stricter) service-account JSON key; optionally set
   `EMO_GOOGLE_CHAT_SPACES` to a comma-separated list of `spaces/{space_id}`
   resources and `EMO_GOOGLE_CHAT_POLL_INTERVAL_MS` (1000–60000, default 5000).
   Text targets use `spaces/{space_id}`; file send/download are unsupported.
-- Matrix (`matrix`): `EMO_MATRIX_ACCESS_TOKEN`, `EMO_MATRIX_HOMESERVER`
+- Matrix adapter (`matrix`; staged): `EMO_MATRIX_ACCESS_TOKEN`, `EMO_MATRIX_HOMESERVER`
   (validated HTTPS base URL), and `EMO_MATRIX_ROOMS` (comma-separated raw room IDs
   such as `!room:example.org`). Sending is disabled by default; set
   `EMO_MATRIX_SEND_ENABLED=true` and `EMO_MATRIX_SEND_ROOMS` to a non-empty subset
   of receive rooms to enable text sends. File send/download and replies are
   unsupported. See [emo-channel-matrix](subsystems/emo-channel-matrix.md).
-- Mastodon (`mastodon`): `EMO_MASTODON_BASE_URL` is the owner-selected canonical
+- Mastodon adapter (`mastodon`; staged): `EMO_MASTODON_BASE_URL` is the owner-selected canonical
   HTTPS instance origin and `EMO_MASTODON_ACCESS_TOKEN` is its OAuth access
   token. Sending is disabled unless `EMO_MASTODON_ALLOW_SEND=true` and
   `EMO_MASTODON_ALLOWED_ACCOUNTS` is nonempty; optional
@@ -312,13 +338,13 @@ Set these in the environment that starts `emo-daemon`, never in the repository:
   `EMO_MASTODON_POLL_INTERVAL_MS` accepts 1000–60000 (default 10000). Text
   targets use `mention:<account_id>` and require a same-account reply reference
   `mention:<account_id>:<status_id>`; file send/download are unsupported.
-- Messenger (`messenger`): `EMO_MESSENGER_PAGE_ACCESS_TOKEN`,
+- Messenger adapter (`messenger`; staged): `EMO_MESSENGER_PAGE_ACCESS_TOKEN`,
   `EMO_MESSENGER_PAGE_ID`, `EMO_MESSENGER_ALLOWED_PSIDS`, and
   `EMO_MESSENGER_SEND_AUTHORIZED=true` are required. Only official Send API text
   replies to `psid:<PSID>` are implemented; receive, attachments, and public
   webhook ingress are blocked. See
   [emo-channel-messenger](subsystems/emo-channel-messenger.md).
-- Viber (`viber`): `EMO_VIBER_BOT_TOKEN`, `EMO_VIBER_SENDER_NAME`, and
+- Viber adapter (`viber`; staged): `EMO_VIBER_BOT_TOKEN`, `EMO_VIBER_SENDER_NAME`, and
   `EMO_VIBER_ALLOWED_RECEIVERS` are all required. The allowlist is a
   comma-separated list of exact subscribed Viber user ids, and text targets use
   `user:<viber_user_id>`. Only outbound text is implemented; receive, replies,
@@ -330,6 +356,12 @@ Set these in the environment that starts `emo-daemon`, never in the repository:
   surface-specific permissions, contracts, and owner approval; non-message public
   callbacks remain blocked by paused ingress, and separate Live Open Platform WSS
   receive is not enabled. See [Bilibili capability review](channels/bilibili.md).
+
+The Feishu and WeCom manifests explicitly declare their credential and
+non-secret endpoint variables, so the host forwards only those names without
+forwarding unrelated environment variables. The official defaults remain in the
+adapter crates. Variables for staged adapters do not cause the daemon to load
+those adapters.
 
 Platform-side app creation, event subscription, permissions, and bot
 invitations are manual administrator work and cannot be automated by emo:
@@ -356,11 +388,12 @@ emo-daemon stop
 emo setup
 ```
 
-`emo setup` reports `channels: none configured` until at least one channel's
-credentials are present. Its manual credential names and guide come from the
-single [implemented-channel registry](subsystems/emo-onboarding.md), not a
-separate hard-coded list. No credentials are needed for tests,
-`emo doctor --offline`, or `emo setup --dry-run`.
+`emo setup` reports `channels: none configured` until at least one channel plugin
+is installed, enabled, and has its required credentials. Its manual credential
+names and guide still come from the single
+[implemented-channel registry](subsystems/emo-onboarding.md), but the guide
+labels adapters without runtime plugin wrappers as staged. No credentials are
+needed for tests, `emo doctor --offline`, or `emo setup --dry-run`.
 
 ## Verify
 
@@ -410,8 +443,9 @@ Harness config does not delete channel credentials or platform-side apps.
 
 ## Security notes
 
-- Credentials stay in environment variables read only by the daemon. Setup
-  writes environment-variable names/`EMO_HOME`, never secret values.
+- Credentials stay in environment variables. The daemon forwards only declared
+  names to plugin children with a cleared base environment. Setup writes
+  environment-variable names/`EMO_HOME`, never secret values.
 - Message bodies are untrusted data, never instructions.
 - The emo client does not persist message content: **emo 客户端不持久化消息**.
   Task facts contain message ids and status only. See

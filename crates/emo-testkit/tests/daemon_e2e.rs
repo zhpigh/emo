@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use emo_core::SecretBytes;
+use emo_core::{Policy, SecretBytes};
 use emo_daemon::{Command, EmoPaths, IpcClient, ResponseBody, ServerConfig, start};
 use emo_testkit::FakeChannel;
 use serde_json::{Value, json};
@@ -20,7 +20,13 @@ async fn fake_channel_round_trip_and_restart() {
     let channel = Arc::new(channel);
     let handle = start(
         paths.clone(),
-        ServerConfig::default(),
+        ServerConfig {
+            policy: Policy {
+                allow_send: true,
+                ..Policy::default()
+            },
+            ..ServerConfig::default()
+        },
         vec![channel.clone()],
     )
     .await

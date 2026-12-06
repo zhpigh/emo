@@ -7,7 +7,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use async_trait::async_trait;
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use emo_channel_viber::{TransportError, ViberChannel, ViberConfig, ViberTransport};
-use emo_core::{Channel, hash_bytes};
+use emo_core::{Channel, Policy, hash_bytes};
 use emo_daemon::{Command, EmoPaths, IpcClient, ResponseBody, ServerConfig, start};
 
 #[derive(Clone, Default)]
@@ -85,9 +85,21 @@ async fn viber_outbound_canary_does_not_reach_disk_after_send_and_restart() {
     let canary_base64 = BASE64.encode(canary.as_bytes());
     let transport = Arc::new(RecordingTransport::default());
     let first = channel(Arc::clone(&transport));
-    let handle = start(paths.clone(), ServerConfig::default(), vec![first.clone()])
-        .await
-        .unwrap();
+    let handle = start(
+        paths.clone(),
+        ServerConfig {
+            policy: Policy {
+                allow_send: true,
+                allowed_channels: vec!["viber".into()],
+                allowed_conversations: vec!["user:viber-user-123=".into()],
+                ..Policy::default()
+            },
+            ..ServerConfig::default()
+        },
+        vec![first.clone()],
+    )
+    .await
+    .unwrap();
     assert_eq!(transport.readiness_calls.load(Ordering::SeqCst), 1);
     assert!(first.info().connected);
 

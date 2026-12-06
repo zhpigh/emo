@@ -9,7 +9,7 @@ use emo_channel_wechat_desktop::{
 };
 use emo_core::{
     AttachmentRef, Channel, ChannelSender, DesktopConnectorState, DesktopFailure,
-    DesktopReasonCode, SecretBytes,
+    DesktopReasonCode, Policy, SecretBytes,
 };
 use emo_daemon::{Command, EmoPaths, IpcClient, ResponseBody, ServerConfig, start};
 use tokio::time::timeout;
@@ -307,7 +307,13 @@ async fn desktop_send_path_never_persists_the_outbound_body() {
     let body = "desktop-send-canary-that-must-not-persist";
     let handle = start(
         paths.clone(),
-        ServerConfig::default(),
+        ServerConfig {
+            policy: Policy {
+                allow_send: true,
+                ..Policy::default()
+            },
+            ..ServerConfig::default()
+        },
         vec![channel_with_body_and_allowlist(
             &label,
             body,

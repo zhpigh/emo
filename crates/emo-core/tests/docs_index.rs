@@ -31,6 +31,10 @@ fn subsystem_index_covers_every_page_and_crate() {
     let index = fs::read_to_string(index_path).unwrap().to_ascii_lowercase();
     let expected_pages: BTreeSet<String> = [
         "emo-core",
+        "emo-plugin-host",
+        "emo-plugin-feishu",
+        "emo-plugin-wecom",
+        "emo-plugin-codex",
         "emo-webhook",
         "emo-daemon",
         "emo-channel-feishu",

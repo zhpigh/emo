@@ -28,6 +28,10 @@ members = [
     "crates/emo-mcp",
     "crates/emo-harness",
     "crates/emo-cli",
+    "crates/emo-plugin-host",
+    "crates/emo-plugin-feishu",
+    "crates/emo-plugin-wecom",
+    "crates/emo-plugin-codex",
 ]
 resolver = "3"
 
@@ -40,6 +44,8 @@ repository = "https://github.com/zhpigh/emo"
 
 [workspace.dependencies]
 emo-core = { path = "crates/emo-core" }
+emo-plugin-host = { path = "crates/emo-plugin-host" }
+emo-plugin-wecom = { path = "crates/emo-plugin-wecom" }
 emo-webhook = { path = "crates/emo-webhook" }
 emo-store = { path = "crates/emo-store" }
 emo-audit = { path = "crates/emo-audit" }

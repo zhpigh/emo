@@ -84,10 +84,14 @@ impl BenchDaemon {
         ));
         let home = TemporaryHome(root);
         let paths = emo_daemon::EmoPaths::from_home(&home.0);
-        // The desktop benchmark charges the daemon's shared send rate budget,
-        // so the offline run uses a policy wide enough for thousands of calls
-        // while production policy semantics stay unchanged.
+        // The desktop and send benchmarks charge the daemon's shared send rate
+        // budget, so the offline run explicitly enables its isolated fake
+        // channel and uses a budget wide enough for thousands of calls. The
+        // production default remains send-disabled.
         let policy = emo_core::Policy {
+            allow_send: true,
+            allowed_channels: vec!["fake".into()],
+            allowed_conversations: vec!["bench-conversation".into()],
             rate: emo_core::RateBudget {
                 per_minute: u32::MAX / 2,
                 per_hour: u32::MAX / 2,

@@ -1,0 +1,21 @@
+[package]
+name = "emo-plugin-wecom"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "emo-plugin-wecom"
+path = "src/main.rs"
+
+[dependencies]
+base64.workspace = true
+emo-channel-wecom.workspace = true
+emo-core.workspace = true
+emo-plugin-host.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+zeroize.workspace = true
