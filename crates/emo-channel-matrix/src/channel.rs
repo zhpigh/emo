@@ -892,17 +892,18 @@ mod tests {
             let task = channel.sync_task.lock().await;
             wait_for(|| task.as_ref().is_some_and(|task| task.is_finished())).await;
         }
-        let request_times = transport.sync_request_times.lock().unwrap();
-        assert_eq!(request_times.len(), 3);
-        assert!(
-            request_times[1].duration_since(request_times[0]) >= MIN_RATE_LIMIT_DELAY,
-            "first zero-delay rate-limit retry formed a request storm"
-        );
-        assert!(
-            request_times[2].duration_since(request_times[1]) >= MIN_RATE_LIMIT_DELAY,
-            "second zero-delay rate-limit retry formed a request storm"
-        );
-        drop(request_times);
+        {
+            let request_times = transport.sync_request_times.lock().unwrap();
+            assert_eq!(request_times.len(), 3);
+            assert!(
+                request_times[1].duration_since(request_times[0]) >= MIN_RATE_LIMIT_DELAY,
+                "first zero-delay rate-limit retry formed a request storm"
+            );
+            assert!(
+                request_times[2].duration_since(request_times[1]) >= MIN_RATE_LIMIT_DELAY,
+                "second zero-delay rate-limit retry formed a request storm"
+            );
+        }
         channel.shutdown().await;
     }
 
