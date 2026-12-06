@@ -376,7 +376,7 @@ pub const ADAPTERS: &[HarnessAdapter] = &[
         core_min_version: "0.1.0",
         core_max_version: "0.1.0",
         capabilities: &["harness.plan"],
-        verification: "official MCP and configuration docs checked 2026-12-06; strict-JSON user config and offline fixtures only; no live DeepCode session was used",
+        verification: "official MCP and configuration docs checked 2026-12-06; strict-JSON user config with the required stdio type discriminator and offline fixtures only; no live DeepCode session was used",
     },
     HarnessAdapter {
         id: "oh-my-pi",
@@ -392,7 +392,7 @@ pub const ADAPTERS: &[HarnessAdapter] = &[
         core_min_version: "0.1.0",
         core_max_version: "0.1.0",
         capabilities: &["harness.plan"],
-        verification: "official OMP MCP and directory sources checked 2026-12-06; home-relative PI_CONFIG_DIR, default-agent and named-profile selectors, shared PI_CODING_AGENT_DIR ownership ambiguity, denylist/force-enable and per-server enabled policy, strict-JSON user config and offline fixtures only; project precedence is left untouched, and no live OMP session was used",
+        verification: "official OMP MCP and directory sources checked 2026-12-06; home-relative PI_CONFIG_DIR, default-agent and named-profile selectors, shared PI_CODING_AGENT_DIR ownership ambiguity, denylist/force-enable and per-server enabled policy, unique non-empty policy arrays, strict-JSON user config and offline fixtures only; project precedence is left untouched, and no live OMP session was used",
     },
     HarnessAdapter {
         id: "grok-build",
@@ -408,6 +408,6 @@ pub const ADAPTERS: &[HarnessAdapter] = &[
         core_min_version: "0.1.0",
         core_max_version: "0.1.0",
         capabilities: &["harness.plan"],
-        verification: "official Grok Build MCP schema and docs checked 2026-12-06; comment-preserving TOML user config with inline or expanded tables, official stdio options and additional string environment entries, per-server enabled and top-level disabled_mcp_servers policy, unsigned timeout scalars/maps and offline fixtures only; project precedence is left untouched, and no live session was used",
+        verification: "official Grok Build MCP schema and docs checked 2026-12-06; comment-preserving TOML user config with inline or expanded tables, official stdio options with typed oauth/setup validation and additional string environment entries, per-server enabled and top-level disabled_mcp_servers policy, unsigned timeout scalars/maps and offline fixtures only; project precedence is left untouched, and no live session was used",
     },
 ];

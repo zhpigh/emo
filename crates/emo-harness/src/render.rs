@@ -1,4 +1,4 @@
-use std::fmt;
+use std::{collections::BTreeSet, fmt};
 
 use anyhow::{Result, anyhow, bail, ensure};
 use serde::{
@@ -6,7 +6,7 @@ use serde::{
     de::{self, MapAccess, SeqAccess, Visitor},
 };
 use serde_json::{Value, json};
-use toml_edit::{Array, DocumentMut, Item, Table, value};
+use toml_edit::{Array, DocumentMut, Item, Table, TableLike, value};
 use yaml_edit::{Mapping, ScalarType, ScalarValue, Sequence, YamlFile, YamlNode, yaml_eq};
 
 use crate::{Format, HarnessAdapter, McpServerSpec};
@@ -233,6 +233,130 @@ fn is_string_to_unsigned_integer_map(item: &Item) -> bool {
             .iter()
             .all(|(_, value)| is_unsigned_toml_integer(value))
     })
+}
+
+fn is_nonempty_unique_string_array(values: &[Value]) -> bool {
+    let mut seen = BTreeSet::new();
+    values.iter().all(|value| {
+        value
+            .as_str()
+            .is_some_and(|name| !name.is_empty() && seen.insert(name))
+    })
+}
+
+fn is_string_array(item: &Item) -> bool {
+    item.as_array()
+        .is_some_and(|array| array.iter().all(|value| value.as_str().is_some()))
+}
+
+fn is_string_to_string_map(item: &Item) -> bool {
+    item.as_table_like()
+        .is_some_and(|table| table.iter().all(|(_, value)| value.as_str().is_some()))
+}
+
+fn is_u16_toml_integer(item: &Item) -> bool {
+    item.as_value()
+        .and_then(toml_edit::Value::as_integer)
+        .is_some_and(|value| (0..=i64::from(u16::MAX)).contains(&value))
+}
+
+fn table_array_items(item: &Item) -> Option<Vec<&dyn TableLike>> {
+    if let Some(array) = item.as_array() {
+        array.iter().map(|value| value.as_table_like()).collect()
+    } else {
+        item.as_array_of_tables()
+            .map(|tables| tables.iter().map(|table| table as &dyn TableLike).collect())
+    }
+}
+
+fn is_valid_grok_oauth(item: &Item) -> bool {
+    let Some(table) = item.as_table_like() else {
+        return false;
+    };
+    table
+        .get("clientId")
+        .is_none_or(|value| value.as_str().is_some())
+        && table
+            .get("clientSecretEnvVar")
+            .is_none_or(|value| value.as_str().is_some())
+        && table
+            .get("scopes")
+            .is_none_or(|value| is_string_array(value))
+        && table
+            .get("callbackPort")
+            .is_none_or(|value| is_u16_toml_integer(value))
+}
+
+fn is_valid_grok_setup_field(field: &dyn TableLike) -> bool {
+    field.get("id").and_then(|value| value.as_str()).is_some()
+        && field
+            .get("label")
+            .and_then(|value| value.as_str())
+            .is_some()
+        && field.get("type").and_then(|value| value.as_str()) == Some("select")
+        && field
+            .get("required")
+            .is_none_or(|value| value.as_bool().is_some())
+        && field
+            .get("default")
+            .is_none_or(|value| value.as_str().is_some())
+        && field
+            .get("options")
+            .is_none_or(|value| is_valid_grok_setup_options(value))
+}
+
+fn is_valid_grok_setup_options(item: &Item) -> bool {
+    table_array_items(item).is_some_and(|options| {
+        options.into_iter().all(|option| {
+            option
+                .get("label")
+                .and_then(|value| value.as_str())
+                .is_some()
+                && option
+                    .get("value")
+                    .and_then(|value| value.as_str())
+                    .is_some()
+        })
+    })
+}
+
+fn is_valid_grok_setup_fields(item: &Item) -> bool {
+    table_array_items(item).is_some_and(|fields| {
+        fields
+            .into_iter()
+            .all(|field| is_valid_grok_setup_field(field))
+    })
+}
+
+fn is_valid_grok_setup_variables(item: &Item) -> bool {
+    item.as_table_like().is_some_and(|variables| {
+        variables.iter().all(|(_, derived)| {
+            derived.as_table_like().is_some_and(|derived| {
+                derived
+                    .get("from")
+                    .and_then(|value| value.as_str())
+                    .is_some()
+                    && derived
+                        .get("map")
+                        .is_some_and(|value| is_string_to_string_map(value))
+            })
+        })
+    })
+}
+
+fn is_valid_grok_setup(item: &Item) -> bool {
+    let Some(table) = item.as_table_like() else {
+        return false;
+    };
+    let variables = table.get("variables");
+    let values = table.get("values");
+    table
+        .get("fields")
+        .is_some_and(|value| is_valid_grok_setup_fields(value))
+        && !(variables.is_some() && values.is_some())
+        && variables
+            .or(values)
+            .is_some_and(|value| is_valid_grok_setup_variables(value))
 }
 
 /// Grok Build keeps personal disable state in this top-level user-config
@@ -515,10 +639,10 @@ impl HarnessAdapter {
                         .is_none_or(|item| item.as_bool().is_some())
                     && previous
                         .get("oauth")
-                        .is_none_or(|item| item.as_table_like().is_some())
+                        .is_none_or(|item| is_valid_grok_oauth(item))
                     && previous
                         .get("setup")
-                        .is_none_or(|item| item.as_table_like().is_some());
+                        .is_none_or(|item| is_valid_grok_setup(item));
                 let timeout_values_valid = ["startup_timeout_sec", "tool_timeout_sec"]
                     .into_iter()
                     .all(|key| previous.get(key).is_none_or(is_unsigned_toml_integer))
@@ -562,8 +686,8 @@ impl HarnessAdapter {
                         .as_array()
                         .ok_or_else(|| anyhow!("oh-my-pi server policy must be an array"))?;
                     ensure!(
-                        policy.iter().all(Value::is_string),
-                        "oh-my-pi server policy must contain only strings"
+                        is_nonempty_unique_string_array(policy),
+                        "oh-my-pi server policy must contain unique non-empty strings"
                     );
                     if key == "disabledServers" {
                         ensure!(
@@ -656,8 +780,8 @@ impl HarnessAdapter {
             | Format::RooJson
             | Format::CodewhaleJson
             | Format::JcodeJson
-            | Format::DeepCodeJson
             | Format::OhMyPiJson => (),
+            Format::DeepCodeJson => entry["type"] = json!("stdio"),
         }
         // Existing third-party policy (including disabled servers, tool
         // filters and approvals) must not silently be reset by a rerun.

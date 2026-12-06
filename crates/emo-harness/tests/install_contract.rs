@@ -1447,8 +1447,12 @@ fn batch_56_renderers_fail_closed_on_policy_conflicts() {
         r#"{"disabledServers":["emo"]}"#,
         r#"{"disabledServers":"emo"}"#,
         r#"{"disabledServers":[1]}"#,
+        r#"{"disabledServers":[""]}"#,
+        r#"{"disabledServers":["other","other"]}"#,
         r#"{"enabledServers":"emo"}"#,
         r#"{"enabledServers":[1]}"#,
+        r#"{"enabledServers":[""]}"#,
+        r#"{"enabledServers":["emo","emo"]}"#,
     ] {
         assert!(
             oh_my_pi.render(Some(input), &fixture_spec()).is_err(),
@@ -1565,8 +1569,8 @@ args = []
 cwd = '/fixture/work dir'
 enabled = true
 expose_image_base64 = true
-oauth = { client_id = 'fixture-client' }
-setup = { fields = [] }
+oauth = { clientId = 'fixture-client', clientSecretEnvVar = 'FIXTURE_SECRET', scopes = ['read'], callbackPort = 3118 }
+setup = { fields = [{ id = 'site', label = 'Site', type = 'select', required = true, default = 'us1', options = [{ label = 'US1', value = 'us1' }] }], variables = { endpoint = { from = 'site', map = { us1 = 'https://fixture.invalid/mcp' } } } }
 startup_timeout_sec = 0
 tool_timeout_sec = 120
 tool_timeouts = { slow_op = 120 }
@@ -1588,14 +1592,69 @@ EXTRA = 'preserved'
     for (target, replacement) in [
         ("cwd = '/fixture/work dir'", "cwd = 1"),
         ("expose_image_base64 = true", "expose_image_base64 = 'yes'"),
-        ("oauth = { client_id = 'fixture-client' }", "oauth = true"),
-        ("setup = { fields = [] }", "setup = []"),
+        (
+            "oauth = { clientId = 'fixture-client', clientSecretEnvVar = 'FIXTURE_SECRET', scopes = ['read'], callbackPort = 3118 }",
+            "oauth = true",
+        ),
+        (
+            "setup = { fields = [{ id = 'site', label = 'Site', type = 'select', required = true, default = 'us1', options = [{ label = 'US1', value = 'us1' }] }], variables = { endpoint = { from = 'site', map = { us1 = 'https://fixture.invalid/mcp' } } } }",
+            "setup = []",
+        ),
         ("EXTRA = 'preserved'", "EXTRA = 1"),
     ] {
         let invalid = valid.replace(target, replacement);
         assert!(
             grok.render(Some(&invalid), &fixture_spec()).is_err(),
             "{target}"
+        );
+    }
+}
+
+#[test]
+fn grok_build_rejects_malformed_typed_oauth_and_setup() {
+    let grok = ADAPTERS
+        .iter()
+        .find(|adapter| adapter.id == "grok-build")
+        .unwrap();
+    let before = r#"[mcp_servers.emo]
+command = '/fixture/bin/emo-mcp'
+args = []
+"#;
+    let after = r#"[mcp_servers.emo.env]
+EMO_HOME = '/fixture/data dir'
+"#;
+    for optional in [
+        "oauth = { clientId = 1 }",
+        "oauth = { clientSecretEnvVar = false }",
+        "oauth = { scopes = 'read' }",
+        "oauth = { scopes = [1] }",
+        "oauth = { callbackPort = -1 }",
+        "oauth = { callbackPort = 65536 }",
+        "oauth = { callbackPort = 1.5 }",
+        "oauth = { callbackPort = true }",
+        "setup = { fields = 'bad' }",
+        "setup = { fields = [1] }",
+        "setup = { fields = [{ label = 'Site', type = 'select' }] }",
+        "setup = { fields = [{ id = 'site', type = 'select' }] }",
+        "setup = { fields = [{ id = 'site', label = 'Site' }] }",
+        "setup = { fields = [{ id = 'site', label = 'Site', type = 'text' }] }",
+        "setup = { fields = [{ id = 'site', label = 'Site', type = 'select', required = 'yes' }] }",
+        "setup = { fields = [{ id = 'site', label = 'Site', type = 'select', default = 1 }] }",
+        "setup = { fields = [{ id = 'site', label = 'Site', type = 'select', options = 'bad' }] }",
+        "setup = { fields = [{ id = 'site', label = 'Site', type = 'select', options = [1] }] }",
+        "setup = { fields = [{ id = 'site', label = 'Site', type = 'select', options = [{ label = 'US1' }] }] }",
+        "setup = { fields = [{ id = 'site', label = 'Site', type = 'select', options = [{ value = 'us1' }] }] }",
+        "setup = { variables = 'bad' }",
+        "setup = { variables = { endpoint = 'bad' } }",
+        "setup = { variables = { endpoint = { from = 1, map = {} } } }",
+        "setup = { variables = { endpoint = { from = 'site', map = 'bad' } } }",
+        "setup = { variables = { endpoint = { from = 'site', map = { us1 = 1 } } } }",
+        "setup = { variables = {}, values = {} }",
+    ] {
+        let invalid = format!("{before}{optional}\n{after}");
+        assert!(
+            grok.render(Some(&invalid), &fixture_spec()).is_err(),
+            "{optional}"
         );
     }
 }
