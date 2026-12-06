@@ -1,0 +1,353 @@
+use std::time::Duration;
+
+use async_trait::async_trait;
+use emo_core::EmoError;
+use futures_util::StreamExt;
+use serde_json::{Value, json};
+
+use crate::config::{API_BASE, ViberConfig};
+
+pub const MAX_RESPONSE_BYTES: usize = 256 * 1024;
+pub const MAX_REQUEST_BYTES: usize = 30_000;
+pub const MAX_TEXT_CHARS: usize = 7_000;
+const REQUEST_TIMEOUT_SECONDS: u64 = 20;
+
+/// Only status codes and categories are retained. Viber response messages and
+/// transport errors can contain untrusted server text, so they are discarded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TransportError {
+    Http { status: u16 },
+    Api { code: i64 },
+    Malformed,
+    Network,
+}
+
+impl std::fmt::Display for TransportError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Http { status } => write!(formatter, "Viber HTTP status {status}"),
+            Self::Api { code } => write!(formatter, "Viber API error code {code}"),
+            Self::Malformed => formatter.write_str("invalid Viber API response"),
+            Self::Network => formatter.write_str("Viber transport error (details redacted)"),
+        }
+    }
+}
+
+impl std::error::Error for TransportError {}
+
+impl From<TransportError> for EmoError {
+    fn from(error: TransportError) -> Self {
+        Self::Channel(error.to_string())
+    }
+}
+
+#[async_trait]
+pub trait ViberTransport: Send + Sync {
+    /// Readiness only; this does not register a webhook or start receive.
+    async fn account_info(&self) -> Result<(), TransportError>;
+
+    async fn send_text(
+        &self,
+        receiver: &str,
+        sender_name: &str,
+        text: &str,
+    ) -> Result<String, TransportError>;
+}
+
+pub struct HttpTransport {
+    client: reqwest::Client,
+    config: ViberConfig,
+    api_base: String,
+}
+
+impl HttpTransport {
+    /// Building the client is local-only. Readiness starts in `connect`, after
+    /// the daemon has acquired its exclusive per-home lock.
+    pub fn new(config: ViberConfig) -> Result<Self, EmoError> {
+        Self::with_base_url(config, API_BASE)
+    }
+
+    fn with_base_url(config: ViberConfig, api_base: &str) -> Result<Self, EmoError> {
+        config.validate()?;
+        let base = reqwest::Url::parse(api_base)
+            .ok()
+            .filter(|url| {
+                matches!(url.scheme(), "https" | "http")
+                    && url.username().is_empty()
+                    && url.password().is_none()
+                    && url.query().is_none()
+                    && url.fragment().is_none()
+                    && url.path().ends_with("/pa")
+            })
+            .ok_or_else(|| EmoError::Channel("invalid Viber API base".into()))?;
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(REQUEST_TIMEOUT_SECONDS))
+            .connect_timeout(Duration::from_secs(10))
+            .redirect(reqwest::redirect::Policy::none())
+            .user_agent(concat!("emo-viber/", env!("CARGO_PKG_VERSION")))
+            .build()
+            .map_err(|_| EmoError::Channel("cannot initialize Viber HTTP client".into()))?;
+        Ok(Self {
+            client,
+            config,
+            api_base: base.to_string(),
+        })
+    }
+
+    async fn request(&self, method: &str, body: Value) -> Result<Value, TransportError> {
+        let endpoint = format!("{}/{method}", self.api_base.trim_end_matches('/'));
+        let token = reqwest::header::HeaderValue::from_str(self.config.token())
+            .map_err(|_| TransportError::Malformed)?;
+        let response = self
+            .client
+            .post(endpoint)
+            .header("X-Viber-Auth-Token", token)
+            .header("Content-Type", "application/json")
+            .json(&body)
+            .send()
+            .await
+            .map_err(|_| TransportError::Network)?;
+        let status = response.status().as_u16();
+        let mut bytes = Vec::new();
+        let mut stream = response.bytes_stream();
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.map_err(|_| TransportError::Network)?;
+            if bytes.len().saturating_add(chunk.len()) > MAX_RESPONSE_BYTES {
+                return Err(TransportError::Malformed);
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        parse_api_response(status, &bytes)
+    }
+}
+
+#[async_trait]
+impl ViberTransport for HttpTransport {
+    async fn account_info(&self) -> Result<(), TransportError> {
+        let response = self.request("get_account_info", json!({})).await?;
+        response
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|id| {
+                !id.is_empty() && id.len() <= 256 && id.bytes().all(|b| b.is_ascii_graphic())
+            })
+            .ok_or(TransportError::Malformed)?;
+        Ok(())
+    }
+
+    async fn send_text(
+        &self,
+        receiver: &str,
+        sender_name: &str,
+        text: &str,
+    ) -> Result<String, TransportError> {
+        crate::config::validate_receiver(receiver).map_err(|_| TransportError::Malformed)?;
+        if text.is_empty() || text.chars().count() > MAX_TEXT_CHARS {
+            return Err(TransportError::Malformed);
+        }
+        let body = send_text_body(receiver, sender_name, text);
+        let encoded = serde_json::to_vec(&body).map_err(|_| TransportError::Malformed)?;
+        if encoded.len() > MAX_REQUEST_BYTES {
+            return Err(TransportError::Malformed);
+        }
+        let response = self.request("send_message", body).await?;
+        response
+            .get("message_token")
+            .and_then(Value::as_i64)
+            .filter(|token| *token > 0)
+            .map(|token| token.to_string())
+            .ok_or(TransportError::Malformed)
+    }
+}
+
+pub fn send_text_body(receiver: &str, sender_name: &str, text: &str) -> Value {
+    json!({
+        "receiver": receiver,
+        "sender": { "name": sender_name },
+        "type": "text",
+        "text": text,
+    })
+}
+
+pub fn parse_api_response(status: u16, body: &[u8]) -> Result<Value, TransportError> {
+    if body.len() > MAX_RESPONSE_BYTES {
+        return Err(TransportError::Malformed);
+    }
+    let value: Value = serde_json::from_slice(body).map_err(|_| match status {
+        200..=299 => TransportError::Malformed,
+        _ => TransportError::Http { status },
+    })?;
+    let code = value.get("status").and_then(Value::as_i64);
+    match code {
+        Some(0) if (200..300).contains(&status) => Ok(value),
+        Some(code) => Err(TransportError::Api { code }),
+        _ => Err(TransportError::Malformed),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::parse_user_target;
+    use std::sync::Arc;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    fn config() -> ViberConfig {
+        ViberConfig::new("test-secret-token", "emo", vec!["receiver123=".into()])
+    }
+
+    // Keep the mock independent from request assertions and return its address.
+    async fn mock(
+        response: Vec<u8>,
+    ) -> (String, tokio::task::JoinHandle<(String, String, Vec<u8>)>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            let mut chunk = [0_u8; 4096];
+            let header_end = loop {
+                let count = socket.read(&mut chunk).await.unwrap();
+                assert_ne!(count, 0);
+                request.extend_from_slice(&chunk[..count]);
+                if let Some(index) = request.windows(4).position(|bytes| bytes == b"\r\n\r\n") {
+                    break index + 4;
+                }
+            };
+            let headers = String::from_utf8(request[..header_end].to_vec()).unwrap();
+            let content_length = headers
+                .lines()
+                .find_map(|line| {
+                    let (name, value) = line.split_once(':')?;
+                    name.eq_ignore_ascii_case("content-length")
+                        .then(|| value.trim().parse::<usize>().unwrap())
+                })
+                .unwrap_or(0);
+            while request.len() < header_end + content_length {
+                let count = socket.read(&mut chunk).await.unwrap();
+                assert_ne!(count, 0);
+                request.extend_from_slice(&chunk[..count]);
+            }
+            let request_line = headers.lines().next().unwrap().to_owned();
+            let body = request[header_end..header_end + content_length].to_vec();
+            let response_headers = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                response.len()
+            );
+            socket.write_all(response_headers.as_bytes()).await.unwrap();
+            socket.write_all(response).await.unwrap();
+            (request_line, headers.to_ascii_lowercase(), body)
+        });
+        (address, server)
+    }
+
+    #[tokio::test]
+    async fn official_requests_use_fixed_methods_auth_header_and_json() {
+        let (address, server) = mock(
+            br#"{"status":0,"status_message":"ok","id":"account123","message_token":42}"#.to_vec(),
+        )
+        .await;
+        let transport =
+            HttpTransport::with_base_url(config(), &format!("http://{address}/pa")).unwrap();
+        transport.account_info().await.unwrap();
+        let (line, _, body) = server.await.unwrap();
+        assert_eq!(line, "POST /pa/get_account_info HTTP/1.1");
+        assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(), json!({}));
+
+        let (address, server) =
+            mock(br#"{"status":0,"status_message":"ok","message_token":42}"#.to_vec()).await;
+        let transport =
+            HttpTransport::with_base_url(config(), &format!("http://{address}/pa")).unwrap();
+        assert_eq!(
+            transport
+                .send_text("receiver123=", "emo", "hello")
+                .await
+                .unwrap(),
+            "42"
+        );
+        let (line, headers, body) = server.await.unwrap();
+        assert_eq!(line, "POST /pa/send_message HTTP/1.1");
+        assert!(headers.contains("x-viber-auth-token: test-secret-token"));
+        assert!(headers.contains("content-type: application/json"));
+        assert_eq!(
+            serde_json::from_slice::<Value>(&body).unwrap(),
+            send_text_body("receiver123=", "emo", "hello")
+        );
+    }
+
+    #[tokio::test]
+    async fn oversized_response_and_redirect_are_rejected() {
+        let response = vec![b' '; MAX_RESPONSE_BYTES + 1];
+        let (address, server) = mock(response).await;
+        let transport =
+            HttpTransport::with_base_url(config(), &format!("http://{address}/pa")).unwrap();
+        assert_eq!(
+            transport.account_info().await,
+            Err(TransportError::Malformed)
+        );
+        server.await.unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut bytes = [0_u8; 4096];
+            let _ = socket.read(&mut bytes).await.unwrap();
+            socket
+                .write_all(
+                    b"HTTP/1.1 302 Found\r\nLocation: https://chatapi.viber.com/pa/send_message\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .await
+                .unwrap();
+        });
+        let transport =
+            HttpTransport::with_base_url(config(), &format!("http://{}/pa", address)).unwrap();
+        assert_eq!(
+            transport.account_info().await,
+            Err(TransportError::Http { status: 302 })
+        );
+        server.await.unwrap();
+    }
+
+    #[test]
+    fn parser_requires_success_status_and_discards_server_text() {
+        assert_eq!(
+            parse_api_response(
+                200,
+                br#"{"status":5,"status_message":"receiverNotSubscribed secret-token"}"#
+            )
+            .unwrap_err(),
+            TransportError::Api { code: 5 }
+        );
+        assert_eq!(
+            parse_api_response(503, b"secret-token").unwrap_err(),
+            TransportError::Http { status: 503 }
+        );
+        assert_eq!(
+            parse_api_response(200, br#"{"status":0}"#).unwrap(),
+            json!({"status": 0})
+        );
+        assert_eq!(
+            parse_api_response(200, br#"{"status":true,"status_message":"secret"}"#).unwrap_err(),
+            TransportError::Malformed
+        );
+        assert!(
+            !TransportError::Api { code: 5 }
+                .to_string()
+                .contains("secret")
+        );
+    }
+
+    #[test]
+    fn request_shape_and_text_bounds_are_safe() {
+        let body = send_text_body("abc=", "emo", "hello");
+        assert_eq!(body["sender"]["name"], "emo");
+        assert_eq!(body["type"], "text");
+        assert_eq!(parse_user_target("user:abc=").unwrap(), "abc=");
+        assert_eq!("界".repeat(MAX_TEXT_CHARS).chars().count(), MAX_TEXT_CHARS);
+        let mut large = json!({"text": "界".repeat(MAX_TEXT_CHARS), "receiver": "abc="});
+        let _ = &mut large;
+        assert!(serde_json::to_vec(&large).unwrap().len() > MAX_REQUEST_BYTES);
+    }
+}

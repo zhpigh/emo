@@ -77,6 +77,9 @@ fn offline_json_starts_no_daemon_writes_nothing_and_never_prints_secrets() {
                 Path::new("telegram-secret-canary"),
             ),
             ("EMO_FEISHU_DOMAIN", Path::new(endpoint)),
+            ("EMO_VIBER_BOT_TOKEN", Path::new("viber-secret-canary")),
+            ("EMO_VIBER_SENDER_NAME", Path::new("emo")),
+            ("EMO_VIBER_ALLOWED_RECEIVERS", Path::new("viber-user-123=")),
         ],
     )
     .output()
@@ -102,17 +105,33 @@ fn offline_json_starts_no_daemon_writes_nothing_and_never_prints_secrets() {
         std::fs::read(home.path().join("facts.db")).unwrap(),
         database_before
     );
-    assert_secret_free(&output, &["feishu-secret-canary", "telegram-secret-canary"]);
+    assert_secret_free(
+        &output,
+        &[
+            "feishu-secret-canary",
+            "telegram-secret-canary",
+            "viber-secret-canary",
+        ],
+    );
 
     let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(json["schema_version"], 2);
     assert_eq!(json["mode"], "offline");
     assert_eq!(json["exit_code"], 0);
-    assert_eq!(json["channels"].as_array().unwrap().len(), 9);
+    assert_eq!(json["channels"].as_array().unwrap().len(), 10);
     assert_eq!(
         json["channels"][0]["credential_refs"][0]["value_inspected"],
         false
     );
+    let viber = json["channels"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|channel| channel["id"] == "viber")
+        .unwrap();
+    assert_eq!(viber["configured"], "configured");
+    assert_eq!(viber["capabilities"]["receive"], false);
+    assert_eq!(viber["capabilities"]["send_text"], true);
 }
 
 #[test]
@@ -303,7 +322,7 @@ fn selected_summary_and_partial_pairs_are_selection_scoped() {
         assert_eq!(output.status.code(), Some(1));
         let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(json["summary"]["implemented"], 1);
-        assert_eq!(json["summary"]["registry_total"], 9);
+        assert_eq!(json["summary"]["registry_total"], 10);
         assert_eq!(json["summary"]["invalid"], 1);
         assert_eq!(
             json["channels"][0]["reasons"][0]["code"],

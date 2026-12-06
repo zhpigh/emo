@@ -2,9 +2,9 @@
 
 emo 是一个开源的本机 Harness 消息桥：一次安装，让 Claude Code、Codex、其他 Harness 和终端都能通过同一套本地服务收发渠道消息。
 
-当前阶段实现 **飞书、钉钉、QQ 机器人、Discord Bot、企业微信智能机器人、Slack Socket Mode 与 Telegram Bot 纵向切片** 与基础架构；
+当前阶段实现 **飞书、钉钉、QQ 机器人、Discord Bot、企业微信智能机器人、Slack Socket Mode、Telegram Bot 与 Viber 官方出站切片** 与基础架构；
 QQ 仅使用官方 QQ 机器人网关与 OpenAPI，Discord 仅使用官方 Bot Gateway 与 REST API，
-Slack 仅使用官方应用与 bot token，Telegram 仅使用官方 Bot API。企业微信是独立渠道 `wecom`（显示名“企业微信”），
+Slack 仅使用官方应用与 bot token，Telegram 仅使用官方 Bot API，Viber 仅使用官方 Bot API 且入站保持阻塞。企业微信是独立渠道 `wecom`（显示名“企业微信”），
 仅使用官方智能机器人长连接，渠道 id、配置、凭据、状态与发送目标均不与微信共用。
 
 另提供 **opt-in 微信桌面连接器**（`wechat`，显示名“微信”）：macOS Accessibility
@@ -40,6 +40,7 @@ Claude Code / Codex / other Harness
                     |
    Feishu / DingTalk / QQ / Discord / WeCom / Slack WebSocket + HTTPS (outbound only)
    Telegram Bot API getUpdates long polling (outbound only)
+   Viber Bot API send_message (outbound only; public webhook receive blocked)
    WeChat desktop AX (opt-in, isolated unlocked macOS session)
 
 Optional owner-approved Webhook channels:
@@ -62,7 +63,7 @@ cargo build --workspace
 just check
 ```
 
-`just check` 是唯一完成门槛：格式检查、clippy `-D warnings`、工作区全部 feature 测试、存储/Webhook/小红书架构测试、文档索引与链接测试、开发速度采集器测试、静态隔离 `audit-guard`、只读 worker 恢复脚本测试。所有测试都不需要真实飞书、钉钉、QQ、Discord、企业微信、Slack、Telegram、小红书或 Webhook 凭据或外部网络；Webhook 测试只使用合成请求和本机私有 Unix socket。GitHub Actions 复用同一门禁并额外执行 `cargo build --workspace`，另用 Rust 1.89 构建工作区并运行企业微信测试，防止最低版本兼容性回归。开发过程改进循环、指标与复核清单见 [Development RSI](docs/engineering/development-rsi.md)。
+`just check` 是唯一完成门槛：格式检查、clippy `-D warnings`、工作区全部 feature 测试、存储/Webhook/小红书架构测试、文档索引与链接测试、开发速度采集器测试、静态隔离 `audit-guard`、只读 worker 恢复脚本测试。所有测试都不需要真实飞书、钉钉、QQ、Discord、企业微信、Slack、Telegram、Viber、小红书或 Webhook 凭据或外部网络；Webhook 测试只使用合成请求和本机私有 Unix socket。GitHub Actions 复用同一门禁并额外执行 `cargo build --workspace`，另用 Rust 1.89 构建工作区并运行企业微信测试，防止最低版本兼容性回归。开发过程改进循环、指标与复核清单见 [Development RSI](docs/engineering/development-rsi.md)。
 
 ## 安装到本机
 
@@ -232,7 +233,27 @@ emo-daemon run
 的 URL 和错误响应不会写入日志。真实账号行为仍需 Bot 所有者验证，见
 [Telegram 子系统文档](docs/subsystems/emo-channel-telegram.md#owner-supplied-requirements)。
 
-没有飞书、钉钉、QQ、Discord、企业微信、Slack 或 Telegram 凭据也可以运行 `emo doctor` 和所有测试；此时 daemon
+## Viber 配置
+
+Viber 当前只实现官方 Bot API 的出站文本切片，入站仍被阻塞：Viber 通常需要公网
+HTTPS webhook，而 emo 的公网 ingress 与云中继保持暂停。此切片不监听公网端口、不调用
+`set_webhook`，也不声称可以收消息：
+
+```sh
+export EMO_VIBER_BOT_TOKEN='...'
+export EMO_VIBER_SENDER_NAME='emo'
+export EMO_VIBER_ALLOWED_RECEIVERS='<subscribed_viber_user_id>'
+emo-daemon run
+```
+
+三个变量都必须设置；接收者列表只接受 1–64 个精确的已订阅 Viber user id，不支持
+通配符、广播、群、回复或附件。发送目标使用 `user:<viber_user_id>`，只有 daemon 持锁后
+的 `get_account_info` readiness 成功才允许发送。所有者还必须拥有有效 Viber 账号和活跃
+bot（Viber 文档称 bot 目前只能按商业条款创建），并记录订阅者 id；完整 webhook、CA、
+事件与签名前置条件见 [Viber 子系统文档](docs/subsystems/emo-channel-viber.md#owner-supplied-requirements)。
+真实账号授权与投递仍未验证，完整 Viber 条目在所有者批准入站路径前不算完成。
+
+没有飞书、钉钉、QQ、Discord、企业微信、Slack、Telegram 或 Viber 凭据也可以运行 `emo doctor` 和所有测试；此时 daemon
 显示 `channels: none configured`。
 
 ## 使用
@@ -250,6 +271,7 @@ emo send --channel wecom --to 'group:<chatid>' --text '你好'
 emo send --channel slack --to 'channel:<channel_id>' --text '你好'
 emo send --channel slack --to 'dm:<app_dm_id>' --text '你好'
 emo send --channel telegram --to 'chat:424242' --text '你好'
+emo send --channel viber --to 'user:<viber_user_id>' --text '你好'
 emo recv --conversation '<chat_id>'
 emo recv --conversation '<chat_id>' --wait --timeout 30
 emo recv --conversation '<chat_id>' --json
@@ -263,7 +285,8 @@ emo doctor
 `group_openid`；企业微信 `user:` 表示单聊 `userid`，`group:` 表示群 `chatid`；Slack `channel:` 表示频道，
 `dm:` 表示 bot 与用户的应用私聊（使用 Slack 的 `D...` 会话 id，而不是 `U...` 用户 id）；
 Telegram 使用 `chat:<numeric_chat_id>`，forum topic 使用
-`chat:<numeric_chat_id>:topic:<topic_id>`。裸 id 会被拒绝，避免把目标路由到错误的发送接口。
+`chat:<numeric_chat_id>:topic:<topic_id>`；Viber 使用 `user:<viber_user_id>`，且必须精确命中
+`EMO_VIBER_ALLOWED_RECEIVERS`。裸 id 会被拒绝，避免把目标路由到错误的发送接口。
 
 MCP Harness 使用 `list_channels`、`list_connections`、`connection_status`、
 `list_conversations`、`read_messages`、`send_message`。CLI 可用
@@ -292,5 +315,6 @@ MCP Harness 使用 `list_channels`、`list_connections`、`connection_status`、
 [ADR 0002](docs/adr/0002-no-message-storage.md) 与
 [ADR 0003](docs/adr/0003-isolated-runtime-host.md) 与
 [Slack Socket Mode ADR](docs/adr/0010-slack-socket-mode.md)、
-[Telegram Bot API ADR](docs/adr/0008-telegram-official-bot-api.md)。全部子系统文档见
+[Telegram Bot API ADR](docs/adr/0008-telegram-official-bot-api.md)、
+[Viber 官方出站切片 ADR](docs/adr/0013-viber-official-outbound-only.md)。全部子系统文档见
 [索引](docs/subsystems/README.md)，贡献规则见 [AGENTS.md](AGENTS.md)。
