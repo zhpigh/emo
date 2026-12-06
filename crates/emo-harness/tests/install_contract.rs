@@ -121,6 +121,12 @@ fn every_registered_adapter_has_a_local_install_contract() {
                     Some(project_root.join(".pi/mcp.json"))
                 );
             }
+            Some("<workspace>/.agents/mcp_config.json") => {
+                assert_eq!(
+                    adapter.project_override_path(&project_ctx),
+                    Some(project_root.join(".agents/mcp_config.json"))
+                );
+            }
             Some("effective-settings:projectSettingsOverrides[*].mcpServers.emo") => {
                 assert_eq!(
                     adapter.project_override_path(&project_ctx),
@@ -715,6 +721,10 @@ fn packaging_descriptors_match_registry_metadata_and_closed_contract() {
             "goose",
             include_str!("../../../packaging/harness-adapters/goose/plugin.json.in"),
         ),
+        (
+            "antigravity",
+            include_str!("../../../packaging/harness-adapters/antigravity/plugin.json.in"),
+        ),
     ] {
         let descriptor: Value = serde_json::from_str(descriptor_json).unwrap();
         let object = descriptor.as_object().unwrap();
@@ -781,7 +791,15 @@ fn packaging_descriptors_match_registry_metadata_and_closed_contract() {
 
 #[test]
 fn duplicate_json_keys_are_rejected_at_every_depth() {
-    for id in ["cursor", "zed", "devin-local", "roo-code", "pi", "t3-code"] {
+    for id in [
+        "cursor",
+        "zed",
+        "devin-local",
+        "roo-code",
+        "pi",
+        "t3-code",
+        "antigravity",
+    ] {
         let adapter = ADAPTERS.iter().find(|a| a.id == id).unwrap();
         let container = if id == "zed" {
             "context_servers"
@@ -978,6 +996,215 @@ fn continue_yaml_rejects_duplicate_keys_and_requires_its_metadata() {
     }
     let error = adapter.render(None, &fixture_spec()).unwrap_err();
     assert!(format!("{error:#}").contains("must already exist"));
+}
+
+#[test]
+fn antigravity_requires_an_existing_initialized_config_and_writes_only_documented_keys() {
+    let adapter = ADAPTERS.iter().find(|a| a.id == "antigravity").unwrap();
+
+    let missing = format!("{:#}", adapter.render(None, &fixture_spec()).unwrap_err());
+    assert!(missing.contains("missing"), "{missing}");
+    assert!(missing.contains("official UI"), "{missing}");
+
+    let zero = format!(
+        "{:#}",
+        adapter.render(Some(""), &fixture_spec()).unwrap_err()
+    );
+    assert!(zero.contains("zero bytes"), "{zero}");
+    assert!(
+        zero.contains("initialize it in the Antigravity UI"),
+        "{zero}"
+    );
+
+    let invalid = format!(
+        "{:#}",
+        adapter
+            .render(Some(r#"{"mcpServers":{"private_canary":"#), &fixture_spec())
+            .unwrap_err()
+    );
+    assert_eq!(invalid, "invalid JSON");
+    assert!(!invalid.contains("private_canary"), "{invalid}");
+
+    let before = r#"{"theme":"dark","mcpServers":{"other":{"command":"other","args":["x"]}}}"#;
+    let rendered =
+        String::from_utf8(adapter.render(Some(before), &fixture_spec()).unwrap()).unwrap();
+    let value: Value = serde_json::from_str(&rendered).unwrap();
+    assert_eq!(value["theme"], "dark");
+    assert_eq!(value["mcpServers"]["other"]["command"], "other");
+    let entry = value["mcpServers"]["emo"].as_object().unwrap();
+    assert_eq!(
+        entry.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["args", "command", "env"]
+    );
+    assert_eq!(entry["command"], "/fixture/bin/emo-mcp");
+    assert_eq!(entry["args"], json!([]));
+    assert_eq!(entry["env"], json!({"EMO_HOME": "/fixture/data dir"}));
+    assert!(!entry.contains_key("type"));
+    assert!(!entry.contains_key("enabled"));
+    assert_eq!(
+        adapter.render(Some(&rendered), &fixture_spec()).unwrap(),
+        rendered.as_bytes()
+    );
+
+    for conflict in [
+        r#"{"mcpServers":{"emo":{"command":"shadow"}}}"#,
+        r#"{"mcpServers":{"emo":{"command":"/fixture/bin/emo-mcp","args":[],"env":{"EMO_HOME":"/fixture/data dir"},"type":"stdio"}}}"#,
+        r#"{"mcpServers":{"emo":{"disabled":true}}}"#,
+    ] {
+        let error = format!(
+            "{:#}",
+            adapter.render(Some(conflict), &fixture_spec()).unwrap_err()
+        );
+        assert!(
+            error.contains("existing emo entry differs"),
+            "{conflict}: {error}"
+        );
+    }
+
+    let not_object = format!(
+        "{:#}",
+        adapter.render(Some("[]"), &fixture_spec()).unwrap_err()
+    );
+    assert!(not_object.contains("JSON object"), "{not_object}");
+    let servers_not_object = format!(
+        "{:#}",
+        adapter
+            .render(Some(r#"{"mcpServers":[]}"#), &fixture_spec())
+            .unwrap_err()
+    );
+    assert!(
+        servers_not_object.contains("mcpServers must be an object"),
+        "{servers_not_object}"
+    );
+}
+
+#[test]
+fn antigravity_config_path_uses_the_documented_location() {
+    let adapter = ADAPTERS.iter().find(|a| a.id == "antigravity").unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let ctx = InstallContext {
+        user_home: root.path().join("home"),
+        ..InstallContext::default()
+    };
+    let config = adapter.config_path(&ctx);
+    assert_eq!(config, ctx.user_home.join(".gemini/config/mcp_config.json"));
+}
+
+#[test]
+fn antigravity_project_config_is_read_only_and_fails_closed_on_an_emo_entry() {
+    let adapter = ADAPTERS.iter().find(|a| a.id == "antigravity").unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("project");
+    let outside = root.path().join("outside");
+    fs::create_dir_all(&project).unwrap();
+    fs::create_dir_all(&outside).unwrap();
+    let ctx = InstallContext {
+        user_home: root.path().join("home"),
+        project_root: Some(project.clone()),
+        ..InstallContext::default()
+    };
+    let project_config = project.join(".agents/mcp_config.json");
+    fs::create_dir_all(project_config.parent().unwrap()).unwrap();
+
+    assert!(!adapter.has_project_emo_override(&ctx).unwrap());
+    fs::write(
+        &project_config,
+        r#"{"mcpServers":{"other":{"command":"other"}}}"#,
+    )
+    .unwrap();
+    assert!(!adapter.has_project_emo_override(&ctx).unwrap());
+    fs::write(
+        &project_config,
+        r#"{"mcpServers":{"emo":{"command":"project-canary"}}}"#,
+    )
+    .unwrap();
+    assert!(adapter.has_project_emo_override(&ctx).unwrap());
+    // A same-name entry that disables the server still cannot be resolved.
+    fs::write(
+        &project_config,
+        r#"{"mcpServers":{"emo":{"enabled":false}}}"#,
+    )
+    .unwrap();
+    assert!(adapter.has_project_emo_override(&ctx).unwrap());
+
+    fs::write(&project_config, r#"{"private_canary":"#).unwrap();
+    let error = format!("{:#}", adapter.has_project_emo_override(&ctx).unwrap_err());
+    assert!(error.contains("invalid project JSON"), "{error}");
+    assert!(!error.contains("private_canary"), "{error}");
+
+    fs::remove_file(&project_config).unwrap();
+    let outside_file = outside.join("mcp_config.json");
+    fs::write(&outside_file, b"{\"private_canary\":").unwrap();
+    std::os::unix::fs::symlink(&outside_file, &project_config).unwrap();
+    let error = format!("{:#}", adapter.has_project_emo_override(&ctx).unwrap_err());
+    assert!(error.contains("symlink"), "{error}");
+    assert!(!error.contains("private_canary"), "{error}");
+    assert_eq!(fs::read(&outside_file).unwrap(), b"{\"private_canary\":");
+}
+
+#[test]
+fn project_json_root_and_container_shape_fail_closed() {
+    // Both Pi and Antigravity document an object root with an object
+    // `mcpServers` container. Any other shape is not understood, so it must
+    // fail closed rather than silently report "no emo entry".
+    for (id, relative) in [
+        ("pi", ".pi/mcp.json"),
+        ("antigravity", ".agents/mcp_config.json"),
+    ] {
+        let adapter = ADAPTERS.iter().find(|a| a.id == id).unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("project");
+        fs::create_dir_all(&project).unwrap();
+        let ctx = InstallContext {
+            user_home: root.path().join("home"),
+            project_root: Some(project.clone()),
+            ..InstallContext::default()
+        };
+        let path = project.join(relative);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+
+        for shape in [
+            r#"[]"#,
+            r#""text""#,
+            r#"42"#,
+            r#"null"#,
+            r#"{"mcpServers":"x"}"#,
+            r#"{"mcpServers":[]}"#,
+            r#"{"mcpServers":null}"#,
+            r#"{"mcpServers":42}"#,
+        ] {
+            fs::write(&path, shape).unwrap();
+            let error = format!("{:#}", adapter.has_project_emo_override(&ctx).unwrap_err());
+            assert!(
+                error.contains("invalid project JSON"),
+                "{id} {shape}: {error}"
+            );
+            assert!(!error.contains("mcpServers"), "{id} {shape}: {error}");
+        }
+
+        fs::write(&path, r#"{"mcpServers":{"other":{"command":"other"}}}"#).unwrap();
+        assert!(!adapter.has_project_emo_override(&ctx).unwrap(), "{id}");
+        fs::write(&path, r#"{"mcpServers":{"emo":{"command":"emo"}}}"#).unwrap();
+        assert!(adapter.has_project_emo_override(&ctx).unwrap(), "{id}");
+    }
+}
+
+#[test]
+fn gemini_cli_is_not_detected_from_the_antigravity_directory() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    // Antigravity creates `~/.gemini/config`; that alone must not imply the
+    // separate Gemini CLI adapter is installed.
+    fs::create_dir_all(home.join(".gemini/config")).unwrap();
+    let ctx = InstallContext {
+        user_home: home.clone(),
+        ..InstallContext::default()
+    };
+    let gemini = ADAPTERS.iter().find(|a| a.id == "gemini-cli").unwrap();
+    assert!(gemini.detect(&ctx).is_empty());
+
+    fs::write(home.join(".gemini/settings.json"), b"{}").unwrap();
+    assert!(!gemini.detect(&ctx).is_empty());
 }
 
 #[test]

@@ -676,6 +676,7 @@ dependencies = [
  "emo-store",
  "emo-testkit",
  "fs2",
+ "libc",
  "rusqlite",
  "serde",
  "serde_json",

@@ -234,11 +234,17 @@ async fn run() -> anyhow::Result<ExitCode> {
                          initialize/tools-list contract. No Harness config was written."
                     )
                 })?;
+            let skipped = setup::SkippedHarnesses::summarize(&report);
             setup::apply(&mut report)?;
             setup::print_report(&report);
             println!("daemon ready (local Unix socket)");
             print_channel_summary(&client).await?;
-            Ok(ExitCode::SUCCESS)
+            if skipped.is_empty() {
+                Ok(ExitCode::SUCCESS)
+            } else {
+                eprintln!("{}", skipped);
+                Ok(ExitCode::FAILURE)
+            }
         }
         Command::Harness { action } => {
             let adapters = emo_harness::ADAPTERS;
@@ -299,6 +305,9 @@ async fn run() -> anyhow::Result<ExitCode> {
                         ),
                         emo_harness::Format::GooseYaml => println!(
                             "configuration: existing shared YAML required; comment-preserving extensions.emo stdio entry; aliases, tags and merge keys are rejected; etcetera 0.11 uses XDG on macOS and Linux, so absolute XDG_CONFIG_HOME selects goose/config.yaml and absolute GOOSE_PATH_ROOT selects config/config.yaml; EMO_GOOSE_CONFIG_PATH is an exact file override"
+                        ),
+                        emo_harness::Format::AntigravityJson => println!(
+                            "configuration: existing non-empty strict-JSON ~/.gemini/config/mcp_config.json required; stdio mcpServers.emo uses command/args/env only, with no type/enabled keys; missing, zero-byte, invalid, duplicate-key, conflicting emo, symlinked target and symlinked parent configurations are skipped with an actionable UI-init step; project .agents/mcp_config.json is inspected read-only for an emo entry and never written, and its precedence is not claimed"
                         ),
                         _ => {}
                     }

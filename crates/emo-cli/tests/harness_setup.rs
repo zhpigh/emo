@@ -1,6 +1,13 @@
-use std::{fs, os::unix::fs::PermissionsExt, process::Command};
+use std::{
+    collections::BTreeMap,
+    fs,
+    os::unix::ffi::OsStrExt,
+    os::unix::fs::{FileTypeExt, PermissionsExt},
+    path::{Path, PathBuf},
+    process::Command,
+};
 
-use emo_cli::setup::{SetupOptions, apply, plan};
+use emo_cli::setup::{SetupOptions, SkippedHarnesses, apply, plan};
 use serde_json::Value;
 
 #[test]
@@ -1181,6 +1188,7 @@ fn registry_queries_and_setup_preview_are_read_only_and_redacted() {
         (&["harness", "show", "t3-code"], true),
         (&["harness", "show", "gptme"], true),
         (&["harness", "show", "goose"], true),
+        (&["harness", "show", "antigravity"], true),
         (&["harness", "show", "unknown-input-canary"], false),
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_emo"))
@@ -1253,6 +1261,10 @@ fn registry_queries_and_setup_preview_are_read_only_and_redacted() {
                 "workspace/.github gptme.toml and sibling gptme.local.toml emo overrides or MCP disablement",
             ),
             ("goose", "aliases, tags and merge keys are rejected"),
+            (
+                "antigravity",
+                "existing non-empty strict-JSON ~/.gemini/config/mcp_config.json required",
+            ),
         ] {
             if args == ["harness", "show", id] {
                 assert!(text.contains(diagnostic), "{text}");
@@ -1261,4 +1273,706 @@ fn registry_queries_and_setup_preview_are_read_only_and_redacted() {
     }
     assert!(!private.exists());
     assert!(fs::read_dir(qwen).unwrap().next().is_none());
+}
+
+fn setup_options(user: &Path, home: &Path) -> SetupOptions {
+    SetupOptions {
+        user_home: user.into(),
+        config_overrides: [].into(),
+        emo_home: home.into(),
+        mcp_command: std::env::current_exe().unwrap(),
+        daemon_command: None,
+        path_entries: vec![],
+        project_root: None,
+        acknowledge_project_overrides: false,
+        dry_run: false,
+    }
+}
+
+fn antigravity_options(user: &Path, home: &Path) -> SetupOptions {
+    setup_options(user, home)
+}
+
+/// Capture every file, directory and symlink target under `root` so a failed
+/// plan can be proven to have written nothing, rather than only returning an
+/// error.
+fn snapshot_tree(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    fn walk(base: &Path, directory: &Path, out: &mut BTreeMap<PathBuf, Vec<u8>>) {
+        let Ok(entries) = fs::read_dir(directory) else {
+            return;
+        };
+        for entry in entries {
+            let path = entry.unwrap().path();
+            let relative = path.strip_prefix(base).unwrap().to_path_buf();
+            let metadata = fs::symlink_metadata(&path).unwrap();
+            if metadata.file_type().is_symlink() {
+                let target = fs::read_link(&path).unwrap();
+                out.insert(
+                    relative,
+                    format!("symlink:{}", target.display()).into_bytes(),
+                );
+            } else if metadata.file_type().is_fifo() {
+                // Reading a FIFO here would block; record its existence only.
+                out.insert(relative, b"fifo".to_vec());
+            } else if metadata.is_dir() {
+                out.insert(relative, b"directory".to_vec());
+                walk(base, &path, out);
+            } else {
+                out.insert(relative, fs::read(&path).unwrap());
+            }
+        }
+    }
+    let mut out = BTreeMap::new();
+    walk(root, root, &mut out);
+    out
+}
+
+#[test]
+fn antigravity_missing_config_is_skipped_without_blocking_other_clients() {
+    let root = tempfile::tempdir().unwrap();
+    let user = root.path().join("home");
+    let home = root.path().join("emo-home");
+    let config = user.join(".gemini/config/mcp_config.json");
+    let claude = user.join(".claude.json");
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
+    fs::write(&claude, b"{\"keep\":true}\n").unwrap();
+    let options = antigravity_options(&user, &home);
+    emo_store::FactStore::open(home.join("facts.db")).unwrap();
+    let before = snapshot_tree(&user);
+
+    let mut report = plan(&options).unwrap();
+    let skipped = report
+        .harnesses
+        .iter()
+        .find(|item| item.harness.id == "antigravity")
+        .unwrap();
+    assert!(skipped.detected);
+    assert!(!skipped.configured);
+    let reason = skipped.skipped_reason.as_deref().unwrap();
+    assert!(
+        reason.contains("Antigravity MCP config is missing"),
+        "{reason}"
+    );
+    assert!(reason.contains("official UI"), "{reason}");
+    assert!(report.has_skipped_harnesses());
+    assert!(!config.exists());
+
+    apply(&mut report).unwrap();
+    assert!(
+        report
+            .harnesses
+            .iter()
+            .find(|item| item.harness.id == "claude-code")
+            .unwrap()
+            .configured,
+        "other clients must still be configured"
+    );
+    let value: Value = serde_json::from_slice(&fs::read(&claude).unwrap()).unwrap();
+    assert_eq!(value["keep"], true);
+    assert_eq!(
+        value["mcpServers"]["emo"]["command"],
+        std::env::current_exe().unwrap().to_str().unwrap()
+    );
+    let mut after = before;
+    after.insert(PathBuf::from(".claude.json"), fs::read(&claude).unwrap());
+    after.insert(PathBuf::from(".claude"), b"directory".to_vec());
+    after.insert(PathBuf::from(".claude/skills"), b"directory".to_vec());
+    after.insert(PathBuf::from(".claude/skills/emo"), b"directory".to_vec());
+    after.insert(
+        PathBuf::from(".claude/skills/emo/SKILL.md"),
+        fs::read(user.join(".claude/skills/emo/SKILL.md")).unwrap(),
+    );
+    assert_eq!(
+        snapshot_tree(&user),
+        after,
+        "only the healthy client changed"
+    );
+    assert!(!config.exists());
+}
+
+#[test]
+fn antigravity_zero_byte_config_is_skipped_without_writing() {
+    let root = tempfile::tempdir().unwrap();
+    let user = root.path().join("home");
+    let home = root.path().join("emo-home");
+    let config = user.join(".gemini/config/mcp_config.json");
+    let claude = user.join(".claude.json");
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
+    fs::write(&config, b"").unwrap();
+    fs::write(&claude, b"{\"keep\":true}\n").unwrap();
+    let options = antigravity_options(&user, &home);
+    emo_store::FactStore::open(home.join("facts.db")).unwrap();
+
+    let mut report = plan(&options).unwrap();
+    let skipped = report
+        .harnesses
+        .iter()
+        .find(|item| item.harness.id == "antigravity")
+        .unwrap();
+    let reason = skipped.skipped_reason.as_deref().unwrap();
+    assert!(reason.contains("zero bytes"), "{reason}");
+    assert!(
+        reason.contains("initialize it in the Antigravity UI"),
+        "{reason}"
+    );
+    assert_eq!(fs::read(&config).unwrap(), b"");
+    apply(&mut report).unwrap();
+    assert_eq!(fs::read(&config).unwrap(), b"");
+    assert!(
+        report
+            .harnesses
+            .iter()
+            .find(|item| item.harness.id == "claude-code")
+            .unwrap()
+            .configured
+    );
+}
+
+#[test]
+fn antigravity_non_utf8_config_is_skipped_without_leaking_or_writing() {
+    let root = tempfile::tempdir().unwrap();
+    let user = root.path().join("home");
+    let home = root.path().join("emo-home");
+    let config = user.join(".gemini/config/mcp_config.json");
+    let claude = user.join(".claude.json");
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
+    let bad = b"{\"token\":\"private-canary\"\xff".to_vec();
+    fs::write(&config, &bad).unwrap();
+    fs::write(&claude, b"{\"keep\":true}\n").unwrap();
+    emo_store::FactStore::open(home.join("facts.db")).unwrap();
+
+    // Dry run writes nothing, keeps the healthy client visible, and reports the
+    // bad client as skipped without echoing its bytes.
+    let mut dry_options = setup_options(&user, &home);
+    dry_options.dry_run = true;
+    let before = snapshot_tree(&user);
+    let dry = plan(&dry_options).unwrap();
+    assert_eq!(snapshot_tree(&user), before);
+    let dry_antigravity = dry
+        .harnesses
+        .iter()
+        .find(|item| item.harness.id == "antigravity")
+        .unwrap();
+    assert!(dry_antigravity.detected);
+    assert!(!dry_antigravity.configured);
+    let dry_reason = dry_antigravity.skipped_reason.as_deref().unwrap();
+    assert!(dry_reason.contains("not valid UTF-8"), "{dry_reason}");
+    assert!(!dry_reason.contains("private-canary"), "{dry_reason}");
+    let dry_claude = dry
+        .harnesses
+        .iter()
+        .find(|item| item.harness.id == "claude-code")
+        .unwrap();
+    assert!(dry_claude.detected);
+    assert!(dry_claude.skipped_reason.is_none());
+    assert!(dry.has_skipped_harnesses());
+    let dry_summary = SkippedHarnesses::summarize(&dry).to_string();
+    assert!(dry_summary.contains("exit status 1"), "{dry_summary}");
+    assert!(!dry_summary.contains("private-canary"), "{dry_summary}");
+
+    // Apply leaves the bad bytes untouched, configures the healthy client, and
+    // reports the partial failure.
+    let mut report = plan(&setup_options(&user, &home)).unwrap();
+    apply(&mut report).unwrap();
+    assert_eq!(fs::read(&config).unwrap(), bad);
+    let antigravity = report
+        .harnesses
+        .iter()
+        .find(|item| item.harness.id == "antigravity")
+        .unwrap();
+    assert!(!antigravity.configured);
+    assert!(
+        antigravity
+            .skipped_reason
+            .as_deref()
+            .unwrap()
+            .contains("not valid UTF-8")
+    );
+    let claude_report = report
+        .harnesses
+        .iter()
+        .find(|item| item.harness.id == "claude-code")
+        .unwrap();
+    assert!(claude_report.configured);
+    let value: Value = serde_json::from_slice(&fs::read(&claude).unwrap()).unwrap();
+    assert_eq!(value["keep"], true);
+    assert_eq!(
+        value["mcpServers"]["emo"]["command"],
+        std::env::current_exe().unwrap().to_str().unwrap()
+    );
+    let summary = SkippedHarnesses::summarize(&report).to_string();
+    assert!(summary.contains("exit status 1"), "{summary}");
+    assert!(!summary.contains("private-canary"), "{summary}");
+}
+
+#[test]
+fn antigravity_symlinked_config_skips_only_that_client() {
+    let root = tempfile::tempdir().unwrap();
+    let user = root.path().join("home");
+    let home = root.path().join("emo-home");
+    let config = user.join(".gemini/config/mcp_config.json");
+    let claude = user.join(".claude.json");
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
+    fs::write(&claude, b"{\"keep\":true}\n").unwrap();
+    let outside = root.path().join("outside.json");
+    fs::write(&outside, b"{}").unwrap();
+    std::os::unix::fs::symlink(&outside, &config).unwrap();
+    let options = antigravity_options(&user, &home);
+    emo_store::FactStore::open(home.join("facts.db")).unwrap();
+
+    let mut report = plan(&options).unwrap();
+    let skipped = report
+        .harnesses
+        .iter()
+        .find(|item| item.harness.id == "antigravity")
+        .unwrap();
+    assert!(
+        skipped
+            .skipped_reason
+            .as_deref()
+            .unwrap()
+            .contains("symlink")
+    );
+    apply(&mut report).unwrap();
+    assert_eq!(fs::read(&outside).unwrap(), b"{}");
+    assert!(
+        fs::symlink_metadata(&config)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(fs::read_link(&config).unwrap(), outside);
+    assert!(
+        report
+            .harnesses
+            .iter()
+            .find(|item| item.harness.id == "claude-code")
+            .unwrap()
+            .configured
+    );
+}
+
+#[test]
+fn antigravity_merges_only_the_documented_stdio_entry_and_is_idempotent() {
+    let root = tempfile::tempdir().unwrap();
+    let user = root.path().join("home");
+    let home = root.path().join("emo-home");
+    let config = user.join(".gemini/config/mcp_config.json");
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
+    let before = r#"{"theme":"dark","mcpServers":{"other":{"command":"other"}}}"#;
+    fs::write(&config, before).unwrap();
+    let options = antigravity_options(&user, &home);
+    emo_store::FactStore::open(home.join("facts.db")).unwrap();
+
+    let mut report = plan(&options).unwrap();
+    apply(&mut report).unwrap();
+    assert!(
+        report
+            .harnesses
+            .iter()
+            .find(|item| item.harness.id == "antigravity")
+            .unwrap()
+            .configured
+    );
+
+    let value: Value = serde_json::from_slice(&fs::read(&config).unwrap()).unwrap();
+    assert_eq!(value["theme"], "dark");
+    assert_eq!(value["mcpServers"]["other"]["command"], "other");
+    let entry = value["mcpServers"]["emo"].as_object().unwrap();
+    assert_eq!(
+        entry.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["args", "command", "env"]
+    );
+    assert_eq!(
+        entry["env"]["EMO_HOME"],
+        home.to_str().unwrap(),
+        "EMO_HOME must point at the emo home"
+    );
+    assert!(!entry.contains_key("type"));
+    assert!(!entry.contains_key("enabled"));
+    assert_eq!(
+        fs::metadata(&config).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+
+    let snapshot = fs::read(&config).unwrap();
+    apply(&mut plan(&options).unwrap()).unwrap();
+    assert_eq!(fs::read(&config).unwrap(), snapshot);
+}
+
+#[test]
+fn antigravity_project_config_emo_entry_requires_acknowledgment() {
+    let root = tempfile::tempdir().unwrap();
+    let user = root.path().join("home");
+    let project = root.path().join("project");
+    let home = root.path().join("emo-home");
+    let config = user.join(".gemini/config/mcp_config.json");
+    let before = r#"{"mcpServers":{"other":{"command":"other"}}}"#;
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
+    fs::write(&config, before).unwrap();
+    fs::create_dir_all(project.join(".agents")).unwrap();
+    let project_config = project.join(".agents/mcp_config.json");
+    let project_before = r#"{"mcpServers":{"emo":{"command":"project-canary"}}}"#;
+    fs::write(&project_config, project_before).unwrap();
+    let snapshot = snapshot_tree(root.path());
+
+    let mut options = antigravity_options(&user, &home);
+    options.project_root = Some(project.clone());
+    let error = format!("{:#}", plan(&options).unwrap_err());
+    assert!(error.contains("Google Antigravity"), "{error}");
+    assert!(error.contains("--acknowledge-project-overrides"), "{error}");
+    assert!(error.contains("may override or disable"), "{error}");
+    assert!(!error.contains("project-canary"), "{error}");
+    assert_eq!(fs::read(&config).unwrap(), before.as_bytes());
+    assert_eq!(
+        fs::read(&project_config).unwrap(),
+        project_before.as_bytes()
+    );
+    assert_eq!(
+        snapshot_tree(root.path()),
+        snapshot,
+        "an unacknowledged project override must not write anything"
+    );
+    assert!(!home.exists());
+}
+
+#[test]
+fn antigravity_gemini_detection_is_isolated() {
+    let root = tempfile::tempdir().unwrap();
+    let user = root.path().join("home");
+    let home = root.path().join("emo-home");
+    let config = user.join(".gemini/config/mcp_config.json");
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
+    fs::write(&config, r#"{"mcpServers":{}}"#).unwrap();
+    let options = antigravity_options(&user, &home);
+    emo_store::FactStore::open(home.join("facts.db")).unwrap();
+
+    let mut report = plan(&options).unwrap();
+    let detected: Vec<&str> = report
+        .harnesses
+        .iter()
+        .filter(|item| item.detected)
+        .map(|item| item.harness.id)
+        .collect();
+    assert_eq!(
+        detected,
+        ["antigravity"],
+        "the shared .gemini directory must not imply Gemini CLI"
+    );
+
+    apply(&mut report).unwrap();
+    assert!(
+        !user.join(".gemini/settings.json").exists(),
+        "setup must not write a Gemini settings file"
+    );
+}
+
+#[test]
+fn antigravity_dangling_parent_symlink_skips_only_that_client() {
+    let root = tempfile::tempdir().unwrap();
+    let user = root.path().join("home");
+    let home = root.path().join("emo-home");
+    fs::create_dir_all(&user).unwrap();
+    let claude = user.join(".claude.json");
+    fs::write(&claude, b"{\"keep\":true}\n").unwrap();
+    let missing = root.path().join("does-not-exist");
+    std::os::unix::fs::symlink(&missing, user.join(".gemini")).unwrap();
+
+    // Binary evidence keeps the adapter detectable despite the dangling dir.
+    let bin = root.path().join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let binary = bin.join("antigravity");
+    fs::write(&binary, b"#!/bin/sh\nexit 0\n").unwrap();
+    fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let mut options = antigravity_options(&user, &home);
+    options.path_entries = vec![bin];
+    emo_store::FactStore::open(home.join("facts.db")).unwrap();
+    let before = snapshot_tree(root.path());
+
+    let mut report = plan(&options).unwrap();
+    let skipped = report
+        .harnesses
+        .iter()
+        .find(|item| item.harness.id == "antigravity")
+        .unwrap();
+    assert!(
+        skipped
+            .skipped_reason
+            .as_deref()
+            .unwrap()
+            .contains("symlink")
+    );
+    apply(&mut report).unwrap();
+    assert_eq!(
+        snapshot_tree(root.path()).get(&PathBuf::from("home/.gemini")),
+        before.get(&PathBuf::from("home/.gemini"))
+    );
+    assert!(
+        report
+            .harnesses
+            .iter()
+            .find(|item| item.harness.id == "claude-code")
+            .unwrap()
+            .configured
+    );
+}
+
+#[test]
+fn antigravity_fifo_config_skips_only_that_client() {
+    let root = tempfile::tempdir().unwrap();
+    let user = root.path().join("home");
+    let home = root.path().join("emo-home");
+    let config = user.join(".gemini/config/mcp_config.json");
+    let claude = user.join(".claude.json");
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
+    fs::write(&claude, b"{\"keep\":true}\n").unwrap();
+    let path = std::ffi::CString::new(config.as_os_str().as_bytes()).unwrap();
+    let result = unsafe { libc::mkfifo(path.as_ptr(), 0o600) };
+    assert_eq!(
+        result,
+        0,
+        "mkfifo failed: {}",
+        std::io::Error::last_os_error()
+    );
+
+    let options = antigravity_options(&user, &home);
+    emo_store::FactStore::open(home.join("facts.db")).unwrap();
+    let before = snapshot_tree(root.path());
+
+    let mut report = plan(&options).unwrap();
+    let skipped = report
+        .harnesses
+        .iter()
+        .find(|item| item.harness.id == "antigravity")
+        .unwrap();
+    assert!(
+        skipped
+            .skipped_reason
+            .as_deref()
+            .unwrap()
+            .contains("not a regular file")
+    );
+    apply(&mut report).unwrap();
+    assert_eq!(
+        snapshot_tree(root.path()).get(&PathBuf::from("home/.gemini/config/mcp_config.json")),
+        before.get(&PathBuf::from("home/.gemini/config/mcp_config.json"))
+    );
+    assert!(
+        report
+            .harnesses
+            .iter()
+            .find(|item| item.harness.id == "claude-code")
+            .unwrap()
+            .configured
+    );
+}
+
+fn assert_apply_rejects_changed_config(
+    label: &str,
+    mutate: impl FnOnce(&Path, &Path),
+    expected: &str,
+) {
+    let root = tempfile::tempdir().unwrap();
+    let user = root.path().join("home");
+    let home = root.path().join("emo-home");
+    let config = user.join(".gemini/config/mcp_config.json");
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
+    fs::write(&config, r#"{"mcpServers":{}}"#).unwrap();
+    let options = antigravity_options(&user, &home);
+    emo_store::FactStore::open(home.join("facts.db")).unwrap();
+
+    let mut report = plan(&options).unwrap();
+    mutate(&config, root.path());
+    let before = snapshot_tree(&user);
+
+    let error = format!("{:#}", apply(&mut report).unwrap_err());
+    assert!(error.contains(expected), "{label}: {error}");
+    assert_eq!(
+        snapshot_tree(&user),
+        before,
+        "{label}: apply must not write after the config changed"
+    );
+    assert!(
+        !home.join("GUIDE.md").exists(),
+        "{label}: apply must not write the guide after the config changed"
+    );
+}
+
+#[test]
+fn apply_rejects_config_changed_after_planning() {
+    assert_apply_rejects_changed_config(
+        "deleted",
+        |config, _| fs::remove_file(config).unwrap(),
+        "changed after planning",
+    );
+    assert_apply_rejects_changed_config(
+        "emptied",
+        |config, _| fs::write(config, b"").unwrap(),
+        "changed after planning",
+    );
+    assert_apply_rejects_changed_config(
+        "replaced",
+        |config, _| {
+            fs::write(config, r#"{"mcpServers":{"other":{"command":"x"}}}"#).unwrap();
+        },
+        "changed after planning",
+    );
+    assert_apply_rejects_changed_config(
+        "replaced with symlink",
+        |config, root| {
+            let outside = root.join("outside.json");
+            fs::write(&outside, b"{}").unwrap();
+            fs::remove_file(config).unwrap();
+            std::os::unix::fs::symlink(&outside, config).unwrap();
+        },
+        "symlink",
+    );
+    assert_apply_rejects_changed_config(
+        "replaced with directory",
+        |config, _| {
+            fs::remove_file(config).unwrap();
+            fs::create_dir(config).unwrap();
+        },
+        "not a regular file",
+    );
+    assert_apply_rejects_changed_config(
+        "replaced with FIFO",
+        |config, _| {
+            fs::remove_file(config).unwrap();
+            let path = std::ffi::CString::new(config.as_os_str().as_bytes()).unwrap();
+            assert_eq!(
+                unsafe { libc::mkfifo(path.as_ptr(), 0o600) },
+                0,
+                "mkfifo failed: {}",
+                std::io::Error::last_os_error()
+            );
+        },
+        "not a regular file",
+    );
+}
+
+/// A non-Antigravity target that did not exist at plan time must not be
+/// overwritten when another process creates it before apply.
+#[test]
+fn apply_rejects_non_antigravity_config_created_after_planning() {
+    let root = tempfile::tempdir().unwrap();
+    let user = root.path().join("home");
+    let home = root.path().join("emo-home");
+    fs::create_dir_all(user.join(".claude")).unwrap();
+    let config = user.join(".claude.json");
+    let options = setup_options(&user, &home);
+    emo_store::FactStore::open(home.join("facts.db")).unwrap();
+
+    let mut report = plan(&options).unwrap();
+    assert!(!config.exists());
+    fs::write(&config, b"{\"keep\":true}\n").unwrap();
+    let before = snapshot_tree(&user);
+
+    let error = format!("{:#}", apply(&mut report).unwrap_err());
+    assert!(error.contains("changed after planning"), "{error}");
+    assert_eq!(snapshot_tree(&user), before);
+    assert!(!home.join("GUIDE.md").exists());
+}
+
+/// A FIFO created at the target between plan and apply must not be opened for
+/// a blocking read or written through.
+#[test]
+fn apply_rejects_non_antigravity_fifo_created_after_planning() {
+    let root = tempfile::tempdir().unwrap();
+    let user = root.path().join("home");
+    let home = root.path().join("emo-home");
+    fs::create_dir_all(user.join(".claude")).unwrap();
+    let config = user.join(".claude.json");
+    let options = setup_options(&user, &home);
+    emo_store::FactStore::open(home.join("facts.db")).unwrap();
+
+    let mut report = plan(&options).unwrap();
+    let path = std::ffi::CString::new(config.as_os_str().as_bytes()).unwrap();
+    assert_eq!(
+        unsafe { libc::mkfifo(path.as_ptr(), 0o600) },
+        0,
+        "mkfifo failed: {}",
+        std::io::Error::last_os_error()
+    );
+    let before = snapshot_tree(&user);
+
+    let error = format!("{:#}", apply(&mut report).unwrap_err());
+    assert!(error.contains("not a regular file"), "{error}");
+    assert_eq!(snapshot_tree(&user), before);
+    assert!(!home.join("GUIDE.md").exists());
+}
+
+/// The pinned parent handle must be compared with the current path so a
+/// deleted or replaced parent directory aborts before any write.
+#[test]
+fn apply_rejects_config_parent_replaced_after_planning() {
+    let root = tempfile::tempdir().unwrap();
+    let user = root.path().join("home");
+    let home = root.path().join("emo-home");
+    let config = user.join(".gemini/config/mcp_config.json");
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
+    fs::write(&config, r#"{"mcpServers":{}}"#).unwrap();
+    let options = setup_options(&user, &home);
+    emo_store::FactStore::open(home.join("facts.db")).unwrap();
+
+    let mut report = plan(&options).unwrap();
+    let parent = config.parent().unwrap();
+    fs::rename(parent, user.join(".gemini/config-old")).unwrap();
+    fs::create_dir(parent).unwrap();
+    let before = snapshot_tree(&user);
+
+    let error = format!("{:#}", apply(&mut report).unwrap_err());
+    assert!(error.contains("changed after planning"), "{error}");
+    assert_eq!(snapshot_tree(&user), before);
+    assert!(!home.join("GUIDE.md").exists());
+}
+
+/// A dangling final symlink cannot be resolved to a real target, so setup must
+/// fail closed instead of replacing the link or creating its destination.
+#[test]
+fn dangling_config_symlink_fails_closed_before_any_write() {
+    let root = tempfile::tempdir().unwrap();
+    let user = root.path().join("home");
+    let home = root.path().join("emo-home");
+    fs::create_dir_all(user.join(".claude")).unwrap();
+    let missing = root.path().join("missing.json");
+    std::os::unix::fs::symlink(&missing, user.join(".claude.json")).unwrap();
+    let options = setup_options(&user, &home);
+    emo_store::FactStore::open(home.join("facts.db")).unwrap();
+    let before = snapshot_tree(&user);
+
+    let error = format!("{:#}", plan(&options).unwrap_err());
+    assert!(error.contains("symlink"), "{error}");
+    assert_eq!(snapshot_tree(&user), before);
+    assert!(!missing.exists());
+}
+
+/// Without binary evidence, a dangling `~/.gemini` symlink is not detection
+/// evidence for Antigravity, so setup must not claim or touch that client.
+#[test]
+fn antigravity_dangling_gemini_without_binary_is_not_detected() {
+    let root = tempfile::tempdir().unwrap();
+    let user = root.path().join("home");
+    let home = root.path().join("emo-home");
+    fs::create_dir_all(&user).unwrap();
+    let missing = root.path().join("missing-gemini");
+    std::os::unix::fs::symlink(&missing, user.join(".gemini")).unwrap();
+    let options = setup_options(&user, &home);
+    emo_store::FactStore::open(home.join("facts.db")).unwrap();
+    let before = snapshot_tree(&user);
+
+    let mut report = plan(&options).unwrap();
+    let antigravity = report
+        .harnesses
+        .iter()
+        .find(|item| item.harness.id == "antigravity")
+        .unwrap();
+    assert!(!antigravity.detected);
+    assert!(antigravity.skipped_reason.is_none());
+    assert!(!report.has_skipped_harnesses());
+
+    apply(&mut report).unwrap();
+    assert_eq!(snapshot_tree(&user), before);
+    assert!(!missing.exists());
 }
