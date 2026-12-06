@@ -302,11 +302,17 @@ impl fmt::Debug for AttachmentRef {
 /// Final result of the daemon acceptance path for an event handed off through
 /// a channel-owned queue. Rejections are permanent policy failures; failures
 /// are retryable and must not advance webhook deduplication state.
+///
+/// `Unknown` means the daemon stopped waiting before the channel reported an
+/// outcome. The event may already be retained, so the webhook dedupe
+/// reservation is kept for the replay window instead of being rolled back: a
+/// gateway retry of the same event must not be accepted a second time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InboundAcceptance {
     Accepted,
     Rejected,
     Failed,
+    Unknown,
 }
 
 /// Result of offering a verified webhook event to a channel before the shared

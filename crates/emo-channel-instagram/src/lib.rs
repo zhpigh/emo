@@ -19,6 +19,7 @@
 
 pub mod channel;
 pub mod config;
+pub mod identifier;
 pub mod inbound;
 pub mod transport;
 pub mod webhook;

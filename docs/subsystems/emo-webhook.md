@@ -254,8 +254,12 @@ remains reserved until the pump reports its final outcome. If a completed
 in-flight duplicate still ACK and keep dedupe committed: the daemon has already
 retained the event, so inviting a retry would create a duplicate. An event still
 pending at the deadline returns retryable `503` and rolls back only if the pump
-has not claimed it. Unrelated event ids remain concurrent and observable through
-the bounded queue's `429` behavior.
+has not claimed it. If the daemon stops waiting before the channel reports an
+outcome, for example during shutdown, the outcome is unknown: the reservation is
+retained for the replay window instead of being rolled back, so a gateway retry
+of the same event is not accepted a second time. The retained entry expires with
+the same TTL as a committed one, so it is not pinned forever. Unrelated event ids
+remain concurrent and observable through the bounded queue's `429` behavior.
 
 ## Normalized event and privacy
 

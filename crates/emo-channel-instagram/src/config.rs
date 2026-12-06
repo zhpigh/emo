@@ -23,8 +23,8 @@ pub const ENV_ATTACHMENT_SEND_AUTHORIZED: &str = "EMO_INSTAGRAM_ATTACHMENT_SEND_
 pub const ENV_ATTACHMENT_RECEIVE_AUTHORIZED: &str = "EMO_INSTAGRAM_ATTACHMENT_RECEIVE_AUTHORIZED";
 pub const ENV_MAX_ATTACHMENT_BYTES: &str = "EMO_INSTAGRAM_MAX_ATTACHMENT_BYTES";
 
-pub const MAX_PAGE_ID_BYTES: usize = 128;
-pub const MAX_RECIPIENT_ID_BYTES: usize = 128;
+pub const MAX_PAGE_ID_BYTES: usize = crate::identifier::MAX_IDENTIFIER_BYTES;
+pub const MAX_RECIPIENT_ID_BYTES: usize = crate::identifier::MAX_IDENTIFIER_BYTES;
 pub const MAX_ALLOWED_RECIPIENTS: usize = 64;
 pub const MAX_ACCESS_TOKEN_BYTES: usize = 4_096;
 pub const MAX_INBOUND_ACCOUNTS: usize = 64;
@@ -892,17 +892,13 @@ fn validate_account_ids(account_ids: Vec<String>) -> EmoResult<BTreeSet<String>>
 }
 
 fn validate_identifier(value: &str, max_bytes: usize, label: &str) -> EmoResult<()> {
-    if value.is_empty()
-        || value.len() > max_bytes
-        || !value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
-    {
-        return Err(EmoError::InvalidInput(format!(
-            "{label} must be a bounded opaque identifier using ASCII letters, digits, '_' or '-'"
-        )));
+    if crate::identifier::is_valid_identifier(value, max_bytes) {
+        Ok(())
+    } else {
+        Err(EmoError::InvalidInput(crate::identifier::identifier_error(
+            label,
+        )))
     }
-    Ok(())
 }
 
 pub fn parse_allowed_recipients(value: &str) -> EmoResult<BTreeSet<String>> {
@@ -953,8 +949,15 @@ mod tests {
     fn identifiers_are_bounded_without_assuming_numeric_ids() {
         assert!(normalize_page_id("page-123_A").is_ok());
         assert_eq!(normalize_recipient_id("igsid-A_9").unwrap(), "igsid-A_9");
+        // A dotted identifier is accepted by the shared grammar, so an id that
+        // arrives inbound can also be configured.
+        assert!(normalize_page_id("page.123_A").is_ok());
+        assert_eq!(
+            normalize_recipient_id("igsid.with.dots").unwrap(),
+            "igsid.with.dots"
+        );
         for invalid in [
-            "", "me", "../page", "page?x=1", "page/id", "page id", "页面",
+            "", "me", ".", "..", "../page", "page?x=1", "page/id", "page id", "页面",
         ] {
             assert!(normalize_page_id(invalid).is_err(), "{invalid:?}");
         }

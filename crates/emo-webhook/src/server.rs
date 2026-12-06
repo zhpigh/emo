@@ -495,7 +495,12 @@ async fn accept_event(
                         // deadline but before the timeout task was polled. The
                         // committed original must not be retried as a duplicate.
                         Ok(EventAcceptance::Accepted) => return ack,
-                        Ok(EventAcceptance::Rejected | EventAcceptance::Failed) | Err(_) => {
+                        Ok(
+                            EventAcceptance::Rejected
+                            | EventAcceptance::Failed
+                            | EventAcceptance::Unknown,
+                        )
+                        | Err(_) => {
                             return unavailable();
                         }
                     },
@@ -509,7 +514,10 @@ async fn accept_event(
                     Ok(()) => match tokio::time::timeout_at(deadline.into(), &mut accepted).await {
                         Ok(Ok(EventAcceptance::Accepted)) => return ack,
                         Ok(Ok(EventAcceptance::Rejected)) => return policy_rejected(),
-                        Ok(Ok(EventAcceptance::Failed)) | Ok(Err(_)) => {
+                        // An unknown outcome means the daemon may already have
+                        // retained the event. The reservation is kept, so a
+                        // retry is deduplicated instead of accepted twice.
+                        Ok(Ok(EventAcceptance::Failed | EventAcceptance::Unknown)) | Ok(Err(_)) => {
                             return unavailable();
                         }
                         Err(_) => match accepted.try_recv() {
@@ -518,7 +526,12 @@ async fn accept_event(
                             // its dedupe commit and ACK rather than inviting a
                             // duplicate retry.
                             Ok(EventAcceptance::Accepted) => return ack,
-                            Ok(EventAcceptance::Rejected | EventAcceptance::Failed) | Err(_) => {
+                            Ok(
+                                EventAcceptance::Rejected
+                                | EventAcceptance::Failed
+                                | EventAcceptance::Unknown,
+                            )
+                            | Err(_) => {
                                 cancellation.cancel_if_pending();
                                 return unavailable();
                             }

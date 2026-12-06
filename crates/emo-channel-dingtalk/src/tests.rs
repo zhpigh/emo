@@ -156,6 +156,105 @@ fn normalizes_rich_text_and_picture_attachments() {
     assert_eq!(message.attachments[0].file_type.as_deref(), Some("image"));
 }
 
+#[test]
+fn keeps_a_group_file_when_the_provider_file_name_has_control_characters() {
+    let mut payload = fixture(GROUP_FILE_FIXTURE);
+    payload["content"]["fileName"] = json!("re\u{0007}port\n.pdf");
+
+    let message = parse_callback(&payload).expect("control characters must not drop the file");
+    assert_eq!(message.envelope.conversation_id, "group:cid-group");
+    assert_eq!(message.envelope.kind, MessageKind::File);
+    assert_eq!(message.envelope.mentions, vec!["bot_user"]);
+    assert_eq!(message.attachments.len(), 1);
+    assert_eq!(message.attachments[0].file_key, "download-code-file");
+    assert_eq!(
+        message.attachments[0].file_name.as_deref(),
+        Some("report.pdf")
+    );
+}
+
+#[test]
+fn keeps_a_group_file_when_the_provider_file_name_exceeds_the_metadata_bound() {
+    let mut payload = fixture(GROUP_FILE_FIXTURE);
+    payload["content"]["fileName"] = json!("a".repeat(5_000));
+
+    let message = parse_callback(&payload).expect("an overlong file name must not drop the file");
+    assert_eq!(message.envelope.conversation_id, "group:cid-group");
+    assert_eq!(message.envelope.kind, MessageKind::File);
+    assert_eq!(message.envelope.mentions, vec!["bot_user"]);
+    assert_eq!(message.attachments.len(), 1);
+    assert_eq!(message.attachments[0].file_key, "download-code-file");
+    assert!(message.attachments[0].file_name.is_none());
+    assert_eq!(message.attachments[0].file_type.as_deref(), Some("file"));
+}
+
+#[test]
+fn keeps_a_group_file_when_the_provider_download_code_is_empty() {
+    let mut payload = fixture(GROUP_FILE_FIXTURE);
+    payload["content"]["downloadCode"] = json!("");
+
+    // There is no usable attachment reference to retain, but the callback is
+    // still a real message in this conversation. Delivering it without the
+    // unusable attachment preserves the conversation metadata and mention.
+    let message =
+        parse_callback(&payload).expect("an empty download code must not drop the message");
+    assert_eq!(message.envelope.conversation_id, "group:cid-group");
+    assert_eq!(message.envelope.kind, MessageKind::File);
+    assert_eq!(message.envelope.mentions, vec!["bot_user"]);
+    assert!(message.attachments.is_empty());
+}
+
+#[test]
+fn callback_classification_distinguishes_filters_from_malformed_drops() {
+    use super::channel::{CallbackDropReason, CallbackOutcome, parse_callback_outcome};
+
+    let mut self_message = fixture(TEXT_FIXTURE);
+    self_message["senderStaffId"] = json!("bot_user");
+    assert!(matches!(
+        parse_callback_outcome(&self_message),
+        CallbackOutcome::Ignore
+    ));
+
+    let mut not_mentioned = fixture(GROUP_FILE_FIXTURE);
+    not_mentioned["isInAtList"] = json!(false);
+    assert!(matches!(
+        parse_callback_outcome(&not_mentioned),
+        CallbackOutcome::Ignore
+    ));
+
+    let malformed = json!({ "msgtype": "text" });
+    assert!(matches!(
+        parse_callback_outcome(&malformed),
+        CallbackOutcome::Drop(CallbackDropReason::Malformed)
+    ));
+}
+
+#[tokio::test]
+async fn dropped_callbacks_are_counted_without_the_message_body() {
+    let channel = channel(Arc::new(MockTransport::default()));
+    assert!(channel.enqueue_callback(
+        "frame-malformed",
+        json!({ "msgtype": "text", "text": { "content": "private body" } })
+    ));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), channel.next_event())
+            .await
+            .is_err()
+    );
+    assert_eq!(channel.dropped_event_count(), 1);
+
+    // A callback deliberately filtered for this bot is not a malformed drop.
+    let mut not_mentioned = fixture(GROUP_FILE_FIXTURE);
+    not_mentioned["isInAtList"] = json!(false);
+    assert!(channel.enqueue_callback("frame-ignored", not_mentioned));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), channel.next_event())
+            .await
+            .is_err()
+    );
+    assert_eq!(channel.dropped_event_count(), 1);
+}
+
 #[tokio::test]
 async fn channel_deduplicates_retried_callbacks() {
     let channel = channel(Arc::new(MockTransport::default()));

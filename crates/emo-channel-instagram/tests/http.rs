@@ -226,6 +226,14 @@ async fn attachment_upload_and_send_use_memory_only_official_request_shapes() {
     assert!(upload.contains("instagram"));
     assert!(upload.contains("name=\"message\""));
     assert!(upload.contains("\"type\":\"file\""));
+    assert!(
+        upload.contains("\"is_reusable\":false"),
+        "the upload message carries is_reusable next to payload"
+    );
+    assert!(
+        upload.contains("\"payload\":{}"),
+        "is_reusable is not a payload field"
+    );
     assert!(upload.contains("name=\"filedata\""));
     assert!(upload.contains("filename=\"fixture.pdf\""));
     assert!(upload.contains("synthetic attachment"));
@@ -239,7 +247,7 @@ async fn attachment_upload_and_send_use_memory_only_official_request_shapes() {
         Some("Bearer fixture-token")
     );
     let send: serde_json::Value = serde_json::from_slice(&send_body).unwrap();
-    assert_eq!(send["message"]["attachment"]["type"], "file");
+    assert_eq!(send["message"]["attachment"]["type"], "MEDIA_SHARE");
     assert_eq!(
         send["message"]["attachment"]["payload"]["attachment_id"],
         "attachment-1"

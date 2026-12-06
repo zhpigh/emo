@@ -696,15 +696,11 @@ fn required_id(update: &Map<String, Value>, key: &str) -> Result<String, Webhook
 }
 
 fn validate_identifier(value: &str, max_bytes: usize) -> Result<(), WebhookReject> {
-    if value.is_empty()
-        || value.len() > max_bytes
-        || !value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
-    {
-        return Err(WebhookReject::BadPayload);
+    if crate::identifier::is_valid_identifier(value, max_bytes) {
+        Ok(())
+    } else {
+        Err(WebhookReject::BadPayload)
     }
-    Ok(())
 }
 
 fn required_message_id(value: Option<&Value>) -> Result<String, WebhookReject> {
@@ -1057,6 +1053,35 @@ mod tests {
         profile.enabled = true;
         profile.signing_secret_env = Some(crate::config::ENV_APP_SECRET.into());
         profile
+    }
+
+    /// The configured allowlist and the inbound webhook must accept exactly the
+    /// same identifiers. An identifier that can arrive inbound but cannot be
+    /// configured - or the other way round - makes a conversation unreachable.
+    #[test]
+    fn configuration_and_inbound_normalization_share_one_identifier_grammar() {
+        use crate::config::normalize_recipient_id;
+        use crate::identifier::MAX_IDENTIFIER_BYTES;
+
+        for value in [
+            "17841400000000001",
+            "igsid-abc_1",
+            "igsid.with.dots",
+            "a",
+            "",
+            ".",
+            "..",
+            "igsid with space",
+            "igsid/../other",
+            "igsid\u{0}",
+            "IGSID\u{00e9}",
+        ] {
+            assert_eq!(
+                normalize_recipient_id(value).is_ok(),
+                validate_identifier(value, MAX_IDENTIFIER_BYTES).is_ok(),
+                "the configured and inbound identifier grammars disagree for {value:?}"
+            );
+        }
     }
 
     fn request(

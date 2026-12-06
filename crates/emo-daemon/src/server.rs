@@ -501,7 +501,7 @@ async fn spawn_webhook_pump(
                         event_id = %event_id,
                         size,
                         acceptance = ?outcome,
-                        "rejected webhook event"
+                        "webhook event was not accepted"
                     );
                 }
                 acceptance.finish(outcome);
@@ -542,6 +542,12 @@ async fn await_inbound_acceptance(
 }
 
 /// Wait for the channel's real acceptance result during shutdown.
+///
+/// The bound only keeps a misbehaving channel from hanging daemon shutdown
+/// forever. It never decides the outcome: an expired wait means the outcome is
+/// unknown, and the event may already be retained. The caller therefore keeps
+/// the webhook dedupe reservation instead of rolling it back, so a gateway
+/// retry of the same event cannot be accepted a second time.
 async fn await_acceptance_with_grace(
     accepted: &mut futures_channel::oneshot::Receiver<InboundAcceptance>,
     grace: Duration,
@@ -550,7 +556,7 @@ async fn await_acceptance_with_grace(
         Ok(result) => result.unwrap_or(InboundAcceptance::Failed),
         Err(_) => {
             tracing::warn!("inbound acceptance did not resolve during shutdown");
-            InboundAcceptance::Failed
+            InboundAcceptance::Unknown
         }
     }
 }
@@ -560,6 +566,9 @@ fn webhook_acceptance(outcome: InboundAcceptance) -> EventAcceptance {
         InboundAcceptance::Accepted => EventAcceptance::Accepted,
         InboundAcceptance::Rejected => EventAcceptance::Rejected,
         InboundAcceptance::Failed => EventAcceptance::Failed,
+        // The outcome is unknown: the dedupe reservation is retained so the
+        // event is not accepted twice.
+        InboundAcceptance::Unknown => EventAcceptance::Unknown,
     }
 }
 
@@ -1477,6 +1486,10 @@ mod tests {
             webhook_acceptance(InboundAcceptance::Failed),
             EventAcceptance::Failed
         );
+        assert_eq!(
+            webhook_acceptance(InboundAcceptance::Unknown),
+            EventAcceptance::Unknown
+        );
     }
 
     #[tokio::test]
@@ -1515,8 +1528,44 @@ mod tests {
         let (_shutdown_tx, mut shutdown) = watch::channel(true);
         assert_eq!(
             await_inbound_acceptance(accepted, &mut shutdown, Duration::from_millis(20)).await,
-            InboundAcceptance::Failed
+            InboundAcceptance::Unknown
         );
+    }
+
+    #[tokio::test]
+    async fn shutdown_grace_expiry_keeps_the_dedupe_reservation() {
+        use emo_webhook::queue::{
+            BoundedDedup, DedupConfig, DedupReservation, EventAcceptanceHandle,
+        };
+
+        let dedup = Arc::new(BoundedDedup::new(
+            DedupConfig {
+                capacity: 2,
+                ttl: Duration::from_secs(60),
+            },
+            b"daemon-grace-test",
+        ));
+        let DedupReservation::Reserved(token) = dedup.reserve("instagram", "event-1") else {
+            panic!("first delivery must reserve");
+        };
+        let (acceptance, _result) = EventAcceptanceHandle::new(Arc::clone(&dedup), token);
+        assert!(acceptance.try_start());
+
+        // Slow channel acceptance does not resolve before the shutdown grace
+        // period expires. The daemon stops waiting, but the event may already be
+        // retained, so the webhook reservation must survive the timeout.
+        let (_sender, accepted) = futures_channel::oneshot::channel();
+        let (_shutdown_tx, mut shutdown) = watch::channel(true);
+        let outcome =
+            await_inbound_acceptance(accepted, &mut shutdown, Duration::from_millis(20)).await;
+        assert_eq!(outcome, InboundAcceptance::Unknown);
+        acceptance.finish(webhook_acceptance(outcome));
+
+        // A gateway retry of the same event must not be accepted a second time.
+        assert!(matches!(
+            dedup.reserve("instagram", "event-1"),
+            DedupReservation::Duplicate
+        ));
     }
 
     #[tokio::test]

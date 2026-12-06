@@ -31,14 +31,24 @@ struct DedupEntry {
     waiters: Vec<tokio::sync::oneshot::Sender<EventAcceptance>>,
 }
 
+#[derive(Clone, Copy)]
 enum DedupEntryState {
     Pending,
-    Committed { committed_at: Instant },
+    Committed {
+        committed_at: Instant,
+    },
+    /// The daemon stopped waiting before it learned the acceptance outcome.
+    /// The event may already be retained, so the reservation is kept for the
+    /// replay window instead of being rolled back.
+    Retained {
+        retained_at: Instant,
+    },
 }
 
 /// Bounded, memory-only deduplication. Pending reservations are never evicted;
-/// committed entries expire from their true commit time. Raw event ids are not
-/// retained.
+/// committed entries expire from their true commit time, and entries retained
+/// after an unknown acceptance outcome expire with the same replay window.
+/// Raw event ids are not retained.
 pub struct BoundedDedup {
     config: DedupConfig,
     key: Zeroizing<Vec<u8>>,
@@ -87,15 +97,23 @@ impl BoundedDedup {
 
         // Expire each committed key against its own commit timestamp; pending
         // work remains pinned until the daemon pump resolves its reservation.
+        // A retained reservation expires with the same replay window, so an
+        // unknown outcome can never pin a key forever.
         state.by_key.retain(|_, entry| match entry.state {
             DedupEntryState::Pending => true,
             DedupEntryState::Committed { committed_at } => {
                 now.duration_since(committed_at) < self.config.ttl
             }
+            DedupEntryState::Retained { retained_at } => {
+                now.duration_since(retained_at) < self.config.ttl
+            }
         });
 
         if let Some(entry) = state.by_key.get_mut(&key) {
-            if matches!(entry.state, DedupEntryState::Committed { .. }) {
+            if matches!(
+                entry.state,
+                DedupEntryState::Committed { .. } | DedupEntryState::Retained { .. }
+            ) {
                 return DedupReservation::Duplicate;
             }
             // A timed-out HTTP request drops its receiver. Keep only live
@@ -111,7 +129,7 @@ impl BoundedDedup {
                 .by_key
                 .iter()
                 .filter_map(|(key, entry)| match entry.state {
-                    DedupEntryState::Pending => None,
+                    DedupEntryState::Pending | DedupEntryState::Retained { .. } => None,
                     DedupEntryState::Committed { committed_at } => Some((*key, committed_at)),
                 })
                 .min_by_key(|(_, committed_at)| *committed_at)
@@ -119,7 +137,23 @@ impl BoundedDedup {
             if let Some(oldest) = oldest_committed {
                 state.by_key.remove(&oldest);
             } else {
-                return DedupReservation::Backpressure;
+                // An unknown outcome expires by TTL, but capacity pressure may
+                // retire it sooner than that, exactly like a committed entry.
+                // Only truly pending work pins capacity without a bound.
+                let oldest_retained = state
+                    .by_key
+                    .iter()
+                    .filter_map(|(key, entry)| match entry.state {
+                        DedupEntryState::Retained { retained_at } => Some((*key, retained_at)),
+                        DedupEntryState::Pending | DedupEntryState::Committed { .. } => None,
+                    })
+                    .min_by_key(|(_, retained_at)| *retained_at)
+                    .map(|(key, _)| key);
+                if let Some(oldest) = oldest_retained {
+                    state.by_key.remove(&oldest);
+                } else {
+                    return DedupReservation::Backpressure;
+                }
             }
         }
 
@@ -165,6 +199,28 @@ impl BoundedDedup {
             for waiter in entry.waiters {
                 let _ = waiter.send(outcome);
             }
+        }
+    }
+
+    /// Keep the reservation for an event whose acceptance outcome is unknown.
+    ///
+    /// The daemon may already have retained the event, so rolling the
+    /// reservation back would let a gateway retry be accepted a second time.
+    /// The retained entry expires with the replay window and can be retired
+    /// under capacity pressure, so it never pins the dedupe table forever.
+    pub fn retain(&self, token: DedupToken) {
+        let mut state = self.entries.lock().unwrap();
+        let Some(entry) = state.by_key.get_mut(&token.key) else {
+            return;
+        };
+        if entry.generation != token.generation {
+            return;
+        }
+        entry.state = DedupEntryState::Retained {
+            retained_at: Instant::now(),
+        };
+        for waiter in entry.waiters.drain(..) {
+            let _ = waiter.send(EventAcceptance::Unknown);
         }
     }
 
@@ -251,7 +307,11 @@ impl EventAcceptanceHandle {
     pub fn finish(&self, outcome: EventAcceptance) {
         loop {
             let state = self.0.state.load(Ordering::Acquire);
-            if state == 3 || ((state == 0 || state == 2) && outcome != EventAcceptance::Failed) {
+            if state == 3
+                || ((state == 0 || state == 2)
+                    && outcome != EventAcceptance::Failed
+                    && outcome != EventAcceptance::Unknown)
+            {
                 return;
             }
             if self
@@ -263,10 +323,14 @@ impl EventAcceptanceHandle {
                 break;
             }
         }
-        if outcome == EventAcceptance::Accepted {
-            self.0.dedup.commit(self.0.token);
-        } else {
-            self.0.dedup.rollback(self.0.token, outcome);
+        match outcome {
+            EventAcceptance::Accepted => self.0.dedup.commit(self.0.token),
+            // The outcome is unknown, so the event may already be retained.
+            // Keep the reservation instead of rolling it back.
+            EventAcceptance::Unknown => self.0.dedup.retain(self.0.token),
+            EventAcceptance::Rejected | EventAcceptance::Failed => {
+                self.0.dedup.rollback(self.0.token, outcome)
+            }
         }
         if let Some(sender) = self.0.completion.lock().unwrap().take() {
             let _ = sender.send(outcome);
@@ -318,6 +382,10 @@ pub enum EventAcceptance {
     Accepted,
     Rejected,
     Failed,
+    /// The daemon stopped waiting before the channel reported an outcome. The
+    /// event may already be retained, so the dedupe reservation is kept for the
+    /// replay window and a retry is not accepted a second time.
+    Unknown,
 }
 
 #[derive(Clone)]
@@ -409,6 +477,56 @@ mod tests {
             DedupReservation::Reserved(_)
         ));
         assert_eq!(dedup.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn unknown_acceptance_retains_the_dedupe_reservation() {
+        let dedup = Arc::new(BoundedDedup::new(
+            DedupConfig {
+                capacity: 2,
+                ttl: Duration::from_secs(60),
+            },
+            b"gateway-token",
+        ));
+        let DedupReservation::Reserved(token) = dedup.reserve("instagram", "event-1") else {
+            panic!("first delivery must reserve");
+        };
+        let (acceptance, completion) = EventAcceptanceHandle::new(Arc::clone(&dedup), token);
+        assert!(acceptance.try_start());
+
+        acceptance.finish(EventAcceptance::Unknown);
+        assert_eq!(completion.await, Ok(EventAcceptance::Unknown));
+        assert!(matches!(
+            dedup.reserve("instagram", "event-1"),
+            DedupReservation::Duplicate
+        ));
+    }
+
+    #[tokio::test]
+    async fn retained_reservations_expire_after_the_replay_window() {
+        let dedup = Arc::new(BoundedDedup::new(
+            DedupConfig {
+                capacity: 2,
+                ttl: Duration::from_millis(40),
+            },
+            b"gateway-token",
+        ));
+        let DedupReservation::Reserved(token) = dedup.reserve("instagram", "event-1") else {
+            panic!("first delivery must reserve");
+        };
+        let (acceptance, _) = EventAcceptanceHandle::new(Arc::clone(&dedup), token);
+        assert!(acceptance.try_start());
+        acceptance.finish(EventAcceptance::Unknown);
+        assert!(matches!(
+            dedup.reserve("instagram", "event-1"),
+            DedupReservation::Duplicate
+        ));
+
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        assert!(matches!(
+            dedup.reserve("instagram", "event-1"),
+            DedupReservation::Reserved(_)
+        ));
     }
 
     #[tokio::test]

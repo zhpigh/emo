@@ -140,7 +140,11 @@ constant-time comparison, enforces content-type/body/account/timestamp bounds,
 and normalizes only documented events. Parsed JSON, raw ids, tokens, signatures,
 attachment bytes, signed URLs, and message text are not logged or persisted.
 Bounded dedupe state advances only for accepted events; rejected or undeliverable
-events do not consume replay state. The dedupe TTL must exceed twice the
+events do not consume replay state. When the daemon stops waiting for a channel
+answer before it learns the outcome, the reservation is retained for the replay
+window instead of being rolled back, so a gateway retry of the same event is not
+accepted a second time; the retained entry expires with the same TTL as a
+committed one. The dedupe TTL must exceed twice the
 timestamp-skew window so a replayed event stays covered for its whole
 acceptance window. The owner gateway authenticates to emo's private socket
 with the shared `EMO_WEBHOOK_GATEWAY_TOKEN`, which the daemon requires at
@@ -166,7 +170,11 @@ There is no implicit fallback to arbitrary paths.
 
 Human `emo recv` output escapes control characters other than newline and tab
 to reduce terminal injection. `--ids-only` avoids bodies entirely. Machine JSON
-is explicit opt-in.
+is explicit opt-in. `emo recv --json` includes each message's `attachments`
+metadata, and a provider attachment reference can be a signed media URL that
+carries a temporary access token. JSON output therefore may contain provider
+metadata that must be handled as sensitive: it is not body-free, and it should
+not be pasted into shared logs, tickets, or chat.
 
 ## Deliberate limitations
 
@@ -193,10 +201,11 @@ is explicit opt-in.
   to the documented 1,000 characters and a 1,000-byte send ceiling; sends and
   uploads are never automatically retried. Message bodies, parsed webhook JSON,
   secrets, raw ids, and signatures remain memory-only and are not logged.
-  `EMO_INSTAGRAM_SEND_AUTHORIZED` must explicitly be true for sends; missing,
-  false, or malformed values leave the connector unable to send. Inbound also
-  fails closed without explicit enablement, exact account ids, and owner ingress
-  attestation.
+  `EMO_INSTAGRAM_SEND_AUTHORIZED` must explicitly be true for sends; missing or
+  false values leave the connector unable to send, while a malformed or
+  non-Unicode value is a configuration error that prevents the daemon from
+  starting. Inbound also fails closed without explicit enablement, exact account
+  ids, and owner ingress attestation.
 - Google Chat uses only the official Google Chat REST API and Google OAuth
   service-account JWT flow. Requests are outbound HTTPS, redirects are disabled,
   and the token endpoint and Chat API host are not configurable. Access tokens,

@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -61,6 +61,7 @@ pub struct DingTalkChannel {
     sender: mpsc::Sender<CallbackEvent>,
     connected: Arc<AtomicBool>,
     seen: Mutex<SeenIds>,
+    dropped_events: AtomicUsize,
     stop: watch::Sender<bool>,
     stream_task: tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
@@ -91,6 +92,7 @@ impl DingTalkChannel {
             sender,
             connected: Arc::new(AtomicBool::new(false)),
             seen: Mutex::new(SeenIds::new()),
+            dropped_events: AtomicUsize::new(0),
             stop: watch::channel(false).0,
             stream_task: tokio::sync::Mutex::new(None),
         }))
@@ -125,6 +127,54 @@ impl DingTalkChannel {
             })
             .is_ok()
     }
+
+    /// How many callbacks were dropped because they could not be turned into
+    /// a valid inbound message.
+    ///
+    /// The counter is a diagnostic only: it never holds a message body.
+    pub fn dropped_event_count(&self) -> usize {
+        self.dropped_events.load(Ordering::Relaxed)
+    }
+
+    /// Record a dropped callback.
+    ///
+    /// The diagnostic carries the event type, the reason and a non-body
+    /// identifier only. The message body, the provider payload and any
+    /// attachment reference are never logged.
+    fn record_dropped_callback(&self, reason: CallbackDropReason, data: &Value) {
+        self.dropped_events.fetch_add(1, Ordering::Relaxed);
+        let event_type = data
+            .get("msgtype")
+            .and_then(Value::as_str)
+            .map(diagnostic_label)
+            .unwrap_or_else(|| "unknown".to_owned());
+        let message_id = data
+            .get("msgId")
+            .and_then(Value::as_str)
+            .map(diagnostic_label)
+            .unwrap_or_else(|| "unknown".to_owned());
+        tracing::warn!(
+            event_type,
+            reason = reason.as_str(),
+            message_id,
+            "dropped DingTalk callback"
+        );
+    }
+}
+
+/// Bound a provider supplied label so a diagnostic log stays short and free
+/// of control characters.
+fn diagnostic_label(value: &str) -> String {
+    const MAX_LABEL_BYTES: usize = 64;
+    let cleaned: String = value.chars().filter(|c| !c.is_control()).collect();
+    if cleaned.len() <= MAX_LABEL_BYTES {
+        return cleaned;
+    }
+    let mut end = MAX_LABEL_BYTES;
+    while end > 0 && !cleaned.is_char_boundary(end) {
+        end -= 1;
+    }
+    cleaned[..end].to_owned()
 }
 
 #[async_trait]
@@ -137,20 +187,29 @@ impl EventSource for DingTalkChannel {
         let mut receiver = self.receiver.lock().await;
         loop {
             let event = receiver.recv().await?;
-            if let Some(message) = parse_callback(&event.data) {
-                let duplicate = {
-                    let mut seen = self.seen.lock().unwrap();
-                    seen.insert(&message.envelope.message_id)
-                };
-                if let Some(count) = duplicate {
-                    tracing::info!(
-                        message_id = %message.envelope.message_id,
-                        "Seen {}× duplicate DingTalk event",
-                        count
-                    );
+            match parse_callback_outcome(&event.data) {
+                CallbackOutcome::Deliver(message) => {
+                    let duplicate = {
+                        let mut seen = self.seen.lock().unwrap();
+                        seen.insert(&message.envelope.message_id)
+                    };
+                    if let Some(count) = duplicate {
+                        tracing::info!(
+                            message_id = %message.envelope.message_id,
+                            "Seen {}× duplicate DingTalk event",
+                            count
+                        );
+                        continue;
+                    }
+                    return Some(*message);
+                }
+                // The callback is not addressed to this bot. Nothing is
+                // reported: this is a normal filter, not a failure.
+                CallbackOutcome::Ignore => continue,
+                CallbackOutcome::Drop(reason) => {
+                    self.record_dropped_callback(reason, &event.data);
                     continue;
                 }
-                return Some(message);
             }
         }
     }
@@ -249,23 +308,85 @@ impl Channel for DingTalkChannel {
 }
 
 pub fn parse_callback(data: &Value) -> Option<InboundMessage> {
-    let message_id = data.get("msgId")?.as_str()?.to_owned();
-    let conversation_type = data.get("conversationType")?.as_str()?;
-    let conversation_id = data.get("conversationId")?.as_str()?;
+    match parse_callback_outcome(data) {
+        CallbackOutcome::Deliver(message) => Some(*message),
+        CallbackOutcome::Ignore | CallbackOutcome::Drop(_) => None,
+    }
+}
+
+/// Why a callback could not be turned into an inbound message.
+///
+/// A reason names the failure only. It never carries the message body, the
+/// provider payload, or any attachment reference.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CallbackDropReason {
+    /// A required callback field is missing or has the wrong type.
+    Malformed,
+    /// The callback body exceeded the shared inbound size limit.
+    TooLarge,
+    /// The callback did not satisfy the shared inbound validation.
+    Invalid,
+}
+
+impl CallbackDropReason {
+    fn as_str(self) -> &'static str {
+        match self {
+            CallbackDropReason::Malformed => "malformed_callback",
+            CallbackDropReason::TooLarge => "body_too_large",
+            CallbackDropReason::Invalid => "inbound_validation_failed",
+        }
+    }
+}
+
+/// The classification of one Stream callback.
+pub(crate) enum CallbackOutcome {
+    /// A message that must be delivered.
+    ///
+    /// The message is boxed so the outcome stays a small enum: an inbound
+    /// message is much larger than the other two cases.
+    Deliver(Box<InboundMessage>),
+    /// The callback is deliberately not addressed to this bot: the bot's own
+    /// message, a group message without a mention, or an unknown conversation
+    /// type. Such callbacks are ignored without a diagnostic.
+    Ignore,
+    /// The callback cannot be turned into a valid inbound message.
+    Drop(CallbackDropReason),
+}
+
+/// Parse one Stream callback into an inbound message.
+///
+/// The provider payload is untrusted data. Optional attachment metadata such as
+/// a file name is sanitized instead of being validated fatally, so a hostile or
+/// merely unusual file name never costs the whole message. Only a callback
+/// without a usable reference at all is dropped, and its reason is recorded
+/// without the message body.
+pub(crate) fn parse_callback_outcome(data: &Value) -> CallbackOutcome {
+    let Some(message_id) = data.get("msgId").and_then(Value::as_str) else {
+        return CallbackOutcome::Drop(CallbackDropReason::Malformed);
+    };
+    let Some(conversation_type) = data.get("conversationType").and_then(Value::as_str) else {
+        return CallbackOutcome::Drop(CallbackDropReason::Malformed);
+    };
+    let Some(conversation_id) = data.get("conversationId").and_then(Value::as_str) else {
+        return CallbackOutcome::Drop(CallbackDropReason::Malformed);
+    };
     if conversation_id.is_empty() {
-        return None;
+        return CallbackOutcome::Drop(CallbackDropReason::Malformed);
     }
     let chatbot_user_id = data
         .get("chatbotUserId")
         .and_then(Value::as_str)
         .filter(|value| !value.is_empty());
-    let sender_id = data
+    let Some(sender_id) = data
         .get("senderStaffId")
         .or_else(|| data.get("senderId"))
         .and_then(Value::as_str)
-        .filter(|value| !value.is_empty())?;
+        .filter(|value| !value.is_empty())
+    else {
+        return CallbackOutcome::Drop(CallbackDropReason::Malformed);
+    };
     if chatbot_user_id == Some(sender_id) {
-        return None;
+        return CallbackOutcome::Ignore;
     }
 
     let channel_conversation = match conversation_type {
@@ -275,28 +396,35 @@ pub fn parse_callback(data: &Value) -> Option<InboundMessage> {
         "2" => {
             // Fail closed unless the callback proves the bot was mentioned.
             if data.get("isInAtList").and_then(Value::as_bool) != Some(true) {
-                return None;
+                return CallbackOutcome::Ignore;
             }
-            let chatbot_user_id = chatbot_user_id?;
-            let at_users = data.get("atUsers").and_then(Value::as_array)?;
+            let Some(chatbot_user_id) = chatbot_user_id else {
+                return CallbackOutcome::Ignore;
+            };
+            let Some(at_users) = data.get("atUsers").and_then(Value::as_array) else {
+                return CallbackOutcome::Ignore;
+            };
             if !at_users
                 .iter()
                 .any(|user| user.get("dingtalkId").and_then(Value::as_str) == Some(chatbot_user_id))
             {
-                return None;
+                return CallbackOutcome::Ignore;
             }
             format!("group:{conversation_id}")
         }
-        _ => return None,
+        _ => return CallbackOutcome::Ignore,
     };
 
     let message_type = data
         .get("msgtype")
         .and_then(Value::as_str)
         .unwrap_or("unsupported");
-    let (kind, body, attachments) = parse_content(data, message_type, &message_id)?;
+    let (kind, body, attachments) = match parse_content(data, message_type, message_id) {
+        Ok(content) => content,
+        Err(reason) => return CallbackOutcome::Drop(reason),
+    };
     if body.len() > DEFAULT_MAX_MESSAGE_BYTES {
-        return None;
+        return CallbackOutcome::Drop(CallbackDropReason::TooLarge);
     }
 
     let timestamp = data
@@ -323,43 +451,58 @@ pub fn parse_callback(data: &Value) -> Option<InboundMessage> {
     let mut envelope = Envelope::new(
         "dingtalk",
         channel_conversation,
-        message_id,
-        sender_id,
+        message_id.to_owned(),
+        sender_id.to_owned(),
         kind,
         body.len(),
         None,
         mentions,
     );
     envelope.timestamp = timestamp;
-    let inbound = InboundMessage {
+    let mut inbound = InboundMessage {
         envelope,
         body,
         attachments,
     };
-    inbound.validate().ok()?;
-    Some(inbound)
+    // The optional provider metadata is advisory: an unusable file name or
+    // media type is omitted instead of failing the whole message.
+    for attachment in &mut inbound.attachments {
+        attachment.sanitize_optional_metadata();
+    }
+    if inbound.validate().is_err() {
+        return CallbackOutcome::Drop(CallbackDropReason::Invalid);
+    }
+    CallbackOutcome::Deliver(Box::new(inbound))
 }
 
 fn parse_content(
     data: &Value,
     message_type: &str,
     message_id: &str,
-) -> Option<(MessageKind, SecretBytes, Vec<AttachmentRef>)> {
+) -> Result<(MessageKind, SecretBytes, Vec<AttachmentRef>), CallbackDropReason> {
     match message_type {
         "text" => {
-            let text = data.pointer("/text/content")?.as_str()?;
+            let Some(text) = data.pointer("/text/content").and_then(Value::as_str) else {
+                return Err(CallbackDropReason::Malformed);
+            };
             let body = SecretBytes::from_text(text);
-            Some((MessageKind::Text, body, Vec::new()))
+            Ok((MessageKind::Text, body, Vec::new()))
         }
         "richText" => {
-            let items = data.pointer("/content/richText")?.as_array()?;
+            let Some(items) = data.pointer("/content/richText").and_then(Value::as_array) else {
+                return Err(CallbackDropReason::Malformed);
+            };
             let mut text = String::new();
             let mut attachments = Vec::new();
             for item in items {
                 if let Some(value) = item.get("text").and_then(Value::as_str) {
                     text.push_str(value);
                 }
-                if let Some(download_code) = item.get("downloadCode").and_then(Value::as_str) {
+                if let Some(download_code) = item
+                    .get("downloadCode")
+                    .and_then(Value::as_str)
+                    .filter(|code| !code.is_empty())
+                {
                     attachments.push(AttachmentRef {
                         file_key: download_code.to_owned(),
                         file_name: None,
@@ -374,15 +517,21 @@ fn parse_content(
             } else {
                 MessageKind::Text
             };
-            Some((kind, body, attachments))
+            Ok((kind, body, attachments))
         }
         "picture" => {
-            let download_code = data.pointer("/content/downloadCode")?.as_str()?;
-            Some((
+            let download_code = download_code(data);
+            let Some(download_code) = download_code else {
+                // The callback carries no usable reference. The message still
+                // belongs to the conversation, so it is delivered without the
+                // unusable attachment instead of being dropped.
+                return Ok((MessageKind::Image, SecretBytes::new(Vec::new()), Vec::new()));
+            };
+            Ok((
                 MessageKind::Image,
                 SecretBytes::new(Vec::new()),
                 vec![AttachmentRef {
-                    file_key: download_code.to_owned(),
+                    file_key: download_code,
                     file_name: None,
                     message_id: message_id.to_owned(),
                     file_type: Some("image".into()),
@@ -390,27 +539,42 @@ fn parse_content(
             ))
         }
         "file" | "audio" | "video" => {
-            let download_code = data.pointer("/content/downloadCode")?.as_str()?;
-            Some((
+            let download_code = download_code(data);
+            let Some(download_code) = download_code else {
+                return Ok((MessageKind::File, SecretBytes::new(Vec::new()), Vec::new()));
+            };
+            let file_name = data
+                .pointer("/content/fileName")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            Ok((
                 MessageKind::File,
                 SecretBytes::new(Vec::new()),
                 vec![AttachmentRef {
-                    file_key: download_code.to_owned(),
-                    file_name: data
-                        .pointer("/content/fileName")
-                        .and_then(Value::as_str)
-                        .map(str::to_owned),
+                    file_key: download_code,
+                    file_name,
                     message_id: message_id.to_owned(),
                     file_type: Some(message_type.into()),
                 }],
             ))
         }
-        _ => Some((
+        _ => Ok((
             MessageKind::Unsupported,
             SecretBytes::new(Vec::new()),
             Vec::new(),
         )),
     }
+}
+
+/// The provider download code of an attachment callback, if it is usable.
+///
+/// An empty or missing code cannot address a downloadable resource, so it is
+/// reported as absent instead of producing an unusable attachment reference.
+fn download_code(data: &Value) -> Option<String> {
+    data.pointer("/content/downloadCode")
+        .and_then(Value::as_str)
+        .filter(|code| !code.is_empty())
+        .map(str::to_owned)
 }
 
 pub fn safe_file_name(name: &str) -> String {

@@ -296,12 +296,7 @@ impl InstagramTransport for HttpTransport {
         ))
         .map_err(|_| TransportError::Malformed)?;
         let upload_authorization = self.authorization_header()?;
-        let upload_message = ZeroizingJson(json!({
-            "attachment": {
-                "type": attachment_type,
-                "payload": { "is_reusable": false }
-            }
-        }));
+        let upload_message = upload_attachment_message(attachment_type);
         let upload_message_bytes = Zeroizing::new(
             serde_json::to_vec(&*upload_message).map_err(|_| TransportError::Malformed)?,
         );
@@ -354,12 +349,7 @@ impl InstagramTransport for HttpTransport {
         ))
         .map_err(|_| TransportError::Malformed)?;
         let authorization = self.authorization_header()?;
-        let mut message = json!({
-            "attachment": {
-                "type": attachment_type,
-                "payload": { "attachment_id": attachment_id }
-            }
-        });
+        let mut message = send_attachment_message(&attachment_id);
         if let Some(reply_to) = reply_to {
             message["reply_to"] = json!({ "mid": reply_to });
         }
@@ -414,6 +404,41 @@ fn ensure_success(
         return Err(TransportError::Http { status });
     }
     Ok(())
+}
+
+/// The attachment type Meta's send-message contract uses for an attachment
+/// that was uploaded first.
+///
+/// The upload endpoint names the media type (`image`, `video`, `audio`,
+/// `file`); the send endpoint names the shared `MEDIA_SHARE` type and refers
+/// to the uploaded resource by its `attachment_id`.
+const MEDIA_SHARE_ATTACHMENT_TYPE: &str = "MEDIA_SHARE";
+
+/// The `message` part of an official attachment-upload request.
+///
+/// Meta's documented upload example places `is_reusable` next to `payload`
+/// inside `attachment`, not inside `payload` itself.
+fn upload_attachment_message(attachment_type: &str) -> ZeroizingJson {
+    ZeroizingJson(json!({
+        "attachment": {
+            "type": attachment_type,
+            "is_reusable": false,
+            "payload": {}
+        }
+    }))
+}
+
+/// The message of an official send request for an uploaded attachment.
+///
+/// The uploaded resource is referenced by `attachment_id` inside `payload`,
+/// and the attachment type is Meta's `MEDIA_SHARE` type.
+fn send_attachment_message(attachment_id: &str) -> Value {
+    json!({
+        "attachment": {
+            "type": MEDIA_SHARE_ATTACHMENT_TYPE,
+            "payload": { "attachment_id": attachment_id }
+        }
+    })
 }
 
 pub(crate) fn attachment_metadata(
@@ -661,6 +686,30 @@ mod tests {
         assert_eq!(
             attachment_metadata("fixture.txt"),
             Err(TransportError::Malformed)
+        );
+    }
+
+    #[test]
+    fn the_upload_message_keeps_is_reusable_next_to_payload() {
+        let message = upload_attachment_message("file");
+        assert_eq!(message["attachment"]["type"], "file");
+        assert_eq!(message["attachment"]["is_reusable"], false);
+        assert!(message["attachment"]["payload"].is_object());
+        assert!(
+            message["attachment"]["payload"]
+                .get("is_reusable")
+                .is_none(),
+            "is_reusable belongs to the attachment, not to the payload"
+        );
+    }
+
+    #[test]
+    fn the_send_message_uses_the_documented_media_share_attachment_type() {
+        let message = send_attachment_message("attachment-1");
+        assert_eq!(message["attachment"]["type"], "MEDIA_SHARE");
+        assert_eq!(
+            message["attachment"]["payload"]["attachment_id"],
+            "attachment-1"
         );
     }
 

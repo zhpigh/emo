@@ -128,6 +128,24 @@ fn long_provider_attachment_metadata_does_not_drop_the_message() {
 }
 
 #[test]
+fn empty_provider_file_key_does_not_drop_the_message() {
+    let mut payload = fixture(FILE_FIXTURE);
+    let content = serde_json::json!({
+        "file_key": "",
+        "file_name": "report.pdf",
+    })
+    .to_string();
+    payload["event"]["message"]["content"] = serde_json::json!(content);
+
+    // There is no usable attachment reference, but the conversation turn and
+    // mention still belong to the daemon and must not be lost.
+    let message = parse_event(&payload, Some("ou_bot")).unwrap();
+    assert_eq!(message.envelope.kind, MessageKind::File);
+    assert_eq!(message.envelope.mentions, vec!["ou_bot"]);
+    assert!(message.attachments.is_empty());
+}
+
+#[test]
 fn rejects_non_message_and_bot_sender_events() {
     let mut payload = fixture(TEXT_FIXTURE);
     payload["header"]["event_type"] = serde_json::json!("im.chat.updated_v1");

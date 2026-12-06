@@ -362,32 +362,45 @@ pub fn parse_event(payload: &Value, bot_open_id: Option<&str>) -> Option<Inbound
             (MessageKind::Text, body, Vec::new())
         }
         "file" => {
-            let file_key = content_json.get("file_key").and_then(Value::as_str)?;
-            (
-                MessageKind::File,
-                SecretBytes::new(Vec::new()),
-                vec![AttachmentRef {
-                    file_key: file_key.to_owned(),
-                    file_name: content_json
-                        .get("file_name")
-                        .and_then(Value::as_str)
-                        .map(str::to_owned),
-                    message_id: message_id.clone(),
-                    file_type: Some("file".into()),
-                }],
-            )
+            // An empty key cannot address a downloadable resource. The
+            // message still belongs to the conversation, so it is delivered
+            // without the unusable attachment instead of being dropped.
+            let attachments = content_json
+                .get("file_key")
+                .and_then(Value::as_str)
+                .filter(|key| !key.is_empty())
+                .map(|file_key| {
+                    vec![AttachmentRef {
+                        file_key: file_key.to_owned(),
+                        file_name: content_json
+                            .get("file_name")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned),
+                        message_id: message_id.clone(),
+                        file_type: Some("file".into()),
+                    }]
+                })
+                .unwrap_or_default();
+            (MessageKind::File, SecretBytes::new(Vec::new()), attachments)
         }
         "image" => {
-            let file_key = content_json.get("image_key").and_then(Value::as_str)?;
+            let attachments = content_json
+                .get("image_key")
+                .and_then(Value::as_str)
+                .filter(|key| !key.is_empty())
+                .map(|file_key| {
+                    vec![AttachmentRef {
+                        file_key: file_key.to_owned(),
+                        file_name: None,
+                        message_id: message_id.clone(),
+                        file_type: Some("image".into()),
+                    }]
+                })
+                .unwrap_or_default();
             (
                 MessageKind::Image,
                 SecretBytes::new(Vec::new()),
-                vec![AttachmentRef {
-                    file_key: file_key.to_owned(),
-                    file_name: None,
-                    message_id: message_id.clone(),
-                    file_type: Some("image".into()),
-                }],
+                attachments,
             )
         }
         _ => (
