@@ -1,4 +1,4 @@
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
@@ -8,7 +8,7 @@ use clap::{Args, Parser, Subcommand};
 use emo_audit::AuditOptions;
 use emo_audit::model::AuditMode;
 use emo_cli::setup;
-use emo_core::{MessageView, OutboundMessage};
+use emo_core::{EmoError, MessageView, OutboundMessage, SecretString, SendOutcome};
 use emo_daemon::{Command as DaemonCommand, EmoPaths, IpcClient, ResponseBody, ensure_running};
 use emo_store::FactStore;
 
@@ -37,7 +37,7 @@ enum Command {
         #[command(subcommand)]
         action: HarnessAction,
     },
-    /// Send a text message or local file.
+    /// Send a text message or local file. X requires two-step human confirmation.
     Send(SendArgs),
     /// Read messages from the daemon's in-memory ring.
     Recv(RecvArgs),
@@ -148,7 +148,16 @@ struct SendArgs {
     file: Option<PathBuf>,
     #[arg(long)]
     reply_to: Option<String>,
+    /// Approval id printed by the first X send invocation.
+    #[arg(long, requires = "confirmation_code")]
+    approval_id: Option<String>,
+    /// One-time confirmation code printed for this exact X target and body.
+    #[arg(long, requires = "approval_id", value_parser = clap::value_parser!(SecretString))]
+    confirmation_code: Option<SecretString>,
 }
+
+/// Stable non-success exit status for a send that only created an approval.
+const APPROVAL_PENDING_EXIT_CODE: u8 = 3;
 
 #[derive(Debug, Args)]
 struct ConnectionArgs {
@@ -333,20 +342,66 @@ async fn run() -> anyhow::Result<ExitCode> {
                 }
                 _ => anyhow::bail!("provide exactly one of --text or --file"),
             };
-            let response = client
-                .request(DaemonCommand::SendMessage {
-                    channel: args.channel,
-                    conversation_id: args.conversation_id,
-                    body_base64,
-                    file_name,
-                    reply_to: args.reply_to,
-                })
-                .await?;
-            match response {
-                ResponseBody::Sent { sent } => println!("{}", serde_json::to_string_pretty(&sent)?),
-                _ => anyhow::bail!("unexpected send response"),
+            if let (Some(approval_id), Some(confirmation_code)) =
+                (args.approval_id, args.confirmation_code)
+            {
+                if args.channel != "x" || file_name.is_some() || args.reply_to.is_some() {
+                    anyhow::bail!("confirmed send is supported only for X text messages");
+                }
+                let response = client
+                    .request(DaemonCommand::SendMessageConfirmed {
+                        channel: args.channel,
+                        conversation_id: args.conversation_id,
+                        body_base64,
+                        approval_id,
+                        confirmation_code,
+                    })
+                    .await?;
+                let outcome = match response {
+                    ResponseBody::Sent { sent } => SendOutcome::sent(sent),
+                    ResponseBody::SentButRecordingFailed { sent } => {
+                        SendOutcome::sent_but_recording_failed(sent)
+                    }
+                    _ => anyhow::bail!("unexpected confirmed send response"),
+                };
+                return print_send_outcome(&outcome);
             }
-            Ok(ExitCode::SUCCESS)
+            match client
+                .request(DaemonCommand::SendMessage {
+                    channel: args.channel.clone(),
+                    conversation_id: args.conversation_id.clone(),
+                    body_base64: body_base64.clone(),
+                    file_name: file_name.clone(),
+                    reply_to: args.reply_to.clone(),
+                })
+                .await
+            {
+                Ok(ResponseBody::Sent { sent }) => print_send_outcome(&SendOutcome::sent(sent)),
+                Ok(ResponseBody::SentButRecordingFailed { sent }) => {
+                    print_send_outcome(&SendOutcome::sent_but_recording_failed(sent))
+                }
+                Ok(ResponseBody::ApprovalPending { preview }) => {
+                    print_send_outcome(&SendOutcome::approval_pending(preview))
+                }
+                Ok(_) => anyhow::bail!("unexpected send response"),
+                Err(EmoError::SendConfirmationRequired) => {
+                    if args.channel != "x" || file_name.is_some() || args.reply_to.is_some() {
+                        anyhow::bail!("this channel requires a different confirmation flow");
+                    }
+                    let response = client
+                        .request(DaemonCommand::PrepareSend {
+                            channel: args.channel,
+                            conversation_id: args.conversation_id,
+                            body_base64,
+                        })
+                        .await?;
+                    let ResponseBody::ApprovalPending { preview } = response else {
+                        anyhow::bail!("unexpected prepare-send response");
+                    };
+                    print_send_outcome(&SendOutcome::approval_pending(preview))
+                }
+                Err(error) => Err(error.into()),
+            }
         }
         Command::Recv(args) => {
             let client = ensure_running(&paths).await?;
@@ -552,6 +607,51 @@ async fn run() -> anyhow::Result<ExitCode> {
     }
 }
 
+fn print_send_outcome(outcome: &SendOutcome) -> anyhow::Result<ExitCode> {
+    // Write JSON directly to stdout. In particular, do not create an ordinary
+    // formatting String containing the one-time confirmation code.
+    let exit_code = {
+        let stdout = std::io::stdout();
+        let mut output = stdout.lock();
+        write_send_outcome(outcome, &mut output)?
+    };
+
+    if let Some(notice) = send_outcome_notice(outcome) {
+        eprintln!("{notice}");
+    }
+    Ok(exit_code)
+}
+
+fn write_send_outcome<W: Write>(outcome: &SendOutcome, output: &mut W) -> anyhow::Result<ExitCode> {
+    serde_json::to_writer_pretty(&mut *output, outcome)?;
+    writeln!(output)?;
+    output.flush()?;
+    Ok(send_outcome_exit_code(outcome))
+}
+
+fn send_outcome_notice(outcome: &SendOutcome) -> Option<&'static str> {
+    match outcome {
+        SendOutcome::ApprovalPending { .. } => Some(
+            "NOT SENT: explicit confirmation required for this exact target and body. \
+             Review the approval_pending preview, then repeat the exact command using \
+             its approval_id and confirmation_code. Both expire after two minutes.",
+        ),
+        SendOutcome::NotSent { .. } => Some("NOT SENT: human confirmation is required."),
+        SendOutcome::SentButRecordingFailed { .. } => {
+            Some("SENT, but task-fact recording failed; do not retry this approved send.")
+        }
+        SendOutcome::Sent { .. } => None,
+    }
+}
+
+fn send_outcome_exit_code(outcome: &SendOutcome) -> ExitCode {
+    if outcome.is_success() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(APPROVAL_PENDING_EXIT_CODE)
+    }
+}
+
 fn read_discovery_address(address: Option<String>) -> anyhow::Result<String> {
     match address.as_deref() {
         Some("-") | None => {
@@ -703,12 +803,16 @@ async fn doctor(paths: &EmoPaths) -> anyhow::Result<()> {
         println!("  channels:");
         for channel in channels {
             println!(
-                "    {}: connected={} send_text={} send_file={} download={}",
+                "    {}: connected={} send_text={} send_file={} download={} readiness={}",
                 channel.id,
                 channel.connected,
                 channel.can_send_text,
                 channel.can_send_file,
-                channel.can_download
+                channel.can_download,
+                channel.readiness.map_or_else(
+                    || "not_reported".to_owned(),
+                    |value| value.code().to_owned()
+                )
             );
         }
     }
@@ -761,5 +865,75 @@ fn token_is_private(path: &std::path::Path) -> anyhow::Result<bool> {
     {
         let _ = metadata;
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn approval_preview() -> emo_core::SendPreview {
+        emo_core::SendPreview {
+            channel: "x".into(),
+            conversation_id: "user:private-target".into(),
+            target_display: "private target".into(),
+            body_size: 12,
+            body_hash: "synthetic-hash".into(),
+            approval_id: "synthetic-approval".into(),
+            confirmation_code: "synthetic-confirmation-code".into(),
+            expires_unix_ms: 1,
+        }
+    }
+
+    #[test]
+    fn approval_pending_cli_output_is_typed_non_success_and_not_delivered() {
+        let outcome = SendOutcome::approval_pending(approval_preview());
+        let mut output = Vec::new();
+        let exit_code = write_send_outcome(&outcome, &mut output).unwrap();
+        assert_eq!(exit_code, ExitCode::from(APPROVAL_PENDING_EXIT_CODE));
+
+        let value: serde_json::Value = serde_json::from_slice(&output).unwrap();
+        assert_eq!(value["status"], "approval_pending");
+        assert_eq!(value["sent"], false);
+        assert_eq!(value["delivered"], false);
+        assert_eq!(
+            value["preview"]["confirmation_code"],
+            "synthetic-confirmation-code"
+        );
+    }
+
+    #[test]
+    fn approval_pending_human_notice_is_truthful_and_redacted() {
+        let outcome = SendOutcome::approval_pending(approval_preview());
+        let notice = send_outcome_notice(&outcome).unwrap();
+        assert!(notice.contains("NOT SENT"));
+        for private in [
+            "user:private-target",
+            "private target",
+            "synthetic-approval",
+            "synthetic-confirmation-code",
+        ] {
+            assert!(!notice.contains(private));
+        }
+    }
+
+    #[test]
+    fn confirmed_send_cli_output_remains_successful() {
+        let sent = emo_core::SentRef {
+            channel: "x".into(),
+            conversation_id: "user:42".into(),
+            message_id: "synthetic-event".into(),
+            timestamp: 1,
+            size: 5,
+        };
+        let outcome = SendOutcome::sent(sent.clone());
+        let mut output = Vec::new();
+        let exit_code = write_send_outcome(&outcome, &mut output).unwrap();
+        assert_eq!(exit_code, ExitCode::SUCCESS);
+
+        let value: serde_json::Value = serde_json::from_slice(&output).unwrap();
+        assert_eq!(value["status"], "sent");
+        assert_eq!(value["sent"], serde_json::to_value(sent).unwrap());
+        assert!(send_outcome_notice(&outcome).is_none());
     }
 }

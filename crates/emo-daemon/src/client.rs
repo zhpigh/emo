@@ -5,9 +5,23 @@ use std::time::Duration;
 use emo_core::{EmoError, EmoResult, PROTOCOL_VERSION};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
+use zeroize::{Zeroize, Zeroizing};
 
-use crate::ipc::{Command, Request, Response, ResponseBody};
+use crate::ipc::{Command, Request, Response, ResponseBody, encode_json_line};
 use crate::paths::EmoPaths;
+
+const DEFAULT_RESPONSE_TIMEOUT: Duration = Duration::from_secs(15);
+/// Sends may legitimately wait for a remote channel's bounded HTTP timeout and
+/// a local metadata write. Keep the IPC deadline above that whole operation so
+/// the client receives the daemon's explicit sent/ambiguous/failed outcome.
+const SEND_RESPONSE_TIMEOUT: Duration = Duration::from_secs(45);
+
+fn response_timeout(command: &Command) -> Duration {
+    match command {
+        Command::SendMessage { .. } | Command::SendMessageConfirmed { .. } => SEND_RESPONSE_TIMEOUT,
+        _ => DEFAULT_RESPONSE_TIMEOUT,
+    }
+}
 
 #[derive(Debug)]
 pub struct IpcClient {
@@ -48,14 +62,14 @@ impl IpcClient {
             .await
             .map_err(|_| EmoError::Unavailable)?;
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let response_timeout = response_timeout(&command);
         let request = Request {
             protocol: PROTOCOL_VERSION,
             token: token.trim().to_owned(),
             id,
             command,
         };
-        let mut encoded = serde_json::to_vec(&request)?;
-        encoded.push(b'\n');
+        let mut encoded = encode_json_line(&request)?;
 
         let stream = tokio::time::timeout(
             Duration::from_secs(5),
@@ -73,26 +87,27 @@ impl IpcClient {
             .flush()
             .await
             .map_err(|_| EmoError::Ipc("failed to flush request".into()))?;
+        encoded.zeroize();
 
-        let mut line = String::new();
-        let mut lines = BufReader::new(reader).lines();
-        let read = tokio::time::timeout(Duration::from_secs(15), lines.next_line())
+        let mut line = Zeroizing::new(Vec::new());
+        let mut reader = BufReader::new(reader);
+        let read = tokio::time::timeout(response_timeout, reader.read_until(b'\n', &mut line))
             .await
             .map_err(|_| EmoError::Ipc("daemon response timed out".into()))?
             .map_err(|_| EmoError::Ipc("failed to read daemon response".into()))?;
-        if let Some(line_ref) = read {
-            line.push_str(&line_ref);
-        }
-        if line.is_empty() {
+        if read == 0 {
             return Err(EmoError::Ipc("daemon closed the connection".into()));
         }
-        let response: Response = serde_json::from_str(&line)?;
+        let response: Response = serde_json::from_slice(&line)?;
+        line.zeroize();
         if response.id != id {
             return Err(EmoError::Ipc("daemon response id mismatch".into()));
         }
         match response.body {
             ResponseBody::Error { code, message } => Err(match code.as_str() {
                 "unauthorized" => EmoError::Unauthorized,
+                "send_confirmation_required" => EmoError::SendConfirmationRequired,
+                "invalid_send_confirmation" => EmoError::InvalidSendConfirmation,
                 "send_failed" => EmoError::Channel(message),
                 "desktop_not_found" => EmoError::DesktopNotFound(message),
                 "desktop_internal" => EmoError::DesktopInternal(message),
@@ -130,6 +145,8 @@ fn response_kind(body: &ResponseBody) -> &'static str {
         ResponseBody::Conversations { .. } => "conversations",
         ResponseBody::Messages { .. } => "messages",
         ResponseBody::Sent { .. } => "sent",
+        ResponseBody::SentButRecordingFailed { .. } => "sent_but_recording_failed",
+        ResponseBody::ApprovalPending { .. } => "approval_pending",
         ResponseBody::Subscribed => "subscribed",
         ResponseBody::Event { .. } => "event",
         ResponseBody::DesktopStatus { .. } => "desktop_status",
@@ -188,4 +205,32 @@ fn daemon_binary() -> EmoResult<PathBuf> {
         "emo-daemon{}",
         std::env::consts::EXE_SUFFIX
     )))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn send_commands_wait_longer_than_ordinary_ipc_commands() {
+        let direct = Command::SendMessage {
+            channel: "x".into(),
+            conversation_id: "user:42".into(),
+            body_base64: "c3ludGhldGlj".into(),
+            file_name: None,
+            reply_to: None,
+        };
+        let confirmed = Command::SendMessageConfirmed {
+            channel: "x".into(),
+            conversation_id: "user:42".into(),
+            body_base64: "c3ludGhldGlj".into(),
+            approval_id: "synthetic-approval".into(),
+            confirmation_code: "00000000".into(),
+        };
+
+        assert_eq!(response_timeout(&direct), SEND_RESPONSE_TIMEOUT);
+        assert_eq!(response_timeout(&confirmed), SEND_RESPONSE_TIMEOUT);
+        assert_eq!(response_timeout(&Command::Ping), DEFAULT_RESPONSE_TIMEOUT);
+        assert!(SEND_RESPONSE_TIMEOUT > Duration::from_secs(30));
+    }
 }

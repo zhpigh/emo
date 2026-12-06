@@ -118,7 +118,7 @@ fn offline_json_starts_no_daemon_writes_nothing_and_never_prints_secrets() {
     assert_eq!(json["schema_version"], 2);
     assert_eq!(json["mode"], "offline");
     assert_eq!(json["exit_code"], 0);
-    assert_eq!(json["channels"].as_array().unwrap().len(), 13);
+    assert_eq!(json["channels"].as_array().unwrap().len(), 14);
     assert_eq!(
         json["channels"][0]["credential_refs"][0]["value_inspected"],
         false
@@ -409,6 +409,7 @@ fn selected_summary_and_partial_pairs_are_selection_scoped() {
         ),
         ("qq", "EMO_QQ_APP_ID", "EMO_QQ_CLIENT_SECRET"),
         ("wecom", "EMO_WECOM_BOT_ID", "EMO_WECOM_BOT_SECRET"),
+        ("x", "EMO_X_ACCESS_TOKEN", "EMO_X_USER_ID"),
     ] {
         let output = isolated_command(home.path(), &[(identifier, Path::new("synthetic-id"))])
             .args(["--channel", channel_id])
@@ -417,7 +418,7 @@ fn selected_summary_and_partial_pairs_are_selection_scoped() {
         assert_eq!(output.status.code(), Some(1));
         let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(json["summary"]["implemented"], 1);
-        assert_eq!(json["summary"]["registry_total"], 13);
+        assert_eq!(json["summary"]["registry_total"], 14);
         assert_eq!(json["summary"]["invalid"], 1);
         assert_eq!(
             json["channels"][0]["reasons"][0]["code"],

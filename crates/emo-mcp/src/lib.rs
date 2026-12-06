@@ -2,7 +2,7 @@
 //! process never owns a channel connection or a message store.
 
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
-use emo_core::OutboundMessage;
+use emo_core::{OutboundMessage, SendOutcome};
 use emo_daemon::{Command, IpcClient, ResponseBody};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
@@ -156,14 +156,14 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "send_message",
-            "description": "Send a text message or a local file through a connected channel. Google Chat, Matrix, Mastodon, and Viber are text-only; file_path is unsupported for googlechat, matrix, mastodon, and viber. Mastodon sends are replies only and require reply_to. Viber receive is blocked pending owner-approved public webhook ingress. Use wechat for WeChat, wecom for Enterprise WeChat, slack for Slack, googlechat for Google Chat, matrix for Matrix, mastodon for Mastodon, and viber for Viber; these are separate channels.",
+            "description": "Send a text message or a local file through a connected channel. X sends fail closed here and require the human-confirmed emo CLI flow. Google Chat, Matrix, Mastodon, Viber, and X are text-only; file_path is unsupported for googlechat, matrix, mastodon, viber, and x. Mastodon sends are replies only and require reply_to. Viber receive is blocked pending owner-approved public webhook ingress. Use wechat for WeChat, wecom for Enterprise WeChat, slack for Slack, googlechat for Google Chat, matrix for Matrix, mastodon for Mastodon, and viber for Viber; these are separate channels.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "channel": { "type": "string", "description": "Channel id, for example feishu, dingtalk, qq, discord, slack, telegram, googlechat (official Google Chat API), matrix (official Matrix Client-Server API), mastodon (official Mastodon API), viber (official Viber Bot API, outbound-only), wechat (WeChat), or wecom (Enterprise WeChat)." },
-                    "conversation_id": { "type": "string", "description": "Feishu chat id; DingTalk, QQ, or WeCom user:<id> / group:<id>; Discord channel:<channel_id>; Slack channel:<channel_id> / dm:<app_dm_id>; Telegram chat:<numeric_chat_id> or chat:<numeric_chat_id>:topic:<topic_id>; Google Chat spaces/{space_id}; Matrix raw room id such as !room:example.org; Mastodon mention:<account_id>; Viber user:<viber_user_id>" },
+                    "channel": { "type": "string", "description": "Channel id, for example feishu, dingtalk, qq, discord, slack, telegram, googlechat (official Google Chat API), matrix (official Matrix Client-Server API), mastodon (official Mastodon API), viber (official Viber Bot API, outbound-only), wechat (WeChat), or wecom (Enterprise WeChat). X requires the human CLI confirmation flow and is rejected here." },
+                    "conversation_id": { "type": "string", "description": "Feishu chat id; DingTalk, QQ, or WeCom user:<id> / group:<id>; Discord channel:<channel_id>; Slack channel:<channel_id> / dm:<app_dm_id>; Telegram chat:<numeric_chat_id> or chat:<numeric_chat_id>:topic:<topic_id>; Google Chat spaces/{space_id}; Matrix raw room id such as !room:example.org; Mastodon mention:<account_id>; Viber user:<viber_user_id>; X user:<participant_id> / conversation:<dm_conversation_id>" },
                     "text": { "type": "string" },
-                    "file_path": { "type": "string", "description": "Path inside EMO_SEND_ROOT for channels that support file sends; arbitrary local paths are rejected. Google Chat (googlechat), Matrix (matrix), Mastodon (mastodon), and Viber (viber) are text-only and reject file_path." },
+                    "file_path": { "type": "string", "description": "Path inside EMO_SEND_ROOT for channels that support file sends; arbitrary local paths are rejected. Google Chat (googlechat), Matrix (matrix), Mastodon (mastodon), Viber (viber), and X (x) are text-only and reject file_path." },
                     "reply_to": { "type": "string", "description": "Mastodon requires the inbound envelope message_id as reply_to: mention:<account_id>:<status_id> for a status observed in an authenticated mention notification. Matrix replies are unsupported." }
                 },
                 "required": ["channel", "conversation_id"],
@@ -258,6 +258,13 @@ async fn call_tool(client: &IpcClient, params: &Value) -> Result<String, String>
         "send_message" => {
             let channel = required_string(&arguments, "channel")?;
             let conversation_id = required_string(&arguments, "conversation_id")?;
+            if channel == "x" {
+                // MCP is intentionally not the human-confirmation surface. Return
+                // a typed, non-success outcome without creating an approval,
+                // reading a file, contacting the daemon, or exposing identifiers.
+                let outcome = SendOutcome::not_sent("human_confirmation_required");
+                return serde_json::to_string_pretty(&outcome).map_err(|error| error.to_string());
+            }
             let reply_to = optional_string(&arguments, "reply_to")?;
             let text = arguments.get("text").and_then(Value::as_str);
             let file_path = arguments.get("file_path").and_then(Value::as_str);
@@ -323,7 +330,12 @@ async fn call_tool(client: &IpcClient, params: &Value) -> Result<String, String>
         }
         _ => return Err(format!("unknown tool: {name}")),
     };
-    let value = match response {
+    let value = response_value(response);
+    Ok(serde_json::to_string_pretty(&value).unwrap_or_else(|_| "{}".into()))
+}
+
+fn response_value(response: ResponseBody) -> Value {
+    match response {
         ResponseBody::Channels { channels } => json!({ "channels": channels }),
         ResponseBody::Connections { connections } => json!({ "connections": connections }),
         ResponseBody::Connection { connection } => json!({ "connection": connection }),
@@ -331,7 +343,16 @@ async fn call_tool(client: &IpcClient, params: &Value) -> Result<String, String>
             json!({ "conversations": conversations })
         }
         ResponseBody::Messages { messages } => json!({ "messages": messages }),
-        ResponseBody::Sent { sent } => json!({ "sent": sent }),
+        ResponseBody::Sent { sent } => json!({ "status": "sent", "sent": sent }),
+        ResponseBody::SentButRecordingFailed { sent } => json!({
+            "status": "sent_but_recording_failed",
+            "sent": sent
+        }),
+        ResponseBody::ApprovalPending { .. } => json!({
+            "status": "approval_pending",
+            "sent": false,
+            "delivered": false
+        }),
         ResponseBody::DesktopStatus { status } => json!({ "status": status }),
         ResponseBody::DesktopConversations {
             status,
@@ -351,9 +372,10 @@ async fn call_tool(client: &IpcClient, params: &Value) -> Result<String, String>
             "conversation": conversation,
             "error": error
         }),
-        other => json!({ "response": format!("{other:?}") }),
-    };
-    Ok(serde_json::to_string_pretty(&value).unwrap_or_else(|_| "{}".into()))
+        // Never format arbitrary responses with `Debug`: future variants may
+        // contain secret-bearing previews or message content.
+        _ => json!({ "status": "unexpected_response" }),
+    }
 }
 
 fn required_string(arguments: &Value, field: &str) -> Result<String, String> {
@@ -542,5 +564,70 @@ mod tests {
                 .unwrap()
                 .contains("untrusted")
         );
+    }
+
+    #[tokio::test]
+    async fn x_send_is_typed_not_sent_without_contacting_the_daemon() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = emo_daemon::EmoPaths::from_home(temp.path().join("emo"));
+        let client = IpcClient::new(&paths);
+        let rendered = call_tool(
+            &client,
+            &json!({
+                "name": "send_message",
+                "arguments": {
+                    "channel": "x",
+                    "conversation_id": "user:private-target",
+                    "text": "private body"
+                }
+            }),
+        )
+        .await
+        .expect("X rejection must not need a daemon connection");
+
+        let value: Value = serde_json::from_str(&rendered).unwrap();
+        assert_eq!(value["status"], "not_sent");
+        assert_eq!(value["sent"], false);
+        assert_eq!(value["delivered"], false);
+        assert_eq!(value["reason"], "human_confirmation_required");
+        assert!(!rendered.contains("private-target"));
+        assert!(!rendered.contains("private body"));
+    }
+
+    #[test]
+    fn approval_pending_mcp_response_never_exposes_the_preview_secret() {
+        let preview = emo_core::SendPreview {
+            channel: "x".into(),
+            conversation_id: "user:private-target".into(),
+            target_display: "private target".into(),
+            body_size: 12,
+            body_hash: "synthetic-hash".into(),
+            approval_id: "synthetic-approval".into(),
+            confirmation_code: "mcp-secret-code".into(),
+            expires_unix_ms: 1,
+        };
+        let value = response_value(ResponseBody::ApprovalPending { preview });
+        let rendered = value.to_string();
+
+        assert_eq!(value["status"], "approval_pending");
+        assert_eq!(value["sent"], false);
+        assert_eq!(value["delivered"], false);
+        assert!(!rendered.contains("mcp-secret-code"));
+        assert!(!rendered.contains("private-target"));
+        assert!(!rendered.contains("synthetic-approval"));
+    }
+
+    #[test]
+    fn confirmed_send_mcp_response_has_a_success_status() {
+        let sent = emo_core::SentRef {
+            channel: "x".into(),
+            conversation_id: "user:42".into(),
+            message_id: "synthetic-event".into(),
+            timestamp: 1,
+            size: 5,
+        };
+        let value = response_value(ResponseBody::Sent { sent: sent.clone() });
+        assert_eq!(value["status"], "sent");
+        assert_eq!(value["sent"], serde_json::to_value(sent).unwrap());
     }
 }

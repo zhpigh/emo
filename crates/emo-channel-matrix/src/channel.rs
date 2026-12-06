@@ -307,6 +307,7 @@ impl Channel for MatrixChannel {
             can_send_text: self.config.send_enabled(),
             can_send_file: false,
             can_download: false,
+            readiness: None,
         }
     }
 }

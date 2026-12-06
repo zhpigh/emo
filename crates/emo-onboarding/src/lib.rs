@@ -52,6 +52,10 @@ pub enum FieldValidation {
     Boolean,
     GoogleChatSpaces,
     GoogleChatPollMillis,
+    XUserId,
+    XReadiness,
+    XPollSeconds,
+    XMaxResults,
     MatrixHomeserver,
     MatrixRooms,
     MatrixSendRooms,
@@ -495,6 +499,51 @@ const SLACK_FIELDS: &[ConfigField] = &[
     },
 ];
 
+const X_FIELDS: &[ConfigField] = &[
+    ConfigField {
+        name: "EMO_X_ACCESS_TOKEN",
+        required: true,
+        secret: true,
+        validation: None,
+    },
+    ConfigField {
+        name: "EMO_X_USER_ID",
+        required: true,
+        secret: false,
+        validation: Some(FieldValidation::XUserId),
+    },
+    ConfigField {
+        name: "EMO_X_CLIENT_ID",
+        required: false,
+        secret: false,
+        validation: None,
+    },
+    ConfigField {
+        name: "EMO_X_REDIRECT_URI",
+        required: false,
+        secret: false,
+        validation: None,
+    },
+    ConfigField {
+        name: "EMO_X_READINESS",
+        required: false,
+        secret: false,
+        validation: Some(FieldValidation::XReadiness),
+    },
+    ConfigField {
+        name: "EMO_X_POLL_INTERVAL_SECONDS",
+        required: false,
+        secret: false,
+        validation: Some(FieldValidation::XPollSeconds),
+    },
+    ConfigField {
+        name: "EMO_X_MAX_RESULTS",
+        required: false,
+        secret: false,
+        validation: Some(FieldValidation::XMaxResults),
+    },
+];
+
 const FEISHU_ENDPOINTS: &[EndpointProfile] = &[EndpointProfile {
     id: "feishu",
     official_endpoint: FEISHU_ENDPOINT.default,
@@ -615,6 +664,33 @@ const SLACK_ENDPOINTS: &[EndpointProfile] = &[EndpointProfile {
     override_var: None,
     policy: None,
 }];
+
+const X_ENDPOINTS: &[EndpointProfile] = &[
+    EndpointProfile {
+        id: "x-api",
+        official_endpoint: "https://api.x.com",
+        override_var: None,
+        policy: None,
+    },
+    EndpointProfile {
+        id: "x-oauth-authorize",
+        official_endpoint: "https://x.com/i/oauth2/authorize",
+        override_var: None,
+        policy: None,
+    },
+    EndpointProfile {
+        id: "x-oauth-token",
+        official_endpoint: "https://api.x.com/2/oauth2/token",
+        override_var: None,
+        policy: None,
+    },
+    EndpointProfile {
+        id: "x-oauth-revoke",
+        official_endpoint: "https://api.x.com/2/oauth2/revoke",
+        override_var: None,
+        policy: None,
+    },
+];
 
 /// Stable order is part of the CLI and JSON contract. Only channels present on
 /// the implementation branch belong here; the planned email adapter does not.
@@ -925,6 +1001,25 @@ pub const CHANNELS: &[ChannelDescriptor] = &[
         docs_path: "docs/subsystems/emo-channel-slack.md",
         reasons: REASON_METADATA,
     },
+    ChannelDescriptor {
+        id: "x",
+        display_name: "X",
+        official_api: true,
+        capabilities: Capabilities {
+            receive: true,
+            send_text: true,
+            send_file: false,
+            download: false,
+        },
+        fields: X_FIELDS,
+        credential_pairs: &[("EMO_X_ACCESS_TOKEN", "EMO_X_USER_ID")],
+        endpoints: X_ENDPOINTS,
+        authorizations: &["dm.read", "dm.write", "tweet.read", "users.read"],
+        default_mode: "receive_only",
+        target_format: "user:<participant_id> | conversation:<dm_conversation_id>",
+        docs_path: "docs/subsystems/emo-channel-x.md",
+        reasons: REASON_METADATA,
+    },
 ];
 
 pub fn channel(id: &str) -> Option<&'static ChannelDescriptor> {
@@ -1128,6 +1223,25 @@ fn validate_field(
         FieldValidation::GoogleChatPollMillis => value
             .parse::<u64>()
             .is_ok_and(|millis| (1_000..=60_000).contains(&millis)),
+        FieldValidation::XUserId => {
+            !value.is_empty()
+                && value.len() <= 19
+                && value.bytes().all(|byte| byte.is_ascii_digit())
+        }
+        FieldValidation::XReadiness => {
+            matches!(
+                value,
+                "" | "implemented_but_unverified" | "missing_entitlement" | "live_verified"
+            )
+        }
+        FieldValidation::XPollSeconds => value
+            .trim()
+            .parse::<u64>()
+            .is_ok_and(|seconds| (180..=3_600).contains(&seconds)),
+        FieldValidation::XMaxResults => value
+            .trim()
+            .parse::<usize>()
+            .is_ok_and(|results| (1..=100).contains(&results)),
         FieldValidation::MatrixHomeserver => {
             emo_channel_matrix::config::validate_homeserver(value).is_ok()
         }
@@ -1274,7 +1388,7 @@ fn diagnose_channel(
     } else {
         descriptor.fields.iter().any(|field| {
             environment.present(field.name)
-                && (field.required || matches!(descriptor.id, "googlechat" | "matrix"))
+                && (field.required || matches!(descriptor.id, "googlechat" | "matrix" | "x"))
         })
     };
     let credential_refs = descriptor
@@ -1368,6 +1482,8 @@ fn check_permissions(root: &Path) -> Check {
         (root.join("run/capability"), "capability"),
         (root.join("run/daemon.lock"), "daemon_lock"),
         (root.join("run/emo.sock"), "socket"),
+        (root.join("run/x-poll-cursor.json"), "x_poll_cursor"),
+        (root.join("run/x-poll-cursor.json.tmp"), "x_poll_cursor_tmp"),
         (root.join("setup.lock"), "setup_lock"),
         (root.join("facts.db"), "facts_db"),
         (root.join("facts.db-wal"), "facts_db_wal"),
@@ -1678,7 +1794,8 @@ mod tests {
                 "mastodon",
                 "messenger",
                 "viber",
-                "slack"
+                "slack",
+                "x"
             ]
         );
         assert!(channel("email").is_none());
@@ -1781,6 +1898,150 @@ mod tests {
                 send_file: false,
                 download: false,
             }
+        );
+    }
+
+    #[test]
+    fn x_registry_capabilities_and_scopes_match_the_adapter() {
+        let descriptor = channel("x").unwrap();
+        assert!(descriptor.official_api);
+        assert_eq!(
+            descriptor.capabilities,
+            Capabilities {
+                receive: true,
+                send_text: true,
+                send_file: false,
+                download: false,
+            }
+        );
+        assert_eq!(
+            descriptor.authorizations,
+            ["dm.read", "dm.write", "tweet.read", "users.read"]
+        );
+        assert_eq!(
+            descriptor
+                .endpoints
+                .iter()
+                .map(|endpoint| endpoint.official_endpoint)
+                .collect::<Vec<_>>(),
+            [
+                "https://api.x.com",
+                "https://x.com/i/oauth2/authorize",
+                "https://api.x.com/2/oauth2/token",
+                "https://api.x.com/2/oauth2/revoke",
+            ]
+        );
+        assert!(
+            descriptor
+                .endpoints
+                .iter()
+                .all(|endpoint| { endpoint.override_var.is_none() && endpoint.policy.is_none() })
+        );
+    }
+
+    #[test]
+    fn x_offline_validates_identity_and_polling_without_reading_the_token() {
+        struct XEnvironment {
+            user_id: &'static str,
+            poll_seconds: &'static str,
+            max_results: &'static str,
+            readiness: &'static str,
+        }
+        impl Environment for XEnvironment {
+            fn present(&self, name: &str) -> bool {
+                matches!(
+                    name,
+                    "EMO_X_ACCESS_TOKEN"
+                        | "EMO_X_USER_ID"
+                        | "EMO_X_POLL_INTERVAL_SECONDS"
+                        | "EMO_X_MAX_RESULTS"
+                        | "EMO_X_READINESS"
+                )
+            }
+
+            fn value(&self, name: &str) -> Option<OsString> {
+                assert_ne!(name, "EMO_X_ACCESS_TOKEN", "secret value requested");
+                Some(OsString::from(match name {
+                    "EMO_X_USER_ID" => self.user_id,
+                    "EMO_X_POLL_INTERVAL_SECONDS" => self.poll_seconds,
+                    "EMO_X_MAX_RESULTS" => self.max_results,
+                    "EMO_X_READINESS" => self.readiness,
+                    _ => return None,
+                }))
+            }
+        }
+
+        let descriptor = channel("x").unwrap();
+        let valid = XEnvironment {
+            user_id: "42",
+            poll_seconds: "180",
+            max_results: "100",
+            readiness: "implemented_but_unverified",
+        };
+        let report = diagnose_channel(descriptor, &valid);
+        assert_eq!(report.configured, ConfiguredState::Configured);
+        assert_eq!(report.authorized, "not_checked");
+        assert!(report.credential_refs[0].present);
+        assert!(!report.credential_refs[0].value_inspected);
+
+        for invalid in [
+            XEnvironment {
+                user_id: "not-numeric",
+                poll_seconds: "180",
+                max_results: "50",
+                readiness: "live_verified",
+            },
+            XEnvironment {
+                user_id: "42",
+                poll_seconds: "179",
+                max_results: "50",
+                readiness: "live_verified",
+            },
+            XEnvironment {
+                user_id: "42",
+                poll_seconds: "3601",
+                max_results: "50",
+                readiness: "live_verified",
+            },
+            XEnvironment {
+                user_id: "42",
+                poll_seconds: "180",
+                max_results: "0",
+                readiness: "live_verified",
+            },
+            XEnvironment {
+                user_id: "42",
+                poll_seconds: "180",
+                max_results: "101",
+                readiness: "live_verified",
+            },
+            XEnvironment {
+                user_id: "42",
+                poll_seconds: "180",
+                max_results: "50",
+                readiness: "verified",
+            },
+        ] {
+            let report = diagnose_channel(descriptor, &invalid);
+            assert_eq!(report.configured, ConfiguredState::Invalid);
+            assert!(!report.reasons.is_empty());
+        }
+
+        let optional_only = FakeEnvironment::new(&[("EMO_X_CLIENT_ID", "synthetic-client")]);
+        let report = diagnose_channel(descriptor, &optional_only);
+        assert!(report.enabled);
+        assert_eq!(report.configured, ConfiguredState::Invalid);
+        assert!(
+            report
+                .reasons
+                .iter()
+                .any(|reason| reason.fields == ["EMO_X_ACCESS_TOKEN"])
+        );
+        assert!(
+            report
+                .reasons
+                .iter()
+                .any(|reason| reason.fields == ["EMO_X_USER_ID"])
         );
     }
 
@@ -2229,8 +2490,8 @@ mod tests {
             ]
         );
         assert_eq!(value["schema_version"], 2);
-        assert_eq!(value["summary"]["implemented"], 13);
-        assert_eq!(value["summary"]["registry_total"], 13);
+        assert_eq!(value["summary"]["implemented"], 14);
+        assert_eq!(value["summary"]["registry_total"], 14);
         assert_eq!(value["mode"], "offline");
         assert_eq!(value["status"], "warn");
         assert_eq!(value["exit_code"], 2);
@@ -2435,6 +2696,31 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn permissions_audit_checks_x_poll_cursor_files() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = private_tempdir();
+        let run = root.path().join("run");
+        std::fs::create_dir(&run).unwrap();
+        std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let cursor = run.join("x-poll-cursor.json");
+        std::fs::write(&cursor, b"{}").unwrap();
+        std::fs::set_permissions(&cursor, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(check_permissions(root.path()).status, CheckStatus::Pass);
+
+        std::fs::set_permissions(&cursor, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let check = check_permissions(root.path());
+        assert_eq!(check.status, CheckStatus::Fail);
+        assert!(
+            check
+                .evidence
+                .iter()
+                .any(|item| item == "x_poll_cursor: checked")
+        );
+    }
+
     #[test]
     fn offline_inspection_does_not_mutate_home_or_database() {
         let root = private_tempdir();
@@ -2517,7 +2803,7 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(ids, ["feishu", "slack", "email"]);
         assert_eq!(report.summary.implemented, 2);
-        assert_eq!(report.summary.registry_total, 13);
+        assert_eq!(report.summary.registry_total, 14);
         assert_eq!(
             report.summary.implemented,
             report

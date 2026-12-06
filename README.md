@@ -288,6 +288,8 @@ daemon 或已实现渠道列表。微博旧版公开私信发送接口已被官�
 [微博子系统文档](docs/subsystems/emo-channel-weibo.md)。在官方收发契约与主人认可的入站
 路径成立前，微博整体事项仍未完成。
 
+没有飞书、钉钉、QQ、Discord、企业微信、Slack、Telegram、Google Chat、Matrix、Mastodon、Messenger、Viber 或 X 凭据也可以运行 `emo doctor` 和所有测试；此时 daemon
+显示 `channels: none configured`。
 ## Mastodon 配置
 
 Mastodon 只使用所有者选定实例的官方 HTTPS REST API：`GET /api/v1/notifications`

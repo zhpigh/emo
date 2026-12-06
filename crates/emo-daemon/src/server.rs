@@ -20,9 +20,9 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{mpsc, watch};
 use tokio::task::{JoinHandle, JoinSet};
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
-use crate::ipc::{Command, Request, Response, ResponseBody};
+use crate::ipc::{Command, Request, Response, ResponseBody, encode_json_line};
 use crate::paths::{EmoPaths, set_file_private_permissions};
 use crate::ring::{BoundedRing, RingConfig, RingStats};
 
@@ -152,6 +152,15 @@ impl Drop for DaemonHandle {
 struct DispatchOutcome {
     response: Response,
     subscription: Option<(u64, Option<String>, mpsc::UnboundedReceiver<MessageView>)>,
+}
+
+#[derive(Debug)]
+enum ConfirmedSendOutcome {
+    Recorded(SentRef),
+    /// The channel accepted the send, but the metadata-only task fact could not
+    /// be stored. Approval is already consumed, so reporting this as a failed
+    /// send would invite a duplicate retry.
+    SentButRecordingFailed(SentRef),
 }
 
 pub async fn start(
@@ -579,43 +588,49 @@ async fn serve_connection(
     mut shutdown: watch::Receiver<bool>,
 ) {
     let (reader, writer) = stream.into_split();
-    let mut lines = BufReader::new(reader).lines();
+    let mut reader = BufReader::new(reader);
+    let mut line = Zeroizing::new(Vec::new());
     let (out_tx, mut out_rx) = mpsc::unbounded_channel();
     let writer_task = tokio::spawn(async move {
         let mut writer = writer;
         while let Some(response) = out_rx.recv().await {
-            let Ok(mut encoded) = serde_json::to_vec(&response) else {
+            let Ok(mut encoded) = encode_json_line(&response) else {
                 continue;
             };
-            encoded.push(b'\n');
             if writer.write_all(&encoded).await.is_err() {
                 break;
             }
             let _ = writer.flush().await;
+            encoded.zeroize();
         }
     });
     let mut subscription_tasks = Vec::new();
 
     loop {
+        line.zeroize();
         tokio::select! {
             changed = shutdown.changed() => {
                 if changed.is_ok() && *shutdown.borrow() {
                     break;
                 }
             }
-            line = lines.next_line() => {
-                let line = match line {
-                    Ok(Some(line)) if !line.trim().is_empty() => line,
-                    Ok(Some(_)) => continue,
-                    Ok(None) | Err(_) => break,
-                };
-                let request: Request = match serde_json::from_str(&line) {
+            read = reader.read_until(b'\n', &mut line) => {
+                match read {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {}
+                }
+                if line.iter().all(u8::is_ascii_whitespace) {
+                    continue;
+                }
+                let request: Request = match serde_json::from_slice(&line) {
                     Ok(request) => request,
                     Err(_) => {
+                        line.zeroize();
                         let _ = out_tx.send(Response::error(0, "bad_request", "invalid IPC request"));
                         break;
                     }
                 };
+                line.zeroize();
                 if request.protocol != emo_core::PROTOCOL_VERSION || !shared.authorize(&request.token) {
                     let _ = out_tx.send(Response::error(request.id, "unauthorized", "invalid capability or protocol"));
                     break;
@@ -762,6 +777,52 @@ async fn dispatch(shared: &Shared, request: Request) -> DispatchOutcome {
                         format!("desktop_{}_{}", state.code(), reason.code())
                     }
                     EmoError::DesktopUnsupported => "desktop_unsupported".to_owned(),
+                    EmoError::SendConfirmationRequired => "send_confirmation_required".to_owned(),
+                    _ => "send_failed".to_owned(),
+                };
+                Response::error(request.id, &code, error.to_string())
+            }
+        },
+        Command::PrepareSend {
+            channel,
+            conversation_id,
+            body_base64,
+        } => match prepare_send(shared, &channel, &conversation_id, &body_base64).await {
+            Ok(preview) => Response::new(request.id, ResponseBody::ApprovalPending { preview }),
+            Err(error) => {
+                let code = match &error {
+                    EmoError::SendConfirmationRequired => "send_confirmation_required".to_owned(),
+                    _ => "prepare_send_failed".to_owned(),
+                };
+                Response::error(request.id, &code, error.to_string())
+            }
+        },
+        Command::SendMessageConfirmed {
+            channel,
+            conversation_id,
+            body_base64,
+            approval_id,
+            confirmation_code,
+        } => match send_message_confirmed(
+            shared,
+            &channel,
+            &conversation_id,
+            &body_base64,
+            &approval_id,
+            confirmation_code.as_str(),
+        )
+        .await
+        {
+            Ok(ConfirmedSendOutcome::Recorded(sent)) => {
+                Response::new(request.id, ResponseBody::Sent { sent })
+            }
+            Ok(ConfirmedSendOutcome::SentButRecordingFailed(sent)) => {
+                Response::new(request.id, ResponseBody::SentButRecordingFailed { sent })
+            }
+            Err(error) => {
+                let code = match &error {
+                    EmoError::InvalidSendConfirmation => "invalid_send_confirmation".to_owned(),
+                    EmoError::SendConfirmationRequired => "send_confirmation_required".to_owned(),
                     _ => "send_failed".to_owned(),
                 };
                 Response::error(request.id, &code, error.to_string())
@@ -813,6 +874,132 @@ async fn dispatch(shared: &Shared, request: Request) -> DispatchOutcome {
     DispatchOutcome {
         response,
         subscription: None,
+    }
+}
+
+fn decode_outbound_body(body_base64: &str) -> EmoResult<Zeroizing<Vec<u8>>> {
+    BASE64
+        .decode(body_base64)
+        .map(Zeroizing::new)
+        .map_err(|_| EmoError::InvalidInput("body_base64 is invalid".into()))
+}
+
+/// Prepare a send on a channel that requires explicit human confirmation.
+/// No network request is made here.
+async fn prepare_send(
+    shared: &Shared,
+    channel_id: &str,
+    conversation_id: &str,
+    body_base64: &str,
+) -> EmoResult<emo_core::SendPreview> {
+    let mut bytes = decode_outbound_body(body_base64)?;
+    if bytes.is_empty() {
+        return Err(EmoError::InvalidInput("outbound body is empty".into()));
+    }
+    shared.policy.check_size(bytes.len())?;
+    if !shared.policy.permits_channel(channel_id)
+        || !shared.policy.permits_conversation(conversation_id)
+    {
+        return Err(EmoError::NotPermitted);
+    }
+    let channel = shared
+        .channels
+        .read()
+        .unwrap()
+        .get(channel_id)
+        .cloned()
+        .ok_or(EmoError::NotFound)?;
+    let approval = channel
+        .send_approval()
+        .ok_or(EmoError::SendConfirmationRequired)?;
+    approval
+        .prepare_send(
+            conversation_id,
+            &SecretBytes::new(std::mem::take(&mut *bytes)),
+        )
+        .await
+}
+
+/// Send a message only after a human copied the one-time confirmation from
+/// the prepare response back to the CLI. The approval implementation checks
+/// the target, body hash, code, and expiry before touching the network.
+async fn send_message_confirmed(
+    shared: &Shared,
+    channel_id: &str,
+    conversation_id: &str,
+    body_base64: &str,
+    approval_id: &str,
+    confirmation_code: &str,
+) -> EmoResult<ConfirmedSendOutcome> {
+    let mut bytes = decode_outbound_body(body_base64)?;
+    if bytes.is_empty() {
+        return Err(EmoError::InvalidInput("outbound body is empty".into()));
+    }
+    shared.policy.check_size(bytes.len())?;
+    if !shared.policy.permits_channel(channel_id)
+        || !shared.policy.permits_conversation(conversation_id)
+    {
+        return Err(EmoError::NotPermitted);
+    }
+    let channel = shared
+        .channels
+        .read()
+        .unwrap()
+        .get(channel_id)
+        .cloned()
+        .ok_or(EmoError::NotFound)?;
+    let approval = channel
+        .send_approval()
+        .ok_or(EmoError::SendConfirmationRequired)?;
+    let body = SecretBytes::new(std::mem::take(&mut *bytes));
+    // Invalid, expired, or already-used approvals must not consume the shared
+    // budget. The channel atomically consumes the one-time approval and invokes
+    // this callback before network I/O, so a losing concurrent replay cannot
+    // charge the budget or send.
+    approval
+        .validate_send_confirmation(conversation_id, &body, approval_id, confirmation_code)
+        .await?;
+    let sent = approval
+        .send_text_confirmed_with_admission(
+            conversation_id,
+            &body,
+            approval_id,
+            confirmation_code,
+            Box::new(|| {
+                let now = now_unix_ms();
+                shared
+                    .budget
+                    .lock()
+                    .unwrap()
+                    .check_and_record(shared.policy.rate, now)
+            }),
+        )
+        .await?;
+    let fact = sent.clone();
+    let recording = shared
+        .with_store(move |store| store.record_outbound(&fact, TaskStatus::Sent))
+        .await;
+    match recording {
+        Ok(_) => {
+            tracing::info!(
+                channel = %sent.channel,
+                conversation_id = %sent.conversation_id,
+                message_id = %sent.message_id,
+                size = sent.size,
+                "sent outbound message after explicit confirmation"
+            );
+            Ok(ConfirmedSendOutcome::Recorded(sent))
+        }
+        Err(_) => {
+            tracing::warn!(
+                channel = %sent.channel,
+                conversation_id = %sent.conversation_id,
+                message_id = %sent.message_id,
+                size = sent.size,
+                "message sent after explicit confirmation, but task fact recording failed; do not retry"
+            );
+            Ok(ConfirmedSendOutcome::SentButRecordingFailed(sent))
+        }
     }
 }
 
@@ -969,9 +1156,7 @@ async fn send_message(
     file_name: Option<&str>,
     reply_to: Option<&str>,
 ) -> EmoResult<SentRef> {
-    let bytes = BASE64
-        .decode(body_base64)
-        .map_err(|_| EmoError::InvalidInput("body_base64 is invalid".into()))?;
+    let mut bytes = decode_outbound_body(body_base64)?;
     if bytes.is_empty() {
         return Err(EmoError::InvalidInput("outbound body is empty".into()));
     }
@@ -981,13 +1166,6 @@ async fn send_message(
     {
         return Err(EmoError::NotPermitted);
     }
-    let now = now_unix_ms();
-    shared
-        .budget
-        .lock()
-        .unwrap()
-        .check_and_record(shared.policy.rate, now)?;
-
     let channel = shared
         .channels
         .read()
@@ -995,7 +1173,16 @@ async fn send_message(
         .get(channel_id)
         .cloned()
         .ok_or(EmoError::NotFound)?;
-    let body = SecretBytes::new(bytes);
+    if channel.send_approval().is_some() {
+        return Err(EmoError::SendConfirmationRequired);
+    }
+    let now = now_unix_ms();
+    shared
+        .budget
+        .lock()
+        .unwrap()
+        .check_and_record(shared.policy.rate, now)?;
+    let body = SecretBytes::new(std::mem::take(&mut *bytes));
     let result = if let Some(file_name) = file_name {
         channel
             .send_file(conversation_id, file_name, &body, reply_to)
@@ -1112,5 +1299,486 @@ mod tests {
         replacement.shutdown().await.unwrap();
         assert!(!paths.socket().exists());
         assert!(!paths.webhook_socket().exists());
+    }
+
+    struct FakeApprovalChannel {
+        consumed: AtomicBool,
+        send_calls: std::sync::atomic::AtomicUsize,
+        validation_barrier: Arc<tokio::sync::Barrier>,
+    }
+
+    impl FakeApprovalChannel {
+        fn new() -> Arc<Self> {
+            Self::with_validation_barrier(1)
+        }
+
+        fn with_validation_barrier(parties: usize) -> Arc<Self> {
+            Arc::new(Self {
+                consumed: AtomicBool::new(false),
+                send_calls: std::sync::atomic::AtomicUsize::new(0),
+                validation_barrier: Arc::new(tokio::sync::Barrier::new(parties)),
+            })
+        }
+
+        fn validate_known_confirmation(
+            &self,
+            approval_id: &str,
+            confirmation_code: &str,
+        ) -> EmoResult<()> {
+            if approval_id != "synthetic-approval"
+                || confirmation_code != "synthetic-code"
+                || self.consumed.load(Ordering::SeqCst)
+            {
+                return Err(EmoError::InvalidSendConfirmation);
+            }
+            Ok(())
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl emo_core::EventSource for FakeApprovalChannel {
+        fn id(&self) -> &str {
+            "x"
+        }
+
+        async fn next_event(&self) -> Option<InboundMessage> {
+            None
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl emo_core::ChannelSender for FakeApprovalChannel {
+        async fn send_text(
+            &self,
+            _conversation_id: &str,
+            _text: &SecretBytes,
+            _reply_to: Option<&str>,
+        ) -> EmoResult<SentRef> {
+            Err(EmoError::SendConfirmationRequired)
+        }
+
+        async fn send_file(
+            &self,
+            _conversation_id: &str,
+            _file_name: &str,
+            _bytes: &SecretBytes,
+            _reply_to: Option<&str>,
+        ) -> EmoResult<SentRef> {
+            Err(EmoError::InvalidInput("files are unsupported".into()))
+        }
+
+        async fn download_file(
+            &self,
+            _attachment: &emo_core::AttachmentRef,
+            _destination: &std::path::Path,
+        ) -> EmoResult<u64> {
+            Err(EmoError::InvalidInput("downloads are unsupported".into()))
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl emo_core::Channel for FakeApprovalChannel {
+        fn info(&self) -> emo_core::ChannelInfo {
+            emo_core::ChannelInfo {
+                id: "x".into(),
+                display_name: "X".into(),
+                connected: true,
+                can_send_text: true,
+                can_send_file: false,
+                can_download: false,
+                readiness: Some(emo_core::ChannelReadiness::ImplementedButUnverified),
+            }
+        }
+
+        fn send_approval(&self) -> Option<&dyn emo_core::SendApprovalChannel> {
+            Some(self)
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl emo_core::SendApprovalChannel for FakeApprovalChannel {
+        async fn prepare_send(
+            &self,
+            conversation_id: &str,
+            text: &SecretBytes,
+        ) -> EmoResult<emo_core::SendPreview> {
+            Ok(emo_core::SendPreview {
+                channel: "x".into(),
+                conversation_id: conversation_id.into(),
+                target_display: conversation_id.into(),
+                body_size: text.len(),
+                body_hash: text.hash(),
+                approval_id: "synthetic-approval".into(),
+                confirmation_code: "synthetic-code".into(),
+                expires_unix_ms: now_unix_ms() + 120_000,
+            })
+        }
+
+        async fn validate_send_confirmation(
+            &self,
+            _conversation_id: &str,
+            _text: &SecretBytes,
+            approval_id: &str,
+            confirmation_code: &str,
+        ) -> EmoResult<()> {
+            self.validate_known_confirmation(approval_id, confirmation_code)?;
+            self.validation_barrier.wait().await;
+            Ok(())
+        }
+
+        async fn send_text_confirmed_with_admission<'a>(
+            &self,
+            conversation_id: &str,
+            text: &SecretBytes,
+            approval_id: &str,
+            confirmation_code: &str,
+            admit: Box<dyn FnOnce() -> EmoResult<()> + Send + 'a>,
+        ) -> EmoResult<SentRef> {
+            self.validate_known_confirmation(approval_id, confirmation_code)?;
+            self.consumed
+                .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                .map_err(|_| EmoError::InvalidSendConfirmation)?;
+            admit()?;
+            self.send_calls.fetch_add(1, Ordering::SeqCst);
+            Ok(SentRef {
+                channel: "x".into(),
+                conversation_id: conversation_id.into(),
+                message_id: "synthetic-send".into(),
+                timestamp: now_unix_ms(),
+                size: text.len(),
+            })
+        }
+
+        async fn send_text_confirmed(
+            &self,
+            conversation_id: &str,
+            text: &SecretBytes,
+            approval_id: &str,
+            confirmation_code: &str,
+        ) -> EmoResult<SentRef> {
+            self.send_text_confirmed_with_admission(
+                conversation_id,
+                text,
+                approval_id,
+                confirmation_code,
+                Box::new(|| Ok(())),
+            )
+            .await
+        }
+    }
+
+    fn shared_for_test_with_policy(
+        store: FactStore,
+        channel: Arc<dyn Channel>,
+        policy: Policy,
+    ) -> Arc<Shared> {
+        let (shutdown_tx, _shutdown_rx) = watch::channel(false);
+        Arc::new(Shared {
+            token: Zeroizing::new("synthetic-token".into()),
+            ring: Mutex::new(BoundedRing::new(RingConfig::default())),
+            subscribers: Mutex::new(Vec::new()),
+            channels: RwLock::new(HashMap::from([("x".to_owned(), channel)])),
+            webhooks: WebhookRegistry::default(),
+            webhook_listener_ready: AtomicBool::new(false),
+            policy,
+            budget: Mutex::new(BudgetTracker::default()),
+            store: Arc::new(tokio::sync::Mutex::new(store)),
+            started_unix_ms: 0,
+            shutdown: Mutex::new(Some(shutdown_tx)),
+        })
+    }
+
+    fn shared_for_test(store: FactStore, channel: Arc<dyn Channel>) -> Arc<Shared> {
+        shared_for_test_with_policy(store, channel, Policy::default())
+    }
+
+    #[tokio::test]
+    async fn direct_send_to_a_confirmation_channel_fails_closed_without_sending() {
+        let channel = FakeApprovalChannel::new();
+        let shared = shared_for_test(FactStore::open_in_memory().unwrap(), channel.clone());
+        let body = BASE64.encode(b"synthetic body");
+
+        let error = send_message(&shared, "x", "user:42", &body, None, None)
+            .await
+            .unwrap_err();
+        assert!(matches!(error, EmoError::SendConfirmationRequired));
+        assert_eq!(channel.send_calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn prepare_send_dispatch_returns_typed_pending_without_sending() {
+        let channel = FakeApprovalChannel::new();
+        let shared = shared_for_test(FactStore::open_in_memory().unwrap(), channel.clone());
+        let request = Request {
+            protocol: emo_core::PROTOCOL_VERSION,
+            token: "synthetic-token".into(),
+            id: 7,
+            command: Command::PrepareSend {
+                channel: "x".into(),
+                conversation_id: "user:42".into(),
+                body_base64: BASE64.encode(b"synthetic body"),
+            },
+        };
+
+        let outcome = dispatch(&shared, request).await;
+        assert!(matches!(
+            &outcome.response.body,
+            ResponseBody::ApprovalPending { .. }
+        ));
+        let encoded = serde_json::to_value(outcome.response).unwrap();
+        assert_eq!(encoded["kind"], "approval_pending");
+        assert_eq!(channel.send_calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn confirmed_send_dispatch_returns_sent_after_adapter_success() {
+        let channel = FakeApprovalChannel::new();
+        let shared = shared_for_test(FactStore::open_in_memory().unwrap(), channel.clone());
+        let request = Request {
+            protocol: emo_core::PROTOCOL_VERSION,
+            token: "synthetic-token".into(),
+            id: 8,
+            command: Command::SendMessageConfirmed {
+                channel: "x".into(),
+                conversation_id: "user:42".into(),
+                body_base64: BASE64.encode(b"synthetic body"),
+                approval_id: "synthetic-approval".into(),
+                confirmation_code: "synthetic-code".into(),
+            },
+        };
+
+        let outcome = dispatch(&shared, request).await;
+        assert!(matches!(&outcome.response.body, ResponseBody::Sent { .. }));
+        let encoded = serde_json::to_value(outcome.response).unwrap();
+        assert_eq!(encoded["kind"], "sent");
+        assert_eq!(channel.send_calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn confirmed_send_reports_recording_failure_without_claiming_send_failed() {
+        let temp = tempfile::tempdir().unwrap();
+        let database = temp.path().join("facts.sqlite3");
+        FactStore::open(&database).unwrap();
+        let store = FactStore::open_read_only(&database).unwrap();
+        let shared = shared_for_test(store, FakeApprovalChannel::new());
+        let body = BASE64.encode(b"synthetic body");
+
+        let outcome = send_message_confirmed(
+            &shared,
+            "x",
+            "user:42",
+            &body,
+            "synthetic-approval",
+            "synthetic-code",
+        )
+        .await
+        .expect("a completed send must not become a send failure when recording fails");
+
+        match outcome {
+            ConfirmedSendOutcome::SentButRecordingFailed(sent) => {
+                assert_eq!(sent.channel, "x");
+                assert_eq!(sent.conversation_id, "user:42");
+                assert_eq!(sent.message_id, "synthetic-send");
+            }
+            other => panic!("unexpected confirmed send outcome: {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn confirmed_send_records_metadata_when_the_store_is_writable() {
+        let shared = shared_for_test(
+            FactStore::open_in_memory().unwrap(),
+            FakeApprovalChannel::new(),
+        );
+        let body = BASE64.encode(b"synthetic body");
+
+        let outcome = send_message_confirmed(
+            &shared,
+            "x",
+            "user:42",
+            &body,
+            "synthetic-approval",
+            "synthetic-code",
+        )
+        .await
+        .unwrap();
+
+        assert!(matches!(outcome, ConfirmedSendOutcome::Recorded(_)));
+    }
+
+    #[tokio::test]
+    async fn invalid_confirmation_does_not_consume_budget_but_valid_sends_are_limited() {
+        let policy = Policy {
+            rate: emo_core::RateBudget {
+                per_minute: 1,
+                per_hour: 10,
+            },
+            ..Policy::default()
+        };
+        let shared = shared_for_test_with_policy(
+            FactStore::open_in_memory().unwrap(),
+            FakeApprovalChannel::new(),
+            policy,
+        );
+        let body = BASE64.encode(b"synthetic body");
+
+        let error = send_message_confirmed(
+            &shared,
+            "x",
+            "user:42",
+            &body,
+            "synthetic-approval",
+            "wrong-code",
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(error, EmoError::InvalidSendConfirmation));
+
+        let outcome = send_message_confirmed(
+            &shared,
+            "x",
+            "user:42",
+            &body,
+            "synthetic-approval",
+            "synthetic-code",
+        )
+        .await
+        .unwrap();
+        assert!(matches!(outcome, ConfirmedSendOutcome::Recorded(_)));
+
+        let error = send_message_confirmed(
+            &shared,
+            "x",
+            "user:42",
+            &body,
+            "synthetic-approval",
+            "synthetic-code",
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(error, EmoError::InvalidSendConfirmation));
+    }
+
+    #[tokio::test]
+    async fn concurrent_confirmed_replay_charges_budget_and_sends_once() {
+        let channel = FakeApprovalChannel::with_validation_barrier(2);
+        let policy = Policy {
+            rate: emo_core::RateBudget {
+                per_minute: 1,
+                per_hour: 10,
+            },
+            ..Policy::default()
+        };
+        let shared = shared_for_test_with_policy(
+            FactStore::open_in_memory().unwrap(),
+            channel.clone(),
+            policy,
+        );
+        let body = BASE64.encode(b"synthetic body");
+
+        let (first, second) = tokio::join!(
+            send_message_confirmed(
+                &shared,
+                "x",
+                "user:42",
+                &body,
+                "synthetic-approval",
+                "synthetic-code",
+            ),
+            send_message_confirmed(
+                &shared,
+                "x",
+                "user:42",
+                &body,
+                "synthetic-approval",
+                "synthetic-code",
+            ),
+        );
+        let results = [first, second];
+        assert_eq!(
+            results
+                .iter()
+                .filter(|result| matches!(result, Ok(ConfirmedSendOutcome::Recorded(_))))
+                .count(),
+            1
+        );
+        assert_eq!(
+            results
+                .iter()
+                .filter(|result| { matches!(result, Err(EmoError::InvalidSendConfirmation)) })
+                .count(),
+            1
+        );
+        assert_eq!(channel.send_calls.load(Ordering::SeqCst), 1);
+
+        // The winning admission charged the shared budget exactly once.
+        let budget_error = shared
+            .budget
+            .lock()
+            .unwrap()
+            .check_and_record(shared.policy.rate, now_unix_ms())
+            .unwrap_err();
+        assert!(matches!(
+            budget_error,
+            EmoError::BudgetExceeded { scope: "send" }
+        ));
+    }
+
+    #[tokio::test]
+    async fn failed_budget_admission_consumes_approval_without_sending() {
+        let channel = FakeApprovalChannel::new();
+        let policy = Policy {
+            rate: emo_core::RateBudget {
+                per_minute: 0,
+                per_hour: 10,
+            },
+            ..Policy::default()
+        };
+        let shared = shared_for_test_with_policy(
+            FactStore::open_in_memory().unwrap(),
+            channel.clone(),
+            policy,
+        );
+        let body = BASE64.encode(b"synthetic body");
+
+        let error = send_message_confirmed(
+            &shared,
+            "x",
+            "user:42",
+            &body,
+            "synthetic-approval",
+            "synthetic-code",
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(error, EmoError::BudgetExceeded { scope: "send" }));
+        assert!(channel.consumed.load(Ordering::SeqCst));
+        assert_eq!(channel.send_calls.load(Ordering::SeqCst), 0);
+
+        let replay = send_message_confirmed(
+            &shared,
+            "x",
+            "user:42",
+            &body,
+            "synthetic-approval",
+            "synthetic-code",
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(replay, EmoError::InvalidSendConfirmation));
+
+        // The denied admission did not record a send against the shared budget.
+        shared
+            .budget
+            .lock()
+            .unwrap()
+            .check_and_record(
+                emo_core::RateBudget {
+                    per_minute: 1,
+                    per_hour: 10,
+                },
+                now_unix_ms(),
+            )
+            .unwrap();
     }
 }

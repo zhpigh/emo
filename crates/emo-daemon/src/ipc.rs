@@ -1,11 +1,40 @@
+use std::io::{self, Write};
+
 use serde::{Deserialize, Serialize};
+use zeroize::Zeroizing;
 
 use crate::ring::RingStats;
 use emo_core::{
     ChannelInfo, ConversationInfo, DesktopConversation, DesktopConversationView, DesktopFailure,
-    DesktopStatus, MessageView, PROTOCOL_VERSION, SentRef,
+    DesktopStatus, MessageView, PROTOCOL_VERSION, SecretString, SendPreview, SentRef,
 };
 use emo_webhook::ConnectionDiagnostic;
+
+/// Encode one newline-delimited IPC value directly into zeroizing storage.
+///
+/// Confirmation codes and other secret-bearing fields must not be staged in an
+/// ordinary serialization buffer before the protected value is constructed.
+pub(crate) fn encode_json_line<T: Serialize>(
+    value: &T,
+) -> Result<Zeroizing<Vec<u8>>, serde_json::Error> {
+    struct ZeroizingWriter(Zeroizing<Vec<u8>>);
+
+    impl Write for ZeroizingWriter {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0.extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let mut writer = ZeroizingWriter(Zeroizing::new(Vec::new()));
+    serde_json::to_writer(&mut writer, value)?;
+    writer.0.push(b'\n');
+    Ok(writer.0)
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "command", rename_all = "snake_case")]
@@ -30,6 +59,21 @@ pub enum Command {
         body_base64: String,
         file_name: Option<String>,
         reply_to: Option<String>,
+    },
+    /// Prepare an outbound message that requires an explicit human
+    /// confirmation. Nothing is transmitted.
+    PrepareSend {
+        channel: String,
+        conversation_id: String,
+        body_base64: String,
+    },
+    /// Send a message that was prepared and confirmed by a human.
+    SendMessageConfirmed {
+        channel: String,
+        conversation_id: String,
+        body_base64: String,
+        approval_id: String,
+        confirmation_code: SecretString,
     },
     Subscribe {
         conversation_id: Option<String>,
@@ -84,6 +128,15 @@ pub enum ResponseBody {
     },
     Sent {
         sent: SentRef,
+    },
+    /// The send completed, but metadata-only task-fact recording failed. The
+    /// one-time approval is consumed, so clients must not retry automatically.
+    SentButRecordingFailed {
+        sent: SentRef,
+    },
+    /// A bounded in-memory approval was created. Nothing was sent or delivered.
+    ApprovalPending {
+        preview: SendPreview,
     },
     Subscribed,
     Event {

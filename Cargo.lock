@@ -416,6 +416,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "emo-channel-bilibili"
+version = "0.1.0"
+
+[[package]]
 name = "emo-channel-dingtalk"
 version = "0.1.0"
 dependencies = [
@@ -472,10 +476,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "emo-channel-bilibili"
-version = "0.1.0"
-
-[[package]]
 name = "emo-channel-googlechat"
 version = "0.1.0"
 dependencies = [
@@ -494,21 +494,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "emo-channel-matrix"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "emo-core",
- "futures-util",
- "rand 0.9.5",
- "reqwest",
- "serde_json",
- "tokio",
- "tracing",
- "zeroize",
-]
-
-[[package]]
 name = "emo-channel-mastodon"
 version = "0.1.0"
 dependencies = [
@@ -520,6 +505,21 @@ dependencies = [
  "tokio",
  "tracing",
  "url",
+ "zeroize",
+]
+
+[[package]]
+name = "emo-channel-matrix"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "emo-core",
+ "futures-util",
+ "rand 0.9.5",
+ "reqwest",
+ "serde_json",
+ "tokio",
+ "tracing",
  "zeroize",
 ]
 
@@ -642,6 +642,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "emo-channel-x"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "base64 0.22.1",
+ "bytes",
+ "emo-core",
+ "futures-util",
+ "hex",
+ "rand 0.9.5",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "subtle",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "url",
+ "zeroize",
+]
+
+[[package]]
 name = "emo-channel-xiaohongshu"
 version = "0.1.0"
 dependencies = [
@@ -710,8 +733,8 @@ dependencies = [
  "emo-channel-discord",
  "emo-channel-feishu",
  "emo-channel-googlechat",
- "emo-channel-matrix",
  "emo-channel-mastodon",
+ "emo-channel-matrix",
  "emo-channel-messenger",
  "emo-channel-qq",
  "emo-channel-slack",
@@ -719,6 +742,7 @@ dependencies = [
  "emo-channel-viber",
  "emo-channel-wechat-desktop",
  "emo-channel-wecom",
+ "emo-channel-x",
  "emo-channel-xiaohongshu",
  "emo-core",
  "emo-store",
@@ -784,8 +808,8 @@ dependencies = [
 name = "emo-onboarding"
 version = "0.1.0"
 dependencies = [
- "emo-channel-matrix",
  "emo-channel-mastodon",
+ "emo-channel-matrix",
  "emo-core",
  "emo-store",
  "rusqlite",
