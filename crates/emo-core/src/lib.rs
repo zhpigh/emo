@@ -417,6 +417,10 @@ pub enum DesktopReasonCode {
     DraftNotEmpty,
     SendControlUnavailable,
     SendUnverified,
+    /// The send control was pressed, but the new outgoing bubble could not be
+    /// confirmed. This is deliberately distinct from any pre-press rejection:
+    /// the message may have been sent, so callers must not auto-retry.
+    SendConfirmationMissing,
     InternalError,
 }
 
@@ -443,6 +447,7 @@ impl DesktopReasonCode {
             Self::DraftNotEmpty => "draft_not_empty",
             Self::SendControlUnavailable => "send_control_unavailable",
             Self::SendUnverified => "send_unverified",
+            Self::SendConfirmationMissing => "send_confirmation_missing",
             Self::InternalError => "internal_error",
         }
     }
@@ -469,6 +474,7 @@ impl DesktopReasonCode {
             "draft_not_empty" => Self::DraftNotEmpty,
             "send_control_unavailable" => Self::SendControlUnavailable,
             "send_unverified" => Self::SendUnverified,
+            "send_confirmation_missing" => Self::SendConfirmationMissing,
             "internal_error" => Self::InternalError,
             _ => return None,
         })
@@ -825,6 +831,26 @@ mod tests {
     fn inbound_size_must_match_body() {
         let message = InboundMessage::new(envelope(4), SecretBytes::from_text("abc"));
         assert!(message.validate().is_err());
+    }
+
+    #[test]
+    fn send_confirmation_missing_is_a_distinct_stable_reason() {
+        assert_eq!(
+            DesktopReasonCode::SendConfirmationMissing.code(),
+            "send_confirmation_missing"
+        );
+        assert_eq!(
+            DesktopReasonCode::from_code("send_confirmation_missing"),
+            Some(DesktopReasonCode::SendConfirmationMissing)
+        );
+        assert_ne!(
+            DesktopReasonCode::SendConfirmationMissing,
+            DesktopReasonCode::SendUnverified
+        );
+        assert_ne!(
+            DesktopReasonCode::SendConfirmationMissing,
+            DesktopReasonCode::ActiveTargetMismatch
+        );
     }
 
     #[test]

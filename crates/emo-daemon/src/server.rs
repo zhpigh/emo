@@ -695,6 +695,50 @@ async fn desktop_conversation(
     .map_err(|_| DesktopCommandError::internal("desktop conversation task failed"))?
 }
 
+const MAX_DESKTOP_TARGET_LABEL_CHARS: usize = 256;
+const MAX_DESKTOP_TARGET_LABEL_BYTES: usize = 1024;
+
+/// Daemon-side validation point for the display label that a caller must
+/// provide for explicit desktop sends. It trims surrounding whitespace only;
+/// there is no case folding, Unicode width folding, prefix matching, or
+/// substring matching. The value is never echoed in an error.
+///
+/// Pending integration: call this from `send_message` after the IPC
+/// `SendMessage` command carries `desktop_target_label`. It is implemented and
+/// tested here so the batch that adds the IPC field only adds the call.
+#[allow(dead_code)]
+fn normalize_desktop_target_label(raw: &str) -> EmoResult<&str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(EmoError::InvalidInput(
+            "desktop_target_label must not be empty".into(),
+        ));
+    }
+    if trimmed.chars().count() > MAX_DESKTOP_TARGET_LABEL_CHARS
+        || trimmed.len() > MAX_DESKTOP_TARGET_LABEL_BYTES
+    {
+        return Err(EmoError::InvalidInput(format!(
+            "desktop_target_label must be at most {MAX_DESKTOP_TARGET_LABEL_CHARS} characters"
+        )));
+    }
+    if trimmed.chars().any(|character| {
+        character.is_control()
+            || matches!(
+                character,
+                '\u{200B}'..='\u{200F}'
+                    | '\u{202A}'..='\u{202E}'
+                    | '\u{2060}'..='\u{2064}'
+                    | '\u{2066}'..='\u{206F}'
+                    | '\u{FEFF}'
+            )
+    }) {
+        return Err(EmoError::InvalidInput(
+            "desktop_target_label must not contain control or bidi formatting characters".into(),
+        ));
+    }
+    Ok(trimmed)
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn send_message(
     shared: &Shared,
@@ -772,5 +816,55 @@ async fn send_message(
                 .record_outbound(&failed, TaskStatus::Failed);
             Err(error)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn desktop_target_label_trims_and_bounds_but_does_not_fold() {
+        assert_eq!(
+            normalize_desktop_target_label("  Alice  ").unwrap(),
+            "Alice"
+        );
+        assert_eq!(
+            normalize_desktop_target_label("Alice Bob").unwrap(),
+            "Alice Bob"
+        );
+        let max = "a".repeat(MAX_DESKTOP_TARGET_LABEL_CHARS);
+        assert_eq!(normalize_desktop_target_label(&max).unwrap(), max.as_str());
+        let too_long = "a".repeat(MAX_DESKTOP_TARGET_LABEL_CHARS + 1);
+        assert!(normalize_desktop_target_label(&too_long).is_err());
+    }
+
+    #[test]
+    fn desktop_target_label_rejects_empty_and_invisible_characters() {
+        for raw in [
+            "",
+            "   ",
+            "\n",
+            "A\nB",
+            "A\tB",
+            "A\u{200B}B",
+            "A\u{202E}B",
+            "A\u{2066}B",
+            "\0",
+        ] {
+            assert!(
+                normalize_desktop_target_label(raw).is_err(),
+                "must reject {raw:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn desktop_target_label_errors_do_not_echo_the_value() {
+        let error = normalize_desktop_target_label("Secret Contact\u{200B}\n")
+            .unwrap_err()
+            .to_string();
+        assert!(!error.contains("Secret Contact"));
+        assert!(error.contains("desktop_target_label"));
     }
 }
