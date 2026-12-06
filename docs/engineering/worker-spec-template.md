@@ -65,22 +65,34 @@ never write a placeholder timestamp, `null`, or a guessed zero. In particular:
   base sync. Treat `base_sync_count`, `base_sync_equivalence`, and
   `base_sync_evidence` as one complete-history set: omit all three while the
   history is incomplete; when the count is known, include the evidence array and
-  aggregate boolean, with exactly `base_sync_count` evidence entries. A known
-  count of zero requires `base_sync_evidence: []` and
+  aggregate boolean, with exactly `base_sync_count` complete, distinct evidence
+  entries. A sync's canonical identity is the tuple of `base_sha` and `head_sha`;
+  patch IDs, conflict, and review fields describe that sync but cannot turn a
+  repeated base/head pair into a distinct record.
+  A known count of zero requires `base_sync_evidence: []` and
   `base_sync_equivalence: true`.
 - `base_sync_equivalence` is `true` only when every recorded base sync has
   stable-patch-ID equivalence and a named targeted review of the base delta;
   `false` means at least one sync is non-equivalent or lacks that evidence. For
   a positive count, the evidence array preserves one metadata-only record per
-  sync; a missing `review_sha` means targeted review evidence is unavailable
-  and therefore prevents aggregate equivalence.
+  canonical sync identity; a missing `review_sha` means targeted review evidence
+  is unavailable and therefore prevents aggregate equivalence.
 - `reviewed_at` and `fix_requested_at` are the first formal review and first change
-  request timestamps. `fix_ready_at` is the first candidate handed back for
-  review after that request. `ready_to_merge_at` is recorded only when all emo
-  non-waivable project gates have passed on one final head and base cutoff, the
-  head has a fresh independent review, and there are no unresolved review
-  threads; GitHub-enforced checks and draft/Greptile blockers are recorded
-  separately. `merged_at` is supplied by GitHub.
+  request timestamps. Submitted independent GitHub `User` reviews are
+  authoritative for review state and timing; missing or malformed review
+  timestamps fail collection. When both `fix_requested_at` and GitHub
+  `CHANGES_REQUESTED` evidence exist, they must identify the same first request
+  or the record is rejected. Local evidence may fill a GitHub gap, but neither
+  source silently overrides the other.
+- `fix_ready_at` is the first candidate handed back for review after the known
+  change request. `ready_to_merge_at` is the final ready observation, recorded
+  only when all emo non-waivable project gates have passed on one final head and
+  base cutoff, the head has a fresh independent review, and there are no
+  unresolved review threads. If a change request invalidates an earlier ready
+  observation, record the later verified handoff and replace the stale timestamp
+  with the final re-ready timestamp; a known request without that handoff and
+  re-ready evidence is invalid. GitHub-enforced checks and draft/Greptile
+  blockers are recorded separately. `merged_at` is supplied by GitHub.
 - `ci_flake_observations` is an array of metadata-only objects with `run_id`,
   `job_id`, `observed_at`, and `category`; use only observed nondeterministic or
   retry-related behavior. Omit the field when no flake review has been performed,

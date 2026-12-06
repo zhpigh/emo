@@ -121,11 +121,13 @@ collect_records() {
         fi
         commits=$(printf '%s\n' "$commit_rows" | jq -c 'map(select(.parents <= 1) | .at)') || return 1
         # The stable author ID stays in the local pipe, never in gh or jq argv.
+        # Do not discard reviews with missing submitted_at: incomplete formal
+        # review evidence must fail validation rather than look like no review.
         reviews=$(
             {
                 printf '%s\n' "$author"
                 gh api --method GET --paginate "repos/$repo/pulls/$number/reviews?per_page=100" \
-                    --jq '.[] | select(.submitted_at != null) | {at: .submitted_at, state, user_id: .user.id, user_type: .user.type}'
+                    --jq '.[] | {at: .submitted_at, state, user_id: .user.id, user_type: .user.type}'
             } | jq -sc '.[0] as $author | .[1:] | map(select(.user_type == "User" and .user_id != $author) | {at, state})'
         ) || return 1
         # GitHub can clear a workflow run's pull_requests list after merge. The

@@ -75,12 +75,18 @@ gh() {
         'repos/example/emo/pulls/91/reviews?per_page=100')
             [[ ${FAIL_REVIEWS:-0} != 1 ]] || exit 3
             [[ $filter != *'42'* ]] || { printf 'Author ID leaked into gh argv\n' >&2; return 2; }
-            jq -nc '[
-                {user:{id:42,type:"User"}, submitted_at:"2026-12-01T10:01:00Z", state:"COMMENTED"},
-                {user:{id:1,type:"Bot"}, submitted_at:"2026-12-01T10:02:00Z", state:"COMMENTED"},
-                {user:{id:2,type:"User"}, submitted_at:"2026-12-01T10:15:00Z", state:"COMMENTED", body:"SYNTHETIC_CANARY"},
-                {user:{id:2,type:"User"}, submitted_at:"2026-12-01T10:20:00Z", state:"CHANGES_REQUESTED"}]' \
-                | jq -c "$filter"
+            if [[ ${MISSING_REVIEW_TIMESTAMP:-0} == 1 ]]; then
+                jq -nc '[{user:{id:2,type:"User"}, state:"CHANGES_REQUESTED"}]' | jq -c "$filter"
+            elif [[ ${MALFORMED_REVIEW_TIMESTAMP:-0} == 1 ]]; then
+                jq -nc '[{user:{id:2,type:"User"}, submitted_at:"not-a-date", state:"CHANGES_REQUESTED"}]' | jq -c "$filter"
+            else
+                jq -nc '[
+                    {user:{id:42,type:"User"}, submitted_at:"2026-12-01T10:01:00Z", state:"COMMENTED"},
+                    {user:{id:1,type:"Bot"}, submitted_at:"2026-12-01T10:02:00Z", state:"COMMENTED"},
+                    {user:{id:2,type:"User"}, submitted_at:"2026-12-01T10:15:00Z", state:"COMMENTED", body:"SYNTHETIC_CANARY"},
+                    {user:{id:2,type:"User"}, submitted_at:"2026-12-01T10:20:00Z", state:"CHANGES_REQUESTED"}]' \
+                    | jq -c "$filter"
+            fi
             ;;
         "repos/example/emo/actions/workflows/ci.yml/runs?event=pull_request&head_sha=$sha&per_page=100")
             jq -nc --arg sha "$sha" '{workflow_runs:[
@@ -193,6 +199,8 @@ expect_event_failure() {
     [[ -z $output ]]
 }
 expect_failure 'a failed metadata request' env FAIL_REVIEWS=1 "$collector" "${window[@]}"
+expect_failure 'a missing review timestamp' env MISSING_REVIEW_TIMESTAMP=1 "$collector" "${window[@]}"
+expect_failure 'a malformed review timestamp' env MALFORMED_REVIEW_TIMESTAMP=1 "$collector" "${window[@]}"
 expect_failure 'the GitHub 250-commit cap' env FAIL_COMMIT_CAP=1 "$collector" "${window[@]}"
 expect_failure 'an unverified local HEAD' env FAIL_HEAD_OWNERSHIP=1 "$collector" "${window[@]}"
 expect_failure 'an incomplete merged-PR search' env FAIL_SEARCH_COUNT=1 "$collector" "${window[@]}"
@@ -238,13 +246,21 @@ for invalid in \
     '{"fix_ready_at":"2026-12-01T10:51:00Z","ready_to_merge_at":"2026-12-01T10:50:00Z"}'; do
     expect_event_failure "reversed lifecycle ordering: $invalid" "$invalid"
 done
-if ! event_json '{"first_handoff_at":"2026-12-01T10:00:00Z","review_started_at":"2026-12-01T10:05:00Z","reviewed_at":"2026-12-01T10:10:00Z","fix_requested_at":"2026-12-01T10:20:00Z","ready_to_merge_at":"2026-12-01T10:50:00Z"}' \
+# A GitHub change request after a ready timestamp invalidates that stale ready
+# state when no verified fix handoff and later final ready timestamp exist.
+expect_event_failure 'GitHub change request after stale ready timestamp' \
+    '{"first_handoff_at":"2026-12-01T10:00:00Z","review_started_at":"2026-12-01T10:05:00Z","reviewed_at":"2026-12-01T10:10:00Z","ready_to_merge_at":"2026-12-01T10:10:00Z"}'
+# Local and authoritative GitHub change-request evidence must identify the same
+# first request; neither source may be silently preferred.
+expect_event_failure 'contradictory local and GitHub change-request evidence' \
+    '{"first_handoff_at":"2026-12-01T10:00:00Z","review_started_at":"2026-12-01T10:05:00Z","reviewed_at":"2026-12-01T10:10:00Z","fix_requested_at":"2026-12-01T10:25:00Z","fix_ready_at":"2026-12-01T10:40:00Z","ready_to_merge_at":"2026-12-01T10:50:00Z"}'
+# A verified handoff followed by a later final ready timestamp is valid. The
+# stored ready timestamp is the re-ready observation, never the stale 10:10 one.
+if ! event_json '{"first_handoff_at":"2026-12-01T10:00:00Z","review_started_at":"2026-12-01T10:05:00Z","reviewed_at":"2026-12-01T10:10:00Z","fix_requested_at":"2026-12-01T10:20:00Z","fix_ready_at":"2026-12-01T10:30:00Z","ready_to_merge_at":"2026-12-01T10:40:00Z"}' \
     | bash -c 'exec 3<&0; exec "$@" /dev/fd/3' bash "$collector" "${window[@]}" \
-    | jq -e '(.prs[0].pilot | has("fix_ready_at") | not)
-        and .prs[0].pilot.ready_to_merge_at == "2026-12-01T10:50:00Z"
-        and .prs[0].metrics.fix_latency_seconds == null
-        and .prs[0].metrics.ready_to_merge_time_seconds == 3000' >/dev/null; then
-    printf 'Collector did not preserve an absent fix handoff with valid ready ordering\n' >&2
+    | jq -e '.prs[0].metrics.fix_latency_seconds == 600
+        and .prs[0].metrics.ready_to_merge_time_seconds == 2400' >/dev/null; then
+    printf 'Collector rejected a verified fix handoff and later re-ready timestamp\n' >&2
     exit 1
 fi
 if printf '%s\n' '[{"number":91,"worker_started_at":"2026-12-01T09:20:00Z","first_handoff_at":"2026-12-01T11:30:00Z"}]' \
@@ -316,6 +332,32 @@ if ! event_json '{"base_sync_count":1,"base_sync_equivalence":true,"base_sync_ev
     printf 'Collector rejected complete targeted base-sync review evidence\n' >&2
     exit 1
 fi
+# Positive counts require distinct canonical sync identities. Outcome metadata
+# cannot turn a repeated base/head/patch identity into a second sync.
+sync_one='{"base_sha":"cccccccccccccccccccccccccccccccccccccccc","head_sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","old_patch_id":"stable-one","new_patch_id":"stable-one","equivalent":true,"conflict":false,"review_sha":"dddddddddddddddddddddddddddddddddddddddd"}'
+sync_two='{"base_sha":"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee","head_sha":"ffffffffffffffffffffffffffffffffffffffff","old_patch_id":"stable-two","new_patch_id":"stable-two","equivalent":true,"conflict":false,"review_sha":"dddddddddddddddddddddddddddddddddddddddd"}'
+two_sync_event=$(jq -nc --argjson one "$sync_one" --argjson two "$sync_two" \
+    '{base_sync_count:2,base_sync_equivalence:true,base_sync_evidence:[$one,$two]}')
+if ! event_json "$two_sync_event" \
+    | bash -c 'exec 3<&0; exec "$@" /dev/fd/3' bash "$collector" "${window[@]}" \
+    | jq -e '.prs[0].pilot.base_sync_count == 2
+        and (.prs[0].pilot.base_sync_evidence | length) == 2
+        and .prs[0].pilot.base_sync_equivalence == true' >/dev/null; then
+    printf 'Collector rejected two distinct complete base-sync records\n' >&2
+    exit 1
+fi
+expect_event_failure 'the same base-sync record duplicated' \
+    "$(jq -nc --argjson sync "$sync_one" '{base_sync_count:2,base_sync_equivalence:true,base_sync_evidence:[$sync,$sync]}')"
+expect_event_failure 'base-sync count greater than unique evidence' \
+    "$(jq -nc --argjson sync "$sync_one" '{base_sync_count:2,base_sync_equivalence:true,base_sync_evidence:[$sync]}')"
+expect_event_failure 'base-sync count less than unique evidence' \
+    "$(jq -nc --argjson one "$sync_one" --argjson two "$sync_two" '{base_sync_count:1,base_sync_equivalence:true,base_sync_evidence:[$one,$two]}')"
+expect_event_failure 'partial base-sync evidence' \
+    "$(jq -nc --argjson sync "$sync_one" '$sync | del(.new_patch_id) | {base_sync_count:1,base_sync_equivalence:true,base_sync_evidence:[.]}')"
+expect_event_failure 'contradictory base-sync equivalence evidence' \
+    "$(jq -nc --argjson one "$sync_one" --argjson two "$sync_two" '$two | .old_patch_id="changed" | .new_patch_id="changed-again" | .equivalent=false | {base_sync_count:2,base_sync_equivalence:true,base_sync_evidence:[$one,.]}')"
+expect_event_failure 'contradictory metadata for one base-sync identity' \
+    "$(jq -nc --argjson sync "$sync_one" '$sync | .conflict=true | {base_sync_count:2,base_sync_equivalence:true,base_sync_evidence:[$sync,.]}')"
 for invalid in \
     '{"base_sync_count":1,"base_sync_equivalence":true,"base_sync_evidence":[{"base_sha":"cccccccccccccccccccccccccccccccccccccccc","head_sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","old_patch_id":"stable","new_patch_id":"stable","equivalent":true,"conflict":false}]}' \
     '{"base_sync_count":1,"base_sync_equivalence":true,"base_sync_evidence":[{"base_sha":"cccccccccccccccccccccccccccccccccccccccc","head_sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","old_patch_id":"stable","new_patch_id":"changed","equivalent":true,"conflict":true,"review_sha":"dddddddddddddddddddddddddddddddddddddddd"}]}' \

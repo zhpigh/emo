@@ -21,9 +21,9 @@ time.
 | Worker queue wait | `queued_at` when spec and dependencies are ready and the worker enters the dispatch queue → `worker_started_at` when the assigned worker acknowledges starting; coordinator/worker receipts recorded on the card. Not the build-slot queue. |
 | Implementation time | `worker_started_at` → `first_handoff_at` when the worker publishes the first reviewable head; worker records the handoff timestamp and SHA in the work record. This is elapsed time, not effort. |
 | First-review latency | GitHub PR `created_at` → earliest formal, submitted, non-bot, non-author GitHub review `submitted_at` or independent decision recorded as `reviewed_at`/`fix_requested_at` on the card, within the PR's open-to-merge window. A comment or receipt alone is not a review. Pre-PR review can reduce wait, but is outside this measure. |
-| Fix latency | First `CHANGES_REQUESTED` review or independent `fix_requested_at` → `fix_ready_at` when a candidate addressing that first request is handed back for review, no later than merge. Both endpoints must be known; no request is not a zero-second fix. |
+| Fix latency | First authoritative GitHub `CHANGES_REQUESTED` review, or independent `fix_requested_at` only when GitHub has no such evidence → `fix_ready_at` when a candidate addressing that first request is handed back for review, no later than merge. If both sources exist they must agree on the first request. Both endpoints must be known; no request is not a zero-second fix. |
 | CI wait | For the earliest qualifying `ci.yml` Actions run (by `created_at`, then ID), `created_at` → `updated_at`, a completion-time proxy. Require `pull_request`, final PR head SHA, completed, attempt 1, association with this PR through the run's `pull_requests` list or the PR check rollup's Actions run links, and both endpoints in the open-to-merge window. Includes queue and run time; excludes reruns, push runs, stale heads, runs for another PR and checks finishing after merge. It does not prove a green gate. |
-| Ready-to-merge time | The first reviewable `first_handoff_at` → `ready_to_merge_at`, when all emo non-waivable project gates are green on the same final head/base cutoff, exact-head independent review is fresh, and unresolved review threads are zero. Both endpoints are local metadata; this is not merge lead time. |
+| Ready-to-merge time | The first reviewable `first_handoff_at` → final `ready_to_merge_at`, when all emo non-waivable project gates are green on the same final head/base cutoff, exact-head independent review is fresh, and unresolved review threads are zero. A known change request requires a verified `fix_ready_at` at or after that request and at or before the final ready timestamp; a later GitHub change request invalidates an earlier ready observation until re-ready. Both endpoints are local metadata; this is not merge lead time. |
 | Merge lead time | GitHub PR `created_at` → `merged_at`. This remains the baseline's lead-time measure and must not be relabeled ready-to-merge time. |
 | Throughput | PRs with `merged_at` in `[from, until)` divided by the window length in 24-hour days, including quiet time. Count each PR once, regardless of base branch. |
 | Rework rate | PRs with at least one recorded change request / PRs classifiable for the window. A change request is sufficient positive evidence. A PR is a known negative only if an independent review exists and the owner attests `review_cycle_complete`; silent or partial review history is unknown. Report coverage alongside the rate. |
@@ -41,10 +41,17 @@ orderings: `enrolled_at ≤ dispatch_at`; `requested_at ≤ spec_ready_at`;
 `first_handoff_at ≤ reviewed_at`; `reviewed_at ≤ fix_requested_at`;
 `fix_requested_at ≤ fix_ready_at`; and `first_handoff_at`, `review_started_at`,
 `reviewed_at`, `fix_requested_at`, and any `fix_ready_at` must each be at or
-before `ready_to_merge_at`. In particular, a known `fix_requested_at` must not
-follow `ready_to_merge_at` even when `fix_ready_at` is absent. Every known
-lifecycle timestamp must be no later than `merged_at`. Missing endpoints do not
-assert an ordering. If either ready-metric endpoint is missing,
+before the final `ready_to_merge_at`. GitHub review timestamps are validated
+before use; a missing or malformed timestamp fails collection rather than
+removing the review from history. GitHub `CHANGES_REQUESTED` evidence is
+authoritative when present, and contradictory local `fix_requested_at` evidence
+is rejected. If any known change request exists, ready evidence also requires a
+verified handoff at or after the latest request and at or before the final ready
+timestamp. In particular, a GitHub change request after an earlier ready
+observation invalidates that observation until the timestamp is replaced by a
+later verified re-ready; a stale timestamp never produces a duration. Every
+known lifecycle timestamp must be no later than `merged_at`. Missing endpoints
+do not assert an ordering. If either ready-metric endpoint is missing,
 `ready_to_merge_time_seconds` is `null` and contributes no sample to the summary.
 The pilot report must show ready-to-merge coverage next to p50/p90 and must not
 substitute merge lead time when that coverage is incomplete.

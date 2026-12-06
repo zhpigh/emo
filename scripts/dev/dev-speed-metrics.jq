@@ -20,6 +20,12 @@ def utc: type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2
     and (. as $s | try ((fromdateiso8601 | todateiso8601) == $s) catch false);
 def sha: type == "string" and test("^[a-f0-9]{40}$");
 def nonempty_string: type == "string" and length > 0;
+def valid_review_state:
+    IN("APPROVED", "CHANGES_REQUESTED", "COMMENTED", "DISMISSED", "PENDING");
+def valid_reviews:
+    type == "array" and all(.[];
+        type == "object" and keys == ["at", "state"]
+        and (.at | utc) and (.state | valid_review_state));
 def valid_timestamp_keys:
     ["enrolled_at", "requested_at", "spec_ready_at", "queued_at", "dispatch_at", "worker_started_at",
      "first_handoff_at", "review_started_at", "reviewed_at", "fix_requested_at",
@@ -55,6 +61,8 @@ def valid_flake_observations:
         type == "object" and keys == ["category", "job_id", "observed_at", "run_id"]
         and (.run_id | valid_number) and (.job_id | valid_number)
         and (.observed_at | utc) and (.category | nonempty_string));
+def base_sync_identity:
+    [.base_sha, .head_sha];
 def valid_base_sync_evidence:
     type == "array" and all(.[];
         . as $sync | type == "object"
@@ -77,6 +85,11 @@ def valid_base_sync_history:
         and ($event.base_sync_equivalence | type == "boolean")
         and ($event.base_sync_evidence | valid_base_sync_evidence)
         and (($event.base_sync_evidence | length) == $event.base_sync_count)
+        # A sync is identified by the observed base/head pair. Patch IDs,
+        # conflict, and review fields describe that sync; they cannot turn a
+        # repeated base/head pair into another sync.
+        and (($event.base_sync_evidence | map(base_sync_identity) | unique | length)
+            == $event.base_sync_count)
         and (if $event.base_sync_count == 0 then
             $event.base_sync_equivalence == true
         else
@@ -130,7 +143,8 @@ def valid_event_for_pr($pr):
           all($event.ci_flake_observations[]; .observed_at >= $pr.created_at and .observed_at <= $pr.merged_at)
           else true end);
 def valid_pr:
-    (.number | valid_number) and (.created_at | utc) and (.merged_at | utc) and .created_at <= .merged_at;
+    (.number | valid_number) and (.created_at | utc) and (.merged_at | utc) and .created_at <= .merged_at
+    and (.reviews | valid_reviews);
 
 def pilot_record($event):
     reduce ["enrollment_order", "enrolled_at", "scope_class", "dispatch_at", "worker_started_at",
@@ -146,11 +160,35 @@ def pr_metrics($event):
     | ($pr.reviews | map(select(.at >= $pr.created_at and .at <= $pr.merged_at)) | sort_by(.at)) as $reviews
     | ([($reviews[0].at // empty), ($event.reviewed_at // empty), ($event.fix_requested_at // empty)]
         | map(select(. >= $pr.created_at and . <= $pr.merged_at)) | min) as $review
-    | ([($reviews[] | select(.state == "CHANGES_REQUESTED") | .at), ($event.fix_requested_at // empty)]
-        | map(select(. >= $pr.created_at and . <= $pr.merged_at)) | min) as $fix
+    # Submitted independent GitHub reviews are authoritative for change-request
+    # timing. Local evidence may fill a GitHub gap, but contradictory sources
+    # fail closed instead of letting either source make the metric pass.
+    | [$reviews[] | select(.state == "CHANGES_REQUESTED") | .at] as $github_fix_requests
+    | (if ($event | has("fix_requested_at")) and ($github_fix_requests | length) > 0
+        and $event.fix_requested_at != $github_fix_requests[0]
+       then error("Conflicting change-request evidence for PR \($pr.number)")
+       else true end) as $fix_evidence_consistent
+    | (if ($github_fix_requests | length) > 0 then $github_fix_requests[0]
+       elif $event | has("fix_requested_at") then $event.fix_requested_at
+       else null end) as $fix
+    | (if $event.fix_ready_at != null and $fix == null
+       then error("Fix handoff lacks change-request evidence for PR \($pr.number)")
+       else true end) as $fix_handoff_supported
     | (if $fix != null and $event.fix_ready_at != null and $event.fix_ready_at < $fix
        then error("Fix handoff precedes first change request for PR \($pr.number)")
        else elapsed($fix; $event.fix_ready_at) end) as $fix_latency
+    # ready_to_merge_at is the final ready observation, not a stale earlier
+    # observation. A known change request requires a verified later handoff and
+    # a final ready timestamp at or after that handoff.
+    | (if $event.ready_to_merge_at != null and $fix != null
+       then $fix <= $event.ready_to_merge_at
+            and $event.fix_ready_at != null
+            and $fix <= $event.fix_ready_at
+            and $event.fix_ready_at <= $event.ready_to_merge_at
+       else true end) as $ready_state_valid
+    | (if $ready_state_valid then true
+       else error("Stale or unverified ready-to-merge evidence for PR \($pr.number)")
+       end) as $ready_evidence_checked
     # The collector has already associated each run with this PR; repeat the
     # head and lifecycle bounds here so the metric layer stays fail-closed.
     | ($pr.ci | map(select(.sha == $pr.head_sha
