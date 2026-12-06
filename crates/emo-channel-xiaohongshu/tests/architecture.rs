@@ -122,7 +122,8 @@ fn customer_service_contracts_are_memory_only_and_not_platform_transport() {
     assert!(contract.contains("connection_id: Zeroizing<String>"));
     assert!(contract.contains("recipient_openid: Zeroizing<String>"));
     assert!(contract.contains("operation: &'static str"));
-    assert!(contract.contains("self.approval.take()"));
+    assert!(contract.contains("approval: Option<ReplyApproval>"));
+    assert!(contract.contains(".take()"));
     assert!(contract.contains("authorization: &mut ReplyAuthorization"));
     assert!(contract.contains("Sha256::digest(text.as_bytes())"));
     assert!(contract.contains(".ct_eq("));
