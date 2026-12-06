@@ -690,7 +690,10 @@ async fn an_inbound_event_becomes_a_message_without_leaking_the_body() {
         .unwrap();
     assert_eq!(page.data.len(), 1);
     assert_eq!(page.data[0].id, "1900000000000000004");
-    assert_eq!(page.data[0].text.as_deref(), Some("hello there"));
+    assert_eq!(
+        page.data[0].text.as_ref().map(SecretBytes::as_bytes),
+        Some(b"hello there".as_slice())
+    );
 }
 
 #[tokio::test]

@@ -81,7 +81,8 @@ emo does not retain or revoke tokens automatically.
 Readiness is a per-channel operational state, not a daemon-startup gate. An
 unready X channel does not abort startup or unrelated channels; X polling,
 preparation, validation, and sends still fail closed through the channel's
-readiness checks.
+readiness checks. A corrupt or unreadable X cursor likewise leaves only X
+disconnected and does not abort startup of unrelated channels.
 
 The marker is not an automated X entitlement check and must not be used to
 claim support before evidence exists. It also does not verify account activity,
@@ -153,8 +154,10 @@ duplicate send.
 ## Privacy, polling, and retries
 
 Bodies are held only in bounded volatile memory and the request/response path;
-there is no body persistence, disk spool, payload logging, telemetry, or cloud
-relay. Dedupe ids and ambiguous-send records are bounded and volatile. Ambiguous
+application-owned response buffers, parsed body fields, attachment keys, and
+serialized request bodies use zeroizing storage. There is no body persistence,
+disk spool, payload logging, telemetry, or cloud relay. Dedupe ids and
+ambiguous-send records are bounded and volatile. Ambiguous
 records contain only target, body hash, body size, timestamp, and eventual event
 id. The X platform itself may retain messages under its own policies.
 
@@ -210,8 +213,9 @@ The daemon persists a bounded, content-free cursor at
 `$EMO_HOME/run/x-poll-cursor.json` (or the selected home's `run` directory). It
 contains only a schema version, the authenticated user id, the next polling
 lane, an opaque pagination token, a backlog-initialized flag, and the highest
-numeric event id observed. The file and its atomic temporary file are
-owner-only (`0600`) inside the private run directory. It never contains message
+numeric event id observed. Cursor load and atomic save filesystem work runs on
+blocking workers rather than Tokio async workers. The file and its atomic
+temporary file are owner-only (`0600`) inside the private run directory. It never contains message
 bodies, attachment data, sender metadata, or a seen-message ledger.
 
 Transient failures retain the current lane and token so unread backlog pages are
@@ -252,7 +256,10 @@ the send response is still in flight can reconcile the attempt. A definite
 failure removes that pending state; an ambiguous failure retains it. While a
 matching target/body outcome remains unresolved, another identical send is
 rejected rather than allowed to produce an event that could falsely reconcile
-the earlier attempt. Expired unresolved records are pruned using the same
+the earlier attempt. Participant and conversation target forms conservatively
+conflict when the body and authenticated user match, because they may address
+the same direct conversation even though no local mapping between those forms
+is available. Expired unresolved records are pruned using the same
 bounded window, so this conflict does not block sends forever. Event ids returned
 by later confirmed sends are retained in a bounded in-memory exclusion set and
 cannot reconcile an earlier ambiguous attempt. If the bounded reconciliation

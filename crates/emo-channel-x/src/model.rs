@@ -31,8 +31,8 @@ pub struct DmEvent {
     pub sender_id: Option<String>,
     #[serde(default)]
     pub participant_ids: Vec<String>,
-    #[serde(default)]
-    pub text: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_optional_secret_bytes")]
+    pub text: Option<SecretBytes>,
     #[serde(default)]
     pub attachments: Vec<DmAttachment>,
 }
@@ -41,10 +41,23 @@ pub struct DmEvent {
 pub struct DmAttachment {
     #[serde(default)]
     pub media_id: Option<String>,
-    #[serde(default)]
-    pub media_key: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_optional_secret_bytes")]
+    pub media_key: Option<SecretBytes>,
     #[serde(default)]
     pub attachment_id: Option<String>,
+}
+
+/// Deserialize sensitive wire strings directly into zeroizing storage. The
+/// temporary `String` allocation is moved into `SecretBytes`, so no second
+/// plaintext copy is made and the owning allocation is wiped on drop.
+fn deserialize_optional_secret_bytes<'de, D>(
+    deserializer: D,
+) -> Result<Option<SecretBytes>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Option::<String>::deserialize(deserializer)
+        .map(|value| value.map(|value| SecretBytes::new(value.into_bytes())))
 }
 
 impl fmt::Debug for DmAttachment {
@@ -110,23 +123,18 @@ impl<'de> Deserialize<'de> for DmEventPage {
     {
         #[derive(Deserialize)]
         struct RawPage {
-            data: Vec<serde_json::Value>,
+            data: Vec<DmEvent>,
             #[serde(default)]
             meta: DmMeta,
         }
 
-        let raw = RawPage::deserialize(deserializer)?;
-        let mut data = Vec::with_capacity(raw.data.len());
-        for value in raw.data {
-            // Never replace an undecodable item with a default event. Doing so
-            // drops its raw id while valid neighbors can still become cursor
-            // boundaries, permanently hiding the malformed item on replay.
-            let event = serde_json::from_value::<DmEvent>(value)
-                .map_err(|_| D::Error::custom("malformed DM event item"))?;
-            data.push(event);
-        }
+        // Deserialize each item directly into its typed representation. Going
+        // through serde_json::Value would create ordinary plaintext allocations
+        // for every body before the zeroizing model fields were built.
+        let raw = RawPage::deserialize(deserializer)
+            .map_err(|_| D::Error::custom("malformed DM event item"))?;
         Ok(Self {
-            data,
+            data: raw.data,
             meta: raw.meta,
         })
     }
@@ -339,15 +347,14 @@ pub(crate) fn classify_inbound(event: DmEvent, authenticated_user_id: &str) -> I
     if authenticated_user_id == sender {
         return InboundDisposition::Ignored;
     }
-    let text = event.text.unwrap_or_default();
-    let kind = if text.is_empty() {
+    let body = event
+        .text
+        .unwrap_or_else(|| SecretBytes::new(Vec::<u8>::new()));
+    let kind = if body.is_empty() {
         MessageKind::Unsupported
     } else {
         MessageKind::Text
     };
-    // Consume the String's allocation into SecretBytes instead of cloning the
-    // plaintext into a second buffer.
-    let body = SecretBytes::new(text.into_bytes());
     // Inbound identities are canonical send targets. X uses one conversation
     // id space for direct and group DMs, so always use the conversation
     // endpoint rather than guessing whether a participant id is appropriate.
@@ -539,7 +546,7 @@ mod tests {
                 event_type: Some(EVENT_TYPE_MESSAGE_CREATE.into()),
                 sender_id: Some("4".into()),
                 participant_ids: vec!["4".into()],
-                text: Some("hello".into()),
+                text: Some(SecretBytes::from_text("hello")),
                 attachments: vec![],
             };
             assert!(message_create_is_malformed(&event));
@@ -578,6 +585,32 @@ mod tests {
     }
 
     #[test]
+    fn decoded_message_data_is_held_in_secret_bytes() {
+        let event: DmEvent = serde_json::from_str(
+            r#"{
+                "id": "103",
+                "text": "private body",
+                "attachments": [{
+                    "media_id": "media-1",
+                    "media_key": "private media key"
+                }]
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(
+            event.text.as_ref().map(SecretBytes::as_bytes),
+            Some(b"private body".as_slice())
+        );
+        assert_eq!(
+            event.attachments[0]
+                .media_key
+                .as_ref()
+                .map(SecretBytes::as_bytes),
+            Some(b"private media key".as_slice())
+        );
+    }
+
+    #[test]
     fn conversation_ids_follow_the_documented_formats() {
         assert!(is_valid_conversation_id("123456789012345"));
         assert!(is_valid_conversation_id("1234567890123456789"));
@@ -593,7 +626,7 @@ mod tests {
     fn debug_output_redacts_bodies_and_attachment_keys() {
         let attachment = DmAttachment {
             media_id: Some("media-1".into()),
-            media_key: Some("private-media-key".into()),
+            media_key: Some(SecretBytes::from_text("private-media-key")),
             attachment_id: None,
         };
         let rendered = format!("{attachment:?}");
@@ -607,7 +640,7 @@ mod tests {
             event_type: Some(EVENT_TYPE_MESSAGE_CREATE.into()),
             sender_id: Some("4".into()),
             participant_ids: vec!["4".into()],
-            text: Some("private-message-body".into()),
+            text: Some(SecretBytes::from_text("private-message-body")),
             attachments: vec![attachment],
         };
         let rendered = format!("{event:?}");
@@ -636,7 +669,7 @@ mod tests {
             event_type: Some(EVENT_TYPE_MESSAGE_CREATE.into()),
             sender_id: Some("4".into()),
             participant_ids: vec!["4".into()],
-            text: Some("hello".into()),
+            text: Some(SecretBytes::from_text("hello")),
             attachments: vec![],
         };
         let inbound = into_inbound(message, "99").unwrap();
@@ -661,7 +694,7 @@ mod tests {
                 event_type: Some(EVENT_TYPE_MESSAGE_CREATE.into()),
                 sender_id: Some("4".into()),
                 participant_ids: vec!["4".into(), "5".into()],
-                text: Some("hello".into()),
+                text: Some(SecretBytes::from_text("hello")),
                 attachments: vec![],
             };
             let inbound = into_inbound(event, "99").unwrap();
@@ -692,7 +725,7 @@ mod tests {
             event_type: Some(EVENT_TYPE_MESSAGE_CREATE.into()),
             sender_id: None,
             participant_ids: vec!["4".into()],
-            text: Some("hello".into()),
+            text: Some(SecretBytes::from_text("hello")),
             attachments: vec![],
         };
         assert!(matches!(
@@ -740,7 +773,7 @@ mod tests {
             event_type: Some(EVENT_TYPE_MESSAGE_CREATE.into()),
             sender_id: Some("4".into()),
             participant_ids: vec!["4".into()],
-            text: Some("hello".into()),
+            text: Some(SecretBytes::from_text("hello")),
             attachments: vec![],
         };
         for event_type in [None, Some("FutureEventType".to_owned())] {
@@ -762,7 +795,7 @@ mod tests {
             event_type: Some(EVENT_TYPE_MESSAGE_CREATE.into()),
             sender_id: Some("4".into()),
             participant_ids: vec!["4".into(), "5".into()],
-            text: Some("hello".into()),
+            text: Some(SecretBytes::from_text("hello")),
             attachments: vec![],
         };
         assert!(!message_create_is_malformed(&event));
@@ -791,7 +824,7 @@ mod tests {
             event_type: Some(EVENT_TYPE_MESSAGE_CREATE.into()),
             sender_id: Some("4".into()),
             participant_ids: vec!["4".into()],
-            text: Some("mine".into()),
+            text: Some(SecretBytes::from_text("mine")),
             attachments: vec![],
         };
         assert!(into_inbound(event, "4").is_none());
@@ -840,7 +873,7 @@ mod tests {
             event_type: Some(EVENT_TYPE_MESSAGE_CREATE.into()),
             sender_id: Some("4".into()),
             participant_ids: vec!["4".into()],
-            text: Some("hello".into()),
+            text: Some(SecretBytes::from_text("hello")),
             attachments: vec![],
         };
         assert!(message_create_is_malformed(&event));

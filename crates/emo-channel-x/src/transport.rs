@@ -12,9 +12,11 @@
 use std::time::Duration;
 
 use async_trait::async_trait;
+use bytes::{Bytes, BytesMut};
 use emo_core::EmoError;
-use serde_json::json;
+use serde::{Deserialize, Serialize};
 use url::Url;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::config::XConfig;
 use crate::model::{
@@ -233,24 +235,32 @@ impl HttpTransport {
         Ok((response, snapshot))
     }
 
-    async fn read_bounded(response: reqwest::Response) -> Result<serde_json::Value, XApiError> {
+    async fn read_bounded(response: reqwest::Response) -> Result<Zeroizing<Vec<u8>>, XApiError> {
         if let Some(length) = response.content_length()
             && length as usize > MAX_RESPONSE_BYTES
         {
             return Err(XApiError::Malformed);
         }
         let mut stream = response.bytes_stream();
-        let mut bytes = Vec::new();
+        // Reserve the full cap once so growth cannot leave earlier plaintext
+        // allocations behind when a response is assembled.
+        let mut bytes = Zeroizing::new(Vec::with_capacity(MAX_RESPONSE_BYTES));
         while let Some(chunk) = futures_util::StreamExt::next(&mut stream).await {
             let chunk = chunk.map_err(|_| XApiError::Ambiguous {
                 detail: "response was truncated",
             })?;
+            let mut chunk = BytesMut::from(chunk);
             if bytes.len().saturating_add(chunk.len()) > MAX_RESPONSE_BYTES {
+                chunk.as_mut().zeroize();
                 return Err(XApiError::Malformed);
             }
             bytes.extend_from_slice(&chunk);
+            // reqwest yields shared byte buffers. When ownership is unique this
+            // wipes the transport chunk in place; shared clones remain owned by
+            // the HTTP stack, but emo never retains a non-zeroizing copy.
+            chunk.as_mut().zeroize();
         }
-        serde_json::from_slice(&bytes).map_err(|_| XApiError::Malformed)
+        Ok(bytes)
     }
 }
 
@@ -308,15 +318,36 @@ pub fn retry_after_seconds(headers: &reqwest::header::HeaderMap) -> Option<u64> 
         .and_then(|value| value.trim().parse().ok())
 }
 
+#[derive(Deserialize)]
+struct ProblemResponse {
+    #[serde(default)]
+    errors: Option<Vec<Problem>>,
+}
+
+#[derive(Deserialize)]
+struct Problem {
+    #[serde(
+        rename = "type",
+        default,
+        deserialize_with = "deserialize_optional_zeroizing_string"
+    )]
+    kind: Option<Zeroizing<String>>,
+}
+
+fn deserialize_optional_zeroizing_string<'de, D>(
+    deserializer: D,
+) -> Result<Option<Zeroizing<String>>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Option::<String>::deserialize(deserializer).map(|value| value.map(Zeroizing::new))
+}
+
 /// Summarize a documented problem list without quoting message content.
-fn problem_summary(value: &serde_json::Value) -> Option<String> {
-    let kind = value
-        .get("errors")?
-        .as_array()?
-        .first()?
-        .get("type")?
-        .as_str()?;
-    let kind = kind.rsplit('/').next().unwrap_or(kind);
+fn problem_summary(bytes: &[u8]) -> Option<String> {
+    let response: ProblemResponse = serde_json::from_slice(bytes).ok()?;
+    let kind = response.errors?.into_iter().next()?.kind?;
+    let kind = kind.rsplit('/').next().unwrap_or(kind.as_str());
     // Problem types are machine identifiers, but the response is still
     // untrusted. Permit only a bounded slug so an echoed body can never become
     // a log field.
@@ -330,6 +361,11 @@ fn problem_summary(value: &serde_json::Value) -> Option<String> {
     } else {
         "unknown".into()
     })
+}
+
+#[derive(Serialize)]
+struct SendText<'a> {
+    text: &'a str,
 }
 
 fn retry_after_for_snapshot(
@@ -389,17 +425,18 @@ impl XTransport for HttpTransport {
                 problem: None,
             });
         }
-        let value = Self::read_bounded(response).await?;
-        if let Some(problem) = problem_summary(&value) {
+        let bytes = Self::read_bounded(response).await?;
+        if let Some(problem) = problem_summary(&bytes) {
             return Err(XApiError::Rejected {
                 status: status.as_u16(),
                 problem: Some(problem),
             });
         }
-        // Deserialization keeps page-level shape failures fail-closed. Individual
-        // MessageCreate routing validity is deliberately classified by the poller
-        // so one malformed event cannot reject an otherwise readable page.
-        let page: DmEventPage = serde_json::from_value(value).map_err(|_| XApiError::Malformed)?;
+        // Deserialize directly from the zeroizing response buffer. Individual
+        // MessageCreate routing validity is deliberately classified by the
+        // poller so one malformed event cannot reject an otherwise readable
+        // page, while an undecodable item still rejects the whole page.
+        let page: DmEventPage = serde_json::from_slice(&bytes).map_err(|_| XApiError::Malformed)?;
         Ok((page, snapshot))
     }
 
@@ -412,11 +449,20 @@ impl XTransport for HttpTransport {
                 format!("/2/dm_conversations/{}/messages", url_segment(id))
             }
         };
+        // Serialize straight into a zeroizing buffer. json! would first build
+        // an ordinary String containing the body. Bytes::from_owner transfers
+        // the zeroizing allocation to reqwest so it is wiped when the request
+        // body is dropped.
+        let mut body = Zeroizing::new(Vec::with_capacity(
+            text.len().saturating_mul(6).saturating_add(32),
+        ));
+        serde_json::to_writer(&mut *body, &SendText { text }).map_err(|_| XApiError::Malformed)?;
         let response = self
             .http
             .post(self.url(&path).map_err(|_| XApiError::Malformed)?)
             .bearer_auth(self.config.access_token().as_str())
-            .json(&json!({ "text": text }))
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body(Bytes::from_owner(body))
             .send()
             .await
             .map_err(classify_request_error)?;
@@ -442,18 +488,16 @@ impl XTransport for HttpTransport {
             });
         }
         if !status.is_success() {
-            let problem = {
-                let value = Self::read_bounded(response)
-                    .await
-                    .unwrap_or(serde_json::Value::Null);
-                problem_summary(&value)
+            let problem = match Self::read_bounded(response).await {
+                Ok(bytes) => problem_summary(&bytes),
+                Err(_) => None,
             };
             return Err(XApiError::Rejected {
                 status: status.as_u16(),
                 problem,
             });
         }
-        let value = Self::read_bounded(response)
+        let bytes = Self::read_bounded(response)
             .await
             .map_err(|error| match error {
                 XApiError::Malformed => XApiError::Ambiguous {
@@ -462,7 +506,7 @@ impl XTransport for HttpTransport {
                 other => other,
             })?;
         let envelope: DmSendEnvelope =
-            serde_json::from_value(value).map_err(|_| XApiError::Ambiguous {
+            serde_json::from_slice(&bytes).map_err(|_| XApiError::Ambiguous {
                 detail: "X accepted the send but returned an invalid response",
             })?;
         let data = envelope.data.ok_or(XApiError::Ambiguous {
@@ -493,6 +537,7 @@ pub const DEFAULT_RETRY_AFTER_SECONDS: u64 = 60;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn query_paths_match_the_documented_routes() {
@@ -594,11 +639,18 @@ mod tests {
             }]
         });
         assert_eq!(
-            problem_summary(&value).as_deref(),
+            problem_summary(&value.to_string()).as_deref(),
             Some("dm-duplicate-problem")
         );
-        assert!(!problem_summary(&value).unwrap().contains("message text"));
+        assert!(
+            !problem_summary(&value.to_string())
+                .unwrap()
+                .contains("message text")
+        );
         let hostile = json!({"errors": [{"type": "private message text"}]});
-        assert_eq!(problem_summary(&hostile).as_deref(), Some("unknown"));
+        assert_eq!(
+            problem_summary(&hostile.to_string()).as_deref(),
+            Some("unknown")
+        );
     }
 }

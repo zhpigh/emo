@@ -6,8 +6,8 @@
 //!
 //! Privacy invariants:
 //!
-//! - Message bodies exist only in [`SecretBytes`] for the lifetime of the
-//!   request that produced them.
+//! - Application-owned message-body buffers use zeroizing storage, and parsed
+//!   inbound bodies live in [`SecretBytes`].
 //! - Nothing is written to disk, to a log line, to a crash report, or to a
 //!   telemetry stream.
 //! - The only retained identifiers are event ids, conversation ids, and
@@ -268,7 +268,7 @@ impl Ambiguous {
             entry.send.reconciled_event_id.is_none()
                 && entry.send.body_hash == send.body_hash
                 && entry.send.authenticated_user_id == send.authenticated_user_id
-                && entry.send.target == send.target
+                && targets_may_overlap(&entry.send.target, &send.target)
         }) {
             return Err(AmbiguousInsertError::Conflict);
         }
@@ -325,7 +325,11 @@ impl Ambiguous {
         if self.confirmed_event_ids.contains(&event.id) {
             return None;
         }
-        let body_hash = hash_text(event.text.as_deref().unwrap_or_default());
+        let body_hash = event
+            .text
+            .as_ref()
+            .map(SecretBytes::hash)
+            .unwrap_or_else(|| hash_text(""));
         let entry = self.entries.iter_mut().find(|entry| {
             entry.send.reconciled_event_id.is_none()
                 && entry.send.body_hash == body_hash
@@ -355,6 +359,22 @@ fn ambiguous_reconcile_deadline(entry: &AmbiguousSend, poll_interval: Duration) 
         .attempted_at_unix_ms
         .saturating_add(poll_interval_ms.saturating_mul(2))
         .saturating_add(AMBIGUOUS_RECONCILE_MARGIN_MS)
+}
+
+/// Whether two send targets can resolve to the same delivered event.
+///
+/// Participant and conversation endpoints are different ways to address the
+/// same direct conversation. Without a local mapping between them, a pending
+/// participant send and a conversation send with the same body must conflict
+/// conservatively so the later event cannot falsely reconcile the earlier
+/// attempt.
+fn targets_may_overlap(a: &SendTarget, b: &SendTarget) -> bool {
+    match (a, b) {
+        (SendTarget::Participant(a), SendTarget::Participant(b)) => a == b,
+        (SendTarget::Conversation(a), SendTarget::Conversation(b)) => a == b,
+        (SendTarget::Participant(_), SendTarget::Conversation(_))
+        | (SendTarget::Conversation(_), SendTarget::Participant(_)) => true,
+    }
 }
 
 /// Does a delivered event belong to the target of an ambiguous send?
@@ -475,7 +495,14 @@ impl XChannel {
             .ok_or_else(|| EmoError::Channel("X authenticated user id is not configured".into()))?
             .to_owned();
         let cursor = match &self.cursor_path {
-            Some(path) => PollCursor::load(path, &user_id)?,
+            Some(path) => {
+                let path = path.clone();
+                tokio::task::spawn_blocking(move || PollCursor::load(&path, &user_id))
+                    .await
+                    .map_err(|_| {
+                        EmoError::Channel("X polling cursor load worker failed".into())
+                    })??
+            }
             None => PollCursor::new(user_id),
         };
         let cursor_path = self.cursor_path.clone();
@@ -720,11 +747,22 @@ async fn run_polling(task: PollingTask) {
                     let queue_empty = sender.capacity() == sender.max_capacity();
                     if let Some(path) = &cursor_path
                         && queue_empty
-                        && let Err(error) = checkpoint.save(path)
                     {
-                        connected.store(false, Ordering::SeqCst);
-                        tracing::warn!(error = %error, "X polling cursor save failed; stopping");
-                        return;
+                        let path = path.clone();
+                        let save_result =
+                            tokio::task::spawn_blocking(move || checkpoint.save(&path)).await;
+                        let error = match save_result {
+                            Ok(Ok(())) => None,
+                            Ok(Err(error)) => Some(error),
+                            Err(_) => Some(EmoError::Channel(
+                                "X polling cursor save worker failed".into(),
+                            )),
+                        };
+                        if let Some(error) = error {
+                            connected.store(false, Ordering::SeqCst);
+                            tracing::warn!(error = %error, "X polling cursor save failed; stopping");
+                            return;
+                        }
                     }
                     if snapshot.exhausted()
                         && let Some(retry_after) =
@@ -1005,7 +1043,7 @@ impl SendApprovalChannel for XChannel {
             .insert_pending(pending, attempted_at_unix_ms, self.config.poll_interval())
             .map_err(|error| match error {
                 AmbiguousInsertError::Conflict => EmoError::Channel(
-                    "another X send with the same target and body is still awaiting reconciliation"
+                    "another X send with the same body and an overlapping target is still awaiting reconciliation"
                         .into(),
                 ),
                 AmbiguousInsertError::Capacity => EmoError::Channel(
@@ -1111,7 +1149,20 @@ impl Channel for XChannel {
         match self.readiness() {
             ChannelReadiness::MissingCredentials | ChannelReadiness::MissingEntitlement => Ok(()),
             ChannelReadiness::ImplementedButUnverified | ChannelReadiness::LiveVerified => {
-                self.start_polling().await
+                match self.start_polling().await {
+                    Ok(()) => Ok(()),
+                    Err(error) => {
+                        // Cursor/configuration failures are local to X. Keep the
+                        // channel disconnected and fail its operations closed,
+                        // but do not abort daemon startup or unrelated channels.
+                        self.connected.store(false, Ordering::SeqCst);
+                        tracing::warn!(
+                            error = %error,
+                            "X polling could not start; leaving the X channel disconnected"
+                        );
+                        Ok(())
+                    }
+                }
             }
         }
     }
@@ -1446,7 +1497,7 @@ mod tests {
             event_type: Some(EVENT_TYPE_MESSAGE_CREATE.into()),
             sender_id: Some("42".into()),
             participant_ids: vec!["42".into()],
-            text: Some(text.into()),
+            text: Some(SecretBytes::from_text(text)),
             attachments: vec![],
         }
     }
@@ -1928,6 +1979,44 @@ mod tests {
             .unwrap();
         assert_eq!(transport.sends.lock().unwrap().len(), 2);
         assert!(channel.ambiguous_sends().is_empty());
+    }
+
+    #[tokio::test]
+    async fn same_body_sends_through_overlapping_target_forms_conflict() {
+        for (first_target, second_target) in [
+            ("user:42", "conversation:123456789012345"),
+            ("conversation:123456789012345", "user:42"),
+        ] {
+            let transport = MockTransport::new();
+            *transport.send_result.lock().unwrap() = Some(Err(XApiError::Ambiguous {
+                detail: "connection lost",
+            }));
+            let channel = channel(Arc::clone(&transport) as Arc<dyn XTransport>);
+            let text = SecretBytes::from_text("hello");
+            let first = channel.prepare_send(first_target, &text).await.unwrap();
+            let _ = channel
+                .send_text_confirmed(
+                    first_target,
+                    &text,
+                    &first.approval_id,
+                    &first.confirmation_code,
+                )
+                .await;
+
+            let second = channel.prepare_send(second_target, &text).await.unwrap();
+            let error = channel
+                .send_text_confirmed(
+                    second_target,
+                    &text,
+                    &second.approval_id,
+                    &second.confirmation_code,
+                )
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains("overlapping target"));
+            assert_eq!(transport.sends.lock().unwrap().len(), 1);
+            assert_eq!(channel.ambiguous_sends().len(), 1);
+        }
     }
 
     #[test]
@@ -3479,6 +3568,26 @@ mod tests {
             Some(ChannelReadiness::MissingCredentials)
         );
         assert!(channel.connect().await.is_ok());
+        assert!(channel.start_polling().await.is_err());
+        assert_eq!(transport.fetches.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn cursor_load_failure_leaves_x_disconnected_without_aborting_startup() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("x-poll-cursor.json");
+        std::fs::write(&path, b"not-json").unwrap();
+        let transport = MockTransport::new();
+        let config = XConfig::new("token").with_user_id("99");
+        let channel = XChannel::new_with_cursor_path(
+            config,
+            Arc::clone(&transport) as Arc<dyn XTransport>,
+            Some(path),
+        )
+        .unwrap();
+
+        assert!(channel.connect().await.is_ok());
+        assert!(!channel.info().connected);
         assert!(channel.start_polling().await.is_err());
         assert_eq!(transport.fetches.load(Ordering::SeqCst), 0);
     }
