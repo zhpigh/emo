@@ -1258,7 +1258,7 @@ fn validate_field(
         FieldValidation::MessengerSendAuthorization => {
             emo_core::config::parse_config_bool(value) == Some(true)
         }
-        FieldValidation::InstagramPageId => valid_instagram_identifier(value, 128),
+        FieldValidation::InstagramPageId => emo_channel_instagram::normalize_page_id(value).is_ok(),
         FieldValidation::InstagramRecipients => {
             let entries = value.split(',').map(str::trim).collect::<Vec<_>>();
             !entries.is_empty()
@@ -1955,6 +1955,34 @@ mod tests {
                 .unwrap()
                 .contains("synthetic-secret-canary")
         );
+    }
+
+    #[test]
+    fn instagram_offline_rejects_graph_me_page_alias() {
+        let descriptor = channel("instagram").unwrap();
+        for (page_id, expected) in [
+            ("me", ConfiguredState::Invalid),
+            ("opaque-Page_9", ConfiguredState::Configured),
+        ] {
+            let environment = FakeEnvironment::new(&[
+                ("EMO_INSTAGRAM_PAGE_ID", page_id),
+                ("EMO_INSTAGRAM_ACCESS_TOKEN", "synthetic-secret-canary"),
+                ("EMO_INSTAGRAM_ALLOWED_RECIPIENTS", "igsid-1"),
+                ("EMO_INSTAGRAM_SEND_AUTHORIZED", "true"),
+            ]);
+            let report = diagnose_channel(descriptor, &environment);
+            assert_eq!(report.configured, expected, "{page_id:?}");
+            if expected == ConfiguredState::Invalid {
+                assert!(report.reasons.iter().any(|reason| {
+                    reason.code == "invalid_value" && reason.fields == ["EMO_INSTAGRAM_PAGE_ID"]
+                }));
+            }
+            assert!(
+                !serde_json::to_string(&report)
+                    .unwrap()
+                    .contains("synthetic-secret-canary")
+            );
+        }
     }
 
     #[test]

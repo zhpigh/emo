@@ -800,6 +800,7 @@ dependencies = [
 name = "emo-onboarding"
 version = "0.1.0"
 dependencies = [
+ "emo-channel-instagram",
  "emo-channel-matrix",
  "emo-channel-mastodon",
  "emo-core",

@@ -97,6 +97,62 @@ async fn loopback_mock_receives_official_endpoint_shape_and_auth() {
 }
 
 #[tokio::test]
+async fn environment_proxy_is_bypassed() {
+    const CHILD_MARKER: &str = "EMO_INSTAGRAM_PROXY_TEST_CHILD";
+    if std::env::var_os(CHILD_MARKER).is_some() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+                .await
+                .unwrap()
+                .unwrap();
+            let request = read_request(&mut stream).await;
+            let response = include_str!("fixtures/send_success.json");
+            write_response(
+                &mut stream,
+                "200 OK",
+                "application/json",
+                response.as_bytes(),
+                "",
+            )
+            .await;
+            request
+        });
+        let transport =
+            HttpTransport::with_base_for_tests(config(), &format!("http://{address}")).unwrap();
+        let message_id = transport
+            .send_text("page-1", "igsid-1", "synthetic body")
+            .await
+            .unwrap();
+        let (headers, _) = server.await.unwrap();
+        assert_eq!(message_id, "mid.1");
+        assert!(headers.starts_with("POST /v27.0/page-1/messages?"));
+        return;
+    }
+
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "environment_proxy_is_bypassed", "--nocapture"])
+        .env(CHILD_MARKER, "1")
+        .env("HTTP_PROXY", "http://127.0.0.1:9")
+        .env("HTTPS_PROXY", "http://127.0.0.1:9")
+        .env("ALL_PROXY", "http://127.0.0.1:9")
+        .env("http_proxy", "http://127.0.0.1:9")
+        .env("https_proxy", "http://127.0.0.1:9")
+        .env("all_proxy", "http://127.0.0.1:9")
+        .env("NO_PROXY", "none.invalid")
+        .env("no_proxy", "none.invalid")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "proxy-bypass child failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[tokio::test]
 async fn provider_error_details_are_not_exposed() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();

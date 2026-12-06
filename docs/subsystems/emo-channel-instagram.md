@@ -5,10 +5,10 @@ Official outbound-only Instagram Messaging API adapter (`instagram`, display nam
 ## Runtime behavior
 
 - Configuration and channel construction are offline. A configured connector does not prove that Meta authorization, account linkage, permissions, recipient eligibility, reachability, or delivery have been verified. Accordingly, `ChannelInfo.connected` remains `false`; live authorization is unverified even when local configuration is valid.
-- Requests use the fixed official origin `https://graph.facebook.com`, currently version `v27.0`, with redirects disabled, bounded timeouts and response reads, and redacted diagnostics. There is no endpoint override.
+- Requests use the fixed official origin `https://graph.facebook.com`, currently version `v27.0`, with redirects and environment/system proxies disabled, bounded timeouts and response reads, and redacted diagnostics. There is no endpoint override.
 - Text sends use `POST /v27.0/{PAGE_ID}/messages`, a Page access token, and an IGSID recipient. The sole destination form is `igsid:<id>`; the id must also be in the required, non-empty `EMO_INSTAGRAM_ALLOWED_RECIPIENTS` allowlist. Sending additionally requires explicit owner authorization through `EMO_INSTAGRAM_SEND_AUTHORIZED=true`; unset, false, or malformed values disable sending. These adapter gates are additional to daemon send policy.
-- When send authorization is disabled, `ChannelInfo.can_send_text` and readiness `outbound_text_supported` are false and both the channel and HTTP transport reject sends before any network request. The transport also rejects any Page id other than the configured Page before using its token. Offline configuration validity does not imply live authorization.
-- Access tokens are wrapped in `Zeroizing` before fallible Page or recipient validation, so those configuration-error paths wipe the token allocation rather than dropping a plaintext `String`.
+- When send authorization is disabled, `ChannelInfo.can_send_text` and readiness `outbound_text_supported` are false and both the channel and HTTP transport reject sends before any network request. The transport also rejects any Page id other than the configured Page before using its token. The Graph API `me` alias is rejected by the shared Page-id validator used by runtime configuration, transport, and offline doctor so token rotation cannot redirect a send to another Page. Offline configuration validity does not imply live authorization.
+- The token decoder guards and wipes its raw byte/code-unit buffer on both success and failure before retaining only a `Zeroizing<String>`. The validated token is wrapped before fallible Page or recipient validation, so those configuration-error paths also wipe the token allocation rather than dropping a plaintext `String`.
 - Only text is supported. Empty text, invalid UTF-8, replies, file sends, and attachment downloads fail closed. The current official send page documents a 1,000-byte UTF-8 text limit; the adapter enforces that bound. Ambiguous sends are not retried automatically.
 - `EventSource::next_event()` remains pending and the registry advertises `receive: false`. Full item completion remains blocked until an owner-approved inbound path exists; documenting Meta's webhook prerequisites does not implement receive.
 - Message bodies exist only transiently in memory and are not persisted or logged. No live account calls or credentials are needed for tests.
@@ -17,8 +17,8 @@ Official outbound-only Instagram Messaging API adapter (`instagram`, display nam
 
 Set these names in the environment that starts `emo-daemon`; never put credential values in the repository or Harness configuration:
 
-- `EMO_INSTAGRAM_PAGE_ID`: required Facebook Page id.
-- `EMO_INSTAGRAM_ACCESS_TOKEN`: required Page access token. Diagnostics and Debug output redact its value.
+- `EMO_INSTAGRAM_PAGE_ID`: required explicit Facebook Page id; the Graph API alias `me` is rejected.
+- `EMO_INSTAGRAM_ACCESS_TOKEN`: required Page access token. Diagnostics and Debug output redact its value, and malformed UTF-8 fails closed after the raw decode buffer is wiped.
 - `EMO_INSTAGRAM_ALLOWED_RECIPIENTS`: required comma-separated list of bare IGSIDs; at least one and at most 64 are accepted. Do not prefix entries with `igsid:`.
 - `EMO_INSTAGRAM_SEND_AUTHORIZED`: required boolean (`1`/`true`/`TRUE` to enable, `0`/`false`/`FALSE` to disable). Missing or malformed values fail closed; explicit `false` leaves the connector configured but unable to send.
 

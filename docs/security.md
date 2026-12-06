@@ -112,12 +112,15 @@ recompiling:
   `EMO_INSTAGRAM_SEND_AUTHORIZED=true`, and unset/false/malformed authorization
   disables sending before network I/O. Instagram uses only the official
   Page-linked Messaging API at fixed `graph.facebook.com`; its access-token and
-  identifier values come from environment variables, redirects are disabled,
-  response reads are bounded, and token-bearing URLs or provider response bodies
-  are never logged. The transport rejects a Page id other than the configured
-  Page before network I/O, and configuration-error paths zeroize the token. No
-  personal-account history, public listener, tunnel, VPS proxy, or cloud relay is
-  used.
+  identifier values come from environment variables, redirects and
+  environment/system proxies are disabled, response reads are bounded, and
+  token-bearing URLs or provider response bodies are never logged. Runtime
+  configuration, transport, and offline doctor share a Page-id validator that
+  rejects the Graph API `me` alias, and the transport rejects a Page id other
+  than the configured Page before network I/O. Raw token decode buffers are
+  wiped on success and failure, and configuration-error paths zeroize the
+  validated token. No personal-account history, public listener, tunnel, VPS
+  proxy, or cloud relay is used.
 
 These are read by `emo-daemon run` at startup; empty global allowlists mean no
 restriction. Instagram additionally requires a non-empty adapter-level IGSID

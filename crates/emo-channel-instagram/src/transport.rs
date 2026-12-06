@@ -119,6 +119,7 @@ impl HttpTransport {
             .timeout(REQUEST_TIMEOUT)
             .connect_timeout(CONNECT_TIMEOUT)
             .redirect(reqwest::redirect::Policy::none())
+            .no_proxy()
             .user_agent(concat!("emo-instagram/", env!("CARGO_PKG_VERSION")))
             .build()
             .map_err(|_| {
@@ -385,6 +386,22 @@ mod tests {
                 .send_text("page-2", "igsid-1", "synthetic body")
                 .await,
             Err(TransportError::Permission)
+        );
+    }
+
+    #[tokio::test]
+    async fn transport_rejects_graph_me_page_alias_before_network() {
+        let config = InstagramConfig::new(
+            "opaque-Page_9",
+            "fixture-token",
+            vec!["igsid-1".into()],
+            true,
+        )
+        .unwrap();
+        let transport = HttpTransport::with_base_for_tests(config, "http://127.0.0.1:9").unwrap();
+        assert_eq!(
+            transport.send_text("me", "igsid-1", "synthetic body").await,
+            Err(TransportError::Malformed)
         );
     }
 
