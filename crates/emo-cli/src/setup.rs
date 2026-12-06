@@ -341,6 +341,14 @@ pub fn plan(options: &SetupOptions) -> Result<SetupReport> {
         if !report.detected {
             continue;
         }
+        if report.harness.has_unsafe_config_target(&context) {
+            bail!(
+                "{} config path is a symlink or cannot be inspected as a regular path; refusing \
+                 to follow it. Replace the symlinked file or directory with a regular one and \
+                 rerun setup",
+                report.harness.label
+            );
+        }
         let project_paths = report.harness.project_override_paths(&context);
         let mut project_override = false;
         let mut project_snapshots = Vec::with_capacity(project_paths.len());
@@ -582,6 +590,17 @@ pub fn apply(report: &mut SetupReport) -> Result<()> {
     verify_store_initialized(&report.emo_home)?;
 
     for target in &report.harness_validation_targets {
+        if target
+            .harness
+            .has_unsafe_config_target(&target.harness_config)
+        {
+            bail!(
+                "{} config path is a symlink or cannot be inspected as a regular path; refusing \
+                 to follow it. Replace the symlinked file or directory with a regular one and \
+                 rerun setup",
+                target.harness.label
+            );
+        }
         let mut present = false;
         for (path, planned) in target.project_paths.iter().zip(&target.project_snapshots) {
             let current = target

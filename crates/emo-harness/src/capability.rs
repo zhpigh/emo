@@ -26,6 +26,7 @@ pub enum Format {
     T3CodeJson,
     GptmeToml,
     GooseYaml,
+    AntigravityJson,
 }
 
 #[derive(Debug)]
@@ -163,7 +164,8 @@ impl HarnessAdapter {
             | Format::GooseYaml
             | Format::IncludeToolsJson
             | Format::KimiJson
-            | Format::ClineJson => return None,
+            | Format::ClineJson
+            | Format::AntigravityJson => return None,
         };
         Some(
             self.custom_path(context)
@@ -191,6 +193,38 @@ impl HarnessAdapter {
                 .any(|name| self.config_path(context).with_file_name(name).exists())
     }
 
+    /// Antigravity owns its user-scope MCP config: emo only edits an existing
+    /// regular file and must not follow a symlink, because the link could
+    /// redirect the write outside the user's config tree. Any symlink in the
+    /// target or in the path components below the user home fails closed.
+    /// Returning true also covers paths that cannot be inspected.
+    pub fn has_unsafe_config_target(&self, context: &InstallContext) -> bool {
+        if self.format != Format::AntigravityJson {
+            return false;
+        }
+        let path = self.config_path(context);
+        let Ok(relative) = path.strip_prefix(&context.user_home) else {
+            // Antigravity has no documented override, so a target outside the
+            // user home is not a supported contract.
+            return true;
+        };
+        let mut current = context.user_home.clone();
+        for component in relative.components() {
+            let Component::Normal(name) = component else {
+                return true;
+            };
+            current.push(name);
+            match std::fs::symlink_metadata(&current) {
+                Ok(metadata) if metadata.file_type().is_symlink() => return true,
+                Ok(_) => {}
+                // Nothing further can exist once an ancestor is missing.
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return false,
+                Err(_) => return true,
+            }
+        }
+        false
+    }
+
     /// Project files are inspected only at the supplied workspace root. This
     /// intentionally does not search parents or execute Harness binaries. gptme
     /// selects a workspace or `.github` project file and merges a `gptme.local.toml`
@@ -201,6 +235,10 @@ impl HarnessAdapter {
         };
         match self.format {
             Format::PiJson => vec![root.join(".pi/mcp.json")],
+            // Antigravity documents a project-layer `.agents/mcp_config.json`
+            // but not its precedence against the user-scope file. It is only
+            // ever read, never written.
+            Format::AntigravityJson => vec![root.join(".agents/mcp_config.json")],
             // T3 Code stores project-specific settings in the user settings file.
             Format::T3CodeJson => vec![self.config_path(context)],
             Format::GptmeToml => vec![
@@ -271,7 +309,7 @@ impl HarnessAdapter {
         let text = std::str::from_utf8(bytes)
             .map_err(|_| anyhow::anyhow!("project config is not valid UTF-8"))?;
         match self.format {
-            Format::PiJson => {
+            Format::PiJson | Format::AntigravityJson => {
                 let root = crate::parse_strict_json(text)
                     .map_err(|_| anyhow::anyhow!("invalid project JSON"))?;
                 Ok(root.pointer("/mcpServers/emo").is_some())
