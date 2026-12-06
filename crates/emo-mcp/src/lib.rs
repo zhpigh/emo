@@ -136,7 +136,9 @@ where
                 });
             }
             result = requests.join_next(), if !requests.is_empty() => {
-                let _ = result?;
+                if let Some(result) = result {
+                    result??;
+                }
             }
             _ = async {
                 if let Some(deadline) = drain_deadline {
