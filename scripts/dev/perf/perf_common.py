@@ -1,13 +1,19 @@
 """Shared helpers for the emo performance baseline scripts.
 
 Only the Python standard library is used. The scripts are intentionally
-read-only with respect to the repository: they start the binaries passed via
+read-only with respect to the repository: they execute the binaries passed via
 ``--bin-dir`` in temporary homes and never build, patch, or write into the
 source tree.
+
+The default report is public-safe: it records relative labels and artifact
+hashes, never the operator's absolute paths, hostname, home, or message bodies.
+Absolute paths are available only through an explicit ``--include-local-paths``
+opt-in for local debugging.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import platform
@@ -18,7 +24,8 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-SCHEMA = "emo-perf-baseline/1"
+SCHEMA = "emo-perf-baseline/2"
+METRIC_CONTRACT = "emo-perf-metrics/2"
 
 
 def utc_now_iso() -> str:
@@ -125,20 +132,110 @@ def git_info(repo: Path):
     }
 
 
-def file_info(path: Path):
+def sha256_file(path: Path):
+    digest = hashlib.sha256()
     try:
-        stat = path.stat()
+        with open(path, "rb") as handle:
+            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                digest.update(chunk)
     except OSError:
-        return {"path": str(path), "exists": False, "bytes": None, "mtime_utc": None}
+        return None
+    return digest.hexdigest()
+
+
+def sha256_text(text: str):
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def artifact_set_sha256(artifacts):
+    """Hash the identity of every present artifact, independent of paths."""
+    lines = []
+    for name in sorted(artifacts):
+        info = artifacts[name]
+        if not isinstance(info, dict):
+            continue
+        if info.get("exists") and info.get("sha256"):
+            lines.append(f"{name}:{info['sha256']}")
+    return sha256_text("\n".join(lines) + "\n")
+
+
+def mtime_fields(stat):
     return {
-        "path": str(path),
-        "exists": True,
-        "bytes": stat.st_size,
         "mtime_utc": datetime.fromtimestamp(stat.st_mtime, timezone.utc).strftime(
             "%Y-%m-%dT%H:%M:%SZ"
         ),
         "mtime_epoch": stat.st_mtime,
     }
+
+
+def artifact_info(path: Path, label: str, role: str, include_path: bool = False):
+    """Metadata for one measured file. ``mtime`` is not a build timestamp."""
+    try:
+        stat = path.stat()
+    except OSError:
+        info = {
+            "label": label,
+            "role": role,
+            "exists": False,
+            "bytes": None,
+            "sha256": None,
+            "mtime_utc": None,
+            "mtime_epoch": None,
+        }
+        if include_path:
+            info["path"] = str(path)
+        return info
+    info = {
+        "label": label,
+        "role": role,
+        "exists": True,
+        "bytes": stat.st_size,
+        "sha256": sha256_file(path),
+        **mtime_fields(stat),
+    }
+    if include_path:
+        info["path"] = str(path)
+    return info
+
+
+def describe_bin_dir(
+    bin_dir: Path, repo_root: Path, label_override=None, include_path=False
+):
+    """Return a path-free bin-directory label by default."""
+    try:
+        relative = bin_dir.relative_to(repo_root)
+    except ValueError:
+        external = True
+        label = label_override or "external"
+    else:
+        external = False
+        label = label_override or str(relative)
+    info = {"label": label, "external": external}
+    if include_path:
+        info["path"] = str(bin_dir)
+    return info
+
+
+def categorize_stderr(text: str):
+    """Classify diagnostics without copying their raw content into reports."""
+    if not text:
+        return "none"
+    lowered = text.lower()
+    if (
+        "unexpected argument" in lowered
+        or "unrecognized" in lowered
+        or "unknown argument" in lowered
+    ):
+        return "unexpected-argument"
+    if "permission denied" in lowered:
+        return "permission-denied"
+    if "no such file" in lowered or "not found" in lowered:
+        return "not-found"
+    if "timed out" in lowered or "timeout" in lowered:
+        return "timeout"
+    if "error" in lowered:
+        return "error"
+    return "other"
 
 
 def run_timed(argv, env, timeout: float = 30.0):
@@ -184,9 +281,7 @@ def measure_repeated(argv, env, samples: int, timeout: float = 30.0):
             nonzero_exit_runs.append(
                 {
                     "exit_code": exit_code,
-                    "stderr_first_line": (stderr or "").splitlines()[0][:200]
-                    if stderr
-                    else "",
+                    "stderr_category": categorize_stderr(stderr),
                 }
             )
     summary = summarize_ms(timings)
@@ -283,3 +378,9 @@ def human_bytes(value):
     if value is None:
         return "n/a"
     return f"{value:,}"
+
+
+def short_sha(value, length=12):
+    if not value:
+        return "unknown"
+    return value[:length]
