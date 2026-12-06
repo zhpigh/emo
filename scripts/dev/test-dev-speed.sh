@@ -79,6 +79,10 @@ gh() {
                 jq -nc '[{user:{id:2,type:"User"}, state:"CHANGES_REQUESTED"}]' | jq -c "$filter"
             elif [[ ${MALFORMED_REVIEW_TIMESTAMP:-0} == 1 ]]; then
                 jq -nc '[{user:{id:2,type:"User"}, submitted_at:"not-a-date", state:"CHANGES_REQUESTED"}]' | jq -c "$filter"
+            elif [[ ${LATER_CHANGE_REQUEST:-0} == 1 ]]; then
+                jq -nc '[
+                    {user:{id:2,type:"User"}, submitted_at:"2026-12-01T10:20:00Z", state:"CHANGES_REQUESTED"},
+                    {user:{id:2,type:"User"}, submitted_at:"2026-12-01T10:55:00Z", state:"CHANGES_REQUESTED"}]' | jq -c "$filter"
             else
                 jq -nc '[
                     {user:{id:42,type:"User"}, submitted_at:"2026-12-01T10:01:00Z", state:"COMMENTED"},
@@ -250,6 +254,14 @@ done
 # state when no verified fix handoff and later final ready timestamp exist.
 expect_event_failure 'GitHub change request after stale ready timestamp' \
     '{"first_handoff_at":"2026-12-01T10:00:00Z","review_started_at":"2026-12-01T10:05:00Z","reviewed_at":"2026-12-01T10:10:00Z","ready_to_merge_at":"2026-12-01T10:10:00Z"}'
+# Readiness must account for the latest request, not only the first one used for
+# fix latency; an earlier handoff cannot clear a later change request.
+if output=$(event_json '{"first_handoff_at":"2026-12-01T10:00:00Z","review_started_at":"2026-12-01T10:05:00Z","reviewed_at":"2026-12-01T10:10:00Z","fix_requested_at":"2026-12-01T10:20:00Z","fix_ready_at":"2026-12-01T10:40:00Z","ready_to_merge_at":"2026-12-01T10:50:00Z"}' \
+    | LATER_CHANGE_REQUEST=1 bash -c 'exec 3<&0; exec "$@" /dev/fd/3' bash "$collector" "${window[@]}" 2>/dev/null); then
+    printf 'Collector accepted a ready timestamp predating the latest GitHub change request\n' >&2
+    exit 1
+fi
+[[ -z $output ]]
 # Local and authoritative GitHub change-request evidence must identify the same
 # first request; neither source may be silently preferred.
 expect_event_failure 'contradictory local and GitHub change-request evidence' \

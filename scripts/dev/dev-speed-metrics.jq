@@ -171,6 +171,7 @@ def pr_metrics($event):
     | (if ($github_fix_requests | length) > 0 then $github_fix_requests[0]
        elif $event | has("fix_requested_at") then $event.fix_requested_at
        else null end) as $fix
+    | ([$github_fix_requests[], $event.fix_requested_at] | map(select(. != null)) | max) as $latest_fix
     | (if $event.fix_ready_at != null and $fix == null
        then error("Fix handoff lacks change-request evidence for PR \($pr.number)")
        else true end) as $fix_handoff_supported
@@ -178,12 +179,12 @@ def pr_metrics($event):
        then error("Fix handoff precedes first change request for PR \($pr.number)")
        else elapsed($fix; $event.fix_ready_at) end) as $fix_latency
     # ready_to_merge_at is the final ready observation, not a stale earlier
-    # observation. A known change request requires a verified later handoff and
-    # a final ready timestamp at or after that handoff.
-    | (if $event.ready_to_merge_at != null and $fix != null
-       then $fix <= $event.ready_to_merge_at
+    # observation. The latest known change request requires a verified later
+    # handoff and a final ready timestamp at or after that handoff.
+    | (if $event.ready_to_merge_at != null and $latest_fix != null
+       then $latest_fix <= $event.ready_to_merge_at
             and $event.fix_ready_at != null
-            and $fix <= $event.fix_ready_at
+            and $latest_fix <= $event.fix_ready_at
             and $event.fix_ready_at <= $event.ready_to_merge_at
        else true end) as $ready_state_valid
     | (if $ready_state_valid then true

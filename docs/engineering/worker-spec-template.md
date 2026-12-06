@@ -90,8 +90,8 @@ never write a placeholder timestamp, `null`, or a guessed zero. In particular:
   base cutoff, the head has a fresh independent review, and there are no
   unresolved review threads. If a change request invalidates an earlier ready
   observation, record the later verified handoff and replace the stale timestamp
-  with the final re-ready timestamp; a known request without that handoff and
-  re-ready evidence is invalid. GitHub-enforced checks and draft/Greptile
+  with the final re-ready timestamp; the latest known request without that
+  handoff and re-ready evidence is invalid. GitHub-enforced checks and draft/Greptile
   blockers are recorded separately. `merged_at` is supplied by GitHub.
 - `ci_flake_observations` is an array of metadata-only objects with `run_id`,
   `job_id`, `observed_at`, and `category`; use only observed nondeterministic or
