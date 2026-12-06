@@ -67,7 +67,7 @@ struct SendArgs {
 }
 ```
 
-构造 IPC 请求时透传 `desktop_target_label: args.desktop_target_label`。校验放在 daemon，CLI 只做轻量本地检查： trimming 后为空则直接报错；其他渠道传了该参数时忽略，保持原有调用方式不变。
+构造 IPC 请求时透传 `desktop_target_label: args.desktop_target_label`。校验主体放在 daemon；CLI 只做与 MCP 相同的轻量本地预检：trimming 后为空则在启动或连接 daemon 之前直接报错，其他渠道传了该参数时忽略，保持原有调用方式不变。
 
 理由：若把该参数设为全局必填，所有非桌面调用都会破坏；若是可选但 daemon 对微信缺失时接受，则不满足 fail closed。CLI 的参数可选、daemon 按渠道强制的组合满足两者。
 
@@ -182,7 +182,8 @@ Fail-closed 分支：
 `crates/emo-daemon/src/server.rs` 在 `send_message` 旁边实现并调用 `normalize_desktop_target_label`：
 
 - 字符检查在 `trim` **之前**执行：位于首尾边界的不可见/双向/行段分隔字符同样拒绝，不会被 `trim` 静默删除；只有普通 Unicode 首尾空白（包括 U+3000 全角空格）会被裁剪；
-- 裁剪后必须非空，最多 256 个字符且最多 1024 字节；
+- 缺失、空串和纯空白（含控制空白与 U+3000）统一返回 `ExplicitTargetLabelRequired`，不区分成两个码；
+- 裁剪后最多 256 个字符且最多 1024 字节；
 - 拒绝 Cc 控制字符；
 - 明确拒绝以下不可见/双向/分隔字符：U+00AD、U+061C、U+180E、U+200B–U+200F、U+2028、U+2029、U+202A–U+202E、U+2060–U+2064、U+2066–U+206F、U+FEFF、U+FFF9–U+FFFB；
 - 保留有效中文、字母、普通空格和常见可见标点；不做大小写折叠、宽度折叠、Unicode 规范化、前缀或子串匹配；
@@ -260,7 +261,7 @@ pub trait DesktopConnector: Send + Sync {
 
 文件：`crates/emo-channel-wechat-desktop/src/channel.rs` 中的 `send_text_verified` 实现（约第 459 行起）。判重只使用 `list_visible_conversations()` 的返回，不读取选中会话来“猜”目标。
 
-显示名比较采用精确、逐字符相等；先对调用方给的显示名做 trimming 和字符校验，对 AX 返回的 `DesktopConversation.label` 只做同样的规范化，不做模糊匹配、子串匹配、前缀匹配、大小写折叠或排序取第一个。label 为 `None` 的可见会话不参与匹配。
+显示名比较采用精确、逐字符相等；先对调用方给的显示名做 trimming 和字符校验，对 AX 返回的 `DesktopConversation.label` 只做同样的规范化，不做模糊匹配、子串匹配、前缀匹配、大小写折叠或排序取第一个。label 为 `None` 的可见会话不参与匹配。判定顺序先解析显示名在可见列表中的唯一匹配，再核对 active 会话：因此调用方标签在真实 Ready 观察中不存在时，稳定返回 `DesktopTargetNotFound`。
 
 完整判定表：
 
@@ -294,7 +295,7 @@ pub trait DesktopConnector: Send + Sync {
 
 等待窗口：沿用现有 `SEND_SETTLE_ATTEMPTS = 25` 与 100 ms 间隔，即最多约 2.5 秒。超时返回 `SendConfirmationMissing`，表示“无法确认”而不是“确认未发送”，不得自动重试，避免第二次发送。清理草稿保持现有 best-effort 语义：只在 active 目标仍匹配时清理，不覆盖用户切换到其他会话后的草稿。
 
-拒绝与“未确认”必须分开理解：`click_send` 之前的拒绝（状态非 Ready、显示名空/多义/不一致、allowlist、identity、draft、send control）没有按下发送，保留各自的原因码；`click_send` 之后的任何失败（失焦、目标切换、状态变化、气泡缺失/错误/多条、超时）统一返回 `SendConfirmationMissing`，只表示无法确认，不保证消息未发送，调用方不得据此自动重试。该原因码已在当前分支的 `emo-core` 中实现，所有点击后失败路径也已改用它。
+拒绝与“未确认”必须分开理解：`click_send` 之前的拒绝（状态非 Ready、显示名空/多义/不一致、allowlist、identity、draft、send control）没有按下发送，保留各自的原因码；`click_send` 之后的任何失败（失焦、目标切换、状态变化、气泡缺失/错误/多条、超时）统一返回 `SendConfirmationMissing`，只表示无法确认，不保证消息未发送，调用方不得据此自动重试。`SendConfirmationMissing` 与 `DeliveryOutcomeUnknown` 一样不得写成 `Failed` 任务事实：那会把“可能已发送”误报成“发送失败”并诱发重复发送；daemon 只返回该稳定码，不记录 Sent 或 Failed 事实。该原因码已在当前分支的 `emo-core` 中实现，所有点击后失败路径也已改用它。
 
 本地已实现入口为 `WeChatDesktopChannel::send_text_verified_explicit(target_id, target_label, body)`，不依赖共享 CLI/daemon 接口；现有 `ChannelSender::send_text` 与 `DesktopConnector::send_text_verified` 也复用同一确认路径，前者用 active label 做唯一性检查，并继续先执行原有的 per-target allowlist 授权检查。共享 IPC/trait 接线已按第 1-4 节完成：CLI、MCP 和 daemon 都能把显式标签送到该入口。真实微信账号、AX 和锁屏宿主的实机行为仍未验证。
 

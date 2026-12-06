@@ -839,14 +839,17 @@ fn duplicate_display_label_is_rejected_before_touching_the_ui() {
 }
 
 #[test]
-fn caller_label_must_match_the_active_target() {
+fn unknown_caller_label_is_not_found_before_active_mismatch() {
+    // The UI is Ready and the requested id is the active conversation, but the
+    // caller's label names no visible row. Name resolution runs first, so this
+    // reaches DesktopTargetNotFound on a real observation.
     let ui = FakeUi::ready("Alice", &["hello"]);
     let target = target_id_for("Alice", Some(IDENTITY));
     let channel = channel(&ui, &[&target]);
     let failure = channel
         .send_text_verified_explicit(&target, "Bob", &SecretBytes::from_text("reply"))
         .unwrap_err();
-    assert_eq!(failure.reason, DesktopReasonCode::ActiveTargetMismatch);
+    assert_eq!(failure.reason, DesktopReasonCode::DesktopTargetNotFound);
     assert_eq!(ui.counts(), (0, 0));
 }
 

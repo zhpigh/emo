@@ -478,6 +478,9 @@ async fn run(cli: Cli, operation: Operation, request_id: &str) -> Result<ExitCod
             Ok(ExitCode::SUCCESS)
         }
         Command::Send(args) => {
+            // Reject a blank explicit desktop label from local arguments before
+            // starting or contacting the daemon. MCP applies the same preflight.
+            validate_desktop_target_label(args.desktop_target_label.as_deref())?;
             // Microsoft Teams is text-only and has no reply target.
             if args.channel == "teams" && args.reply_to.is_some() {
                 return Err(EmoError::InvalidInput(
@@ -692,13 +695,6 @@ async fn run(cli: Cli, operation: Operation, request_id: &str) -> Result<ExitCod
                     .and_then(serde_json::Value::as_str)
                     .ok_or(EmoError::InvalidInput("email draft is missing".into()))?;
                 conversation_id = draft.to_owned();
-            }
-            if let Some(label) = args.desktop_target_label.as_deref()
-                && label.trim().is_empty()
-            {
-                return Err(EmoError::InvalidInput(
-                    "desktop_target_label must not be empty when provided".into(),
-                ));
             }
             let request = SendRequest {
                 channel: args.channel.clone(),
@@ -1381,6 +1377,18 @@ fn wait_until_readable(stdin: &impl AsFd, deadline: Instant) -> anyhow::Result<(
             return Ok(());
         }
     }
+}
+
+/// Local preflight for the optional desktop display label. A blank label is a
+/// caller error and is rejected before any daemon connection; a missing label
+/// is enforced by the daemon per channel. The value is never echoed.
+fn validate_desktop_target_label(label: Option<&str>) -> Result<(), EmoError> {
+    if label.is_some_and(|label| label.trim().is_empty()) {
+        return Err(EmoError::InvalidInput(
+            "desktop_target_label must not be empty when provided".into(),
+        ));
+    }
+    Ok(())
 }
 
 /// Route one outbound CLI send to the daemon command that carries it.
@@ -2447,6 +2455,18 @@ mod tests {
                 .values()
                 .all(|value| !value.as_str().is_some_and(|text| text.contains("body")))
         );
+    }
+
+    #[test]
+    fn blank_desktop_target_label_is_rejected_locally() {
+        assert!(validate_desktop_target_label(None).is_ok());
+        for label in ["", "   ", "\u{3000}", "\t\n"] {
+            assert!(
+                validate_desktop_target_label(Some(label)).is_err(),
+                "blank label {label:?} must be rejected before the daemon"
+            );
+        }
+        assert!(validate_desktop_target_label(Some("Alice 张")).is_ok());
     }
 
     #[test]

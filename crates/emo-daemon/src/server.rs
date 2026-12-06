@@ -2357,6 +2357,9 @@ async fn execute_send(
             if matches!(&error, EmoError::DeliveryOutcomeUnknown) {
                 return Err(error);
             }
+            if send_outcome_is_unconfirmed(&error) {
+                return Err(error);
+            }
             let failed = SentRef {
                 channel: channel_id.into(),
                 conversation_id: conversation_id.into(),
@@ -2472,6 +2475,15 @@ async fn send_message(
                 DesktopReasonCode::ExplicitTargetLabelRequired,
             ));
         };
+        // Missing, empty, and whitespace-only labels are the same caller error
+        // and share one stable code. Character and length validation below
+        // keeps its own invalid_input code without echoing the value.
+        if raw_label.trim().is_empty() {
+            return Err(DesktopFailure::error(
+                DesktopConnectorState::Error,
+                DesktopReasonCode::ExplicitTargetLabelRequired,
+            ));
+        }
         let target_label = normalize_desktop_target_label(raw_label)?;
         return send_desktop_verified(shared, conversation_id, target_label, body).await;
     }
@@ -2559,6 +2571,19 @@ async fn send_desktop_verified(
     record_outbound_result(shared, "wechat", conversation_id, body_size, result, now).await
 }
 
+/// A desktop press whose outgoing bubble was not confirmed is not a failed
+/// send: the message may have been delivered. It must not become a Failed task
+/// fact, because that invites a duplicate retry.
+fn send_outcome_is_unconfirmed(error: &EmoError) -> bool {
+    matches!(
+        error,
+        EmoError::Desktop {
+            reason: DesktopReasonCode::SendConfirmationMissing,
+            ..
+        }
+    )
+}
+
 /// Record the outcome of a completed send. A metadata-only recording failure
 /// never downgrades an accepted send into a rejection and never writes a
 /// synthetic failed fact: either could induce a duplicate manual send.
@@ -2610,6 +2635,13 @@ async fn record_outbound_result(
         }
         Err(error) => {
             if matches!(&error, EmoError::DeliveryOutcomeUnknown) {
+                return Err(error);
+            }
+            // The press happened but the new bubble was not confirmed. This is
+            // neither a confirmed send nor a pre-press failure; writing a
+            // Failed fact would invite an automatic or manual duplicate send.
+            // Keep the distinct reason code and record no task fact.
+            if send_outcome_is_unconfirmed(&error) {
                 return Err(error);
             }
             let failed = SentRef {
@@ -2917,22 +2949,30 @@ mod tests {
         verified_sends: AtomicUsize,
         labels: Mutex<Vec<String>>,
         targets: Mutex<Vec<String>>,
+        unconfirmed: bool,
     }
 
     impl DesktopRecordingChannel {
         fn ready() -> Arc<Self> {
+            Self::with_options(DesktopConnectorState::Ready, false)
+        }
+
+        fn with_options(state: DesktopConnectorState, unconfirmed: bool) -> Arc<Self> {
             Arc::new(Self {
-                state: Mutex::new(DesktopConnectorState::Ready),
+                state: Mutex::new(state),
                 verified_sends: AtomicUsize::new(0),
                 labels: Mutex::new(Vec::new()),
                 targets: Mutex::new(Vec::new()),
+                unconfirmed,
             })
         }
 
         fn with_state(state: DesktopConnectorState) -> Arc<Self> {
-            let channel = Self::ready();
-            *channel.state.lock().unwrap() = state;
-            channel
+            Self::with_options(state, false)
+        }
+
+        fn unconfirmed() -> Arc<Self> {
+            Self::with_options(DesktopConnectorState::Ready, true)
         }
 
         fn recorded(&self) -> (usize, Vec<String>, Vec<String>) {
@@ -3022,6 +3062,14 @@ mod tests {
             self.verified_sends.fetch_add(1, AtomicOrdering::SeqCst);
             self.labels.lock().unwrap().push(target_label.to_owned());
             self.targets.lock().unwrap().push(target_id.to_owned());
+            if self.unconfirmed {
+                // Simulates a pressed send whose outgoing bubble was not
+                // confirmed; the message may or may not have been delivered.
+                return Err(DesktopFailure::new(
+                    DesktopConnectorState::Error,
+                    DesktopReasonCode::SendConfirmationMissing,
+                ));
+            }
             Ok(SentRef {
                 channel: "wechat".into(),
                 conversation_id: target_id.to_owned(),
@@ -3092,7 +3140,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn wechat_send_requires_an_explicit_desktop_target_label() {
+    async fn wechat_send_unifies_missing_empty_and_blank_labels() {
         let temp = tempfile::tempdir().unwrap();
         let paths = EmoPaths::from_home(temp.path().join("emo"));
         let channel = DesktopRecordingChannel::ready();
@@ -3105,18 +3153,31 @@ mod tests {
         .unwrap();
         let client = crate::IpcClient::new(&paths);
 
-        let error = client
-            .request(desktop_send_fixture("wechat:target", None, None))
-            .await
-            .unwrap_err();
-        assert!(matches!(
-            error,
-            EmoError::Desktop {
-                state: DesktopConnectorState::Error,
-                reason: DesktopReasonCode::ExplicitTargetLabelRequired,
-            }
-        ));
-        assert!(!error.to_string().contains("desktop-body-canary"));
+        // Not passed, empty string, ASCII spaces, full-width spaces, and
+        // control whitespace all share one stable caller-error code.
+        for label in [
+            None,
+            Some(""),
+            Some("   "),
+            Some("\u{3000}\u{3000}"),
+            Some("\t\n"),
+        ] {
+            let error = client
+                .request(desktop_send_fixture("wechat:target", label, None))
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(
+                    error,
+                    EmoError::Desktop {
+                        state: DesktopConnectorState::Error,
+                        reason: DesktopReasonCode::ExplicitTargetLabelRequired,
+                    }
+                ),
+                "label {label:?} must share the missing-label code"
+            );
+            assert!(!error.to_string().contains("desktop-body-canary"));
+        }
         assert_eq!(channel.recorded(), (0, Vec::new(), Vec::new()));
         daemon.shutdown().await.unwrap();
 
@@ -3263,6 +3324,46 @@ mod tests {
         ));
         assert_eq!(channel.recorded(), (0, Vec::new(), Vec::new()));
         daemon.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn unconfirmed_wechat_send_does_not_write_a_failed_fact() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = EmoPaths::from_home(temp.path().join("emo"));
+        let channel = DesktopRecordingChannel::unconfirmed();
+        let daemon = start(
+            paths.clone(),
+            desktop_send_config(),
+            vec![channel.clone() as Arc<dyn Channel>],
+        )
+        .await
+        .unwrap();
+        let client = crate::IpcClient::new(&paths);
+
+        let error = client
+            .request(desktop_send_fixture("wechat:target", Some("Alice"), None))
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            EmoError::Desktop {
+                reason: DesktopReasonCode::SendConfirmationMissing,
+                ..
+            }
+        ));
+        assert_eq!(channel.recorded().0, 1, "the press was attempted");
+        daemon.shutdown().await.unwrap();
+
+        let store = FactStore::open_existing(paths.database()).unwrap();
+        let facts = store.list(10).unwrap();
+        assert!(
+            !facts.iter().any(|fact| fact.status == TaskStatus::Failed),
+            "an unconfirmed send must not become a Failed fact that invites a retry"
+        );
+        assert!(
+            facts.iter().all(|fact| fact.status != TaskStatus::Sent),
+            "an unconfirmed send must not be recorded as Sent"
+        );
     }
 
     #[tokio::test]

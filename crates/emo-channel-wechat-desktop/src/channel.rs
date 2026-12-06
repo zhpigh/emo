@@ -238,25 +238,20 @@ impl WeChatDesktopChannel {
         target_id: &str,
         expected_label: Option<&str>,
     ) -> Result<(), DesktopFailure> {
-        let active = Self::active_conversation(observation)?;
-        if active.target_id != target_id {
-            return Err(DesktopFailure::new(
-                DesktopConnectorState::Error,
-                DesktopReasonCode::ActiveTargetMismatch,
-            ));
-        }
-        let Some(label) = Self::normalized_label(expected_label.unwrap_or(&active.label)) else {
+        // Name resolution comes first so a caller label that does not exist in
+        // the visible list is reported as not found even though the active
+        // conversation is some other, valid row. Legacy callers without a
+        // label fall back to the active row's label for the same resolution.
+        let label = match expected_label {
+            Some(label) => Self::normalized_label(label),
+            None => Self::normalized_label(&Self::active_conversation(observation)?.label),
+        };
+        let Some(label) = label else {
             return Err(DesktopFailure::new(
                 DesktopConnectorState::Error,
                 DesktopReasonCode::ExplicitTargetLabelRequired,
             ));
         };
-        if active.label.trim() != label {
-            return Err(DesktopFailure::new(
-                DesktopConnectorState::Error,
-                DesktopReasonCode::ActiveTargetMismatch,
-            ));
-        }
 
         let mut matches = observation
             .conversations
@@ -272,6 +267,14 @@ impl WeChatDesktopChannel {
             return Err(DesktopFailure::new(
                 DesktopConnectorState::Error,
                 DesktopReasonCode::DesktopTargetAmbiguous,
+            ));
+        }
+
+        let active = Self::active_conversation(observation)?;
+        if active.target_id != target_id || active.label.trim() != label {
+            return Err(DesktopFailure::new(
+                DesktopConnectorState::Error,
+                DesktopReasonCode::ActiveTargetMismatch,
             ));
         }
         if only_match.target_id != target_id {
@@ -578,22 +581,6 @@ impl WeChatDesktopChannel {
             self.config.allows_target(target_id),
             target_id,
             Some(target_label),
-            body,
-        )
-    }
-
-    fn send_text_verified(
-        &self,
-        target_id: &str,
-        body: &SecretBytes,
-    ) -> Result<SentRef, DesktopFailure> {
-        Self::send_verified(
-            self.ui.as_ref(),
-            self.connected.as_ref(),
-            self.last_state.as_ref(),
-            self.config.allows_target(target_id),
-            target_id,
-            None,
             body,
         )
     }
