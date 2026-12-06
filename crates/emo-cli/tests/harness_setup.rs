@@ -1,4 +1,10 @@
-use std::{fs, os::unix::fs::PermissionsExt, process::Command};
+use std::{
+    collections::BTreeMap,
+    fs,
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 use emo_cli::setup::{SetupOptions, apply, plan};
 use serde_json::Value;
@@ -1264,7 +1270,7 @@ fn registry_queries_and_setup_preview_are_read_only_and_redacted() {
     assert!(fs::read_dir(qwen).unwrap().next().is_none());
 }
 
-fn antigravity_options(user: &std::path::Path, home: &std::path::Path) -> SetupOptions {
+fn antigravity_options(user: &Path, home: &Path) -> SetupOptions {
     SetupOptions {
         user_home: user.into(),
         config_overrides: [].into(),
@@ -1278,8 +1284,39 @@ fn antigravity_options(user: &std::path::Path, home: &std::path::Path) -> SetupO
     }
 }
 
+/// Capture every file, directory and symlink target under `root` so a failed
+/// plan can be proven to have written nothing, rather than only returning an
+/// error.
+fn snapshot_tree(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    fn walk(base: &Path, directory: &Path, out: &mut BTreeMap<PathBuf, Vec<u8>>) {
+        let Ok(entries) = fs::read_dir(directory) else {
+            return;
+        };
+        for entry in entries {
+            let path = entry.unwrap().path();
+            let relative = path.strip_prefix(base).unwrap().to_path_buf();
+            let metadata = fs::symlink_metadata(&path).unwrap();
+            if metadata.file_type().is_symlink() {
+                let target = fs::read_link(&path).unwrap();
+                out.insert(
+                    relative,
+                    format!("symlink:{}", target.display()).into_bytes(),
+                );
+            } else if metadata.is_dir() {
+                out.insert(relative, b"directory".to_vec());
+                walk(base, &path, out);
+            } else {
+                out.insert(relative, fs::read(&path).unwrap());
+            }
+        }
+    }
+    let mut out = BTreeMap::new();
+    walk(root, root, &mut out);
+    out
+}
+
 #[test]
-fn antigravity_missing_zero_byte_and_symlinked_configs_fail_before_writing() {
+fn antigravity_missing_config_fails_without_writing() {
     let root = tempfile::tempdir().unwrap();
     let user = root.path().join("home");
     let home = root.path().join("emo-home");
@@ -1289,28 +1326,89 @@ fn antigravity_missing_zero_byte_and_symlinked_configs_fail_before_writing() {
     // The client directory proves Antigravity is present, but emo never creates
     // the missing MCP config on the app's behalf.
     fs::create_dir_all(config.parent().unwrap()).unwrap();
+    let before = snapshot_tree(root.path());
+
     let error = format!("{:#}", plan(&options).unwrap_err());
     assert!(error.contains("Google Antigravity"), "{error}");
-    assert!(error.contains("missing"), "{error}");
+    assert!(
+        error.contains("Antigravity MCP config is missing"),
+        "{error}"
+    );
     assert!(error.contains("official UI"), "{error}");
-    assert!(!home.exists());
+    assert!(!config.exists());
 
-    // A zero-byte file is the app's uninitialized placeholder.
+    assert_eq!(
+        snapshot_tree(root.path()),
+        before,
+        "a failed missing-config plan must not write anything"
+    );
+    assert!(!home.exists());
+}
+
+#[test]
+fn antigravity_zero_byte_config_fails_without_writing() {
+    let root = tempfile::tempdir().unwrap();
+    let user = root.path().join("home");
+    let home = root.path().join("emo-home");
+    let config = user.join(".gemini/config/mcp_config.json");
+    let options = antigravity_options(&user, &home);
+
+    // A zero-byte file is the app's uninitialized placeholder; emo must not
+    // treat it as an empty config it may populate.
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
     fs::write(&config, b"").unwrap();
-    let error = format!("{:#}", plan(&options).unwrap_err());
-    assert!(error.contains("zero bytes"), "{error}");
-    assert!(error.contains("official UI"), "{error}");
-    assert!(!home.exists());
+    let before = snapshot_tree(root.path());
 
-    // A symlinked target is never followed.
-    fs::remove_file(&config).unwrap();
+    let error = format!("{:#}", plan(&options).unwrap_err());
+    assert!(error.contains("Google Antigravity"), "{error}");
+    assert!(error.contains("zero bytes"), "{error}");
+    assert!(
+        error.contains("initialize it in the Antigravity UI"),
+        "{error}"
+    );
+    assert_eq!(fs::read(&config).unwrap(), b"");
+
+    assert_eq!(
+        snapshot_tree(root.path()),
+        before,
+        "a failed zero-byte plan must not write anything"
+    );
+    assert!(!home.exists());
+}
+
+#[test]
+fn antigravity_symlinked_config_fails_without_writing() {
+    let root = tempfile::tempdir().unwrap();
+    let user = root.path().join("home");
+    let home = root.path().join("emo-home");
+    let config = user.join(".gemini/config/mcp_config.json");
+    let options = antigravity_options(&user, &home);
+
+    // A symlinked target is never followed or replaced.
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
     let outside = root.path().join("outside.json");
     fs::write(&outside, b"{}").unwrap();
     std::os::unix::fs::symlink(&outside, &config).unwrap();
+    let before = snapshot_tree(root.path());
+
     let error = format!("{:#}", plan(&options).unwrap_err());
+    assert!(error.contains("Google Antigravity"), "{error}");
     assert!(error.contains("symlink"), "{error}");
-    assert!(!home.exists());
     assert_eq!(fs::read(&outside).unwrap(), b"{}");
+    assert!(
+        fs::symlink_metadata(&config)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(fs::read_link(&config).unwrap(), outside);
+
+    assert_eq!(
+        snapshot_tree(root.path()),
+        before,
+        "a failed symlink plan must not write anything"
+    );
+    assert!(!home.exists());
 }
 
 #[test]
@@ -1375,6 +1473,7 @@ fn antigravity_project_config_emo_entry_requires_acknowledgment() {
     let project_config = project.join(".agents/mcp_config.json");
     let project_before = r#"{"mcpServers":{"emo":{"command":"project-canary"}}}"#;
     fs::write(&project_config, project_before).unwrap();
+    let snapshot = snapshot_tree(root.path());
 
     let mut options = antigravity_options(&user, &home);
     options.project_root = Some(project.clone());
@@ -1387,6 +1486,11 @@ fn antigravity_project_config_emo_entry_requires_acknowledgment() {
     assert_eq!(
         fs::read(&project_config).unwrap(),
         project_before.as_bytes()
+    );
+    assert_eq!(
+        snapshot_tree(root.path()),
+        snapshot,
+        "an unacknowledged project override must not write anything"
     );
     assert!(!home.exists());
 }

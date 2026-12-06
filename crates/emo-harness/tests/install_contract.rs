@@ -1011,7 +1011,10 @@ fn antigravity_requires_an_existing_initialized_config_and_writes_only_documente
         adapter.render(Some(""), &fixture_spec()).unwrap_err()
     );
     assert!(zero.contains("zero bytes"), "{zero}");
-    assert!(zero.contains("official UI"), "{zero}");
+    assert!(
+        zero.contains("initialize it in the Antigravity UI"),
+        "{zero}"
+    );
 
     let invalid = format!(
         "{:#}",
