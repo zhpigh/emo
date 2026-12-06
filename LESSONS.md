@@ -31,11 +31,13 @@ event`.
 
 ## YAML mutation validation
 
-- **Seen 4×** in Hermes exact-head reviews: validation accepted configuration that
-  setup later mutated through root merges or document-root aliases. Validate the
-  complete mutation-observation path, including document-root anchors outside
-  the mapping node and anchor properties on tagged roots, and add a hermetic
-  no-write regression for every accepted shape that could propagate an insertion.
+- **Seen 5×** in exact-head Harness reviews: validation accepted configuration that
+  setup later mutated through root merges, document-root aliases, consumer-equivalent
+  YAML 1.1 key collisions, or inherited includes. Validate the complete
+  effective-configuration and mutation-observation path, including tagged roots,
+  consumer key identities, and include-bearing ancestors, and add a hermetic
+  no-write regression for every accepted shape that could propagate or override an
+  insertion.
 
 ## SQLite shutdown and benchmark scans
 

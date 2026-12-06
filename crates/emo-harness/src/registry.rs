@@ -327,7 +327,7 @@ pub const ADAPTERS: &[HarnessAdapter] = &[
         core_min_version: "0.1.0",
         core_max_version: "0.1.0",
         capabilities: &["harness.plan"],
-        verification: "official MCP docs checked 2026-12-06; offline strict-JSON fixtures only; default detection requires an existing config, OPENCLAW_CONFIG_PATH users set EMO_OPENCLAW_CONFIG_PATH, normal JSON5 fails closed, on-demand stdio startup is documented but not live-tested, and no telemetry setting is added or enabled",
+        verification: "official MCP docs checked 2026-12-06; offline strict-JSON fixtures only; default detection requires an existing config, OPENCLAW_CONFIG_PATH users set EMO_OPENCLAW_CONFIG_PATH, normal JSON5 fails closed, $include on the document root, mcp, or mcp.servers fails closed before planning because included files are not read and effective emo absence or equality cannot be proved, on-demand stdio startup is documented but not live-tested, and no telemetry setting is added or enabled",
     },
     HarnessAdapter {
         id: "hermes-agent",
@@ -343,6 +343,6 @@ pub const ADAPTERS: &[HarnessAdapter] = &[
         core_min_version: "0.1.0",
         core_max_version: "0.1.0",
         capabilities: &["harness.plan"],
-        verification: "official MCP docs checked 2026-12-06; offline YAML fixtures preserve comments and safe root merges unrelated to mcp_servers, reject duplicate keys, and fail closed on aliases or merge keys that can affect or propagate mcp_servers and document-root anchors whose outbound aliases could observe setup mutations; default detection requires an existing config, EMO_HERMES_CONFIG_PATH may create an exact file, lazy mode is omitted without a prior live schema cache, and no live Hermes session was used",
+        verification: "official MCP docs checked 2026-12-06; offline YAML fixtures preserve comments and safe root merges unrelated to mcp_servers, reject duplicate keys using consumer-equivalent YAML 1.1 identities, fail closed on unsupported mapping keys and on aliases or merge keys that can affect or propagate mcp_servers or document-root anchors whose outbound aliases could observe setup mutations; default detection requires an existing config, EMO_HERMES_CONFIG_PATH may create an exact file, lazy mode is omitted without a prior live schema cache, and no live Hermes session was used",
     },
 ];

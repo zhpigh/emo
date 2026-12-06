@@ -772,6 +772,40 @@ fn batch_53_nested_json_duplicate_keys_are_rejected() {
 }
 
 #[test]
+fn openclaw_json_include_ambiguity_fails_closed_and_no_include_updates_normally() {
+    let adapter = ADAPTERS.iter().find(|a| a.id == "openclaw").unwrap();
+    for input in [
+        r#"{"$include":"./root.json","mcp":{"servers":{"other":{"command":"other"}}}}"#,
+        r#"{"mcp":{"$include":"./mcp.json","servers":{"other":{"command":"other"}}}}"#,
+        r#"{"mcp":{"servers":{"$include":"./servers.json","other":{"command":"other"}}}}"#,
+    ] {
+        let error = adapter.render(Some(input), &fixture_spec()).unwrap_err();
+        let message = format!("{error:#}");
+        assert!(message.contains("$include"), "{message}");
+        assert!(
+            message.contains("effective server configuration"),
+            "{message}"
+        );
+        assert!(!message.contains("root.json"), "{message}");
+        assert!(!message.contains("mcp.json"), "{message}");
+        assert!(!message.contains("servers.json"), "{message}");
+        assert!(!message.contains("other"), "{message}");
+    }
+
+    let input = r#"{"theme":"dark","mcp":{"servers":{"other":{"command":"other"}}}}"#;
+    let output = adapter.render(Some(input), &fixture_spec()).unwrap();
+    let value: Value = serde_json::from_slice(&output).unwrap();
+    assert_eq!(value["theme"], "dark");
+    assert_eq!(value["mcp"]["servers"]["other"]["command"], "other");
+    assert_eq!(
+        value["mcp"]["servers"]["emo"]["command"],
+        "/fixture/bin/emo-mcp"
+    );
+    assert_eq!(value["mcp"]["servers"]["emo"]["enabled"], true);
+    assert!(value["mcp"]["servers"].get("$include").is_none());
+}
+
+#[test]
 fn continue_yaml_rejects_duplicate_keys_and_requires_its_metadata() {
     let adapter = ADAPTERS.iter().find(|a| a.id == "continue").unwrap();
     for input in [
@@ -844,6 +878,38 @@ fn hermes_yaml_rejects_duplicate_keys_and_never_guesses_lazy_mode() {
     let emo = servers.get("emo").unwrap();
     let entry = emo.as_mapping().unwrap();
     assert!(entry.get("lazy").is_none());
+}
+
+#[test]
+fn hermes_yaml_duplicate_detection_uses_yaml_11_key_identities() {
+    let adapter = ADAPTERS.iter().find(|a| a.id == "hermes-agent").unwrap();
+    for input in [
+        "settings: {yes: first, true: second}\n",
+        "settings: {on: first, true: second}\n",
+        "settings: {no: first, false: second}\n",
+        "settings: {off: first, false: second}\n",
+        "settings:\n  &label theme: first\n  *label : second\n",
+        "settings:\n  !!str yes: first\n  yes: second\n",
+        "settings: {[theme]: first}\n",
+        "settings: {2001-12-15: first}\n",
+    ] {
+        let error = adapter.render(Some(input), &fixture_spec()).unwrap_err();
+        let message = format!("{error:#}");
+        assert!(message.contains("invalid YAML"), "{message}");
+        assert!(!message.contains("first"), "{message}");
+        assert!(!message.contains("second"), "{message}");
+        assert!(!message.contains("label"), "{message}");
+    }
+
+    for input in [
+        "settings: {\"yes\": first, yes: second}\n",
+        "settings: {y: first, yes: second}\n",
+    ] {
+        let output = adapter.render(Some(input), &fixture_spec()).unwrap();
+        let rendered = String::from_utf8_lossy(&output);
+        assert!(rendered.contains("first"), "{rendered}");
+        assert!(rendered.contains("second"), "{rendered}");
+    }
 }
 
 #[test]

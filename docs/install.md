@@ -46,8 +46,9 @@ case it does not report the Harnesses as configured and writes no Harness config
 ## What `emo setup` does
 
 1. **Plans without writing** — reads every detected Harness config and computes
-   all new file contents first. Malformed JSON/TOML/YAML or duplicate JSON/YAML
-   mapping keys abort before any file is changed.
+   all new file contents first. Malformed JSON/TOML/YAML, duplicate JSON/YAML
+   mapping keys (using consumer-equivalent YAML 1.1 identities for Hermes), or
+   unsupported Hermes mapping keys abort before any file is changed.
 2. **Checks prerequisites** — Unix platform, an executable `emo-mcp`, an
    executable `emo-daemon`, and a usable `EMO_HOME`. A detected Harness is not
    given a broken config when `emo-mcp` is missing; setup fails with the exact
@@ -92,8 +93,8 @@ It also writes `$EMO_HOME/GUIDE.md`, the Harness-independent fallback guide.
 | GitHub Copilot CLI | Existing `~/.copilot/mcp-config.json`, or exact `EMO_COPILOT_MCP_PATH` | `mcpServers.emo` with `type: local`, `command`/`args`/`env`, and a four-tool `tools` allowlist; project `.mcp.json` files are not written | Official docs + offline strict-JSON fixture; no live session |
 | Amazon Q Developer CLI | Existing `~/.aws/amazonq/mcp.json`, or exact `EMO_AMAZON_Q_MCP_PATH`; a directory or `q` binary alone is insufficient | `mcpServers.emo` with `command`/`args`/`env`; certified only for the built-in default agent's legacy global config; workspace `.amazonq/mcp.json` is not written | Official CLI docs + offline strict-JSON fixture; custom/user-default agents must opt in with `useLegacyMcpJson: true`; no live session |
 | Kilo Code CLI | Existing `~/.config/kilo/kilo.json`, or exact `EMO_KILO_CONFIG_PATH`; alternate-only defaults are not detected | Root `mcp.emo` with `type: local`, command array, `environment`, and `enabled: true`; any coexisting supported global filename fails closed before writing | Official CLI/settings docs + offline strict-JSON fixture; `kilo.json` versus `kilo.jsonc` guidance conflicts and no same-scope precedence is documented; no live session |
-| OpenClaw | Existing `~/.openclaw/openclaw.json`, or exact `EMO_OPENCLAW_CONFIG_PATH` | `mcp.servers.emo` with `command`/`args`/`env` and `enabled: true`; normal JSON5 fails closed | Official docs + offline strict-JSON fixture; documented on-demand stdio startup was not live-tested; no telemetry setting is changed |
-| Hermes Agent | Existing `~/.hermes/config.yaml`, or exact `EMO_HERMES_CONFIG_PATH` | Root `mcp_servers.emo` with `command`/`args`/`env`; comments and safe root merges unrelated to `mcp_servers` are preserved; aliases or merges that can affect `mcp_servers` fail closed; `lazy` is omitted without a prior live schema cache | Official docs + offline YAML fixture; no live session |
+| OpenClaw | Existing `~/.openclaw/openclaw.json`, or exact `EMO_OPENCLAW_CONFIG_PATH` | `mcp.servers.emo` with `command`/`args`/`env` and `enabled: true`; normal JSON5 fails closed; `$include` on the document root, `mcp`, or `mcp.servers` fails closed before planning because included files are not read | Official docs + offline strict-JSON fixture; documented on-demand stdio startup was not live-tested; no telemetry setting is changed |
+| Hermes Agent | Existing `~/.hermes/config.yaml`, or exact `EMO_HERMES_CONFIG_PATH` | Root `mcp_servers.emo` with `command`/`args`/`env`; comments and safe root merges unrelated to `mcp_servers` are preserved; duplicate keys use consumer-equivalent YAML 1.1 identities and unsupported mapping keys fail closed; aliases or merges that can affect `mcp_servers` fail closed; `lazy` is omitted without a prior live schema cache | Official docs + offline YAML fixture; no live session |
 
 `emo harness list` and `emo harness show <id>` work offline. `show` also prints the adapter version, API/protocol version, inclusive core compatibility, declared capabilities and verification label. See the [support matrix](harness-matrix.md) for official sources and deferred tools, including Goose. Other clients are **unsupported by setup**; consult their official configuration docs before using the generic recipe. New adapters do not overwrite conflicting `emo` entries, bypass approvals, or add skills. Use a trusted local path and confirm the target and content before sending. Reported paths are placeholders; the private MCP configuration uses real absolute paths so clients can launch the binary. No channel credential is passed in the generated server entry.
 
@@ -109,14 +110,21 @@ also fails closed when `kilo.jsonc`, `config.json`, `opencode.json`, or
 same-scope precedence. A JSONC-only or alternate-only Kilo default is not
 detected, so emo never creates a second active global filename. Zed JSONC is
 unsupported and fails closed. OpenClaw's normal config is JSON5; comments and
-trailing commas therefore fail closed instead of being rewritten. Copilot,
-Amazon Q, Kilo, OpenClaw and Hermes default detection require an existing config
-because an official environment variable, alternate filename, agent policy, or
-broader config format can redirect the active file. Their exact-file overrides
-are sufficient detection evidence and may create a missing file, subject to the
-ambiguity checks above. Hermes YAML preserves root merge keys whose mapping or
-sequence-of-mappings operands, including nested merges, cannot contribute
-`mcp_servers`; the direct `mcp_servers` mapping is then updated without changing
+trailing commas therefore fail closed instead of being rewritten. A `$include`
+on the document root, `mcp`, or `mcp.servers` also fails closed before planning:
+emo does not read included files, so it cannot prove effective absence or
+equality of `emo` without risking an inherited opt-out. Copilot, Amazon Q, Kilo,
+OpenClaw and Hermes default detection require an existing config because an
+official environment variable, alternate filename, agent policy, or broader
+config format can redirect the active file. Their exact-file overrides are
+sufficient detection evidence and may create a missing file, subject to the
+ambiguity checks above. Hermes YAML validates mapping keys throughout the
+document with consumer-equivalent YAML 1.1 identities, so boolean aliases such as
+`yes`/`true` and `no`/`false` collide before mutation; alias, tagged, complex,
+numeric, timestamp, and otherwise unsupported keys fail closed. Hermes YAML
+preserves root merge keys whose mapping or sequence-of-mappings operands,
+including nested merges, cannot contribute `mcp_servers`; the direct
+`mcp_servers` mapping is then updated without changing
 the effective merged settings. A merge source that directly or transitively
 contributes `mcp_servers` fails closed, including when a direct `mcp_servers`
 key would shadow it, so setup cannot drop merged servers or choose between

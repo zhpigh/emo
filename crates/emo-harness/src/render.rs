@@ -130,6 +130,22 @@ fn parse_unique_json(existing: &str) -> Result<Value> {
     Ok(value)
 }
 
+const OPENCLAW_JSON_INCLUDE_AMBIGUITY: &str = "OpenClaw JSON config has $include on mcp.servers or an ancestor; emo cannot prove the effective server configuration";
+
+fn validate_openclaw_json_include_ambiguity(root: &serde_json::Map<String, Value>) -> Result<()> {
+    let mcp = root.get("mcp").and_then(Value::as_object);
+    let servers = mcp
+        .and_then(|mcp| mcp.get("servers"))
+        .and_then(Value::as_object);
+    ensure!(
+        !root.contains_key("$include")
+            && !mcp.is_some_and(|mcp| mcp.contains_key("$include"))
+            && !servers.is_some_and(|servers| servers.contains_key("$include")),
+        "{OPENCLAW_JSON_INCLUDE_AMBIGUITY}"
+    );
+    Ok(())
+}
+
 fn validate_yaml_mapping(mapping: &Mapping) -> Result<()> {
     let mut keys = Vec::new();
     for entry in mapping.entries() {
@@ -145,6 +161,119 @@ fn validate_yaml_mapping(mapping: &Mapping) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum HermesYamlKeyIdentity {
+    Merge,
+    Boolean(bool),
+    Null,
+    String(String),
+}
+
+fn hermes_yaml_plain_key_may_be_non_string(value: &str) -> bool {
+    // Hermes consumes YAML 1.1, which additionally resolves legacy octal,
+    // sexagesimal numbers and timestamps that yaml-edit's YAML 1.2 core schema
+    // can leave as strings. Reject numeric/timestamp-looking keys conservatively
+    // rather than risk missing a consumer-equivalent collision.
+    if matches!(
+        value,
+        ".inf"
+            | ".Inf"
+            | ".INF"
+            | "+.inf"
+            | "+.Inf"
+            | "+.INF"
+            | "-.inf"
+            | "-.Inf"
+            | "-.INF"
+            | ".nan"
+            | ".NaN"
+            | ".NAN"
+    ) {
+        return true;
+    }
+    let mut chars = value.chars();
+    match chars.next() {
+        Some(c) if c.is_ascii_digit() => true,
+        Some('+' | '-') => matches!(chars.next(), Some(c) if c.is_ascii_digit()),
+        Some('.') => matches!(chars.next(), Some(c) if c.is_ascii_digit()),
+        _ => false,
+    }
+}
+
+fn hermes_yaml_key_identity(key: &YamlNode) -> Result<HermesYamlKeyIdentity> {
+    let YamlNode::Scalar(scalar) = key else {
+        bail!("invalid YAML: unsupported mapping key");
+    };
+    if is_yaml_merge_key(key) {
+        return Ok(HermesYamlKeyIdentity::Merge);
+    }
+
+    let value = scalar.as_string();
+    if scalar.is_quoted() || scalar.is_block() {
+        return Ok(HermesYamlKeyIdentity::String(value));
+    }
+    match value.as_str() {
+        "yes" | "Yes" | "YES" | "true" | "True" | "TRUE" | "on" | "On" | "ON" => {
+            return Ok(HermesYamlKeyIdentity::Boolean(true));
+        }
+        "no" | "No" | "NO" | "false" | "False" | "FALSE" | "off" | "Off" | "OFF" => {
+            return Ok(HermesYamlKeyIdentity::Boolean(false));
+        }
+        "" | "~" | "null" | "Null" | "NULL" => {
+            return Ok(HermesYamlKeyIdentity::Null);
+        }
+        _ => {}
+    }
+    if hermes_yaml_plain_key_may_be_non_string(&value)
+        || ScalarValue::from_scalar(scalar).scalar_type() != ScalarType::String
+    {
+        bail!("invalid YAML: unsupported mapping key");
+    }
+    Ok(HermesYamlKeyIdentity::String(value))
+}
+
+fn validate_hermes_yaml_mapping(mapping: &Mapping) -> Result<()> {
+    let mut keys: Vec<HermesYamlKeyIdentity> = Vec::new();
+    for entry in mapping.entries() {
+        let key = entry
+            .key_node()
+            .ok_or_else(|| anyhow!("invalid YAML: mapping key missing"))?;
+        let identity = hermes_yaml_key_identity(&key)?;
+        if keys.iter().any(|previous| previous == &identity) {
+            bail!("invalid YAML: duplicate mapping key");
+        }
+        keys.push(identity);
+        if let Some(value) = entry.value_node() {
+            validate_hermes_yaml_node(&value)?;
+        }
+    }
+    Ok(())
+}
+
+fn validate_hermes_yaml_sequence(sequence: &Sequence) -> Result<()> {
+    for value in sequence.values() {
+        validate_hermes_yaml_node(&value)?;
+    }
+    Ok(())
+}
+
+fn validate_hermes_yaml_node(node: &YamlNode) -> Result<()> {
+    match node {
+        YamlNode::Mapping(mapping) => validate_hermes_yaml_mapping(mapping),
+        YamlNode::Sequence(sequence) => validate_hermes_yaml_sequence(sequence),
+        YamlNode::TaggedNode(tagged) => {
+            if let Some(mapping) = tagged.as_mapping() {
+                validate_hermes_yaml_mapping(&mapping)?;
+            }
+            if let Some(sequence) = tagged.as_sequence() {
+                validate_hermes_yaml_sequence(&sequence)?;
+            }
+            Ok(())
+        }
+        YamlNode::Scalar(_) | YamlNode::Alias(_) => Ok(()),
+    }
 }
 
 fn validate_yaml_sequence(sequence: &Sequence) -> Result<()> {
@@ -451,7 +580,7 @@ fn render_hermes_yaml(existing: Option<&str>, command: &str, home: &str) -> Resu
     let root = document
         .as_mapping()
         .ok_or_else(|| anyhow!("Hermes YAML config must be a mapping"))?;
-    validate_yaml_mapping(&root)?;
+    validate_hermes_yaml_mapping(&root)?;
     validate_hermes_merge_ambiguity(&document, &root)?;
     let servers = if root.contains_key("mcp_servers") {
         root.get_mapping("mcp_servers")
@@ -584,6 +713,9 @@ impl HarnessAdapter {
         let root_object = root
             .as_object_mut()
             .ok_or_else(|| anyhow!("config must be an object"))?;
+        if self.format == Format::OpenClawJson {
+            validate_openclaw_json_include_ambiguity(root_object)?;
+        }
         let servers = if self.format == Format::AmpJson {
             root_object
                 .entry("amp.mcpServers")

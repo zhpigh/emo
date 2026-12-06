@@ -429,6 +429,66 @@ fn duplicate_json_keys_abort_planning_before_any_write() {
 }
 
 #[test]
+fn openclaw_include_ambiguity_aborts_planning_before_any_write() {
+    for (target_json, included_name, included_json) in [
+        (
+            r#"{"$include":"./root.json","mcp":{"servers":{"other":{"command":"other"}}}}"#,
+            "root.json",
+            r#"{"mcp":{"servers":{"emo":{"enabled":false,"command":"/managed/bin/emo-mcp"}}}}"#,
+        ),
+        (
+            r#"{"mcp":{"$include":"./mcp.json","servers":{"other":{"command":"other"}}}}"#,
+            "mcp.json",
+            r#"{"servers":{"emo":{"enabled":false,"command":"/managed/bin/emo-mcp"}}}"#,
+        ),
+        (
+            r#"{"mcp":{"servers":{"$include":"./servers.json","other":{"command":"other"}}}}"#,
+            "servers.json",
+            r#"{"emo":{"enabled":false,"command":"/managed/bin/emo-mcp"}}"#,
+        ),
+    ] {
+        let user = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let target = user.path().join("openclaw/openclaw.json");
+        fs::create_dir_all(target.parent().unwrap()).unwrap();
+        fs::write(&target, target_json).unwrap();
+        let included = target.parent().unwrap().join(included_name);
+        fs::write(&included, included_json).unwrap();
+
+        let claude = user.path().join(".claude.json");
+        let claude_before = r#"{"mcpServers":{"other":{"command":"other"}}}"#;
+        fs::write(&claude, claude_before).unwrap();
+        let options = SetupOptions {
+            user_home: user.path().into(),
+            config_overrides: [("EMO_OPENCLAW_CONFIG_PATH", target.clone())].into(),
+            emo_home: home.path().into(),
+            mcp_command: std::env::current_exe().unwrap(),
+            daemon_command: None,
+            path_entries: vec![],
+            dry_run: false,
+        };
+
+        let error = plan(&options).unwrap_err();
+        let message = format!("{error:#}");
+        assert!(message.contains("$include"), "{message}");
+        assert!(
+            message.contains("effective server configuration"),
+            "{message}"
+        );
+        assert!(!message.contains(included_name), "{message}");
+        assert!(!message.contains("/managed/bin/emo-mcp"), "{message}");
+        assert!(
+            !message.contains(user.path().to_str().unwrap()),
+            "{message}"
+        );
+        assert_eq!(fs::read(&target).unwrap(), target_json.as_bytes());
+        assert_eq!(fs::read(&included).unwrap(), included_json.as_bytes());
+        assert_eq!(fs::read(&claude).unwrap(), claude_before.as_bytes());
+        assert_eq!(fs::read_dir(home.path()).unwrap().count(), 0);
+    }
+}
+
+#[test]
 fn continue_yaml_errors_abort_planning_before_any_write() {
     for duplicate in [
         "name: first\nname: second\nversion: 1.0.0\nschema: v1\n",
@@ -494,6 +554,42 @@ fn hermes_yaml_errors_abort_planning_before_any_write() {
             message.contains("YAML") || message.contains("mcp_servers"),
             "{message}"
         );
+        assert_eq!(fs::read(&target).unwrap(), invalid.as_bytes());
+        assert_eq!(fs::read(&claude).unwrap(), claude_before.as_bytes());
+        assert_eq!(fs::read_dir(home.path()).unwrap().count(), 0);
+    }
+}
+
+#[test]
+fn hermes_yaml_11_key_errors_abort_planning_before_any_write() {
+    for invalid in [
+        "settings: {yes: first, true: second}\n",
+        "settings:\n  &label theme: first\n  *label : second\n",
+    ] {
+        let user = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let target = user.path().join("hermes/config.yaml");
+        fs::create_dir_all(target.parent().unwrap()).unwrap();
+        fs::write(&target, invalid).unwrap();
+        let claude = user.path().join(".claude.json");
+        let claude_before = r#"{"mcpServers":{"other":{"command":"other"}}}"#;
+        fs::write(&claude, claude_before).unwrap();
+        let options = SetupOptions {
+            user_home: user.path().into(),
+            config_overrides: [("EMO_HERMES_CONFIG_PATH", target.clone())].into(),
+            emo_home: home.path().into(),
+            mcp_command: std::env::current_exe().unwrap(),
+            daemon_command: None,
+            path_entries: vec![],
+            dry_run: false,
+        };
+
+        let error = plan(&options).unwrap_err();
+        let message = format!("{error:#}");
+        assert!(message.contains("invalid YAML"), "{message}");
+        assert!(!message.contains("first"), "{message}");
+        assert!(!message.contains("second"), "{message}");
+        assert!(!message.contains("label"), "{message}");
         assert_eq!(fs::read(&target).unwrap(), invalid.as_bytes());
         assert_eq!(fs::read(&claude).unwrap(), claude_before.as_bytes());
         assert_eq!(fs::read_dir(home.path()).unwrap().count(), 0);

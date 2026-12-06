@@ -290,10 +290,10 @@ async fn run() -> anyhow::Result<ExitCode> {
                             "configuration: default detection requires an existing kilo.json; Kilo docs conflict on kilo.json versus standard kilo.jsonc and document no same-scope precedence, so coexisting supported global filenames fail closed; EMO_KILO_CONFIG_PATH may create an isolated exact file; JSONC fails closed"
                         ),
                         emo_harness::Format::OpenClawJson => println!(
-                            "configuration: default detection requires an existing strict-JSON file; OPENCLAW_CONFIG_PATH users set EMO_OPENCLAW_CONFIG_PATH; normal JSON5 fails closed"
+                            "configuration: default detection requires an existing strict-JSON file; OPENCLAW_CONFIG_PATH users set EMO_OPENCLAW_CONFIG_PATH; normal JSON5 fails closed; $include on the document root, mcp, or mcp.servers fails closed before planning because included files are not read"
                         ),
                         emo_harness::Format::HermesYaml => println!(
-                            "configuration: default detection requires an existing YAML config; EMO_HERMES_CONFIG_PATH may create an exact file; comments and safe root merges are preserved, aliases or merge keys affecting mcp_servers and document-root anchors fail closed, and lazy mode is omitted without a prior live schema cache"
+                            "configuration: default detection requires an existing YAML config; EMO_HERMES_CONFIG_PATH may create an exact file; comments and safe root merges are preserved, duplicate keys use consumer-equivalent YAML 1.1 identities, unsupported mapping keys and aliases or merge keys affecting mcp_servers or document-root anchors fail closed, and lazy mode is omitted without a prior live schema cache"
                         ),
                         _ => {}
                     }
