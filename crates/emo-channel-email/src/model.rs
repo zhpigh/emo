@@ -143,6 +143,7 @@ pub fn is_valid_address(address: &str) -> bool {
 /// Unambiguous identity for one account/folder transport space. Length prefixes
 /// keep delimiters inside account ids or folder names from aliasing another pair.
 pub(crate) fn transport_space_key(account_id: &str, folder: &str) -> String {
+    let folder = crate::config::canonical_folder_name(folder);
     format!(
         "{}:{}:{}:{}",
         account_id.len(),
@@ -261,7 +262,7 @@ pub fn parse_raw_envelope(
         .collect();
     let metadata = EmailMessageMetadata {
         account_id: account_id.to_owned(),
-        folder: raw.folder.clone(),
+        folder: crate::config::canonical_folder_name(&raw.folder).to_owned(),
         uidvalidity,
         uid: raw.uid,
         rfc_message_id,

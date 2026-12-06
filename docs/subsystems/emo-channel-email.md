@@ -104,11 +104,13 @@ metadata only.
 
 ## Inbound IMAP
 
-- Only explicitly watched folders are scanned; the default is `INBOX`. Duplicate
-  folder entries are rejected. RFC 3501 INBOX aliases such as `INBOX`, `inbox`,
-  and `InBoX` are compared case-insensitively for duplicate detection; other IMAP
-  folder names remain case-sensitive, so `Archive` and `archive` may coexist.
-  Sent, Drafts, and Trash are not watched unless explicitly configured.
+- Only explicitly watched folders are scanned; the default is `INBOX`. RFC 3501
+  INBOX aliases such as `INBOX`, `inbox`, and `InBoX` are canonicalized to one
+  `INBOX` identity at configuration and transport boundaries. Duplicate
+  equivalent INBOX aliases and exact duplicate ordinary folder names are rejected.
+  Other IMAP folder names remain case-sensitive, so `Archive` and `archive` may
+  coexist and retain distinct identities. Sent, Drafts, and Trash are not watched
+  unless explicitly configured.
 - `UID FETCH` uses `BODY.PEEK[...]` and never sets `\Seen`.
 - Production `UID SEARCH` queries at most 256 consecutive UID values at a time,
   bounded by the selected mailbox's high-water mark. Empty windows advance the
@@ -214,19 +216,21 @@ Configuration is environment-only and read by `emo-daemon run`. Documentation
 lists names, never credential values. Credentials stay in the daemon process
 environment only. Run `emo doctor --offline --channel email` for a
 side-effect-free readiness report; it applies the same pure account validation
-as daemon startup, checks environment-variable names and credential presence,
-and never prints values or contacts a provider.
+as daemon startup, rejects empty account selections and non-Unicode watched
+folders, and validates email credentials and OAuth client settings for the same
+empty/whitespace/non-Unicode failures as startup. It never retains or prints
+values and never contacts a provider.
 
 | Variable | Meaning |
 | --- | --- |
-| `EMO_EMAIL_ACCOUNTS` | Comma-separated internal account ids. Absent or empty means the email channel is not registered. |
+| `EMO_EMAIL_ACCOUNTS` | Comma-separated internal account ids. Absent, empty, or whitespace-only means the email channel is not registered; a nonblank value with no account ids is invalid. |
 | `EMO_EMAIL_ACCOUNT_<PREFIX>_IMAP_HOST` | Required IMAP host; implicit TLS port 993. |
 | `EMO_EMAIL_ACCOUNT_<PREFIX>_SMTP_HOST` | Required SMTP submission host; implicit TLS port 465. |
 | `EMO_EMAIL_ACCOUNT_<PREFIX>_AUTH_MODE` | Required: `oauth2` or explicit `app_password`. |
 | `EMO_EMAIL_ACCOUNT_<PREFIX>_CREDENTIAL` | Required OAuth2 access token (or refresh token when refresh is configured) or app-password secret for the selected mode. |
 | `EMO_EMAIL_ACCOUNT_<PREFIX>_FROM` | Required sending identity for the account. |
 | `EMO_EMAIL_ACCOUNT_<PREFIX>_DEFAULT_IDENTITY` | Optional `0/1`; default `0`. At most one account may be the explicit default. A single account is implicit regardless. |
-| `EMO_EMAIL_ACCOUNT_<PREFIX>_WATCH_FOLDERS` | Optional comma-separated folders; default `INBOX`. Case-variant INBOX aliases and exact duplicate folders are rejected; ordinary folder names remain case-sensitive. |
+| `EMO_EMAIL_ACCOUNT_<PREFIX>_WATCH_FOLDERS` | Optional comma-separated folders; default `INBOX`. Case-variant INBOX aliases are accepted and canonicalized to `INBOX`; duplicate equivalent aliases are rejected. Ordinary folder names remain case-sensitive. Non-Unicode values fail startup. |
 | `EMO_EMAIL_ACCOUNT_<PREFIX>_EXTERNAL_RECIPIENTS` | Owner-configured, comma-separated recipient allowlist. Every To/Cc/Bcc address must appear in it. Unset or empty denies all sends. |
 | `EMO_EMAIL_ALLOW_ATTACHMENTS` | `0/1`; default `0`. File sends also require `EMO_SEND_ROOT`. |
 | `EMO_EMAIL_ALLOW_BCC` | `0/1`; default `0`. |
@@ -254,6 +258,39 @@ token. Refresh responses are bounded; emo-owned form, response accumulator, and
 parsed-token buffers wipe on release. This does not guarantee wiping inside
 third-party HTTP/TLS, operating system, or provider buffers. Provider error
 responses never enter emo errors or logs.
+
+## Residual security and operational risks
+
+These are explicit limits, not claims that the corresponding risks are solved:
+
+- **Same-user raw IPC:** the local IPC capability is a same-user trust boundary.
+  A process running as the daemon user that can access the socket and capability
+  can invoke authorized daemon commands, including the email approval path.
+  Attachment approval therefore protects against the Harness-facing API, not a
+  compromised same-user process; OS user isolation remains the outer boundary.
+- **Unbounded IPC queues:** the pre-existing daemon IPC response writer and
+  subscriber fan-out use unbounded channels. Email does not introduce or remove
+  that behavior. A slow or malicious local subscriber can still cause memory
+  growth; bounding those queues is separate daemon-wide work.
+- **Non-zeroized metadata and response chunks:** message bodies, account
+  credentials, emo-owned OAuth form/response accumulators, and parsed tokens use
+  wiping buffers, but ordinary Rust metadata strings and third-party HTTP/TLS
+  response chunks are not guaranteed to be zeroized. Copies can remain in
+  allocator or dependency buffers after release.
+- **Per-container MIME part limits:** the 256-part limit applies independently to
+  each multipart container, not as one global count across all nested
+  containers. Depth, raw-message size, and decoded text limits still bound the
+  parser, but the aggregate number of MIME parts can exceed 256.
+- **Programmatic endpoint port cross-pairing:** environment configuration pins
+  IMAP to 993 and SMTP to 465, but the public `Endpoint` validator accepts either
+  port for either transport. A programmatic `EmailConfig` can therefore
+  cross-pair those ports and pass validation. Production environment startup is
+  not affected; protocol-specific endpoint types or validation remain future
+  hardening work.
+- **Text-only send approval:** text-only external sends rely on the owner's
+  prior per-account recipient allowlist and do not require a fresh per-send human
+  approval. Attachment sends add the daemon-owned approval step, but this does
+  not turn text-only delivery into a per-send confirmation flow.
 
 ## Tests and unverified deployment items
 

@@ -288,6 +288,123 @@ fn inbox_alias_and_case_sensitive_ordinary_folders_remain_valid() {
 }
 
 #[test]
+fn programmatic_inbox_aliases_are_canonicalized_at_channel_construction() {
+    let mut config = single_account_config();
+    config.accounts[0].watched_folders = vec![
+        "iNbOx".into(),
+        "Archive".into(),
+        "archive".into(),
+        "Inbox.Archive".into(),
+    ];
+    let (channel, _) = mock_channel(config);
+    // Access through a parsed envelope below; construction itself must reject
+    // no valid mixed-case ordinary folders.
+    let raw = raw_mime(
+        "InBoX",
+        9,
+        "friend@example.test",
+        "owner@example.test",
+        "subject",
+        "inbox-alias@example.test",
+        "body",
+    );
+    let parsed = channel.parse_inbound("acct_a1", &raw, 1).unwrap();
+    assert_eq!(parsed.1.folder, "INBOX");
+}
+
+#[test]
+fn transport_copy_and_public_identity_canonicalize_only_inbox_aliases() {
+    use crate::model::{transport_copy_key, transport_space_key};
+
+    assert_eq!(
+        transport_space_key("acct_a1", "InBoX"),
+        transport_space_key("acct_a1", "INBOX")
+    );
+    assert_eq!(
+        transport_copy_key("acct_a1", "inbox", 7, 42),
+        transport_copy_key("acct_a1", "INBOX", 7, 42)
+    );
+    assert_ne!(
+        transport_copy_key("acct_a1", "Archive", 7, 42),
+        transport_copy_key("acct_a1", "archive", 7, 42)
+    );
+
+    let (channel, _) = mock_channel(single_account_config());
+    let inbox = raw_mime(
+        "inbox",
+        42,
+        "friend@example.test",
+        "owner@example.test",
+        "subject",
+        "same@example.test",
+        "body",
+    );
+    let alias = RawEnvelope {
+        folder: "InBoX".into(),
+        ..inbox.clone()
+    };
+    let first = channel.parse_inbound("acct_a1", &inbox, 7).unwrap();
+    let second = channel.parse_inbound("acct_a1", &alias, 7).unwrap();
+    assert_eq!(first.0.envelope.message_id, second.0.envelope.message_id);
+    assert_eq!(
+        first.0.envelope.conversation_id,
+        second.0.envelope.conversation_id
+    );
+    assert_eq!(first.1.folder, "INBOX");
+    assert_eq!(second.1.folder, "INBOX");
+
+    let archive = RawEnvelope {
+        folder: "Archive".into(),
+        ..inbox.clone()
+    };
+    let lower_archive = RawEnvelope {
+        folder: "archive".into(),
+        ..inbox
+    };
+    let upper = channel.parse_inbound("acct_a1", &archive, 7).unwrap();
+    let lower = channel.parse_inbound("acct_a1", &lower_archive, 7).unwrap();
+    assert_ne!(upper.0.envelope.message_id, lower.0.envelope.message_id);
+    assert_ne!(
+        upper.0.envelope.conversation_id,
+        lower.0.envelope.conversation_id
+    );
+    assert_eq!(upper.1.folder, "Archive");
+    assert_eq!(lower.1.folder, "archive");
+}
+
+#[test]
+fn inbox_aliases_remain_isolated_between_accounts() {
+    let mut left = account("acct_a1", "owner@example.test");
+    let mut right = account("acct_a2", "work@example.test");
+    left.watched_folders = vec!["inbox".into()];
+    right.watched_folders = vec!["InBoX".into()];
+    let (channel, _) = mock_channel(EmailConfig {
+        accounts: vec![left, right],
+        ..EmailConfig::default()
+    });
+    let raw = raw_mime(
+        "INBOX",
+        42,
+        "friend@example.test",
+        "owner@example.test",
+        "subject",
+        "same@example.test",
+        "body",
+    );
+    let left = channel.parse_inbound("acct_a1", &raw, 7).unwrap();
+    let alias = RawEnvelope {
+        folder: "iNbOx".into(),
+        ..raw
+    };
+    let right = channel.parse_inbound("acct_a2", &alias, 7).unwrap();
+    assert_ne!(left.0.envelope.message_id, right.0.envelope.message_id);
+    assert_ne!(
+        left.0.envelope.conversation_id,
+        right.0.envelope.conversation_id
+    );
+}
+
+#[test]
 fn multiple_default_identities_are_rejected() {
     let config = EmailConfig {
         accounts: vec![

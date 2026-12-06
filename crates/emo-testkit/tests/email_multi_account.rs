@@ -116,6 +116,34 @@ fn multiple_accounts_without_default_or_with_two_defaults_fail_closed() {
     assert!(two_defaults.resolve_identity(None).is_err());
 }
 
+#[test]
+fn inbox_alias_identity_does_not_cross_accounts() {
+    let mut config = two_accounts();
+    config.accounts[0].watched_folders = vec!["inbox".into()];
+    config.accounts[1].watched_folders = vec!["InBoX".into()];
+    let (channel, _) = channel(config);
+    let raw = emo_channel_email::RawEnvelope {
+        folder: "INBOX".into(),
+        uid: 42,
+        raw: SecretBytes::from_text(
+            "From: friend@example.test\r\nTo: owner@example.test\r\nSubject: shared UID\r\nMessage-ID: <same@example.test>\r\n\r\nfixture body\r\n",
+        ),
+    };
+    let left = channel.parse_inbound("acct_a1", &raw, 7).unwrap();
+    let alias = emo_channel_email::RawEnvelope {
+        folder: "iNbOx".into(),
+        ..raw
+    };
+    let right = channel.parse_inbound("acct_a2", &alias, 7).unwrap();
+    assert_ne!(left.0.envelope.message_id, right.0.envelope.message_id);
+    assert_ne!(
+        left.0.envelope.conversation_id,
+        right.0.envelope.conversation_id
+    );
+    assert_eq!(left.1.folder, "INBOX");
+    assert_eq!(right.1.folder, "INBOX");
+}
+
 #[tokio::test]
 async fn send_via_explicit_identity_succeeds() {
     let (channel, smtp) = channel(two_accounts());

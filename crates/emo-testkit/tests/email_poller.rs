@@ -219,6 +219,125 @@ fn controlled_channel(
     (channel, tracker, slow_idle)
 }
 
+struct InboxAliasState {
+    polls: AtomicUsize,
+    folders: Mutex<Vec<String>>,
+}
+
+struct InboxAliasSession {
+    state: Arc<InboxAliasState>,
+}
+
+struct InboxAliasConnector {
+    state: Arc<InboxAliasState>,
+}
+
+#[async_trait]
+impl ImapSession for InboxAliasSession {
+    async fn authenticate(&mut self, _credentials: &AuthCredentials) -> EmoResult<()> {
+        Ok(())
+    }
+
+    async fn select(&mut self, folder: &str) -> EmoResult<Option<u64>> {
+        self.state.folders.lock().unwrap().push(folder.to_owned());
+        Ok(Some(7))
+    }
+
+    async fn poll_new(&mut self, folder: &str, since_uid: u64) -> EmoResult<PollResult> {
+        self.state.folders.lock().unwrap().push(folder.to_owned());
+        let poll = self.state.polls.fetch_add(1, Ordering::SeqCst);
+        let folder = if poll % 2 == 0 { "INBOX" } else { "iNbOx" };
+        Ok(PollResult {
+            uidvalidity: 7,
+            envelopes: vec![emo_channel_email::RawEnvelope {
+                folder: folder.into(),
+                uid: 42,
+                raw: SecretBytes::from_text(
+                    "From: friend@example.test\r\nTo: owner@example.test\r\nSubject: alias\r\nMessage-ID: <alias@example.test>\r\n\r\nfixture body\r\n",
+                ),
+            }],
+            // Always replay the same copy so only the delivery-dedupe key can
+            // suppress it; cursor state alone must not hide a broken key.
+            search_cursor: since_uid.max(42),
+            backlog_remaining: false,
+            idle_supported: false,
+        })
+    }
+
+    async fn fetch_peek(
+        &mut self,
+        _folder: &str,
+        _uid: u64,
+    ) -> EmoResult<emo_channel_email::RawEnvelope> {
+        Err(EmoError::NotFound)
+    }
+
+    async fn idle(&mut self, _folder: &str, _timeout: Duration) -> EmoResult<bool> {
+        Ok(false)
+    }
+
+    async fn logout(&mut self) -> EmoResult<()> {
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl ImapConnector for InboxAliasConnector {
+    async fn connect(&self, _endpoint: &Endpoint) -> EmoResult<Box<dyn ImapSession>> {
+        Ok(Box::new(InboxAliasSession {
+            state: Arc::clone(&self.state),
+        }))
+    }
+}
+
+#[tokio::test]
+async fn inbox_alias_polling_uses_one_canonical_state_and_delivery_identity() {
+    let state = Arc::new(InboxAliasState {
+        polls: AtomicUsize::new(0),
+        folders: Mutex::new(Vec::new()),
+    });
+    let mut watched = account("alias", true);
+    watched.imap.host = "alias-imap.test".into();
+    watched.watched_folders = vec!["iNbOx".into()];
+    let channel = emo_channel_email::EmailChannel::with_transports(
+        EmailConfig {
+            accounts: vec![watched],
+            poll_interval: Duration::from_millis(250),
+            ..EmailConfig::default()
+        },
+        Arc::new(InboxAliasConnector {
+            state: Arc::clone(&state),
+        }),
+        Arc::new(mock::MockSmtpConnector::default()),
+        Duration::from_millis(1),
+    )
+    .unwrap();
+    channel.connect().unwrap();
+
+    let first = tokio::time::timeout(Duration::from_secs(2), channel.next_event())
+        .await
+        .expect("first poll must deliver the INBOX copy")
+        .expect("first inbound event");
+    assert!(first.envelope.message_id.starts_with("email:msg:"));
+    assert!(state.polls.load(Ordering::SeqCst) >= 1);
+    assert_eq!(
+        tokio::time::timeout(Duration::from_millis(700), channel.next_event())
+            .await
+            .ok(),
+        None
+    );
+    assert!(state.polls.load(Ordering::SeqCst) >= 2);
+    assert!(
+        state
+            .folders
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|folder| folder == "INBOX")
+    );
+    channel.shutdown().await;
+}
+
 #[tokio::test]
 async fn one_slow_idle_does_not_block_another_account_and_shutdown_is_prompt() {
     let mut slow = account("slow", true);

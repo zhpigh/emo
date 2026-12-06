@@ -1,7 +1,7 @@
 //! Focused environment parsing regression test. This integration-test binary
 //! contains one test so process environment mutation cannot race another test.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::time::Duration;
 
 use emo_channel_email::config::EmailAccount;
@@ -16,6 +16,15 @@ struct EnvGuard(Vec<(String, Option<OsString>)>);
 
 impl EnvGuard {
     fn set(&mut self, name: impl Into<String>, value: &str) {
+        let name = name.into();
+        let previous = std::env::var_os(&name);
+        self.0.push((name.clone(), previous));
+        // SAFETY: this binary has exactly one test and does not spawn threads
+        // that read the environment while these values are installed.
+        unsafe { std::env::set_var(name, value) };
+    }
+
+    fn set_os(&mut self, name: impl Into<String>, value: &OsStr) {
         let name = name.into();
         let previous = std::env::var_os(&name);
         self.0.push((name.clone(), previous));
@@ -75,6 +84,56 @@ fn email_environment_validation_is_fail_closed() {
         config.resolve_identity(None).unwrap().from,
         "owner@example.test"
     );
+
+    env.set(format!("{prefix}_WATCH_FOLDERS"), "InBoX,Archive,archive");
+    let config = EmailConfig::from_env().unwrap().unwrap();
+    assert_eq!(
+        config.accounts[0].watched_folders,
+        vec!["INBOX", "Archive", "archive"]
+    );
+    for duplicate in ["INBOX,inbox", "InBoX,INBOX"] {
+        env.set(format!("{prefix}_WATCH_FOLDERS"), duplicate);
+        assert!(EmailConfig::from_env().is_err(), "{duplicate:?}");
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        env.set_os(
+            format!("{prefix}_WATCH_FOLDERS"),
+            OsStr::from_bytes(b"INBOX,\xff"),
+        );
+        assert!(EmailConfig::from_env().is_err());
+    }
+    env.remove(format!("{prefix}_WATCH_FOLDERS"));
+    assert_eq!(
+        EmailConfig::from_env().unwrap().unwrap().accounts[0].watched_folders,
+        vec!["INBOX"]
+    );
+
+    for invalid in ["", "   "] {
+        env.set(ENV_ACCOUNTS, invalid);
+        assert!(EmailConfig::from_env().unwrap().is_none());
+    }
+    for invalid in [",", ",,", " , , "] {
+        env.set(ENV_ACCOUNTS, invalid);
+        assert!(EmailConfig::from_env().is_err(), "{invalid:?}");
+    }
+    env.set(ENV_ACCOUNTS, &account);
+
+    env.set(format!("{prefix}_CREDENTIAL"), "");
+    assert!(EmailConfig::from_env().is_err());
+    env.set(format!("{prefix}_CREDENTIAL"), " \t ");
+    assert!(EmailConfig::from_env().is_err());
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        env.set_os(
+            format!("{prefix}_CREDENTIAL"),
+            OsStr::from_bytes(b"\xffcredential-canary"),
+        );
+        assert!(EmailConfig::from_env().is_err());
+    }
+    env.set(format!("{prefix}_CREDENTIAL"), "test-token");
 
     env.set(ENV_POLL_MS, "300000");
     let config = EmailConfig::from_env().unwrap().unwrap();
@@ -151,6 +210,41 @@ fn email_environment_validation_is_fail_closed() {
         .expect("invalid selected OAuth settings must fail startup");
     assert!(error.to_string().contains("HTTPS"));
     assert!(!error.to_string().contains("secret"));
+
+    env.set(
+        "EMO_EMAIL_OAUTH_TOKEN_URL",
+        "https://oauth.example.test/token",
+    );
+    env.remove("EMO_EMAIL_OAUTH_CLIENT_ID");
+    assert!(EmailChannel::new(oauth_config.clone()).is_err());
+    env.set("EMO_EMAIL_OAUTH_CLIENT_ID", "");
+    assert!(EmailChannel::new(oauth_config.clone()).is_err());
+    env.set("EMO_EMAIL_OAUTH_CLIENT_ID", "   ");
+    assert!(EmailChannel::new(oauth_config.clone()).is_err());
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        env.set_os(
+            "EMO_EMAIL_OAUTH_CLIENT_ID",
+            OsStr::from_bytes(b"\xffclient-id-canary"),
+        );
+        assert!(EmailChannel::new(oauth_config.clone()).is_err());
+    }
+    env.set("EMO_EMAIL_OAUTH_CLIENT_ID", "client-id");
+    env.set("EMO_EMAIL_OAUTH_CLIENT_SECRET", "");
+    assert!(EmailChannel::new(oauth_config.clone()).is_err());
+    env.set("EMO_EMAIL_OAUTH_CLIENT_SECRET", "   ");
+    assert!(EmailChannel::new(oauth_config.clone()).is_err());
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        env.set_os(
+            "EMO_EMAIL_OAUTH_CLIENT_SECRET",
+            OsStr::from_bytes(b"\xffclient-secret-canary"),
+        );
+        assert!(EmailChannel::new(oauth_config.clone()).is_err());
+    }
+    env.remove("EMO_EMAIL_OAUTH_CLIENT_SECRET");
 
     let mut app_password_account = oauth_account;
     app_password_account.credentials =

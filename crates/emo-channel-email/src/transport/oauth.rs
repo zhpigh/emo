@@ -362,14 +362,15 @@ fn parse_endpoint(value: &str) -> EmoResult<reqwest::Url> {
 
 pub(super) fn optional_secret_env(name: &str) -> EmoResult<Option<Zeroizing<String>>> {
     match std::env::var(name) {
-        Ok(value) if value.is_empty() => Ok(None),
-        Ok(value) if value.trim().is_empty() => {
-            drop(Zeroizing::new(value));
-            Err(EmoError::InvalidInput(
-                "email credential environment configuration is invalid".into(),
-            ))
+        Ok(value) => {
+            if value.trim().is_empty() {
+                drop(Zeroizing::new(value));
+                return Err(EmoError::InvalidInput(
+                    "email credential environment configuration is invalid".into(),
+                ));
+            }
+            Ok(Some(Zeroizing::new(value)))
         }
-        Ok(value) => Ok(Some(Zeroizing::new(value))),
         Err(std::env::VarError::NotPresent) => Ok(None),
         Err(std::env::VarError::NotUnicode(value)) => {
             drop(Zeroizing::new(value.into_encoded_bytes()));

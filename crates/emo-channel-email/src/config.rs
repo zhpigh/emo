@@ -89,6 +89,16 @@ pub fn validate_from_identity(from: &str) -> EmoResult<()> {
     Ok(())
 }
 
+/// Canonicalize only RFC 3501's case-insensitive INBOX name. Every other IMAP
+/// folder name retains its exact case.
+pub fn canonical_folder_name(folder: &str) -> &str {
+    if folder.eq_ignore_ascii_case("INBOX") {
+        "INBOX"
+    } else {
+        folder
+    }
+}
+
 /// Validate folder names while treating only RFC 3501's INBOX alias as
 /// case-insensitive. All other IMAP folder names retain their exact case.
 pub fn validate_watched_folders(folders: &[String]) -> EmoResult<()> {
@@ -99,11 +109,7 @@ pub fn validate_watched_folders(folders: &[String]) -> EmoResult<()> {
     }
     let mut seen_folders = BTreeSet::new();
     for folder in folders {
-        let identity = if folder.eq_ignore_ascii_case("INBOX") {
-            "INBOX"
-        } else {
-            folder.as_str()
-        };
+        let identity = canonical_folder_name(folder);
         if folder.is_empty() || folder.len() > 255 || !seen_folders.insert(identity) {
             return Err(EmoError::InvalidInput(
                 "email watched folder is invalid or duplicated".into(),
@@ -111,6 +117,44 @@ pub fn validate_watched_folders(folders: &[String]) -> EmoResult<()> {
         }
     }
     Ok(())
+}
+
+/// Parse a nonblank account selection. A present value that contains no account
+/// ids is invalid rather than an unconfigured channel.
+pub fn parse_account_list(spec: &str) -> EmoResult<Vec<&str>> {
+    let tokens = spec
+        .split(',')
+        .map(str::trim)
+        .filter(|account_id| !account_id.is_empty())
+        .collect::<Vec<_>>();
+    if tokens.is_empty() {
+        return Err(EmoError::InvalidInput(
+            "email account selection must not be empty".into(),
+        ));
+    }
+    Ok(tokens)
+}
+
+/// Parse the comma-separated watched-folder environment value, preserving
+/// ordinary folder case and canonicalizing INBOX aliases.
+pub fn parse_watched_folders(value: &str) -> Vec<String> {
+    value
+        .split(',')
+        .map(str::trim)
+        .filter(|folder| !folder.is_empty())
+        .map(|folder| canonical_folder_name(folder).to_owned())
+        .collect()
+}
+
+/// Return a copy of the configuration with all watched folders canonicalized.
+/// This is the programmatic-construction boundary; environment parsing also
+/// canonicalizes before validation so duplicate aliases cannot be installed.
+pub fn canonicalize_watched_folders(config: &mut EmailConfig) {
+    for account in &mut config.accounts {
+        for folder in &mut account.watched_folders {
+            *folder = String::from(canonical_folder_name(folder));
+        }
+    }
 }
 
 /// Validate the authentication mode accepted by daemon startup.
@@ -219,17 +263,17 @@ impl EmailConfig {
 
     /// No network I/O; only environment variable names are read.
     pub fn from_env() -> EmoResult<Option<Self>> {
-        let Some(spec) = std::env::var(ENV_ACCOUNTS)
-            .ok()
-            .filter(|value| !value.trim().is_empty())
-        else {
-            return Ok(None);
+        let spec = match std::env::var(ENV_ACCOUNTS) {
+            Ok(value) if value.trim().is_empty() => return Ok(None),
+            Ok(value) => value,
+            Err(std::env::VarError::NotPresent) => return Ok(None),
+            Err(std::env::VarError::NotUnicode(_)) => {
+                return Err(EmoError::InvalidInput(
+                    "email account selection is invalid".into(),
+                ));
+            }
         };
-        let tokens: Vec<_> = spec
-            .split(',')
-            .map(str::trim)
-            .filter(|id| !id.is_empty())
-            .collect();
+        let tokens = parse_account_list(&spec)?;
         let mut prefixes = BTreeSet::new();
         let mut accounts = Vec::with_capacity(tokens.len());
         for token in tokens {
@@ -273,13 +317,15 @@ impl EmailConfig {
                 "app_password" => AuthCredentials::AppPassword(credential),
                 _ => unreachable!("validated email auth mode"),
             };
-            let watched_folders = std::env::var(format!("{prefix}_WATCH_FOLDERS"))
-                .unwrap_or_else(|_| "INBOX".to_owned())
-                .split(',')
-                .map(str::trim)
-                .filter(|folder| !folder.is_empty())
-                .map(str::to_owned)
-                .collect();
+            let watched_folders = match std::env::var(format!("{prefix}_WATCH_FOLDERS")) {
+                Ok(value) => parse_watched_folders(&value),
+                Err(std::env::VarError::NotPresent) => vec!["INBOX".to_owned()],
+                Err(std::env::VarError::NotUnicode(_)) => {
+                    return Err(EmoError::InvalidInput(
+                        "email watched-folder configuration is invalid".into(),
+                    ));
+                }
+            };
             let external_recipients = std::env::var(format!("{prefix}_EXTERNAL_RECIPIENTS"))
                 .unwrap_or_default()
                 .split(',')

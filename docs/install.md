@@ -291,8 +291,9 @@ Set these in the environment that starts `emo-daemon`, never in the repository:
   `EMO_EMAIL_ACCOUNT_<PREFIX>_FROM`. Optional variables are
   `EMO_EMAIL_ACCOUNT_<PREFIX>_DEFAULT_IDENTITY` (`0/1`, default `0`; at most one
   account may be the default), `EMO_EMAIL_ACCOUNT_<PREFIX>_WATCH_FOLDERS`
-  (default `INBOX`; case-variant INBOX aliases and exact duplicate folders are
-  rejected, while ordinary folder names remain case-sensitive), and
+  (default `INBOX`; case-variant INBOX aliases such as `inbox` and `InBoX` are
+  accepted and canonicalized to `INBOX`, equivalent aliases and exact duplicate
+  folders are rejected, and ordinary folder names remain case-sensitive), and
   `EMO_EMAIL_ACCOUNT_<PREFIX>_EXTERNAL_RECIPIENTS`
   (every To/Cc/Bcc address must appear in this owner-controlled allowlist;
   unset or empty denies all sends). Account ids that sanitize to the same prefix

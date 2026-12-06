@@ -341,11 +341,12 @@ impl EmailChannel {
     /// Deterministic network-free test seam.
     #[doc(hidden)]
     pub fn with_transports(
-        config: EmailConfig,
+        mut config: EmailConfig,
         imap: Arc<dyn ImapConnector>,
         smtp: Arc<dyn SmtpConnector>,
         initial_backoff: Duration,
     ) -> EmoResult<Arc<Self>> {
+        crate::config::canonicalize_watched_folders(&mut config);
         config.validate()?;
         let (sender, receiver) = mpsc::channel(EVENT_QUEUE_CAPACITY);
         let channel = Arc::new(Self {
@@ -529,6 +530,7 @@ impl EmailChannel {
         folder: &str,
         stop: &mut watch::Receiver<bool>,
     ) -> EmoResult<bool> {
+        let folder = crate::config::canonical_folder_name(folder);
         let key = (account.account_id.clone(), folder.to_owned());
         let previous = {
             let state = self.state.lock().unwrap();
