@@ -33,7 +33,7 @@
 | [抖音官方接入方案](douyin.md) | 小程序私信/群聊、主动授权私信、经营工作台、Webhook、scope、验收、阻塞 |
 | [快手官方接入方案](kuaishou.md) | 开发者入驻、Webhook、客服消息能力、电商客服发送接口待核验项、验收、阻塞 |
 | [小红书官方接入方案](xiaohongshu.md) | **最彻底路径：小程序客服收发闭环** + 三方客服授权扩展 + 聚光线索通知的边界 |
-| [哔哩哔哩官方能力切片](bilibili.md) | 主站开放平台与独立直播开放平台的分界；主站消息能力阻塞，直播弹幕接收待主人批准 |
+| [哔哩哔哩官方能力切片](bilibili.md) | 主站客服 `SHOP_BA_CHAT`/`SEND_MSG`、`OPEN_LIVEROOM_DM`、受限弹幕发送与独立直播 WSS 的权限和实现边界 |
 | [公网 Webhook 暂停与本地合成 fixture 边界](local-webhook-gateway.md) | 禁云中继边界、Unix-socket fixture 拓扑、验签参考、ACK 与隐私契约 |
 | [出站确认与合规群发设计](compliance-bulk-send.md) | 所有出站发送确认、自动回复策略、频率配额、平台条款、审计、可关闭开关 |
 

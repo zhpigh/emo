@@ -2,70 +2,93 @@
 
 Fail-closed review of official Bilibili surfaces. This crate is deliberately not
 registered with `emo-daemon` and does not implement a live `Channel`, network
-transport, callback listener, or credential parser. Its capability model remains
-all false until an owner-approved and implemented messaging path exists.
+transport, callback listener, or credential parser. Official documentation
+describes messaging-adjacent capabilities, but every capability remains false
+until the relevant permission, business eligibility, delivery contract, and
+owner approval are verified and implemented.
 
 ## Current capability state
 
 | Capability | State | Why |
 | --- | --- | --- |
-| Receive messages | **Blocked** | Main Open Platform has no documented chat/DM receive API; the documented webhook events are authorization and video lifecycle events. Live Open Platform danmaku is a separate, owner-gated integration, not enabled here. |
-| Send text | **Blocked** | No official main Open Platform private-message or danmaku send endpoint was found. |
-| Send files / download | **Off** | No supported emo message capability or approved attachment path. |
-| Public webhook ingress | **Blocked** | Main Open Platform callbacks require a public HTTPS URL; owner has paused public ingress and all cloud relays. |
-| Local-only receive | **Unavailable** | No official local callback or bounded polling path for user messages was found. |
+| Receive shop customer-service messages | **Blocked** | The `SHOP_BA_CHAT` surface includes a `SEND_MSG` receive event, but its official event contract, subscription/delivery path, scope, account authorization, and emo integration are not complete. |
+| Send shop customer-service messages | **Blocked** | `SHOP_BA_CHAT` documents a permission-gated customer-service send surface; app review, scope approval, business/user authorization, recipient policy, limits, and explicit send approval are outstanding. |
+| Receive main-platform live-room danmaku | **Blocked** | Official-hosted CMD documentation confirms `OPEN_LIVEROOM_DM`; the applicable app/program, event entitlement, target-room scope, connection contract, and owner approval remain open. |
+| Send live danmaku | **Blocked** | A restricted `发送弹幕` surface exists; public eligibility, exact API contract, scope, limits, and owner-approved send policy are not established for emo. |
+| Send files / download | **Off** | No emo attachment capability is implemented or approved. Customer-service message types do not by themselves authorize attachments. |
+| Public webhook ingress | **Blocked** | Main-platform authorization/video webhooks require public HTTPS ingress, which is paused; the reviewed event list is not a chat feed. |
+| Separate Live Open Platform WSS | **Blocked** | An official outbound receive path exists under a separate app/program, approval, credentials, and protocol; it is not enabled or interchangeable with main-platform surfaces. |
+| Local-only receive | **Unavailable** | No emo integration has established an approved local-only callback or bounded polling path for these events. |
 
 The model in `crates/emo-channel-bilibili` captures this baseline as all-false
-capabilities, `InboundPath::None`, and four explicit blockers: no verified
-official messaging API, paused public ingress, an unapproved separate Live Open
-Platform integration, and no implemented adapter. It is readiness metadata only:
-no configuration, OAuth scope, app credential, or owner flag can make it report
-a connected messaging channel. It is not included in the implemented-channel
+capabilities, `InboundPath::None`, and explicit blockers. It records six distinct
+surfaces: `ShopBaChatSend`, `ShopBaChatSendMsgReceive`,
+`MainPlatformOpenLiveroomDmReceive`, `RestrictedDanmakuSend`,
+`MainPlatformNonMessageWebhook`, and `SeparateLivePlatformWssReceive`.
+`OfficialSurface::enabled_for_emo()` is false for every surface.
+
+This is readiness metadata only: documentation of a scope/event is not proof of
+app approval, account entitlement, delivery, or an implemented adapter. No
+configuration, OAuth scope, credential, or owner flag alone can make it report a
+connected messaging channel. It is not included in the implemented-channel
 onboarding registry.
 
 ## Official surfaces reviewed
 
-### Main Open Platform
+### Shop customer service (`SHOP_BA_CHAT`)
 
-The public Open Platform exposes OAuth authorization-code and refresh-token
-flows, account/user information, creator submission management, and data APIs.
-The documented scopes found include `USER_INFO`, `ATC_DATA`, and `ATC_BASE`;
-these are not message scopes. Its official signed API requests use HMAC-SHA256
-and headers including `x-bili-accesskeyid`, `x-bili-timestamp`,
-`x-bili-signature-nonce`, `x-bili-signature-version`, `x-bili-content-md5`, and
-`Authorization`. A video-list API documents `ps` from 1 through 50 and `pn`
-starting at 1, but this is creator-content pagination, not message polling.
+The official Open Platform includes a business-account customer-service category.
+Current review findings identify `SHOP_BA_CHAT` as the permission gate and
+`SEND_MSG` as both the send API identifier and the inbound private-message event
+identifier. Those two directions must not be conflated.
 
-The official API catalog reviewed lists user/account, video submission, and
-data-statistics endpoints. It contains no documented private-message, chat,
-comment-send, or danmaku-send endpoint. No general numerical QPS limit was
-verified; errors include invalid token, missing app/user permission, and
-frequency limiting. Do not infer message access from generic OAuth grants or
-creator-management scopes.
+The accessible official catalog used here did not expose the full customer-service
+request/event body. Secondary documentation records a send endpoint of
+`POST /arcopen/fn/market/customer/conversation/send_msg`, with `user_open_id`,
+`conversation_id`, `msg_type`, and response `msg_key`. Those details are recorded
+as a contract lead, not as a verified official request schema. Before implementation,
+the official console/docs must establish the exact send and receive contracts,
+scope, eligible business account, user authorization, recipient relationship,
+active-message restrictions, subscription/delivery path, and rate limits.
 
-### Main Open Platform webhooks
+This is not a general personal-account DM capability. Generic OAuth scopes and
+creator/account APIs do not grant it.
 
-The public HTTPS callback is configured at an owner-provided URL. The
-`verify_webhooks` challenge is not a message. The documented event set includes
-`authorize`, `deauthorize`, `video_open`, and `video_fail`; no user-message or
-live-danmaku event was found. The callback documentation includes a 5-second
-timeout, up to three retries, and a signature header, but the exact signature
-formula was not implemented because this production ingress path is blocked and
-this event set does not supply messages in any case.
+### Main-platform live-room danmaku (`OPEN_LIVEROOM_DM`)
 
-### Separate Live Open Platform
+The official-hosted [CMD documentation](https://bilibili.apifox.cn/doc-7499813)
+states that `OPEN_LIVEROOM_DM` triggers when someone sends danmaku in the live
+room. The event carries sender, message, room, timestamp, and related metadata.
+This is an official receive event, not a send API.
 
-The official Live Open Platform documents an outbound WSS long connection and
-live-room danmaku receive events. It is a distinct program with separate
-approval, app/project identifiers, Access Key ID/Secret, and anchor identity
-code; it is not the main Open Platform OAuth application. Its app lifecycle
-(start/heartbeat/end), WSS authentication, packet framing, heartbeat, and
-compressed packet handling require a dedicated protocol implementation and
-owner-provided approval. It is therefore a candidate for a separate future
-receive-only slice, not an enabled capability in this crate. It does not provide
-a documented private-message receive path or danmaku-send endpoint. The
-commonly cited cookie/CSRF web-im send route is not an approved substitute and
-must not be used.
+The applicable developer program, app approval, event permission, target-room
+scope, authentication/connection method, and quota still require verification and
+owner approval. It must not be assumed to use the separate Live Open Platform
+credential/protocol merely because both surfaces concern live danmaku.
+
+The restricted `发送弹幕` surface is a separate send capability. No public,
+verified send contract and entitlement has been established here. The
+cookie/CSRF web-im route is not an approved substitute and must not be used.
+
+### Main-platform non-message webhooks
+
+The official-hosted event list documents `verify_webhooks`, `authorize`,
+`deauthorize`, `video_open`, and `video_fail`. These are not user messages. The
+public HTTPS callback has a 5-second timeout, up to three retries, and a signature
+header. No signature parser or listener is implemented because production public
+ingress is paused and the reviewed events do not provide the messaging surfaces
+above.
+
+### Separate Live Open Platform WSS
+
+The [Live Open Platform](https://open-live.bilibili.com/document/849b924b-b421-8586-3e5e-765a72ec3840)
+documents an outbound WSS long connection and live-room danmaku receive events.
+It is a distinct program with separate approval, app/project identifiers, Access
+Key ID/Secret, and anchor identity code. App start/heartbeat/end, authentication,
+packet framing, heartbeat, and compressed packet handling require a dedicated
+protocol implementation and owner-provided approval. It is a candidate for a
+separate future receive-only slice, not an enabled capability in this crate and
+not a substitute for main-platform customer-service messaging.
 
 ## Credential and privacy policy
 
@@ -82,34 +105,42 @@ unofficial protocols are out of scope.
 
 ## Minimum owner approval before implementation
 
-1. For Live Open Platform receive: owner confirms the separate live-program
-   application and intended anchor/account are approved for emo use; provides
-   documented credential-variable names and approved event scope; and accepts a
-   bounded, outbound-only WSS receiver. No credential values belong in a PR.
-2. Agree whether danmaku should be treated as a message channel and define
-   filtering, target identity, retention-in-memory, and operator consent rules.
-3. Keep public HTTPS webhooks blocked unless the owner separately changes the
-   no-public-ingress/no-cloud-relay decision.
-4. Do not implement sending without an official supported endpoint, verified
-   scope, legal recipient relationship, platform limits, and explicit send
-   authorization. No undocumented or cookie-authenticated endpoints.
-5. Implement the protocol only with hermetic fixtures, bounded frames/queues,
-   cancellation and reconnect behavior, redacted diagnostics, and no message
-   content in persistent storage or test artifacts.
+1. For shop customer service, verify the official `SHOP_BA_CHAT` send and
+   `SEND_MSG` receive contracts; obtain app/scope approval and business/user
+   authorization; define recipient relationships, active-message rules, limits,
+   and the approved event delivery path. No credential values belong in a PR.
+2. For `OPEN_LIVEROOM_DM`, verify the applicable app/program, event entitlement,
+   target-room scope, authentication/connection contract, and quota; obtain owner
+   approval for filtering, target identity, memory-only retention, and consent.
+3. For restricted danmaku send, establish official eligibility, the exact send
+   contract, scope, target-room relationship, frequency/content controls, and
+   explicit send authorization. Do not use cookie-authenticated endpoints.
+4. For separate Live Open Platform receive, confirm the distinct live-program
+   application and intended anchor/account are approved for emo use; provide
+   documented credential-variable names and approved event scope; and accept a
+   bounded, outbound-only WSS receiver.
+5. Keep public HTTPS webhooks blocked unless the owner separately changes the
+   no-public-ingress/no-cloud-relay decision. Do not repurpose non-message events.
+6. Implement any approved protocol only with hermetic fixtures, bounded
+   frames/queues, cancellation and reconnect behavior, redacted diagnostics, and
+   no message content in persistent storage or test artifacts.
 
 ## Sources and evidence labels
 
-**官方文档已确认** means an official Bilibili page or official-hosted Open Platform
-catalog page exposed the stated contract during this review. **需登录控制台核验**
-means app approval, scopes, account eligibility, limits, or current entitlements
-remain owner-side. **未验证** means the accessible official material did not
-establish the fact; it is not an implementation assumption.
+**Official-confirmed** means a Bilibili page or official-hosted Open Platform
+catalog exposed the stated contract. **Official entry; console verification
+required** means the official platform exposes the business category but the
+accessible material did not establish the complete contract or entitlement.
+**Secondary lead** means a non-official reference names a contract detail that
+must be rechecked against official material; it is not implementation evidence.
 
-- [Bilibili Open Platform documentation](https://open.bilibili.com/doc/) — OAuth, scopes, signed creator APIs, and webhook documentation.
-- [Official-hosted API catalog: video submission list](https://bilibili.apifox.cn/api-23727647) — `ps`/`pn` pagination contract; not a chat API.
+- [Bilibili Open Platform documentation](https://open.bilibili.com/doc/) — official entry point for creator APIs, business customer service, webhooks, and app/scope administration.
 - [Official-hosted API catalog](https://bilibili.apifox.cn/doc-895925) — catalog categories and listed user, submission, and statistics endpoints.
-- [Bilibili Live Open Platform documentation](https://open-live.bilibili.com/document/849b924b-b421-8586-3e5e-765a72ec3840) — separate live long-connection protocol; exact account entitlement and event approval **需登录控制台核验**.
-- [Live Open Platform authentication/lifecycle guide](https://open-live.bilibili.com/document/657d8e34-f926-a133-16c0-300c1afc6e6b) — separate app lifecycle and auth facts.
+- [Official-hosted live CMD documentation](https://bilibili.apifox.cn/doc-7499813) — `OPEN_LIVEROOM_DM` receive event and payload metadata.
+- [Official-hosted webhook event list](https://bilibili.apifox.cn/doc-895917) — authorization/video events, not chat events.
+- [Bilibili Live Open Platform documentation](https://open-live.bilibili.com/document/849b924b-b421-8586-3e5e-765a72ec3840) — separate live long-connection protocol; exact account entitlement and event approval **console verification required**.
+- [Secondary customer-service send reference](https://3810220770.github.io/bili-open-mcp-bilibili-mcp-server/api/059.html) — **secondary lead only** for endpoint, `SHOP_BA_CHAT`, identity fields, and message types; not an official source.
 
-No live Bilibili account, credential, or network request was used. This page
-records an implementation blocker, not completion of item 37.
+No live Bilibili account, credential, or account API request was used. This page
+records corrected capability boundaries and implementation blockers, not
+completion of item 37.

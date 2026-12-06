@@ -42,3 +42,22 @@ fn bilibili_capabilities_are_false_and_have_no_inbound_path() {
         emo_channel_bilibili::InboundPath::None
     );
 }
+
+#[test]
+fn bilibili_source_preserves_distinct_official_surface_identifiers() {
+    let source = include_str!("../src/lib.rs");
+    for identifier in [
+        "SHOP_BA_CHAT",
+        "ShopBaChatSend",
+        "ShopBaChatSendMsgReceive",
+        "SEND_MSG",
+        "OPEN_LIVEROOM_DM",
+        "MainPlatformOpenLiveroomDmReceive",
+        "RestrictedDanmakuSend",
+        "MainPlatformNonMessageWebhook",
+        "SeparateLivePlatformWssReceive",
+    ] {
+        assert!(source.contains(identifier), "missing {identifier}");
+    }
+    assert!(!source.contains("NoOfficialMessagingApi"));
+}

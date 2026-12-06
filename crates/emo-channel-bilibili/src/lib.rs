@@ -1,49 +1,62 @@
 //! Fail-closed Bilibili official-platform capability state.
 //!
-//! This crate deliberately does not connect to Bilibili or register a live
-//! daemon channel. The main Open Platform documents creator/account/data APIs,
-//! not message send/receive. Its webhook events are authorization/video events
-//! and require a public HTTPS callback, which is not approved. The separate Live
-//! Open Platform has an outbound WSS danmaku receive path, but it requires its
-//! own approved application, credentials and protocol implementation. None of
-//! those facts establishes a supported emo messaging channel in this slice.
+//! Official documentation describes several permission-gated messaging-adjacent
+//! surfaces: shop customer-service send/receive, main-platform live-room danmaku
+//! events, and a restricted danmaku-send surface. This crate records those
+//! distinctions without treating documentation as an entitlement or enabling a
+//! channel. No transport, credentials, listener, or live API call is implemented.
 
 /// Official Bilibili surfaces considered by the capability review.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OfficialSurface {
-    /// Main Open Platform OAuth and signed creator/account/data APIs.
-    MainOpenPlatform,
-    /// Main Open Platform public HTTPS authorization/video webhooks.
-    MainOpenPlatformWebhook,
-    /// Separate Live Open Platform outbound WSS connection.
-    LiveOpenPlatformWss,
+    /// Shop customer-service message sending under `SHOP_BA_CHAT`.
+    ShopBaChatSend,
+    /// Shop customer-service inbound event identified as `SEND_MSG`.
+    ShopBaChatSendMsgReceive,
+    /// Main-platform live-room danmaku event identified as `OPEN_LIVEROOM_DM`.
+    MainPlatformOpenLiveroomDmReceive,
+    /// Restricted live danmaku-sending surface; eligibility is not verified.
+    RestrictedDanmakuSend,
+    /// Main Open Platform authorization/video webhooks; not chat events.
+    MainPlatformNonMessageWebhook,
+    /// Separate Live Open Platform outbound WSS receive integration.
+    SeparateLivePlatformWssReceive,
 }
 
 impl OfficialSurface {
-    /// No reviewed surface provides an approved emo message channel today.
-    pub const fn messaging_available(self) -> bool {
+    /// Documentation of a surface never means it is approved or enabled in emo.
+    pub const fn enabled_for_emo(self) -> bool {
         false
     }
 }
 
-/// Stable, non-secret blockers for enabling a Bilibili message channel.
+/// Stable, non-secret blockers for enabling documented Bilibili surfaces.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BilibiliBlocker {
-    /// No official main Open Platform messaging send/receive API was verified.
-    NoOfficialMessagingApi,
-    /// Main Open Platform callbacks need public HTTPS ingress, which is paused.
-    PublicIngressPaused,
-    /// The separate Live Open Platform needs an owner-approved integration.
-    LiveIntegrationNotApproved,
-    /// No protocol adapter is implemented or registered with the daemon.
+    /// `SHOP_BA_CHAT` requires platform app review and explicit scope approval.
+    ShopBaChatScopeAndAppApproval,
+    /// Shop messaging also requires account/user authorization and recipient policy.
+    ShopBaChatAccountConsentAndRecipientPolicy,
+    /// The exact `SEND_MSG` event delivery contract/transport is not integrated.
+    SendMsgReceiveContractAndIntegration,
+    /// The `OPEN_LIVEROOM_DM` event entitlement and target-room scope need approval.
+    OpenLiveroomDmEntitlementAndTargetScope,
+    /// Danmaku send is restricted; eligibility and send-policy approval are open.
+    RestrictedDanmakuSendEligibilityAndPolicy,
+    /// Public webhook ingress remains paused; this affects webhook-only events.
+    PublicIngressPausedForNonMessageWebhooks,
+    /// No Bilibili protocol adapter is implemented or registered with the daemon.
     NoImplementedAdapter,
 }
 
-/// Current blockers, independent of credentials or OAuth scope configuration.
+/// Current blockers, independent of credentials or OAuth configuration.
 pub const BILIBILI_BLOCKERS: &[BilibiliBlocker] = &[
-    BilibiliBlocker::NoOfficialMessagingApi,
-    BilibiliBlocker::PublicIngressPaused,
-    BilibiliBlocker::LiveIntegrationNotApproved,
+    BilibiliBlocker::ShopBaChatScopeAndAppApproval,
+    BilibiliBlocker::ShopBaChatAccountConsentAndRecipientPolicy,
+    BilibiliBlocker::SendMsgReceiveContractAndIntegration,
+    BilibiliBlocker::OpenLiveroomDmEntitlementAndTargetScope,
+    BilibiliBlocker::RestrictedDanmakuSendEligibilityAndPolicy,
+    BilibiliBlocker::PublicIngressPausedForNonMessageWebhooks,
     BilibiliBlocker::NoImplementedAdapter,
 ];
 
@@ -96,13 +109,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_reviewed_official_surface_lacks_an_approved_messaging_channel() {
+    fn documented_surfaces_are_not_enabled_for_emo() {
         for surface in [
-            OfficialSurface::MainOpenPlatform,
-            OfficialSurface::MainOpenPlatformWebhook,
-            OfficialSurface::LiveOpenPlatformWss,
+            OfficialSurface::ShopBaChatSend,
+            OfficialSurface::ShopBaChatSendMsgReceive,
+            OfficialSurface::MainPlatformOpenLiveroomDmReceive,
+            OfficialSurface::RestrictedDanmakuSend,
+            OfficialSurface::MainPlatformNonMessageWebhook,
+            OfficialSurface::SeparateLivePlatformWssReceive,
         ] {
-            assert!(!surface.messaging_available());
+            assert!(!surface.enabled_for_emo());
         }
     }
 
@@ -130,9 +146,12 @@ mod tests {
         assert_eq!(
             BILIBILI_BLOCKERS,
             &[
-                BilibiliBlocker::NoOfficialMessagingApi,
-                BilibiliBlocker::PublicIngressPaused,
-                BilibiliBlocker::LiveIntegrationNotApproved,
+                BilibiliBlocker::ShopBaChatScopeAndAppApproval,
+                BilibiliBlocker::ShopBaChatAccountConsentAndRecipientPolicy,
+                BilibiliBlocker::SendMsgReceiveContractAndIntegration,
+                BilibiliBlocker::OpenLiveroomDmEntitlementAndTargetScope,
+                BilibiliBlocker::RestrictedDanmakuSendEligibilityAndPolicy,
+                BilibiliBlocker::PublicIngressPausedForNonMessageWebhooks,
                 BilibiliBlocker::NoImplementedAdapter,
             ]
         );
