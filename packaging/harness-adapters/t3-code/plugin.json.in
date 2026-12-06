@@ -1,0 +1,36 @@
+{
+  "manifest_version": 1,
+  "id": "t3-code",
+  "display_name": "T3 Code",
+  "version": "0.1.0",
+  "plugin_type": "harness",
+  "api_version": 1,
+  "protocol_version": 1,
+  "core_compatibility": {
+    "min_core_version": "0.1.0",
+    "max_core_version": "0.1.0"
+  },
+  "entrypoint": "bin/emo-plugin-t3-code",
+  "integrity": {
+    "sha256": "@SHA256@"
+  },
+  "permissions": {
+    "network_domains": [],
+    "credential_variables": [],
+    "environment_variables": [],
+    "capabilities": ["harness.plan"],
+    "attachments": false
+  },
+  "config_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {}
+  },
+  "lifecycle": {
+    "startup": "on_demand",
+    "shutdown": "graceful_then_terminate",
+    "request_timeout_ms": 5000,
+    "max_in_flight": 1,
+    "crash_policy": "bounded_restart"
+  }
+}
