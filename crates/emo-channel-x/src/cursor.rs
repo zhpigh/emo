@@ -150,6 +150,11 @@ impl PollCursor {
         validate_token(next_token.as_deref())?;
         validate_event_id(oldest_event_id)?;
         validate_event_id(newest_event_id)?;
+        // Capture whether this request must preserve an older backlog before
+        // initializing a token below. The initial newest page and a new
+        // overflow crawl must still establish the durable high-water mark;
+        // only a pre-existing older backlog suppresses that update.
+        let had_active_backlog = self.backlog_token.is_some();
         if !self.backlog_initialized {
             self.backlog_initialized = true;
             self.backlog_token = next_token;
@@ -173,7 +178,7 @@ impl PollCursor {
                 self.backlog_token = next_token;
             }
         }
-        if self.backlog_token.is_none() {
+        if !had_active_backlog {
             self.observe_event_id(newest_event_id);
         }
         self.next_poll = if self.backlog_token.is_some() {
