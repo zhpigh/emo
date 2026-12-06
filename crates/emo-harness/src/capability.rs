@@ -35,6 +35,7 @@ pub enum Format {
     T3CodeJson,
     GptmeToml,
     GooseYaml,
+    AntigravityJson,
 }
 
 #[derive(Debug)]
@@ -190,7 +191,8 @@ impl HarnessAdapter {
             | Format::CodeBuddyJson
             | Format::QoderJson
             | Format::WarpCliJson
-            | Format::OpenInterpreterToml => return None,
+            | Format::OpenInterpreterToml
+            | Format::AntigravityJson => return None,
         };
         Some(
             self.custom_path(context)
@@ -282,6 +284,10 @@ impl HarnessAdapter {
         };
         match self.format {
             Format::PiJson => vec![root.join(".pi/mcp.json")],
+            // Antigravity documents a project-layer `.agents/mcp_config.json`
+            // but not its precedence against the user-scope file. It is only
+            // ever read, never written.
+            Format::AntigravityJson => vec![root.join(".agents/mcp_config.json")],
             // T3 Code stores project-specific settings in the user settings file.
             Format::T3CodeJson => vec![self.config_path(context)],
             Format::GptmeToml => vec![
@@ -352,10 +358,23 @@ impl HarnessAdapter {
         let text = std::str::from_utf8(bytes)
             .map_err(|_| anyhow::anyhow!("project config is not valid UTF-8"))?;
         match self.format {
-            Format::PiJson => {
+            Format::PiJson | Format::AntigravityJson => {
                 let root = crate::parse_strict_json(text)
                     .map_err(|_| anyhow::anyhow!("invalid project JSON"))?;
-                Ok(root.pointer("/mcpServers/emo").is_some())
+                // The documented shape is an object with an optional object
+                // `mcpServers`. A non-object root or a non-object container is
+                // not a config emo understands, so fail closed instead of
+                // silently reporting "no emo entry".
+                let object = root
+                    .as_object()
+                    .ok_or_else(|| anyhow::anyhow!("invalid project JSON"))?;
+                let Some(servers) = object.get("mcpServers") else {
+                    return Ok(false);
+                };
+                let servers = servers
+                    .as_object()
+                    .ok_or_else(|| anyhow::anyhow!("invalid project JSON"))?;
+                Ok(servers.contains_key("emo"))
             }
             Format::T3CodeJson => {
                 let root = crate::parse_strict_json(text)
@@ -488,7 +507,11 @@ impl HarnessAdapter {
         } else {
             file.parent().unwrap().to_owned()
         };
-        if dir.is_dir() {
+        // Antigravity also creates `~/.gemini`, so that directory alone is not
+        // evidence that Gemini CLI is installed. Require Gemini's own
+        // `settings.json` (handled by the `is_file` branch above) or its
+        // binary before claiming detection.
+        if self.id != "gemini-cli" && dir.is_dir() {
             return vec!["user settings directory present"];
         }
         if !matches!(

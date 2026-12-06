@@ -1209,6 +1209,51 @@ fn render_gptme_toml(existing: Option<&str>, command: &str, home: &str) -> Resul
     Ok(doc.to_string().into_bytes())
 }
 
+/// Antigravity creates and owns its user-scope MCP config. emo merges one
+/// stdio server into an existing, non-empty strict-JSON file, never creates
+/// the file, and writes only the documented `command`/`args`/`env` keys. The
+/// official contract has no JSON `type` or `enabled` field, so neither is
+/// emitted. A zero-byte file is the app's uninitialized placeholder and must be
+/// initialized in the official UI first, not guessed at here.
+fn render_antigravity_json(existing: Option<&str>, command: &str, home: &str) -> Result<Vec<u8>> {
+    let existing = existing.ok_or_else(|| {
+        anyhow!(
+            "Antigravity MCP config is missing; open Antigravity once and initialize its MCP \
+             configuration in the official UI before running setup; emo does not create it"
+        )
+    })?;
+    if existing.is_empty() {
+        bail!(
+            "Antigravity MCP config is zero bytes; initialize it in the Antigravity UI before \
+             running setup; emo does not write an uninitialized config"
+        );
+    }
+    let mut root = parse_strict_json(existing)?;
+    let root_object = root
+        .as_object_mut()
+        .ok_or_else(|| anyhow!("Antigravity config must be a JSON object"))?;
+    let servers = root_object
+        .entry("mcpServers")
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .ok_or_else(|| anyhow!("mcpServers must be an object"))?;
+    let entry = json!({
+        "command": command,
+        "args": [],
+        "env": {"EMO_HOME": home}
+    });
+    if let Some(previous) = servers.get("emo") {
+        ensure!(
+            *previous == entry,
+            "existing emo entry differs; review it manually"
+        );
+    }
+    servers.insert("emo".into(), entry);
+    let mut bytes = serde_json::to_vec_pretty(&root)?;
+    bytes.push(b'\n');
+    Ok(bytes)
+}
+
 impl HarnessAdapter {
     /// Merge a single local server into JSON/JSONC, lossless YAML or TOML.
     /// Parsing errors are content-free (TOML diagnostics can quote the input line).
@@ -1239,6 +1284,9 @@ impl HarnessAdapter {
         }
         if self.format == Format::CodeBuddyJson {
             return render_codebuddy_jsonc(existing.unwrap_or("{}"), command, home);
+        }
+        if self.format == Format::AntigravityJson {
+            return render_antigravity_json(existing, command, home);
         }
         if matches!(self.format, Format::CodexToml | Format::OpenInterpreterToml) {
             let mut doc = existing
@@ -1378,7 +1426,8 @@ impl HarnessAdapter {
             | Format::RooJson
             | Format::QoderJson
             | Format::WarpCliJson
-            | Format::HermesYaml => (),
+            | Format::HermesYaml
+            | Format::AntigravityJson => (),
         }
         // Existing third-party policy (including disabled servers, tool
         // filters and approvals) must not silently be reset by a rerun.
