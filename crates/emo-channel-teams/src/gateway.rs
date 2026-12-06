@@ -467,7 +467,7 @@ struct AckRequest {
 }
 
 struct WriterState {
-    sink: SplitSink<Socket, Message>,
+    sink: StdMutex<Option<SplitSink<Socket, Message>>>,
     closed: AtomicBool,
     writer: StdMutex<Option<JoinHandle<()>>>,
 }
@@ -481,7 +481,7 @@ impl AckWriter {
     fn new(sink: SplitSink<Socket, Message>) -> Self {
         let (requests, receiver) = mpsc::channel(MAX_PENDING_ACKS);
         let state = Arc::new(WriterState {
-            sink,
+            sink: StdMutex::new(Some(sink)),
             closed: AtomicBool::new(false),
             writer: StdMutex::new(None),
         });
@@ -499,14 +499,18 @@ impl AckWriter {
         }
         let (completion, receiver) = oneshot::channel();
         let result = timeout(WRITE_TIMEOUT, async {
-            self.requests
+            let sent = self
+                .requests
                 .send(AckRequest {
                     message,
                     completion,
                 })
                 .await
-                .map_err(|_| ConnectError::Transport)?;
-            receiver.await.map_err(|_| ConnectError::Transport)
+                .map_err(|_| ConnectError::Transport);
+            match sent {
+                Ok(()) => receiver.await.map_err(|_| ConnectError::Transport),
+                Err(error) => Err(error),
+            }
         })
         .await;
         match result {
@@ -548,6 +552,15 @@ impl Drop for AckWriter {
 }
 
 async fn flush_acks(state: Arc<WriterState>, mut requests: mpsc::Receiver<AckRequest>) {
+    // Transfer the sink out of shared state once. The flush task is then its
+    // sole owner, so aborting or dropping the task also drops the socket sink
+    // without holding a lock across an await.
+    let mut sink = state
+        .sink
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .take()
+        .expect("ACK writer sink is initialized");
     while let Some(first) = requests.recv().await {
         if state.closed.load(Ordering::SeqCst) {
             return;
@@ -573,7 +586,6 @@ async fn flush_acks(state: Arc<WriterState>, mut requests: mpsc::Receiver<AckReq
             })
             .collect::<Vec<_>>();
         let result = match timeout(WRITE_TIMEOUT, async {
-            let mut sink = &mut state.sink;
             let mut result = Ok::<(), ConnectError>(());
             for message in messages {
                 if result.is_ok() {
