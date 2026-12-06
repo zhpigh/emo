@@ -163,7 +163,7 @@ pub fn tool_definitions() -> Vec<Value> {
                     "channel": { "type": "string", "description": "Channel id, for example feishu, dingtalk, qq, discord, slack, telegram, googlechat (official Google Chat API), whatsapp (official WhatsApp Cloud API, outbound-only), viber (official Viber Bot API, outbound-only), wechat (WeChat), or wecom (Enterprise WeChat)." },
                     "conversation_id": { "type": "string", "description": "Feishu chat id; DingTalk, QQ, or WeCom user:<id> / group:<id>; Discord channel:<channel_id>; Slack channel:<channel_id> / dm:<app_dm_id>; Telegram chat:<numeric_chat_id> or chat:<numeric_chat_id>:topic:<topic_id>; Google Chat spaces/{space_id}; WhatsApp Cloud phone:<8-15 decimal digits>; Viber user:<viber_user_id>" },
                     "text": { "type": "string" },
-                    "file_path": { "type": "string", "description": "Path inside EMO_SEND_ROOT for channels that support file sends; arbitrary local paths are rejected. Google Chat, WhatsApp Cloud, and Viber are text-only and reject file_path." },
+                    "file_path": { "type": "string", "description": "Path inside EMO_SEND_ROOT for channels that support file sends; arbitrary local paths are rejected. Google Chat, WhatsApp Cloud (whatsapp), and Viber are text-only and reject file_path." },
                     "reply_to": { "type": "string" }
                 },
                 "required": ["channel", "conversation_id"],
@@ -456,7 +456,7 @@ mod tests {
             schema["file_path"]["description"]
                 .as_str()
                 .unwrap()
-                .contains("rejects file_path")
+                .contains("reject file_path")
         );
         assert!(
             schema["conversation_id"]["description"]
