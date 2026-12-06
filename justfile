@@ -1,10 +1,20 @@
 default:
     @just --list
 
-# Build release binaries and run the one-command Harness onboarding.
+# Build release binaries, verify the real build ships all three, then run the
+# one-command Harness onboarding. A missing binary fails before setup.
 install:
     cargo build --release --workspace
+    scripts/dev/check-release-package.sh target/release
     ./target/release/emo setup
+
+# Build the real workspace, stage a releasable directory and archive, and
+# verify both carry emo, emo-mcp and emo-daemon. Never publishes a release.
+package dir="dist/emo":
+    cargo build --release --workspace
+    scripts/dev/package-release.sh {{dir}}
+    scripts/dev/check-release-package.sh {{dir}}
+    scripts/dev/check-release-package.sh {{dir}}.tar.gz
 
 # The single completion gate.
 check: fmt clippy test architecture docs dev-speed-test audit-guard worker-recovery release-package-test
