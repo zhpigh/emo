@@ -1,0 +1,151 @@
+{
+  "source": "orca agent-context --json",
+  "capturedAt": "2026-12-06",
+  "orcaVersion": "1.4.291",
+  "schemaVersion": 1,
+  "commandCount": 429,
+  "note": "Offline snapshot of the official Orca command schema. It is a contract record only: the tests never execute the orca binary, and no live Orca session was used to capture it.",
+  "commands": [
+    {
+      "command": "bot chats",
+      "path": [
+        "bot",
+        "chats"
+      ],
+      "usage": "orca bot chats [--bot <name>] [--all] [--json]",
+      "flags": [
+        "help",
+        "json",
+        "pairing-code",
+        "environment",
+        "bot",
+        "all"
+      ],
+      "positionalArgs": [],
+      "summary": "List a bot's chats: each one's id, title, last activity, and what it was last asked and said"
+    },
+    {
+      "command": "bot tools",
+      "path": [
+        "bot",
+        "tools"
+      ],
+      "usage": "orca bot tools [--bot <name>] [--json]",
+      "flags": [
+        "help",
+        "json",
+        "pairing-code",
+        "environment",
+        "bot"
+      ],
+      "positionalArgs": [],
+      "summary": "List a bot's own tools (MCP servers) and the ones it gets from your Claude Code or Codex"
+    },
+    {
+      "command": "bot tools add",
+      "path": [
+        "bot",
+        "tools",
+        "add"
+      ],
+      "usage": "orca bot tools add <url|command> [--name <name>] [--bot <name>] [--json]",
+      "flags": [
+        "help",
+        "json",
+        "pairing-code",
+        "environment",
+        "source",
+        "name",
+        "bot"
+      ],
+      "positionalArgs": [
+        "source"
+      ],
+      "summary": "Give a bot a tool of its own: an MCP server by its URL or the command that starts it"
+    },
+    {
+      "command": "bot tools connect",
+      "path": [
+        "bot",
+        "tools",
+        "connect"
+      ],
+      "usage": "orca bot tools connect <name> [--finish <address>] [--bot <name>] [--json]",
+      "flags": [
+        "help",
+        "json",
+        "pairing-code",
+        "environment",
+        "name",
+        "bot",
+        "finish"
+      ],
+      "positionalArgs": [
+        "name"
+      ],
+      "summary": "Sign one of a bot's own tools in, in the browser"
+    },
+    {
+      "command": "bot tools rm",
+      "path": [
+        "bot",
+        "tools",
+        "rm"
+      ],
+      "usage": "orca bot tools rm <name> [--bot <name>] [--json]",
+      "flags": [
+        "help",
+        "json",
+        "pairing-code",
+        "environment",
+        "name",
+        "bot"
+      ],
+      "positionalArgs": [
+        "name"
+      ],
+      "summary": "Remove one of a bot's own tools"
+    },
+    {
+      "command": "orchestration send",
+      "path": [
+        "orchestration",
+        "send"
+      ],
+      "usage": "orca orchestration send --subject <text> [--to <run:id|dispatch:id|bot:name|legacy_handle>] [--interrupt] [--chat <id|new> | --item <n> [--file <path>]...] [--on <server> | --on-client <computer>] [--run <run_id>] [--from <handle>] [--body <text> | --body-file <path|->] [--type <type>] [--priority <level>] [--thread-id <id>] [--payload <json>] [--task-id <id>] [--dispatch-id <id>] [--outcome <succeeded|failed>] [--files-modified <csv>] [--report-path <path>] [--phase <text>] [--retry-request <id>] [--json] [--full]",
+      "flags": [
+        "help",
+        "json",
+        "pairing-code",
+        "environment",
+        "to",
+        "chat",
+        "item",
+        "file",
+        "on",
+        "on-client",
+        "run",
+        "from",
+        "subject",
+        "body",
+        "body-file",
+        "type",
+        "priority",
+        "thread-id",
+        "payload",
+        "task-id",
+        "dispatch-id",
+        "dispatch-capability",
+        "retry-request",
+        "outcome",
+        "files-modified",
+        "report-path",
+        "phase",
+        "interrupt",
+        "full"
+      ],
+      "positionalArgs": [],
+      "summary": "Send an inter-agent message"
+    }
+  ]
+}

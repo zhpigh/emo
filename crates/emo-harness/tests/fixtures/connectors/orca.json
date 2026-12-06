@@ -1,0 +1,109 @@
+{
+  "id": "orca",
+  "label": "Orca",
+  "cli_binary": "orca",
+  "tool_name": "emo",
+  "bot": "emo-bot",
+  "target": "/fixture/bin/emo-mcp",
+  "install_argv": [
+    "orca",
+    "bot",
+    "tools",
+    "add",
+    "/fixture/bin/emo-mcp",
+    "--name",
+    "emo",
+    "--bot",
+    "emo-bot"
+  ],
+  "remove_argv": [
+    "orca",
+    "bot",
+    "tools",
+    "rm",
+    "emo",
+    "--bot",
+    "emo-bot"
+  ],
+  "preflight_argv": [
+    "orca",
+    "bot",
+    "tools",
+    "--bot",
+    "emo-bot",
+    "--json"
+  ],
+  "already_installed": {
+    "registered": [
+      {
+        "name": "emo",
+        "source": "/fixture/bin/emo-mcp"
+      }
+    ],
+    "expected_error": "AlreadyInstalled",
+    "expected_argv": []
+  },
+  "conflict": {
+    "registered": [
+      {
+        "name": "emo",
+        "source": "/fixture/other/bin/other-mcp"
+      }
+    ],
+    "expected_error": "AlreadyInstalled",
+    "expected_argv": []
+  },
+  "missing_target": {
+    "expected_error": "TargetNotResolved",
+    "expected_argv": []
+  },
+  "not_installed": {
+    "registered": [],
+    "expected_error": "NotInstalled",
+    "expected_argv": []
+  },
+  "human_auth": {
+    "requires_human_auth": false,
+    "human_auth_command": "orca bot tools connect emo",
+    "connect_is_never_planned": true
+  },
+  "capabilities": [
+    "harness.plan"
+  ],
+  "listing_shape_samples": {
+    "note": "Synthetic shapes the tolerant listing parser accepts. `orca bot tools --json` was not executed in this batch, so the real listing shape is not pinned here; an unreadable listing fails closed.",
+    "accepted": [
+      {
+        "tools": [
+          {
+            "name": "emo",
+            "source": "/fixture/bin/emo-mcp"
+          },
+          {
+            "name": "other"
+          }
+        ]
+      },
+      [
+        {
+          "name": "emo"
+        }
+      ],
+      {
+        "mcpServers": {
+          "emo": {
+            "command": "/fixture/bin/emo-mcp"
+          }
+        }
+      }
+    ],
+    "rejected": [
+      {
+        "note": "a listed tool without a readable name is not silently skipped"
+      },
+      {
+        "tools": "not-a-list"
+      }
+    ]
+  }
+}
