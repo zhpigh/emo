@@ -1,6 +1,6 @@
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_trait::async_trait;
 use emo_core::{
@@ -10,7 +10,7 @@ use emo_core::{
 use tokio::sync::watch;
 
 use crate::config::{ViberConfig, parse_user_target};
-use crate::transport::{MAX_TEXT_CHARS, TransportError, ViberTransport};
+use crate::transport::{MAX_TEXT_CHARS, ViberTransport};
 
 pub struct ViberChannel {
     config: ViberConfig,
@@ -173,7 +173,9 @@ impl Channel for ViberChannel {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::transport::ViberTransport;
+    use std::sync::atomic::AtomicUsize;
+
+    use crate::transport::{TransportError, ViberTransport};
 
     struct RecordingTransport {
         readiness_calls: AtomicUsize,

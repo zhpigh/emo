@@ -179,7 +179,13 @@ pub fn parse_api_response(status: u16, body: &[u8]) -> Result<Value, TransportEr
     })?;
     let code = value.get("status").and_then(Value::as_i64);
     match code {
-        Some(0) if (200..300).contains(&status) => Ok(value),
+        Some(0) => {
+            if (200..300).contains(&status) {
+                Ok(value)
+            } else {
+                Err(TransportError::Http { status })
+            }
+        }
         Some(code) => Err(TransportError::Api { code }),
         _ => Err(TransportError::Malformed),
     }
@@ -189,7 +195,6 @@ pub fn parse_api_response(status: u16, body: &[u8]) -> Result<Value, TransportEr
 mod tests {
     use super::*;
     use crate::config::parse_user_target;
-    use std::sync::Arc;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
@@ -325,6 +330,10 @@ mod tests {
             TransportError::Http { status: 503 }
         );
         assert_eq!(
+            parse_api_response(503, br#"{"status":0}"#).unwrap_err(),
+            TransportError::Http { status: 503 }
+        );
+        assert_eq!(
             parse_api_response(200, br#"{"status":0}"#).unwrap(),
             json!({"status": 0})
         );
@@ -346,8 +355,7 @@ mod tests {
         assert_eq!(body["type"], "text");
         assert_eq!(parse_user_target("user:abc=").unwrap(), "abc=");
         assert_eq!("界".repeat(MAX_TEXT_CHARS).chars().count(), MAX_TEXT_CHARS);
-        let mut large = json!({"text": "界".repeat(MAX_TEXT_CHARS), "receiver": "abc="});
-        let _ = &mut large;
+        let large = json!({"text": "界".repeat(MAX_TEXT_CHARS), "receiver": "abc="});
         assert!(serde_json::to_vec(&large).unwrap().len() > MAX_REQUEST_BYTES);
     }
 }
