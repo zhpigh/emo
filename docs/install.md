@@ -51,6 +51,25 @@ If `emo` is already on `PATH` (or you invoke the release binary directly),
 emo setup --dry-run
 ```
 
+### Excluding one client
+
+`emo setup` writes every detected Harness it supports. To leave a client out
+of a run, name its adapter id with `--skip-harness`:
+
+```sh
+emo setup --skip-harness codex
+emo setup --skip-harness codex --skip-harness cursor
+```
+
+A skipped client is not detected at all: its config is never read and never
+written, and it receives no skill file. That means a malformed or ambiguous
+config for an excluded client cannot block the run — the run reports the
+client as skipped and continues with the others. The run prints
+`skipped <client>: excluded for this run` for each excluded client.
+
+An unknown adapter id fails the run rather than silently doing nothing. Use
+`emo harness list` for the supported ids.
+
 ## Checking a release package
 
 A usable release ships all three binaries: `emo` (the CLI and install
