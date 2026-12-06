@@ -40,25 +40,36 @@ The test-only approval hook is not human approval. It is not reachable from
 production IPC, CLI, MCP, or the daemon binary. A real owner-provenance broker
 does not exist in this baseline, so real human approval remains unverified.
 
-## Hosted run (not executed locally)
+## Hosted run
 
-Run the test in an ephemeral, unprivileged Linux container with no external
-network:
+The branch-only workflow `.github/workflows/email-local-e2e.yml` compiles the
+test binary and CLI first, then runs the named test binary in a separate
+`docker run --network none` execution container. It was validated in hosted run
+[47659354561](https://github.com/zhpigh/emo/actions/runs/47659354561) at
+`47f7c00b1016afdbf498a838b7403e0ede9ff2ae` with
+`1 passed; 0 failed; 0 ignored; 0 filtered out`.
+
+Run the test in an ephemeral Linux container with no external network:
 
 ```sh
-docker run --rm --network none \
-  -v "$PWD:/work:ro" -w /work \
-  -e EMO_BIN=/work/target/debug/emo \
-  rust:1.89 \
-  sh -c 'cargo test -p emo-testkit --test email_local_e2e --locked'
+# Compile with registry access, outside the no-egress execution container.
+docker run --rm -v "$PWD:/work" -w /work rust:1.89 \
+  sh -c 'cargo build -p emo-cli --locked && cargo test -p emo-testkit --test email_local_e2e --no-run --locked'
+
+# Execute the exact named test with no network routes.
+docker run --rm --network none -v "$PWD:/work:ro" -w /work \
+  -e EMO_BIN=/work/target/debug/emo rust:1.89 \
+  sh -c 'test_bin=$(find target/debug/deps -maxdepth 1 -type f -perm -111 -name "email_local_e2e-*" -print -quit); "$test_bin" --exact email_loopback_tls_recv_send_and_no_persistence --nocapture'
 ```
 
-Use the workspace Rust version in the hosted image. `--network none` gives the
-container only its isolated loopback interface; it does not publish ports or
-connect to the host network. The default container user is root with
-`CAP_NET_BIND_SERVICE`, so binding 993 and 465 inside the container does not
-touch host ports. Do not pass `--privileged`, do not change sysctls, and do not
-modify system CA stores.
+Use the workspace Rust version in the hosted image. The test binds privileged
+ports 993 and 465 inside its execution container, so that container must run as
+root (or hold `CAP_NET_BIND_SERVICE`). For that reason the test cannot be merged
+into the shared `just check` gate and stays in the branch-only hosted workflow.
+`--network none` gives the container only its isolated loopback interface; it
+does not publish ports or connect to the host network, and binding 993 and 465
+inside the container does not touch host ports. Do not pass `--privileged`, do
+not change sysctls, and do not modify system CA stores.
 
 The test binary must be able to find the `emo` CLI. The hosted job should build
 the workspace first, then set `EMO_BIN` to the built binary; the test also tries
@@ -73,5 +84,4 @@ assertion, not a reason to weaken verification.
 - Large attachments and the 25 MiB SMTP body ceiling.
 - Non-ASCII header/body and charset-boundary behavior.
 - Real human approval: the production path still fails closed.
-- This increment has not been run locally or in hosted CI; no pass result is
-  claimed.
+- The increment has not been run locally; hosted validation is recorded above.
