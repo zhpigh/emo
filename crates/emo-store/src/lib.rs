@@ -330,7 +330,7 @@ fn hash_ref(value: &str) -> String {
 
 /// Persisted references are bounded so an oversized identifier can never be
 /// written to the task-fact table. The store holds references only; this is a
-/// size guard, not a content filter.
+/// size guard, not a message-data filter.
 fn check_reference(value: &str, field: &'static str) -> StoreResult<()> {
     if value.len() > MAX_IDENTIFIER_BYTES {
         return Err(StoreError::InvalidReference(field));
