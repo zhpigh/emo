@@ -296,13 +296,17 @@ async fn visible_wechat_body_is_read_but_never_persisted() {
     );
     handle.shutdown().await.unwrap();
 
+    // The home must be free again immediately after shutdown, with no waiting
+    // and no retry. The daemon releases its home lock explicitly, so a
+    // duplicate of the locked descriptor inherited by a child between `fork`
+    // and `exec` cannot keep the home locked after shutdown.
     let handle = start(
         paths,
         ServerConfig::default(),
         vec![channel_with_body(&label, &canary)],
     )
     .await
-    .unwrap();
+    .expect("the home must be free immediately after shutdown");
     handle.shutdown().await.unwrap();
 
     for entry in walkdir::WalkDir::new(root) {

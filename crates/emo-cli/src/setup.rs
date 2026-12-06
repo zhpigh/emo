@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
+use emo_daemon::ExclusiveFileLock;
 use emo_harness::{ADAPTERS, HarnessAdapter, InstallContext, McpServerSpec, ProjectConfigSnapshot};
-use fs2::FileExt;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
@@ -745,7 +745,7 @@ fn verify_store_initialized(emo_home: &Path) -> Result<()> {
     Ok(())
 }
 
-fn acquire_setup_lock(emo_home: &Path) -> Result<File> {
+fn acquire_setup_lock(emo_home: &Path) -> Result<ExclusiveFileLock> {
     let path = emo_home.join("setup.lock");
     let file = OpenOptions::new()
         .create(true)
@@ -755,8 +755,12 @@ fn acquire_setup_lock(emo_home: &Path) -> Result<File> {
         .open(&path)
         .context("open setup lock")?;
     set_mode(&path, 0o600)?;
-    file.lock_exclusive().context("lock setup lock")?;
-    Ok(file)
+    // The setup lock is a separate file from the daemon's home lock, so the
+    // two never contend for the same lock. It uses the same guard so that its
+    // release is deterministic: a duplicate of the locked descriptor,
+    // inherited by a child between `fork` and `exec`, would otherwise keep
+    // the setup lock held after this process closed its own descriptor.
+    ExclusiveFileLock::lock_file(file).context("lock setup lock")
 }
 
 fn resolve_write_target(path: &Path) -> Result<PathBuf> {

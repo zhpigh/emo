@@ -15,7 +15,11 @@ bytes to a caller-chosen destination and record references.
 ## Tests built on it
 
 - `daemon_e2e.rs`: send/receive, task facts, restart clears ring and rotates
-  token, unauthorized token, subscription routing, redacted debug.
+  token, unauthorized token, subscription routing, redacted debug. It also
+  asserts that the home is released deterministically: a replacement daemon
+  acquires the same home immediately after shutdown, even while a child parked
+  between `fork` and `exec` holds a duplicate of the locked descriptor, and
+  repeated start/stop cycles never leave the home locked.
 - `canary.rs`: sends a unique string through receive and send, restarts, writes
   captured tracing output to an isolated log, and recursively scans user,
   runtime, database, temp, and log files. Any occurrence fails the test.

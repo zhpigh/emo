@@ -5,12 +5,14 @@
 
 pub mod client;
 pub mod ipc;
+pub mod lock;
 pub mod paths;
 pub mod ring;
 pub mod server;
 
 pub use client::{IpcClient, ensure_running};
 pub use ipc::{Command, Request, Response, ResponseBody};
+pub use lock::ExclusiveFileLock;
 pub use paths::EmoPaths;
 pub use ring::{BoundedRing, RingConfig, RingStats};
 pub use server::{DaemonHandle, ServerConfig, start};
