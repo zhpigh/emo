@@ -51,6 +51,40 @@ If `emo` is already on `PATH` (or you invoke the release binary directly),
 emo setup --dry-run
 ```
 
+## Checking a release package
+
+A usable release ships all three binaries: `emo` (the CLI and install
+helper), `emo-mcp` (the stateless MCP server) and `emo-daemon` (the resident
+daemon). `emo setup` resolves `emo-mcp` and `emo-daemon` next to the running
+`emo` binary or on `PATH`, so a package missing either one cannot complete
+onboarding — it fails the `emo-mcp` or `emo-daemon` prerequisite check.
+
+Check a built directory or archive before publishing it:
+
+```sh
+scripts/dev/check-release-package.sh target/release
+scripts/dev/check-release-package.sh dist/emo-0.1.0.tar.gz
+scripts/dev/check-release-package.sh dist/emo-0.1.0.tar.gz --json
+```
+
+The check is read-only and offline. It never runs a packaged binary and never
+inspects credentials, message content or user configuration. It exits nonzero
+and names each missing binary, so a packaging step can gate on it.
+
+Distinguish the two failure modes before filing a defect:
+
+- **Packaging defect** — the built artifact really lacks a binary. The check
+  reports it, and the packaging step must ship the missing binary.
+- **Incomplete local build** — the artifact is fine but the local build never
+  produced every binary, for example because a workspace member failed to
+  compile, a `--package` filter selected one crate, or a stale `target/`
+  predates a workspace change. The build must be re-run for the whole
+  workspace (`cargo build --release --workspace`) and the check repeated.
+
+`just release-package-test` runs the offline contract test for the check
+itself; it builds synthetic package layouts and never builds or runs a real
+emo binary.
+
 A dry run writes nothing and does not start the daemon, so it reports
 `EMO_HOME` as `UNVERIFIED` and labels any generic MCP recipe as a candidate.
 Run without `--dry-run` to prove the store and MCP handshake before relying on
