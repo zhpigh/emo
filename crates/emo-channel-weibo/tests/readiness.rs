@@ -12,19 +12,20 @@ fn public_readiness_api_is_fail_closed_with_synthetic_configuration() {
         .expect("synthetic configuration has valid local shape");
     let state = readiness(Some(&config));
 
-    assert!(state.configuration_present);
-    assert!(!state.app_account_binding_verified);
-    assert!(!state.send_text);
-    assert!(!state.receive);
-    assert!(!state.attachments);
+    assert!(state.configuration_present());
+    assert!(!state.app_account_binding_verified());
+    assert!(!state.send_text());
+    assert!(!state.receive());
+    assert!(!state.attachments());
     assert_eq!(
-        state.send_reason,
+        state.send_reason(),
         ReadinessReason::OfficialSendContractUnavailable
     );
     assert_eq!(
-        state.receive_reason,
+        state.receive_reason(),
         ReadinessReason::InboundPathNotOwnerApproved
     );
+    assert!(!format!("{state:?}").contains("synthetic-secret"));
 }
 
 #[test]

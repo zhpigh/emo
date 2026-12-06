@@ -10,7 +10,7 @@ use std::fmt;
 
 use emo_core::{EmoError, EmoResult};
 use serde::Deserialize;
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 pub const ENV_APP_KEY: &str = "EMO_WEIBO_APP_KEY";
 pub const ENV_APP_SECRET: &str = "EMO_WEIBO_APP_SECRET";
@@ -39,11 +39,25 @@ impl WeiboConfig {
         access_token: impl Into<String>,
         account_uid: impl Into<String>,
     ) -> EmoResult<Self> {
+        Self::from_zeroizing_parts(
+            app_key.into(),
+            Zeroizing::new(app_secret.into()),
+            Zeroizing::new(access_token.into()),
+            account_uid.into(),
+        )
+    }
+
+    fn from_zeroizing_parts(
+        app_key: String,
+        app_secret: Zeroizing<String>,
+        access_token: Zeroizing<String>,
+        account_uid: String,
+    ) -> EmoResult<Self> {
         let config = Self {
-            app_key: app_key.into(),
-            app_secret: Zeroizing::new(app_secret.into()),
-            access_token: Zeroizing::new(access_token.into()),
-            account_uid: account_uid.into(),
+            app_key,
+            app_secret,
+            access_token,
+            account_uid,
         };
         config.validate()?;
         Ok(config)
@@ -57,22 +71,22 @@ impl WeiboConfig {
             ENV_ACCESS_TOKEN,
             ENV_ACCOUNT_UID,
         ];
-        let present = names.map(|name| std::env::var_os(name).is_some());
-        if !present.into_iter().any(|is_present| is_present) {
+        let mut values = [None, None, None, None];
+        for (slot, name) in values.iter_mut().zip(names) {
+            *slot = read_env(name)?;
+        }
+        if values.iter().all(Option::is_none) {
             return Ok(None);
         }
-        let read = |name: &'static str| -> EmoResult<String> {
-            std::env::var(name).map_err(|_| {
-                EmoError::InvalidInput(format!(
-                    "{name} must be set when any Weibo configuration is supplied"
-                ))
-            })
-        };
-        Self::new(
-            read(ENV_APP_KEY)?,
-            read(ENV_APP_SECRET)?,
-            read(ENV_ACCESS_TOKEN)?,
-            read(ENV_ACCOUNT_UID)?,
+        let app_key = take_required(&mut values[0], ENV_APP_KEY)?;
+        let app_secret = take_required(&mut values[1], ENV_APP_SECRET)?;
+        let access_token = take_required(&mut values[2], ENV_ACCESS_TOKEN)?;
+        let account_uid = take_required(&mut values[3], ENV_ACCOUNT_UID)?;
+        Self::from_zeroizing_parts(
+            app_key.as_str().to_owned(),
+            app_secret,
+            access_token,
+            account_uid.as_str().to_owned(),
         )
         .map(Some)
     }
@@ -98,6 +112,54 @@ impl WeiboConfig {
     pub fn matches_token_info(&self, info: &TokenInfo) -> bool {
         info.app_key == self.app_key && info.uid == self.account_uid
     }
+}
+
+fn read_env(name: &'static str) -> EmoResult<Option<Zeroizing<String>>> {
+    let Some(value) = std::env::var_os(name) else {
+        return Ok(None);
+    };
+    match value.into_string() {
+        Ok(value) => Ok(Some(Zeroizing::new(value))),
+        Err(value) => {
+            zeroize_os_string(value);
+            Err(EmoError::InvalidInput(format!(
+                "{name} must contain valid Unicode"
+            )))
+        }
+    }
+}
+
+fn take_required(
+    value: &mut Option<Zeroizing<String>>,
+    name: &'static str,
+) -> EmoResult<Zeroizing<String>> {
+    value.take().ok_or_else(|| {
+        EmoError::InvalidInput(format!(
+            "{name} must be set when any Weibo configuration is supplied"
+        ))
+    })
+}
+
+#[cfg(unix)]
+fn zeroize_os_string(value: std::ffi::OsString) {
+    use std::os::unix::ffi::OsStringExt;
+
+    let mut bytes = value.into_vec();
+    bytes.zeroize();
+}
+
+#[cfg(windows)]
+fn zeroize_os_string(value: std::ffi::OsString) {
+    use std::os::windows::ffi::OsStrExt;
+
+    let mut units: Vec<u16> = value.encode_wide().collect();
+    units.zeroize();
+}
+
+#[cfg(not(any(unix, windows)))]
+fn zeroize_os_string(value: std::ffi::OsString) {
+    let mut lossy = value.to_string_lossy().into_owned();
+    lossy.zeroize();
 }
 
 impl fmt::Debug for WeiboConfig {
@@ -141,13 +203,43 @@ fn validate_secret(name: &str, value: &str) -> EmoResult<()> {
 /// Static capability state. Credentials never turn blocked operations on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WeiboReadiness {
-    pub configuration_present: bool,
-    pub app_account_binding_verified: bool,
-    pub send_text: bool,
-    pub receive: bool,
-    pub attachments: bool,
-    pub send_reason: ReadinessReason,
-    pub receive_reason: ReadinessReason,
+    configuration_present: bool,
+    app_account_binding_verified: bool,
+    send_text: bool,
+    receive: bool,
+    attachments: bool,
+    send_reason: ReadinessReason,
+    receive_reason: ReadinessReason,
+}
+
+impl WeiboReadiness {
+    pub fn configuration_present(&self) -> bool {
+        self.configuration_present
+    }
+
+    pub fn app_account_binding_verified(&self) -> bool {
+        self.app_account_binding_verified
+    }
+
+    pub fn send_text(&self) -> bool {
+        self.send_text
+    }
+
+    pub fn receive(&self) -> bool {
+        self.receive
+    }
+
+    pub fn attachments(&self) -> bool {
+        self.attachments
+    }
+
+    pub fn send_reason(&self) -> ReadinessReason {
+        self.send_reason
+    }
+
+    pub fn receive_reason(&self) -> ReadinessReason {
+        self.receive_reason
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -341,6 +433,13 @@ mod tests {
             assert!(!diagnostics.contains(marker));
         }
         assert!(diagnostics.contains("<redacted>"));
+    }
+
+    #[test]
+    fn identifiers_over_the_documented_byte_limit_are_rejected() {
+        let too_long = "1".repeat(MAX_CREDENTIAL_BYTES + 1);
+        assert!(WeiboConfig::new(&too_long, "secret", "token", "910011").is_err());
+        assert!(WeiboConfig::new("420042", "secret", "token", too_long).is_err());
     }
 
     #[test]

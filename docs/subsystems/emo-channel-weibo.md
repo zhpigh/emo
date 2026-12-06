@@ -40,9 +40,9 @@ The crate recognizes only these environment-variable names:
 
 If none are present, `WeiboConfig::from_env()` returns `None`. If any are
 present, all four are required. App Key and account UID must be nonempty ASCII
-decimal strings. Secrets must be nonempty, at most 4096 bytes, and contain no
-ASCII whitespace or control characters. These are local defensive checks, not
-platform validation.
+decimal strings of at most 4096 bytes. Secrets must be nonempty, at most 4096
+bytes, and contain no ASCII whitespace or control characters. These are local
+defensive checks, not platform validation.
 
 App credentials and account authorization are intentionally separate. An App
 Key/App Secret pair alone does not authorize an account operation. The official
