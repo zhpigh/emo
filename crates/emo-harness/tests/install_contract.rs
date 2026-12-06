@@ -456,7 +456,10 @@ fn project_layer_detection_is_bounded_and_content_redacted() {
     let project = root.path().join("project");
     fs::create_dir_all(&project).unwrap();
     let pi = ADAPTERS.iter().find(|adapter| adapter.id == "pi").unwrap();
-    let t3 = ADAPTERS.find(|adapter| adapter.id == "t3-code").unwrap();
+    let t3 = ADAPTERS
+        .iter()
+        .find(|adapter| adapter.id == "t3-code")
+        .unwrap();
     let gptme = ADAPTERS
         .iter()
         .find(|adapter| adapter.id == "gptme")
