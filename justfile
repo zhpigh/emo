@@ -7,7 +7,7 @@ install:
     ./target/release/emo setup
 
 # The single completion gate.
-check: fmt clippy test architecture docs dev-speed-test audit-guard worker-recovery
+check: fmt clippy test architecture docs dev-speed-test verify-selftest audit-guard worker-recovery
 
 fmt:
     cargo fmt --all -- --check
@@ -31,6 +31,15 @@ docs:
 # Offline regression tests for the read-only development-speed collector.
 dev-speed-test:
     scripts/dev/test-dev-speed.sh
+
+# Builds only the two binaries it drives and binds them to target/debug, so a
+# stale target/release build cannot be tested by mistake.
+#
+# Offline verification self-test (mock, negative control, env isolation,
+# env-wrapper argv shim, synthetic loopback, missing credentials).
+verify-selftest:
+    cargo build -q -p emo-cli -p emo-testkit --bins
+    scripts/dev/verify-channel.sh --self-test --bin-dir target/debug
 
 # Offline, read-only isolation audit (prints metadata-only JSON).
 audit:
