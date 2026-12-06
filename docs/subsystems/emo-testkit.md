@@ -45,6 +45,10 @@ bytes to a caller-chosen destination and record references.
   redacted failures. Architecture tests inspect production source for listener,
   network-override, and capability violations. None contacts LINE or requires
   real credentials.
+- `viber_canary.rs`: exercises real Viber outbound authorization with a fake
+  transport, then restarts and scans isolated files and logs for plaintext.
+- `viber_lock_order.rs`: asserts Viber readiness runs only after an exclusive
+  daemon lock and a losing daemon makes zero account-info calls.
 - `prompt_injection.rs`: injects `PROMPT_INJECTION_FIXTURES` and asserts they
   round-trip as opaque message data without execution.
 

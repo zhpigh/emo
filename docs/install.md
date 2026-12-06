@@ -181,7 +181,7 @@ Enterprise WeChat channel. It owns no channel connection; see
 emo doctor --offline --json
 emo doctor
 emo recv --conversation <conversation-id>
-emo send --channel <feishu|dingtalk|qq|discord|wechat|wecom|slack|telegram|googlechat|line|messenger> --to <conversation-id> --text <text>
+emo send --channel <feishu|dingtalk|qq|discord|wechat|wecom|slack|telegram|googlechat|line|messenger|viber> --to <conversation-id> --text <text>
 emo approve-line-send <operation_id> [--yes]
 emo desktop-status
 emo desktop-conversations
@@ -251,6 +251,12 @@ Set these in the environment that starts `emo-daemon`, never in the repository:
   Only official Send API text replies to `psid:<PSID>` are implemented; receive,
   attachments, and public webhook ingress are blocked. See
   [emo-channel-messenger](subsystems/emo-channel-messenger.md).
+- Viber (`viber`): `EMO_VIBER_BOT_TOKEN`, `EMO_VIBER_SENDER_NAME`, and
+  `EMO_VIBER_ALLOWED_RECEIVERS` are all required. The allowlist is a
+  comma-separated list of exact subscribed Viber user ids, and text targets use
+  `user:<viber_user_id>`. Only outbound text is implemented; receive, replies,
+  file send, and download are unsupported, and public webhook ingress is paused.
+  See [emo-channel-viber](subsystems/emo-channel-viber.md).
 - Bilibili (`bilibili`): no credentials are read and no daemon channel is enabled.
   Documented `SHOP_BA_CHAT`/`SEND_MSG` customer-service, `OPEN_LIVEROOM_DM`
   danmaku receive (developer program unverified), and restricted danmaku-send surfaces remain blocked on
@@ -273,6 +279,7 @@ invitations are manual administrator work and cannot be automated by emo:
 - [Google Chat owner checklist](subsystems/emo-channel-googlechat.md#owner-supplied-requirements)
 - [LINE boundary and future inbound prerequisites](subsystems/emo-channel-line.md#prerequisites-for-a-future-inbound-slice)
 - [Messenger owner checklist](subsystems/emo-channel-messenger.md#owner-supplied-requirements)
+- [Viber owner checklist](subsystems/emo-channel-viber.md#owner-supplied-requirements)
 
 After adding credentials, restart the daemon so it reads them:
 

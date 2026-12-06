@@ -20,6 +20,7 @@ emo send --channel telegram --to chat:<numeric_chat_id> --text <text>
 emo send --channel slack --to channel:<channel_id> --text <text>
 emo send --channel line --to user:U<userId> --text <text>
 emo approve-line-send <operation_id> [--yes]
+emo send --channel viber --to user:<viber_user_id> --text <text>
 emo recv [--conversation <id>] [--after <message_id>] [--limit N] \
          [--wait] [--timeout SECONDS] [--json | --ids-only]
 emo connections [--connection <connection_id>]
@@ -68,21 +69,24 @@ is the `wecom` / 企业微信 channel; WeChat (`wechat` / `微信`) is a
 separate opt-in desktop channel provided by `emo-channel-wechat-desktop`.
 Telegram text targets use `chat:<numeric_chat_id>`; forum topics use
 `chat:<numeric_chat_id>:topic:<topic_id>`. Replies append `:<message_id>` to
-the exact conversation id, so cross-topic replies are rejected.
-LINE supports explicit text push to `user:U<userId>`, `group:C<groupId>`, or
-`room:R<roomId>`. Receive is unavailable and daemon reply is rejected because
-LINE requires a public HTTPS webhook and public ingress/cloud relays are paused;
-file send/download are unsupported.
+the exact conversation id, so cross-topic replies are rejected. LINE supports
+explicit text push to `user:U<userId>`, `group:C<groupId>`, or `room:R<roomId>`.
+Receive is unavailable and daemon reply is rejected because LINE requires a
+public HTTPS webhook and public ingress/cloud relays are paused; file
+send/download are unsupported. Viber text targets use `user:<viber_user_id>` and
+must exactly match `EMO_VIBER_ALLOWED_RECEIVERS`; replies, files, and downloads
+are unsupported, and receive remains blocked pending owner-approved public HTTPS
+webhook ingress.
 
 `emo send --channel line` prepares an exact pending operation, prints its
 destination and full content with dangerous control characters escaped, and
-requires interactive owner approval before it executes. If stdin is not a
-terminal, it leaves the operation pending and prints the
+requires interactive owner approval before it executes. If stdin or stderr is
+not a visible terminal, it leaves the operation pending and prints the
 `emo approve-line-send <operation_id>` command instead. Approval requires
 `EMO_LINE_SEND_CONFIRMATION_KEY` in the owner terminal; `--yes` skips only the
-prompt and still requires an interactive terminal and the exact pending
-operation. The daemon enforces a single-use, operation-bound confirmation for
-every LINE send, so direct IPC, MCP, and scripted CLI calls cannot bypass it.
+prompt and still requires a visible interactive approval surface and the exact
+pending operation. The daemon enforces a single-use, operation-bound confirmation
+for every LINE send, so direct IPC, MCP, and scripted CLI calls cannot bypass it.
 See [emo-channel-line](emo-channel-line.md).
 
 ## setup

@@ -72,7 +72,7 @@ be steered by a malicious message body. The owner can narrow sending without
 recompiling:
 
 - `EMO_ALLOW_SEND=0` is the global kill switch (`1`, `true`, `false`, and `0` are accepted).
-- `EMO_ALLOWED_CHANNELS=feishu,dingtalk,qq,discord,wecom,slack,telegram,googlechat,line,messenger` is a comma-separated channel
+- `EMO_ALLOWED_CHANNELS=feishu,dingtalk,qq,discord,wecom,slack,telegram,googlechat,messenger,viber,line` is a comma-separated channel
   allowlist.
 - `EMO_ALLOWED_CONVERSATIONS` is a comma-separated destination allowlist. Feishu
   examples are `oc_one,oc_two`; DingTalk destinations use
@@ -93,6 +93,10 @@ recompiling:
   never logged, redirects are disabled, and no personal-account history or
   webhook is used. LINE targets use `user:U<userId>`, `group:C<groupId>`, or
   `room:R<roomId>`; allow only the exact targets the owner intends to authorize.
+  Viber targets use `user:<viber_user_id>` and also require an exact match in
+  `EMO_VIBER_ALLOWED_RECEIVERS`. Viber uses only the official Bot API over
+  outbound HTTPS, with redirects disabled and no callback receiver or public
+  listener.
 
 These are read by `emo-daemon run` at startup; empty allowlists mean no
 restriction for existing channels. LINE is the explicit-grant exception: the
@@ -183,6 +187,12 @@ is explicit opt-in.
   app review, Page permissions, messaging window, and rate limits remain owner
   responsibilities; successful local configuration is not evidence of access or
   delivery.
+- Viber uses only the official Bot API for readiness and explicitly authorized
+  text sends. The token comes from `EMO_VIBER_BOT_TOKEN`, is zeroized in the
+  adapter configuration, and is redacted from diagnostics. Sends require an
+  exact allowlisted subscriber id in addition to daemon send policy. Public
+  HTTPS webhook ingress is paused; no listener, callback parser, `set_webhook`
+  call, or simulated receive exists, and full Viber receive remains blocked.
 - The WeChat desktop connector reads accessibility text from an
   unlocked isolated session. Labels, drafts, message bodies, and contact names
   are never logged or persisted. Sending requires an explicit target allowlist
