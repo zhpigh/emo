@@ -106,6 +106,28 @@ fn accepts_group_file_only_when_bot_is_mentioned() {
 }
 
 #[test]
+fn long_provider_attachment_metadata_does_not_drop_the_message() {
+    let mut payload = fixture(FILE_FIXTURE);
+    let file_name = "季度报告".repeat(40);
+    assert!(file_name.len() > 255);
+    let content = serde_json::json!({
+        "file_key": "file_v3_long_name",
+        "file_name": file_name,
+    })
+    .to_string();
+    payload["event"]["message"]["content"] = serde_json::json!(content);
+
+    let message = parse_event(&payload, Some("ou_bot")).unwrap();
+    assert_eq!(message.envelope.kind, MessageKind::File);
+    assert_eq!(message.attachments.len(), 1);
+    assert_eq!(message.attachments[0].file_key, "file_v3_long_name");
+    assert_eq!(
+        message.attachments[0].file_name.as_deref(),
+        Some(file_name.as_str())
+    );
+}
+
+#[test]
 fn rejects_non_message_and_bot_sender_events() {
     let mut payload = fixture(TEXT_FIXTURE);
     payload["header"]["event_type"] = serde_json::json!("im.chat.updated_v1");

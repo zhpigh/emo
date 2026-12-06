@@ -127,7 +127,10 @@ recompiling:
   rejects the Graph API `me` alias, and the transport rejects a Page id other
   than the configured Page before network I/O. Raw token decode buffers are
   wiped on success and failure, and configuration-error paths zeroize the
-  validated token. No personal-account history, public listener, tunnel, VPS
+  validated token. The Page access token travels only in an `Authorization`
+  header; it is never placed in a URL, query string, or request body, and the
+  webhook challenge verify token is decoded into zeroizing storage instead of
+  ordinary string copies. No personal-account history, public listener, tunnel, VPS
   proxy, or cloud relay is used.
 
 Instagram inbound is default-disabled. When explicitly configured, Meta requests
@@ -137,7 +140,11 @@ constant-time comparison, enforces content-type/body/account/timestamp bounds,
 and normalizes only documented events. Parsed JSON, raw ids, tokens, signatures,
 attachment bytes, signed URLs, and message text are not logged or persisted.
 Bounded dedupe state advances only for accepted events; rejected or undeliverable
-events do not consume replay state. Attachment receive exposes opaque metadata
+events do not consume replay state. The dedupe TTL must exceed twice the
+timestamp-skew window so a replayed event stays covered for its whole
+acceptance window. The owner gateway authenticates to emo's private socket
+with the shared `EMO_WEBHOOK_GATEWAY_TOKEN`, which the daemon requires at
+startup. Attachment receive exposes opaque metadata
 only under separate authorization. Owner ingress attestation is not a runtime
 probe, and local configuration is not proof of platform authorization.
 

@@ -155,6 +155,10 @@ fn instagram_doctor_reports_feature_readiness_without_secret_values() {
                 Path::new("ig-account-1"),
             ),
             ("EMO_INSTAGRAM_INGRESS_CONFIGURED", Path::new("true")),
+            (
+                "EMO_WEBHOOK_GATEWAY_TOKEN",
+                Path::new("instagram-gateway-token-canary"),
+            ),
         ],
     )
     .args(["--channel", "instagram"])
@@ -171,6 +175,7 @@ fn instagram_doctor_reports_feature_readiness_without_secret_values() {
         &[
             "instagram-app-secret-canary",
             "instagram-verify-token-canary",
+            "instagram-gateway-token-canary",
         ],
     );
     let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();

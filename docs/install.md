@@ -347,7 +347,9 @@ Set these in the environment that starts `emo-daemon`, never in the repository:
   `EMO_INSTAGRAM_APP_SECRET`, `EMO_INSTAGRAM_VERIFY_TOKEN`, exact
   `EMO_INSTAGRAM_INBOUND_ACCOUNT_IDS`, and
   `EMO_INSTAGRAM_INGRESS_CONFIGURED=true` after the owner has configured a gateway
-  that forwards original signed requests to emo's private Unix socket. Inbound
+  that forwards original signed requests to emo's private Unix socket; that gateway
+  authenticates with `EMO_WEBHOOK_GATEWAY_TOKEN`, which the daemon requires at
+  startup. Inbound
   attachment metadata requires separate authorization; attachment-only events
   are otherwise suppressed. Emo provides no public listener, tunnel, VPS proxy,
   cloud relay, or poller. Live authorization and gateway reachability remain

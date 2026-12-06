@@ -31,9 +31,16 @@ pub const MAX_INBOUND_ACCOUNTS: usize = 64;
 pub const MAX_ATTACHMENT_BYTES: usize = 25 * 1024 * 1024;
 pub const DEFAULT_QUEUE_CAPACITY: usize = 1_024;
 pub const DEFAULT_DEDUP_CAPACITY: usize = 4_096;
-pub const DEFAULT_DEDUP_TTL: Duration = Duration::from_secs(600);
+/// The dedupe TTL must outlive the timestamp replay window. A future-dated
+/// event stays acceptable for the whole skew window, so the default TTL is
+/// deliberately larger than twice the default skew.
+pub const DEFAULT_DEDUP_TTL: Duration = Duration::from_secs(900);
 pub const DEFAULT_MAX_BODY_BYTES: usize = 1024 * 1024;
 pub const DEFAULT_MAX_TIMESTAMP_SKEW: Duration = Duration::from_secs(300);
+/// The largest number of normalized events one signed webhook request may
+/// carry. The reply cache must be able to hold every mapping such a batch
+/// stages at once.
+pub const MAX_EVENTS_PER_REQUEST: usize = 256;
 
 /// Explicit, default-disabled private-ingress configuration. Secrets are held
 /// in zeroizing strings and raw account ids never appear in diagnostics.
@@ -413,6 +420,15 @@ impl InstagramConfig {
             || access_token.is_some()
             || allowed_recipients.is_some()
             || send_authorized.is_some();
+
+        // Guard every secret value into zeroizing storage the moment it is
+        // collected. Any later error (a malformed boolean, an inbound-disabled
+        // configuration that still carries inbound secrets, an invalid Page id)
+        // must not leave raw secret bytes behind in freed memory.
+        let access_token = guard_token(ENV_ACCESS_TOKEN, access_token)?;
+        let app_secret = guard_token(ENV_APP_SECRET, app_secret)?;
+        let verify_token = guard_token(ENV_VERIFY_TOKEN, verify_token)?;
+
         let enabled = parse_strict_bool(ENV_INBOUND_ENABLED, inbound_enabled, false)?;
         let ingress_configured_present = ingress_configured.is_some();
         let ingress_configured =
@@ -435,8 +451,8 @@ impl InstagramConfig {
             || attachment_receive_authorized_present;
 
         let inbound = if enabled {
-            let app_secret = required_token(ENV_APP_SECRET, app_secret)?;
-            let verify_token = required_token(ENV_VERIFY_TOKEN, verify_token)?;
+            let app_secret = require_guarded(ENV_APP_SECRET, app_secret)?;
+            let verify_token = require_guarded(ENV_VERIFY_TOKEN, verify_token)?;
             let account_ids = required_utf8(ENV_INBOUND_ACCOUNT_IDS, inbound_account_ids)?;
             Some(InstagramInboundConfig::from_parts(
                 app_secret,
@@ -485,7 +501,7 @@ impl InstagramConfig {
         };
 
         let (mut config, outbound_inbound) = if outbound_configured {
-            let access_token = required_token(ENV_ACCESS_TOKEN, access_token)?;
+            let access_token = require_guarded(ENV_ACCESS_TOKEN, access_token)?;
             let page_id = required_utf8(ENV_PAGE_ID, page_id)?;
             let allowed_recipients = required_utf8(ENV_ALLOWED_RECIPIENTS, allowed_recipients)?;
             let recipients = parse_allowed_recipients(&allowed_recipients)?
@@ -718,6 +734,17 @@ fn validate_bounds(
             "Instagram inbound bounds are outside their allowed range".into(),
         ));
     }
+    // The dedupe TTL has to cover the timestamp replay window. An event whose
+    // timestamp is still inside the accepted skew window can be replayed at
+    // any point until that window closes, so a TTL that expires first would
+    // let an identical retry through. Require the TTL to exceed twice the
+    // skew so the retained mapping always outlives the replay window.
+    let replay_window = max_timestamp_skew.checked_mul(2).unwrap_or(Duration::MAX);
+    if dedup_ttl <= replay_window {
+        return Err(EmoError::Channel(format!(
+            "{ENV_DEDUP_TTL_SECONDS} must exceed twice {ENV_MAX_TIMESTAMP_SKEW_SECONDS} so the dedupe TTL covers the timestamp replay window"
+        )));
+    }
     Ok(())
 }
 
@@ -734,6 +761,26 @@ fn required_utf8(name: &str, value: Option<std::ffi::OsString>) -> EmoResult<Str
     required_os_value(name, value)?
         .into_string()
         .map_err(|_| EmoError::Channel(format!("{name} must be valid UTF-8")))
+}
+
+/// Move a secret environment value into zeroizing storage without requiring
+/// it to be present. A missing value is not an error here: the caller decides
+/// later whether this secret is needed for the selected mode.
+fn guard_token(
+    name: &str,
+    value: Option<std::ffi::OsString>,
+) -> EmoResult<Option<Zeroizing<String>>> {
+    match value {
+        None => Ok(None),
+        Some(value) => required_token(name, Some(value)).map(Some),
+    }
+}
+
+/// Require an already guarded secret value.
+fn require_guarded(name: &str, value: Option<Zeroizing<String>>) -> EmoResult<Zeroizing<String>> {
+    value.ok_or_else(|| {
+        EmoError::Channel(format!("{name} is required when Instagram is configured"))
+    })
 }
 
 #[cfg(unix)]
@@ -1235,5 +1282,123 @@ mod tests {
         for error in errors {
             assert!(!error.contains(token), "{error}");
         }
+    }
+
+    #[test]
+    fn dedupe_ttl_must_outlive_the_timestamp_replay_window() {
+        let skew = Duration::from_secs(300);
+        let inbound = InstagramInboundConfig::new(
+            "fixture-app-secret",
+            "fixture-verify-token",
+            vec!["ig-account-1".into()],
+        )
+        .unwrap();
+        // A TTL that only equals the doubled skew leaves a future-dated event
+        // replayable once the dedupe entry expires.
+        let error = inbound
+            .clone()
+            .with_bounds(8, 16, skew * 2, 64 * 1024, skew)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(ENV_DEDUP_TTL_SECONDS), "{error}");
+        assert!(error.contains(ENV_MAX_TIMESTAMP_SKEW_SECONDS), "{error}");
+        assert!(
+            inbound
+                .clone()
+                .with_bounds(8, 16, skew * 2 + Duration::from_secs(1), 64 * 1024, skew)
+                .is_ok()
+        );
+        // The shipped defaults are safe.
+        let defaults = InstagramInboundConfig::new(
+            "fixture-app-secret",
+            "fixture-verify-token",
+            vec!["ig-account-1".into()],
+        )
+        .unwrap();
+        assert!(defaults.dedup_ttl() > defaults.max_timestamp_skew() * 2);
+    }
+
+    #[test]
+    fn early_configuration_errors_never_echo_secret_values() {
+        let app_secret = "fixture-app-secret-canary";
+        let verify_token = "fixture-verify-token-canary";
+        let access_token = "fixture-access-token-canary";
+
+        // A malformed inbound boolean fails before any inbound secret is used.
+        let malformed = InstagramConfig::from_env_complete(
+            None,
+            None,
+            None,
+            None,
+            Some("yes".into()),
+            None,
+            Some(app_secret.into()),
+            Some(verify_token.into()),
+            Some("ig-account-1".into()),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(malformed.contains(ENV_INBOUND_ENABLED), "{malformed}");
+        assert!(!malformed.contains(app_secret), "{malformed}");
+        assert!(!malformed.contains(verify_token), "{malformed}");
+
+        // Inbound settings without explicit enablement are rejected, and the
+        // rejection names the setting instead of the secret.
+        let disabled = InstagramConfig::from_env_complete(
+            None,
+            None,
+            None,
+            None,
+            Some("false".into()),
+            None,
+            Some(app_secret.into()),
+            Some(verify_token.into()),
+            Some("ig-account-1".into()),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(disabled.contains("INBOUND_ENABLED=true"), "{disabled}");
+        assert!(!disabled.contains(app_secret), "{disabled}");
+        assert!(!disabled.contains(verify_token), "{disabled}");
+
+        // An invalid Page id fails after the outbound token was collected.
+        let invalid_page = InstagramConfig::from_env_complete(
+            Some("me".into()),
+            Some(access_token.into()),
+            Some("igsid-1".into()),
+            Some("true".into()),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(!invalid_page.contains(access_token), "{invalid_page}");
     }
 }

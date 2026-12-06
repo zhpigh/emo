@@ -6,9 +6,10 @@ emo 是一个开源的本机 Harness 消息桥：一次安装，让 Claude Code�
 QQ 仅使用官方 QQ 机器人网关与 OpenAPI，Discord 仅使用官方 Bot Gateway 与 REST API，
 Slack 仅使用官方应用与 bot token，Telegram 仅使用官方 Bot API，Google Chat、Matrix、Mastodon、Messenger、Viber 与 Instagram 仅使用各自官方 API。
 Messenger 仅实现官方 Page Send API 的显式文本回复；Viber 仅实现官方 Bot API 出站文本；Instagram（`instagram`）
-目前只通过 Facebook Login for Business 为关联 Facebook Page 的专业账号提供官方出站文本发送。
-三者的接收均保持阻塞，因为当前没有获批的公网 webhook 入站路径，其中 Instagram 整体事项在获得
-owner-approved inbound path 前保持 blocked。企业微信是独立渠道 `wecom`（显示名“企业微信”），
+通过 Facebook Login for Business 为关联 Facebook Page 的专业账号提供官方出站文本与附件发送，
+并支持默认关闭的 owner-approved webhook 入站：owner 自己的网关把原始签名请求转发到 emo 私有
+Unix socket，emo 不监听公网地址。Messenger 与 Viber 的接收保持阻塞，因为当前没有获批的公网
+webhook 入站路径。企业微信是独立渠道 `wecom`（显示名“企业微信”），
 仅使用官方智能机器人长连接，渠道 id、配置、凭据、状态与发送目标均不与微信共用。
 
 另提供 **opt-in 微信桌面连接器**（`wechat`，显示名“微信”）：macOS Accessibility
@@ -58,9 +59,10 @@ Optional owner-approved Webhook channels:
 网关把平台请求转发到私有 `0600` Unix socket（位于 `0700` run 目录），不监听 TCP 或
 公网地址。emo 不提供公网监听、public relay、云中继或托管回调服务，也不会在 daemon
 接受请求前替平台报告成功。小红书目前只实现官方小程序客服 GET 握手验签；加密 POST、
-发送与附件保持关闭，不能把握手通过描述为生产客服消息已接通。Instagram 仅实现
-Page-linked 官方出站文本，receive capability 仍关闭，不能把 Meta webhook 前置条件描述为
-已接收消息；该项在 owner-approved inbound path 前保持 blocked。详见
+发送与附件保持关闭，不能把握手通过描述为生产客服消息已接通。Instagram 实现 Page-linked
+官方出站文本与独立授权的附件发送，并支持默认关闭的 owner 网关 webhook 入站；入站需要 owner
+显式开启、显式 attestation 并提供 gateway token，在这些条件满足前不能把 Meta webhook
+前置条件描述为已接收消息。详见
 [小红书子系统](docs/subsystems/emo-channel-xiaohongshu.md)。
 
 ## 构建与检查
@@ -235,13 +237,22 @@ export EMO_INSTAGRAM_ACCESS_TOKEN='...'
 export EMO_INSTAGRAM_ALLOWED_RECIPIENTS='igsid_one,igsid_two'
 export EMO_INSTAGRAM_SEND_AUTHORIZED='true'
 export EMO_INSTAGRAM_ATTACHMENT_SEND_AUTHORIZED='false'  # 默认关闭
+export EMO_SEND_ROOT='/path/to/allowed/send-root'        # CLI/MCP 附件发送的允许目录，缺失时文件发送被拒绝
+emo-daemon run
+```
 
-# 可选接收：默认关闭；owner gateway 把原始签名请求转发到 emo 私有 Unix socket
-export EMO_INSTAGRAM_INBOUND_ENABLED='false'  # 仅在 owner 决策后启用
+接收默认关闭，且必须显式开启后才允许出现任何接收相关变量；`EMO_INSTAGRAM_INBOUND_ENABLED` 为
+false 却配置了接收变量时 daemon 会拒绝启动。owner 的网关把原始签名请求转发到 emo 私有 Unix
+socket，gateway token 用于认证这条私有链路，缺失时 daemon 拒绝启动：
+
+```sh
+# 可选接收：owner 决策后显式开启
+export EMO_INSTAGRAM_INBOUND_ENABLED='true'
 export EMO_INSTAGRAM_APP_SECRET='...'
 export EMO_INSTAGRAM_VERIFY_TOKEN='...'
 export EMO_INSTAGRAM_INBOUND_ACCOUNT_IDS='instagram_account_id'
-export EMO_INSTAGRAM_INGRESS_CONFIGURED='false'  # 仅在 gateway 已配置后显式 attest
+export EMO_INSTAGRAM_INGRESS_CONFIGURED='true'  # 仅在 gateway 已配置后显式 attest
+export EMO_WEBHOOK_GATEWAY_TOKEN='...'          # daemon 启动必需，用于网关到私有 socket 的认证
 emo-daemon run
 ```
 

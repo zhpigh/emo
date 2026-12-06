@@ -15,6 +15,10 @@ pub fn parse_config_bool(value: &str) -> Option<bool> {
 const WECHAT_POLL_MIN_MS: u64 = 250;
 const WECHAT_POLL_MAX_MS: u64 = 60_000;
 
+/// Environment variable that bounds local file sends to one allowed directory.
+/// CLI and MCP file sends are rejected when it is not set.
+pub const ENV_SEND_ROOT: &str = "EMO_SEND_ROOT";
+
 /// Parse and clamp the WeChat desktop polling interval to the supported bounds.
 pub fn parse_wechat_poll_ms(value: &str) -> Option<u64> {
     value

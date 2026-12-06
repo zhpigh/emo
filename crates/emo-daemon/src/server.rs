@@ -362,13 +362,7 @@ async fn start_with_accept_failure(
         if let Some(server) = webhook.take() {
             let _ = server.shutdown().await;
         }
-        if let Some(pump) = webhook_pump.take() {
-            let _ = pump.await;
-        }
-        while pump_join.join_next().await.is_some() {}
-        for channel in channels {
-            channel.shutdown().await;
-        }
+        shutdown_inbound_pumps(webhook_pump.take(), &mut pump_join, channels).await;
         connections.shutdown().await;
         // An aborted IPC task may already have handed its guard to a blocking
         // store operation. Wait for that operation before releasing the home.
@@ -388,6 +382,27 @@ async fn start_with_accept_failure(
         join: Some(join),
         files: Some(files),
     })
+}
+
+/// Drain the daemon's inbound pumps during shutdown.
+///
+/// The channel pumps are joined first, so an acceptance a pump already
+/// started resolves with the daemon's real retention result. The channels are
+/// shut down next, which resolves every acceptance still queued inside them.
+/// Only then is the webhook pump awaited: it observes the channel's real
+/// outcome instead of a failure invented by the shutdown.
+async fn shutdown_inbound_pumps(
+    webhook_pump: Option<JoinHandle<()>>,
+    pump_join: &mut JoinSet<()>,
+    channels: Vec<Arc<dyn Channel>>,
+) {
+    while pump_join.join_next().await.is_some() {}
+    for channel in channels {
+        channel.shutdown().await;
+    }
+    if let Some(pump) = webhook_pump {
+        let _ = pump.await;
+    }
 }
 
 fn generate_token() -> io::Result<String> {
@@ -449,6 +464,7 @@ async fn spawn_webhook_pump(
                             match accept_inbound(&shared, &message).await {
                                 Ok(()) => {
                                     channel.event_accepted(&message).await;
+                                    publish_accepted(&shared, &message);
                                     EventAcceptance::Accepted
                                 }
                                 Err(error) => {
@@ -467,7 +483,12 @@ async fn spawn_webhook_pump(
                         }
                         InboundOffer::Queued(accepted) => {
                             webhook_acceptance(
-                                await_inbound_acceptance(accepted, &mut shutdown).await,
+                                await_inbound_acceptance(
+                                    accepted,
+                                    &mut shutdown,
+                                    SHUTDOWN_ACCEPTANCE_GRACE,
+                                )
+                                .await,
                             )
                         }
                         InboundOffer::Rejected => EventAcceptance::Rejected,
@@ -489,10 +510,19 @@ async fn spawn_webhook_pump(
     }
 }
 
+/// Bounded wait for a started acceptance to resolve once the daemon is
+/// shutting down. The channel still decides the outcome; the bound only keeps
+/// a misbehaving channel from hanging daemon shutdown forever.
+const SHUTDOWN_ACCEPTANCE_GRACE: Duration = Duration::from_secs(2);
+
 async fn await_inbound_acceptance(
     mut accepted: futures_channel::oneshot::Receiver<InboundAcceptance>,
     shutdown: &mut watch::Receiver<bool>,
+    grace: Duration,
 ) -> InboundAcceptance {
+    if *shutdown.borrow() {
+        return await_acceptance_with_grace(&mut accepted, grace).await;
+    }
     loop {
         tokio::select! {
             biased;
@@ -501,15 +531,26 @@ async fn await_inbound_acceptance(
             }
             changed = shutdown.changed() => {
                 if changed.is_err() || *shutdown.borrow() {
-                    // A completed acceptance wins over simultaneous shutdown.
-                    // Otherwise dedupe could roll back an event the daemon
-                    // already retained and accept a duplicate on retry.
-                    return match accepted.try_recv() {
-                        Ok(Some(outcome)) => outcome,
-                        Ok(None) | Err(_) => InboundAcceptance::Failed,
-                    };
+                    // A shutdown does not decide the outcome of a started
+                    // acceptance. Rolling back dedupe for an event the daemon
+                    // already retained would let a retry be accepted twice.
+                    return await_acceptance_with_grace(&mut accepted, grace).await;
                 }
             }
+        }
+    }
+}
+
+/// Wait for the channel's real acceptance result during shutdown.
+async fn await_acceptance_with_grace(
+    accepted: &mut futures_channel::oneshot::Receiver<InboundAcceptance>,
+    grace: Duration,
+) -> InboundAcceptance {
+    match tokio::time::timeout(grace, accepted).await {
+        Ok(result) => result.unwrap_or(InboundAcceptance::Failed),
+        Err(_) => {
+            tracing::warn!("inbound acceptance did not resolve during shutdown");
+            InboundAcceptance::Failed
         }
     }
 }
@@ -593,7 +634,12 @@ async fn spawn_channel_pump(
                         "rejected inbound message"
                     );
                 } else {
+                    // The channel commits its own acceptance state (for
+                    // example a reply mapping) before the message becomes
+                    // visible to subscribers, so an immediate reply cannot
+                    // race ahead of the mapping it references.
                     channel.event_accepted(&message).await;
+                    publish_accepted(&shared, &message);
                 }
             }
         }
@@ -645,7 +691,6 @@ async fn accept_inbound(
     if !retained {
         return Err(InboundAcceptError::Rejected);
     }
-    shared.publish(message);
     tracing::info!(
         message_id = %log_message_id(
             message.envelope.source.as_str(),
@@ -662,6 +707,15 @@ async fn accept_inbound(
         "accepted inbound message"
     );
     Ok(())
+}
+
+/// Make a retained message visible to subscribers.
+///
+/// Publication runs after the channel's own acceptance callback so a client
+/// that reacts to the published message can always reference state the
+/// channel committed for it.
+fn publish_accepted(shared: &Shared, message: &InboundMessage) {
+    shared.publish(message);
 }
 
 async fn serve_connection(
@@ -1134,6 +1188,238 @@ async fn send_message(
 mod tests {
     use super::*;
 
+    use std::collections::HashSet;
+
+    use async_trait::async_trait;
+    use emo_core::{AttachmentRef, ChannelInfo, ChannelSender, EventSource};
+    use tokio::sync::oneshot;
+
+    /// A channel that only accepts a reply to a message whose own acceptance
+    /// callback already committed it, mirroring a channel that resolves a
+    /// reply mapping on acceptance.
+    struct ReplyGatedChannel {
+        inbound: tokio::sync::Mutex<mpsc::UnboundedReceiver<InboundMessage>>,
+        committed: Mutex<HashSet<String>>,
+        order: Arc<Mutex<Vec<&'static str>>>,
+        resolve: Mutex<Option<oneshot::Sender<()>>>,
+    }
+
+    impl ReplyGatedChannel {
+        fn new(
+            order: Arc<Mutex<Vec<&'static str>>>,
+        ) -> (Arc<Self>, mpsc::UnboundedSender<InboundMessage>) {
+            let (sender, receiver) = mpsc::unbounded_channel();
+            (
+                Arc::new(Self {
+                    inbound: tokio::sync::Mutex::new(receiver),
+                    committed: Mutex::new(HashSet::new()),
+                    order,
+                    resolve: Mutex::new(None),
+                }),
+                sender,
+            )
+        }
+    }
+
+    #[async_trait]
+    impl EventSource for ReplyGatedChannel {
+        fn id(&self) -> &str {
+            "reply-gated"
+        }
+
+        async fn next_event(&self) -> Option<InboundMessage> {
+            self.inbound.lock().await.recv().await
+        }
+
+        async fn event_accepted(&self, message: &InboundMessage) {
+            // The commit is deliberately slower than the publication would be,
+            // so a client that reacts to the published message would race the
+            // commit unless publication waits for it.
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            self.committed
+                .lock()
+                .unwrap()
+                .insert(message.envelope.message_id.clone());
+        }
+
+        async fn shutdown(&self) {
+            self.order.lock().unwrap().push("channel_shutdown");
+            if let Some(resolve) = self.resolve.lock().unwrap().take() {
+                let _ = resolve.send(());
+            }
+        }
+    }
+
+    #[async_trait]
+    impl ChannelSender for ReplyGatedChannel {
+        async fn send_text(
+            &self,
+            conversation_id: &str,
+            text: &SecretBytes,
+            reply_to: Option<&str>,
+        ) -> EmoResult<SentRef> {
+            if let Some(reply_to) = reply_to {
+                let committed = self.committed.lock().unwrap();
+                if !committed.contains(reply_to) {
+                    return Err(EmoError::NotPermitted);
+                }
+            }
+            Ok(SentRef {
+                channel: "reply-gated".into(),
+                conversation_id: conversation_id.into(),
+                message_id: "reply-gated-sent".into(),
+                timestamp: now_unix_ms(),
+                size: text.len(),
+            })
+        }
+
+        async fn send_file(
+            &self,
+            _conversation_id: &str,
+            _file_name: &str,
+            _bytes: &SecretBytes,
+            _reply_to: Option<&str>,
+        ) -> EmoResult<SentRef> {
+            Err(EmoError::NotPermitted)
+        }
+
+        async fn download_file(
+            &self,
+            _attachment: &AttachmentRef,
+            _destination: &std::path::Path,
+        ) -> EmoResult<u64> {
+            Err(EmoError::NotPermitted)
+        }
+    }
+
+    impl Channel for ReplyGatedChannel {
+        fn info(&self) -> ChannelInfo {
+            ChannelInfo {
+                id: "reply-gated".into(),
+                display_name: "Reply gated".into(),
+                connected: true,
+                can_send_text: true,
+                can_send_file: false,
+                can_download: false,
+            }
+        }
+    }
+
+    fn inbound_message(conversation_id: &str, message_id: &str) -> InboundMessage {
+        let envelope = emo_core::Envelope::new(
+            "reply-gated",
+            conversation_id,
+            message_id,
+            "sender-1",
+            emo_core::MessageKind::Text,
+            4,
+            None,
+            Vec::new(),
+        );
+        InboundMessage::new(envelope, SecretBytes::from_text("body"))
+    }
+
+    #[tokio::test]
+    async fn publication_waits_for_the_channel_acceptance_commit() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = EmoPaths::from_home(temp.path().join("emo"));
+        let order = Arc::new(Mutex::new(Vec::<&'static str>::new()));
+        let (channel, sender) = ReplyGatedChannel::new(Arc::clone(&order));
+        let handle = start(
+            paths.clone(),
+            ServerConfig::default(),
+            vec![channel.clone() as Arc<dyn Channel>],
+        )
+        .await
+        .unwrap();
+
+        let token = tokio::fs::read_to_string(&paths.token()).await.unwrap();
+        let mut stream = UnixStream::connect(&paths.socket()).await.unwrap();
+        let mut encoded = serde_json::to_vec(&Request {
+            protocol: emo_core::PROTOCOL_VERSION,
+            token: token.trim().to_owned(),
+            id: 1,
+            command: Command::Subscribe {
+                conversation_id: None,
+            },
+        })
+        .unwrap();
+        encoded.push(b'\n');
+        stream.write_all(&encoded).await.unwrap();
+        stream.flush().await.unwrap();
+
+        let mut reader = BufReader::new(stream);
+        let mut line = String::new();
+        reader.read_line(&mut line).await.unwrap();
+        let response: Response = serde_json::from_str(&line).unwrap();
+        assert!(matches!(response.body, ResponseBody::Subscribed));
+
+        sender
+            .send(inbound_message("conv-1", "msg-reply-1"))
+            .unwrap();
+
+        let mut event_line = String::new();
+        tokio::time::timeout(Duration::from_secs(5), reader.read_line(&mut event_line))
+            .await
+            .expect("the subscribed client must receive the published message")
+            .unwrap();
+        let event: Response = serde_json::from_str(&event_line).unwrap();
+        let ResponseBody::Event { message } = event.body else {
+            panic!("expected a published event");
+        };
+        assert_eq!(message.envelope.message_id, "msg-reply-1");
+
+        // An immediate reply to the published message must find the channel's
+        // committed reply mapping.
+        let client = crate::IpcClient::new(&paths);
+        let reply = client
+            .request(Command::SendMessage {
+                channel: "reply-gated".into(),
+                conversation_id: "conv-1".into(),
+                body_base64: "cmVwbHk=".into(),
+                file_name: None,
+                reply_to: Some("msg-reply-1".into()),
+            })
+            .await;
+        assert!(
+            reply.is_ok(),
+            "an immediate reply to a published message must be accepted: {reply:?}"
+        );
+        handle.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn shutdown_resolves_outstanding_acceptances_before_awaiting_the_webhook_pump() {
+        let order = Arc::new(Mutex::new(Vec::<&'static str>::new()));
+        let (channel, _sender) = ReplyGatedChannel::new(Arc::clone(&order));
+        let (resolve_tx, resolve_rx) = oneshot::channel::<()>();
+        *channel.resolve.lock().unwrap() = Some(resolve_tx);
+
+        let pump_order = Arc::clone(&order);
+        let pump = tokio::spawn(async move {
+            let _ = resolve_rx.await;
+            pump_order.lock().unwrap().push("webhook_pump_finished");
+        });
+        let pump_order = Arc::clone(&order);
+        let mut pump_join = JoinSet::new();
+        pump_join.spawn(async move {
+            pump_order.lock().unwrap().push("channel_pump_finished");
+        });
+
+        shutdown_inbound_pumps(Some(pump), &mut pump_join, vec![channel]).await;
+
+        let recorded = order.lock().unwrap().clone();
+        assert_eq!(
+            recorded,
+            vec![
+                "channel_pump_finished",
+                "channel_shutdown",
+                "webhook_pump_finished"
+            ],
+            "the channel must be shut down before the webhook pump is awaited"
+        );
+    }
+
     #[test]
     fn platform_identifiers_are_redacted_in_daemon_logs() {
         assert_eq!(log_message_id("mastodon", "mention:7:99"), "<redacted>");
@@ -1194,18 +1480,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn queued_acceptance_wait_is_interrupted_by_shutdown() {
-        let (_sender, accepted) = futures_channel::oneshot::channel();
+    async fn queued_acceptance_wait_is_not_decided_by_shutdown() {
+        let (sender, accepted) = futures_channel::oneshot::channel();
         let (shutdown_tx, mut shutdown) = watch::channel(false);
-        let wait = await_inbound_acceptance(accepted, &mut shutdown);
+        let wait = await_inbound_acceptance(accepted, &mut shutdown, Duration::from_secs(1));
         tokio::pin!(wait);
         assert!(futures_util::poll!(wait.as_mut()).is_pending());
         shutdown_tx.send(true).unwrap();
+        // The channel's real result wins over shutdown. A retained event must
+        // not be rolled back merely because the daemon is stopping.
+        sender.send(InboundAcceptance::Accepted).unwrap();
         assert_eq!(
             tokio::time::timeout(Duration::from_secs(1), wait)
                 .await
                 .unwrap(),
-            InboundAcceptance::Failed
+            InboundAcceptance::Accepted
         );
     }
 
@@ -1215,8 +1504,18 @@ mod tests {
         sender.send(InboundAcceptance::Accepted).unwrap();
         let (_shutdown_tx, mut shutdown) = watch::channel(true);
         assert_eq!(
-            await_inbound_acceptance(accepted, &mut shutdown).await,
+            await_inbound_acceptance(accepted, &mut shutdown, Duration::from_secs(1)).await,
             InboundAcceptance::Accepted
+        );
+    }
+
+    #[tokio::test]
+    async fn queued_acceptance_times_out_only_when_channel_never_resolves() {
+        let (_sender, accepted) = futures_channel::oneshot::channel();
+        let (_shutdown_tx, mut shutdown) = watch::channel(true);
+        assert_eq!(
+            await_inbound_acceptance(accepted, &mut shutdown, Duration::from_millis(20)).await,
+            InboundAcceptance::Failed
         );
     }
 

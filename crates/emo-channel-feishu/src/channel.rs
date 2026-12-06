@@ -440,11 +440,14 @@ pub fn parse_event(payload: &Value, bot_open_id: Option<&str>) -> Option<Inbound
         mention_ids,
     );
     envelope.timestamp = timestamp;
-    let inbound = InboundMessage {
+    let mut inbound = InboundMessage {
         envelope,
         body,
         attachments,
     };
+    for attachment in &mut inbound.attachments {
+        attachment.sanitize_optional_metadata();
+    }
     inbound.validate().ok()?;
     Some(inbound)
 }

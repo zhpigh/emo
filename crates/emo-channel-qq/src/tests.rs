@@ -166,6 +166,34 @@ fn classifies_image_and_file_attachments() {
 }
 
 #[test]
+fn long_provider_attachment_metadata_does_not_drop_the_message() {
+    let (event_type, mut data) = recorded(GROUP_FILE);
+    // Three UTF-8 bytes per character: 720 bytes in total, well over the old
+    // 255-byte file-name cap. The office MIME type is 71 bytes, over the old
+    // 64-byte cap.
+    let file_name = "季度报告".repeat(60);
+    let file_type =
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document".to_owned();
+    assert!(file_name.len() > 255);
+    assert!(file_type.len() > 64);
+    data["attachments"][0]["filename"] = json!(file_name);
+    data["attachments"][0]["content_type"] = json!(file_type);
+
+    let message = parse_event(&event_type, &data)
+        .expect("long provider file name and MIME type must not drop the message");
+    assert!(message.validate().is_ok());
+    assert_eq!(message.attachments.len(), 1);
+    assert_eq!(
+        message.attachments[0].file_name.as_deref(),
+        Some(file_name.as_str())
+    );
+    assert_eq!(
+        message.attachments[0].file_type.as_deref(),
+        Some(file_type.as_str())
+    );
+}
+
+#[test]
 fn rejects_bot_unknown_malformed_and_group_wide_events() {
     let (event_type, data) = recorded(C2C_TEXT);
 

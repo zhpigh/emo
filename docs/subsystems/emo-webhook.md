@@ -140,7 +140,10 @@ it does not require or use `EMO_WEBHOOK_CONNECTIONS_JSON` for that profile. The
 adapter uses the Meta app secret as the named signing secret and the exact
 configured Instagram account ids. The adapter-specific request-body ceiling is
 applied before reading the body, tightened against the global listener ceiling;
-per-connection replay/dedupe capacity and TTL are also bounded. A verified batch
+per-connection replay/dedupe capacity and TTL are also bounded. The adapter's
+dedupe TTL must exceed twice the configured timestamp-skew window so a replayed
+event stays covered for its whole acceptance window; an unsafe combination is
+rejected at configuration time. A verified batch
 is fully validated before any queue/dedupe side effects, then delivered event by
 event under an absolute acceptance deadline. The shared event queue reports
 partial acceptance rather than claiming an entire partially accepted batch was

@@ -12,10 +12,9 @@ use subtle::ConstantTimeEq;
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::channel::InstagramChannel;
-use crate::config::{InstagramConfig, InstagramInboundConfig};
+use crate::config::{InstagramConfig, InstagramInboundConfig, MAX_EVENTS_PER_REQUEST};
 
 const ACK: &str = "{\"received\":true}";
-const MAX_EVENTS_PER_REQUEST: usize = 256;
 const MAX_UPDATES_PER_REQUEST: usize = 1_024;
 const MAX_TEXT_CHARS: usize = 1_000;
 const MAX_TEXT_BYTES: usize = 16 * 1024;
@@ -112,28 +111,41 @@ impl InstagramWebhookAdapter {
         if request.method != "GET" {
             return Err(WebhookReject::BadPayload);
         }
-        let url = url::Url::parse(&format!("http://localhost{}", request.target.as_str()))
-            .map_err(|_| WebhookReject::BadPayload)?;
-        let mut mode = None;
-        let mut verify_token = None;
-        let mut challenge = None;
-        for (key, value) in url.query_pairs() {
-            match key.as_ref() {
-                "hub.mode" if mode.is_none() => mode = Some(value.into_owned()),
+        // The request target is already zeroizing storage. Parse the query
+        // in place instead of formatting the target into a URL: a parsed URL
+        // keeps its query components in ordinary, non-zeroizing allocations.
+        let target = request.target.as_str();
+        let target = target.split('#').next().unwrap_or(target);
+        let Some((_, query)) = target.split_once('?') else {
+            return Err(WebhookReject::Unauthorized);
+        };
+        let mut mode: Option<Zeroizing<String>> = None;
+        let mut verify_token: Option<Zeroizing<String>> = None;
+        let mut challenge: Option<Zeroizing<String>> = None;
+        for pair in query.split('&') {
+            if pair.is_empty() {
+                continue;
+            }
+            let (raw_key, raw_value) = pair.split_once('=').unwrap_or((pair, ""));
+            let key = decode_query_component(raw_key)?;
+            match key.as_str() {
+                "hub.mode" if mode.is_none() => mode = Some(decode_query_component(raw_value)?),
                 "hub.verify_token" if verify_token.is_none() => {
-                    verify_token = Some(value.into_owned());
+                    verify_token = Some(decode_query_component(raw_value)?);
                 }
-                "hub.challenge" if challenge.is_none() => challenge = Some(value.into_owned()),
+                "hub.challenge" if challenge.is_none() => {
+                    challenge = Some(decode_query_component(raw_value)?);
+                }
                 "hub.mode" | "hub.verify_token" | "hub.challenge" => {
                     return Err(WebhookReject::BadPayload);
                 }
                 _ => {}
             }
         }
-        if mode.as_deref() != Some("subscribe") {
+        if mode.as_ref().map(|mode| mode.as_str()) != Some("subscribe") {
             return Err(WebhookReject::Unauthorized);
         }
-        let supplied = Zeroizing::new(verify_token.ok_or(WebhookReject::Unauthorized)?);
+        let supplied = verify_token.ok_or(WebhookReject::Unauthorized)?;
         let expected = self.inbound()?.verify_token().as_bytes();
         if !constant_time_equal(expected, supplied.as_bytes()) {
             return Err(WebhookReject::Unauthorized);
@@ -144,7 +156,7 @@ impl InstagramWebhookAdapter {
             return Err(WebhookReject::BadPayload);
         }
         Ok(VerifiedRequest::Challenge {
-            response: AckResponse::text(200, challenge),
+            response: AckResponse::text(200, challenge.to_string()),
         })
     }
 
@@ -942,6 +954,59 @@ fn constant_time_equal(expected: &[u8], supplied: &[u8]) -> bool {
     expected.len() == supplied.len() && bool::from(expected.ct_eq(supplied))
 }
 
+/// Percent-decode one query component into zeroizing storage. The decoded
+/// bytes never live in an ordinary, non-zeroizing buffer, so a provider verify
+/// token cannot survive in freed memory.
+fn decode_query_component(raw: &str) -> Result<Zeroizing<String>, WebhookReject> {
+    let bytes = raw.as_bytes();
+    let mut decoded = Zeroizing::new(Vec::with_capacity(bytes.len()));
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'%' => {
+                let high = bytes
+                    .get(index + 1)
+                    .copied()
+                    .and_then(hex_digit)
+                    .ok_or(WebhookReject::BadPayload)?;
+                let low = bytes
+                    .get(index + 2)
+                    .copied()
+                    .and_then(hex_digit)
+                    .ok_or(WebhookReject::BadPayload)?;
+                decoded.push((high << 4) | low);
+                index += 3;
+            }
+            b'+' => {
+                decoded.push(b' ');
+                index += 1;
+            }
+            byte => {
+                decoded.push(byte);
+                index += 1;
+            }
+        }
+    }
+    let decoded = std::mem::take(&mut *decoded);
+    match String::from_utf8(decoded) {
+        Ok(text) => Ok(Zeroizing::new(text)),
+        Err(error) => {
+            let mut bytes = error.into_bytes();
+            bytes.zeroize();
+            Err(WebhookReject::BadPayload)
+        }
+    }
+}
+
+fn hex_digit(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1290,6 +1355,85 @@ mod tests {
                 Err(WebhookReject::Unauthorized | WebhookReject::BadPayload)
             ));
         }
+    }
+
+    #[tokio::test]
+    async fn challenge_query_components_are_decoded_without_leaking_the_token() {
+        let inbound = InstagramInboundConfig::new(
+            "fixture-secret",
+            "fixture+verify",
+            vec!["account-1".into()],
+        )
+        .unwrap();
+        let config = InstagramConfig::new("page-1", "fixture-token", vec!["igsid-1".into()], true)
+            .unwrap()
+            .with_inbound(inbound);
+        let adapter = InstagramWebhookAdapter::new(
+            config,
+            Arc::new(crate::inbound::InstagramInboundState::new(
+                4,
+                std::time::Duration::from_secs(60),
+            )),
+        );
+
+        // The verify token is percent-encoded on the wire and the challenge is
+        // encoded too; both are decoded before the comparison.
+        let target = "/v1/webhooks/instagram/instagram?hub.mode=subscribe&hub.verify_token=fixture%2Bverify&hub.challenge=fixture%2Dchallenge";
+        let VerifiedRequest::Challenge { response } = adapter
+            .verify(&request("GET", target, b"", None), &profile())
+            .await
+            .unwrap()
+        else {
+            panic!("expected challenge");
+        };
+        assert_eq!(response.body.as_bytes(), b"fixture-challenge");
+
+        // A `+` decodes to a space, so the unencoded form must not match.
+        assert_eq!(
+            adapter
+                .verify(
+                    &request(
+                        "GET",
+                        "/v1/webhooks/instagram/instagram?hub.mode=subscribe&hub.verify_token=fixture+verify&hub.challenge=fixture-challenge",
+                        b"",
+                        None,
+                    ),
+                    &profile(),
+                )
+                .await
+                .unwrap_err(),
+            WebhookReject::Unauthorized
+        );
+
+        // A malformed percent escape is a bad payload, not an authorization
+        // failure.
+        assert_eq!(
+            adapter
+                .verify(
+                    &request(
+                        "GET",
+                        "/v1/webhooks/instagram/instagram?hub.mode=subscribe&hub.verify_token=fixture%2Bverify&hub.challenge=%zz",
+                        b"",
+                        None,
+                    ),
+                    &profile(),
+                )
+                .await
+                .unwrap_err(),
+            WebhookReject::BadPayload
+        );
+
+        // A target without a query string carries no verifiable challenge.
+        assert_eq!(
+            adapter
+                .verify(
+                    &request("GET", "/v1/webhooks/instagram/instagram", b"", None,),
+                    &profile(),
+                )
+                .await
+                .unwrap_err(),
+            WebhookReject::Unauthorized
+        );
     }
 
     #[tokio::test]

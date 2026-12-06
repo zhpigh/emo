@@ -280,7 +280,7 @@ async fn call_tool(client: &IpcClient, params: &Value) -> Result<String, String>
                             "{display_name} supports text sends only; file_path is unsupported"
                         ));
                     }
-                    let root = std::env::var_os("EMO_SEND_ROOT")
+                    let root = std::env::var_os(emo_core::config::ENV_SEND_ROOT)
                         .map(std::path::PathBuf::from)
                         .ok_or_else(|| {
                             "file_path is disabled: set EMO_SEND_ROOT to an allowed directory"

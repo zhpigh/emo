@@ -199,6 +199,17 @@ impl Envelope {
 
 pub const MAX_INBOUND_ATTACHMENTS: usize = 64;
 
+/// Upper bound for the optional, provider-supplied attachment file name.
+///
+/// Provider file names are user data: a non-ASCII name such as
+/// `季度报告.pdf` easily exceeds 255 UTF-8 bytes, and an office MIME type is
+/// longer than 64 bytes. The bound therefore only rejects values that cannot
+/// be represented safely, never merely "unusual" ones.
+pub const MAX_ATTACHMENT_FILE_NAME_BYTES: usize = 4_096;
+
+/// Upper bound for the optional, provider-supplied attachment MIME type.
+pub const MAX_ATTACHMENT_FILE_TYPE_BYTES: usize = 1_024;
+
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AttachmentRef {
     pub file_key: String,
@@ -211,16 +222,52 @@ impl AttachmentRef {
     /// Validate provider-neutral metadata without assuming an opaque-reference
     /// format. Existing channels use ids, download codes, and signed URLs as
     /// file keys; this boundary only requires bounded, control-free values.
+    ///
+    /// Only the reference fields are mandatory for every channel. The optional
+    /// `file_name`/`file_type` metadata is provider-specific data with a
+    /// generous bound, so a long office MIME type or a non-ASCII file name
+    /// never drops an otherwise valid inbound message.
     pub fn validate(&self) -> EmoResult<()> {
         validate_attachment_field("attachment file key", &self.file_key, 8_192, false)?;
         validate_attachment_field("attachment message id", &self.message_id, 1_024, false)?;
         if let Some(file_name) = &self.file_name {
-            validate_attachment_field("attachment file name", file_name, 255, true)?;
+            validate_attachment_field(
+                "attachment file name",
+                file_name,
+                MAX_ATTACHMENT_FILE_NAME_BYTES,
+                true,
+            )?;
         }
         if let Some(file_type) = &self.file_type {
-            validate_attachment_field("attachment file type", file_type, 64, true)?;
+            validate_attachment_field(
+                "attachment file type",
+                file_type,
+                MAX_ATTACHMENT_FILE_TYPE_BYTES,
+                true,
+            )?;
         }
         Ok(())
+    }
+
+    /// Drop optional metadata that cannot be represented safely instead of
+    /// failing the whole inbound message.
+    ///
+    /// Channels call this while normalizing provider payloads: the reference
+    /// fields decide whether the attachment is usable, while the optional
+    /// display metadata is advisory and is simply omitted when unusable.
+    pub fn sanitize_optional_metadata(&mut self) {
+        if let Some(file_name) = self.file_name.take() {
+            let cleaned: String = file_name.chars().filter(|c| !c.is_control()).collect();
+            if !cleaned.is_empty() && cleaned.len() <= MAX_ATTACHMENT_FILE_NAME_BYTES {
+                self.file_name = Some(cleaned);
+            }
+        }
+        if let Some(file_type) = self.file_type.take() {
+            let cleaned: String = file_type.chars().filter(|c| !c.is_control()).collect();
+            if !cleaned.is_empty() && cleaned.len() <= MAX_ATTACHMENT_FILE_TYPE_BYTES {
+                self.file_type = Some(cleaned);
+            }
+        }
     }
 }
 
@@ -751,6 +798,10 @@ pub struct ConversationInfo {
 pub struct MessageView {
     pub envelope: Envelope,
     pub text: Option<String>,
+    /// Optional field for protocol compatibility: a daemon that predates
+    /// attachment support omits it entirely, so a newer client must still be
+    /// able to deserialize the response.
+    #[serde(default)]
     pub attachments: Vec<AttachmentRef>,
 }
 
@@ -974,7 +1025,11 @@ mod tests {
                 ..valid.clone()
             },
             AttachmentRef {
-                file_type: Some("x".repeat(65)),
+                file_name: Some("x".repeat(MAX_ATTACHMENT_FILE_NAME_BYTES + 1)),
+                ..valid.clone()
+            },
+            AttachmentRef {
+                file_type: Some("x".repeat(MAX_ATTACHMENT_FILE_TYPE_BYTES + 1)),
                 ..valid.clone()
             },
         ] {
@@ -984,6 +1039,79 @@ mod tests {
         let mut message = InboundMessage::new(envelope(0), SecretBytes::new(Vec::new()));
         message.attachments = vec![valid; MAX_INBOUND_ATTACHMENTS + 1];
         assert!(message.validate().is_err());
+    }
+
+    #[test]
+    fn cross_channel_attachment_metadata_does_not_drop_valid_messages() {
+        // Office MIME types are routinely longer than 64 bytes and a CJK file
+        // name easily exceeds 255 UTF-8 bytes. These are valid provider values,
+        // not malformed messages, regardless of which channel produced them.
+        let attachment = AttachmentRef {
+            file_key: "https://example.invalid/media?signature=fixture".into(),
+            file_name: Some("季度报告".repeat(50)),
+            message_id: "provider-message-2".into(),
+            file_type: Some(
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document".into(),
+            ),
+        };
+        let mut message = InboundMessage::new(envelope(0), SecretBytes::new(Vec::new()));
+        message.attachments.push(attachment.clone());
+        assert!(message.validate().is_ok());
+    }
+
+    #[test]
+    fn unusable_optional_attachment_metadata_is_omitted_not_message_fatal() {
+        let mut attachment = AttachmentRef {
+            file_key: "opaque-reference".into(),
+            file_name: Some("\u{0000}\u{0001}".into()),
+            message_id: "provider-message-3".into(),
+            file_type: Some("x".repeat(MAX_ATTACHMENT_FILE_TYPE_BYTES + 1)),
+        };
+        attachment.sanitize_optional_metadata();
+        assert!(attachment.file_name.is_none());
+        assert!(attachment.file_type.is_none());
+
+        let mut message = InboundMessage::new(envelope(0), SecretBytes::new(Vec::new()));
+        message.attachments.push(attachment);
+        assert!(message.validate().is_ok());
+
+        // A usable name that only carries control characters is sanitized
+        // rather than dropped, and the message still validates.
+        let mut attachment = AttachmentRef {
+            file_key: "opaque-reference".into(),
+            file_name: Some("bad\u{0000}name".into()),
+            message_id: "provider-message-4".into(),
+            file_type: None,
+        };
+        attachment.sanitize_optional_metadata();
+        assert_eq!(attachment.file_name.as_deref(), Some("badname"));
+        let mut message = InboundMessage::new(envelope(0), SecretBytes::new(Vec::new()));
+        message.attachments.push(attachment);
+        assert!(message.validate().is_ok());
+    }
+
+    #[test]
+    fn message_view_without_attachments_remains_protocol_compatible() {
+        let original = MessageView {
+            envelope: envelope(0),
+            text: Some("fixture".into()),
+            attachments: vec![AttachmentRef {
+                file_key: "opaque-reference".into(),
+                file_name: None,
+                message_id: "provider-message-4".into(),
+                file_type: None,
+            }],
+        };
+        let mut value = serde_json::to_value(&original).unwrap();
+        value
+            .as_object_mut()
+            .unwrap()
+            .remove("attachments")
+            .unwrap();
+        let decoded: MessageView = serde_json::from_value(value).unwrap();
+        assert!(decoded.attachments.is_empty());
+        assert_eq!(decoded.envelope, original.envelope);
+        assert_eq!(decoded.text, original.text);
     }
 
     #[test]

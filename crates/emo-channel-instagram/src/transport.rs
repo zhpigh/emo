@@ -147,6 +147,20 @@ impl HttpTransport {
             api_base: url.as_str().trim_end_matches('/').to_owned(),
         })
     }
+
+    /// Build the official Graph API bearer header without placing the page
+    /// access token in URL/query storage. Query credentials can be retained by
+    /// proxy logs, caches, and request error reporting.
+    ///
+    /// reqwest owns a header copy for the duration of the request; the
+    /// zeroizing staging buffer is cleared immediately after that copy is made.
+    fn authorization_header(&self) -> Result<reqwest::header::HeaderValue, TransportError> {
+        let mut value = Zeroizing::new(format!("Bearer {}", self.config.access_token()));
+        let header = reqwest::header::HeaderValue::from_str(value.as_str())
+            .map_err(|_| TransportError::Malformed)?;
+        value.zeroize();
+        Ok(header)
+    }
 }
 
 /// Owned request bytes whose backing buffer is overwritten when released.
@@ -185,13 +199,12 @@ impl InstagramTransport for HttpTransport {
         if let Some(reply_to) = reply_to {
             validate_message_id(reply_to)?;
         }
-        let mut url = reqwest::Url::parse(&format!(
+        let url = reqwest::Url::parse(&format!(
             "{}/{API_VERSION}/{page_id}/messages",
             self.api_base
         ))
         .map_err(|_| TransportError::Malformed)?;
-        url.query_pairs_mut()
-            .append_pair("access_token", self.config.access_token());
+        let authorization = self.authorization_header()?;
         let mut message = json!({ "text": text });
         if let Some(reply_to) = reply_to {
             message["reply_to"] = json!({ "mid": reply_to });
@@ -206,6 +219,7 @@ impl InstagramTransport for HttpTransport {
         let response = self
             .client
             .post(url)
+            .header(reqwest::header::AUTHORIZATION, authorization)
             .header(reqwest::header::CONTENT_TYPE, "application/json")
             .body(reqwest::Body::from(bytes::Bytes::from_owner(
                 ZeroizingBytes(bytes),
@@ -276,14 +290,12 @@ impl InstagramTransport for HttpTransport {
             validate_message_id(reply_to)?;
         }
 
-        let mut upload_url = reqwest::Url::parse(&format!(
+        let upload_url = reqwest::Url::parse(&format!(
             "{}/{API_VERSION}/{page_id}/message_attachments",
             self.api_base
         ))
         .map_err(|_| TransportError::Malformed)?;
-        upload_url
-            .query_pairs_mut()
-            .append_pair("access_token", self.config.access_token());
+        let upload_authorization = self.authorization_header()?;
         let upload_message = ZeroizingJson(json!({
             "attachment": {
                 "type": attachment_type,
@@ -320,6 +332,7 @@ impl InstagramTransport for HttpTransport {
         let response = self
             .client
             .post(upload_url)
+            .header(reqwest::header::AUTHORIZATION, upload_authorization)
             .multipart(form)
             .send()
             .await
@@ -335,13 +348,12 @@ impl InstagramTransport for HttpTransport {
         ensure_success(status, retry_after, &response_bytes)?;
         let attachment_id = parse_attachment_response(&response_bytes)?;
 
-        let mut url = reqwest::Url::parse(&format!(
+        let url = reqwest::Url::parse(&format!(
             "{}/{API_VERSION}/{page_id}/messages",
             self.api_base
         ))
         .map_err(|_| TransportError::Malformed)?;
-        url.query_pairs_mut()
-            .append_pair("access_token", self.config.access_token());
+        let authorization = self.authorization_header()?;
         let mut message = json!({
             "attachment": {
                 "type": attachment_type,
@@ -361,6 +373,7 @@ impl InstagramTransport for HttpTransport {
         let response = self
             .client
             .post(url)
+            .header(reqwest::header::AUTHORIZATION, authorization)
             .header(reqwest::header::CONTENT_TYPE, "application/json")
             .body(reqwest::Body::from(bytes::Bytes::from_owner(
                 ZeroizingBytes(body_bytes),

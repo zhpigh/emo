@@ -388,7 +388,7 @@ fn parse_attachments(value: Option<&Value>, message_id: &str) -> Vec<AttachmentR
                 .get("url")
                 .and_then(Value::as_str)
                 .filter(|value| !value.is_empty())?;
-            Some(AttachmentRef {
+            let mut reference = AttachmentRef {
                 file_key: url.to_owned(),
                 file_name: attachment
                     .get("filename")
@@ -401,7 +401,12 @@ fn parse_attachments(value: Option<&Value>, message_id: &str) -> Vec<AttachmentR
                     .and_then(Value::as_str)
                     .filter(|value| !value.is_empty())
                     .map(str::to_owned),
-            })
+            };
+            // Provider file names and MIME values are untrusted optional
+            // metadata. Omit unusable metadata instead of dropping the whole
+            // inbound message; the file key is the only required reference.
+            reference.sanitize_optional_metadata();
+            Some(reference)
         })
         .collect()
 }

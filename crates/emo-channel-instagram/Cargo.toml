@@ -18,7 +18,6 @@ hmac.workspace = true
 reqwest.workspace = true
 sha2.workspace = true
 subtle.workspace = true
-url.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

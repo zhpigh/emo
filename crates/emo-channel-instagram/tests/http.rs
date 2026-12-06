@@ -10,6 +10,20 @@ fn config() -> InstagramConfig {
     InstagramConfig::new("page-1", "fixture-token", vec!["igsid-1".into()], true).unwrap()
 }
 
+/// The request line of a captured HTTP request, without the query string.
+fn request_line(headers: &str) -> &str {
+    headers.lines().next().unwrap_or_default()
+}
+
+/// Look up one header value from a captured HTTP request.
+fn header_value(headers: &str, name: &str) -> Option<String> {
+    headers.lines().skip(1).find_map(|line| {
+        let (key, value) = line.split_once(':')?;
+        key.eq_ignore_ascii_case(name)
+            .then(|| value.trim().to_owned())
+    })
+}
+
 async fn read_request(stream: &mut TcpStream) -> (String, Vec<u8>) {
     let mut bytes = Vec::new();
     let header_end = loop {
@@ -88,8 +102,15 @@ async fn loopback_mock_receives_official_endpoint_shape_and_auth() {
     let (headers, body) = server.await.unwrap();
 
     assert_eq!(message_id, "mid.1");
-    assert!(headers.starts_with("POST /v27.0/page-1/messages?"));
-    assert!(headers.contains("access_token=fixture-token"));
+    assert_eq!(
+        request_line(&headers),
+        "POST /v27.0/page-1/messages HTTP/1.1"
+    );
+    assert!(!headers.contains("access_token"));
+    assert_eq!(
+        header_value(&headers, "authorization").as_deref(),
+        Some("Bearer fixture-token")
+    );
     let request: serde_json::Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(request["recipient"]["id"], "igsid-1");
     assert_eq!(request["messaging_type"], "RESPONSE");
@@ -123,7 +144,15 @@ async fn reply_to_is_sent_only_as_a_validated_message_reference() {
         .await
         .unwrap();
     let (headers, body) = server.await.unwrap();
-    assert!(headers.starts_with("POST /v27.0/page-1/messages?"));
+    assert_eq!(
+        request_line(&headers),
+        "POST /v27.0/page-1/messages HTTP/1.1"
+    );
+    assert!(!headers.contains("access_token"));
+    assert_eq!(
+        header_value(&headers, "authorization").as_deref(),
+        Some("Bearer fixture-token")
+    );
     let request: serde_json::Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(request["message"]["reply_to"]["mid"], "mid.parent");
 }
@@ -178,8 +207,15 @@ async fn attachment_upload_and_send_use_memory_only_official_request_shapes() {
         .unwrap();
     assert_eq!(message_id, "mid.1");
     let ((upload_headers, upload_body), (send_headers, send_body)) = server.await.unwrap();
-    assert!(upload_headers.starts_with("POST /v27.0/page-1/message_attachments?"));
-    assert!(upload_headers.contains("access_token=fixture-token"));
+    assert_eq!(
+        request_line(&upload_headers),
+        "POST /v27.0/page-1/message_attachments HTTP/1.1"
+    );
+    assert!(!upload_headers.contains("access_token"));
+    assert_eq!(
+        header_value(&upload_headers, "authorization").as_deref(),
+        Some("Bearer fixture-token")
+    );
     assert!(
         upload_headers
             .to_ascii_lowercase()
@@ -193,7 +229,15 @@ async fn attachment_upload_and_send_use_memory_only_official_request_shapes() {
     assert!(upload.contains("name=\"filedata\""));
     assert!(upload.contains("filename=\"fixture.pdf\""));
     assert!(upload.contains("synthetic attachment"));
-    assert!(send_headers.starts_with("POST /v27.0/page-1/messages?"));
+    assert_eq!(
+        request_line(&send_headers),
+        "POST /v27.0/page-1/messages HTTP/1.1"
+    );
+    assert!(!send_headers.contains("access_token"));
+    assert_eq!(
+        header_value(&send_headers, "authorization").as_deref(),
+        Some("Bearer fixture-token")
+    );
     let send: serde_json::Value = serde_json::from_slice(&send_body).unwrap();
     assert_eq!(send["message"]["attachment"]["type"], "file");
     assert_eq!(
@@ -234,7 +278,10 @@ async fn environment_proxy_is_bypassed() {
             .unwrap();
         let (headers, _) = server.await.unwrap();
         assert_eq!(message_id, "mid.1");
-        assert!(headers.starts_with("POST /v27.0/page-1/messages?"));
+        assert_eq!(
+            request_line(&headers),
+            "POST /v27.0/page-1/messages HTTP/1.1"
+        );
         return;
     }
 

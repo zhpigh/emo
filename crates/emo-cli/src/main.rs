@@ -311,7 +311,7 @@ async fn run() -> anyhow::Result<ExitCode> {
             let (body_base64, file_name) = match (args.text, args.file) {
                 (Some(text), None) => (BASE64.encode(text.as_bytes()), None),
                 (None, Some(path)) => {
-                    let root = std::env::var_os("EMO_SEND_ROOT")
+                    let root = std::env::var_os(emo_core::config::ENV_SEND_ROOT)
                         .map(PathBuf::from)
                         .ok_or_else(|| {
                             anyhow::anyhow!(

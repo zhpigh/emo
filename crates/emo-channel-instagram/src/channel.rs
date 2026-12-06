@@ -1,6 +1,5 @@
 use std::path::Path;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use async_trait::async_trait;
 use emo_core::{
@@ -80,12 +79,20 @@ impl InstagramChannel {
             .unwrap_or(1);
         let reply_capacity = config
             .inbound()
-            .map(|inbound| inbound.dedup_capacity())
+            .map(|inbound| {
+                // The reply cache holds the raw mappings staged by one signed
+                // provider batch. Its capacity is independent of the dedupe
+                // capacity so a small dedupe window cannot evict a mapping
+                // that a single batch staged.
+                inbound
+                    .dedup_capacity()
+                    .max(crate::config::MAX_EVENTS_PER_REQUEST)
+            })
             .unwrap_or(1);
         let reply_ttl = config
             .inbound()
             .map(|inbound| inbound.dedup_ttl())
-            .unwrap_or_else(|| Duration::from_secs(600));
+            .unwrap_or(crate::config::DEFAULT_DEDUP_TTL);
         let (inbound_tx, inbound_rx) = mpsc::channel(queue_capacity);
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         Ok(Arc::new(Self {
@@ -411,6 +418,7 @@ pub fn parse_destination(value: &str) -> EmoResult<String> {
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;
+    use std::time::Duration;
 
     use emo_core::{Envelope, MessageKind, SecretBytes};
 
@@ -528,7 +536,7 @@ mod tests {
         .with_bounds(
             1,
             4,
-            Duration::from_secs(60),
+            Duration::from_secs(900),
             64 * 1024,
             Duration::from_secs(300),
         )
@@ -566,6 +574,85 @@ mod tests {
             },
             SecretBytes::from_text("synthetic"),
         )
+    }
+
+    #[tokio::test]
+    async fn a_signed_batch_does_not_evict_an_earlier_staged_reply_mapping() {
+        let inbound = InstagramInboundConfig::new(
+            "fixture-app-secret",
+            "fixture-verify-token",
+            vec!["ig-account-1".into()],
+        )
+        .unwrap()
+        .with_bounds(
+            4,
+            1,
+            Duration::from_secs(900),
+            64 * 1024,
+            Duration::from_secs(300),
+        )
+        .unwrap();
+        let config = InstagramConfig::new("page-1", "fixture-token", vec!["igsid-1".into()], true)
+            .unwrap()
+            .with_inbound(inbound);
+        let transport = Arc::new(RecordingTransport {
+            requests: Mutex::new(Vec::new()),
+            attachments: Mutex::new(Vec::new()),
+            result: Ok("mid.sent".into()),
+        });
+        let channel = InstagramChannel::with_transport(config, transport.clone()).unwrap();
+
+        // One signed provider batch stages both reply mappings before the
+        // daemon accepts either event. The reply cache is sized independently
+        // of the dedupe capacity, so staging the second mapping must not evict
+        // the first one.
+        channel
+            .inbound_state
+            .stage_reply("message.text", "opaque_a", "igsid-1", "mid.a");
+        channel
+            .inbound_state
+            .stage_reply("message.text", "opaque_b", "igsid-1", "mid.b");
+
+        assert!(matches!(
+            channel.offer_inbound(inbound_message("opaque_a")).await,
+            InboundOffer::Queued(_)
+        ));
+        assert!(matches!(
+            channel.offer_inbound(inbound_message("opaque_b")).await,
+            InboundOffer::Queued(_)
+        ));
+
+        let first = channel.next_event().await.unwrap();
+        assert_eq!(first.envelope.message_id, "opaque_a");
+        channel.event_accepted(&first).await;
+        let second = channel.next_event().await.unwrap();
+        assert_eq!(second.envelope.message_id, "opaque_b");
+        channel.event_accepted(&second).await;
+
+        assert!(
+            channel
+                .inbound_state
+                .resolve_reply("opaque_a", "igsid-1")
+                .is_some(),
+            "the first mapping of a batch must survive the second one"
+        );
+        assert!(
+            channel
+                .inbound_state
+                .resolve_reply("opaque_b", "igsid-1")
+                .is_some()
+        );
+
+        channel
+            .send_text(
+                "igsid:igsid-1",
+                &SecretBytes::from_text("synthetic body"),
+                Some("opaque_a"),
+            )
+            .await
+            .unwrap();
+        let requests = transport.requests.lock().unwrap();
+        assert_eq!(requests[0].reply_to.as_deref(), Some("mid.a"));
     }
 
     #[tokio::test]

@@ -1073,7 +1073,9 @@ pub const CHANNELS: &[ChannelDescriptor] = &[
             "Explicit IGSID recipient allowlist and EMO_INSTAGRAM_SEND_AUTHORIZED=true for outbound operations",
             "EMO_INSTAGRAM_INBOUND_ENABLED=true with app secret, verify token, and exact inbound account ids",
             "Owner-controlled gateway attestation via EMO_INSTAGRAM_INGRESS_CONFIGURED=true; emo exposes only a private Unix socket",
+            "EMO_WEBHOOK_GATEWAY_TOKEN for gateway authentication to the private Unix socket; the daemon refuses to start without it",
             "Separate owner authorization for attachment send and attachment metadata receive; attachment download remains unsupported",
+            "EMO_SEND_ROOT for CLI/MCP attachment sends; file sends are rejected without it",
         ],
         default_mode: "configurable",
         target_format: "igsid:<ig_id>",
@@ -1589,6 +1591,9 @@ fn instagram_feature_readiness(
     const SEND_BLOCKER: &str = "Instagram owner send authorization is not enabled";
     const ATTACHMENT_SEND_BLOCKER: &str = "Instagram attachment send authorization is not enabled";
     const ATTACHMENT_RECEIVE_BLOCKER: &str = "Instagram attachment receive authorization is not enabled; attachment metadata remains suppressed";
+    const GATEWAY_TOKEN_BLOCKER: &str = "Instagram inbound requires the webhook gateway token the daemon uses to authenticate the owner-controlled gateway";
+    const SEND_ROOT_BLOCKER: &str =
+        "Instagram attachment sends require the send-root directory that bounds local file access";
     const DELIVERY_BLOCKER: &str = "Instagram delivery receipts are unsupported; official webhook research exposed read/seen but no separate delivery-receipt event";
 
     let outbound_complete = environment.present(emo_channel_instagram::ENV_PAGE_ID)
@@ -1603,8 +1608,14 @@ fn instagram_feature_readiness(
             && environment.present(emo_channel_instagram::ENV_INBOUND_ACCOUNT_IDS);
     let ingress_configured =
         environment_bool(environment, emo_channel_instagram::ENV_INGRESS_CONFIGURED) == Some(true);
+    // The daemon refuses to start without the gateway token, so the private
+    // ingress cannot be reachable without it.
+    let gateway_token_present = environment.present(emo_webhook::config::ENV_GATEWAY_TOKEN);
+    // CLI and MCP file sends are rejected without a send-root directory.
+    let send_root_present = environment.present(emo_core::config::ENV_SEND_ROOT);
     let text_ready = configuration_valid && outbound_complete && send_authorized;
-    let inbound_ready = configuration_valid && inbound_complete && ingress_configured;
+    let inbound_ready =
+        configuration_valid && inbound_complete && ingress_configured && gateway_token_present;
     let text_blocker = if !configuration_valid {
         Some(CONFIG_BLOCKER)
     } else if !outbound_complete {
@@ -1620,6 +1631,8 @@ fn instagram_feature_readiness(
         Some(emo_channel_instagram::INBOUND_BLOCKER)
     } else if !ingress_configured {
         Some(emo_channel_instagram::INGRESS_BLOCKER)
+    } else if !gateway_token_present {
+        Some(GATEWAY_TOKEN_BLOCKER)
     } else {
         None
     };
@@ -1645,7 +1658,8 @@ fn instagram_feature_readiness(
                 && environment_bool(
                     environment,
                     emo_channel_instagram::ENV_ATTACHMENT_SEND_AUTHORIZED,
-                ) == Some(true),
+                ) == Some(true)
+                && send_root_present,
             if !text_ready {
                 text_blocker
             } else if environment_bool(
@@ -1654,6 +1668,8 @@ fn instagram_feature_readiness(
             ) != Some(true)
             {
                 Some(ATTACHMENT_SEND_BLOCKER)
+            } else if !send_root_present {
+                Some(SEND_ROOT_BLOCKER)
             } else {
                 None
             },
@@ -2269,6 +2285,18 @@ mod tests {
                 .iter()
                 .any(|item| item.contains("EMO_INSTAGRAM_INGRESS_CONFIGURED=true"))
         );
+        assert!(
+            descriptor
+                .authorizations
+                .iter()
+                .any(|item| item.contains(emo_webhook::config::ENV_GATEWAY_TOKEN))
+        );
+        assert!(
+            descriptor
+                .authorizations
+                .iter()
+                .any(|item| item.contains(emo_core::config::ENV_SEND_ROOT))
+        );
     }
 
     #[test]
@@ -2438,9 +2466,26 @@ mod tests {
             Some(emo_channel_instagram::INGRESS_BLOCKER)
         );
 
-        let mut ready_values = base.to_vec();
-        ready_values.push(("EMO_INSTAGRAM_INGRESS_CONFIGURED", "true"));
-        ready_values.push(("EMO_INSTAGRAM_ATTACHMENT_RECEIVE_AUTHORIZED", "true"));
+        let mut ingress_values = base.to_vec();
+        ingress_values.push(("EMO_INSTAGRAM_INGRESS_CONFIGURED", "true"));
+        ingress_values.push(("EMO_INSTAGRAM_ATTACHMENT_RECEIVE_AUTHORIZED", "true"));
+        let report = diagnose_channel(descriptor, &FakeEnvironment::new(&ingress_values));
+        assert_eq!(report.configured, ConfiguredState::Configured);
+        let inbound = report
+            .feature_readiness
+            .iter()
+            .find(|feature| feature.feature == "inbound_events")
+            .unwrap();
+        assert!(!inbound.ready);
+        assert_eq!(
+            inbound.blocker,
+            Some(
+                "Instagram inbound requires the webhook gateway token the daemon uses to authenticate the owner-controlled gateway"
+            )
+        );
+
+        let mut ready_values = ingress_values;
+        ready_values.push(("EMO_WEBHOOK_GATEWAY_TOKEN", "fixture-gateway-token-canary"));
         let report = diagnose_channel(descriptor, &FakeEnvironment::new(&ready_values));
         assert_eq!(report.configured, ConfiguredState::Configured);
         assert!(
@@ -2470,7 +2515,52 @@ mod tests {
         let json = serde_json::to_string(&report).unwrap();
         assert!(!json.contains("fixture-app-secret-canary"));
         assert!(!json.contains("fixture-verify-token-canary"));
+        assert!(!json.contains("fixture-gateway-token-canary"));
         assert!(!json.contains("ig-account-1"));
+    }
+
+    #[test]
+    fn instagram_attachment_send_readiness_requires_the_send_root() {
+        let descriptor = channel("instagram").unwrap();
+        let base = [
+            ("EMO_INSTAGRAM_PAGE_ID", "page-1"),
+            ("EMO_INSTAGRAM_ACCESS_TOKEN", "synthetic-secret-canary"),
+            ("EMO_INSTAGRAM_ALLOWED_RECIPIENTS", "igsid-1"),
+            ("EMO_INSTAGRAM_SEND_AUTHORIZED", "true"),
+            ("EMO_INSTAGRAM_ATTACHMENT_SEND_AUTHORIZED", "true"),
+        ];
+        let report = diagnose_channel(descriptor, &FakeEnvironment::new(&base));
+        assert_eq!(report.configured, ConfiguredState::Configured);
+        let attachment = report
+            .feature_readiness
+            .iter()
+            .find(|feature| feature.feature == "outbound_attachment")
+            .unwrap();
+        assert!(!attachment.ready);
+        assert_eq!(
+            attachment.blocker,
+            Some(
+                "Instagram attachment sends require the send-root directory that bounds local file access"
+            )
+        );
+
+        let mut with_send_root = base.to_vec();
+        with_send_root.push(("EMO_SEND_ROOT", "/private/send-root"));
+        let report = diagnose_channel(descriptor, &FakeEnvironment::new(&with_send_root));
+        assert_eq!(report.configured, ConfiguredState::Configured);
+        assert!(
+            report
+                .feature_readiness
+                .iter()
+                .find(|feature| feature.feature == "outbound_attachment")
+                .unwrap()
+                .ready
+        );
+        assert!(
+            !serde_json::to_string(&report)
+                .unwrap()
+                .contains("synthetic-secret-canary")
+        );
     }
 
     #[test]

@@ -511,7 +511,6 @@ dependencies = [
  "sha2",
  "subtle",
  "tokio",
- "url",
  "zeroize",
 ]
 
@@ -814,6 +813,7 @@ dependencies = [
  "emo-channel-matrix",
  "emo-core",
  "emo-store",
+ "emo-webhook",
  "rusqlite",
  "serde",
  "serde_json",
