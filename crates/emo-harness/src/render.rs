@@ -1067,6 +1067,43 @@ fn render_continue_yaml(existing: Option<&str>, command: &str, home: &str) -> Re
     Ok(file.to_string().into_bytes())
 }
 
+/// Codex stores MCP servers in root `[mcp_servers.emo]` TOML tables. A
+/// pre-existing `emo` table must never be silently replaced: a differing
+/// entry fails closed, and an equivalent entry is left untouched so a rerun
+/// does not rewrite the user's file. Extra keys (approval modes, tool
+/// filters) make the entry non-equivalent and are rejected rather than
+/// dropped.
+fn codex_entry_matches(previous: &Item, command: &str, home: &str) -> bool {
+    let Some(server) = previous.as_table_like() else {
+        return false;
+    };
+    if server.len() != 3 {
+        return false;
+    }
+    let command_matches = server
+        .get("command")
+        .and_then(Item::as_value)
+        .and_then(TomlValue::as_str)
+        == Some(command);
+    let args_match = server
+        .get("args")
+        .and_then(Item::as_value)
+        .and_then(TomlValue::as_array)
+        .is_some_and(|args| args.is_empty());
+    let env_matches = server
+        .get("env")
+        .and_then(Item::as_table_like)
+        .is_some_and(|env| {
+            env.len() == 1
+                && env
+                    .get("EMO_HOME")
+                    .and_then(Item::as_value)
+                    .and_then(TomlValue::as_str)
+                    == Some(home)
+        });
+    command_matches && args_match && env_matches
+}
+
 fn open_interpreter_entry_matches(previous: &Item, command: &str, home: &str) -> bool {
     let Some(server) = previous.as_table_like() else {
         return false;
@@ -1269,8 +1306,23 @@ impl HarnessAdapter {
             emo["env"] = Item::Table(env);
             match self.format {
                 Format::CodexToml => {
-                    // Keep the pre-existing Codex replacement behavior.
-                    servers["emo"] = Item::Table(emo);
+                    // A differing pre-existing `emo` table must never be
+                    // replaced: a rerun that silently rewrote a user's own
+                    // MCP entry could change which server the client starts.
+                    // An equivalent table is left untouched so the file keeps
+                    // its bytes and mtime.
+                    if let Some(previous) = servers.get("emo") {
+                        ensure!(
+                            codex_entry_matches(previous, command, home),
+                            "existing emo entry differs; review it manually"
+                        );
+                        // The entry already matches. Return the user's own
+                        // bytes so a rerun does not rewrite or reformat the
+                        // file.
+                        return Ok(existing.unwrap_or("").as_bytes().to_vec());
+                    } else {
+                        servers["emo"] = Item::Table(emo);
+                    }
                 }
                 Format::OpenInterpreterToml => {
                     if let Some(previous) = servers.get("emo") {
@@ -1382,13 +1434,20 @@ impl HarnessAdapter {
         }
         // Existing third-party policy (including disabled servers, tool
         // filters and approvals) must not silently be reset by a rerun.
-        if self.format != Format::ClaudeJson
-            && let Some(previous) = servers.get("emo")
-        {
+        // Claude Code is included: a differing pre-existing `emo` entry must
+        // never be replaced, because overwriting it could silently disable
+        // or redirect the MCP server the user configured.
+        if let Some(previous) = servers.get("emo") {
             ensure!(
                 *previous == entry,
                 "existing emo entry differs; review it manually"
             );
+            if self.format == Format::ClaudeJson {
+                // The entry already matches. Return the user's own bytes so a
+                // rerun does not rewrite the file: reformatting it would
+                // change its mtime and discard the user's layout.
+                return Ok(existing.unwrap_or("{}").as_bytes().to_vec());
+            }
         }
         servers.insert("emo".into(), entry);
         let mut bytes = serde_json::to_vec_pretty(&root)?;

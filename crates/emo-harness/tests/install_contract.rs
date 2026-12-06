@@ -356,7 +356,9 @@ mcpServers:
                 server_entry(&actual, container),
                 &expected_entry(id, &fixture["extra"])
             );
-            if id != "claude-code" && id != "open-interpreter" {
+            // Every JSON client, Claude Code included, must refuse a
+            // conflicting same-name `emo` entry instead of replacing it.
+            if id != "open-interpreter" {
                 let conflict = match container {
                     Some("amp.mcpServers") => r#"{"amp.mcpServers":{"emo":{"disabled":true}}}"#,
                     Some("mcp.servers") => r#"{"mcp":{"servers":{"emo":{"disabled":true}}}}"#,
@@ -376,6 +378,145 @@ mcpServers:
         assert!(!format!("{error:#}").contains("invalid_config_canary"));
     }
     assert_eq!(ids, ADAPTERS.iter().map(|a| a.id).collect());
+}
+
+/// Claude Code and Codex must never overwrite a same-named `emo` entry that
+/// differs from the one emo would write, and must leave an identical entry
+/// byte-for-byte alone so a rerun does not rewrite the user's file.
+#[test]
+fn claude_and_codex_never_overwrite_a_differing_emo_entry() {
+    let claude = ADAPTERS
+        .iter()
+        .find(|adapter| adapter.id == "claude-code")
+        .unwrap();
+    let codex = ADAPTERS
+        .iter()
+        .find(|adapter| adapter.id == "codex")
+        .unwrap();
+
+    // A differing same-name entry must fail closed, not be replaced.
+    for conflict in [
+        r#"{"mcpServers":{"emo":{"command":"/other/emo-mcp","args":[],"env":{"EMO_HOME":"/other"}}}}"#,
+        r#"{"mcpServers":{"emo":{"command":"/fixture/bin/emo-mcp","args":[],"env":{"EMO_HOME":"/other"}}}}"#,
+        r#"{"mcpServers":{"emo":{"command":"/fixture/bin/emo-mcp","args":[],"env":{"EMO_HOME":"/fixture/data dir"},"disabled":true}}}"#,
+        r#"{"mcpServers":{"emo":{"type":"http","command":"/fixture/bin/emo-mcp","args":[],"env":{"EMO_HOME":"/fixture/data dir"}}}}"#,
+        r#"{"mcpServers":{"emo":{"type":"stdio","command":"/fixture/bin/emo-mcp","args":["--flag"],"env":{"EMO_HOME":"/fixture/data dir"}}}}"#,
+    ] {
+        let error = claude.render(Some(conflict), &fixture_spec()).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("existing emo entry differs"),
+            "{error:#}"
+        );
+    }
+    for conflict in [
+        "[mcp_servers.emo]\ncommand = \"shadow\"\nargs = []\nenv = { EMO_HOME = \"/fixture/data dir\" }\n",
+        "[mcp_servers.emo]\ncommand = \"/fixture/bin/emo-mcp\"\nargs = []\nenv = { EMO_HOME = \"/other\" }\n",
+        "[mcp_servers.emo]\ncommand = \"/fixture/bin/emo-mcp\"\nargs = [\"--flag\"]\nenv = { EMO_HOME = \"/fixture/data dir\" }\n",
+        "[mcp_servers.emo]\ncommand = \"/fixture/bin/emo-mcp\"\nargs = []\nenv = { EMO_HOME = \"/fixture/data dir\" }\ndefault_tools_approval_mode = \"prompt\"\n",
+        "[mcp_servers.emo]\ncommand = \"shadow\"\n",
+    ] {
+        let error = codex.render(Some(conflict), &fixture_spec()).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("existing emo entry differs"),
+            "{error:#}"
+        );
+        assert!(!format!("{error:#}").contains("shadow"));
+    }
+}
+
+/// An identical `emo` entry must survive a rerun unchanged, byte-for-byte,
+/// including the user's own comments and layout.
+#[test]
+fn claude_and_codex_leave_an_identical_emo_entry_untouched() {
+    let claude = ADAPTERS
+        .iter()
+        .find(|adapter| adapter.id == "claude-code")
+        .unwrap();
+    let codex = ADAPTERS
+        .iter()
+        .find(|adapter| adapter.id == "codex")
+        .unwrap();
+
+    let claude_before = r#"{
+  "theme": "dark",
+  "mcpServers": {
+    "other": {"command": "other"},
+    "emo": {
+      "type": "stdio",
+      "command": "/fixture/bin/emo-mcp",
+      "args": [],
+      "env": {"EMO_HOME": "/fixture/data dir"}
+    }
+  }
+}
+"#;
+    let rendered = claude.render(Some(claude_before), &fixture_spec()).unwrap();
+    assert_eq!(
+        String::from_utf8(rendered).unwrap(),
+        claude_before,
+        "an identical Claude entry must not be rewritten or reformatted"
+    );
+
+    let codex_before = "# keep this user comment\nmodel = \"fixture-model\"\n\n[mcp_servers.emo]\ncommand = \"/fixture/bin/emo-mcp\"\nargs = []\n\n[mcp_servers.emo.env]\nEMO_HOME = \"/fixture/data dir\"\n";
+    let rendered = codex.render(Some(codex_before), &fixture_spec()).unwrap();
+    assert_eq!(
+        String::from_utf8(rendered).unwrap(),
+        codex_before,
+        "an identical Codex entry must not be rewritten or reformatted"
+    );
+
+    // The equivalent inline form is accepted and still left untouched.
+    let codex_inline = "mcp_servers.emo = { command = \"/fixture/bin/emo-mcp\", args = [], env = { EMO_HOME = \"/fixture/data dir\" } }\n";
+    let rendered = codex.render(Some(codex_inline), &fixture_spec()).unwrap();
+    assert_eq!(String::from_utf8(rendered).unwrap(), codex_inline);
+}
+
+/// A config without any `emo` entry still gets one, and unrelated content is
+/// preserved for both clients.
+#[test]
+fn claude_and_codex_still_add_the_missing_emo_entry() {
+    let claude = ADAPTERS
+        .iter()
+        .find(|adapter| adapter.id == "claude-code")
+        .unwrap();
+    let codex = ADAPTERS
+        .iter()
+        .find(|adapter| adapter.id == "codex")
+        .unwrap();
+
+    let claude_before = r#"{"theme":"dark","mcpServers":{"other":{"command":"other"}}}"#;
+    let rendered = claude.render(Some(claude_before), &fixture_spec()).unwrap();
+    let parsed: Value = serde_json::from_slice(&rendered).unwrap();
+    assert_eq!(parsed["theme"], "dark");
+    assert_eq!(parsed["mcpServers"]["other"]["command"], "other");
+    assert_eq!(
+        parsed["mcpServers"]["emo"]["command"],
+        "/fixture/bin/emo-mcp"
+    );
+    assert_eq!(parsed["mcpServers"]["emo"]["type"], "stdio");
+    assert_eq!(
+        parsed["mcpServers"]["emo"]["env"]["EMO_HOME"],
+        "/fixture/data dir"
+    );
+
+    let codex_before =
+        "# keep\nmodel = \"fixture-model\"\n\n[mcp_servers.other]\ncommand = \"other\"\n";
+    let rendered = codex.render(Some(codex_before), &fixture_spec()).unwrap();
+    let text = String::from_utf8(rendered).unwrap();
+    assert!(text.contains("# keep"));
+    let document = text.parse::<toml_edit::DocumentMut>().unwrap();
+    assert_eq!(document["model"].as_str(), Some("fixture-model"));
+    assert_eq!(
+        document["mcp_servers"]["other"]["command"].as_str(),
+        Some("other")
+    );
+    let server = document["mcp_servers"]["emo"].as_table().unwrap();
+    assert_eq!(server["command"].as_str(), Some("/fixture/bin/emo-mcp"));
+    assert!(server["args"].as_array().unwrap().is_empty());
+    assert_eq!(
+        server["env"]["EMO_HOME"].as_str(),
+        Some("/fixture/data dir")
+    );
 }
 
 #[test]
