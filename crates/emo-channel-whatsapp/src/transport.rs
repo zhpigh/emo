@@ -888,8 +888,9 @@ mod tests {
         let server = tokio::spawn(async move {
             let (mut stream, _) = server_listener.accept().await.unwrap();
             let mut request = [0; 1024];
-            // Close without a response: the provider outcome is unknown.
-            stream.read(&mut request).await.unwrap();
+            // Close without a response: the provider outcome is unknown. The
+            // read amount is intentionally irrelevant to the regression.
+            let _ = stream.read(&mut request).await;
         });
         let transport = HttpTransport::new_for_test(
             &format!("http://{address}"),
