@@ -17,6 +17,7 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 #[cfg(unix)]
 use std::os::unix::ffi::OsStrExt;
 
+use anyhow::{Context, Result, anyhow, bail};
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use emo_harness::{
     ADAPTERS, Format, HarnessAdapter, InstallContext, McpServerSpec, ProjectConfigSnapshot,
@@ -896,6 +897,13 @@ pub fn plan_with_policy(
 /// writes when an explicitly enabled Codex Harness plugin is installed. The
 /// plugin may propose exactly the two expected paths; the host performs the
 /// same locked, rollback-capable apply as before.
+pub async fn plan_with_plugins(
+    options: &SetupOptions,
+    manager: &PluginManager,
+) -> Result<SetupReport> {
+    plan_with_plugins_and_policy(options, manager, &[], SetupPolicy::default()).await
+}
+
 pub async fn plan_with_plugins_and_policy(
     options: &SetupOptions,
     manager: &PluginManager,
@@ -909,6 +917,13 @@ pub async fn plan_with_plugins_and_policy(
              `--dry-run` to validate and apply the enabled Codex Harness plugin."
                 .into(),
         );
+        return Ok(report);
+    }
+    if report
+        .harnesses
+        .iter()
+        .any(|client| client.harness.id == "codex" && client.skipped_reason.is_some())
+    {
         return Ok(report);
     }
     let Some(plugin) = manager.enabled_harness("codex")? else {
@@ -979,11 +994,26 @@ pub async fn plan_with_plugins_and_policy(
                 .and_then(Value::as_u64)
                 .ok_or_else(|| anyhow!("Codex Harness plugin write has no mode"))?;
             let mode = validate_harness_write_mode(&path, &expected_config, mode)?;
+            let mut bytes = Zeroizing::new(bytes);
+            // The plugin can serialize a matching entry differently. If the
+            // built-in plan found no config change, preserve the user's bytes.
+            if path == expected_config
+                && let Some(original) = report
+                    .planned_writes
+                    .iter()
+                    .find(|write| write.path == path)
+                && let Some(target) = &original.config
+                && matches!(&target.plan_state, ConfigState::Regular { bytes, .. } if bytes.as_slice() == original.bytes.as_slice())
+            {
+                bytes = original.bytes.clone();
+            }
             plugin_writes.push(PlannedWrite {
                 path,
-                bytes: Zeroizing::new(bytes),
+                bytes,
                 mode,
                 config: None,
+                fields: &[],
+                symbolic: None,
                 symlink_boundary: Some(codex_home.clone()),
             });
         }
@@ -2998,14 +3028,40 @@ mod tests {
         setup_options.daemon_command = Some(daemon);
         setup_options.dry_run = true;
 
-        let report =
-            plan_with_plugins_and_policy(&setup_options, &manager, &[], SetupPolicy::default())
-                .await
-                .unwrap();
+        let report = plan_with_plugins(&setup_options, &manager).await.unwrap();
         assert!(report.manual_steps.iter().any(|step| {
             step.contains("Harness plugin planning was not executed during dry-run")
         }));
         assert!(!user.path().join(".codex").exists());
+    }
+
+    #[tokio::test]
+    async fn skipping_codex_skips_its_plugin_lookup() {
+        let user = tempfile::tempdir().unwrap();
+        let emo = tempfile::tempdir().unwrap();
+        let bin = tempfile::tempdir().unwrap();
+        let (mcp, _) = fake_binaries(bin.path());
+        let damaged = emo.path().join("plugins/codex");
+        fs::create_dir_all(&damaged).unwrap();
+        fs::write(damaged.join("plugin.json"), b"not json").unwrap();
+        fs::write(damaged.join("enabled"), b"enabled\n").unwrap();
+        let manager = PluginManager::new(emo.path().join("plugins"), env!("CARGO_PKG_VERSION"));
+        let setup = options(user.path(), emo.path(), &mcp);
+        assert!(plan_with_plugins(&setup, &manager).await.is_err());
+        let report = plan_with_plugins_and_policy(
+            &setup,
+            &manager,
+            &["codex".into()],
+            SetupPolicy::default(),
+        )
+        .await
+        .unwrap();
+        assert!(
+            report
+                .harnesses
+                .iter()
+                .any(|client| client.harness.id == "codex" && client.skipped_reason.is_some())
+        );
     }
 
     #[test]
@@ -3239,6 +3295,8 @@ mod tests {
             bytes: Zeroizing::new(b"inside = true\n".to_vec()),
             mode: 0o600,
             config: None,
+            fields: &[],
+            symbolic: None,
             symlink_boundary: Some(codex_home.clone()),
         };
         let error = ResolvedWrite::resolve(&planned).unwrap_err();
@@ -3254,6 +3312,8 @@ mod tests {
             bytes: Zeroizing::new(b"guide\n".to_vec()),
             mode: 0o644,
             config: None,
+            fields: &[],
+            symbolic: None,
             symlink_boundary: Some(codex_home),
         };
         let error = ResolvedWrite::resolve(&planned).unwrap_err();
@@ -3274,6 +3334,8 @@ mod tests {
             bytes: Zeroizing::new(b"inside = true\n".to_vec()),
             mode: 0o600,
             config: None,
+            fields: &[],
+            symbolic: None,
             symlink_boundary: Some(linked_home.clone()),
         };
         let error = ResolvedWrite::resolve(&planned).unwrap_err();
