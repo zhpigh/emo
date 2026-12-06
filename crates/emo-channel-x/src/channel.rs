@@ -1734,6 +1734,7 @@ mod tests {
             cursor: PollCursor::new("99".into()),
         };
         let handle = tokio::spawn(run_polling(task));
+        tokio::task::yield_now().await;
 
         tokio::time::advance(interval).await;
         yield_until(|| transport.tokens().len() == 1, "first newest poll").await;
@@ -1845,6 +1846,7 @@ mod tests {
             interval,
         );
         let handle = tokio::spawn(run_polling(task));
+        tokio::task::yield_now().await;
 
         tokio::time::advance(interval).await;
         let first = receive_event(&mut receiver).await;
@@ -1869,6 +1871,7 @@ mod tests {
             interval,
         );
         let handle = tokio::spawn(run_polling(task));
+        tokio::task::yield_now().await;
         tokio::time::advance(interval).await;
         for expected in ["101", "103", "104"] {
             let message = receive_event(&mut receiver).await;
@@ -2006,6 +2009,7 @@ mod tests {
         let (task, _stop, mut receiver) =
             polling_task_with_interval(transport.clone(), Some(path.clone()), cursor, 2, interval);
         let handle = tokio::spawn(run_polling(task));
+        tokio::task::yield_now().await;
 
         tokio::time::advance(interval).await;
         let valid_neighbor = receive_event(&mut receiver).await;
@@ -2018,6 +2022,7 @@ mod tests {
         let (task, stop, mut receiver) =
             polling_task_with_interval(transport, Some(path.clone()), before.clone(), 2, interval);
         let handle = tokio::spawn(run_polling(task));
+        tokio::task::yield_now().await;
         tokio::time::advance(interval).await;
         for expected in ["101", "102"] {
             let message = receive_event(&mut receiver).await;
