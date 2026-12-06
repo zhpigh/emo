@@ -1,6 +1,6 @@
 # emo-channel-viber
 
-Official Viber Bot API **outbound-only** adapter (`viber`, display name `Viber`). The daemon owns the connection and can send explicitly authorized text to an exact allowlisted Viber user after official-account readiness succeeds. Viber inbound normally requires a public HTTPS webhook, while public ingress is paused in emo, so this slice provides no listener, tunnel, proxy, relay, callback parser, or simulated receive. See [ADR 0013](../adr/0013-viber-official-outbound-only.md).
+Official Viber Bot API **outbound-only** adapter (`viber`, display name `Viber`). The daemon owns the connection and can send explicitly authorized text to an exact allowlisted Viber user after official-account readiness succeeds. Viber inbound normally requires a public HTTPS webhook, while public ingress is paused in emo, so this slice provides no listener, tunnel, proxy, relay, callback parser, or simulated receive. See [ADR 0014](../adr/0014-viber-official-outbound-only.md).
 
 ## Runtime behavior
 

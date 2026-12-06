@@ -181,7 +181,7 @@ Enterprise WeChat channel. It owns no channel connection; see
 emo doctor --offline --json
 emo doctor
 emo recv --conversation <conversation-id>
-emo send --channel <feishu|dingtalk|qq|discord|wechat|wecom|slack|telegram|googlechat|line|mastodon|messenger|viber> --to <conversation-id> [--reply-to <reference>] --text <text>
+emo send --channel <feishu|dingtalk|qq|discord|wechat|wecom|slack|telegram|googlechat|line|matrix|mastodon|messenger|viber> --to <conversation-id> [--reply-to <reference>] --text <text>
 emo approve-line-send <operation_id> [--yes]
 emo desktop-status
 emo desktop-conversations
@@ -246,6 +246,12 @@ Set these in the environment that starts `emo-daemon`, never in the repository:
   webhook, and public ingress/cloud relays remain paused. File send/download are
   unsupported. See
   [emo-channel-line](subsystems/emo-channel-line.md) before enabling sends.
+- Matrix (`matrix`): `EMO_MATRIX_ACCESS_TOKEN`, `EMO_MATRIX_HOMESERVER`
+  (validated HTTPS base URL), and `EMO_MATRIX_ROOMS` (comma-separated raw room IDs
+  such as `!room:example.org`). Sending is disabled by default; set
+  `EMO_MATRIX_SEND_ENABLED=true` and `EMO_MATRIX_SEND_ROOMS` to a non-empty subset
+  of receive rooms to enable text sends. File send/download and replies are
+  unsupported. See [emo-channel-matrix](subsystems/emo-channel-matrix.md).
 - Mastodon (`mastodon`): `EMO_MASTODON_BASE_URL` is the owner-selected canonical
   HTTPS instance origin and `EMO_MASTODON_ACCESS_TOKEN` is its OAuth access
   token. Sending is disabled unless `EMO_MASTODON_ALLOW_SEND=true` and
@@ -287,6 +293,7 @@ invitations are manual administrator work and cannot be automated by emo:
 - [Xiaohongshu owner checklist](subsystems/emo-channel-xiaohongshu.md#official-facts-and-missing-facts)
 - [Google Chat owner checklist](subsystems/emo-channel-googlechat.md#owner-supplied-requirements)
 - [LINE boundary and future inbound prerequisites](subsystems/emo-channel-line.md#prerequisites-for-a-future-inbound-slice)
+- [Matrix owner checklist](subsystems/emo-channel-matrix.md#owner-supplied-requirements)
 - [Mastodon owner checklist](subsystems/emo-channel-mastodon.md#owner-supplied-requirements)
 - [Messenger owner checklist](subsystems/emo-channel-messenger.md#owner-supplied-requirements)
 - [Viber owner checklist](subsystems/emo-channel-viber.md#owner-supplied-requirements)
