@@ -13,6 +13,7 @@
 mod channel;
 pub mod config;
 pub mod model;
+pub mod readiness;
 
 #[cfg(target_os = "macos")]
 pub mod macos;

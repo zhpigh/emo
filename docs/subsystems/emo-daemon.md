@@ -7,7 +7,9 @@ connections.
 
 1. Create `$EMO_HOME` and `$EMO_HOME/run` with mode `0700`.
 2. Take an exclusive lock on `run/daemon.lock`. A second daemon for the same
-   home fails here, before it opens any channel connection.
+   home fails here, before it opens any channel connection. The lock is
+   released explicitly on shutdown, not by closing the descriptor, so the home
+   is immediately available to a replacement daemon.
 3. Open `facts.db` (SQLite WAL) and ensure the task-fact schema exists.
 4. Generate a fresh 32-byte capability token and write `run/capability` with
    mode `0600`.
@@ -99,6 +101,14 @@ Outbound:
 Webhook listener and pump stop, channel `shutdown` hooks run, subscribers are
 aborted, and the lock/socket/token are released. The Webhook queue and ring are
 dropped with the process; neither is spooled to disk.
+
+The home lock belongs to its open file description, not to the process. A child
+that inherits the locked descriptor across `fork` holds a duplicate of that
+description for as long as it is between `fork` and `exec`. The daemon
+therefore unlocks the description explicitly when it releases the home.
+Closing the descriptor alone would leave the lock held while such a duplicate
+exists, and the next daemon for the same home would be refused with
+`emo-daemon is already running for this home`.
 
 ## Tests
 

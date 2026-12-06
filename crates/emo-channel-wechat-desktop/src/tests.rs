@@ -28,6 +28,9 @@ struct FakeState {
     click_calls: usize,
     switch_after_set: Option<String>,
     click_draft_override: Option<SecretBytes>,
+    composer_status_override: Option<crate::readiness::ComposerStatus>,
+    composer_status_after_set: Option<crate::readiness::ComposerStatus>,
+    composer_status_after_click: Option<crate::readiness::ComposerStatus>,
 }
 
 struct FakeUi {
@@ -63,6 +66,14 @@ impl FakeUi {
                     state: DesktopConnectorState::Ready,
                     reason: DesktopReasonCode::None,
                     app_version: Some("4.2.1".into()),
+                    locked: false,
+                    trusted: true,
+                    app_running: true,
+                    traversal: crate::readiness::AxTraversalStatus::Complete,
+                    node_count: 3,
+                    visible_row_count: 1,
+                    composer_status: crate::readiness::ComposerStatus::Empty,
+                    send_control_count: 1,
                     conversations: vec![VisibleTarget {
                         target_id,
                         label: label.to_owned(),
@@ -76,6 +87,9 @@ impl FakeUi {
                 click_calls: 0,
                 switch_after_set: None,
                 click_draft_override: None,
+                composer_status_override: None,
+                composer_status_after_set: None,
+                composer_status_after_click: None,
             }),
             observations: AtomicUsize::new(0),
         })
@@ -83,6 +97,20 @@ impl FakeUi {
 
     fn set_observation(&self, observation: UiObservation) {
         self.state.lock().unwrap().observation = observation;
+    }
+
+    /// Ready observation whose tree collected `count` send controls. The
+    /// per-conversation availability flag mirrors the connector: a control is
+    /// available only when exactly one was collected.
+    fn ready_with_send_control_count(count: usize) -> Arc<Self> {
+        let ui = Self::ready("send-control-count-contact", &[]);
+        let mut state = ui.state.lock().unwrap();
+        state.observation.send_control_count = count;
+        if let Some(active) = state.observation.active.as_mut() {
+            active.send_control_available = count == 1;
+        }
+        drop(state);
+        ui
     }
 
     fn blocked(state: DesktopConnectorState, reason: DesktopReasonCode) -> Arc<Self> {
@@ -95,6 +123,9 @@ impl FakeUi {
                 click_calls: 0,
                 switch_after_set: None,
                 click_draft_override: None,
+                composer_status_override: None,
+                composer_status_after_set: None,
+                composer_status_after_click: None,
             }),
             observations: AtomicUsize::new(0),
         })
@@ -112,6 +143,18 @@ impl FakeUi {
         self.state.lock().unwrap().click_draft_override = Some(SecretBytes::from_text(draft));
     }
 
+    fn set_composer_status(&self, status: crate::readiness::ComposerStatus) {
+        self.state.lock().unwrap().composer_status_override = Some(status);
+    }
+
+    fn set_composer_status_after_set(&self, status: crate::readiness::ComposerStatus) {
+        self.state.lock().unwrap().composer_status_after_set = Some(status);
+    }
+
+    fn set_composer_status_after_click(&self, status: crate::readiness::ComposerStatus) {
+        self.state.lock().unwrap().composer_status_after_click = Some(status);
+    }
+
     fn counts(&self) -> (usize, usize) {
         let state = self.state.lock().unwrap();
         (state.set_calls, state.click_calls)
@@ -124,8 +167,15 @@ impl DesktopUi for FakeUi {
         let mut state = self.state.lock().unwrap();
         let draft = state.draft.clone();
         if let Some(active) = state.observation.active.as_mut() {
-            active.draft = draft;
+            active.draft = draft.clone();
         }
+        state.observation.composer_status = state.composer_status_override.unwrap_or_else(|| {
+            if draft.is_empty() {
+                crate::readiness::ComposerStatus::Empty
+            } else {
+                crate::readiness::ComposerStatus::NonEmpty
+            }
+        });
         state.observation.clone()
     }
 
@@ -158,6 +208,7 @@ impl DesktopUi for FakeUi {
         {
             active.target_id = target;
         }
+        state.composer_status_override = state.composer_status_after_set;
         Ok(())
     }
 
@@ -190,6 +241,7 @@ impl DesktopUi for FakeUi {
         }
         state.click_calls += 1;
         state.draft = SecretBytes::from_text("");
+        state.composer_status_override = state.composer_status_after_click;
         Ok(())
     }
 
@@ -220,6 +272,7 @@ fn config(allowed: &[&str]) -> WeChatDesktopConfig {
         allowed.iter().map(|value| (*value).to_owned()),
         Duration::from_millis(250),
     )
+    .expect("test version prefix must be valid")
 }
 
 fn channel(ui: &Arc<FakeUi>, allowed: &[&str]) -> Arc<WeChatDesktopChannel> {
@@ -239,6 +292,102 @@ fn ready_state_exposes_capabilities_but_requires_send_allowlist() {
     let open = channel(&ui, &["wechat:any"]);
     let status = DesktopConnector::status(open.as_ref());
     assert!(status.capabilities.send_text);
+}
+
+#[test]
+fn desktop_status_diagnostics_are_process_specific_and_metadata_only() {
+    let label = "diagnostic-contact-canary";
+    let body = "diagnostic-body-canary";
+    let ui = FakeUi::ready(label, &[body]);
+    let channel = channel(&ui, &[]);
+    let status = DesktopConnector::status(channel.as_ref());
+    let diagnostics = status
+        .diagnostics
+        .as_ref()
+        .expect("ready status must expose diagnostics");
+
+    assert_eq!(diagnostics.observer_process_id, std::process::id());
+    assert_eq!(
+        diagnostics.traversal,
+        crate::readiness::AxTraversalStatus::Complete
+    );
+    assert!(diagnostics.ax_tree_complete);
+    assert_eq!(diagnostics.node_count, 3);
+    assert_eq!(diagnostics.visible_row_count, 1);
+    assert_eq!(diagnostics.conversation_count, 1);
+    assert_eq!(diagnostics.identity_count, 1);
+    assert_eq!(diagnostics.selected_count, 1);
+    assert_eq!(diagnostics.composer_empty, Some(true));
+    assert_eq!(diagnostics.send_control_count, 1);
+    assert!(diagnostics.send_structure_ready);
+    assert!(
+        diagnostics
+            .gates
+            .iter()
+            .all(|gate| { gate.status == emo_core::DesktopGateStatus::Pass })
+    );
+
+    for rendered in [
+        format!("{status:?}"),
+        serde_json::to_string(&status).unwrap(),
+    ] {
+        assert!(!rendered.contains(label));
+        assert!(!rendered.contains(body));
+        assert!(!rendered.contains(IDENTITY));
+    }
+}
+
+#[test]
+fn send_control_count_reports_the_real_number_and_the_gate_requires_exactly_one() {
+    for count in [0_usize, 1, 2, 3] {
+        let ui = FakeUi::ready_with_send_control_count(count);
+        let channel = channel(&ui, &[]);
+        let status = DesktopConnector::status(channel.as_ref());
+        let diagnostics = status
+            .diagnostics
+            .as_ref()
+            .expect("status must expose structural diagnostics");
+
+        assert_eq!(
+            diagnostics.send_control_count, count,
+            "diagnostic must report the collected count for {count} controls"
+        );
+        let gate = diagnostics
+            .gates
+            .iter()
+            .find(|gate| gate.name == "one_send_control")
+            .expect("send-control gate must be present");
+        if count == 1 {
+            assert_eq!(gate.status, emo_core::DesktopGateStatus::Pass);
+            assert!(diagnostics.send_structure_ready);
+        } else {
+            assert_eq!(gate.status, emo_core::DesktopGateStatus::Blocked);
+            assert!(
+                !diagnostics.send_structure_ready,
+                "{count} send controls must never satisfy the exactly-one gate"
+            );
+        }
+    }
+}
+
+#[test]
+fn incomplete_traversal_blocks_daemon_structural_diagnostics() {
+    let ui = FakeUi::ready("Alice", &["hello"]);
+    let mut observation = ui.observe();
+    observation.traversal = crate::readiness::AxTraversalStatus::NodeBudgetExhausted;
+    ui.set_observation(observation);
+    let channel = channel(&ui, &[]);
+    let status = DesktopConnector::status(channel.as_ref());
+    let diagnostics = status
+        .diagnostics
+        .expect("blocked status must expose diagnostics");
+
+    assert_eq!(diagnostics.observer_process_id, std::process::id());
+    assert!(!diagnostics.ax_tree_complete);
+    assert!(!diagnostics.send_structure_ready);
+    assert!(diagnostics.gates.iter().any(|gate| {
+        gate.name == "ax_tree_complete" && gate.status == emo_core::DesktopGateStatus::Blocked
+    }));
 }
 
 #[test]
@@ -394,6 +543,26 @@ fn exact_draft_is_verified_before_send() {
 }
 
 #[test]
+fn exact_draft_requires_a_positive_nonempty_observation() {
+    for status in [
+        crate::readiness::ComposerStatus::Empty,
+        crate::readiness::ComposerStatus::Absent,
+        crate::readiness::ComposerStatus::Unreadable,
+        crate::readiness::ComposerStatus::Ambiguous,
+    ] {
+        let ui = FakeUi::ready("Alice", &["hello"]);
+        ui.set_composer_status_after_set(status);
+        let target = target_id_for("Alice", Some(IDENTITY));
+        let channel = channel(&ui, &[&target]);
+        let failure = channel
+            .send_text_verified(&target, &SecretBytes::from_text("reply"))
+            .unwrap_err();
+        assert_eq!(failure.reason, DesktopReasonCode::DraftMismatch);
+        assert_eq!(ui.counts(), (2, 0));
+    }
+}
+
+#[test]
 fn draft_that_does_not_arrive_fails_closed() {
     let ui = FakeUi::ready("Alice", &["hello"]);
     ui.set_mode(SetMode::Drop);
@@ -461,6 +630,57 @@ fn send_requires_a_single_available_send_control() {
         .unwrap_err();
     assert_eq!(failure.reason, DesktopReasonCode::SendControlUnavailable);
     assert_eq!(ui.counts(), (0, 0));
+}
+
+#[test]
+fn send_requires_a_readable_composer_observation() {
+    for status in [
+        crate::readiness::ComposerStatus::Absent,
+        crate::readiness::ComposerStatus::Unreadable,
+        crate::readiness::ComposerStatus::Ambiguous,
+    ] {
+        let ui = FakeUi::ready("Alice", &["hello"]);
+        ui.set_composer_status(status);
+        let target = target_id_for("Alice", Some(IDENTITY));
+        let channel = channel(&ui, &[&target]);
+        let failure = channel
+            .send_text_verified(&target, &SecretBytes::from_text("reply"))
+            .unwrap_err();
+        assert_eq!(failure.reason, DesktopReasonCode::SendControlUnavailable);
+        assert_eq!(ui.counts(), (0, 0));
+    }
+}
+
+#[test]
+fn positive_empty_composer_evidence_allows_verified_send() {
+    let ui = FakeUi::ready("Alice", &["hello"]);
+    ui.set_composer_status(crate::readiness::ComposerStatus::Empty);
+    let target = target_id_for("Alice", Some(IDENTITY));
+    let channel = channel(&ui, &[&target]);
+    let sent = channel
+        .send_text_verified(&target, &SecretBytes::from_text("reply"))
+        .unwrap();
+    assert_eq!(sent.conversation_id, target);
+    assert_eq!(ui.counts(), (1, 1));
+}
+
+#[test]
+fn unreadable_composer_after_send_is_not_cleared_draft_evidence() {
+    for status in [
+        crate::readiness::ComposerStatus::Absent,
+        crate::readiness::ComposerStatus::Unreadable,
+        crate::readiness::ComposerStatus::Ambiguous,
+    ] {
+        let ui = FakeUi::ready("Alice", &["hello"]);
+        ui.set_composer_status_after_click(status);
+        let target = target_id_for("Alice", Some(IDENTITY));
+        let channel = channel(&ui, &[&target]);
+        let failure = channel
+            .send_text_verified(&target, &SecretBytes::from_text("reply"))
+            .unwrap_err();
+        assert_eq!(failure.reason, DesktopReasonCode::SendUnverified);
+        assert_eq!(ui.counts(), (1, 1));
+    }
 }
 
 #[test]

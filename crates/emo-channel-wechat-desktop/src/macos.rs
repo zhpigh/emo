@@ -17,6 +17,12 @@ use crate::config::WeChatDesktopConfig;
 use crate::model::{
     DesktopUi, UiObservation, VisibleConversation, VisibleTarget, sanitize_ui_text, target_id_for,
 };
+#[cfg(test)]
+use crate::readiness::positively_empty_after_send;
+use crate::readiness::{
+    AxReadiness, AxReadinessInput, AxTraversalStatus, ComposerStatus,
+    evaluate as evaluate_readiness,
+};
 
 type CFTypeRef = *const c_void;
 type CFAllocatorRef = CFTypeRef;
@@ -72,6 +78,13 @@ struct Rect {
     size: CgSize,
 }
 
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct CFRange {
+    location: c_long,
+    length: c_long,
+}
+
 unsafe extern "C" {
     fn CFRelease(value: CFTypeRef);
     fn CFRetain(value: CFTypeRef) -> CFTypeRef;
@@ -80,14 +93,14 @@ unsafe extern "C" {
         text: *const c_char,
         encoding: u32,
     ) -> CFStringRef;
+    #[cfg(test)]
+    fn CFStringCreateWithCharacters(
+        alloc: CFAllocatorRef,
+        characters: *const u16,
+        length: c_long,
+    ) -> CFStringRef;
     fn CFStringGetLength(value: CFStringRef) -> c_long;
-    fn CFStringGetMaximumSizeForEncoding(length: c_long, encoding: u32) -> c_long;
-    fn CFStringGetCString(
-        value: CFStringRef,
-        buffer: *mut c_char,
-        buffer_size: c_long,
-        encoding: u32,
-    ) -> Boolean;
+    fn CFStringGetCharacters(value: CFStringRef, range: CFRange, buffer: *mut u16);
     fn CFGetTypeID(value: CFTypeRef) -> usize;
     fn CFStringGetTypeID() -> usize;
     fn CFArrayGetTypeID() -> usize;
@@ -182,6 +195,13 @@ impl CfString {
         CfOwned::owned(pointer).map(Self)
     }
 
+    #[cfg(test)]
+    fn from_utf16(value: &[u16]) -> Option<Self> {
+        let length = c_long::try_from(value.len()).ok()?;
+        let pointer = unsafe { CFStringCreateWithCharacters(ptr::null(), value.as_ptr(), length) };
+        CfOwned::owned(pointer).map(Self)
+    }
+
     fn as_ref(&self) -> CFTypeRef {
         self.0.as_ref()
     }
@@ -199,29 +219,30 @@ fn cf_string(value: CFTypeRef) -> Option<String> {
         return None;
     }
     unsafe {
-        let length = CFStringGetLength(value);
-        if length <= 0 {
+        let length_c = CFStringGetLength(value);
+        if length_c == 0 {
+            // A zero-length CFString is positive evidence of an empty value.
+            return Some(String::new());
+        }
+        if length_c < 0 {
             return None;
         }
-        let capacity = CFStringGetMaximumSizeForEncoding(length, UTF8_ENCODING);
-        if capacity <= 0 {
-            return None;
-        }
-        let mut buffer = vec![0_u8; capacity as usize + 1];
-        if CFStringGetCString(
+        let length = usize::try_from(length_c).ok()?;
+        let mut buffer = Vec::new();
+        buffer.try_reserve_exact(length).ok()?;
+        buffer.resize(length, 0_u16);
+        // Read exactly the CFString's UTF-16 length. Unlike a NUL-terminated
+        // conversion, this preserves leading and embedded NUL characters so a
+        // non-empty value can never be misclassified as positively empty.
+        CFStringGetCharacters(
             value,
-            buffer.as_mut_ptr().cast::<c_char>(),
-            buffer.len() as c_long,
-            UTF8_ENCODING,
-        ) == 0
-        {
-            return None;
-        }
-        let end = buffer
-            .iter()
-            .position(|byte| *byte == 0)
-            .unwrap_or(buffer.len());
-        String::from_utf8(buffer[..end].to_vec()).ok()
+            CFRange {
+                location: 0,
+                length: length_c,
+            },
+            buffer.as_mut_ptr(),
+        );
+        String::from_utf16(&buffer).ok()
     }
 }
 
@@ -270,12 +291,36 @@ fn ax_array(element: AXUIElementRef, name: &str) -> Result<Vec<CfOwned>, Desktop
     if count <= 0 {
         return Ok(Vec::new());
     }
-    let mut children = Vec::with_capacity(count as usize);
+    let count = usize::try_from(count).map_err(|_| tree_unavailable())?;
+    let mut children = Vec::with_capacity(count);
     for index in 0..count {
-        let child = unsafe { CFArrayGetValueAtIndex(value.as_ref(), index) };
-        if let Some(child) = CfOwned::retained(child) {
-            children.push(child);
-        }
+        let child = unsafe { CFArrayGetValueAtIndex(value.as_ref(), index as c_long) };
+        children.push(CfOwned::retained(child).ok_or_else(tree_unavailable)?);
+    }
+    Ok(children)
+}
+
+/// Internal AX error used when a child array cannot be retained completely.
+/// AX has no public error constant for this malformed-value case.
+const CHILD_ENUMERATION_FAILED: AXError = -1;
+
+/// `AXChildren` being unsupported is positive evidence that an element is a
+/// leaf. Every other failure, including a malformed array or null child, makes
+/// the traversal incomplete and therefore fails readiness closed.
+fn ax_children(element: AXUIElementRef) -> Result<Vec<CfOwned>, AXError> {
+    let value = ax_copy(element, "AXChildren")?;
+    if !cf_is(value.as_ref(), CFArrayGetTypeID) {
+        return Err(CHILD_ENUMERATION_FAILED);
+    }
+    let count = unsafe { CFArrayGetCount(value.as_ref()) };
+    if count < 0 {
+        return Err(CHILD_ENUMERATION_FAILED);
+    }
+    let count = usize::try_from(count).map_err(|_| CHILD_ENUMERATION_FAILED)?;
+    let mut children = Vec::with_capacity(count);
+    for index in 0..count {
+        let child = unsafe { CFArrayGetValueAtIndex(value.as_ref(), index as c_long) };
+        children.push(CfOwned::retained(child).ok_or(CHILD_ENUMERATION_FAILED)?);
     }
     Ok(children)
 }
@@ -322,6 +367,28 @@ fn draft_mismatch() -> DesktopFailure {
     )
 }
 
+/// Gate every draft write on positive, readable composer evidence from the
+/// same observation. The closure is never invoked for absent, unreadable, or
+/// ambiguous evidence, and the returned failures contain metadata only.
+fn with_readable_composer<T>(
+    status: ComposerStatus,
+    action: impl FnOnce() -> Result<T, DesktopFailure>,
+) -> Result<T, DesktopFailure> {
+    match status {
+        ComposerStatus::Empty | ComposerStatus::NonEmpty => action(),
+        ComposerStatus::Absent => Err(no_active_conversation()),
+        ComposerStatus::Unreadable => Err(draft_mismatch()),
+        ComposerStatus::Ambiguous => Err(ui_structure_unrecognized()),
+    }
+}
+
+/// A readable non-empty draft may only be replaced by the exact same bytes;
+/// otherwise the write is an overwrite and must be refused. NUL-containing
+/// values therefore cannot become overwrite permission through truncation.
+fn draft_is_replaceable(current: &str, body: &[u8]) -> bool {
+    current.is_empty() || current.as_bytes() == body
+}
+
 fn ax_frame(element: AXUIElementRef) -> Option<Rect> {
     let position = ax_copy(element, "AXPosition").ok()?;
     let size = ax_copy(element, "AXSize").ok()?;
@@ -364,13 +431,18 @@ struct Node {
     children: Vec<Node>,
 }
 
-fn build_node(element: CfOwned, depth: usize, remaining: &mut usize) -> Node {
-    if depth > MAX_DEPTH || *remaining == 0 {
-        return Node::default();
-    }
-    *remaining -= 1;
+trait TraversalElement: Sized {
+    type Node;
+
+    fn children(&mut self) -> Result<Vec<Self>, AXError>;
+    fn into_node(self) -> Self::Node;
+    fn empty_node() -> Self::Node;
+    fn push_child(node: &mut Self::Node, child: Self::Node);
+}
+
+fn node_from_element(element: CfOwned) -> Node {
     let role = ax_string(element.as_ref(), "AXRole").unwrap_or_default();
-    let mut node = Node {
+    Node {
         role,
         title: ax_string(element.as_ref(), "AXTitle"),
         value: ax_string(element.as_ref(), "AXValue"),
@@ -381,17 +453,69 @@ fn build_node(element: CfOwned, depth: usize, remaining: &mut usize) -> Node {
         enabled: ax_boolean(element.as_ref(), "AXEnabled").unwrap_or(false),
         children: Vec::new(),
         element: Some(element),
-    };
-    let children = node
-        .element
-        .as_ref()
-        .and_then(|owned| ax_array(owned.as_ref(), "AXChildren").ok());
-    if let Some(children) = children {
-        for child in children {
-            node.children.push(build_node(child, depth + 1, remaining));
+    }
+}
+
+impl TraversalElement for CfOwned {
+    type Node = Node;
+
+    fn children(&mut self) -> Result<Vec<Self>, AXError> {
+        match ax_children(self.as_ref()) {
+            Ok(children) => Ok(children),
+            Err(AX_ERROR_ATTRIBUTE_UNSUPPORTED) => Ok(Vec::new()),
+            Err(error) => Err(error),
         }
     }
-    node
+
+    fn into_node(self) -> Self::Node {
+        node_from_element(self)
+    }
+
+    fn empty_node() -> Self::Node {
+        Node::default()
+    }
+
+    fn push_child(node: &mut Self::Node, child: Self::Node) {
+        node.children.push(child);
+    }
+}
+
+/// Build a bounded tree and report completeness explicitly. Exhaustion and
+/// child-enumeration failures never masquerade as leaf nodes.
+fn build_tree<E: TraversalElement>(
+    mut element: E,
+    depth: usize,
+    remaining: &mut usize,
+) -> (E::Node, AxTraversalStatus) {
+    if depth > MAX_DEPTH {
+        return (E::empty_node(), AxTraversalStatus::DepthExhausted);
+    }
+    if *remaining == 0 {
+        return (E::empty_node(), AxTraversalStatus::NodeBudgetExhausted);
+    }
+    *remaining -= 1;
+    let children = match element.children() {
+        Ok(children) => children,
+        Err(_) => {
+            return (
+                element.into_node(),
+                AxTraversalStatus::ChildEnumerationFailed,
+            );
+        }
+    };
+    let mut node = element.into_node();
+    for child in children {
+        let (child, status) = build_tree(child, depth + 1, remaining);
+        E::push_child(&mut node, child);
+        if status != AxTraversalStatus::Complete {
+            return (node, status);
+        }
+    }
+    (node, AxTraversalStatus::Complete)
+}
+
+fn build_node(element: CfOwned, depth: usize, remaining: &mut usize) -> (Node, AxTraversalStatus) {
+    build_tree(element, depth, remaining)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -548,17 +672,33 @@ fn first_text(node: &Node) -> Option<String> {
     None
 }
 
-fn collect_rows<'a>(node: &'a Node, split_x: f64, rows: &mut Vec<&'a Node>) {
-    let is_row = node.role == "AXRow" || node.role == "AXOutlineRow";
-    let in_sidebar = node
+/// Collect rows only when their own readable frame is in the sidebar or a
+/// readable sidebar ancestor supplies positive geometry. A frameless row with
+/// no such ancestry is ambiguous; silently ignoring it could hide a main-pane
+/// row and let a partial sidebar satisfy readiness.
+fn collect_rows<'a>(
+    node: &'a Node,
+    split_x: f64,
+    inherited_sidebar: bool,
+    rows: &mut Vec<&'a Node>,
+) -> Result<(), DesktopFailure> {
+    let own_sidebar_evidence = node
         .frame
-        .is_none_or(|frame| frame.origin.x + frame.size.width / 2.0 < split_x);
-    if is_row && in_sidebar && first_text(node).is_some() {
-        rows.push(node);
+        .map(|frame| frame.origin.x + frame.size.width / 2.0 < split_x);
+    let is_row = node.role == "AXRow" || node.role == "AXOutlineRow";
+    if is_row {
+        match own_sidebar_evidence {
+            Some(true) => rows.push(node),
+            Some(false) => {}
+            None if inherited_sidebar => rows.push(node),
+            None => return Err(ui_structure_unrecognized()),
+        }
     }
+    let child_inherits_sidebar = own_sidebar_evidence.unwrap_or(inherited_sidebar);
     for child in &node.children {
-        collect_rows(child, split_x, rows);
+        collect_rows(child, split_x, child_inherits_sidebar, rows)?;
     }
+    Ok(())
 }
 
 fn collect_input<'a>(node: &'a Node, window: Rect, split_x: f64, inputs: &mut Vec<&'a Node>) {
@@ -642,6 +782,24 @@ fn collect_message_text(
     }
 }
 
+fn composer_status(inputs: &[&Node], input: Option<&Node>) -> ComposerStatus {
+    if inputs.is_empty() {
+        return ComposerStatus::Absent;
+    }
+    if inputs.len() != 1 || input.is_none() {
+        return ComposerStatus::Ambiguous;
+    }
+    match input.and_then(|node| node.value.as_deref()) {
+        Some("") => ComposerStatus::Empty,
+        Some(_) => ComposerStatus::NonEmpty,
+        None => ComposerStatus::Unreadable,
+    }
+}
+
+fn count_nodes(node: &Node) -> usize {
+    1 + node.children.iter().map(count_nodes).sum::<usize>()
+}
+
 fn analyze(window: &Node) -> Result<UiObservation, DesktopFailure> {
     let frame = window.frame.ok_or_else(ui_structure_unrecognized)?;
     if frame.size.width < 100.0 || frame.size.height < 100.0 {
@@ -649,7 +807,7 @@ fn analyze(window: &Node) -> Result<UiObservation, DesktopFailure> {
     }
     let split_x = frame.origin.x + (frame.size.width * 0.42).min(360.0);
     let mut rows = Vec::new();
-    collect_rows(window, split_x, &mut rows);
+    collect_rows(window, split_x, false, &mut rows)?;
     if rows.is_empty() {
         return Err(ui_structure_unrecognized());
     }
@@ -706,6 +864,7 @@ fn analyze(window: &Node) -> Result<UiObservation, DesktopFailure> {
             })
     });
     let input = inputs.first().copied();
+    let observed_composer_status = composer_status(&inputs, input);
 
     let mut send_buttons = Vec::new();
     collect_send_buttons(window, frame, split_x, &mut send_buttons);
@@ -743,6 +902,12 @@ fn analyze(window: &Node) -> Result<UiObservation, DesktopFailure> {
             messages,
             draft: input
                 .and_then(|node| node.value.clone())
+                .filter(|_| {
+                    matches!(
+                        observed_composer_status,
+                        ComposerStatus::Empty | ComposerStatus::NonEmpty
+                    )
+                })
                 .map(SecretBytes::from_text)
                 .unwrap_or_else(|| SecretBytes::from_text("")),
             send_control_available: send_available,
@@ -755,6 +920,14 @@ fn analyze(window: &Node) -> Result<UiObservation, DesktopFailure> {
         state: DesktopConnectorState::Ready,
         reason: DesktopReasonCode::None,
         app_version: None,
+        locked: false,
+        trusted: true,
+        app_running: true,
+        traversal: AxTraversalStatus::Complete,
+        node_count: count_nodes(window),
+        visible_row_count: rows.len(),
+        composer_status: observed_composer_status,
+        send_control_count: send_buttons.len(),
         conversations: targets,
         active,
     })
@@ -814,7 +987,16 @@ impl MacDesktopUi {
                 DesktopReasonCode::LockStateUnknown
             };
             return Evaluated {
-                observation: UiObservation::blocked(DesktopConnectorState::Locked, reason),
+                observation: UiObservation::blocked_with_context(
+                    DesktopConnectorState::Locked,
+                    reason,
+                    None,
+                    true,
+                    false,
+                    false,
+                    0,
+                    AxTraversalStatus::NotAttempted,
+                ),
                 window: None,
                 pid: None,
                 locked: true,
@@ -829,7 +1011,16 @@ impl MacDesktopUi {
                 DesktopReasonCode::AccessibilityPermissionUnknown
             };
             return Evaluated {
-                observation: UiObservation::blocked(DesktopConnectorState::NeedsPermission, reason),
+                observation: UiObservation::blocked_with_context(
+                    DesktopConnectorState::NeedsPermission,
+                    reason,
+                    None,
+                    false,
+                    false,
+                    false,
+                    0,
+                    AxTraversalStatus::NotAttempted,
+                ),
                 window: None,
                 pid: None,
                 locked: false,
@@ -838,9 +1029,15 @@ impl MacDesktopUi {
         }
         let Some(pid) = running_pid(&self.app_path) else {
             return Evaluated {
-                observation: UiObservation::blocked(
+                observation: UiObservation::blocked_with_context(
                     DesktopConnectorState::AppNotRunning,
                     DesktopReasonCode::AppNotRunning,
+                    None,
+                    false,
+                    true,
+                    false,
+                    0,
+                    AxTraversalStatus::NotAttempted,
                 ),
                 window: None,
                 pid: None,
@@ -851,9 +1048,15 @@ impl MacDesktopUi {
         let version = bundle_version(&self.app_path);
         let Some(version) = version else {
             return Evaluated {
-                observation: UiObservation::blocked(
+                observation: UiObservation::blocked_with_context(
                     DesktopConnectorState::UnsupportedVersion,
                     DesktopReasonCode::VersionUnknown,
+                    None,
+                    false,
+                    true,
+                    true,
+                    0,
+                    AxTraversalStatus::NotAttempted,
                 ),
                 window: None,
                 pid: Some(pid),
@@ -863,9 +1066,15 @@ impl MacDesktopUi {
         };
         if !version.starts_with(&self.supported_version_prefix) {
             return Evaluated {
-                observation: UiObservation::blocked(
+                observation: UiObservation::blocked_with_context(
                     DesktopConnectorState::UnsupportedVersion,
                     DesktopReasonCode::UnsupportedAppVersion,
+                    Some(version),
+                    false,
+                    true,
+                    true,
+                    0,
+                    AxTraversalStatus::NotAttempted,
                 ),
                 window: None,
                 pid: Some(pid),
@@ -874,13 +1083,20 @@ impl MacDesktopUi {
             };
         }
 
-        let result = (|| -> Result<(UiObservation, Node), DesktopFailure> {
+        type EvaluationError = (DesktopFailure, AxTraversalStatus, usize);
+        let result = (|| -> Result<(UiObservation, Node), EvaluationError> {
             let application = CfOwned::owned(unsafe { AXUIElementCreateApplication(pid) })
-                .ok_or_else(tree_unavailable)?;
-            let window_element = Self::active_window(application.as_ref())?;
+                .ok_or_else(|| (tree_unavailable(), AxTraversalStatus::NotAttempted, 0))?;
+            let window_element = Self::active_window(application.as_ref())
+                .map_err(|failure| (failure, AxTraversalStatus::NotAttempted, 0))?;
             let mut remaining = MAX_NODES;
-            let window = build_node(window_element, 0, &mut remaining);
-            let mut observation = analyze(&window)?;
+            let (window, traversal) = build_node(window_element, 0, &mut remaining);
+            let node_count = count_nodes(&window);
+            if traversal != AxTraversalStatus::Complete {
+                return Err((tree_unavailable(), traversal, node_count));
+            }
+            let mut observation = analyze(&window)
+                .map_err(|failure| (failure, AxTraversalStatus::Complete, node_count))?;
             observation.app_version = Some(version.clone());
             Ok((observation, window))
         })();
@@ -892,14 +1108,17 @@ impl MacDesktopUi {
                 locked: false,
                 trusted: true,
             },
-            Err(failure) => Evaluated {
-                observation: UiObservation {
-                    state: failure.state,
-                    reason: failure.reason,
-                    app_version: Some(version),
-                    conversations: Vec::new(),
-                    active: None,
-                },
+            Err((failure, traversal, node_count)) => Evaluated {
+                observation: UiObservation::blocked_with_context(
+                    failure.state,
+                    failure.reason,
+                    Some(version),
+                    false,
+                    true,
+                    true,
+                    node_count,
+                    traversal,
+                ),
                 window: None,
                 pid: Some(pid),
                 locked: false,
@@ -970,7 +1189,9 @@ impl MacDesktopUi {
     /// switching chats between the observation and the action fails closed.
     fn selection_matches(root: &Node, split_x: f64, label: &str, identity: Option<&str>) -> bool {
         let mut rows = Vec::new();
-        collect_rows(root, split_x, &mut rows);
+        if collect_rows(root, split_x, false, &mut rows).is_err() {
+            return false;
+        }
         let selected: Vec<_> = rows
             .into_iter()
             .filter(|row| {
@@ -990,18 +1211,13 @@ impl MacDesktopUi {
     fn live_draft(input: &CfOwned) -> Option<String> {
         ax_string(input.as_ref(), "AXValue")
     }
-}
 
-impl DesktopUi for MacDesktopUi {
-    fn observe(&self) -> UiObservation {
-        self.evaluate().observation
-    }
-
-    fn set_draft(&self, target_id: &str, body: &SecretBytes) -> Result<(), DesktopFailure> {
-        let evaluated = self.evaluate();
-        if evaluated.observation.state != DesktopConnectorState::Ready {
-            return Err(evaluated.observation.failure());
-        }
+    fn set_draft_in_snapshot(
+        &self,
+        evaluated: &Evaluated,
+        target_id: &str,
+        body: &SecretBytes,
+    ) -> Result<(), DesktopFailure> {
         let active = evaluated
             .observation
             .active
@@ -1025,10 +1241,8 @@ impl DesktopUi for MacDesktopUi {
                 DesktopReasonCode::InternalError,
             )
         })?;
-        if let Some(current) = Self::live_draft(&input)
-            && !current.is_empty()
-            && current.as_bytes() != body.as_bytes()
-        {
+        let current = Self::live_draft(&input).ok_or_else(draft_mismatch)?;
+        if !draft_is_replaceable(&current, body.as_bytes()) {
             return Err(DesktopFailure::new(
                 DesktopConnectorState::Error,
                 DesktopReasonCode::DraftNotEmpty,
@@ -1044,6 +1258,59 @@ impl DesktopUi for MacDesktopUi {
         } else {
             Err(draft_mismatch())
         }
+    }
+
+    fn clear_draft_in_snapshot(
+        &self,
+        evaluated: &Evaluated,
+        target_id: &str,
+    ) -> Result<(), DesktopFailure> {
+        let active = evaluated
+            .observation
+            .active
+            .as_ref()
+            .ok_or_else(no_active_conversation)?;
+        if active.target_id != target_id {
+            return Err(active_target_mismatch());
+        }
+        if active.identity.is_none() {
+            return Err(unstable_target_identity());
+        }
+        let window = evaluated.window.as_ref().ok_or_else(tree_unavailable)?;
+        let (frame, split_x) = Self::window_geometry(window)?;
+        if !Self::selection_matches(window, split_x, &active.label, active.identity.as_deref()) {
+            return Err(active_target_mismatch());
+        }
+        let input = Self::find_input_in(window, frame, split_x)?;
+        // Clearing is also a draft write. Require a fresh readable value rather
+        // than treating an absent or unreadable AXValue as permission to erase.
+        Self::live_draft(&input).ok_or_else(draft_mismatch)?;
+        let value = CfString::new("").ok_or_else(draft_mismatch)?;
+        let attribute = CfString::new("AXValue").ok_or_else(draft_mismatch)?;
+        let error = unsafe {
+            AXUIElementSetAttributeValue(input.as_ref(), attribute.as_ref(), value.as_ref())
+        };
+        if error == AX_ERROR_SUCCESS {
+            Ok(())
+        } else {
+            Err(draft_mismatch())
+        }
+    }
+}
+
+impl DesktopUi for MacDesktopUi {
+    fn observe(&self) -> UiObservation {
+        self.evaluate().observation
+    }
+
+    fn set_draft(&self, target_id: &str, body: &SecretBytes) -> Result<(), DesktopFailure> {
+        let evaluated = self.evaluate();
+        if evaluated.observation.state != DesktopConnectorState::Ready {
+            return Err(evaluated.observation.failure());
+        }
+        with_readable_composer(evaluated.observation.composer_status, || {
+            self.set_draft_in_snapshot(&evaluated, target_id, body)
+        })
     }
 
     fn click_send(
@@ -1111,30 +1378,9 @@ impl DesktopUi for MacDesktopUi {
         if evaluated.observation.state != DesktopConnectorState::Ready {
             return Err(evaluated.observation.failure());
         }
-        let active = evaluated
-            .observation
-            .active
-            .as_ref()
-            .ok_or_else(no_active_conversation)?;
-        if active.target_id != target_id {
-            return Err(active_target_mismatch());
-        }
-        let window = evaluated.window.as_ref().ok_or_else(tree_unavailable)?;
-        let (frame, split_x) = Self::window_geometry(window)?;
-        if !Self::selection_matches(window, split_x, &active.label, active.identity.as_deref()) {
-            return Err(active_target_mismatch());
-        }
-        let input = Self::find_input_in(window, frame, split_x)?;
-        let value = CfString::new("").ok_or_else(draft_mismatch)?;
-        let attribute = CfString::new("AXValue").ok_or_else(draft_mismatch)?;
-        let error = unsafe {
-            AXUIElementSetAttributeValue(input.as_ref(), attribute.as_ref(), value.as_ref())
-        };
-        if error == AX_ERROR_SUCCESS {
-            Ok(())
-        } else {
-            Err(draft_mismatch())
-        }
+        with_readable_composer(evaluated.observation.composer_status, || {
+            self.clear_draft_in_snapshot(&evaluated, target_id)
+        })
     }
 }
 
@@ -1151,10 +1397,12 @@ pub struct MacProbeReport {
     pub pid: Option<i32>,
     pub process_selection: String,
     pub app_version: Option<String>,
+    pub traversal: AxTraversalStatus,
     pub node_count: usize,
     pub roles: BTreeMap<String, usize>,
     pub max_title_len: usize,
     pub max_value_len: usize,
+    pub visible_row_count: usize,
     pub conversation_count: usize,
     pub identity_count: usize,
     pub selected_count: usize,
@@ -1162,8 +1410,11 @@ pub struct MacProbeReport {
     pub message_count: usize,
     pub message_len_min: Option<usize>,
     pub message_len_max: Option<usize>,
+    pub composer_status: ComposerStatus,
     pub draft_len: usize,
     pub send_controls: usize,
+    /// Metadata-only structural diagnostics; not host isolation evidence.
+    pub readiness: AxReadiness,
 }
 
 fn count_roles(node: &Node, roles: &mut BTreeMap<String, usize>) -> (usize, usize, usize) {
@@ -1189,14 +1440,14 @@ pub fn probe(config: &WeChatDesktopConfig) -> MacProbeReport {
     let ui = MacDesktopUi::new(config);
     let evaluated = ui.evaluate();
     let observation = evaluated.observation;
-    let (node_count, roles, max_title_len, max_value_len) =
+    let (roles, max_title_len, max_value_len) =
         evaluated
             .window
             .as_ref()
-            .map_or((0, BTreeMap::new(), 0, 0), |window| {
+            .map_or((BTreeMap::new(), 0, 0), |window| {
                 let mut roles = BTreeMap::new();
-                let (count, title, value) = count_roles(window, &mut roles);
-                (count, roles, title, value)
+                let (_, title, value) = count_roles(window, &mut roles);
+                (roles, title, value)
             });
     let message_lengths: Vec<_> = observation.active.as_ref().map_or_else(Vec::new, |active| {
         active.messages.iter().map(SecretBytes::len).collect()
@@ -1213,11 +1464,13 @@ pub fn probe(config: &WeChatDesktopConfig) -> MacProbeReport {
             "principal_executable:{}",
             main_process_command(config.app_path()).unwrap_or("unknown")
         ),
-        app_version: observation.app_version,
-        node_count,
+        app_version: observation.app_version.clone(),
+        traversal: observation.traversal,
+        node_count: observation.node_count,
         roles,
         max_title_len,
         max_value_len,
+        visible_row_count: observation.visible_row_count,
         conversation_count: observation.conversations.len(),
         identity_count: observation
             .conversations
@@ -1232,15 +1485,458 @@ pub fn probe(config: &WeChatDesktopConfig) -> MacProbeReport {
         message_len_min: message_lengths.iter().min().copied(),
         message_len_max: message_lengths.iter().max().copied(),
         message_count,
+        composer_status: observation.composer_status,
         draft_len: observation
             .active
             .as_ref()
             .map_or(0, |active| active.draft.len()),
-        send_controls: usize::from(
-            observation
+        send_controls: observation.send_control_count,
+        readiness: evaluate_readiness(AxReadinessInput {
+            state_ready: observation.state == DesktopConnectorState::Ready,
+            locked: observation.locked,
+            trusted: observation.trusted,
+            app_running: observation.app_running,
+            app_version: observation.app_version.as_deref(),
+            supported_version_prefix: &ui.supported_version_prefix,
+            traversal: observation.traversal,
+            node_count: observation.node_count,
+            visible_row_count: observation.visible_row_count,
+            conversation_count: observation.conversations.len(),
+            identity_count: observation
+                .conversations
+                .iter()
+                .filter(|target| target.identity.is_some())
+                .count(),
+            selected_count: usize::from(observation.active.is_some()),
+            composer_status: observation.composer_status,
+            send_controls: usize::from(
+                observation
+                    .active
+                    .as_ref()
+                    .is_some_and(|active| active.send_control_available),
+            ),
+        }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn frame(x: f64, y: f64, width: f64, height: f64) -> Rect {
+        Rect {
+            origin: CgPoint { x, y },
+            size: CgSize { width, height },
+        }
+    }
+
+    fn row(label: Option<&str>, identity: Option<&str>) -> Node {
+        Node {
+            role: "AXRow".into(),
+            title: label.map(str::to_owned),
+            identifier: identity.map(str::to_owned),
+            frame: Some(frame(10.0, 10.0, 100.0, 40.0)),
+            ..Node::default()
+        }
+    }
+
+    fn input(value: Option<&str>) -> Node {
+        Node {
+            role: "AXTextArea".into(),
+            value: value.map(str::to_owned),
+            frame: Some(frame(500.0, 300.0, 200.0, 60.0)),
+            ..Node::default()
+        }
+    }
+
+    fn send_button() -> Node {
+        Node {
+            role: "AXButton".into(),
+            title: Some("Send".into()),
+            enabled: true,
+            frame: Some(frame(700.0, 300.0, 80.0, 40.0)),
+            ..Node::default()
+        }
+    }
+
+    fn ready_tree() -> Node {
+        window(vec![selected_row(), input(Some("")), send_button()])
+    }
+
+    fn selected_row() -> Node {
+        let mut selected = row(Some("conversation"), Some("identity"));
+        selected.selected = true;
+        selected
+    }
+
+    fn structural_readiness(
+        observation: &UiObservation,
+        traversal: AxTraversalStatus,
+    ) -> AxReadiness {
+        evaluate_readiness(AxReadinessInput {
+            state_ready: observation.state == DesktopConnectorState::Ready,
+            locked: observation.locked,
+            trusted: observation.trusted,
+            app_running: observation.app_running,
+            app_version: observation.app_version.as_deref().or(Some("4.2.1")),
+            supported_version_prefix: "4.2.1",
+            traversal,
+            node_count: observation.node_count,
+            visible_row_count: observation.visible_row_count,
+            conversation_count: observation.conversations.len(),
+            identity_count: observation
+                .conversations
+                .iter()
+                .filter(|target| target.identity.is_some())
+                .count(),
+            selected_count: usize::from(observation.active.is_some()),
+            composer_status: observation.composer_status,
+            send_controls: usize::from(
+                observation
+                    .active
+                    .as_ref()
+                    .is_some_and(|active| active.send_control_available),
+            ),
+        })
+    }
+
+    #[derive(Default)]
+    struct TestElement {
+        node: Node,
+        children: Vec<TestElement>,
+        fail_children: bool,
+    }
+
+    impl TraversalElement for TestElement {
+        type Node = Node;
+
+        fn children(&mut self) -> Result<Vec<Self>, AXError> {
+            if self.fail_children {
+                Err(CHILD_ENUMERATION_FAILED)
+            } else {
+                Ok(std::mem::take(&mut self.children))
+            }
+        }
+
+        fn into_node(self) -> Self::Node {
+            self.node
+        }
+
+        fn empty_node() -> Self::Node {
+            Node::default()
+        }
+
+        fn push_child(node: &mut Self::Node, child: Self::Node) {
+            node.children.push(child);
+        }
+    }
+
+    fn nested_element(levels: usize) -> TestElement {
+        let mut element = TestElement::default();
+        for _ in 0..levels {
+            element = TestElement {
+                node: Node::default(),
+                children: vec![element],
+                fail_children: false,
+            };
+        }
+        element
+    }
+
+    #[test]
+    fn zero_length_cf_string_is_positive_empty_evidence() {
+        let empty = CfString::new("").expect("CoreFoundation must create an empty CFString");
+        let value = cf_string(empty.as_ref()).expect("an empty CFString must remain readable");
+        assert!(value.is_empty());
+        let node = input(Some(&value));
+        assert_eq!(
+            composer_status(std::slice::from_ref(&&node), Some(&node)),
+            ComposerStatus::Empty
+        );
+    }
+
+    #[test]
+    fn nul_containing_cfstrings_are_never_empty_or_positive_send_evidence() {
+        for units in [
+            vec![0_u16],
+            vec![
+                0,
+                b'd' as u16,
+                b'r' as u16,
+                b'a' as u16,
+                b'f' as u16,
+                b't' as u16,
+            ],
+            vec![
+                b'd' as u16,
+                b'r' as u16,
+                b'a' as u16,
+                b'f' as u16,
+                b't' as u16,
+                0,
+            ],
+            vec![0, b'd' as u16, 0, b'r' as u16, 0],
+        ] {
+            let value = CfString::from_utf16(&units).expect("CoreFoundation must preserve NUL");
+            let value =
+                cf_string(value.as_ref()).expect("NUL-containing CFString must be readable");
+            assert!(
+                !value.is_empty(),
+                "NUL must not truncate the value to empty"
+            );
+            let node = input(Some(&value));
+            let status = composer_status(std::slice::from_ref(&&node), Some(&node));
+            assert_eq!(status, ComposerStatus::NonEmpty);
+            assert!(
+                !draft_is_replaceable(&value, b"replacement"),
+                "a NUL-containing draft must not authorize overwrite"
+            );
+            assert!(
+                !positively_empty_after_send(status, value.len()),
+                "a NUL-containing draft must not authorize false post-send success"
+            );
+        }
+    }
+
+    #[test]
+    fn unpaired_surrogate_cfstring_remains_unreadable() {
+        let value = CfString::from_utf16(&[0xd800]).expect("CoreFoundation must create the string");
+        assert_eq!(cf_string(value.as_ref()), None);
+    }
+
+    #[test]
+    fn null_and_non_cfstring_values_remain_unreadable() {
+        assert_eq!(cf_string(ptr::null()), None);
+
+        let url =
+            unsafe { CFURLCreateFromFileSystemRepresentation(ptr::null(), b"/".as_ptr(), 1, 1) };
+        let url = CfOwned::owned(url).expect("CoreFoundation must create a file URL");
+        assert_eq!(cf_string(url.as_ref()), None);
+    }
+
+    #[test]
+    fn draft_writes_require_positive_readable_composer_evidence() {
+        for (status, expected_reason) in [
+            (
+                ComposerStatus::Absent,
+                DesktopReasonCode::NoActiveConversation,
+            ),
+            (ComposerStatus::Unreadable, DesktopReasonCode::DraftMismatch),
+            (
+                ComposerStatus::Ambiguous,
+                DesktopReasonCode::UiStructureUnrecognized,
+            ),
+        ] {
+            let mut writes = 0_usize;
+            let result = with_readable_composer(status, || {
+                writes += 1;
+                Ok::<(), DesktopFailure>(())
+            });
+            assert_eq!(result.unwrap_err().reason, expected_reason);
+            assert_eq!(writes, 0, "{status:?} must prevent every draft write");
+        }
+
+        for status in [ComposerStatus::Empty, ComposerStatus::NonEmpty] {
+            let mut writes = 0_usize;
+            with_readable_composer(status, || {
+                writes += 1;
+                Ok::<(), DesktopFailure>(())
+            })
+            .unwrap();
+            assert_eq!(writes, 1, "{status:?} must retain the draft-write path");
+        }
+    }
+
+    fn window(children: Vec<Node>) -> Node {
+        Node {
+            role: "AXWindow".into(),
+            frame: Some(frame(0.0, 0.0, 1000.0, 600.0)),
+            children,
+            ..Node::default()
+        }
+    }
+
+    #[test]
+    fn analysis_counts_textless_visible_rows_before_filtering() {
+        let observation = analyze(&window(vec![
+            row(Some("first"), Some("identity-1")),
+            row(None, Some("identity-2")),
+        ]))
+        .unwrap();
+        assert_eq!(observation.visible_row_count, 2);
+        assert_eq!(observation.conversations.len(), 1);
+        assert!(
+            !evaluate_readiness(AxReadinessInput {
+                state_ready: true,
+                locked: false,
+                trusted: true,
+                app_running: true,
+                app_version: Some("4.2.1"),
+                supported_version_prefix: "4.2.1",
+                traversal: AxTraversalStatus::Complete,
+                node_count: 3,
+                visible_row_count: observation.visible_row_count,
+                conversation_count: observation.conversations.len(),
+                identity_count: observation
+                    .conversations
+                    .iter()
+                    .filter(|target| target.identity.is_some())
+                    .count(),
+                selected_count: usize::from(observation.active.is_some()),
+                composer_status: observation.composer_status,
+                send_controls: 0,
+            })
+            .send_structure_ready
+        );
+    }
+
+    #[test]
+    fn analysis_reports_the_collected_send_control_count() {
+        let single = analyze(&ready_tree()).unwrap();
+        assert_eq!(single.send_control_count, 1);
+        assert!(
+            single
                 .active
                 .as_ref()
-                .is_some_and(|active| active.send_control_available),
-        ),
+                .expect("an active conversation")
+                .send_control_available
+        );
+        assert!(
+            structural_readiness(&single, AxTraversalStatus::Complete).send_structure_ready,
+            "exactly one send control keeps the tree ready"
+        );
+
+        let none = analyze(&window(vec![selected_row(), input(Some(""))])).unwrap();
+        assert_eq!(none.send_control_count, 0);
+        assert!(
+            !none
+                .active
+                .as_ref()
+                .expect("an active conversation")
+                .send_control_available
+        );
+        assert!(
+            !structural_readiness(&none, AxTraversalStatus::Complete).send_structure_ready,
+            "no send control must block the send-structure gate"
+        );
+
+        let doubled = analyze(&window(vec![
+            selected_row(),
+            input(Some("")),
+            send_button(),
+            send_button(),
+        ]))
+        .unwrap();
+        assert_eq!(doubled.send_control_count, 2);
+        assert!(
+            !doubled
+                .active
+                .as_ref()
+                .expect("an active conversation")
+                .send_control_available
+        );
+        assert!(
+            !structural_readiness(&doubled, AxTraversalStatus::Complete).send_structure_ready,
+            "an ambiguous send control must block the send-structure gate"
+        );
+    }
+
+    #[test]
+    fn depth_exhaustion_fails_structural_readiness_closed() {
+        let mut remaining = MAX_NODES;
+        let (_, traversal) = build_tree(nested_element(MAX_DEPTH + 2), 0, &mut remaining);
+        assert_eq!(traversal, AxTraversalStatus::DepthExhausted);
+        let observation = analyze(&ready_tree()).unwrap();
+        assert!(!structural_readiness(&observation, traversal).send_structure_ready);
+    }
+
+    #[test]
+    fn node_budget_exhaustion_fails_structural_readiness_closed() {
+        let root = TestElement {
+            node: Node::default(),
+            children: vec![TestElement::default()],
+            fail_children: false,
+        };
+        let mut remaining = 1;
+        let (_, traversal) = build_tree(root, 0, &mut remaining);
+        assert_eq!(traversal, AxTraversalStatus::NodeBudgetExhausted);
+        let observation = analyze(&ready_tree()).unwrap();
+        assert!(!structural_readiness(&observation, traversal).send_structure_ready);
+    }
+
+    #[test]
+    fn child_enumeration_failure_after_ready_partial_tree_fails_closed() {
+        let root = TestElement {
+            node: ready_tree(),
+            children: Vec::new(),
+            fail_children: true,
+        };
+        let mut remaining = MAX_NODES;
+        let (window, traversal) = build_tree(root, 0, &mut remaining);
+        assert_eq!(traversal, AxTraversalStatus::ChildEnumerationFailed);
+        let observation = analyze(&window).unwrap();
+        assert_eq!(observation.state, DesktopConnectorState::Ready);
+        assert!(
+            !structural_readiness(&observation, traversal).send_structure_ready,
+            "an otherwise-ready partial tree must not pass after child enumeration fails"
+        );
+    }
+
+    #[test]
+    fn frameless_non_sidebar_row_is_ambiguous_and_fails_closed() {
+        let valid_sidebar_row = row(Some("sidebar"), Some("sidebar-identity"));
+        let mut frameless = row(Some("not-sidebar"), Some("identity"));
+        frameless.frame = None;
+        frameless.selected = true;
+        let tree = window(vec![
+            valid_sidebar_row,
+            frameless,
+            input(Some("")),
+            send_button(),
+        ]);
+        let failure = analyze(&tree).expect_err(
+            "a valid sidebar row must not hide an adjacent frameless row with unknown geometry",
+        );
+        assert_eq!(failure.reason, DesktopReasonCode::UiStructureUnrecognized);
+    }
+
+    #[test]
+    fn frameless_row_with_known_sidebar_ancestry_is_accepted() {
+        let mut frameless = row(Some("sidebar"), Some("identity"));
+        frameless.frame = None;
+        frameless.selected = true;
+        let sidebar = Node {
+            role: "AXGroup".into(),
+            frame: Some(frame(0.0, 0.0, 300.0, 500.0)),
+            children: vec![frameless],
+            ..Node::default()
+        };
+        let observation = analyze(&window(vec![sidebar, input(Some("")), send_button()])).unwrap();
+        assert_eq!(observation.visible_row_count, 1);
+        assert!(observation.active.is_some());
+    }
+
+    #[test]
+    fn composer_observation_does_not_invent_empty_text() {
+        let unreadable = input(None);
+        assert_eq!(composer_status(&[], None), ComposerStatus::Absent);
+        assert_eq!(
+            composer_status(std::slice::from_ref(&&unreadable), Some(&unreadable)),
+            ComposerStatus::Unreadable
+        );
+        let empty = input(Some(""));
+        assert_eq!(
+            composer_status(std::slice::from_ref(&&empty), Some(&empty)),
+            ComposerStatus::Empty
+        );
+        let non_empty = input(Some("draft"));
+        assert_eq!(
+            composer_status(std::slice::from_ref(&&non_empty), Some(&non_empty)),
+            ComposerStatus::NonEmpty
+        );
+        assert_eq!(
+            composer_status(&[&empty, &non_empty], Some(&empty)),
+            ComposerStatus::Ambiguous
+        );
     }
 }

@@ -14,7 +14,6 @@ use emo_store::{FactStore, TaskStatus};
 use emo_webhook::{
     EventAcceptance, PendingWebhookEvent, WebhookConfig, WebhookRegistry, WebhookServer,
 };
-use fs2::FileExt;
 use subtle::ConstantTimeEq;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
@@ -23,6 +22,7 @@ use tokio::task::{JoinHandle, JoinSet};
 use zeroize::Zeroizing;
 
 use crate::ipc::{Command, Request, Response, ResponseBody};
+use crate::lock::{ExclusiveFileLock, LockError};
 use crate::paths::{EmoPaths, set_file_private_permissions};
 use crate::ring::{BoundedRing, RingConfig, RingStats};
 
@@ -97,7 +97,7 @@ impl Shared {
 }
 
 struct RuntimeFiles {
-    _lock: std::fs::File,
+    lock: ExclusiveFileLock,
     paths: EmoPaths,
 }
 
@@ -106,6 +106,13 @@ impl Drop for RuntimeFiles {
         let _ = std::fs::remove_file(self.paths.socket());
         let _ = std::fs::remove_file(self.paths.token());
         let _ = std::fs::remove_file(self.paths.webhook_socket());
+        // Release the home lock explicitly. The lock belongs to the open file
+        // description, and a duplicate of that description may still be open
+        // in a child process that is between `fork` and `exec`. Unlocking
+        // clears it on the shared description, so the home is immediately
+        // available to a replacement daemon. Closing the descriptor alone
+        // would leave the home locked while such a duplicate survives.
+        self.lock.release();
     }
 }
 
@@ -184,16 +191,21 @@ async fn start_with_accept_failure(
         .create(true)
         .truncate(false)
         .open(paths.lock())?;
-    lock_file
-        .try_lock_exclusive()
-        .map_err(|_| EmoError::Channel("emo-daemon is already running for this home".into()))?;
+    let lock = ExclusiveFileLock::try_lock_file(lock_file).map_err(|error| match error {
+        // Only a contended lock means another daemon owns this home. A file
+        // error is an I/O problem and must not be reported as contention.
+        LockError::Io(error) => EmoError::Io(error),
+        LockError::Contended => {
+            EmoError::Channel("emo-daemon is already running for this home".into())
+        }
+    })?;
     set_file_private_permissions(&paths.lock())?;
 
     // Hold the lock through a guard so every later failure removes the socket
     // and capability token. It is also the proof that this process owns the
     // home before any channel opens an outbound connection.
     let files = RuntimeFiles {
-        _lock: lock_file,
+        lock,
         paths: paths.clone(),
     };
 
@@ -1112,5 +1124,125 @@ mod tests {
         replacement.shutdown().await.unwrap();
         assert!(!paths.socket().exists());
         assert!(!paths.webhook_socket().exists());
+    }
+
+    /// A child that is between `fork` and `exec` holds a duplicate of every
+    /// descriptor its parent had open, including the home lock's open file
+    /// description. The helper below keeps such a child parked in that window
+    /// until the caller releases it.
+    ///
+    /// `Command::spawn` only returns once the child has exec'd, and the child
+    /// parks before `exec`. The child is therefore spawned on its own thread
+    /// and announces itself with a handshake byte written from `pre_exec`,
+    /// which runs after `fork` and before `exec`. Seeing that byte proves the
+    /// child holds the inherited duplicate right now. The caller must release
+    /// the child before waiting for the spawn thread, otherwise the spawn
+    /// thread stays blocked in `spawn` for as long as the child is parked.
+    #[cfg(unix)]
+    struct ForkWindowChild {
+        spawner: std::thread::JoinHandle<std::process::Child>,
+        release: std::os::unix::net::UnixStream,
+    }
+
+    #[cfg(unix)]
+    impl ForkWindowChild {
+        /// Spawn a child that parks between `fork` and `exec`.
+        fn spawn() -> Self {
+            use std::io::{Read, Write};
+            use std::os::unix::process::CommandExt;
+
+            let (mut ready_reader, ready_writer) = std::os::unix::net::UnixStream::pair().unwrap();
+            let (release_reader, release_writer) = std::os::unix::net::UnixStream::pair().unwrap();
+            let spawner = std::thread::spawn(move || {
+                let mut ready_writer = ready_writer;
+                let mut release_reader = release_reader;
+                let mut command = std::process::Command::new("/bin/sh");
+                command.arg("-c").arg("exit 0");
+                // SAFETY: the closure runs in the forked child before `exec`.
+                // It only writes one byte to a socket and blocks reading from
+                // another socket, so it neither allocates nor touches the
+                // daemon state.
+                unsafe {
+                    command.pre_exec(move || {
+                        let _ = ready_writer.write_all(&[1_u8]);
+                        let mut byte = [0_u8; 1];
+                        let _ = release_reader.read(&mut byte);
+                        Ok(())
+                    });
+                }
+                command.spawn().expect("the forked child must start")
+            });
+
+            // The handshake proves the child reached `pre_exec`, so it holds
+            // the inherited descriptors right now. The spawn thread is left
+            // running: it cannot return until the child execs.
+            let mut ready = [0_u8; 1];
+            ready_reader
+                .read_exact(&mut ready)
+                .expect("the child must announce the fork window");
+            Self {
+                spawner,
+                release: release_writer,
+            }
+        }
+
+        /// Let the child exec and exit, then reap it.
+        fn finish(self) {
+            use std::io::Write;
+            let mut release = self.release;
+            let _ = release.write_all(&[1_u8]);
+            let mut child = self.spawner.join().expect("the spawner thread must finish");
+            let _ = child.wait();
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn shutdown_releases_the_home_lock_while_a_forked_child_holds_a_duplicate() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = EmoPaths::from_home(temp.path().join("emo"));
+        let handle = start(paths.clone(), ServerConfig::default(), Vec::new())
+            .await
+            .unwrap();
+
+        // The child parks between `fork` and `exec`, holding a duplicate of
+        // the lock's open file description for the whole test.
+        let child = ForkWindowChild::spawn();
+
+        // The daemon releases the home while that duplicate is still open.
+        handle.shutdown().await.unwrap();
+
+        // The replacement must acquire the home immediately. Before the fix
+        // this failed with "emo-daemon is already running for this home",
+        // because closing the descriptor left the shared open file
+        // description locked by the child's duplicate.
+        let replacement = start(paths.clone(), ServerConfig::default(), Vec::new())
+            .await
+            .expect(
+                "the home must be free after shutdown, even while a forked child holds a duplicate",
+            );
+        replacement.shutdown().await.unwrap();
+
+        child.finish();
+    }
+
+    #[tokio::test]
+    async fn a_repeated_start_stop_cycle_on_one_home_never_residues() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = EmoPaths::from_home(temp.path().join("emo"));
+        for cycle in 0..3 {
+            let handle = start(paths.clone(), ServerConfig::default(), Vec::new())
+                .await
+                .unwrap_or_else(|error| panic!("cycle {cycle} must acquire the home: {error}"));
+            handle.shutdown().await.unwrap();
+            // The home must be free again immediately after shutdown, with no
+            // waiting and no retry.
+            let replacement = start(paths.clone(), ServerConfig::default(), Vec::new())
+                .await
+                .unwrap_or_else(|error| {
+                    panic!("cycle {cycle} must reacquire the home after shutdown: {error}")
+                });
+            replacement.shutdown().await.unwrap();
+        }
     }
 }
