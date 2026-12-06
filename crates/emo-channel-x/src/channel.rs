@@ -1390,7 +1390,8 @@ mod tests {
             .unwrap();
 
         let cursor = PollCursor::load(&path, "99").unwrap();
-        assert_eq!(cursor.seen_through_event_id.as_deref(), Some("103"));
+        assert!(cursor.newest_event_is_seen("103"));
+        assert!(!cursor.newest_event_is_seen("104"));
         assert_eq!(cursor.request_token().unwrap(), None);
         assert!(matches!(
             receiver.try_recv(),
@@ -1758,9 +1759,9 @@ mod tests {
         overflow.data = vec![event("102", "two"), event("101", "one")];
         let transport = PollingTransport::new(vec![
             Ok((page(None), RateLimitSnapshot::default())),
-            Ok((overflow, RateLimitSnapshot::default())),
-            Ok((page(None), RateLimitSnapshot::default())),
             Ok((overflow.clone(), RateLimitSnapshot::default())),
+            Ok((page(None), RateLimitSnapshot::default())),
+            Ok((overflow, RateLimitSnapshot::default())),
         ]);
         let (task, stop, mut receiver) = polling_task(
             transport.clone(),
