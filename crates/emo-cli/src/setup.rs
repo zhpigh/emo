@@ -581,7 +581,6 @@ pub fn plan_with_policy(
             }
         })
         .collect();
-    let mut harnesses = harnesses;
     let mut planned_writes = Vec::new();
     let mut guide_paths = Vec::new();
     let mut harness_validation_targets = Vec::new();
