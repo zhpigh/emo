@@ -1,17 +1,27 @@
 default:
     @just --list
 
-# Build release binaries and run the one-command Harness onboarding.
+# Build release binaries, verify the real build ships all three, then run the
+# one-command Harness onboarding. A missing binary fails before setup.
 install:
     cargo build --release --workspace
+    scripts/dev/check-release-package.sh target/release
     ./target/release/emo setup
 
 # Build independently distributable plugin packages in a new empty directory.
 plugin-packages:
     ./scripts/package-plugins.sh
 
+# Build the real workspace, stage a releasable directory and archive, and
+# verify both carry emo, emo-mcp and emo-daemon. Never publishes a release.
+package dir="dist/emo":
+    cargo build --release --workspace
+    scripts/dev/package-release.sh {{dir}}
+    scripts/dev/check-release-package.sh {{dir}}
+    scripts/dev/check-release-package.sh {{dir}}.tar.gz
+
 # The single completion gate.
-check: fmt clippy test architecture docs dev-speed-test verify-selftest audit-guard worker-recovery
+check: fmt clippy test architecture docs dev-speed-test verify-selftest audit-guard worker-recovery release-package-test
 
 fmt:
     cargo fmt --all -- --check
@@ -44,6 +54,14 @@ dev-speed-test:
 verify-selftest:
     cargo build -q -p emo-cli -p emo-testkit --bins
     scripts/dev/verify-channel.sh --self-test --bin-dir target/debug
+
+# Offline contract test for the read-only release-package content check.
+release-package-test:
+    scripts/dev/test-release-package.sh
+
+# Inspect a built release directory or archive for emo, emo-mcp and emo-daemon.
+release-package-check directory:
+    scripts/dev/check-release-package.sh {{directory}}
 
 # Offline, read-only isolation audit (prints metadata-only JSON).
 audit:

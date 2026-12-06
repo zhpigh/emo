@@ -60,3 +60,40 @@ canary scan raced with SQLite sidecar cleanup. Aborting the async waiter does
 not stop a running `spawn_blocking` write. Stop taking new events, wait for
 started writes before releasing the home lock, and keep the canary scan
 fail-closed rather than skipping files that disappear.
+
+## Same-name Harness entry replacement
+
+- **Seen 2×** in the Claude Code and Codex install contracts: the renderer
+  replaced an existing same-named `emo` entry instead of failing closed, so a
+  rerun could silently rewrite a user's own MCP server entry — changing the
+  command, dropping `env.EMO_HOME`, or removing approval and tool-filter
+  fields. Every client now refuses a differing entry with
+  `existing emo entry differs; review it manually`, and an identical entry is
+  returned as the user's own bytes so a rerun does not rewrite the file or
+  change its mtime. When adding a new client, apply the rule at the renderer
+  and assert both the conflict and the byte-identical rerun offline.
+
+## Ambiguous client configs
+
+- **Seen 1×** in setup: an alternate config file or a sibling runtime/local
+  layer made the default behavior abort the whole run, so a healthy client
+  next to one ambiguous client was never configured. Detect ambiguity before
+  planning a client's writes; by default isolate that client, report the
+  reason without echoing configuration contents, and keep writing the healthy
+  clients. Expose an explicit `--strict` that preserves the fail-closed
+  behavior before any write, and recheck under the setup lock so a layer
+  introduced after planning still fails before the first write.
+
+## Verifying against a base that does not compile
+
+- **Seen 2×** on integration base `4ef5bee`: `emo-daemon`, `emo-api` and
+  `emo-cli` each failed to compile, so a change touching `emo-cli` could
+  not be type-checked or tested at all. Confirm the base break first by
+  stashing the local change and rebuilding, then patch the base locally and
+  only for the duration of the check, and revert the patch before
+  committing. Keep the break inventory in the seam note so the integration
+  owner sees exactly what is not this change's defect. When the machine also
+  has a single heavy compile slot reserved by the integrator, do not contend
+  for it: run only static checks (`rustfmt --check`, `bash -n`,
+  `git diff --check`) and use branch-scoped hosted CI for the build/test
+  evidence. Never commit the temporary base patches.

@@ -5,7 +5,8 @@
 ## Commands
 
 ```text
-emo setup [--dry-run] [--acknowledge-project-overrides]
+emo setup [--dry-run] [--acknowledge-project-overrides] [--skip-harness <id>] \
+          [--strict] [--config-only]
 emo status
 emo channels
 emo plugin list
@@ -213,6 +214,15 @@ preserved, and comments in Codex TOML survive through `toml_edit`.
 
 Setup is split into a read-only planning phase and a transactional apply phase:
 
+0. `--skip-harness <id>` excludes a client from the run. An excluded client
+   is not detected at all: its config is never read and never written, and it
+   gets no skill file, so a malformed or ambiguous config for an excluded
+   client cannot block the run. An unknown adapter id fails the run instead
+   of silently doing nothing. A detected client with an ambiguous config
+   (multiple supported config files, or gptme runtime/local sibling layers) is
+   isolated by default: its files are left byte-for-byte unchanged,
+   `HarnessReport.skipped_reason` records why, and the healthy clients are
+   still written. `--strict` instead fails the whole run before any write.
 1. `plan` validates absolute `CLAUDE_CONFIG_DIR`/`CODEX_HOME` values, checks
    prerequisites, detects Harnesses, and pre-parses every existing config into
    the exact bytes to write. Malformed JSON/TOML fails here, before any file is
@@ -221,7 +231,9 @@ Setup is split into a read-only planning phase and a transactional apply phase:
    `task_facts` schema, takes an exclusive cross-process `$EMO_HOME/setup.lock`,
    verifies the schema again under the lock, rechecks supported project-layer
    overrides, then writes. On any failure, completed writes are rolled back; a
-   distinct message is printed if rollback itself fails.
+   distinct message is printed if rollback itself fails. In `--config-only`
+   mode no daemon is started, so apply initializes the same store schema itself
+   under the lock instead of requiring the daemon to have done it.
 
 For detected Pi, T3 Code and gptme installs, planning and the pre-write recheck
 inspect only the bounded project scopes documented in the
@@ -254,6 +266,9 @@ Prerequisite checks:
 The binary also starts the resident daemon, waits for the store, and requires
 that `emo-mcp` answers MCP `initialize` and `tools/list` requests before applying config. A
 daemon or MCP failure exits nonzero and writes no Harness config.
+`--config-only` skips daemon startup, the MCP handshake, and the channel
+summary; it writes the configs and initializes the store without starting,
+pinging, or stopping any daemon process.
 
 Automated Harness integrations, all written atomically (`0600` for config,
 `0644` for guides) via a temporary file and rename. Ordinary user-scope config
@@ -289,7 +304,10 @@ command and `EMO_HOME`, never app secrets or message content.
 `--dry-run` performs built-in detection and prerequisite reporting without
 touching files, starting the daemon, validating a Harness plugin package, or
 executing a Harness plugin. It marks `EMO_HOME` `UNVERIFIED` and labels a
-generic recipe as a candidate rather than a usable recipe.
+generic recipe as a candidate rather than a usable recipe. It lists every
+planned destination and the entry field **names** it would set, with
+`(values omitted)`: the `emo-mcp` path, `EMO_HOME`, and credentials are never
+echoed, and `$EMO_HOME/GUIDE.md` is shown symbolically.
 
 ## plugin
 
