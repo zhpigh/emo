@@ -340,7 +340,7 @@ impl InstagramWebhookAdapter {
                     .filter(|text| !text.is_empty());
                 let quick_reply = message
                     .get("quick_reply")
-                    .map(|value| normalize_quick_reply(value))
+                    .map(normalize_quick_reply)
                     .transpose()?;
                 let referral = message
                     .get("referral")

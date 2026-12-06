@@ -186,9 +186,7 @@ impl EventSource for InstagramChannel {
                 return None;
             }
             let mut receiver_guard = self.inbound_rx.lock().await;
-            let Some(receiver) = receiver_guard.as_mut() else {
-                return None;
-            };
+            let receiver = receiver_guard.as_mut()?;
             tokio::select! {
                 changed = shutdown.changed() => {
                     if changed.is_err() || *shutdown.borrow() {
@@ -198,9 +196,7 @@ impl EventSource for InstagramChannel {
                     }
                 }
                 item = receiver.recv() => {
-                    let Some(item) = item else {
-                        return None;
-                    };
+                    let item = item?;
                     if *shutdown.borrow() {
                         drop(item);
                         drop(receiver_guard);
