@@ -127,9 +127,11 @@ impl Channel for FakeDesktopUi {
             id: "wechat".into(),
             display_name: "fake".into(),
             connected: true,
+            degraded: false,
             can_send_text: false,
             can_send_file: false,
             can_download: false,
+            readiness: None,
         }
     }
 }
@@ -307,7 +309,13 @@ async fn desktop_send_path_never_persists_the_outbound_body() {
     let body = "desktop-send-canary-that-must-not-persist";
     let handle = start(
         paths.clone(),
-        ServerConfig::default(),
+        ServerConfig {
+            policy: emo_core::Policy {
+                allow_send: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
         vec![channel_with_body_and_allowlist(
             &label,
             body,
@@ -321,9 +329,12 @@ async fn desktop_send_path_never_persists_the_outbound_body() {
         .request(Command::SendMessage {
             channel: "wechat".into(),
             conversation_id: target,
-            body_base64: base64::engine::general_purpose::STANDARD.encode(body.as_bytes()),
+            body_base64: base64::engine::general_purpose::STANDARD
+                .encode(body.as_bytes())
+                .into(),
             file_name: None,
             reply_to: None,
+            email: None,
         })
         .await
         .unwrap_err();

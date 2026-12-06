@@ -85,9 +85,19 @@ async fn telegram_canary_does_not_reach_disk_after_send_receive_and_restart() {
     );
     let transport = Arc::new(RecordingTransport::default());
     let first = channel(Arc::clone(&transport));
-    let handle = start(paths.clone(), ServerConfig::default(), vec![first.clone()])
-        .await
-        .unwrap();
+    let handle = start(
+        paths.clone(),
+        ServerConfig {
+            policy: emo_core::Policy {
+                allow_send: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        vec![first.clone()],
+    )
+    .await
+    .unwrap();
     let client = IpcClient::new(&paths);
     assert!(first.enqueue_update(json!({
         "update_id": 1,
@@ -102,7 +112,7 @@ async fn telegram_canary_does_not_reach_disk_after_send_receive_and_restart() {
 
     let mut received = String::new();
     for _ in 0..100 {
-        let ResponseBody::Messages { messages } = client
+        let ResponseBody::Messages { messages, .. } = client
             .request(Command::ReadMessages {
                 conversation_id: Some("chat:424242".into()),
                 after: None,
@@ -126,9 +136,10 @@ async fn telegram_canary_does_not_reach_disk_after_send_receive_and_restart() {
         .request(Command::SendMessage {
             channel: "telegram".into(),
             conversation_id: "chat:424242".into(),
-            body_base64: BASE64.encode(outbound.as_bytes()),
+            body_base64: BASE64.encode(outbound.as_bytes()).into(),
             file_name: None,
             reply_to: None,
+            email: None,
         })
         .await
         .unwrap()

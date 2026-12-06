@@ -193,9 +193,11 @@ impl Channel for FakeChannel {
             id: self.id().into(),
             display_name: "Fake channel".into(),
             connected: true,
+            degraded: false,
             can_send_text: true,
             can_send_file: true,
             can_download: true,
+            readiness: None,
         }
     }
 
@@ -320,9 +322,11 @@ impl Channel for FakeDesktopChannel {
             id: self.id.clone(),
             display_name: "Fake desktop channel".into(),
             connected: true,
+            degraded: false,
             can_send_text: false,
             can_send_file: false,
             can_download: false,
+            readiness: None,
         }
     }
 

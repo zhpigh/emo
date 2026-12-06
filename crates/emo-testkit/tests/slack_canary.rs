@@ -84,9 +84,19 @@ async fn slack_canary_does_not_reach_disk_after_receive_send_and_restart() {
             .as_nanos()
     );
     let (slack, transport) = channel();
-    let handle = start(paths.clone(), ServerConfig::default(), vec![slack.clone()])
-        .await
-        .unwrap();
+    let handle = start(
+        paths.clone(),
+        ServerConfig {
+            policy: emo_core::Policy {
+                allow_send: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        vec![slack.clone()],
+    )
+    .await
+    .unwrap();
     let frame = json!({
         "type":"events_api", "envelope_id":"env-canary",
         "payload":{"event_id":"Ev-canary","event":{
@@ -98,7 +108,7 @@ async fn slack_canary_does_not_reach_disk_after_receive_send_and_restart() {
     let client = IpcClient::new(&paths);
     let mut received = String::new();
     for _ in 0..100 {
-        let ResponseBody::Messages { messages } = client
+        let ResponseBody::Messages { messages, .. } = client
             .request(Command::ReadMessages {
                 conversation_id: Some("channel:C_CANARY".into()),
                 after: None,
@@ -121,9 +131,10 @@ async fn slack_canary_does_not_reach_disk_after_receive_send_and_restart() {
         .request(Command::SendMessage {
             channel: "slack".into(),
             conversation_id: "channel:C_CANARY".into(),
-            body_base64: BASE64.encode(outbound.as_bytes()),
+            body_base64: BASE64.encode(outbound.as_bytes()).into(),
             file_name: None,
             reply_to: None,
+            email: None,
         })
         .await
         .unwrap()

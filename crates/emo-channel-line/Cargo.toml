@@ -1,0 +1,23 @@
+[package]
+name = "emo-channel-line"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+async-trait.workspace = true
+emo-core.workspace = true
+futures-util.workspace = true
+reqwest.workspace = true
+serde_json.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true
+
+[features]
+# Exposes loopback-only constructors for hermetic integration tests. Production
+# builds still pin the official LINE API endpoint.
+test-transport = []

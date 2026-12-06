@@ -1,0 +1,22 @@
+[package]
+name = "emo-api"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+base64 = "0.22"
+emo-core.workspace = true
+emo-daemon.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+rand.workspace = true
+hex.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+emo-testkit.workspace = true
+tempfile.workspace = true
+tokio.workspace = true

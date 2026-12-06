@@ -39,15 +39,17 @@ the recipe.
 
 `emo setup` is non-interactive and idempotent: rerunning it rewrites only files
 whose content changed, preserves unrelated JSON/TOML settings, and keeps
-comments in the Codex/gptme TOML and Continue/Goose YAML configs. It exits nonzero
-with a diagnostic when a prerequisite, daemon start, or MCP handshake fails; in
-that case it does not report the Harnesses as configured and writes no Harness config.
+comments in the Codex, Open Interpreter and gptme TOML configs and the Continue,
+Hermes and Goose YAML configs. It exits nonzero with a diagnostic when a
+prerequisite, daemon start, or MCP handshake fails; in that case it does not
+report the Harnesses as configured and writes no Harness config.
 
 ## What `emo setup` does
 
 1. **Plans without writing** — reads every detected Harness config and computes
-   all new file contents first. Malformed JSON/TOML/YAML or duplicate JSON/YAML
-   mapping keys abort before any file is changed.
+   all new file contents first. Malformed JSON/TOML/YAML, duplicate JSON/YAML
+   mapping keys (using consumer-equivalent YAML 1.1 identities for Hermes), or
+   unsupported Hermes mapping keys abort before any file is changed.
 2. **Checks prerequisites** — Unix platform, an executable `emo-mcp`, an
    executable `emo-daemon`, and a usable `EMO_HOME`. A detected Harness is not
    given a broken config when `emo-mcp` is missing; setup fails with the exact
@@ -55,7 +57,7 @@ that case it does not report the Harnesses as configured and writes no Harness c
 3. **Detects documented user-scope adapters** — uses the evidence below, never a guessed config or an executable probe.
 4. **Starts the daemon and verifies MCP** — starts `emo-daemon` if it is not
    already reachable, waits for it to initialize the task-fact store, then
-   spawns `emo-mcp` once and requires a valid MCP `initialize` response and the four standard tools from `tools/list`. Only
+   spawns `emo-mcp` once and requires a valid MCP `initialize` response and the six core tools from `tools/list`. Only
    the daemon opens channel connections, and only after it owns the exclusive
    home lock.
 5. **Applies transactionally** — takes a cross-process lock, re-checks that the
@@ -120,19 +122,28 @@ It also writes `$EMO_HOME/GUIDE.md`, the Harness-independent fallback guide.
 | --- | --- | --- | --- |
 | Claude Code | `CLAUDE_CONFIG_DIR`, `~/.claude.json`, `~/.claude/`, or `claude` on `PATH` | `mcpServers.emo` in the user config (`$CLAUDE_CONFIG_DIR/.claude.json` when set); skill at `$CLAUDE_CONFIG_DIR/skills/emo/SKILL.md` (default `~/.claude/skills/emo/SKILL.md`) | Claude Code 2.1.336, MCP protocol `2025-06-18` |
 | Codex CLI | `CODEX_HOME` (created when missing), default `~/.codex/`, or `codex` on `PATH` | `[mcp_servers.emo]` in `$CODEX_HOME/config.toml`; guide at `$CODEX_HOME/skills/emo/SKILL.md` | codex-cli 0.174.0, MCP protocol `2025-06-18` |
-| Gemini CLI / Qwen Code | `~/.gemini/` / `~/.qwen/` or `gemini` / `qwen` on `PATH` | `mcpServers.emo` in user `settings.json` (Gemini: `$GEMINI_CLI_HOME/.gemini/settings.json` if set); four standard tools, no trust bypass | Official schema + offline fixtures |
-| Kimi Code CLI | `~/.kimi-code/` or explicit `KIMI_CODE_HOME` | `mcpServers.emo` in `mcp.json` there; four standard tools | Current CLI schema + offline fixture, not legacy Python Kimi CLI |
+| Gemini CLI / Qwen Code | `~/.gemini/` / `~/.qwen/` or `gemini` / `qwen` on `PATH` | `mcpServers.emo` in user `settings.json` (Gemini: `$GEMINI_CLI_HOME/settings.json` if set); six core tools, no trust bypass | Official schema + offline fixtures |
+| Kimi Code CLI | `~/.kimi-code/` or explicit `KIMI_CODE_HOME` | `mcpServers.emo` in `mcp.json` there; six core tools | Current CLI schema + offline fixture, not legacy Python Kimi CLI |
 | Cline CLI | `~/.cline/data/settings/`, `cline` on `PATH`, or `CLINE_MCP_SETTINGS_PATH` | User `cline_mcp_settings.json` in that directory, or the exact override file; no auto-approvals | CLI schema + offline fixture, not IDE profiles |
 | OpenHands CLI | Existing `~/.openhands/mcp.json` | `mcpServers.emo` in that file | CLI 1.0+ JSON schema + offline fixture, not legacy TOML |
 | Cursor | `~/.cursor/mcp.json`, `~/.cursor/`, `cursor` on `PATH`, or exact `EMO_CURSOR_MCP_PATH` | `mcpServers.emo` with `command`/`args`/`env` | Official docs + offline strict-JSON fixture; no live session |
 | Junie CLI | `~/.junie/mcp/mcp.json`, `~/.junie/mcp/`, or `junie` on `PATH` | `mcpServers.emo` with `command`/`args`/`env` | Official docs + offline strict-JSON fixture; no live session |
 | Factory Droid | `~/.factory/mcp.json`, `~/.factory/`, or `droid` on `PATH` | `mcpServers.emo` with `type: stdio` and four-tool `enabledTools` | Official docs + offline strict-JSON fixture; no live session |
 | Amp | Existing `~/.config/amp/settings.json` | `amp.mcpServers.emo`; JSONC and binary/directory-only detection are excluded | Official docs + offline strict-JSON fixture; no live session |
-| OpenCode | Existing `~/.config/opencode/opencode.json` for default detection, or explicit `EMO_OPENCODE_CONFIG_DIR` (which may create `opencode.json` in an empty override directory) | `mcp.servers.emo` with `type: local`, command array and `environment`; JSONC and binary/directory-only default detection are excluded | Official docs/release v2.4.5 + offline strict-JSON fixture; no live session |
+| OpenCode | Existing `~/.config/opencode/opencode.json` for default detection, or explicit `EMO_OPENCODE_CONFIG_DIR` (which may create `opencode.json` in an empty override directory but fails closed if `opencode.jsonc` already exists) | `mcp.servers.emo` with `type: local`, command array and `environment`; JSONC and binary/directory-only default detection are excluded | Official docs/release v2.4.5 + offline strict-JSON fixture; no live session |
 | Continue | Existing `~/.continue/config.yaml`, or exact `EMO_CONTINUE_CONFIG_PATH` | `mcpServers` sequence entry named `emo`; requires `name`, `version`, `schema: v1`; comments preserved | Official docs + offline YAML fixtures; no live session |
 | Zed | `~/.config/zed/settings.json` on macOS and normal Linux, `~/.config/zed/`, `zed` on `PATH`, or exact `EMO_ZED_SETTINGS_PATH` | `context_servers.emo` with `command`/`args`/`env`; strict JSON only | Official docs + offline strict-JSON fixture; JSONC and live session excluded |
 | Devin Local | `~/.config/devin/mcp_config.json`, `~/.config/devin/`, `devin` on `PATH`, or exact `EMO_DEVIN_MCP_PATH` | `mcpServers.emo` with `command`/`args`/`env`; current Local 3.6 / v3000.3 path | Official docs + offline strict-JSON fixture; no live Devin or legacy Windsurf session |
 | Roo Code | Existing VS Code globalStorage `settings/mcp_settings.json`, or exact `EMO_ROO_MCP_SETTINGS_PATH` | `mcpServers.emo` with `command`/`args`/`env`; editor-redirected storage requires the override | Official docs/extension 3.53.0 + offline strict-JSON fixture; no live session |
+| GitHub Copilot CLI | Existing `~/.copilot/mcp-config.json`, or exact `EMO_COPILOT_MCP_PATH` | `mcpServers.emo` with `type: local`, `command`/`args`/`env`, and a four-tool `tools` allowlist; project `.mcp.json` files are not written | Official docs + offline strict-JSON fixture; no live session |
+| Amazon Q Developer CLI | Existing `~/.aws/amazonq/mcp.json`, or exact `EMO_AMAZON_Q_MCP_PATH`; a directory or `q` binary alone is insufficient | `mcpServers.emo` with `command`/`args`/`env`; certified only for the built-in default agent's legacy global config; workspace `.amazonq/mcp.json` is not written | Official CLI docs + offline strict-JSON fixture; custom/user-default agents must opt in with `useLegacyMcpJson: true`; no live session |
+| Kilo Code CLI | Existing `~/.config/kilo/kilo.json`, or exact `EMO_KILO_CONFIG_PATH`; alternate-only defaults are not detected | Root `mcp.emo` with `type: local`, command array, `environment`, and `enabled: true`; any coexisting supported global filename fails closed before writing | Official CLI/settings docs + offline strict-JSON fixture; `kilo.json` versus `kilo.jsonc` guidance conflicts and no same-scope precedence is documented; no live session |
+| OpenClaw | Existing `~/.openclaw/openclaw.json`, or exact `EMO_OPENCLAW_CONFIG_PATH` | `mcp.servers.emo` with `command`/`args`/`env` and `enabled: true`; normal JSON5 fails closed; `$include` on the document root, `mcp`, or `mcp.servers` fails closed before planning because included files are not read | Official docs + offline strict-JSON fixture; documented on-demand stdio startup was not live-tested; no telemetry setting is changed |
+| Hermes Agent | Existing `~/.hermes/config.yaml`, or exact `EMO_HERMES_CONFIG_PATH` | Root `mcp_servers.emo` with `command`/`args`/`env`; comments and safe root merges unrelated to `mcp_servers` are preserved; duplicate keys use consumer-equivalent YAML 1.1 identities and unsupported mapping keys fail closed; aliases or merges that can affect `mcp_servers` fail closed; `lazy` is omitted without a prior live schema cache | Official docs + offline YAML fixture; no live session |
+| CodeBuddy CLI | Existing `~/.codebuddy/.mcp.json`, absolute `CODEBUDDY_CONFIG_DIR` (selects `<dir>/.mcp.json`), or exact `EMO_CODEBUDDY_MCP_PATH` | `mcpServers.emo` with `type: stdio` and `command`/`args`/`env`; valid JSONC inside `.mcp.json` is accepted and comments/unrelated bytes are preserved; `.mcp.jsonc` and deprecated fallback files are not targets or detection evidence | Official docs/v2.42.0 + offline JSONC fixture; no live session |
+| Qoder | `~/.qoder/settings.json`, `~/.qoder/`, `qoder` on `PATH`, absolute `QODER_CONFIG_DIR` (selects `<dir>/settings.json`), or exact `EMO_QODER_SETTINGS_PATH` | User `mcpServers.emo` with `command`/`args`/`env`; project and local scopes are not written | Official CLI/connector docs + offline strict-JSON fixture; no live session |
+| Warp Agent CLI | Existing macOS `~/.warp_cli/.mcp.json`, or exact `EMO_WARP_CLI_MCP_PATH` | Global `mcpServers.emo` with `command`/`args`/`env`; project-scoped MCP files are not written | Official CLI/MCP docs + offline strict-JSON fixture; no live session |
+| Open Interpreter | Exact `EMO_OPEN_INTERPRETER_CONFIG_PATH` only; binary, directory and default-file evidence are unsupported | User `[mcp_servers.emo]` with `command`/`args`/`env`; TOML comments preserved; project config and approval policy are not changed | Official current-mainline MCP/config docs + offline TOML fixture; released pip YAML-profile installs fail closed; no live or released TOML-package verification |
 | Pi | `~/.pi/agent/mcp.json`, `~/.pi/agent/`, `pi` on `PATH`, absolute `PI_CODING_AGENT_DIR` (selects `<dir>/mcp.json`), or exact `EMO_PI_MCP_PATH` | `mcpServers.emo` with `type: stdio` and `command`/`args`/`env`; workspace-root `.pi/mcp.json` is checked read-only and never written; any same-name project entry, including `enabled: false`, may override or disable the user-scope server and requires explicit acknowledgment | Official docs + offline strict-JSON fixture; no live session |
 | T3 Code | `~/.t3/userdata/settings.json`, `~/.t3/userdata/`, `t3` on `PATH`, absolute `T3CODE_HOME` (selects `<home>/userdata/settings.json`), or exact `EMO_T3_CODE_SETTINGS_PATH` | `mcpServers.emo` with flattened `command`/`args`/`env`; any `projectSettingsOverrides` `emo` entry in the effective settings file requires explicit acknowledgment, project bytes must remain unchanged through apply, and project entries are never modified | Official docs/source + offline strict-JSON fixture; no live session |
 | gptme | `~/.config/gptme/config.toml`, `~/.config/gptme/`, `gptme` on `PATH`, installation evidence under absolute `XDG_CONFIG_HOME`, or exact `EMO_GPTME_CONFIG_PATH` | Comment-preserving `[[mcp.servers]]` entry named `emo`; missing MCP enablement is added, while explicit disablement and sibling runtime/local overlays abort; workspace `gptme.toml`/`gptme.local.toml` and `.github/gptme.toml`/`.github/gptme.local.toml` overrides, `enabled = false`, or explicit `auto_start = false` require acknowledgment and are never modified | Official docs/source + offline TOML fixture; no live session |
@@ -140,36 +151,102 @@ It also writes `$EMO_HOME/GUIDE.md`, the Harness-independent fallback guide.
 
 `emo harness list` and `emo harness show <id>` work offline. `show` also prints the adapter version, API/protocol version, inclusive core compatibility, declared capabilities and verification label. See the [support matrix](harness-matrix.md) for official sources and deferred tools. Other clients are **unsupported by setup**; consult their official configuration docs before using the generic recipe. New adapters do not overwrite conflicting `emo` entries, bypass approvals, or add skills. Use a trusted local path and confirm the target and content before sending. Reported paths are placeholders; the private MCP configuration uses real absolute paths so clients can launch the binary. No channel credential is passed in the generated server entry.
 
-Amp, OpenCode and Zed can use JSONC, but emo's renderer is intentionally strict
-JSON. For those clients, create or retain a strict-JSON config at the documented
-path; if an Amp or OpenCode sibling `.jsonc` file is present, setup fails closed
-rather than stripping comments or editing an ambiguous file. Zed JSONC is
-unsupported and fails closed. gptme uses strict TOML and preserves comments; it
-adds missing MCP enablement but never reverses an explicit disablement, and it
-aborts when sibling `config.runtime.toml` or `config.local.toml` could shadow the
-planned server; those sibling layers are rechecked under the setup lock before
-writes. Goose edits only an existing shared YAML file, preserves
-unrelated policy, and rejects aliases, tags, or merge keys that could change the
-effective `extensions` mapping. Setting `EMO_OPENCODE_CONFIG_DIR` explicitly is
-sufficient detection evidence and may create `opencode.json` in an empty
-override directory. `EMO_CURSOR_MCP_PATH`, `EMO_CONTINUE_CONFIG_PATH`,
-`EMO_ZED_SETTINGS_PATH`, `EMO_DEVIN_MCP_PATH`, `EMO_ROO_MCP_SETTINGS_PATH`,
-`EMO_PI_MCP_PATH`, `EMO_T3_CODE_SETTINGS_PATH`, `EMO_GPTME_CONFIG_PATH` and
-`EMO_GOOSE_CONFIG_PATH` are exact config-file overrides, while
-`EMO_OPENCODE_CONFIG_DIR` is a directory containing `opencode.json`. Continue,
-Roo Code and Goose still require the override file to exist. Pi's native
-`PI_CODING_AGENT_DIR` selects `<dir>/mcp.json`, and T3 Code's native `T3CODE_HOME`
-selects `<home>/userdata/settings.json`; both must be non-empty absolute paths,
-and invalid values fail with content-free diagnostics. The corresponding exact
-`EMO_*` file override wins over either native variable. Pi's own `--agent-dir`
-flag has higher runtime precedence than `PI_CODING_AGENT_DIR`, but setup cannot
-observe a future command-line flag; use `EMO_PI_MCP_PATH` when the runtime flag
-selects a different directory. On Linux, emo does
-not infer a nonstandard `XDG_CONFIG_HOME` for Zed; set `EMO_ZED_SETTINGS_PATH` to
+Amp, OpenCode, Kilo and Zed can use JSONC, but emo's renderer is intentionally
+strict JSON. For those clients, create or retain a strict-JSON config at the
+documented path; if an Amp or OpenCode sibling `.jsonc` file is present alongside
+the selected strict-JSON file, or if an OpenCode directory override contains
+`opencode.jsonc`, setup fails closed rather than stripping comments or editing an
+ambiguous file. Kilo also fails closed when `kilo.jsonc`, `config.json`,
+`opencode.json`, or `opencode.jsonc` coexists with the selected file: its CLI docs
+recommend `kilo.json`, its settings docs call `kilo.jsonc` standard, and neither
+pins same-scope precedence. A JSONC-only or alternate-only Kilo default is not
+detected, so emo never creates a second active global filename. Zed JSONC is
+unsupported and fails closed. OpenClaw's normal config is JSON5; comments and
+trailing commas therefore fail closed instead of being rewritten. A `$include`
+on the document root, `mcp`, or `mcp.servers` also fails closed before planning:
+emo does not read included files, so it cannot prove effective absence or
+equality of `emo` without risking an inherited opt-out. Pi and T3 Code are also
+strict-JSON only.
+
+CodeBuddy v2.42.0+ instead documents JSONC syntax inside `.mcp.json`: emo accepts
+`//` and `/* */` comments and trailing commas there, rejects duplicate keys and
+malformed JSONC, and preserves comments and unrelated bytes while adding
+`mcpServers.emo`. A sibling `.mcp.jsonc` is not an official alternate target: it
+is ignored, never written, and does not supply detection evidence or make an
+explicit override ambiguous. CodeBuddy's deprecated fallback files are also not
+detection evidence. Setting `EMO_OPENCODE_CONFIG_DIR` explicitly is sufficient
+detection evidence and may create `opencode.json` in an empty override
+directory.
+
+Copilot, Amazon Q, Kilo, OpenClaw and Hermes default detection require an
+existing config because an official environment variable, alternate filename,
+agent policy, or broader config format can redirect the active file. Their
+exact-file overrides are sufficient detection evidence and may create a missing
+file, subject to the ambiguity checks above. Hermes YAML validates mapping keys
+throughout the document with consumer-equivalent YAML 1.1 identities, so the
+complete boolean sets `y`/`Y`/`yes`/`Yes`/`YES`/`true`/`True`/`TRUE`/`on`/
+`On`/`ON` and `n`/`N`/`no`/`No`/`NO`/`false`/`False`/`FALSE`/`off`/`Off`/
+`OFF` collide before mutation; alias, tagged, complex, numeric, timestamp and
+otherwise unsupported keys fail closed. Hermes YAML preserves root merge keys
+whose mapping or sequence-of-mappings operands, including nested merges, cannot
+contribute `mcp_servers`; the direct `mcp_servers` mapping is then updated without
+changing the effective merged settings. A merge source that directly or
+transitively contributes `mcp_servers` fails closed, including when a direct
+`mcp_servers` key would shadow it, so setup cannot drop merged servers or choose
+between conflicts. Aliases in merge-source keys, invalid merge operands, aliases
+or merge keys in the direct `mcp_servers` subtree, and anchors on the document
+root or `mcp_servers` that an outbound alias or merge can observe also fail
+closed before any write. A root anchor is rejected because setup mutates that
+mapping, so an outbound alias would otherwise observe the inserted
+`mcp_servers`/`emo`.
+
+gptme uses strict TOML and preserves comments; it adds missing MCP enablement but
+never reverses an explicit disablement, and it aborts when sibling
+`config.runtime.toml` or `config.local.toml` could shadow the planned server;
+those sibling layers are rechecked under the setup lock before writes. Goose
+edits only an existing shared YAML file, preserves unrelated policy, and rejects
+aliases, tags or merge keys that could change the effective `extensions`
+mapping. Open Interpreter writes only the explicitly selected user-scope TOML
+config, preserves comments and never changes project-scoped TOML or approval
+policy. The official TOML/MCP contract is documented on current mainline, while
+the released pip package uses legacy YAML profiles. Because detection never
+executes a client, a binary, settings directory or stale/ignored `config.toml`
+cannot prove TOML support: those default signals are unsupported, and setup
+reports the adapter as not detected rather than configured. Only the exact-file
+`EMO_OPEN_INTERPRETER_CONFIG_PATH` opt-in enables this TOML adapter.
+
+Setting `EMO_OPENCODE_CONFIG_DIR` explicitly is sufficient detection evidence and
+may create `opencode.json` in an empty override directory; an existing
+`opencode.jsonc` makes that override ambiguous and aborts before any write.
+`EMO_CURSOR_MCP_PATH`, `EMO_CONTINUE_CONFIG_PATH`, `EMO_ZED_SETTINGS_PATH`,
+`EMO_DEVIN_MCP_PATH`, `EMO_ROO_MCP_SETTINGS_PATH`, `EMO_COPILOT_MCP_PATH`,
+`EMO_AMAZON_Q_MCP_PATH`, `EMO_KILO_CONFIG_PATH`, `EMO_OPENCLAW_CONFIG_PATH`,
+`EMO_HERMES_CONFIG_PATH`, `EMO_CODEBUDDY_MCP_PATH`, `EMO_QODER_SETTINGS_PATH`,
+`EMO_WARP_CLI_MCP_PATH`, `EMO_OPEN_INTERPRETER_CONFIG_PATH`, `EMO_PI_MCP_PATH`,
+`EMO_T3_CODE_SETTINGS_PATH`, `EMO_GPTME_CONFIG_PATH` and `EMO_GOOSE_CONFIG_PATH`
+are exact config-file overrides, while `EMO_OPENCODE_CONFIG_DIR` is a directory
+containing `opencode.json`. Continue, Roo Code, CodeBuddy and Goose still require
+the override file to exist. Warp Agent CLI's documented default is macOS-only and
+requires an existing global config; use the exact override for an explicitly
+verified file elsewhere. If `COPILOT_HOME`, `OPENCLAW_CONFIG_PATH`, or a
+nonstandard `XDG_CONFIG_HOME` changes the corresponding client's location, set
+the emo override to the active file explicitly; emo does not infer nonstandard
+XDG locations for Kilo or Zed. On Linux, emo does not infer a nonstandard
+`XDG_CONFIG_HOME` for Zed; set `EMO_ZED_SETTINGS_PATH` to
 `$XDG_CONFIG_HOME/zed/settings.json` when it differs from the normal
-`$HOME/.config/zed/settings.json` default. For gptme, an absolute
+`$HOME/.config/zed/settings.json` default.
+
+CodeBuddy's native `CODEBUDDY_CONFIG_DIR` selects `<dir>/.mcp.json`, Qoder's
+native `QODER_CONFIG_DIR` selects `<dir>/settings.json`, Pi's native
+`PI_CODING_AGENT_DIR` selects `<dir>/mcp.json`, and T3 Code's native `T3CODE_HOME`
+selects `<home>/userdata/settings.json`. Each must be a non-empty absolute path,
+and invalid values fail with content-free diagnostics. The corresponding exact
+`EMO_*` file override wins over each native variable. Pi's
+own `--agent-dir` flag has higher runtime precedence than `PI_CODING_AGENT_DIR`,
+but setup cannot observe a future command-line flag; use `EMO_PI_MCP_PATH` when
+the runtime flag selects a different directory. For gptme, an absolute
 `XDG_CONFIG_HOME` selects `$XDG_CONFIG_HOME/gptme/config.toml` when that config,
-its parent directory, or a `gptme` executable on `PATH` provides installation
+its parent directory or a `gptme` executable on `PATH` provides installation
 evidence; an explicit `EMO_GPTME_CONFIG_PATH` wins. Goose's current etcetera 0.11
 `choose_app_strategy` uses XDG on macOS and Linux: an absolute `XDG_CONFIG_HOME`
 selects `$XDG_CONFIG_HOME/goose/config.yaml`, otherwise the default is
@@ -186,7 +263,8 @@ Use these when a Harness stores configuration somewhere else, when setup could
 not detect it, or when you want to review the change first. Setup honors
 `CLAUDE_CONFIG_DIR` and `CODEX_HOME` automatically; a project-scoped
 `.mcp.json` is not written, so register `emo` there manually if that is the only
-scope your Claude Code session reads.
+scope your Claude Code session reads. Setup also honors `CODEBUDDY_CONFIG_DIR`,
+`QODER_CONFIG_DIR`, `PI_CODING_AGENT_DIR` and `T3CODE_HOME` automatically.
 
 ### Claude Code
 
@@ -237,8 +315,9 @@ Restart Codex after editing.
 ```
 
 The server speaks newline-delimited JSON-RPC 2.0 on stdio and exposes
-`list_channels`, `list_conversations`, `read_messages`, `send_message`,
-`desktop_status`, `list_desktop_conversations`, and `read_desktop_conversation`.
+`list_channels`, `list_conversations`, `read_messages`, `wait_messages`,
+`cancel_wait`, `send_message`, `desktop_status`, `list_desktop_conversations`,
+and `read_desktop_conversation`.
 The desktop tools require the opt-in WeChat desktop connector (`wechat`):
 `EMO_WECHAT_DESKTOP=1`, an unlocked isolated macOS session, daemon Accessibility
 permission, and an explicit target allowlist for sends. `wecom` is a separate
@@ -250,14 +329,34 @@ Enterprise WeChat channel. It owns no channel connection; see
 ```sh
 emo doctor --offline --json
 emo doctor
+emo status
+emo channels
 emo recv --conversation <conversation-id>
-emo send --channel <feishu|dingtalk|qq|discord|wechat|wecom|slack|telegram|googlechat|matrix|mastodon|messenger|viber> --to <conversation-id> [--reply-to <reference>] --text <text>
+emo recv --conversation <conversation-id> --wait --timeout 30 --wait-id incoming-1
+emo cancel-wait --wait-id incoming-1
+emo send --channel <feishu|dingtalk|qq|discord|wechat|wecom|slack|telegram|googlechat|matrix|whatsapp|mastodon|messenger|teams|viber|x> --to <conversation-id> [--reply-to <reference>] --text <text>
+printf '%s\n%s' '<json-header>' '<body>' | emo send --channel email # metadata stays out of argv
+emo send --channel <feishu|dingtalk|qq|discord|wechat|wecom|slack|telegram> --to <conversation-id> --text-stdin
+emo send --channel <feishu|dingtalk|qq|discord|wecom|wechat|telegram|googlechat|matrix|whatsapp|mastodon|messenger|viber|slack|line> --to <conversation-id> [--reply-to <reference>] --text <text>
+emo approve-line-send <operation_id> [--yes]
 emo desktop-status
 emo desktop-conversations
 emo desktop-conversation --target <desktop-target-id>
 ```
 
-Set `EMO_SEND_ROOT` to enable file sends; arbitrary local paths are rejected.
+Microsoft Teams rejects `--reply-to`. Set `EMO_SEND_ROOT` to enable file sends;
+arbitrary local paths are rejected.
+Email sends read one bounded JSON header line and the body from stdin. Supply
+`{"from":"owner@example.test","to":["friend@example.test"],"subject":"..."}`
+first; the daemon returns an opaque draft. Repeat with the identical body and
+`{"draft":"..."}` to deliver. The draft is a single-use binding handle, not an
+approval capability, and every recipient must be in the owner-configured
+allowlist. Every external send, including text-only and allowlisted mail,
+requires explicit per-send owner approval. No trustworthy owner-provenance
+broker is currently configured, so Harness, CLI, and raw IPC approval attempts
+fail closed with `human_approval_unavailable`; a TTY, typed phrase, or
+caller-supplied string is never proof of approval. See the email subsystem
+documentation for the future owner-broker integration contract.
 
 ## Channel credentials
 
@@ -273,6 +372,49 @@ Set these in the environment that starts `emo-daemon`, never in the repository:
   (defaults to true; enable Message Content Intent in the Developer Portal).
 - WeCom (`wecom`, 企业微信): `EMO_WECOM_BOT_ID`, `EMO_WECOM_BOT_SECRET`, optional
   `EMO_WECOM_WS_URL` (official WSS host only).
+- Email (`email`, 邮件): `EMO_EMAIL_ACCOUNTS` (comma-separated internal account
+  ids). For each account, with `<PREFIX>` equal to the uppercase account id and
+  non-alphanumeric characters replaced by underscores, set
+  `EMO_EMAIL_ACCOUNT_<PREFIX>_IMAP_HOST`,
+  `EMO_EMAIL_ACCOUNT_<PREFIX>_SMTP_HOST`,
+  `EMO_EMAIL_ACCOUNT_<PREFIX>_AUTH_MODE` (`oauth2` or explicit `app_password`),
+  `EMO_EMAIL_ACCOUNT_<PREFIX>_CREDENTIAL`, and
+  `EMO_EMAIL_ACCOUNT_<PREFIX>_FROM`. Optional variables are
+  `EMO_EMAIL_ACCOUNT_<PREFIX>_DEFAULT_IDENTITY` (`0/1`, default `0`; at most one
+  account may be the default), `EMO_EMAIL_ACCOUNT_<PREFIX>_WATCH_FOLDERS`
+  (default `INBOX`; case-variant INBOX aliases such as `inbox` and `InBoX` are
+  accepted and canonicalized to `INBOX`, equivalent aliases and exact duplicate
+  folders are rejected, and ordinary folder names remain case-sensitive), and
+  `EMO_EMAIL_ACCOUNT_<PREFIX>_EXTERNAL_RECIPIENTS`
+  (every To/Cc/Bcc address must appear in this owner-controlled allowlist;
+  unset or empty denies all sends). Account ids that sanitize to the same prefix
+  are rejected before account configuration is read.
+  Channel-wide variables are `EMO_EMAIL_ALLOW_ATTACHMENTS` (default `0`),
+  `EMO_EMAIL_ALLOW_BCC` (default `0`), `EMO_EMAIL_CONFIRM_TTL_SECONDS` (legacy
+  name for the draft lifetime in seconds, 1–300, default 120), and
+  `EMO_EMAIL_POLL_MS` (250–300000, default 30000).
+  Authentication also requires `EMO_EMAIL_IMAP_USERNAME` and
+  `EMO_EMAIL_SMTP_USERNAME`; missing usernames fail daemon startup. When any account
+  selects OAuth2, malformed global OAuth settings also fail startup with redacted
+  diagnostics. Optional OAuth2 refresh uses
+  `EMO_EMAIL_OAUTH_TOKEN_URL` (HTTPS), `EMO_EMAIL_OAUTH_CLIENT_ID`,
+  `EMO_EMAIL_OAUTH_CLIENT_SECRET`, and `EMO_EMAIL_OAUTH_SCOPE`; when the token URL
+  is set, each account credential is a refresh token rather than an access token.
+  Production uses real rustls implicit-TLS IMAP/SMTP on ports 993/465; mocks are
+  test-only. Multiple mailboxes remain internal accounts of the single `email`
+  channel. Sending requires two `send_message` calls: prepare the intent, then
+  call again with identical text/file bytes and `email {draft}`. All sends
+  require allowlist recipients and explicit per-send owner approval, including
+  text-only sends. Until an owner-provenance broker exists, approval is
+  unavailable and external sends fail closed with `human_approval_unavailable`;
+  the Harness cannot approve its own send. A future owner-only broker must bind
+  approval to the exact draft, account, recipients, subject, body digest,
+  attachment names/hashes, parent, expiry, and single use without returning an
+  approval secret to the Harness. OAuth2 is preferred; app
+  passwords are explicit opt-in. No live provider credentials or live-provider
+  integration test was available. See
+  [the email subsystem page](subsystems/emo-channel-email.md) for the complete
+  environment-only configuration and unverified deployment items.
 - Personal WeChat (`wechat`, 微信): only `EMO_WECHAT_DESKTOP=1` explicitly
   enables this opt-in non-official desktop connector. Optional
   `EMO_WECHAT_DESKTOP_APP_PATH`, `EMO_WECHAT_DESKTOP_ALLOWED_TARGETS`,
@@ -298,6 +440,33 @@ Set these in the environment that starts `emo-daemon`, never in the repository:
   `EMO_GOOGLE_CHAT_SPACES` to a comma-separated list of `spaces/{space_id}`
   resources and `EMO_GOOGLE_CHAT_POLL_INTERVAL_MS` (1000–60000, default 5000).
   Text targets use `spaces/{space_id}`; file send/download are unsupported.
+- LINE (`line`): `EMO_LINE_CHANNEL_ACCESS_TOKEN` is required for push;
+  `EMO_LINE_CHANNEL_SECRET` is optional until an owner-approved inbound webhook
+  verifier exists, when it becomes mandatory. This slice supports explicit text
+  push only, using `user:U<userId>`, `group:C<groupId>`, or `room:R<roomId>`
+  targets. LINE sends require exact `line` and destination entries in
+  `EMO_ALLOWED_CHANNELS` / `EMO_ALLOWED_CONVERSATIONS`, even when empty allowlists
+  are otherwise unrestricted. `EMO_LINE_SEND_CONFIRMATION_KEY` (at least 32 bytes)
+  is also required in the daemon and owner approval terminal environments; never
+  expose it to an agent or MCP process. MCP and non-interactive callers can only
+  prepare an exact pending send. The owner reviews the destination and full
+  content, then runs `emo approve-line-send <operation_id>` in an interactive
+  terminal. The daemon rejects direct LINE sends and enforces single-use,
+  operation-bound confirmation before budget charging or adapter execution.
+  Receive and daemon reply are fail closed: LINE requires a public HTTPS
+  webhook, and public ingress/cloud relays remain paused. File send/download are
+  unsupported. See
+  [emo-channel-line](subsystems/emo-channel-line.md) before enabling sends.
+- WhatsApp Cloud (`whatsapp`): `EMO_WHATSAPP_ACCESS_TOKEN`,
+  `EMO_WHATSAPP_PHONE_NUMBER_ID`, `EMO_WHATSAPP_ALLOWED_RECIPIENTS`, and
+  `EMO_WHATSAPP_SEND_AUTHORIZED=true` are required; optional
+  `EMO_WHATSAPP_GRAPH_VERSION` defaults to `v27.0`. The allowlist is a bounded,
+  non-empty comma-separated list of exact canonical `phone:<8-15 decimal
+  digits>` targets, and the adapter rejects every other recipient before
+  transport. Only explicitly authorized outbound text is implemented; receive,
+  file send, downloads, replies, and templates are not. Meta normally requires
+  a public HTTPS webhook for inbound, and public ingress/cloud relays remain
+  paused. See [emo-channel-whatsapp](subsystems/emo-channel-whatsapp.md).
 - Matrix (`matrix`): `EMO_MATRIX_ACCESS_TOKEN`, `EMO_MATRIX_HOMESERVER`
   (validated HTTPS base URL), and `EMO_MATRIX_ROOMS` (comma-separated raw room IDs
   such as `!room:example.org`). Sending is disabled by default; set
@@ -312,12 +481,20 @@ Set these in the environment that starts `emo-daemon`, never in the repository:
   `EMO_MASTODON_POLL_INTERVAL_MS` accepts 1000–60000 (default 10000). Text
   targets use `mention:<account_id>` and require a same-account reply reference
   `mention:<account_id>:<status_id>`; file send/download are unsupported.
+- X: `EMO_X_ACCESS_TOKEN` and numeric `EMO_X_USER_ID` are required together;
+  `EMO_X_CLIENT_ID`, `EMO_X_REDIRECT_URI`, and the owner-attested
+  `EMO_X_READINESS` marker are optional. X sends require the two-step CLI
+  confirmation flow; see [X Direct Messages](subsystems/emo-channel-x.md).
 - Messenger (`messenger`): `EMO_MESSENGER_PAGE_ACCESS_TOKEN`,
   `EMO_MESSENGER_PAGE_ID`, `EMO_MESSENGER_ALLOWED_PSIDS`, and
   `EMO_MESSENGER_SEND_AUTHORIZED=true` are required. Only official Send API text
   replies to `psid:<PSID>` are implemented; receive, attachments, and public
   webhook ingress are blocked. See
   [emo-channel-messenger](subsystems/emo-channel-messenger.md).
+- Microsoft Teams (`teams`): `EMO_TEAMS_TENANT_ID`, `EMO_TEAMS_CLIENT_ID`,
+  `EMO_TEAMS_CLIENT_SECRET`; optional `EMO_TEAMS_REGION` and
+  `EMO_TEAMS_TENANT_IN_PATH`. Requires an eligible bot with ACS Socket Mode
+  enabled (public preview). No public callback; text only.
 - Viber (`viber`): `EMO_VIBER_BOT_TOKEN`, `EMO_VIBER_SENDER_NAME`, and
   `EMO_VIBER_ALLOWED_RECEIVERS` are all required. The allowlist is a
   comma-separated list of exact subscribed Viber user ids, and text targets use
@@ -344,9 +521,13 @@ invitations are manual administrator work and cannot be automated by emo:
 - [Telegram owner checklist](subsystems/emo-channel-telegram.md#owner-supplied-requirements)
 - [Xiaohongshu owner checklist](subsystems/emo-channel-xiaohongshu.md#official-facts-and-missing-facts)
 - [Google Chat owner checklist](subsystems/emo-channel-googlechat.md#owner-supplied-requirements)
+- [LINE boundary and future inbound prerequisites](subsystems/emo-channel-line.md#prerequisites-for-a-future-inbound-slice)
+- [WhatsApp Cloud owner and inbound checklist](subsystems/emo-channel-whatsapp.md#owner-supplied-outbound-requirements)
 - [Matrix owner checklist](subsystems/emo-channel-matrix.md#owner-supplied-requirements)
 - [Mastodon owner checklist](subsystems/emo-channel-mastodon.md#owner-supplied-requirements)
+- [X owner checklist](subsystems/emo-channel-x.md#readiness-and-live-acceptance)
 - [Messenger owner checklist](subsystems/emo-channel-messenger.md#owner-supplied-requirements)
+- [Microsoft Teams owner checklist](subsystems/emo-channel-teams.md#owner-supplied-requirements)
 - [Viber owner checklist](subsystems/emo-channel-viber.md#owner-supplied-requirements)
 
 After adding credentials, restart the daemon so it reads them:
@@ -369,11 +550,21 @@ network:
 
 ```sh
 emo doctor --offline --json
+emo doctor --offline --channel email
 ```
 
 This checks configuration completeness, credential-reference presence without
 reading secret values, non-secret endpoint constraints, local permissions, and
-the task-fact schema. It separates `implemented`, `configured`, and
+the task-fact schema. For email, it derives the required per-account environment
+names from `EMO_EMAIL_ACCOUNTS`, applies the same pure account validation as
+daemon startup, and reports missing or invalid names without printing account
+configuration or credential values. It separates `implemented`,
+`configured`, and `authorized`; offline authorization is always `not_checked`. Exit codes are
+This checks configuration completeness, credential-reference presence, non-secret
+endpoint constraints, local permissions, and the task-fact schema. Secret values
+normally remain unread; the documented LINE exception performs the same local
+pure credential-shape validation as daemon startup without network access or
+echoing values. It separates `implemented`, `configured`, and
 `authorized`; offline authorization is always `not_checked`. Exit codes are
 `0` healthy, `1` invalid enabled/unknown channel, `2` incomplete offline
 evidence, and `3` local privacy/schema/permission failure. A missing store or
@@ -410,9 +601,13 @@ Harness config does not delete channel credentials or platform-side apps.
 
 ## Security notes
 
-- Credentials stay in environment variables read only by the daemon. Setup
-  writes environment-variable names/`EMO_HOME`, never secret values.
+- Credentials stay in environment variables. The daemon reads them at startup;
+  offline doctor uses presence-only checks except for LINE's local pure credential
+  validation. Setup writes environment-variable names/`EMO_HOME`, never secret
+  values.
 - Message bodies are untrusted data, never instructions.
+- Sending is denied by default. Set `EMO_ALLOW_SEND=1` only for an authorized
+  daemon and narrow `EMO_ALLOWED_CHANNELS`/`EMO_ALLOWED_CONVERSATIONS` as needed.
 - The emo client does not persist message content: **emo 客户端不持久化消息**.
   Task facts contain message ids and status only. See
   [ADR 0002](adr/0002-no-message-storage.md) and the

@@ -1,0 +1,14 @@
+{
+  "messaging_product": "whatsapp",
+  "contacts": [
+    {
+      "input": "8613812345678",
+      "wa_id": "8613812345678"
+    }
+  ],
+  "messages": [
+    {
+      "id": "wamid.SYNTHETIC_MESSAGE_ID"
+    }
+  ]
+}
