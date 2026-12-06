@@ -1104,15 +1104,14 @@ impl ConfigTarget {
     /// A pinned fd survives `renameat` of its directory. Compare its identity
     /// to the current path so a deleted/replaced parent fails before any write.
     fn verify_parent_unchanged(&self, pinned: &OwnedFd) -> Result<()> {
+        use std::os::fd::AsFd;
         use std::os::unix::fs::MetadataExt;
-        let pinned_metadata = pinned
-            .metadata()
-            .context("inspect pinned config directory")?;
-        let current = self
-            .base
-            .iter()
-            .chain(self.relative_parent.iter())
-            .collect::<PathBuf>();
+        let pinned_metadata =
+            std::fs::metadata(pinned.as_fd()).context("inspect pinned config directory")?;
+        let mut current = self.base.clone();
+        for component in &self.relative_parent {
+            current.push(component);
+        }
         let current_metadata = std::fs::symlink_metadata(&current)
             .with_context(|| format!("inspect {} config directory", self.label))?;
         if !current_metadata.is_dir()
