@@ -4,6 +4,7 @@
 //! processes authenticate to this daemon over a local Unix socket.
 
 pub mod client;
+pub mod confirmation;
 pub mod ipc;
 pub mod paths;
 pub mod ring;

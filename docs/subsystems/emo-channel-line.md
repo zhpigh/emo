@@ -63,8 +63,14 @@ only their names, never values:
   push.
 - `EMO_LINE_CHANNEL_SECRET` — official channel secret, optional for push and
   required before any future inbound webhook signature verifier can be enabled.
+- `EMO_LINE_SEND_CONFIRMATION_KEY` — owner-only HMAC-SHA256 key of at least
+  32 bytes, required for every send approval. It is not a LINE credential and
+  must be available to the daemon and to the owner approval terminal, never to
+  an agent or MCP process.
 
-The access token alone is a valid push configuration. A secret without a token
+A missing or short confirmation key makes LINE sends fail closed. The access
+token and channel secret alone configure the adapter but do not authorize a
+send. A secret without a token
 fails closed. Missing both values disables LINE; empty, non-UTF-8, whitespace, or
 oversized supplied values fail closed with content-free diagnostics. Values are
 held in zeroizing secret storage and redacted from `Debug`. Configuration
@@ -83,8 +89,39 @@ budget. There is no auto-reply, forwarding, bulk send, or send-on-receive path.
 LINE is deliberately stricter than the inherited policy: credentials alone never
 authorize a send, and empty allowlists do not grant LINE access. The daemon
 requires an exact `line` channel grant and an exact destination grant before it
-charges budget or calls the adapter. The IPC protocol has no per-send confirmation
-mechanism, so this slice supports only the narrow owner-grant path.
+charges budget or calls the adapter.
+
+Every LINE send also requires daemon-enforced, operation-bound owner
+confirmation. A direct IPC `send_message` for `line` is rejected before decoding,
+policy checks, budget charging, or adapter execution, including for a
+permanently allowlisted destination. MCP and CLI therefore cannot bypass this
+boundary.
+
+The confirmation flow is:
+
+1. `prepare_line_send` validates the exact channel grant, destination, UTF-8
+   text, 5,000 UTF-16-code-unit limit, and policy size limit. It returns a
+   memory-only pending operation containing the full outbound bytes, their
+   SHA-256 digest, a domain-separated operation digest, and an expiry. It does
+   not charge budget or call the adapter.
+2. The owner inspects the exact destination and content, then runs
+   `emo approve-line-send <operation_id>` in an interactive terminal with
+   `EMO_LINE_SEND_CONFIRMATION_KEY` set. `emo send --channel line` uses the same
+   prepare/inspect/confirm flow. MCP returns
+   `owner_confirmation_required` and cannot approve on the owner's behalf.
+3. The owner terminal computes an HMAC-SHA256 proof over the unguessable
+   operation id and operation digest. The digest binds channel `line`, operation
+   kind `push-text-v1`, destination, and the full message bytes.
+4. `confirm_line_send` validates the proof and atomically consumes the pending
+   operation before charging budget or calling the adapter. The default lifetime
+   is five minutes. Confirmation is single-use and single-execution: replay,
+   expiration, another destination, another message, or another operation fails
+   closed.
+
+The daemon keeps at most 64 pending LINE operations in memory. Pending bodies,
+owner proofs, and confirmation keys are never persisted or logged; protocol
+`Debug` output is redacted to variant names. This confirmation layer does not
+add a public listener, relay, cloud dependency, or inbound path.
 
 Configure all of:
 
@@ -176,8 +213,14 @@ exact destination-prefix validation and unchanged forwarding, token-only push,
 reply fail-closed behavior, unsupported attachments, readiness, and static
 no-public-listener invariants. Daemon policy tests prove that unapproved LINE
 sends never reach the adapter or consume budget, exact channel/destination grants
-work, and denial diagnostics contain no body or credential canaries. Synthetic
-canaries are never written to logs or artifacts.
+work, and denial diagnostics contain no body or credential canaries.
+Operation-confirmation tests cover proof binding to operation id, destination,
+and full content; replay rejection; expiration; invalid keys and proofs; and
+atomic single execution. MCP tests use an in-process fake LINE channel to prove
+that MCP preparation returns `owner_confirmation_required` without adapter
+execution and that direct LINE IPC still fails. CLI tests prove LINE always
+selects preparation rather than the direct send command. Synthetic canaries are
+never written to logs or artifacts.
 
 No test uses real LINE credentials or external network access. No live LINE
 call has been made. Hosted CI is the heavy validation gate for this change.

@@ -182,6 +182,7 @@ emo doctor --offline --json
 emo doctor
 emo recv --conversation <conversation-id>
 emo send --channel <feishu|dingtalk|qq|discord|wechat|wecom|slack|telegram|googlechat|line> --to <conversation-id> --text <text>
+emo approve-line-send <operation_id> [--yes]
 emo desktop-status
 emo desktop-conversations
 emo desktop-conversation --target <desktop-target-id>
@@ -234,9 +235,16 @@ Set these in the environment that starts `emo-daemon`, never in the repository:
   push only, using `user:U<userId>`, `group:C<groupId>`, or `room:R<roomId>`
   targets. LINE sends require exact `line` and destination entries in
   `EMO_ALLOWED_CHANNELS` / `EMO_ALLOWED_CONVERSATIONS`, even when empty allowlists
-  are otherwise unrestricted. Receive and daemon reply are fail closed: LINE
-  requires a public HTTPS webhook, and public ingress/cloud relays remain paused.
-  File send/download are unsupported. See
+  are otherwise unrestricted. `EMO_LINE_SEND_CONFIRMATION_KEY` (at least 32 bytes)
+  is also required in the daemon and owner approval terminal environments; never
+  expose it to an agent or MCP process. MCP and non-interactive callers can only
+  prepare an exact pending send. The owner reviews the destination and full
+  content, then runs `emo approve-line-send <operation_id>` in an interactive
+  terminal. The daemon rejects direct LINE sends and enforces single-use,
+  operation-bound confirmation before budget charging or adapter execution.
+  Receive and daemon reply are fail closed: LINE requires a public HTTPS
+  webhook, and public ingress/cloud relays remain paused. File send/download are
+  unsupported. See
   [emo-channel-line](subsystems/emo-channel-line.md) before enabling sends.
 
 Platform-side app creation, event subscription, permissions, and bot

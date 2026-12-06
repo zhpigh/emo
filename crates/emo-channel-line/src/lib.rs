@@ -8,7 +8,7 @@ mod channel;
 mod config;
 mod transport;
 
-pub use channel::{LineCapabilityState, LineChannel, LineReadiness};
+pub use channel::{LineCapabilityState, LineChannel, LineReadiness, parse_target};
 pub use config::{LINE_ACCESS_TOKEN_ENV, LINE_CHANNEL_SECRET_ENV, LineConfig};
 pub use transport::{HttpTransport, LineTransport, PushRequest, ReplyRequest, TransportError};
 

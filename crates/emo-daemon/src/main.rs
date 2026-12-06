@@ -2,6 +2,7 @@ use std::io;
 
 use clap::{Parser, Subcommand};
 use emo_core::Policy;
+use emo_daemon::confirmation::confirmation_key_from_env;
 use emo_daemon::{EmoPaths, IpcClient, ServerConfig, start};
 use emo_webhook::WebhookConfig;
 
@@ -201,6 +202,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let config = ServerConfig {
                 policy: policy_from_env()?,
                 webhook,
+                line_send_confirmation_key: confirmation_key_from_env()?,
                 ..ServerConfig::default()
             };
             let handle = start(paths, config, channels)

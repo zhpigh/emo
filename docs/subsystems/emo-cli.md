@@ -19,6 +19,7 @@ emo send --channel wechat --to <approved-desktop-target-id> --text <text>
 emo send --channel telegram --to chat:<numeric_chat_id> --text <text>
 emo send --channel slack --to channel:<channel_id> --text <text>
 emo send --channel line --to user:U<userId> --text <text>
+emo approve-line-send <operation_id> [--yes]
 emo recv [--conversation <id>] [--after <message_id>] [--limit N] \
          [--wait] [--timeout SECONDS] [--json | --ids-only]
 emo connections [--connection <connection_id>]
@@ -71,7 +72,18 @@ the exact conversation id, so cross-topic replies are rejected.
 LINE supports explicit text push to `user:U<userId>`, `group:C<groupId>`, or
 `room:R<roomId>`. Receive is unavailable and daemon reply is rejected because
 LINE requires a public HTTPS webhook and public ingress/cloud relays are paused;
-file send/download are unsupported. See [emo-channel-line](emo-channel-line.md).
+file send/download are unsupported.
+
+`emo send --channel line` prepares an exact pending operation, prints its
+destination and full content with dangerous control characters escaped, and
+requires interactive owner approval before it executes. If stdin is not a
+terminal, it leaves the operation pending and prints the
+`emo approve-line-send <operation_id>` command instead. Approval requires
+`EMO_LINE_SEND_CONFIRMATION_KEY` in the owner terminal; `--yes` skips only the
+prompt and still requires an interactive terminal and the exact pending
+operation. The daemon enforces a single-use, operation-bound confirmation for
+every LINE send, so direct IPC, MCP, and scripted CLI calls cannot bypass it.
+See [emo-channel-line](emo-channel-line.md).
 
 ## setup
 

@@ -22,15 +22,33 @@ use tokio::sync::{mpsc, watch};
 use tokio::task::{JoinHandle, JoinSet};
 use zeroize::Zeroizing;
 
+use crate::confirmation::{LineSendRegistry, now_unix_ms as confirmation_now_ms};
 use crate::ipc::{Command, Request, Response, ResponseBody};
 use crate::paths::{EmoPaths, set_file_private_permissions};
 use crate::ring::{BoundedRing, RingConfig, RingStats};
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct ServerConfig {
     pub ring: RingConfig,
     pub policy: Policy,
     pub webhook: WebhookConfig,
+    /// Separate owner-only key for approving exact LINE operations. Never
+    /// persisted or exposed over the normal daemon IPC capability.
+    pub line_send_confirmation_key: Option<SecretBytes>,
+    /// Lifetime of a pending LINE send confirmation.
+    pub line_send_confirmation_ttl_ms: i64,
+}
+
+impl Default for ServerConfig {
+    fn default() -> Self {
+        Self {
+            ring: RingConfig::default(),
+            policy: Policy::default(),
+            webhook: WebhookConfig::default(),
+            line_send_confirmation_key: None,
+            line_send_confirmation_ttl_ms: 5 * 60 * 1_000,
+        }
+    }
 }
 
 struct Subscriber {
@@ -46,6 +64,9 @@ struct Shared {
     webhooks: WebhookRegistry,
     webhook_listener_ready: AtomicBool,
     policy: Policy,
+    line_send_confirmation_key: Option<SecretBytes>,
+    line_send_confirmation_ttl_ms: i64,
+    line_sends: LineSendRegistry,
     budget: Mutex<BudgetTracker>,
     store: Arc<tokio::sync::Mutex<FactStore>>,
     started_unix_ms: i64,
@@ -176,7 +197,12 @@ async fn start_with_accept_failure(
                 registry: webhook_registry,
                 listener: webhook_listener,
             },
+        line_send_confirmation_key,
+        line_send_confirmation_ttl_ms,
     } = config;
+    if let Some(key) = &line_send_confirmation_key {
+        crate::confirmation::validate_confirmation_key(key.as_bytes())?;
+    }
     paths.prepare()?;
     let lock_file = std::fs::OpenOptions::new()
         .read(true)
@@ -245,6 +271,9 @@ async fn start_with_accept_failure(
         webhooks: webhook_registry.clone(),
         webhook_listener_ready: AtomicBool::new(false),
         policy,
+        line_send_confirmation_key,
+        line_send_confirmation_ttl_ms,
+        line_sends: LineSendRegistry::default(),
         budget: Mutex::new(BudgetTracker::default()),
         store: Arc::new(tokio::sync::Mutex::new(store)),
         started_unix_ms,
@@ -742,6 +771,34 @@ async fn dispatch(shared: &Shared, request: Request) -> DispatchOutcome {
                 Response::error(request.id, &code, error.to_string())
             }
         },
+        Command::PrepareLineSend {
+            conversation_id,
+            body_base64,
+        } => match prepare_line_send(shared, conversation_id, &body_base64) {
+            Ok(pending) => Response::new(request.id, ResponseBody::LineSendPending { pending }),
+            Err(error) => {
+                Response::error(request.id, "line_confirmation_required", error.to_string())
+            }
+        },
+        Command::GetLineSendPending { operation_id } => {
+            match shared.line_sends.get(&operation_id, confirmation_now_ms()) {
+                Ok(pending) => Response::new(request.id, ResponseBody::LineSendPending { pending }),
+                Err(_) => Response::error(
+                    request.id,
+                    "line_confirmation_expired",
+                    "pending LINE operation is unavailable",
+                ),
+            }
+        }
+        Command::ConfirmLineSend {
+            operation_id,
+            owner_confirmation,
+        } => match confirm_line_send(shared, &operation_id, &owner_confirmation).await {
+            Ok(sent) => Response::new(request.id, ResponseBody::Sent { sent }),
+            Err(error) => {
+                Response::error(request.id, "line_confirmation_rejected", error.to_string())
+            }
+        },
         Command::DesktopStatus { connector } => match desktop_status(shared, &connector).await {
             Ok(status) => Response::new(request.id, ResponseBody::DesktopStatus { status }),
             Err(error) => Response::error(request.id, error.code, &error.message),
@@ -935,6 +992,64 @@ async fn desktop_conversation(
     .map_err(|_| DesktopCommandError::internal("desktop conversation task failed"))?
 }
 
+fn prepare_line_send(
+    shared: &Shared,
+    conversation_id: String,
+    body_base64: &str,
+) -> EmoResult<crate::confirmation::LineSendPending> {
+    if !shared
+        .policy
+        .permits_explicit_grant("line", &conversation_id)
+    {
+        return Err(EmoError::NotPermitted);
+    }
+    let bytes = BASE64
+        .decode(body_base64)
+        .map_err(|_| EmoError::InvalidInput("body_base64 is invalid".into()))?;
+    if bytes.is_empty() {
+        return Err(EmoError::InvalidInput("outbound body is empty".into()));
+    }
+    shared.policy.check_size(bytes.len())?;
+    let body = SecretBytes::new(bytes);
+    emo_channel_line::parse_target(&conversation_id)?;
+    let text = std::str::from_utf8(body.as_bytes())
+        .map_err(|_| EmoError::InvalidInput("text message is not UTF-8".into()))?;
+    if text.is_empty() || text.encode_utf16().count() > 5_000 {
+        return Err(EmoError::InvalidInput(
+            "LINE text exceeds the supported limit".into(),
+        ));
+    }
+    shared.line_sends.prepare(
+        conversation_id,
+        body,
+        shared.line_send_confirmation_key.as_ref(),
+        shared.line_send_confirmation_ttl_ms,
+        confirmation_now_ms(),
+    )
+}
+
+async fn confirm_line_send(
+    shared: &Shared,
+    operation_id: &str,
+    owner_confirmation: &str,
+) -> EmoResult<SentRef> {
+    let pending = shared.line_sends.confirm(
+        operation_id,
+        owner_confirmation,
+        shared.line_send_confirmation_key.as_ref(),
+        confirmation_now_ms(),
+    )?;
+    execute_send(
+        shared,
+        &pending.view.channel,
+        &pending.view.conversation_id,
+        pending.body,
+        None,
+        None,
+    )
+    .await
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn send_message(
     shared: &Shared,
@@ -944,6 +1059,12 @@ async fn send_message(
     file_name: Option<&str>,
     reply_to: Option<&str>,
 ) -> EmoResult<SentRef> {
+    if channel_id == "line" {
+        return Err(EmoError::InvalidInput(
+            "LINE sends require prepare_line_send followed by confirm_line_send with owner confirmation"
+                .into(),
+        ));
+    }
     let bytes = BASE64
         .decode(body_base64)
         .map_err(|_| EmoError::InvalidInput("body_base64 is invalid".into()))?;
@@ -951,21 +1072,30 @@ async fn send_message(
         return Err(EmoError::InvalidInput("outbound body is empty".into()));
     }
     shared.policy.check_size(bytes.len())?;
-    // LINE credentials configure an API client but do not authorize a send.
-    // There is no per-send confirmation protocol on this IPC path, so require
-    // exact owner grants even when the inherited policy treats empty allowlists
-    // as unrestricted. Check before charging budget or looking up the channel.
-    let permitted = if channel_id == "line" {
-        shared
-            .policy
-            .permits_explicit_grant(channel_id, conversation_id)
-    } else {
-        shared.policy.permits_channel(channel_id)
-            && shared.policy.permits_conversation(conversation_id)
-    };
-    if !permitted {
+    if !shared.policy.permits_channel(channel_id)
+        || !shared.policy.permits_conversation(conversation_id)
+    {
         return Err(EmoError::NotPermitted);
     }
+    execute_send(
+        shared,
+        channel_id,
+        conversation_id,
+        SecretBytes::new(bytes),
+        file_name,
+        reply_to,
+    )
+    .await
+}
+
+async fn execute_send(
+    shared: &Shared,
+    channel_id: &str,
+    conversation_id: &str,
+    body: SecretBytes,
+    file_name: Option<&str>,
+    reply_to: Option<&str>,
+) -> EmoResult<SentRef> {
     let now = now_unix_ms();
     shared
         .budget
@@ -980,7 +1110,6 @@ async fn send_message(
         .get(channel_id)
         .cloned()
         .ok_or(EmoError::NotFound)?;
-    let body = SecretBytes::new(bytes);
     let result = if let Some(file_name) = file_name {
         channel
             .send_file(conversation_id, file_name, &body, reply_to)
@@ -1035,6 +1164,7 @@ mod tests {
         id: &'static str,
         sends: AtomicUsize,
         targets: Mutex<Vec<String>>,
+        body_hashes: Mutex<Vec<String>>,
     }
 
     impl RecordingChannel {
@@ -1043,11 +1173,16 @@ mod tests {
                 id,
                 sends: AtomicUsize::new(0),
                 targets: Mutex::new(Vec::new()),
+                body_hashes: Mutex::new(Vec::new()),
             })
         }
 
         fn recorded_targets(&self) -> Vec<String> {
             self.targets.lock().unwrap().clone()
+        }
+
+        fn recorded_body_hashes(&self) -> Vec<String> {
+            self.body_hashes.lock().unwrap().clone()
         }
     }
 
@@ -1072,6 +1207,10 @@ mod tests {
         ) -> EmoResult<SentRef> {
             self.sends.fetch_add(1, AtomicOrdering::SeqCst);
             self.targets.lock().unwrap().push(conversation_id.into());
+            self.body_hashes
+                .lock()
+                .unwrap()
+                .push(emo_core::hash_bytes(text.as_bytes()));
             Ok(SentRef {
                 channel: self.id.into(),
                 conversation_id: conversation_id.into(),
@@ -1127,6 +1266,33 @@ mod tests {
         }
     }
 
+    fn prepare_line_fixture(conversation_id: &str, body: &str) -> Command {
+        Command::PrepareLineSend {
+            conversation_id: conversation_id.into(),
+            body_base64: STANDARD.encode(body),
+        }
+    }
+
+    fn owner_key() -> SecretBytes {
+        SecretBytes::from_text("0123456789abcdef0123456789abcdef")
+    }
+
+    fn granted_line_config() -> ServerConfig {
+        ServerConfig {
+            policy: Policy {
+                allowed_channels: vec!["line".into()],
+                allowed_conversations: vec!["user:U123".into()],
+                rate: RateBudget {
+                    per_minute: 1,
+                    per_hour: 1,
+                },
+                ..Policy::default()
+            },
+            line_send_confirmation_key: Some(owner_key()),
+            ..ServerConfig::default()
+        }
+    }
+
     fn assert_policy_denial_is_redacted(error: EmoError) {
         let message = error.to_string();
         assert!(message.contains("not permitted"), "{message}");
@@ -1163,6 +1329,7 @@ mod tests {
             let channel = RecordingChannel::new("line");
             let config = ServerConfig {
                 policy,
+                line_send_confirmation_key: Some(owner_key()),
                 ..ServerConfig::default()
             };
             let daemon = start(
@@ -1174,7 +1341,7 @@ mod tests {
             .unwrap();
             let client = crate::IpcClient::new(&paths);
             let error = client
-                .request(send_fixture("line", "user:U123"))
+                .request(prepare_line_fixture("user:U123", "fixture-body-canary"))
                 .await
                 .unwrap_err();
             assert_policy_denial_is_redacted(error);
@@ -1185,7 +1352,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn denied_line_send_does_not_consume_budget_or_change_other_channels() {
+    async fn unconfirmed_line_send_does_not_consume_budget_or_reach_adapter() {
         let temp = tempfile::tempdir().unwrap();
         let paths = EmoPaths::from_home(temp.path().join("emo"));
         let line = RecordingChannel::new("line");
@@ -1193,12 +1360,14 @@ mod tests {
         let config = ServerConfig {
             policy: Policy {
                 allowed_channels: vec!["line".into(), "feishu".into()],
+                allowed_conversations: vec!["user:U123".into()],
                 rate: RateBudget {
                     per_minute: 1,
                     per_hour: 1,
                 },
                 ..Policy::default()
             },
+            line_send_confirmation_key: Some(owner_key()),
             ..ServerConfig::default()
         };
         let daemon = start(
@@ -1213,15 +1382,32 @@ mod tests {
         .unwrap();
         let client = crate::IpcClient::new(&paths);
 
-        let error = client
+        let pending_response = client
+            .request(prepare_line_fixture("user:U123", "fixture-body-canary"))
+            .await
+            .unwrap();
+        let ResponseBody::LineSendPending { pending } = pending_response else {
+            panic!("expected pending confirmation");
+        };
+        assert_eq!(line.sends.load(AtomicOrdering::SeqCst), 0);
+
+        let direct_error = client
             .request(send_fixture("line", "user:U123"))
             .await
             .unwrap_err();
-        assert_policy_denial_is_redacted(error);
+        assert!(direct_error.to_string().contains("owner confirmation"));
+        let invalid_confirmation = client
+            .request(Command::ConfirmLineSend {
+                operation_id: pending.operation_id,
+                owner_confirmation: "invalid-proof".into(),
+            })
+            .await
+            .unwrap_err();
+        assert!(matches!(invalid_confirmation, EmoError::Ipc(_)));
         assert_eq!(line.sends.load(AtomicOrdering::SeqCst), 0);
 
-        // The denied LINE request must not consume the only budget slot, and
-        // non-LINE channels retain the inherited allowlist behavior.
+        // Preparation, direct-send rejection, and invalid confirmation must not
+        // consume the only budget slot. A successful non-LINE send proves it.
         let response = client
             .request(send_fixture("feishu", "oc_any"))
             .await
@@ -1232,16 +1418,83 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn line_send_executes_only_for_the_exact_granted_destination() {
+    async fn confirmed_line_send_executes_exact_content_once_and_rejects_replay() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = EmoPaths::from_home(temp.path().join("emo"));
+        let channel = RecordingChannel::new("line");
+        let daemon = start(
+            paths.clone(),
+            granted_line_config(),
+            vec![channel.clone() as Arc<dyn Channel>],
+        )
+        .await
+        .unwrap();
+        let client = crate::IpcClient::new(&paths);
+
+        let response = client
+            .request(prepare_line_fixture("user:U123", "fixture-body-canary"))
+            .await
+            .unwrap();
+        let ResponseBody::LineSendPending { pending } = response else {
+            panic!("expected pending confirmation");
+        };
+        let key = owner_key();
+        let proof = crate::confirmation::line_send_confirmation_proof(
+            key.as_bytes(),
+            &pending.operation_id,
+            &pending.operation_digest,
+        )
+        .unwrap();
+        let response = client
+            .request(Command::ConfirmLineSend {
+                operation_id: pending.operation_id.clone(),
+                owner_confirmation: proof.clone(),
+            })
+            .await
+            .unwrap();
+        let ResponseBody::Sent { sent } = response else {
+            panic!("confirmed LINE send did not execute");
+        };
+        assert_eq!(sent.channel, "line");
+        assert_eq!(sent.conversation_id, "user:U123");
+        assert_eq!(channel.sends.load(AtomicOrdering::SeqCst), 1);
+        assert_eq!(channel.recorded_targets(), vec!["user:U123".to_owned()]);
+        assert_eq!(
+            channel.recorded_body_hashes(),
+            vec![emo_core::hash_bytes(b"fixture-body-canary")]
+        );
+
+        let replay = client
+            .request(Command::ConfirmLineSend {
+                operation_id: pending.operation_id,
+                owner_confirmation: proof,
+            })
+            .await
+            .unwrap_err();
+        assert!(matches!(replay, EmoError::Ipc(_)));
+        assert_eq!(channel.sends.load(AtomicOrdering::SeqCst), 1);
+
+        let wrong_destination = client
+            .request(prepare_line_fixture("user:U456", "fixture-body-canary"))
+            .await
+            .unwrap_err();
+        assert_policy_denial_is_redacted(wrong_destination);
+        assert_eq!(channel.sends.load(AtomicOrdering::SeqCst), 1);
+        daemon.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn line_confirmation_cannot_authorize_another_operation_or_content() {
         let temp = tempfile::tempdir().unwrap();
         let paths = EmoPaths::from_home(temp.path().join("emo"));
         let channel = RecordingChannel::new("line");
         let config = ServerConfig {
             policy: Policy {
                 allowed_channels: vec!["line".into()],
-                allowed_conversations: vec!["user:U123".into()],
+                allowed_conversations: vec!["user:U123".into(), "user:U456".into()],
                 ..Policy::default()
             },
+            line_send_confirmation_key: Some(owner_key()),
             ..ServerConfig::default()
         };
         let daemon = start(
@@ -1252,25 +1505,68 @@ mod tests {
         .await
         .unwrap();
         let client = crate::IpcClient::new(&paths);
-
-        let response = client
-            .request(send_fixture("line", "user:U123"))
+        let ResponseBody::LineSendPending { pending: first } = client
+            .request(prepare_line_fixture("user:U123", "first-body-canary"))
             .await
-            .unwrap();
-        let ResponseBody::Sent { sent } = response else {
-            panic!("granted LINE send did not execute");
+            .unwrap()
+        else {
+            panic!("expected first pending confirmation");
         };
-        assert_eq!(sent.channel, "line");
-        assert_eq!(sent.conversation_id, "user:U123");
-        assert_eq!(channel.sends.load(AtomicOrdering::SeqCst), 1);
-
-        let error = client
-            .request(send_fixture("line", "user:U456"))
+        let ResponseBody::LineSendPending { pending: second } = client
+            .request(prepare_line_fixture("user:U456", "second-body-canary"))
             .await
-            .unwrap_err();
-        assert_policy_denial_is_redacted(error);
+            .unwrap()
+        else {
+            panic!("expected second pending confirmation");
+        };
+        let key = owner_key();
+        let first_proof = crate::confirmation::line_send_confirmation_proof(
+            key.as_bytes(),
+            &first.operation_id,
+            &first.operation_digest,
+        )
+        .unwrap();
+        assert!(
+            client
+                .request(Command::ConfirmLineSend {
+                    operation_id: second.operation_id.clone(),
+                    owner_confirmation: first_proof.clone(),
+                })
+                .await
+                .is_err()
+        );
+        let wrong_content_proof = crate::confirmation::line_send_confirmation_proof(
+            key.as_bytes(),
+            &first.operation_id,
+            &second.operation_digest,
+        )
+        .unwrap();
+        assert!(
+            client
+                .request(Command::ConfirmLineSend {
+                    operation_id: first.operation_id.clone(),
+                    owner_confirmation: wrong_content_proof,
+                })
+                .await
+                .is_err()
+        );
+        assert_eq!(channel.sends.load(AtomicOrdering::SeqCst), 0);
+
+        assert!(
+            client
+                .request(Command::ConfirmLineSend {
+                    operation_id: first.operation_id,
+                    owner_confirmation: first_proof,
+                })
+                .await
+                .is_ok()
+        );
         assert_eq!(channel.sends.load(AtomicOrdering::SeqCst), 1);
         assert_eq!(channel.recorded_targets(), vec!["user:U123".to_owned()]);
+        assert_eq!(
+            channel.recorded_body_hashes(),
+            vec![emo_core::hash_bytes(b"first-body-canary")]
+        );
         daemon.shutdown().await.unwrap();
     }
 

@@ -248,11 +248,20 @@ daemon 也拒绝 LINE `reply_to`，不会猜测、缓存或重放 reply token：
 export EMO_LINE_CHANNEL_ACCESS_TOKEN='...'
 # 可选：仅在未来获准的 inbound Webhook 签名验证路径中需要
 export EMO_LINE_CHANNEL_SECRET='...'
+# 仅主人审批终端与 daemon 环境持有；至少 32 字节，不能交给 agent/MCP
+export EMO_LINE_SEND_CONFIRMATION_KEY='...'
 export EMO_ALLOW_SEND=1
 export EMO_ALLOWED_CHANNELS=line
 export EMO_ALLOWED_CONVERSATIONS='user:UExample,group:CExample,room:RExample'
 emo-daemon run
 ```
+
+每条 LINE 发送还必须经过 daemon 强制执行的主人确认：MCP、脚本和非交互
+调用只能准备一条精确待发送操作，不能执行；直接 IPC `send_message(channel=line)`
+会被拒绝。主人在带 `EMO_LINE_SEND_CONFIRMATION_KEY` 的交互终端运行
+`emo approve-line-send <operation_id>`，核对完整目标与正文后批准。确认绑定
+渠道、目标、完整正文和操作 id，默认 5 分钟过期，单次执行且不可重放；批准前
+不扣预算、不调用 adapter。待发送正文、proof 与 key 仅驻留内存，不写日志或磁盘。
 
 目标必须分别使用 `user:U...`、`group:C...`、`room:R...`，裸 id 或错配前缀会被
 拒绝。LINE 是发送策略的显式授权例外：即使通用 allowlist 为空表示不限制，LINE

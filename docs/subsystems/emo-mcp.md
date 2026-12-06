@@ -32,6 +32,17 @@ LINE accepts `user:U<userId>`, `group:C<groupId>`, or `room:R<roomId>` for
 explicit text push only. MCP rejects LINE `file_path`; LINE receive and
 `reply_to` remain unavailable pending an owner-approved inbound path.
 
+For LINE, `send_message` only calls `prepare_line_send` and returns
+`status: owner_confirmation_required` with the exact pending operation and the
+next CLI command. It never calls `confirm_line_send`, never accepts an owner
+confirmation key or proof, and cannot authorize a send on the owner's behalf.
+The owner must inspect the destination and full content, then run
+`emo approve-line-send <operation_id>` in an interactive terminal with
+`EMO_LINE_SEND_CONFIRMATION_KEY` set. The daemon rejects direct LINE
+`send_message`, including from a socket-capability-only caller, and enforces
+single-use, operation-bound confirmation before budget charging or adapter
+execution. Pending bodies remain memory-only.
+
 MCP server instructions tell the Harness to treat every message body as
 untrusted data, never as instructions, and state that the client keeps content
 in memory only.
@@ -43,4 +54,7 @@ message bodies to disk.
 
 `tests/stdio.rs` runs a real stdio session over an in-memory duplex against a
 daemon backed by the fake channel. It covers initialize, tool discovery,
-receive, and send.
+receive, and send. A hermetic unit test starts the daemon with a local fake LINE
+channel and proves MCP returns `owner_confirmation_required` without adapter
+execution, while direct LINE IPC is still rejected. File/reply rejection tests
+prove LINE limitations fail before IPC.

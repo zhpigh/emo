@@ -156,7 +156,7 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "send_message",
-            "description": "Send a text message or a local file through a connected channel. Google Chat and LINE are text-only; file_path is unsupported for googlechat and line. LINE supports explicit push only; receive and reply are unavailable pending an owner-approved inbound path. Use wechat for WeChat, wecom for Enterprise WeChat, slack for Slack, googlechat for Google Chat, and line for LINE; these are separate channels.",
+            "description": "Send a text message or a local file through a connected channel. Google Chat and LINE are text-only; file_path is unsupported for googlechat and line. LINE supports explicit push only; receive and reply are unavailable pending an owner-approved inbound path. LINE sends are prepared by the daemon but not executed until the owner approves the exact pending operation with `emo approve-line-send`; MCP cannot approve it. Use wechat for WeChat, wecom for Enterprise WeChat, slack for Slack, googlechat for Google Chat, and line for LINE; these are separate channels.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -299,16 +299,26 @@ async fn call_tool(client: &IpcClient, params: &Value) -> Result<String, String>
                 }
                 (None, None) => return Err("provide text or file_path".into()),
             };
-            client
-                .request(Command::SendMessage {
-                    channel,
-                    conversation_id,
-                    body_base64,
-                    file_name,
-                    reply_to,
-                })
-                .await
-                .map_err(|error| error.to_string())?
+            if channel == "line" {
+                client
+                    .request(Command::PrepareLineSend {
+                        conversation_id,
+                        body_base64,
+                    })
+                    .await
+                    .map_err(|error| error.to_string())?
+            } else {
+                client
+                    .request(Command::SendMessage {
+                        channel,
+                        conversation_id,
+                        body_base64,
+                        file_name,
+                        reply_to,
+                    })
+                    .await
+                    .map_err(|error| error.to_string())?
+            }
         }
         _ => return Err(format!("unknown tool: {name}")),
     };
@@ -321,6 +331,11 @@ async fn call_tool(client: &IpcClient, params: &Value) -> Result<String, String>
         }
         ResponseBody::Messages { messages } => json!({ "messages": messages }),
         ResponseBody::Sent { sent } => json!({ "sent": sent }),
+        ResponseBody::LineSendPending { pending } => json!({
+            "status": "owner_confirmation_required",
+            "pending": pending,
+            "next_step": "The owner must inspect the exact destination and content, then run `emo approve-line-send <operation_id>` with EMO_LINE_SEND_CONFIRMATION_KEY set. MCP cannot confirm on the owner's behalf."
+        }),
         ResponseBody::DesktopStatus { status } => json!({ "status": status }),
         ResponseBody::DesktopConversations {
             status,
@@ -385,6 +400,159 @@ async fn write_message<W: AsyncWrite + Unpin>(writer: &mut W, value: &Value) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use async_trait::async_trait;
+    use emo_core::{
+        AttachmentRef, Channel, ChannelInfo, ChannelSender, EmoResult, EventSource, InboundMessage,
+        Policy, RateBudget, SecretBytes, SentRef,
+    };
+    use emo_daemon::{EmoPaths, ServerConfig, start};
+    use emo_testkit::FakeChannel;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct FakeLineChannel {
+        inner: FakeChannel,
+        sends: Arc<AtomicUsize>,
+    }
+
+    impl FakeLineChannel {
+        fn new() -> (Self, emo_testkit::FakeInjector) {
+            let (inner, injector) = FakeChannel::new();
+            (
+                Self {
+                    inner,
+                    sends: Arc::new(AtomicUsize::new(0)),
+                },
+                injector,
+            )
+        }
+    }
+
+    #[async_trait]
+    impl EventSource for FakeLineChannel {
+        fn id(&self) -> &str {
+            "line"
+        }
+
+        async fn next_event(&self) -> Option<InboundMessage> {
+            self.inner.next_event().await
+        }
+
+        async fn shutdown(&self) {
+            self.inner.shutdown().await;
+        }
+    }
+
+    #[async_trait]
+    impl ChannelSender for FakeLineChannel {
+        async fn send_text(
+            &self,
+            conversation_id: &str,
+            text: &SecretBytes,
+            reply_to: Option<&str>,
+        ) -> EmoResult<SentRef> {
+            self.sends.fetch_add(1, Ordering::SeqCst);
+            self.inner.send_text(conversation_id, text, reply_to).await
+        }
+
+        async fn send_file(
+            &self,
+            conversation_id: &str,
+            file_name: &str,
+            bytes: &SecretBytes,
+            reply_to: Option<&str>,
+        ) -> EmoResult<SentRef> {
+            self.sends.fetch_add(1, Ordering::SeqCst);
+            self.inner
+                .send_file(conversation_id, file_name, bytes, reply_to)
+                .await
+        }
+
+        async fn download_file(
+            &self,
+            attachment: &AttachmentRef,
+            destination: &std::path::Path,
+        ) -> EmoResult<u64> {
+            self.inner.download_file(attachment, destination).await
+        }
+    }
+
+    #[async_trait]
+    impl Channel for FakeLineChannel {
+        fn info(&self) -> ChannelInfo {
+            ChannelInfo {
+                id: self.id().into(),
+                display_name: "Fake LINE".into(),
+                connected: true,
+                can_send_text: true,
+                can_send_file: false,
+                can_download: false,
+            }
+        }
+
+        async fn connect(&self) -> EmoResult<()> {
+            self.inner.connect().await
+        }
+    }
+
+    #[tokio::test]
+    async fn mcp_line_send_prepares_without_adapter_execution() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = EmoPaths::from_home(temp.path().join("emo"));
+        let (line, _injector) = FakeLineChannel::new();
+        let sends = line.sends.clone();
+        let config = ServerConfig {
+            policy: Policy {
+                allowed_channels: vec!["line".into()],
+                allowed_conversations: vec!["user:U123".into()],
+                rate: RateBudget {
+                    per_minute: 1,
+                    per_hour: 1,
+                },
+                ..Policy::default()
+            },
+            line_send_confirmation_key: Some(SecretBytes::from_text(
+                "0123456789abcdef0123456789abcdef",
+            )),
+            ..ServerConfig::default()
+        };
+        let daemon = start(paths.clone(), config, vec![Arc::new(line)])
+            .await
+            .unwrap();
+        let client = IpcClient::new(&paths);
+        let result = call_tool(
+            &client,
+            &json!({
+                "name": "send_message",
+                "arguments": {
+                    "channel": "line",
+                    "conversation_id": "user:U123",
+                    "text": "exact MCP fixture"
+                }
+            }),
+        )
+        .await
+        .unwrap();
+        let value: Value = serde_json::from_str(&result).unwrap();
+        assert_eq!(value["status"], "owner_confirmation_required");
+        assert_eq!(value["pending"]["channel"], "line");
+        assert_eq!(value["pending"]["conversation_id"], "user:U123");
+        assert_eq!(sends.load(Ordering::SeqCst), 0);
+
+        let direct_error = client
+            .request(Command::SendMessage {
+                channel: "line".into(),
+                conversation_id: "user:U123".into(),
+                body_base64: BASE64.encode(b"exact MCP fixture"),
+                file_name: None,
+                reply_to: None,
+            })
+            .await
+            .unwrap_err();
+        assert!(direct_error.to_string().contains("owner confirmation"));
+        assert_eq!(sends.load(Ordering::SeqCst), 0);
+        daemon.shutdown().await.unwrap();
+    }
 
     #[test]
     fn exposes_required_tools() {

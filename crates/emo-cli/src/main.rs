@@ -1,4 +1,4 @@
-use std::io::Read;
+use std::io::{IsTerminal, Read, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
@@ -9,6 +9,7 @@ use emo_audit::AuditOptions;
 use emo_audit::model::AuditMode;
 use emo_cli::setup;
 use emo_core::{MessageView, OutboundMessage};
+use emo_daemon::confirmation::{confirmation_key_from_env, line_send_confirmation_proof};
 use emo_daemon::{Command as DaemonCommand, EmoPaths, IpcClient, ResponseBody, ensure_running};
 use emo_store::FactStore;
 
@@ -35,6 +36,8 @@ enum Command {
     },
     /// Send a text message or local file.
     Send(SendArgs),
+    /// Approve and execute one exact pending LINE push after reviewing its content.
+    ApproveLineSend(ApproveLineSendArgs),
     /// Read messages from the daemon's in-memory ring.
     Recv(RecvArgs),
     /// Report webhook connection readiness and effective capabilities as JSON.
@@ -144,6 +147,14 @@ struct SendArgs {
     file: Option<PathBuf>,
     #[arg(long)]
     reply_to: Option<String>,
+}
+
+#[derive(Debug, Args)]
+struct ApproveLineSendArgs {
+    operation_id: String,
+    /// Confirm without a prompt only when this command is explicitly run by the owner.
+    #[arg(long)]
+    yes: bool,
 }
 
 #[derive(Debug, Args)]
@@ -287,6 +298,13 @@ async fn run() -> anyhow::Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         Command::Send(args) => {
+            if args.channel == "line" {
+                anyhow::ensure!(args.file.is_none(), "LINE supports text sends only");
+                anyhow::ensure!(
+                    args.reply_to.is_none(),
+                    "LINE reply is unavailable until an owner-approved inbound path exists"
+                );
+            }
             let client = ensure_running(&paths).await?;
             let (body_base64, file_name) = match (args.text, args.file) {
                 (Some(text), None) => (BASE64.encode(text.as_bytes()), None),
@@ -313,19 +331,55 @@ async fn run() -> anyhow::Result<ExitCode> {
                 }
                 _ => anyhow::bail!("provide exactly one of --text or --file"),
             };
+            let outgoing = outgoing_send_command(
+                args.channel,
+                args.conversation_id,
+                body_base64,
+                file_name,
+                args.reply_to,
+            )?;
+            match outgoing {
+                command @ DaemonCommand::PrepareLineSend { .. } => {
+                    let response = client.request(command).await?;
+                    let ResponseBody::LineSendPending { pending } = response else {
+                        anyhow::bail!("unexpected LINE preparation response");
+                    };
+                    confirm_line_send_interactively(&client, pending).await?;
+                }
+                command @ DaemonCommand::SendMessage { .. } => {
+                    let response = client.request(command).await?;
+                    match response {
+                        ResponseBody::Sent { sent } => {
+                            println!("{}", serde_json::to_string_pretty(&sent)?)
+                        }
+                        _ => anyhow::bail!("unexpected send response"),
+                    }
+                }
+                _ => anyhow::bail!("unexpected outgoing command"),
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::ApproveLineSend(args) => {
+            let client = ensure_running(&paths).await?;
             let response = client
-                .request(DaemonCommand::SendMessage {
-                    channel: args.channel,
-                    conversation_id: args.conversation_id,
-                    body_base64,
-                    file_name,
-                    reply_to: args.reply_to,
+                .request(DaemonCommand::GetLineSendPending {
+                    operation_id: args.operation_id.clone(),
                 })
                 .await?;
-            match response {
-                ResponseBody::Sent { sent } => println!("{}", serde_json::to_string_pretty(&sent)?),
-                _ => anyhow::bail!("unexpected send response"),
+            let ResponseBody::LineSendPending { pending } = response else {
+                anyhow::bail!("unexpected LINE pending-operation response");
+            };
+            if args.yes {
+                print_pending_line_send(&pending)?;
+                anyhow::ensure!(
+                    std::io::stdin().is_terminal(),
+                    "--yes requires an interactive terminal; use an interactive owner session"
+                );
+                eprintln!("Explicit --yes approval was supplied for this exact LINE operation.");
+            } else {
+                prompt_for_line_send_approval(&pending)?;
             }
+            execute_confirmed_line_send(&client, &pending).await?;
             Ok(ExitCode::SUCCESS)
         }
         Command::Recv(args) => {
@@ -548,6 +602,116 @@ fn read_discovery_address(address: Option<String>) -> anyhow::Result<String> {
     }
 }
 
+fn outgoing_send_command(
+    channel: String,
+    conversation_id: String,
+    body_base64: String,
+    file_name: Option<String>,
+    reply_to: Option<String>,
+) -> anyhow::Result<DaemonCommand> {
+    if channel == "line" {
+        anyhow::ensure!(file_name.is_none(), "LINE supports text sends only");
+        anyhow::ensure!(
+            reply_to.is_none(),
+            "LINE reply is unavailable until an owner-approved inbound path exists"
+        );
+        Ok(DaemonCommand::PrepareLineSend {
+            conversation_id,
+            body_base64,
+        })
+    } else {
+        Ok(DaemonCommand::SendMessage {
+            channel,
+            conversation_id,
+            body_base64,
+            file_name,
+            reply_to,
+        })
+    }
+}
+
+async fn confirm_line_send_interactively(
+    client: &IpcClient,
+    pending: emo_daemon::confirmation::LineSendPending,
+) -> anyhow::Result<()> {
+    print_pending_line_send(&pending)?;
+    if !std::io::stdin().is_terminal() {
+        anyhow::bail!(
+            "LINE owner confirmation requires an interactive terminal. Run `emo approve-line-send {}` from the owner terminal before it expires.",
+            pending.operation_id
+        );
+    }
+    prompt_for_line_send_approval(&pending)?;
+    execute_confirmed_line_send(client, &pending).await
+}
+
+fn print_pending_line_send(
+    pending: &emo_daemon::confirmation::LineSendPending,
+) -> anyhow::Result<()> {
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(&pending.body_base64)
+        .map_err(|_| anyhow::anyhow!("pending LINE body is invalid"))?;
+    let text = std::str::from_utf8(&bytes)
+        .map_err(|_| anyhow::anyhow!("pending LINE body is not UTF-8"))?;
+    eprintln!("LINE channel: {}", pending.channel);
+    eprintln!(
+        "LINE destination: {}",
+        safe_terminal_text(&pending.conversation_id)
+    );
+    eprintln!("LINE content SHA-256: {}", pending.content_sha256);
+    eprintln!("LINE expires at (unix ms): {}", pending.expires_at_unix_ms);
+    eprintln!("--- exact LINE content (control characters escaped) ---");
+    eprintln!("{}", safe_terminal_text(text));
+    eprintln!("--- end LINE content ---");
+    Ok(())
+}
+
+fn prompt_for_line_send_approval(
+    pending: &emo_daemon::confirmation::LineSendPending,
+) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        std::io::stdin().is_terminal(),
+        "LINE owner confirmation requires an interactive terminal"
+    );
+    eprint!(
+        "Approve this exact LINE operation {}? [y/N] ",
+        pending.operation_id
+    );
+    std::io::stderr().flush()?;
+    let mut answer = String::new();
+    std::io::stdin().read_line(&mut answer)?;
+    anyhow::ensure!(
+        matches!(answer.trim(), "y" | "Y" | "yes" | "YES"),
+        "LINE operation was not confirmed"
+    );
+    Ok(())
+}
+
+async fn execute_confirmed_line_send(
+    client: &IpcClient,
+    pending: &emo_daemon::confirmation::LineSendPending,
+) -> anyhow::Result<()> {
+    let key = confirmation_key_from_env()?.ok_or_else(|| {
+        anyhow::anyhow!("EMO_LINE_SEND_CONFIRMATION_KEY is required in the owner terminal")
+    })?;
+    let proof = line_send_confirmation_proof(
+        key.as_bytes(),
+        &pending.operation_id,
+        &pending.operation_digest,
+    )?;
+    let response = client
+        .request(DaemonCommand::ConfirmLineSend {
+            operation_id: pending.operation_id.clone(),
+            owner_confirmation: proof,
+        })
+        .await?;
+    match response {
+        ResponseBody::Sent { sent } => println!("{}", serde_json::to_string_pretty(&sent)?),
+        _ => anyhow::bail!("unexpected LINE confirmation response"),
+    }
+    Ok(())
+}
+
 fn print_messages(
     messages: &[MessageView],
     json_output: bool,
@@ -741,5 +905,57 @@ fn token_is_private(path: &std::path::Path) -> anyhow::Result<bool> {
     {
         let _ = metadata;
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn line_send_always_prepares_and_never_selects_direct_send() {
+        let command = outgoing_send_command(
+            "line".into(),
+            "user:U123".into(),
+            BASE64.encode(b"exact text"),
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(matches!(command, DaemonCommand::PrepareLineSend { .. }));
+
+        assert!(
+            outgoing_send_command(
+                "line".into(),
+                "user:U123".into(),
+                BASE64.encode(b"x"),
+                Some("file.txt".into()),
+                None
+            )
+            .is_err()
+        );
+        assert!(
+            outgoing_send_command(
+                "line".into(),
+                "user:U123".into(),
+                BASE64.encode(b"x"),
+                None,
+                Some("message-id".into())
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn non_line_send_keeps_direct_send_path() {
+        let command = outgoing_send_command(
+            "feishu".into(),
+            "chat:123".into(),
+            BASE64.encode(b"exact text"),
+            Some("file.txt".into()),
+            Some("message-id".into()),
+        )
+        .unwrap();
+        assert!(matches!(command, DaemonCommand::SendMessage { .. }));
     }
 }

@@ -94,9 +94,27 @@ These are read by `emo-daemon run` at startup; empty allowlists mean no
 restriction for existing channels. LINE is the explicit-grant exception: the
 daemon requires an exact `line` channel entry and an exact destination entry
 before budget is charged or the adapter is called. Credentials alone, a
-channel-only grant, or wildcard entries do not authorize LINE sends. The IPC
-path has no per-send confirmation mechanism. Deny-by-default deployment should
-set explicit allowlists before accepting untrusted traffic.
+channel-only grant, or wildcard entries do not authorize LINE sends.
+
+Every LINE send also requires operation-bound owner confirmation. The owner sets
+`EMO_LINE_SEND_CONFIRMATION_KEY` (at least 32 bytes) in the daemon and owner
+approval terminal environments, never in an agent or MCP environment. The daemon
+rejects direct IPC `send_message` for `line` before decoding, policy evaluation,
+budget charging, or adapter execution, even for a permanently allowlisted target.
+MCP and non-interactive CLI callers can only prepare an exact pending operation.
+The owner must inspect its destination and full content and approve it through
+`emo approve-line-send <operation_id>` in an interactive terminal. Approval uses
+an HMAC-SHA256 proof bound to the operation id and a digest of channel, operation
+kind, destination, and full message bytes. The daemon atomically consumes the
+proof before execution; default expiry is five minutes, replay and cross-target,
+cross-content, and cross-operation proofs fail closed, and at most 64 pending
+operations are retained in memory. Pending bodies, proofs, and keys are never
+persisted or logged, and protocol `Debug` output is redacted.
+
+Deny-by-default deployment should set explicit allowlists before accepting
+untrusted traffic. Same-user processes that can read the Unix-socket capability
+still cannot authorize LINE sends without the separate owner-only confirmation
+key.
 
 File send is deliberately stricter: `emo send --file` and the MCP
 `send_message(file_path=...)` both require `EMO_SEND_ROOT` to name an allowed
@@ -134,6 +152,12 @@ is explicit opt-in.
   persisted by emo; the key file must be private. There is no personal-account
   access, history import, webhook, or public listener.
 - LINE uses only the official Messaging API for explicitly authorized text push.
+  Every send additionally requires the single-use owner confirmation described
+  above; direct IPC sends are denied and MCP cannot approve. This protects
+  against a socket-capability-only caller, but it does not create a separate OS
+  principal: an attacker who can read the owner key or the daemon/owner process
+  environment can still authorize a send. Keep the key out of agent and MCP
+  environments and treat same-user environment access as sensitive.
   The channel access token is required and the channel secret is optional for
   push; when supplied, both are zeroizing, redacted `SecretBytes`. The secret is
   reserved for a future fail-closed webhook signature verifier and is not
