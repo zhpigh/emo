@@ -293,7 +293,7 @@ async fn daemon_policy_rejection_is_not_acked_or_retained() {
     assert_eq!(post_canary(socket, b"policy-rejected-body").await, 403);
 
     let client = IpcClient::new(&paths);
-    let ResponseBody::Messages { messages } = client
+    let ResponseBody::Messages { messages, .. } = client
         .request(Command::ReadMessages {
             conversation_id: None,
             after: None,
@@ -349,7 +349,7 @@ async fn webhook_canary_stays_in_memory_through_daemon_and_restart() {
     let client = IpcClient::new(&paths);
     let mut traversed = false;
     for _ in 0..50 {
-        let ResponseBody::Messages { messages } = client
+        let ResponseBody::Messages { messages, .. } = client
             .request(Command::ReadMessages {
                 conversation_id: None,
                 after: None,

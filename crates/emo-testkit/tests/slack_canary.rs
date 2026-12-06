@@ -98,7 +98,7 @@ async fn slack_canary_does_not_reach_disk_after_receive_send_and_restart() {
     let client = IpcClient::new(&paths);
     let mut received = String::new();
     for _ in 0..100 {
-        let ResponseBody::Messages { messages } = client
+        let ResponseBody::Messages { messages, .. } = client
             .request(Command::ReadMessages {
                 conversation_id: Some("channel:C_CANARY".into()),
                 after: None,
@@ -121,9 +121,10 @@ async fn slack_canary_does_not_reach_disk_after_receive_send_and_restart() {
         .request(Command::SendMessage {
             channel: "slack".into(),
             conversation_id: "channel:C_CANARY".into(),
-            body_base64: BASE64.encode(outbound.as_bytes()),
+            body_base64: BASE64.encode(outbound.as_bytes()).into(),
             file_name: None,
             reply_to: None,
+            email: None,
         })
         .await
         .unwrap()

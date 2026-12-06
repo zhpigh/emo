@@ -26,7 +26,9 @@ async fn prompt_injection_placeholders_remain_opaque_message_data() {
 
     let mut messages: Vec<MessageView> = Vec::new();
     for _ in 0..50 {
-        let ResponseBody::Messages { messages: current } = client
+        let ResponseBody::Messages {
+            messages: current, ..
+        } = client
             .request(Command::ReadMessages {
                 conversation_id: Some("injection".into()),
                 after: None,

@@ -145,6 +145,7 @@ impl Channel for MessengerChannel {
             id: self.id().into(),
             display_name: "Messenger".into(),
             connected: self.connected.load(Ordering::SeqCst),
+            degraded: false,
             can_send_text: true,
             can_send_file: false,
             can_download: false,

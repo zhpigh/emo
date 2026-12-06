@@ -22,6 +22,14 @@ duplicate event `id` values and logs `Seen {count}× duplicate QQ event`; WeCom
 suppresses duplicate `msgid` values and logs `Seen {count}× duplicate WeCom
 event`.
 
+## Process test fixtures
+
+- Seen 2×: the broken MCP server fixture failed the `initialize` assertion on
+  Linux CI. A child that exits immediately can close stdin before the probe
+  writes, so the probe may fail at the write rather than the response read.
+  For a missing-response test, have the child read the request before exiting
+  and assert the exact missing-response error.
+
 ## Test readiness
 
 - **Seen 6×** across 200 full WeCom suite runs in the PR #13 review (4 at

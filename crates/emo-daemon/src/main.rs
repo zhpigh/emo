@@ -141,6 +141,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .into());
                 }
             }
+            match emo_channel_email::from_env() {
+                Ok(Some(channel)) => channels.push(channel),
+                Ok(None) => {}
+                Err(error) => {
+                    return Err(io::Error::other(format!(
+                        "email configuration is invalid: {error}"
+                    ))
+                    .into());
+                }
+            }
             match emo_channel_slack::from_env() {
                 Ok(Some(channel)) => channels.push(channel),
                 Ok(None) => {}
@@ -213,9 +223,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             match emo_channel_wechat_desktop::from_env() {
                 Ok(Some(channel)) => {
-                    tracing::info!(
-                        "personal WeChat desktop connector enabled (opt-in accessibility)"
-                    );
+                    tracing::info!("WeChat desktop connector enabled (opt-in accessibility)");
                     channels.push(channel);
                 }
                 Ok(None) => {}

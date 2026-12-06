@@ -26,9 +26,11 @@ fs2.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["process"] }
+zeroize.workspace = true
 
 [dev-dependencies]
 async-trait.workspace = true
+emo-channel-email = { workspace = true, features = ["test-support"] }
 emo-channel-matrix.workspace = true
 emo-channel-wechat-desktop.workspace = true
 emo-testkit.workspace = true

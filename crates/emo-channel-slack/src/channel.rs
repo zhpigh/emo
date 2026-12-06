@@ -276,6 +276,7 @@ impl Channel for SlackChannel {
             id: self.id().into(),
             display_name: "Slack".into(),
             connected: self.connected.load(Ordering::SeqCst),
+            degraded: false,
             can_send_text: true,
             can_send_file: false,
             can_download: false,

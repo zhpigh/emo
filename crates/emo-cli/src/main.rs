@@ -1,9 +1,9 @@
-use std::io::Read;
+use std::io::{IsTerminal, Read};
+use std::os::fd::AsFd;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use clap::{Args, Parser, Subcommand};
 use emo_audit::AuditOptions;
 use emo_audit::model::AuditMode;
@@ -11,6 +11,7 @@ use emo_cli::setup;
 use emo_core::{MessageView, OutboundMessage};
 use emo_daemon::{Command as DaemonCommand, EmoPaths, IpcClient, ResponseBody, ensure_running};
 use emo_store::FactStore;
+use zeroize::{Zeroize, Zeroizing};
 
 #[derive(Debug, Parser)]
 #[command(name = "emo", version, about = "Local Harness channel bridge")]
@@ -128,6 +129,14 @@ enum EmailCommand {
         #[arg(long)]
         json: bool,
     },
+    /// Review one prepared external send; approval fails closed until an
+    /// owner-provenance broker is configured.
+    Approve {
+        /// Must be `-`; the opaque handle is read from the first stdin line so
+        /// it never needs to appear in process listings.
+        #[arg(long)]
+        draft: String,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -141,10 +150,11 @@ struct SendArgs {
     #[arg(long)]
     channel: String,
     #[arg(long = "to")]
-    conversation_id: String,
+    conversation_id: Option<String>,
+    /// Text for non-email channels only. Email reads the body from stdin.
     #[arg(long, conflicts_with = "file")]
     text: Option<String>,
-    #[arg(long, conflicts_with = "text")]
+    #[arg(long)]
     file: Option<PathBuf>,
     #[arg(long)]
     reply_to: Option<String>,
@@ -307,41 +317,116 @@ async fn run() -> anyhow::Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         Command::Send(args) => {
-            let client = ensure_running(&paths).await?;
-            let (body_base64, file_name) = match (args.text, args.file) {
-                (Some(text), None) => (BASE64.encode(text.as_bytes()), None),
-                (None, Some(path)) => {
-                    let root = std::env::var_os("EMO_SEND_ROOT")
-                        .map(PathBuf::from)
-                        .ok_or_else(|| {
-                            anyhow::anyhow!(
-                                "--file is disabled: set EMO_SEND_ROOT to an allowed directory"
-                            )
-                        })?;
-                    let file_name = path
-                        .file_name()
-                        .and_then(|value| value.to_str())
-                        .ok_or_else(|| anyhow::anyhow!("file path has no valid file name"))?
-                        .to_owned();
-                    let outbound = OutboundMessage::file_with_root(
-                        &args.channel,
-                        &args.conversation_id,
-                        path,
-                        Some(&root),
-                    )?;
-                    (BASE64.encode(outbound.body.as_bytes()), Some(file_name))
-                }
-                _ => anyhow::bail!("provide exactly one of --text or --file"),
+            let text = args.text.map(Zeroizing::new);
+            let mut email = None;
+            let (body, file_name, conversation_id) = if args.channel == "email" {
+                anyhow::ensure!(
+                    text.is_none(),
+                    "email does not accept --text; provide the input envelope and body on stdin"
+                );
+                anyhow::ensure!(
+                    args.conversation_id.is_none(),
+                    "email does not accept --to; the recipient or draft belongs in stdin"
+                );
+                anyhow::ensure!(
+                    args.reply_to.is_none(),
+                    "email does not accept --reply-to; put thread in the stdin request"
+                );
+                anyhow::ensure!(
+                    args.file.is_none(),
+                    "email does not accept --file; put the attachment name and bytes on stdin"
+                );
+                let input = read_email_input()?;
+                email = Some(input.email);
+                (input.body, input.file_name, String::new())
+            } else {
+                let conversation_id = args
+                    .conversation_id
+                    .ok_or_else(|| anyhow::anyhow!("non-email send requires --to"))?;
+                let (body, file_name) = match args.file {
+                    Some(path) => {
+                        let root = std::env::var_os("EMO_SEND_ROOT")
+                            .map(PathBuf::from)
+                            .ok_or_else(|| {
+                                anyhow::anyhow!(
+                                    "--file is disabled: set EMO_SEND_ROOT to an allowed directory"
+                                )
+                            })?;
+                        let file_name = path
+                            .file_name()
+                            .and_then(|value| value.to_str())
+                            .ok_or_else(|| anyhow::anyhow!("file path has no valid file name"))?
+                            .to_owned();
+                        let outbound = OutboundMessage::file_with_root(
+                            &args.channel,
+                            &conversation_id,
+                            path,
+                            Some(&root),
+                        )?;
+                        (outbound.body, Some(file_name))
+                    }
+                    None => {
+                        let text =
+                            text.ok_or_else(|| anyhow::anyhow!("provide --text or --file"))?;
+                        (emo_core::SecretBytes::from_zeroizing_text(text), None)
+                    }
+                };
+                (body, file_name, conversation_id)
             };
+            let client = ensure_running(&paths).await?;
+            let body_base64 = body.to_base64_zeroizing();
+            let mut conversation_id = conversation_id;
+            if args.channel == "email" {
+                let request = email
+                    .as_mut()
+                    .expect("email channel requires a parsed email request");
+                if request
+                    .get("draft")
+                    .and_then(serde_json::Value::as_str)
+                    .is_none()
+                {
+                    let response = client
+                        .request(DaemonCommand::PrepareEmail {
+                            email: email.clone().expect("email request"),
+                            body_base64,
+                            file_name,
+                        })
+                        .await?;
+                    let ResponseBody::EmailPrepared { prepared } = response else {
+                        anyhow::bail!("unexpected email preparation response");
+                    };
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&serde_json::json!({
+                            "prepared": prepared,
+                            "next": "Every external email send requires explicit per-send owner approval. No trustworthy owner-provenance surface is configured, so delivery fails closed with human_approval_unavailable. Put the returned draft in the stdin email object to attempt delivery."
+                        }))?
+                    );
+                    return Ok(ExitCode::SUCCESS);
+                }
+                let draft = request
+                    .get("draft")
+                    .and_then(serde_json::Value::as_str)
+                    .ok_or_else(|| anyhow::anyhow!("email draft is missing"))?;
+                conversation_id = draft.to_owned();
+                email = Some(serde_json::json!({ "draft": draft }));
+            }
             let response = client
                 .request(DaemonCommand::SendMessage {
                     channel: args.channel,
-                    conversation_id: args.conversation_id,
+                    conversation_id,
                     body_base64,
                     file_name,
                     reply_to: args.reply_to,
+                    email,
                 })
-                .await?;
+                .await
+                .map_err(|error| match error {
+                    emo_core::EmoError::HumanApprovalUnavailable => {
+                        anyhow::anyhow!("human_approval_unavailable: {error}")
+                    }
+                    other => other.into(),
+                })?;
             match response {
                 ResponseBody::Sent { sent } => println!("{}", serde_json::to_string_pretty(&sent)?),
                 _ => anyhow::bail!("unexpected send response"),
@@ -351,21 +436,49 @@ async fn run() -> anyhow::Result<ExitCode> {
         Command::Recv(args) => {
             let client = ensure_running(&paths).await?;
             let start = Instant::now();
+            let mut after = args.after.clone();
+            let mut skipped_oversized = false;
             loop {
                 let response = client
                     .request(DaemonCommand::ReadMessages {
                         conversation_id: args.conversation.clone(),
-                        after: args.after.clone(),
+                        after: after.clone(),
                         limit: Some(args.limit),
                     })
                     .await?;
-                let messages = match response {
-                    ResponseBody::Messages { messages } => messages,
+                let (messages, next_cursor, overflow) = match response {
+                    ResponseBody::Messages {
+                        messages,
+                        next_cursor,
+                        overflow,
+                    } => (messages, next_cursor, overflow),
                     _ => anyhow::bail!("unexpected read response"),
                 };
+                if messages.is_empty()
+                    && let Some(cursor) = next_cursor
+                {
+                    // An omitted oversized message is not an empty mailbox.
+                    // Surface the omission even when later paging finds nothing.
+                    skipped_oversized = true;
+                    after = Some(cursor);
+                    continue;
+                }
                 if !messages.is_empty() {
+                    if skipped_oversized {
+                        eprintln!(
+                            "one or more messages exceeded the daemon IPC bound and were omitted"
+                        );
+                    }
+                    if overflow {
+                        eprintln!("message page reached the daemon bound; more messages remain");
+                    }
                     print_messages(&messages, args.json, args.ids_only)?;
                     return Ok(ExitCode::SUCCESS);
+                }
+                if skipped_oversized {
+                    eprintln!(
+                        "one or more messages exceeded the daemon IPC bound and were omitted"
+                    );
                 }
                 if !args.wait
                     || (args.timeout > 0 && start.elapsed() >= Duration::from_secs(args.timeout))
@@ -548,8 +661,192 @@ async fn run() -> anyhow::Result<ExitCode> {
                 }
                 Ok(ExitCode::SUCCESS)
             }
+            EmailCommand::Approve { draft } => {
+                anyhow::ensure!(
+                    draft == "-",
+                    "email approve requires --draft -; provide the handle on one stdin line"
+                );
+                let draft = read_single_bounded_stdin_line("email draft handle", 1024)?;
+                approve_email_draft(&paths, draft.as_str()).await?;
+                Ok(ExitCode::SUCCESS)
+            }
         },
     }
+}
+
+fn read_single_bounded_stdin_line(label: &str, limit: usize) -> anyhow::Result<Zeroizing<String>> {
+    let mut input = std::fs::File::from(std::io::stdin().as_fd().try_clone_to_owned()?);
+    let mut bytes = Zeroizing::new(Vec::new());
+    let mut chunk = Zeroizing::new([0; 1024]);
+    loop {
+        let count = match input.read(&mut chunk[..]) {
+            Ok(0) => break,
+            Ok(count) => count,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error.into()),
+        };
+        let end = chunk[..count]
+            .iter()
+            .position(|byte| *byte == b'\n')
+            .unwrap_or(count);
+        anyhow::ensure!(
+            bytes.len().saturating_add(end) <= limit,
+            "{label} from stdin exceeds the size limit"
+        );
+        bytes.extend_from_slice(&chunk[..end]);
+        chunk.zeroize();
+        if end < count {
+            break;
+        }
+    }
+    std::str::from_utf8(&bytes).map_err(|_| anyhow::anyhow!("{label} is not UTF-8"))?;
+    let mut value = String::from_utf8(std::mem::take(&mut *bytes))
+        .map_err(|_| anyhow::anyhow!("{label} is not UTF-8"))?;
+    if value.ends_with('\r') {
+        value.pop();
+    }
+    if value.chars().next().is_some_and(char::is_whitespace)
+        || value.chars().next_back().is_some_and(char::is_whitespace)
+    {
+        value.zeroize();
+        anyhow::bail!("{label} from stdin has surrounding whitespace");
+    }
+    Ok(Zeroizing::new(value))
+}
+
+async fn approve_email_draft(paths: &emo_daemon::EmoPaths, draft: &str) -> anyhow::Result<()> {
+    let client = ensure_running(paths).await?;
+    let response = client
+        .request(DaemonCommand::ReviewEmail {
+            draft: draft.to_owned(),
+        })
+        .await?;
+    let ResponseBody::EmailReview { review } = response else {
+        anyhow::bail!("unexpected email review response");
+    };
+    println!("{}", serde_json::to_string_pretty(&review)?);
+    // A TTY, typed string, or raw IPC caller is not human provenance. The
+    // production integration point is a separate owner-only broker; until one
+    // exists, this command must never report approval.
+    anyhow::bail!(
+        "human approval unavailable: no owner-provenance broker is configured; nothing was approved"
+    )
+}
+
+const MAX_EMAIL_HEADER_BYTES: usize = 64 * 1024;
+
+struct EmailCliInput {
+    email: serde_json::Value,
+    file_name: Option<String>,
+    body: emo_core::SecretBytes,
+}
+
+fn read_email_input() -> anyhow::Result<EmailCliInput> {
+    let stdin = std::io::stdin();
+    if stdin.is_terminal() {
+        eprintln!("Enter one JSON header line, then the body bytes, then press Ctrl-D:");
+    }
+    // Read directly from the descriptor into wiping storage. In particular, do
+    // not use Stdin's shared buffer or a BufReader whose read-ahead could retain
+    // body bytes outside a zeroizing owner.
+    let mut input = std::fs::File::from(stdin.as_fd().try_clone_to_owned()?);
+    let mut header = Zeroizing::new(Vec::new());
+    let mut body_prefix = Zeroizing::new(Vec::new());
+    let mut chunk = Zeroizing::new(vec![0; 8 * 1024]);
+    loop {
+        let count = match input.read(&mut chunk[..]) {
+            Ok(0) => anyhow::bail!("email stdin is missing the JSON header line"),
+            Ok(count) => count,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error.into()),
+        };
+        if let Some(newline) = chunk[..count].iter().position(|byte| *byte == b'\n') {
+            let before = &chunk[..newline];
+            if header.len().saturating_add(before.len()) > MAX_EMAIL_HEADER_BYTES {
+                anyhow::bail!("email JSON header from stdin exceeds the size limit");
+            }
+            header.extend_from_slice(before);
+            body_prefix.extend_from_slice(&chunk[newline + 1..count]);
+            break;
+        }
+        if header.len().saturating_add(count) > MAX_EMAIL_HEADER_BYTES {
+            anyhow::bail!("email JSON header from stdin exceeds the size limit");
+        }
+        header.extend_from_slice(&chunk[..count]);
+    }
+    chunk.zeroize();
+    if header.last() == Some(&b'\r') {
+        header.pop();
+    }
+    let (email, file_name) = parse_email_input_header(&header)?;
+    drop(header);
+    let limit = emo_core::DEFAULT_MAX_MESSAGE_BYTES;
+    let mut bytes = Zeroizing::new(vec![0; limit + 1]);
+    let prefix_len = body_prefix.len();
+    anyhow::ensure!(
+        prefix_len <= limit,
+        "email body from stdin exceeds the size limit"
+    );
+    bytes[..prefix_len].copy_from_slice(&body_prefix);
+    drop(body_prefix);
+    let mut used = prefix_len;
+    while used < bytes.len() {
+        match input.read(&mut bytes[used..]) {
+            Ok(0) => break,
+            Ok(count) => used += count,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error.into()),
+        }
+    }
+    anyhow::ensure!(
+        used <= limit,
+        "email body from stdin exceeds the size limit"
+    );
+    anyhow::ensure!(used != 0, "message body from stdin is empty");
+    if file_name.is_none() {
+        anyhow::ensure!(
+            std::str::from_utf8(&bytes[..used]).is_ok(),
+            "email body from stdin is not UTF-8"
+        );
+    }
+    bytes.truncate(used);
+    Ok(EmailCliInput {
+        email,
+        file_name,
+        body: emo_core::SecretBytes::from_zeroizing(bytes),
+    })
+}
+
+fn parse_email_input_header(header: &[u8]) -> anyhow::Result<(serde_json::Value, Option<String>)> {
+    let value = serde_json::from_slice::<serde_json::Value>(header)?;
+    let object = value
+        .as_object()
+        .ok_or_else(|| anyhow::anyhow!("email stdin header must contain a JSON object"))?;
+    let (email, file_name) = if let Some(email) = object.get("email") {
+        anyhow::ensure!(
+            email.is_object(),
+            "email stdin header `email` must contain a JSON object"
+        );
+        let file_name = object
+            .get("file_name")
+            .map(|value| {
+                value
+                    .as_str()
+                    .map(str::to_owned)
+                    .ok_or_else(|| anyhow::anyhow!("email stdin `file_name` must be a string"))
+            })
+            .transpose()?;
+        (email.clone(), file_name)
+    } else {
+        (value, None)
+    };
+    if let Some(name) = &file_name {
+        anyhow::ensure!(
+            !name.is_empty() && name.len() <= 255 && !name.chars().any(char::is_control),
+            "email stdin attachment name is invalid"
+        );
+    }
+    Ok((email, file_name))
 }
 
 fn read_discovery_address(address: Option<String>) -> anyhow::Result<String> {
@@ -761,5 +1058,39 @@ fn token_is_private(path: &std::path::Path) -> anyhow::Result<bool> {
     {
         let _ = metadata;
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_email_input_header;
+    use serde_json::json;
+
+    #[test]
+    fn cli_email_stdin_header_accepts_direct_and_attachment_envelopes() {
+        let (request, file_name) = parse_email_input_header(
+            br#"{"from":"owner@example.test","to":["friend@example.test"]}"#,
+        )
+        .unwrap();
+        assert_eq!(request["from"], "owner@example.test");
+        assert_eq!(request["to"], json!(["friend@example.test"]));
+        assert!(file_name.is_none());
+
+        let (request, file_name) = parse_email_input_header(
+            br#"{"email":{"draft":"email:draft:abc"},"file_name":"fixture.bin"}"#,
+        )
+        .unwrap();
+        assert_eq!(request["draft"], "email:draft:abc");
+        assert_eq!(file_name.as_deref(), Some("fixture.bin"));
+    }
+
+    #[test]
+    fn cli_email_stdin_header_rejects_malformed_or_oversized_names() {
+        assert!(parse_email_input_header(b"[]").is_err());
+        assert!(parse_email_input_header(b"not-json").is_err());
+        assert!(parse_email_input_header(br#"{"email":[],"file_name":"x"}"#).is_err());
+        assert!(parse_email_input_header(br#"{"email":{},"file_name":7}"#).is_err());
+        assert!(parse_email_input_header(br#"{"email":{},"file_name":""}"#).is_err());
+        assert!(parse_email_input_header(br#"{"email":{},"file_name":"bad\nname"}"#).is_err());
     }
 }

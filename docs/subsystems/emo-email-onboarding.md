@@ -2,7 +2,7 @@
 
 Offline capability registry and discovery contracts for email setup. This
 crate is intentionally separate from the transport: it defines the single
-`email` channel's future account metadata, never a new channel id.
+`email` channel's account-discovery metadata, never a new channel id.
 
 ## What exists in this slice
 
@@ -89,8 +89,8 @@ personal 163 entry explicitly labels its NetEase enterprise page as an
 unconfirmed general reference, Tencent Exmail labels `service.rtxmail.net` as an
 unconfirmed non-canonical reference, and QQ Mail labels Tencent HiFlow as a
 secondary integration reference. All three require user confirmation.
-The separate, still-unmerged channel work owns transport and send semantics;
-this slice does not change or claim those interfaces.
+The unified email channel owns transport and send semantics; this discovery
+slice does not change or claim those interfaces.
 
 ## Owner-supplied requirements
 

@@ -14,6 +14,7 @@ and the [no-persistence decision](../adr/0002-no-message-storage.md).
 | [emo-channel-discord](emo-channel-discord.md) | Official Discord Bot Gateway and REST text channel |
 | [emo-channel-wechat-desktop](emo-channel-wechat-desktop.md) | Opt-in WeChat channel `wechat` / `微信` desktop AX connector |
 | [emo-channel-wecom](emo-channel-wecom.md) | Official WeCom Intelligent Bot channel `wecom` / `企业微信` |
+| [emo-channel-email](emo-channel-email.md) | Unified email channel over rustls IMAP/SMTP transports |
 | [emo-channel-slack](emo-channel-slack.md) | Official Slack Socket Mode channel and Web API text sender |
 | [emo-channel-telegram](emo-channel-telegram.md) | Official Telegram Bot API outbound long polling and text sends |
 | [emo-channel-xiaohongshu](emo-channel-xiaohongshu.md) | Official Xiaohongshu mini-program customer-service GET challenge only; POST/send/media fail closed |
@@ -58,6 +59,8 @@ Cross-cutting material:
 - [Weibo official facts and blockers](emo-channel-weibo.md#official-facts-and-missing-facts)
 - [Bilibili capability blocker](emo-channel-bilibili.md#minimum-owner-approval-before-implementation)
 - [Isolated runtime host ADR](../adr/0003-isolated-runtime-host.md)
+- [Unified email channel](emo-channel-email.md)
+- [Unified email channel ADR](../adr/0004-unified-email-channel.md)
 - [Development RSI loop and metrics](../engineering/development-rsi.md)
 - [Read-only Orca worker recovery](../engineering/worker-recovery.md)
 - [Independent review checklist](../engineering/review-checklist.md)

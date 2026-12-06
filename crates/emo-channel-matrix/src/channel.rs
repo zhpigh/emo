@@ -304,6 +304,7 @@ impl Channel for MatrixChannel {
             id: self.id().into(),
             display_name: "Matrix".into(),
             connected: self.connected.load(Ordering::SeqCst),
+            degraded: false,
             can_send_text: self.config.send_enabled(),
             can_send_file: false,
             can_download: false,

@@ -171,6 +171,7 @@ impl Channel for ViberChannel {
             id: self.id().into(),
             display_name: "Viber".into(),
             connected: self.connected.load(Ordering::SeqCst),
+            degraded: false,
             can_send_text: true,
             can_send_file: false,
             can_download: false,

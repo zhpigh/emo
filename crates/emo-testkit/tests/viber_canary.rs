@@ -147,9 +147,10 @@ async fn client_send(paths: &EmoPaths, canary: &str) -> ResponseBody {
         .request(Command::SendMessage {
             channel: "viber".into(),
             conversation_id: "user:viber-user-123=".into(),
-            body_base64: BASE64.encode(canary.as_bytes()),
+            body_base64: BASE64.encode(canary.as_bytes()).into(),
             file_name: None,
             reply_to: None,
+            email: None,
         })
         .await
         .unwrap()

@@ -24,6 +24,21 @@ any write. Current adapters never run a discovered client, bypass approval
 settings, intercept prompts, execute hooks, or persist credentials or message
 content.
 
+## Email is not a plugin-v1 descriptor
+
+The item-88 plugin-v1 manifest cannot faithfully represent email. Its closed
+empty configuration schema, static empty credential/environment lists,
+`harness.plan`-only capability, and disabled attachments cannot express dynamic
+`EMO_EMAIL_ACCOUNT_<PREFIX>_*` credential names selected by the daemon, two-step
+pending drafts, attachment bytes, or daemon-owned single-use owner approval.
+Email remains on the native channel, MCP/CLI, and local IPC approval path in
+[ADR 0004](../../docs/adr/0004-unified-email-channel.md). A future plugin host
+must extend the contract before integrating email and must not remove attachment
+sends, weaken dynamic account credentials, or make Harness confirmation a
+substitute for daemon approval. ADR 0004 is reserved for email (performance
+ADRs start at 0005); plugin-v1 work must link to it and take the next free ADR
+number rather than reuse or renumber it.
+
 ## Descriptors
 
 | id | official config | limitation |

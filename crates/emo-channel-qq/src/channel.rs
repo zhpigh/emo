@@ -267,6 +267,7 @@ impl Channel for QqChannel {
             id: self.id().into(),
             display_name: "QQ".into(),
             connected: self.connected.load(Ordering::SeqCst),
+            degraded: false,
             can_send_text: true,
             can_send_file: true,
             can_download: true,

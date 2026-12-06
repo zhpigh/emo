@@ -56,7 +56,7 @@ async fn canary_does_not_reach_disk_after_send_receive_and_restart() {
         .unwrap();
     let mut read_body = String::new();
     for _ in 0..50 {
-        let ResponseBody::Messages { messages } = client
+        let ResponseBody::Messages { messages, .. } = client
             .request(Command::ReadMessages {
                 conversation_id: Some("canary-conversation".into()),
                 after: None,
@@ -82,9 +82,12 @@ async fn canary_does_not_reach_disk_after_send_receive_and_restart() {
         .request(Command::SendMessage {
             channel: "fake".into(),
             conversation_id: "canary-conversation".into(),
-            body_base64: BASE64.encode(format!("{canary}-outbound").as_bytes()),
+            body_base64: BASE64
+                .encode(format!("{canary}-outbound").as_bytes())
+                .into(),
             file_name: None,
             reply_to: None,
+            email: None,
         })
         .await
         .unwrap()

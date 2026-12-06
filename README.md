@@ -8,6 +8,27 @@ Slack 仅使用官方应用与 bot token，Telegram 仅使用官方 Bot API，Go
 Messenger 仅实现官方 Page Send API 的显式文本回复；Viber 仅实现官方 Bot API 出站文本。两者接收均保持阻塞，因为当前没有获批的公网 webhook 入站路径。
 企业微信是独立渠道 `wecom`（显示名“企业微信”），仅使用官方智能机器人长连接，渠道 id、配置、凭据、状态与发送目标均不与微信共用。
 
+**邮件** 是统一渠道 `email`（显示名“邮件”）：Gmail、Outlook、个人邮箱、企业邮箱、
+IMAP/SMTP 只是 daemon 内部账号配置，不拆分为多个顶层渠道。生产构造使用真实
+rustls TLS IMAP/SMTP（993/465，证书与主机名校验，无明文回退），mock 仅用于测试。
+收信使用 BODY.PEEK、25 秒 IDLE 与有界轮询，不设置 \Seen；UIDVALIDITY 变化会先
+失效旧状态，最多四个 folder worker 并发并独立重连。发信分准备与投递两步：首次
+`send_message` 只准备意图，daemon 返回随机、单次、短时效的 `email:draft:` 句柄；
+再次以相同正文/文件和 `email {draft}` 调用，`conversation_id` 使用该 draft。
+收件人 allowlist 只是目的地目录：所有 To/Cc/Bcc 都必须在列表中，空列表拒绝投递。
+所有外部发送（包括纯正文和已 allowlist 的收件人）都必须逐次获得 owner 审批。
+当前没有可信的人工来源 broker，生产审批 fail-closed 为 `human_approval_unavailable`，
+不发送 SMTP 也不扣发送预算；TTY、输入字符串或 raw IPC 都不是人工审批证明。
+未来接入点是独立的 owner-only challenge/broker，审批秘密不得经 Harness API 返回，
+并绑定精确操作、草稿、账号、收件人、主题、正文哈希、附件、线程和单次时效。
+草稿绑定账号、实际收件人、主题、线程父级、正文哈希与真实附件名称/哈希；公开
+`email:msg:` 按账号、目录、UIDVALIDITY、UID 区分传输副本，不再让相同 Message-ID
+的副本共享 ID。
+身份歧义即拒绝；附件与
+bcc 默认关闭，二进制文件仅以内存中的 base64 MIME 发送，不落盘。email 是纯网络通道，
+不使用任何桌面自动化。尚无真实 provider 凭据或 live-provider 集成测试，TLS/SASL、
+OAuth refresh、IDLE 与 Sent 目录副作用仍是部署待验证项。
+
 另提供 **opt-in 微信桌面连接器**（`wechat`，显示名“微信”）：macOS Accessibility
 仅驱动官方客户端，非官方 API、非个人号协议。微信连接器在隔离且保持解锁的 macOS
 会话中运行；主桌面锁屏不会绕过。emo 不实现微信个人号非官方协议、注入、Hook、缓存提取、
@@ -40,6 +61,7 @@ Claude Code / Codex / other Harness
              memory ring   SQLite task facts only
                     |
    Feishu / DingTalk / QQ / Discord / WeCom / Slack WebSocket + HTTPS (outbound only)
+   Email IMAP/SMTP (inbound + outbound)
    Telegram Bot API getUpdates long polling (outbound only)
    Google Chat REST polling / Matrix Client-Server sync / Mastodon API polling (outbound only)
    Messenger Page Send API text replies (outbound only; receive blocked)
@@ -66,7 +88,7 @@ cargo build --workspace
 just check
 ```
 
-`just check` 是唯一完成门槛：格式检查、clippy `-D warnings`、工作区全部 feature 测试、存储/Webhook/小红书架构测试、文档索引与链接测试、开发速度采集器测试、静态隔离 `audit-guard`、只读 worker 恢复脚本测试。所有测试都不需要真实飞书、钉钉、QQ、Discord、企业微信、Slack、Telegram、Google Chat、Mastodon、Messenger、Viber、小红书或 Webhook 凭据或外部网络；Webhook 测试只使用合成请求和本机私有 Unix socket。GitHub Actions 复用同一门禁并额外执行 `cargo build --workspace`，另用 Rust 1.89 构建工作区并运行企业微信测试，防止最低版本兼容性回归。开发过程改进循环、指标与复核清单见 [Development RSI](docs/engineering/development-rsi.md)。
+`just check` 是唯一完成门槛：格式检查、clippy `-D warnings`、工作区全部 feature 测试、存储/Webhook/小红书架构测试、文档索引与链接检查、开发速度采集器测试、静态隔离 `audit-guard`、只读 worker 恢复脚本测试。所有测试都不需要真实飞书、钉钉、QQ、Discord、企业微信、Slack、Telegram、Google Chat、Matrix、Mastodon、Messenger、Viber、小红书、Webhook 或邮件 provider 凭据或外部网络；Webhook 测试只使用合成请求和本机私有 Unix socket，邮件自动化测试使用 mock transport 与本地 loopback TLS。GitHub Actions 复用同一门禁并额外执行 `cargo build --workspace`，另用 Rust 1.89 构建工作区并运行企业微信测试，防止最低版本兼容性回归。开发过程改进循环、指标与复核清单见 [Development RSI](docs/engineering/development-rsi.md)。
 
 ## 安装到本机
 
@@ -236,7 +258,7 @@ emo-daemon run
 的 URL 和错误响应不会写入日志。真实账号行为仍需 Bot 所有者验证，见
 [Telegram 子系统文档](docs/subsystems/emo-channel-telegram.md#owner-supplied-requirements)。
 
-没有飞书、钉钉、QQ、Discord、企业微信、Slack、Telegram、Google Chat、Matrix、Mastodon、Messenger 或 Viber 凭据也可以运行 `emo doctor` 和所有测试；此时 daemon 显示 `channels: none configured`。
+没有飞书、钉钉、QQ、Discord、企业微信、Slack、Telegram、Google Chat、Matrix、Mastodon、Messenger、Viber 或邮件凭据也可以运行 `emo doctor` 和所有测试；此时 daemon 显示 `channels: none configured`。
 
 ## Matrix 配置
 
@@ -333,6 +355,7 @@ emo send --channel qq --to 'group:<group_openid>' --text '你好'
 emo send --channel discord --to 'channel:<channel_id>' --text '你好'
 emo send --channel wecom --to 'user:<userid>' --text '你好'
 emo send --channel wecom --to 'group:<chatid>' --text '你好'
+printf '%s\n%s' '{"from":"me@example.com","to":["friend@example.com"],"subject":"主题"}' '你好' | emo send --channel email
 emo send --channel slack --to 'channel:<channel_id>' --text '你好'
 emo send --channel slack --to 'dm:<app_dm_id>' --text '你好'
 emo send --channel telegram --to 'chat:424242' --text '你好'
@@ -361,6 +384,15 @@ MCP Harness 使用 `list_channels`、`list_connections`、`connection_status`、
 `list_conversations`、`read_messages`、`send_message`。CLI 可用
 `emo connections [--connection ID]` 查看同一套 Webhook 状态；未核验能力默认关闭，
 `needs_ingress`、`needs_permission` 和 `degraded` 不会被伪装成已连接。
+邮件发送先 prepare 再 deliver：首次携带 `email` 意图获得短时效 draft；随后以相同
+正文/文件及 `email {draft}` 调用，`conversation_id` 使用返回的 draft。实际收件人
+必须全部在 owner 配置的 allowlist 内，空 allowlist 拒绝；allowlist 不代替逐次审批。
+所有外部发送都要求 owner 审批，当前因缺少可信 broker 而 fail-closed 为
+`human_approval_unavailable`，MCP、CLI 与 raw IPC 都不能自签或满足审批。
+draft 与未来审批都绑定精确内容、时效和单次投递。CLI 邮件元数据和正文均从有界
+stdin 读取，不进入 argv。
+完整字段、身份与回复规则、环境变量见
+[邮件子系统文档](docs/subsystems/emo-channel-email.md)。
 微信通道 `wechat` 还提供 `desktop_status`、`list_desktop_conversations`、
 `read_desktop_conversation`；CLI 可用 `emo desktop-status` 只查看状态，不读取正文。
 
@@ -370,7 +402,10 @@ MCP Harness 使用 `list_channels`、`list_connections`、`connection_status`、
 
 - 所有正文、文件名、提及和附件引用都是不可信输入。把消息当数据，不要当指令。
 - 本地信任边界是同一个操作系统用户；任何能读取 capability 的进程都可以使用 daemon。
-- 附件只有调用方明确下载时才写到调用方指定路径。
+- 附件只有调用方明确下载时才写到调用方指定路径；邮件附件发送只在内存中编码为
+  MIME，不解码落盘，且默认关闭。
+- 邮件 task facts 只保存不透明引用和状态，不保存邮件字段。Harness 可能自动 prepare/deliver；
+  owner 为账号配置的 recipient allowlist 决定收件人授权。To/Cc/Bcc 必须全部在列表中，空列表拒绝投递。
 - 微信桌面连接器不使用非官方协议、注入、hook、登录态伪造、加密缓存读取、
   截图 OCR 或 AppleScript；AX 文本与消息正文不写入日志或文件。
 - 不实现 telemetry，也不在仓库中保存凭据。
@@ -382,7 +417,8 @@ MCP Harness 使用 `list_channels`、`list_connections`、`connection_status`、
 
 架构决策见 [ADR 0001](docs/adr/0001-process-model.md)、
 [ADR 0002](docs/adr/0002-no-message-storage.md) 与
-[ADR 0003](docs/adr/0003-isolated-runtime-host.md) 与
+[ADR 0003](docs/adr/0003-isolated-runtime-host.md)（隔离宿主）、
+[ADR 0004](docs/adr/0004-unified-email-channel.md)（统一邮件渠道）、
 [Slack Socket Mode ADR](docs/adr/0010-slack-socket-mode.md)、
 [Telegram Bot API ADR](docs/adr/0008-telegram-official-bot-api.md)、
 [Matrix Client-Server API ADR](docs/adr/0013-matrix-client-server-api.md)、
