@@ -141,17 +141,20 @@ async fn requires_reply_and_validates_text_without_network() {
             .await
             .is_err()
     );
-    assert!(matches!(
-        channel
-            .send_text(
-                "psid:111222333",
-                &SecretBytes::new(vec![b'x'; DEFAULT_MAX_MESSAGE_BYTES + 1]),
-                Some("mid.1")
-            )
-            .await,
-        Err(EmoError::MessageTooLarge { size, limit })
-            if size == DEFAULT_MAX_MESSAGE_BYTES + 1 && limit == DEFAULT_MAX_MESSAGE_BYTES,
-    ));
+    let oversized = channel
+        .send_text(
+            "psid:111222333",
+            &SecretBytes::new(vec![b'x'; DEFAULT_MAX_MESSAGE_BYTES + 1]),
+            Some("mid.1"),
+        )
+        .await;
+    match oversized {
+        Err(EmoError::MessageTooLarge { size, limit }) => assert_eq!(
+            (size, limit),
+            (DEFAULT_MAX_MESSAGE_BYTES + 1, DEFAULT_MAX_MESSAGE_BYTES)
+        ),
+        other => panic!("expected MessageTooLarge, got {other:?}"),
+    }
     assert!(transport.calls.lock().unwrap().is_empty());
 }
 
