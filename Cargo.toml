@@ -21,6 +21,7 @@ members = [
     "crates/emo-channel-mastodon",
     "crates/emo-channel-messenger",
     "crates/emo-channel-weibo",
+    "crates/emo-channel-bilibili",
     "crates/emo-email-onboarding",
     "crates/emo-mcp",
     "crates/emo-harness",
