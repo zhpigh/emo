@@ -485,23 +485,41 @@ impl HarnessAdapter {
                     .is_some_and(|args| args.is_empty());
                 let env_matches = previous.get("env").is_some_and(|env| {
                     env.as_table_like().is_some_and(|env| {
-                        env.len() == 1
-                            && env.get("EMO_HOME").and_then(|item| item.as_str()) == Some(home)
+                        env.get("EMO_HOME").and_then(|item| item.as_str()) == Some(home)
+                            && env.iter().all(|(_, value)| value.as_str().is_some())
                     })
                 });
+                // Official Grok Build stdio fields. Remote-transport fields
+                // remain manual-review conflicts for this local-only adapter.
                 let allowed_keys = [
                     "command",
                     "args",
                     "env",
+                    "cwd",
                     "enabled",
+                    "oauth",
+                    "setup",
                     "startup_timeout_sec",
                     "tool_timeout_sec",
                     "tool_timeouts",
+                    "expose_image_base64",
                 ];
                 let only_known_keys = previous.iter().all(|(key, _)| allowed_keys.contains(&key));
                 let enabled_matches = previous
                     .get("enabled")
                     .is_none_or(|item| item.as_bool() == Some(true));
+                let optional_fields_valid = previous
+                    .get("cwd")
+                    .is_none_or(|item| item.as_str().is_some())
+                    && previous
+                        .get("expose_image_base64")
+                        .is_none_or(|item| item.as_bool().is_some())
+                    && previous
+                        .get("oauth")
+                        .is_none_or(|item| item.as_table_like().is_some())
+                    && previous
+                        .get("setup")
+                        .is_none_or(|item| item.as_table_like().is_some());
                 let timeout_values_valid = ["startup_timeout_sec", "tool_timeout_sec"]
                     .into_iter()
                     .all(|key| previous.get(key).is_none_or(is_unsigned_toml_integer))
@@ -517,7 +535,8 @@ impl HarnessAdapter {
                         && args_empty
                         && env_matches
                         && only_known_keys
-                        && enabled_matches,
+                        && enabled_matches
+                        && optional_fields_valid,
                     "existing emo entry differs; review it manually"
                 );
             }

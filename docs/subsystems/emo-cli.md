@@ -104,12 +104,15 @@ changed, so an acknowledgment cannot authorize a different state than the one
 reviewed. Workspace file/parent symlinks are rejected before contents are read,
 and T3 Code's final effective-settings symlink also fails closed.
 
-Pi honors absolute `PI_CODING_AGENT_DIR` as `<dir>/mcp.json`, and T3 Code honors
-absolute `T3CODE_HOME` as `<home>/userdata/settings.json`; the corresponding
-exact `EMO_*` file override wins. When oh-my-pi-specific context is present, the
-shared `PI_CODING_AGENT_DIR` is not treated as a Pi redirect; Pi-only evidence
-likewise prevents a second oh-my-pi target. Invalid or empty native values fail
-with content-free diagnostics. gptme's project detection includes explicit
+Pi honors absolute `PI_CODING_AGENT_DIR` as `<dir>/mcp.json` when independent
+Pi evidence establishes ownership, and T3 Code honors absolute `T3CODE_HOME` as
+`<home>/userdata/settings.json`; the corresponding exact `EMO_*` file override
+wins. When oh-my-pi-specific context is present, the shared
+`PI_CODING_AGENT_DIR` is not treated as a Pi redirect; Pi-only evidence likewise
+prevents a second oh-my-pi target. Without independent evidence for either
+client, the shared variable is ambiguous and aborts during planning before
+detection or writes. Invalid or empty native values fail with content-free
+diagnostics. gptme's project detection includes explicit
 `auto_start = false`; an absent optional value is not classified as an explicit
 project override, and emo writes `auto_start = true` in the user-scope entry.
 

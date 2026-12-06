@@ -134,15 +134,15 @@ It also writes `$EMO_HOME/GUIDE.md`, the Harness-independent fallback guide.
 | Zed | `~/.config/zed/settings.json` on macOS and normal Linux, `~/.config/zed/`, `zed` on `PATH`, or exact `EMO_ZED_SETTINGS_PATH` | `context_servers.emo` with `command`/`args`/`env`; strict JSON only | Official docs + offline strict-JSON fixture; JSONC and live session excluded |
 | Devin Local | `~/.config/devin/mcp_config.json`, `~/.config/devin/`, `devin` on `PATH`, or exact `EMO_DEVIN_MCP_PATH` | `mcpServers.emo` with `command`/`args`/`env`; current Local 3.6 / v3000.3 path | Official docs + offline strict-JSON fixture; no live Devin or legacy Windsurf session |
 | Roo Code | Existing VS Code globalStorage `settings/mcp_settings.json`, or exact `EMO_ROO_MCP_SETTINGS_PATH` | `mcpServers.emo` with `command`/`args`/`env`; editor-redirected storage requires the override | Official docs/extension 3.53.0 + offline strict-JSON fixture; no live session |
-| Pi | `~/.pi/agent/mcp.json`, `~/.pi/agent/`, `pi` on `PATH`, absolute `PI_CODING_AGENT_DIR` (selects `<dir>/mcp.json`), or exact `EMO_PI_MCP_PATH` | `mcpServers.emo` with `type: stdio` and `command`/`args`/`env`; workspace-root `.pi/mcp.json` is checked read-only and never written; any same-name project entry, including `enabled: false`, may override or disable the user-scope server and requires explicit acknowledgment | Official docs + offline strict-JSON fixture; no live session |
+| Pi | `~/.pi/agent/mcp.json`, `~/.pi/agent/`, `pi` on `PATH`, absolute `PI_CODING_AGENT_DIR` with independent Pi evidence (selects `<dir>/mcp.json`), or exact `EMO_PI_MCP_PATH` | `mcpServers.emo` with `type: stdio` and `command`/`args`/`env`; workspace-root `.pi/mcp.json` is checked read-only and never written; any same-name project entry, including `enabled: false`, may override or disable the user-scope server and requires explicit acknowledgment | Official docs + offline strict-JSON fixture; no live session |
 | T3 Code | `~/.t3/userdata/settings.json`, `~/.t3/userdata/`, `t3` on `PATH`, absolute `T3CODE_HOME` (selects `<home>/userdata/settings.json`), or exact `EMO_T3_CODE_SETTINGS_PATH` | `mcpServers.emo` with flattened `command`/`args`/`env`; any `projectSettingsOverrides` `emo` entry in the effective settings file requires explicit acknowledgment, project bytes must remain unchanged through apply, and project entries are never modified | Official docs/source + offline strict-JSON fixture; no live session |
 | gptme | `~/.config/gptme/config.toml`, `~/.config/gptme/`, `gptme` on `PATH`, installation evidence under absolute `XDG_CONFIG_HOME`, or exact `EMO_GPTME_CONFIG_PATH` | Comment-preserving `[[mcp.servers]]` entry named `emo`; missing MCP enablement is added, while explicit disablement and sibling runtime/local overlays abort; workspace `gptme.toml`/`gptme.local.toml` and `.github/gptme.toml`/`.github/gptme.local.toml` overrides, `enabled = false`, or explicit `auto_start = false` require acknowledgment and are never modified | Official docs/source + offline TOML fixture; no live session |
 | Goose | Existing shared YAML at `$XDG_CONFIG_HOME/goose/config.yaml`, `~/.config/goose/config.yaml`, absolute `$GOOSE_PATH_ROOT/config/config.yaml`, or exact `EMO_GOOSE_CONFIG_PATH`; binary presence alone is insufficient | Comment-preserving `extensions.emo` stdio entry; aliases, tags and merge keys are rejected; provider/model/permission policy is unchanged | Official docs/source + offline YAML fixture; no live session |
 | Codewhale | `~/.codewhale/mcp.json`, `~/.codewhale/`, `codewhale` on `PATH`, or exact `CODEWHALE_MCP_CONFIG` | Canonical `servers.emo` with `command`/`args`/`env`; compatibility `mcpServers` requires manual review | Official MCP docs + offline strict-JSON fixture; no live session |
 | Jcode | `~/.jcode/mcp.json`, `~/.jcode/`, or `jcode` on `PATH` | `mcpServers.emo` with `command`/`args`/`env`; project config is not written | Official usage guide + offline strict-JSON fixture; no live session |
 | DeepCode | `~/.deepcode/deepcode_config.json`, `~/.deepcode/`, `deepcode` on `PATH`, or `DEEPCODE_HOME` | `mcpServers.emo` in `$DEEPCODE_HOME/deepcode_config.json`; project config is not written | Official MCP/configuration docs + offline strict-JSON fixture; no live session |
-| oh-my-pi | `~/.omp/agent/mcp.json`, `~/.omp/agent/`, `omp` on `PATH`, or an official directory/profile selector | `mcpServers.emo` in the active user file: home-joined `PI_CONFIG_DIR`, default-profile `PI_CODING_AGENT_DIR`, or `OMP_PROFILE`/legacy `PI_PROFILE` named-profile path; `disabledServers` containing `emo` fails closed, while `enabledServers` is only a force-enable list | Official OMP MCP/directory sources + isolated-home strict-JSON fixtures; no live session |
-| Grok Build | `~/.grok/config.toml`, `~/.grok/`, `grok` on `PATH`, or `GROK_HOME` | `[mcp_servers.emo]` in `$GROK_HOME/config.toml`; comments and valid enabled/unsigned-timeout policy, including `tool_timeouts`, are preserved | Official MCP/configuration schema + offline TOML fixtures; no live session |
+| oh-my-pi | `~/.omp/agent/mcp.json`, `~/.omp/agent/`, `omp` on `PATH`, or an official directory/profile selector; shared `PI_CODING_AGENT_DIR` alone is ambiguous | `mcpServers.emo` in the active user file: home-joined `PI_CONFIG_DIR`, default-profile `PI_CODING_AGENT_DIR` with oh-my-pi evidence, or `OMP_PROFILE`/legacy `PI_PROFILE` named-profile path; `disabledServers` containing `emo` fails closed, while `enabledServers` is only a force-enable list | Official OMP MCP/directory sources + isolated-home strict-JSON fixtures; no live session |
+| Grok Build | `~/.grok/config.toml`, `~/.grok/`, `grok` on `PATH`, or `GROK_HOME` | `[mcp_servers.emo]` in `$GROK_HOME/config.toml`; comments, valid enabled/unsigned-timeout policy including `tool_timeouts`, official stdio options, and additional string environment entries are preserved | Official MCP/configuration schema + offline TOML fixtures; no live session |
 
 `emo harness list` and `emo harness show <id>` work offline. `show` also prints the adapter version, API/protocol version, inclusive core compatibility, declared capabilities and verification label. See the [support matrix](harness-matrix.md) for official sources and deferred tools. Other clients are **unsupported by setup**; consult their official configuration docs before using the generic recipe. New adapters do not overwrite conflicting `emo` entries, bypass approvals, or add skills. Use a trusted local path and confirm the target and content before sending. Reported paths are placeholders; the private MCP configuration uses real absolute paths so clients can launch the binary. No channel credential is passed in the generated server entry.
 
@@ -164,23 +164,29 @@ override directory. `EMO_CURSOR_MCP_PATH`, `EMO_CONTINUE_CONFIG_PATH`,
 `EMO_GOOSE_CONFIG_PATH` and `CODEWHALE_MCP_CONFIG` are exact config-file
 overrides, while `EMO_OPENCODE_CONFIG_DIR` is a directory containing
 `opencode.json`. Continue, Roo Code and Goose still require the override file to
-exist. Pi's native `PI_CODING_AGENT_DIR` selects `<dir>/mcp.json`, and T3 Code's
-native `T3CODE_HOME` selects `<home>/userdata/settings.json`; both must be
-non-empty absolute paths, and invalid values fail with content-free diagnostics.
-The corresponding exact `EMO_*` file override wins over either native variable.
+exist. Pi's native `PI_CODING_AGENT_DIR` selects `<dir>/mcp.json` when
+independent evidence identifies Pi as its owner, and T3 Code's native
+`T3CODE_HOME` selects `<home>/userdata/settings.json`; both must be non-empty
+absolute paths, and invalid values fail with content-free diagnostics. The
+corresponding exact `EMO_*` file override wins over either native variable.
 Because `PI_CODING_AGENT_DIR` is shared with oh-my-pi, oh-my-pi-specific
 selectors or installation evidence make it an oh-my-pi selector; Pi then uses
 its own default path unless `EMO_PI_MCP_PATH` selects another file. Pi-only
-evidence prevents the shared value from creating a second oh-my-pi target.
-Pi's own `--agent-dir` flag has higher runtime precedence than
-`PI_CODING_AGENT_DIR`, but setup cannot observe a future command-line flag; use
-`EMO_PI_MCP_PATH` when the runtime flag selects a different directory.
+evidence prevents the shared value from creating a second oh-my-pi target. If
+the shared variable is set without independent Pi or oh-my-pi evidence, planning
+fails closed as ambiguous; use `EMO_PI_MCP_PATH` to select Pi explicitly or an
+oh-my-pi config/profile selector to select oh-my-pi. Pi's own `--agent-dir` flag
+has higher runtime precedence than `PI_CODING_AGENT_DIR`, but setup cannot
+observe a future command-line flag; use `EMO_PI_MCP_PATH` when the runtime flag
+selects a different directory.
 
 `PI_CONFIG_DIR` is also official, but OMP treats it as a value joined to the
 user home rather than a generic absolute override: `.config/omp` selects
 `$HOME/.config/omp`, and `/tmp/omp` selects `$HOME/tmp/omp`. For the default
-profile, a non-empty `PI_CODING_AGENT_DIR` is resolved as OMP resolves it.
-`OMP_PROFILE` takes precedence whenever present, including an empty value;
+profile, a non-empty `PI_CODING_AGENT_DIR` is resolved as OMP resolves it when
+oh-my-pi ownership is established by another selector or installation evidence;
+the shared variable alone is rejected as ambiguous. `OMP_PROFILE` takes
+precedence whenever present, including an empty value;
 otherwise legacy `PI_PROFILE` is used. A named profile selects
 `$config_root/profiles/<name>/agent/mcp.json` and ignores
 `PI_CODING_AGENT_DIR`. Invalid or unrepresentable selectors abort before any

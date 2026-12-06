@@ -6,6 +6,7 @@ mod render;
 
 pub use capability::{
     Format, HarnessAdapter, InstallContext, McpServerSpec, ProjectConfigSnapshot,
+    validate_shared_agent_selector,
 };
 pub use registry::ADAPTERS;
 pub use render::parse_strict_json;

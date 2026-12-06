@@ -289,7 +289,7 @@ async fn run() -> anyhow::Result<ExitCode> {
                             "configuration: existing editor-globalStorage-specific file required; use EMO_ROO_MCP_SETTINGS_PATH for custom storage; strict JSON only"
                         ),
                         emo_harness::Format::PiJson => println!(
-                            "configuration: user-scope mcpServers stdio entry; strict JSON only; EMO_PI_MCP_PATH is an exact file override; any project .pi/mcp.json mcpServers.emo entry at the current workspace root, including enabled=false, may override or disable the user-scope server and requires --acknowledge-project-overrides without being modified"
+                            "configuration: user-scope mcpServers stdio entry; strict JSON only; EMO_PI_MCP_PATH is an exact file override; absolute PI_CODING_AGENT_DIR selects mcp.json only with independent Pi evidence, and the shared variable alone is ambiguous; any project .pi/mcp.json mcpServers.emo entry at the current workspace root, including enabled=false, may override or disable the user-scope server and requires --acknowledge-project-overrides without being modified"
                         ),
                         emo_harness::Format::T3CodeJson => println!(
                             "configuration: user mcpServers flattened command/args/env entry; strict JSON only; EMO_T3_CODE_SETTINGS_PATH is an exact file override; any projectSettingsOverrides emo entry in the effective settings file requires --acknowledge-project-overrides because T3 project-id derivation is not available"
@@ -301,10 +301,10 @@ async fn run() -> anyhow::Result<ExitCode> {
                             "configuration: existing shared YAML required; comment-preserving extensions.emo stdio entry; aliases, tags and merge keys are rejected; etcetera 0.11 uses XDG on macOS and Linux, so absolute XDG_CONFIG_HOME selects goose/config.yaml and absolute GOOSE_PATH_ROOT selects config/config.yaml; EMO_GOOSE_CONFIG_PATH is an exact file override"
                         ),
                         emo_harness::Format::OhMyPiJson => println!(
-                            "configuration: strict JSON only; PI_CONFIG_DIR is home-relative; PI_CODING_AGENT_DIR applies to the default profile; OMP_PROFILE wins over legacy PI_PROFILE; named profiles use <config root>/profiles/<name>/agent/mcp.json"
+                            "configuration: strict JSON only; PI_CONFIG_DIR is home-relative; PI_CODING_AGENT_DIR applies to the default profile when independent oh-my-pi evidence establishes ownership, and the shared variable alone is ambiguous; OMP_PROFILE wins over legacy PI_PROFILE; named profiles use <config root>/profiles/<name>/agent/mcp.json"
                         ),
                         emo_harness::Format::GrokToml => println!(
-                            "configuration: comment-preserving TOML with inline or expanded tables; disabled_mcp_servers containing emo and invalid enabled/timeout policy fail closed"
+                            "configuration: comment-preserving TOML with inline or expanded tables; official stdio options and additional string environment entries are preserved; disabled_mcp_servers containing emo and invalid enabled/timeout policy fail closed"
                         ),
                         _ => {}
                     }

@@ -371,7 +371,7 @@ fn oh_my_pi_environment_selectors_are_collected_and_invalid_values_are_redacted(
     for (name, value, valid) in [
         ("PI_CONFIG_DIR", PathBuf::from(".config/omp"), true),
         ("PI_CONFIG_DIR", PathBuf::from("/tmp/omp"), true),
-        ("PI_CODING_AGENT_DIR", agent_marker.clone(), true),
+        ("PI_CODING_AGENT_DIR", agent_marker.clone(), false),
         ("OMP_PROFILE", PathBuf::from("work"), true),
         ("PI_PROFILE", PathBuf::from("work"), true),
         ("OMP_PROFILE", PathBuf::from("../secret-canary"), false),
@@ -440,6 +440,47 @@ fn oh_my_pi_relative_agent_selector_is_not_rejected_as_a_pi_redirect() {
         assert!(output.status.success(), "{text}");
         assert!(text.contains("detected oh-my-pi"), "{text}");
         assert!(!text.contains("detected Pi"), "{text}");
+        assert!(!private.exists());
+    }
+}
+
+#[test]
+fn shared_pi_agent_selector_without_ownership_evidence_fails_before_writes() {
+    for relative in [true, false] {
+        let root = tempfile::tempdir().unwrap();
+        let user = root.path().join("home");
+        let private = root.path().join("emo-home");
+        let value = if relative {
+            PathBuf::from("relative/private-agent")
+        } else {
+            root.path().join("absolute/private-agent")
+        };
+        let output = Command::new(env!("CARGO_BIN_EXE_emo"))
+            .current_dir(root.path())
+            .env_clear()
+            .env("HOME", &user)
+            .env("PATH", root.path())
+            .env("EMO_HOME", &private)
+            .env("EMO_MCP_BIN", std::env::current_exe().unwrap())
+            .env("PI_CODING_AGENT_DIR", &value)
+            .args(["setup", "--dry-run"])
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "relative={relative}");
+        let message = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(message.contains("PI_CODING_AGENT_DIR"), "{message}");
+        assert!(message.contains("ambiguous"), "{message}");
+        assert!(message.contains("mcp.json"), "{message}");
+        assert!(message.contains("absolute path"), "{message}");
+        assert!(
+            !message.contains(value.to_string_lossy().as_ref()),
+            "{message}"
+        );
+        assert!(!user.exists());
         assert!(!private.exists());
     }
 }
@@ -1522,6 +1563,9 @@ fn invalid_native_pi_and_t3_path_redirects_fail_without_echoing_values() {
         );
         assert!(message.contains(name), "{message}");
         assert!(message.contains("absolute path"), "{message}");
+        if name == "PI_CODING_AGENT_DIR" {
+            assert!(message.contains("ambiguous"), "{message}");
+        }
         if !value.is_empty() {
             assert!(!message.contains(value), "{message}");
         }

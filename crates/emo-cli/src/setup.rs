@@ -7,7 +7,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
-use emo_harness::{ADAPTERS, HarnessAdapter, InstallContext, McpServerSpec, ProjectConfigSnapshot};
+use emo_harness::{
+    ADAPTERS, HarnessAdapter, InstallContext, McpServerSpec, ProjectConfigSnapshot,
+    validate_shared_agent_selector,
+};
 use fs2::FileExt;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -223,6 +226,7 @@ pub fn plan(options: &SetupOptions) -> Result<SetupReport> {
             bail!("{name} must be an absolute path");
         }
     }
+    validate_shared_agent_selector(&context)?;
     for harness in ADAPTERS {
         harness.validate_overrides(&context)?;
     }

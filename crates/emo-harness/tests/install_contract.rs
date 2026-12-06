@@ -1,6 +1,12 @@
-use std::{collections::BTreeSet, fs, path::Path};
+use std::{
+    collections::BTreeSet,
+    fs,
+    path::{Path, PathBuf},
+};
 
-use emo_harness::{ADAPTERS, Format, InstallContext, McpServerSpec};
+use emo_harness::{
+    ADAPTERS, Format, InstallContext, McpServerSpec, validate_shared_agent_selector,
+};
 use serde_json::{Value, json};
 use yaml_edit::yaml_eq;
 
@@ -382,6 +388,32 @@ fn batch_56_overrides_respect_the_official_config_scopes() {
             ["official location override set"],
             "{id}"
         );
+    }
+}
+
+#[test]
+fn shared_agent_selector_without_ownership_evidence_is_rejected() {
+    let root = tempfile::tempdir().unwrap();
+    for value in [
+        PathBuf::from("relative-agent"),
+        root.path().join("absolute-agent"),
+    ] {
+        let context = InstallContext {
+            user_home: root.path().join("user"),
+            overrides: [("PI_CODING_AGENT_DIR", value)].into(),
+            ..Default::default()
+        };
+        let message = format!(
+            "{:#}",
+            validate_shared_agent_selector(&context).unwrap_err()
+        );
+        assert!(message.contains("PI_CODING_AGENT_DIR"), "{message}");
+        assert!(message.contains("ambiguous"), "{message}");
+        assert!(message.contains("mcp.json"), "{message}");
+        for id in ["pi", "oh-my-pi"] {
+            let adapter = ADAPTERS.iter().find(|adapter| adapter.id == id).unwrap();
+            assert!(adapter.detect(&context).is_empty(), "{id}");
+        }
     }
 }
 
@@ -1313,6 +1345,54 @@ EMO_HOME = '/fixture/data dir'
         let message = format!("{error:#}");
         assert!(!message.contains("secret-canary"), "{message}");
         assert!(!message.contains("slow_op"), "{message}");
+    }
+}
+
+#[test]
+fn grok_build_preserves_official_stdio_options_and_extra_environment() {
+    let grok = ADAPTERS
+        .iter()
+        .find(|adapter| adapter.id == "grok-build")
+        .unwrap();
+    let valid = r#"# preserve optional stdio policy
+[mcp_servers.emo]
+command = '/fixture/bin/emo-mcp'
+args = []
+cwd = '/fixture/work dir'
+enabled = true
+expose_image_base64 = true
+oauth = { client_id = 'fixture-client' }
+setup = { fields = [] }
+startup_timeout_sec = 0
+tool_timeout_sec = 120
+tool_timeouts = { slow_op = 120 }
+[mcp_servers.emo.env]
+EMO_HOME = '/fixture/data dir'
+EXTRA = 'preserved'
+"#;
+    let rendered = grok.render(Some(valid), &fixture_spec()).unwrap();
+    assert_eq!(rendered, valid.as_bytes());
+    assert_eq!(
+        grok.render(
+            Some(std::str::from_utf8(&rendered).unwrap()),
+            &fixture_spec()
+        )
+        .unwrap(),
+        rendered
+    );
+
+    for (target, replacement) in [
+        ("cwd = '/fixture/work dir'", "cwd = 1"),
+        ("expose_image_base64 = true", "expose_image_base64 = 'yes'"),
+        ("oauth = { client_id = 'fixture-client' }", "oauth = true"),
+        ("setup = { fields = [] }", "setup = []"),
+        ("EXTRA = 'preserved'", "EXTRA = 1"),
+    ] {
+        let invalid = valid.replace(target, replacement);
+        assert!(
+            grok.render(Some(&invalid), &fixture_spec()).is_err(),
+            "{target}"
+        );
     }
 }
 

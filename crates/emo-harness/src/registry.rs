@@ -280,7 +280,7 @@ pub const ADAPTERS: &[HarnessAdapter] = &[
         core_min_version: "0.1.0",
         core_max_version: "0.1.0",
         capabilities: &["harness.plan"],
-        verification: "official user-scope MCP schema and PI_CODING_AGENT_DIR redirect checked 2026-12-06; EMO_PI_MCP_PATH wins, otherwise an absolute native directory selects mcp.json; any project mcpServers.emo entry, including enabled=false, is conservatively treated as a possible replacement or disablement; workspace symlink escapes and changed project bytes fail closed; strict-JSON fixtures only, no live Pi session; project .pi/mcp.json is not written",
+        verification: "official user-scope MCP schema and PI_CODING_AGENT_DIR redirect checked 2026-12-06; EMO_PI_MCP_PATH wins, otherwise an absolute native directory selects mcp.json only with independent Pi evidence, and the shared variable alone is ambiguous; any project mcpServers.emo entry, including enabled=false, is conservatively treated as a possible replacement or disablement; workspace symlink escapes and changed project bytes fail closed; strict-JSON fixtures only, no live Pi session; project .pi/mcp.json is not written",
     },
     HarnessAdapter {
         id: "t3-code",
@@ -392,7 +392,7 @@ pub const ADAPTERS: &[HarnessAdapter] = &[
         core_min_version: "0.1.0",
         core_max_version: "0.1.0",
         capabilities: &["harness.plan"],
-        verification: "official OMP MCP and directory sources checked 2026-12-06; home-relative PI_CONFIG_DIR, default-agent and named-profile selectors, denylist/force-enable and per-server enabled policy, strict-JSON user config and offline fixtures only; project precedence is left untouched, and no live OMP session was used",
+        verification: "official OMP MCP and directory sources checked 2026-12-06; home-relative PI_CONFIG_DIR, default-agent and named-profile selectors, shared PI_CODING_AGENT_DIR ownership ambiguity, denylist/force-enable and per-server enabled policy, strict-JSON user config and offline fixtures only; project precedence is left untouched, and no live OMP session was used",
     },
     HarnessAdapter {
         id: "grok-build",
@@ -408,6 +408,6 @@ pub const ADAPTERS: &[HarnessAdapter] = &[
         core_min_version: "0.1.0",
         core_max_version: "0.1.0",
         capabilities: &["harness.plan"],
-        verification: "official Grok Build MCP schema and docs checked 2026-12-06; comment-preserving TOML user config with inline or expanded tables, per-server enabled and top-level disabled_mcp_servers policy, unsigned timeout scalars/maps and offline fixtures only; project precedence is left untouched, and no live session was used",
+        verification: "official Grok Build MCP schema and docs checked 2026-12-06; comment-preserving TOML user config with inline or expanded tables, official stdio options and additional string environment entries, per-server enabled and top-level disabled_mcp_servers policy, unsigned timeout scalars/maps and offline fixtures only; project precedence is left untouched, and no live session was used",
     },
 ];
