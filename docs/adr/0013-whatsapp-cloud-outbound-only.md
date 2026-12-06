@@ -9,7 +9,9 @@ WhatsApp Business Platform Cloud API supports official outbound messages through
 
 ## Decision
 
-Implement an independent `emo-channel-whatsapp` adapter with channel id `whatsapp` and display name `WhatsApp Cloud`. Support only explicitly authorized free-form text sends through the official pinned `https://graph.facebook.com` Graph API endpoint. Validate a daemon-provided access token, phone-number id, and canonical Graph API version without making a live readiness request. Require canonical `phone:<8-15 decimal digits>` destinations and reuse the daemon's existing send policy.
+Implement an independent `emo-channel-whatsapp` adapter with channel id `whatsapp` and display name `WhatsApp Cloud`. Support only explicitly authorized free-form text sends through the official pinned `https://graph.facebook.com` Graph API endpoint. Validate a daemon-provided access token, phone-number id, canonical Graph API version, bounded non-empty exact recipient allowlist, and explicit send authorization without making a live readiness request. Require canonical `phone:<8-15 decimal digits>` destinations that exactly match `EMO_WHATSAPP_ALLOWED_RECIPIENTS`, enforce `EMO_WHATSAPP_SEND_AUTHORIZED=true` before transport, and reuse the daemon's existing send policy as an additional boundary. Credentials alone must never enable unrestricted sends.
+
+Only a response with `message_status: "accepted"` and matching recipient metadata when supplied may produce a local sent result. Held, paused, missing/unknown status, and contradictory recipient metadata remain unconfirmed and are recorded as failed. Parse only bounded numeric Graph API error codes, classify documented throttling codes as rate limiting even on non-429 HTTP status, and never automatically retry an ambiguous send.
 
 Expose `receive: false`, `send_text: true`, `send_file: false`, and `download: false`. Keep `next_event` pending instead of terminating the daemon event pump or fabricating events. Reject reply references while inbound is disabled. Disable attachments, auto-reply, forwarding, polling, public listeners, tunnels, proxies, cloud relays, personal-account access, and live-account tests.
 
@@ -17,8 +19,9 @@ Document the complete WABA, business phone-number, app/token, recipient opt-in, 
 
 ## Consequences
 
-- Owners can use the official Cloud API for authorized outbound text messages once they supply valid Meta-side configuration.
+- Owners can use the official Cloud API for authorized outbound text messages once they supply valid Meta-side configuration, an exact recipient allowlist, and explicit local send authorization.
 - Configuration readiness is explicitly local and does not claim live authorization or delivery.
+- Ambiguous provider outcomes fail closed rather than risking duplicate sends through automatic retries.
 - Meta may reject free-form messages outside its customer-service rules; templates are not implemented.
 - Hosted CI provides the heavy validation path while local work remains limited to lightweight static checks.
 - Automated tests use synthetic fixtures and a loopback-only mock server without credentials or external network access.

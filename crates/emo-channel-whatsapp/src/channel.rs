@@ -7,6 +7,7 @@ use emo_core::{
     AttachmentRef, Channel, ChannelInfo, ChannelSender, EmoError, EmoResult, EventSource,
     InboundMessage, SecretBytes, SentRef, now_unix_ms,
 };
+use zeroize::Zeroizing;
 
 use crate::config::{WhatsAppConfig, normalize_destination};
 use crate::transport::{HttpTransport, MAX_TEXT_BYTES, MAX_TEXT_CHARS, WhatsAppTransport};
@@ -14,6 +15,8 @@ use crate::transport::{HttpTransport, MAX_TEXT_BYTES, MAX_TEXT_CHARS, WhatsAppTr
 pub struct WhatsAppChannel {
     phone_number_id: String,
     graph_version: String,
+    allowed_recipients: Zeroizing<Vec<String>>,
+    send_authorized: bool,
     transport: Arc<dyn WhatsAppTransport>,
     connected: AtomicBool,
 }
@@ -21,9 +24,16 @@ pub struct WhatsAppChannel {
 impl WhatsAppChannel {
     pub fn new(config: WhatsAppConfig) -> EmoResult<Arc<Self>> {
         config.validate()?;
-        let (access_token, phone_number_id, graph_version) = config.into_parts();
+        let (access_token, phone_number_id, graph_version, allowed_recipients, send_authorized) =
+            config.into_parts();
         let transport = Arc::new(HttpTransport::new(access_token)?);
-        Self::with_transport_parts(phone_number_id, graph_version, transport)
+        Self::with_transport_parts(
+            phone_number_id,
+            graph_version,
+            allowed_recipients,
+            send_authorized,
+            transport,
+        )
     }
 
     /// Test seam: construction performs no network I/O and needs no credentials.
@@ -33,21 +43,38 @@ impl WhatsAppChannel {
         transport: Arc<dyn WhatsAppTransport>,
     ) -> EmoResult<Arc<Self>> {
         config.validate()?;
-        let (_, phone_number_id, graph_version) = config.into_parts();
-        Self::with_transport_parts(phone_number_id, graph_version, transport)
+        let (_, phone_number_id, graph_version, allowed_recipients, send_authorized) =
+            config.into_parts();
+        Self::with_transport_parts(
+            phone_number_id,
+            graph_version,
+            allowed_recipients,
+            send_authorized,
+            transport,
+        )
     }
 
     fn with_transport_parts(
         phone_number_id: String,
         graph_version: String,
+        allowed_recipients: Zeroizing<Vec<String>>,
+        send_authorized: bool,
         transport: Arc<dyn WhatsAppTransport>,
     ) -> EmoResult<Arc<Self>> {
         Ok(Arc::new(Self {
             phone_number_id,
             graph_version,
+            allowed_recipients,
+            send_authorized,
             transport,
             connected: AtomicBool::new(false),
         }))
+    }
+
+    fn allows_destination(&self, destination: &str) -> bool {
+        self.allowed_recipients
+            .iter()
+            .any(|allowed| allowed == destination)
     }
 
     /// Marks the configured outbound adapter ready after the daemon holds its
@@ -90,6 +117,11 @@ impl ChannelSender for WhatsAppChannel {
         reply_to: Option<&str>,
     ) -> EmoResult<SentRef> {
         let to = normalize_destination(conversation_id)?;
+        if !self.send_authorized || !self.allows_destination(conversation_id) {
+            return Err(EmoError::Channel(
+                "WhatsApp send is not explicitly authorized for this recipient".into(),
+            ));
+        }
         if reply_to.is_some() {
             return Err(EmoError::InvalidInput(
                 "WhatsApp reply references are unavailable while inbound is disabled".into(),
@@ -196,6 +228,8 @@ mod tests {
                 "synthetic-token-canary",
                 "106540352242922",
                 DEFAULT_GRAPH_VERSION,
+                vec!["phone:8613812345678".to_owned()],
+                true,
             ),
             transport.clone(),
         )
@@ -283,6 +317,21 @@ mod tests {
                 .await
                 .is_err()
         );
+        assert!(transport.sends.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn unallowlisted_canonical_recipient_never_reaches_transport() {
+        let (channel, transport) = channel();
+        let error = channel
+            .send_text(
+                "phone:8613812345679",
+                &SecretBytes::from_text("synthetic fixture body"),
+                None,
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(error, EmoError::Channel(_)));
         assert!(transport.sends.lock().unwrap().is_empty());
     }
 

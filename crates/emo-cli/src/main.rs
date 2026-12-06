@@ -3,12 +3,11 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use clap::{Args, Parser, Subcommand};
 use emo_audit::AuditOptions;
 use emo_audit::model::AuditMode;
 use emo_cli::setup;
-use emo_core::{MessageView, OutboundMessage};
+use emo_core::MessageView;
 use emo_daemon::{Command as DaemonCommand, EmoPaths, IpcClient, ResponseBody, ensure_running};
 use emo_store::FactStore;
 
@@ -287,32 +286,13 @@ async fn run() -> anyhow::Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         Command::Send(args) => {
+            let (body_base64, file_name) = emo_cli::prepare_send_body(
+                &args.channel,
+                &args.conversation_id,
+                args.text.as_deref(),
+                args.file.as_deref(),
+            )?;
             let client = ensure_running(&paths).await?;
-            let (body_base64, file_name) = match (args.text, args.file) {
-                (Some(text), None) => (BASE64.encode(text.as_bytes()), None),
-                (None, Some(path)) => {
-                    let root = std::env::var_os("EMO_SEND_ROOT")
-                        .map(PathBuf::from)
-                        .ok_or_else(|| {
-                            anyhow::anyhow!(
-                                "--file is disabled: set EMO_SEND_ROOT to an allowed directory"
-                            )
-                        })?;
-                    let file_name = path
-                        .file_name()
-                        .and_then(|value| value.to_str())
-                        .ok_or_else(|| anyhow::anyhow!("file path has no valid file name"))?
-                        .to_owned();
-                    let outbound = OutboundMessage::file_with_root(
-                        &args.channel,
-                        &args.conversation_id,
-                        path,
-                        Some(&root),
-                    )?;
-                    (BASE64.encode(outbound.body.as_bytes()), Some(file_name))
-                }
-                _ => anyhow::bail!("provide exactly one of --text or --file"),
-            };
             let response = client
                 .request(DaemonCommand::SendMessage {
                     channel: args.channel,

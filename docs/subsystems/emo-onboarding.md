@@ -23,8 +23,13 @@ deployment, and real delivery remain **未验证** until owner evidence exists.
 `whatsapp` is an official WhatsApp Cloud API channel with outbound text sends
 only. Receive is false because Meta normally requires a public HTTPS webhook
 and public ingress/cloud relays remain paused. File send and download are also
-unsupported. Its `send_only` onboarding mode and local configuration readiness
-do not claim live token authorization or delivery.
+unsupported. The registry requires `EMO_WHATSAPP_ALLOWED_RECIPIENTS` to contain
+1–128 unique exact canonical `phone:<8-15 decimal digits>` targets within 8192
+bytes and `EMO_WHATSAPP_SEND_AUTHORIZED` to parse as true; offline doctor validates
+both without reading the access-token value. The adapter enforces the same
+allowlist and explicit authorization before transport. Its `send_only`
+onboarding mode and local configuration readiness do not claim live token
+authorization or delivery.
 
 `viber` is an official Viber Bot API channel with outbound text sends only. Its
 `receive` capability is false and its default mode is `send_only`; public HTTPS

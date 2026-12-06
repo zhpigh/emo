@@ -1,5 +1,7 @@
 //! Shared, side-effect-free configuration parsing and endpoint policy helpers.
 
+use std::collections::BTreeSet;
+
 /// Parse the boolean spellings accepted by connector configuration.
 ///
 /// No whitespace is trimmed: values are matched exactly so diagnostics and
@@ -127,6 +129,46 @@ pub fn valid_whatsapp_account_id(value: &str) -> bool {
     !value.is_empty() && value.len() <= 64 && value.bytes().all(|byte| byte.is_ascii_digit())
 }
 
+pub const WHATSAPP_MAX_ALLOWED_RECIPIENTS: usize = 128;
+pub const WHATSAPP_MAX_ALLOWED_RECIPIENTS_BYTES: usize = 8_192;
+
+/// Canonical WhatsApp send target. Keeping this validator in `emo-core` makes
+/// the adapter, onboarding doctor, and client guards agree on exact semantics.
+pub fn valid_whatsapp_destination(value: &str) -> bool {
+    let Some(digits) = value.strip_prefix("phone:") else {
+        return false;
+    };
+    (8..=15).contains(&digits.len()) && digits.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+/// Validate an already-split recipient allowlist without normalizing or
+/// trimming entries. Empty lists, duplicates, wildcards, and malformed targets
+/// fail closed.
+pub fn valid_whatsapp_recipient_list(recipients: &[String]) -> bool {
+    if !(1..=WHATSAPP_MAX_ALLOWED_RECIPIENTS).contains(&recipients.len()) {
+        return false;
+    }
+    let encoded_len =
+        recipients.iter().map(String::len).sum::<usize>() + recipients.len().saturating_sub(1);
+    if encoded_len > WHATSAPP_MAX_ALLOWED_RECIPIENTS_BYTES {
+        return false;
+    }
+    let mut seen = BTreeSet::new();
+    recipients
+        .iter()
+        .all(|recipient| valid_whatsapp_destination(recipient) && seen.insert(recipient.as_str()))
+}
+
+/// Parse the comma-separated environment representation. Entries are not
+/// trimmed: whitespace is invalid rather than silently changing a phone target.
+pub fn parse_whatsapp_allowed_recipients(value: &str) -> Option<Vec<String>> {
+    if value.len() > WHATSAPP_MAX_ALLOWED_RECIPIENTS_BYTES {
+        return None;
+    }
+    let recipients = value.split(',').map(str::to_owned).collect::<Vec<_>>();
+    valid_whatsapp_recipient_list(&recipients).then_some(recipients)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -177,6 +219,58 @@ mod tests {
         for value in ["", "+123", "12 3", &"9".repeat(65)] {
             assert!(!valid_whatsapp_account_id(value), "{value:?}");
         }
+        for value in [
+            "phone:8613812345678",
+            "phone:12345678",
+            "phone:999999999999999",
+        ] {
+            assert!(valid_whatsapp_destination(value), "{value:?}");
+        }
+        for value in [
+            "8613812345678",
+            "phone:+8613812345678",
+            "phone:1234567",
+            "phone:1234567890123456",
+            "phone:8613 81234567",
+            "phone:*",
+            " phone:8613812345678",
+        ] {
+            assert!(!valid_whatsapp_destination(value), "{value:?}");
+        }
+    }
+
+    #[test]
+    fn whatsapp_recipient_allowlist_is_bounded_exact_and_non_empty() {
+        assert_eq!(
+            parse_whatsapp_allowed_recipients("phone:8613812345678,phone:123456789012345").unwrap(),
+            ["phone:8613812345678", "phone:123456789012345"]
+        );
+        for value in [
+            "",
+            "8613812345678",
+            "phone:+8613812345678",
+            "phone:1234567",
+            "phone:12345678,",
+            "phone:12345678, phone:87654321",
+            "phone:12345678,phone:12345678",
+            "phone:12345678,*",
+        ] {
+            assert!(
+                parse_whatsapp_allowed_recipients(value).is_none(),
+                "{value:?}"
+            );
+        }
+        let too_many = (0..=WHATSAPP_MAX_ALLOWED_RECIPIENTS)
+            .map(|index| format!("phone:{:08}", 10_000_000 + index))
+            .collect::<Vec<_>>()
+            .join(",");
+        assert!(parse_whatsapp_allowed_recipients(&too_many).is_none());
+        assert!(
+            parse_whatsapp_allowed_recipients(
+                &"x".repeat(WHATSAPP_MAX_ALLOWED_RECIPIENTS_BYTES + 1)
+            )
+            .is_none()
+        );
     }
 
     #[test]

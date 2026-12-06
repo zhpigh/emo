@@ -15,6 +15,8 @@ pub const MAX_TEXT_BYTES: usize = 16 * 1024;
 pub const MAX_TEXT_CHARS: usize = 4_096;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const DEFAULT_RETRY_AFTER: Duration = Duration::from_secs(1);
+const MAX_BUC_HEADER_BYTES: usize = 16 * 1024;
 
 /// Sanitized errors never contain response bodies, request URLs, destinations,
 /// access tokens, or provider error messages.
@@ -24,6 +26,9 @@ pub enum TransportError {
     ResponseTooLarge,
     Permission,
     Http { status: u16 },
+    Api { code: u64 },
+    RecipientMismatch,
+    Unconfirmed,
     Malformed,
     Network,
 }
@@ -47,6 +52,15 @@ impl std::fmt::Display for TransportError {
                     "WhatsApp Cloud API returned HTTP status {status}"
                 )
             }
+            Self::Api { code } => {
+                write!(formatter, "WhatsApp Cloud API error code {code}")
+            }
+            Self::RecipientMismatch => formatter.write_str(
+                "WhatsApp recipient metadata did not match the requested recipient; send was not confirmed",
+            ),
+            Self::Unconfirmed => formatter.write_str(
+                "WhatsApp send was not accepted; send was not confirmed (details redacted)",
+            ),
             Self::Malformed => formatter.write_str("invalid WhatsApp Cloud API response"),
             Self::Network => formatter
                 .write_str("WhatsApp transport error; send was not confirmed (details redacted)"),
@@ -158,12 +172,7 @@ impl HttpTransport {
             .await
             .map_err(|_| TransportError::Network)?;
         let status = response.status().as_u16();
-        let retry_after = response
-            .headers()
-            .get(reqwest::header::RETRY_AFTER)
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| value.parse::<u64>().ok())
-            .map(Duration::from_secs);
+        let retry_after = retry_after_from_headers(response.headers());
         let bytes = read_limited(response).await?;
         parse_json_response(status, retry_after, &bytes)
     }
@@ -222,7 +231,7 @@ impl WhatsAppTransport for HttpTransport {
                     .body(request_body),
             )
             .await?;
-        parse_send_response(&response)
+        parse_send_response(&response, to)
     }
 }
 
@@ -265,25 +274,71 @@ pub(crate) fn parse_json_response(
     if body.len() > MAX_RESPONSE_BYTES {
         return Err(TransportError::ResponseTooLarge);
     }
+    let value = match serde_json::from_slice::<Value>(body) {
+        Ok(value) => ZeroizingJson(value),
+        Err(_) => {
+            return Err(if status == 429 {
+                TransportError::RateLimited {
+                    retry_after: retry_after.unwrap_or(DEFAULT_RETRY_AFTER),
+                }
+            } else if status == 401 || status == 403 {
+                TransportError::Permission
+            } else if (200..300).contains(&status) {
+                TransportError::Malformed
+            } else {
+                TransportError::Http { status }
+            });
+        }
+    };
     if status == 429 {
         return Err(TransportError::RateLimited {
-            retry_after: retry_after.unwrap_or(Duration::from_secs(1)),
+            retry_after: retry_after.unwrap_or(DEFAULT_RETRY_AFTER),
         });
     }
-    if status == 401 || status == 403 {
-        return Err(TransportError::Permission);
-    }
     if !(200..300).contains(&status) {
+        if let Some(code) = value.pointer("/error/code").and_then(Value::as_u64) {
+            if is_rate_limit_code(code) {
+                return Err(TransportError::RateLimited {
+                    retry_after: retry_after.unwrap_or(DEFAULT_RETRY_AFTER),
+                });
+            }
+            if status == 401 || status == 403 {
+                return Err(TransportError::Permission);
+            }
+            return Err(TransportError::Api { code });
+        }
+        if status == 401 || status == 403 {
+            return Err(TransportError::Permission);
+        }
         return Err(TransportError::Http { status });
     }
-    serde_json::from_slice(body)
-        .map(ZeroizingJson)
-        .map_err(|_| TransportError::Malformed)
+    Ok(value)
 }
 
-fn parse_send_response(value: &Value) -> Result<String, TransportError> {
+fn is_rate_limit_code(code: u64) -> bool {
+    matches!(code, 80008 | 130429 | 131429)
+}
+
+fn parse_send_response(value: &Value, expected_recipient: &str) -> Result<String, TransportError> {
     if value.get("messaging_product").and_then(Value::as_str) != Some("whatsapp") {
         return Err(TransportError::Malformed);
+    }
+    if value.get("message_status").and_then(Value::as_str) != Some("accepted") {
+        return Err(TransportError::Unconfirmed);
+    }
+    if let Some(contacts) = value.get("contacts") {
+        let contacts = contacts.as_array().ok_or(TransportError::Malformed)?;
+        if contacts.len() != 1 {
+            return Err(TransportError::Malformed);
+        }
+        let contact = contacts[0].as_object().ok_or(TransportError::Malformed)?;
+        for field in ["input", "wa_id"] {
+            if let Some(recipient) = contact.get(field) {
+                if recipient.as_str() != Some(expected_recipient) {
+                    return Err(TransportError::RecipientMismatch);
+                }
+            }
+        }
     }
     let messages = value
         .get("messages")
@@ -298,6 +353,32 @@ fn parse_send_response(value: &Value) -> Result<String, TransportError> {
         .filter(|id| valid_message_id(id))
         .ok_or(TransportError::Malformed)?;
     Ok(message_id.to_owned())
+}
+
+fn retry_after_from_headers(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
+    if let Some(seconds) = headers
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<u64>().ok())
+    {
+        return Some(Duration::from_secs(seconds));
+    }
+    let raw = headers.get("x-business-use-case-usage")?;
+    if raw.as_bytes().len() > MAX_BUC_HEADER_BYTES {
+        return None;
+    }
+    let raw = Zeroizing::new(raw.to_str().ok()?.to_owned());
+    let usage: Value = serde_json::from_str(raw.as_str()).ok()?;
+    let usage = ZeroizingJson(usage);
+    usage
+        .as_object()?
+        .values()
+        .filter_map(Value::as_array)
+        .flatten()
+        .filter_map(|item| item.get("estimated_time_to_regain_access"))
+        .filter_map(Value::as_u64)
+        .map(|minutes| Duration::from_secs(minutes.saturating_mul(60)))
+        .min_by_key(|duration| duration.as_secs())
 }
 
 fn valid_message_id(value: &str) -> bool {
@@ -444,6 +525,173 @@ mod tests {
         let _ = server.await.unwrap();
     }
 
+    #[tokio::test]
+    async fn non_429_graph_rate_limit_is_classified_without_provider_details() {
+        let (base_url, server) = mock_server(
+            "400 Bad Request",
+            r#"{"error":{"code":80008,"message":"private-response-canary"}}"#,
+        )
+        .await;
+        let transport = HttpTransport::new_for_test(
+            &base_url,
+            Zeroizing::new("synthetic-token-canary".to_owned()),
+        );
+        let error = transport
+            .send_text(
+                "106540352242922",
+                DEFAULT_GRAPH_VERSION,
+                "8613812345678",
+                "synthetic fixture body",
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error,
+            TransportError::RateLimited {
+                retry_after: DEFAULT_RETRY_AFTER
+            }
+        );
+        assert!(!error.to_string().contains("private-response-canary"));
+        assert!(!format!("{error:?}").contains("synthetic-token-canary"));
+        let _ = server.await.unwrap();
+    }
+
+    #[test]
+    fn graph_api_errors_expose_only_safe_numeric_codes() {
+        for (body, expected) in [
+            (
+                br#"{"error":{"code":100,"message":"private-response-canary"}}"#.as_slice(),
+                TransportError::Api { code: 100 },
+            ),
+            (
+                br#"{"error":{"code":"80008","message":"private-response-canary"}}"#.as_slice(),
+                TransportError::Http { status: 400 },
+            ),
+            (
+                br#"{"error":{"code":130429,"message":"private-response-canary"}}"#.as_slice(),
+                TransportError::RateLimited {
+                    retry_after: DEFAULT_RETRY_AFTER,
+                },
+            ),
+            (
+                br#"{"error":{"code":131429,"message":"private-response-canary"}}"#.as_slice(),
+                TransportError::RateLimited {
+                    retry_after: DEFAULT_RETRY_AFTER,
+                },
+            ),
+        ] {
+            let error = parse_json_response(400, None, body).unwrap_err();
+            assert_eq!(error, expected);
+            assert!(!error.to_string().contains("private-response-canary"));
+            assert!(!format!("{error:?}").contains("private-response-canary"));
+        }
+        assert_eq!(
+            parse_json_response(429, None, b"not-json").unwrap_err(),
+            TransportError::RateLimited {
+                retry_after: DEFAULT_RETRY_AFTER
+            }
+        );
+        assert_eq!(
+            parse_json_response(
+                401,
+                None,
+                br#"{"error":{"code":190,"message":"private-response-canary"}}"#,
+            )
+            .unwrap_err(),
+            TransportError::Permission
+        );
+    }
+
+    #[test]
+    fn success_requires_accepted_status_and_matching_recipient_metadata() {
+        let accepted = json!({
+            "messaging_product": "whatsapp",
+            "message_status": "accepted",
+            "contacts": [{"input": "8613812345678", "wa_id": "8613812345678"}],
+            "messages": [{"id": "wamid.SYNTHETIC_MESSAGE_ID"}]
+        });
+        assert_eq!(
+            parse_send_response(&accepted, "8613812345678").unwrap(),
+            "wamid.SYNTHETIC_MESSAGE_ID"
+        );
+
+        for status in [
+            "held_for_quality_assessment",
+            "paused",
+            "unknown",
+            "failed",
+            "delivered",
+        ] {
+            let mut value = accepted.clone();
+            value["message_status"] = json!(status);
+            assert_eq!(
+                parse_send_response(&value, "8613812345678"),
+                Err(TransportError::Unconfirmed),
+                "{status}"
+            );
+        }
+        for invalid_status in [Value::Null, json!(1), json!(true)] {
+            let mut value = accepted.clone();
+            value["message_status"] = invalid_status;
+            assert_eq!(
+                parse_send_response(&value, "8613812345678"),
+                Err(TransportError::Unconfirmed)
+            );
+        }
+        let mut missing_status = accepted.clone();
+        missing_status
+            .as_object_mut()
+            .unwrap()
+            .remove("message_status");
+        assert_eq!(
+            parse_send_response(&missing_status, "8613812345678"),
+            Err(TransportError::Unconfirmed)
+        );
+
+        for field in ["input", "wa_id"] {
+            for recipient in [json!("8613812345679"), json!("+8613812345678"), Value::Null] {
+                let mut value = accepted.clone();
+                value["contacts"][0][field] = recipient;
+                assert_eq!(
+                    parse_send_response(&value, "8613812345678"),
+                    Err(TransportError::RecipientMismatch),
+                    "{field}"
+                );
+            }
+        }
+        let mut without_contacts = accepted;
+        without_contacts.as_object_mut().unwrap().remove("contacts");
+        assert!(parse_send_response(&without_contacts, "8613812345678").is_ok());
+    }
+
+    #[test]
+    fn buc_retry_header_is_bounded_and_uses_minimum_regain_time() {
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert(
+            "x-business-use-case-usage",
+            r#"{"999999999":[{"type":"whatsapp_business_account","estimated_time_to_regain_access":7}],"111111111":[{"type":"whatsapp_business_account","estimated_time_to_regain_access":3}]}"#
+                .parse()
+                .unwrap(),
+        );
+        assert_eq!(
+            retry_after_from_headers(&headers),
+            Some(Duration::from_secs(3 * 60))
+        );
+
+        headers.insert(reqwest::header::RETRY_AFTER, "11".parse().unwrap());
+        assert_eq!(
+            retry_after_from_headers(&headers),
+            Some(Duration::from_secs(11))
+        );
+
+        let mut oversized = reqwest::header::HeaderMap::new();
+        oversized.insert(
+            "x-business-use-case-usage",
+            "x".repeat(MAX_BUC_HEADER_BYTES + 1).parse().unwrap(),
+        );
+        assert_eq!(retry_after_from_headers(&oversized), None);
+    }
+
     #[test]
     fn fixtures_and_malformed_responses_fail_closed() {
         let response = parse_json_response(
@@ -453,18 +701,18 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            parse_send_response(&response).unwrap(),
+            parse_send_response(&response, "8613812345678").unwrap(),
             "wamid.SYNTHETIC_MESSAGE_ID"
         );
         assert!(!format!("{response:?}").contains("SYNTHETIC_MESSAGE_ID"));
 
         for body in [
-            br#"{"messaging_product":"whatsapp","messages":[]}"#.as_slice(),
-            br#"{"messaging_product":"other","messages":[{"id":"wamid.X"}]}"#.as_slice(),
-            br#"{"messaging_product":"whatsapp","messages":[{"id":"not-a-wamid"}]}"#.as_slice(),
+            br#"{"messaging_product":"whatsapp","message_status":"accepted","messages":[]}"#.as_slice(),
+            br#"{"messaging_product":"other","message_status":"accepted","messages":[{"id":"wamid.X"}]}"#.as_slice(),
+            br#"{"messaging_product":"whatsapp","message_status":"accepted","messages":[{"id":"not-a-wamid"}]}"#.as_slice(),
         ] {
             let response = parse_json_response(200, None, body).unwrap();
-            assert!(parse_send_response(&response).is_err());
+            assert!(parse_send_response(&response, "8613812345678").is_err());
         }
         assert_eq!(
             parse_json_response(200, None, &vec![b'x'; MAX_RESPONSE_BYTES + 1]).unwrap_err(),

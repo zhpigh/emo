@@ -341,6 +341,87 @@ fn selected_summary_and_partial_pairs_are_selection_scoped() {
 }
 
 #[test]
+fn whatsapp_doctor_requires_bounded_allowlist_and_explicit_authorization() {
+    let home = private_tempdir();
+    emo_store::FactStore::open(home.path().join("facts.db")).unwrap();
+    for (field, value) in [
+        ("EMO_WHATSAPP_ALLOWED_RECIPIENTS", ""),
+        ("EMO_WHATSAPP_ALLOWED_RECIPIENTS", "8613812345678"),
+        (
+            "EMO_WHATSAPP_ALLOWED_RECIPIENTS",
+            "phone:12345678,phone:12345678",
+        ),
+        ("EMO_WHATSAPP_SEND_AUTHORIZED", "false"),
+        ("EMO_WHATSAPP_SEND_AUTHORIZED", "yes"),
+    ] {
+        let output = isolated_command(
+            home.path(),
+            &[
+                ("EMO_WHATSAPP_ACCESS_TOKEN", Path::new("synthetic-token")),
+                ("EMO_WHATSAPP_PHONE_NUMBER_ID", Path::new("106540352242922")),
+                (
+                    "EMO_WHATSAPP_ALLOWED_RECIPIENTS",
+                    Path::new("phone:8613812345678"),
+                ),
+                ("EMO_WHATSAPP_SEND_AUTHORIZED", Path::new("true")),
+                (field, Path::new(value)),
+            ],
+        )
+        .args(["--channel", "whatsapp"])
+        .output()
+        .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{field}={value:?}");
+        let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(json["channels"][0]["configured"], "invalid");
+        assert!(
+            json["channels"][0]["reasons"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|reason| reason["fields"]
+                    .as_array()
+                    .is_some_and(|fields| { fields.iter().any(|item| item == field) }))
+        );
+        assert_secret_free(&output, &["synthetic-token"]);
+    }
+
+    for missing in [
+        "EMO_WHATSAPP_ALLOWED_RECIPIENTS",
+        "EMO_WHATSAPP_SEND_AUTHORIZED",
+    ] {
+        let mut environment = vec![
+            ("EMO_WHATSAPP_ACCESS_TOKEN", Path::new("synthetic-token")),
+            ("EMO_WHATSAPP_PHONE_NUMBER_ID", Path::new("106540352242922")),
+            (
+                "EMO_WHATSAPP_ALLOWED_RECIPIENTS",
+                Path::new("phone:8613812345678"),
+            ),
+            ("EMO_WHATSAPP_SEND_AUTHORIZED", Path::new("true")),
+        ];
+        environment.retain(|(name, _)| *name != missing);
+        let output = isolated_command(home.path(), &environment)
+            .args(["--channel", "whatsapp"])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "missing {missing}");
+        let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(json["channels"][0]["configured"], "invalid");
+        assert!(
+            json["channels"][0]["reasons"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|reason| {
+                    reason["code"] == "missing_field"
+                        && reason["fields"]
+                            .as_array()
+                            .is_some_and(|fields| fields.iter().any(|item| item == missing))
+                })
+        );
+    }
+}
+
+#[test]
 fn arbitrary_https_endpoint_override_fails_closed_without_echoing_it() {
     let home = private_tempdir();
     emo_store::FactStore::open(home.path().join("facts.db")).unwrap();

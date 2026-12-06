@@ -12,6 +12,8 @@ This matrix records emo implementation capability, not live platform authorizati
 | `wechat` | 微信 | No, opt-in desktop automation | Yes | Yes | No | No | Official macOS client via Accessibility in an isolated unlocked session; ToS/account-ban risk |
 | `telegram` | Telegram | Yes | Yes | Yes | No | No | Official Bot API outbound long polling and text sends |
 | `googlechat` | Google Chat | Yes | Yes | Yes | No | No | Official REST API polling and text sends |
+| `messenger` | Messenger | Yes | **No** | Yes | No | No | Official Page Messages Send API text replies; public HTTPS webhook inbound is blocked pending owner approval |
+| `viber` | Viber | Yes | **No** | Yes | No | No | Official Bot API outbound text; public webhook ingress is paused |
 | `slack` | Slack | Yes | Yes | Yes | No | No | Official Socket Mode events and Web API text sends |
 | `whatsapp` | WhatsApp Cloud | Yes | **No** | Yes | No | No | Official Cloud API outbound text only; public HTTPS webhook inbound is blocked pending owner approval |
 

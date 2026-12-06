@@ -1,5 +1,6 @@
 {
   "messaging_product": "whatsapp",
+  "message_status": "accepted",
   "contacts": [
     {
       "input": "8613812345678",

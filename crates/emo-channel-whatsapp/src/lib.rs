@@ -12,7 +12,8 @@ pub mod transport;
 
 pub use channel::WhatsAppChannel;
 pub use config::{
-    DEFAULT_GRAPH_VERSION, ENV_ACCESS_TOKEN, ENV_GRAPH_VERSION, ENV_PHONE_NUMBER_ID, WhatsAppConfig,
+    DEFAULT_GRAPH_VERSION, ENV_ACCESS_TOKEN, ENV_ALLOWED_RECIPIENTS, ENV_GRAPH_VERSION,
+    ENV_PHONE_NUMBER_ID, ENV_SEND_AUTHORIZED, WhatsAppConfig,
 };
 pub use transport::{TransportError, WhatsAppTransport};
 

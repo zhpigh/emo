@@ -26,10 +26,13 @@ evaluation set and policy engine are future work.
 ## Logging rules
 
 Allowed in logs: channel id, conversation id, message id, sender hash, kind,
-byte size, status, retention counts, error category.
+byte size, status, retention counts, error category. Messenger PSIDs and WhatsApp
+recipient phone numbers are replaced with `<redacted>` in the generic daemon
+success log.
 
 Forbidden in logs: message bodies, attachment bytes, app secrets, tenant access
-tokens, capability tokens, full platform event JSON, raw sender ids.
+tokens, capability tokens, full platform event JSON, raw sender ids, WhatsApp
+recipient phone numbers, and Messenger PSIDs.
 
 `SECRET` environment values are read only by the daemon process. Setup writes
 only environment-variable names/`EMO_HOME` into Harness configs, never secret
@@ -85,8 +88,11 @@ recompiling:
   `chat:<numeric_chat_id>:topic:<topic_id>` for forum topics; Google Chat uses
   `spaces/{space_id}` and a local service-account key file, with requests pinned
   to official Google OAuth and Chat API endpoints. WhatsApp Cloud uses
-  `phone:<8-15 decimal digits>` and pins requests to the official
-  `https://graph.facebook.com` host with redirects disabled. Messenger uses
+  `phone:<8-15 decimal digits>`, pins requests to the official
+  `https://graph.facebook.com` host with redirects disabled, and additionally
+  requires an exact match in the bounded, non-empty
+  `EMO_WHATSAPP_ALLOWED_RECIPIENTS` plus
+  `EMO_WHATSAPP_SEND_AUTHORIZED=true` before transport. Messenger uses
   `psid:<PSID>` with a separate explicit Page-scoped PSID allowlist and
   `EMO_MESSENGER_SEND_AUTHORIZED=true`; its safe slice permits only explicit
   text replies with a reply message id and permanently disables receive. Viber
@@ -98,9 +104,13 @@ recompiling:
   API over outbound HTTPS, with redirects disabled and no callback receiver or
   public listener.
 
-These are read by `emo-daemon run` at startup; empty allowlists mean no
-restriction. Deny-by-default deployment should set explicit allowlists before
-accepting untrusted traffic.
+These are read by `emo-daemon run` at startup; empty generic allowlists mean no
+additional generic restriction. Adapter-owned allowlists remain independent:
+WhatsApp requires its non-empty exact recipient list and explicit send
+authorization, Messenger requires its PSID allowlist and explicit authorization,
+and Viber requires its exact receiver allowlist. Deny-by-default deployment
+should set explicit generic and adapter allowlists before accepting untrusted
+traffic.
 
 File send is deliberately stricter: `emo send --file` and the MCP
 `send_message(file_path=...)` both require `EMO_SEND_ROOT` to name an allowed
@@ -138,12 +148,24 @@ is explicit opt-in.
   persisted by emo; the key file must be private. There is no personal-account
   access, history import, webhook, or public listener.
 - WhatsApp Cloud uses only the official Graph API for explicitly authorized
-  outbound text. The access token and message body are never logged or
-  persisted, response bodies and provider error text are redacted, and API
-  acceptance is not reported as delivery. Receive remains fail-closed because
-  Meta normally requires a public HTTPS webhook and public ingress/cloud relays
-  remain paused; no listener, tunnel, proxy, relay, polling, or personal-account
-  path is implemented. Attachments, replies, and templates are unsupported.
+  outbound text. Sends require an exact match in the bounded, non-empty
+  `EMO_WHATSAPP_ALLOWED_RECIPIENTS` and
+  `EMO_WHATSAPP_SEND_AUTHORIZED=true` in addition to generic daemon policy; the
+  CLI and MCP reject file sends before file access or IPC. A local sent result
+  requires `message_status: "accepted"` and matching recipient metadata when
+  supplied. Held, paused, missing/unknown status, or contradictory metadata is
+  recorded as failed rather than sent, and API acceptance is not reported as
+  delivery. The access token, recipient phone numbers, response bodies, provider
+  error text, and message body are never logged; the canonical recipient may be
+  stored only as the task-fact conversation reference, never as message content.
+  Only bounded numeric Graph API error codes and retry timing may be diagnosed. Throttling
+  codes `80008`, `130429`, and `131429` are rate limiting even on non-429 HTTP
+  status, with bounded `Retry-After`/BUC timing. emo never automatically retries
+  an ambiguous send because the provider may already have accepted it. Receive
+  remains fail-closed because Meta normally requires a public HTTPS webhook and
+  public ingress/cloud relays remain paused; no listener, tunnel, proxy, relay,
+  polling, or personal-account path is implemented. Attachments, replies, and
+  templates are unsupported.
 - Messenger uses only the official Page Messages Send API in the safe slice.
   Page access tokens are distinct from user tokens; destinations are Page-scoped
   PSIDs and sends are limited to an explicit PSID allowlist, explicit local send

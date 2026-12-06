@@ -269,6 +269,7 @@ async fn call_tool(client: &IpcClient, params: &Value) -> Result<String, String>
                 (None, Some(path)) => {
                     let text_only_channel = match channel.as_str() {
                         "googlechat" => Some("Google Chat"),
+                        "whatsapp" => Some("WhatsApp Cloud"),
                         "viber" => Some("Viber"),
                         _ => None,
                     };
@@ -490,6 +491,34 @@ mod tests {
                 .unwrap()
                 .contains("WhatsApp Cloud (whatsapp)")
         );
+    }
+
+    #[tokio::test]
+    async fn whatsapp_file_send_is_rejected_before_file_or_ipc_access() {
+        let directory = tempfile::tempdir().unwrap();
+        let client = IpcClient::from_paths(
+            directory.path().join("missing.sock"),
+            directory.path().join("missing.token"),
+        );
+        let error = call_tool(
+            &client,
+            &json!({
+                "name": "send_message",
+                "arguments": {
+                    "channel": "whatsapp",
+                    "conversation_id": "phone:8613812345678",
+                    "file_path": directory.path().join("missing.txt")
+                }
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            error,
+            "WhatsApp Cloud supports text sends only; file_path is unsupported"
+        );
+        assert!(!directory.path().join("missing.sock").exists());
+        assert!(!directory.path().join("missing.token").exists());
     }
 
     #[test]

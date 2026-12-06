@@ -8,11 +8,12 @@ Official WhatsApp Business Platform Cloud API adapter (`whatsapp`, display name 
 - After the daemon acquires its exclusive home lock, `connect` marks the adapter ready without making a live account request.
 - Text sends use the official Cloud API endpoint `POST https://graph.facebook.com/{graph_version}/{phone_number_id}/messages` with bearer-token authentication.
 - The production Graph API host is pinned to `https://graph.facebook.com`; there is no endpoint override. Redirects are disabled, requests and response reads are bounded, and transport diagnostics are redacted.
+- Before transport, every send must match the adapter-owned exact recipient allowlist and pass the adapter's explicit send-authorization gate. The generic daemon policy remains an additional independent boundary.
 - Adapter-owned JSON values, serialized request-body bytes, and accumulated response bytes use zeroizing in-memory storage. `reqwest`/`hyper`/TLS and OS-owned transient buffers may still contain plaintext and are not globally zeroized. Live message bodies are never logged, persisted, placed in task facts, or written to test artifacts; tests use synthetic bodies only.
 - `next_event` stays pending and never fabricates inbound events. Receive is therefore **not implemented** and remains fail-closed.
 - File sends, reply references, and attachment downloads return explicit unsupported errors. There is no auto-reply, forwarding, polling, scraping, desktop automation, personal-account protocol, or live-account test path.
 
-An API success means WhatsApp accepted the send request. It is not proof of delivery, recipient reading, template approval, or account authorization.
+A local sent result requires a valid success response with `message_status: "accepted"` and a valid message id. If `contacts[].input` or `contacts[].wa_id` is present, it must exactly match the requested canonical recipient. `held_for_quality_assessment`, `paused`, missing or unknown status, and contradictory recipient metadata are unconfirmed failures: they never produce `SentRef`, and the daemon records them as `Failed` rather than `Sent`. Even an accepted request is not proof of delivery, recipient reading, template approval, or account authorization.
 
 ## Configuration
 
@@ -20,22 +21,24 @@ Set these only in the environment that starts `emo-daemon`; never put credential
 
 - `EMO_WHATSAPP_ACCESS_TOKEN`: required secret bearer token for the configured Cloud API phone number.
 - `EMO_WHATSAPP_PHONE_NUMBER_ID`: required decimal phone-number id. It is metadata rather than a credential, but it is validated so it cannot alter the request path.
+- `EMO_WHATSAPP_ALLOWED_RECIPIENTS`: required comma-separated allowlist of 1–128 unique exact canonical targets, at most 8192 bytes. Empty entries, duplicates, whitespace changes, and wildcards are rejected.
+- `EMO_WHATSAPP_SEND_AUTHORIZED`: required explicit boolean authorization; it must parse as `1`, `true`, or `TRUE`.
 - `EMO_WHATSAPP_GRAPH_VERSION`: optional canonical `v{major}.{minor}` Graph API version, default `v27.0`.
 
-Supplying only some WhatsApp variables is invalid. Offline doctor validates non-secret metadata without reading the access-token value and always reports platform authorization as `not_checked`.
+Supplying only some WhatsApp variables is invalid. The adapter refuses to construct a send-capable channel without both the bounded recipient allowlist and explicit authorization, so the two-credential setup is not sufficient to enable unrestricted sends. Offline doctor validates non-secret metadata without reading the access-token value and always reports platform authorization as `not_checked`.
 
-Destinations must use canonical `phone:<8-15 decimal digits>` form. The plus sign and other punctuation are rejected so policy matching and the API request cannot silently target different numbers. For example, use `phone:8613812345678`.
+Destinations must use canonical `phone:<8-15 decimal digits>` form and exactly match one `EMO_WHATSAPP_ALLOWED_RECIPIENTS` entry. The plus sign and other punctuation are rejected so policy matching and the API request cannot silently target different numbers. For example, use `phone:8613812345678`. This adapter-owned check runs before transport and cannot be bypassed by an empty generic daemon conversation allowlist.
 
-All sends still pass through the daemon's existing explicit authorization boundary: `EMO_ALLOW_SEND`, `EMO_ALLOWED_CHANNELS`, `EMO_ALLOWED_CONVERSATIONS`, size limits, and the rate budget. `emo send --file` and MCP attachment sends remain unavailable for WhatsApp.
+All sends also pass through the daemon's existing explicit authorization boundary: `EMO_ALLOW_SEND`, `EMO_ALLOWED_CHANNELS`, `EMO_ALLOWED_CONVERSATIONS`, size limits, and the rate budget. `emo send --file` and MCP attachment sends are rejected by the clients before file access or IPC; the adapter also rejects file sends.
 
 ## Owner-supplied outbound requirements
 
 1. Create a Meta Business portfolio/Business Account and a WhatsApp Business Account (WABA). In Business Manager, open **Business settings → Accounts → WhatsApp Business Accounts** and record the WABA id.
 2. Add the business phone number to that WABA and complete the official Cloud API phone-number registration flow, including the two-step verification PIN.
 3. Add the WhatsApp product to a Meta app and configure Cloud API access. Use an access token authorized for the exact phone-number id, with the official messaging permission (`whatsapp_business_messaging`) and any management permissions required by the chosen setup flow.
-4. Set `EMO_WHATSAPP_ACCESS_TOKEN` and `EMO_WHATSAPP_PHONE_NUMBER_ID` in the daemon environment. Set `EMO_WHATSAPP_GRAPH_VERSION` only when deliberately selecting another canonical supported version.
+4. Set `EMO_WHATSAPP_ACCESS_TOKEN`, `EMO_WHATSAPP_PHONE_NUMBER_ID`, `EMO_WHATSAPP_ALLOWED_RECIPIENTS`, and `EMO_WHATSAPP_SEND_AUTHORIZED=true` in the daemon environment. Put only the exact intended canonical recipients in the allowlist. Set `EMO_WHATSAPP_GRAPH_VERSION` only when deliberately selecting another canonical supported version.
 5. Obtain recipient opt-in. Free-form service messages are permitted only inside the official 24-hour customer-service window. Outside that window, Meta requires an approved message template; templates are **not implemented** in this slice.
-6. Restart the daemon and use the existing explicit send command only after confirming the intended destination and content.
+6. Restart the daemon and use the existing explicit send command only after confirming the intended destination and content. Keep the recipient allowlist as narrow as practical and remove recipients when authorization should end.
 
 Live token validity, business verification, phone-number status, template approval, and delivery have **not** been verified by this implementation.
 
@@ -55,15 +58,21 @@ A future owner-approved inbound design must provide all of the following before 
 
 Until those conditions and the owner-approved ingress path exist, `receive` remains false in `ChannelInfo`, onboarding capabilities, and the capability matrix. The private Webhook foundation does not by itself satisfy Meta's public HTTPS callback requirement.
 
+## Rate limits and ambiguous outcomes
+
+Graph API throttling is not limited to HTTP `429`. The adapter parses only the bounded JSON numeric `/error/code` field and treats `80008`, `130429`, and `131429` as rate limiting even when the HTTP status is different. HTTP `429` remains rate limiting even when its body is malformed. Provider error messages and response bodies are never exposed in diagnostics.
+
+Retry timing comes from a bounded numeric `Retry-After` header or the minimum `estimated_time_to_regain_access` value in an `X-Business-Use-Case-Usage` header. The BUC header is capped at 16 KiB, parsed as bounded JSON, and its parsed copy is zeroized after use; an absent or malformed value falls back to a one-second diagnostic delay on rate-limit errors. emo does not automatically retry sends. A caller must not automatically retry an ambiguous network, timeout, malformed-response, recipient-mismatch, or unconfirmed-status outcome because the provider may already have accepted the message; investigate and obtain explicit authorization before any manual retry.
+
 ## Privacy and operational limits
 
-Message text exists only in daemon memory and the authorized send request. Transport diagnostics contain only bounded categories, HTTP status, and retry timing, never the token, destination phone digits, response body, provider error text, or message body. The authorized send response contains the canonical target and provider message id. Meta and WhatsApp retain data independently under their own terms and retention policies; emo makes no claim about platform-side storage.
+Message text exists only in daemon memory and the authorized send request. Transport diagnostics contain only bounded categories, HTTP status, a safe numeric Graph API error code, and retry timing, never the token, destination phone digits, response body, provider error text, or message body. The authorized send response contains the canonical target and provider message id. The generic daemon success log redacts WhatsApp destination phone numbers just as it redacts Messenger PSIDs. Meta and WhatsApp retain data independently under their own terms and retention policies; emo makes no claim about platform-side storage.
 
 The adapter has no attachment support and no inbound history import. Free-form sends can be rejected by Meta when the recipient has not opted in or the customer-service window has closed; callers must not treat that rejection as delivery.
 
 ## Tests
 
-Hermetic tests use a loopback-only mock HTTP server and synthetic fixtures. They verify the documented method, path, bearer authentication, JSON request shape, synthetic success response parsing, malformed/oversized response rejection, redacted provider errors, canonical destinations, unsupported operations, explicit text sends, and pending receive behavior. No test uses real credentials or external network access.
+Hermetic tests use a loopback-only mock HTTP server and synthetic fixtures. They verify the documented method, path, bearer authentication, JSON request shape, exact recipient authorization before transport, accepted-only success response parsing, recipient metadata matching, held/paused/unknown-status rejection, malformed/oversized response rejection, non-429 Graph throttling, bounded BUC retry parsing, redacted provider errors, canonical destinations, unsupported operations, client-side file rejection before file/IPC access, unconfirmed daemon outcomes recorded as `Failed`, destination log redaction, and pending receive behavior. No test uses real credentials or external network access.
 
 ## Official references
 

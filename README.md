@@ -244,14 +244,19 @@ Webhook 通常要求公网 HTTPS 回调，而所有者已暂停公网 ingress �
 ```sh
 export EMO_WHATSAPP_ACCESS_TOKEN='...'
 export EMO_WHATSAPP_PHONE_NUMBER_ID='...'
+export EMO_WHATSAPP_ALLOWED_RECIPIENTS='phone:8613812345678'
+export EMO_WHATSAPP_SEND_AUTHORIZED=true
 # 可选；默认 v27.0
 # export EMO_WHATSAPP_GRAPH_VERSION='v27.0'
 emo-daemon run
 ```
 
-发送目标使用 `phone:<8-15 decimal digits>`，例如 `phone:8613812345678`。文件、下载、
-回复引用和消息模板均未实现；免费文本发送还受 Meta 的收件人 opt-in 与 24 小时客服窗口
-约束。完整 WABA、号码注册、令牌权限、公网 HTTPS 回调、验签、订阅、重试与去重前提见
+发送目标使用 `phone:<8-15 decimal digits>`，例如 `phone:8613812345678`，并且必须精确匹配
+1–128 个非空、无重复、最多 8192 字节的允许接收者列表之一；适配器会在网络传输前同时检查
+该列表和显式发送授权。只有 `message_status: "accepted"` 且接收者元数据不矛盾时才记录为已发送；
+挂起、未知或矛盾结果记为失败，歧义发送不会自动重试。文件、下载、回复引用和消息模板均未实现；
+免费文本发送还受 Meta 的收件人 opt-in 与 24 小时客服窗口约束。完整 WABA、号码注册、令牌权限、
+公网 HTTPS 回调、验签、订阅、重试与去重前提见
 [WhatsApp Cloud 子系统文档](docs/subsystems/emo-channel-whatsapp.md)，整体能力状态见
 [渠道能力矩阵](docs/channel-capability-matrix.md)。仓库内尚未使用真实 WhatsApp 凭据做
 端到端验证。

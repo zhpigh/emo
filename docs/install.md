@@ -228,14 +228,16 @@ Set these in the environment that starts `emo-daemon`, never in the repository:
   `EMO_GOOGLE_CHAT_SPACES` to a comma-separated list of `spaces/{space_id}`
   resources and `EMO_GOOGLE_CHAT_POLL_INTERVAL_MS` (1000–60000, default 5000).
   Text targets use `spaces/{space_id}`; file send/download are unsupported.
-- WhatsApp Cloud (`whatsapp`): `EMO_WHATSAPP_ACCESS_TOKEN` and
-  `EMO_WHATSAPP_PHONE_NUMBER_ID` are required; optional
-  `EMO_WHATSAPP_GRAPH_VERSION` defaults to `v27.0`. Text targets use
-  `phone:<8-15 decimal digits>`. Only explicitly authorized outbound text is
-  implemented; receive, file send, downloads, replies, and templates are not.
-  Meta normally requires a public HTTPS webhook for inbound, and public
-  ingress/cloud relays remain paused. See
-  [emo-channel-whatsapp](subsystems/emo-channel-whatsapp.md).
+- WhatsApp Cloud (`whatsapp`): `EMO_WHATSAPP_ACCESS_TOKEN`,
+  `EMO_WHATSAPP_PHONE_NUMBER_ID`, `EMO_WHATSAPP_ALLOWED_RECIPIENTS`, and
+  `EMO_WHATSAPP_SEND_AUTHORIZED=true` are required; optional
+  `EMO_WHATSAPP_GRAPH_VERSION` defaults to `v27.0`. The allowlist is a bounded,
+  non-empty comma-separated list of exact canonical `phone:<8-15 decimal
+  digits>` targets, and the adapter rejects every other recipient before
+  transport. Only explicitly authorized outbound text is implemented; receive,
+  file send, downloads, replies, and templates are not. Meta normally requires
+  a public HTTPS webhook for inbound, and public ingress/cloud relays remain
+  paused. See [emo-channel-whatsapp](subsystems/emo-channel-whatsapp.md).
 - Messenger (`messenger`): `EMO_MESSENGER_PAGE_ACCESS_TOKEN`,
   `EMO_MESSENGER_PAGE_ID`, `EMO_MESSENGER_ALLOWED_PSIDS`, and
   `EMO_MESSENGER_SEND_AUTHORIZED=true` are required. Only official Send API text

@@ -610,8 +610,9 @@ pub fn guide_text() -> String {
          `channel:<channel_id>` or `dm:<app_dm_id>` for DMs; Telegram uses \
          `chat:<numeric_chat_id>`, with forum topics using `chat:<numeric_chat_id>:topic:<topic_id>`; \
          Google Chat uses `spaces/{{space_id}}` (or the bare space id); WhatsApp Cloud uses \
-         `phone:<8-15 decimal digits>`; Viber uses `user:<viber_user_id>` and requires an exact \
-         match in `EMO_VIBER_ALLOWED_RECEIVERS`; Messenger uses `psid:<PSID>` and requires an \
+         `phone:<8-15 decimal digits>` and requires an exact match in \
+         `EMO_WHATSAPP_ALLOWED_RECIPIENTS` plus `EMO_WHATSAPP_SEND_AUTHORIZED=true`; Viber uses \
+         `user:<viber_user_id>` and requires an exact match in `EMO_VIBER_ALLOWED_RECEIVERS`; Messenger uses `psid:<PSID>` and requires an \
          explicit reply message id. Bare DingTalk, QQ, Discord, WeCom, Slack, Telegram, WhatsApp, \
          Viber, and Messenger ids are rejected. Slack, Google Chat, WhatsApp Cloud, Viber, and \
          Messenger file sends and inbound media download are unsupported; WhatsApp Cloud also \
