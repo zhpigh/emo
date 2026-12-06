@@ -1490,7 +1490,7 @@ mod tests {
         let report = diagnose_channel(descriptor, &configured);
         assert_eq!(report.configured, ConfiguredState::Configured);
         assert_eq!(report.authorized, "not_checked");
-        assert_eq!(report.credential_refs[0].value_inspected, false);
+        assert!(!report.credential_refs[0].value_inspected);
         assert!(
             !serde_json::to_string(&report)
                 .unwrap()
