@@ -72,7 +72,7 @@ be steered by a malicious message body. The owner can narrow sending without
 recompiling:
 
 - `EMO_ALLOW_SEND=0` is the global kill switch (`1`, `true`, `false`, and `0` are accepted).
-- `EMO_ALLOWED_CHANNELS=feishu,dingtalk,qq,discord,wecom,slack,telegram,googlechat,viber` is a comma-separated channel
+- `EMO_ALLOWED_CHANNELS=feishu,dingtalk,qq,discord,wecom,slack,telegram,googlechat,messenger,viber` is a comma-separated channel
   allowlist.
 - `EMO_ALLOWED_CONVERSATIONS` is a comma-separated destination allowlist. Feishu
   examples are `oc_one,oc_two`; DingTalk destinations use
@@ -81,16 +81,18 @@ recompiling:
   `channel:123456789012345678`; WeCom destinations use
   `user:userid,group:chatid`; Slack destinations use
   `channel:C012ABC,dm:D012ABC`, where `dm:` is Slack's app-DM conversation id;
-  Telegram destinations use `chat:<numeric_chat_id>` or
-  `chat:<numeric_chat_id>:topic:<topic_id>` for forum topics; Google Chat uses
-  `spaces/{space_id}`; Viber uses `user:<viber_user_id>` and also requires an
-  exact match in `EMO_VIBER_ALLOWED_RECEIVERS`. Google Chat uses a local
-  service-account key file and pins requests to official Google OAuth and Chat
-  API endpoints. Telegram uses only the official Bot API; its token-bearing
-  request URLs are never logged, redirects are disabled, and no personal-account
-  history or webhook is used. Viber uses only the official Bot API over
-  outbound HTTPS, with redirects disabled and no callback receiver or public
-  listener.
+  `spaces/{space_id}`; Messenger uses `psid:<PSID>` with a separate explicit
+  Page-scoped PSID allowlist and `EMO_MESSENGER_SEND_AUTHORIZED=true`; Viber uses
+  `user:<viber_user_id>` and also requires an exact match in
+  `EMO_VIBER_ALLOWED_RECEIVERS`. Google Chat uses a local service-account key file
+  and pins requests to official Google OAuth and Chat API endpoints. Messenger's
+  safe slice permits only explicit text replies with a reply message id and
+  permanently disables receive; the Page token, Page ID, PSIDs, URLs, bodies, and
+  raw responses are not logged. Telegram uses only the official Bot API; its
+  token-bearing request URLs are never logged, redirects are disabled, and no
+  personal-account history or webhook is used. Viber uses only the official Bot
+  API over outbound HTTPS, with redirects disabled and no callback receiver or
+  public listener.
 
 These are read by `emo-daemon run` at startup; empty allowlists mean no
 restriction. Deny-by-default deployment should set explicit allowlists before
@@ -131,6 +133,15 @@ is explicit opt-in.
   assertions, service-account key bytes, and message bodies are never logged or
   persisted by emo; the key file must be private. There is no personal-account
   access, history import, webhook, or public listener.
+- Messenger uses only the official Page Messages Send API in the safe slice.
+  Page access tokens are distinct from user tokens; destinations are Page-scoped
+  PSIDs and sends are limited to an explicit PSID allowlist, explicit local send
+  authorization, and explicit text replies. Receive is blocked because the
+  ordinary public HTTPS webhook has no approved path under the current ingress
+  pause. No public listener, tunnel, VPS proxy, or cloud relay is added. Meta's
+  app review, Page permissions, messaging window, and rate limits remain owner
+  responsibilities; successful local configuration is not evidence of access or
+  delivery.
 - Viber uses only the official Bot API for readiness and explicitly authorized
   text sends. The token comes from `EMO_VIBER_BOT_TOKEN`, is zeroized in the
   adapter configuration, and is redacted from diagnostics. Sends require an

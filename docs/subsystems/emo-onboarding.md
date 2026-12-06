@@ -8,8 +8,12 @@ CLI channel summary use this registry instead of maintaining separate lists.
 
 `CHANNELS` has a stable order and contains only adapters implemented on this
 branch: `feishu`, `dingtalk`, `qq`, `discord`, `wecom`, `wechat`, `telegram`,
-`googlechat`, `viber`, `slack`. The planned `email` adapter is deliberately absent;
-requesting it produces an `unknown_channel` diagnostic.
+`googlechat`, `messenger`, `viber`, `slack`. Messenger is an official
+outbound-only text reply slice; its receive capability is false because the
+required public webhook path is not implemented. Viber is an official
+outbound-only text sender whose receive capability is false while public HTTPS
+webhook ingress remains blocked. The planned `email` adapter is deliberately
+absent; requesting it produces an `unknown_channel` diagnostic.
 
 `googlechat` is an official Google Chat API channel with receive polling and
 text sends. File send and download are unsupported. Its registry entry records
@@ -31,20 +35,23 @@ Each descriptor records:
 - explicit credential pairs shared by every multi-field channel;
 - official endpoint profiles and host/path override allowlists;
 - platform-side authorization requirements;
-- recommended onboarding mode (`receive_only`, or `send_only` for Viber while
-  inbound is blocked), target format, and owner guide;
+- recommended onboarding mode (`receive_only`, `outbound_only` for Messenger, or
+  `send_only` for Viber while inbound is blocked), target format, and owner guide;
 - stable reason codes and remediation ids.
 
 `official_api: false` is explicit for personal WeChat (`wechat`, 微信). WeCom
 (`wecom`, 企业微信) remains a separate official API channel and shares no
 configuration, credentials, destination syntax, or status semantics with it.
-Telegram, Slack, Google Chat, and Viber use official outbound APIs; no Viber
-webhook or public relay is introduced. Google Chat pins its OAuth and Chat API
-hosts, and Viber pins its Bot API host.
+Telegram, Slack, Google Chat, Messenger, and Viber use official APIs; no public
+webhook or relay is introduced. Messenger advertises `send_text` only; receive,
+file send, and download are false. Viber also advertises outbound text only and
+keeps receive blocked. Google Chat pins its OAuth and Chat API hosts, Messenger
+pins the Graph API base, and Viber pins its Bot API host.
 
 The registry describes implementation, not live authorization. The
-`receive_only` field (and Viber's `send_only` exception) is onboarding metadata
-for this slice: it does not change the existing daemon send policy.
+`receive_only` field and the `outbound_only` / `send_only` exceptions are
+onboarding metadata for this slice: they do not change the existing daemon send
+policy.
 
 ## Offline doctor
 
@@ -113,12 +120,12 @@ remediation ids are stable; schema changes require incrementing
   "status": "warn",
   "exit_code": 2,
   "summary": {
-    "implemented": 10,
-    "registry_total": 10,
+    "implemented": 11,
+    "registry_total": 11,
     "enabled": 0,
     "configured": 0,
     "invalid": 0,
-    "not_configured": 10
+    "not_configured": 11
   },
   "checks": [
     {
@@ -166,7 +173,7 @@ remediation ids are stable; schema changes require incrementing
 ```
 
 The example is abbreviated to one channel; the real all-channel report contains
-all ten in registry order. Check evidence contains fixed labels and counts,
+all eleven in registry order. Check evidence contains fixed labels and counts,
 not credential values, configuration values, row data, or schema column names.
 Unknown channels have `implemented: false`, `configured: "invalid"`, and an
 `unknown_channel` reason.
