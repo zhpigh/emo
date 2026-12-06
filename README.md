@@ -2,10 +2,11 @@
 
 emo 是一个开源的本机 Harness 消息桥：一次安装，让 Claude Code、Codex、其他 Harness 和终端都能通过同一套本地服务收发渠道消息。
 
-当前阶段实现 **飞书、钉钉、QQ 机器人、Discord Bot、企业微信智能机器人、Slack Socket Mode 与 Telegram Bot 纵向切片** 与基础架构；
+当前阶段实现 **飞书、钉钉、QQ 机器人、Discord Bot、企业微信智能机器人、Slack Socket Mode、Telegram Bot 与 Messenger 官方发送 API 纵向切片** 与基础架构；
 QQ 仅使用官方 QQ 机器人网关与 OpenAPI，Discord 仅使用官方 Bot Gateway 与 REST API，
-Slack 仅使用官方应用与 bot token，Telegram 仅使用官方 Bot API。企业微信是独立渠道 `wecom`（显示名“企业微信”），
-仅使用官方智能机器人长连接，渠道 id、配置、凭据、状态与发送目标均不与微信共用。
+Slack 仅使用官方应用与 bot token，Telegram 仅使用官方 Bot API。Messenger 仅实现
+官方 Page Send API 的显式文本回复；接收仍被关闭，因为当前没有获批的公网 webhook 入站路径。
+企业微信是独立渠道 `wecom`（显示名“企业微信”），仅使用官方智能机器人长连接，渠道 id、配置、凭据、状态与发送目标均不与微信共用。
 
 另提供 **opt-in 微信桌面连接器**（`wechat`，显示名“微信”）：macOS Accessibility
 仅驱动官方客户端，非官方 API、非个人号协议。微信连接器在隔离且保持解锁的 macOS
@@ -40,6 +41,7 @@ Claude Code / Codex / other Harness
                     |
    Feishu / DingTalk / QQ / Discord / WeCom / Slack WebSocket + HTTPS (outbound only)
    Telegram Bot API getUpdates long polling (outbound only)
+   Messenger Page Send API text replies (outbound only; receive blocked)
    WeChat desktop AX (opt-in, isolated unlocked macOS session)
 
 Optional owner-approved Webhook channels:
@@ -232,8 +234,17 @@ emo-daemon run
 的 URL 和错误响应不会写入日志。真实账号行为仍需 Bot 所有者验证，见
 [Telegram 子系统文档](docs/subsystems/emo-channel-telegram.md#owner-supplied-requirements)。
 
-没有飞书、钉钉、QQ、Discord、企业微信、Slack 或 Telegram 凭据也可以运行 `emo doctor` 和所有测试；此时 daemon
+没有飞书、钉钉、QQ、Discord、企业微信、Slack、Telegram 或 Messenger 凭据也可以运行 `emo doctor` 和所有测试；此时 daemon
 显示 `channels: none configured`。
+
+## Messenger 官方发送切片
+
+Messenger (`messenger`) 仅实现 Page access token 认证的官方文本回复：需要
+`EMO_MESSENGER_PAGE_ACCESS_TOKEN`、`EMO_MESSENGER_PAGE_ID`、明确的
+`EMO_MESSENGER_ALLOWED_PSIDS` 和 `EMO_MESSENGER_SEND_AUTHORIZED=true`。目标为
+`psid:<PSID>`，并且必须提供回复消息 ID。仅允许策略范围内的显式发送，不自动回复或转发。
+接收能力保持关闭：Messenger 正常 webhook 需要公网 HTTPS callback，而 emo 当前暂停公网接入、隧道、VPS 代理和云中继；不应将本地 webhook socket 误认为已完成 Messenger 接收。Meta app、Page、权限、App Review、消息窗口与速率限制均需所有者自行确认，配置不代表已授权或投递成功。详见
+[Messenger 子系统与所有者清单](docs/subsystems/emo-channel-messenger.md)。
 
 ## 使用
 
@@ -250,6 +261,7 @@ emo send --channel wecom --to 'group:<chatid>' --text '你好'
 emo send --channel slack --to 'channel:<channel_id>' --text '你好'
 emo send --channel slack --to 'dm:<app_dm_id>' --text '你好'
 emo send --channel telegram --to 'chat:424242' --text '你好'
+emo send --channel messenger --to 'psid:<PSID>' --reply-to '<message-id>' --text '你好'
 emo recv --conversation '<chat_id>'
 emo recv --conversation '<chat_id>' --wait --timeout 30
 emo recv --conversation '<chat_id>' --json
