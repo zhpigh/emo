@@ -370,22 +370,61 @@ fn root_json_property_range(
     }
 }
 
-fn object_insertion(
-    existing: &str,
-    sanitized: &str,
-    close: usize,
-    property: &str,
-    value: &str,
-) -> String {
+fn previous_jsonc_significant(existing: &str, close: usize) -> Option<u8> {
+    let bytes = existing.as_bytes();
+    let mut index = 0;
+    let mut in_string = false;
+    let mut escaped = false;
+    let mut previous = None;
+    while index < close {
+        let byte = bytes[index];
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if byte == b'\\' {
+                escaped = true;
+            } else if byte == b'"' {
+                in_string = false;
+            }
+            index += 1;
+            continue;
+        }
+        if byte == b'"' {
+            in_string = true;
+            previous = Some(byte);
+            index += 1;
+            continue;
+        }
+        if byte == b'/' && bytes.get(index + 1) == Some(&b'/') {
+            index += 2;
+            while index < close && !matches!(bytes[index], b'\n' | b'\r') {
+                index += 1;
+            }
+            continue;
+        }
+        if byte == b'/' && bytes.get(index + 1) == Some(&b'*') {
+            index += 2;
+            while index < close && !(bytes[index] == b'*' && bytes.get(index + 1) == Some(&b'/')) {
+                index += 1;
+            }
+            index = (index + 2).min(close);
+            continue;
+        }
+        if !byte.is_ascii_whitespace() {
+            previous = Some(byte);
+        }
+        index += 1;
+    }
+    previous
+}
+
+fn object_insertion(existing: &str, close: usize, property: &str, value: &str) -> String {
     let line_start = existing[..close].rfind('\n').map_or(0, |index| index + 1);
     let indent = existing[line_start..close]
         .bytes()
         .take_while(|byte| matches!(byte, b' ' | b'\t'))
         .count();
-    let previous = sanitized[..close]
-        .bytes()
-        .rev()
-        .find(|byte| !byte.is_ascii_whitespace());
+    let previous = previous_jsonc_significant(existing, close);
     let comma = if matches!(previous, Some(b',' | b'{')) {
         ""
     } else {
@@ -427,9 +466,7 @@ fn render_codebuddy_jsonc(existing: &str, command: &str, home: &str) -> Result<V
                 .get("mcpServers")
                 .expect("constructed MCP container")
                 .to_string();
-            return Ok(
-                object_insertion(existing, &sanitized, close, "mcpServers", &value).into_bytes(),
-            );
+            return Ok(object_insertion(existing, close, "mcpServers", &value).into_bytes());
         }
         Some(servers) => servers
             .as_object()
@@ -445,7 +482,7 @@ fn render_codebuddy_jsonc(existing: &str, command: &str, home: &str) -> Result<V
     let (_, Some((_, close))) = root_json_property_range(&sanitized, "mcpServers")? else {
         return Err(anyhow!("invalid JSON"));
     };
-    Ok(object_insertion(existing, &sanitized, close, "emo", &entry.to_string()).into_bytes())
+    Ok(object_insertion(existing, close, "emo", &entry.to_string()).into_bytes())
 }
 
 fn validate_yaml_mapping(mapping: &Mapping) -> Result<()> {

@@ -549,7 +549,9 @@ fn codebuddy_accepts_jsonc_only_in_mcp_json_and_ignores_mcp_jsonc() {
     for before in [
         "{// empty root with a line comment\n}",
         "{ /* root comment */ \"theme\": \"dark\", }",
+        "{ \"theme\": \"dark\", /* trailing root comment */ }",
         "{\"mcpServers\": {/* empty container */},}",
+        "{\"mcpServers\": {\"other\": {\"command\":\"other\"}, /* trailing server comment */ },}",
     ] {
         let rendered =
             String::from_utf8(adapter.render(Some(before), &fixture_spec()).unwrap()).unwrap();
