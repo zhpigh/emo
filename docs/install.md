@@ -237,6 +237,12 @@ Set these in the environment that starts `emo-daemon`, never in the repository:
   `EMO_TEAMS_CLIENT_SECRET`; optional `EMO_TEAMS_REGION` and
   `EMO_TEAMS_TENANT_IN_PATH`. Requires an eligible bot with ACS Socket Mode
   enabled (public preview). No public callback; text only.
+- Bilibili (`bilibili`): no credentials are read and no daemon channel is enabled.
+  Documented `SHOP_BA_CHAT`/`SEND_MSG` customer-service, `OPEN_LIVEROOM_DM`
+  danmaku receive (developer program unverified), and restricted danmaku-send surfaces remain blocked on
+  surface-specific permissions, contracts, and owner approval; non-message public
+  callbacks remain blocked by paused ingress, and separate Live Open Platform WSS
+  receive is not enabled. See [Bilibili capability review](channels/bilibili.md).
 
 Platform-side app creation, event subscription, permissions, and bot
 invitations are manual administrator work and cannot be automated by emo:
