@@ -451,7 +451,7 @@ pub fn plan(options: &SetupOptions) -> Result<SetupReport> {
         };
         let existing = existing_bytes
             .as_deref()
-            .map(std::str::from_utf8)
+            .map(|bytes| std::str::from_utf8(bytes))
             .transpose()
             .map_err(|_| anyhow!("{} config is not valid UTF-8", report.harness.label))?;
         let bytes = report.harness.render(existing, &spec).with_context(|| {
