@@ -38,7 +38,7 @@ use crate::model::{
     DmEvent, EVENT_TYPE_MESSAGE_CREATE, InboundDisposition, SendTarget, classify_inbound,
     hash_text, is_valid_event_id, message_create_is_malformed, parse_created_at, parse_target,
 };
-use crate::transport::{DM_EVENT_EXPANSIONS, DM_EVENT_FIELDS, EventQuery, XApiError, XTransport};
+use crate::transport::{EventQuery, XApiError, XTransport};
 
 /// Bounded queue of inbound events waiting to be handed to the daemon.
 pub const EVENT_QUEUE_CAPACITY: usize = 1_024;
@@ -941,7 +941,7 @@ fn random_hex(bytes: usize) -> String {
 mod tests {
     use super::*;
     use crate::config::{MAX_POLL_INTERVAL_SECONDS, MIN_POLL_INTERVAL_SECONDS};
-    use crate::transport::RateLimitSnapshot;
+    use crate::transport::{DM_EVENT_EXPANSIONS, DM_EVENT_FIELDS, RateLimitSnapshot};
 
     struct MockTransport {
         pages: std::sync::Mutex<Vec<crate::model::DmEventPage>>,
