@@ -1880,12 +1880,14 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn post_success_recording_failure_redacts_mastodon_message_id() {
-        #[derive(Clone)]
-        struct CaptureWriter(Arc<Mutex<Vec<u8>>>);
+        static LOG_CAPTURE: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+
+        #[derive(Clone, Copy)]
+        struct CaptureWriter;
 
         impl std::io::Write for CaptureWriter {
             fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-                self.0.lock().unwrap().extend_from_slice(bytes);
+                LOG_CAPTURE.lock().unwrap().extend_from_slice(bytes);
                 Ok(bytes.len())
             }
 
@@ -1894,15 +1896,28 @@ mod tests {
             }
         }
 
-        let logs = Arc::new(Mutex::new(Vec::new()));
-        let logs_for_writer = logs.clone();
-        let subscriber = tracing_subscriber::fmt()
-            .with_max_level(tracing::Level::WARN)
-            .without_time()
-            .with_ansi(false)
-            .with_writer(move || CaptureWriter(logs_for_writer.clone()))
-            .finish();
-        let _subscriber_guard = tracing::subscriber::set_default(subscriber);
+        struct CaptureMakeWriter;
+
+        impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for CaptureMakeWriter {
+            type Writer = CaptureWriter;
+
+            fn make_writer(&'a self) -> Self::Writer {
+                CaptureWriter
+            }
+        }
+
+        static INSTALL_CAPTURE: std::sync::Once = std::sync::Once::new();
+        INSTALL_CAPTURE.call_once(|| {
+            let subscriber = tracing_subscriber::fmt()
+                .with_max_level(tracing::Level::WARN)
+                .without_time()
+                .with_ansi(false)
+                .with_writer(CaptureMakeWriter)
+                .finish();
+            tracing::subscriber::set_global_default(subscriber)
+                .expect("install the daemon log capture subscriber");
+        });
+        LOG_CAPTURE.lock().unwrap().clear();
 
         let temp = tempfile::tempdir().unwrap();
         let paths = EmoPaths::from_home(temp.path().join("emo"));
@@ -1935,7 +1950,15 @@ mod tests {
         assert_eq!(channel.sends.load(AtomicOrdering::SeqCst), 1);
         daemon.shutdown().await.unwrap();
 
-        let rendered = String::from_utf8(logs.lock().unwrap().clone()).unwrap();
+        let captured = String::from_utf8(LOG_CAPTURE.lock().unwrap().clone()).unwrap();
+        let rendered = captured
+            .lines()
+            .filter(|line| {
+                line.contains("channel=mastodon")
+                    && line.contains("message sent but task fact recording failed")
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
         assert!(rendered.contains("message sent but task fact recording failed"));
         assert!(rendered.contains("message_id=<redacted>"));
         assert!(rendered.contains("conversation_id=<redacted>"));
