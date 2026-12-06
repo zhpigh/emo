@@ -788,7 +788,8 @@ async fn setup_command(
         path_entries,
         dry_run,
         acknowledge_project_overrides,
-    );
+    )
+    .map_err(|error| EmoError::Channel(format!("{error:#}")))?;
     let mut report =
         setup::plan(&options).map_err(|error| EmoError::Channel(format!("{error:#}")))?;
     if dry_run {
