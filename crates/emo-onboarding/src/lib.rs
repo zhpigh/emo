@@ -2342,7 +2342,7 @@ mod tests {
         assert_eq!(diagnostic.configured, ConfiguredState::Invalid);
         assert_email_reason(&diagnostic, "invalid_value", "EMO_EMAIL_ACCOUNTS");
 
-        for accounts in ["work,work", "work,WORK", "work,work!"] {
+        for accounts in ["work,work", "work,WORK", "work!,work?"] {
             let mut environment = valid_email_environment();
             environment.set("EMO_EMAIL_ACCOUNTS", accounts);
             let diagnostic = diagnose_channel(descriptor, &environment);
