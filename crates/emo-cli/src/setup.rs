@@ -1104,10 +1104,13 @@ impl ConfigTarget {
     /// A pinned fd survives `renameat` of its directory. Compare its identity
     /// to the current path so a deleted/replaced parent fails before any write.
     fn verify_parent_unchanged(&self, pinned: &OwnedFd) -> Result<()> {
-        use std::os::fd::AsFd;
         use std::os::unix::fs::MetadataExt;
-        let pinned_metadata =
-            std::fs::metadata(pinned.as_fd()).context("inspect pinned config directory")?;
+        let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
+        if unsafe { libc::fstat(pinned.as_raw_fd(), stat.as_mut_ptr()) } != 0 {
+            return Err(std::io::Error::last_os_error()).context("inspect pinned config directory");
+        }
+        // SAFETY: fstat succeeded and initialized the structure.
+        let pinned_stat = unsafe { stat.assume_init() };
         let mut current = self.base.clone();
         for component in &self.relative_parent {
             current.push(component);
@@ -1115,8 +1118,8 @@ impl ConfigTarget {
         let current_metadata = std::fs::symlink_metadata(&current)
             .with_context(|| format!("inspect {} config directory", self.label))?;
         if !current_metadata.is_dir()
-            || current_metadata.dev() != pinned_metadata.dev()
-            || current_metadata.ino() != pinned_metadata.ino()
+            || current_metadata.dev() != pinned_stat.st_dev
+            || current_metadata.ino() != pinned_stat.st_ino
         {
             return Err(self.changed_error());
         }
