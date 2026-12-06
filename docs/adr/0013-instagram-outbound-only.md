@@ -11,6 +11,8 @@ The Instagram Messaging API provides an official route for eligible professional
 
 Implement only the narrow official outbound slice using Facebook Login for Business for an Instagram professional account linked to a Facebook Page. Use the fixed official `graph.facebook.com` origin, a Page id and Page access token from environment variables, and a mandatory non-empty IGSID recipient allowlist. Support text sends only to `igsid:<id>`. Reject replies, attachments, downloads, and any unsupported destination. Disable redirects, bound responses, redact diagnostics, do not automatically retry ambiguous sends, and keep message bodies memory-only and out of logs and persistence.
 
+Because initialization is offline and performs no Meta authorization or reachability check, the generic `ChannelInfo.connected` flag remains `false`; local configuration is not a live readiness claim.
+
 Receive remains unavailable: `EventSource::next_event()` is pending and onboarding reports `receive: false`. The documentation may record Meta's app, webhook, permission, and App Review prerequisites, but no inbound mechanism is implemented or claimed. The overall Instagram item remains blocked until an owner-approved inbound path exists.
 
 ## Consequences
