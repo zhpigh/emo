@@ -121,8 +121,10 @@ the effective merged settings. A merge source that directly or transitively
 contributes `mcp_servers` fails closed, including when a direct `mcp_servers`
 key would shadow it, so setup cannot drop merged servers or choose between
 conflicts. Aliases in merge-source keys, invalid merge operands, aliases or
-merge keys in the direct `mcp_servers` subtree, and anchors on `mcp_servers`
-that an outbound alias or merge can observe also fail closed before any write.
+merge keys in the direct `mcp_servers` subtree, and anchors on the document root
+or `mcp_servers` that an outbound alias or merge can observe also fail closed
+before any write. A root anchor is rejected because setup mutates that mapping,
+so an outbound alias would otherwise observe the inserted `mcp_servers`/`emo`.
 
 Setting `EMO_OPENCODE_CONFIG_DIR` explicitly is sufficient detection evidence and
 may create `opencode.json` in an empty override directory; an existing

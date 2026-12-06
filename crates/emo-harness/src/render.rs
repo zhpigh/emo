@@ -172,6 +172,7 @@ fn validate_yaml_node(node: &YamlNode) -> Result<()> {
 }
 
 const HERMES_YAML_MERGE_AMBIGUITY: &str = "Hermes YAML mcp_servers configuration has aliases or merge keys that can affect or propagate it; use a direct mcp_servers mapping and unrelated root merges only";
+const HERMES_YAML_ROOT_ANCHOR: &str = "Hermes YAML document root must not be anchored because setup mutations could propagate through aliases";
 
 fn yaml_node_contains_alias(node: &YamlNode) -> bool {
     node.as_alias().is_some()
@@ -193,6 +194,18 @@ fn yaml_value_contains_anchor(node: &YamlNode) -> bool {
                         .descendants_with_tokens()
                         .any(|child| child.kind() == SyntaxKind::ANCHOR)
             })
+    })
+}
+
+fn yaml_document_root_contains_anchor(document: &Document) -> bool {
+    // Root anchors are siblings of the root mapping in the DOCUMENT node, not
+    // descendants of the mapping itself. Setup mutates that mapping when it
+    // inserts mcp_servers or emo, so an outbound alias to it would observe a
+    // change that validation did not approve.
+    document.as_node().is_some_and(|syntax| {
+        syntax
+            .children_with_tokens()
+            .any(|child| child.kind() == SyntaxKind::ANCHOR)
     })
 }
 
@@ -345,10 +358,15 @@ fn validate_hermes_merge_mapping(
 /// `mcp_servers`, including through nested merges, so the direct server mapping
 /// can be updated without changing effective merged settings. Reject merge
 /// sources that can introduce or shadow `mcp_servers`, aliases in merge-source
-/// keys, anchors on `mcp_servers` that outbound aliases or merges could observe,
-/// and any alias or merge key in the direct `mcp_servers` subtree before
-/// mutation so setup cannot drop a server/conflict or propagate the insertion.
+/// keys, anchors on the document root or `mcp_servers` that outbound aliases or
+/// merges could observe, and any alias or merge key in the direct `mcp_servers`
+/// subtree before mutation so setup cannot drop a server/conflict or propagate
+/// the insertion.
 fn validate_hermes_merge_ambiguity(document: &Document, root: &Mapping) -> Result<()> {
+    ensure!(
+        !yaml_document_root_contains_anchor(document),
+        "{HERMES_YAML_ROOT_ANCHOR}"
+    );
     let registry = AnchorRegistry::from_document(document);
     let mut visited = Vec::new();
     let mut merge_entries = 0usize;

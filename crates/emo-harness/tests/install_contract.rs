@@ -894,6 +894,21 @@ mcp_servers:
 }
 
 #[test]
+fn hermes_yaml_rejects_document_root_anchor_aliases_before_mutation() {
+    let adapter = ADAPTERS.iter().find(|a| a.id == "hermes-agent").unwrap();
+    for input in [
+        "&root\nmodel: fixture-model\nbackup: *root\n",
+        "&root\nmcp_servers:\n  other:\n    command: other\nbackup: *root\n",
+    ] {
+        let error = adapter.render(Some(input), &fixture_spec()).unwrap_err();
+        let message = format!("{error:#}");
+        assert!(message.contains("document root"), "{message}");
+        assert!(!message.contains("fixture-model"), "{message}");
+        assert!(!message.contains("other"), "{message}");
+    }
+}
+
+#[test]
 fn hermes_yaml_rejects_merge_and_alias_ambiguity_without_echoing_contents() {
     let adapter = ADAPTERS.iter().find(|a| a.id == "hermes-agent").unwrap();
     for input in [

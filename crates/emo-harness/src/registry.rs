@@ -343,6 +343,6 @@ pub const ADAPTERS: &[HarnessAdapter] = &[
         core_min_version: "0.1.0",
         core_max_version: "0.1.0",
         capabilities: &["harness.plan"],
-        verification: "official MCP docs checked 2026-12-06; offline YAML fixtures preserve comments and safe root merges unrelated to mcp_servers, reject duplicate keys, and fail closed on aliases or merge keys that can affect or propagate mcp_servers; default detection requires an existing config, EMO_HERMES_CONFIG_PATH may create an exact file, lazy mode is omitted without a prior live schema cache, and no live Hermes session was used",
+        verification: "official MCP docs checked 2026-12-06; offline YAML fixtures preserve comments and safe root merges unrelated to mcp_servers, reject duplicate keys, and fail closed on aliases or merge keys that can affect or propagate mcp_servers and document-root anchors whose outbound aliases could observe setup mutations; default detection requires an existing config, EMO_HERMES_CONFIG_PATH may create an exact file, lazy mode is omitted without a prior live schema cache, and no live Hermes session was used",
     },
 ];

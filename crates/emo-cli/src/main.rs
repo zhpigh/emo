@@ -293,7 +293,7 @@ async fn run() -> anyhow::Result<ExitCode> {
                             "configuration: default detection requires an existing strict-JSON file; OPENCLAW_CONFIG_PATH users set EMO_OPENCLAW_CONFIG_PATH; normal JSON5 fails closed"
                         ),
                         emo_harness::Format::HermesYaml => println!(
-                            "configuration: default detection requires an existing YAML config; EMO_HERMES_CONFIG_PATH may create an exact file; comments are preserved and lazy mode is omitted without a prior live schema cache"
+                            "configuration: default detection requires an existing YAML config; EMO_HERMES_CONFIG_PATH may create an exact file; comments and safe root merges are preserved, aliases or merge keys affecting mcp_servers and document-root anchors fail closed, and lazy mode is omitted without a prior live schema cache"
                         ),
                         _ => {}
                     }
