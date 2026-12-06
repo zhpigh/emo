@@ -979,8 +979,12 @@ mod tests {
             .unwrap();
         let attachments = transport.attachments.lock().unwrap();
         assert_eq!(attachments.len(), 1);
+        assert_eq!(attachments[0].page_id, "page-1");
         assert_eq!(attachments[0].recipient_id, "igsid-1");
+        assert_eq!(attachments[0].file_name, "fixture.pdf");
+        assert_eq!(attachments[0].bytes.as_slice(), b"synthetic body");
         assert_eq!(attachments[0].attachment_type, "file");
+        assert_eq!(attachments[0].reply_to, None);
     }
 
     #[tokio::test]
