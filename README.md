@@ -2,11 +2,14 @@
 
 emo 是一个开源的本机 Harness 消息桥：一次安装，让 Claude Code、Codex、其他 Harness 和终端都能通过同一套本地服务收发渠道消息。
 
-当前阶段实现 **飞书、钉钉、QQ 机器人、Discord Bot、企业微信智能机器人、Slack Socket Mode、Telegram Bot 与 Messenger 官方发送 API 纵向切片** 与基础架构；Bilibili 当前仅有官方能力阻塞与 fail-closed 状态模型，不属于已实现渠道；
+当前阶段实现 **飞书、钉钉、QQ 机器人、Discord Bot、企业微信智能机器人、Slack Socket Mode、Telegram Bot、Messenger 与 Instagram DM 官方发送 API 纵向切片** 与基础架构；Bilibili 当前仅有官方能力阻塞与 fail-closed 状态模型，不属于已实现渠道；
 QQ 仅使用官方 QQ 机器人网关与 OpenAPI，Discord 仅使用官方 Bot Gateway 与 REST API，
 Slack 仅使用官方应用与 bot token，Telegram 仅使用官方 Bot API。Messenger 仅实现
-官方 Page Send API 的显式文本回复；接收仍被关闭，因为当前没有获批的公网 webhook 入站路径。
-企业微信是独立渠道 `wecom`（显示名“企业微信”），仅使用官方智能机器人长连接，渠道 id、配置、凭据、状态与发送目标均不与微信共用。
+官方 Page Send API 的显式文本回复；Instagram（`instagram`）目前只通过 Facebook Login
+for Business 为关联 Facebook Page 的专业账号提供官方出站文本发送。两者的接收均被关闭，
+因为当前没有获批的公网 webhook 入站路径，Instagram 整体事项在获得 owner-approved inbound
+path 前保持 blocked。企业微信是独立渠道 `wecom`（显示名“企业微信”），仅使用官方智能机器人长连接，
+渠道 id、配置、凭据、状态与发送目标均不与微信共用。
 
 另提供 **opt-in 微信桌面连接器**（`wechat`，显示名“微信”）：macOS Accessibility
 仅驱动官方客户端，非官方 API、非个人号协议。微信连接器在隔离且保持解锁的 macOS
@@ -42,6 +45,7 @@ Claude Code / Codex / other Harness
    Feishu / DingTalk / QQ / Discord / WeCom / Slack WebSocket + HTTPS (outbound only)
    Telegram Bot API getUpdates long polling (outbound only)
    Messenger Page Send API text replies (outbound only; receive blocked)
+   Instagram Messaging API text sends (outbound only; receive blocked)
    WeChat desktop AX (opt-in, isolated unlocked macOS session)
 
 Optional owner-approved Webhook channels:
@@ -52,7 +56,9 @@ Optional owner-approved Webhook channels:
 网关把平台请求转发到私有 `0600` Unix socket（位于 `0700` run 目录），不监听 TCP 或
 公网地址。emo 不提供公网监听、public relay、云中继或托管回调服务，也不会在 daemon
 接受请求前替平台报告成功。小红书目前只实现官方小程序客服 GET 握手验签；加密 POST、
-发送与附件保持关闭，不能把握手通过描述为生产客服消息已接通。详见
+发送与附件保持关闭，不能把握手通过描述为生产客服消息已接通。Instagram 仅实现
+Page-linked 官方出站文本，receive capability 仍关闭，不能把 Meta webhook 前置条件描述为
+已接收消息；该项在 owner-approved inbound path 前保持 blocked。详见
 [小红书子系统](docs/subsystems/emo-channel-xiaohongshu.md)。
 
 ## 构建与检查
@@ -216,6 +222,20 @@ emo-daemon run
 [Slack 子系统文档](docs/subsystems/emo-channel-slack.md#owner-supplied-requirements)。
 仓库内尚未使用真实 Slack workspace 凭据做端到端验证。
 
+## Instagram DM 配置
+
+Instagram 当前仅支持 Facebook Login for Business 下、已关联 Facebook Page 的专业账号官方出站文本：
+
+```sh
+export EMO_INSTAGRAM_PAGE_ID='...'
+export EMO_INSTAGRAM_ACCESS_TOKEN='...'
+export EMO_INSTAGRAM_ALLOWED_RECIPIENTS='igsid_one,igsid_two'
+emo-daemon run
+```
+
+发送目标格式为 `igsid:<IGSID>`，并且必须同时出现在显式接收者 allowlist 中。消息接收、附件、回复、自动回复/转发均不支持；receive capability 保持关闭，整体事项在 owner-approved inbound path 前保持 blocked。Meta 权限命名存在官方文档差异，使用前需在当前 app console 核实。完整前置条件、permission discrepancy 与接收阻塞见
+[Instagram 子系统文档](docs/subsystems/emo-channel-instagram.md#owner-supplied-requirements)。
+
 ## Telegram 配置
 
 Telegram 只使用官方 Bot API 的 `getUpdates` 出站长轮询和 `sendMessage`，不使用
@@ -243,7 +263,7 @@ daemon 或已实现渠道列表。微博旧版公开私信发送接口已被官�
 [微博子系统文档](docs/subsystems/emo-channel-weibo.md)。在官方收发契约与主人认可的入站
 路径成立前，微博整体事项仍未完成。
 
-没有飞书、钉钉、QQ、Discord、企业微信、Slack、Telegram 或 Messenger 凭据也可以运行 `emo doctor` 和所有测试；此时 daemon
+没有飞书、钉钉、QQ、Discord、企业微信、Slack、Telegram、Messenger、Instagram 或 Bilibili 凭据也可以运行 `emo doctor` 和所有测试；此时 daemon
 显示 `channels: none configured`。
 
 ## Messenger 官方发送切片
@@ -271,6 +291,7 @@ emo send --channel slack --to 'channel:<channel_id>' --text '你好'
 emo send --channel slack --to 'dm:<app_dm_id>' --text '你好'
 emo send --channel telegram --to 'chat:424242' --text '你好'
 emo send --channel messenger --to 'psid:<PSID>' --reply-to '<message-id>' --text '你好'
+emo send --channel instagram --to 'igsid:<IGSID>' --text '你好'  # requires explicit recipient allowlist
 emo recv --conversation '<chat_id>'
 emo recv --conversation '<chat_id>' --wait --timeout 30
 emo recv --conversation '<chat_id>' --json
@@ -313,5 +334,7 @@ MCP Harness 使用 `list_channels`、`list_connections`、`connection_status`、
 [ADR 0002](docs/adr/0002-no-message-storage.md) 与
 [ADR 0003](docs/adr/0003-isolated-runtime-host.md) 与
 [Slack Socket Mode ADR](docs/adr/0010-slack-socket-mode.md)、
-[Telegram Bot API ADR](docs/adr/0008-telegram-official-bot-api.md)。全部子系统文档见
-[索引](docs/subsystems/README.md)。Bilibili 评估记录见 [官方能力切片](docs/channels/bilibili.md)；贡献规则见 [AGENTS.md](AGENTS.md)。
+[Telegram Bot API ADR](docs/adr/0008-telegram-official-bot-api.md) 与
+[Instagram outbound-only ADR](docs/adr/0013-instagram-outbound-only.md)。全部子系统文档见
+[索引](docs/subsystems/README.md)。Bilibili 评估记录见
+[官方能力切片](docs/channels/bilibili.md)；贡献规则见 [AGENTS.md](AGENTS.md)。

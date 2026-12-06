@@ -610,11 +610,16 @@ pub fn guide_text() -> String {
          `channel:<channel_id>` or `dm:<app_dm_id>` for DMs; Telegram uses \
          `chat:<numeric_chat_id>`, with forum topics using `chat:<numeric_chat_id>:topic:<topic_id>`; \
          Google Chat uses `spaces/{{space_id}}` (or the bare space id); Messenger uses \
-         `psid:<PSID>` and requires an explicit reply message id. Bare DingTalk, QQ, Discord, \
-         WeCom, Slack, Telegram, and Messenger ids are rejected. Slack, Google Chat, and Messenger \
-         file sends and inbound media download are unsupported. Messenger receive is not implemented; \
-         do not claim inbound connectivity. File sends on supported channels require \
-         `EMO_SEND_ROOT`; Telegram and Messenger currently support text only.\n\n\
+         `psid:<PSID>` and requires an explicit reply message id. Instagram uses only an \
+         explicitly allowlisted `igsid:<id>` for a professional account linked to a Facebook Page. \
+         Bare DingTalk, QQ, Discord, WeCom, Slack, Telegram, and Messenger ids are rejected. Slack, \
+         Google Chat, Messenger, and Instagram file sends and inbound media download are unsupported. \
+         Messenger replies require explicit authorization; Instagram receive is blocked until an \
+         owner-approved inbound path exists, with no public listener or relay. Instagram requires \
+         `EMO_INSTAGRAM_PAGE_ID`, `EMO_INSTAGRAM_ACCESS_TOKEN`, and a non-empty \
+         `EMO_INSTAGRAM_ALLOWED_RECIPIENTS` list. File sends on supported channels require \
+         `EMO_SEND_ROOT`; Telegram, Messenger, and Instagram currently support text only.\n\n\
+
          WeChat (`wechat`, 微信) is a separate opt-in desktop channel for personal
          accounts; do not treat WeCom as the WeChat channel.\n\n\
          Confirm the destination and content with the user before sending.\n\n\

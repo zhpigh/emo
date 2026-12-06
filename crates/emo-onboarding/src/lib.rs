@@ -55,6 +55,8 @@ pub enum FieldValidation {
     MessengerPageId,
     MessengerPsids,
     MessengerSendAuthorization,
+    InstagramPageId,
+    InstagramRecipients,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -393,6 +395,27 @@ const SLACK_FIELDS: &[ConfigField] = &[
     },
 ];
 
+const INSTAGRAM_FIELDS: &[ConfigField] = &[
+    ConfigField {
+        name: "EMO_INSTAGRAM_PAGE_ID",
+        required: true,
+        secret: false,
+        validation: Some(FieldValidation::InstagramPageId),
+    },
+    ConfigField {
+        name: "EMO_INSTAGRAM_ACCESS_TOKEN",
+        required: true,
+        secret: true,
+        validation: None,
+    },
+    ConfigField {
+        name: "EMO_INSTAGRAM_ALLOWED_RECIPIENTS",
+        required: true,
+        secret: false,
+        validation: Some(FieldValidation::InstagramRecipients),
+    },
+];
+
 const FEISHU_ENDPOINTS: &[EndpointProfile] = &[EndpointProfile {
     id: "feishu",
     official_endpoint: FEISHU_ENDPOINT.default,
@@ -476,6 +499,13 @@ const MESSENGER_ENDPOINTS: &[EndpointProfile] = &[EndpointProfile {
 const SLACK_ENDPOINTS: &[EndpointProfile] = &[EndpointProfile {
     id: "slack",
     official_endpoint: "wss://wss-slack.com",
+    override_var: None,
+    policy: None,
+}];
+
+const INSTAGRAM_ENDPOINTS: &[EndpointProfile] = &[EndpointProfile {
+    id: "instagram-graph",
+    official_endpoint: "https://graph.facebook.com/v27.0",
     override_var: None,
     policy: None,
 }];
@@ -719,6 +749,33 @@ pub const CHANNELS: &[ChannelDescriptor] = &[
         docs_path: "docs/subsystems/emo-channel-slack.md",
         reasons: REASON_METADATA,
     },
+    ChannelDescriptor {
+        id: "instagram",
+        display_name: "Instagram",
+        official_api: true,
+        capabilities: Capabilities {
+            receive: false,
+            send_text: true,
+            send_file: false,
+            download: false,
+        },
+        fields: INSTAGRAM_FIELDS,
+        credential_pairs: &[("EMO_INSTAGRAM_PAGE_ID", "EMO_INSTAGRAM_ACCESS_TOKEN")],
+        endpoints: INSTAGRAM_ENDPOINTS,
+        authorizations: &[
+            "Instagram professional account linked to a Facebook Page",
+            "Facebook Login for Business and a Page access token",
+            "instagram_basic and pages_manage_metadata plus flow-specific messaging permissions",
+            "Current Instagram messaging scope spelling and access level verified in the Meta app console",
+            "Recipient-initiated conversation inside Meta's allowed messaging window",
+            "Explicit IGSID recipient allowlist",
+            "Owner-approved inbound path remains required for receive",
+        ],
+        default_mode: "send_only",
+        target_format: "igsid:<ig_id>",
+        docs_path: "docs/subsystems/emo-channel-instagram.md",
+        reasons: REASON_METADATA,
+    },
 ];
 
 pub fn channel(id: &str) -> Option<&'static ChannelDescriptor> {
@@ -928,6 +985,16 @@ fn validate_field(
         FieldValidation::MessengerSendAuthorization => {
             emo_core::config::parse_config_bool(value) == Some(true)
         }
+        FieldValidation::InstagramPageId => valid_instagram_identifier(value, 128),
+        FieldValidation::InstagramRecipients => {
+            let entries = value.split(',').map(str::trim).collect::<Vec<_>>();
+            !entries.is_empty()
+                && entries.len() <= 64
+                && entries
+                    .iter()
+                    .all(|entry| valid_instagram_identifier(entry, 128))
+        }
+        }
     };
     if !valid {
         issues.push(DiagnosticReason::new(
@@ -944,6 +1011,14 @@ fn validate_field(
             vec![field.name],
         ));
     }
+}
+
+fn valid_instagram_identifier(value: &str, max_bytes: usize) -> bool {
+    !value.is_empty()
+        && value.len() <= max_bytes
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
 }
 
 fn diagnose_channel(
@@ -1362,15 +1437,19 @@ mod tests {
                 "telegram",
                 "googlechat",
                 "messenger",
-                "slack"
+                "slack",
+                "instagram"
             ]
         );
         assert!(channel("email").is_none());
         assert!(channel("discord").is_some());
         for descriptor in CHANNELS {
             assert!(!descriptor.fields.is_empty());
-            let expected_mode = if descriptor.id == "messenger" {
-                "outbound_only"
+            let expected_mode = match descriptor.id {
+                "messenger" => "outbound_only",
+                "instagram" => "send_only",
+                _ => "receive_only",
+            };
             } else {
                 "receive_only"
             };
@@ -1396,6 +1475,78 @@ mod tests {
                 send_file: false,
                 download: false,
             }
+        );
+    }
+
+    #[test]
+    fn instagram_registry_is_outbound_only_and_fail_closed() {
+        let descriptor = channel("instagram").unwrap();
+        assert!(descriptor.official_api);
+        assert_eq!(descriptor.default_mode, "send_only");
+        assert_eq!(
+            descriptor.capabilities,
+            Capabilities {
+                receive: false,
+                send_text: true,
+                send_file: false,
+                download: false,
+            }
+        );
+        assert_eq!(descriptor.target_format, "igsid:<ig_id>");
+        assert!(descriptor.endpoints[0].override_var.is_none());
+    }
+
+    #[test]
+    fn instagram_offline_checks_presence_and_allowlist_without_reading_token() {
+        struct InstagramPresenceOnly;
+        impl Environment for InstagramPresenceOnly {
+            fn present(&self, name: &str) -> bool {
+                matches!(
+                    name,
+                    "EMO_INSTAGRAM_PAGE_ID"
+                        | "EMO_INSTAGRAM_ACCESS_TOKEN"
+                        | "EMO_INSTAGRAM_ALLOWED_RECIPIENTS"
+                )
+            }
+
+            fn value(&self, name: &str) -> Option<OsString> {
+                match name {
+                    "EMO_INSTAGRAM_PAGE_ID" => Some(OsString::from("page-1")),
+                    "EMO_INSTAGRAM_ALLOWED_RECIPIENTS" => Some(OsString::from("igsid-1,igsid-2")),
+                    "EMO_INSTAGRAM_ACCESS_TOKEN" => {
+                        panic!("Instagram token value must not be inspected")
+                    }
+                    _ => None,
+                }
+            }
+        }
+
+        let descriptor = channel("instagram").unwrap();
+        let report = diagnose_channel(descriptor, &InstagramPresenceOnly);
+        assert_eq!(report.configured, ConfiguredState::Configured);
+        assert_eq!(report.authorized, "not_checked");
+        assert!(!report.capabilities.unwrap().receive);
+        assert!(
+            report
+                .credential_refs
+                .iter()
+                .all(|item| !item.value_inspected)
+        );
+
+        let invalid = FakeEnvironment::new(&[
+            ("EMO_INSTAGRAM_PAGE_ID", "page-1"),
+            ("EMO_INSTAGRAM_ACCESS_TOKEN", "synthetic-secret-canary"),
+            ("EMO_INSTAGRAM_ALLOWED_RECIPIENTS", "igsid:igsid-1"),
+        ]);
+        let report = diagnose_channel(descriptor, &invalid);
+        assert_eq!(report.configured, ConfiguredState::Invalid);
+        assert!(report.reasons.iter().any(|reason| {
+            reason.code == "invalid_value" && reason.fields == ["EMO_INSTAGRAM_ALLOWED_RECIPIENTS"]
+        }));
+        assert!(
+            !serde_json::to_string(&report)
+                .unwrap()
+                .contains("synthetic-secret-canary")
         );
     }
 

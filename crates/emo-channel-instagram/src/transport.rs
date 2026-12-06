@@ -1,0 +1,333 @@
+use std::time::Duration;
+
+use async_trait::async_trait;
+use serde_json::{Value, json};
+use zeroize::{Zeroize, Zeroizing};
+
+use crate::config::{InstagramConfig, normalize_page_id, normalize_recipient_id};
+
+pub const API_BASE: &str = "https://graph.facebook.com";
+pub const API_VERSION: &str = "v27.0";
+pub const MAX_RESPONSE_BYTES: usize = 64 * 1024;
+/// Current Instagram Messaging send documentation limits text to 1,000 bytes.
+pub const MAX_TEXT_BYTES: usize = 1_000;
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Sanitized transport errors. Request URLs, access tokens, response bodies,
+/// and provider error messages are never included.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TransportError {
+    RateLimited { retry_after: Duration },
+    Permission,
+    NotFound,
+    Http { status: u16 },
+    ResponseTooLarge,
+    Malformed,
+    Network,
+}
+
+impl std::fmt::Display for TransportError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::RateLimited { retry_after } => {
+                write!(
+                    formatter,
+                    "Instagram rate limited; retry after {retry_after:?}"
+                )
+            }
+            Self::Permission => formatter.write_str("Instagram permission denied"),
+            Self::NotFound => formatter.write_str("Instagram resource not found"),
+            Self::Http { status } => write!(formatter, "Instagram HTTP status {status}"),
+            Self::ResponseTooLarge => {
+                formatter.write_str("Instagram response exceeds the 64 KiB safety limit")
+            }
+            Self::Malformed => formatter.write_str("invalid Instagram Messaging API response"),
+            Self::Network => formatter.write_str("Instagram transport error (details redacted)"),
+        }
+    }
+}
+
+impl std::error::Error for TransportError {}
+
+impl From<TransportError> for emo_core::EmoError {
+    fn from(error: TransportError) -> Self {
+        Self::Channel(error.to_string())
+    }
+}
+
+#[async_trait]
+pub trait InstagramTransport: Send + Sync {
+    async fn send_text(
+        &self,
+        page_id: &str,
+        recipient_id: &str,
+        text: &str,
+    ) -> Result<String, TransportError>;
+}
+
+pub struct HttpTransport {
+    client: reqwest::Client,
+    config: InstagramConfig,
+    api_base: String,
+}
+
+impl HttpTransport {
+    /// Construct the production client. The only accepted base is Meta's fixed
+    /// official Graph API origin; there is no environment endpoint override.
+    pub fn new(config: InstagramConfig) -> emo_core::EmoResult<Self> {
+        Self::build(config, API_BASE, false)
+    }
+
+    /// Hermetic loopback-only seam for mock-server tests. It cannot select a
+    /// remote host and is not read from configuration or environment variables.
+    #[doc(hidden)]
+    pub fn with_base_for_tests(config: InstagramConfig, base: &str) -> emo_core::EmoResult<Self> {
+        Self::build(config, base, true)
+    }
+
+    fn build(
+        config: InstagramConfig,
+        base: &str,
+        allow_loopback: bool,
+    ) -> emo_core::EmoResult<Self> {
+        let url = reqwest::Url::parse(base)
+            .map_err(|_| emo_core::EmoError::Channel("invalid Instagram API base".into()))?;
+        if allow_loopback {
+            let valid_loopback = url.scheme() == "http"
+                && url.host_str() == Some("127.0.0.1")
+                && url.port().is_some()
+                && url.username().is_empty()
+                && url.password().is_none()
+                && url.query().is_none()
+                && url.fragment().is_none()
+                && matches!(url.path(), "" | "/");
+            if !valid_loopback {
+                return Err(emo_core::EmoError::InvalidInput(
+                    "Instagram test transport requires a plain loopback HTTP origin".into(),
+                ));
+            }
+        } else if url.as_str().trim_end_matches('/') != API_BASE {
+            return Err(emo_core::EmoError::InvalidInput(
+                "Instagram transport must use the fixed official Graph API origin".into(),
+            ));
+        }
+
+        let client = reqwest::Client::builder()
+            .timeout(REQUEST_TIMEOUT)
+            .connect_timeout(CONNECT_TIMEOUT)
+            .redirect(reqwest::redirect::Policy::none())
+            .user_agent(concat!("emo-instagram/", env!("CARGO_PKG_VERSION")))
+            .build()
+            .map_err(|_| {
+                emo_core::EmoError::Channel("cannot initialize Instagram HTTP client".into())
+            })?;
+        Ok(Self {
+            client,
+            config,
+            api_base: url.as_str().trim_end_matches('/').to_owned(),
+        })
+    }
+}
+
+#[async_trait]
+impl InstagramTransport for HttpTransport {
+    async fn send_text(
+        &self,
+        page_id: &str,
+        recipient_id: &str,
+        text: &str,
+    ) -> Result<String, TransportError> {
+        if text.is_empty() || text.len() > MAX_TEXT_BYTES {
+            return Err(TransportError::Malformed);
+        }
+        normalize_page_id(page_id).map_err(|_| TransportError::Malformed)?;
+        let recipient_id =
+            normalize_recipient_id(recipient_id).map_err(|_| TransportError::Malformed)?;
+        if !self.config.allows_recipient(&recipient_id) {
+            return Err(TransportError::Permission);
+        }
+        let url = format!("{}/{API_VERSION}/{page_id}/messages", self.api_base);
+        let body = json!({
+            "recipient": { "id": recipient_id.as_str() },
+            "messaging_type": "RESPONSE",
+            "message": { "text": text }
+        });
+        let response = self
+            .client
+            .post(url)
+            .query(&[("access_token", self.config.access_token())])
+            .json(&body)
+            .send()
+            .await
+            .map_err(|_| TransportError::Network)?;
+        let status = response.status().as_u16();
+        let retry_after = response
+            .headers()
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.parse::<u64>().ok())
+            .map(Duration::from_secs);
+        let bytes = read_limited(response).await?;
+        if status == 429 {
+            return Err(TransportError::RateLimited {
+                retry_after: retry_after.unwrap_or(Duration::from_secs(1)),
+            });
+        }
+        if status == 401 || status == 403 {
+            return Err(TransportError::Permission);
+        }
+        if status == 404 {
+            return Err(TransportError::NotFound);
+        }
+        if !(200..300).contains(&status) {
+            return Err(TransportError::Http { status });
+        }
+        parse_send_response(&bytes, &recipient_id)
+    }
+}
+
+async fn read_limited(response: reqwest::Response) -> Result<Zeroizing<Vec<u8>>, TransportError> {
+    use futures_util::StreamExt;
+
+    let mut stream = response.bytes_stream();
+    let mut bytes = Zeroizing::new(Vec::new());
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|_| TransportError::Network)?;
+        if bytes.len().saturating_add(chunk.len()) > MAX_RESPONSE_BYTES {
+            return Err(TransportError::ResponseTooLarge);
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
+
+struct ZeroizingJson(Value);
+
+impl std::ops::Deref for ZeroizingJson {
+    type Target = Value;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl Drop for ZeroizingJson {
+    fn drop(&mut self) {
+        zeroize_json(&mut self.0);
+    }
+}
+
+fn zeroize_json(value: &mut Value) {
+    match value {
+        Value::Null | Value::Bool(_) | Value::Number(_) => {}
+        Value::String(string) => string.zeroize(),
+        Value::Array(values) => {
+            for value in values {
+                zeroize_json(value);
+            }
+        }
+        Value::Object(values) => {
+            for (mut key, mut value) in std::mem::take(values) {
+                key.zeroize();
+                zeroize_json(&mut value);
+            }
+        }
+    }
+}
+
+pub(crate) fn parse_send_response(
+    body: &[u8],
+    expected_recipient: &str,
+) -> Result<String, TransportError> {
+    if body.len() > MAX_RESPONSE_BYTES {
+        return Err(TransportError::ResponseTooLarge);
+    }
+    let value: ZeroizingJson =
+        serde_json::from_slice(body).map_err(|_| TransportError::Malformed)?;
+    let recipient_id = value
+        .get("recipient_id")
+        .and_then(Value::as_str)
+        .ok_or(TransportError::Malformed)?;
+    if recipient_id != expected_recipient {
+        return Err(TransportError::Malformed);
+    }
+    let message_id = value
+        .get("message_id")
+        .and_then(Value::as_str)
+        .filter(|message_id| {
+            !message_id.is_empty()
+                && message_id.len() <= 512
+                && message_id
+                    .bytes()
+                    .all(|byte| !byte.is_ascii_control() && !byte.is_ascii_whitespace())
+        })
+        .ok_or(TransportError::Malformed)?;
+    Ok(message_id.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_official_success_fixture_and_checks_recipient() {
+        let fixture = include_str!("../tests/fixtures/send_success.json");
+        assert_eq!(
+            parse_send_response(fixture.as_bytes(), "igsid-1").unwrap(),
+            "mid.1"
+        );
+        assert_eq!(
+            parse_send_response(fixture.as_bytes(), "igsid-other"),
+            Err(TransportError::Malformed)
+        );
+    }
+
+    #[test]
+    fn rejects_malformed_or_unbounded_responses() {
+        assert_eq!(
+            parse_send_response(br#"{"recipient_id":"igsid-1"}"#, "igsid-1"),
+            Err(TransportError::Malformed)
+        );
+        assert_eq!(
+            parse_send_response(&vec![b'x'; MAX_RESPONSE_BYTES + 1], "igsid-1"),
+            Err(TransportError::ResponseTooLarge)
+        );
+    }
+
+    #[test]
+    fn production_transport_rejects_remote_test_origins() {
+        let config =
+            InstagramConfig::new("page-1", "fixture-token", vec!["igsid-1".into()]).unwrap();
+        assert!(HttpTransport::with_base_for_tests(config, "https://graph.facebook.com").is_err());
+    }
+
+    #[tokio::test]
+    async fn transport_enforces_identifiers_and_allowlist_before_network() {
+        let config =
+            InstagramConfig::new("page-1", "fixture-token", vec!["igsid-1".into()]).unwrap();
+        let transport = HttpTransport::with_base_for_tests(config, "http://127.0.0.1:9").unwrap();
+        assert_eq!(
+            transport
+                .send_text("../page", "igsid-1", "synthetic body")
+                .await,
+            Err(TransportError::Malformed)
+        );
+        assert_eq!(
+            transport
+                .send_text("page-1", "../recipient", "synthetic body")
+                .await,
+            Err(TransportError::Malformed)
+        );
+        assert_eq!(
+            transport
+                .send_text("page-1", "igsid-other", "synthetic body")
+                .await,
+            Err(TransportError::Permission)
+        );
+        assert_eq!(
+            transport.send_text("page-1", "igsid-1", "").await,
+            Err(TransportError::Malformed)
+        );
+    }
+}

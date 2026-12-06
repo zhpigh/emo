@@ -156,14 +156,14 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "send_message",
-            "description": "Send a text message or a local file through a connected channel. Google Chat is text-only; file_path is unsupported for googlechat. Use wechat for WeChat, wecom for Enterprise WeChat, slack for Slack, and googlechat for Google Chat; these are separate channels.",
+            "description": "Send a text message or a local file through a connected channel. Google Chat and Instagram are text-only; file_path is unsupported for googlechat and instagram. Instagram supports only an allowlisted IGSID destination (igsid:<id>) and outbound text; receive is blocked. Use wechat for WeChat, wecom for Enterprise WeChat, slack for Slack, googlechat for Google Chat, and instagram for Instagram; these are separate channels.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "channel": { "type": "string", "description": "Channel id, for example feishu, dingtalk, qq, discord, slack, telegram, googlechat (official Google Chat API), wechat (WeChat), or wecom (Enterprise WeChat)." },
-                    "conversation_id": { "type": "string", "description": "Feishu chat id; DingTalk, QQ, or WeCom user:<id> / group:<id>; Discord channel:<channel_id>; Slack channel:<channel_id> / dm:<app_dm_id>; Telegram chat:<numeric_chat_id> or chat:<numeric_chat_id>:topic:<topic_id>; Google Chat spaces/{space_id}" },
+                    "channel": { "type": "string", "description": "Channel id, for example feishu, dingtalk, qq, discord, slack, telegram, googlechat (official Google Chat API), instagram (official outbound Instagram Messaging API), wechat (WeChat), or wecom (Enterprise WeChat)." },
+                    "conversation_id": { "type": "string", "description": "Feishu chat id; DingTalk, QQ, or WeCom user:<id> / group:<id>; Discord channel:<channel_id>; Slack channel:<channel_id> / dm:<app_dm_id>; Telegram chat:<numeric_chat_id> or chat:<numeric_chat_id>:topic:<topic_id>; Google Chat spaces/{space_id}; Instagram igsid:<IGSID> (must be explicitly allowlisted)" },
                     "text": { "type": "string" },
-                    "file_path": { "type": "string", "description": "Path inside EMO_SEND_ROOT for channels that support file sends; arbitrary local paths are rejected. Google Chat (googlechat) is text-only and rejects file_path." },
+                    "file_path": { "type": "string", "description": "Path inside EMO_SEND_ROOT for channels that support file sends; arbitrary local paths are rejected. Google Chat (googlechat) and Instagram (instagram) are text-only and reject file_path." },
                     "reply_to": { "type": "string" }
                 },
                 "required": ["channel", "conversation_id"],
@@ -267,10 +267,15 @@ async fn call_tool(client: &IpcClient, params: &Value) -> Result<String, String>
                 }
                 (Some(text), None) => (BASE64.encode(text.as_bytes()), None),
                 (None, Some(path)) => {
-                    if channel == "googlechat" {
-                        return Err(
-                            "Google Chat supports text sends only; file_path is unsupported".into(),
-                        );
+                    if matches!(channel.as_str(), "googlechat" | "instagram") {
+                        let name = if channel == "instagram" {
+                            "Instagram"
+                        } else {
+                            "Google Chat"
+                        };
+                        return Err(format!(
+                            "{name} supports text sends only; file_path is unsupported"
+                        ));
                     }
                     let root = std::env::var_os("EMO_SEND_ROOT")
                         .map(std::path::PathBuf::from)
@@ -445,6 +450,32 @@ mod tests {
                 .as_str()
                 .unwrap()
                 .contains("rejects file_path")
+        );
+    }
+
+    #[test]
+    fn instagram_is_advertised_as_outbound_text_only_with_igsid_targets() {
+        let send = tool_definitions()
+            .into_iter()
+            .find(|tool| tool["name"] == "send_message")
+            .unwrap();
+        assert!(
+            send["description"]
+                .as_str()
+                .unwrap()
+                .contains("receive is blocked")
+        );
+        assert!(
+            send["inputSchema"]["properties"]["conversation_id"]
+                .as_str()
+                .unwrap()
+                .contains("igsid:<IGSID>")
+        );
+        assert!(
+            send["inputSchema"]["properties"]["file_path"]
+                .as_str()
+                .unwrap()
+                .contains("Instagram (instagram)")
         );
     }
 

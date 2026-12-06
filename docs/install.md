@@ -172,7 +172,9 @@ The server speaks newline-delimited JSON-RPC 2.0 on stdio and exposes
 The desktop tools require the opt-in WeChat desktop connector (`wechat`):
 `EMO_WECHAT_DESKTOP=1`, an unlocked isolated macOS session, daemon Accessibility
 permission, and an explicit target allowlist for sends. `wecom` is a separate
-Enterprise WeChat channel. It owns no channel connection; see
+Enterprise WeChat channel. Instagram supports outbound text only to explicitly
+allowlisted `igsid:<IGSID>` recipients and rejects `file_path`; receive remains
+blocked. Only the daemon owns channel connections; see
 [emo-mcp](subsystems/emo-mcp.md).
 
 ### CLI-only Harness
@@ -181,13 +183,15 @@ Enterprise WeChat channel. It owns no channel connection; see
 emo doctor --offline --json
 emo doctor
 emo recv --conversation <conversation-id>
-emo send --channel <feishu|dingtalk|qq|discord|wechat|wecom|slack|telegram|googlechat|messenger> --to <conversation-id> --text <text>
+emo send --channel <feishu|dingtalk|qq|discord|wechat|wecom|slack|telegram|googlechat|messenger|instagram> --to <conversation-id> --text <text>
 emo desktop-status
 emo desktop-conversations
 emo desktop-conversation --target <desktop-target-id>
 ```
 
-Set `EMO_SEND_ROOT` to enable file sends; arbitrary local paths are rejected.
+Set `EMO_SEND_ROOT` to enable file sends on supporting channels; arbitrary local
+paths are rejected. Instagram is text-only and rejects `--file` before daemon
+startup or file access.
 
 ## Channel credentials
 
@@ -239,6 +243,16 @@ Set these in the environment that starts `emo-daemon`, never in the repository:
   surface-specific permissions, contracts, and owner approval; non-message public
   callbacks remain blocked by paused ingress, and separate Live Open Platform WSS
   receive is not enabled. See [Bilibili capability review](channels/bilibili.md).
+- Instagram (`instagram`): `EMO_INSTAGRAM_PAGE_ID`, `EMO_INSTAGRAM_ACCESS_TOKEN`,
+  and a non-empty comma-separated `EMO_INSTAGRAM_ALLOWED_RECIPIENTS` list of bare
+  IGSIDs are all required. The adapter supports only official outbound text to
+  `igsid:<id>` for a professional account linked to a Facebook Page through
+  Facebook Login for Business. Receive, attachments, and the separate Instagram
+  Login flow are unsupported; no public listener, tunnel, VPS proxy, or cloud
+  relay is provided. Live authorization remains unverified; the current official
+  send documentation bounds text to 1,000 UTF-8 bytes. Sending still requires
+  explicit operator authorization; no auto-reply or forwarding is provided.
+  See the [Instagram owner checklist](subsystems/emo-channel-instagram.md#owner-supplied-requirements).
 
 Platform-side app creation, event subscription, permissions, and bot
 invitations are manual administrator work and cannot be automated by emo:
@@ -254,6 +268,7 @@ invitations are manual administrator work and cannot be automated by emo:
 - [Xiaohongshu owner checklist](subsystems/emo-channel-xiaohongshu.md#official-facts-and-missing-facts)
 - [Google Chat owner checklist](subsystems/emo-channel-googlechat.md#owner-supplied-requirements)
 - [Messenger owner checklist](subsystems/emo-channel-messenger.md#owner-supplied-requirements)
+- [Instagram owner checklist](subsystems/emo-channel-instagram.md#owner-supplied-requirements)
 
 After adding credentials, restart the daemon so it reads them:
 

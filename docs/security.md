@@ -73,6 +73,7 @@ recompiling:
 
 - `EMO_ALLOW_SEND=0` is the global kill switch (`1`, `true`, `false`, and `0` are accepted).
 - `EMO_ALLOWED_CHANNELS=feishu,dingtalk,qq,discord,wecom,slack,telegram,googlechat,messenger` is a comma-separated channel
+- `EMO_ALLOWED_CHANNELS=feishu,dingtalk,qq,discord,wecom,slack,telegram,googlechat,instagram` is a comma-separated channel
   allowlist.
 - `EMO_ALLOWED_CONVERSATIONS` is a comma-separated destination allowlist. Feishu
   examples are `oc_one,oc_two`; DingTalk destinations use
@@ -92,10 +93,21 @@ recompiling:
   Telegram uses only the official Bot API; its token-bearing request URLs are
   never logged, redirects are disabled, and no personal-account history or
   webhook is used.
+  `spaces/{space_id}`; Instagram destinations use `igsid:<IGSID>` and must also
+  appear in `EMO_INSTAGRAM_ALLOWED_RECIPIENTS`. Google Chat uses a local
+  service-account key file and pins requests to official Google OAuth and Chat
+  API endpoints. Telegram uses only the official Bot API. Instagram uses only
+  the official Page-linked Messaging API at fixed `graph.facebook.com`; its
+  access-token and identifier values come from environment variables, redirects
+  are disabled, response reads are bounded, and token-bearing URLs or provider
+  response bodies are never logged. No personal-account history, public
+  listener, tunnel, VPS proxy, or cloud relay is used.
 
-These are read by `emo-daemon run` at startup; empty allowlists mean no
-restriction. Deny-by-default deployment should set explicit allowlists before
-accepting untrusted traffic.
+These are read by `emo-daemon run` at startup; empty global allowlists mean no
+restriction. Instagram additionally requires a non-empty adapter-level IGSID
+allowlist, but neither allowlist is a substitute for explicit operator
+authorization. Deny-by-default deployment should set explicit global allowlists
+before accepting untrusted traffic.
 
 File send is deliberately stricter: `emo send --file` and the MCP
 `send_message(file_path=...)` both require `EMO_SEND_ROOT` to name an allowed
@@ -126,6 +138,14 @@ is explicit opt-in.
   attachments are not implemented; POST fails closed without a false `success`.
   Production public ingress remains paused, and challenge success is not evidence
   of production messaging connectivity.
+- Instagram supports only official outbound text for a professional account
+  linked to a Facebook Page. `EventSource::next_event` remains pending and the
+  registry reports `receive: false`; full item completion remains blocked until
+  an owner-approved inbound path exists. Meta's app/webhook requirements are
+  documented for the owner, but emo does not implement or pretend receive.
+  Text is bounded to the currently documented 1,000 UTF-8 bytes, attachments and
+  replies are unsupported, sends are never automatically retried, and message
+  bodies remain memory-only.
 - Google Chat uses only the official Google Chat REST API and Google OAuth
   service-account JWT flow. Requests are outbound HTTPS, redirects are disabled,
   and the token endpoint and Chat API host are not configurable. Access tokens,

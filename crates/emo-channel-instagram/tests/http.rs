@@ -1,0 +1,184 @@
+use std::time::Duration;
+
+use emo_channel_instagram::{
+    HttpTransport, InstagramConfig, InstagramTransport, MAX_RESPONSE_BYTES, TransportError,
+};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+
+fn config() -> InstagramConfig {
+    InstagramConfig::new("page-1", "fixture-token", vec!["igsid-1".into()]).unwrap()
+}
+
+async fn read_request(stream: &mut TcpStream) -> (String, Vec<u8>) {
+    let mut bytes = Vec::new();
+    let header_end = loop {
+        let mut buffer = [0_u8; 1024];
+        let count = stream.read(&mut buffer).await.unwrap();
+        assert_ne!(count, 0, "request ended before headers");
+        bytes.extend_from_slice(&buffer[..count]);
+        if let Some(position) = bytes.windows(4).position(|window| window == b"\r\n\r\n") {
+            break position + 4;
+        }
+    };
+    let headers = String::from_utf8_lossy(&bytes[..header_end]).into_owned();
+    let content_length = headers
+        .lines()
+        .find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.eq_ignore_ascii_case("content-length")
+                .then(|| value.trim().parse::<usize>().unwrap())
+        })
+        .unwrap_or(0);
+    while bytes.len() < header_end + content_length {
+        let mut buffer = [0_u8; 1024];
+        let count = stream.read(&mut buffer).await.unwrap();
+        assert_ne!(count, 0, "request ended before body");
+        bytes.extend_from_slice(&buffer[..count]);
+    }
+    (
+        headers,
+        bytes[header_end..header_end + content_length].to_vec(),
+    )
+}
+
+async fn write_response(
+    stream: &mut TcpStream,
+    status: &str,
+    content_type: &str,
+    body: &[u8],
+    extra_headers: &str,
+) {
+    let headers = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n{extra_headers}\r\n",
+        body.len()
+    );
+    stream.write_all(headers.as_bytes()).await.unwrap();
+    stream.write_all(body).await.unwrap();
+    stream.flush().await.unwrap();
+}
+
+#[tokio::test]
+async fn loopback_mock_receives_official_endpoint_shape_and_auth() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        let request = read_request(&mut stream).await;
+        let response = include_str!("fixtures/send_success.json");
+        write_response(
+            &mut stream,
+            "200 OK",
+            "application/json",
+            response.as_bytes(),
+            "",
+        )
+        .await;
+        request
+    });
+    let transport =
+        HttpTransport::with_base_for_tests(config(), &format!("http://{address}")).unwrap();
+    let message_id = transport
+        .send_text("page-1", "igsid-1", "synthetic body")
+        .await
+        .unwrap();
+    let (headers, body) = server.await.unwrap();
+
+    assert_eq!(message_id, "mid.1");
+    assert!(headers.starts_with("POST /v27.0/page-1/messages?"));
+    assert!(headers.contains("access_token=fixture-token"));
+    let request: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(request["recipient"]["id"], "igsid-1");
+    assert_eq!(request["messaging_type"], "RESPONSE");
+    assert_eq!(request["message"]["text"], "synthetic body");
+}
+
+#[tokio::test]
+async fn provider_error_details_are_not_exposed() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        let _ = read_request(&mut stream).await;
+        let response = include_str!("fixtures/send_error.json");
+        write_response(
+            &mut stream,
+            "401 Unauthorized",
+            "application/json",
+            response.as_bytes(),
+            "",
+        )
+        .await;
+    });
+    let transport =
+        HttpTransport::with_base_for_tests(config(), &format!("http://{address}")).unwrap();
+    let error = transport
+        .send_text("page-1", "igsid-1", "synthetic body")
+        .await
+        .unwrap_err();
+    server.await.unwrap();
+
+    assert_eq!(error, TransportError::Permission);
+    assert!(!error.to_string().contains("provider detail"));
+    assert!(!error.to_string().contains("fixture-token"));
+}
+
+#[tokio::test]
+async fn oversized_responses_fail_closed() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        let _ = read_request(&mut stream).await;
+        let response = vec![b'x'; MAX_RESPONSE_BYTES + 1];
+        write_response(&mut stream, "200 OK", "application/json", &response, "").await;
+    });
+    let transport =
+        HttpTransport::with_base_for_tests(config(), &format!("http://{address}")).unwrap();
+    let error = transport
+        .send_text("page-1", "igsid-1", "synthetic body")
+        .await
+        .unwrap_err();
+    server.await.unwrap();
+
+    assert_eq!(error, TransportError::ResponseTooLarge);
+}
+
+#[tokio::test]
+async fn redirects_are_not_followed() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        let _ = read_request(&mut stream).await;
+        write_response(
+            &mut stream,
+            "302 Found",
+            "text/plain",
+            b"",
+            "Location: http://127.0.0.1:9/redirected\r\n",
+        )
+        .await;
+    });
+    let transport =
+        HttpTransport::with_base_for_tests(config(), &format!("http://{address}")).unwrap();
+    let error = transport
+        .send_text("page-1", "igsid-1", "synthetic body")
+        .await
+        .unwrap_err();
+    server.await.unwrap();
+
+    assert_eq!(error, TransportError::Http { status: 302 });
+}

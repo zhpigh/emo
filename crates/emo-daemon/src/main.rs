@@ -181,6 +181,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .into());
                 }
             }
+            match emo_channel_instagram::from_env() {
+                Ok(Some(channel)) => channels.push(channel),
+                Ok(None) => {}
+                Err(error) => {
+                    return Err(io::Error::other(format!(
+                        "Instagram configuration is invalid: {error}"
+                    ))
+                    .into());
+                }
+            }
             match emo_channel_wechat_desktop::from_env() {
                 Ok(Some(channel)) => {
                     tracing::info!(

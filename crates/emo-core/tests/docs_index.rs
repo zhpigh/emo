@@ -44,6 +44,7 @@ fn subsystem_index_covers_every_page_and_crate() {
         "emo-channel-xiaohongshu",
         "emo-channel-googlechat",
         "emo-channel-messenger",
+        "emo-channel-instagram",
         "emo-channel-weibo",
         "emo-channel-bilibili",
         "emo-email-onboarding",
