@@ -292,26 +292,28 @@ mod tests {
 
     #[test]
     fn blank_or_wildcard_version_prefix_is_rejected_and_fails_closed() {
-        assert!(!valid_supported_version_prefix(""));
-        assert!(!valid_supported_version_prefix("   \t"));
-        assert!(!valid_supported_version_prefix("*"));
+        for prefix in ["", "   \t", "*", " * "] {
+            assert!(
+                !valid_supported_version_prefix(prefix),
+                "prefix {prefix:?} must be invalid"
+            );
+            let readiness = evaluate(AxReadinessInput {
+                supported_version_prefix: prefix,
+                ..fixture_ready_input()
+            });
+            assert!(!readiness.send_structure_ready);
+            assert_eq!(
+                readiness
+                    .gates
+                    .iter()
+                    .find(|gate| gate.name == "client_version_supported")
+                    .unwrap()
+                    .status,
+                GateStatus::Unverified,
+                "prefix {prefix:?} must never produce a supported-version pass"
+            );
+        }
         assert!(valid_supported_version_prefix("4.2.1"));
-
-        let input = AxReadinessInput {
-            supported_version_prefix: "   ",
-            ..fixture_ready_input()
-        };
-        let readiness = evaluate(input);
-        assert!(!readiness.send_structure_ready);
-        assert_eq!(
-            readiness
-                .gates
-                .iter()
-                .find(|gate| gate.name == "client_version_supported")
-                .unwrap()
-                .status,
-            GateStatus::Unverified
-        );
     }
 
     #[test]

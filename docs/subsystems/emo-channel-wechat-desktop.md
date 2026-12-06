@@ -73,6 +73,10 @@ AX verification on a blocking worker rather than a Tokio runtime thread.
    emo-daemon run
    ```
 
+   `EMO_WECHAT_DESKTOP_SUPPORTED_VERSION_PREFIX` must be non-empty and
+   non-wildcard. Blank, whitespace-only, and `*` values fail configuration
+   before any AX observation; valid surrounding whitespace is trimmed.
+
    No send allowlist means no sends are permitted. Target ids come from
    `list_desktop_conversations`; each id commits to the trimmed label and the
    client-supplied `AXIdentifier`. A display label alone can be copied by a

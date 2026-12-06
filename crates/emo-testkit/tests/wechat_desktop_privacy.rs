@@ -154,7 +154,8 @@ fn channel_with_body_and_allowlist(
         "4.2.1",
         allowed,
         Duration::from_millis(250),
-    );
+    )
+    .expect("test version prefix must be valid");
     WeChatDesktopChannel::with_ui(
         config,
         Arc::new(FakeDesktopUi::ready_with_body(label, body)),

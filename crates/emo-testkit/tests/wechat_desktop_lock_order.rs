@@ -78,7 +78,8 @@ fn channel(ui: &Arc<CountingUi>) -> Arc<WeChatDesktopChannel> {
         "4.2.1",
         vec![target_id_for("lock-order", Some("lock-order-identity"))],
         Duration::from_millis(250),
-    );
+    )
+    .expect("test version prefix must be valid");
     WeChatDesktopChannel::with_ui(config, Arc::clone(ui) as Arc<dyn DesktopUi>)
 }
 

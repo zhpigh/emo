@@ -118,7 +118,8 @@ fn fake_channel() -> Arc<WeChatDesktopChannel> {
         "4.2.1",
         Vec::new(),
         Duration::from_millis(250),
-    );
+    )
+    .expect("test version prefix must be valid");
     WeChatDesktopChannel::with_ui(
         config,
         Arc::new(FakeUi { observation }) as Arc<dyn DesktopUi>,
