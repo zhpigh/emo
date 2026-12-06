@@ -785,6 +785,9 @@ async fn dispatch(shared: &Shared, request: Request) -> DispatchOutcome {
         .await
         {
             Ok(sent) => Response::new(request.id, ResponseBody::Sent { sent }),
+            Err(EmoError::SentButRecordingFailed { sent }) => {
+                Response::new(request.id, ResponseBody::SentButRecordingFailed { sent })
+            }
             Err(error) => {
                 let code = match &error {
                     EmoError::Desktop { state, reason } => {
@@ -820,6 +823,9 @@ async fn dispatch(shared: &Shared, request: Request) -> DispatchOutcome {
             owner_confirmation,
         } => match confirm_line_send(shared, &operation_id, &owner_confirmation).await {
             Ok(sent) => Response::new(request.id, ResponseBody::Sent { sent }),
+            Err(EmoError::SentButRecordingFailed { sent }) => {
+                Response::new(request.id, ResponseBody::SentButRecordingFailed { sent })
+            }
             Err(error) => {
                 let code = if matches!(&error, EmoError::DeliveryOutcomeUnknown) {
                     "delivery_outcome_unknown"
@@ -1151,9 +1157,26 @@ async fn execute_send(
     match result {
         Ok(sent) => {
             let fact = sent.clone();
-            shared
+            if let Err(error) = shared
                 .with_store(move |store| store.record_outbound(&fact, TaskStatus::Sent))
-                .await?;
+                .await
+            {
+                // The channel already accepted this operation. Never downgrade
+                // that fact to a rejection or write a synthetic failed fact:
+                // either could induce a duplicate manual send.
+                tracing::warn!(
+                    channel = %sent.channel,
+                    conversation_id = %log_conversation_id(
+                        sent.channel.as_str(),
+                        sent.conversation_id.as_str()
+                    ),
+                    message_id = %sent.message_id,
+                    size = sent.size,
+                    error = %error,
+                    "message sent but task fact recording failed"
+                );
+                return Err(EmoError::SentButRecordingFailed { sent });
+            }
             tracing::info!(
                 channel = %sent.channel,
                 conversation_id = %log_conversation_id(
@@ -1192,6 +1215,7 @@ mod tests {
     use async_trait::async_trait;
     use base64::engine::general_purpose::STANDARD;
     use emo_core::{AttachmentRef, ChannelInfo, ChannelSender, EventSource, RateBudget};
+    use tokio::io::AsyncReadExt;
 
     use super::*;
 
@@ -1364,6 +1388,68 @@ mod tests {
         let mut line = String::new();
         BufReader::new(stream).read_line(&mut line).await.unwrap();
         serde_json::from_str::<Response>(&line).unwrap().body
+    }
+
+    #[derive(Default)]
+    struct LinePushMockCounts {
+        accepted_connections: AtomicUsize,
+        post_requests: AtomicUsize,
+    }
+
+    async fn line_push_mock() -> (String, Arc<LinePushMockCounts>, JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        let counts = Arc::new(LinePushMockCounts::default());
+        let server_counts = Arc::clone(&counts);
+        let server = tokio::spawn(async move {
+            loop {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                server_counts
+                    .accepted_connections
+                    .fetch_add(1, AtomicOrdering::SeqCst);
+                let mut request_line = String::new();
+                let mut content_length = None;
+                {
+                    let mut reader = BufReader::new(&mut stream);
+                    reader.read_line(&mut request_line).await.unwrap();
+                    assert!(!request_line.is_empty());
+                    loop {
+                        let mut header = String::new();
+                        reader.read_line(&mut header).await.unwrap();
+                        assert!(
+                            !header.is_empty(),
+                            "mock request headers ended unexpectedly"
+                        );
+                        if header == "\r\n" {
+                            break;
+                        }
+                        if let Some((name, value)) = header.split_once(':')
+                            && name.eq_ignore_ascii_case("content-length")
+                        {
+                            content_length = Some(value.trim().parse::<usize>().unwrap());
+                        }
+                    }
+                    let content_length = content_length.expect("LINE push supplies content-length");
+                    assert!(content_length <= 64 * 1024);
+                    let mut body = zeroize::Zeroizing::new(vec![0_u8; content_length]);
+                    reader.read_exact(body.as_mut_slice()).await.unwrap();
+                }
+                if request_line.starts_with("POST ") {
+                    server_counts
+                        .post_requests
+                        .fetch_add(1, AtomicOrdering::SeqCst);
+                }
+                let response_body = r#"{"sentMessages":[{"id":"42"}]}"#;
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    response_body.len(),
+                    response_body
+                );
+                stream.write_all(response.as_bytes()).await.unwrap();
+                stream.flush().await.unwrap();
+            }
+        });
+        (base_url, counts, server)
     }
 
     fn owner_key() -> SecretBytes {
@@ -1652,6 +1738,120 @@ mod tests {
         };
         assert_eq!(task_facts, 0);
         daemon.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn line_post_success_recording_failure_is_structured_and_never_resends() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = EmoPaths::from_home(temp.path().join("emo"));
+        let (base_url, counts, mock) = line_push_mock().await;
+        let line_config =
+            emo_channel_line::LineConfig::for_test("fixture-line-token", None).unwrap();
+        let transport = Arc::new(emo_channel_line::HttpTransport::for_test(&base_url).unwrap());
+        let channel =
+            emo_channel_line::LineChannel::with_transport(line_config, transport).unwrap();
+        let daemon = start(
+            paths.clone(),
+            granted_line_config(),
+            vec![channel as Arc<dyn Channel>],
+        )
+        .await
+        .unwrap();
+        let client = crate::IpcClient::new(&paths);
+
+        let trigger = rusqlite::Connection::open(paths.database()).unwrap();
+        trigger
+            .execute_batch(
+                "CREATE TRIGGER fail_outbound_sent
+                 BEFORE INSERT ON task_facts
+                 WHEN NEW.direction = 'outbound' AND NEW.status = 'sent'
+                 BEGIN
+                     SELECT RAISE(ABORT, 'fixture fact-store failure');
+                 END;",
+            )
+            .unwrap();
+        drop(trigger);
+
+        let pending =
+            prepare_and_get_line_pending(&client, "user:U123", "fixture-body-canary").await;
+        let proof = crate::confirmation::line_send_confirmation_proof(
+            owner_key().as_bytes(),
+            &pending.operation_id,
+            &pending.operation_digest,
+        )
+        .unwrap();
+        let outcome = raw_request(
+            &paths,
+            Command::ConfirmLineSend {
+                operation_id: pending.operation_id.clone(),
+                owner_confirmation: proof.clone(),
+            },
+        )
+        .await;
+        let wire = serde_json::to_value(&outcome).unwrap();
+        assert_eq!(wire["kind"], "sent_but_recording_failed");
+        assert!(!wire.to_string().contains("fixture-body-canary"));
+        let ResponseBody::SentButRecordingFailed { sent } = outcome else {
+            panic!("expected an explicit post-success recording failure");
+        };
+        assert_eq!(sent.channel, "line");
+        assert_eq!(sent.conversation_id, "user:U123");
+        assert_eq!(sent.message_id, "42");
+        assert_eq!(sent.size, b"fixture-body-canary".len());
+        assert!(sent.timestamp > 0);
+        assert_eq!(counts.accepted_connections.load(AtomicOrdering::SeqCst), 1);
+        assert_eq!(counts.post_requests.load(AtomicOrdering::SeqCst), 1);
+
+        let ResponseBody::Status { task_facts, .. } =
+            client.request(Command::Status).await.unwrap()
+        else {
+            panic!("expected daemon status");
+        };
+        assert_eq!(task_facts, 0);
+
+        let ResponseBody::Error { code, .. } = raw_request(
+            &paths,
+            Command::ConfirmLineSend {
+                operation_id: pending.operation_id,
+                owner_confirmation: proof,
+            },
+        )
+        .await
+        else {
+            panic!("expected consumed-confirmation replay rejection");
+        };
+        assert_eq!(code, "line_confirmation_rejected");
+
+        let second = prepare_and_get_line_pending(&client, "user:U123", "second-body-canary").await;
+        let second_proof = crate::confirmation::line_send_confirmation_proof(
+            owner_key().as_bytes(),
+            &second.operation_id,
+            &second.operation_digest,
+        )
+        .unwrap();
+        let ResponseBody::Error { code, .. } = raw_request(
+            &paths,
+            Command::ConfirmLineSend {
+                operation_id: second.operation_id,
+                owner_confirmation: second_proof,
+            },
+        )
+        .await
+        else {
+            panic!("expected the consumed budget to reject fresh reapproval");
+        };
+        assert_eq!(code, "line_confirmation_rejected");
+        assert_eq!(counts.accepted_connections.load(AtomicOrdering::SeqCst), 1);
+        assert_eq!(counts.post_requests.load(AtomicOrdering::SeqCst), 1);
+
+        let ResponseBody::Status { task_facts, .. } =
+            client.request(Command::Status).await.unwrap()
+        else {
+            panic!("expected daemon status");
+        };
+        assert_eq!(task_facts, 0);
+        daemon.shutdown().await.unwrap();
+        mock.abort();
     }
 
     #[tokio::test]

@@ -111,9 +111,15 @@ Outbound:
 2. Check policy size, allowlists, and rate budget.
 3. Delegate to the channel's text/file send.
 4. Persist a sent task fact on success, or a failed task fact only for a
-   definitive failure (no body). An indeterminate delivery outcome writes neither
-   fact; LINE confirmation returns `delivery_outcome_unknown`, clients map it to
+   definitive channel failure (no body). If the channel definitively accepted the
+   send but sent-fact storage fails, return `sent_but_recording_failed` with the
+   authoritative `SentRef`, write no failed fact, and never retry automatically.
+   An indeterminate delivery outcome writes neither fact; LINE confirmation
+   returns `delivery_outcome_unknown`, clients map it to
    `EmoError::DeliveryOutcomeUnknown`, and no automatic retry or reapproval occurs.
+   `sent_but_recording_failed` maps to `EmoError::SentButRecordingFailed`; replay
+   remains rejected and immediate fresh confirmation cannot bypass the charged
+   budget.
 5. Log channel, conversation id, message id, and size only.
 
 ## Shutdown
@@ -127,7 +133,11 @@ dropped with the process; neither is spooled to disk.
 
 `crates/emo-testkit/tests/daemon_e2e.rs` exercises the fake channel round trip,
 restart behavior, token rejection, subscription filtering, and token rotation.
-`canary.rs` scans the isolated home and log files for plaintext.
+`canary.rs` scans the isolated home and log files for plaintext. A daemon unit
+regression combines the real LINE transport with a loopback HTTP mock and a
+SQLite failure trigger to prove post-success fact-storage failure returns the
+sent reference, writes no fact, and never issues a second POST on replay or
+immediate reapproval.
 `crates/emo-testkit/tests/webhook_canary.rs` sends a unique body through HTTP
 over the private Webhook Unix socket, verifies memory-ring delivery, restarts the
 daemon, and scans the isolated home and captured logs for the canary.

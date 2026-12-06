@@ -50,4 +50,6 @@ tracing-subscriber.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
+emo-channel-line = { workspace = true, features = ["test-transport"] }
+rusqlite.workspace = true
 tempfile.workspace = true

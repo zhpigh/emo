@@ -348,6 +348,11 @@ async fn call_tool(client: &IpcClient, params: &Value) -> Result<String, String>
         }
         ResponseBody::Messages { messages } => json!({ "messages": messages }),
         ResponseBody::Sent { sent } => json!({ "sent": sent }),
+        ResponseBody::SentButRecordingFailed { sent } => json!({
+            "status": "sent_but_recording_failed",
+            "sent": sent,
+            "next_step": "Do not retry or reapprove automatically; the channel accepted the message but its task fact could not be recorded."
+        }),
         ResponseBody::LineSendPrepared { prepared } => {
             let operation_id = prepared.operation_id.clone();
             json!({

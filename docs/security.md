@@ -140,7 +140,14 @@ error and typed as `EmoError::DeliveryOutcomeUnknown` by clients. It writes
 neither a sent nor failed task fact and must not trigger automatic retry or
 reapproval. A new attempt requires a newly prepared operation and fresh explicit
 owner confirmation. Pending bodies, proofs, and keys are never persisted or
-logged, and protocol `Debug` output is redacted.
+logged, and protocol `Debug` output is redacted. A valid LINE sent-message id
+followed by sent-fact storage failure is a separate
+`sent_but_recording_failed` outcome carrying the authoritative sent reference and
+typed as `EmoError::SentButRecordingFailed`; it is not rejection or an unknown
+delivery outcome. No failed fact is written, no automatic retry occurs, and the
+consumed confirmation plus charged budget prevent replay and immediate
+reapproval from issuing another POST. Clients must not retry or reapprove
+automatically.
 
 Deny-by-default deployment should set explicit allowlists before accepting
 untrusted traffic. Same-user processes that can read the Unix-socket capability

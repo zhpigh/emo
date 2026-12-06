@@ -266,6 +266,8 @@ emo-daemon run
 `emo approve-line-send <operation_id>`，核对完整目标与正文后批准。确认绑定
 渠道、目标、完整正文和操作 id，默认 5 分钟过期，单次执行且不可重放；批准前
 不扣预算、不调用 adapter。待发送正文、proof 与 key 仅驻留内存，不写日志或磁盘。
+若 LINE 已明确接受消息、随后 sent fact 写入失败，daemon 返回独立的
+`sent_but_recording_failed` 及权威发送引用；这不是拒绝，也不得自动重试或重新审批。
 
 目标必须分别使用 `user:U...`、`group:C...`、`room:R...`，裸 id 或错配前缀会被
 拒绝。LINE 是发送策略的显式授权例外：即使通用 allowlist 为空表示不限制，LINE

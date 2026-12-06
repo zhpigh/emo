@@ -97,7 +97,10 @@ wait covers the LINE HTTP deadline plus margin; a post-submission timeout,
 response-body failure, or unparseable success response surfaces as the
 content-free `delivery_outcome_unknown` error (typed as
 `EmoError::DeliveryOutcomeUnknown`), not an invitation to retry or reapprove.
-See [emo-channel-line](emo-channel-line.md).
+If LINE accepts the push but the daemon cannot store its sent fact, the IPC client
+maps `sent_but_recording_failed` to `EmoError::SentButRecordingFailed`; the CLI
+prints the authoritative sent reference and an explicit do-not-retry warning
+instead of claiming rejection. See [emo-channel-line](emo-channel-line.md).
 
 ## setup
 

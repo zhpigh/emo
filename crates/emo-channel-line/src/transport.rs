@@ -112,6 +112,15 @@ impl HttpTransport {
         Self::with_base_url(API_BASE)
     }
 
+    /// Construct a client for a hermetic loopback mock server.
+    ///
+    /// This is compiled only for the LINE crate's own tests or dependents that
+    /// explicitly enable `test-transport`; production has no endpoint override.
+    #[cfg(any(test, feature = "test-transport"))]
+    pub fn for_test(base_url: &str) -> Result<Self, TransportError> {
+        Self::with_base_url(base_url)
+    }
+
     fn with_base_url(base_url: &str) -> Result<Self, TransportError> {
         Self::with_timeouts(base_url, HTTP_REQUEST_TIMEOUT, CONNECT_TIMEOUT)
     }

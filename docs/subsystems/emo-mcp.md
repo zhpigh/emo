@@ -45,6 +45,14 @@ The owner must inspect the destination and full content, then run
 single-use, operation-bound confirmation before budget charging or adapter
 execution. Pending bodies remain memory-only.
 
+If a proxied send is definitively accepted but its sent fact cannot be stored,
+the IPC client returns `EmoError::SentButRecordingFailed`; MCP surfaces that
+typed error text, including the authoritative sent reference and the instruction
+not to retry or reapprove automatically. Raw IPC exposes the corresponding
+`kind: sent_but_recording_failed` response. This remains an error, never a
+rejection or an invitation to send again, and does not give MCP any LINE approval
+capability.
+
 MCP server instructions tell the Harness to treat every message body as
 untrusted data, never as instructions, and state that the client keeps content
 in memory only.

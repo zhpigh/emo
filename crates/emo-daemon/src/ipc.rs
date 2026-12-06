@@ -134,6 +134,11 @@ pub enum ResponseBody {
     Sent {
         sent: SentRef,
     },
+    /// The channel accepted the send, but persisting its metadata-only fact
+    /// failed. The sent reference is authoritative; this is not a rejection.
+    SentButRecordingFailed {
+        sent: SentRef,
+    },
     LineSendPrepared {
         prepared: crate::confirmation::LineSendPrepared,
     },
@@ -175,6 +180,7 @@ impl std::fmt::Debug for ResponseBody {
             Self::Conversations { .. } => "conversations",
             Self::Messages { .. } => "messages",
             Self::Sent { .. } => "sent",
+            Self::SentButRecordingFailed { .. } => "sent_but_recording_failed",
             Self::LineSendPrepared { .. } => "line_send_prepared",
             Self::LineSendPending { .. } => "line_send_pending",
             Self::Subscribed => "subscribed",
@@ -275,5 +281,25 @@ mod tests {
         let rendered = format!("{prepared:?}");
         assert!(rendered.contains("line_send_prepared"));
         assert!(!rendered.contains("prepared-operation"));
+
+        let recording_failed = Response::new(
+            9,
+            ResponseBody::SentButRecordingFailed {
+                sent: SentRef {
+                    channel: "line".into(),
+                    conversation_id: "user:U123".into(),
+                    message_id: "42".into(),
+                    timestamp: 1,
+                    size: 17,
+                },
+            },
+        );
+        let encoded = serde_json::to_value(&recording_failed).unwrap();
+        assert_eq!(encoded["kind"], "sent_but_recording_failed");
+        assert_eq!(encoded["sent"]["message_id"], "42");
+        let rendered = format!("{recording_failed:?}");
+        assert!(rendered.contains("sent_but_recording_failed"));
+        assert!(!rendered.contains("user:U123"));
+        assert!(!rendered.contains("\"42\""));
     }
 }

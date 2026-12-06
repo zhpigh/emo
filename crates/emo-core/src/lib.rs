@@ -42,6 +42,10 @@ pub enum EmoError {
     Ipc(String),
     #[error("delivery outcome is unknown; do not retry or reapprove automatically")]
     DeliveryOutcomeUnknown,
+    #[error(
+        "message was sent but the task fact could not be recorded; sent reference {sent:?}; do not retry or reapprove automatically"
+    )]
+    SentButRecordingFailed { sent: SentRef },
     #[error("daemon authorization failed")]
     Unauthorized,
     #[error("requested item was not found")]

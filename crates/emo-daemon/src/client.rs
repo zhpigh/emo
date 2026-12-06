@@ -144,6 +144,9 @@ impl IpcClient {
                     }
                 }
             }),
+            ResponseBody::SentButRecordingFailed { sent } => {
+                Err(EmoError::SentButRecordingFailed { sent })
+            }
             body => Ok(body),
         }
     }
@@ -169,6 +172,7 @@ fn response_kind(body: &ResponseBody) -> &'static str {
         ResponseBody::Conversations { .. } => "conversations",
         ResponseBody::Messages { .. } => "messages",
         ResponseBody::Sent { .. } => "sent",
+        ResponseBody::SentButRecordingFailed { .. } => "sent_but_recording_failed",
         ResponseBody::LineSendPrepared { .. } => "line_send_prepared",
         ResponseBody::LineSendPending { .. } => "line_send_pending",
         ResponseBody::Subscribed => "subscribed",
@@ -285,6 +289,32 @@ mod tests {
         )
     }
 
+    async fn recording_failed_server(
+        sent: emo_core::SentRef,
+    ) -> (TempDir, IpcClient, tokio::task::JoinHandle<()>) {
+        let directory = tempfile::tempdir().unwrap();
+        let socket_path = directory.path().join("daemon.sock");
+        let token_path = directory.path().join("capability");
+        std::fs::write(&token_path, "fixture-capability\n").unwrap();
+        let listener = UnixListener::bind(&socket_path).unwrap();
+        let task = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut lines = BufReader::new(stream).lines();
+            let line = lines.next_line().await.unwrap().unwrap();
+            let request: Request = serde_json::from_str(&line).unwrap();
+            let response = Response::new(request.id, ResponseBody::SentButRecordingFailed { sent });
+            let mut encoded = serde_json::to_vec(&response).unwrap();
+            encoded.push(b'\n');
+            lines.get_mut().write_all(&encoded).await.unwrap();
+            lines.get_mut().flush().await.unwrap();
+        });
+        (
+            directory,
+            IpcClient::from_paths(socket_path, token_path),
+            task,
+        )
+    }
+
     #[test]
     fn line_confirmation_timeout_covers_http_deadline_with_margin() {
         let command = Command::ConfirmLineSend {
@@ -310,6 +340,34 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(error, EmoError::DeliveryOutcomeUnknown));
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn sent_but_recording_failed_maps_to_the_typed_error_with_reference() {
+        let sent = emo_core::SentRef {
+            channel: "line".into(),
+            conversation_id: "user:U123".into(),
+            message_id: "42".into(),
+            timestamp: 1,
+            size: 17,
+        };
+        let (_directory, client, server) = recording_failed_server(sent.clone()).await;
+        let error = client
+            .request(Command::ConfirmLineSend {
+                operation_id: "fixture-operation".into(),
+                owner_confirmation: "fixture-proof".into(),
+            })
+            .await
+            .unwrap_err();
+        let rendered = error.to_string();
+        assert!(rendered.contains("message was sent"));
+        assert!(rendered.contains("message_id: \"42\""));
+        assert!(rendered.contains("do not retry or reapprove automatically"));
+        match error {
+            EmoError::SentButRecordingFailed { sent: recorded } => assert_eq!(recorded, sent),
+            other => panic!("unexpected error: {other:?}"),
+        }
         server.await.unwrap();
     }
 

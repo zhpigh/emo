@@ -56,6 +56,12 @@ impl LineConfig {
         }
     }
 
+    /// Construct a validated configuration from hermetic fixture values.
+    #[cfg(any(test, feature = "test-transport"))]
+    pub fn for_test(access_token: &str, channel_secret: Option<&str>) -> EmoResult<Self> {
+        Self::from_values(access_token, channel_secret)
+    }
+
     pub(crate) fn from_values(access_token: &str, channel_secret: Option<&str>) -> EmoResult<Self> {
         validate_credential(access_token, "channel access token")?;
         let channel_secret = channel_secret

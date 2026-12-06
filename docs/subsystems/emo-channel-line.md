@@ -128,7 +128,15 @@ The confirmation flow is:
    `EmoError::DeliveryOutcomeUnknown` by clients. It must not be retried or
    reapproved automatically, and the daemon writes neither a sent nor failed task
    fact for it. A new attempt requires a newly prepared operation and fresh owner
-   confirmation.
+   confirmation. If LINE instead returns a valid sent-message id but SQLite then
+   fails to record the metadata-only sent fact, the daemon returns the distinct
+   `sent_but_recording_failed` IPC response with the authoritative `SentRef` and
+   clients expose `EmoError::SentButRecordingFailed`. This is a definitive
+   acceptance, not a rejection or an unknown delivery outcome. The daemon writes
+   no failed fact and never retries automatically; the consumed confirmation and
+   charged budget keep replay and immediate reapproval from producing another
+   send. Clients must preserve the sent reference and must not retry or reapprove
+   automatically.
 
 The daemon keeps at most 64 pending LINE operations in memory. Pending bodies,
 owner proofs, and confirmation keys are never persisted or logged; protocol
@@ -230,11 +238,16 @@ Operation-confirmation tests cover proof binding to operation id, destination,
 and full content; replay rejection; expiration; invalid keys and proofs; atomic
 single execution; delayed and truncated HTTP responses after exactly one POST;
 typed unknown-outcome IPC mapping; budget consumption without retry; and absence
-of a false failed task fact. MCP tests use an in-process fake LINE channel to prove
-that MCP preparation returns `owner_confirmation_required` without adapter
-execution and that direct LINE IPC still fails. CLI tests prove LINE always
-selects preparation rather than the direct send command. Synthetic canaries are
-never written to logs or artifacts.
+of a false failed task fact. An integrated daemon regression uses the real LINE
+channel and HTTP transport against a multi-accept loopback mock, with a SQLite
+trigger forcing sent-fact storage failure after LINE returns sent-message id
+`42`. It proves one accepted connection and one POST, the structured
+`sent_but_recording_failed` response and sent reference, zero task facts, replay
+rejection, and no second POST on immediate fresh reapproval. MCP tests use an
+in-process fake LINE channel to prove that MCP preparation returns
+`owner_confirmation_required` without adapter execution and that direct LINE IPC
+still fails. CLI tests prove LINE always selects preparation rather than the
+direct send command. Synthetic canaries are never written to logs or artifacts.
 
 No test uses real LINE credentials or external network access. No live LINE
 call has been made. Hosted CI is the heavy validation gate for this change.
@@ -247,6 +260,10 @@ call has been made. Hosted CI is the heavy validation gate for this change.
 - Network or response failure after LINE may have accepted a request is
   ambiguous; emo returns a typed unknown outcome, writes no sent/failed fact, does
   not retry automatically, and does not claim exactly-once delivery.
+- If LINE definitively accepts a request but the task fact cannot be stored,
+  `sent_but_recording_failed` preserves the sent reference and forbids automatic
+  retry or reapproval; the local fact store can still be missing that accepted
+  send's metadata.
 - Reply cannot be offered through the daemon until a verified inbound token
   source exists.
 - Full item 41 completion remains blocked by the inbound policy decision.
