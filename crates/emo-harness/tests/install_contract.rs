@@ -904,6 +904,22 @@ mcp_servers:
   other:
     command: *command
 "#,
+        r#"mcp_servers: &shared
+  other:
+    command: keep-secret-canary
+backup: *shared
+"#,
+        r#"mcp_servers: &shared
+  other:
+    command: keep-secret-canary
+backup:
+  <<: *shared
+"#,
+        r#"mcp_servers: &shared !!map
+  other:
+    command: keep-secret-canary
+backup: *shared
+"#,
     ] {
         let error = adapter.render(Some(input), &fixture_spec()).unwrap_err();
         let message = format!("{error:#}");
@@ -917,6 +933,7 @@ mcp_servers:
         assert!(!message.contains("shadow-secret-canary"), "{message}");
         assert!(!message.contains("keep-secret-canary"), "{message}");
         assert!(!message.contains("defaults"), "{message}");
+        assert!(!message.contains("shared"), "{message}");
     }
 }
 

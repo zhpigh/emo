@@ -453,6 +453,17 @@ other_setting: preserve
 mcp_servers:
   <<: *defaults
 "#,
+        r#"mcp_servers: &shared
+  other:
+    command: keep-secret-canary
+backup: *shared
+"#,
+        r#"mcp_servers: &shared
+  other:
+    command: keep-secret-canary
+backup:
+  <<: *shared
+"#,
     ] {
         let user = tempfile::tempdir().unwrap();
         let home = tempfile::tempdir().unwrap();
@@ -478,6 +489,7 @@ mcp_servers:
         assert!(!message.contains("shadow-secret-canary"), "{message}");
         assert!(!message.contains("keep-secret-canary"), "{message}");
         assert!(!message.contains("defaults"), "{message}");
+        assert!(!message.contains("shared"), "{message}");
         assert_eq!(fs::read(&target).unwrap(), ambiguous.as_bytes());
         assert_eq!(fs::read(&claude).unwrap(), claude_before.as_bytes());
         assert_eq!(fs::read_dir(home.path()).unwrap().count(), 0);

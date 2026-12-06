@@ -113,8 +113,9 @@ because an official environment variable, alternate filename, agent policy, or
 broader config format can redirect the active file. Their exact-file overrides
 are sufficient detection evidence and may create a missing file, subject to the
 ambiguity checks above. Hermes YAML with aliases or merge keys in the root key
-set or `mcp_servers` subtree fails closed before any write because those forms
-can change the effective server set.
+set or `mcp_servers` subtree, or an anchor on `mcp_servers` that an outbound
+alias or merge can observe, fails closed before any write because those forms
+can change the effective server set or propagate the insertion elsewhere.
 
 Setting `EMO_OPENCODE_CONFIG_DIR` explicitly is sufficient detection evidence and
 may create `opencode.json` in an empty override directory.

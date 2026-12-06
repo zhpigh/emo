@@ -181,6 +181,20 @@ fn yaml_node_contains_alias(node: &YamlNode) -> bool {
         })
 }
 
+fn yaml_value_contains_anchor(node: &YamlNode) -> bool {
+    node.as_node().is_some_and(|syntax| {
+        syntax
+            .descendants_with_tokens()
+            .any(|child| child.kind() == SyntaxKind::ANCHOR)
+            || syntax.parent().is_some_and(|parent| {
+                parent.kind() == SyntaxKind::VALUE
+                    && parent
+                        .descendants_with_tokens()
+                        .any(|child| child.kind() == SyntaxKind::ANCHOR)
+            })
+    })
+}
+
 fn is_yaml_merge_key(key: &YamlNode) -> bool {
     // Inspect the concrete token as well as the semantic node. Hermes follows
     // YAML 1.1 merge semantics, while yaml-edit's direct-child mutation APIs do
@@ -231,9 +245,10 @@ fn validate_no_merge_keys(node: &YamlNode) -> Result<()> {
 }
 
 /// `yaml-edit` lookup and insertion use direct children, while Hermes resolves
-/// YAML 1.1 merge keys. Reject root merge/alias keys and any alias or merge key
-/// in the `mcp_servers` subtree before mutation so setup cannot shadow an
-/// effective server or conflict without noticing it.
+/// YAML 1.1 merge keys. Reject root merge/alias keys, anchors on `mcp_servers`
+/// that outbound aliases or merges could observe, and any alias or merge key in
+/// the `mcp_servers` subtree before mutation so setup cannot shadow an effective
+/// server/conflict or propagate the insertion into unrelated configuration.
 fn validate_hermes_merge_ambiguity(root: &Mapping) -> Result<()> {
     for entry in root.entries() {
         let key = entry
@@ -249,6 +264,10 @@ fn validate_hermes_merge_ambiguity(root: &Mapping) -> Result<()> {
     if let Some(servers) = root.get("mcp_servers") {
         ensure!(
             !yaml_node_contains_alias(&servers),
+            "{HERMES_YAML_MERGE_AMBIGUITY}"
+        );
+        ensure!(
+            !yaml_value_contains_anchor(&servers),
             "{HERMES_YAML_MERGE_AMBIGUITY}"
         );
         validate_no_merge_keys(&servers)?;
