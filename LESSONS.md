@@ -29,6 +29,17 @@ event`.
   session. Wait for the channel's connected state before injecting a frame,
   and assert the expected reconnect before shutdown.
 
+## YAML mutation validation
+
+- **Seen 5×** in exact-head Harness reviews: validation accepted configuration that
+  setup later mutated through root merges, document-root aliases, consumer-equivalent
+  YAML 1.1 key collisions (including single-letter boolean aliases), or inherited
+  includes. Validate the complete effective-configuration and mutation-observation
+  path, including tagged roots,
+  consumer key identities, and include-bearing ancestors, and add a hermetic
+  no-write regression for every accepted shape that could propagate or override an
+  insertion.
+
 ## SQLite shutdown and benchmark scans
 
 Seen 2× or more: benchmark CLI tests failed before guard evaluation when the

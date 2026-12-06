@@ -274,7 +274,7 @@ async fn run() -> anyhow::Result<ExitCode> {
                             "configuration: existing strict-JSON file required; JSONC is unsupported and fails closed"
                         ),
                         emo_harness::Format::OpenCodeJson => println!(
-                            "configuration: default detection requires an existing strict-JSON file; EMO_OPENCODE_CONFIG_DIR may create opencode.json in an empty override directory; JSONC is unsupported and fails closed"
+                            "configuration: default detection requires an existing strict-JSON file; EMO_OPENCODE_CONFIG_DIR may create opencode.json in an empty override directory; an existing opencode.jsonc fails closed; JSONC is unsupported"
                         ),
                         emo_harness::Format::ContinueYaml => println!(
                             "configuration: existing YAML with name, version and schema: v1 required; comments are preserved; EMO_CONTINUE_CONFIG_PATH is an exact file override"
@@ -287,6 +287,21 @@ async fn run() -> anyhow::Result<ExitCode> {
                         ),
                         emo_harness::Format::RooJson => println!(
                             "configuration: existing editor-globalStorage-specific file required; use EMO_ROO_MCP_SETTINGS_PATH for custom storage; strict JSON only"
+                        ),
+                        emo_harness::Format::CopilotJson => println!(
+                            "configuration: default detection requires an existing strict-JSON user config; COPILOT_HOME users set EMO_COPILOT_MCP_PATH; project MCP files are not written"
+                        ),
+                        emo_harness::Format::AmazonQJson => println!(
+                            "configuration: certified only for the built-in default agent's legacy global mcp.json through useLegacyMcpJson; default detection requires that existing file or EMO_AMAZON_Q_MCP_PATH, directory/q-binary presence is insufficient, custom/user-default agents must opt in explicitly, and workspace .amazonq/mcp.json is not written"
+                        ),
+                        emo_harness::Format::KiloJson => println!(
+                            "configuration: default detection requires an existing kilo.json; Kilo docs conflict on kilo.json versus standard kilo.jsonc and document no same-scope precedence, so coexisting supported global filenames fail closed; EMO_KILO_CONFIG_PATH may create an isolated exact file; JSONC fails closed"
+                        ),
+                        emo_harness::Format::OpenClawJson => println!(
+                            "configuration: default detection requires an existing strict-JSON file; OPENCLAW_CONFIG_PATH users set EMO_OPENCLAW_CONFIG_PATH; normal JSON5 fails closed; $include on the document root, mcp, or mcp.servers fails closed before planning because included files are not read"
+                        ),
+                        emo_harness::Format::HermesYaml => println!(
+                            "configuration: default detection requires an existing YAML config; EMO_HERMES_CONFIG_PATH may create an exact file; comments and safe root merges are preserved, duplicate keys use the complete consumer-equivalent YAML 1.1 boolean identities y/Y/yes/Yes/YES/true/True/TRUE/on/On/ON and n/N/no/No/NO/false/False/FALSE/off/Off/OFF, unsupported mapping keys and aliases or merge keys affecting mcp_servers or document-root anchors fail closed, and lazy mode is omitted without a prior live schema cache"
                         ),
                         emo_harness::Format::PiJson => println!(
                             "configuration: user-scope mcpServers stdio entry; strict JSON only; EMO_PI_MCP_PATH is an exact file override; any project .pi/mcp.json mcpServers.emo entry at the current workspace root, including enabled=false, may override or disable the user-scope server and requires --acknowledge-project-overrides without being modified"

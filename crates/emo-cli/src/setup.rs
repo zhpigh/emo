@@ -341,6 +341,23 @@ pub fn plan(options: &SetupOptions) -> Result<SetupReport> {
         if !report.detected {
             continue;
         }
+        let ambiguous_files = report.harness.ambiguous_config_files(&context);
+        if !ambiguous_files.is_empty() {
+            let filenames = ambiguous_files
+                .iter()
+                .map(|path| {
+                    path.file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| "alternate config".to_owned())
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            bail!(
+                "{} config is ambiguous: multiple supported config files are present ({filenames}); \
+                 remove or rename the inactive files before running setup",
+                report.harness.label
+            );
+        }
         let project_paths = report.harness.project_override_paths(&context);
         let mut project_override = false;
         let mut project_snapshots = Vec::with_capacity(project_paths.len());
@@ -388,13 +405,6 @@ pub fn plan(options: &SetupOptions) -> Result<SetupReport> {
             project_paths,
             project_snapshots,
         });
-        if report.harness.has_ambiguous_jsonc(&context) {
-            bail!(
-                "{} config is ambiguous: both strict JSON and JSONC files are present; \
-                 remove or rename one before running setup",
-                report.harness.label
-            );
-        }
         if report.harness.has_unsafe_config_layers(&context) {
             bail!(
                 "{} config is ambiguous: sibling runtime/local config layers are present; \
