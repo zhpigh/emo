@@ -118,7 +118,7 @@ fn offline_json_starts_no_daemon_writes_nothing_and_never_prints_secrets() {
     assert_eq!(json["schema_version"], 2);
     assert_eq!(json["mode"], "offline");
     assert_eq!(json["exit_code"], 0);
-    assert_eq!(json["channels"].as_array().unwrap().len(), 13);
+    assert_eq!(json["channels"].as_array().unwrap().len(), 14);
     assert_eq!(
         json["channels"][0]["credential_refs"][0]["value_inspected"],
         false
@@ -422,7 +422,7 @@ fn selected_summary_and_partial_pairs_are_selection_scoped() {
         assert_eq!(output.status.code(), Some(1));
         let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(json["summary"]["implemented"], 1);
-        assert_eq!(json["summary"]["registry_total"], 13);
+        assert_eq!(json["summary"]["registry_total"], 14);
         assert_eq!(json["summary"]["invalid"], 1);
         assert_eq!(
             json["channels"][0]["reasons"][0]["code"],
@@ -514,6 +514,75 @@ fn whatsapp_doctor_requires_bounded_allowlist_and_explicit_authorization() {
                 })
         );
     }
+}
+
+#[test]
+fn matrix_offline_doctor_is_redacted_and_fails_closed_on_send_policy() {
+    let home = private_tempdir();
+    emo_store::FactStore::open(home.path().join("facts.db")).unwrap();
+    let output = isolated_command(
+        home.path(),
+        &[
+            (
+                emo_channel_matrix::ENV_ACCESS_TOKEN,
+                Path::new("matrix-secret-canary"),
+            ),
+            (
+                emo_channel_matrix::ENV_HOMESERVER,
+                Path::new("http://matrix.example.org"),
+            ),
+            (
+                emo_channel_matrix::ENV_ROOMS,
+                Path::new("!room:example.org"),
+            ),
+        ],
+    )
+    .args(["--channel", "matrix"])
+    .output()
+    .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert_secret_free(&output, &["matrix-secret-canary"]);
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json["channels"][0]["id"], "matrix");
+    assert_eq!(json["channels"][0]["configured"], "invalid");
+    assert_eq!(
+        json["channels"][0]["reasons"][0]["code"],
+        "invalid_endpoint"
+    );
+    assert_eq!(
+        json["channels"][0]["credential_refs"][0]["value_inspected"],
+        false
+    );
+
+    let output = isolated_command(
+        home.path(),
+        &[
+            (
+                emo_channel_matrix::ENV_ACCESS_TOKEN,
+                Path::new("matrix-secret-canary"),
+            ),
+            (
+                emo_channel_matrix::ENV_HOMESERVER,
+                Path::new("https://matrix.example.org"),
+            ),
+            (
+                emo_channel_matrix::ENV_ROOMS,
+                Path::new("!room:example.org"),
+            ),
+            (emo_channel_matrix::ENV_SEND_ENABLED, Path::new("true")),
+            (
+                emo_channel_matrix::ENV_SEND_ROOMS,
+                Path::new("!other:example.org"),
+            ),
+        ],
+    )
+    .args(["--channel", "matrix"])
+    .output()
+    .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert_secret_free(&output, &["matrix-secret-canary"]);
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json["channels"][0]["configured"], "invalid");
 }
 
 #[test]

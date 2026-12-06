@@ -19,6 +19,7 @@ and the [no-persistence decision](../adr/0002-no-message-storage.md).
 | [emo-channel-xiaohongshu](emo-channel-xiaohongshu.md) | Official Xiaohongshu mini-program customer-service GET challenge only; POST/send/media fail closed |
 | [emo-channel-googlechat](emo-channel-googlechat.md) | Official Google Chat API polling and text sends |
 | [emo-channel-whatsapp](emo-channel-whatsapp.md) | Official WhatsApp Cloud API outbound text only; receive remains fail-closed pending owner-approved public HTTPS ingress |
+| [emo-channel-matrix](emo-channel-matrix.md) | Official Matrix Client-Server API sync and text sends |
 | [emo-channel-mastodon](emo-channel-mastodon.md) | Official Mastodon API mention polling and reply-only text sends |
 | [emo-channel-messenger](emo-channel-messenger.md) | Official Messenger Send API text replies; receive blocked |
 | [emo-channel-viber](emo-channel-viber.md) | Official Viber Bot API outbound-only text sender; inbound remains blocked |
@@ -53,6 +54,7 @@ Cross-cutting material:
 - [Xiaohongshu owner checklist](emo-channel-xiaohongshu.md#official-facts-and-missing-facts)
 - [Google Chat owner checklist](emo-channel-googlechat.md#owner-supplied-requirements)
 - [WhatsApp Cloud owner and inbound checklist](emo-channel-whatsapp.md#owner-supplied-outbound-requirements)
+- [Matrix owner checklist](emo-channel-matrix.md#owner-supplied-requirements)
 - [Mastodon owner checklist](emo-channel-mastodon.md#owner-supplied-requirements)
 - [Messenger owner checklist](emo-channel-messenger.md#owner-supplied-requirements)
 - [Viber owner checklist](emo-channel-viber.md#owner-supplied-requirements)

@@ -8,7 +8,7 @@ CLI channel summary use this registry instead of maintaining separate lists.
 
 `CHANNELS` has a stable order and contains only adapters implemented on this
 branch: `feishu`, `dingtalk`, `qq`, `discord`, `wecom`, `wechat`, `telegram`,
-`googlechat`, `mastodon`, `messenger`, `viber`, `slack`, `whatsapp`. Mastodon
+`googlechat`, `matrix`, `mastodon`, `messenger`, `viber`, `slack`, `whatsapp`. Mastodon
 provides official mention polling and reply-only text sends. Messenger is an
 official outbound-only text reply slice; its receive capability is false because
 the required public webhook path is not implemented. Viber is an official
@@ -33,6 +33,13 @@ both without reading the access-token value. The adapter enforces the same
 allowlist and explicit authorization before transport. Its `send_only`
 onboarding mode and local configuration readiness do not claim live token
 authorization or delivery.
+
+`matrix` is an official Matrix Client-Server API channel with bounded outbound
+`/sync` receive polling and explicitly authorized text sends. File send and
+download are unsupported. Its registry records the access token as a secret
+reference, validates the HTTPS homeserver and room lists offline, and enforces
+that send rooms are a subset of receive rooms. Live homeserver compatibility and
+delivery remain **未验证** until owner evidence exists.
 
 `viber` is an official Viber Bot API channel with outbound text sends only. Its
 `receive` capability is false and its default mode is `send_only`; public HTTPS
@@ -61,15 +68,17 @@ Each descriptor records:
 `official_api: false` is explicit for personal WeChat (`wechat`, 微信). WeCom
 (`wecom`, 企业微信) remains a separate official API channel and shares no
 configuration, credentials, destination syntax, or status semantics with it.
-Telegram, Slack, Google Chat, WhatsApp Cloud, Mastodon, Messenger, and Viber use
-official APIs; no public webhook or relay is introduced. Google Chat pins its
-OAuth and Chat API hosts. WhatsApp Cloud pins the Graph API host and exposes only
-outbound text in this slice; its receive capability stays false. Mastodon uses an
-operator-selected instance, but both the connector and doctor require a canonical
-HTTPS origin without credentials, query, fragment, port, path, IP literal, or
-localhost host. Messenger advertises `send_text` only; receive, file send, and
-download are false, and its Graph API base is pinned. Viber also advertises
-outbound text only, keeps receive blocked, and pins its Bot API host.
+Telegram, Slack, Google Chat, Matrix, WhatsApp Cloud, Mastodon, Messenger, and
+Viber use official APIs; no public webhook or relay is introduced. Google Chat
+pins its OAuth and Chat API hosts. WhatsApp Cloud pins the Graph API host and
+exposes only outbound text in this slice; its receive capability stays false.
+Matrix uses only the official Client-Server API with a validated HTTPS
+homeserver. Mastodon uses an operator-selected instance, but both the connector
+and doctor require a canonical HTTPS origin without credentials, query, fragment,
+port, path, IP literal, or localhost host. Messenger advertises `send_text`
+only; receive, file send, and download are false, and its Graph API base is
+pinned. Viber also advertises outbound text only, keeps receive blocked, and
+pins its Bot API host.
 
 The registry describes implementation, not live authorization. The
 `receive_only` field and the `outbound_only` / `send_only` exceptions are
@@ -143,12 +152,12 @@ remediation ids are stable; schema changes require incrementing
   "status": "warn",
   "exit_code": 2,
   "summary": {
-    "implemented": 13,
-    "registry_total": 13,
+    "implemented": 14,
+    "registry_total": 14,
     "enabled": 0,
     "configured": 0,
     "invalid": 0,
-    "not_configured": 13
+    "not_configured": 14
   },
   "checks": [
     {

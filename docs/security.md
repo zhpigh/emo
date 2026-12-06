@@ -77,7 +77,7 @@ be steered by a malicious message body. The owner can narrow sending without
 recompiling:
 
 - `EMO_ALLOW_SEND=0` is the global kill switch (`1`, `true`, `false`, and `0` are accepted).
-- `EMO_ALLOWED_CHANNELS=feishu,dingtalk,qq,discord,wecom,slack,telegram,googlechat,whatsapp,mastodon,messenger,viber`
+- `EMO_ALLOWED_CHANNELS=feishu,dingtalk,qq,discord,wecom,slack,telegram,googlechat,matrix,whatsapp,mastodon,messenger,viber`
   is a comma-separated channel allowlist.
 - `EMO_ALLOWED_CONVERSATIONS` is a comma-separated destination allowlist. Feishu
   examples are `oc_one,oc_two`; DingTalk destinations use
@@ -94,23 +94,25 @@ recompiling:
   `https://graph.facebook.com` host with redirects disabled, and additionally
   requires an exact match in the bounded, non-empty
   `EMO_WHATSAPP_ALLOWED_RECIPIENTS` plus
-  `EMO_WHATSAPP_SEND_AUTHORIZED=true` before transport. Mastodon uses
-  `mention:<account_id>`; it requires its own adapter send opt-in and account
-  allowlist in addition to daemon policy, accepts only a canonical HTTPS instance
-  origin, disables redirects and proxies, and sends replies only with a
-  same-account `mention:<account_id>:<status_id>` reference for a status actually
-  observed in an authenticated mention notification. Synthesized or
-  thread-parent-only references are not send authority. Messenger uses
-  `psid:<PSID>` with a separate explicit Page-scoped PSID allowlist and
-  `EMO_MESSENGER_SEND_AUTHORIZED=true`; its safe slice permits only explicit
-  text replies with a reply message id and permanently disables receive. Viber
-  uses `user:<viber_user_id>` and also requires an exact match in
-  `EMO_VIBER_ALLOWED_RECEIVERS`. The Page token, Page ID, PSIDs, URLs, bodies,
-  and raw responses are not logged. Telegram uses only the official Bot API; its
-  token-bearing request URLs are never logged, redirects are disabled, and no
-  personal-account history or webhook is used. Viber uses only the official Bot
-  API over outbound HTTPS, with redirects disabled and no callback receiver or
-  public listener.
+  `EMO_WHATSAPP_SEND_AUTHORIZED=true` before transport. Matrix uses the raw
+  room ID, for example `!room:example.org`. Mastodon uses `mention:<account_id>`;
+  it requires its own adapter send opt-in and account allowlist in addition to
+  daemon policy, accepts only a canonical HTTPS instance origin, disables
+  redirects and proxies, and sends replies only with a same-account
+  `mention:<account_id>:<status_id>` reference for a status actually observed in
+  an authenticated mention notification. Synthesized or thread-parent-only
+  references are not send authority. Messenger uses `psid:<PSID>` with a separate
+  explicit Page-scoped PSID allowlist and `EMO_MESSENGER_SEND_AUTHORIZED=true`;
+  its safe slice permits only explicit text replies with a reply message id and
+  permanently disables receive. Viber uses `user:<viber_user_id>` and also
+  requires an exact match in `EMO_VIBER_ALLOWED_RECEIVERS`. The Page token, Page
+  ID, PSIDs, URLs, bodies, and raw responses are not logged. Telegram uses only
+  the official Bot API; its token-bearing request URLs are never logged,
+  redirects are disabled, and no personal-account history or webhook is used.
+  Matrix uses only the official Client-Server API with a validated HTTPS
+  homeserver, explicit receive-room filter, and separate send opt-in and send-room
+  allowlist. Viber uses only the official Bot API over outbound HTTPS, with
+  redirects disabled and no callback receiver or public listener.
 
 These are read by `emo-daemon run` at startup; empty generic allowlists mean no
 additional generic restriction. Adapter-owned allowlists remain independent:
@@ -177,6 +179,17 @@ is explicit opt-in.
   webhook and public ingress/cloud relays remain paused; no listener, tunnel,
   proxy, relay, polling, or personal-account path is implemented. Attachments,
   replies, and templates are unsupported.
+- Matrix uses only the official Client-Server API. The access token comes from
+  `EMO_MATRIX_ACCESS_TOKEN`, the homeserver must be a validated HTTPS base URL,
+  and sync requests plus returned timelines are restricted to explicitly allowed
+  receive rooms. Sending also requires `EMO_MATRIX_SEND_ENABLED=true` and a
+  send-room allowlist. Tokens, response bodies, request targets, and message text
+  are never logged or persisted by emo; sync cursors and dedupe IDs are
+  memory-only. There is no public webhook, relay, listener, telemetry, desktop
+  automation, attachment support, auto-reply, or forwarding. Restart may replay
+  recent events, so delivery is at-least-once rather than exactly-once. Limited
+  timelines stop the channel instead of silently advancing across an unfilled
+  gap.
 - Mastodon uses only the owner-selected instance's official HTTPS notification
   and status APIs. OAuth tokens and message bodies remain in memory and are never
   logged or persisted by emo; redirects and proxies are disabled. Mention cursors

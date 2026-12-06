@@ -191,6 +191,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .into());
                 }
             }
+            match emo_channel_matrix::from_env() {
+                Ok(Some(channel)) => channels.push(channel),
+                Ok(None) => {}
+                Err(error) => {
+                    return Err(io::Error::other(format!(
+                        "Matrix configuration is invalid: {error}"
+                    ))
+                    .into());
+                }
+            }
             match emo_channel_mastodon::from_env() {
                 Ok(Some(channel)) => channels.push(channel),
                 Ok(None) => {}
