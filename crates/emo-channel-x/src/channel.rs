@@ -1454,8 +1454,16 @@ mod tests {
 
     /// Wait without advancing a paused test clock. A busy yield loop also lets
     /// loopback HTTP I/O make progress while keeping the clock frozen.
+    ///
+    /// The wait is bounded by wall-clock time rather than by an iteration
+    /// count. The condition can depend on a blocking-pool task (the durable
+    /// cursor checkpoint is written through `spawn_blocking`), and how many
+    /// yields that takes depends on the host's load. A fixed iteration cap
+    /// therefore failed on a loaded machine even though the work was about to
+    /// land.
     async fn yield_until(mut condition: impl FnMut() -> bool, context: &str) {
-        for _ in 0..10_000 {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline {
             if condition() {
                 return;
             }
@@ -1468,7 +1476,13 @@ mod tests {
     /// The poller may still be finishing the preceding page when the clock
     /// moves, so allow its next sleep to be registered before advancing again.
     async fn advance_until_calls(transport: &PollingTransport, count: usize, interval: Duration) {
-        for _ in 0..10 {
+        // The poller may still be finishing the preceding page when the clock
+        // moves, so allow its next sleep to be registered before advancing
+        // again. The bound is wall-clock time rather than an iteration count,
+        // because how quickly the poller observes the clock depends on the
+        // host's load.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline {
             tokio::time::advance(interval).await;
             tokio::task::yield_now().await;
             if transport.tokens().len() >= count {
@@ -1482,7 +1496,8 @@ mod tests {
     }
 
     async fn receive_event(receiver: &mut mpsc::Receiver<InboundMessage>) -> InboundMessage {
-        for _ in 0..10_000 {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline {
             match receiver.try_recv() {
                 Ok(message) => return message,
                 Err(mpsc::error::TryRecvError::Empty) => tokio::task::yield_now().await,
