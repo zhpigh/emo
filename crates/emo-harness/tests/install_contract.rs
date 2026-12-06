@@ -637,6 +637,15 @@ fn oh_my_pi_default_destination_cannot_follow_symlink_into_project() {
     };
     adapter.validate_overrides(&context).unwrap();
 
+    let nested_user = project.join("home");
+    fs::create_dir_all(&nested_user).unwrap();
+    let undetected_context = InstallContext {
+        user_home: nested_user,
+        project_root: Some(project.clone()),
+        ..Default::default()
+    };
+    adapter.validate_overrides(&undetected_context).unwrap();
+
     fs::create_dir_all(user.join(".omp")).unwrap();
     let target = project.join("agent");
     fs::create_dir_all(&target).unwrap();

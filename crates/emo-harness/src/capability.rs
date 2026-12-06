@@ -379,7 +379,9 @@ impl HarnessAdapter {
                     .map_err(|_| anyhow!("cannot resolve oh-my-pi mcp.json agent selector"))?;
             }
         }
-        if let Some(project_root) = context.project_root.as_deref() {
+        if !self.detect(context).is_empty()
+            && let Some(project_root) = context.project_root.as_deref()
+        {
             ensure!(
                 !path_is_within_project(&self.oh_my_pi_config_path(context), project_root)?,
                 "oh-my-pi mcp.json destination resolves inside the project; \
