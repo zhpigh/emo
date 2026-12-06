@@ -113,6 +113,12 @@ fi
 # list. Search is eventually consistent, so validate each pass and require two
 # consecutive complete sorted-ID passes to match (at most three passes). This
 # fails closed on observed instability but is not a snapshot-consistency guarantee.
+#
+# GitHub's `merged:` range upper bound is inclusive, while the documented
+# cohort window is half-open [FROM, UNTIL). A PR merged exactly at UNTIL is
+# therefore returned by the search. Cohort membership is decided from the
+# authoritative PR merge time when the PR record is collected, so a boundary
+# result leaves the cohort instead of failing collection as a changed result.
 query=$(jq -nr --arg repo "$repo" --arg from "$from" --arg until "$until" \
     '"repo:\($repo) is:pr is:merged merged:\($from)..\($until)" | @uri')
 
@@ -166,14 +172,26 @@ search_rows=$(printf '%s\n' "$search_rows" | jq -c --argjson enrolled "$enrolled
     end')
 
 collect_prs() {
-    local row number pr
+    local row number pr merged_at
     while IFS= read -r row; do
         [[ -n $row ]] || continue
         number=$(printf '%s\n' "$row" | jq -er 'select(type == "number" and . > 0 and floor == .)') || return 1
         pr=$(gh api --method GET "repos/$repo/pulls/$number" \
             --jq '{number, created_at, merged_at, head_sha: .head.sha, author_id: .user.id}') || return 1
-        if ! printf '%s\n' "$pr" | jq -e --argjson number "$number" --arg from "$from" --arg until "$until" \
-            '.number == $number and .merged_at != null and .merged_at >= $from and .merged_at < $until' >/dev/null; then
+        merged_at=$(printf '%s\n' "$pr" | jq -r '.merged_at // ""')
+        if [[ -z $merged_at ]]; then
+            printf 'Merged-PR search result %s is not merged; no report produced.\n' "$number" >&2
+            return 1
+        fi
+        # The documented cohort is [FROM, UNTIL), while GitHub's search upper
+        # bound is inclusive. A PR merged exactly at UNTIL is a boundary
+        # result: it leaves the cohort instead of failing collection as a
+        # changed search result.
+        if [[ $merged_at < $from || ! ( $merged_at < $until ) ]]; then
+            continue
+        fi
+        if ! printf '%s\n' "$pr" | jq -e --argjson number "$number" \
+            '.number == $number and .merged_at != null' >/dev/null; then
             printf 'Merged-PR search result %s changed during collection; no report produced.\n' "$number" >&2
             return 1
         fi
@@ -202,20 +220,25 @@ collect_records() {
         # The stable author ID stays in the local pipe, never in gh or jq argv.
         # Validate every raw review row before excluding the author or bots so a
         # malformed independent CHANGES_REQUESTED row cannot disappear.
+        # `commit_id` is preserved so a review can be bound to the exact PR head
+        # it inspected. A pending review has no submitted timestamp; it is
+        # modelled explicitly instead of aborting collection.
         reviews=$(
             {
                 printf '%s\n' "$author"
                 gh api --method GET --paginate "repos/$repo/pulls/$number/reviews?per_page=100" \
-                    --jq '.[] | {at: .submitted_at, state, user: {id: .user.id, type: .user.type}}'
+                    --jq '.[] | {at: .submitted_at, state, commit_id: .commit_id, user: {id: .user.id, type: .user.type}}'
             } | jq -sc '
+                def sha_or_null: . == null or (type == "string" and test("^[a-f0-9]{40}$"));
                 .[0] as $author
                 | if (.[1:] | all(type == "object"
                     and has("user") and (.user | type == "object")
                     and (.user.id | type == "number" and . > 0 and floor == .)
                     and (.user.type | IN("User", "Bot", "Organization", "EnterpriseUserAccount"))
                     and (.state | type == "string" and length > 0)
-                    and has("at")))
-                  then [.[1:][] | select(.user.type == "User" and .user.id != $author) | {at, state}]
+                    and has("at")
+                    and (.commit_id | sha_or_null)))
+                  then [.[1:][] | select(.user.type == "User" and .user.id != $author) | {at, state, commit_id}]
                   else error("Malformed raw GitHub review author metadata")
                   end'
         ) || return 1

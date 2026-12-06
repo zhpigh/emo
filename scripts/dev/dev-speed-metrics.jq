@@ -24,10 +24,25 @@ def valid_review_state:
     IN("APPROVED", "CHANGES_REQUESTED", "COMMENTED", "DISMISSED", "PENDING");
 def valid_ci_conclusion:
     IN("success", "failure", "neutral", "cancelled", "skipped", "timed_out", "action_required", "stale");
+def submitted_reviews:
+    # A PENDING review has no submitted timestamp and is not review evidence.
+    # It is excluded from submitted-review metrics so an ordinary pending
+    # GitHub review cannot make an otherwise valid cohort uncollectable.
+    [.[] | select(.state != "PENDING")];
+def valid_review:
+    type == "object" and keys == ["at", "commit_id", "state"]
+    and (.state | valid_review_state)
+    # The commit binding is optional only when GitHub reports none; a review
+    # that cannot be bound to a commit can never qualify as an exact-head
+    # review.
+    and ((.commit_id == null) or (.commit_id | sha))
+    # A pending review is explicitly modelled: it carries no submitted
+    # timestamp. Every other review state must carry one.
+    and (if .state == "PENDING"
+         then (.at == null) or (.at | utc)
+         else (.at | utc) end);
 def valid_reviews:
-    type == "array" and all(.[];
-        type == "object" and keys == ["at", "state"]
-        and (.at | utc) and (.state | valid_review_state));
+    type == "array" and all(.[]; valid_review);
 def valid_timestamp_keys:
     ["enrolled_at", "requested_at", "spec_ready_at", "queued_at", "dispatch_at", "worker_started_at",
      "first_handoff_at", "review_started_at", "reviewed_at", "fix_requested_at",
@@ -99,6 +114,20 @@ def valid_base_sync_history:
                 . as $sync | $sync.equivalent and ($sync | has("review_sha")))
         end)
       else true end;
+def valid_subsequent_fix_handoffs:
+    # Later change requests are handed back separately from the first fix, so
+    # first-fix latency stays independent of the latest request. One handoff
+    # per later request, in request order.
+    type == "array"
+    and all(.[];
+        type == "object" and keys == ["ready_at", "requested_at"]
+        and (.requested_at | utc) and (.ready_at | utc)
+        and .requested_at <= .ready_at)
+    and ((map(.requested_at)) == (map(.requested_at) | unique))
+    and ((map(.ready_at)) == (map(.ready_at) | sort));
+def roster_disposition($roster; $number):
+    [($roster.evaluation.dispositions // [])[] | select(.number == $number)
+        | .keep_revert_disposition] | .[0] // null;
 def valid_events($roster):
     . as $ledger
     | ($roster.enrolled // []) as $roster_rows
@@ -112,8 +141,8 @@ def valid_events($roster):
                 "spec_ready_at", "queued_at", "dispatch_at", "worker_started_at", "first_handoff_at",
                 "review_started_at", "first_review_pass", "rework_rounds", "base_sync_count",
                 "base_sync_equivalence", "base_sync_evidence", "reviewed_at", "fix_requested_at",
-                "fix_ready_at", "ready_to_merge_at", "defect_categories", "ci_observations",
-                "ci_flake_observations", "keep_revert_disposition", "review_cycle_complete", "blocked"))
+                "fix_ready_at", "subsequent_fix_handoffs", "ready_to_merge_at", "defect_categories",
+                "ci_observations", "ci_flake_observations", "keep_revert_disposition", "review_cycle_complete", "blocked"))
             and (($matches | length) == 1)
             and has("enrollment_order") and has("enrolled_at") and has("scope_class")
             and ($event.enrollment_order == $matches[0].enrollment_order)
@@ -133,7 +162,16 @@ def valid_events($roster):
             and (if has("ci_observations") then .ci_observations | valid_ci_observations else true end)
             and (if has("ci_flake_observations") then .ci_flake_observations | valid_flake_observations else true end)
             and (if has("keep_revert_disposition") then
-                .keep_revert_disposition | IN("keep", "revert", "inconclusive") else true end)
+                # A disposition is an evaluation outcome. It exists only once the
+                # roster evaluation is complete, and it must match the roster.
+                ($roster.pilot.evaluation_status == "complete")
+                and ($roster | has("evaluation"))
+                and (.keep_revert_disposition | IN("keep", "revert", "inconclusive"))
+                and (roster_disposition($roster; $event.number) == .keep_revert_disposition)
+                else true end)
+            and (if has("subsequent_fix_handoffs") then
+                (.subsequent_fix_handoffs | valid_subsequent_fix_handoffs)
+                else true end)
             and (if has("review_cycle_complete") then .review_cycle_complete | type == "boolean" else true end)
             and (if has("blocked") then .blocked | type == "array" and all(.[];
                 type == "object" and keys == ["end", "start"] and (.start | utc) and (.end | utc)
@@ -141,7 +179,10 @@ def valid_events($roster):
                 and (. as $spans | all(range(1; length); $spans[. - 1].end <= $spans[.].start))
                 else true end)
             and valid_lifecycle_order)
-        and ((map(.number) | length) == (unique | length))
+        # One ledger row per PR. The count of rows is compared with the count of
+        # unique PR numbers, so a second row for the same PR fails closed even
+        # when its other metadata differs.
+        and ((map(.number) | length) == (map(.number) | unique | length))
       end;
 def valid_complete_evaluation($roster):
     . as $events
@@ -176,6 +217,11 @@ def valid_event_for_pr($pr):
           $event.fix_requested_at, $event.fix_ready_at, $event.ready_to_merge_at][];
           if . == null then true
           else . >= $pr.created_at and . <= $pr.merged_at end)
+      and (if ($event | has("subsequent_fix_handoffs")) then
+          all($event.subsequent_fix_handoffs[];
+              .requested_at >= $pr.created_at and .requested_at <= $pr.merged_at
+              and .ready_at >= $pr.created_at and .ready_at <= $pr.merged_at)
+          else true end)
       and (if ($event | has("blocked")) then
           $event.requested_at != null
           and all($event.blocked[]; .start >= $event.requested_at and .end <= $pr.merged_at)
@@ -190,20 +236,22 @@ def valid_pr:
     . as $pr
     | (.number | valid_number) and (.created_at | utc) and (.merged_at | utc) and .created_at <= .merged_at
       and (.reviews | valid_reviews)
-      and all(.reviews[]; .at >= $pr.created_at and .at <= $pr.merged_at);
+      and all(.reviews | submitted_reviews[];
+          .at >= $pr.created_at and .at <= $pr.merged_at);
 
 def pilot_record($event):
     reduce ["enrollment_order", "enrolled_at", "scope_class", "dispatch_at", "worker_started_at",
         "first_handoff_at", "review_started_at", "first_review_pass", "rework_rounds",
         "base_sync_count", "base_sync_equivalence", "base_sync_evidence", "reviewed_at",
-        "fix_requested_at", "fix_ready_at", "ready_to_merge_at", "defect_categories",
-        "ci_observations", "ci_flake_observations", "keep_revert_disposition"][] as $field ({};
+        "fix_requested_at", "fix_ready_at", "subsequent_fix_handoffs", "ready_to_merge_at",
+        "defect_categories", "ci_observations", "ci_flake_observations",
+        "keep_revert_disposition"][] as $field ({};
         if $event | has($field) then . + {($field): $event[$field]} else . end);
 
 def pr_metrics($event):
     . as $pr
     | if ($event | valid_event_for_pr($pr)) then . else error("Invalid lifecycle events for PR \($pr.number)") end
-    | ($pr.reviews | map(select(.at >= $pr.created_at and .at <= $pr.merged_at)) | sort_by(.at)) as $reviews
+    | ($pr.reviews | submitted_reviews | map(select(.at >= $pr.created_at and .at <= $pr.merged_at)) | sort_by(.at)) as $reviews
     | ([$reviews[].at] | max) as $latest_review
     | ([($reviews[0].at // empty), ($event.reviewed_at // empty), ($event.fix_requested_at // empty)]
         | map(select(. >= $pr.created_at and . <= $pr.merged_at)) | min) as $review
@@ -219,32 +267,66 @@ def pr_metrics($event):
     | (if ($event | has("fix_requested_at"))
             and $event.fix_requested_at >= $pr.created_at and $event.fix_requested_at <= $pr.merged_at
        then $event.fix_requested_at else null end) as $local_fix_request
+    # The first known change request anchors first-fix latency. Later requests
+    # are known too, and each one needs its own verified handoff.
     | (if ($github_fix_requests | length) > 0 then $github_fix_requests[0]
        elif $local_fix_request != null then $local_fix_request
        else null end) as $fix
-    | ([$github_fix_requests[], $local_fix_request] | map(select(. != null)) | max) as $latest_fix
-    | (if $event.fix_ready_at != null and $fix == null
+    | ([$github_fix_requests[], $local_fix_request] | map(select(. != null)) | unique) as $change_requests
+    | (if ($event | has("subsequent_fix_handoffs")) then $event.subsequent_fix_handoffs
+       else [] end) as $subsequent_handoffs
+    | (if ($event | has("fix_ready_at")) and $fix == null
        then error("Fix handoff lacks change-request evidence for PR \($pr.number)")
        else true end) as $fix_handoff_supported
+    | (if $fix == null and ($subsequent_handoffs | length) > 0
+       then error("Fix handoff lacks change-request evidence for PR \($pr.number)")
+       else true end) as $subsequent_requires_change_request
+    | (if any($subsequent_handoffs[]; . as $handoff
+              | ($change_requests | index($handoff.requested_at)) == null)
+       then error("Subsequent fix handoff lacks change-request evidence for PR \($pr.number)")
+       else true end) as $subsequent_requests_known
+    | (if any($subsequent_handoffs[]; .requested_at <= $fix)
+       then error("Subsequent fix handoff does not follow the first change request for PR \($pr.number)")
+       else true end) as $subsequent_request_order
     | (if $fix != null and $event.fix_ready_at != null and $event.fix_ready_at < $fix
        then error("Fix handoff precedes first change request for PR \($pr.number)")
-       else elapsed($fix; $event.fix_ready_at) end) as $fix_latency
+       else true end) as $fix_handoff_order
+    # First-fix latency measures the candidate handed back for the first known
+    # request. Later requests never move it.
+    | (if $fix != null and $event.fix_ready_at != null
+       then elapsed($fix; $event.fix_ready_at) else null end) as $fix_latency
+    | (if $fix == null then [] else [{requested_at: $fix, ready_at: $event.fix_ready_at}] end) as $first_handoffs
+    | ($first_handoffs + $subsequent_handoffs) as $handoffs
     # ready_to_merge_at is the final ready observation, not a stale earlier
-    # observation. No authoritative GitHub review may postdate it, and the latest
-    # known change request requires a verified later handoff and a final ready
-    # timestamp at or after that handoff.
+    # observation. No authoritative GitHub review may postdate it, every known
+    # change request needs a verified handoff at or before it, and a fresh
+    # independent exact-head review must approve the final head.
     | (if $event.ready_to_merge_at != null
        then ($latest_review == null or $latest_review <= $event.ready_to_merge_at)
-            and (if $latest_fix != null then
-                $latest_fix <= $event.ready_to_merge_at
-                and $event.fix_ready_at != null
-                and $latest_fix <= $event.fix_ready_at
-                and $event.fix_ready_at <= $event.ready_to_merge_at
-            else true end)
+            and (all($change_requests[]; . as $request
+                | any($handoffs[];
+                    .requested_at == $request
+                    and .ready_at != null
+                    and .ready_at >= $request
+                    and .ready_at <= $event.ready_to_merge_at)))
+            and (all($handoffs[]; .ready_at == null or .ready_at <= $event.ready_to_merge_at))
        else true end) as $ready_state_valid
     | (if $ready_state_valid then true
        else error("Stale or unverified ready-to-merge evidence for PR \($pr.number)")
        end) as $ready_evidence_checked
+    # A qualifying review is a submitted independent approval bound to the
+    # exact final head. A review of any earlier commit is stale evidence, and
+    # a PR with no qualifying review has no proven fresh exact-head review.
+    # Recording a ready observation asserts the emo contract, so it always
+    # requires this evidence, independently of whether the duration itself is
+    # measurable.
+    | ([$reviews[] | select(.state == "APPROVED" and .commit_id == $pr.head_sha)]) as $exact_head_approvals
+    | (if $event.ready_to_merge_at != null
+       then any($exact_head_approvals[]; .at <= $event.ready_to_merge_at)
+       else true end) as $ready_review_qualified
+    | (if $ready_review_qualified then true
+       else error("Ready-to-merge lacks a fresh independent exact-head review for PR \($pr.number)")
+       end) as $ready_review_checked
     # The collector has already associated each run with this PR; repeat the
     # head and lifecycle bounds here so the metric layer stays fail-closed.
     | ($pr.ci | map(select(.sha == $pr.head_sha
@@ -300,7 +382,12 @@ def pr_metrics($event):
    else true end) as $open_cohort_checked
 | ($scoped_prs | map(. as $pr |
     (if valid_pr then . else error("Invalid PR lifecycle for PR \(.number)") end) as $checked_pr
-    | ([$event_rows[] | select(.number == $checked_pr.number)][0]
+    | ([$event_rows[] | select(.number == $checked_pr.number)]) as $matching_rows
+    # One ledger row per PR: a second row is never ignored silently.
+    | (if ($matching_rows | length) > 1
+       then error("Duplicate lifecycle rows for PR \($checked_pr.number)")
+       else true end) as $unique_event_row
+    | ($matching_rows[0]
        // ([$roster_rows[] | select(.number == $checked_pr.number)][0] // {})) as $event
     | $checked_pr | pr_metrics($event))) as $prs
 | ($prs | map(.metrics)) as $metrics

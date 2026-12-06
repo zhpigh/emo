@@ -106,18 +106,28 @@ merge. In particular:
   `Bot`, `Organization`, or `EnterpriseUserAccount`); missing, null, or malformed
   author metadata fails collection before any author/bot exclusion. Only valid
   non-author `User` rows reach metrics, while valid author
-  and bot rows are excluded. Submitted independent GitHub `User` reviews are
+  and bot rows are excluded. Each review also keeps its `commit_id`, so a review
+  can be bound to the exact head it inspected. A pending GitHub review carries no
+  submitted timestamp; it is excluded from submitted-review metrics instead of
+  making the cohort uncollectable. Submitted independent GitHub `User` reviews are
   authoritative for review state and timing; missing or malformed review
   timestamps fail collection. When both `fix_requested_at` and GitHub
   `CHANGES_REQUESTED` evidence exist, they must identify the same first request
   or the record is rejected. Local evidence may fill a GitHub gap, but neither
   source silently overrides the other.
 - `fix_ready_at` is the first candidate handed back for review after the known
-  change request. `ready_to_merge_at` is the final ready observation, recorded
+  change request. `subsequent_fix_handoffs` records the later change requests and
+  the candidate handed back for each of them, so first-fix latency stays
+  independent of the latest request; it is a list of
+  `{"requested_at", "ready_at"}` pairs, one per later request, and each
+  `requested_at` must name a known change request.
+  `ready_to_merge_at` is the final ready observation, recorded
   only when all emo non-waivable project gates have passed on one final head and
   base cutoff, the head has a fresh independent review, and there are no
-  unresolved review threads. No authoritative GitHub review may postdate the
-  final ready timestamp. If a review or change request invalidates an earlier
+  unresolved review threads. Recording the ready observation requires a submitted
+  independent approval bound to the final head SHA; a review of an earlier commit
+  is stale evidence, and no review is no evidence. No authoritative GitHub review
+  may postdate the final ready timestamp. If a review or change request invalidates an earlier
   ready observation, record the later verified handoff when required and replace
   the stale timestamp with the final re-ready timestamp; the latest known request
   without that handoff and re-ready evidence is invalid. GitHub-enforced checks and draft/Greptile
@@ -144,7 +154,9 @@ merge. In particular:
   and makes `base_sync_equivalence` false, not unknown when the sync history itself
   is complete. These metadata preserve conflict and review evidence without storing
   diffs or review text.
-- `keep_revert_disposition` is omitted until evaluation. It is then one of
+- `keep_revert_disposition` is omitted until evaluation, and a ledger row that
+  carries one before the roster evaluation is complete is rejected. It is then
+  one of
   `keep`, `revert`, or `inconclusive`; it is a process decision, not a PR merge
   state. For a complete pilot, every ledger disposition must match the roster's
   `evaluation.dispositions` summary.
@@ -178,6 +190,7 @@ manually). Verify event attribution and SHA in the task record before export.
     "reviewed_at": "2026-12-01T10:10:00Z",
     "fix_requested_at": "2026-12-01T10:20:00Z",
     "fix_ready_at": "2026-12-01T10:37:00Z",
+    "subsequent_fix_handoffs": [{"requested_at": "2026-12-01T10:42:00Z", "ready_at": "2026-12-01T10:46:00Z"}],
     "ready_to_merge_at": "2026-12-01T10:50:00Z",
     "defect_categories": ["correctness"],
     "ci_observations": [{"run_id": 7, "job_id": 8, "head_sha": "cccccccccccccccccccccccccccccccccccccccc", "conclusion": "success"}],
@@ -198,7 +211,10 @@ Pass the local ledger as the fourth argument to the collector documented in
 [Development speed](development-speed.md). The report emits derived metrics and
 the metadata-only pilot record, not free-form task or review text. Every ledger
 row must belong to the roster and repeat its enrollment fields exactly; unmatched,
-partial, duplicate, or contradictory rows fail collection. Rows must follow
+partial, duplicate, or contradictory rows fail collection. Exactly one row is
+allowed per enrolled PR: a second row for the same PR fails even when its other
+metadata differs, so a contradictory duplicate disposition is never discarded
+silently. Rows must follow
 lifecycle order, keep PR-scoped observations within the PR's creation-to-merge
 window, and keep all other known lifecycle timestamps no later than merge.
 Invalid metadata fails collection rather than producing a duration.

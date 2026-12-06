@@ -62,6 +62,14 @@ gh() {
                 jq -nc --arg sha "$sha" --arg state "$pr_state" '{number:91, state:$state,
                     created_at:"2026-12-01T12:00:00Z", merged_at:"2026-12-01T11:00:00Z",
                     head:{sha:$sha}, user:{id:42}}' | jq -c "$filter"
+            elif [[ -n ${BOUNDARY_MERGED_AT:-} ]]; then
+                # A PR merged exactly at a cohort boundary. GitHub's inclusive
+                # search bound returns it, and the half-open cohort decides
+                # membership. The creation time precedes every boundary so the
+                # PR lifecycle stays valid.
+                jq -nc --arg sha "$sha" --arg state "$pr_state" --arg merged_at "$BOUNDARY_MERGED_AT" \
+                    '{number:91, state:$state, created_at:"2025-12-31T23:00:00Z", merged_at:$merged_at,
+                    head:{sha:$sha}, user:{id:42}}' | jq -c "$filter"
             else
                 jq -nc --arg sha "$sha" --arg state "$pr_state" '{number:91, state:$state,
                     created_at:"2026-12-01T10:00:00Z", merged_at:"2026-12-01T11:00:00Z",
@@ -81,28 +89,57 @@ gh() {
         'repos/example/emo/pulls/91/reviews?per_page=100')
             [[ ${FAIL_REVIEWS:-0} != 1 ]] || exit 3
             [[ $filter != *'42'* ]] || { printf 'Author ID leaked into gh argv\n' >&2; return 2; }
-            if [[ -n ${MALFORMED_REVIEW_AUTHOR:-} ]]; then
+            if [[ -n ${BOUNDARY_MERGED_AT:-} ]]; then
+                # The boundary PR merges before the usual review timeline.
+                jq -nc '[]' | jq -c "$filter"
+            elif [[ -n ${MALFORMED_REVIEW_AUTHOR:-} ]]; then
                 jq -nc --argjson review "$MALFORMED_REVIEW_AUTHOR" '[$review]' | jq -c "$filter"
             elif [[ ${MISSING_REVIEW_TIMESTAMP:-0} == 1 ]]; then
                 jq -nc '[{user:{id:2,type:"User"}, state:"CHANGES_REQUESTED"}]' | jq -c "$filter"
             elif [[ ${MALFORMED_REVIEW_TIMESTAMP:-0} == 1 ]]; then
                 jq -nc '[{user:{id:2,type:"User"}, submitted_at:"not-a-date", state:"CHANGES_REQUESTED"}]' | jq -c "$filter"
+            elif [[ ${NO_REVIEWS:-0} == 1 ]]; then
+                jq -nc '[]' | jq -c "$filter"
+            elif [[ ${PENDING_REVIEW:-0} == 1 ]]; then
+                # An ordinary pending GitHub review carries no submitted_at.
+                jq -nc --arg sha "$sha" '[
+                    {user:{id:2,type:"User"}, submitted_at:null, state:"PENDING", commit_id:$sha},
+                    {user:{id:42,type:"User"}, submitted_at:"2026-12-01T10:01:00Z", state:"COMMENTED", commit_id:$sha},
+                    {user:{id:1,type:"Bot"}, submitted_at:"2026-12-01T10:02:00Z", state:"COMMENTED", commit_id:$sha},
+                    {user:{id:2,type:"User"}, submitted_at:"2026-12-01T10:15:00Z", state:"COMMENTED", commit_id:$sha},
+                    {user:{id:2,type:"User"}, submitted_at:"2026-12-01T10:20:00Z", state:"CHANGES_REQUESTED", commit_id:$sha},
+                    {user:{id:2,type:"User"}, submitted_at:"2026-12-01T10:45:00Z", state:"APPROVED", commit_id:$sha}]' \
+                    | jq -c "$filter"
             elif [[ ${NO_CHANGE_REQUEST_REVIEWS:-0} == 1 ]]; then
-                jq -nc '[{user:{id:2,type:"User"}, submitted_at:"2026-12-01T10:15:00Z", state:"COMMENTED"}]' \
+                jq -nc --arg sha "$sha" \
+                    '[{user:{id:2,type:"User"}, submitted_at:"2026-12-01T10:15:00Z", state:"APPROVED", commit_id:$sha}]' \
                     | jq -c "$filter"
             elif [[ ${LATER_CHANGE_REQUEST:-0} == 1 ]]; then
-                jq -nc '[
-                    {user:{id:2,type:"User"}, submitted_at:"2026-12-01T10:20:00Z", state:"CHANGES_REQUESTED"},
-                    {user:{id:2,type:"User"}, submitted_at:"2026-12-01T10:55:00Z", state:"CHANGES_REQUESTED"}]' | jq -c "$filter"
+                # The first request is answered by the first candidate; the
+                # later request is bound to the pre-fix commit and answered by a
+                # later handoff, then the exact head is approved.
+                jq -nc --arg sha "$sha" '[
+                    {user:{id:2,type:"User"}, submitted_at:"2026-12-01T10:20:00Z", state:"CHANGES_REQUESTED", commit_id:"cccccccccccccccccccccccccccccccccccccccc"},
+                    {user:{id:2,type:"User"}, submitted_at:"2026-12-01T10:55:00Z", state:"CHANGES_REQUESTED", commit_id:"cccccccccccccccccccccccccccccccccccccccc"},
+                    {user:{id:2,type:"User"}, submitted_at:"2026-12-01T10:58:00Z", state:"APPROVED", commit_id:$sha}]' | jq -c "$filter"
             elif [[ -n ${APPROVED_REVIEW_AT:-} ]]; then
-                jq -nc --arg at "$APPROVED_REVIEW_AT" \
-                    '[{user:{id:2,type:"User"}, submitted_at:$at, state:"APPROVED"}]' | jq -c "$filter"
+                jq -nc --arg at "$APPROVED_REVIEW_AT" --arg sha "$sha" \
+                    '[{user:{id:2,type:"User"}, submitted_at:$at, state:"APPROVED", commit_id:$sha}]' | jq -c "$filter"
+            elif [[ -n ${STALE_HEAD_REVIEW_AT:-} ]]; then
+                # A review bound to an earlier commit than the final head.
+                jq -nc --arg at "$STALE_HEAD_REVIEW_AT" \
+                    '[{user:{id:2,type:"User"}, submitted_at:$at, state:"APPROVED", commit_id:"cccccccccccccccccccccccccccccccccccccccc"}]' \
+                    | jq -c "$filter"
             else
-                jq -nc '[
-                    {user:{id:42,type:"User"}, submitted_at:"2026-12-01T10:01:00Z", state:"COMMENTED"},
-                    {user:{id:1,type:"Bot"}, submitted_at:"2026-12-01T10:02:00Z", state:"COMMENTED"},
-                    {user:{id:2,type:"User"}, submitted_at:"2026-12-01T10:15:00Z", state:"COMMENTED", body:"SYNTHETIC_CANARY"},
-                    {user:{id:2,type:"User"}, submitted_at:"2026-12-01T10:20:00Z", state:"CHANGES_REQUESTED"}]' \
+                # The default review history: an independent comment, an
+                # independent change request, and a fresh independent approval
+                # bound to the exact final head.
+                jq -nc --arg sha "$sha" --arg approval_at "${READY_APPROVAL_AT:-2026-12-01T10:35:00Z}" '[
+                    {user:{id:42,type:"User"}, submitted_at:"2026-12-01T10:01:00Z", state:"COMMENTED", commit_id:$sha},
+                    {user:{id:1,type:"Bot"}, submitted_at:"2026-12-01T10:02:00Z", state:"COMMENTED", commit_id:$sha},
+                    {user:{id:2,type:"User"}, submitted_at:"2026-12-01T10:15:00Z", state:"COMMENTED", body:"SYNTHETIC_CANARY", commit_id:$sha},
+                    {user:{id:2,type:"User"}, submitted_at:"2026-12-01T10:20:00Z", state:"CHANGES_REQUESTED", commit_id:$sha},
+                    {user:{id:2,type:"User"}, submitted_at:$approval_at, state:"APPROVED", commit_id:$sha}]' \
                     | jq -c "$filter"
             fi
             ;;
@@ -188,6 +225,22 @@ printf '%s\n' "$report" | jq -e '
 BROADER_SEARCH=1 "$collector" "${window[@]}" /dev/null "$fixture_roster" | jq -e '
     .cohort.merged_pr_count == 1 and .prs[0].number == 91
     and .pilot_roster.enrolled_numbers == [91]' >/dev/null
+# GitHub's merged-search upper bound is inclusive, while the documented cohort
+# is [FROM, UNTIL). A PR merged exactly at UNTIL leaves the cohort instead of
+# failing collection as a changed search result.
+boundary_window=(example/emo 2026-12-01T09:00:00Z 2026-12-01T10:00:00Z)
+if ! BOUNDARY_MERGED_AT=2026-12-01T10:00:00Z "$collector" "${boundary_window[@]}" /dev/null "$fixture_roster" | jq -e '
+    .cohort.merged_pr_count == 0 and (.prs | length) == 0
+    and .pilot_roster.enrolled_count == 1' >/dev/null; then
+    printf 'Collector did not drop a PR merged exactly at the exclusive cohort end\n' >&2
+    exit 1
+fi
+# A PR merged exactly at FROM is inside the cohort and is kept.
+if ! BOUNDARY_MERGED_AT=2026-12-01T09:00:00Z "$collector" "${boundary_window[@]}" /dev/null "$fixture_roster" | jq -e '
+    .cohort.merged_pr_count == 1 and .prs[0].number == 91' >/dev/null; then
+    printf 'Collector dropped a PR merged exactly at the inclusive cohort start\n' >&2
+    exit 1
+fi
 EMPTY_SEARCH=1 "$collector" example/emo 2026-11-01T00:00:00Z 2026-11-02T00:00:00Z \
     | jq -e '.cohort.merged_pr_count == 0 and .summary.throughput_merged_prs_per_utc_day == 0
         and .pilot_roster.enrolled_count == 0' >/dev/null
@@ -369,6 +422,74 @@ if output=$(event_json '{"first_handoff_at":"2026-12-01T10:00:00Z","review_start
     exit 1
 fi
 [[ -z $output ]]
+# Multiple change requests keep first-fix latency independent of the latest
+# request. The first candidate answers the first request; the later request is
+# answered by its own later handoff, and readiness follows that handoff.
+if ! event_json '{"first_handoff_at":"2026-12-01T10:00:00Z","review_started_at":"2026-12-01T10:05:00Z","reviewed_at":"2026-12-01T10:10:00Z","fix_requested_at":"2026-12-01T10:20:00Z","fix_ready_at":"2026-12-01T10:30:00Z","subsequent_fix_handoffs":[{"requested_at":"2026-12-01T10:55:00Z","ready_at":"2026-12-01T10:58:00Z"}],"ready_to_merge_at":"2026-12-01T11:00:00Z"}' \
+    | LATER_CHANGE_REQUEST=1 bash -c 'exec 3<&0; exec "$@"' bash "$collector" "${window[@]}" /dev/fd/3 "$fixture_roster" \
+    | jq -e '.prs[0].metrics.fix_latency_seconds == 600
+        and .prs[0].metrics.ready_to_merge_time_seconds == 3600
+        and .prs[0].pilot.subsequent_fix_handoffs
+            == [{"requested_at":"2026-12-01T10:55:00Z","ready_at":"2026-12-01T10:58:00Z"}]' >/dev/null; then
+    printf 'Collector rejected a valid multi-request fix lifecycle\n' >&2
+    exit 1
+fi
+# A later request without its own verified handoff cannot be cleared by the
+# first candidate's handoff, so readiness stays invalid.
+if output=$(event_json '{"first_handoff_at":"2026-12-01T10:00:00Z","review_started_at":"2026-12-01T10:05:00Z","reviewed_at":"2026-12-01T10:10:00Z","fix_requested_at":"2026-12-01T10:20:00Z","fix_ready_at":"2026-12-01T10:30:00Z","ready_to_merge_at":"2026-12-01T11:00:00Z"}' \
+    | LATER_CHANGE_REQUEST=1 bash -c 'exec 3<&0; exec "$@"' bash "$collector" "${window[@]}" /dev/fd/3 "$fixture_roster" 2>/dev/null); then
+    printf 'Collector accepted a later change request without its own verified handoff\n' >&2
+    exit 1
+fi
+[[ -z $output ]]
+# A subsequent handoff that names no known change request is rejected.
+expect_event_failure 'a subsequent handoff without change-request evidence' \
+    '{"first_handoff_at":"2026-12-01T10:00:00Z","review_started_at":"2026-12-01T10:05:00Z","reviewed_at":"2026-12-01T10:10:00Z","fix_requested_at":"2026-12-01T10:20:00Z","fix_ready_at":"2026-12-01T10:30:00Z","subsequent_fix_handoffs":[{"requested_at":"2026-12-01T10:40:00Z","ready_at":"2026-12-01T10:45:00Z"}],"ready_to_merge_at":"2026-12-01T11:00:00Z"}'
+# A ready duration requires a fresh independent review of the exact final head.
+# Without any review evidence the ready observation is unproven.
+if output=$(event_json '{"first_handoff_at":"2026-12-01T10:00:00Z","review_started_at":"2026-12-01T10:05:00Z","reviewed_at":"2026-12-01T10:10:00Z","ready_to_merge_at":"2026-12-01T10:50:00Z","review_cycle_complete":true}' \
+    | NO_REVIEWS=1 bash -c 'exec 3<&0; exec "$@"' bash "$collector" "${window[@]}" /dev/fd/3 "$fixture_roster" 2>/dev/null); then
+    printf 'Collector accepted a ready duration without any review evidence\n' >&2
+    exit 1
+fi
+[[ -z $output ]]
+# The ready observation still asserts the review contract when the duration is
+# not measurable because first_handoff_at is unknown. Omitting that endpoint
+# must never bypass the evidence requirement.
+if output=$(event_json '{"ready_to_merge_at":"2026-12-01T10:50:00Z","review_cycle_complete":true}' \
+    | NO_REVIEWS=1 bash -c 'exec 3<&0; exec "$@"' bash "$collector" "${window[@]}" /dev/fd/3 "$fixture_roster" 2>/dev/null); then
+    printf 'Collector accepted an unmeasurable ready observation without review evidence\n' >&2
+    exit 1
+fi
+[[ -z $output ]]
+# With qualifying review evidence, the same missing endpoint stays null instead
+# of becoming a measured zero-second baseline.
+if ! event_json '{"ready_to_merge_at":"2026-12-01T10:50:00Z","review_cycle_complete":true}' \
+    | APPROVED_REVIEW_AT=2026-12-01T10:35:00Z bash -c 'exec 3<&0; exec "$@"' bash "$collector" "${window[@]}" /dev/fd/3 "$fixture_roster" \
+    | jq -e '.prs[0].metrics.ready_to_merge_time_seconds == null
+        and .summary.metrics.ready_to_merge_time_seconds.sample_size == 0' >/dev/null; then
+    printf 'Collector did not preserve a null ready duration with a missing endpoint\n' >&2
+    exit 1
+fi
+# A review bound to an earlier commit than the final head is stale evidence and
+# cannot qualify the final head.
+if output=$(event_json '{"first_handoff_at":"2026-12-01T10:00:00Z","review_started_at":"2026-12-01T10:05:00Z","reviewed_at":"2026-12-01T10:10:00Z","ready_to_merge_at":"2026-12-01T10:50:00Z","review_cycle_complete":true}' \
+    | STALE_HEAD_REVIEW_AT=2026-12-01T10:15:00Z bash -c 'exec 3<&0; exec "$@"' bash "$collector" "${window[@]}" /dev/fd/3 "$fixture_roster" 2>/dev/null); then
+    printf 'Collector accepted a review bound to a stale head\n' >&2
+    exit 1
+fi
+[[ -z $output ]]
+# An ordinary pending GitHub review carries no submitted timestamp. It must not
+# make an otherwise valid cohort uncollectable, and it is not review evidence.
+if ! event_json '{"first_handoff_at":"2026-12-01T10:00:00Z","review_started_at":"2026-12-01T10:05:00Z","reviewed_at":"2026-12-01T10:10:00Z","fix_requested_at":"2026-12-01T10:20:00Z","fix_ready_at":"2026-12-01T10:30:00Z","ready_to_merge_at":"2026-12-01T10:50:00Z"}' \
+    | PENDING_REVIEW=1 bash -c 'exec 3<&0; exec "$@"' bash "$collector" "${window[@]}" /dev/fd/3 "$fixture_roster" \
+    | jq -e '.cohort.merged_pr_count == 1
+        and .prs[0].metrics.fix_latency_seconds == 600
+        and .prs[0].metrics.ready_to_merge_time_seconds == 3000
+        and .prs[0].metrics.rework == true' >/dev/null; then
+    printf 'Collector rejected a cohort carrying an ordinary pending review\n' >&2
+    exit 1
+fi
 # Local and authoritative GitHub change-request evidence must identify the same
 # first request; neither source may be silently preferred.
 expect_event_failure 'contradictory local and GitHub change-request evidence' \
@@ -431,6 +552,9 @@ expect_ledger_failure 'a ledger row outside the enrollment roster' \
     '[{"number":92,"enrollment_order":2,"enrolled_at":"2026-12-01T09:01:00Z","scope_class":"code"}]'
 expect_ledger_failure 'duplicate ledger rows' \
     '[{"number":91,"enrollment_order":1,"enrolled_at":"2026-12-01T09:00:00Z","scope_class":"code"},{"number":91,"enrollment_order":1,"enrolled_at":"2026-12-01T09:00:00Z","scope_class":"code"}]'
+# Two rows for one PR that disagree on any other metadata are still duplicates.
+expect_ledger_failure 'duplicate ledger rows with different metadata' \
+    '[{"number":91,"enrollment_order":1,"enrolled_at":"2026-12-01T09:00:00Z","scope_class":"code"},{"number":91,"enrollment_order":1,"enrolled_at":"2026-12-01T09:00:00Z","scope_class":"code","rework_rounds":2}]'
 expect_ledger_failure 'a ledger row with the checked-in empty roster' \
     '[{"number":91,"enrollment_order":1,"enrolled_at":"2026-12-01T09:00:00Z","scope_class":"code"}]' "$checked_in_roster"
 
@@ -512,6 +636,18 @@ expect_ledger_failure 'complete evaluation missing a ledger disposition' \
     "$(printf '%s\n' "$complete_events" | jq -c '.[0] |= del(.keep_revert_disposition)')" "$tmp/complete-roster.json"
 expect_ledger_failure 'complete evaluation with a contradictory ledger disposition' \
     "$(printf '%s\n' "$complete_events" | jq -c '.[0].keep_revert_disposition = "revert"')" "$tmp/complete-roster.json"
+# Two rows for one PR that disagree on the disposition are duplicates, and a
+# contradictory duplicate disposition must never be silently ignored.
+expect_ledger_failure 'duplicate ledger rows with contradictory dispositions' \
+    '[{"number":91,"enrollment_order":1,"enrolled_at":"2026-12-01T09:00:00Z","scope_class":"code","keep_revert_disposition":"keep"},{"number":91,"enrollment_order":1,"enrolled_at":"2026-12-01T09:00:00Z","scope_class":"code","keep_revert_disposition":"revert"}]' \
+    "$tmp/complete-roster.json"
+# A disposition is an evaluation outcome. It is omitted until the roster
+# evaluation is complete, so a row carrying one before evaluation is rejected.
+expect_event_failure 'a disposition before the roster evaluation is complete' \
+    '{"keep_revert_disposition":"keep"}'
+expect_ledger_failure 'a ledger disposition before the roster evaluation is complete' \
+    '[{"number":91,"enrollment_order":1,"enrolled_at":"2026-12-01T09:00:00Z","scope_class":"code","keep_revert_disposition":"keep"}]' \
+    "$tmp/in-progress-five.json"
 # Pilot evaluation is scoped to the roster even if a broader merged cohort is
 # supplied to the metric layer.
 printf '%s\n' \

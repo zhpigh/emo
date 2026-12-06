@@ -21,9 +21,9 @@ sum them into a lead time.
 | Worker queue wait | `queued_at` when spec and dependencies are ready and the worker enters the dispatch queue → `worker_started_at` when the assigned worker acknowledges starting; coordinator/worker receipts recorded on the card. Not the build-slot queue. |
 | Implementation time | `worker_started_at` → `first_handoff_at` when the worker publishes the first reviewable head; worker records the handoff timestamp and SHA in the work record. This is elapsed time, not effort. |
 | First-review latency | GitHub PR `created_at` → earliest formal, submitted, non-bot, non-author GitHub review `submitted_at` or independent decision recorded as `reviewed_at`/`fix_requested_at` on the card, within the PR's open-to-merge window. A comment or receipt alone is not a review. Pre-PR review can reduce wait, but is outside this measure. |
-| Fix latency | First authoritative GitHub `CHANGES_REQUESTED` review, or independent `fix_requested_at` only when GitHub has no such evidence → `fix_ready_at` when a candidate addressing that first request is handed back for review, no later than merge. If both sources exist they must agree on the first request. Both endpoints must be known; no request is not a zero-second fix. |
+| Fix latency | First authoritative GitHub `CHANGES_REQUESTED` review, or independent `fix_requested_at` only when GitHub has no such evidence → `fix_ready_at` when a candidate addressing that first request is handed back for review, no later than merge. If both sources exist they must agree on the first request. Both endpoints must be known; no request is not a zero-second fix. Later change requests never move this measure. |
 | CI wait | For the earliest qualifying `ci.yml` Actions run (by `created_at`, then ID), `created_at` → `updated_at`, a completion-time proxy. Require `pull_request`, final PR head SHA, completed, attempt 1, association with this PR through the run's `pull_requests` list or the PR check rollup's Actions run links, and both endpoints in the open-to-merge window. Includes queue and run time; excludes reruns, push runs, stale heads, runs for another PR and checks finishing after merge. It does not prove a green gate. |
-| Ready-to-merge time | The first reviewable `first_handoff_at` → final `ready_to_merge_at`, when all emo non-waivable project gates are green on the same final head/base cutoff, exact-head independent review is fresh, and unresolved review threads are zero. A known change request requires a verified `fix_ready_at` at or after that request and at or before the final ready timestamp; any authoritative GitHub review after the ready timestamp, including a later approval or change request, invalidates that ready observation until a later final ready timestamp is recorded. Both endpoints are local metadata; this is not merge lead time. |
+| Ready-to-merge time | The first reviewable `first_handoff_at` → final `ready_to_merge_at`, when all emo non-waivable project gates are green on the same final head/base cutoff, exact-head independent review is fresh, and unresolved review threads are zero. Recording a ready observation requires a submitted independent approval bound to the final head SHA; a review of any earlier commit is stale evidence and no review at all is no evidence. Every known change request requires its own verified handoff at or after that request and at or before the final ready timestamp; any authoritative GitHub review after the ready timestamp, including a later approval or change request, invalidates that ready observation until a later final ready timestamp is recorded. Both endpoints are local metadata; this is not merge lead time. |
 | Merge lead time | GitHub PR `created_at` → `merged_at`. This remains the baseline's lead-time measure and must not be relabeled ready-to-merge time. |
 | Throughput | PRs with `merged_at` in `[from, until)` divided by the window length in 24-hour days, including quiet time. Count each PR once, regardless of base branch. |
 | Rework rate | PRs with at least one recorded change request / PRs classifiable for the window. A change request is sufficient positive evidence. A PR is a known negative only if an independent review exists and the owner attests `review_cycle_complete`; silent or partial review history is unknown. Report coverage alongside the rate. |
@@ -49,14 +49,19 @@ is rejected. No authoritative GitHub review may postdate the final
 `ready_to_merge_at`; later review evidence means the recorded ready observation
 was not final. If any known change request exists, ready evidence also requires a
 verified handoff at or after the latest request and at or before the final ready
-timestamp. In particular, a GitHub review or change request after an earlier ready
+timestamp. A PR with several change requests records the first candidate in
+`fix_ready_at` and every later request's handoff in `subsequent_fix_handoffs`;
+first-fix latency therefore stays independent of the latest request. In
+particular, a GitHub review or change request after an earlier ready
 observation invalidates that observation until the timestamp is replaced by a
 later verified re-ready; a stale timestamp never produces a duration. Every
 known lifecycle timestamp must be no later than `merged_at`. Enrollment,
 request/spec/queue, dispatch, and worker-start timestamps are pre-PR
 implementation evidence and may precede creation. `first_handoff_at` and all
 review/fix/ready observations are PR-scoped and must be at or after `created_at`;
-GitHub review timestamps have the same creation-to-merge bounds. Missing
+GitHub review timestamps have the same creation-to-merge bounds. A pending GitHub
+review carries no submitted timestamp; it is excluded from submitted-review
+metrics instead of making the cohort uncollectable. Missing
 endpoints do not assert an ordering. If either ready-metric endpoint is missing,
 `ready_to_merge_time_seconds` is `null` and contributes no sample to the summary.
 The pilot report must show ready-to-merge coverage next to p50/p90 and must not
@@ -81,16 +86,26 @@ uniqueness and completeness. The collector compares complete sorted PR-number
 arrays from up to three passes and requires two consecutive passes to match;
 otherwise it fails without a report. This is a bounded best-effort stability
 check, not a snapshot-consistency guarantee: concurrent changes can still produce
-a stable but incomplete view. A PR at GitHub's 250-commit pagination cap fails
+a stable but incomplete view. GitHub's `merged:` search upper bound is inclusive
+while the documented cohort is half-open `[from, until)`, so cohort membership is
+decided from each PR's authoritative `merged_at`: a PR merged exactly at `until`
+leaves the cohort instead of failing collection as a changed search result. A PR
+at GitHub's 250-commit pagination cap fails
 closed because truncation cannot be distinguished from a complete 250-commit PR.
 CI runs must link to the intended PR through Actions metadata or the PR check
 rollup. Raw review rows are validated before author/bot exclusion: every row must
 have an object `user`, a positive integer `user.id`, and a recognized GitHub
 `user.type` (`User`, `Bot`, `Organization`, or `EnterpriseUserAccount`). Only
 valid non-author `User` rows reach metrics; a malformed row fails collection
-instead of disappearing. Event ledgers are validated in full
+instead of disappearing. Each review keeps its `commit_id` so a review can be
+bound to the exact PR head it inspected; a pending review carries no submitted
+timestamp and is excluded from submitted-review metrics rather than making the
+cohort uncollectable. Event ledgers are validated in full
 against the enrollment roster, so malformed, partial, duplicate, contradictory,
-or non-roster rows fail collection rather than being silently ignored.
+or non-roster rows fail collection rather than being silently ignored. One ledger
+row is allowed per enrolled PR: a second row for the same PR fails even when its
+other metadata differs, so a contradictory duplicate disposition can never be
+discarded silently.
 
 It uses existing `gh` access; it does not log in, write files, or access channel credentials.
 GitHub REST returns full objects to `gh` in memory; field projection happens
@@ -132,8 +147,9 @@ it does not claim that the pilot started or completed. `evaluation_status` is
 `not_started`, `in_progress`, or `complete`; `complete` additionally requires a
 top-level `evaluation.dispositions` array covering all five enrolled PRs in
 enrollment order and matching `keep_revert_disposition` values in the local
-ledger. Five enrollments alone never constitute a completed keep/revert
-evaluation.
+ledger. A ledger disposition is an evaluation outcome, so it is rejected before
+the roster evaluation is complete. Five enrollments alone never constitute a
+completed keep/revert evaluation.
 
 To list enrolled PRs that remain open at a cutoff, run:
 

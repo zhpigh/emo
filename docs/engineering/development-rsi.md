@@ -201,7 +201,10 @@ reviews, so GitHub does not enforce items 2–4 for every PR. They remain emo
 policy and must not be described as GitHub-required checks. Draft status and a
 neutral Greptile result are separate blockers. Record `ready_to_merge_at` only
 when the emo project contract above is satisfied on one final head/base cutoff;
-do not substitute the PR merge timestamp or merge lead time.
+do not substitute the PR merge timestamp or merge lead time. The collector
+enforces item 4 mechanically: recording a ready observation requires a submitted
+independent approval bound to the final head SHA, so a review of an earlier
+commit is stale evidence and no review at all is no evidence.
 
 RSI improves the process by making this contract executable and by measuring
 where it still fails.
