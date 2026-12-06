@@ -17,7 +17,7 @@ async fn accepted_request_is_flushed_after_client_write_half_close() {
     let (reader, mut writer) = stream.into_split();
     let request = Request {
         protocol: PROTOCOL_VERSION,
-        token: token.trim().to_owned(),
+        token: zeroize::Zeroizing::new(token.trim().to_owned()),
         id: 71,
         command: Command::Ping,
     };

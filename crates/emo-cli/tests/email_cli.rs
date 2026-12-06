@@ -174,6 +174,10 @@ async fn cli_prepares_then_delivers_namespaced_email_request() {
         paths.clone(),
         ServerConfig {
             policy: Policy {
+                // The owner enabled sending for this fixture; the assertions
+                // exercise the email preparation and approval flow, not the
+                // global kill switch.
+                allow_send: true,
                 allowed_conversations: vec!["cli-conversation".into()],
                 ..Policy::default()
             },

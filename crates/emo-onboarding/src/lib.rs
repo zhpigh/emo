@@ -3389,6 +3389,7 @@ mod tests {
         );
     }
 
+    #[test]
     fn x_offline_validates_identity_and_polling_without_reading_the_token() {
         struct XEnvironment {
             user_id: &'static str,
@@ -3611,7 +3612,7 @@ mod tests {
 
         let descriptor = channel("line").unwrap();
         let mut environment = FakeEnvironment::new(&[]);
-        environment.0.insert(
+        environment.set_os(
             "EMO_LINE_CHANNEL_ACCESS_TOKEN",
             OsString::from_vec(b"synthetic-\xff-token".to_vec()),
         );

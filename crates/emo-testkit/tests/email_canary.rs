@@ -138,7 +138,16 @@ async fn email_canary_does_not_reach_disk_after_prepare_send_and_restart() {
     let email_channel = channel(config, Arc::clone(&imap_state), Arc::clone(&smtp_state));
     let handle = start(
         paths.clone(),
-        ServerConfig::default(),
+        ServerConfig {
+            // The owner enabled sending for this fixture; the assertions
+            // exercise the email preparation and canary behavior, not the
+            // global kill switch.
+            policy: emo_core::Policy {
+                allow_send: true,
+                ..emo_core::Policy::default()
+            },
+            ..ServerConfig::default()
+        },
         vec![email_channel.clone() as Arc<dyn emo_core::Channel>],
     )
     .await
@@ -286,7 +295,16 @@ async fn email_canary_does_not_reach_disk_after_prepare_send_and_restart() {
     );
     let handle = start(
         paths,
-        ServerConfig::default(),
+        ServerConfig {
+            // The owner enabled sending for this fixture; the assertions
+            // exercise the email preparation and canary behavior, not the
+            // global kill switch.
+            policy: emo_core::Policy {
+                allow_send: true,
+                ..emo_core::Policy::default()
+            },
+            ..ServerConfig::default()
+        },
         vec![restarted as Arc<dyn emo_core::Channel>],
     )
     .await

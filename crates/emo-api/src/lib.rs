@@ -160,7 +160,6 @@ pub struct SendRequest {
     pub reply_to: Option<String>,
     /// Namespaced email request. Internal account ids and provider names are
     /// never accepted here.
-    #[serde(default)]
     pub email: Option<serde_json::Value>,
 }
 
@@ -738,6 +737,8 @@ mod tests {
                 Vec::new(),
             ),
             text: Some("body-canary-7b29".into()),
+            // The reference-only payload carries no email metadata.
+            email: None,
         };
         let read = serde_json::to_value(success(
             Operation::MessagesRead,

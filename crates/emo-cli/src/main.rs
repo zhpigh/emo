@@ -283,7 +283,11 @@ async fn main() -> ExitCode {
             if json {
                 report_failure(operation, &request_id, &error);
             } else {
-                eprintln!("emo: {error}");
+                // Human-mode diagnostics still carry the stable error code, so a
+                // caller can branch on the same identifier the JSON envelope
+                // exposes. The code is the machine contract; the prose after
+                // it is diagnostic only.
+                eprintln!("emo: {}: {error}", emo_api::error_code(&error));
             }
             ExitCode::from(emo_api::exit_code(&error))
         }
@@ -318,6 +322,8 @@ fn operation_for(command: &Command) -> Operation {
         Command::Status => Operation::DaemonStatus,
         Command::Channels => Operation::ChannelsList,
         Command::Send(_) => Operation::MessagesSend,
+        // Approving a pending LINE operation executes that exact send.
+        Command::ApproveLineSend(_) => Operation::MessagesSend,
         Command::Recv(args) if args.wait => Operation::MessagesWait,
         Command::Recv(_) => Operation::MessagesRead,
         Command::CancelWait { .. } => Operation::MessagesCancel,
@@ -485,11 +491,6 @@ async fn run(cli: Cli, operation: Operation, request_id: &str) -> Result<ExitCod
             // prepared first and is only transmitted after the owner confirms
             // that exact operation, so it never shares the direct-send path.
             if args.channel == "line" {
-                anyhow::ensure!(args.file.is_none(), "LINE supports text sends only");
-                anyhow::ensure!(
-                    args.reply_to.is_none(),
-                    "LINE reply is unavailable until an owner-approved inbound path exists"
-                );
                 let conversation_id = args
                     .conversation_id
                     .clone()
@@ -499,20 +500,33 @@ async fn run(cli: Cli, operation: Operation, request_id: &str) -> Result<ExitCod
                 } else if let Some(text) = args.text.clone() {
                     text
                 } else {
-                    anyhow::bail!("provide exactly one of --text or --text-stdin");
+                    return Err(EmoError::InvalidInput(
+                        "provide exactly one of --text or --text-stdin".into(),
+                    ));
                 };
+                // Route through the shared helper so the LINE owner-confirmation
+                // rule and the direct-send rule have exactly one definition.
+                let command = outgoing_send_command(
+                    args.channel.clone(),
+                    conversation_id,
+                    BASE64.encode(text.as_bytes()),
+                    args.file
+                        .as_ref()
+                        .and_then(|path| path.file_name())
+                        .map(|name| name.to_string_lossy().into_owned()),
+                    args.reply_to.clone(),
+                )?;
                 let client = ensure_running(&paths).await?;
-                let response = client
-                    .request(DaemonCommand::PrepareLineSend {
-                        conversation_id,
-                        body_base64: BASE64.encode(text.as_bytes()),
-                    })
-                    .await?;
+                let response = client.request(command).await?;
                 let ResponseBody::LineSendPrepared { prepared } = response else {
-                    anyhow::bail!("unexpected LINE preparation response");
+                    return Err(EmoError::InvalidInput(
+                        "unexpected LINE preparation response".into(),
+                    ));
                 };
                 if std::io::stdin().is_terminal() && std::io::stderr().is_terminal() {
-                    confirm_line_send_interactively(&client, prepared).await?;
+                    confirm_line_send_interactively(&client, prepared)
+                        .await
+                        .map_err(|error| EmoError::InvalidInput(error.to_string()))?;
                 } else {
                     // Non-interactive callers receive metadata only. The
                     // owner retrieves the exact body in a visible terminal.
@@ -530,23 +544,31 @@ async fn run(cli: Cli, operation: Operation, request_id: &str) -> Result<ExitCod
             let mut email_body = None;
             let mut email_file_name = None;
             let (outbound, email, mut conversation_id) = if args.channel == "email" {
-                anyhow::ensure!(
-                    args.text.is_none(),
-                    "email does not accept --text; provide the input envelope and body on stdin"
-                );
-                anyhow::ensure!(
-                    args.conversation_id.is_none(),
-                    "email does not accept --to; the recipient or draft belongs in stdin"
-                );
-                anyhow::ensure!(
-                    args.reply_to.is_none(),
-                    "email does not accept --reply-to; put thread in the stdin request"
-                );
-                anyhow::ensure!(
-                    args.file.is_none(),
-                    "email does not accept --file; put the attachment name and bytes on stdin"
-                );
-                let input = read_email_input()?;
+                if args.text.is_some() {
+                    return Err(EmoError::InvalidInput(
+                        "email does not accept --text; provide the input envelope and body on stdin"
+                            .into(),
+                    ));
+                }
+                if args.conversation_id.is_some() {
+                    return Err(EmoError::InvalidInput(
+                        "email does not accept --to; the recipient or draft belongs in stdin"
+                            .into(),
+                    ));
+                }
+                if args.reply_to.is_some() {
+                    return Err(EmoError::InvalidInput(
+                        "email does not accept --reply-to; put thread in the stdin request".into(),
+                    ));
+                }
+                if args.file.is_some() {
+                    return Err(EmoError::InvalidInput(
+                        "email does not accept --file; put the attachment name and bytes on stdin"
+                            .into(),
+                    ));
+                }
+                let input = read_email_input()
+                    .map_err(|error| EmoError::InvalidInput(error.to_string()))?;
                 email_body = Some(input.body.clone());
                 email_file_name = input.file_name.clone();
                 // The email body may carry a binary attachment, so it travels
@@ -562,8 +584,8 @@ async fn run(cli: Cli, operation: Operation, request_id: &str) -> Result<ExitCod
                     .clone()
                     .ok_or_else(|| EmoError::InvalidInput("non-email send requires --to".into()))?;
                 let outbound = if args.text_stdin {
-                    Outbound::Text(read_stdin_text().await?)
-                } else if let Some(text) = args.text {
+                    Outbound::Text(Zeroizing::new(read_stdin_text().await?))
+                } else if let Some(text) = args.text.clone() {
                     Outbound::Text(zeroize::Zeroizing::new(text))
                 } else if let Some(path) = args.file {
                     // Google Chat, Microsoft Teams, and WhatsApp Cloud are
@@ -594,17 +616,21 @@ async fn run(cli: Cli, operation: Operation, request_id: &str) -> Result<ExitCod
                 (args.approval_id.clone(), args.confirmation_code.clone())
             {
                 if args.channel != "x" {
-                    anyhow::bail!("confirmed send is supported only for X text messages");
+                    return Err(EmoError::InvalidInput(
+                        "confirmed send is supported only for X text messages".into(),
+                    ));
                 }
                 let conversation_id = args.conversation_id.clone().ok_or(
                     EmoError::InvalidInput("non-email send requires --to".into()),
                 )?;
                 let outbound = if args.text_stdin {
-                    Outbound::Text(read_stdin_text().await?)
+                    Outbound::Text(Zeroizing::new(read_stdin_text().await?))
                 } else if let Some(text) = args.text.clone() {
                     Outbound::Text(zeroize::Zeroizing::new(text))
                 } else {
-                    anyhow::bail!("provide exactly one of --text or --text-stdin");
+                    return Err(EmoError::InvalidInput(
+                        "provide exactly one of --text or --text-stdin".into(),
+                    ));
                 };
                 let app =
                     Application::connect_with_request_id(&paths, operation, request_id).await?;
@@ -619,7 +645,8 @@ async fn run(cli: Cli, operation: Operation, request_id: &str) -> Result<ExitCod
                     .send_confirmed(&request, &approval_id, confirmation_code.as_str())
                     .await?;
                 let outcome = SendOutcome::sent(sent);
-                return print_send_outcome(&outcome);
+                return print_send_outcome(&outcome)
+                    .map_err(|error| EmoError::InvalidInput(error.to_string()));
             }
             let app = Application::connect_with_request_id(&paths, operation, request_id).await?;
             if args.channel == "email" {
@@ -679,7 +706,8 @@ async fn run(cli: Cli, operation: Operation, request_id: &str) -> Result<ExitCod
                         return Err(EmoError::SendConfirmationRequired);
                     }
                     let preview = app.prepare_send(&request).await?;
-                    return print_send_outcome(&SendOutcome::approval_pending(preview));
+                    return print_send_outcome(&SendOutcome::approval_pending(preview))
+                        .map_err(|error| EmoError::InvalidInput(error.to_string()));
                 }
                 Err(error) => return Err(error),
             };
@@ -693,12 +721,14 @@ async fn run(cli: Cli, operation: Operation, request_id: &str) -> Result<ExitCod
                 // Preserve the pre-Phase-1 human send representation.
                 println!("{}", serde_json::to_string_pretty(&sent)?);
             }
+            Ok(ExitCode::SUCCESS)
         }
         Command::ApproveLineSend(args) => {
             require_visible_owner_surface(
                 std::io::stdin().is_terminal(),
                 std::io::stderr().is_terminal(),
-            )?;
+            )
+            .map_err(|error| EmoError::InvalidInput(error.to_string()))?;
             let client = ensure_running(&paths).await?;
             let response = client
                 .request(DaemonCommand::GetLineSendPending {
@@ -706,15 +736,21 @@ async fn run(cli: Cli, operation: Operation, request_id: &str) -> Result<ExitCod
                 })
                 .await?;
             let ResponseBody::LineSendPending { pending } = response else {
-                anyhow::bail!("unexpected LINE pending-operation response");
+                return Err(EmoError::InvalidInput(
+                    "unexpected LINE pending-operation response".into(),
+                ));
             };
             if args.yes {
-                print_pending_line_send(&pending)?;
+                print_pending_line_send(&pending)
+                    .map_err(|error| EmoError::InvalidInput(error.to_string()))?;
                 eprintln!("Explicit --yes approval was supplied for this exact LINE operation.");
             } else {
-                prompt_for_line_send_approval(&pending)?;
+                prompt_for_line_send_approval(&pending)
+                    .map_err(|error| EmoError::InvalidInput(error.to_string()))?;
             }
-            execute_confirmed_line_send(&client, &pending).await?;
+            execute_confirmed_line_send(&client, &pending)
+                .await
+                .map_err(|error| EmoError::InvalidInput(error.to_string()))?;
             Ok(ExitCode::SUCCESS)
         }
         Command::Recv(args) => {
@@ -1025,12 +1061,17 @@ async fn run(cli: Cli, operation: Operation, request_id: &str) -> Result<ExitCod
                 Ok(ExitCode::SUCCESS)
             }
             EmailCommand::Approve { draft } => {
-                anyhow::ensure!(
-                    draft == "-",
-                    "email approve requires --draft -; provide the handle on one stdin line"
-                );
-                let draft = read_single_bounded_stdin_line("email draft handle", 1024)?;
-                approve_email_draft(&paths, draft.as_str()).await?;
+                if draft != "-" {
+                    return Err(EmoError::InvalidInput(
+                        "email approve requires --draft -; provide the handle on one stdin line"
+                            .into(),
+                    ));
+                }
+                let draft = read_single_bounded_stdin_line("email draft handle", 1024)
+                    .map_err(|error| EmoError::InvalidInput(error.to_string()))?;
+                approve_email_draft(&paths, draft.as_str())
+                    .await
+                    .map_err(|error| EmoError::InvalidInput(error.to_string()))?;
                 Ok(ExitCode::SUCCESS)
             }
         },
@@ -1317,30 +1358,45 @@ fn wait_until_readable(stdin: &impl AsFd, deadline: Instant) -> anyhow::Result<(
     }
 }
 
+/// Route one outbound CLI send to the daemon command that carries it.
+///
+/// LINE is owner-confirmed, so a LINE send never selects the direct-send
+/// path: it always becomes a preparation that the owner confirms separately.
 fn outgoing_send_command(
     channel: String,
     conversation_id: String,
     body_base64: String,
     file_name: Option<String>,
     reply_to: Option<String>,
-) -> anyhow::Result<DaemonCommand> {
+) -> Result<DaemonCommand, EmoError> {
     if channel == "line" {
-        anyhow::ensure!(file_name.is_none(), "LINE supports text sends only");
-        anyhow::ensure!(
-            reply_to.is_none(),
-            "LINE reply is unavailable until an owner-approved inbound path exists"
-        );
+        if file_name.is_some() {
+            return Err(EmoError::InvalidInput(
+                "LINE supports text sends only".into(),
+            ));
+        }
+        if reply_to.is_some() {
+            return Err(EmoError::InvalidInput(
+                "LINE reply is unavailable until an owner-approved inbound path exists".into(),
+            ));
+        }
         Ok(DaemonCommand::PrepareLineSend {
             conversation_id,
-            body_base64,
+            // The LINE preparation body travels like every other outbound
+            // body: as a zeroizing buffer that is wiped when the request is
+            // dropped.
+            body_base64: Zeroizing::new(body_base64),
         })
     } else {
         Ok(DaemonCommand::SendMessage {
             channel,
             conversation_id,
-            body_base64,
+            body_base64: Zeroizing::new(body_base64),
             file_name,
             reply_to,
+            // The CLI has no email draft handle: the email channel is driven
+            // through the dedicated prepare/review/approve path.
+            email: None,
         })
     }
 }
@@ -1899,7 +1955,7 @@ mod tests {
     use std::os::unix::net::UnixStream;
     use std::os::unix::process::ExitStatusExt;
     use std::panic::{AssertUnwindSafe, catch_unwind};
-    use std::process::{Command, Stdio};
+    use std::process::{Command as ProcessCommand, Stdio};
     use std::time::{Duration, Instant};
 
     #[test]
@@ -2000,116 +2056,116 @@ mod tests {
             self.stdin.as_fd()
         }
     }
-}
 
-fn approval_preview() -> emo_core::SendPreview {
-    emo_core::SendPreview {
-        channel: "x".into(),
-        conversation_id: "user:private-target".into(),
-        target_display: "private target".into(),
-        body_size: 12,
-        body_hash: "synthetic-hash".into(),
-        approval_id: "synthetic-approval".into(),
-        confirmation_code: "synthetic-confirmation-code".into(),
-        expires_unix_ms: 1,
+    fn approval_preview() -> emo_core::SendPreview {
+        emo_core::SendPreview {
+            channel: "x".into(),
+            conversation_id: "user:private-target".into(),
+            target_display: "private target".into(),
+            body_size: 12,
+            body_hash: "synthetic-hash".into(),
+            approval_id: "synthetic-approval".into(),
+            confirmation_code: "synthetic-confirmation-code".into(),
+            expires_unix_ms: 1,
+        }
     }
-}
 
-#[test]
-fn discovery_results_leave_stdin_flags_unchanged() {
-    for (input, succeeds) in [
-        (b"alice@example.com\n".as_slice(), true),
-        (b"alice@example.com".as_slice(), true),
-        (b"alice@example.com\nextra\n".as_slice(), false),
-    ] {
-        let (reader, mut writer) = UnixStream::pair().unwrap();
-        writer.write_all(input).unwrap();
-        drop(writer);
+    #[test]
+    fn discovery_results_leave_stdin_flags_unchanged() {
+        for (input, succeeds) in [
+            (b"alice@example.com\n".as_slice(), true),
+            (b"alice@example.com".as_slice(), true),
+            (b"alice@example.com\nextra\n".as_slice(), false),
+        ] {
+            let (reader, mut writer) = UnixStream::pair().unwrap();
+            writer.write_all(input).unwrap();
+            drop(writer);
+            let original_flags = fcntl_getfl(&reader).unwrap();
+
+            let result = read_discovery_address_from(&reader, Duration::from_secs(1));
+
+            assert_eq!(result.is_ok(), succeeds, "{result:?}");
+            assert_eq!(fcntl_getfl(&reader).unwrap(), original_flags);
+        }
+    }
+
+    #[test]
+    fn discovery_timeout_leaves_stdin_flags_unchanged() {
+        let (reader, _writer) = UnixStream::pair().unwrap();
         let original_flags = fcntl_getfl(&reader).unwrap();
 
-        let result = read_discovery_address_from(&reader, Duration::from_secs(1));
+        let result = read_discovery_address_from(&reader, Duration::from_millis(25));
 
-        assert_eq!(result.is_ok(), succeeds, "{result:?}");
+        let error = result.unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("timed out waiting for one email address line")
+        );
         assert_eq!(fcntl_getfl(&reader).unwrap(), original_flags);
     }
-}
 
-#[test]
-fn discovery_timeout_leaves_stdin_flags_unchanged() {
-    let (reader, _writer) = UnixStream::pair().unwrap();
-    let original_flags = fcntl_getfl(&reader).unwrap();
+    #[test]
+    fn discovery_panic_leaves_stdin_flags_unchanged() {
+        let (reader, mut writer) = UnixStream::pair().unwrap();
+        writer.write_all(b"alice@example.com\n").unwrap();
+        let original_flags = fcntl_getfl(&reader).unwrap();
+        let stdin = PanicOnThirdAccess {
+            fd: &reader,
+            accesses: Cell::new(0),
+        };
 
-    let result = read_discovery_address_from(&reader, Duration::from_millis(25));
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            read_discovery_address_from(&stdin, Duration::from_secs(1))
+        }));
 
-    let error = result.unwrap_err();
-    assert!(
-        error
-            .to_string()
-            .contains("timed out waiting for one email address line")
-    );
-    assert_eq!(fcntl_getfl(&reader).unwrap(), original_flags);
-}
+        assert!(result.is_err(), "the injected stdin panic did not fire");
+        assert_eq!(fcntl_getfl(&reader).unwrap(), original_flags);
+    }
 
-#[test]
-fn discovery_panic_leaves_stdin_flags_unchanged() {
-    let (reader, mut writer) = UnixStream::pair().unwrap();
-    writer.write_all(b"alice@example.com\n").unwrap();
-    let original_flags = fcntl_getfl(&reader).unwrap();
-    let stdin = PanicOnThirdAccess {
-        fd: &reader,
-        accesses: Cell::new(0),
-    };
-
-    let result = catch_unwind(AssertUnwindSafe(|| {
-        read_discovery_address_from(&stdin, Duration::from_secs(1))
-    }));
-
-    assert!(result.is_err(), "the injected stdin panic did not fire");
-    assert_eq!(fcntl_getfl(&reader).unwrap(), original_flags);
-}
-
-#[test]
-fn discovery_signal_leaves_inherited_stdin_flags_unchanged() {
-    for (name, signal) in [("INT", Signal::INT), ("TERM", Signal::TERM)] {
-        let (reader, writer) = UnixStream::pair().unwrap();
-        let inherited = reader.try_clone().unwrap();
-        let original_flags = fcntl_getfl(&inherited).unwrap();
-        let mut child = Command::new(std::env::current_exe().unwrap())
-            .arg("--exact")
-            .arg("tests::discovery_signal_probe_child")
-            .arg("--nocapture")
-            .env(SIGNAL_PROBE_ENV, "1")
-            .env(SIGNAL_PROBE_SIGNAL_ENV, name)
-            .stdin(Stdio::from(OwnedFd::from(reader)))
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("spawn discovery signal probe");
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while child
-            .try_wait()
-            .expect("check discovery signal probe")
-            .is_none()
-        {
-            if Instant::now() >= deadline {
-                let _ = child.kill();
-                child.wait().expect("reap discovery signal probe");
-                panic!("discovery signal probe did not terminate");
+    #[test]
+    fn discovery_signal_leaves_inherited_stdin_flags_unchanged() {
+        for (name, signal) in [("INT", Signal::INT), ("TERM", Signal::TERM)] {
+            let (reader, writer) = UnixStream::pair().unwrap();
+            let inherited = reader.try_clone().unwrap();
+            let original_flags = fcntl_getfl(&inherited).unwrap();
+            let mut child = ProcessCommand::new(std::env::current_exe().unwrap())
+                .arg("--exact")
+                .arg("tests::discovery_signal_probe_child")
+                .arg("--nocapture")
+                .env(SIGNAL_PROBE_ENV, "1")
+                .env(SIGNAL_PROBE_SIGNAL_ENV, name)
+                .stdin(Stdio::from(OwnedFd::from(reader)))
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .expect("spawn discovery signal probe");
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while child
+                .try_wait()
+                .expect("check discovery signal probe")
+                .is_none()
+            {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    child.wait().expect("reap discovery signal probe");
+                    panic!("discovery signal probe did not terminate");
+                }
+                std::thread::sleep(Duration::from_millis(10));
             }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        let output = child
-            .wait_with_output()
-            .expect("collect signal probe output");
-        drop(writer);
+            let output = child
+                .wait_with_output()
+                .expect("collect signal probe output");
+            drop(writer);
 
-        assert_eq!(fcntl_getfl(&inherited).unwrap(), original_flags);
-        assert_eq!(
-            output.status.signal(),
-            Some(signal.as_raw()),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+            assert_eq!(fcntl_getfl(&inherited).unwrap(), original_flags);
+            assert_eq!(
+                output.status.signal(),
+                Some(signal.as_raw()),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
     }
 
     #[test]
@@ -2129,7 +2185,6 @@ fn discovery_signal_leaves_inherited_stdin_flags_unchanged() {
         );
     }
 
-    #[test]
     #[test]
     fn approval_pending_human_notice_is_truthful_and_redacted() {
         let outcome = SendOutcome::approval_pending(approval_preview());

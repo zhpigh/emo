@@ -219,7 +219,15 @@ async fn daemon_size_errors_keep_structured_limit_details() {
     let channel = Arc::new(channel);
     let handle = start(
         paths.clone(),
-        ServerConfig::default(),
+        ServerConfig {
+            // The owner enabled sending for this fixture; the assertion
+            // exercises the structured size limit, not the kill switch.
+            policy: Policy {
+                allow_send: true,
+                ..Policy::default()
+            },
+            ..ServerConfig::default()
+        },
         vec![channel.clone()],
     )
     .await
@@ -229,9 +237,10 @@ async fn daemon_size_errors_keep_structured_limit_details() {
         .request(Command::SendMessage {
             channel: "fake".into(),
             conversation_id: "conv-size".into(),
-            body_base64: BASE64.encode(vec![b'x'; size]),
+            body_base64: zeroize::Zeroizing::new(BASE64.encode(vec![b'x'; size])),
             file_name: None,
             reply_to: None,
+            email: None,
         })
         .await
         .unwrap_err();
@@ -256,6 +265,9 @@ async fn unsupported_file_send_does_not_consume_the_shared_budget() {
         paths.clone(),
         ServerConfig {
             policy: Policy {
+                // The owner enabled sending for this fixture; the assertions
+                // exercise the budget and size rules, not the kill switch.
+                allow_send: true,
                 rate: RateBudget {
                     per_minute: 1,
                     per_hour: 1,
@@ -273,21 +285,25 @@ async fn unsupported_file_send_does_not_consume_the_shared_budget() {
         .request(Command::SendMessage {
             channel: "wechat".into(),
             conversation_id: "synthetic-desktop-target".into(),
-            body_base64: BASE64.encode(b"synthetic-file"),
+            body_base64: zeroize::Zeroizing::new(BASE64.encode(b"synthetic-file")),
             file_name: Some("synthetic.txt".into()),
             reply_to: None,
+            email: None,
         })
         .await;
-    assert!(matches!(unsupported, Err(EmoError::InvalidInput(_))));
+    // An incapable channel reports `channel_unavailable` before the budget is
+    // charged, as documented in docs/subsystems/emo-daemon.md.
+    assert!(matches!(unsupported, Err(EmoError::ChannelUnavailable)));
 
     assert!(
         client
             .request(Command::SendMessage {
                 channel: "fake".into(),
                 conversation_id: "conv-budget".into(),
-                body_base64: BASE64.encode(b"budget-check"),
+                body_base64: zeroize::Zeroizing::new(BASE64.encode(b"budget-check")),
                 file_name: None,
                 reply_to: None,
+                email: None,
             })
             .await
             .is_ok()
@@ -297,9 +313,10 @@ async fn unsupported_file_send_does_not_consume_the_shared_budget() {
             .request(Command::SendMessage {
                 channel: "fake".into(),
                 conversation_id: "conv-budget".into(),
-                body_base64: BASE64.encode(b"over-budget"),
+                body_base64: zeroize::Zeroizing::new(BASE64.encode(b"over-budget")),
                 file_name: None,
                 reply_to: None,
+                email: None,
             })
             .await,
         Err(EmoError::BudgetExceeded { .. })

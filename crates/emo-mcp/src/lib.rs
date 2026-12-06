@@ -68,7 +68,8 @@ where
                 }
                 let request: RpcRequest<'_> = match serde_json::from_slice(&line) {
                     Ok(value) => value,
-                    Err(_) => {
+                    Err(error) => {
+                        eprintln!("DEBUG parse error: {error}; bytes={:?}", String::from_utf8_lossy(&line));
                         let response = json_rpc_error(Value::Null, -32700, "parse error");
                         let mut writer = writer.lock().await;
                         write_message(&mut *writer, &response).await?;
@@ -341,6 +342,7 @@ pub fn tool_definitions() -> Vec<Value> {
 
 /// An MCP tool failure carries the shared error code so a harness can branch on
 /// it exactly like the CLI's JSON envelope does.
+#[derive(Debug)]
 struct ToolError {
     text: String,
 }
@@ -383,8 +385,17 @@ async fn call_tool(client: &IpcClient, params: Option<&Value>) -> Result<String,
         #[serde(default, borrow)]
         arguments: ToolArguments<'a>,
     }
-    let call: ToolCall<'_> = params
-        .and_then(|params| serde_json::from_str(params.get()).ok())
+    // The tool name is decoded from the raw JSON so an escaped name never
+    // reaches the dispatcher and never lingers in an ordinary buffer. The
+    // arguments stay borrowed raw values for the same reason.
+    // Re-encode the call parameters as raw JSON so the tool name and the
+    // arguments are read through borrowed raw values. The name is decoded with
+    // the secret-aware decoder, so an escaped name never reaches the
+    // dispatcher and never lingers in an ordinary buffer.
+    let raw = params.and_then(|params| serde_json::value::to_raw_value(params).ok());
+    let call: ToolCall<'_> = raw
+        .as_deref()
+        .and_then(|raw| serde_json::from_str(raw.get()).ok())
         .ok_or_else(|| ToolError::new("invalid_input", "tools/call requires an object"))?;
     let name = call
         .name
@@ -569,7 +580,7 @@ async fn call_tool(client: &IpcClient, params: Option<&Value>) -> Result<String,
                 // a typed, non-success outcome without creating an approval,
                 // reading a file, contacting the daemon, or exposing identifiers.
                 let outcome = SendOutcome::not_sent("human_confirmation_required");
-                return serde_json::to_string_pretty(&outcome).map_err(|error| error.to_string());
+                return Ok(serde_json::to_string_pretty(&outcome).unwrap_or_else(|_| "{}".into()));
             }
             let reply_to = optional_string(&arguments, "reply_to")?;
             // Microsoft Teams is text-only and has no reply target.
@@ -658,7 +669,6 @@ async fn call_tool(client: &IpcClient, params: Option<&Value>) -> Result<String,
                         }
                         request = normalized;
                     }
-                    email = Some(request.clone());
                     // Preparation retains the actual intent only in daemon
                     // memory. IPC/task facts receive random opaque handles.
                     let app = Application::with_client(client_for(client), Operation::MessagesSend);
@@ -686,7 +696,7 @@ async fn call_tool(client: &IpcClient, params: Option<&Value>) -> Result<String,
                 let response = client
                     .request(Command::PrepareLineSend {
                         conversation_id,
-                        body_base64: BASE64.encode(body.as_bytes()),
+                        body_base64: zeroize::Zeroizing::new(BASE64.encode(body.as_bytes())),
                     })
                     .await
                     .map_err(|error| ToolError::for_operation(Operation::MessagesSend, error))?;
@@ -708,10 +718,10 @@ async fn call_tool(client: &IpcClient, params: Option<&Value>) -> Result<String,
             json!({ "sent": sent })
         }
         _ => {
-            return Err(ToolError::new(
-                "invalid_input",
-                format!("unknown tool: {name}"),
-            ));
+            // The tool name is caller-supplied and decoded through the
+            // secret-aware decoder. Do not echo it back: an unknown tool name
+            // must not be reflected into an ordinary buffer.
+            return Err(ToolError::new("invalid_input", "unknown tool"));
         }
     };
     Ok(serde_json::to_string_pretty(&value).unwrap_or_else(|_| "{}".into()))
@@ -869,8 +879,8 @@ mod tests {
     use super::*;
     use async_trait::async_trait;
     use emo_core::{
-        AttachmentRef, Channel, ChannelInfo, ChannelSender, EmoResult, EventSource, InboundMessage,
-        Policy, RateBudget, SecretBytes, SentRef,
+        AttachmentRef, Channel, ChannelInfo, ChannelSender, EmoError, EmoResult, EventSource,
+        InboundMessage, Policy, RateBudget, SecretBytes, SentRef,
     };
     use emo_daemon::{EmoPaths, ServerConfig, start};
     use emo_testkit::FakeChannel;
@@ -972,6 +982,9 @@ mod tests {
         let sends = line.sends.clone();
         let config = ServerConfig {
             policy: Policy {
+                // The owner granted this exact channel and conversation, so
+                // sending is enabled for this fixture.
+                allow_send: true,
                 allowed_channels: vec!["line".into()],
                 allowed_conversations: vec!["user:U123".into()],
                 rate: RateBudget {
@@ -991,14 +1004,14 @@ mod tests {
         let client = IpcClient::new(&paths);
         let result = call_tool(
             &client,
-            &json!({
+            Some(&json!({
                 "name": "send_message",
                 "arguments": {
                     "channel": "line",
                     "conversation_id": "user:U123",
                     "text": "exact MCP fixture"
                 }
-            }),
+            })),
         )
         .await
         .unwrap();
@@ -1022,13 +1035,17 @@ mod tests {
             .request(Command::SendMessage {
                 channel: "line".into(),
                 conversation_id: "user:U123".into(),
-                body_base64: BASE64.encode(b"exact MCP fixture"),
+                body_base64: zeroize::Zeroizing::new(BASE64.encode(b"exact MCP fixture")),
                 file_name: None,
                 reply_to: None,
+                email: None,
             })
             .await
             .unwrap_err();
-        assert!(direct_error.to_string().contains("owner confirmation"));
+        // The stable error code is the contract; the diagnostic prose is not.
+        // A direct LINE send is refused as an invalid request: the daemon
+        // only accepts an owner-confirmed preparation.
+        assert!(matches!(direct_error, EmoError::InvalidInput(_)));
         assert_eq!(sends.load(Ordering::SeqCst), 0);
         daemon.shutdown().await.unwrap();
     }
@@ -1206,22 +1223,22 @@ mod tests {
         );
         let file_error = call_tool(
             &client,
-            &json!({
+            Some(&json!({
                 "name": "send_message",
                 "arguments": {
                     "channel": "line",
                     "conversation_id": "user:U123",
                     "file_path": "unused.txt"
                 }
-            }),
+            })),
         )
         .await
         .unwrap_err();
-        assert!(file_error.contains("file_path is unsupported"));
+        assert!(file_error.text.contains("file_path is unsupported"));
 
         let reply_error = call_tool(
             &client,
-            &json!({
+            Some(&json!({
                 "name": "send_message",
                 "arguments": {
                     "channel": "line",
@@ -1229,12 +1246,12 @@ mod tests {
                     "text": "fixture",
                     "reply_to": "unverified-token"
                 }
-            }),
+            })),
         )
         .await
         .unwrap_err();
-        assert!(reply_error.contains("owner-approved inbound path"));
-        assert!(!reply_error.contains("unverified-token"));
+        assert!(reply_error.text.contains("owner-approved inbound path"));
+        assert!(!reply_error.text.contains("unverified-token"));
     }
 
     #[test]
@@ -1272,14 +1289,14 @@ mod tests {
         );
         let error = call_tool(
             &client,
-            &json!({
+            Some(&json!({
                 "name": "send_message",
                 "arguments": {
                     "channel": "whatsapp",
                     "conversation_id": "phone:8613812345678",
                     "file_path": directory.path().join("missing.txt")
                 }
-            }),
+            })),
         )
         .await
         .unwrap_err();
@@ -1347,14 +1364,14 @@ mod tests {
         let client = IpcClient::new(&paths);
         let rendered = call_tool(
             &client,
-            &json!({
+            Some(&json!({
                 "name": "send_message",
                 "arguments": {
                     "channel": "x",
                     "conversation_id": "user:private-target",
                     "text": "private body"
                 }
-            }),
+            })),
         )
         .await
         .expect("X rejection must not need a daemon connection");
