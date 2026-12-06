@@ -174,6 +174,7 @@ impl LineSendRegistry {
         self.confirm_impl(operation_id, proof, confirmation_key, None)
     }
 
+    #[cfg(test)]
     fn confirm_at(
         &self,
         operation_id: &str,
