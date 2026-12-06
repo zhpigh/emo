@@ -263,13 +263,13 @@ fn valid_user_id(value: &str) -> bool {
 }
 
 fn valid_user_localpart(value: &str) -> bool {
-    // Historical Matrix user IDs may contain uppercase ASCII localparts.
-    // Keep comparisons case-sensitive; this validator is deliberately not a
-    // normalizer. New user IDs are normally created with lowercase localparts.
+    // Historical Matrix IDs may contain any Unicode scalar except colon and
+    // NUL. Keep comparisons case-sensitive; this validator is not a normalizer.
+    // New IDs are normally created with lowercase ASCII localparts.
     !value.is_empty()
-        && value.bytes().all(|byte| {
-            byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'=' | b'-' | b'/' | b'+')
-        })
+        && value
+            .chars()
+            .all(|character| character != ':' && character != '\0')
 }
 
 fn valid_opaque_id(value: &str) -> bool {
@@ -394,6 +394,9 @@ mod tests {
             "@bot.name_1=2-3/4+5:matrix.example.org"
         ));
         assert!(valid_user_id_for_sync("@Bot:matrix.example.org"));
+        assert!(valid_user_id_for_sync("@café:matrix.example.org"));
+        assert!(!valid_user_id_for_sync("@bad:localpart:matrix.example.org"));
+        assert!(!valid_user_id_for_sync("@bad\0local:matrix.example.org"));
         assert!(valid_event_id("$event_123:matrix.example.org"));
         assert!(valid_event_id("$opaque/with:punctuation"));
         assert!(!valid_event_id("$"));

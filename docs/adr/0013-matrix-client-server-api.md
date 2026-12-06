@@ -17,8 +17,8 @@ account protocol.
 Implement Matrix as an independent `emo-channel-matrix` adapter. Read an
 owner-supplied access token from `EMO_MATRIX_ACCESS_TOKEN`, require a validated
 HTTPS homeserver base URL in `EMO_MATRIX_HOMESERVER`, poll through
-`GET /_matrix/client/v3/sync`, and filter received timelines locally to explicitly
-allowed receive rooms. Keep the sync cursor
+`GET /_matrix/client/v3/sync` with an explicit receive-room filter, and filter
+received timelines locally as defense in depth. Keep the sync cursor
 and a bounded event-ID dedupe set in memory only. Use `whoami` to obtain the
 authenticated user and exclude that user's events. Send only `m.room.message`
 text through the official room send endpoint, only after both explicit send
@@ -26,10 +26,12 @@ enablement and a send-room allowlist permit the destination. Use a stable
 transaction ID across bounded retries.
 
 Fail closed on invalid configuration, malformed responses, invalid cursors,
-authorization failures, repeated non-advancing cursors, and excessive response
-or event counts. Redact credentials, response bodies, request targets, and message
-text from diagnostics. Attachments, file sends, downloads, replies, public
-webhooks, and auto-reply/forward behavior are out of scope for this slice.
+authorization failures, `timeline.limited` responses, and excessive response or
+event counts. A repeated `next_batch` can be valid when nothing changed and uses
+bounded backoff instead of terminating the channel. Redact credentials, response
+bodies, request targets, and message text from diagnostics. Attachments, file
+sends, downloads, replies, public webhooks, and auto-reply/forward behavior are out
+of scope for this slice.
 
 ## Consequences
 
@@ -40,7 +42,9 @@ webhooks, and auto-reply/forward behavior are out of scope for this slice.
   events observed by sync, not exactly-once and not a gap-free offline-backlog
   guarantee.
 - Busy rooms or restrictive homeserver limits may require operator tuning; this
-  slice bounds responses to 4 MiB and 1,024 timeline events per sync.
+  slice bounds responses to 4 MiB and 1,024 timeline events per sync. It does not
+  backfill limited timelines, so it can expose a gap instead of silently claiming
+  complete offline delivery.
 - Automated tests use synthetic body-free fixtures, injected transports, and a
   loopback-only mock HTTP server. They require no real credentials or network.
 - Live homeserver compatibility and account authorization have **not** been

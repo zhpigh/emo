@@ -1,7 +1,7 @@
-use std::{fmt, time::Duration};
+use std::{collections::BTreeSet, fmt, time::Duration};
 
 use async_trait::async_trait;
-use emo_core::{EmoError, EmoResult};
+use emo_core::EmoError;
 use futures_util::StreamExt;
 use serde_json::{Value, json};
 use zeroize::{Zeroize, Zeroizing};
@@ -102,6 +102,7 @@ impl Drop for SyncEvent {
 pub struct SyncBatch {
     pub next_batch: Zeroizing<String>,
     pub events: Vec<SyncEvent>,
+    pub limited: bool,
 }
 
 impl fmt::Debug for SyncBatch {
@@ -109,6 +110,7 @@ impl fmt::Debug for SyncBatch {
         f.debug_struct("SyncBatch")
             .field("next_batch_len", &self.next_batch.len())
             .field("events", &self.events.len())
+            .field("limited", &self.limited)
             .finish_non_exhaustive()
     }
 }
@@ -120,6 +122,7 @@ pub trait MatrixTransport: Send + Sync {
         &self,
         since: Option<&str>,
         timeout: Duration,
+        rooms: &[String],
     ) -> Result<SyncBatch, TransportError>;
     async fn send_text(
         &self,
@@ -249,14 +252,29 @@ impl MatrixTransport for HttpTransport {
         &self,
         since: Option<&str>,
         timeout: Duration,
+        rooms: &[String],
     ) -> Result<SyncBatch, TransportError> {
         if !(MIN_SYNC_TIMEOUT..=MAX_SYNC_TIMEOUT).contains(&timeout)
             || since.is_some_and(|cursor| cursor.is_empty() || cursor.len() > MAX_CURSOR_BYTES)
+            || rooms.is_empty()
+            || rooms.len() > crate::config::MAX_ROOMS
+            || rooms.iter().any(|room| !valid_room_id(room))
+            || rooms.iter().collect::<BTreeSet<_>>().len() != rooms.len()
         {
             return Err(TransportError::Malformed);
         }
+        let per_room_limit = MAX_EVENTS_PER_SYNC / rooms.len();
+        let filter = json!({
+            "room": {
+                "rooms": rooms,
+                "timeline": {"limit": per_room_limit},
+            }
+        });
         let mut request = self.client.get(self.endpoint("/sync"));
-        request = request.query(&[("timeout", timeout.as_millis().to_string())]);
+        request = request.query(&[
+            ("timeout", timeout.as_millis().to_string()),
+            ("filter", filter.to_string()),
+        ]);
         if let Some(since) = since {
             request = request.query(&[("since", since)]);
         }
@@ -392,16 +410,25 @@ pub(crate) fn parse_sync_batch(value: &Value) -> Result<SyncBatch, TransportErro
         .to_owned();
     let mut events = Vec::new();
     let mut total_events = 0_usize;
+    let mut limited = false;
     if let Some(rooms) = value.pointer("/rooms/join") {
         let rooms = rooms.as_object().ok_or(TransportError::Malformed)?;
         for (room_id, room) in rooms {
             if !valid_room_id(room_id) {
                 return Err(TransportError::Malformed);
             }
-            let events_array = room
-                .pointer("/timeline/events")
-                .and_then(Value::as_array)
-                .ok_or(TransportError::Malformed)?;
+            let Some(timeline) = room.get("timeline") else {
+                continue;
+            };
+            let timeline = timeline.as_object().ok_or(TransportError::Malformed)?;
+            limited |= timeline
+                .get("limited")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let events_array = match timeline.get("events") {
+                None => continue,
+                Some(events) => events.as_array().ok_or(TransportError::Malformed)?,
+            };
             total_events = total_events.saturating_add(events_array.len());
             if total_events > MAX_EVENTS_PER_SYNC {
                 return Err(TransportError::ResponseTooLarge);
@@ -422,6 +449,7 @@ pub(crate) fn parse_sync_batch(value: &Value) -> Result<SyncBatch, TransportErro
     Ok(SyncBatch {
         next_batch: Zeroizing::new(next_batch),
         events,
+        limited,
     })
 }
 
@@ -657,15 +685,27 @@ mod tests {
             reqwest::Url::parse(&format!("http://{address}")).unwrap(),
             &token,
         );
+        let filter = json!({
+            "room": {
+                "rooms": ["!room:example.org"],
+                "timeline": {"limit": MAX_EVENTS_PER_SYNC},
+            }
+        })
+        .to_string();
+        let first_path = format!(
+            "/_matrix/client/v3/sync?timeout=30000&filter={}",
+            percent_encoding_component(&filter)
+        );
+        let second_path = format!("{first_path}&since=cursor-1");
         let server = tokio::spawn(async move {
             let mut requests = Vec::new();
             for (path, response) in [
                 (
-                    "/_matrix/client/v3/sync?timeout=30000",
+                    first_path.as_str(),
                     r#"{"next_batch":"cursor-1","rooms":{"join":{"!room:example.org":{"timeline":{"events":[{"type":"m.room.message","event_id":"$event:example.org","room_id":"!room:example.org","sender":"@user:example.org","origin_server_ts":1700000000000,"content":{"msgtype":"m.text","body":"synthetic-body"}}]}}}}}"#,
                 ),
                 (
-                    "/_matrix/client/v3/sync?timeout=30000&since=cursor-1",
+                    second_path.as_str(),
                     r#"{"next_batch":"cursor-2","rooms":{"join":{}}}"#,
                 ),
                 (
@@ -693,11 +733,12 @@ mod tests {
             }
             requests
         });
-        let first = transport.sync(None, SYNC_TIMEOUT).await.unwrap();
+        let rooms = ["!room:example.org".to_owned()];
+        let first = transport.sync(None, SYNC_TIMEOUT, &rooms).await.unwrap();
         assert_eq!(first.events.len(), 1);
         assert_eq!(first.next_batch.as_str(), "cursor-1");
         let second = transport
-            .sync(Some("cursor-1"), SYNC_TIMEOUT)
+            .sync(Some("cursor-1"), SYNC_TIMEOUT, &rooms)
             .await
             .unwrap();
         assert_eq!(second.next_batch.as_str(), "cursor-2");
@@ -728,6 +769,22 @@ mod tests {
         let error = transport.whoami().await.unwrap_err();
         assert_eq!(error, TransportError::ResponseTooLarge);
         server.await.unwrap();
+    }
+
+    #[test]
+    fn sync_batch_accepts_missing_timelines_and_flags_limited_ones() {
+        let value = json!({
+            "next_batch": "cursor",
+            "rooms": {
+                "join": {
+                    "!empty:example.org": {},
+                    "!limited:example.org": {"timeline": {"limited": true, "events": []}}
+                }
+            }
+        });
+        let batch = parse_sync_batch(&value).unwrap();
+        assert!(batch.events.is_empty());
+        assert!(batch.limited);
     }
 
     #[test]

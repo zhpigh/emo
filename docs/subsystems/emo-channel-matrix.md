@@ -10,8 +10,9 @@ call in the automated tests. See [ADR 0013](../adr/0013-matrix-client-server-api
 
 - `from_env` reads local configuration only and performs no network access.
   `connect` runs after the daemon acquires its home lock, calls the official
-  `account/whoami` endpoint, starts outbound `/sync` long-polling, and filters
-  received timelines locally to explicitly configured receive rooms.
+  `account/whoami` endpoint with bounded retries for transient failures, starts
+  outbound `/sync` long-polling, and applies an explicit receive-room filter to
+  each request. Received timelines are also filtered locally as defense in depth.
 - Initial sync omits `since`. Later requests use the previous response's
   `next_batch` as `since`, with a bounded 30-second long-poll timeout and bounded
   exponential backoff for retryable failures.
@@ -19,10 +20,17 @@ call in the automated tests. See [ADR 0013](../adr/0013-matrix-client-server-api
   begins without a cursor, so recent events may replay. Delivery is at-least-once
   for events observed in sync timelines, not exactly-once and not a durable,
   gap-free offline-backlog guarantee.
-- Responses are limited to 4 MiB and 1,024 timeline events per sync. Malformed
-  responses, room-key mismatches, invalid references, invalid cursors, repeated
-  non-advancing cursors, authorization failures, and oversized pages fail closed
-  with redacted diagnostics.
+- Responses are limited to 4 MiB and 1,024 timeline events per sync. The request
+  filter sets a positive per-room event budget so the combined timeline stays
+  within that bound. A repeated `next_batch` is valid when nothing changed and
+  causes bounded backoff rather than termination. Malformed responses, room-key
+  mismatches, invalid references, invalid cursors, authorization failures, and
+  oversized pages fail closed with redacted diagnostics.
+- This slice does not implement timeline backfill. If the homeserver reports
+  `timeline.limited: true`, the adapter stops without advancing the cursor or
+  delivering that incomplete batch. This can expose a timeline gap, so delivery
+  remains an at-least-once best effort for complete sync batches, not a durable,
+  gap-free backlog guarantee.
 - Only `m.room.message` events with `msgtype: m.text` are delivered. Redacted
   events, unsupported message types, empty or oversized text, events from other
   rooms, and events sent by the authenticated user are excluded. Envelopes hold
@@ -80,9 +88,9 @@ emo does not persist Matrix message bodies. The Matrix homeserver and connected
 clients control platform-side retention; emo makes no claim about that storage.
 The initial-sync replay and bounded dedupe set mean consumers must tolerate
 duplicates after restart and must not treat the adapter as an exactly-once queue.
-High-volume rooms can exceed the response/event budget and pause the sync loop;
-operators should review homeserver limits and reduce receive-room load if that
-occurs.
+High-volume rooms can trigger `timeline.limited` or exceed the response/event
+budget and pause the sync loop; operators should review homeserver limits and
+reduce receive-room load if that occurs.
 
 ## Official references
 

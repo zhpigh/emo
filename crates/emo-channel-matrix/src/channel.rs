@@ -21,8 +21,7 @@ use zeroize::Zeroizing;
 use crate::{
     config::{MatrixConfig, SYNC_TIMEOUT, valid_event_id, valid_room_id, valid_user_id_for_sync},
     transport::{
-        MAX_EVENTS_PER_SYNC, MAX_RATE_LIMIT_DELAY, MatrixTransport, SyncBatch, SyncEvent,
-        TransportError,
+        MAX_EVENTS_PER_SYNC, MAX_RATE_LIMIT_DELAY, MatrixTransport, SyncEvent, TransportError,
     },
 };
 
@@ -90,7 +89,6 @@ impl MatrixChannel {
         Self::with_transport_and_capacity(config, transport, EVENT_QUEUE_CAPACITY)
     }
 
-    #[cfg(test)]
     fn with_transport_and_capacity(
         config: MatrixConfig,
         transport: Arc<dyn MatrixTransport>,
@@ -120,12 +118,39 @@ impl MatrixChannel {
         if task.is_some() {
             return Ok(());
         }
-        let own_user_id = self.transport.whoami().await?;
-        if !valid_user_id_for_sync(&own_user_id) {
-            return Err(EmoError::Channel(
-                "Matrix returned an invalid own-user reference".into(),
-            ));
+        let mut startup_stop = self.stop.subscribe();
+        if *startup_stop.borrow() {
+            return Err(EmoError::Unavailable);
         }
+        let mut failures = 0_u32;
+        let own_user_id = loop {
+            let lookup = self.transport.whoami();
+            tokio::pin!(lookup);
+            let result = tokio::select! {
+                biased;
+                _ = startup_stop.changed() => return Err(EmoError::Unavailable),
+                result = &mut lookup => result,
+            };
+            match result {
+                Ok(user_id) if valid_user_id_for_sync(&user_id) => break user_id,
+                Ok(_) => {
+                    return Err(EmoError::Channel(
+                        "Matrix returned an invalid own-user reference".into(),
+                    ));
+                }
+                Err(error) if is_retryable(&error) && failures < MAX_SEND_ATTEMPTS => {
+                    let delay = retry_delay(&error, failures);
+                    failures = failures.saturating_add(1);
+                    tracing::warn!(error = %error, retry_after_ms = delay.as_millis(), "Matrix identity lookup failed; retrying");
+                    tokio::select! {
+                        biased;
+                        _ = startup_stop.changed() => return Err(EmoError::Unavailable),
+                        _ = tokio::time::sleep(delay) => {}
+                    }
+                }
+                Err(error) => return Err(error.into()),
+            }
+        };
         let transport = Arc::clone(&self.transport);
         let sender = self.sender.clone();
         let connected = Arc::clone(&self.connected);
@@ -297,24 +322,50 @@ async fn run_sync_loop(
     // may replay events; IDs are suppressed only for this process lifetime.
     let mut since: Option<Zeroizing<String>> = None;
     let mut failures = 0_u32;
+    let mut stalled_polls = 0_u32;
     loop {
         if *stop.borrow() {
             break;
         }
-        let polling = transport.sync(since.as_deref().map(String::as_str), SYNC_TIMEOUT);
-        tokio::pin!(polling);
-        let result = tokio::select! {
-            biased;
-            _ = stop.changed() => break,
-            result = &mut polling => result,
+        let result = {
+            let polling = transport.sync(
+                since.as_deref().map(String::as_str),
+                SYNC_TIMEOUT,
+                rooms.as_slice(),
+            );
+            tokio::pin!(polling);
+            tokio::select! {
+                biased;
+                _ = stop.changed() => break,
+                result = &mut polling => result,
+            }
         };
         match result {
             Ok(batch) => {
-                if since.as_deref().map(String::as_str) == Some(batch.next_batch.as_str()) {
+                if batch.limited {
                     connected.store(false, Ordering::SeqCst);
-                    tracing::error!("Matrix sync cursor did not advance; stopping the sync loop");
+                    tracing::error!(
+                        "Matrix returned a limited timeline; stopping because backfill is not implemented"
+                    );
                     break;
                 }
+                if since.as_deref().map(String::as_str) == Some(batch.next_batch.as_str()) {
+                    // A conforming long poll can repeat the cursor when no events
+                    // changed. Back off if a server returns that response early.
+                    let delay = retry_delay(&TransportError::Network, stalled_polls);
+                    stalled_polls = stalled_polls.saturating_add(1);
+                    tracing::warn!(
+                        retry_after_ms = delay.as_millis(),
+                        "Matrix sync cursor did not advance; backing off"
+                    );
+                    tokio::select! {
+                        biased;
+                        _ = stop.changed() => break,
+                        _ = tokio::time::sleep(delay) => {}
+                    }
+                    continue;
+                }
+                stalled_polls = 0;
                 if batch.events.len() > MAX_EVENTS_PER_SYNC {
                     connected.store(false, Ordering::SeqCst);
                     tracing::error!("Matrix sync event budget exceeded; stopping the sync loop");
@@ -487,6 +538,7 @@ fn transaction_id() -> EmoResult<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::transport::SyncBatch;
     use serde_json::json;
     use std::sync::atomic::AtomicUsize;
     use zeroize::Zeroizing;
@@ -498,6 +550,7 @@ mod tests {
         sends: Mutex<Vec<(String, String, String)>>,
         send_attempts: Mutex<Vec<(String, String)>>,
         send_failures: Mutex<VecDeque<TransportError>>,
+        whoami_failures: Mutex<VecDeque<TransportError>>,
     }
 
     impl FakeTransport {
@@ -509,6 +562,7 @@ mod tests {
                 sends: Mutex::new(Vec::new()),
                 send_attempts: Mutex::new(Vec::new()),
                 send_failures: Mutex::new(VecDeque::new()),
+                whoami_failures: Mutex::new(VecDeque::new()),
             }
         }
     }
@@ -516,6 +570,9 @@ mod tests {
     #[async_trait]
     impl MatrixTransport for FakeTransport {
         async fn whoami(&self) -> Result<String, TransportError> {
+            if let Some(error) = self.whoami_failures.lock().unwrap().pop_front() {
+                return Err(error);
+            }
             Ok(self.whoami.clone())
         }
 
@@ -523,8 +580,10 @@ mod tests {
             &self,
             since: Option<&str>,
             timeout: Duration,
+            rooms: &[String],
         ) -> Result<SyncBatch, TransportError> {
             assert_eq!(timeout, SYNC_TIMEOUT);
+            assert_eq!(rooms, ["!room:example.org"]);
             self.sync_requests
                 .lock()
                 .unwrap()
@@ -538,6 +597,7 @@ mod tests {
                 .unwrap_or(SyncBatch {
                     next_batch: Zeroizing::new(format!("cursor-{call}")),
                     events: Vec::new(),
+                    limited: false,
                 }))
         }
 
@@ -592,6 +652,7 @@ mod tests {
         SyncBatch {
             next_batch: Zeroizing::new(cursor.into()),
             events,
+            limited: false,
         }
     }
 
@@ -744,6 +805,79 @@ mod tests {
             Some("cursor-1")
         );
         channel.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn repeated_sync_cursor_backs_off_instead_of_stopping() {
+        let transport = Arc::new(FakeTransport::new(
+            "@bot:example.org",
+            vec![
+                batch("cursor-1", Vec::new()),
+                batch("cursor-1", Vec::new()),
+                batch("cursor-2", Vec::new()),
+            ],
+        ));
+        let channel = MatrixChannel::with_transport(config(false), transport.clone()).unwrap();
+        channel.connect().await.unwrap();
+        wait_for(|| transport.sync_requests.lock().unwrap().len() >= 3).await;
+        let requests = transport.sync_requests.lock().unwrap();
+        assert_eq!(requests[1].as_deref(), Some("cursor-1"));
+        assert_eq!(requests[2].as_deref(), Some("cursor-1"));
+        assert!(channel.info().connected);
+        channel.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn limited_timeline_stops_without_advancing_or_delivering_events() {
+        let incoming = canary("limited");
+        let mut limited = batch(
+            "cursor-1",
+            vec![event(
+                "$limited:example.org",
+                "!room:example.org",
+                "@user:example.org",
+                &incoming,
+            )],
+        );
+        limited.limited = true;
+        let transport = Arc::new(FakeTransport::new("@bot:example.org", vec![limited]));
+        let channel = MatrixChannel::with_transport(config(false), transport.clone()).unwrap();
+        channel.connect().await.unwrap();
+        wait_for(|| !channel.info().connected).await;
+        assert_eq!(transport.sync_requests.lock().unwrap().len(), 1);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), channel.next_event())
+                .await
+                .is_err()
+        );
+        channel.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn transient_whoami_failure_is_retried() {
+        let transport = Arc::new(FakeTransport::new("@bot:example.org", Vec::new()));
+        transport
+            .whoami_failures
+            .lock()
+            .unwrap()
+            .push_back(TransportError::Network);
+        let channel = MatrixChannel::with_transport(config(false), transport).unwrap();
+        tokio::time::timeout(Duration::from_secs(2), channel.connect())
+            .await
+            .unwrap()
+            .unwrap();
+        channel.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn connect_after_shutdown_fails_before_identity_lookup() {
+        let transport = Arc::new(FakeTransport::new("@bot:example.org", Vec::new()));
+        let channel = MatrixChannel::with_transport(config(false), transport).unwrap();
+        channel.shutdown().await;
+        assert!(matches!(
+            channel.connect().await,
+            Err(EmoError::Unavailable)
+        ));
     }
 
     #[tokio::test]

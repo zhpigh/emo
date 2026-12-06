@@ -239,9 +239,10 @@ emo-daemon run
 ## Matrix 配置
 
 Matrix 只使用官方 Client-Server API：通过环境变量提供 access token 和经校验的 HTTPS
-homeserver，daemon 取得独占锁后发起有界 `/sync` 出站长轮询，并在本地将返回时间线过滤为允许的
-接收房间。游标与去重集合仅存在内存中，重启后的首次 sync 没有 `since`，近期事件可能重放，
-因此是至少一次而非精确一次语义，也不承诺补齐离线 backlog。
+homeserver，daemon 取得独占锁后发起带接收房间过滤器的有界 `/sync` 出站长轮询，并在本地进行
+防御性房间过滤。游标与去重集合仅存在内存中，重启后的首次 sync 没有 `since`，近期事件可能重放，
+因此是至少一次而非精确一次语义，也不承诺补齐离线 backlog。遇到 `timeline.limited` 会停止而
+不跳过缺口，因为本切片未实现 backfill。
 
 ```sh
 export EMO_MATRIX_ACCESS_TOKEN='...'
