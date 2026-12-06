@@ -66,6 +66,7 @@ pub struct MatrixChannel {
     receiver: tokio::sync::Mutex<mpsc::Receiver<InboundMessage>>,
     sender: mpsc::Sender<InboundMessage>,
     connected: Arc<AtomicBool>,
+    stopped: AtomicBool,
     seen: Arc<Mutex<SeenIds>>,
     stop: watch::Sender<bool>,
     sync_task: tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
@@ -102,6 +103,7 @@ impl MatrixChannel {
             receiver: tokio::sync::Mutex::new(receiver),
             sender,
             connected: Arc::new(AtomicBool::new(false)),
+            stopped: AtomicBool::new(false),
             seen: Arc::new(Mutex::new(SeenIds::new())),
             stop: watch::channel(false).0,
             sync_task: tokio::sync::Mutex::new(None),
@@ -119,7 +121,7 @@ impl MatrixChannel {
             return Ok(());
         }
         let mut startup_stop = self.stop.subscribe();
-        if *startup_stop.borrow() {
+        if self.stopped.load(Ordering::SeqCst) || *startup_stop.borrow() {
             return Err(EmoError::Unavailable);
         }
         let mut failures = 0_u32;
@@ -175,6 +177,7 @@ impl EventSource for MatrixChannel {
     }
 
     async fn shutdown(&self) {
+        self.stopped.store(true, Ordering::SeqCst);
         let _ = self.stop.send(true);
         if let Some(mut task) = self.sync_task.lock().await.take()
             && tokio::time::timeout(Duration::from_secs(3), &mut task)
@@ -215,7 +218,7 @@ impl ChannelSender for MatrixChannel {
             ));
         }
 
-        if *self.stop.borrow() {
+        if self.stopped.load(Ordering::SeqCst) || *self.stop.borrow() {
             return Err(EmoError::Unavailable);
         }
 
@@ -421,6 +424,10 @@ async fn run_sync_loop(
                 since = Some(batch.next_batch);
                 connected.store(true, Ordering::SeqCst);
                 failures = 0;
+                // A homeserver may return an empty page immediately. Yield
+                // between successful polls so such responses cannot starve
+                // shutdown, timers, or event consumers.
+                tokio::task::yield_now().await;
             }
             Err(error) => {
                 connected.store(false, Ordering::SeqCst);
@@ -845,7 +852,12 @@ mod tests {
         let transport = Arc::new(FakeTransport::new("@bot:example.org", vec![limited]));
         let channel = MatrixChannel::with_transport(config(false), transport.clone()).unwrap();
         channel.connect().await.unwrap();
-        wait_for(|| !channel.info().connected).await;
+        wait_for(|| transport.sync_requests.lock().unwrap().len() == 1).await;
+        {
+            let task = channel.sync_task.lock().await;
+            wait_for(|| task.as_ref().is_some_and(|task| task.is_finished())).await;
+        }
+        assert!(!channel.info().connected);
         assert_eq!(transport.sync_requests.lock().unwrap().len(), 1);
         assert!(
             tokio::time::timeout(Duration::from_millis(50), channel.next_event())
