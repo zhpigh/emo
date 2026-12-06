@@ -16,6 +16,11 @@ text sends. File send and download are unsupported. Its registry entry records
 implementation capability only: live Workspace authorization, Chat app
 deployment, and real delivery remain **未验证** until owner evidence exists.
 
+`weibo` is deliberately absent from `CHANNELS`. The
+[Weibo readiness crate](emo-channel-weibo.md) is not a daemon adapter and has no
+send or receive capability, so listing it as an implemented channel would be
+misleading. Its documented capability matrix remains fail-closed.
+
 Each descriptor records:
 
 - implementation capabilities: `receive`, `send_text`, `send_file`, `download`;
