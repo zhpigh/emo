@@ -585,6 +585,30 @@ fn sending_uses_the_channel_sender_contract() {
 }
 
 #[test]
+fn channel_sender_does_not_bypass_the_send_allowlist() {
+    let ui = FakeUi::ready("Alice", &["hello"]);
+    let target = target_id_for("Alice", Some(IDENTITY));
+    let channel = channel(&ui, &[]);
+    let error = tokio::runtime::Runtime::new()
+        .unwrap()
+        .block_on(emo_core::ChannelSender::send_text(
+            channel.as_ref(),
+            &target,
+            &SecretBytes::from_text("reply"),
+            None,
+        ))
+        .unwrap_err();
+    match error {
+        emo_core::EmoError::Desktop { state, reason } => {
+            assert_eq!(state, DesktopConnectorState::Error);
+            assert_eq!(reason, DesktopReasonCode::SendTargetNotAllowed);
+        }
+        other => panic!("unexpected error: {other:?}"),
+    }
+    assert_eq!(ui.counts(), (0, 0));
+}
+
+#[test]
 fn channel_info_marks_unsupported_operations() {
     let ui = FakeUi::ready("Alice", &["hello"]);
     let target = target_id_for("Alice", Some(IDENTITY));
