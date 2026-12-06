@@ -192,6 +192,29 @@ struct AmbiguousEntry {
     in_flight: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AmbiguousInsertError {
+    Conflict,
+    Capacity,
+}
+
+/// Marks a pending send as no longer in flight when its future is dropped.
+/// Cancellation makes the network outcome unknown, so the metadata is retained
+/// but must become eligible for normal expiry instead of blocking forever.
+struct PendingAmbiguous {
+    ambiguous: Arc<Mutex<Ambiguous>>,
+    id: u64,
+}
+
+impl Drop for PendingAmbiguous {
+    fn drop(&mut self) {
+        self.ambiguous
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .finish_ambiguous(self.id);
+    }
+}
+
 /// Bounded list of sends with an unknown outcome.
 struct Ambiguous {
     entries: VecDeque<AmbiguousEntry>,
@@ -238,7 +261,7 @@ impl Ambiguous {
         send: AmbiguousSend,
         now_unix_ms: i64,
         poll_interval: Duration,
-    ) -> Result<u64, ()> {
+    ) -> Result<u64, AmbiguousInsertError> {
         self.prune_expired(now_unix_ms, poll_interval);
         if self.entries.iter().any(|entry| {
             entry.send.reconciled_event_id.is_none()
@@ -246,14 +269,20 @@ impl Ambiguous {
                 && entry.send.authenticated_user_id == send.authenticated_user_id
                 && entry.send.target == send.target
         }) {
-            return Err(());
+            return Err(AmbiguousInsertError::Conflict);
         }
         if self.entries.len() >= AMBIGUOUS_CAPACITY {
-            let Some(oldest_evictable) = self.entries.iter().position(|entry| !entry.in_flight)
+            // Only reconciled records are safe to evict. Expired unresolved
+            // records were pruned above, so evicting another unresolved entry
+            // would forget a still-open outcome and could permit a duplicate.
+            let Some(oldest_reconciled) = self
+                .entries
+                .iter()
+                .position(|entry| !entry.in_flight && entry.send.reconciled_event_id.is_some())
             else {
-                return Err(());
+                return Err(AmbiguousInsertError::Capacity);
             };
-            self.entries.remove(oldest_evictable);
+            self.entries.remove(oldest_reconciled);
         }
         Ok(self.push_back(send, true))
     }
@@ -526,14 +555,24 @@ async fn run_polling(task: PollingTask) {
         mut cursor,
     } = task;
     let query = EventQuery::AllConversations;
+    let mut skip_interval_sleep = false;
     loop {
-        tokio::select! {
-            changed = stop.changed() => {
-                if changed.is_ok() && *stop.borrow() {
-                    break;
-                }
+        if skip_interval_sleep {
+            // A rate-limit backoff already delayed this poll. Sleeping the
+            // normal interval again would stall the next read unnecessarily.
+            skip_interval_sleep = false;
+            if *stop.borrow() {
+                break;
             }
-            _ = tokio::time::sleep(interval) => {}
+        } else {
+            tokio::select! {
+                changed = stop.changed() => {
+                    if changed.is_ok() && *stop.borrow() {
+                        break;
+                    }
+                }
+                _ = tokio::time::sleep(interval) => {}
+            }
         }
 
         for _ in 0..MAX_PAGES_PER_POLL {
@@ -689,6 +728,7 @@ async fn run_polling(task: PollingTask) {
                             }
                             _ = tokio::time::sleep(Duration::from_secs(wait as u64)) => {}
                         }
+                        skip_interval_sleep = true;
                         break;
                     }
                     if cursor.next_poll() == PollKind::Newest {
@@ -709,6 +749,7 @@ async fn run_polling(task: PollingTask) {
                         }
                         _ = tokio::time::sleep(Duration::from_secs(retry_after_seconds)) => {}
                     }
+                    skip_interval_sleep = true;
                     break;
                 }
                 Err(XApiError::Rejected { status, .. })
@@ -947,12 +988,20 @@ impl SendApprovalChannel for XChannel {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .insert_pending(pending, attempted_at_unix_ms, self.config.poll_interval())
-            .map_err(|()| {
-                EmoError::Channel(
+            .map_err(|error| match error {
+                AmbiguousInsertError::Conflict => EmoError::Channel(
                     "another X send with the same target and body is still awaiting reconciliation"
                         .into(),
-                )
+                ),
+                AmbiguousInsertError::Capacity => EmoError::Channel(
+                    "X ambiguous-send reconciliation buffer is full; wait for existing attempts to reconcile or expire"
+                        .into(),
+                ),
             })?;
+        let _pending_guard = PendingAmbiguous {
+            ambiguous: Arc::clone(&self.ambiguous),
+            id: pending_id,
+        };
         if let Err(error) = admit() {
             self.ambiguous
                 .lock()
@@ -1857,6 +1906,89 @@ mod tests {
         assert!(channel.ambiguous_sends().is_empty());
     }
 
+    #[test]
+    fn ambiguous_capacity_never_evicts_an_unresolved_attempt() {
+        let mut ambiguous = Ambiguous::new();
+        let now = now_unix_ms();
+        let interval = Duration::from_secs(MIN_POLL_INTERVAL_SECONDS);
+        for value in 0..AMBIGUOUS_CAPACITY {
+            let id = ambiguous
+                .insert_pending(
+                    AmbiguousSend {
+                        target: SendTarget::Participant(value.to_string()),
+                        authenticated_user_id: "99".into(),
+                        body_hash: hash_text("hello"),
+                        body_size: 5,
+                        attempted_at_unix_ms: now,
+                        reconciled_event_id: None,
+                    },
+                    now,
+                    interval,
+                )
+                .unwrap();
+            ambiguous.finish_ambiguous(id);
+        }
+        let first_id = ambiguous.entries[0].id;
+        let error = ambiguous
+            .insert_pending(
+                AmbiguousSend {
+                    target: SendTarget::Participant("64".into()),
+                    authenticated_user_id: "99".into(),
+                    body_hash: hash_text("hello"),
+                    body_size: 5,
+                    attempted_at_unix_ms: now,
+                    reconciled_event_id: None,
+                },
+                now,
+                interval,
+            )
+            .unwrap_err();
+        assert_eq!(error, AmbiguousInsertError::Capacity);
+        assert_eq!(ambiguous.entries.len(), AMBIGUOUS_CAPACITY);
+        assert!(ambiguous.entries.iter().any(|entry| entry.id == first_id));
+    }
+
+    #[tokio::test]
+    async fn cancelling_a_send_allows_its_pending_metadata_to_expire() {
+        let transport = BlockingSendTransport::new(Ok(crate::transport::SendOutcome {
+            dm_conversation_id: "123456789012345".into(),
+            dm_event_id: "110".into(),
+        }));
+        let channel = channel(transport.clone() as Arc<dyn XTransport>);
+        let text = SecretBytes::from_text("hello");
+        let preview = channel.prepare_send("user:42", &text).await.unwrap();
+        let send_channel = Arc::clone(&channel);
+        let approval_id = preview.approval_id.clone();
+        let confirmation_code = preview.confirmation_code.clone();
+        let send = tokio::spawn(async move {
+            send_channel
+                .send_text_confirmed("user:42", &text, &approval_id, &confirmation_code)
+                .await
+        });
+        tokio::time::timeout(Duration::from_secs(2), transport.started.notified())
+            .await
+            .expect("send transport did not start");
+
+        send.abort();
+        assert!(send.await.unwrap_err().is_cancelled());
+        assert_eq!(transport.calls.load(Ordering::SeqCst), 1);
+
+        let now = now_unix_ms();
+        let interval = channel.config().poll_interval();
+        let interval_ms = i64::try_from(interval.as_millis()).unwrap();
+        {
+            let mut ambiguous = channel.ambiguous.lock().unwrap();
+            assert_eq!(ambiguous.entries.len(), 1);
+            assert!(!ambiguous.entries[0].in_flight);
+            ambiguous.entries[0].send.attempted_at_unix_ms = now
+                .saturating_sub(interval_ms.saturating_mul(2))
+                .saturating_sub(AMBIGUOUS_RECONCILE_MARGIN_MS)
+                .saturating_sub(1);
+            ambiguous.prune_expired(now, interval);
+        }
+        assert!(channel.ambiguous_sends().is_empty());
+    }
+
     #[tokio::test]
     async fn confirmed_event_ids_cannot_reconcile_an_earlier_ambiguous_send() {
         let mut ambiguous = Ambiguous::new();
@@ -2260,6 +2392,47 @@ mod tests {
             receiver.try_recv(),
             Err(mpsc::error::TryRecvError::Empty | mpsc::error::TryRecvError::Disconnected)
         ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn rate_limit_backoff_replaces_the_normal_poll_interval() {
+        let interval = Duration::from_secs(3_600);
+        let transport = PollingTransport::new(vec![
+            Err(XApiError::RateLimited {
+                retry_after_seconds: 60,
+                reset_unix_seconds: None,
+            }),
+            Ok((page(None), RateLimitSnapshot::default())),
+        ]);
+        let (task, stop, _receiver) = polling_task_with_interval(
+            transport.clone(),
+            None,
+            PollCursor::new("99".into()),
+            2,
+            interval,
+        );
+        let handle = tokio::spawn(run_polling(task));
+        tokio::task::yield_now().await;
+
+        tokio::time::advance(interval).await;
+        yield_until(|| transport.tokens().len() == 1, "first rate-limited poll").await;
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+        tokio::time::advance(Duration::from_secs(59)).await;
+        tokio::task::yield_now().await;
+        assert_eq!(transport.tokens().len(), 1);
+
+        // The retry window itself is the delay. The poller must not add another
+        // full configured interval after the 60-second backoff.
+        tokio::time::advance(Duration::from_secs(1)).await;
+        yield_until(
+            || transport.tokens().len() == 2,
+            "poll after rate-limit backoff",
+        )
+        .await;
+        let _ = stop.send(true);
+        finish_task(handle, "rate-limit backoff shutdown").await;
     }
 
     #[tokio::test(start_paused = true)]

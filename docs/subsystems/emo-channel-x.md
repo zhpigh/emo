@@ -126,8 +126,11 @@ exact target and body hash, consumes it once before network I/O, and expires it
 after two minutes. The daemon's shared send-budget admission runs only after that
 atomic consumption, so concurrent replays cannot double-charge or double-send.
 If budget admission fails, the approval remains consumed and no send is attempted;
-the operator must prepare a fresh approval. Do not forward confirmation codes or
-put them in logs.
+the operator must prepare a fresh approval. Send commands use a 45-second IPC
+response deadline, longer than the adapter's 30-second HTTP deadline, so the CLI
+receives the daemon's explicit sent, failed, or ambiguous outcome instead of a
+generic client-side timeout. Do not forward confirmation codes or put them in
+logs.
 
 The MCP send tool does not expose approval creation or confirmation. X sends
 through MCP fail closed; use the human CLI path. Existing direct-send channels
@@ -179,10 +182,12 @@ advances; replacing it with a placeholder would discard its raw id while valid
 neighbors could still become cursor boundaries. A `MessageCreate` with a valid
 numeric id but missing/invalid conversation, sender, or participant identity
 likewise fails the page before either polling lane advances; every participant id
-must be numeric. Safe valid neighbors may already have been delivered for these
-decodable malformed-page cases, but the malformed event is never used as a cursor
-boundary and its page token is not persisted, so a corrected page can be replayed
-after restart.
+must be numeric. A present `created_at` value must be a valid RFC 3339 instant;
+invalid calendar dates, times, offsets, or trailing data also fail the page rather
+than becoming a fabricated envelope timestamp. Safe valid neighbors may already
+have been delivered for these decodable malformed-page cases, but the malformed
+event is never used as a cursor boundary and its page token is not persisted, so a
+corrected page can be replayed after restart.
 
 The daemon persists a bounded, content-free cursor at
 `$EMO_HOME/run/x-poll-cursor.json` (or the selected home's `run` directory). It
@@ -213,7 +218,9 @@ durable delivery ledger or an exactly-once guarantee.
 
 The adapter honors `retry-after` and pauses only for exhausted rate-limit windows.
 When multiple windows are exhausted, it waits for the latest future reset among
-them, because every exhausted quota must permit another request.
+them, because every exhausted quota must permit another request. That backoff
+replaces the normal polling interval for the next request; the adapter does not
+add another full interval after the rate-limit wait.
 A future XAA stream/webhook mode remains disabled until current Console
 availability, entitlement, pricing, and a design compatible with no public
 callback are verified.
@@ -231,7 +238,11 @@ rejected rather than allowed to produce an event that could falsely reconcile
 the earlier attempt. Expired unresolved records are pruned using the same
 bounded window, so this conflict does not block sends forever. Event ids returned
 by later confirmed sends are retained in a bounded in-memory exclusion set and
-cannot reconcile an earlier ambiguous attempt.
+cannot reconcile an earlier ambiguous attempt. If the bounded reconciliation
+buffer is full, a new send fails closed rather than evicting an unexpired
+unresolved attempt. Cancelling a send future marks its in-flight record as no
+longer active, so the unknown outcome remains available for reconciliation but
+can expire normally instead of blocking identical sends forever.
 Emo then looks for an event sent by the authenticated user within a bounded
 window: its timestamp may be no more than one second before the attempt (to
 account for API timestamp precision) and no more than two configured polling

@@ -9,6 +9,19 @@ use tokio::net::UnixStream;
 use crate::ipc::{Command, Request, Response, ResponseBody};
 use crate::paths::EmoPaths;
 
+const DEFAULT_RESPONSE_TIMEOUT: Duration = Duration::from_secs(15);
+/// Sends may legitimately wait for a remote channel's bounded HTTP timeout and
+/// a local metadata write. Keep the IPC deadline above that whole operation so
+/// the client receives the daemon's explicit sent/ambiguous/failed outcome.
+const SEND_RESPONSE_TIMEOUT: Duration = Duration::from_secs(45);
+
+fn response_timeout(command: &Command) -> Duration {
+    match command {
+        Command::SendMessage { .. } | Command::SendMessageConfirmed { .. } => SEND_RESPONSE_TIMEOUT,
+        _ => DEFAULT_RESPONSE_TIMEOUT,
+    }
+}
+
 #[derive(Debug)]
 pub struct IpcClient {
     socket_path: PathBuf,
@@ -48,6 +61,7 @@ impl IpcClient {
             .await
             .map_err(|_| EmoError::Unavailable)?;
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let response_timeout = response_timeout(&command);
         let request = Request {
             protocol: PROTOCOL_VERSION,
             token: token.trim().to_owned(),
@@ -76,7 +90,7 @@ impl IpcClient {
 
         let mut line = String::new();
         let mut lines = BufReader::new(reader).lines();
-        let read = tokio::time::timeout(Duration::from_secs(15), lines.next_line())
+        let read = tokio::time::timeout(response_timeout, lines.next_line())
             .await
             .map_err(|_| EmoError::Ipc("daemon response timed out".into()))?
             .map_err(|_| EmoError::Ipc("failed to read daemon response".into()))?;
@@ -192,4 +206,32 @@ fn daemon_binary() -> EmoResult<PathBuf> {
         "emo-daemon{}",
         std::env::consts::EXE_SUFFIX
     )))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn send_commands_wait_longer_than_ordinary_ipc_commands() {
+        let direct = Command::SendMessage {
+            channel: "x".into(),
+            conversation_id: "user:42".into(),
+            body_base64: "c3ludGhldGlj".into(),
+            file_name: None,
+            reply_to: None,
+        };
+        let confirmed = Command::SendMessageConfirmed {
+            channel: "x".into(),
+            conversation_id: "user:42".into(),
+            body_base64: "c3ludGhldGlj".into(),
+            approval_id: "synthetic-approval".into(),
+            confirmation_code: "00000000".into(),
+        };
+
+        assert_eq!(response_timeout(&direct), SEND_RESPONSE_TIMEOUT);
+        assert_eq!(response_timeout(&confirmed), SEND_RESPONSE_TIMEOUT);
+        assert_eq!(response_timeout(&Command::Ping), DEFAULT_RESPONSE_TIMEOUT);
+        assert!(SEND_RESPONSE_TIMEOUT > Duration::from_secs(30));
+    }
 }

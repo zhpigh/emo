@@ -271,7 +271,7 @@ pub(crate) enum InboundDisposition {
     Message(Box<InboundMessage>),
     /// Conversation metadata or the authenticated user's own valid event.
     Ignored,
-    /// A `MessageCreate` without valid routing references.
+    /// A `MessageCreate` without valid routing references or timestamp.
     Malformed,
 }
 
@@ -290,7 +290,11 @@ pub(crate) fn message_create_is_malformed(event: &DmEvent) -> bool {
                 .is_some_and(is_valid_conversation_id)
             || !event.sender_id.as_deref().is_some_and(is_numeric_id)
             || event.participant_ids.is_empty()
-            || event.participant_ids.iter().any(|id| !is_numeric_id(id)))
+            || event.participant_ids.iter().any(|id| !is_numeric_id(id))
+            || event
+                .created_at
+                .as_deref()
+                .is_some_and(|created_at| parse_created_at(created_at).is_none()))
 }
 
 /// Classify one documented DM event without retaining its body.
@@ -367,27 +371,103 @@ pub fn into_inbound(event: DmEvent, authenticated_user_id: &str) -> Option<Inbou
     }
 }
 
-/// Parse the documented `created_at` timestamp.
+/// Parse the documented RFC 3339 `created_at` timestamp.
 ///
-/// The documented shape is an ISO 8601 instant. emo does not pull in a
-/// date-time crate for a single field, so the common `YYYY-MM-DDTHH:MM:SS`
-/// form is parsed directly and anything else falls back to "now".
+/// emo does not pull in a date-time crate for one field, so this parser accepts
+/// the documented four-digit-year form with optional fractional seconds and
+/// either `Z` or a numeric `±HH:MM` offset. Invalid dates, times, offsets, and
+/// trailing data are rejected instead of being normalized into a false instant.
 pub(crate) fn parse_created_at(value: &str) -> Option<i64> {
+    if !value.is_ascii() || value.len() < 20 {
+        return None;
+    }
     let bytes = value.as_bytes();
-    if bytes.len() < 19 {
+    if bytes[4] != b'-'
+        || bytes[7] != b'-'
+        || bytes[10] != b'T'
+        || bytes[13] != b':'
+        || bytes[16] != b':'
+    {
         return None;
     }
-    let year: i64 = value.get(0..4)?.parse().ok()?;
-    let month: i64 = value.get(5..7)?.parse().ok()?;
-    let day: i64 = value.get(8..10)?.parse().ok()?;
-    let hour: i64 = value.get(11..13)?.parse().ok()?;
-    let minute: i64 = value.get(14..16)?.parse().ok()?;
-    let second: i64 = value.get(17..19)?.parse().ok()?;
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+    let year = parse_ascii_digits(bytes.get(0..4)?)?;
+    let month = parse_ascii_digits(bytes.get(5..7)?)?;
+    let day = parse_ascii_digits(bytes.get(8..10)?)?;
+    let hour = parse_ascii_digits(bytes.get(11..13)?)?;
+    let minute = parse_ascii_digits(bytes.get(14..16)?)?;
+    let second = parse_ascii_digits(bytes.get(17..19)?)?;
+    if !(1..=12).contains(&month)
+        || day < 1
+        || day > days_in_month(year, month)
+        || hour > 23
+        || minute > 59
+        || second > 59
+    {
         return None;
     }
+
+    let mut index = 19;
+    let mut millisecond = 0_i64;
+    if bytes.get(index) == Some(&b'.') {
+        index += 1;
+        let start = index;
+        while index < bytes.len() && bytes[index].is_ascii_digit() {
+            index += 1;
+        }
+        let fraction_len = index - start;
+        if !(1..=9).contains(&fraction_len) {
+            return None;
+        }
+        for digit in bytes.get(start..start + 3.min(fraction_len))? {
+            millisecond = millisecond * 10 + i64::from(*digit - b'0');
+        }
+        for _ in fraction_len..3 {
+            millisecond *= 10;
+        }
+    }
+
+    let offset_seconds = match bytes.get(index) {
+        Some(b'Z' | b'z') if index + 1 == bytes.len() => 0_i64,
+        Some(b'+' | b'-') => {
+            if index + 6 != bytes.len() || bytes[index + 3] != b':' {
+                return None;
+            }
+            let offset_hour = parse_ascii_digits(bytes.get(index + 1..index + 3)?)?;
+            let offset_minute = parse_ascii_digits(bytes.get(index + 4..index + 6)?)?;
+            if offset_hour > 23 || offset_minute > 59 {
+                return None;
+            }
+            let offset = offset_hour * 3_600 + offset_minute * 60;
+            if bytes[index] == b'+' {
+                offset
+            } else {
+                -offset
+            }
+        }
+        _ => return None,
+    };
+
     let days = days_from_civil(year, month, day);
-    Some((days * 86_400 + hour * 3_600 + minute * 60 + second) * 1_000)
+    let seconds = days * 86_400 + hour * 3_600 + minute * 60 + second - offset_seconds;
+    Some(seconds * 1_000 + millisecond)
+}
+
+fn parse_ascii_digits(bytes: &[u8]) -> Option<i64> {
+    if bytes.is_empty() || !bytes.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    bytes.iter().try_fold(0_i64, |value, digit| {
+        value.checked_mul(10)?.checked_add(i64::from(*digit - b'0'))
+    })
+}
+
+fn days_in_month(year: i64, month: i64) -> i64 {
+    match month {
+        2 if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
 }
 
 /// Days since the Unix epoch for a proleptic Gregorian civil date.
@@ -682,6 +762,49 @@ mod tests {
             parse_created_at("2026-12-06T01:02:03Z"),
             Some(1_796_518_923_000)
         );
+        assert_eq!(parse_created_at("1970-01-01T00:00:00.123Z"), Some(123));
+        assert_eq!(
+            parse_created_at("1970-01-01T00:00:00.123456789Z"),
+            Some(123)
+        );
+        assert_eq!(parse_created_at("1970-01-01T09:00:00+09:00"), Some(0));
+        assert_eq!(parse_created_at("1969-12-31T19:00:00-05:00"), Some(0));
         assert_eq!(parse_created_at("not-a-time"), None);
+    }
+
+    #[test]
+    fn created_at_rejects_invalid_calendar_and_timezone_values() {
+        for value in [
+            "2026-02-31T00:00:00Z",
+            "2026-13-01T00:00:00Z",
+            "2026-01-01T24:00:00Z",
+            "2026-01-01T00:60:00Z",
+            "2026-01-01T00:00:60Z",
+            "2026-01-01T00:00:00+24:00",
+            "2026-01-01T00:00:00+09:60",
+            "2026-01-01T00:00:00.Z",
+            "2026-01-01T00:00:00Ztrailing",
+        ] {
+            assert_eq!(parse_created_at(value), None, "{value}");
+        }
+    }
+
+    #[test]
+    fn message_create_with_invalid_created_at_is_malformed() {
+        let event = DmEvent {
+            id: "3".into(),
+            created_at: Some("2026-02-31T00:00:00Z".into()),
+            dm_conversation_id: Some("123456789012345".into()),
+            event_type: Some(EVENT_TYPE_MESSAGE_CREATE.into()),
+            sender_id: Some("4".into()),
+            participant_ids: vec!["4".into()],
+            text: Some("hello".into()),
+            attachments: vec![],
+        };
+        assert!(message_create_is_malformed(&event));
+        assert!(matches!(
+            classify_inbound(event, "99"),
+            InboundDisposition::Malformed
+        ));
     }
 }
