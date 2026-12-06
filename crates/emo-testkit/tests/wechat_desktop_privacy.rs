@@ -47,7 +47,7 @@ impl FakeDesktopUi {
                     identity,
                     messages: vec![SecretBytes::from_text(body)],
                     draft: SecretBytes::from_text(""),
-                    send_control_available: false,
+                    send_control_available: true,
                 }),
             },
         }
