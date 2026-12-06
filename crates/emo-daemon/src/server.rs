@@ -1364,7 +1364,7 @@ mod tests {
         let config = ServerConfig {
             policy: Policy {
                 allowed_channels: vec!["line".into(), "feishu".into()],
-                allowed_conversations: vec!["user:U123".into()],
+                allowed_conversations: vec!["user:U123".into(), "oc_any".into()],
                 rate: RateBudget {
                     per_minute: 1,
                     per_hour: 1,
