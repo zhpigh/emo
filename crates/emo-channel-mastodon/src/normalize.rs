@@ -339,7 +339,13 @@ mod tests {
             Some(maximum_text.as_str())
         );
         assert!(html_to_text(&format!("<p>{}</p>", "x".repeat(MAX_TEXT_BYTES + 1))).is_none());
-        assert!(html_to_text(&"&amp;".repeat(MAX_TEXT_BYTES)).is_none());
+        assert!(html_to_text(&"x".repeat(MAX_TEXT_BYTES * 8 + 1)).is_none());
+        let maximum_entities = "&amp;".repeat(MAX_TEXT_BYTES);
+        assert_eq!(
+            html_to_text(&maximum_entities).unwrap().len(),
+            MAX_TEXT_BYTES
+        );
+        assert!(html_to_text(&"&amp;".repeat(MAX_TEXT_BYTES + 1)).is_none());
         assert!(html_to_text("<p>unterminated").is_none());
     }
 
