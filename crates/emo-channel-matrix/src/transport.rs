@@ -243,12 +243,12 @@ impl HttpTransport {
             .await
             .map_err(|_| TransportError::Network)?;
         let status = response.status().as_u16();
-        let retry_after = response
-            .headers()
-            .get(reqwest::header::RETRY_AFTER)
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| value.parse::<u64>().ok())
-            .map(Duration::from_secs);
+        let retry_after = retry_after_from_header(
+            response
+                .headers()
+                .get(reqwest::header::RETRY_AFTER)
+                .and_then(|value| value.to_str().ok()),
+        );
         let bytes = read_limited(response).await?;
         parse_json_response(status, retry_after, &bytes)
     }
@@ -371,7 +371,13 @@ async fn read_limited(response: reqwest::Response) -> Result<Zeroizing<Vec<u8>>,
     Ok(bytes)
 }
 
-fn parse_json_response(
+pub(crate) fn retry_after_from_header(value: Option<&str>) -> Option<Duration> {
+    value
+        .and_then(|value| value.parse::<u64>().ok())
+        .map(Duration::from_secs)
+}
+
+pub(crate) fn parse_json_response(
     status: u16,
     retry_after: Option<Duration>,
     body: &[u8],
@@ -441,38 +447,42 @@ pub(crate) fn parse_sync_batch(value: &Value) -> Result<SyncBatch, TransportErro
     let mut events = Vec::new();
     let mut total_events = 0_usize;
     let mut limited = false;
-    if let Some(rooms) = value.pointer("/rooms/join") {
+    if let Some(rooms) = value.get("rooms") {
         let rooms = rooms.as_object().ok_or(TransportError::Malformed)?;
-        for (room_id, room) in rooms {
-            if !valid_room_id(room_id) {
-                return Err(TransportError::Malformed);
-            }
-            let Some(timeline) = room.get("timeline") else {
-                continue;
-            };
-            let timeline = timeline.as_object().ok_or(TransportError::Malformed)?;
-            let timeline_limited = timeline
-                .get("limited")
-                .and_then(Value::as_bool)
-                .ok_or(TransportError::Malformed)?;
-            limited |= timeline_limited;
-            let events_array = timeline
-                .get("events")
-                .and_then(Value::as_array)
-                .ok_or(TransportError::Malformed)?;
-            total_events = total_events.saturating_add(events_array.len());
-            if total_events > MAX_EVENTS_PER_SYNC {
-                return Err(TransportError::ResponseTooLarge);
-            }
-            for event in events_array {
-                let parsed = parse_sync_event(event)?;
-                if let Some(event) = &parsed
-                    && event.room_id != *room_id
-                {
+        if let Some(joined_rooms) = rooms.get("join") {
+            let joined_rooms = joined_rooms.as_object().ok_or(TransportError::Malformed)?;
+            for (room_id, room) in joined_rooms {
+                if !valid_room_id(room_id) {
                     return Err(TransportError::Malformed);
                 }
-                if let Some(event) = parsed {
-                    events.push(event);
+                let room = room.as_object().ok_or(TransportError::Malformed)?;
+                let Some(timeline) = room.get("timeline") else {
+                    continue;
+                };
+                let timeline = timeline.as_object().ok_or(TransportError::Malformed)?;
+                let timeline_limited = timeline
+                    .get("limited")
+                    .and_then(Value::as_bool)
+                    .ok_or(TransportError::Malformed)?;
+                limited |= timeline_limited;
+                let events_array = timeline
+                    .get("events")
+                    .and_then(Value::as_array)
+                    .ok_or(TransportError::Malformed)?;
+                total_events = total_events.saturating_add(events_array.len());
+                if total_events > MAX_EVENTS_PER_SYNC {
+                    return Err(TransportError::ResponseTooLarge);
+                }
+                for event in events_array {
+                    let parsed = parse_sync_event(event)?;
+                    if let Some(event) = &parsed
+                        && event.room_id != *room_id
+                    {
+                        return Err(TransportError::Malformed);
+                    }
+                    if let Some(event) = parsed {
+                        events.push(event);
+                    }
                 }
             }
         }
@@ -635,6 +645,28 @@ mod tests {
                 retry_after: MIN_RATE_LIMIT_DELAY
             }
         );
+    }
+
+    #[test]
+    fn rate_limit_malformed_or_absent_metadata_uses_positive_fallback() {
+        for (header, body) in [
+            (Some("not-a-number"), br#"{}"# as &[u8]),
+            (None, br#"{"retry_after_ms":"not-a-number"}"# as &[u8]),
+            (None, br#"{"retry_after_ms":null}"# as &[u8]),
+            (None, br#"{}"# as &[u8]),
+        ] {
+            let error =
+                parse_json_response(429, retry_after_from_header(header), body).unwrap_err();
+            assert_eq!(
+                error,
+                TransportError::RateLimited {
+                    retry_after: Duration::from_secs(1)
+                }
+            );
+            assert!(
+                matches!(error, TransportError::RateLimited { retry_after } if retry_after >= MIN_RATE_LIMIT_DELAY)
+            );
+        }
     }
 
     #[test]
@@ -875,6 +907,87 @@ mod tests {
         let batch = parse_sync_batch(&value).unwrap();
         assert!(batch.events.is_empty());
         assert!(batch.limited);
+    }
+
+    #[test]
+    fn sync_batch_accepts_absent_optional_room_containers() {
+        for value in [
+            json!({"next_batch": "cursor"}),
+            json!({"next_batch": "cursor", "rooms": {}}),
+            json!({"next_batch": "cursor", "rooms": {"join": {}}}),
+        ] {
+            let batch = parse_sync_batch(&value).unwrap();
+            assert_eq!(batch.next_batch.as_str(), "cursor");
+            assert!(batch.events.is_empty());
+            assert!(!batch.limited);
+        }
+    }
+
+    #[test]
+    fn sync_batch_rejects_malformed_room_containers() {
+        for rooms in [
+            json!(null),
+            json!([]),
+            json!("rooms"),
+            json!(1),
+            json!(true),
+        ] {
+            let value = json!({"next_batch": "cursor", "rooms": rooms});
+            assert_eq!(
+                parse_sync_batch(&value).unwrap_err(),
+                TransportError::Malformed
+            );
+        }
+        for join in [json!(null), json!([]), json!("join"), json!(1), json!(true)] {
+            let value = json!({"next_batch": "cursor", "rooms": {"join": join}});
+            assert_eq!(
+                parse_sync_batch(&value).unwrap_err(),
+                TransportError::Malformed
+            );
+        }
+    }
+
+    #[test]
+    fn sync_batch_rejects_malformed_joined_room_values() {
+        for room in [json!(null), json!([]), json!("room"), json!(1), json!(true)] {
+            let value = json!({
+                "next_batch": "cursor",
+                "rooms": {"join": {"!room:example.org": room}}
+            });
+            assert_eq!(
+                parse_sync_batch(&value).unwrap_err(),
+                TransportError::Malformed
+            );
+        }
+    }
+
+    #[test]
+    fn sync_batch_rejects_later_malformed_room_before_returning_events() {
+        let value = json!({
+            "next_batch": "cursor",
+            "rooms": {
+                "join": {
+                    "!first:example.org": {
+                        "timeline": {
+                            "limited": false,
+                            "events": [{
+                                "type": "m.room.message",
+                                "event_id": "$event:example.org",
+                                "room_id": "!first:example.org",
+                                "sender": "@user:example.org",
+                                "origin_server_ts": 1_700_000_000_000_u64,
+                                "content": {"msgtype": "m.text"}
+                            }]
+                        }
+                    },
+                    "!second:example.org": null
+                }
+            }
+        });
+        assert_eq!(
+            parse_sync_batch(&value).unwrap_err(),
+            TransportError::Malformed
+        );
     }
 
     #[test]

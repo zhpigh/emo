@@ -546,11 +546,12 @@ fn transaction_id() -> EmoResult<String> {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Instant;
-
     use super::*;
-    use crate::transport::{MAX_SEND_CONTENT_BYTES, SyncBatch};
+    use crate::transport::{
+        MAX_SEND_CONTENT_BYTES, SyncBatch, parse_json_response, retry_after_from_header,
+    };
     use serde_json::json;
+    use tokio::time::Instant;
     use zeroize::Zeroizing;
 
     struct FakeTransport {
@@ -686,6 +687,16 @@ mod tests {
         })
         .await
         .expect("condition was not reached");
+    }
+
+    async fn yield_until(mut condition: impl FnMut() -> bool) {
+        for _ in 0..100 {
+            if condition() {
+                return;
+            }
+            tokio::task::yield_now().await;
+        }
+        panic!("condition was not reached without advancing the clock");
     }
 
     #[test]
@@ -905,6 +916,69 @@ mod tests {
             );
         }
         channel.shutdown().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn parsed_malformed_or_absent_rate_limit_metadata_cannot_cause_a_request_storm() {
+        for (header, body) in [
+            (Some("not-a-number"), br#"{}"# as &[u8]),
+            (None, br#"{"retry_after_ms":"not-a-number"}"# as &[u8]),
+            (None, br#"{}"# as &[u8]),
+        ] {
+            let error =
+                parse_json_response(429, retry_after_from_header(header), body).unwrap_err();
+            let TransportError::RateLimited {
+                retry_after: expected_delay,
+            } = error
+            else {
+                panic!("429 response did not produce a rate-limit error");
+            };
+            assert!(expected_delay >= MIN_RATE_LIMIT_DELAY);
+
+            let transport = Arc::new(FakeTransport::new("@bot:example.org", Vec::new()));
+            transport
+                .sync_failures
+                .lock()
+                .unwrap()
+                .push_back(error.clone());
+            transport.sync_failures.lock().unwrap().push_back(error);
+            transport
+                .sync_failures
+                .lock()
+                .unwrap()
+                .push_back(TransportError::Malformed);
+            let channel = MatrixChannel::with_transport(config(false), transport.clone()).unwrap();
+            channel.connect().await.unwrap();
+
+            yield_until(|| transport.sync_request_times.lock().unwrap().len() == 1).await;
+            tokio::task::yield_now().await;
+            tokio::time::advance(expected_delay - Duration::from_millis(1)).await;
+            tokio::task::yield_now().await;
+            assert_eq!(transport.sync_request_times.lock().unwrap().len(), 1);
+
+            tokio::time::advance(Duration::from_millis(1)).await;
+            yield_until(|| transport.sync_request_times.lock().unwrap().len() == 2).await;
+            tokio::task::yield_now().await;
+            tokio::time::advance(expected_delay - Duration::from_millis(1)).await;
+            tokio::task::yield_now().await;
+            assert_eq!(transport.sync_request_times.lock().unwrap().len(), 2);
+
+            tokio::time::advance(Duration::from_millis(1)).await;
+            yield_until(|| transport.sync_request_times.lock().unwrap().len() == 3).await;
+            {
+                let request_times = transport.sync_request_times.lock().unwrap();
+                assert_eq!(request_times.len(), 3);
+                assert_eq!(
+                    request_times[1].duration_since(request_times[0]),
+                    expected_delay
+                );
+                assert_eq!(
+                    request_times[2].duration_since(request_times[1]),
+                    expected_delay
+                );
+            }
+            channel.shutdown().await;
+        }
     }
 
     #[tokio::test]
