@@ -18,10 +18,16 @@ const DEFAULT_RESPONSE_TIMEOUT: Duration = Duration::from_secs(15);
 /// a local metadata write. Keep the IPC deadline above that whole operation so
 /// the client receives the daemon's explicit sent/ambiguous/failed outcome.
 const SEND_RESPONSE_TIMEOUT: Duration = Duration::from_secs(45);
+/// A LINE confirmation waits for the channel's own bounded HTTP deadline, so
+/// the IPC deadline must cover that deadline plus a small margin.
+const LINE_RESPONSE_TIMEOUT_MARGIN: Duration = Duration::from_secs(10);
 
 fn response_timeout(command: &Command) -> Duration {
     match command {
         Command::SendMessage { .. } | Command::SendMessageConfirmed { .. } => SEND_RESPONSE_TIMEOUT,
+        Command::ConfirmLineSend { .. } => {
+            emo_channel_line::HTTP_REQUEST_TIMEOUT + LINE_RESPONSE_TIMEOUT_MARGIN
+        }
         _ => DEFAULT_RESPONSE_TIMEOUT,
     }
 }
@@ -61,7 +67,7 @@ impl IpcClient {
     }
 
     pub async fn request(&self, command: Command) -> EmoResult<ResponseBody> {
-        self.request_with_timeout(command, Duration::from_secs(15))
+        self.request_with_timeout(command, response_timeout(&command))
             .await
     }
 
@@ -74,6 +80,11 @@ impl IpcClient {
         command: Command,
         timeout: Duration,
     ) -> EmoResult<ResponseBody> {
+        // A LINE confirmation is a one-shot, side-effecting operation. Once
+        // the request bytes are on the wire, a transport failure cannot prove
+        // that the push did not happen, so it must surface as an unknown
+        // delivery outcome instead of a retryable error.
+        let line_confirmation = matches!(&command, Command::ConfirmLineSend { .. });
         let token_path = self.token_path.clone();
         let token = tokio::task::spawn_blocking(move || read_token(&token_path))
             .await
@@ -101,30 +112,66 @@ impl IpcClient {
         .map_err(|_| EmoError::Unavailable)?
         .map_err(|_| EmoError::Unavailable)?;
         let (reader, mut writer) = stream.into_split();
-        writer
-            .write_all(&encoded)
-            .await
-            .map_err(|_| EmoError::IpcDisconnected)?;
+        writer.write_all(&encoded).await.map_err(|_| {
+            if line_confirmation {
+                EmoError::DeliveryOutcomeUnknown
+            } else {
+                EmoError::IpcDisconnected
+            }
+        })?;
         drop(encoded);
-        writer
-            .flush()
-            .await
-            .map_err(|_| EmoError::IpcDisconnected)?;
+        writer.flush().await.map_err(|_| {
+            if line_confirmation {
+                EmoError::DeliveryOutcomeUnknown
+            } else {
+                EmoError::IpcDisconnected
+            }
+        })?;
 
         let mut reader = IpcLineReader::new(reader);
         let line = tokio::time::timeout(timeout, reader.read_line(false))
             .await
-            .map_err(|_| EmoError::TimedOut)?
-            .map_err(|_| EmoError::IpcDisconnected)?
-            .ok_or(EmoError::IpcDisconnected)?;
+            .map_err(|_| {
+                if line_confirmation {
+                    EmoError::DeliveryOutcomeUnknown
+                } else {
+                    EmoError::TimedOut
+                }
+            })?
+            .map_err(|_| {
+                if line_confirmation {
+                    EmoError::DeliveryOutcomeUnknown
+                } else {
+                    EmoError::IpcDisconnected
+                }
+            })?
+            .ok_or(if line_confirmation {
+                EmoError::DeliveryOutcomeUnknown
+            } else {
+                EmoError::IpcDisconnected
+            })?;
         drop(reader);
         if matches!(line.as_slice(), b"\n" | b"\r\n") {
-            return Err(EmoError::IpcDisconnected);
+            return Err(if line_confirmation {
+                EmoError::DeliveryOutcomeUnknown
+            } else {
+                EmoError::IpcDisconnected
+            });
         }
-        let response: Response = serde_json::from_slice(&line)?;
+        let response: Response = serde_json::from_slice(&line).map_err(|error| {
+            if line_confirmation {
+                EmoError::DeliveryOutcomeUnknown
+            } else {
+                EmoError::Json(error)
+            }
+        })?;
         drop(line);
         if response.id != id {
-            return Err(EmoError::Ipc("daemon response id mismatch".into()));
+            return Err(if line_confirmation {
+                EmoError::DeliveryOutcomeUnknown
+            } else {
+                EmoError::Ipc("daemon response id mismatch".into())
+            });
         }
         match response.body {
             ResponseBody::Error {
@@ -156,6 +203,9 @@ impl IpcClient {
                 "send_confirmation_required" => EmoError::SendConfirmationRequired,
                 "invalid_send_confirmation" => EmoError::InvalidSendConfirmation,
                 "send_failed" => EmoError::Channel(message),
+                "channel_unavailable" => EmoError::ChannelUnavailable,
+                "channel_authorization_revoked" => EmoError::ChannelAuthorizationRevoked,
+                "delivery_outcome_unknown" => EmoError::DeliveryOutcomeUnknown,
                 "response_too_large" => EmoError::MessageTooLarge {
                     size: MAX_IPC_LINE_BYTES.saturating_add(1),
                     limit: MAX_IPC_LINE_BYTES,
@@ -180,6 +230,11 @@ impl IpcClient {
                     }
                 }
             }),
+            ResponseBody::SentButRecordingFailed { sent } => {
+                Err(EmoError::SentButRecordingFailed { sent })
+            }
+            ResponseBody::Sent { sent } => Ok(ResponseBody::Sent { sent }),
+            _body if line_confirmation => Err(EmoError::DeliveryOutcomeUnknown),
             body => Ok(body),
         }
     }
@@ -338,6 +393,8 @@ fn response_kind(body: &ResponseBody) -> &'static str {
         ResponseBody::EmailApproved => "email_approved",
         ResponseBody::SentButRecordingFailed { .. } => "sent_but_recording_failed",
         ResponseBody::ApprovalPending { .. } => "approval_pending",
+        ResponseBody::LineSendPrepared { .. } => "line_send_prepared",
+        ResponseBody::LineSendPending { .. } => "line_send_pending",
         ResponseBody::Subscribed => "subscribed",
         ResponseBody::Event { .. } => "event",
         ResponseBody::SubscriptionOverflow { .. } => "subscription_overflow",
@@ -444,5 +501,310 @@ mod tests {
         assert_eq!(response_timeout(&confirmed), SEND_RESPONSE_TIMEOUT);
         assert_eq!(response_timeout(&Command::Ping), DEFAULT_RESPONSE_TIMEOUT);
         assert!(SEND_RESPONSE_TIMEOUT > Duration::from_secs(30));
+    }
+}
+
+#[cfg(all(test, unix))]
+mod line_tests {
+    use super::*;
+    use tempfile::TempDir;
+    use tokio::net::UnixListener;
+
+    async fn silent_server(
+        close_immediately: bool,
+    ) -> (TempDir, IpcClient, tokio::task::JoinHandle<()>) {
+        let directory = tempfile::tempdir().unwrap();
+        let socket_path = directory.path().join("daemon.sock");
+        let token_path = directory.path().join("capability");
+        std::fs::write(&token_path, "fixture-capability\n").unwrap();
+        let listener = UnixListener::bind(&socket_path).unwrap();
+        let task = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut lines = BufReader::new(stream).lines();
+            assert!(lines.next_line().await.unwrap().is_some());
+            if !close_immediately {
+                std::future::pending::<()>().await;
+            }
+        });
+        (
+            directory,
+            IpcClient::from_paths(socket_path, token_path),
+            task,
+        )
+    }
+
+    async fn error_server(code: &'static str) -> (TempDir, IpcClient, tokio::task::JoinHandle<()>) {
+        let directory = tempfile::tempdir().unwrap();
+        let socket_path = directory.path().join("daemon.sock");
+        let token_path = directory.path().join("capability");
+        std::fs::write(&token_path, "fixture-capability\n").unwrap();
+        let listener = UnixListener::bind(&socket_path).unwrap();
+        let task = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut lines = BufReader::new(stream).lines();
+            let line = lines.next_line().await.unwrap().unwrap();
+            let request: Request = serde_json::from_str(&line).unwrap();
+            let response = Response::error(request.id, code, "fixture delivery outcome");
+            let mut encoded = serde_json::to_vec(&response).unwrap();
+            encoded.push(b'\n');
+            lines.get_mut().write_all(&encoded).await.unwrap();
+            lines.get_mut().flush().await.unwrap();
+        });
+        (
+            directory,
+            IpcClient::from_paths(socket_path, token_path),
+            task,
+        )
+    }
+
+    async fn recording_failed_server(
+        sent: emo_core::SentRef,
+    ) -> (TempDir, IpcClient, tokio::task::JoinHandle<()>) {
+        let directory = tempfile::tempdir().unwrap();
+        let socket_path = directory.path().join("daemon.sock");
+        let token_path = directory.path().join("capability");
+        std::fs::write(&token_path, "fixture-capability\n").unwrap();
+        let listener = UnixListener::bind(&socket_path).unwrap();
+        let task = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut lines = BufReader::new(stream).lines();
+            let line = lines.next_line().await.unwrap().unwrap();
+            let request: Request = serde_json::from_str(&line).unwrap();
+            let response = Response::new(request.id, ResponseBody::SentButRecordingFailed { sent });
+            let mut encoded = serde_json::to_vec(&response).unwrap();
+            encoded.push(b'\n');
+            lines.get_mut().write_all(&encoded).await.unwrap();
+            lines.get_mut().flush().await.unwrap();
+        });
+        (
+            directory,
+            IpcClient::from_paths(socket_path, token_path),
+            task,
+        )
+    }
+
+    async fn raw_response_server(
+        mut response: Vec<u8>,
+    ) -> (TempDir, IpcClient, tokio::task::JoinHandle<()>) {
+        let directory = tempfile::tempdir().unwrap();
+        let socket_path = directory.path().join("daemon.sock");
+        let token_path = directory.path().join("capability");
+        std::fs::write(&token_path, "fixture-capability\n").unwrap();
+        let listener = UnixListener::bind(&socket_path).unwrap();
+        let task = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut lines = BufReader::new(stream).lines();
+            assert!(lines.next_line().await.unwrap().is_some());
+            response.push(b'\n');
+            lines.get_mut().write_all(&response).await.unwrap();
+            lines.get_mut().flush().await.unwrap();
+        });
+        (
+            directory,
+            IpcClient::from_paths(socket_path, token_path),
+            task,
+        )
+    }
+
+    #[test]
+    fn line_confirmation_timeout_covers_http_deadline_with_margin() {
+        let command = Command::ConfirmLineSend {
+            operation_id: "fixture-operation".into(),
+            owner_confirmation: "fixture-proof".into(),
+        };
+        assert_eq!(
+            response_timeout(&command),
+            emo_channel_line::HTTP_REQUEST_TIMEOUT + LINE_RESPONSE_TIMEOUT_MARGIN
+        );
+        assert!(response_timeout(&command) > emo_channel_line::HTTP_REQUEST_TIMEOUT);
+        assert_eq!(response_timeout(&Command::Ping), Duration::from_secs(15));
+    }
+
+    #[tokio::test]
+    async fn line_confirmation_unknown_outcome_code_maps_to_the_typed_error() {
+        let (_directory, client, server) = error_server("delivery_outcome_unknown").await;
+        let error = client
+            .request(Command::ConfirmLineSend {
+                operation_id: "fixture-operation".into(),
+                owner_confirmation: "fixture-proof".into(),
+            })
+            .await
+            .unwrap_err();
+        assert!(matches!(error, EmoError::DeliveryOutcomeUnknown));
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn line_confirmation_authorization_revocation_maps_to_the_typed_error() {
+        let (_directory, client, server) = error_server("channel_authorization_revoked").await;
+        let error = client
+            .request(Command::ConfirmLineSend {
+                operation_id: "fixture-operation".into(),
+                owner_confirmation: "fixture-proof".into(),
+            })
+            .await
+            .unwrap_err();
+        assert!(matches!(error, EmoError::ChannelAuthorizationRevoked));
+        assert!(
+            error
+                .to_string()
+                .contains("do not retry or reapprove automatically")
+        );
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn line_confirmation_rejected_remains_distinct_from_authorization_revocation() {
+        let (_directory, client, server) = error_server("line_confirmation_rejected").await;
+        let error = client
+            .request(Command::ConfirmLineSend {
+                operation_id: "fixture-operation".into(),
+                owner_confirmation: "fixture-proof".into(),
+            })
+            .await
+            .unwrap_err();
+        assert!(matches!(&error, EmoError::Ipc(_)));
+        assert!(!matches!(&error, EmoError::ChannelAuthorizationRevoked));
+        assert!(!matches!(&error, EmoError::DeliveryOutcomeUnknown));
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn sent_but_recording_failed_maps_to_the_typed_error_with_reference() {
+        let sent = emo_core::SentRef {
+            channel: "line".into(),
+            conversation_id: "user:U123".into(),
+            message_id: "42".into(),
+            timestamp: 1,
+            size: 17,
+        };
+        let (_directory, client, server) = recording_failed_server(sent.clone()).await;
+        let error = client
+            .request(Command::ConfirmLineSend {
+                operation_id: "fixture-operation".into(),
+                owner_confirmation: "fixture-proof".into(),
+            })
+            .await
+            .unwrap_err();
+        let rendered = error.to_string();
+        assert!(rendered.contains("message was sent"));
+        assert!(rendered.contains("message_id: \"42\""));
+        assert!(rendered.contains("do not retry or reapprove automatically"));
+        match error {
+            EmoError::SentButRecordingFailed { sent: recorded } => assert_eq!(recorded, sent),
+            other => panic!("unexpected error: {other:?}"),
+        }
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn line_confirmation_malformed_response_has_unknown_delivery_outcome() {
+        let (_directory, client, server) = raw_response_server(b"not-json".to_vec()).await;
+        let error = client
+            .request(Command::ConfirmLineSend {
+                operation_id: "fixture-operation".into(),
+                owner_confirmation: "fixture-proof".into(),
+            })
+            .await
+            .unwrap_err();
+        assert!(matches!(error, EmoError::DeliveryOutcomeUnknown));
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn line_confirmation_mismatched_response_id_has_unknown_delivery_outcome() {
+        let response = Response::new(
+            999,
+            ResponseBody::Pong {
+                version: "fixture".into(),
+            },
+        );
+        let (_directory, client, server) =
+            raw_response_server(serde_json::to_vec(&response).unwrap()).await;
+        let error = client
+            .request(Command::ConfirmLineSend {
+                operation_id: "fixture-operation".into(),
+                owner_confirmation: "fixture-proof".into(),
+            })
+            .await
+            .unwrap_err();
+        assert!(matches!(error, EmoError::DeliveryOutcomeUnknown));
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn line_confirmation_unexpected_response_has_unknown_delivery_outcome() {
+        let response = Response::new(
+            1,
+            ResponseBody::Pong {
+                version: "fixture".into(),
+            },
+        );
+        let (_directory, client, server) =
+            raw_response_server(serde_json::to_vec(&response).unwrap()).await;
+        let error = client
+            .request(Command::ConfirmLineSend {
+                operation_id: "fixture-operation".into(),
+                owner_confirmation: "fixture-proof".into(),
+            })
+            .await
+            .unwrap_err();
+        assert!(matches!(error, EmoError::DeliveryOutcomeUnknown));
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn ordinary_ipc_malformed_response_remains_a_json_error() {
+        let (_directory, client, server) = raw_response_server(b"not-json".to_vec()).await;
+        let error = client.request(Command::Ping).await.unwrap_err();
+        assert!(matches!(error, EmoError::Json(_)));
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn line_confirmation_response_timeout_has_unknown_delivery_outcome() {
+        let (_directory, client, server) = silent_server(false).await;
+        let error = client
+            .request_with_timeout(
+                Command::ConfirmLineSend {
+                    operation_id: "fixture-operation".into(),
+                    owner_confirmation: "fixture-proof".into(),
+                },
+                Duration::from_millis(20),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(error, EmoError::DeliveryOutcomeUnknown));
+        assert!(
+            error
+                .to_string()
+                .contains("do not retry or reapprove automatically")
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn line_confirmation_connection_close_has_unknown_delivery_outcome() {
+        let (_directory, client, server) = silent_server(true).await;
+        let error = client
+            .request(Command::ConfirmLineSend {
+                operation_id: "fixture-operation".into(),
+                owner_confirmation: "fixture-proof".into(),
+            })
+            .await
+            .unwrap_err();
+        assert!(matches!(error, EmoError::DeliveryOutcomeUnknown));
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn ordinary_ipc_timeout_remains_an_ipc_error() {
+        let (_directory, client, server) = silent_server(false).await;
+        let error = client
+            .request_with_timeout(Command::Ping, Duration::from_millis(20))
+            .await
+            .unwrap_err();
+        assert!(matches!(error, EmoError::Ipc(_)));
+        server.abort();
     }
 }

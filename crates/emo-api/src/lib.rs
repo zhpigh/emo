@@ -560,6 +560,16 @@ pub fn error_code(error: &EmoError) -> &'static str {
         // direct send. The code is stable so a client can branch on it.
         EmoError::SendConfirmationRequired => "send_confirmation_required",
         EmoError::InvalidSendConfirmation => "invalid_send_confirmation",
+        // A channel that is not configured, or that cannot perform the
+        // requested operation, is a stable, content-free condition.
+        EmoError::ChannelUnavailable => "channel_unavailable",
+        // A revoked channel grant is distinct from an unconfigured channel:
+        // the caller must not silently re-approve it.
+        EmoError::ChannelAuthorizationRevoked => "channel_authorization_revoked",
+        // An unknown delivery outcome is never retryable and never re-approvable.
+        EmoError::DeliveryOutcomeUnknown => "delivery_outcome_unknown",
+        // The send succeeded but the metadata-only task fact was not recorded.
+        EmoError::SentButRecordingFailed { .. } => "sent_but_recording_failed",
         EmoError::DesktopNotFound(_) => "desktop_not_found",
         EmoError::DesktopUnsupported => "desktop_unsupported",
         EmoError::DesktopInternal(_) => "desktop_internal",

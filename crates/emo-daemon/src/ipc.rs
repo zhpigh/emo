@@ -85,6 +85,21 @@ pub enum Command {
         approval_id: String,
         confirmation_code: SecretString,
     },
+    /// Prepare an exact LINE text push for owner confirmation. This command
+    /// never charges budget or calls the channel adapter.
+    PrepareLineSend {
+        conversation_id: String,
+        body_base64: String,
+    },
+    /// Retrieve a still-pending LINE operation by its unguessable operation id.
+    GetLineSendPending {
+        operation_id: String,
+    },
+    /// Confirm and execute exactly one prepared LINE operation.
+    ConfirmLineSend {
+        operation_id: String,
+        owner_confirmation: String,
+    },
     Subscribe {
         conversation_id: Option<String>,
         after: Option<String>,
@@ -117,6 +132,11 @@ impl std::fmt::Debug for Command {
             Self::ReviewEmail { .. } => "review_email",
             Self::ApproveEmail { .. } => "approve_email",
             Self::SendMessage { .. } => "send_message",
+            Self::PrepareSend { .. } => "prepare_send",
+            Self::SendMessageConfirmed { .. } => "send_message_confirmed",
+            Self::PrepareLineSend { .. } => "prepare_line_send",
+            Self::GetLineSendPending { .. } => "get_line_send_pending",
+            Self::ConfirmLineSend { .. } => "confirm_line_send",
             Self::Subscribe { .. } => "subscribe",
             Self::DesktopStatus { .. } => "desktop_status",
             Self::ListDesktopConversations { .. } => "list_desktop_conversations",
@@ -145,7 +165,7 @@ impl std::fmt::Debug for Request {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ResponseBody {
     Pong {
@@ -208,6 +228,12 @@ pub enum ResponseBody {
     ApprovalPending {
         preview: SendPreview,
     },
+    LineSendPrepared {
+        prepared: crate::confirmation::LineSendPrepared,
+    },
+    LineSendPending {
+        pending: crate::confirmation::LineSendPending,
+    },
     Subscribed,
     Event {
         message: MessageView,
@@ -238,6 +264,36 @@ pub enum ResponseBody {
     },
 }
 
+impl std::fmt::Debug for ResponseBody {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let kind = match self {
+            Self::Pong { .. } => "pong",
+            Self::Status { .. } => "status",
+            Self::Stopping => "stopping",
+            Self::Channels { .. } => "channels",
+            Self::Connections { .. } => "connections",
+            Self::Connection { .. } => "connection",
+            Self::Conversations { .. } => "conversations",
+            Self::Messages { .. } => "messages",
+            Self::Sent { .. } => "sent",
+            Self::EmailPrepared { .. } => "email_prepared",
+            Self::EmailReview { .. } => "email_review",
+            Self::EmailApproved => "email_approved",
+            Self::SentButRecordingFailed { .. } => "sent_but_recording_failed",
+            Self::ApprovalPending { .. } => "approval_pending",
+            Self::LineSendPrepared { .. } => "line_send_prepared",
+            Self::LineSendPending { .. } => "line_send_pending",
+            Self::Subscribed => "subscribed",
+            Self::Event { .. } => "event",
+            Self::DesktopStatus { .. } => "desktop_status",
+            Self::DesktopConversations { .. } => "desktop_conversations",
+            Self::DesktopConversation { .. } => "desktop_conversation",
+            Self::Error { .. } => "error",
+        };
+        f.debug_tuple("ResponseBody").field(&kind).finish()
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Response {
     pub id: u64,
@@ -265,5 +321,87 @@ impl Response {
                 limit: None,
             },
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn debug_output_redacts_bodies_proofs_and_capability_tokens() {
+        let command = Command::PrepareLineSend {
+            conversation_id: "user:U123".into(),
+            body_base64: "c2VjcmV0LWJvZHk=".into(),
+        };
+        let request = Request {
+            protocol: PROTOCOL_VERSION,
+            token: "capability-canary".into(),
+            id: 7,
+            command,
+        };
+        let rendered = format!("{request:?}");
+        assert!(rendered.contains("prepare_line_send"));
+        assert!(!rendered.contains("c2VjcmV0LWJvZHk="));
+        assert!(!rendered.contains("capability-canary"));
+
+        let response = Response::new(
+            7,
+            ResponseBody::LineSendPending {
+                pending: crate::confirmation::LineSendPending {
+                    operation_id: "operation-canary".into(),
+                    channel: "line".into(),
+                    conversation_id: "user:U123".into(),
+                    body_base64: "c2VjcmV0LWJvZHk=".into(),
+                    content_sha256: "digest-canary".into(),
+                    operation_digest: "operation-digest-canary".into(),
+                    expires_at_unix_ms: 1,
+                },
+            },
+        );
+        let rendered = format!("{response:?}");
+        assert!(rendered.contains("line_send_pending"));
+        assert!(!rendered.contains("c2VjcmV0LWJvZHk="));
+        assert!(!rendered.contains("operation-canary"));
+
+        let prepared = Response::new(
+            8,
+            ResponseBody::LineSendPrepared {
+                prepared: crate::confirmation::LineSendPrepared {
+                    operation_id: "prepared-operation".into(),
+                    channel: "line".into(),
+                    conversation_id: "user:U123".into(),
+                    content_sha256: "prepared-digest".into(),
+                    expires_at_unix_ms: 123,
+                },
+            },
+        );
+        let encoded = serde_json::to_string(&prepared).unwrap();
+        assert!(encoded.contains("line_send_prepared"));
+        assert!(!encoded.contains("body"));
+        assert!(!encoded.contains("operation_digest"));
+        let rendered = format!("{prepared:?}");
+        assert!(rendered.contains("line_send_prepared"));
+        assert!(!rendered.contains("prepared-operation"));
+
+        let recording_failed = Response::new(
+            9,
+            ResponseBody::SentButRecordingFailed {
+                sent: SentRef {
+                    channel: "line".into(),
+                    conversation_id: "user:U123".into(),
+                    message_id: "42".into(),
+                    timestamp: 1,
+                    size: 17,
+                },
+            },
+        );
+        let encoded = serde_json::to_value(&recording_failed).unwrap();
+        assert_eq!(encoded["kind"], "sent_but_recording_failed");
+        assert_eq!(encoded["sent"]["message_id"], "42");
+        let rendered = format!("{recording_failed:?}");
+        assert!(rendered.contains("sent_but_recording_failed"));
+        assert!(!rendered.contains("user:U123"));
+        assert!(!rendered.contains("\"42\""));
     }
 }

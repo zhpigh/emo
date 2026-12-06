@@ -32,6 +32,10 @@ pub enum EmoError {
     SendConfirmationRequired,
     #[error("send confirmation is invalid, expired, or already used")]
     InvalidSendConfirmation,
+    #[error(
+        "channel authorization was revoked or is unavailable; do not retry or reapprove automatically"
+    )]
+    ChannelAuthorizationRevoked,
     #[error("desktop connector {state:?}: {reason:?}")]
     Desktop {
         state: DesktopConnectorState,
@@ -45,10 +49,18 @@ pub enum EmoError {
     DesktopInternal(String),
     #[error("channel operation failed: {0}")]
     Channel(String),
+    #[error("requested channel is not configured or cannot perform this operation")]
+    ChannelUnavailable,
     #[error("daemon IPC failed: {0}")]
     Ipc(String),
     #[error("daemon IPC connection closed")]
     IpcDisconnected,
+    #[error("delivery outcome is unknown; do not retry or reapprove automatically")]
+    DeliveryOutcomeUnknown,
+    #[error(
+        "message was sent but the task fact could not be recorded; sent reference {sent:?}; do not retry or reapprove automatically"
+    )]
+    SentButRecordingFailed { sent: SentRef },
     #[error("daemon authorization failed")]
     Unauthorized,
     #[error("request timed out")]
@@ -1225,6 +1237,23 @@ impl Policy {
                 .any(|candidate| candidate == conversation_id)
     }
 
+    /// Require exact owner-configured channel and conversation grants.
+    ///
+    /// Unlike the default allowlist behavior, empty lists and wildcard entries
+    /// never grant access. The daemon uses this stricter boundary for channels
+    /// whose credentials alone must not authorize outbound traffic.
+    pub fn permits_explicit_grant(&self, channel: &str, conversation_id: &str) -> bool {
+        self.allow_send
+            && self
+                .allowed_channels
+                .iter()
+                .any(|candidate| candidate == channel)
+            && self
+                .allowed_conversations
+                .iter()
+                .any(|candidate| candidate == conversation_id)
+    }
+
     pub fn check_size(&self, size: usize) -> EmoResult<()> {
         if size > self.max_message_bytes {
             return Err(EmoError::MessageTooLarge {
@@ -1434,6 +1463,46 @@ mod tests {
         assert!(!enabled.permits_conversation("oc_any"));
         assert!(enabled.permits_conversation("oc_favorite"));
         assert!(enabled.permits_channel("feishu"));
+    }
+
+    #[test]
+    fn explicit_grants_require_exact_channel_and_conversation_entries() {
+        let policy = Policy::default();
+        assert!(!policy.permits_explicit_grant("line", "user:U123"));
+
+        let channel_only = Policy {
+            allowed_channels: vec!["line".into()],
+            ..Policy::default()
+        };
+        assert!(!channel_only.permits_explicit_grant("line", "user:U123"));
+
+        let conversation_only = Policy {
+            allowed_conversations: vec!["user:U123".into()],
+            ..Policy::default()
+        };
+        assert!(!conversation_only.permits_explicit_grant("line", "user:U123"));
+
+        let wildcard = Policy {
+            allowed_channels: vec!["*".into()],
+            allowed_conversations: vec!["*".into()],
+            ..Policy::default()
+        };
+        assert!(!wildcard.permits_explicit_grant("line", "user:U123"));
+
+        let exact = Policy {
+            allowed_channels: vec!["line".into()],
+            allowed_conversations: vec!["user:U123".into()],
+            ..Policy::default()
+        };
+        assert!(exact.permits_explicit_grant("line", "user:U123"));
+        assert!(!exact.permits_explicit_grant("line", "user:U456"));
+        assert!(!exact.permits_explicit_grant("feishu", "user:U123"));
+
+        let disabled = Policy {
+            allow_send: false,
+            ..exact
+        };
+        assert!(!disabled.permits_explicit_grant("line", "user:U123"));
     }
 
     #[test]

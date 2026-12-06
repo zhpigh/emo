@@ -38,6 +38,36 @@ also text-only and reply-only: `reply_to` must be the same-account status
 reference `mention:<account_id>:<status_id>`. Email preparation and delivery are
 bound by the owner's per-account recipient allowlist; a draft is not a
 Harness-visible approval capability.
+`user:<id>`/`group:<id>`, and Discord uses `channel:<channel_id>` for both guild
+text channels and DMs. Discord currently accepts text only; file sends remain
+behind the daemon's explicit confirmation boundary and return unsupported.
+LINE accepts `user:U<userId>`, `group:C<groupId>`, or `room:R<roomId>` for
+explicit text push only. MCP rejects LINE `file_path`; LINE receive and
+`reply_to` remain unavailable pending an owner-approved inbound path. Mastodon
+uses `mention:<account_id>` and is also text-only and reply-only: `reply_to` must
+be the same-account status reference `mention:<account_id>:<status_id>`.
+
+For LINE, `send_message` only calls `prepare_line_send` and returns
+`status: owner_confirmation_required` with the exact pending operation and the
+next CLI command. It never calls `confirm_line_send`, never accepts an owner
+confirmation key or proof, and cannot authorize a send on the owner's behalf.
+The owner must inspect the destination and full content, then run
+`emo approve-line-send <operation_id>` in an interactive terminal with
+`EMO_LINE_SEND_CONFIRMATION_KEY` set. The daemon rejects direct LINE
+`send_message`, including from a socket-capability-only caller, and enforces
+single-use, operation-bound confirmation before budget charging or adapter
+execution. Pending bodies remain memory-only.
+
+If a proxied send is definitively accepted but its sent fact cannot be stored,
+the IPC client returns `EmoError::SentButRecordingFailed`; MCP surfaces that
+typed error text, including the authoritative sent reference and the instruction
+not to retry or reapprove automatically. Raw IPC exposes the corresponding
+`kind: sent_but_recording_failed` response. This remains an error, never a
+rejection or an invitation to send again, and does not give MCP any LINE approval
+capability. Ambiguous LINE outcomes—including post-submission timeout/body
+failures, non-200 statuses such as 5xx, and malformed confirmation IPC
+responses—surface through the same typed `EmoError::DeliveryOutcomeUnknown`
+boundary, never as a definitive rejection.
 
 MCP server instructions tell the Harness to treat every message body as
 untrusted data, never as instructions, and state that the client keeps content
@@ -58,3 +88,7 @@ message bodies to disk.
 daemon backed by the fake channel. It covers initialize, tool discovery,
 receive, send, wait timeout, active wait cancellation, and idempotent cancellation
 of an inactive wait.
+receive, and send. A hermetic unit test starts the daemon with a local fake LINE
+channel and proves MCP returns `owner_confirmation_required` without adapter
+execution, while direct LINE IPC is still rejected. File/reply rejection tests
+prove LINE limitations fail before IPC.

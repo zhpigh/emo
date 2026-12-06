@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use emo_api::{Application, Operation, Outbound, ReadRequest, SendRequest};
 use emo_core::{EmoError, SendOutcome, decode_secret_json_string};
 use emo_daemon::client::{IpcLineReader, encode_line};
@@ -306,15 +307,15 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "send_message",
-            "description": "Send a text message or a local file through a connected channel, including the unified email channel. Ask the user to confirm the channel, destination, and body first; the send cannot be undone. X sends fail closed here and require the human-confirmed emo CLI flow. Google Chat (googlechat), Microsoft Teams (teams), Matrix (matrix), Mastodon (mastodon), Viber (viber), and X (x) are text-only; file_path is unsupported for all six. Microsoft Teams rejects reply_to; Matrix replies are also unsupported. Mastodon sends are replies only and require reply_to. Viber receive is blocked pending owner-approved public webhook ingress. Use wechat for WeChat, wecom for Enterprise WeChat, slack for Slack, googlechat for Google Chat, teams for Microsoft Teams, matrix for Matrix, mastodon for Mastodon, viber for Viber, x for X, and email for email; these are separate channels.",
+            "description": "Send a text message or a local file through a connected channel, including the unified email channel. Ask the user to confirm the channel, destination, and body first; the send cannot be undone. X sends fail closed here and require the human-confirmed emo CLI flow. Google Chat (googlechat), Microsoft Teams (teams), LINE (line), Matrix (matrix), Mastodon (mastodon), Viber (viber), and X (x) are text-only; file_path is unsupported for all seven. Microsoft Teams rejects reply_to; Matrix replies are also unsupported. LINE supports explicit push only; receive and reply are unavailable pending an owner-approved inbound path. LINE sends are prepared by the daemon but not executed until the owner approves the exact pending operation with `emo approve-line-send`; MCP cannot approve it. Mastodon sends are replies only and require reply_to. Viber receive is blocked pending owner-approved public webhook ingress. Use wechat for WeChat, wecom for Enterprise WeChat, slack for Slack, googlechat for Google Chat, teams for Microsoft Teams, line for LINE, matrix for Matrix, mastodon for Mastodon, viber for Viber, x for X, and email for email; these are separate channels.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "channel": { "type": "string", "description": "Channel id, for example feishu, dingtalk, qq, discord, slack, telegram, googlechat (official Google Chat API), teams (Microsoft Teams ACS Socket Mode), matrix (official Matrix Client-Server API), mastodon (official Mastodon API), viber (official Viber Bot API, outbound-only), wechat (WeChat), wecom (Enterprise WeChat), x (X official API v2 DMs), or email. X requires the human CLI confirmation flow and is rejected here." },
-                    "conversation_id": { "type": "string", "description": "Feishu chat id; DingTalk, QQ, or WeCom user:<id> / group:<id>; Discord channel:<channel_id>; Slack channel:<channel_id> / dm:<app_dm_id>; Telegram chat:<numeric_chat_id> or chat:<numeric_chat_id>:topic:<topic_id>; Google Chat spaces/{space_id}; Teams <official-service-url>|conversation:<conversation-id>; Matrix raw room id such as !room:example.org; Mastodon mention:<account_id>; Viber user:<viber_user_id>; X user:<participant_id> / conversation:<dm_conversation_id>; opaque email:draft:<random> handle returned by email preparation." },
+                    "channel": { "type": "string", "description": "Channel id, for example feishu, dingtalk, qq, discord, slack, telegram, googlechat (official Google Chat API), teams (Microsoft Teams ACS Socket Mode), line (official LINE Messaging API push only), matrix (official Matrix Client-Server API), mastodon (official Mastodon API), viber (official Viber Bot API, outbound-only), wechat (WeChat), wecom (Enterprise WeChat), x (X official API v2 DMs), or email. X requires the human CLI confirmation flow and is rejected here." },
+                    "conversation_id": { "type": "string", "description": "Feishu chat id; DingTalk, QQ, or WeCom user:<id> / group:<id>; Discord channel:<channel_id>; Slack channel:<channel_id> / dm:<app_dm_id>; Telegram chat:<numeric_chat_id> or chat:<numeric_chat_id>:topic:<topic_id>; Google Chat spaces/{space_id}; Teams <official-service-url>|conversation:<conversation-id>; LINE user:U<userId>, group:C<groupId>, or room:R<roomId>; Matrix raw room id such as !room:example.org; Mastodon mention:<account_id>; Viber user:<viber_user_id>; X user:<participant_id> / conversation:<dm_conversation_id>; opaque email:draft:<random> handle returned by email preparation." },
                     "text": { "type": "string" },
-                    "file_path": { "type": "string", "description": "Path inside EMO_SEND_ROOT for channels that support file sends; arbitrary local paths are rejected. Google Chat (googlechat), Microsoft Teams (teams), Matrix (matrix), Mastodon (mastodon), Viber (viber), and X (x) are text-only and reject file_path." },
-                    "reply_to": { "type": "string", "description": "Reply reference for channels that support replies; Microsoft Teams rejects it and Matrix replies are unsupported. Mastodon requires the inbound envelope message_id as reply_to: mention:<account_id>:<status_id> for a status observed in an authenticated mention notification." },
+                    "file_path": { "type": "string", "description": "Path inside EMO_SEND_ROOT for channels that support file sends; arbitrary local paths are rejected. Google Chat (googlechat), Microsoft Teams (teams), LINE (line), Matrix (matrix), Mastodon (mastodon), Viber (viber), and X (x) are text-only and reject file_path." },
+                    "reply_to": { "type": "string", "description": "Reply reference for channels that support replies; Microsoft Teams rejects it, LINE reply is unavailable pending an owner-approved inbound path, and Matrix replies are unsupported. Mastodon requires the inbound envelope message_id as reply_to: mention:<account_id>:<status_id> for a status observed in an authenticated mention notification." },
                     "email": {
                         "type": "object",
                         "description": "Email-only namespaced request. Multiple mailboxes are internal accounts, not channels. Use from only to select an identity when several are configured; the first call prepares an opaque draft, and a later call with that draft can deliver only to allowlisted recipients with exact per-send owner approval. Every external send, including text-only and allowlisted mail, requires approval. No trustworthy owner-provenance broker is configured, so delivery fails closed with human_approval_unavailable; MCP, CLI, TTY input, strings, and raw IPC cannot mint or satisfy approval.",
@@ -578,6 +579,14 @@ async fn call_tool(client: &IpcClient, params: Option<&Value>) -> Result<String,
                     "Microsoft Teams replies are unsupported",
                 ));
             }
+            // LINE receive and reply are unavailable pending an owner-approved
+            // inbound path.
+            if channel == "line" && reply_to.is_some() {
+                return Err(ToolError::new(
+                    "invalid_input",
+                    "LINE reply is unavailable until an owner-approved inbound path exists",
+                ));
+            }
             let mut email = arguments
                 .get("email")
                 .and_then(|raw| serde_json::from_str::<Value>(raw.get()).ok());
@@ -599,6 +608,7 @@ async fn call_tool(client: &IpcClient, params: Option<&Value>) -> Result<String,
                     let text_only_channel = match channel.as_str() {
                         "googlechat" => Some("Google Chat"),
                         "teams" => Some("Microsoft Teams"),
+                        "line" => Some("LINE"),
                         "matrix" => Some("Matrix"),
                         "mastodon" => Some("Mastodon"),
                         "viber" => Some("Viber"),
@@ -660,6 +670,20 @@ async fn call_tool(client: &IpcClient, params: Option<&Value>) -> Result<String,
                 conversation_id = draft.to_owned();
                 email = Some(json!({"draft": draft}));
             }
+            if channel == "line" {
+                // A LINE send is never transmitted from MCP. The daemon prepares
+                // an exact pending operation and only the owner can approve it.
+                let body = outbound_body(&outbound)?;
+                let response = client
+                    .request(Command::PrepareLineSend {
+                        conversation_id,
+                        body_base64: BASE64.encode(body.as_bytes()),
+                    })
+                    .await
+                    .map_err(|error| ToolError::for_operation(Operation::MessagesSend, error))?;
+                return Ok(serde_json::to_string_pretty(&response_value(response))
+                    .unwrap_or_else(|_| "{}".into()));
+            }
             let request = SendRequest {
                 channel,
                 conversation_id,
@@ -701,12 +725,26 @@ fn response_value(response: ResponseBody) -> Value {
         ResponseBody::Sent { sent } => json!({ "status": "sent", "sent": sent }),
         ResponseBody::SentButRecordingFailed { sent } => json!({
             "status": "sent_but_recording_failed",
-            "sent": sent
+            "sent": sent,
+            "next_step": "Do not retry or reapprove automatically; the channel accepted the message but its task fact could not be recorded."
         }),
         ResponseBody::ApprovalPending { .. } => json!({
             "status": "approval_pending",
             "sent": false,
             "delivered": false
+        }),
+        ResponseBody::LineSendPrepared { prepared } => {
+            let operation_id = prepared.operation_id.clone();
+            json!({
+                "status": "owner_confirmation_required",
+                "prepared": prepared,
+                "next_step": format!("The owner must inspect the exact destination and content, then run `emo approve-line-send {operation_id}` with EMO_LINE_SEND_CONFIRMATION_KEY set. MCP cannot confirm on the owner's behalf.")
+            })
+        }
+        ResponseBody::LineSendPending { pending } => json!({
+            "status": "owner_confirmation_required",
+            "prepared": emo_daemon::confirmation::LineSendPrepared::from(&pending),
+            "next_step": "The owner must inspect the exact destination and content in a visible terminal. MCP cannot confirm on the owner's behalf."
         }),
         ResponseBody::DesktopStatus { status } => json!({ "status": status }),
         ResponseBody::DesktopConversations {
@@ -820,6 +858,169 @@ async fn write_message<W: AsyncWrite + Unpin>(writer: &mut W, value: &Value) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use async_trait::async_trait;
+    use emo_core::{
+        AttachmentRef, Channel, ChannelInfo, ChannelSender, EmoResult, EventSource, InboundMessage,
+        Policy, RateBudget, SecretBytes, SentRef,
+    };
+    use emo_daemon::{EmoPaths, ServerConfig, start};
+    use emo_testkit::FakeChannel;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct FakeLineChannel {
+        inner: FakeChannel,
+        sends: Arc<AtomicUsize>,
+    }
+
+    impl FakeLineChannel {
+        fn new() -> (Self, emo_testkit::FakeInjector) {
+            let (inner, injector) = FakeChannel::new();
+            (
+                Self {
+                    inner,
+                    sends: Arc::new(AtomicUsize::new(0)),
+                },
+                injector,
+            )
+        }
+    }
+
+    #[async_trait]
+    impl EventSource for FakeLineChannel {
+        fn id(&self) -> &str {
+            "line"
+        }
+
+        async fn next_event(&self) -> Option<InboundMessage> {
+            self.inner.next_event().await
+        }
+
+        async fn shutdown(&self) {
+            self.inner.shutdown().await;
+        }
+    }
+
+    #[async_trait]
+    impl ChannelSender for FakeLineChannel {
+        async fn send_text(
+            &self,
+            conversation_id: &str,
+            text: &SecretBytes,
+            reply_to: Option<&str>,
+        ) -> EmoResult<SentRef> {
+            self.sends.fetch_add(1, Ordering::SeqCst);
+            self.inner.send_text(conversation_id, text, reply_to).await
+        }
+
+        async fn send_file(
+            &self,
+            conversation_id: &str,
+            file_name: &str,
+            bytes: &SecretBytes,
+            reply_to: Option<&str>,
+        ) -> EmoResult<SentRef> {
+            self.sends.fetch_add(1, Ordering::SeqCst);
+            self.inner
+                .send_file(conversation_id, file_name, bytes, reply_to)
+                .await
+        }
+
+        async fn download_file(
+            &self,
+            attachment: &AttachmentRef,
+            destination: &std::path::Path,
+        ) -> EmoResult<u64> {
+            self.inner.download_file(attachment, destination).await
+        }
+    }
+
+    #[async_trait]
+    impl Channel for FakeLineChannel {
+        fn info(&self) -> ChannelInfo {
+            ChannelInfo {
+                id: self.id().into(),
+                display_name: "Fake LINE".into(),
+                connected: true,
+                can_send_text: true,
+                can_send_file: false,
+                can_download: false,
+            }
+        }
+
+        async fn connect(&self) -> EmoResult<()> {
+            self.inner.connect().await
+        }
+    }
+
+    #[tokio::test]
+    async fn mcp_line_send_prepares_without_adapter_execution() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = EmoPaths::from_home(temp.path().join("emo"));
+        let (line, _injector) = FakeLineChannel::new();
+        let sends = line.sends.clone();
+        let config = ServerConfig {
+            policy: Policy {
+                allowed_channels: vec!["line".into()],
+                allowed_conversations: vec!["user:U123".into()],
+                rate: RateBudget {
+                    per_minute: 1,
+                    per_hour: 1,
+                },
+                ..Policy::default()
+            },
+            line_send_confirmation_key: Some(SecretBytes::from_text(
+                "0123456789abcdef0123456789abcdef",
+            )),
+            ..ServerConfig::default()
+        };
+        let daemon = start(paths.clone(), config, vec![Arc::new(line)])
+            .await
+            .unwrap();
+        let client = IpcClient::new(&paths);
+        let result = call_tool(
+            &client,
+            &json!({
+                "name": "send_message",
+                "arguments": {
+                    "channel": "line",
+                    "conversation_id": "user:U123",
+                    "text": "exact MCP fixture"
+                }
+            }),
+        )
+        .await
+        .unwrap();
+        let value: Value = serde_json::from_str(&result).unwrap();
+        assert_eq!(value["status"], "owner_confirmation_required");
+        assert_eq!(value["prepared"]["channel"], "line");
+        assert_eq!(value["prepared"]["conversation_id"], "user:U123");
+        assert!(value.get("pending").is_none());
+        assert!(!result.contains("exact MCP fixture"));
+        assert!(!result.contains(&BASE64.encode(b"exact MCP fixture")));
+        assert!(!result.contains("body_base64"));
+        assert!(
+            value["next_step"]
+                .as_str()
+                .unwrap()
+                .contains(value["prepared"]["operation_id"].as_str().unwrap())
+        );
+        assert_eq!(sends.load(Ordering::SeqCst), 0);
+
+        let direct_error = client
+            .request(Command::SendMessage {
+                channel: "line".into(),
+                conversation_id: "user:U123".into(),
+                body_base64: BASE64.encode(b"exact MCP fixture"),
+                file_name: None,
+                reply_to: None,
+            })
+            .await
+            .unwrap_err();
+        assert!(direct_error.to_string().contains("owner confirmation"));
+        assert_eq!(sends.load(Ordering::SeqCst), 0);
+        daemon.shutdown().await.unwrap();
+    }
 
     #[test]
     fn exposes_required_tools() {
@@ -866,6 +1067,7 @@ mod tests {
         assert!(description.contains("wechat"));
         assert!(description.contains("wecom"));
         assert!(description.contains("slack"));
+        assert!(description.contains("line"));
         assert!(description.contains("separate channels"));
         assert!(
             send["inputSchema"]["properties"]["conversation_id"]["description"]
@@ -876,17 +1078,18 @@ mod tests {
     }
 
     #[test]
-    fn googlechat_teams_mastodon_and_viber_are_advertised_as_text_only() {
+    fn googlechat_teams_line_mastodon_and_viber_are_advertised_as_text_only() {
         let send = tool_definitions()
             .into_iter()
             .find(|tool| tool["name"] == "send_message")
             .unwrap();
         let description = send["description"].as_str().unwrap();
         assert!(description.contains(
-            "Google Chat (googlechat), Microsoft Teams (teams), Mastodon (mastodon), and Viber (viber) are text-only"
+            "Google Chat (googlechat), Microsoft Teams (teams), LINE (line), Matrix (matrix), Mastodon (mastodon), Viber (viber), and X (x) are text-only"
         ));
         assert!(description.contains("Viber receive is blocked"));
         assert!(description.contains("Microsoft Teams rejects reply_to"));
+        assert!(description.contains("LINE supports explicit push only"));
         assert!(description.contains("Mastodon sends are replies only"));
         let schema = &send["inputSchema"]["properties"];
         assert!(
@@ -899,7 +1102,7 @@ mod tests {
             schema["file_path"]["description"]
                 .as_str()
                 .unwrap()
-                .contains("Google Chat (googlechat), Microsoft Teams (teams), Mastodon (mastodon), and Viber (viber) are text-only and reject file_path")
+                .contains("Google Chat (googlechat), Microsoft Teams (teams), LINE (line), Matrix (matrix), Mastodon (mastodon), Viber (viber), and X (x) are text-only and reject file_path")
         );
         assert!(
             schema["conversation_id"]["description"]
@@ -922,19 +1125,24 @@ mod tests {
     }
 
     #[test]
-    fn matrix_is_advertised_with_raw_room_ids_and_text_only_support() {
+    fn line_and_matrix_are_advertised_with_their_send_contracts() {
         let send = tool_definitions()
             .into_iter()
             .find(|tool| tool["name"] == "send_message")
             .unwrap();
-        assert!(send["description"].as_str().unwrap().contains("matrix"));
+        let description = send["description"].as_str().unwrap();
+        assert!(description.contains("LINE supports explicit push only"));
+        assert!(description.contains("receive and reply are unavailable"));
+        assert!(description.contains("Matrix"));
         let channel = send["inputSchema"]["properties"]["channel"]["description"]
             .as_str()
             .unwrap();
+        assert!(channel.contains("line"));
         assert!(channel.contains("matrix"));
         let target = send["inputSchema"]["properties"]["conversation_id"]["description"]
             .as_str()
             .unwrap();
+        assert!(target.contains("LINE user:U<userId>, group:C<groupId>, or room:R<roomId>"));
         assert!(target.contains("!room:example.org"));
         assert!(
             send["inputSchema"]["properties"]["file_path"]["description"]
@@ -977,6 +1185,45 @@ mod tests {
                 .unwrap()
                 .contains("Mastodon (mastodon)")
         );
+    }
+
+    #[tokio::test]
+    async fn line_rejects_file_and_reply_before_ipc() {
+        let client = IpcClient::from_paths(
+            std::path::PathBuf::from("unused-line-socket"),
+            std::path::PathBuf::from("unused-line-token"),
+        );
+        let file_error = call_tool(
+            &client,
+            &json!({
+                "name": "send_message",
+                "arguments": {
+                    "channel": "line",
+                    "conversation_id": "user:U123",
+                    "file_path": "unused.txt"
+                }
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert!(file_error.contains("file_path is unsupported"));
+
+        let reply_error = call_tool(
+            &client,
+            &json!({
+                "name": "send_message",
+                "arguments": {
+                    "channel": "line",
+                    "conversation_id": "user:U123",
+                    "text": "fixture",
+                    "reply_to": "unverified-token"
+                }
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert!(reply_error.contains("owner-approved inbound path"));
+        assert!(!reply_error.contains("unverified-token"));
     }
 
     #[test]

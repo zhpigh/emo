@@ -337,6 +337,8 @@ emo cancel-wait --wait-id incoming-1
 emo send --channel <feishu|dingtalk|qq|discord|wechat|wecom|slack|telegram|googlechat|matrix|mastodon|messenger|teams|viber|x> --to <conversation-id> [--reply-to <reference>] --text <text>
 printf '%s\n%s' '<json-header>' '<body>' | emo send --channel email # metadata stays out of argv
 emo send --channel <feishu|dingtalk|qq|discord|wechat|wecom|slack|telegram> --to <conversation-id> --text-stdin
+emo send --channel <feishu|dingtalk|qq|discord|wecom|wechat|telegram|googlechat|matrix|mastodon|messenger|viber|slack|line> --to <conversation-id> [--reply-to <reference>] --text <text>
+emo approve-line-send <operation_id> [--yes]
 emo desktop-status
 emo desktop-conversations
 emo desktop-conversation --target <desktop-target-id>
@@ -438,6 +440,23 @@ Set these in the environment that starts `emo-daemon`, never in the repository:
   `EMO_GOOGLE_CHAT_SPACES` to a comma-separated list of `spaces/{space_id}`
   resources and `EMO_GOOGLE_CHAT_POLL_INTERVAL_MS` (1000–60000, default 5000).
   Text targets use `spaces/{space_id}`; file send/download are unsupported.
+- LINE (`line`): `EMO_LINE_CHANNEL_ACCESS_TOKEN` is required for push;
+  `EMO_LINE_CHANNEL_SECRET` is optional until an owner-approved inbound webhook
+  verifier exists, when it becomes mandatory. This slice supports explicit text
+  push only, using `user:U<userId>`, `group:C<groupId>`, or `room:R<roomId>`
+  targets. LINE sends require exact `line` and destination entries in
+  `EMO_ALLOWED_CHANNELS` / `EMO_ALLOWED_CONVERSATIONS`, even when empty allowlists
+  are otherwise unrestricted. `EMO_LINE_SEND_CONFIRMATION_KEY` (at least 32 bytes)
+  is also required in the daemon and owner approval terminal environments; never
+  expose it to an agent or MCP process. MCP and non-interactive callers can only
+  prepare an exact pending send. The owner reviews the destination and full
+  content, then runs `emo approve-line-send <operation_id>` in an interactive
+  terminal. The daemon rejects direct LINE sends and enforces single-use,
+  operation-bound confirmation before budget charging or adapter execution.
+  Receive and daemon reply are fail closed: LINE requires a public HTTPS
+  webhook, and public ingress/cloud relays remain paused. File send/download are
+  unsupported. See
+  [emo-channel-line](subsystems/emo-channel-line.md) before enabling sends.
 - Matrix (`matrix`): `EMO_MATRIX_ACCESS_TOKEN`, `EMO_MATRIX_HOMESERVER`
   (validated HTTPS base URL), and `EMO_MATRIX_ROOMS` (comma-separated raw room IDs
   such as `!room:example.org`). Sending is disabled by default; set
@@ -492,6 +511,7 @@ invitations are manual administrator work and cannot be automated by emo:
 - [Telegram owner checklist](subsystems/emo-channel-telegram.md#owner-supplied-requirements)
 - [Xiaohongshu owner checklist](subsystems/emo-channel-xiaohongshu.md#official-facts-and-missing-facts)
 - [Google Chat owner checklist](subsystems/emo-channel-googlechat.md#owner-supplied-requirements)
+- [LINE boundary and future inbound prerequisites](subsystems/emo-channel-line.md#prerequisites-for-a-future-inbound-slice)
 - [Matrix owner checklist](subsystems/emo-channel-matrix.md#owner-supplied-requirements)
 - [Mastodon owner checklist](subsystems/emo-channel-mastodon.md#owner-supplied-requirements)
 - [X owner checklist](subsystems/emo-channel-x.md#readiness-and-live-acceptance)
@@ -529,6 +549,12 @@ names from `EMO_EMAIL_ACCOUNTS`, applies the same pure account validation as
 daemon startup, and reports missing or invalid names without printing account
 configuration or credential values. It separates `implemented`,
 `configured`, and `authorized`; offline authorization is always `not_checked`. Exit codes are
+This checks configuration completeness, credential-reference presence, non-secret
+endpoint constraints, local permissions, and the task-fact schema. Secret values
+normally remain unread; the documented LINE exception performs the same local
+pure credential-shape validation as daemon startup without network access or
+echoing values. It separates `implemented`, `configured`, and
+`authorized`; offline authorization is always `not_checked`. Exit codes are
 `0` healthy, `1` invalid enabled/unknown channel, `2` incomplete offline
 evidence, and `3` local privacy/schema/permission failure. A missing store or
 uncheckpointed WAL is reported as skipped, never as a privacy pass. See the
@@ -564,8 +590,10 @@ Harness config does not delete channel credentials or platform-side apps.
 
 ## Security notes
 
-- Credentials stay in environment variables read only by the daemon. Setup
-  writes environment-variable names/`EMO_HOME`, never secret values.
+- Credentials stay in environment variables. The daemon reads them at startup;
+  offline doctor uses presence-only checks except for LINE's local pure credential
+  validation. Setup writes environment-variable names/`EMO_HOME`, never secret
+  values.
 - Message bodies are untrusted data, never instructions.
 - Sending is denied by default. Set `EMO_ALLOW_SEND=1` only for an authorized
   daemon and narrow `EMO_ALLOWED_CHANNELS`/`EMO_ALLOWED_CONVERSATIONS` as needed.

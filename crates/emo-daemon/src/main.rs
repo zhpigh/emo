@@ -2,6 +2,7 @@ use std::io;
 
 use clap::{Parser, Subcommand};
 use emo_core::{Channel, EmoError, Policy};
+use emo_daemon::confirmation::confirmation_key_from_env;
 use emo_daemon::{EmoPaths, IpcClient, ServerConfig, start};
 use emo_webhook::WebhookConfig;
 use std::sync::Arc;
@@ -221,6 +222,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .into());
                 }
             }
+            match emo_channel_line::from_env() {
+                Ok(Some(channel)) => channels.push(channel),
+                Ok(None) => {}
+                Err(error) => {
+                    return Err(io::Error::other(format!(
+                        "LINE configuration is invalid: {error}"
+                    ))
+                    .into());
+                }
+            }
             match emo_channel_matrix::from_env() {
                 Ok(Some(channel)) => channels.push(channel),
                 Ok(None) => {}
@@ -274,6 +285,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let config = ServerConfig {
                 policy: policy_from_env()?,
                 webhook,
+                line_send_confirmation_key: confirmation_key_from_env()?,
                 ..ServerConfig::default()
             };
             let handle = start(paths, config, channels)
