@@ -355,7 +355,7 @@ mod tests {
         assert_eq!(body["type"], "text");
         assert_eq!(parse_user_target("user:abc=").unwrap(), "abc=");
         assert_eq!("界".repeat(MAX_TEXT_CHARS).chars().count(), MAX_TEXT_CHARS);
-        let large = json!({"text": "界".repeat(MAX_TEXT_CHARS), "receiver": "abc="});
+        let large = json!({"text": "\0".repeat(MAX_TEXT_CHARS), "receiver": "abc="});
         assert!(serde_json::to_vec(&large).unwrap().len() > MAX_REQUEST_BYTES);
     }
 }
