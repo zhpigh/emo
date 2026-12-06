@@ -71,8 +71,10 @@ gh() {
                     '{number:91, state:$state, created_at:"2025-12-31T23:00:00Z", merged_at:$merged_at,
                     head:{sha:$sha}, user:{id:42}}' | jq -c "$filter"
             else
-                jq -nc --arg sha "$sha" --arg state "$pr_state" '{number:91, state:$state,
-                    created_at:"2026-12-01T10:00:00Z", merged_at:"2026-12-01T11:00:00Z",
+                jq -nc --arg sha "$sha" --arg state "$pr_state" \
+                    --argjson number "${PR_NUMBER_OVERRIDE:-91}" \
+                    --arg merged_at "${INVALID_MERGED_AT:-2026-12-01T11:00:00Z}" \
+                    '{number:$number, state:$state, created_at:"2026-12-01T10:00:00Z", merged_at:$merged_at,
                     head:{sha:$sha}, user:{id:42}, body:"SYNTHETIC_CANARY"}' \
                     | jq -c "$filter"
             fi
@@ -95,51 +97,74 @@ gh() {
             elif [[ -n ${MALFORMED_REVIEW_AUTHOR:-} ]]; then
                 jq -nc --argjson review "$MALFORMED_REVIEW_AUTHOR" '[$review]' | jq -c "$filter"
             elif [[ ${MISSING_REVIEW_TIMESTAMP:-0} == 1 ]]; then
-                jq -nc '[{user:{id:2,type:"User"}, state:"CHANGES_REQUESTED"}]' | jq -c "$filter"
+                jq -nc '[{id:104,user:{id:2,type:"User"}, state:"CHANGES_REQUESTED"}]' | jq -c "$filter"
             elif [[ ${MALFORMED_REVIEW_TIMESTAMP:-0} == 1 ]]; then
-                jq -nc '[{user:{id:2,type:"User"}, submitted_at:"not-a-date", state:"CHANGES_REQUESTED"}]' | jq -c "$filter"
+                jq -nc '[{id:104,user:{id:2,type:"User"}, submitted_at:"not-a-date", state:"CHANGES_REQUESTED"}]' | jq -c "$filter"
             elif [[ ${NO_REVIEWS:-0} == 1 ]]; then
                 jq -nc '[]' | jq -c "$filter"
             elif [[ ${PENDING_REVIEW:-0} == 1 ]]; then
                 # An ordinary pending GitHub review carries no submitted_at.
                 jq -nc --arg sha "$sha" '[
-                    {user:{id:2,type:"User"}, submitted_at:null, state:"PENDING", commit_id:$sha},
-                    {user:{id:42,type:"User"}, submitted_at:"2026-12-01T10:01:00Z", state:"COMMENTED", commit_id:$sha},
-                    {user:{id:1,type:"Bot"}, submitted_at:"2026-12-01T10:02:00Z", state:"COMMENTED", commit_id:$sha},
-                    {user:{id:2,type:"User"}, submitted_at:"2026-12-01T10:15:00Z", state:"COMMENTED", commit_id:$sha},
-                    {user:{id:2,type:"User"}, submitted_at:"2026-12-01T10:20:00Z", state:"CHANGES_REQUESTED", commit_id:$sha},
-                    {user:{id:2,type:"User"}, submitted_at:"2026-12-01T10:45:00Z", state:"APPROVED", commit_id:$sha}]' \
+                    {id:100,user:{id:2,type:"User"}, submitted_at:null, state:"PENDING", commit_id:$sha},
+                    {id:101,user:{id:42,type:"User"}, submitted_at:"2026-12-01T10:01:00Z", state:"COMMENTED", commit_id:$sha},
+                    {id:102,user:{id:1,type:"Bot"}, submitted_at:"2026-12-01T10:02:00Z", state:"COMMENTED", commit_id:$sha},
+                    {id:103,user:{id:2,type:"User"}, submitted_at:"2026-12-01T10:15:00Z", state:"COMMENTED", commit_id:$sha},
+                    {id:104,user:{id:2,type:"User"}, submitted_at:"2026-12-01T10:20:00Z", state:"CHANGES_REQUESTED", commit_id:$sha},
+                    {id:105,user:{id:2,type:"User"}, submitted_at:"2026-12-01T10:45:00Z", state:"APPROVED", commit_id:$sha}]' \
+                    | jq -c "$filter"
+            elif [[ ${PENDING_REVIEW_TIMESTAMP:-0} == 1 ]]; then
+                # A pending review that carries a submitted timestamp
+                # contradicts the pending contract: it must fail the whole
+                # evidence instead of being excluded while metrics continue.
+                jq -nc --arg sha "$sha" '[
+                    {id:100,user:{id:2,type:"User"}, submitted_at:"2026-12-01T10:05:00Z", state:"PENDING", commit_id:$sha},
+                    {id:104,user:{id:2,type:"User"}, submitted_at:"2026-12-01T10:20:00Z", state:"CHANGES_REQUESTED", commit_id:$sha},
+                    {id:105,user:{id:2,type:"User"}, submitted_at:"2026-12-01T10:45:00Z", state:"APPROVED", commit_id:$sha}]' \
                     | jq -c "$filter"
             elif [[ ${NO_CHANGE_REQUEST_REVIEWS:-0} == 1 ]]; then
                 jq -nc --arg sha "$sha" \
-                    '[{user:{id:2,type:"User"}, submitted_at:"2026-12-01T10:15:00Z", state:"APPROVED", commit_id:$sha}]' \
+                    '[{id:104,user:{id:2,type:"User"}, submitted_at:"2026-12-01T10:15:00Z", state:"APPROVED", commit_id:$sha}]' \
                     | jq -c "$filter"
             elif [[ ${LATER_CHANGE_REQUEST:-0} == 1 ]]; then
                 # The first request is answered by the first candidate; the
                 # later request is bound to the pre-fix commit and answered by a
                 # later handoff, then the exact head is approved.
+                jq -nc --arg sha "$sha" \
+                    --arg approval_at "${LATER_CHANGE_REQUEST_APPROVAL_AT:-2026-12-01T10:58:00Z}" '[
+                    {id:104,user:{id:2,type:"User"}, submitted_at:"2026-12-01T10:20:00Z", state:"CHANGES_REQUESTED", commit_id:"cccccccccccccccccccccccccccccccccccccccc"},
+                    {id:106,user:{id:2,type:"User"}, submitted_at:"2026-12-01T10:55:00Z", state:"CHANGES_REQUESTED", commit_id:"cccccccccccccccccccccccccccccccccccccccc"},
+                    {id:107,user:{id:2,type:"User"}, submitted_at:$approval_at, state:"APPROVED", commit_id:$sha}]' | jq -c "$filter"
+            elif [[ ${SIMULTANEOUS_CHANGE_REQUEST:-0} == 1 ]]; then
+                # Two independent change requests at the same instant. Their
+                # stable review IDs keep them two distinct requests, so each
+                # one needs its own handoff.
                 jq -nc --arg sha "$sha" '[
-                    {user:{id:2,type:"User"}, submitted_at:"2026-12-01T10:20:00Z", state:"CHANGES_REQUESTED", commit_id:"cccccccccccccccccccccccccccccccccccccccc"},
-                    {user:{id:2,type:"User"}, submitted_at:"2026-12-01T10:55:00Z", state:"CHANGES_REQUESTED", commit_id:"cccccccccccccccccccccccccccccccccccccccc"},
-                    {user:{id:2,type:"User"}, submitted_at:"2026-12-01T10:58:00Z", state:"APPROVED", commit_id:$sha}]' | jq -c "$filter"
+                    {id:104,user:{id:2,type:"User"}, submitted_at:"2026-12-01T10:20:00Z", state:"CHANGES_REQUESTED", commit_id:"cccccccccccccccccccccccccccccccccccccccc"},
+                    {id:106,user:{id:2,type:"User"}, submitted_at:"2026-12-01T10:20:00Z", state:"CHANGES_REQUESTED", commit_id:"cccccccccccccccccccccccccccccccccccccccc"},
+                    {id:107,user:{id:2,type:"User"}, submitted_at:"2026-12-01T10:45:00Z", state:"APPROVED", commit_id:$sha}]' | jq -c "$filter"
             elif [[ -n ${APPROVED_REVIEW_AT:-} ]]; then
                 jq -nc --arg at "$APPROVED_REVIEW_AT" --arg sha "$sha" \
-                    '[{user:{id:2,type:"User"}, submitted_at:$at, state:"APPROVED", commit_id:$sha}]' | jq -c "$filter"
+                    '[{id:104,user:{id:2,type:"User"}, submitted_at:$at, state:"APPROVED", commit_id:$sha}]' | jq -c "$filter"
+            elif [[ ${NULL_COMMIT_APPROVAL:-0} == 1 ]]; then
+                # An approval GitHub could not bind to a commit. It can never
+                # qualify as exact-head evidence.
+                jq -nc --arg at "${APPROVED_REVIEW_AT:-2026-12-01T10:35:00Z}" \
+                    '[{id:104,user:{id:2,type:"User"}, submitted_at:$at, state:"APPROVED", commit_id:null}]' | jq -c "$filter"
             elif [[ -n ${STALE_HEAD_REVIEW_AT:-} ]]; then
                 # A review bound to an earlier commit than the final head.
                 jq -nc --arg at "$STALE_HEAD_REVIEW_AT" \
-                    '[{user:{id:2,type:"User"}, submitted_at:$at, state:"APPROVED", commit_id:"cccccccccccccccccccccccccccccccccccccccc"}]' \
+                    '[{id:104,user:{id:2,type:"User"}, submitted_at:$at, state:"APPROVED", commit_id:"cccccccccccccccccccccccccccccccccccccccc"}]' \
                     | jq -c "$filter"
             else
                 # The default review history: an independent comment, an
                 # independent change request, and a fresh independent approval
                 # bound to the exact final head.
-                jq -nc --arg sha "$sha" --arg approval_at "${READY_APPROVAL_AT:-2026-12-01T10:35:00Z}" '[
-                    {user:{id:42,type:"User"}, submitted_at:"2026-12-01T10:01:00Z", state:"COMMENTED", commit_id:$sha},
-                    {user:{id:1,type:"Bot"}, submitted_at:"2026-12-01T10:02:00Z", state:"COMMENTED", commit_id:$sha},
-                    {user:{id:2,type:"User"}, submitted_at:"2026-12-01T10:15:00Z", state:"COMMENTED", body:"SYNTHETIC_CANARY", commit_id:$sha},
-                    {user:{id:2,type:"User"}, submitted_at:"2026-12-01T10:20:00Z", state:"CHANGES_REQUESTED", commit_id:$sha},
-                    {user:{id:2,type:"User"}, submitted_at:$approval_at, state:"APPROVED", commit_id:$sha}]' \
+                jq -nc --arg sha "$sha" --arg approval_at "${READY_APPROVAL_AT:-2026-12-01T10:45:00Z}" '[
+                    {id:101,user:{id:42,type:"User"}, submitted_at:"2026-12-01T10:01:00Z", state:"COMMENTED", commit_id:$sha},
+                    {id:102,user:{id:1,type:"Bot"}, submitted_at:"2026-12-01T10:02:00Z", state:"COMMENTED", commit_id:$sha},
+                    {id:103,user:{id:2,type:"User"}, submitted_at:"2026-12-01T10:15:00Z", state:"COMMENTED", body:"SYNTHETIC_CANARY", commit_id:$sha},
+                    {id:104,user:{id:2,type:"User"}, submitted_at:"2026-12-01T10:20:00Z", state:"CHANGES_REQUESTED", commit_id:$sha},
+                    {id:105,user:{id:2,type:"User"}, submitted_at:$approval_at, state:"APPROVED", commit_id:$sha}]' \
                     | jq -c "$filter"
             fi
             ;;
@@ -244,7 +269,12 @@ fi
 EMPTY_SEARCH=1 "$collector" example/emo 2026-11-01T00:00:00Z 2026-11-02T00:00:00Z \
     | jq -e '.cohort.merged_pr_count == 0 and .summary.throughput_merged_prs_per_utc_day == 0
         and .pilot_roster.enrolled_count == 0' >/dev/null
-
+# A valid PR merged before the cohort start leaves the cohort.
+if ! BOUNDARY_MERGED_AT=2026-12-01T08:00:00Z "$collector" "${boundary_window[@]}" /dev/null "$fixture_roster" | jq -e '
+    .cohort.merged_pr_count == 0 and (.prs | length) == 0' >/dev/null; then
+    printf 'Collector kept a valid PR merged before the inclusive cohort start\n' >&2
+    exit 1
+fi
 expect_failure() {
     local label=$1
     shift
@@ -255,6 +285,17 @@ expect_failure() {
     fi
     [[ -z $output ]]
 }
+
+# The returned PR is validated before the cohort decision. A result that
+# answers a different PR number is changed evidence: it fails closed instead
+# of quietly leaving the cohort and looking like a successful empty run.
+expect_failure 'a merged-PR result that answers a different PR number' \
+    env PR_NUMBER_OVERRIDE=999 INVALID_MERGED_AT=2026-12-02T00:00:00Z \
+    "$collector" "${window[@]}" /dev/null "$fixture_roster"
+# A returned timestamp that is not canonical UTC is malformed evidence: it
+# fails closed instead of being excluded as if it were a boundary result.
+expect_failure 'a merged-PR result with a non-canonical UTC timestamp' \
+    env INVALID_MERGED_AT=invalid "$collector" "${window[@]}" /dev/null "$fixture_roster"
 
 # Still-open enrolled PRs are listable directly and can be supplied as cutoff
 # evidence without entering the merged cohort.
@@ -310,22 +351,27 @@ expect_failure 'a failed metadata request' env FAIL_REVIEWS=1 "$collector" "${wi
 expect_failure 'a missing review timestamp' env MISSING_REVIEW_TIMESTAMP=1 "$collector" "${window[@]}"
 expect_failure 'a malformed review timestamp' env MALFORMED_REVIEW_TIMESTAMP=1 "$collector" "${window[@]}"
 for malformed_author in \
-    '{"submitted_at":"2026-12-01T10:55:00Z","state":"CHANGES_REQUESTED"}' \
-    '{"submitted_at":"2026-12-01T10:55:00Z","state":"CHANGES_REQUESTED","user":null}' \
-    '{"submitted_at":"2026-12-01T10:55:00Z","state":"CHANGES_REQUESTED","user":{}}' \
-    '{"submitted_at":"2026-12-01T10:55:00Z","state":"CHANGES_REQUESTED","user":{"id":null,"type":"User"}}' \
-    '{"submitted_at":"2026-12-01T10:55:00Z","state":"CHANGES_REQUESTED","user":{"id":"2","type":"User"}}' \
-    '{"submitted_at":"2026-12-01T10:55:00Z","state":"CHANGES_REQUESTED","user":{"id":2.5,"type":"User"}}' \
-    '{"submitted_at":"2026-12-01T10:55:00Z","state":"CHANGES_REQUESTED","user":{"id":2}}' \
-    '{"submitted_at":"2026-12-01T10:55:00Z","state":"CHANGES_REQUESTED","user":{"id":2,"type":null}}' \
-    '{"submitted_at":"2026-12-01T10:55:00Z","state":"CHANGES_REQUESTED","user":{"id":2,"type":""}}' \
-    '{"submitted_at":"2026-12-01T10:55:00Z","state":"CHANGES_REQUESTED","user":{"id":2,"type":"NotAType"}}'; do
+    '{"id":104,"submitted_at":"2026-12-01T10:55:00Z","state":"CHANGES_REQUESTED"}' \
+    '{"id":104,"submitted_at":"2026-12-01T10:55:00Z","state":"CHANGES_REQUESTED","user":null}' \
+    '{"id":104,"submitted_at":"2026-12-01T10:55:00Z","state":"CHANGES_REQUESTED","user":{}}' \
+    '{"id":104,"submitted_at":"2026-12-01T10:55:00Z","state":"CHANGES_REQUESTED","user":{"id":null,"type":"User"}}' \
+    '{"id":104,"submitted_at":"2026-12-01T10:55:00Z","state":"CHANGES_REQUESTED","user":{"id":"2","type":"User"}}' \
+    '{"id":104,"submitted_at":"2026-12-01T10:55:00Z","state":"CHANGES_REQUESTED","user":{"id":2.5,"type":"User"}}' \
+    '{"id":104,"submitted_at":"2026-12-01T10:55:00Z","state":"CHANGES_REQUESTED","user":{"id":2}}' \
+    '{"id":104,"submitted_at":"2026-12-01T10:55:00Z","state":"CHANGES_REQUESTED","user":{"id":2,"type":null}}' \
+    '{"id":104,"submitted_at":"2026-12-01T10:55:00Z","state":"CHANGES_REQUESTED","user":{"id":2,"type":""}}' \
+    '{"id":104,"submitted_at":"2026-12-01T10:55:00Z","state":"CHANGES_REQUESTED","user":{"id":2,"type":"NotAType"}}'; do
     expect_failure 'malformed raw review author metadata' \
         env MALFORMED_REVIEW_AUTHOR="$malformed_author" "$collector" "${window[@]}"
 done
+# A raw review row without a stable GitHub review ID cannot be traced back to
+# its source, so it fails closed instead of being dropped.
+expect_failure 'a raw review row without a stable review ID' \
+    env MALFORMED_REVIEW_AUTHOR='{"submitted_at":"2026-12-01T10:55:00Z","state":"CHANGES_REQUESTED","user":{"id":2,"type":"User"}}' \
+    "$collector" "${window[@]}"
 # A malformed independent change request after a recorded ready timestamp must
 # fail closed, not disappear and leave the stale ready observation looking valid.
-malformed_after_ready='{"submitted_at":"2026-12-01T10:55:00Z","state":"CHANGES_REQUESTED","user":{"id":2}}'
+malformed_after_ready='{"id":104,"submitted_at":"2026-12-01T10:55:00Z","state":"CHANGES_REQUESTED","user":{"id":2}}'
 if output=$(event_json '{"first_handoff_at":"2026-12-01T10:00:00Z","review_started_at":"2026-12-01T10:05:00Z","reviewed_at":"2026-12-01T10:10:00Z","ready_to_merge_at":"2026-12-01T10:50:00Z","review_cycle_complete":true}' \
     | MALFORMED_REVIEW_AUTHOR="$malformed_after_ready" bash -c 'exec 3<&0; exec "$@"' bash "$collector" "${window[@]}" /dev/fd/3 "$fixture_roster" 2>/dev/null); then
     printf 'Collector ignored a malformed change request after ready\n' >&2
@@ -425,12 +471,12 @@ fi
 # Multiple change requests keep first-fix latency independent of the latest
 # request. The first candidate answers the first request; the later request is
 # answered by its own later handoff, and readiness follows that handoff.
-if ! event_json '{"first_handoff_at":"2026-12-01T10:00:00Z","review_started_at":"2026-12-01T10:05:00Z","reviewed_at":"2026-12-01T10:10:00Z","fix_requested_at":"2026-12-01T10:20:00Z","fix_ready_at":"2026-12-01T10:30:00Z","subsequent_fix_handoffs":[{"requested_at":"2026-12-01T10:55:00Z","ready_at":"2026-12-01T10:58:00Z"}],"ready_to_merge_at":"2026-12-01T11:00:00Z"}' \
+if ! event_json '{"first_handoff_at":"2026-12-01T10:00:00Z","review_started_at":"2026-12-01T10:05:00Z","reviewed_at":"2026-12-01T10:10:00Z","fix_requested_at":"2026-12-01T10:20:00Z","fix_ready_at":"2026-12-01T10:30:00Z","subsequent_fix_handoffs":[{"requested_at":"2026-12-01T10:55:00Z","ready_at":"2026-12-01T10:58:00Z","review_id":106}],"ready_to_merge_at":"2026-12-01T11:00:00Z"}' \
     | LATER_CHANGE_REQUEST=1 bash -c 'exec 3<&0; exec "$@"' bash "$collector" "${window[@]}" /dev/fd/3 "$fixture_roster" \
     | jq -e '.prs[0].metrics.fix_latency_seconds == 600
         and .prs[0].metrics.ready_to_merge_time_seconds == 3600
         and .prs[0].pilot.subsequent_fix_handoffs
-            == [{"requested_at":"2026-12-01T10:55:00Z","ready_at":"2026-12-01T10:58:00Z"}]' >/dev/null; then
+            == [{"requested_at":"2026-12-01T10:55:00Z","ready_at":"2026-12-01T10:58:00Z","review_id":106}]' >/dev/null; then
     printf 'Collector rejected a valid multi-request fix lifecycle\n' >&2
     exit 1
 fi
@@ -444,7 +490,64 @@ fi
 [[ -z $output ]]
 # A subsequent handoff that names no known change request is rejected.
 expect_event_failure 'a subsequent handoff without change-request evidence' \
-    '{"first_handoff_at":"2026-12-01T10:00:00Z","review_started_at":"2026-12-01T10:05:00Z","reviewed_at":"2026-12-01T10:10:00Z","fix_requested_at":"2026-12-01T10:20:00Z","fix_ready_at":"2026-12-01T10:30:00Z","subsequent_fix_handoffs":[{"requested_at":"2026-12-01T10:40:00Z","ready_at":"2026-12-01T10:45:00Z"}],"ready_to_merge_at":"2026-12-01T11:00:00Z"}'
+    '{"first_handoff_at":"2026-12-01T10:00:00Z","review_started_at":"2026-12-01T10:05:00Z","reviewed_at":"2026-12-01T10:10:00Z","fix_requested_at":"2026-12-01T10:20:00Z","fix_ready_at":"2026-12-01T10:30:00Z","subsequent_fix_handoffs":[{"requested_at":"2026-12-01T10:40:00Z","ready_at":"2026-12-01T10:45:00Z","review_id":999}],"ready_to_merge_at":"2026-12-01T11:00:00Z"}'
+# A handoff without the stable review ID of the request it answers cannot be
+# matched to a request one by one, so it is rejected instead of guessed.
+expect_event_failure 'a subsequent handoff without a stable review ID' \
+    '{"first_handoff_at":"2026-12-01T10:00:00Z","review_started_at":"2026-12-01T10:05:00Z","reviewed_at":"2026-12-01T10:10:00Z","fix_requested_at":"2026-12-01T10:20:00Z","fix_ready_at":"2026-12-01T10:30:00Z","subsequent_fix_handoffs":[{"requested_at":"2026-12-01T10:55:00Z","ready_at":"2026-12-01T10:58:00Z"}],"ready_to_merge_at":"2026-12-01T11:00:00Z"}'
+# Two handoffs for the same request are not two rounds.
+if output=$(event_json '{"first_handoff_at":"2026-12-01T10:00:00Z","review_started_at":"2026-12-01T10:05:00Z","reviewed_at":"2026-12-01T10:10:00Z","fix_requested_at":"2026-12-01T10:20:00Z","fix_ready_at":"2026-12-01T10:30:00Z","subsequent_fix_handoffs":[{"requested_at":"2026-12-01T10:55:00Z","ready_at":"2026-12-01T10:58:00Z","review_id":106},{"requested_at":"2026-12-01T10:55:00Z","ready_at":"2026-12-01T10:59:00Z","review_id":106}],"ready_to_merge_at":"2026-12-01T11:00:00Z"}' \
+    | LATER_CHANGE_REQUEST=1 bash -c 'exec 3<&0; exec "$@"' bash "$collector" "${window[@]}" /dev/fd/3 "$fixture_roster" 2>/dev/null); then
+    printf 'Collector accepted two handoffs for one change request\n' >&2
+    exit 1
+fi
+[[ -z $output ]]
+# Two handoffs for one change request are contradictory evidence on their own,
+# so the one-to-one request/handoff matching holds even without a ready
+# observation.
+if output=$(event_json '{"first_handoff_at":"2026-12-01T10:00:00Z","review_started_at":"2026-12-01T10:05:00Z","reviewed_at":"2026-12-01T10:10:00Z","fix_requested_at":"2026-12-01T10:20:00Z","fix_ready_at":"2026-12-01T10:30:00Z","subsequent_fix_handoffs":[{"requested_at":"2026-12-01T10:20:00Z","ready_at":"2026-12-01T10:40:00Z","review_id":104}]}' \
+    | LATER_CHANGE_REQUEST=1 bash -c 'exec 3<&0; exec "$@"' bash "$collector" "${window[@]}" /dev/fd/3 "$fixture_roster" 2>/dev/null); then
+    printf 'Collector accepted two handoffs for one change request without a ready observation\n' >&2
+    exit 1
+fi
+[[ -z $output ]]
+# Two independent change requests at the same instant stay two distinct
+# requests. One handoff cannot answer both, so the single-handoff lifecycle is
+# rejected instead of collapsing the pair into one request.
+if output=$(event_json '{"first_handoff_at":"2026-12-01T10:00:00Z","review_started_at":"2026-12-01T10:05:00Z","reviewed_at":"2026-12-01T10:10:00Z","fix_requested_at":"2026-12-01T10:20:00Z","fix_ready_at":"2026-12-01T10:30:00Z","ready_to_merge_at":"2026-12-01T10:50:00Z"}' \
+    | SIMULTANEOUS_CHANGE_REQUEST=1 bash -c 'exec 3<&0; exec "$@"' bash "$collector" "${window[@]}" /dev/fd/3 "$fixture_roster" 2>/dev/null); then
+    printf 'Collector accepted one handoff for two simultaneous change requests\n' >&2
+    exit 1
+fi
+[[ -z $output ]]
+# Each of the two simultaneous requests has its own handoff, matched by stable
+# review ID, and the lifecycle stays measurable.
+if ! event_json '{"first_handoff_at":"2026-12-01T10:00:00Z","review_started_at":"2026-12-01T10:05:00Z","reviewed_at":"2026-12-01T10:10:00Z","fix_requested_at":"2026-12-01T10:20:00Z","fix_ready_at":"2026-12-01T10:30:00Z","subsequent_fix_handoffs":[{"requested_at":"2026-12-01T10:20:00Z","ready_at":"2026-12-01T10:40:00Z","review_id":106}],"ready_to_merge_at":"2026-12-01T10:50:00Z"}' \
+    | SIMULTANEOUS_CHANGE_REQUEST=1 bash -c 'exec 3<&0; exec "$@"' bash "$collector" "${window[@]}" /dev/fd/3 "$fixture_roster" \
+    | jq -e '.prs[0].metrics.fix_latency_seconds == 600
+        and .prs[0].metrics.ready_to_merge_time_seconds == 3000
+        and .prs[0].pilot.subsequent_fix_handoffs
+            == [{"requested_at":"2026-12-01T10:20:00Z","ready_at":"2026-12-01T10:40:00Z","review_id":106}]' >/dev/null; then
+    printf 'Collector rejected two simultaneous change requests with their own handoffs\n' >&2
+    exit 1
+fi
+# A handoff that names a request but carries another timestamp for it is
+# contradictory evidence and fails closed.
+if output=$(event_json '{"first_handoff_at":"2026-12-01T10:00:00Z","review_started_at":"2026-12-01T10:05:00Z","reviewed_at":"2026-12-01T10:10:00Z","fix_requested_at":"2026-12-01T10:20:00Z","fix_ready_at":"2026-12-01T10:30:00Z","subsequent_fix_handoffs":[{"requested_at":"2026-12-01T10:25:00Z","ready_at":"2026-12-01T10:40:00Z","review_id":106}],"ready_to_merge_at":"2026-12-01T10:50:00Z"}' \
+    | SIMULTANEOUS_CHANGE_REQUEST=1 bash -c 'exec 3<&0; exec "$@"' bash "$collector" "${window[@]}" /dev/fd/3 "$fixture_roster" 2>/dev/null); then
+    printf 'Collector accepted a handoff whose timestamp contradicts its request\n' >&2
+    exit 1
+fi
+[[ -z $output ]]
+# The first-round handoff takes part in the same ordering validation as the
+# later ones. A later round handed back before the first round is rejected, and
+# the first-round latency is not measured from an unordered lifecycle.
+if output=$(event_json '{"first_handoff_at":"2026-12-01T10:00:00Z","review_started_at":"2026-12-01T10:05:00Z","reviewed_at":"2026-12-01T10:10:00Z","fix_requested_at":"2026-12-01T10:20:00Z","fix_ready_at":"2026-12-01T10:59:00Z","subsequent_fix_handoffs":[{"requested_at":"2026-12-01T10:55:00Z","ready_at":"2026-12-01T10:58:00Z","review_id":106}],"ready_to_merge_at":"2026-12-01T11:00:00Z"}' \
+    | LATER_CHANGE_REQUEST=1 LATER_CHANGE_REQUEST_APPROVAL_AT=2026-12-01T10:59:00Z bash -c 'exec 3<&0; exec "$@"' bash "$collector" "${window[@]}" /dev/fd/3 "$fixture_roster" 2>/dev/null); then
+    printf 'Collector accepted a later round handed back before the first round\n' >&2
+    exit 1
+fi
+[[ -z $output ]]
 # A ready duration requires a fresh independent review of the exact final head.
 # Without any review evidence the ready observation is unproven.
 if output=$(event_json '{"first_handoff_at":"2026-12-01T10:00:00Z","review_started_at":"2026-12-01T10:05:00Z","reviewed_at":"2026-12-01T10:10:00Z","ready_to_merge_at":"2026-12-01T10:50:00Z","review_cycle_complete":true}' \
@@ -490,6 +593,84 @@ if ! event_json '{"first_handoff_at":"2026-12-01T10:00:00Z","review_started_at":
     printf 'Collector rejected a cohort carrying an ordinary pending review\n' >&2
     exit 1
 fi
+# A pending review that carries a submitted timestamp contradicts the pending
+# contract. It must fail the whole evidence instead of being excluded while
+# the remaining rows still produce metrics.
+expect_failure 'a pending review with a submitted timestamp' \
+    env PENDING_REVIEW_TIMESTAMP=1 "$collector" "${window[@]}"
+# A ready observation needs an approval that covers both the last change
+# request and its fix handoff. Approval is inclusive: the same timestamp is
+# ordered evidence, but an earlier approval is stale even on the final SHA.
+for approval_at in 2026-12-01T10:10:00Z 2026-12-01T10:25:00Z; do
+    if output=$(event_json '{"first_handoff_at":"2026-12-01T10:00:00Z","review_started_at":"2026-12-01T10:05:00Z","reviewed_at":"2026-12-01T10:10:00Z","fix_requested_at":"2026-12-01T10:20:00Z","fix_ready_at":"2026-12-01T10:30:00Z","ready_to_merge_at":"2026-12-01T10:50:00Z"}' \
+        | READY_APPROVAL_AT="$approval_at" bash -c 'exec 3<&0; exec "$@"' bash "$collector" "${window[@]}" /dev/fd/3 "$fixture_roster" 2>/dev/null); then
+        printf 'Collector accepted approval %s before the final request or handoff\n' "$approval_at" >&2
+        exit 1
+    fi
+    [[ -z $output ]]
+done
+for approval_at in 2026-12-01T10:30:00Z 2026-12-01T10:35:00Z; do
+    if ! event_json '{"first_handoff_at":"2026-12-01T10:00:00Z","review_started_at":"2026-12-01T10:05:00Z","reviewed_at":"2026-12-01T10:10:00Z","fix_requested_at":"2026-12-01T10:20:00Z","fix_ready_at":"2026-12-01T10:30:00Z","ready_to_merge_at":"2026-12-01T10:50:00Z"}' \
+        | READY_APPROVAL_AT="$approval_at" bash -c 'exec 3<&0; exec "$@"' bash "$collector" "${window[@]}" /dev/fd/3 "$fixture_roster" \
+        | jq -e '.prs[0].metrics.fix_latency_seconds == 600
+            and .prs[0].metrics.ready_to_merge_time_seconds == 3000' >/dev/null; then
+        printf 'Collector rejected approval %s covering the final request and handoff\n' "$approval_at" >&2
+        exit 1
+    fi
+done
+# An approval with no commit binding cannot qualify as exact-head evidence even
+# when the PR head itself is valid; null must never compare equal to a SHA.
+if output=$(event_json '{"first_handoff_at":"2026-12-01T10:00:00Z","review_started_at":"2026-12-01T10:05:00Z","reviewed_at":"2026-12-01T10:10:00Z","ready_to_merge_at":"2026-12-01T10:50:00Z"}' \
+    | NULL_COMMIT_APPROVAL=1 bash -c 'exec 3<&0; exec "$@"' bash "$collector" "${window[@]}" /dev/fd/3 "$fixture_roster" 2>/dev/null); then
+    printf 'Collector accepted an approval with no commit binding\n' >&2
+    exit 1
+fi
+[[ -z $output ]]
+# The standalone validator is an entry point of its own, so it verifies both
+# sides of the head binding before comparing them. A null or malformed head SHA
+# is rejected instead of matching another empty value.
+standalone_review='{"at":"2026-12-01T10:45:00Z","state":"APPROVED","commit_id":null,"id":105}'
+if printf '%s\n' '{"number":91,"created_at":"2026-12-01T10:00:00Z","merged_at":"2026-12-01T11:00:00Z","head_sha":null,"commits":["2026-12-01T09:45:00Z"],"reviews":[],"ci":[]}' \
+    | jq -es --arg repository example/emo --arg head aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa \
+        --arg from 2026-12-01T00:00:00Z --arg until 2026-12-02T00:00:00Z \
+        --slurpfile events /dev/null --argjson roster "$(jq -c . "$fixture_roster")" --argjson open_prs null \
+        -f "$script_dir/dev-speed-metrics.jq" >/dev/null 2>&1; then
+    printf 'The standalone validator accepted a null head SHA\n' >&2
+    exit 1
+fi
+if printf '%s\n' "{\"number\":91,\"created_at\":\"2026-12-01T10:00:00Z\",\"merged_at\":\"2026-12-01T11:00:00Z\",\"head_sha\":null,\"commits\":[\"2026-12-01T09:45:00Z\"],\"reviews\":[$standalone_review],\"ci\":[]}" \
+    | jq -es --arg repository example/emo --arg head aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa \
+        --arg from 2026-12-01T00:00:00Z --arg until 2026-12-02T00:00:00Z \
+        --slurpfile events /dev/null --argjson roster "$(jq -c . "$fixture_roster")" --argjson open_prs null \
+        -f "$script_dir/dev-speed-metrics.jq" >/dev/null 2>&1; then
+    printf 'The standalone validator accepted a null head SHA\n' >&2
+    exit 1
+fi
+jq -nc '[{number:91,enrollment_order:1,enrolled_at:"2026-12-01T09:00:00Z",scope_class:"code",
+    first_handoff_at:"2026-12-01T10:00:00Z",review_started_at:"2026-12-01T10:05:00Z",
+    reviewed_at:"2026-12-01T10:10:00Z",ready_to_merge_at:"2026-12-01T10:50:00Z"}]' \
+    > "$tmp/standalone-ready-event.json"
+if printf '%s\n' "{\"number\":91,\"created_at\":\"2026-12-01T10:00:00Z\",\"merged_at\":\"2026-12-01T11:00:00Z\",\"head_sha\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"commits\":[\"2026-12-01T09:45:00Z\"],\"reviews\":[$standalone_review],\"ci\":[]}" \
+    | jq -es --arg repository example/emo --arg head aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa \
+        --arg from 2026-12-01T00:00:00Z --arg until 2026-12-02T00:00:00Z \
+        --slurpfile events "$tmp/standalone-ready-event.json" \
+        --argjson roster "$(jq -c . "$fixture_roster")" --argjson open_prs null \
+        -f "$script_dir/dev-speed-metrics.jq" >/dev/null 2>&1; then
+    printf 'The standalone validator accepted an approval with no commit binding\n' >&2
+    exit 1
+fi
+# The same standalone input with a valid head binding is accepted and measures
+# the ready duration, so the failures above are specific to the invalid SHA.
+if ! printf '%s\n' '{"number":91,"created_at":"2026-12-01T10:00:00Z","merged_at":"2026-12-01T11:00:00Z","head_sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","commits":["2026-12-01T09:45:00Z"],"reviews":[{"at":"2026-12-01T10:45:00Z","state":"APPROVED","commit_id":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","id":105}],"ci":[]}' \
+    | jq -es --arg repository example/emo --arg head aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa \
+        --arg from 2026-12-01T00:00:00Z --arg until 2026-12-02T00:00:00Z \
+        --slurpfile events "$tmp/standalone-ready-event.json" \
+        --argjson roster "$(jq -c . "$fixture_roster")" --argjson open_prs null \
+        -f "$script_dir/dev-speed-metrics.jq" \
+    | jq -e '.prs[0].metrics.ready_to_merge_time_seconds == 3000' >/dev/null; then
+    printf 'The standalone validator rejected a valid exact-head approval\n' >&2
+    exit 1
+fi
 # Local and authoritative GitHub change-request evidence must identify the same
 # first request; neither source may be silently preferred.
 expect_event_failure 'contradictory local and GitHub change-request evidence' \
@@ -497,7 +678,7 @@ expect_event_failure 'contradictory local and GitHub change-request evidence' \
 # A verified handoff followed by a later final ready timestamp is valid. The
 # stored ready timestamp is the re-ready observation, never the stale 10:10 one.
 if ! event_json '{"first_handoff_at":"2026-12-01T10:00:00Z","review_started_at":"2026-12-01T10:05:00Z","reviewed_at":"2026-12-01T10:10:00Z","fix_requested_at":"2026-12-01T10:20:00Z","fix_ready_at":"2026-12-01T10:30:00Z","ready_to_merge_at":"2026-12-01T10:40:00Z"}' \
-    | bash -c 'exec 3<&0; exec "$@"' bash "$collector" "${window[@]}" /dev/fd/3 "$fixture_roster" \
+    | READY_APPROVAL_AT=2026-12-01T10:35:00Z bash -c 'exec 3<&0; exec "$@"' bash "$collector" "${window[@]}" /dev/fd/3 "$fixture_roster" \
     | jq -e '.prs[0].metrics.fix_latency_seconds == 600
         and .prs[0].metrics.ready_to_merge_time_seconds == 2400' >/dev/null; then
     printf 'Collector rejected a verified fix handoff and later re-ready timestamp\n' >&2

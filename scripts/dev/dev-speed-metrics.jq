@@ -30,16 +30,21 @@ def submitted_reviews:
     # GitHub review cannot make an otherwise valid cohort uncollectable.
     [.[] | select(.state != "PENDING")];
 def valid_review:
-    type == "object" and keys == ["at", "commit_id", "state"]
+    type == "object" and keys == ["at", "commit_id", "id", "state"]
+    # The stable GitHub review ID keeps each review individually traceable.
+    # Two change requests that share an instant stay two distinct requests.
+    and (.id | valid_number)
     and (.state | valid_review_state)
     # The commit binding is optional only when GitHub reports none; a review
     # that cannot be bound to a commit can never qualify as an exact-head
     # review.
     and ((.commit_id == null) or (.commit_id | sha))
     # A pending review is explicitly modelled: it carries no submitted
-    # timestamp. Every other review state must carry one.
+    # timestamp at all. Every other review state must carry one. A pending
+    # row that carries a timestamp contradicts the pending contract, so the
+    # whole evidence fails instead of the row being quietly excluded.
     and (if .state == "PENDING"
-         then (.at == null) or (.at | utc)
+         then .at == null
          else (.at | utc) end);
 def valid_reviews:
     type == "array" and all(.[]; valid_review);
@@ -117,14 +122,28 @@ def valid_base_sync_history:
 def valid_subsequent_fix_handoffs:
     # Later change requests are handed back separately from the first fix, so
     # first-fix latency stays independent of the latest request. One handoff
-    # per later request, in request order.
+    # per later request, in request order. Every handoff names the change
+    # request it answers by its stable GitHub review ID, so two requests that
+    # share an instant remain two distinct handoffs instead of collapsing
+    # into one timestamped record.
     type == "array"
     and all(.[];
-        type == "object" and keys == ["ready_at", "requested_at"]
+        type == "object" and keys == ["ready_at", "requested_at", "review_id"]
         and (.requested_at | utc) and (.ready_at | utc)
+        and (.review_id | valid_number)
         and .requested_at <= .ready_at)
-    and ((map(.requested_at)) == (map(.requested_at) | unique))
+    and ((map(.review_id)) == (map(.review_id) | unique))
+    and ((map(.requested_at)) == (map(.requested_at) | sort))
     and ((map(.ready_at)) == (map(.ready_at) | sort));
+def valid_fix_handoff_rounds:
+    # A later round needs the first-round handoff, so the first round takes
+    # part in the same ordering validation as the later ones. The ordering
+    # itself is checked where the rounds are matched to their requests.
+    . as $event
+    | (if ($event | has("subsequent_fix_handoffs"))
+         and (($event.subsequent_fix_handoffs | length) > 0)
+       then ($event | has("fix_ready_at")) and ($event.fix_ready_at | utc)
+       else true end);
 def roster_disposition($roster; $number):
     [($roster.evaluation.dispositions // [])[] | select(.number == $number)
         | .keep_revert_disposition] | .[0] // null;
@@ -171,6 +190,7 @@ def valid_events($roster):
                 else true end)
             and (if has("subsequent_fix_handoffs") then
                 (.subsequent_fix_handoffs | valid_subsequent_fix_handoffs)
+                and valid_fix_handoff_rounds
                 else true end)
             and (if has("review_cycle_complete") then .review_cycle_complete | type == "boolean" else true end)
             and (if has("blocked") then .blocked | type == "array" and all(.[];
@@ -235,6 +255,9 @@ def valid_event_for_pr($pr):
 def valid_pr:
     . as $pr
     | (.number | valid_number) and (.created_at | utc) and (.merged_at | utc) and .created_at <= .merged_at
+      # The head SHA must be a valid 40-hex value before it can be compared
+      # with any review binding. An empty or malformed head never matches.
+      and (.head_sha | sha)
       and (.reviews | valid_reviews)
       and all(.reviews | submitted_reviews[];
           .at >= $pr.created_at and .at <= $pr.merged_at);
@@ -251,28 +274,34 @@ def pilot_record($event):
 def pr_metrics($event):
     . as $pr
     | if ($event | valid_event_for_pr($pr)) then . else error("Invalid lifecycle events for PR \($pr.number)") end
-    | ($pr.reviews | submitted_reviews | map(select(.at >= $pr.created_at and .at <= $pr.merged_at)) | sort_by(.at)) as $reviews
+    | ($pr.reviews | submitted_reviews
+        | map(select(.at >= $pr.created_at and .at <= $pr.merged_at))
+        | sort_by([.at, .id])) as $reviews
     | ([$reviews[].at] | max) as $latest_review
     | ([($reviews[0].at // empty), ($event.reviewed_at // empty), ($event.fix_requested_at // empty)]
         | map(select(. >= $pr.created_at and . <= $pr.merged_at)) | min) as $review
     # Submitted independent GitHub reviews are authoritative for change-request
     # timing. Local evidence may fill a GitHub gap, but contradictory sources
     # fail closed instead of letting either source make the metric pass.
-    | [$reviews[] | select(.state == "CHANGES_REQUESTED") | .at] as $github_fix_requests
-    | (if ($event | has("fix_requested_at")) and ($github_fix_requests | length) > 0
+    # Every GitHub change request keeps its stable review ID, so two requests
+    # that share an instant stay two distinct requests instead of collapsing
+    # into a single timestamped one.
+    | [$reviews[] | select(.state == "CHANGES_REQUESTED") | {id, at}] as $github_requests
+    | (if ($event | has("fix_requested_at")) and ($github_requests | length) > 0
         and $event.fix_requested_at >= $pr.created_at and $event.fix_requested_at <= $pr.merged_at
-        and $event.fix_requested_at != $github_fix_requests[0]
+        and $event.fix_requested_at != $github_requests[0].at
        then error("Conflicting change-request evidence for PR \($pr.number)")
        else true end) as $fix_evidence_consistent
     | (if ($event | has("fix_requested_at"))
             and $event.fix_requested_at >= $pr.created_at and $event.fix_requested_at <= $pr.merged_at
-       then $event.fix_requested_at else null end) as $local_fix_request
-    # The first known change request anchors first-fix latency. Later requests
-    # are known too, and each one needs its own verified handoff.
-    | (if ($github_fix_requests | length) > 0 then $github_fix_requests[0]
-       elif $local_fix_request != null then $local_fix_request
-       else null end) as $fix
-    | ([$github_fix_requests[], $local_fix_request] | map(select(. != null)) | unique) as $change_requests
+       then {id: null, at: $event.fix_requested_at} else null end) as $local_fix_request
+    # The known change requests, in request order. GitHub evidence is
+    # authoritative; a local request that agrees with the first GitHub request
+    # describes that same request instead of adding a second one.
+    | (if ($github_requests | length) > 0 then $github_requests
+       elif $local_fix_request != null then [$local_fix_request]
+       else [] end) as $requests
+    | ($requests[0].at // null) as $fix
     | (if ($event | has("subsequent_fix_handoffs")) then $event.subsequent_fix_handoffs
        else [] end) as $subsequent_handoffs
     | (if ($event | has("fix_ready_at")) and $fix == null
@@ -281,48 +310,79 @@ def pr_metrics($event):
     | (if $fix == null and ($subsequent_handoffs | length) > 0
        then error("Fix handoff lacks change-request evidence for PR \($pr.number)")
        else true end) as $subsequent_requires_change_request
-    | (if any($subsequent_handoffs[]; . as $handoff
-              | ($change_requests | index($handoff.requested_at)) == null)
-       then error("Subsequent fix handoff lacks change-request evidence for PR \($pr.number)")
-       else true end) as $subsequent_requests_known
-    | (if any($subsequent_handoffs[]; .requested_at <= $fix)
-       then error("Subsequent fix handoff does not follow the first change request for PR \($pr.number)")
-       else true end) as $subsequent_request_order
-    | (if $fix != null and $event.fix_ready_at != null and $event.fix_ready_at < $fix
-       then error("Fix handoff precedes first change request for PR \($pr.number)")
-       else true end) as $fix_handoff_order
+    # Every later handoff names the change request it answers by its stable
+    # GitHub review ID. A handoff that names no known request fails closed
+    # instead of being matched to a request by timestamp alone.
+    | ([$subsequent_handoffs[] as $handoff
+        | ($requests | map(.id == $handoff.review_id) | index(true)) as $index
+        | if $index == null then
+            error("Subsequent fix handoff lacks change-request evidence for PR \($pr.number)")
+          else
+            {index: $index, id: $requests[$index].id, at: $requests[$index].at,
+             requested_at: $handoff.requested_at, ready_at: $handoff.ready_at}
+          end]) as $resolved_handoffs
+    | (if any($resolved_handoffs[]; .requested_at != .at)
+       then error("Fix handoff names a change request with another timestamp for PR \($pr.number)")
+       else true end) as $handoff_request_times
+    # The first candidate answers the first request. It is evidence only when
+    # that request exists.
+    | (if $fix == null or $event.fix_ready_at == null then []
+       else [{index: 0, id: $requests[0].id, at: $fix, requested_at: $fix,
+              ready_at: $event.fix_ready_at}]
+       end) as $first_handoffs
+    | ($first_handoffs + $resolved_handoffs) as $handoffs
+    # Handoffs follow the request order: no handoff is handed back before its
+    # own request, every later handoff answers a later request, and no later
+    # round is handed back before the round before it.
+    | (if any($handoffs[]; .ready_at < .at)
+       then error("Fix handoff precedes its change request for PR \($pr.number)")
+       else true end) as $handoff_request_order
+    | (if any(range(1; ($handoffs | length)); $handoffs[.].index <= $handoffs[. - 1].index)
+       then error("Fix handoffs do not follow the change-request order for PR \($pr.number)")
+       else true end) as $handoff_request_sequence
+    | (if any(range(1; ($handoffs | length)); $handoffs[.].ready_at < $handoffs[. - 1].ready_at)
+       then error("Fix handoff precedes the previous round for PR \($pr.number)")
+       else true end) as $handoff_round_order
     # First-fix latency measures the candidate handed back for the first known
-    # request. Later requests never move it.
-    | (if $fix != null and $event.fix_ready_at != null
-       then elapsed($fix; $event.fix_ready_at) else null end) as $fix_latency
-    | (if $fix == null then [] else [{requested_at: $fix, ready_at: $event.fix_ready_at}] end) as $first_handoffs
-    | ($first_handoffs + $subsequent_handoffs) as $handoffs
+    # request, and only while the handoff ordering above holds. Later requests
+    # never move it.
+    | (if $fix != null and ($first_handoffs | length) > 0
+       then elapsed($fix; $first_handoffs[0].ready_at) else null end) as $fix_latency
     # ready_to_merge_at is the final ready observation, not a stale earlier
     # observation. No authoritative GitHub review may postdate it, every known
-    # change request needs a verified handoff at or before it, and a fresh
-    # independent exact-head review must approve the final head.
+    # change request needs exactly one verified handoff at or before it, and a
+    # fresh independent exact-head review must approve the final head.
     | (if $event.ready_to_merge_at != null
        then ($latest_review == null or $latest_review <= $event.ready_to_merge_at)
-            and (all($change_requests[]; . as $request
-                | any($handoffs[];
-                    .requested_at == $request
-                    and .ready_at != null
-                    and .ready_at >= $request
-                    and .ready_at <= $event.ready_to_merge_at)))
-            and (all($handoffs[]; .ready_at == null or .ready_at <= $event.ready_to_merge_at))
+            and (([$handoffs[].index] | sort) == [range(0; ($requests | length))])
+            and (all($handoffs[]; .ready_at <= $event.ready_to_merge_at))
        else true end) as $ready_state_valid
     | (if $ready_state_valid then true
        else error("Stale or unverified ready-to-merge evidence for PR \($pr.number)")
        end) as $ready_evidence_checked
     # A qualifying review is a submitted independent approval bound to the
-    # exact final head. A review of any earlier commit is stale evidence, and
-    # a PR with no qualifying review has no proven fresh exact-head review.
-    # Recording a ready observation asserts the emo contract, so it always
-    # requires this evidence, independently of whether the duration itself is
-    # measurable.
-    | ([$reviews[] | select(.state == "APPROVED" and .commit_id == $pr.head_sha)]) as $exact_head_approvals
+    # exact final head. Both sides of that binding must be valid 40-hex
+    # values before they are compared, so an empty or malformed SHA never
+    # matches another empty value. A review of any earlier commit is stale
+    # evidence, and a PR with no qualifying review has no proven fresh
+    # exact-head review. Recording a ready observation asserts the emo
+    # contract, so it always requires this evidence, independently of whether
+    # the duration itself is measurable. The approval must also cover the last
+    # change request and its fix handoff: an approval that predates the final
+    # rework is not evidence for this head. Both boundaries are inclusive, so
+    # an approval at the same instant as the request or the handoff is ordered
+    # evidence. Every known request is answered by exactly one handoff at or
+    # after that request, so covering the last handoff also covers the last
+    # request; the request boundary is still stated explicitly.
+    | ([$reviews[] | select(.state == "APPROVED"
+        and (.commit_id | sha) and .commit_id == $pr.head_sha)]) as $exact_head_approvals
+    | ($requests[-1].at // null) as $last_request_at
+    | ([$handoffs[].ready_at] | max) as $last_handoff_at
     | (if $event.ready_to_merge_at != null
-       then any($exact_head_approvals[]; .at <= $event.ready_to_merge_at)
+       then any($exact_head_approvals[];
+           .at <= $event.ready_to_merge_at
+           and ($last_request_at == null or .at >= $last_request_at)
+           and ($last_handoff_at == null or .at >= $last_handoff_at))
        else true end) as $ready_review_qualified
     | (if $ready_review_qualified then true
        else error("Ready-to-merge lacks a fresh independent exact-head review for PR \($pr.number)")

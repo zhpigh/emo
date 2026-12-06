@@ -183,17 +183,25 @@ collect_prs() {
             printf 'Merged-PR search result %s is not merged; no report produced.\n' "$number" >&2
             return 1
         fi
+        # Validate the returned record before any cohort decision. A result
+        # that answers a different PR, or that carries a timestamp that is not
+        # canonical UTC, is changed or malformed evidence: it fails closed
+        # instead of quietly leaving the cohort and looking like a successful
+        # but empty collection.
+        if ! printf '%s\n' "$pr" | jq -e --argjson number "$number" '
+            def utc: type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")
+                and (. as $s | try ((fromdateiso8601 | todateiso8601) == $s) catch false);
+            .number == $number and (.merged_at | utc) and (.created_at | utc)
+        ' >/dev/null; then
+            printf 'Merged-PR search result %s changed during collection; no report produced.\n' "$number" >&2
+            return 1
+        fi
         # The documented cohort is [FROM, UNTIL), while GitHub's search upper
-        # bound is inclusive. A PR merged exactly at UNTIL is a boundary
+        # bound is inclusive. A valid PR merged exactly at UNTIL is a boundary
         # result: it leaves the cohort instead of failing collection as a
         # changed search result.
         if [[ $merged_at < $from || ! ( $merged_at < $until ) ]]; then
             continue
-        fi
-        if ! printf '%s\n' "$pr" | jq -e --argjson number "$number" \
-            '.number == $number and .merged_at != null' >/dev/null; then
-            printf 'Merged-PR search result %s changed during collection; no report produced.\n' "$number" >&2
-            return 1
         fi
         printf '%s\n' "$pr"
     done
@@ -221,13 +229,15 @@ collect_records() {
         # Validate every raw review row before excluding the author or bots so a
         # malformed independent CHANGES_REQUESTED row cannot disappear.
         # `commit_id` is preserved so a review can be bound to the exact PR head
-        # it inspected. A pending review has no submitted timestamp; it is
-        # modelled explicitly instead of aborting collection.
+        # it inspected, and the stable GitHub review `id` is preserved so each
+        # change request stays individually traceable to its own handoff. A
+        # pending review has no submitted timestamp; it is modelled explicitly
+        # instead of aborting collection.
         reviews=$(
             {
                 printf '%s\n' "$author"
                 gh api --method GET --paginate "repos/$repo/pulls/$number/reviews?per_page=100" \
-                    --jq '.[] | {at: .submitted_at, state, commit_id: .commit_id, user: {id: .user.id, type: .user.type}}'
+                    --jq '.[] | {at: .submitted_at, state, commit_id: .commit_id, id: .id, user: {id: .user.id, type: .user.type}}'
             } | jq -sc '
                 def sha_or_null: . == null or (type == "string" and test("^[a-f0-9]{40}$"));
                 .[0] as $author
@@ -237,9 +247,10 @@ collect_records() {
                     and (.user.type | IN("User", "Bot", "Organization", "EnterpriseUserAccount"))
                     and (.state | type == "string" and length > 0)
                     and has("at")
+                    and (.id | type == "number" and . > 0 and floor == .)
                     and (.commit_id | sha_or_null)))
-                  then [.[1:][] | select(.user.type == "User" and .user.id != $author) | {at, state, commit_id}]
-                  else error("Malformed raw GitHub review author metadata")
+                  then [.[1:][] | select(.user.type == "User" and .user.id != $author) | {at, state, commit_id, id}]
+                  else error("Malformed raw GitHub review metadata")
                   end'
         ) || return 1
         # GitHub can clear a workflow run's pull_requests list after merge. The

@@ -204,7 +204,10 @@ when the emo project contract above is satisfied on one final head/base cutoff;
 do not substitute the PR merge timestamp or merge lead time. The collector
 enforces item 4 mechanically: recording a ready observation requires a submitted
 independent approval bound to the final head SHA, so a review of an earlier
-commit is stale evidence and no review at all is no evidence.
+commit is stale evidence and no review at all is no evidence. That approval must
+also cover the last change request and its fix handoff, so an approval from
+before the final rework is stale evidence for this head even when it names the
+final SHA.
 
 RSI improves the process by making this contract executable and by measuring
 where it still fails.

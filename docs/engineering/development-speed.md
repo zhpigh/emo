@@ -21,9 +21,9 @@ sum them into a lead time.
 | Worker queue wait | `queued_at` when spec and dependencies are ready and the worker enters the dispatch queue → `worker_started_at` when the assigned worker acknowledges starting; coordinator/worker receipts recorded on the card. Not the build-slot queue. |
 | Implementation time | `worker_started_at` → `first_handoff_at` when the worker publishes the first reviewable head; worker records the handoff timestamp and SHA in the work record. This is elapsed time, not effort. |
 | First-review latency | GitHub PR `created_at` → earliest formal, submitted, non-bot, non-author GitHub review `submitted_at` or independent decision recorded as `reviewed_at`/`fix_requested_at` on the card, within the PR's open-to-merge window. A comment or receipt alone is not a review. Pre-PR review can reduce wait, but is outside this measure. |
-| Fix latency | First authoritative GitHub `CHANGES_REQUESTED` review, or independent `fix_requested_at` only when GitHub has no such evidence → `fix_ready_at` when a candidate addressing that first request is handed back for review, no later than merge. If both sources exist they must agree on the first request. Both endpoints must be known; no request is not a zero-second fix. Later change requests never move this measure. |
+| Fix latency | First authoritative GitHub `CHANGES_REQUESTED` review, or independent `fix_requested_at` only when GitHub has no such evidence → `fix_ready_at` when a candidate addressing that first request is handed back for review, no later than merge. If both sources exist they must agree on the first request. Both endpoints must be known; no request is not a zero-second fix. Later change requests never move this measure. Every known change request keeps its stable GitHub review ID, and every handoff names the request it answers by that ID, so two requests that share an instant stay two distinct requests and one handoff never answers two requests. |
 | CI wait | For the earliest qualifying `ci.yml` Actions run (by `created_at`, then ID), `created_at` → `updated_at`, a completion-time proxy. Require `pull_request`, final PR head SHA, completed, attempt 1, association with this PR through the run's `pull_requests` list or the PR check rollup's Actions run links, and both endpoints in the open-to-merge window. Includes queue and run time; excludes reruns, push runs, stale heads, runs for another PR and checks finishing after merge. It does not prove a green gate. |
-| Ready-to-merge time | The first reviewable `first_handoff_at` → final `ready_to_merge_at`, when all emo non-waivable project gates are green on the same final head/base cutoff, exact-head independent review is fresh, and unresolved review threads are zero. Recording a ready observation requires a submitted independent approval bound to the final head SHA; a review of any earlier commit is stale evidence and no review at all is no evidence. Every known change request requires its own verified handoff at or after that request and at or before the final ready timestamp; any authoritative GitHub review after the ready timestamp, including a later approval or change request, invalidates that ready observation until a later final ready timestamp is recorded. Both endpoints are local metadata; this is not merge lead time. |
+| Ready-to-merge time | The first reviewable `first_handoff_at` → final `ready_to_merge_at`, when all emo non-waivable project gates are green on the same final head/base cutoff, exact-head independent review is fresh, and unresolved review threads are zero. Recording a ready observation requires a submitted independent approval bound to the final head SHA; a review of any earlier commit is stale evidence and no review at all is no evidence. That approval must also cover the last change request and its fix handoff: its timestamp must be at or after both, so an approval that predates the final rework is stale evidence for this head even though it names the final SHA. Every known change request requires its own verified handoff at or after that request and at or before the final ready timestamp; any authoritative GitHub review after the ready timestamp, including a later approval or change request, invalidates that ready observation until a later final ready timestamp is recorded. Both endpoints are local metadata; this is not merge lead time. |
 | Merge lead time | GitHub PR `created_at` → `merged_at`. This remains the baseline's lead-time measure and must not be relabeled ready-to-merge time. |
 | Throughput | PRs with `merged_at` in `[from, until)` divided by the window length in 24-hour days, including quiet time. Count each PR once, regardless of base branch. |
 | Rework rate | PRs with at least one recorded change request / PRs classifiable for the window. A change request is sufficient positive evidence. A PR is a known negative only if an independent review exists and the owner attests `review_cycle_complete`; silent or partial review history is unknown. Report coverage alongside the rate. |
@@ -51,7 +51,18 @@ was not final. If any known change request exists, ready evidence also requires 
 verified handoff at or after the latest request and at or before the final ready
 timestamp. A PR with several change requests records the first candidate in
 `fix_ready_at` and every later request's handoff in `subsequent_fix_handoffs`;
-first-fix latency therefore stays independent of the latest request. In
+first-fix latency therefore stays independent of the latest request. Handoffs are
+matched to requests one by one through the stable GitHub review ID: a handoff
+without that ID, one naming an unknown request, one whose timestamp contradicts
+the request it names, and two handoffs for one request are each rejected instead
+of being guessed. All handoffs, the first round included, take part in one
+ordering: every handoff is at or after its own request, a later handoff answers
+a later request, and no later round is handed back before the round before it.
+First-fix latency is measured only while that ordering holds. A ready
+observation also requires an independent approval of the final head whose
+timestamp is at or after the last change request and at or after the last fix
+handoff, so an approval from before the final rework is stale evidence for this
+head. Those two boundaries are inclusive, matching the ordering above. In
 particular, a GitHub review or change request after an earlier ready
 observation invalidates that observation until the timestamp is replaced by a
 later verified re-ready; a stale timestamp never produces a duration. Every
@@ -61,7 +72,12 @@ implementation evidence and may precede creation. `first_handoff_at` and all
 review/fix/ready observations are PR-scoped and must be at or after `created_at`;
 GitHub review timestamps have the same creation-to-merge bounds. A pending GitHub
 review carries no submitted timestamp; it is excluded from submitted-review
-metrics instead of making the cohort uncollectable. Missing
+metrics instead of making the cohort uncollectable, and a pending row that does
+carry one contradicts that contract and fails the whole evidence rather than
+being dropped. Every other review state must carry a canonical UTC timestamp.
+The PR head SHA must be a valid 40-hex value before it is compared with any
+review binding, on the collector path and on the standalone validator entry, so
+an empty SHA never matches another empty value. Missing
 endpoints do not assert an ordering. If either ready-metric endpoint is missing,
 `ready_to_merge_time_seconds` is `null` and contributes no sample to the summary.
 The pilot report must show ready-to-merge coverage next to p50/p90 and must not
@@ -89,17 +105,26 @@ check, not a snapshot-consistency guarantee: concurrent changes can still produc
 a stable but incomplete view. GitHub's `merged:` search upper bound is inclusive
 while the documented cohort is half-open `[from, until)`, so cohort membership is
 decided from each PR's authoritative `merged_at`: a PR merged exactly at `until`
-leaves the cohort instead of failing collection as a changed search result. A PR
+leaves the cohort instead of failing collection as a changed search result. Each
+returned PR record is validated before that cohort decision: the returned number
+must equal the queried number and both timestamps must be canonical UTC. A
+record that answers a different PR or carries a malformed timestamp is changed
+or malformed evidence and fails closed instead of quietly leaving the cohort and
+looking like a successful but empty collection; only a valid record outside the
+half-open window is excluded. A PR
 at GitHub's 250-commit pagination cap fails
 closed because truncation cannot be distinguished from a complete 250-commit PR.
 CI runs must link to the intended PR through Actions metadata or the PR check
 rollup. Raw review rows are validated before author/bot exclusion: every row must
-have an object `user`, a positive integer `user.id`, and a recognized GitHub
-`user.type` (`User`, `Bot`, `Organization`, or `EnterpriseUserAccount`). Only
+have an object `user`, a positive integer `user.id`, a recognized GitHub
+`user.type` (`User`, `Bot`, `Organization`, or `EnterpriseUserAccount`), and a
+positive integer stable review `id`. Only
 valid non-author `User` rows reach metrics; a malformed row fails collection
 instead of disappearing. Each review keeps its `commit_id` so a review can be
-bound to the exact PR head it inspected; a pending review carries no submitted
-timestamp and is excluded from submitted-review metrics rather than making the
+bound to the exact PR head it inspected, and its stable `id` so each change
+request stays individually traceable to the handoff that answers it; a pending
+review carries no submitted timestamp and is excluded from submitted-review
+metrics rather than making the
 cohort uncollectable. Event ledgers are validated in full
 against the enrollment roster, so malformed, partial, duplicate, contradictory,
 or non-roster rows fail collection rather than being silently ignored. One ledger

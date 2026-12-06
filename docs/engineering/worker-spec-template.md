@@ -102,14 +102,20 @@ merge. In particular:
   is unavailable and therefore prevents aggregate equivalence.
 - `reviewed_at` and `fix_requested_at` are the first formal review and first change
   request timestamps. Every raw GitHub review row must contain an object `user`,
-  a positive integer `user.id`, and a recognized GitHub `user.type` (`User`,
-  `Bot`, `Organization`, or `EnterpriseUserAccount`); missing, null, or malformed
+  a positive integer `user.id`, a recognized GitHub `user.type` (`User`,
+  `Bot`, `Organization`, or `EnterpriseUserAccount`), and a positive integer
+  stable review `id`; missing, null, or malformed
   author metadata fails collection before any author/bot exclusion. Only valid
   non-author `User` rows reach metrics, while valid author
   and bot rows are excluded. Each review also keeps its `commit_id`, so a review
-  can be bound to the exact head it inspected. A pending GitHub review carries no
+  can be bound to the exact head it inspected, and its stable `id`, so each
+  change request stays individually traceable to the handoff that answers it. A
+  pending GitHub review carries no
   submitted timestamp; it is excluded from submitted-review metrics instead of
-  making the cohort uncollectable. Submitted independent GitHub `User` reviews are
+  making the cohort uncollectable, and a pending row that does carry one
+  contradicts that contract and fails the whole evidence instead of being
+  dropped. Every other review state must carry a canonical UTC timestamp.
+  Submitted independent GitHub `User` reviews are
   authoritative for review state and timing; missing or malformed review
   timestamps fail collection. When both `fix_requested_at` and GitHub
   `CHANGES_REQUESTED` evidence exist, they must identify the same first request
@@ -119,14 +125,26 @@ merge. In particular:
   change request. `subsequent_fix_handoffs` records the later change requests and
   the candidate handed back for each of them, so first-fix latency stays
   independent of the latest request; it is a list of
-  `{"requested_at", "ready_at"}` pairs, one per later request, and each
-  `requested_at` must name a known change request.
+  `{"requested_at", "ready_at", "review_id"}` records, one per later request.
+  `review_id` is the stable GitHub review ID of the change request the handoff
+  answers, so handoffs are matched to requests one by one and two requests that
+  share an instant stay two distinct requests. A handoff without that ID, one
+  naming an unknown request, one whose `requested_at` contradicts the request it
+  names, and two handoffs for one request are each rejected instead of being
+  guessed. All handoffs, the first round included, are ordered: every handoff is
+  at or after its own request, a later handoff answers a later request, and no
+  later round is handed back before the round before it.
   `ready_to_merge_at` is the final ready observation, recorded
   only when all emo non-waivable project gates have passed on one final head and
   base cutoff, the head has a fresh independent review, and there are no
   unresolved review threads. Recording the ready observation requires a submitted
   independent approval bound to the final head SHA; a review of an earlier commit
-  is stale evidence, and no review is no evidence. No authoritative GitHub review
+  is stale evidence, and no review is no evidence. That approval must also cover
+  the last change request and its fix handoff: its timestamp must be at or after
+  both, so an approval from before the final rework is stale evidence for this
+  head even when it names the final SHA. The PR head SHA must be a valid 40-hex
+  value before it is compared with a review binding, so an empty SHA never
+  matches another empty value. No authoritative GitHub review
   may postdate the final ready timestamp. If a review or change request invalidates an earlier
   ready observation, record the later verified handoff when required and replace
   the stale timestamp with the final re-ready timestamp; the latest known request
@@ -190,7 +208,7 @@ manually). Verify event attribution and SHA in the task record before export.
     "reviewed_at": "2026-12-01T10:10:00Z",
     "fix_requested_at": "2026-12-01T10:20:00Z",
     "fix_ready_at": "2026-12-01T10:37:00Z",
-    "subsequent_fix_handoffs": [{"requested_at": "2026-12-01T10:42:00Z", "ready_at": "2026-12-01T10:46:00Z"}],
+    "subsequent_fix_handoffs": [{"requested_at": "2026-12-01T10:42:00Z", "ready_at": "2026-12-01T10:46:00Z", "review_id": 106}],
     "ready_to_merge_at": "2026-12-01T10:50:00Z",
     "defect_categories": ["correctness"],
     "ci_observations": [{"run_id": 7, "job_id": 8, "head_sha": "cccccccccccccccccccccccccccccccccccccccc", "conclusion": "success"}],
