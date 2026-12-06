@@ -458,6 +458,161 @@ fn invalid_oh_my_pi_profile_does_not_suppress_pi_agent_selector() {
 }
 
 #[test]
+fn default_oh_my_pi_profile_claims_the_shared_agent_selector() {
+    let root = tempfile::tempdir().unwrap();
+    let user = root.path().join("user");
+    let custom_agent = root.path().join("custom-agent");
+    fs::create_dir_all(user.join(".pi/agent")).unwrap();
+    fs::create_dir_all(user.join(".omp/agent")).unwrap();
+    let context = InstallContext {
+        user_home: user.clone(),
+        overrides: [("PI_CODING_AGENT_DIR", custom_agent.clone())].into(),
+        ..Default::default()
+    };
+    let pi = ADAPTERS.iter().find(|adapter| adapter.id == "pi").unwrap();
+    let oh_my_pi = ADAPTERS
+        .iter()
+        .find(|adapter| adapter.id == "oh-my-pi")
+        .unwrap();
+
+    validate_shared_agent_selector(&context).unwrap();
+    pi.validate_overrides(&context).unwrap();
+    oh_my_pi.validate_overrides(&context).unwrap();
+    assert_eq!(pi.config_path(&context), user.join(".pi/agent/mcp.json"));
+    assert_eq!(
+        oh_my_pi.config_path(&context),
+        custom_agent.join("mcp.json")
+    );
+}
+
+#[test]
+fn named_oh_my_pi_profile_does_not_claim_the_shared_agent_selector() {
+    let root = tempfile::tempdir().unwrap();
+    let user = root.path().join("user");
+    let custom_agent = root.path().join("custom-agent");
+    fs::create_dir_all(user.join(".pi/agent")).unwrap();
+    fs::create_dir_all(user.join(".omp/agent")).unwrap();
+    let context = InstallContext {
+        user_home: user.clone(),
+        overrides: [
+            ("PI_CODING_AGENT_DIR", custom_agent.clone()),
+            ("OMP_PROFILE", "work".into()),
+        ]
+        .into(),
+        ..Default::default()
+    };
+    let relative_context = InstallContext {
+        user_home: user,
+        overrides: [
+            ("PI_CODING_AGENT_DIR", PathBuf::from("relative-agent")),
+            ("OMP_PROFILE", "work".into()),
+        ]
+        .into(),
+        ..Default::default()
+    };
+    let pi = ADAPTERS.iter().find(|adapter| adapter.id == "pi").unwrap();
+    let oh_my_pi = ADAPTERS
+        .iter()
+        .find(|adapter| adapter.id == "oh-my-pi")
+        .unwrap();
+
+    validate_shared_agent_selector(&context).unwrap();
+    pi.validate_overrides(&context).unwrap();
+    oh_my_pi.validate_overrides(&context).unwrap();
+    assert_eq!(pi.config_path(&context), custom_agent.join("mcp.json"));
+    assert_eq!(
+        oh_my_pi.config_path(&context),
+        user.join(".omp/profiles/work/agent/mcp.json")
+    );
+    assert_eq!(pi.detect(&context), ["official location override set"]);
+
+    let message = format!(
+        "{:#}",
+        pi.validate_overrides(&relative_context).unwrap_err()
+    );
+    assert!(message.contains("non-empty absolute path"), "{message}");
+    oh_my_pi.validate_overrides(&relative_context).unwrap();
+}
+
+#[test]
+fn oh_my_pi_selector_paths_cannot_resolve_into_the_project() {
+    let root = tempfile::tempdir().unwrap();
+    let user = root.path().join("user");
+    let project = root.path().join("project");
+    let custom_agent = project.join(".omp");
+    fs::create_dir_all(&project).unwrap();
+    fs::create_dir_all(&custom_agent).unwrap();
+    let adapter = ADAPTERS
+        .iter()
+        .find(|adapter| adapter.id == "oh-my-pi")
+        .unwrap();
+    let context = InstallContext {
+        user_home: user,
+        overrides: [
+            ("PI_CONFIG_DIR", ".config/omp".into()),
+            ("PI_CODING_AGENT_DIR", custom_agent.clone()),
+        ]
+        .into(),
+        project_root: Some(project.clone()),
+        ..Default::default()
+    };
+    let message = format!("{:#}", adapter.validate_overrides(&context).unwrap_err());
+    assert!(
+        message.contains("project-layer writes are not supported"),
+        "{message}"
+    );
+    assert!(
+        !message.contains(custom_agent.to_string_lossy().as_ref()),
+        "{message}"
+    );
+
+    let config_context = InstallContext {
+        user_home: root.path().join("user"),
+        overrides: [("PI_CONFIG_DIR", "../project/.omp".into())].into(),
+        project_root: Some(project.clone()),
+        ..Default::default()
+    };
+    let message = format!(
+        "{:#}",
+        adapter.validate_overrides(&config_context).unwrap_err()
+    );
+    assert!(
+        message.contains("project-layer writes are not supported"),
+        "{message}"
+    );
+
+    let outside = InstallContext {
+        overrides: [
+            ("PI_CONFIG_DIR", ".config/omp".into()),
+            ("PI_CODING_AGENT_DIR", root.path().join("outside-agent")),
+        ]
+        .into(),
+        ..context.clone()
+    };
+    adapter.validate_overrides(&outside).unwrap();
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let alias = root.path().join("outside-alias");
+        symlink(&project, &alias).unwrap();
+        let redirected = InstallContext {
+            overrides: [("PI_CODING_AGENT_DIR", alias.join(".omp"))].into(),
+            ..context
+        };
+        let message = format!("{:#}", adapter.validate_overrides(&redirected).unwrap_err());
+        assert!(
+            message.contains("project-layer writes are not supported"),
+            "{message}"
+        );
+        assert!(
+            !message.contains(alias.to_string_lossy().as_ref()),
+            "{message}"
+        );
+    }
+}
+
+#[test]
 fn oh_my_pi_config_root_uses_node_home_join_semantics() {
     let user = tempfile::tempdir().unwrap();
     let adapter = ADAPTERS.iter().find(|a| a.id == "oh-my-pi").unwrap();
@@ -1332,6 +1487,7 @@ EMO_HOME = '/fixture/data dir'
 "#;
     for valid in [
         policy.to_owned(),
+        policy.replace("args = []\n", ""),
         policy.replace(
             "tool_timeouts = { slow_op = 120, zero = 0, boundary = 9223372036854775807 }",
             "[mcp_servers.emo.tool_timeouts]\nslow_op = 120\nzero = 0\nboundary = 9223372036854775807",
@@ -1346,6 +1502,10 @@ EMO_HOME = '/fixture/data dir'
     }
     let conflict = policy.replace("startup_timeout_sec = 0", "unknown_policy = true");
     assert!(grok.render(Some(&conflict), &fixture_spec()).is_err());
+    for malformed_args in ["args = ['shadow']", "args = 'shadow'"] {
+        let invalid = policy.replace("args = []", malformed_args);
+        assert!(grok.render(Some(&invalid), &fixture_spec()).is_err());
+    }
 
     for malformed in [
         "startup_timeout_sec = 'secret-canary'",

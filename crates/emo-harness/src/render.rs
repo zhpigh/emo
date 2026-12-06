@@ -481,8 +481,7 @@ impl HarnessAdapter {
                     previous.get("command").and_then(|item| item.as_str()) == Some(command);
                 let args_empty = previous
                     .get("args")
-                    .and_then(|item| item.as_array())
-                    .is_some_and(|args| args.is_empty());
+                    .is_none_or(|item| item.as_array().is_some_and(|args| args.is_empty()));
                 let env_matches = previous.get("env").is_some_and(|env| {
                     env.as_table_like().is_some_and(|env| {
                         env.get("EMO_HOME").and_then(|item| item.as_str()) == Some(home)

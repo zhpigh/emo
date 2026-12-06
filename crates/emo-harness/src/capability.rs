@@ -123,6 +123,42 @@ fn join_home_relative(home: &Path, value: &Path) -> PathBuf {
     normalize_path(&joined)
 }
 
+/// Resolve the longest existing prefix without requiring the final config file
+/// to exist. This follows symlinks in existing ancestors so a path that looks
+/// outside the workspace cannot redirect a write back into it.
+fn resolve_existing_prefix(path: &Path) -> Result<PathBuf> {
+    let mut ancestor = path.to_path_buf();
+    let mut missing = Vec::new();
+    loop {
+        match std::fs::canonicalize(&ancestor) {
+            Ok(mut resolved) => {
+                for name in missing.into_iter().rev() {
+                    resolved.push(name);
+                }
+                return Ok(resolved);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                let name = ancestor
+                    .file_name()
+                    .ok_or_else(|| anyhow!("cannot resolve oh-my-pi mcp.json selector"))?;
+                missing.push(name.to_owned());
+                if !ancestor.pop() {
+                    bail!("cannot resolve oh-my-pi mcp.json selector");
+                }
+            }
+            Err(_) => bail!("cannot resolve oh-my-pi mcp.json selector"),
+        }
+    }
+}
+
+fn path_is_within_project(path: &Path, project_root: &Path) -> Result<bool> {
+    let lexical_match = normalize_path(path).starts_with(normalize_path(project_root));
+    let resolved_path = resolve_existing_prefix(path)?;
+    let resolved_root = std::fs::canonicalize(project_root)
+        .map_err(|_| anyhow!("cannot resolve workspace root for project config validation"))?;
+    Ok(lexical_match || resolved_path.starts_with(resolved_root))
+}
+
 fn is_default_profile(value: &str) -> bool {
     let normalized = value.trim();
     normalized.is_empty() || normalized == "default"
@@ -177,7 +213,7 @@ impl HarnessAdapter {
                         !path.as_os_str().is_empty()
                             && path.is_absolute()
                             && has_pi_context(context)
-                            && !has_oh_my_pi_context(context)
+                            && !self.oh_my_pi_consumes_agent_selector(context)
                     });
         }
         if self.format == Format::OhMyPiJson {
@@ -215,9 +251,9 @@ fn has_valid_oh_my_pi_selector(context: &InstallContext) -> bool {
         })
 }
 
-/// Oh-my-pi-specific selectors or installation evidence make the shared agent
-/// directory variable an oh-my-pi selector; Pi then uses its own default path
-/// unless EMO_PI_MCP_PATH explicitly selects another file.
+/// Oh-my-pi-specific selectors or installation evidence establish oh-my-pi
+/// context. Whether the shared agent-directory variable is actually consumed
+/// also depends on the selected profile.
 fn has_oh_my_pi_context(context: &InstallContext) -> bool {
     if has_valid_oh_my_pi_selector(context) {
         return true;
@@ -277,6 +313,13 @@ impl HarnessAdapter {
         normalize_profile_name(value.to_str()?)
     }
 
+    /// Named oh-my-pi profiles ignore `PI_CODING_AGENT_DIR`. Only the default
+    /// profile consumes it, so only that case makes the shared selector
+    /// oh-my-pi-owned for Pi's native path resolution.
+    fn oh_my_pi_consumes_agent_selector(&self, context: &InstallContext) -> bool {
+        has_oh_my_pi_context(context) && self.oh_my_pi_profile(context).is_none()
+    }
+
     /// Validate selectors whose values are not ordinary absolute path overrides.
     /// Invalid values must abort setup before a path can be reported as active.
     pub fn validate_overrides(&self, context: &InstallContext) -> Result<()> {
@@ -284,17 +327,15 @@ impl HarnessAdapter {
             && self.custom_path(context).is_none()
             && let Some(agent_dir) = context.overrides.get("PI_CODING_AGENT_DIR")
         {
-            let oh_my_pi_named_profile =
-                has_oh_my_pi_context(context) && self.oh_my_pi_profile(context).is_some();
-            if !oh_my_pi_named_profile {
+            let pi_consumes_agent_selector =
+                has_pi_context(context) && !self.oh_my_pi_consumes_agent_selector(context);
+            if pi_consumes_agent_selector {
                 ensure!(
                     is_representable_path(agent_dir),
                     "invalid mcp.json agent selector"
                 );
-            }
-            if agent_dir.as_os_str().is_empty() || !agent_dir.is_absolute() {
                 ensure!(
-                    has_oh_my_pi_context(context),
+                    !agent_dir.as_os_str().is_empty() && agent_dir.is_absolute(),
                     "PI_CODING_AGENT_DIR must be a non-empty absolute path for mcp.json"
                 );
             }
@@ -320,10 +361,15 @@ impl HarnessAdapter {
                 "invalid oh-my-pi mcp.json profile selector"
             );
         }
-        if self.oh_my_pi_profile(context).is_none()
-            && let Some(agent_dir) = context.overrides.get("PI_CODING_AGENT_DIR")
-            && !agent_dir.as_os_str().is_empty()
-        {
+        let agent_selector = if self.oh_my_pi_profile(context).is_none() {
+            context
+                .overrides
+                .get("PI_CODING_AGENT_DIR")
+                .filter(|path| !path.as_os_str().is_empty())
+        } else {
+            None
+        };
+        if let Some(agent_dir) = agent_selector {
             ensure!(
                 is_representable_path(agent_dir),
                 "invalid oh-my-pi mcp.json agent selector"
@@ -332,6 +378,20 @@ impl HarnessAdapter {
                 std::env::current_dir()
                     .map_err(|_| anyhow!("cannot resolve oh-my-pi mcp.json agent selector"))?;
             }
+        }
+        let config_selector = context
+            .overrides
+            .get("PI_CONFIG_DIR")
+            .filter(|path| !path.as_os_str().is_empty());
+        if (config_selector.is_some()
+            || (agent_selector.is_some() && has_oh_my_pi_context(context)))
+            && let Some(project_root) = context.project_root.as_deref()
+        {
+            ensure!(
+                !path_is_within_project(&self.oh_my_pi_config_path(context), project_root)?,
+                "oh-my-pi mcp.json selector resolves inside the project; \
+                 project-layer writes are not supported"
+            );
         }
         Ok(())
     }
@@ -431,7 +491,7 @@ impl HarnessAdapter {
             && !agent_dir.as_os_str().is_empty()
             && agent_dir.is_absolute()
             && has_pi_context(context)
-            && !has_oh_my_pi_context(context)
+            && !self.oh_my_pi_consumes_agent_selector(context)
         {
             return agent_dir.join("mcp.json");
         }

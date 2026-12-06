@@ -410,8 +410,8 @@ fn oh_my_pi_environment_selectors_are_collected_and_invalid_values_are_redacted(
 }
 
 #[test]
-fn oh_my_pi_relative_agent_selector_is_not_rejected_as_a_pi_redirect() {
-    for profile in [None, Some("work")] {
+fn oh_my_pi_relative_agent_selector_cannot_target_the_project() {
+    for (profile, valid) in [(None, false), (Some("work"), true)] {
         let root = tempfile::tempdir().unwrap();
         let user = root.path().join("user");
         let project = root.path().join("project");
@@ -437,9 +437,18 @@ fn oh_my_pi_relative_agent_selector_is_not_rejected_as_a_pi_redirect() {
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
-        assert!(output.status.success(), "{text}");
-        assert!(text.contains("detected oh-my-pi"), "{text}");
+        assert_eq!(output.status.success(), valid, "{text}");
+        if valid {
+            assert!(text.contains("detected oh-my-pi"), "{text}");
+        } else {
+            assert!(
+                text.contains("project-layer writes are not supported"),
+                "{text}"
+            );
+            assert!(!text.contains("relative-agent"), "{text}");
+        }
         assert!(!text.contains("detected Pi"), "{text}");
+        assert!(!project.join("relative-agent").exists());
         assert!(!private.exists());
     }
 }
