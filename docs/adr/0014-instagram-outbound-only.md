@@ -1,4 +1,4 @@
-# ADR 0013: Instagram Messaging is outbound-only until an inbound path is approved
+# ADR 0014: Instagram Messaging is outbound-only until an inbound path is approved
 
 - Status: Proposed
 - Date: 2026-12-06
@@ -9,7 +9,7 @@ The Instagram Messaging API provides an official route for eligible professional
 
 ## Decision
 
-Implement only the narrow official outbound slice using Facebook Login for Business for an Instagram professional account linked to a Facebook Page. Use the fixed official `graph.facebook.com` origin, a Page id and Page access token from environment variables, a mandatory non-empty IGSID recipient allowlist, and explicit owner send authorization through `EMO_INSTAGRAM_SEND_AUTHORIZED=true`. Missing, false, or malformed authorization disables sending at both channel and transport layers and is reflected in capabilities/readiness. Support text sends only to `igsid:<id>`. Reject replies, attachments, downloads, and any unsupported destination. Disable redirects, bound responses, redact diagnostics, do not automatically retry ambiguous sends, and keep message bodies memory-only and out of logs and persistence.
+Implement only the narrow official outbound slice using Facebook Login for Business for an Instagram professional account linked to a Facebook Page. Use the fixed official `graph.facebook.com` origin, a Page id and Page access token from environment variables, a mandatory non-empty IGSID recipient allowlist, and explicit owner send authorization through `EMO_INSTAGRAM_SEND_AUTHORIZED=true`. Missing, false, or malformed authorization disables sending at both channel and transport layers and is reflected in capabilities/readiness. The transport rejects a Page id different from the configured Page before network I/O, and tokens are zeroized before fallible Page or recipient validation. Support text sends only to `igsid:<id>`. Reject replies, attachments, downloads, and any unsupported destination. Disable redirects, bound responses, redact diagnostics, do not automatically retry ambiguous sends, and keep message bodies memory-only and out of logs and persistence.
 
 Because initialization is offline and performs no Meta authorization or reachability check, the generic `ChannelInfo.connected` flag remains `false`; local configuration is not a live readiness claim.
 

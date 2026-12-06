@@ -72,7 +72,7 @@ be steered by a malicious message body. The owner can narrow sending without
 recompiling:
 
 - `EMO_ALLOW_SEND=0` is the global kill switch (`1`, `true`, `false`, and `0` are accepted).
-- `EMO_ALLOWED_CHANNELS=feishu,dingtalk,qq,discord,wecom,slack,telegram,googlechat,messenger,instagram` is a comma-separated channel
+- `EMO_ALLOWED_CHANNELS=feishu,dingtalk,qq,discord,wecom,slack,telegram,googlechat,messenger,viber,instagram` is a comma-separated channel
   allowlist.
 - `EMO_ALLOWED_CONVERSATIONS` is a comma-separated destination allowlist. Feishu
   examples are `oc_one,oc_two`; DingTalk destinations use
@@ -91,14 +91,18 @@ recompiling:
   Page token, Page ID, PSIDs, URLs, bodies, and raw responses are not logged.
   Telegram uses only the official Bot API; its token-bearing request URLs are
   never logged, redirects are disabled, and no personal-account history or
-  webhook is used. Instagram destinations use `igsid:<IGSID>` and must also
-  appear in `EMO_INSTAGRAM_ALLOWED_RECIPIENTS`; sends additionally require
+  webhook is used. Viber uses `user:<viber_user_id>` and also requires an exact
+  match in `EMO_VIBER_ALLOWED_RECEIVERS`; it uses only the official Bot API over
+  outbound HTTPS, with redirects disabled and no callback receiver or public
+  listener. Instagram destinations use `igsid:<IGSID>` and must also appear in
+  `EMO_INSTAGRAM_ALLOWED_RECIPIENTS`; sends additionally require
   `EMO_INSTAGRAM_SEND_AUTHORIZED=true`, and unset/false/malformed authorization
   disables sending before network I/O. Instagram uses only the official
   Page-linked Messaging API at fixed `graph.facebook.com`; its access-token and
   identifier values come from environment variables, redirects are disabled,
   response reads are bounded, and token-bearing URLs or provider response bodies
-  are never logged. No personal-account history, public listener, tunnel, VPS
+  are never logged. The transport rejects a Page id other than the configured
+  Page before network I/O, and configuration-error paths zeroize the token. No personal-account history, public listener, tunnel, VPS
   proxy, or cloud relay is used.
 
 These are read by `emo-daemon run` at startup; empty global allowlists mean no
@@ -161,6 +165,12 @@ is explicit opt-in.
   app review, Page permissions, messaging window, and rate limits remain owner
   responsibilities; successful local configuration is not evidence of access or
   delivery.
+- Viber uses only the official Bot API for readiness and explicitly authorized
+  text sends. The token comes from `EMO_VIBER_BOT_TOKEN`, is zeroized in the
+  adapter configuration, and is redacted from diagnostics. Sends require an
+  exact allowlisted subscriber id in addition to daemon send policy. Public
+  HTTPS webhook ingress is paused; no listener, callback parser, `set_webhook`
+  call, or simulated receive exists, and full Viber receive remains blocked.
 - The WeChat desktop connector reads accessibility text from an
   unlocked isolated session. Labels, drafts, message bodies, and contact names
   are never logged or persisted. Sending requires an explicit target allowlist

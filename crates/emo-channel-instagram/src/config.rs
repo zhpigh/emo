@@ -34,9 +34,22 @@ impl InstagramConfig {
         allowed_recipients: Vec<String>,
         send_authorized: bool,
     ) -> EmoResult<Self> {
-        let page_id = page_id.into();
+        let access_token = Zeroizing::new(access_token.into());
+        Self::from_parts(
+            page_id.into(),
+            access_token,
+            allowed_recipients,
+            send_authorized,
+        )
+    }
+
+    fn from_parts(
+        page_id: String,
+        access_token: Zeroizing<String>,
+        allowed_recipients: Vec<String>,
+        send_authorized: bool,
+    ) -> EmoResult<Self> {
         normalize_page_id(&page_id)?;
-        let access_token = access_token.into();
         if access_token.is_empty()
             || access_token.len() > MAX_ACCESS_TOKEN_BYTES
             || access_token
@@ -50,7 +63,7 @@ impl InstagramConfig {
         let allowed_recipients = validate_recipients(allowed_recipients)?;
         Ok(Self {
             page_id,
-            access_token: Zeroizing::new(access_token),
+            access_token,
             allowed_recipients,
             send_authorized,
         })
@@ -71,14 +84,16 @@ impl InstagramConfig {
             return Ok(None);
         }
 
+        // Wrap a valid token before any fallible Page or recipient validation so
+        // configuration-error paths still wipe its backing allocation.
+        let access_token = Zeroizing::new(required_utf8(ENV_ACCESS_TOKEN, access_token)?);
         let page_id = required_utf8(ENV_PAGE_ID, page_id)?;
-        let access_token = required_utf8(ENV_ACCESS_TOKEN, access_token)?;
         let allowed_recipients = required_utf8(ENV_ALLOWED_RECIPIENTS, allowed_recipients)?;
         let send_authorized = parse_send_authorized(send_authorized);
         let recipients = parse_allowed_recipients(&allowed_recipients)?
             .into_iter()
             .collect();
-        Ok(Some(Self::new(
+        Ok(Some(Self::from_parts(
             page_id,
             access_token,
             recipients,
@@ -292,5 +307,21 @@ mod tests {
             .to_string();
         assert!(error.contains(ENV_ACCESS_TOKEN));
         assert!(!error.contains("bad token"));
+    }
+
+    #[test]
+    fn page_and_recipient_errors_never_echo_the_token() {
+        let token = "fixture-secret-token";
+        let errors = [
+            InstagramConfig::new("bad/page", token, vec!["igsid-1".into()], true)
+                .unwrap_err()
+                .to_string(),
+            InstagramConfig::new("page-1", token, vec!["igsid:bad".into()], true)
+                .unwrap_err()
+                .to_string(),
+        ];
+        for error in errors {
+            assert!(!error.contains(token), "{error}");
+        }
     }
 }

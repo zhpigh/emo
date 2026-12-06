@@ -609,18 +609,20 @@ pub fn guide_text() -> String {
          (`wecom`, 企业微信) uses `user:<userid>` or `group:<chatid>`; Slack (`slack`) uses \
          `channel:<channel_id>` or `dm:<app_dm_id>` for DMs; Telegram uses \
          `chat:<numeric_chat_id>`, with forum topics using `chat:<numeric_chat_id>:topic:<topic_id>`; \
-         Google Chat uses `spaces/{{space_id}}` (or the bare space id); Messenger uses \
-         `psid:<PSID>` and requires an explicit reply message id. Instagram uses only an \
-         explicitly allowlisted `igsid:<id>` for a professional account linked to a Facebook Page. \
-         Bare DingTalk, QQ, Discord, WeCom, Slack, Telegram, Messenger, and Instagram ids are rejected. \
-         Slack, Google Chat, Messenger, and Instagram file sends and inbound media download are unsupported. \
-         Messenger replies require explicit authorization; Instagram receive is blocked until an \
-         owner-approved inbound path exists, with no public listener or relay. Instagram requires \
-         `EMO_INSTAGRAM_PAGE_ID`, `EMO_INSTAGRAM_ACCESS_TOKEN`, a non-empty \
-         `EMO_INSTAGRAM_ALLOWED_RECIPIENTS` list, and explicit \
-         `EMO_INSTAGRAM_SEND_AUTHORIZED=true`; unset, false, or malformed authorization \
-         disables sending before network I/O. File sends on supported channels require \
-         `EMO_SEND_ROOT`; Telegram, Messenger, and Instagram currently support text only.\n\n\
+         Google Chat uses `spaces/{{space_id}}` (or the bare space id); Viber uses \
+         `user:<viber_user_id>` and requires an exact match in `EMO_VIBER_ALLOWED_RECEIVERS`; \
+         Messenger uses `psid:<PSID>` and requires an explicit reply message id. Instagram uses \
+         only an explicitly allowlisted `igsid:<id>` for a professional account linked to a Facebook \
+         Page. Bare DingTalk, QQ, Discord, WeCom, Slack, Telegram, Viber, Messenger, and Instagram \
+         ids are rejected. Slack, Google Chat, Viber, Messenger, and Instagram file sends and \
+         inbound media download are unsupported. Messenger replies require explicit authorization; \
+         Viber receive is blocked pending owner-approved public HTTPS webhook ingress; Instagram \
+         receive is blocked until an owner-approved inbound path exists, with no public listener or \
+         relay. Instagram requires `EMO_INSTAGRAM_PAGE_ID`, `EMO_INSTAGRAM_ACCESS_TOKEN`, a \
+         non-empty `EMO_INSTAGRAM_ALLOWED_RECIPIENTS` list, and explicit \
+         `EMO_INSTAGRAM_SEND_AUTHORIZED=true`; unset, false, or malformed authorization disables \
+         sending before network I/O. File sends on supported channels require `EMO_SEND_ROOT`; \
+         Telegram, Viber, Messenger, and Instagram currently support text only.\n\n\
          WeChat (`wechat`, 微信) is a separate opt-in desktop channel for personal
          accounts; do not treat WeCom as the WeChat channel.\n\n\
          Confirm the destination and content with the user before sending.\n\n\

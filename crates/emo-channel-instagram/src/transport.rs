@@ -58,6 +58,8 @@ impl From<TransportError> for emo_core::EmoError {
 
 #[async_trait]
 pub trait InstagramTransport: Send + Sync {
+    /// `page_id` must equal the configured Facebook Page id; implementations
+    /// must reject a different Page before using the configured Page token.
     async fn send_text(
         &self,
         page_id: &str,
@@ -154,6 +156,9 @@ impl InstagramTransport for HttpTransport {
             return Err(TransportError::Malformed);
         }
         normalize_page_id(page_id).map_err(|_| TransportError::Malformed)?;
+        if page_id != self.config.page_id() {
+            return Err(TransportError::Permission);
+        }
         let recipient_id =
             normalize_recipient_id(recipient_id).map_err(|_| TransportError::Malformed)?;
         if !self.config.allows_recipient(&recipient_id) {
@@ -365,6 +370,19 @@ mod tests {
         assert_eq!(
             transport
                 .send_text("page-1", "igsid-1", "synthetic body")
+                .await,
+            Err(TransportError::Permission)
+        );
+    }
+
+    #[tokio::test]
+    async fn transport_rejects_an_unconfigured_page_before_network() {
+        let config =
+            InstagramConfig::new("page-1", "fixture-token", vec!["igsid-1".into()], true).unwrap();
+        let transport = HttpTransport::with_base_for_tests(config, "http://127.0.0.1:9").unwrap();
+        assert_eq!(
+            transport
+                .send_text("page-2", "igsid-1", "synthetic body")
                 .await,
             Err(TransportError::Permission)
         );

@@ -8,16 +8,24 @@ CLI channel summary use this registry instead of maintaining separate lists.
 
 `CHANNELS` has a stable order and contains only adapters implemented on this
 branch: `feishu`, `dingtalk`, `qq`, `discord`, `wecom`, `wechat`, `telegram`,
-`googlechat`, `messenger`, `slack`, `instagram`. Messenger is an official
-outbound-only text reply slice; Instagram is explicitly `send_only`. Their receive
-capabilities are false because no approved inbound paths are implemented. The
-planned `email` adapter is deliberately absent; requesting it produces an
-`unknown_channel` diagnostic.
+`googlechat`, `messenger`, `viber`, `slack`, `instagram`. Messenger is an official
+outbound-only text reply slice; Viber and Instagram are official outbound-only
+text senders. Their receive capabilities are false because no approved inbound
+paths are implemented. The planned `email` adapter is deliberately absent;
+requesting it produces an `unknown_channel` diagnostic.
 
 `googlechat` is an official Google Chat API channel with receive polling and
 text sends. File send and download are unsupported. Its registry entry records
 implementation capability only: live Workspace authorization, Chat app
 deployment, and real delivery remain **未验证** until owner evidence exists.
+
+`viber` is an official Viber Bot API channel with outbound text sends only. Its
+`receive` capability is false and its default mode is `send_only`; public HTTPS
+webhook ingress is paused. File send and download are unsupported. Its registry descriptor associates
+`inbound_blocked` with
+`approve_public_webhook_ingress`; offline doctor reports `receive: false` but
+does not claim that receive can be enabled. Live account authorization and
+delivery remain **未验证** until owner evidence exists.
 
 `weibo` is deliberately absent from `CHANNELS`. The
 [Weibo readiness crate](emo-channel-weibo.md) is not a daemon adapter and has no
@@ -31,27 +39,29 @@ Each descriptor records:
 - explicit credential pairs shared by every multi-field channel;
 - official endpoint profiles and host/path override allowlists;
 - platform-side authorization requirements;
-- recommended onboarding mode (`receive_only`, `outbound_only` for Messenger, or `send_only` for outbound-only Instagram), target format, and owner guide;
+- recommended onboarding mode (`receive_only`, `outbound_only` for Messenger, or
+  `send_only` for Viber and Instagram while inbound is blocked), target format,
+  and owner guide;
 - stable reason codes and remediation ids.
 
 `official_api: false` is explicit for personal WeChat (`wechat`, 微信). WeCom
 (`wecom`, 企业微信) remains a separate official API channel and shares no
 configuration, credentials, destination syntax, or status semantics with it.
-Telegram, Slack, Google Chat, Messenger, and Instagram use official APIs; no
-public webhook or relay is introduced. Messenger advertises `send_text` only;
-receive, file send, and download are false. Instagram likewise supports only
-outbound text through the Page-linked official Messaging API and keeps receive
-false until an owner-approved inbound path exists. The full Instagram item remains
-blocked; its adapter allowlist and owner send-authorization flag do not prove live
-authorization or per-send operator confirmation. The registry records the
+Telegram, Slack, Google Chat, Messenger, Viber, and Instagram use official APIs;
+no public webhook or relay is introduced. Messenger advertises `send_text` only;
+receive, file send, and download are false. Viber and Instagram likewise support
+only outbound text and keep receive blocked. The full Instagram item remains
+blocked; its adapter allowlist and owner send-authorization flag do not prove
+live authorization or per-send operator confirmation. The registry records the
 implemented text capability, while runtime `ChannelInfo.can_send_text` and
 readiness remain false whenever `EMO_INSTAGRAM_SEND_AUTHORIZED` is not true.
-Google Chat pins its OAuth and Chat API hosts; Messenger and Instagram pin
-`graph.facebook.com`.
+Google Chat pins its OAuth and Chat API hosts, Messenger and Instagram pin
+`graph.facebook.com`, and Viber pins its Bot API host.
 
 The registry describes implementation, not live authorization. `default_mode`
-is onboarding metadata and does not change the daemon send policy. Instagram's
-`send_only` capability record accurately keeps receive unavailable.
+is onboarding metadata and does not change the daemon send policy. The
+`receive_only` field and the `outbound_only` / `send_only` exceptions accurately
+record the implemented slices; Viber and Instagram keep receive unavailable.
 
 ## Offline doctor
 
@@ -120,12 +130,12 @@ remediation ids are stable; schema changes require incrementing
   "status": "warn",
   "exit_code": 2,
   "summary": {
-    "implemented": 11,
-    "registry_total": 11,
+    "implemented": 12,
+    "registry_total": 12,
     "enabled": 0,
     "configured": 0,
     "invalid": 0,
-    "not_configured": 11
+    "not_configured": 12
   },
   "checks": [
     {
@@ -173,7 +183,7 @@ remediation ids are stable; schema changes require incrementing
 ```
 
 The example is abbreviated to one channel; the real all-channel report contains
-all eleven in registry order. Check evidence contains fixed labels and counts,
+all twelve in registry order. Check evidence contains fixed labels and counts,
 not credential values, configuration values, row data, or schema column names.
 Unknown channels have `implemented: false`, `configured: "invalid"`, and an
 `unknown_channel` reason.
@@ -193,14 +203,15 @@ same report and process exit code.
 
 ## Tests
 
-Registry tests pin the implemented set/order and exclude planned channels;
+Registry tests pin the implemented set/order and exclude planned channels.
 Instagram is asserted `send_only` with receive disabled and a required send
-authorization field; diagnostics distinguish missing/malformed authorization from
-an explicitly disabled sender. Diagnostic tests cover exact partial-pair reasons,
-secret non-access, endpoint redaction, schema key stability, exit-code precedence,
-unknown/filter ordering,
-WeChat poll bounds, Discord intent-flag values, empty schemas, forbidden
-columns, permissions, and missing or uncheckpointed stores. CLI integration tests run with a fake daemon that
+authorization field; diagnostics distinguish missing/malformed authorization
+from an explicitly disabled sender. Viber's exact receiver allowlist and blocked
+receive state are also asserted. Diagnostic tests cover exact partial-pair
+reasons, secret non-access, endpoint redaction, schema key stability, exit-code
+precedence, unknown/filter ordering, WeChat poll bounds, Discord intent-flag
+values, empty schemas, forbidden columns, permissions, and missing or
+uncheckpointed stores. CLI integration tests run with a fake daemon that
 would leave a marker if spawned, verify byte-for-byte database and directory
 snapshots, and assert secret canaries never reach stdout or stderr. No test
 requires channel credentials or network access.
