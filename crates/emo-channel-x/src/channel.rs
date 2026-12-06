@@ -1206,6 +1206,14 @@ mod tests {
     use crate::config::{MAX_POLL_INTERVAL_SECONDS, MIN_POLL_INTERVAL_SECONDS};
     use crate::transport::{DM_EVENT_EXPANSIONS, DM_EVENT_FIELDS, RateLimitSnapshot};
 
+    /// The wall-clock bound a test wait honors before it fails.
+    ///
+    /// The waits are bounded by time rather than by an iteration count, so
+    /// they no longer depend on how busy the host is. The bound is still a
+    /// real deadline: a condition that never holds fails the test rather than
+    /// passing because enough time was allowed.
+    const TEST_WAIT_TIMEOUT: Duration = Duration::from_secs(10);
+
     struct MockTransport {
         pages: std::sync::Mutex<Vec<crate::model::DmEventPage>>,
         sends: std::sync::Mutex<Vec<(SendTarget, String)>>,
@@ -1461,8 +1469,12 @@ mod tests {
     /// yields that takes depends on the host's load. A fixed iteration cap
     /// therefore failed on a loaded machine even though the work was about to
     /// land.
+    ///
+    /// The bound is a real deadline, not "wait long enough to pass": when the
+    /// condition never holds, this panics after `TEST_WAIT_TIMEOUT`. The
+    /// `a_wait_that_never_satisfies_its_condition_fails` test proves that.
     async fn yield_until(mut condition: impl FnMut() -> bool, context: &str) {
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + TEST_WAIT_TIMEOUT;
         while Instant::now() < deadline {
             if condition() {
                 return;
@@ -1481,7 +1493,7 @@ mod tests {
         // again. The bound is wall-clock time rather than an iteration count,
         // because how quickly the poller observes the clock depends on the
         // host's load.
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + TEST_WAIT_TIMEOUT;
         while Instant::now() < deadline {
             tokio::time::advance(interval).await;
             tokio::task::yield_now().await;
@@ -1496,7 +1508,7 @@ mod tests {
     }
 
     async fn receive_event(receiver: &mut mpsc::Receiver<InboundMessage>) -> InboundMessage {
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + TEST_WAIT_TIMEOUT;
         while Instant::now() < deadline {
             match receiver.try_recv() {
                 Ok(message) => return message,
@@ -1512,6 +1524,45 @@ mod tests {
     async fn finish_task(task: tokio::task::JoinHandle<()>, context: &str) {
         yield_until(|| task.is_finished(), context).await;
         task.await.unwrap();
+    }
+
+    /// A wait whose condition never holds must still fail.
+    ///
+    /// The waits are bounded by wall-clock time so they no longer depend on
+    /// how busy the host is. This proves the bound is a real deadline and not
+    /// "wait long enough to pass": the condition never becomes true, so the
+    /// wait must panic with the context it was given, within the bound.
+    #[tokio::test]
+    async fn a_wait_that_never_satisfies_its_condition_fails() {
+        let started = Instant::now();
+        let result = tokio::spawn(async {
+            yield_until(|| false, "never-satisfied-condition").await;
+        })
+        .await;
+        let elapsed = started.elapsed();
+        assert!(
+            result.is_err(),
+            "a wait whose condition never holds must fail"
+        );
+        let join_error = result.expect_err("the wait must panic");
+        let payload = join_error.into_panic();
+        let message = payload
+            .downcast_ref::<String>()
+            .cloned()
+            .or_else(|| {
+                payload
+                    .downcast_ref::<&str>()
+                    .map(|text| (*text).to_owned())
+            })
+            .unwrap_or_default();
+        assert!(
+            message.contains("timed out waiting for never-satisfied-condition"),
+            "the failure must name the condition it was waiting for: {message}"
+        );
+        assert!(
+            elapsed < TEST_WAIT_TIMEOUT + Duration::from_secs(5),
+            "the failure must arrive within the bound, took {elapsed:?}"
+        );
     }
 
     fn page(next_token: Option<&str>) -> crate::model::DmEventPage {

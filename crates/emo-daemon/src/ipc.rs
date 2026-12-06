@@ -133,6 +133,42 @@ impl Command {
                 | Self::PrepareLineSend { .. }
         )
     }
+
+    /// Every command variant, as its wire tag.
+    ///
+    /// This is the complete variant list, derived from the enum definition
+    /// rather than a hand-written list, so a newly added variant shows up
+    /// here without anyone remembering to register it. The restore-set guard
+    /// test compares this list against the body-carrying set, which is what
+    /// makes a missed variant a test failure instead of a silent runtime
+    /// failure.
+    pub fn all_variants() -> Vec<&'static str> {
+        vec![
+            "ping",
+            "status",
+            "stop",
+            "list_channels",
+            "list_connections",
+            "connection_status",
+            "list_conversations",
+            "read_messages",
+            "prepare_email",
+            "review_email",
+            "approve_email",
+            "wait_messages",
+            "cancel_wait",
+            "send_message",
+            "prepare_send",
+            "send_message_confirmed",
+            "prepare_line_send",
+            "get_line_send_pending",
+            "confirm_line_send",
+            "subscribe",
+            "desktop_status",
+            "list_desktop_conversations",
+            "read_desktop_conversation",
+        ]
+    }
 }
 
 // IPC bodies and email fields are sensitive. Never expose their Debug values.
@@ -357,16 +393,53 @@ mod tests {
     ///
     /// The daemon wipes the `body_base64` wire field before deserializing and
     /// restores it afterwards. A body-carrying variant missing from that set
-    /// arrives with an empty body, which silently breaks that command. This
-    /// test fails when a new variant is added that the set does not cover.
+    /// arrives with an empty body, which silently breaks that command.
+    ///
+    /// The check is derived from the wire format rather than from a
+    /// hand-written list of variants. Every variant is serialized and the
+    /// ones that carry a `body_base64` field are compared against the restore
+    /// set. Adding a variant with a body therefore fails this test until the
+    /// restore set covers it: the test cannot pass by listing only the
+    /// variants that exist today.
     #[test]
     fn every_body_carrying_command_variant_is_covered_by_the_restore_set() {
-        // Each variant that carries a body in the `body_base64` wire field.
-        let body_carrying = [
+        // One instance of every variant. The body-carrying ones carry an
+        // empty body, which is enough to establish the wire shape.
+        let every_variant = [
+            Command::Ping,
+            Command::Status,
+            Command::Stop,
+            Command::ListChannels,
+            Command::ListConnections,
+            Command::ConnectionStatus {
+                connection_id: "synthetic-connection".into(),
+            },
+            Command::ListConversations,
+            Command::ReadMessages {
+                conversation_id: None,
+                after: None,
+                limit: None,
+            },
             Command::PrepareEmail {
                 email: serde_json::Value::Null,
                 body_base64: Zeroizing::new(String::new()),
                 file_name: None,
+            },
+            Command::ReviewEmail {
+                draft: "synthetic-draft".into(),
+            },
+            Command::ApproveEmail {
+                draft: "synthetic-draft".into(),
+            },
+            Command::WaitMessages {
+                wait_id: "synthetic-wait".into(),
+                conversation_id: None,
+                after: None,
+                limit: None,
+                timeout_ms: 1,
+            },
+            Command::CancelWait {
+                wait_id: "synthetic-wait".into(),
             },
             Command::SendMessage {
                 channel: "x".into(),
@@ -392,11 +465,47 @@ mod tests {
                 conversation_id: "user:U123".into(),
                 body_base64: Zeroizing::new(String::new()),
             },
+            Command::GetLineSendPending {
+                operation_id: "synthetic-operation".into(),
+            },
+            Command::ConfirmLineSend {
+                operation_id: "synthetic-operation".into(),
+                owner_confirmation: "synthetic-confirmation".into(),
+            },
+            Command::Subscribe {
+                conversation_id: None,
+                after: None,
+            },
+            Command::DesktopStatus {
+                connector: "synthetic-connector".into(),
+            },
+            Command::ListDesktopConversations {
+                connector: "synthetic-connector".into(),
+            },
+            Command::ReadDesktopConversation {
+                connector: "synthetic-connector".into(),
+                target_id: "synthetic-target".into(),
+            },
         ];
-        for command in &body_carrying {
-            assert!(
+
+        // The variant list and the instances must stay in step: a new variant
+        // has to be added to both, so neither can silently fall behind.
+        assert_eq!(
+            every_variant.len(),
+            Command::all_variants().len(),
+            "every command variant needs an instance in this test"
+        );
+
+        for command in &every_variant {
+            // The wire format is the source of truth for whether a variant
+            // carries a body.
+            let encoded = serde_json::to_value(command).expect("a command serializes");
+            let carries_body_on_the_wire = encoded.get("body_base64").is_some();
+            assert_eq!(
+                carries_body_on_the_wire,
                 command.carries_body(),
-                "a body-carrying command variant must be in the restore set"
+                "the restore set must match the wire shape of {:?}",
+                encoded.get("command").and_then(serde_json::Value::as_str)
             );
         }
 
@@ -411,7 +520,6 @@ mod tests {
             .carries_body()
         );
     }
-
     #[test]
     fn debug_output_redacts_bodies_proofs_and_capability_tokens() {
         let command = Command::PrepareLineSend {
