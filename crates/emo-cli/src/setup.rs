@@ -556,15 +556,27 @@ pub fn plan(options: &SetupOptions) -> Result<SetupReport> {
         };
         let existing = match &config_target.plan_state {
             ConfigState::Missing => None,
-            ConfigState::Regular { bytes, .. } => {
-                Some(std::str::from_utf8(bytes).map_err(|_| {
-                    anyhow!(
+            ConfigState::Regular { bytes, .. } => match std::str::from_utf8(bytes) {
+                Ok(text) => Some(text),
+                Err(_) => {
+                    // The message names only the file, never its bytes, which
+                    // may hold third-party credentials. Antigravity's own
+                    // uninitialized/bad config is client-local and skipped like
+                    // other invalid Antigravity configs; every other adapter
+                    // keeps the fail-closed global error.
+                    let reason = format!(
                         "{} config {} is not valid UTF-8",
                         report.harness.label,
                         report.harness.default_file()
-                    )
-                })?)
-            }
+                    );
+                    if !strict {
+                        return Err(anyhow!(reason));
+                    }
+                    harnesses[index - 1].skipped_reason = Some(reason.clone());
+                    manual_steps.push(reason);
+                    continue;
+                }
+            },
         };
         let bytes = match report.harness.render(existing, &spec) {
             Ok(bytes) => bytes,

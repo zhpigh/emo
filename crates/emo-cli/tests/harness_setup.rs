@@ -7,7 +7,7 @@ use std::{
     process::Command,
 };
 
-use emo_cli::setup::{SetupOptions, apply, plan};
+use emo_cli::setup::{SetupOptions, SkippedHarnesses, apply, plan};
 use serde_json::Value;
 
 #[test]
@@ -1426,6 +1426,83 @@ fn antigravity_zero_byte_config_is_skipped_without_writing() {
             .unwrap()
             .configured
     );
+}
+
+#[test]
+fn antigravity_non_utf8_config_is_skipped_without_leaking_or_writing() {
+    let root = tempfile::tempdir().unwrap();
+    let user = root.path().join("home");
+    let home = root.path().join("emo-home");
+    let config = user.join(".gemini/config/mcp_config.json");
+    let claude = user.join(".claude.json");
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
+    let bad = b"{\"token\":\"private-canary\"\xff".to_vec();
+    fs::write(&config, &bad).unwrap();
+    fs::write(&claude, b"{\"keep\":true}\n").unwrap();
+    emo_store::FactStore::open(home.join("facts.db")).unwrap();
+
+    // Dry run writes nothing, keeps the healthy client visible, and reports the
+    // bad client as skipped without echoing its bytes.
+    let mut dry_options = setup_options(&user, &home);
+    dry_options.dry_run = true;
+    let before = snapshot_tree(&user);
+    let dry = plan(&dry_options).unwrap();
+    assert_eq!(snapshot_tree(&user), before);
+    let dry_antigravity = dry
+        .harnesses
+        .iter()
+        .find(|item| item.harness.id == "antigravity")
+        .unwrap();
+    assert!(dry_antigravity.detected);
+    assert!(!dry_antigravity.configured);
+    let dry_reason = dry_antigravity.skipped_reason.as_deref().unwrap();
+    assert!(dry_reason.contains("not valid UTF-8"), "{dry_reason}");
+    assert!(!dry_reason.contains("private-canary"), "{dry_reason}");
+    let dry_claude = dry
+        .harnesses
+        .iter()
+        .find(|item| item.harness.id == "claude-code")
+        .unwrap();
+    assert!(dry_claude.detected);
+    assert!(dry_claude.skipped_reason.is_none());
+    assert!(dry.has_skipped_harnesses());
+    let dry_summary = SkippedHarnesses::summarize(&dry).to_string();
+    assert!(dry_summary.contains("exit status 1"), "{dry_summary}");
+    assert!(!dry_summary.contains("private-canary"), "{dry_summary}");
+
+    // Apply leaves the bad bytes untouched, configures the healthy client, and
+    // reports the partial failure.
+    let mut report = plan(&setup_options(&user, &home)).unwrap();
+    apply(&mut report).unwrap();
+    assert_eq!(fs::read(&config).unwrap(), bad);
+    let antigravity = report
+        .harnesses
+        .iter()
+        .find(|item| item.harness.id == "antigravity")
+        .unwrap();
+    assert!(!antigravity.configured);
+    assert!(
+        antigravity
+            .skipped_reason
+            .as_deref()
+            .unwrap()
+            .contains("not valid UTF-8")
+    );
+    let claude_report = report
+        .harnesses
+        .iter()
+        .find(|item| item.harness.id == "claude-code")
+        .unwrap();
+    assert!(claude_report.configured);
+    let value: Value = serde_json::from_slice(&fs::read(&claude).unwrap()).unwrap();
+    assert_eq!(value["keep"], true);
+    assert_eq!(
+        value["mcpServers"]["emo"]["command"],
+        std::env::current_exe().unwrap().to_str().unwrap()
+    );
+    let summary = SkippedHarnesses::summarize(&report).to_string();
+    assert!(summary.contains("exit status 1"), "{summary}");
+    assert!(!summary.contains("private-canary"), "{summary}");
 }
 
 #[test]
