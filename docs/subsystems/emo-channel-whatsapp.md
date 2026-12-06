@@ -13,7 +13,7 @@ Official WhatsApp Business Platform Cloud API adapter (`whatsapp`, display name 
 - `next_event` stays pending and never fabricates inbound events. Receive is therefore **not implemented** and remains fail-closed.
 - File sends, reply references, and attachment downloads return explicit unsupported errors. There is no auto-reply, forwarding, polling, scraping, desktop automation, personal-account protocol, or live-account test path.
 
-A local sent result requires a valid success response with `message_status: "accepted"` and a valid message id. If `contacts[].input` or `contacts[].wa_id` is present, it must exactly match the requested canonical recipient. `held_for_quality_assessment`, `paused`, missing or unknown status, and contradictory recipient metadata are unconfirmed failures: they never produce `SentRef`, and the daemon records them as `Failed` rather than `Sent`. Even an accepted request is not proof of delivery, recipient reading, template approval, or account authorization.
+A local sent result requires exactly one `messages[]` object with a valid message id and nested `message_status: "accepted"`. The top-level `message_status` field is unexpected and rejected, so it can never grant success or mask a contradictory nested status. If `contacts[].input` or `contacts[].wa_id` is present, it must exactly match the requested canonical recipient. `held_for_quality_assessment`, `paused`, missing, null, non-string, or unknown nested status, and contradictory recipient metadata are unconfirmed failures: they never produce `SentRef`, and the daemon records them as `Failed` rather than `Sent`. Even an accepted request is not proof of delivery, recipient reading, template approval, or account authorization.
 
 ## Configuration
 
@@ -60,7 +60,7 @@ Until those conditions and the owner-approved ingress path exist, `receive` rema
 
 ## Rate limits and ambiguous outcomes
 
-Graph API throttling is not limited to HTTP `429`. The adapter parses only the bounded JSON numeric `/error/code` field and treats `80008`, `130429`, and `131429` as rate limiting even when the HTTP status is different. HTTP `429` remains rate limiting even when its body is malformed. Provider error messages and response bodies are never exposed in diagnostics.
+Graph API throttling is not limited to HTTP `429`. The adapter parses only the bounded JSON numeric `/error/code` field and treats the documented code `80008` as rate limiting even when the HTTP status is different. HTTP `429` remains rate limiting even when its body is malformed. Provider error messages and response bodies are never exposed in diagnostics; undocumented numeric codes remain ordinary sanitized API errors.
 
 Retry timing comes from a bounded numeric `Retry-After` header or the minimum `estimated_time_to_regain_access` value in an `X-Business-Use-Case-Usage` header. The BUC header is capped at 16 KiB, parsed as bounded JSON, and its parsed copy is zeroized after use; an absent or malformed value falls back to a one-second diagnostic delay on rate-limit errors. emo does not automatically retry sends. A caller must not automatically retry an ambiguous network, timeout, malformed-response, recipient-mismatch, or unconfirmed-status outcome because the provider may already have accepted the message; investigate and obtain explicit authorization before any manual retry.
 
@@ -72,7 +72,7 @@ The adapter has no attachment support and no inbound history import. Free-form s
 
 ## Tests
 
-Hermetic tests use a loopback-only mock HTTP server and synthetic fixtures. They verify the documented method, path, bearer authentication, JSON request shape, exact recipient authorization before transport, accepted-only success response parsing, recipient metadata matching, held/paused/unknown-status rejection, malformed/oversized response rejection, non-429 Graph throttling, bounded BUC retry parsing, redacted provider errors, canonical destinations, unsupported operations, client-side file rejection before file/IPC access, unconfirmed daemon outcomes recorded as `Failed`, destination log redaction, and pending receive behavior. No test uses real credentials or external network access.
+Hermetic tests use a loopback-only mock HTTP server and synthetic fixtures. They verify the documented method, path, bearer authentication, JSON request shape, exact recipient authorization before transport, the nested `messages[].message_status` success contract, top-level/nested status contradictions, recipient metadata matching, held/paused/unknown-status rejection, malformed/oversized response rejection, confirmed code `80008` and HTTP `429` throttling, bounded BUC retry parsing, redacted provider errors, canonical destinations, unsupported operations, client-side file rejection before file/IPC access, unconfirmed daemon outcomes recorded as `Failed`, destination log redaction, and pending receive behavior. No test uses real credentials or external network access.
 
 ## Official references
 

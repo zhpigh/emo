@@ -316,15 +316,14 @@ pub(crate) fn parse_json_response(
 }
 
 fn is_rate_limit_code(code: u64) -> bool {
-    matches!(code, 80008 | 130429 | 131429)
+    code == 80008
 }
 
 fn parse_send_response(value: &Value, expected_recipient: &str) -> Result<String, TransportError> {
-    if value.get("messaging_product").and_then(Value::as_str) != Some("whatsapp") {
+    if value.get("message_status").is_some()
+        || value.get("messaging_product").and_then(Value::as_str) != Some("whatsapp")
+    {
         return Err(TransportError::Malformed);
-    }
-    if value.get("message_status").and_then(Value::as_str) != Some("accepted") {
-        return Err(TransportError::Unconfirmed);
     }
     if let Some(contacts) = value.get("contacts") {
         let contacts = contacts.as_array().ok_or(TransportError::Malformed)?;
@@ -347,7 +346,11 @@ fn parse_send_response(value: &Value, expected_recipient: &str) -> Result<String
     if messages.len() != 1 {
         return Err(TransportError::Malformed);
     }
-    let message_id = messages[0]
+    let message = messages[0].as_object().ok_or(TransportError::Malformed)?;
+    if message.get("message_status").and_then(Value::as_str) != Some("accepted") {
+        return Err(TransportError::Unconfirmed);
+    }
+    let message_id = message
         .get("id")
         .and_then(Value::as_str)
         .filter(|id| valid_message_id(id))
@@ -567,18 +570,6 @@ mod tests {
                 br#"{"error":{"code":"80008","message":"private-response-canary"}}"#.as_slice(),
                 TransportError::Http { status: 400 },
             ),
-            (
-                br#"{"error":{"code":130429,"message":"private-response-canary"}}"#.as_slice(),
-                TransportError::RateLimited {
-                    retry_after: DEFAULT_RETRY_AFTER,
-                },
-            ),
-            (
-                br#"{"error":{"code":131429,"message":"private-response-canary"}}"#.as_slice(),
-                TransportError::RateLimited {
-                    retry_after: DEFAULT_RETRY_AFTER,
-                },
-            ),
         ] {
             let error = parse_json_response(400, None, body).unwrap_err();
             assert_eq!(error, expected);
@@ -603,12 +594,14 @@ mod tests {
     }
 
     #[test]
-    fn success_requires_accepted_status_and_matching_recipient_metadata() {
+    fn success_requires_nested_accepted_status_and_matching_recipient_metadata() {
         let accepted = json!({
             "messaging_product": "whatsapp",
-            "message_status": "accepted",
             "contacts": [{"input": "8613812345678", "wa_id": "8613812345678"}],
-            "messages": [{"id": "wamid.SYNTHETIC_MESSAGE_ID"}]
+            "messages": [{
+                "id": "wamid.SYNTHETIC_MESSAGE_ID",
+                "message_status": "accepted"
+            }]
         });
         assert_eq!(
             parse_send_response(&accepted, "8613812345678").unwrap(),
@@ -623,7 +616,7 @@ mod tests {
             "delivered",
         ] {
             let mut value = accepted.clone();
-            value["message_status"] = json!(status);
+            value["messages"][0]["message_status"] = json!(status);
             assert_eq!(
                 parse_send_response(&value, "8613812345678"),
                 Err(TransportError::Unconfirmed),
@@ -632,20 +625,35 @@ mod tests {
         }
         for invalid_status in [Value::Null, json!(1), json!(true)] {
             let mut value = accepted.clone();
-            value["message_status"] = invalid_status;
+            value["messages"][0]["message_status"] = invalid_status;
             assert_eq!(
                 parse_send_response(&value, "8613812345678"),
                 Err(TransportError::Unconfirmed)
             );
         }
         let mut missing_status = accepted.clone();
-        missing_status
+        missing_status["messages"][0]
             .as_object_mut()
             .unwrap()
             .remove("message_status");
         assert_eq!(
             parse_send_response(&missing_status, "8613812345678"),
             Err(TransportError::Unconfirmed)
+        );
+
+        let mut contradictory_status = accepted.clone();
+        contradictory_status["message_status"] = json!("accepted");
+        contradictory_status["messages"][0]["message_status"] =
+            json!("held_for_quality_assessment");
+        assert_eq!(
+            parse_send_response(&contradictory_status, "8613812345678"),
+            Err(TransportError::Malformed)
+        );
+        let mut top_level_accepted = accepted.clone();
+        top_level_accepted["message_status"] = json!("accepted");
+        assert_eq!(
+            parse_send_response(&top_level_accepted, "8613812345678"),
+            Err(TransportError::Malformed)
         );
 
         for field in ["input", "wa_id"] {
@@ -707,9 +715,10 @@ mod tests {
         assert!(!format!("{response:?}").contains("SYNTHETIC_MESSAGE_ID"));
 
         for body in [
-            br#"{"messaging_product":"whatsapp","message_status":"accepted","messages":[]}"#.as_slice(),
-            br#"{"messaging_product":"other","message_status":"accepted","messages":[{"id":"wamid.X"}]}"#.as_slice(),
-            br#"{"messaging_product":"whatsapp","message_status":"accepted","messages":[{"id":"not-a-wamid"}]}"#.as_slice(),
+            br#"{"messaging_product":"whatsapp","messages":[]}"#.as_slice(),
+            br#"{"messaging_product":"other","messages":[{"id":"wamid.X","message_status":"accepted"}]}"#.as_slice(),
+            br#"{"messaging_product":"whatsapp","messages":[{"id":"not-a-wamid","message_status":"accepted"}]}"#.as_slice(),
+            br#"{"messaging_product":"whatsapp","message_status":"accepted","messages":[{"id":"wamid.X","message_status":"held_for_quality_assessment"}]}"#.as_slice(),
         ] {
             let response = parse_json_response(200, None, body).unwrap();
             assert!(parse_send_response(&response, "8613812345678").is_err());

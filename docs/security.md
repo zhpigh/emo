@@ -160,20 +160,23 @@ is explicit opt-in.
   `EMO_WHATSAPP_ALLOWED_RECIPIENTS` and
   `EMO_WHATSAPP_SEND_AUTHORIZED=true` in addition to generic daemon policy; the
   CLI and MCP reject file sends before file access or IPC. A local sent result
-  requires `message_status: "accepted"` and matching recipient metadata when
-  supplied. Held, paused, missing/unknown status, or contradictory metadata is
-  recorded as failed rather than sent, and API acceptance is not reported as
-  delivery. The access token, recipient phone numbers, response bodies, provider
-  error text, and message body are never logged; the canonical recipient may be
-  stored only as the task-fact conversation reference, never as message content.
-  Only bounded numeric Graph API error codes and retry timing may be diagnosed.
-  Throttling codes `80008`, `130429`, and `131429` are rate limiting even on
-  non-429 HTTP status, with bounded `Retry-After`/BUC timing. emo never
-  automatically retries an ambiguous send because the provider may already have
-  accepted it. Receive remains fail-closed because Meta normally requires a
-  public HTTPS webhook and public ingress/cloud relays remain paused; no
-  listener, tunnel, proxy, relay, polling, or personal-account path is
-  implemented. Attachments, replies, and templates are unsupported.
+  requires exactly one `messages[]` object with valid id and nested
+  `message_status: "accepted"`; an unexpected top-level `message_status` is
+  rejected rather than used for success. Matching recipient metadata is required
+  when supplied. Held, paused, missing/null/non-string/unknown status, or
+  contradictory metadata is recorded as failed rather than sent, and API
+  acceptance is not reported as delivery. The access token, recipient phone
+  numbers, response bodies, provider error text, and message body are never
+  logged; the canonical recipient may be stored only as the task-fact
+  conversation reference, never as message content. Only bounded numeric Graph
+  API error codes and retry timing may be diagnosed. Confirmed throttling code
+  `80008` and HTTP `429` use bounded `Retry-After`/BUC timing; undocumented
+  numeric codes are not classified as throttling. emo never automatically
+  retries an ambiguous send because the provider may already have accepted it.
+  Receive remains fail-closed because Meta normally requires a public HTTPS
+  webhook and public ingress/cloud relays remain paused; no listener, tunnel,
+  proxy, relay, polling, or personal-account path is implemented. Attachments,
+  replies, and templates are unsupported.
 - Mastodon uses only the owner-selected instance's official HTTPS notification
   and status APIs. OAuth tokens and message bodies remain in memory and are never
   logged or persisted by emo; redirects and proxies are disabled. Mention cursors
