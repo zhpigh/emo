@@ -328,7 +328,7 @@ pub const ADAPTERS: &[HarnessAdapter] = &[
         core_min_version: "0.1.0",
         core_max_version: "0.1.0",
         capabilities: &["harness.plan"],
-        verification: "official OMP MCP and directory sources checked 2026-12-06; home-relative PI_CONFIG_DIR, default-agent and named-profile selectors, denylist/force-enable policy, strict-JSON user config and offline fixtures only; project precedence is left untouched, and no live OMP session was used",
+        verification: "official OMP MCP and directory sources checked 2026-12-06; home-relative PI_CONFIG_DIR, default-agent and named-profile selectors, denylist/force-enable and per-server enabled policy, strict-JSON user config and offline fixtures only; project precedence is left untouched, and no live OMP session was used",
     },
     HarnessAdapter {
         id: "grok-build",
@@ -344,6 +344,6 @@ pub const ADAPTERS: &[HarnessAdapter] = &[
         core_min_version: "0.1.0",
         core_max_version: "0.1.0",
         capabilities: &["harness.plan"],
-        verification: "official Grok Build MCP schema and docs checked 2026-12-06; comment-preserving TOML user config, enabled policy, unsigned timeout scalars/maps and offline fixtures only; project precedence is left untouched, and no live session was used",
+        verification: "official Grok Build MCP schema and docs checked 2026-12-06; comment-preserving TOML user config with inline or expanded tables, enabled policy, unsigned timeout scalars/maps and offline fixtures only; project precedence is left untouched, and no live session was used",
     },
 ];

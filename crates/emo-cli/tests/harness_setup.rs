@@ -610,6 +610,21 @@ fn registry_queries_and_setup_preview_are_read_only_and_redacted() {
             );
             assert!(text.contains("nonstandard Linux XDG_CONFIG_HOME"), "{text}");
         }
+        if args == ["harness", "show", "oh-my-pi"] {
+            assert!(text.contains("PI_CONFIG_DIR is home-relative"), "{text}");
+            assert!(
+                text.contains("PI_CODING_AGENT_DIR applies to the default profile"),
+                "{text}"
+            );
+            assert!(
+                text.contains("OMP_PROFILE wins over legacy PI_PROFILE"),
+                "{text}"
+            );
+            assert!(
+                text.contains("<config root>/profiles/<name>/agent/mcp.json"),
+                "{text}"
+            );
+        }
         for (id, diagnostic) in [
             (
                 "continue",

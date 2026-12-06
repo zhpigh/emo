@@ -860,6 +860,112 @@ EMO_HOME = '/fixture/data dir'
 }
 
 #[test]
+fn oh_my_pi_preserves_valid_per_server_enabled_policy() {
+    let oh_my_pi = ADAPTERS
+        .iter()
+        .find(|adapter| adapter.id == "oh-my-pi")
+        .unwrap();
+    for (input, enabled, force_enabled) in [
+        (
+            r#"{"mcpServers":{"emo":{"command":"/fixture/bin/emo-mcp","args":[],"env":{"EMO_HOME":"/fixture/data dir"},"enabled":true}}}"#,
+            true,
+            false,
+        ),
+        (
+            r#"{"enabledServers":["emo"],"mcpServers":{"emo":{"command":"/fixture/bin/emo-mcp","args":[],"env":{"EMO_HOME":"/fixture/data dir"},"enabled":false}}}"#,
+            false,
+            true,
+        ),
+    ] {
+        let rendered =
+            String::from_utf8(oh_my_pi.render(Some(input), &fixture_spec()).unwrap()).unwrap();
+        let config: Value = serde_json::from_str(&rendered).unwrap();
+        assert_eq!(config["mcpServers"]["emo"]["enabled"], enabled);
+        if force_enabled {
+            assert_eq!(config["enabledServers"], json!(["emo"]));
+        }
+        assert_eq!(
+            oh_my_pi.render(Some(&rendered), &fixture_spec()).unwrap(),
+            rendered.as_bytes()
+        );
+    }
+
+    for input in [
+        r#"{"mcpServers":{"emo":{"command":"/fixture/bin/emo-mcp","args":[],"env":{"EMO_HOME":"/fixture/data dir"},"enabled":false}}}"#,
+        r#"{"enabledServers":["other"],"mcpServers":{"emo":{"command":"/fixture/bin/emo-mcp","args":[],"env":{"EMO_HOME":"/fixture/data dir"},"enabled":false}}}"#,
+        r#"{"mcpServers":{"emo":{"command":"/fixture/bin/emo-mcp","args":[],"env":{"EMO_HOME":"/fixture/data dir"},"enabled":"secret-canary"}}}"#,
+        r#"{"mcpServers":{"emo":{"command":"/fixture/bin/emo-mcp","args":[],"env":{"EMO_HOME":"/fixture/data dir"},"enabled":true,"unknown_policy":true}}}"#,
+    ] {
+        let error = oh_my_pi.render(Some(input), &fixture_spec()).unwrap_err();
+        assert!(!format!("{error:#}").contains("secret-canary"));
+    }
+}
+
+#[test]
+fn grok_build_accepts_inline_table_containers() {
+    let grok = ADAPTERS
+        .iter()
+        .find(|adapter| adapter.id == "grok-build")
+        .unwrap();
+    for valid in [
+        r#"mcp_servers = { emo = { command = '/fixture/bin/emo-mcp', args = [], env = { EMO_HOME = '/fixture/data dir' }, enabled = true, tool_timeouts = { slow_op = 120 } } }
+"#,
+        r#"[mcp_servers]
+emo = { command = '/fixture/bin/emo-mcp', args = [], env = { EMO_HOME = '/fixture/data dir' } }
+"#,
+    ] {
+        assert_eq!(
+            grok.render(Some(valid), &fixture_spec()).unwrap(),
+            valid.as_bytes()
+        );
+    }
+
+    let input = "mcp_servers = { other = { command = 'other' } }\n";
+    let rendered = String::from_utf8(grok.render(Some(input), &fixture_spec()).unwrap()).unwrap();
+    let document = rendered.parse::<toml_edit::DocumentMut>().unwrap();
+    let servers = document["mcp_servers"].as_table_like().unwrap();
+    assert_eq!(
+        servers
+            .get("other")
+            .unwrap()
+            .as_table_like()
+            .unwrap()
+            .get("command")
+            .unwrap()
+            .as_str(),
+        Some("other")
+    );
+    let emo = servers.get("emo").unwrap().as_table_like().unwrap();
+    assert_eq!(
+        emo.get("command").unwrap().as_str(),
+        Some("/fixture/bin/emo-mcp")
+    );
+    assert!(emo.get("args").unwrap().as_array().unwrap().is_empty());
+    assert_eq!(
+        emo.get("env")
+            .unwrap()
+            .as_table_like()
+            .unwrap()
+            .get("EMO_HOME")
+            .unwrap()
+            .as_str(),
+        Some("/fixture/data dir")
+    );
+    assert_eq!(
+        grok.render(Some(&rendered), &fixture_spec()).unwrap(),
+        rendered.as_bytes()
+    );
+
+    for invalid in [
+        "mcp_servers = []",
+        "mcp_servers = { emo = 'secret-canary' }",
+    ] {
+        let error = grok.render(Some(invalid), &fixture_spec()).unwrap_err();
+        assert!(!format!("{error:#}").contains("secret-canary"));
+    }
+}
+
+#[test]
 fn new_adapter_renderers_use_the_official_server_containers_and_shapes() {
     let fixtures: Vec<Value> = serde_json::from_str(include_str!("fixtures/install.json")).unwrap();
     for id in [

@@ -288,13 +288,13 @@ impl HarnessAdapter {
                 doc["mcp_servers"] = Item::Table(Table::new());
             }
             let servers = doc["mcp_servers"]
-                .as_table_mut()
+                .as_table_like_mut()
                 .ok_or_else(|| anyhow!("mcp_servers must be a table"))?;
             if self.format == Format::GrokToml
                 && let Some(previous) = servers.get("emo")
             {
                 let previous = previous
-                    .as_table()
+                    .as_table_like()
                     .ok_or_else(|| anyhow!("mcp_servers.emo must be a table"))?;
                 let command_matches =
                     previous.get("command").and_then(|item| item.as_str()) == Some(command);
@@ -347,7 +347,7 @@ impl HarnessAdapter {
             env["EMO_HOME"] = value(home);
             emo["env"] = Item::Table(env);
             if self.format == Format::CodexToml || servers.get("emo").is_none() {
-                servers["emo"] = Item::Table(emo);
+                servers.insert("emo", Item::Table(emo));
             }
             return Ok(doc.to_string().into_bytes());
         }
@@ -355,6 +355,7 @@ impl HarnessAdapter {
         let root_object = root
             .as_object_mut()
             .ok_or_else(|| anyhow!("config must be an object"))?;
+        let mut oh_my_pi_force_enabled = false;
         if self.format == Format::OhMyPiJson {
             for key in ["disabledServers", "enabledServers"] {
                 if let Some(policy) = root_object.get(key) {
@@ -370,6 +371,9 @@ impl HarnessAdapter {
                             !policy.iter().any(|name| name.as_str() == Some("emo")),
                             "existing oh-my-pi disabledServers policy disables emo; review it manually"
                         );
+                    } else {
+                        oh_my_pi_force_enabled =
+                            policy.iter().any(|name| name.as_str() == Some("emo"));
                     }
                 }
             }
@@ -456,15 +460,34 @@ impl HarnessAdapter {
         }
         // Existing third-party policy (including disabled servers, tool
         // filters and approvals) must not silently be reset by a rerun.
-        if self.format != Format::ClaudeJson
-            && let Some(previous) = servers.get("emo")
-        {
-            ensure!(
-                *previous == entry,
-                "existing emo entry differs; review it manually"
-            );
+        if self.format == Format::ClaudeJson || !servers.contains_key("emo") {
+            servers.insert("emo".into(), entry);
+        } else if let Some(previous) = servers.get("emo") {
+            if self.format == Format::OhMyPiJson {
+                let mut expected = entry;
+                if let Some(enabled) = previous.get("enabled") {
+                    let enabled = enabled.as_bool().ok_or_else(|| {
+                        anyhow!(
+                            "existing oh-my-pi emo enabled policy is invalid; review it manually"
+                        )
+                    })?;
+                    ensure!(
+                        enabled || oh_my_pi_force_enabled,
+                        "existing oh-my-pi emo entry is disabled; review it manually"
+                    );
+                    expected["enabled"] = json!(enabled);
+                }
+                ensure!(
+                    *previous == expected,
+                    "existing emo entry differs; review it manually"
+                );
+            } else {
+                ensure!(
+                    *previous == entry,
+                    "existing emo entry differs; review it manually"
+                );
+            }
         }
-        servers.insert("emo".into(), entry);
         let mut bytes = serde_json::to_vec_pretty(&root)?;
         bytes.push(b'\n');
         Ok(bytes)

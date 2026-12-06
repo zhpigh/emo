@@ -280,6 +280,9 @@ async fn run() -> anyhow::Result<ExitCode> {
                         emo_harness::Format::RooJson => println!(
                             "configuration: existing editor-globalStorage-specific file required; use EMO_ROO_MCP_SETTINGS_PATH for custom storage; strict JSON only"
                         ),
+                        emo_harness::Format::OhMyPiJson => println!(
+                            "configuration: strict JSON only; PI_CONFIG_DIR is home-relative; PI_CODING_AGENT_DIR applies to the default profile; OMP_PROFILE wins over legacy PI_PROFILE; named profiles use <config root>/profiles/<name>/agent/mcp.json"
+                        ),
                         _ => {}
                     }
                 }
