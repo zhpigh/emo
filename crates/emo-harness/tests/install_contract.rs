@@ -1773,6 +1773,46 @@ fn oh_my_pi_preserves_valid_per_server_enabled_policy() {
 }
 
 #[test]
+fn oh_my_pi_accepts_and_preserves_optional_stdio_type() {
+    let oh_my_pi = ADAPTERS
+        .iter()
+        .find(|adapter| adapter.id == "oh-my-pi")
+        .unwrap();
+    for (input, has_type) in [
+        (
+            r#"{"mcpServers":{"emo":{"command":"/fixture/bin/emo-mcp","args":[],"env":{"EMO_HOME":"/fixture/data dir"}}}}"#,
+            false,
+        ),
+        (
+            r#"{"mcpServers":{"emo":{"type":"stdio","command":"/fixture/bin/emo-mcp","args":[],"env":{"EMO_HOME":"/fixture/data dir"}}}}"#,
+            true,
+        ),
+    ] {
+        let rendered =
+            String::from_utf8(oh_my_pi.render(Some(input), &fixture_spec()).unwrap()).unwrap();
+        let config: Value = serde_json::from_str(&rendered).unwrap();
+        assert_eq!(config["mcpServers"]["emo"].get("type").is_some(), has_type);
+        if has_type {
+            assert_eq!(config["mcpServers"]["emo"]["type"], "stdio");
+        }
+        assert_eq!(
+            oh_my_pi.render(Some(&rendered), &fixture_spec()).unwrap(),
+            rendered.as_bytes()
+        );
+    }
+
+    for invalid_type in [r#""sse""#, "null", "1"] {
+        let input = format!(
+            r#"{{"mcpServers":{{"emo":{{"type":{invalid_type},"command":"/fixture/bin/emo-mcp","args":[],"env":{{"EMO_HOME":"/fixture/data dir"}}}}}}}}"#
+        );
+        assert!(
+            oh_my_pi.render(Some(&input), &fixture_spec()).is_err(),
+            "{invalid_type}"
+        );
+    }
+}
+
+#[test]
 fn grok_build_accepts_inline_table_containers() {
     let grok = ADAPTERS
         .iter()

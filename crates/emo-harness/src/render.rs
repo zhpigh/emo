@@ -776,6 +776,12 @@ impl HarnessAdapter {
         } else if let Some(previous) = servers.get("emo") {
             if self.format == Format::OhMyPiJson {
                 let mut expected = entry;
+                // OMP accepts an optional explicit stdio discriminator. Keep
+                // accepting the minimal generated form, but also preserve a
+                // valid existing `type: "stdio"` on reruns.
+                if previous.get("type").and_then(Value::as_str) == Some("stdio") {
+                    expected["type"] = json!("stdio");
+                }
                 if let Some(enabled) = previous.get("enabled") {
                     let enabled = enabled.as_bool().ok_or_else(|| {
                         anyhow!(

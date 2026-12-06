@@ -392,7 +392,7 @@ pub const ADAPTERS: &[HarnessAdapter] = &[
         core_min_version: "0.1.0",
         core_max_version: "0.1.0",
         capabilities: &["harness.plan"],
-        verification: "official OMP MCP and directory sources checked 2026-12-06; home-relative PI_CONFIG_DIR, default-agent and named-profile selectors, shared PI_CODING_AGENT_DIR ownership ambiguity, denylist/force-enable and per-server enabled policy, unique non-empty policy arrays, strict-JSON user config and offline fixtures only; project precedence is left untouched, and no live OMP session was used",
+        verification: "official OMP MCP and directory sources checked 2026-12-06; home-relative PI_CONFIG_DIR, default-agent and named-profile selectors, shared PI_CODING_AGENT_DIR ownership ambiguity, optional stdio type preservation, denylist/force-enable and per-server enabled policy, unique non-empty policy arrays, strict-JSON user config and offline fixtures only; project precedence is left untouched, and no live OMP session was used",
     },
     HarnessAdapter {
         id: "grok-build",
