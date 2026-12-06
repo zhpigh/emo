@@ -14,6 +14,7 @@ use tokio::sync::watch;
 
 use crate::config::WeChatDesktopConfig;
 use crate::model::{DesktopUi, UiObservation, VisibleConversation, status_from};
+use crate::readiness::ComposerStatus;
 
 pub const CONNECTOR_ID: &str = "wechat";
 const DRAFT_SETTLE_ATTEMPTS: usize = 8;
@@ -513,7 +514,12 @@ impl WeChatDesktopChannel {
                 DesktopReasonCode::UnstableTargetIdentity,
             ));
         }
-        if !active.send_control_available {
+        if !active.send_control_available
+            || !matches!(
+                observation.composer_status,
+                ComposerStatus::Empty | ComposerStatus::NonEmpty
+            )
+        {
             return Err(DesktopFailure::new(
                 DesktopConnectorState::Error,
                 DesktopReasonCode::SendControlUnavailable,
@@ -535,7 +541,9 @@ impl WeChatDesktopChannel {
                 break;
             }
             let active = Self::active_conversation(&current)?;
-            if active.draft.as_bytes() == body.as_bytes() {
+            if current.composer_status == ComposerStatus::NonEmpty
+                && active.draft.as_bytes() == body.as_bytes()
+            {
                 observed_exact = true;
                 break;
             }
@@ -561,7 +569,7 @@ impl WeChatDesktopChannel {
             }
             Self::verify_active_target(&current, target_id)?;
             let active = Self::active_conversation(&current)?;
-            if active.draft.is_empty() {
+            if current.composer_status == ComposerStatus::Empty && active.draft.is_empty() {
                 let timestamp = now_unix_ms();
                 let serial = SEND_COUNTER.fetch_add(1, Ordering::Relaxed);
                 return Ok(SentRef {

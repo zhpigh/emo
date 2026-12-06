@@ -28,6 +28,9 @@ struct FakeState {
     click_calls: usize,
     switch_after_set: Option<String>,
     click_draft_override: Option<SecretBytes>,
+    composer_status_override: Option<crate::readiness::ComposerStatus>,
+    composer_status_after_set: Option<crate::readiness::ComposerStatus>,
+    composer_status_after_click: Option<crate::readiness::ComposerStatus>,
 }
 
 struct FakeUi {
@@ -78,6 +81,9 @@ impl FakeUi {
                 click_calls: 0,
                 switch_after_set: None,
                 click_draft_override: None,
+                composer_status_override: None,
+                composer_status_after_set: None,
+                composer_status_after_click: None,
             }),
             observations: AtomicUsize::new(0),
         })
@@ -97,6 +103,9 @@ impl FakeUi {
                 click_calls: 0,
                 switch_after_set: None,
                 click_draft_override: None,
+                composer_status_override: None,
+                composer_status_after_set: None,
+                composer_status_after_click: None,
             }),
             observations: AtomicUsize::new(0),
         })
@@ -114,6 +123,18 @@ impl FakeUi {
         self.state.lock().unwrap().click_draft_override = Some(SecretBytes::from_text(draft));
     }
 
+    fn set_composer_status(&self, status: crate::readiness::ComposerStatus) {
+        self.state.lock().unwrap().composer_status_override = Some(status);
+    }
+
+    fn set_composer_status_after_set(&self, status: crate::readiness::ComposerStatus) {
+        self.state.lock().unwrap().composer_status_after_set = Some(status);
+    }
+
+    fn set_composer_status_after_click(&self, status: crate::readiness::ComposerStatus) {
+        self.state.lock().unwrap().composer_status_after_click = Some(status);
+    }
+
     fn counts(&self) -> (usize, usize) {
         let state = self.state.lock().unwrap();
         (state.set_calls, state.click_calls)
@@ -128,11 +149,13 @@ impl DesktopUi for FakeUi {
         if let Some(active) = state.observation.active.as_mut() {
             active.draft = draft.clone();
         }
-        state.observation.composer_status = if draft.is_empty() {
-            crate::readiness::ComposerStatus::Empty
-        } else {
-            crate::readiness::ComposerStatus::NonEmpty
-        };
+        state.observation.composer_status = state.composer_status_override.unwrap_or_else(|| {
+            if draft.is_empty() {
+                crate::readiness::ComposerStatus::Empty
+            } else {
+                crate::readiness::ComposerStatus::NonEmpty
+            }
+        });
         state.observation.clone()
     }
 
@@ -165,6 +188,7 @@ impl DesktopUi for FakeUi {
         {
             active.target_id = target;
         }
+        state.composer_status_override = state.composer_status_after_set;
         Ok(())
     }
 
@@ -197,6 +221,7 @@ impl DesktopUi for FakeUi {
         }
         state.click_calls += 1;
         state.draft = SecretBytes::from_text("");
+        state.composer_status_override = state.composer_status_after_click;
         Ok(())
     }
 
@@ -401,6 +426,26 @@ fn exact_draft_is_verified_before_send() {
 }
 
 #[test]
+fn exact_draft_requires_a_positive_nonempty_observation() {
+    for status in [
+        crate::readiness::ComposerStatus::Empty,
+        crate::readiness::ComposerStatus::Absent,
+        crate::readiness::ComposerStatus::Unreadable,
+        crate::readiness::ComposerStatus::Ambiguous,
+    ] {
+        let ui = FakeUi::ready("Alice", &["hello"]);
+        ui.set_composer_status_after_set(status);
+        let target = target_id_for("Alice", Some(IDENTITY));
+        let channel = channel(&ui, &[&target]);
+        let failure = channel
+            .send_text_verified(&target, &SecretBytes::from_text("reply"))
+            .unwrap_err();
+        assert_eq!(failure.reason, DesktopReasonCode::DraftMismatch);
+        assert_eq!(ui.counts(), (2, 0));
+    }
+}
+
+#[test]
 fn draft_that_does_not_arrive_fails_closed() {
     let ui = FakeUi::ready("Alice", &["hello"]);
     ui.set_mode(SetMode::Drop);
@@ -468,6 +513,44 @@ fn send_requires_a_single_available_send_control() {
         .unwrap_err();
     assert_eq!(failure.reason, DesktopReasonCode::SendControlUnavailable);
     assert_eq!(ui.counts(), (0, 0));
+}
+
+#[test]
+fn send_requires_a_readable_composer_observation() {
+    for status in [
+        crate::readiness::ComposerStatus::Absent,
+        crate::readiness::ComposerStatus::Unreadable,
+        crate::readiness::ComposerStatus::Ambiguous,
+    ] {
+        let ui = FakeUi::ready("Alice", &["hello"]);
+        ui.set_composer_status(status);
+        let target = target_id_for("Alice", Some(IDENTITY));
+        let channel = channel(&ui, &[&target]);
+        let failure = channel
+            .send_text_verified(&target, &SecretBytes::from_text("reply"))
+            .unwrap_err();
+        assert_eq!(failure.reason, DesktopReasonCode::SendControlUnavailable);
+        assert_eq!(ui.counts(), (0, 0));
+    }
+}
+
+#[test]
+fn unreadable_composer_after_send_is_not_cleared_draft_evidence() {
+    for status in [
+        crate::readiness::ComposerStatus::Absent,
+        crate::readiness::ComposerStatus::Unreadable,
+        crate::readiness::ComposerStatus::Ambiguous,
+    ] {
+        let ui = FakeUi::ready("Alice", &["hello"]);
+        ui.set_composer_status_after_click(status);
+        let target = target_id_for("Alice", Some(IDENTITY));
+        let channel = channel(&ui, &[&target]);
+        let failure = channel
+            .send_text_verified(&target, &SecretBytes::from_text("reply"))
+            .unwrap_err();
+        assert_eq!(failure.reason, DesktopReasonCode::SendUnverified);
+        assert_eq!(ui.counts(), (1, 1));
+    }
 }
 
 #[test]
