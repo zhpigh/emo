@@ -2,9 +2,9 @@
 
 emo 是一个开源的本机 Harness 消息桥：一次安装，让 Claude Code、Codex、其他 Harness 和终端都能通过同一套本地服务收发渠道消息。
 
-当前阶段实现 **飞书、钉钉、QQ 机器人、Discord Bot、企业微信智能机器人、Slack Socket Mode 与 Telegram Bot 纵向切片** 与基础架构；
+当前阶段实现 **飞书、钉钉、QQ 机器人、Discord Bot、企业微信智能机器人、Slack Socket Mode、Telegram Bot、Google Chat 与 WhatsApp Cloud 出站文本纵向切片** 与基础架构；
 QQ 仅使用官方 QQ 机器人网关与 OpenAPI，Discord 仅使用官方 Bot Gateway 与 REST API，
-Slack 仅使用官方应用与 bot token，Telegram 仅使用官方 Bot API。企业微信是独立渠道 `wecom`（显示名“企业微信”），
+Slack 仅使用官方应用与 bot token，Telegram 与 Google Chat 仅使用官方 API，WhatsApp Cloud 仅使用官方 Cloud API 且当前只发送文本。企业微信是独立渠道 `wecom`（显示名“企业微信”），
 仅使用官方智能机器人长连接，渠道 id、配置、凭据、状态与发送目标均不与微信共用。
 
 另提供 **opt-in 微信桌面连接器**（`wechat`，显示名“微信”）：macOS Accessibility
@@ -40,6 +40,7 @@ Claude Code / Codex / other Harness
                     |
    Feishu / DingTalk / QQ / Discord / WeCom / Slack WebSocket + HTTPS (outbound only)
    Telegram Bot API getUpdates long polling (outbound only)
+   Google Chat REST API polling and WhatsApp Cloud API text sends (outbound only)
    WeChat desktop AX (opt-in, isolated unlocked macOS session)
 
 Optional owner-approved Webhook channels:
@@ -62,7 +63,7 @@ cargo build --workspace
 just check
 ```
 
-`just check` 是唯一完成门槛：格式检查、clippy `-D warnings`、工作区全部 feature 测试、存储/Webhook/小红书架构测试、文档索引与链接测试、开发速度采集器测试、静态隔离 `audit-guard`、只读 worker 恢复脚本测试。所有测试都不需要真实飞书、钉钉、QQ、Discord、企业微信、Slack、Telegram、小红书或 Webhook 凭据或外部网络；Webhook 测试只使用合成请求和本机私有 Unix socket。GitHub Actions 复用同一门禁并额外执行 `cargo build --workspace`，另用 Rust 1.89 构建工作区并运行企业微信测试，防止最低版本兼容性回归。开发过程改进循环、指标与复核清单见 [Development RSI](docs/engineering/development-rsi.md)。
+`just check` 是唯一完成门槛：格式检查、clippy `-D warnings`、工作区全部 feature 测试、存储/Webhook/小红书架构测试、文档索引与链接测试、开发速度采集器测试、静态隔离 `audit-guard`、只读 worker 恢复脚本测试。所有测试都不需要真实飞书、钉钉、QQ、Discord、企业微信、Slack、Telegram、Google Chat、WhatsApp Cloud、小红书或 Webhook 凭据或外部网络；Webhook 测试只使用合成请求和本机私有 Unix socket。GitHub Actions 复用同一门禁并额外执行 `cargo build --workspace`，另用 Rust 1.89 构建工作区并运行企业微信测试，防止最低版本兼容性回归。开发过程改进循环、指标与复核清单见 [Development RSI](docs/engineering/development-rsi.md)。
 
 ## 安装到本机
 
@@ -232,8 +233,29 @@ emo-daemon run
 的 URL 和错误响应不会写入日志。真实账号行为仍需 Bot 所有者验证，见
 [Telegram 子系统文档](docs/subsystems/emo-channel-telegram.md#owner-supplied-requirements)。
 
-没有飞书、钉钉、QQ、Discord、企业微信、Slack 或 Telegram 凭据也可以运行 `emo doctor` 和所有测试；此时 daemon
-显示 `channels: none configured`。
+## WhatsApp Cloud 配置
+
+WhatsApp Cloud 当前只实现官方 Cloud API 的显式授权文本发送，不实现接收。Meta 的入站
+Webhook 通常要求公网 HTTPS 回调，而所有者已暂停公网 ingress 和所有云中继，因此
+`receive` 保持关闭，不能把握手、配置就绪或 API 接受请求描述为完整收发已接通：
+
+```sh
+export EMO_WHATSAPP_ACCESS_TOKEN='...'
+export EMO_WHATSAPP_PHONE_NUMBER_ID='...'
+# 可选；默认 v27.0
+# export EMO_WHATSAPP_GRAPH_VERSION='v27.0'
+emo-daemon run
+```
+
+发送目标使用 `phone:<8-15 decimal digits>`，例如 `phone:8613812345678`。文件、下载、
+回复引用和消息模板均未实现；免费文本发送还受 Meta 的收件人 opt-in 与 24 小时客服窗口
+约束。完整 WABA、号码注册、令牌权限、公网 HTTPS 回调、验签、订阅、重试与去重前提见
+[WhatsApp Cloud 子系统文档](docs/subsystems/emo-channel-whatsapp.md)，整体能力状态见
+[渠道能力矩阵](docs/channel-capability-matrix.md)。仓库内尚未使用真实 WhatsApp 凭据做
+端到端验证。
+
+没有飞书、钉钉、QQ、Discord、企业微信、Slack、Telegram、Google Chat 或 WhatsApp Cloud
+凭据也可以运行 `emo doctor` 和所有测试；此时 daemon 显示 `channels: none configured`。
 
 ## 使用
 

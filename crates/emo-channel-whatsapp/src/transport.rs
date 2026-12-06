@@ -1,0 +1,453 @@
+use std::time::Duration;
+
+use async_trait::async_trait;
+use serde_json::{Value, json};
+use zeroize::Zeroizing;
+
+use crate::config::DEFAULT_GRAPH_VERSION;
+use emo_core::config::{
+    WHATSAPP_GRAPH_ENDPOINT, valid_whatsapp_account_id, valid_whatsapp_graph_version,
+};
+
+pub const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
+pub const MAX_TEXT_BYTES: usize = 16 * 1024;
+pub const MAX_TEXT_CHARS: usize = 4_096;
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Sanitized errors never contain response bodies, request URLs, destinations,
+/// access tokens, or provider error messages.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TransportError {
+    RateLimited { retry_after: Duration },
+    ResponseTooLarge,
+    Permission,
+    Http { status: u16 },
+    Malformed,
+    Network,
+}
+
+impl std::fmt::Display for TransportError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::RateLimited { retry_after } => {
+                write!(
+                    formatter,
+                    "WhatsApp rate limited; retry after {retry_after:?}"
+                )
+            }
+            Self::ResponseTooLarge => formatter.write_str(
+                "WhatsApp response exceeds the 1 MiB safety limit; send was not confirmed",
+            ),
+            Self::Permission => formatter.write_str("WhatsApp permission denied"),
+            Self::Http { status } => {
+                write!(
+                    formatter,
+                    "WhatsApp Cloud API returned HTTP status {status}"
+                )
+            }
+            Self::Malformed => formatter.write_str("invalid WhatsApp Cloud API response"),
+            Self::Network => formatter
+                .write_str("WhatsApp transport error; send was not confirmed (details redacted)"),
+        }
+    }
+}
+
+impl std::error::Error for TransportError {}
+
+impl From<TransportError> for emo_core::EmoError {
+    fn from(error: TransportError) -> Self {
+        Self::Channel(error.to_string())
+    }
+}
+
+/// JSON storage whose strings are overwritten before deallocation. It is used
+/// for both request and response values; debug output never includes contents.
+pub(crate) struct ZeroizingJson(Value);
+
+impl std::ops::Deref for ZeroizingJson {
+    type Target = Value;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for ZeroizingJson {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ZeroizingJson")
+            .finish_non_exhaustive()
+    }
+}
+
+impl Drop for ZeroizingJson {
+    fn drop(&mut self) {
+        zeroize_json(&mut self.0);
+    }
+}
+
+fn zeroize_json(value: &mut Value) {
+    match value {
+        Value::Null | Value::Bool(_) | Value::Number(_) => {}
+        Value::String(string) => string.zeroize(),
+        Value::Array(values) => {
+            for value in values {
+                zeroize_json(value);
+            }
+        }
+        Value::Object(values) => {
+            for (mut key, mut value) in std::mem::take(values) {
+                key.zeroize();
+                zeroize_json(&mut value);
+            }
+        }
+    }
+}
+
+#[async_trait]
+pub trait WhatsAppTransport: Send + Sync {
+    async fn send_text(
+        &self,
+        phone_number_id: &str,
+        graph_version: &str,
+        to: &str,
+        text: &str,
+    ) -> Result<String, TransportError>;
+}
+
+pub struct HttpTransport {
+    client: reqwest::Client,
+    access_token: Zeroizing<String>,
+    api_base: String,
+}
+
+impl HttpTransport {
+    /// Production construction is pinned to Meta's official Graph API host.
+    pub fn new(access_token: Zeroizing<String>) -> emo_core::EmoResult<Self> {
+        Ok(Self {
+            client: build_client()?,
+            access_token,
+            api_base: WHATSAPP_GRAPH_ENDPOINT.default.to_owned(),
+        })
+    }
+
+    /// Test-only loopback seam. It is not compiled into the production crate and
+    /// cannot be selected through environment configuration.
+    #[cfg(test)]
+    fn new_for_test(base_url: &str, access_token: Zeroizing<String>) -> Self {
+        let url = reqwest::Url::parse(base_url).expect("loopback URL");
+        assert_eq!(url.scheme(), "http");
+        assert_eq!(url.host_str(), Some("127.0.0.1"));
+        Self {
+            client: build_client().expect("test HTTP client"),
+            access_token,
+            api_base: base_url.trim_end_matches('/').to_owned(),
+        }
+    }
+
+    async fn response_json(
+        &self,
+        request: reqwest::RequestBuilder,
+    ) -> Result<ZeroizingJson, TransportError> {
+        let response = request
+            .bearer_auth(self.access_token.as_str())
+            .send()
+            .await
+            .map_err(|_| TransportError::Network)?;
+        let status = response.status().as_u16();
+        let retry_after = response
+            .headers()
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.parse::<u64>().ok())
+            .map(Duration::from_secs);
+        let bytes = read_limited(response).await?;
+        parse_json_response(status, retry_after, &bytes)
+    }
+}
+
+fn build_client() -> emo_core::EmoResult<reqwest::Client> {
+    reqwest::Client::builder()
+        .timeout(REQUEST_TIMEOUT)
+        .connect_timeout(CONNECT_TIMEOUT)
+        .redirect(reqwest::redirect::Policy::none())
+        .user_agent(concat!("emo-whatsapp/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .map_err(|_| emo_core::EmoError::Channel("cannot initialize WhatsApp HTTP client".into()))
+}
+
+#[async_trait]
+impl WhatsAppTransport for HttpTransport {
+    async fn send_text(
+        &self,
+        phone_number_id: &str,
+        graph_version: &str,
+        to: &str,
+        text: &str,
+    ) -> Result<String, TransportError> {
+        if !valid_whatsapp_account_id(phone_number_id)
+            || !valid_whatsapp_graph_version(graph_version)
+            || !valid_recipient(to)
+            || text.is_empty()
+            || text.len() > MAX_TEXT_BYTES
+            || text.chars().count() > MAX_TEXT_CHARS
+        {
+            return Err(TransportError::Malformed);
+        }
+        let url = format!(
+            "{}/{graph_version}/{phone_number_id}/messages",
+            self.api_base
+        );
+        let body = ZeroizingJson(json!({
+            "messaging_product": "whatsapp",
+            "recipient_type": "individual",
+            "to": to,
+            "type": "text",
+            "text": {
+                "body": text,
+                "preview_url": false
+            }
+        }));
+        let response = self
+            .response_json(self.client.post(url).json(&*body))
+            .await?;
+        parse_send_response(&response)
+    }
+}
+
+fn valid_recipient(value: &str) -> bool {
+    (8..=15).contains(&value.len()) && value.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+pub(crate) async fn read_limited(
+    response: reqwest::Response,
+) -> Result<Zeroizing<Vec<u8>>, TransportError> {
+    use futures_util::StreamExt;
+
+    let mut stream = response.bytes_stream();
+    let mut bytes = Zeroizing::new(Vec::new());
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|_| TransportError::Network)?;
+        if bytes.len().saturating_add(chunk.len()) > MAX_RESPONSE_BYTES {
+            return Err(TransportError::ResponseTooLarge);
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
+
+pub(crate) fn parse_json_response(
+    status: u16,
+    retry_after: Option<Duration>,
+    body: &[u8],
+) -> Result<ZeroizingJson, TransportError> {
+    if body.len() > MAX_RESPONSE_BYTES {
+        return Err(TransportError::ResponseTooLarge);
+    }
+    if status == 429 {
+        return Err(TransportError::RateLimited {
+            retry_after: retry_after.unwrap_or(Duration::from_secs(1)),
+        });
+    }
+    if status == 401 || status == 403 {
+        return Err(TransportError::Permission);
+    }
+    if !(200..300).contains(&status) {
+        return Err(TransportError::Http { status });
+    }
+    serde_json::from_slice(body)
+        .map(ZeroizingJson)
+        .map_err(|_| TransportError::Malformed)
+}
+
+fn parse_send_response(value: &Value) -> Result<String, TransportError> {
+    if value.get("messaging_product").and_then(Value::as_str) != Some("whatsapp") {
+        return Err(TransportError::Malformed);
+    }
+    let messages = value
+        .get("messages")
+        .and_then(Value::as_array)
+        .ok_or(TransportError::Malformed)?;
+    if messages.len() != 1 {
+        return Err(TransportError::Malformed);
+    }
+    let message_id = messages[0]
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|id| valid_message_id(id))
+        .ok_or(TransportError::Malformed)?;
+    Ok(message_id.to_owned())
+}
+
+fn valid_message_id(value: &str) -> bool {
+    let Some(id) = value.strip_prefix("wamid.") else {
+        return false;
+    };
+    !id.is_empty()
+        && value.len() <= 256
+        && id.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.' | b'=' | b'+' | b'/')
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::TcpListener;
+    use tokio::task::JoinHandle;
+
+    use super::*;
+
+    #[derive(Debug)]
+    struct CapturedRequest {
+        request_line: String,
+        headers: BTreeMap<String, String>,
+        body: Vec<u8>,
+    }
+
+    async fn mock_server(
+        status: &'static str,
+        response_body: &'static str,
+    ) -> (String, JoinHandle<CapturedRequest>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let task = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut reader = BufReader::new(stream);
+            let mut request_line = String::new();
+            reader.read_line(&mut request_line).await.unwrap();
+            let mut headers = BTreeMap::new();
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).await.unwrap();
+                if line == "\r\n" {
+                    break;
+                }
+                let (name, value) = line.split_once(':').unwrap();
+                headers.insert(name.to_ascii_lowercase(), value.trim().to_owned());
+            }
+            let content_length = headers
+                .get("content-length")
+                .and_then(|value| value.parse::<usize>().ok())
+                .unwrap();
+            let mut body = vec![0; content_length];
+            reader.read_exact(&mut body).await.unwrap();
+            let response = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response_body}",
+                response_body.len()
+            );
+            reader
+                .get_mut()
+                .write_all(response.as_bytes())
+                .await
+                .unwrap();
+            CapturedRequest {
+                request_line,
+                headers,
+                body,
+            }
+        });
+        (format!("http://{address}"), task)
+    }
+
+    #[tokio::test]
+    async fn sends_the_documented_text_request_to_a_loopback_mock() {
+        let (base_url, server) = mock_server(
+            "200 OK",
+            include_str!("../tests/fixtures/send_text_success.json"),
+        )
+        .await;
+        let transport = HttpTransport::new_for_test(
+            &base_url,
+            Zeroizing::new("synthetic-token-canary".to_owned()),
+        );
+        let message_id = transport
+            .send_text(
+                "106540352242922",
+                DEFAULT_GRAPH_VERSION,
+                "8613812345678",
+                "synthetic fixture body",
+            )
+            .await
+            .unwrap();
+        assert_eq!(message_id, "wamid.SYNTHETIC_MESSAGE_ID");
+
+        let captured = server.await.unwrap();
+        assert_eq!(
+            captured.request_line,
+            "POST /v27.0/106540352242922/messages HTTP/1.1\r\n"
+        );
+        assert_eq!(
+            captured.headers.get("authorization").map(String::as_str),
+            Some("Bearer synthetic-token-canary")
+        );
+        assert_eq!(
+            captured.headers.get("content-type").map(String::as_str),
+            Some("application/json")
+        );
+        let request: Value = serde_json::from_slice(&captured.body).unwrap();
+        assert_eq!(request["messaging_product"], "whatsapp");
+        assert_eq!(request["recipient_type"], "individual");
+        assert_eq!(request["to"], "8613812345678");
+        assert_eq!(request["type"], "text");
+        assert_eq!(request["text"]["body"], "synthetic fixture body");
+        assert_eq!(request["text"]["preview_url"], false);
+    }
+
+    #[tokio::test]
+    async fn provider_error_bodies_never_appear_in_diagnostics() {
+        let (base_url, server) = mock_server(
+            "401 Unauthorized",
+            r#"{"error":{"message":"private-response-canary"}}"#,
+        )
+        .await;
+        let transport = HttpTransport::new_for_test(
+            &base_url,
+            Zeroizing::new("synthetic-token-canary".to_owned()),
+        );
+        let error = transport
+            .send_text(
+                "106540352242922",
+                DEFAULT_GRAPH_VERSION,
+                "8613812345678",
+                "synthetic fixture body",
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error, TransportError::Permission);
+        assert!(!error.to_string().contains("private-response-canary"));
+        assert!(!format!("{error:?}").contains("synthetic-token-canary"));
+        let _ = server.await.unwrap();
+    }
+
+    #[test]
+    fn fixtures_and_malformed_responses_fail_closed() {
+        let response = parse_json_response(
+            200,
+            None,
+            include_str!("../tests/fixtures/send_text_success.json").as_bytes(),
+        )
+        .unwrap();
+        assert_eq!(
+            parse_send_response(&response).unwrap(),
+            "wamid.SYNTHETIC_MESSAGE_ID"
+        );
+        assert!(!format!("{response:?}").contains("SYNTHETIC_MESSAGE_ID"));
+
+        for body in [
+            br#"{"messaging_product":"whatsapp","messages":[]}"#.as_slice(),
+            br#"{"messaging_product":"other","messages":[{"id":"wamid.X"}]}"#.as_slice(),
+            br#"{"messaging_product":"whatsapp","messages":[{"id":"not-a-wamid"}]}"#.as_slice(),
+        ] {
+            let response = parse_json_response(200, None, body).unwrap();
+            assert!(parse_send_response(&response).is_err());
+        }
+        assert_eq!(
+            parse_json_response(200, None, &vec![b'x'; MAX_RESPONSE_BYTES + 1]).unwrap_err(),
+            TransportError::ResponseTooLarge
+        );
+    }
+}

@@ -95,6 +95,37 @@ pub const WECOM_ENDPOINT: OfficialEndpoint = OfficialEndpoint {
     hosts: &["openws.work.weixin.qq.com"],
     path: "/",
 };
+pub const WHATSAPP_GRAPH_ENDPOINT: OfficialEndpoint = OfficialEndpoint {
+    default: "https://graph.facebook.com",
+    scheme: "https",
+    hosts: &["graph.facebook.com"],
+    path: "/",
+};
+
+/// WhatsApp Cloud API graph versions use the canonical `v{major}.{minor}` form.
+/// The host remains pinned separately; accepting a version never permits an
+/// arbitrary endpoint override.
+pub fn valid_whatsapp_graph_version(value: &str) -> bool {
+    let Some(rest) = value.strip_prefix('v') else {
+        return false;
+    };
+    let Some((major, minor)) = rest.split_once('.') else {
+        return false;
+    };
+    if major.is_empty() || minor.is_empty() {
+        return false;
+    }
+    let (Ok(major), Ok(minor)) = (major.parse::<u16>(), minor.parse::<u16>()) else {
+        return false;
+    };
+    major > 0 && value == format!("v{major}.{minor}")
+}
+
+/// Phone-number and WhatsApp Business Account ids are opaque decimal metadata.
+/// They are not credentials, but bounding them prevents malformed request paths.
+pub fn valid_whatsapp_account_id(value: &str) -> bool {
+    !value.is_empty() && value.len() <= 64 && value.bytes().all(|byte| byte.is_ascii_digit())
+}
 
 #[cfg(test)]
 mod tests {
@@ -119,6 +150,33 @@ mod tests {
             assert!(!FEISHU_ENDPOINT.accepts(value), "{value:?}");
         }
         assert!(!QQ_TOKEN_ENDPOINT.accepts("https://bots.qq.com/wrong"));
+    }
+
+    #[test]
+    fn whatsapp_endpoint_and_metadata_validation_fail_closed() {
+        assert!(WHATSAPP_GRAPH_ENDPOINT.accepts(WHATSAPP_GRAPH_ENDPOINT.default));
+        assert!(WHATSAPP_GRAPH_ENDPOINT.accepts("https://graph.facebook.com:443/"));
+        for value in [
+            "https://example.test",
+            "https://graph.facebook.com.example.test",
+            "https://graph.facebook.com/v27.0",
+            "https://graph.facebook.com?access_token=placeholder",
+            "http://graph.facebook.com",
+        ] {
+            assert!(!WHATSAPP_GRAPH_ENDPOINT.accepts(value), "{value:?}");
+        }
+        for value in ["v27.0", "v1.0", "v123.45"] {
+            assert!(valid_whatsapp_graph_version(value), "{value:?}");
+        }
+        for value in ["27.0", "v0.0", "v01.0", "v27", "v27.0.1", "latest"] {
+            assert!(!valid_whatsapp_graph_version(value), "{value:?}");
+        }
+        for value in ["1", "106540352242922", &"9".repeat(64)] {
+            assert!(valid_whatsapp_account_id(value), "{value:?}");
+        }
+        for value in ["", "+123", "12 3", &"9".repeat(65)] {
+            assert!(!valid_whatsapp_account_id(value), "{value:?}");
+        }
     }
 
     #[test]

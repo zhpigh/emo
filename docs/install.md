@@ -228,6 +228,13 @@ Set these in the environment that starts `emo-daemon`, never in the repository:
   `EMO_GOOGLE_CHAT_SPACES` to a comma-separated list of `spaces/{space_id}`
   resources and `EMO_GOOGLE_CHAT_POLL_INTERVAL_MS` (1000–60000, default 5000).
   Text targets use `spaces/{space_id}`; file send/download are unsupported.
+- WhatsApp Cloud (`whatsapp`): `EMO_WHATSAPP_ACCESS_TOKEN` and
+  `EMO_WHATSAPP_PHONE_NUMBER_ID` are required; optional
+  `EMO_WHATSAPP_GRAPH_VERSION` defaults to `v27.0`. Text targets use
+  `phone:<8-15 decimal digits>`. Only explicitly authorized outbound text is
+  implemented; receive, file send, downloads, replies, and templates are not.
+  Meta normally requires a public HTTPS webhook for inbound, and public
+  ingress/cloud relays remain paused.
 
 Platform-side app creation, event subscription, permissions, and bot
 invitations are manual administrator work and cannot be automated by emo:
@@ -242,6 +249,7 @@ invitations are manual administrator work and cannot be automated by emo:
 - [Telegram owner checklist](subsystems/emo-channel-telegram.md#owner-supplied-requirements)
 - [Xiaohongshu owner checklist](subsystems/emo-channel-xiaohongshu.md#official-facts-and-missing-facts)
 - [Google Chat owner checklist](subsystems/emo-channel-googlechat.md#owner-supplied-requirements)
+- [WhatsApp Cloud owner and inbound checklist](subsystems/emo-channel-whatsapp.md#owner-supplied-outbound-requirements)
 
 After adding credentials, restart the daemon so it reads them:
 

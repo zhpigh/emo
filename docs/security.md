@@ -72,8 +72,8 @@ be steered by a malicious message body. The owner can narrow sending without
 recompiling:
 
 - `EMO_ALLOW_SEND=0` is the global kill switch (`1`, `true`, `false`, and `0` are accepted).
-- `EMO_ALLOWED_CHANNELS=feishu,dingtalk,qq,discord,wecom,slack,telegram,googlechat` is a comma-separated channel
-  allowlist.
+- `EMO_ALLOWED_CHANNELS=feishu,dingtalk,qq,discord,wecom,slack,telegram,googlechat,whatsapp`
+  is a comma-separated channel allowlist.
 - `EMO_ALLOWED_CONVERSATIONS` is a comma-separated destination allowlist. Feishu
   examples are `oc_one,oc_two`; DingTalk destinations use
   `user:staff_one,group:cid_one`; QQ destinations use
@@ -85,6 +85,8 @@ recompiling:
   `chat:<numeric_chat_id>:topic:<topic_id>` for forum topics; Google Chat uses
   `spaces/{space_id}`. Google Chat uses a local service-account key file and
   pins requests to official Google OAuth and Chat API endpoints.
+  WhatsApp Cloud uses `phone:<8-15 decimal digits>` and pins requests to the
+  official `https://graph.facebook.com` host with redirects disabled.
   Telegram uses only the official Bot API; its token-bearing request URLs are
   never logged, redirects are disabled, and no personal-account history or
   webhook is used.
@@ -111,8 +113,8 @@ is explicit opt-in.
 - Any same-user process that reads the token can use the daemon.
 - Plaintext exists in process memory while being handled and in responses to
   authorized Harnesses.
-- Feishu, DingTalk, QQ, Discord, WeCom, Slack, Telegram, WeChat, and other platforms retain messages
-  independently.
+- Feishu, DingTalk, QQ, Discord, WeCom, Slack, Telegram, WhatsApp, WeChat, and
+  other platforms retain messages independently.
 - Slack uses only official app/bot credentials and outbound Socket Mode. The
   signed AppsNet URL, tokens, frame payloads, and bodies are never logged or
   persisted. There is no personal-account access or history import.
@@ -128,6 +130,13 @@ is explicit opt-in.
   assertions, service-account key bytes, and message bodies are never logged or
   persisted by emo; the key file must be private. There is no personal-account
   access, history import, webhook, or public listener.
+- WhatsApp Cloud uses only the official Graph API for explicitly authorized
+  outbound text. The access token and message body are never logged or
+  persisted, response bodies and provider error text are redacted, and API
+  acceptance is not reported as delivery. Receive remains fail-closed because
+  Meta normally requires a public HTTPS webhook and public ingress/cloud relays
+  remain paused; no listener, tunnel, proxy, relay, polling, or personal-account
+  path is implemented. Attachments, replies, and templates are unsupported.
 - The WeChat desktop connector reads accessibility text from an
   unlocked isolated session. Labels, drafts, message bodies, and contact names
   are never logged or persisted. Sending requires an explicit target allowlist

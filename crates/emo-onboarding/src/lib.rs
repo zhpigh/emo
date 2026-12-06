@@ -11,7 +11,8 @@ use std::path::Path;
 
 use emo_core::config::{
     DINGTALK_ENDPOINT, FEISHU_ENDPOINT, OfficialEndpoint, QQ_API_ENDPOINT, QQ_TOKEN_ENDPOINT,
-    WECOM_ENDPOINT,
+    WECOM_ENDPOINT, WHATSAPP_GRAPH_ENDPOINT, valid_whatsapp_account_id,
+    valid_whatsapp_graph_version,
 };
 use serde::Serialize;
 
@@ -52,6 +53,8 @@ pub enum FieldValidation {
     Boolean,
     GoogleChatSpaces,
     GoogleChatPollMillis,
+    WhatsAppPhoneNumberId,
+    WhatsAppGraphVersion,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -363,6 +366,27 @@ const SLACK_FIELDS: &[ConfigField] = &[
     },
 ];
 
+const WHATSAPP_FIELDS: &[ConfigField] = &[
+    ConfigField {
+        name: "EMO_WHATSAPP_ACCESS_TOKEN",
+        required: true,
+        secret: true,
+        validation: None,
+    },
+    ConfigField {
+        name: "EMO_WHATSAPP_PHONE_NUMBER_ID",
+        required: true,
+        secret: false,
+        validation: Some(FieldValidation::WhatsAppPhoneNumberId),
+    },
+    ConfigField {
+        name: "EMO_WHATSAPP_GRAPH_VERSION",
+        required: false,
+        secret: false,
+        validation: Some(FieldValidation::WhatsAppGraphVersion),
+    },
+];
+
 const FEISHU_ENDPOINTS: &[EndpointProfile] = &[EndpointProfile {
     id: "feishu",
     official_endpoint: FEISHU_ENDPOINT.default,
@@ -441,6 +465,13 @@ const SLACK_ENDPOINTS: &[EndpointProfile] = &[EndpointProfile {
     official_endpoint: "wss://wss-slack.com",
     override_var: None,
     policy: None,
+}];
+
+const WHATSAPP_ENDPOINTS: &[EndpointProfile] = &[EndpointProfile {
+    id: "whatsapp-cloud-graph",
+    official_endpoint: WHATSAPP_GRAPH_ENDPOINT.default,
+    override_var: None,
+    policy: Some(WHATSAPP_GRAPH_ENDPOINT),
 }];
 
 /// Stable order is part of the CLI and JSON contract. Only channels present on
@@ -656,6 +687,31 @@ pub const CHANNELS: &[ChannelDescriptor] = &[
         docs_path: "docs/subsystems/emo-channel-slack.md",
         reasons: REASON_METADATA,
     },
+    ChannelDescriptor {
+        id: "whatsapp",
+        display_name: "WhatsApp Cloud",
+        official_api: true,
+        capabilities: Capabilities {
+            receive: false,
+            send_text: true,
+            send_file: false,
+            download: false,
+        },
+        fields: WHATSAPP_FIELDS,
+        credential_pairs: &[("EMO_WHATSAPP_ACCESS_TOKEN", "EMO_WHATSAPP_PHONE_NUMBER_ID")],
+        endpoints: WHATSAPP_ENDPOINTS,
+        authorizations: &[
+            "Meta Business portfolio and WhatsApp Business Account",
+            "Business phone number registered to the WhatsApp Business Account",
+            "Cloud API access token with messaging permission for the configured phone-number id",
+            "Recipient opt-in and the customer-service window or an approved template",
+            "Owner-approved public HTTPS webhook ingress is required before receive can be enabled",
+        ],
+        default_mode: "send_only",
+        target_format: "phone:<8-15 decimal digits>",
+        docs_path: "docs/subsystems/emo-channel-whatsapp.md",
+        reasons: REASON_METADATA,
+    },
 ];
 
 pub fn channel(id: &str) -> Option<&'static ChannelDescriptor> {
@@ -846,6 +902,8 @@ fn validate_field(
         FieldValidation::GoogleChatPollMillis => value
             .parse::<u64>()
             .is_ok_and(|millis| (1_000..=60_000).contains(&millis)),
+        FieldValidation::WhatsAppPhoneNumberId => valid_whatsapp_account_id(value),
+        FieldValidation::WhatsAppGraphVersion => valid_whatsapp_graph_version(value),
     };
     if !valid {
         issues.push(DiagnosticReason::new(
@@ -882,7 +940,8 @@ fn diagnose_channel(
                 == Some(true)
     } else {
         descriptor.fields.iter().any(|field| {
-            environment.present(field.name) && (field.required || descriptor.id == "googlechat")
+            environment.present(field.name)
+                && (field.required || matches!(descriptor.id, "googlechat" | "whatsapp"))
         })
     };
     let credential_refs = descriptor
@@ -1279,14 +1338,18 @@ mod tests {
                 "wechat",
                 "telegram",
                 "googlechat",
-                "slack"
+                "slack",
+                "whatsapp"
             ]
         );
         assert!(channel("email").is_none());
         assert!(channel("discord").is_some());
         for descriptor in CHANNELS {
             assert!(!descriptor.fields.is_empty());
-            assert_eq!(descriptor.default_mode, "receive_only");
+            assert!(matches!(
+                descriptor.default_mode,
+                "receive_only" | "send_only"
+            ));
             assert!(
                 descriptor
                     .reasons
@@ -1309,6 +1372,107 @@ mod tests {
                 download: false,
             }
         );
+    }
+
+    #[test]
+    fn whatsapp_registry_is_official_outbound_only_and_fail_closed() {
+        let descriptor = channel("whatsapp").unwrap();
+        assert!(descriptor.official_api);
+        assert_eq!(
+            descriptor.capabilities,
+            Capabilities {
+                receive: false,
+                send_text: true,
+                send_file: false,
+                download: false,
+            }
+        );
+        assert_eq!(descriptor.default_mode, "send_only");
+        assert_eq!(descriptor.target_format, "phone:<8-15 decimal digits>");
+        assert_eq!(descriptor.endpoints.len(), 1);
+        assert_eq!(descriptor.endpoints[0].override_var, None);
+        assert_eq!(
+            descriptor.endpoints[0].official_endpoint,
+            "https://graph.facebook.com"
+        );
+        assert!(descriptor.authorizations.iter().any(|item| item.contains(
+            "Owner-approved public HTTPS webhook ingress is required before receive can be enabled"
+        )));
+    }
+
+    #[test]
+    fn whatsapp_offline_validates_metadata_without_reading_the_token() {
+        struct TokenPresenceOnly {
+            token_present: bool,
+            values: BTreeMap<&'static str, OsString>,
+        }
+
+        impl Environment for TokenPresenceOnly {
+            fn present(&self, name: &str) -> bool {
+                name == "EMO_WHATSAPP_ACCESS_TOKEN" && self.token_present
+                    || self.values.contains_key(name)
+            }
+
+            fn value(&self, name: &str) -> Option<OsString> {
+                assert_ne!(name, "EMO_WHATSAPP_ACCESS_TOKEN", "secret value requested");
+                self.values.get(name).cloned()
+            }
+        }
+
+        let descriptor = channel("whatsapp").unwrap();
+        let configured = TokenPresenceOnly {
+            token_present: true,
+            values: BTreeMap::from([
+                (
+                    "EMO_WHATSAPP_PHONE_NUMBER_ID",
+                    OsString::from("106540352242922"),
+                ),
+                ("EMO_WHATSAPP_GRAPH_VERSION", OsString::from("v27.0")),
+            ]),
+        };
+        let report = diagnose_channel(descriptor, &configured);
+        assert_eq!(report.configured, ConfiguredState::Configured);
+        assert_eq!(report.authorized, "not_checked");
+        assert!(report.credential_refs[0].present);
+        assert!(!report.credential_refs[0].value_inspected);
+        assert!(
+            !serde_json::to_string(&report)
+                .unwrap()
+                .contains("EMO_WHATSAPP_ACCESS_TOKEN=synthetic")
+        );
+
+        let optional_only = diagnose_channel(
+            descriptor,
+            &TokenPresenceOnly {
+                token_present: false,
+                values: BTreeMap::from([("EMO_WHATSAPP_GRAPH_VERSION", OsString::from("v27.0"))]),
+            },
+        );
+        assert!(optional_only.enabled);
+        assert_eq!(optional_only.configured, ConfiguredState::Invalid);
+
+        for (field, invalid) in [
+            ("EMO_WHATSAPP_PHONE_NUMBER_ID", "+106540352242922"),
+            ("EMO_WHATSAPP_GRAPH_VERSION", "latest"),
+        ] {
+            let mut values = BTreeMap::from([
+                (
+                    "EMO_WHATSAPP_PHONE_NUMBER_ID",
+                    OsString::from("106540352242922"),
+                ),
+                ("EMO_WHATSAPP_GRAPH_VERSION", OsString::from("v27.0")),
+            ]);
+            values.insert(field, OsString::from(invalid));
+            let report = diagnose_channel(
+                descriptor,
+                &TokenPresenceOnly {
+                    token_present: true,
+                    values,
+                },
+            );
+            assert_eq!(report.configured, ConfiguredState::Invalid);
+            assert_eq!(report.reasons[0].fields, [field]);
+        }
     }
 
     #[test]
@@ -1502,8 +1666,8 @@ mod tests {
             ]
         );
         assert_eq!(value["schema_version"], 2);
-        assert_eq!(value["summary"]["implemented"], 9);
-        assert_eq!(value["summary"]["registry_total"], 9);
+        assert_eq!(value["summary"]["implemented"], 10);
+        assert_eq!(value["summary"]["registry_total"], 10);
         assert_eq!(value["mode"], "offline");
         assert_eq!(value["status"], "warn");
         assert_eq!(value["exit_code"], 2);
@@ -1790,7 +1954,7 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(ids, ["feishu", "slack", "email"]);
         assert_eq!(report.summary.implemented, 2);
-        assert_eq!(report.summary.registry_total, 9);
+        assert_eq!(report.summary.registry_total, 10);
         assert_eq!(
             report.summary.implemented,
             report
