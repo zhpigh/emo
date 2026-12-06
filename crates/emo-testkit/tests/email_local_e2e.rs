@@ -21,11 +21,15 @@ use emo_channel_email::transport::{
     TlsImapConnector, TlsSmtpConnector,
 };
 use emo_core::{Channel, SecretBytes};
-use emo_daemon::{Command, EmoPaths, IpcClient, ResponseBody, ServerConfig, start};
+use emo_daemon::{
+    Command, EmoPaths, IpcClient, ResponseBody, ServerConfig as DaemonServerConfig, start,
+};
 use rcgen::{BasicConstraints, CertificateParams, IsCa, KeyPair, KeyUsagePurpose};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{
+    AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader,
+};
 use tokio::net::TcpListener;
 use tokio::process::Child;
 use tokio_rustls::TlsAcceptor;
@@ -546,7 +550,7 @@ async fn email_loopback_tls_recv_send_and_no_persistence() {
     .unwrap();
     let daemon = start(
         paths.clone(),
-        ServerConfig::default(),
+        DaemonServerConfig::default(),
         vec![channel.clone() as Arc<dyn Channel>],
     )
     .await
