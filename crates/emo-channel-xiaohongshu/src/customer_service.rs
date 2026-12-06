@@ -1243,6 +1243,7 @@ mod tests {
         let monotonic_expiry = base + Duration::from_secs(REPLY_WINDOW_SECS as u64);
         let cases = [
             (clock_at(base, 1_001, 1), true),
+            (clock_at(base, 1_000, 1), true),
             (
                 TrustedClock::synthetic(
                     1_000 + REPLY_WINDOW_SECS - 1,
@@ -1252,7 +1253,7 @@ mod tests {
             ),
             (clock_at(base, 1_000 + REPLY_WINDOW_SECS, 2), false),
             (TrustedClock::synthetic(1_002, monotonic_expiry), false),
-            (clock_at(base, 1_000, 1), false),
+            (clock_at(base, 999, 1), false),
             (
                 TrustedClock::synthetic(
                     1_001,
