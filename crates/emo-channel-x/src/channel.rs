@@ -1021,11 +1021,30 @@ mod tests {
                     }
                     request.extend_from_slice(&buffer[..read]);
                 }
-                let request_line = String::from_utf8_lossy(&request)
+                let header_end = request
+                    .windows(4)
+                    .position(|window| window == b"\r\n\r\n")
+                    .map_or(request.len(), |position| position + 4);
+                let request_text = String::from_utf8_lossy(&request[..header_end]).into_owned();
+                let content_length = request_text
                     .lines()
-                    .next()
-                    .unwrap_or_default()
-                    .to_owned();
+                    .find_map(|line| {
+                        let (name, value) = line.split_once(':')?;
+                        if name.eq_ignore_ascii_case("content-length") {
+                            value.trim().parse().ok()
+                        } else {
+                            None
+                        }
+                    })
+                    .unwrap_or(0);
+                while request.len() < header_end + content_length && request.len() < 65_536 {
+                    let read = socket.read(&mut buffer).await.unwrap();
+                    if read == 0 {
+                        break;
+                    }
+                    request.extend_from_slice(&buffer[..read]);
+                }
+                let request_line = request_text.lines().next().unwrap_or_default().to_owned();
                 server_requests.lock().unwrap().push(request_line);
 
                 let reason = reqwest::StatusCode::from_u16(status)
