@@ -235,6 +235,15 @@ emo-daemon run
 的 URL 和错误响应不会写入日志。真实账号行为仍需 Bot 所有者验证，见
 [Telegram 子系统文档](docs/subsystems/emo-channel-telegram.md#owner-supplied-requirements)。
 
+## 微博官方接入阻塞状态
+
+`emo-channel-weibo` 目前只是离线配置/就绪度切片，不是 `Channel` 适配器，也未注册到
+daemon 或已实现渠道列表。微博旧版公开私信发送接口已被官方标记为停止开放，当前官方
+资料没有核验到可用的有界私信轮询接收契约，因此发送、接收和附件全部保持关闭；不使用
+公网监听、云中继、爬取、个人号自动化或桌面模拟。完整证据、环境变量名称和解除阻塞条件见
+[微博子系统文档](docs/subsystems/emo-channel-weibo.md)。在官方收发契约与主人认可的入站
+路径成立前，微博整体事项仍未完成。
+
 没有飞书、钉钉、QQ、Discord、企业微信、Slack、Telegram、Google Chat、Mastodon 或 Messenger 凭据也可以运行 `emo doctor` 和所有测试；此时 daemon
 显示 `channels: none configured`。
 
@@ -254,11 +263,12 @@ export EMO_MASTODON_ACCESS_TOKEN='...'
 emo-daemon run
 ```
 
-发送目标使用 `mention:<account_id>`，并且必须提供同账号的
-`--reply-to mention:<account_id>:<status_id>`。游标与去重集合只保存在内存中；重启后
-只能看到实例仍保留的最新一页提及，可能遗漏已退出该页的通知，也可能在去重淘汰后重复
-投递。附件、媒体下载、主动发帖和自动回复均不支持。真实实例授权、保留窗口、限流与
-投递行为尚未验证，见
+发送目标使用 `mention:<account_id>`，并且必须把入站 envelope 的 `message_id`
+（同账号的 `mention:<account_id>:<status_id>`）作为 `--reply-to`；该状态必须已在认证
+提及通知中实际观察到。后续轮询每轮最多回溯 8 页、640 条通知，达到上限后从最新页重新
+开始。游标、去重集合和已观察回复目标只保存在内存中；重启后只能看到实例仍保留的最新
+一页提及，可能遗漏已退出该页的通知，也可能在去重淘汰后重复投递。附件、媒体下载、
+主动发帖和自动回复均不支持。真实实例授权、保留窗口、限流与投递行为尚未验证，见
 [Mastodon 子系统文档](docs/subsystems/emo-channel-mastodon.md#owner-supplied-requirements)。
 
 ## Messenger 官方发送切片
