@@ -82,6 +82,7 @@ async fn viber_outbound_canary_does_not_reach_disk_after_send_and_restart() {
             .unwrap()
             .as_nanos()
     );
+    let canary_base64 = BASE64.encode(canary.as_bytes());
     let transport = Arc::new(RecordingTransport::default());
     let first = channel(Arc::clone(&transport));
     let handle = start(paths.clone(), ServerConfig::default(), vec![first.clone()])
@@ -92,7 +93,7 @@ async fn viber_outbound_canary_does_not_reach_disk_after_send_and_restart() {
 
     let sent = match client_send(&paths, &canary).await {
         ResponseBody::Sent { sent } => sent,
-        other => panic!("expected sent response, got {other:?}"),
+        _ => panic!("expected sent response"),
     };
     assert_eq!(sent.message_id, "viber-canary-sent");
     assert_eq!(transport.sends.load(Ordering::SeqCst), 1);
@@ -128,6 +129,13 @@ async fn viber_outbound_canary_does_not_reach_disk_after_send_and_restart() {
                 .windows(canary.len())
                 .any(|window| window == canary.as_bytes()),
             "Viber canary persisted in {}",
+            entry.path().display()
+        );
+        assert!(
+            !bytes
+                .windows(canary_base64.len())
+                .any(|window| window == canary_base64.as_bytes()),
+            "Base64-encoded Viber canary persisted in {}",
             entry.path().display()
         );
     }

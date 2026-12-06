@@ -197,10 +197,40 @@ mod tests {
     use super::*;
     use crate::config::parse_user_target;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio::net::TcpListener;
+    use tokio::net::{TcpListener, TcpStream};
 
     fn config() -> ViberConfig {
         ViberConfig::new("test-secret-token", "emo", vec!["receiver123=".into()])
+    }
+
+    async fn read_mock_request(socket: &mut TcpStream) -> (String, String, Vec<u8>) {
+        let mut request = Vec::new();
+        let mut chunk = [0_u8; 4096];
+        let header_end = loop {
+            let count = socket.read(&mut chunk).await.unwrap();
+            assert_ne!(count, 0);
+            request.extend_from_slice(&chunk[..count]);
+            if let Some(index) = request.windows(4).position(|bytes| bytes == b"\r\n\r\n") {
+                break index + 4;
+            }
+        };
+        let headers = String::from_utf8(request[..header_end].to_vec()).unwrap();
+        let content_length = headers
+            .lines()
+            .find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                name.eq_ignore_ascii_case("content-length")
+                    .then(|| value.trim().parse::<usize>().unwrap())
+            })
+            .unwrap_or(0);
+        while request.len() < header_end + content_length {
+            let count = socket.read(&mut chunk).await.unwrap();
+            assert_ne!(count, 0);
+            request.extend_from_slice(&chunk[..count]);
+        }
+        let request_line = headers.lines().next().unwrap().to_owned();
+        let body = request[header_end..header_end + content_length].to_vec();
+        (request_line, headers.to_ascii_lowercase(), body)
     }
 
     // Keep the mock independent from request assertions and return its address.
@@ -211,41 +241,39 @@ mod tests {
         let address = listener.local_addr().unwrap().to_string();
         let server = tokio::spawn(async move {
             let (mut socket, _) = listener.accept().await.unwrap();
-            let mut request = Vec::new();
-            let mut chunk = [0_u8; 4096];
-            let header_end = loop {
-                let count = socket.read(&mut chunk).await.unwrap();
-                assert_ne!(count, 0);
-                request.extend_from_slice(&chunk[..count]);
-                if let Some(index) = request.windows(4).position(|bytes| bytes == b"\r\n\r\n") {
-                    break index + 4;
-                }
-            };
-            let headers = String::from_utf8(request[..header_end].to_vec()).unwrap();
-            let content_length = headers
-                .lines()
-                .find_map(|line| {
-                    let (name, value) = line.split_once(':')?;
-                    name.eq_ignore_ascii_case("content-length")
-                        .then(|| value.trim().parse::<usize>().unwrap())
-                })
-                .unwrap_or(0);
-            while request.len() < header_end + content_length {
-                let count = socket.read(&mut chunk).await.unwrap();
-                assert_ne!(count, 0);
-                request.extend_from_slice(&chunk[..count]);
-            }
-            let request_line = headers.lines().next().unwrap().to_owned();
-            let body = request[header_end..header_end + content_length].to_vec();
+            let request = read_mock_request(&mut socket).await;
             let response_headers = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                 response.len()
             );
             socket.write_all(response_headers.as_bytes()).await.unwrap();
             socket.write_all(&response).await.unwrap();
-            (request_line, headers.to_ascii_lowercase(), body)
+            request
         });
         (address, server)
+    }
+
+    async fn no_request_mock() -> (
+        String,
+        tokio::sync::oneshot::Receiver<()>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        let (request_tx, request_rx) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let _ = read_mock_request(&mut socket).await;
+            let response = br#"{"status":0,"message_token":42}"#;
+            let headers = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                response.len()
+            );
+            socket.write_all(headers.as_bytes()).await.unwrap();
+            socket.write_all(response).await.unwrap();
+            let _ = request_tx.send(());
+        });
+        (format!("http://{address}/pa"), request_rx, server)
     }
 
     #[tokio::test]
@@ -284,28 +312,58 @@ mod tests {
 
     #[tokio::test]
     async fn oversized_response_and_redirect_are_rejected() {
-        let response = vec![b' '; MAX_RESPONSE_BYTES + 1];
-        let (address, server) = mock(response).await;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        let (finish_tx, finish_rx) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let _ = read_mock_request(&mut socket).await;
+            let advertised_length = MAX_RESPONSE_BYTES + 1024;
+            let headers = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {advertised_length}\r\nConnection: close\r\n\r\n"
+            );
+            socket.write_all(headers.as_bytes()).await.unwrap();
+            socket
+                .write_all(&vec![b' '; MAX_RESPONSE_BYTES + 1])
+                .await
+                .unwrap();
+            let _ = finish_rx.await;
+        });
         let transport =
             HttpTransport::with_base_url(config(), &format!("http://{address}/pa")).unwrap();
         assert_eq!(
-            transport.account_info().await,
+            tokio::time::timeout(std::time::Duration::from_secs(1), transport.account_info())
+                .await
+                .unwrap(),
             Err(TransportError::Malformed)
         );
+        finish_tx.send(()).unwrap();
         server.await.unwrap();
 
+        let redirect_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let redirect_address = redirect_listener.local_addr().unwrap();
+        let (redirect_tx, redirect_rx) = tokio::sync::oneshot::channel();
+        let redirect_server = tokio::spawn(async move {
+            let (mut socket, _) = redirect_listener.accept().await.unwrap();
+            let _ = read_mock_request(&mut socket).await;
+            let response = br#"{"status":0,"id":"account123"}"#;
+            let headers = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                response.len()
+            );
+            socket.write_all(headers.as_bytes()).await.unwrap();
+            socket.write_all(response).await.unwrap();
+            let _ = redirect_tx.send(());
+        });
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
             let (mut socket, _) = listener.accept().await.unwrap();
-            let mut bytes = [0_u8; 4096];
-            let _ = socket.read(&mut bytes).await.unwrap();
-            socket
-                .write_all(
-                    b"HTTP/1.1 302 Found\r\nLocation: https://chatapi.viber.com/pa/send_message\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-                )
-                .await
-                .unwrap();
+            let _ = read_mock_request(&mut socket).await;
+            let response = format!(
+                "HTTP/1.1 302 Found\r\nLocation: http://{redirect_address}/pa/send_message\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            socket.write_all(response.as_bytes()).await.unwrap();
         });
         let transport =
             HttpTransport::with_base_url(config(), &format!("http://{}/pa", address)).unwrap();
@@ -314,6 +372,13 @@ mod tests {
             Err(TransportError::Http { status: 302 })
         );
         server.await.unwrap();
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(100), redirect_rx)
+                .await
+                .is_err(),
+            "redirect target must not receive a request"
+        );
+        redirect_server.abort();
     }
 
     #[test]
@@ -351,7 +416,8 @@ mod tests {
 
     #[tokio::test]
     async fn invalid_sender_name_is_rejected_before_network() {
-        let transport = HttpTransport::new(config()).unwrap();
+        let (api_base, request_rx, server) = no_request_mock().await;
+        let transport = HttpTransport::with_base_url(config(), &api_base).unwrap();
         let oversized = "x".repeat(29);
         for sender_name in ["", " ", "bad\nname", oversized.as_str()] {
             assert_eq!(
@@ -361,6 +427,37 @@ mod tests {
                 Err(TransportError::Malformed)
             );
         }
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(100), request_rx)
+                .await
+                .is_err(),
+            "invalid sender must not reach the mock server"
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn oversized_request_is_rejected_before_network() {
+        let (api_base, request_rx, server) = no_request_mock().await;
+        let transport = HttpTransport::with_base_url(config(), &api_base).unwrap();
+        let text = "\0".repeat(MAX_TEXT_CHARS);
+        assert!(
+            serde_json::to_vec(send_text_body("receiver123=", "emo", &text))
+                .unwrap()
+                .len()
+                > MAX_REQUEST_BYTES
+        );
+        assert_eq!(
+            transport.send_text("receiver123=", "emo", &text).await,
+            Err(TransportError::Malformed)
+        );
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(100), request_rx)
+                .await
+                .is_err(),
+            "oversized request must not reach the mock server"
+        );
+        server.abort();
     }
 
     #[test]
@@ -370,7 +467,5 @@ mod tests {
         assert_eq!(body["type"], "text");
         assert_eq!(parse_user_target("user:abc=").unwrap(), "abc=");
         assert_eq!("界".repeat(MAX_TEXT_CHARS).chars().count(), MAX_TEXT_CHARS);
-        let large = json!({"text": "\0".repeat(MAX_TEXT_CHARS), "receiver": "abc="});
-        assert!(serde_json::to_vec(&large).unwrap().len() > MAX_REQUEST_BYTES);
     }
 }

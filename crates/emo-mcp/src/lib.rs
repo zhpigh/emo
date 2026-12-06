@@ -267,11 +267,15 @@ async fn call_tool(client: &IpcClient, params: &Value) -> Result<String, String>
                 }
                 (Some(text), None) => (BASE64.encode(text.as_bytes()), None),
                 (None, Some(path)) => {
-                    if matches!(channel.as_str(), "googlechat" | "viber") {
-                        return Err(
-                            "Google Chat and Viber support text sends only; file_path is unsupported"
-                                .into(),
-                        );
+                    let text_only_channel = match channel.as_str() {
+                        "googlechat" => Some("Google Chat"),
+                        "viber" => Some("Viber"),
+                        _ => None,
+                    };
+                    if let Some(display_name) = text_only_channel {
+                        return Err(format!(
+                            "{display_name} supports text sends only; file_path is unsupported"
+                        ));
                     }
                     let root = std::env::var_os("EMO_SEND_ROOT")
                         .map(std::path::PathBuf::from)
