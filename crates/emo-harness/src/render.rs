@@ -386,9 +386,7 @@ fn object_insertion(
         .bytes()
         .rev()
         .find(|byte| !byte.is_ascii_whitespace());
-    let comma = if matches!(previous, Some(b',')) {
-        ""
-    } else if previous == Some(b'{') {
+    let comma = if matches!(previous, Some(b',' | b'{')) {
         ""
     } else {
         ","
