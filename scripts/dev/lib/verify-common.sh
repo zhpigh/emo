@@ -133,6 +133,26 @@ scan_tree() {
     done < <(find "$root" -type f -print0 2>/dev/null)
 }
 
+# Scan one regular file for any of the remaining literal markers. Sets
+# SCAN_HIT_COUNT and SCAN_HIT_PATHS; leaves SCAN_FILE_COUNT untouched.
+scan_file() {
+    local label="$1"
+    local path="$2"
+    shift 2
+    SCAN_HIT_COUNT=0
+    SCAN_HIT_PATHS=""
+    [ -f "$path" ] || return 0
+    local patterns=()
+    local marker
+    for marker in "$@"; do
+        patterns+=(-e "$marker")
+    done
+    if grep -a -q -F "${patterns[@]}" -- "$path" 2>/dev/null; then
+        SCAN_HIT_COUNT=1
+        SCAN_HIT_PATHS="${SCAN_HIT_PATHS}${label}:${path}"$'\n'
+    fi
+}
+
 # Scan an in-memory diagnostic string (for example CLI stdout) for markers.
 scan_text() {
     local label="$1"

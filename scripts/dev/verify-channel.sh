@@ -11,6 +11,7 @@ SCRIPT_PATH="$SCRIPT_DIR/$(basename -- "$0")"
 
 EXIT_USAGE=2
 EXIT_CREDENTIALS=3
+EXIT_BINARY=3
 EXIT_DAEMON=4
 EXIT_RECEIVE=5
 EXIT_SEND=6
@@ -22,11 +23,12 @@ usage() {
     cat <<'EOF'
 Usage: scripts/dev/verify-channel.sh <channel> [options]
 
-Channels: mock, feishu, dingtalk, qq, wecom, wechat
+Channels: mock, feishu, dingtalk, qq, wecom, wechat, telegram, slack
 
 Options:
-  --bin-dir DIR        Directory containing emo and emo-daemon (default:
-                       target/release, then target/debug, then PATH)
+  --bin-dir DIR        Directory containing emo, emo-daemon, and (for mock)
+                       emo-verify-fixture (default: target/release, then
+                       target/debug, then PATH)
   --target ID          Conversation that receives the marker and the reply
                        (or set EMO_VERIFY_TARGET)
   --timeout SECONDS    Seconds to wait for the inbound marker (default 300)
@@ -58,11 +60,16 @@ dingtalk   EMO_DINGTALK_CLIENT_ID EMO_DINGTALK_CLIENT_SECRET           user:<sta
 qq         EMO_QQ_APP_ID EMO_QQ_CLIENT_SECRET                          user:<user_openid> or group:<group_openid>
 wecom      EMO_WECOM_BOT_ID EMO_WECOM_BOT_SECRET                       user:<userid> or group:<chatid>
 wechat     EMO_WECHAT_DESKTOP=1 EMO_WECHAT_DESKTOP_ALLOWED_TARGETS     target id from emo desktop-conversations
+telegram   EMO_TELEGRAM_BOT_TOKEN                                     chat:<numeric_chat_id>[:topic:<topic_id>]
+slack      EMO_SLACK_APP_TOKEN EMO_SLACK_BOT_TOKEN                    channel:<channel_id> or dm:<app_dm_id>
 
 Recommended: EMO_FEISHU_BOT_OPEN_ID. Optional overrides:
 EMO_DINGTALK_ROBOT_CODE, EMO_QQ_API_BASE, EMO_QQ_TOKEN_URL,
 EMO_WECOM_WS_URL, EMO_WECHAT_DESKTOP_APP_PATH,
 EMO_WECHAT_DESKTOP_SUPPORTED_VERSION_PREFIX, EMO_WECHAT_DESKTOP_POLL_MS.
+
+telegram and slack both receive over an outbound connection (Telegram Bot API
+long polling / Slack Socket Mode), so neither needs a public ingress.
 EOF
 }
 
@@ -74,8 +81,51 @@ channel_required_vars() {
         qq) printf '%s\n' "EMO_QQ_APP_ID EMO_QQ_CLIENT_SECRET" ;;
         wecom) printf '%s\n' "EMO_WECOM_BOT_ID EMO_WECOM_BOT_SECRET" ;;
         wechat) printf '%s\n' "EMO_WECHAT_DESKTOP EMO_WECHAT_DESKTOP_ALLOWED_TARGETS" ;;
+        telegram) printf '%s\n' "EMO_TELEGRAM_BOT_TOKEN" ;;
+        slack) printf '%s\n' "EMO_SLACK_APP_TOKEN EMO_SLACK_BOT_TOKEN" ;;
         *) return 1 ;;
     esac
+}
+
+# Every environment variable this channel's daemon may legitimately read. The
+# live daemon child starts from `env -i`, so only these names (and the fixed
+# base allowlist) can reach it; credentials belonging to other channels cannot
+# leak in. Optionals are included for operators who use non-default endpoints.
+channel_env_vars() {
+    case "$1" in
+        feishu)
+            printf '%s\n' "EMO_FEISHU_APP_ID EMO_FEISHU_APP_SECRET EMO_FEISHU_BOT_OPEN_ID EMO_FEISHU_DOMAIN"
+            ;;
+        dingtalk)
+            printf '%s\n' "EMO_DINGTALK_CLIENT_ID EMO_DINGTALK_CLIENT_SECRET EMO_DINGTALK_ROBOT_CODE EMO_DINGTALK_API_BASE"
+            ;;
+        qq)
+            printf '%s\n' "EMO_QQ_APP_ID EMO_QQ_CLIENT_SECRET EMO_QQ_API_BASE EMO_QQ_TOKEN_URL"
+            ;;
+        wecom)
+            printf '%s\n' "EMO_WECOM_BOT_ID EMO_WECOM_BOT_SECRET EMO_WECOM_WS_URL"
+            ;;
+        wechat)
+            printf '%s\n' "EMO_WECHAT_DESKTOP EMO_WECHAT_DESKTOP_APP_PATH EMO_WECHAT_DESKTOP_ALLOWED_TARGETS EMO_WECHAT_DESKTOP_SUPPORTED_VERSION_PREFIX EMO_WECHAT_DESKTOP_POLL_MS EMO_WECHAT_DESKTOP_AX_DENIED"
+            ;;
+        telegram)
+            printf '%s\n' "EMO_TELEGRAM_BOT_TOKEN"
+            ;;
+        slack)
+            printf '%s\n' "EMO_SLACK_APP_TOKEN EMO_SLACK_BOT_TOKEN"
+            ;;
+        *) return 1 ;;
+    esac
+}
+
+# Copy the values of the named variables into a `name=value` array suitable for
+# `env -i`. Empty or unset variables are skipped; values are never echoed.
+collect_env() {
+    local name value
+    for name in "$@"; do
+        value=$(var_value "$name")
+        [ -n "$value" ] && COLLECTED_ENV+=("$name=$value")
+    done
 }
 
 MODE=run
@@ -177,47 +227,85 @@ cleanup() {
 run_selftest() {
     local emo fixture
     emo=$(resolve_binary emo EMO_BIN "$BIN_DIR") ||
-        die "$EXIT_USAGE" "emo binary not found; build with cargo build --workspace or set EMO_BIN/--bin-dir"
+        die "$EXIT_BINARY" "emo binary not found; build with cargo build --workspace or set EMO_BIN/--bin-dir"
     emo=$(absolute_path "$emo")
     fixture=$(resolve_binary emo-verify-fixture EMO_VERIFY_FIXTURE_BIN "$BIN_DIR") ||
-        die "$EXIT_USAGE" "emo-verify-fixture not found; build with: cargo build -p emo-testkit --bin emo-verify-fixture"
+        die "$EXIT_BINARY" "emo-verify-fixture not found; build with: cargo build -p emo-testkit --bin emo-verify-fixture"
     fixture=$(absolute_path "$fixture")
 
-    mkdir -p "$WORK/selftest"
+    mkdir -p "$WORK/selftest/home"
+    local selftest_home="$WORK/selftest/home"
     local happy_log="$WORK/selftest/happy.log"
     local negative_log="$WORK/selftest/negative.log"
+    local isolation_log="$WORK/selftest/env-isolation.log"
+    local isolation_leak="$WORK/selftest/outside-leak.log"
     local happy_rc=0
     local negative_rc=0
+    local isolation_rc=0
 
-    if env -u EMO_VERIFY_NEGATIVE_CONTROL -u EMO_VERIFY_LEAK_PATH -u EMO_VERIFY_TARGET \
-        -u EMO_BIN_DIR EMO_BIN="$emo" EMO_VERIFY_FIXTURE_BIN="$fixture" \
-        "$SCRIPT_PATH" mock --bin-dir "$BIN_DIR" --timeout 30 \
+    # Each inner run starts from `env -i`: only these variables exist, so an
+    # operator's channel credentials or EMO_VERIFY_* variables cannot influence
+    # it. This is what makes the outer self-test trustworthy.
+    local -a inner_env=(
+        env -i
+        "HOME=$selftest_home"
+        "PATH=$PATH"
+        # Keep the inner work directory at the host temp depth: nesting it under
+        # this run's work dir pushes the daemon socket past the ~104-byte
+        # sun_path limit on macOS.
+        "TMPDIR=${TMPDIR:-/tmp}"
+        "LANG=${LANG:-C}"
+        "EMO_BIN=$emo"
+        "EMO_VERIFY_FIXTURE_BIN=$fixture"
+    )
+
+    if "${inner_env[@]}" "$SCRIPT_PATH" mock --bin-dir "$BIN_DIR" --timeout 30 \
         >"$happy_log" 2>&1; then
         happy_rc=0
     else
         happy_rc=$?
     fi
 
-    if env -u EMO_VERIFY_NEGATIVE_CONTROL -u EMO_VERIFY_LEAK_PATH -u EMO_VERIFY_TARGET \
-        -u EMO_BIN_DIR EMO_BIN="$emo" EMO_VERIFY_FIXTURE_BIN="$fixture" \
-        "$SCRIPT_PATH" mock --bin-dir "$BIN_DIR" --timeout 30 --negative-control \
+    if "${inner_env[@]}" "$SCRIPT_PATH" mock --bin-dir "$BIN_DIR" --timeout 30 --negative-control \
         >"$negative_log" 2>&1; then
         negative_rc=0
     else
         negative_rc=$?
     fi
 
+    # Regression for the old false-PASS: an outer environment that asks the
+    # fixture to leak outside the scan root must be ignored, because the inner
+    # child never inherits those variables.
+    rm -f "$isolation_leak"
+    if "${inner_env[@]}" \
+        "EMO_VERIFY_NEGATIVE_CONTROL=1" "EMO_VERIFY_LEAK_PATH=$isolation_leak" \
+        "$SCRIPT_PATH" mock --bin-dir "$BIN_DIR" --timeout 30 \
+        >"$isolation_log" 2>&1; then
+        isolation_rc=0
+    else
+        isolation_rc=$?
+    fi
+
+    # Exit codes are passed through, except where the self-test itself detects a
+    # semantic violation (unexpected success / missing required strings).
     if [ "$happy_rc" -ne 0 ]; then
         sed -n '1,200p' "$happy_log" >&2
-        die "$EXIT_DRIFT" "self-test happy path failed with exit $happy_rc"
+        printf '[%s] FAIL self-test happy path failed with exit %s\n' "$(timestamp_utc)" "$happy_rc" >&2
+        exit "$happy_rc"
     fi
     grep -q -F "VERIFY PASS channel=mock" "$happy_log" || {
         sed -n '1,200p' "$happy_log" >&2
         die "$EXIT_DRIFT" "self-test happy path did not print VERIFY PASS"
     }
+    if [ "$negative_rc" -eq 0 ]; then
+        sed -n '1,200p' "$negative_log" >&2
+        die "$EXIT_DRIFT" "self-test negative control unexpectedly succeeded (exit 0); the leak scan is not failing closed"
+    fi
     if [ "$negative_rc" -ne "$EXIT_LEAK" ]; then
         sed -n '1,200p' "$negative_log" >&2
-        die "$EXIT_DRIFT" "self-test negative control must exit $EXIT_LEAK, got $negative_rc"
+        printf '[%s] FAIL self-test negative control failed at a different phase with exit %s (expected %s)\n' \
+            "$(timestamp_utc)" "$negative_rc" "$EXIT_LEAK" >&2
+        exit "$negative_rc"
     fi
     grep -q -F "落盘检查 FAIL" "$negative_log" || {
         sed -n '1,200p' "$negative_log" >&2
@@ -227,14 +315,65 @@ run_selftest() {
         sed -n '1,200p' "$negative_log" >&2
         die "$EXIT_DRIFT" "self-test negative control did not name the planted leak path"
     }
+    if [ "$isolation_rc" -ne 0 ]; then
+        sed -n '1,200p' "$isolation_log" >&2
+        printf '[%s] FAIL env-isolation case failed with exit %s\n' "$(timestamp_utc)" "$isolation_rc" >&2
+        exit "$isolation_rc"
+    fi
+    if [ -e "$isolation_leak" ]; then
+        printf '[%s] FAIL env-isolation: an outer EMO_VERIFY_* variable reached the fixture and wrote %s\n' \
+            "$(timestamp_utc)" "$isolation_leak" >&2
+        exit "$EXIT_DRIFT"
+    fi
+
+    # New channels must fail closed and name only the missing variables when no
+    # credentials exist. The inner environment is credential-free by
+    # construction, so this needs no real tokens and no network.
+    local cred_channel cred_target cred_log cred_rc cred_var
+    for cred_channel in telegram slack; do
+        case "$cred_channel" in
+            telegram) cred_target="chat:1" ; cred_var="EMO_TELEGRAM_BOT_TOKEN" ;;
+            slack) cred_target="channel:C1" ; cred_var="EMO_SLACK_APP_TOKEN EMO_SLACK_BOT_TOKEN" ;;
+        esac
+        cred_log="$WORK/selftest/credentials-$cred_channel.log"
+        cred_rc=0
+        if "${inner_env[@]}" "$SCRIPT_PATH" "$cred_channel" --target "$cred_target" \
+            --non-interactive --bin-dir "$BIN_DIR" >"$cred_log" 2>&1; then
+            cred_rc=0
+        else
+            cred_rc=$?
+        fi
+        if [ "$cred_rc" -ne "$EXIT_CREDENTIALS" ]; then
+            sed -n '1,100p' "$cred_log" >&2
+            printf '[%s] FAIL self-test %s without credentials exited %s (expected %s)\n' \
+                "$(timestamp_utc)" "$cred_channel" "$cred_rc" "$EXIT_CREDENTIALS" >&2
+            exit "$EXIT_DRIFT"
+        fi
+        grep -q -F "$cred_var" "$cred_log" || {
+            sed -n '1,100p' "$cred_log" >&2
+            printf '[%s] FAIL self-test %s did not name %s\n' \
+                "$(timestamp_utc)" "$cred_channel" "$cred_var" >&2
+            exit "$EXIT_DRIFT"
+        }
+        evidence "suite=selftest" "case=missing-credentials" "channel=$cred_channel" \
+            "result=PASS" "exit=$EXIT_CREDENTIALS"
+    done
 
     evidence "suite=selftest" "case=happy-path" "result=PASS" "exit=0"
     evidence "suite=selftest" "case=negative-control" "result=PASS" "exit=$EXIT_LEAK" "leak=detected"
+    evidence "suite=selftest" "case=env-isolation" "result=PASS" "exit=0" "outer_leak_ignored=1"
     printf '[%s] SELFTEST PASS\n' "$(timestamp_utc)"
 }
 
+# Run an emo client with a constructed environment: `env -i` plus the fixed
+# base allowlist. Credential values are never part of this environment, and
+# nothing from the operator's shell can reach it.
+child() {
+    env -i "${BASE_ENV[@]}" "$@"
+}
+
 run_doctor() {
-    HOME="$FAKE_HOME" EMO_HOME="$EMO_HOME" "$EMO_CLI" --home "$EMO_HOME" doctor
+    child "$EMO_CLI" --home "$EMO_HOME" doctor
 }
 
 run_scans() {
@@ -244,6 +383,13 @@ run_scans() {
     add_scan_results
     scan_tree "$DIAG" "$INBOUND_MARKER" "$REPLY_MARKER"
     files=$((files + SCAN_FILE_COUNT))
+    add_scan_results
+    # Children run with TMPDIR inside the work dir, so any system-temp write
+    # they make lands here rather than in the host's shared temporary space.
+    scan_tree "$WORK/tmp" "$INBOUND_MARKER" "$REPLY_MARKER"
+    files=$((files + SCAN_FILE_COUNT))
+    add_scan_results
+    scan_file "workdir:evidence.json" "$WORK/evidence.json" "$INBOUND_MARKER" "$REPLY_MARKER"
     add_scan_results
     scan_text "diagnostics:emo-doctor" "$DOCTOR_OUT" "$INBOUND_MARKER" "$REPLY_MARKER"
     add_scan_results
@@ -294,7 +440,7 @@ wait_for_inbound() {
         if ! kill -0 "$DAEMON_PID" 2>/dev/null; then
             return 2
         fi
-        if json=$(HOME="$FAKE_HOME" EMO_HOME="$EMO_HOME" "$EMO_CLI" --home "$EMO_HOME" \
+        if json=$(child "$EMO_CLI" --home "$EMO_HOME" \
             recv --conversation "$TARGET" --limit 100 --json 2>"$DIAG/recv.err"); then
             message_id=$(printf '%s\n' "$json" |
                 jq -r --arg marker "$INBOUND_MARKER" \
@@ -312,8 +458,7 @@ wait_for_inbound() {
 
 stop_real_daemon() {
     local waited=0
-    HOME="$FAKE_HOME" EMO_HOME="$EMO_HOME" "$DAEMON_CLI" \
-        stop --home "$EMO_HOME" >/dev/null 2>"$DIAG/stop.err" || true
+    child "$DAEMON_CLI" stop --home "$EMO_HOME" >/dev/null 2>"$DIAG/stop.err" || true
     while kill -0 "$DAEMON_PID" 2>/dev/null; do
         waited=$((waited + 1))
         if [ "$waited" -ge 15 ]; then
@@ -387,26 +532,38 @@ if [ "$CHANNEL" = wechat ]; then
 fi
 
 EMO_CLI=$(resolve_binary emo EMO_BIN "$BIN_DIR") ||
-    die "$EXIT_USAGE" "emo binary not found; build with cargo build --workspace or set EMO_BIN/--bin-dir"
+    die "$EXIT_BINARY" "emo binary not found; build with cargo build --workspace or set EMO_BIN/--bin-dir"
 EMO_CLI=$(absolute_path "$EMO_CLI")
 
 if [ "$CHANNEL" = mock ]; then
     FIXTURE_CLI=$(resolve_binary emo-verify-fixture EMO_VERIFY_FIXTURE_BIN "$BIN_DIR") ||
-        die "$EXIT_USAGE" "emo-verify-fixture not found; build with: cargo build -p emo-testkit --bin emo-verify-fixture"
+        die "$EXIT_BINARY" "emo-verify-fixture not found; build with: cargo build -p emo-testkit --bin emo-verify-fixture"
     FIXTURE_CLI=$(absolute_path "$FIXTURE_CLI")
-    export EMO_DAEMON_BIN="$WORK/absent-emo-daemon"
+    DAEMON_ENV_BIN="$WORK/absent-emo-daemon"
 else
     DAEMON_CLI=$(resolve_binary emo-daemon EMO_DAEMON_BIN "$BIN_DIR") ||
-        die "$EXIT_USAGE" "emo-daemon binary not found; build with cargo build --workspace or set EMO_DAEMON_BIN/--bin-dir"
+        die "$EXIT_BINARY" "emo-daemon binary not found; build with cargo build --workspace or set EMO_DAEMON_BIN/--bin-dir"
     DAEMON_CLI=$(absolute_path "$DAEMON_CLI")
-    export EMO_DAEMON_BIN="$DAEMON_CLI"
+    DAEMON_ENV_BIN="$DAEMON_CLI"
 fi
 
 FAKE_HOME="$WORK/home"
 EMO_HOME="$FAKE_HOME/emo-home"
 LOGS="$FAKE_HOME/logs"
 DIAG="$WORK/diagnostics"
-mkdir -p "$EMO_HOME" "$LOGS" "$DIAG" "$WORK/peer"
+mkdir -p "$EMO_HOME" "$LOGS" "$DIAG" "$WORK/peer" "$WORK/tmp"
+
+# The fixed allowlist every child receives. `env -i` starts from an empty
+# environment, so nothing here is inherited: credentials, Harness path
+# overrides, and EMO_VERIFY_* variables only exist when this script adds them.
+BASE_ENV=(
+    "HOME=$FAKE_HOME"
+    "EMO_HOME=$EMO_HOME"
+    "EMO_DAEMON_BIN=$DAEMON_ENV_BIN"
+    "TMPDIR=$WORK/tmp"
+    "PATH=$PATH"
+    "LANG=${LANG:-C}"
+)
 
 INBOUND_MARKER=$(make_marker in)
 REPLY_MARKER=$(make_marker out)
@@ -418,35 +575,30 @@ evidence "channel=$CHANNEL" "phase=credentials" "result=PASS" \
 # --- start the daemon in an isolated home ----------------------------------
 
 if [ "$CHANNEL" = mock ]; then
-    export EMO_VERIFY_CONVERSATION="$TARGET"
-    export EMO_VERIFY_INBOUND_MARKER="$INBOUND_MARKER"
-    export EMO_VERIFY_INBOUND_MESSAGE_ID="verify-inbound-1"
-    export EMO_VERIFY_EVIDENCE="$WORK/evidence.json"
+    FIXTURE_ENV=(
+        "EMO_VERIFY_CONVERSATION=$TARGET"
+        "EMO_VERIFY_INBOUND_MARKER=$INBOUND_MARKER"
+        "EMO_VERIFY_INBOUND_MESSAGE_ID=verify-inbound-1"
+        "EMO_VERIFY_EVIDENCE=$WORK/evidence.json"
+    )
     if [ "$NEGATIVE_CONTROL" -eq 1 ]; then
-        export EMO_VERIFY_NEGATIVE_CONTROL=1
-        export EMO_VERIFY_LEAK_PATH="$FAKE_HOME/leak-canary.log"
+        FIXTURE_ENV+=("EMO_VERIFY_NEGATIVE_CONTROL=1")
+        FIXTURE_ENV+=("EMO_VERIFY_LEAK_PATH=$FAKE_HOME/leak-canary.log")
     fi
-    credential_vars="EMO_FEISHU_APP_ID EMO_FEISHU_APP_SECRET EMO_FEISHU_BOT_OPEN_ID EMO_FEISHU_DOMAIN EMO_DINGTALK_CLIENT_ID EMO_DINGTALK_CLIENT_SECRET EMO_DINGTALK_ROBOT_CODE EMO_DINGTALK_API_BASE EMO_QQ_APP_ID EMO_QQ_CLIENT_SECRET EMO_QQ_API_BASE EMO_QQ_TOKEN_URL EMO_WECOM_BOT_ID EMO_WECOM_BOT_SECRET EMO_WECOM_WS_URL EMO_WECHAT_DESKTOP EMO_WECHAT_DESKTOP_APP_PATH EMO_WECHAT_DESKTOP_ALLOWED_TARGETS EMO_WECHAT_DESKTOP_SUPPORTED_VERSION_PREFIX EMO_WECHAT_DESKTOP_POLL_MS"
-    unset_args=()
-    for name in $credential_vars; do
-        unset_args+=(-u "$name")
-    done
-    (
-        export HOME="$FAKE_HOME"
-        export EMO_HOME="$EMO_HOME"
-        exec env "${unset_args[@]}" "$FIXTURE_CLI" --home "$EMO_HOME"
-    ) >"$LOGS/fixture.log" 2>&1 &
+    env -i "${BASE_ENV[@]}" "${FIXTURE_ENV[@]}" "$FIXTURE_CLI" --home "$EMO_HOME" \
+        >"$LOGS/fixture.log" 2>&1 &
     DAEMON_PID=$!
     evidence "channel=$CHANNEL" "phase=daemon-start" "mode=mock" "daemon=emo-verify-fixture" "home=$EMO_HOME"
 else
-    (
-        export HOME="$FAKE_HOME"
-        export EMO_HOME="$EMO_HOME"
-        export EMO_ALLOW_SEND=1
-        export EMO_ALLOWED_CHANNELS="$CHANNEL_ID"
-        export EMO_ALLOWED_CONVERSATIONS="$TARGET"
-        exec "$DAEMON_CLI" run --home "$EMO_HOME"
-    ) >"$LOGS/daemon.log" 2>&1 &
+    COLLECTED_ENV=()
+    IFS=' ' read -r -a channel_var_names <<<"$(channel_env_vars "$CHANNEL")"
+    collect_env "${channel_var_names[@]}"
+    env -i "${BASE_ENV[@]}" "${COLLECTED_ENV[@]}" \
+        "EMO_ALLOW_SEND=1" \
+        "EMO_ALLOWED_CHANNELS=$CHANNEL_ID" \
+        "EMO_ALLOWED_CONVERSATIONS=$TARGET" \
+        "$DAEMON_CLI" run --home "$EMO_HOME" \
+        >"$LOGS/daemon.log" 2>&1 &
     DAEMON_PID=$!
     evidence "channel=$CHANNEL" "phase=daemon-start" "mode=live" "daemon=emo-daemon" "home=$EMO_HOME"
 fi
@@ -465,7 +617,7 @@ fi
 evidence "channel=$CHANNEL" "phase=daemon-channel-connect" "result=PASS" "connected=true"
 
 if [ "$CHANNEL" = wechat ]; then
-    status_json=$(HOME="$FAKE_HOME" EMO_HOME="$EMO_HOME" "$EMO_CLI" --home "$EMO_HOME" \
+    status_json=$(child "$EMO_CLI" --home "$EMO_HOME" \
         desktop-status --connector wechat 2>"$DIAG/desktop-status.err") ||
         die "$EXIT_DAEMON" "phase=desktop-readiness result=FAIL: emo desktop-status failed"
     desktop_state=$(printf '%s' "$status_json" | jq -r '.state // "unknown"')
@@ -510,7 +662,7 @@ evidence "channel=$CHANNEL" "phase=receive" "result=PASS" "marker=$INBOUND_MARKE
 
 # --- reply through the official API ----------------------------------------
 
-reply_out=$(HOME="$FAKE_HOME" EMO_HOME="$EMO_HOME" "$EMO_CLI" --home "$EMO_HOME" send \
+reply_out=$(child "$EMO_CLI" --home "$EMO_HOME" send \
     --channel "$CHANNEL_ID" --to "$TARGET" --text "$REPLY_MARKER" \
     --reply-to "$INBOUND_MESSAGE_ID" 2>"$DIAG/send.err") ||
     die "$EXIT_SEND" "phase=reply result=FAIL: emo send failed; see $DIAG/send.err"

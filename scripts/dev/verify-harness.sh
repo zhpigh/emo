@@ -10,10 +10,15 @@ SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 
 EXIT_USAGE=2
 EXIT_BINARY=3
-EXIT_SETUP=4
-EXIT_SCHEMA=5
-EXIT_MCP=6
-EXIT_STOP=7
+# Harness-only phase codes live above the channel script's range so the same
+# number never means two different things across the two tools.
+EXIT_SETUP=10
+EXIT_SCHEMA=11
+EXIT_MCP=12
+EXIT_STOP=13
+
+STOP_GRACE="${EMO_VERIFY_STOP_GRACE:-20}"
+KILL_GRACE="${EMO_VERIFY_KILL_GRACE:-5}"
 
 usage() {
     cat <<'EOF'
@@ -29,9 +34,11 @@ Options:
   -h, --help      Show this help
 
 The command seeds only the Harness detection path it is verifying, then runs
-`emo setup` with every channel credential variable removed from the child
-environment. It validates the generated config strictly, launches the command
-named in that config over stdio MCP, and requires the emo tool table.
+`emo setup` with a constructed environment: `env -i` plus a fixed allowlist
+(HOME, EMO_HOME, PATH, TMPDIR, LANG, EMO_DAEMON_BIN, EMO_MCP_BIN, EMO_BIN).
+Nothing is inherited, so no channel credential and no Harness path override can
+reach the child. It validates the generated config strictly, launches the
+command named in that config over stdio MCP, and requires the emo tool table.
 EOF
 }
 
@@ -105,7 +112,8 @@ WORK=$(mktemp -d "${TMPDIR:-/tmp}/emo-verify-harness.XXXXXX") ||
 HOME_DIR="$WORK/home"
 EMO_HOME="$WORK/emo"
 DIAG="$WORK/diagnostics"
-mkdir -p "$HOME_DIR" "$EMO_HOME" "$DIAG"
+TMP_DIR="$WORK/tmp"
+mkdir -p "$HOME_DIR" "$EMO_HOME" "$DIAG" "$TMP_DIR"
 
 case "$HARNESS" in
     claude-code) mkdir -p "$HOME_DIR/.claude" ;;
@@ -113,40 +121,122 @@ case "$HARNESS" in
     generic) ;;
 esac
 
-# Every child that might start or probe the daemon runs with channel and
-# Harness override variables removed. This keeps the verification hermetic.
-HERMETIC_VARS="EMO_FEISHU_APP_ID EMO_FEISHU_APP_SECRET EMO_FEISHU_BOT_OPEN_ID EMO_FEISHU_DOMAIN EMO_DINGTALK_CLIENT_ID EMO_DINGTALK_CLIENT_SECRET EMO_DINGTALK_ROBOT_CODE EMO_DINGTALK_API_BASE EMO_QQ_APP_ID EMO_QQ_CLIENT_SECRET EMO_QQ_API_BASE EMO_QQ_TOKEN_URL EMO_WECOM_BOT_ID EMO_WECOM_BOT_SECRET EMO_WECOM_WS_URL EMO_WECHAT_DESKTOP EMO_WECHAT_DESKTOP_APP_PATH EMO_WECHAT_DESKTOP_ALLOWED_TARGETS EMO_WECHAT_DESKTOP_SUPPORTED_VERSION_PREFIX EMO_WECHAT_DESKTOP_POLL_MS EMO_ALLOW_SEND EMO_ALLOWED_CHANNELS EMO_ALLOWED_CONVERSATIONS CLAUDE_CONFIG_DIR CODEX_HOME"
-hermetic=(env)
-for name in $HERMETIC_VARS; do
-    hermetic+=(-u "$name")
-done
-
 # Harness detection must come only from the seeded directory, never from a
 # binary that happens to be on the operator's PATH. The empty directory is a
 # valid PATH with no executables in it.
 CHILD_PATH="$WORK/empty-bin"
 mkdir -p "$CHILD_PATH"
 
+# Every child starts from a constructed environment: `env -i` plus this fixed
+# allowlist. This is structural rather than a blocklist: a variable that is not
+# named here cannot reach a child no matter how many new channel credentials or
+# Harness path overrides emo grows later.
+CHILD_ENV=(
+    "HOME=$HOME_DIR"
+    "PATH=$CHILD_PATH"
+    "EMO_HOME=$EMO_HOME"
+    "EMO_BIN=$EMO_BIN"
+    "EMO_MCP_BIN=$MCP_BIN"
+    "EMO_DAEMON_BIN=$DAEMON_BIN"
+    "TMPDIR=$TMP_DIR"
+    "LANG=${LANG:-C}"
+)
+
 run_tool() {
-    "${hermetic[@]}" HOME="$HOME_DIR" PATH="$CHILD_PATH" EMO_HOME="$EMO_HOME" \
-        EMO_DAEMON_BIN="$DAEMON_BIN" "$@"
+    env -i "${CHILD_ENV[@]}" "$@"
 }
 
+# Print the PIDs whose command line is exactly this daemon's `run --home`.
+# `emo setup` detaches the daemon, so there is no pidfile to read; the command
+# line is the only durable identity. Matching is a literal substring test, not
+# a regex, so paths containing regex metacharacters are safe.
+daemon_pids_for_home() {
+    ps -axo pid=,args= 2>/dev/null | awk -v needle="$DAEMON_BIN run --home $EMO_HOME" '
+        {
+            pid = $1
+            line = $0
+            sub(/^[[:space:]]*[0-9]+[[:space:]]+/, "", line)
+            # Anchor at the start: this awk process itself carries the needle in
+            # its own argv, and ps would otherwise match it as a false daemon.
+            if (index(line, needle) == 1) print pid
+        }
+    ' | sort -u
+}
+
+# Try to stop the daemon and report exactly what failed. Returns 0 only when
+# both the process and the socket are gone. Sets STOP_FAILURES to a
+# space-separated list of `stop-command(...)`, `process-alive(...)`, and
+# `socket-remains(...)` entries otherwise.
 stop_setup_daemon() {
+    STOP_FAILURES=""
+    local cmd_rc=0
     local waited=0
-    run_tool "$DAEMON_BIN" stop --home "$EMO_HOME" >"$DIAG/stop.out" 2>"$DIAG/stop.err" || true
-    while [ -S "$EMO_HOME/run/emo.sock" ] && [ "$waited" -lt 20 ]; do
-        waited=$((waited + 1))
+    local pids
+    run_tool "$DAEMON_BIN" stop --home "$EMO_HOME" >"$DIAG/stop.out" 2>"$DIAG/stop.err" || cmd_rc=$?
+    while [ "$waited" -lt "$STOP_GRACE" ]; do
+        pids=$(daemon_pids_for_home)
+        if [ -z "$pids" ] && [ ! -S "$EMO_HOME/run/emo.sock" ]; then
+            return 0
+        fi
         sleep 1
+        waited=$((waited + 1))
     done
-    [ ! -S "$EMO_HOME/run/emo.sock" ]
+    pids=$(daemon_pids_for_home)
+    if [ "$cmd_rc" -ne 0 ]; then
+        STOP_FAILURES="$STOP_FAILURES stop-command(exit=$cmd_rc)"
+    fi
+    if [ -n "$pids" ]; then
+        STOP_FAILURES="$STOP_FAILURES process-alive(pid=$(printf '%s' "$pids" | tr '\n' ',' | sed 's/,$//'))"
+    fi
+    if [ -S "$EMO_HOME/run/emo.sock" ]; then
+        STOP_FAILURES="$STOP_FAILURES socket-remains(path=$EMO_HOME/run/emo.sock)"
+    fi
+    [ -z "$STOP_FAILURES" ]
+}
+
+# Force-stop the daemons this run started: SIGTERM, then SIGKILL after a grace
+# period. Returns 0 when none remain and 1 when something survived even KILL.
+force_stop_setup_daemon() {
+    local pids pid waited
+    pids=$(daemon_pids_for_home)
+    [ -n "$pids" ] || return 0
+    for pid in $pids; do
+        kill -TERM "$pid" 2>/dev/null || true
+    done
+    waited=0
+    while [ "$waited" -lt "$KILL_GRACE" ]; do
+        pids=$(daemon_pids_for_home)
+        [ -z "$pids" ] && return 0
+        sleep 1
+        waited=$((waited + 1))
+    done
+    pids=$(daemon_pids_for_home)
+    for pid in $pids; do
+        kill -KILL "$pid" 2>/dev/null || true
+    done
+    sleep 1
+    [ -z "$(daemon_pids_for_home)" ]
 }
 
 cleanup() {
     local status=$?
+    local alive
     trap - EXIT INT TERM
-    if [ -S "$EMO_HOME/run/emo.sock" ]; then
-        stop_setup_daemon || true
+    # Only pursue a graceful stop when a process is actually alive. A stale
+    # socket with no process is removed with the work directory.
+    if [ -n "$(daemon_pids_for_home)" ]; then
+        stop_setup_daemon >/dev/null 2>&1 || true
+        force_stop_setup_daemon >/dev/null 2>&1 || true
+    fi
+    alive=$(daemon_pids_for_home)
+    if [ -n "$alive" ]; then
+        printf '[%s] cleanup: daemon survived force-stop; keeping workdir=%s\n' \
+            "$(timestamp_utc)" "$WORK" >&2
+        for pid in $alive; do
+            printf '[%s] cleanup: orphan pid=%s; remediation: kill -TERM %s\n' \
+                "$(timestamp_utc)" "$pid" "$pid" >&2
+        done
+        return "$status"
     fi
     if [ "$KEEP" -eq 1 ]; then
         printf '[%s] kept workdir=%s\n' "$(timestamp_utc)" "$WORK"
@@ -268,8 +358,8 @@ list_request='{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}'
 
 mcp_rc=0
 mcp_out=$(printf '%s\n%s\n%s\n' "$init_request" "$initialized_notification" "$list_request" |
-    "${hermetic[@]}" HOME="$HOME_DIR" PATH="$CHILD_PATH" EMO_HOME="$CONFIG_HOME" \
-        EMO_DAEMON_BIN="$DAEMON_BIN" "$CONFIG_MCP" 2>"$DIAG/mcp.err") || mcp_rc=$?
+    env -i "${CHILD_ENV[@]}" "EMO_HOME=$CONFIG_HOME" \
+        "$CONFIG_MCP" 2>"$DIAG/mcp.err") || mcp_rc=$?
 if [ "$mcp_rc" -ne 0 ]; then
     sed -n '1,120p' "$DIAG/mcp.err" >&2 || true
     die "$EXIT_MCP" "phase=mcp-tools result=FAIL: configured MCP command exited $mcp_rc"
@@ -296,7 +386,23 @@ evidence "harness=$HARNESS" "phase=mcp-tools" "result=PASS" "server=emo" "tools=
 
 # --- stop the daemon -------------------------------------------------------
 
-stop_setup_daemon || die "$EXIT_STOP" "phase=stop result=FAIL: emo-daemon did not stop cleanly"
+if ! stop_setup_daemon; then
+    evidence "harness=$HARNESS" "phase=stop" "result=FAIL" "reasons=$STOP_FAILURES"
+    printf '[%s] FAIL phase=stop: emo-daemon did not stop cleanly:%s\n' \
+        "$(timestamp_utc)" "$STOP_FAILURES" >&2
+    # The daemon was started by this run, so force-stop it before failing:
+    # never leave an orphan whose home is about to be deleted.
+    force_stop_setup_daemon || true
+    alive=$(daemon_pids_for_home)
+    if [ -n "$alive" ]; then
+        for pid in $alive; do
+            printf '[%s] phase=stop: daemon pid=%s still alive; remediation: kill -TERM %s\n' \
+                "$(timestamp_utc)" "$pid" "$pid" >&2
+        done
+        die "$EXIT_STOP" "phase=stop result=FAIL:$STOP_FAILURES; process survived SIGKILL, workdir kept at $WORK"
+    fi
+    die "$EXIT_STOP" "phase=stop result=FAIL:$STOP_FAILURES (daemon process force-stopped cleanly; no orphan remains)"
+fi
 evidence "harness=$HARNESS" "phase=stop" "result=PASS"
 
 printf '[%s] VERIFY PASS harness=%s config=%s tools=%s\n' \
