@@ -274,7 +274,7 @@ mod tests {
         async fn connect(
             &self,
             _: Option<&str>,
-        ) -> Result<Box<dyn TeamsSocketSession>, ConnectError> {
+        ) -> Result<Arc<dyn TeamsSocketSession>, ConnectError> {
             panic!("reply rejection must not open a socket");
         }
     }

@@ -39,17 +39,17 @@ impl TeamsTransport for RecordingTransport {
     }
 }
 
-struct Session(Option<ActivityFrame>);
+struct Session(Mutex<Option<ActivityFrame>>);
 #[async_trait]
 impl TeamsSocketSession for Session {
-    async fn next_activity(&mut self) -> EmoResult<Option<ActivityFrame>> {
-        if let Some(activity) = self.0.take() {
+    async fn next_activity(&self) -> EmoResult<Option<ActivityFrame>> {
+        if let Some(activity) = self.0.lock().unwrap().take() {
             Ok(Some(activity))
         } else {
             std::future::pending().await
         }
     }
-    async fn acknowledge(&mut self, _: &ActivityFrame, status: u16) -> EmoResult<()> {
+    async fn acknowledge(&self, _: &ActivityFrame, status: u16) -> EmoResult<()> {
         assert_eq!(status, 200);
         Ok(())
     }
@@ -66,11 +66,13 @@ impl TeamsConnector for Connector {
     async fn connect(
         &self,
         replaces: Option<&str>,
-    ) -> Result<Box<dyn TeamsSocketSession>, ConnectError> {
+    ) -> Result<Arc<dyn TeamsSocketSession>, ConnectError> {
         assert!(replaces.is_none());
         self.calls.fetch_add(1, Ordering::SeqCst);
         self.opened.notify_one();
-        Ok(Box::new(Session(self.activity.lock().unwrap().take())))
+        Ok(Arc::new(Session(Mutex::new(
+            self.activity.lock().unwrap().take(),
+        ))))
     }
 }
 
