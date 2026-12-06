@@ -142,7 +142,7 @@ where
                 if let Some(deadline) = drain_deadline {
                     tokio::time::sleep_until(deadline).await;
                 } else {
-                    std::future::pending().await;
+                    std::future::pending::<()>().await;
                 }
             }, if peer_half_closed && !requests.is_empty() => {
                 break;
