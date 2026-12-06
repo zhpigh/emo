@@ -244,14 +244,17 @@ Set these in the environment that starts `emo-daemon`, never in the repository:
   callbacks remain blocked by paused ingress, and separate Live Open Platform WSS
   receive is not enabled. See [Bilibili capability review](channels/bilibili.md).
 - Instagram (`instagram`): `EMO_INSTAGRAM_PAGE_ID`, `EMO_INSTAGRAM_ACCESS_TOKEN`,
-  and a non-empty comma-separated `EMO_INSTAGRAM_ALLOWED_RECIPIENTS` list of bare
-  IGSIDs are all required. The adapter supports only official outbound text to
+  a non-empty comma-separated `EMO_INSTAGRAM_ALLOWED_RECIPIENTS` list of bare
+  IGSIDs, and `EMO_INSTAGRAM_SEND_AUTHORIZED` are all required. The adapter
+  supports only official outbound text to
   `igsid:<id>` for a professional account linked to a Facebook Page through
   Facebook Login for Business. Receive, attachments, and the separate Instagram
   Login flow are unsupported; no public listener, tunnel, VPS proxy, or cloud
   relay is provided. Live authorization remains unverified; the current official
-  send documentation bounds text to 1,000 UTF-8 bytes. Sending still requires
-  explicit operator authorization; no auto-reply or forwarding is provided.
+  send documentation bounds text to 1,000 UTF-8 bytes. Sending requires explicit
+  operator authorization via `EMO_INSTAGRAM_SEND_AUTHORIZED=true`; unset, false,
+  or malformed values disable sending before network I/O. No auto-reply or
+  forwarding is provided.
   See the [Instagram owner checklist](subsystems/emo-channel-instagram.md#owner-supplied-requirements).
 
 Platform-side app creation, event subscription, permissions, and bot

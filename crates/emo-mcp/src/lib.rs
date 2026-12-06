@@ -156,7 +156,7 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "send_message",
-            "description": "Send a text message or a local file through a connected channel. Google Chat and Instagram are text-only; file_path is unsupported for googlechat and instagram. Instagram supports only an allowlisted IGSID destination (igsid:<id>) and outbound text; receive is blocked. Use wechat for WeChat, wecom for Enterprise WeChat, slack for Slack, googlechat for Google Chat, and instagram for Instagram; these are separate channels.",
+            "description": "Send a text message or a local file through a connected channel. Google Chat and Instagram are text-only; file_path is unsupported for googlechat and instagram. Instagram supports only an allowlisted IGSID destination (igsid:<id>) and outbound text when the daemon has explicit owner send authorization enabled; receive is blocked. Use wechat for WeChat, wecom for Enterprise WeChat, slack for Slack, googlechat for Google Chat, and instagram for Instagram; these are separate channels.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -464,6 +464,12 @@ mod tests {
                 .as_str()
                 .unwrap()
                 .contains("receive is blocked")
+        );
+        assert!(
+            send["description"]
+                .as_str()
+                .unwrap()
+                .contains("explicit owner send authorization")
         );
         assert!(
             send["inputSchema"]["properties"]["conversation_id"]["description"]

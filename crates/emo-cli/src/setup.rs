@@ -616,8 +616,10 @@ pub fn guide_text() -> String {
          Slack, Google Chat, Messenger, and Instagram file sends and inbound media download are unsupported. \
          Messenger replies require explicit authorization; Instagram receive is blocked until an \
          owner-approved inbound path exists, with no public listener or relay. Instagram requires \
-         `EMO_INSTAGRAM_PAGE_ID`, `EMO_INSTAGRAM_ACCESS_TOKEN`, and a non-empty \
-         `EMO_INSTAGRAM_ALLOWED_RECIPIENTS` list. File sends on supported channels require \
+         `EMO_INSTAGRAM_PAGE_ID`, `EMO_INSTAGRAM_ACCESS_TOKEN`, a non-empty \
+         `EMO_INSTAGRAM_ALLOWED_RECIPIENTS` list, and explicit \
+         `EMO_INSTAGRAM_SEND_AUTHORIZED=true`; unset, false, or malformed authorization \
+         disables sending before network I/O. File sends on supported channels require \
          `EMO_SEND_ROOT`; Telegram, Messenger, and Instagram currently support text only.\n\n\
          WeChat (`wechat`, 微信) is a separate opt-in desktop channel for personal
          accounts; do not treat WeCom as the WeChat channel.\n\n\

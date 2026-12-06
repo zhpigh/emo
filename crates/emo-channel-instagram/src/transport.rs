@@ -147,6 +147,9 @@ impl InstagramTransport for HttpTransport {
         recipient_id: &str,
         text: &str,
     ) -> Result<String, TransportError> {
+        if !self.config.send_authorized() {
+            return Err(TransportError::Permission);
+        }
         if text.is_empty() || text.len() > MAX_TEXT_BYTES {
             return Err(TransportError::Malformed);
         }
@@ -350,14 +353,27 @@ mod tests {
     #[test]
     fn production_transport_rejects_remote_test_origins() {
         let config =
-            InstagramConfig::new("page-1", "fixture-token", vec!["igsid-1".into()]).unwrap();
+            InstagramConfig::new("page-1", "fixture-token", vec!["igsid-1".into()], true).unwrap();
         assert!(HttpTransport::with_base_for_tests(config, "https://graph.facebook.com").is_err());
+    }
+
+    #[tokio::test]
+    async fn transport_requires_send_authorization_before_network() {
+        let config =
+            InstagramConfig::new("page-1", "fixture-token", vec!["igsid-1".into()], false).unwrap();
+        let transport = HttpTransport::with_base_for_tests(config, "http://127.0.0.1:9").unwrap();
+        assert_eq!(
+            transport
+                .send_text("page-1", "igsid-1", "synthetic body")
+                .await,
+            Err(TransportError::Permission)
+        );
     }
 
     #[tokio::test]
     async fn transport_enforces_identifiers_and_allowlist_before_network() {
         let config =
-            InstagramConfig::new("page-1", "fixture-token", vec!["igsid-1".into()]).unwrap();
+            InstagramConfig::new("page-1", "fixture-token", vec!["igsid-1".into()], true).unwrap();
         let transport = HttpTransport::with_base_for_tests(config, "http://127.0.0.1:9").unwrap();
         assert_eq!(
             transport

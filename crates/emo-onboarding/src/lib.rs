@@ -57,6 +57,7 @@ pub enum FieldValidation {
     MessengerSendAuthorization,
     InstagramPageId,
     InstagramRecipients,
+    InstagramSendAuthorization,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -414,6 +415,12 @@ const INSTAGRAM_FIELDS: &[ConfigField] = &[
         secret: false,
         validation: Some(FieldValidation::InstagramRecipients),
     },
+    ConfigField {
+        name: "EMO_INSTAGRAM_SEND_AUTHORIZED",
+        required: true,
+        secret: false,
+        validation: Some(FieldValidation::InstagramSendAuthorization),
+    },
 ];
 
 const FEISHU_ENDPOINTS: &[EndpointProfile] = &[EndpointProfile {
@@ -769,6 +776,7 @@ pub const CHANNELS: &[ChannelDescriptor] = &[
             "Current Instagram messaging scope spelling and access level verified in the Meta app console",
             "Recipient-initiated conversation inside Meta's allowed messaging window",
             "Explicit IGSID recipient allowlist",
+            "Explicit owner send authorization via EMO_INSTAGRAM_SEND_AUTHORIZED=true",
             "Owner-approved inbound path remains required for receive",
         ],
         default_mode: "send_only",
@@ -993,6 +1001,9 @@ fn validate_field(
                 && entries
                     .iter()
                     .all(|entry| valid_instagram_identifier(entry, 128))
+        }
+        FieldValidation::InstagramSendAuthorization => {
+            emo_core::config::parse_config_bool(value).is_some()
         }
     };
     if !valid {
@@ -1490,6 +1501,17 @@ mod tests {
         );
         assert_eq!(descriptor.target_format, "igsid:<ig_id>");
         assert!(descriptor.endpoints[0].override_var.is_none());
+        assert!(descriptor.fields.iter().any(|field| {
+            field.name == "EMO_INSTAGRAM_SEND_AUTHORIZED"
+                && field.required
+                && field.validation == Some(FieldValidation::InstagramSendAuthorization)
+        }));
+        assert!(
+            descriptor
+                .authorizations
+                .iter()
+                .any(|item| item.contains("EMO_INSTAGRAM_SEND_AUTHORIZED=true"))
+        );
     }
 
     #[test]
@@ -1502,6 +1524,7 @@ mod tests {
                     "EMO_INSTAGRAM_PAGE_ID"
                         | "EMO_INSTAGRAM_ACCESS_TOKEN"
                         | "EMO_INSTAGRAM_ALLOWED_RECIPIENTS"
+                        | "EMO_INSTAGRAM_SEND_AUTHORIZED"
                 )
             }
 
@@ -1509,6 +1532,7 @@ mod tests {
                 match name {
                     "EMO_INSTAGRAM_PAGE_ID" => Some(OsString::from("page-1")),
                     "EMO_INSTAGRAM_ALLOWED_RECIPIENTS" => Some(OsString::from("igsid-1,igsid-2")),
+                    "EMO_INSTAGRAM_SEND_AUTHORIZED" => Some(OsString::from("true")),
                     "EMO_INSTAGRAM_ACCESS_TOKEN" => {
                         panic!("Instagram token value must not be inspected")
                     }
@@ -1533,6 +1557,7 @@ mod tests {
             ("EMO_INSTAGRAM_PAGE_ID", "page-1"),
             ("EMO_INSTAGRAM_ACCESS_TOKEN", "synthetic-secret-canary"),
             ("EMO_INSTAGRAM_ALLOWED_RECIPIENTS", "igsid:igsid-1"),
+            ("EMO_INSTAGRAM_SEND_AUTHORIZED", "true"),
         ]);
         let report = diagnose_channel(descriptor, &invalid);
         assert_eq!(report.configured, ConfiguredState::Invalid);
@@ -1544,6 +1569,44 @@ mod tests {
                 .unwrap()
                 .contains("synthetic-secret-canary")
         );
+    }
+
+    #[test]
+    fn instagram_send_authorization_is_required_and_false_is_explicitly_disabled() {
+        let descriptor = channel("instagram").unwrap();
+        let base = [
+            ("EMO_INSTAGRAM_PAGE_ID", "page-1"),
+            ("EMO_INSTAGRAM_ACCESS_TOKEN", "synthetic-secret-canary"),
+            ("EMO_INSTAGRAM_ALLOWED_RECIPIENTS", "igsid-1"),
+        ];
+        let missing = FakeEnvironment::new(&base);
+        let report = diagnose_channel(descriptor, &missing);
+        assert_eq!(report.configured, ConfiguredState::Invalid);
+        assert!(report.reasons.iter().any(|reason| {
+            reason.code == "missing_field" && reason.fields == ["EMO_INSTAGRAM_SEND_AUTHORIZED"]
+        }));
+
+        for value in ["0", "false", "FALSE"] {
+            let mut values = base.to_vec();
+            values.push(("EMO_INSTAGRAM_SEND_AUTHORIZED", value));
+            let report = diagnose_channel(descriptor, &FakeEnvironment::new(&values));
+            assert_eq!(report.configured, ConfiguredState::Configured);
+            assert_eq!(report.authorized, "not_checked");
+            assert!(
+                !serde_json::to_string(&report)
+                    .unwrap()
+                    .contains("synthetic-secret-canary")
+            );
+        }
+        for value in ["yes", "", " true"] {
+            let mut values = base.to_vec();
+            values.push(("EMO_INSTAGRAM_SEND_AUTHORIZED", value));
+            let report = diagnose_channel(descriptor, &FakeEnvironment::new(&values));
+            assert_eq!(report.configured, ConfiguredState::Invalid);
+            assert!(report.reasons.iter().any(|reason| {
+                reason.code == "invalid_value" && reason.fields == ["EMO_INSTAGRAM_SEND_AUTHORIZED"]
+            }));
+        }
     }
 
     #[test]

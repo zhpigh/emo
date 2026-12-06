@@ -7,7 +7,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
 fn config() -> InstagramConfig {
-    InstagramConfig::new("page-1", "fixture-token", vec!["igsid-1".into()]).unwrap()
+    InstagramConfig::new("page-1", "fixture-token", vec!["igsid-1".into()], true).unwrap()
 }
 
 async fn read_request(stream: &mut TcpStream) -> (String, Vec<u8>) {

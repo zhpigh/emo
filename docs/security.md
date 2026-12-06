@@ -92,7 +92,9 @@ recompiling:
   Telegram uses only the official Bot API; its token-bearing request URLs are
   never logged, redirects are disabled, and no personal-account history or
   webhook is used. Instagram destinations use `igsid:<IGSID>` and must also
-  appear in `EMO_INSTAGRAM_ALLOWED_RECIPIENTS`. Instagram uses only the official
+  appear in `EMO_INSTAGRAM_ALLOWED_RECIPIENTS`; sends additionally require
+  `EMO_INSTAGRAM_SEND_AUTHORIZED=true`, and unset/false/malformed authorization
+  disables sending before network I/O. Instagram uses only the official
   Page-linked Messaging API at fixed `graph.facebook.com`; its access-token and
   identifier values come from environment variables, redirects are disabled,
   response reads are bounded, and token-bearing URLs or provider response bodies
@@ -101,9 +103,10 @@ recompiling:
 
 These are read by `emo-daemon run` at startup; empty global allowlists mean no
 restriction. Instagram additionally requires a non-empty adapter-level IGSID
-allowlist, but neither allowlist is a substitute for explicit operator
-authorization. Deny-by-default deployment should set explicit global allowlists
-before accepting untrusted traffic.
+allowlist and explicit owner send authorization. The persistent authorization
+flag and allowlist are not substitutes for per-send operator confirmation.
+Deny-by-default deployment should set explicit global allowlists before accepting
+untrusted traffic.
 
 File send is deliberately stricter: `emo send --file` and the MCP
 `send_message(file_path=...)` both require `EMO_SEND_ROOT` to name an allowed
@@ -141,7 +144,8 @@ is explicit opt-in.
   documented for the owner, but emo does not implement or pretend receive.
   Text is bounded to the currently documented 1,000 UTF-8 bytes, attachments and
   replies are unsupported, sends are never automatically retried, and message
-  bodies remain memory-only.
+  bodies remain memory-only. `EMO_INSTAGRAM_SEND_AUTHORIZED` must explicitly be
+  true; missing, false, or malformed values leave the connector unable to send.
 - Google Chat uses only the official Google Chat REST API and Google OAuth
   service-account JWT flow. Requests are outbound HTTPS, redirects are disabled,
   and the token endpoint and Chat API host are not configurable. Access tokens,

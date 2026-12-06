@@ -20,6 +20,7 @@ pub const INBOUND_BLOCKER: &str =
 #[serde(rename_all = "snake_case")]
 pub struct InstagramReadiness {
     pub configuration_valid: bool,
+    pub send_authorized: bool,
     pub outbound_text_supported: bool,
     pub inbound_supported: bool,
     pub live_authorization_verified: bool,
@@ -53,7 +54,8 @@ impl InstagramChannel {
     pub fn readiness(&self) -> InstagramReadiness {
         InstagramReadiness {
             configuration_valid: true,
-            outbound_text_supported: true,
+            send_authorized: self.config.send_authorized(),
+            outbound_text_supported: self.config.send_authorized(),
             inbound_supported: false,
             live_authorization_verified: false,
             inbound_blocker: INBOUND_BLOCKER,
@@ -82,6 +84,9 @@ impl ChannelSender for InstagramChannel {
         text: &SecretBytes,
         reply_to: Option<&str>,
     ) -> EmoResult<SentRef> {
+        if !self.config.send_authorized() {
+            return Err(EmoError::NotPermitted);
+        }
         let recipient_id = parse_destination(conversation_id)?;
         if !self.config.allows_recipient(&recipient_id) {
             return Err(EmoError::NotPermitted);
@@ -147,7 +152,7 @@ impl Channel for InstagramChannel {
             id: self.id().into(),
             display_name: "Instagram".into(),
             connected: false,
-            can_send_text: true,
+            can_send_text: self.config.send_authorized(),
             can_send_file: false,
             can_download: false,
         }
@@ -205,10 +210,18 @@ mod tests {
     fn channel(
         result: Result<String, TransportError>,
     ) -> (Arc<InstagramChannel>, Arc<RecordingTransport>) {
+        channel_with_authorization(result, true)
+    }
+
+    fn channel_with_authorization(
+        result: Result<String, TransportError>,
+        send_authorized: bool,
+    ) -> (Arc<InstagramChannel>, Arc<RecordingTransport>) {
         let config = InstagramConfig::new(
             "page-1",
             "fixture-token",
             vec!["igsid-1".into(), "igsid-2".into()],
+            send_authorized,
         )
         .unwrap();
         let transport = Arc::new(RecordingTransport {
@@ -239,6 +252,29 @@ mod tests {
         assert_eq!(requests[0].page_id, "page-1");
         assert_eq!(requests[0].recipient_id, "igsid-1");
         assert_eq!(requests[0].text, "synthetic body");
+    }
+
+    #[tokio::test]
+    async fn missing_or_false_send_authorization_disables_capability_and_transport() {
+        let (channel, transport) = channel_with_authorization(Ok("mid.1".into()), false);
+        channel.connect().await.unwrap();
+        assert!(!channel.info().can_send_text);
+        let readiness = channel.readiness();
+        assert!(readiness.configuration_valid);
+        assert!(!readiness.send_authorized);
+        assert!(!readiness.outbound_text_supported);
+        assert!(!readiness.inbound_supported);
+        assert!(!readiness.live_authorization_verified);
+        let error = channel
+            .send_text(
+                "igsid:igsid-1",
+                &SecretBytes::from_text("synthetic body"),
+                None,
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(error, EmoError::NotPermitted));
+        assert!(transport.requests.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
@@ -299,6 +335,7 @@ mod tests {
         );
         let readiness = channel.readiness();
         assert!(readiness.configuration_valid);
+        assert!(readiness.send_authorized);
         assert!(readiness.outbound_text_supported);
         assert!(!readiness.inbound_supported);
         assert!(!readiness.live_authorization_verified);

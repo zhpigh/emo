@@ -6,7 +6,8 @@ Official outbound-only Instagram Messaging API adapter (`instagram`, display nam
 
 - Configuration and channel construction are offline. A configured connector does not prove that Meta authorization, account linkage, permissions, recipient eligibility, reachability, or delivery have been verified. Accordingly, `ChannelInfo.connected` remains `false`; live authorization is unverified even when local configuration is valid.
 - Requests use the fixed official origin `https://graph.facebook.com`, currently version `v27.0`, with redirects disabled, bounded timeouts and response reads, and redacted diagnostics. There is no endpoint override.
-- Text sends use `POST /v27.0/{PAGE_ID}/messages`, a Page access token, and an IGSID recipient. The sole destination form is `igsid:<id>`; the id must also be in the required, non-empty `EMO_INSTAGRAM_ALLOWED_RECIPIENTS` allowlist. This adapter gate is additional to daemon send policy.
+- Text sends use `POST /v27.0/{PAGE_ID}/messages`, a Page access token, and an IGSID recipient. The sole destination form is `igsid:<id>`; the id must also be in the required, non-empty `EMO_INSTAGRAM_ALLOWED_RECIPIENTS` allowlist. Sending additionally requires explicit owner authorization through `EMO_INSTAGRAM_SEND_AUTHORIZED=true`; unset, false, or malformed values disable sending. These adapter gates are additional to daemon send policy.
+- When send authorization is disabled, `ChannelInfo.can_send_text` and readiness `outbound_text_supported` are false and both the channel and HTTP transport reject sends before any network request. Offline configuration validity does not imply live authorization.
 - Only text is supported. Empty text, invalid UTF-8, replies, file sends, and attachment downloads fail closed. The current official send page documents a 1,000-byte UTF-8 text limit; the adapter enforces that bound. Ambiguous sends are not retried automatically.
 - `EventSource::next_event()` remains pending and the registry advertises `receive: false`. Full item completion remains blocked until an owner-approved inbound path exists; documenting Meta's webhook prerequisites does not implement receive.
 - Message bodies exist only transiently in memory and are not persisted or logged. No live account calls or credentials are needed for tests.
@@ -18,6 +19,7 @@ Set these names in the environment that starts `emo-daemon`; never put credentia
 - `EMO_INSTAGRAM_PAGE_ID`: required Facebook Page id.
 - `EMO_INSTAGRAM_ACCESS_TOKEN`: required Page access token. Diagnostics and Debug output redact its value.
 - `EMO_INSTAGRAM_ALLOWED_RECIPIENTS`: required comma-separated list of bare IGSIDs; at least one and at most 64 are accepted. Do not prefix entries with `igsid:`.
+- `EMO_INSTAGRAM_SEND_AUTHORIZED`: required boolean (`1`/`true`/`TRUE` to enable, `0`/`false`/`FALSE` to disable). Missing or malformed values fail closed; explicit `false` leaves the connector configured but unable to send.
 
 Any partial configuration is an error. Identifiers are conservatively restricted to bounded ASCII letters, digits, `_`, and `-` to prevent path injection; this is an emo safety rule, not a claim about Meta's complete identifier grammar.
 
@@ -31,7 +33,7 @@ Before enabling a send, the owner must:
 4. Obtain the recipient's IGSID through the supported Meta flow and ensure the person has initiated/otherwise established an eligible conversation. Add only intended recipients to `EMO_INSTAGRAM_ALLOWED_RECIPIENTS`; the daemon's global kill switch, channel allowlist, and destination policy remain additional controls.
 5. Respect Meta's messaging window and policy. The Messenger Platform send documentation describes a standard 24-hour window after qualifying user interaction and limited exceptions (including a documented Click-to-Direct extension); verify current eligibility and exceptions for Instagram in Meta's documentation and app console. The current send page states that Standard Access apps may message only people with an app role; usage involving other people requires the appropriate reviewed access. Emo does not schedule, auto-reply, or forward messages.
 6. If receive is later considered, obtain a separate owner decision and design review first. Meta documents app publication, Advanced Access/App Review for people without app roles, HTTPS callback verification, `messages` subscriptions, and webhook payload-signature validation. None of that inbound path is implemented here, and this slice must not be presented as webhook-ready.
-7. Obtain explicit operator authorization for each send under the deployment's policy. This adapter's IGSID allowlist is a safety boundary, not a replacement for operator confirmation. Attachments remain default-off and unsupported; no auto-reply or forwarding is provided.
+7. Obtain explicit operator authorization for each send under the deployment's policy. Set `EMO_INSTAGRAM_SEND_AUTHORIZED=true` only after that owner decision; the adapter rejects all sends while it is unset or false. This persistent grant and the IGSID allowlist are safety boundaries, not a replacement for per-send operator confirmation. Attachments remain default-off and unsupported; no auto-reply or forwarding is provided.
 
 ## Official references
 

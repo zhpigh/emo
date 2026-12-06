@@ -230,10 +230,11 @@ Instagram 当前仅支持 Facebook Login for Business 下、已关联 Facebook P
 export EMO_INSTAGRAM_PAGE_ID='...'
 export EMO_INSTAGRAM_ACCESS_TOKEN='...'
 export EMO_INSTAGRAM_ALLOWED_RECIPIENTS='igsid_one,igsid_two'
+export EMO_INSTAGRAM_SEND_AUTHORIZED='true'  # explicit owner authorization; false disables sends
 emo-daemon run
 ```
 
-发送目标格式为 `igsid:<IGSID>`，并且必须同时出现在显式接收者 allowlist 中。消息接收、附件、回复、自动回复/转发均不支持；receive capability 保持关闭，整体事项在 owner-approved inbound path 前保持 blocked。Meta 权限命名存在官方文档差异，使用前需在当前 app console 核实。完整前置条件、permission discrepancy 与接收阻塞见
+发送目标格式为 `igsid:<IGSID>`，并且必须同时出现在显式接收者 allowlist 中；`EMO_INSTAGRAM_SEND_AUTHORIZED` 未设置、为 false 或格式错误时，发送能力关闭并在网络请求前拒绝。消息接收、附件、回复、自动回复/转发均不支持；receive capability 保持关闭，整体事项在 owner-approved inbound path 前保持 blocked。Meta 权限命名存在官方文档差异，使用前需在当前 app console 核实。完整前置条件、permission discrepancy 与接收阻塞见
 [Instagram 子系统文档](docs/subsystems/emo-channel-instagram.md#owner-supplied-requirements)。
 
 ## Telegram 配置
@@ -291,7 +292,7 @@ emo send --channel slack --to 'channel:<channel_id>' --text '你好'
 emo send --channel slack --to 'dm:<app_dm_id>' --text '你好'
 emo send --channel telegram --to 'chat:424242' --text '你好'
 emo send --channel messenger --to 'psid:<PSID>' --reply-to '<message-id>' --text '你好'
-emo send --channel instagram --to 'igsid:<IGSID>' --text '你好'  # requires explicit recipient allowlist
+emo send --channel instagram --to 'igsid:<IGSID>' --text '你好'  # requires allowlist + owner send authorization
 emo recv --conversation '<chat_id>'
 emo recv --conversation '<chat_id>' --wait --timeout 30
 emo recv --conversation '<chat_id>' --json

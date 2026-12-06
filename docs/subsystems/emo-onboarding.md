@@ -42,9 +42,12 @@ public webhook or relay is introduced. Messenger advertises `send_text` only;
 receive, file send, and download are false. Instagram likewise supports only
 outbound text through the Page-linked official Messaging API and keeps receive
 false until an owner-approved inbound path exists. The full Instagram item remains
-blocked; its adapter allowlist does not prove live authorization or per-send
-operator confirmation. Google Chat pins its OAuth and Chat API hosts; Messenger and
-Instagram pin `graph.facebook.com`.
+blocked; its adapter allowlist and owner send-authorization flag do not prove live
+authorization or per-send operator confirmation. The registry records the
+implemented text capability, while runtime `ChannelInfo.can_send_text` and
+readiness remain false whenever `EMO_INSTAGRAM_SEND_AUTHORIZED` is not true.
+Google Chat pins its OAuth and Chat API hosts; Messenger and Instagram pin
+`graph.facebook.com`.
 
 The registry describes implementation, not live authorization. `default_mode`
 is onboarding metadata and does not change the daemon send policy. Instagram's
@@ -191,9 +194,11 @@ same report and process exit code.
 ## Tests
 
 Registry tests pin the implemented set/order and exclude planned channels;
-Instagram is asserted `send_only` with receive disabled. Diagnostic tests cover
-exact partial-pair reasons, secret non-access, endpoint
-redaction, schema key stability, exit-code precedence, unknown/filter ordering,
+Instagram is asserted `send_only` with receive disabled and a required send
+authorization field; diagnostics distinguish missing/malformed authorization from
+an explicitly disabled sender. Diagnostic tests cover exact partial-pair reasons,
+secret non-access, endpoint redaction, schema key stability, exit-code precedence,
+unknown/filter ordering,
 WeChat poll bounds, Discord intent-flag values, empty schemas, forbidden
 columns, permissions, and missing or uncheckpointed stores. CLI integration tests run with a fake daemon that
 would leave a marker if spawned, verify byte-for-byte database and directory

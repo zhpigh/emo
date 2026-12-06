@@ -7,6 +7,7 @@ use zeroize::Zeroizing;
 pub const ENV_PAGE_ID: &str = "EMO_INSTAGRAM_PAGE_ID";
 pub const ENV_ACCESS_TOKEN: &str = "EMO_INSTAGRAM_ACCESS_TOKEN";
 pub const ENV_ALLOWED_RECIPIENTS: &str = "EMO_INSTAGRAM_ALLOWED_RECIPIENTS";
+pub const ENV_SEND_AUTHORIZED: &str = "EMO_INSTAGRAM_SEND_AUTHORIZED";
 
 pub const MAX_PAGE_ID_BYTES: usize = 128;
 pub const MAX_RECIPIENT_ID_BYTES: usize = 128;
@@ -15,14 +16,15 @@ pub const MAX_ACCESS_TOKEN_BYTES: usize = 4_096;
 
 /// Environment-only configuration for the Page-linked Instagram Messaging API.
 ///
-/// The recipient allowlist is mandatory and is the adapter-level send
-/// authorization boundary. The daemon's global policy remains an additional
-/// gate. Construction performs no network I/O.
+/// The recipient allowlist and explicit owner send authorization are mandatory
+/// adapter-level send boundaries. The daemon's global policy remains an
+/// additional gate. Construction performs no network I/O.
 #[derive(Clone)]
 pub struct InstagramConfig {
     page_id: String,
     access_token: Zeroizing<String>,
     allowed_recipients: BTreeSet<String>,
+    send_authorized: bool,
 }
 
 impl InstagramConfig {
@@ -30,6 +32,7 @@ impl InstagramConfig {
         page_id: impl Into<String>,
         access_token: impl Into<String>,
         allowed_recipients: Vec<String>,
+        send_authorized: bool,
     ) -> EmoResult<Self> {
         let page_id = page_id.into();
         normalize_page_id(&page_id)?;
@@ -49,6 +52,7 @@ impl InstagramConfig {
             page_id,
             access_token: Zeroizing::new(access_token),
             allowed_recipients,
+            send_authorized,
         })
     }
 
@@ -58,17 +62,28 @@ impl InstagramConfig {
         let page_id = std::env::var_os(ENV_PAGE_ID);
         let access_token = std::env::var_os(ENV_ACCESS_TOKEN);
         let allowed_recipients = std::env::var_os(ENV_ALLOWED_RECIPIENTS);
-        if page_id.is_none() && access_token.is_none() && allowed_recipients.is_none() {
+        let send_authorized = std::env::var_os(ENV_SEND_AUTHORIZED);
+        if page_id.is_none()
+            && access_token.is_none()
+            && allowed_recipients.is_none()
+            && send_authorized.is_none()
+        {
             return Ok(None);
         }
 
         let page_id = required_utf8(ENV_PAGE_ID, page_id)?;
         let access_token = required_utf8(ENV_ACCESS_TOKEN, access_token)?;
         let allowed_recipients = required_utf8(ENV_ALLOWED_RECIPIENTS, allowed_recipients)?;
+        let send_authorized = parse_send_authorized(send_authorized);
         let recipients = parse_allowed_recipients(&allowed_recipients)?
             .into_iter()
             .collect();
-        Ok(Some(Self::new(page_id, access_token, recipients)?))
+        Ok(Some(Self::new(
+            page_id,
+            access_token,
+            recipients,
+            send_authorized,
+        )?))
     }
 
     pub fn page_id(&self) -> &str {
@@ -77,6 +92,10 @@ impl InstagramConfig {
 
     pub fn allowed_recipients(&self) -> &BTreeSet<String> {
         &self.allowed_recipients
+    }
+
+    pub fn send_authorized(&self) -> bool {
+        self.send_authorized
     }
 
     pub fn allows_recipient(&self, recipient_id: &str) -> bool {
@@ -112,8 +131,17 @@ impl fmt::Debug for InstagramConfig {
             .field("page_id", &self.page_id)
             .field("access_token", &"<redacted>")
             .field("allowed_recipient_count", &self.allowed_recipients.len())
+            .field("send_authorized", &self.send_authorized)
             .finish()
     }
+}
+
+fn parse_send_authorized(value: Option<std::ffi::OsString>) -> bool {
+    value
+        .and_then(|value| value.into_string().ok())
+        .as_deref()
+        .and_then(emo_core::config::parse_config_bool)
+        .unwrap_or(false)
 }
 
 fn required_utf8(name: &str, value: Option<std::ffi::OsString>) -> EmoResult<String> {
@@ -216,17 +244,50 @@ mod tests {
     }
 
     #[test]
-    fn debug_output_redacts_the_access_token() {
-        let config =
-            InstagramConfig::new("page-1", "fixture-secret-token", vec!["igsid-1".into()]).unwrap();
-        let debug = format!("{config:?}");
+    fn send_authorization_parsing_fails_closed() {
+        assert!(!parse_send_authorized(None));
+        for value in ["0", "false", "FALSE", "", "yes", " true"] {
+            assert!(!parse_send_authorized(Some(value.into())), "{value:?}");
+        }
+        for value in ["1", "true", "TRUE"] {
+            assert!(parse_send_authorized(Some(value.into())), "{value:?}");
+        }
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStringExt;
+            assert!(!parse_send_authorized(Some(std::ffi::OsString::from_vec(
+                vec![0xff],
+            ))));
+        }
+    }
+
+    #[test]
+    fn send_authorization_is_explicit_and_preserved() {
+        let authorized = InstagramConfig::new(
+            "page-1",
+            "fixture-secret-token",
+            vec!["igsid-1".into()],
+            true,
+        )
+        .unwrap();
+        assert!(authorized.send_authorized());
+        let disabled = InstagramConfig::new(
+            "page-1",
+            "fixture-secret-token",
+            vec!["igsid-1".into()],
+            false,
+        )
+        .unwrap();
+        assert!(!disabled.send_authorized());
+        let debug = format!("{authorized:?}");
         assert!(debug.contains("<redacted>"));
         assert!(!debug.contains("fixture-secret-token"));
     }
 
     #[test]
     fn token_validation_never_echoes_the_value() {
-        let error = InstagramConfig::new("page-1", "bad token", vec!["igsid-1".into()])
+        let error = InstagramConfig::new("page-1", "bad token", vec!["igsid-1".into()], true)
             .unwrap_err()
             .to_string();
         assert!(error.contains(ENV_ACCESS_TOKEN));
