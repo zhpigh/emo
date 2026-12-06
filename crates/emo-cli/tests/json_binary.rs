@@ -44,6 +44,29 @@ fn json_stdout(output: &std::process::Output) -> Value {
     serde_json::from_slice(&output.stdout).unwrap()
 }
 
+async fn wait_for_message(paths: &EmoPaths, message_id: &str) {
+    let client = emo_daemon::IpcClient::new(paths);
+    for _ in 0..250 {
+        let response = client
+            .request(emo_daemon::Command::ReadMessages {
+                conversation_id: None,
+                after: None,
+                limit: Some(100),
+            })
+            .await
+            .unwrap();
+        if let emo_daemon::ResponseBody::Messages { messages } = response
+            && messages
+                .iter()
+                .any(|message| message.envelope.message_id == message_id)
+        {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("message {message_id} was not accepted");
+}
+
 async fn wait_for_waiters(
     home: &std::path::Path,
     expected: usize,
@@ -95,10 +118,11 @@ async fn wait_for_waiters(
 async fn json_envelopes_and_human_output_stay_on_separate_streams() {
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path().join("emo-home");
+    let paths = EmoPaths::from_home(home.clone());
     let (channel, injector) = FakeChannel::new();
     let channel = Arc::new(channel);
     let handle = start(
-        EmoPaths::from_home(home.clone()),
+        paths.clone(),
         ServerConfig::default(),
         vec![channel.clone()],
     )
@@ -144,6 +168,7 @@ async fn json_envelopes_and_human_output_stay_on_separate_streams() {
     injector
         .inject_text("conv-cli", "msg-cli", "readable body")
         .unwrap();
+    wait_for_message(&paths, "msg-cli").await;
     let human = cli(&home, &["recv", "--conversation", "conv-cli"], None).await;
     assert!(human.status.success());
     assert!(String::from_utf8_lossy(&human.stdout).contains("readable body"));
@@ -164,6 +189,7 @@ async fn json_envelopes_and_human_output_stay_on_separate_streams() {
     injector
         .inject_text("conv-cli", "msg-ids-only", body_canary)
         .unwrap();
+    wait_for_message(&paths, "msg-ids-only").await;
     for extra_args in [vec![], vec!["--wait", "--timeout", "1"]] {
         let mut args = vec!["--json", "recv", "--conversation", "conv-cli", "--ids-only"];
         args.extend(extra_args);
