@@ -12,7 +12,6 @@ use emo_core::{MessageView, OutboundMessage};
 use emo_daemon::{Command as DaemonCommand, EmoPaths, IpcClient, ResponseBody, ensure_running};
 use emo_plugin_host::PluginManager;
 use emo_store::FactStore;
-use fs2::FileExt;
 
 #[derive(Debug, Parser)]
 #[command(name = "emo", version, about = "Local Harness channel bridge")]
@@ -649,17 +648,7 @@ fn manage_plugin(paths: &EmoPaths, command: PluginCommand) -> anyhow::Result<()>
 }
 
 fn require_stopped_daemon(paths: &EmoPaths) -> anyhow::Result<std::fs::File> {
-    paths.prepare()?;
-    let lock = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(paths.lock())?;
-    lock.try_lock_exclusive().map_err(|_| {
-        anyhow::anyhow!("stop emo-daemon before enabling, disabling, or removing plugins")
-    })?;
-    Ok(lock)
+    emo_cli::plugin::require_stopped_daemon(paths)
 }
 
 fn print_messages(

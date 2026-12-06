@@ -4,4 +4,5 @@
 //! exercise detection, transactional config writes, and store verification
 //! without spawning a subprocess.
 
+pub mod plugin;
 pub mod setup;

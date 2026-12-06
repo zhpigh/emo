@@ -15,10 +15,11 @@ use async_trait::async_trait;
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use emo_core::{
     AttachmentRef, Channel, ChannelInfo, ChannelSender, EmoError, EmoResult, Envelope,
-    InboundMessage, MessageKind, SecretBytes, SentRef,
+    InboundMessage, MAX_IDENTIFIER_BYTES, MessageKind, SecretBytes, SentRef,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::{Mutex as AsyncMutex, Notify};
@@ -36,6 +37,19 @@ const ATTEMPT_WINDOW: Duration = Duration::from_secs(60);
 const RETRY_BASE: Duration = Duration::from_millis(100);
 const RETRY_MAX: Duration = Duration::from_secs(1);
 const DEDUPE_CAPACITY: usize = 2_048;
+/// Fixed-size digest retained for one deduplicated message id.
+///
+/// The host stores digests instead of raw identifiers so the retained memory
+/// of the deduplication structure is bounded by the entry count alone and
+/// cannot be inflated by a hostile adapter that returns huge identifiers.
+type DedupeKey = [u8; 32];
+/// Upper bound on the retained deduplication key payload, in bytes.
+///
+/// The budget counts the stored key bytes only. Container and allocator
+/// overhead is bounded separately by the fixed entry capacity, so the total
+/// retained memory stays bounded even when a plugin chooses very long
+/// identifiers.
+pub const DEDUPE_BYTE_BUDGET: usize = DEDUPE_CAPACITY * 2 * std::mem::size_of::<DedupeKey>();
 const BASE_ENVIRONMENT: [&str; 7] = [
     "PATH",
     "HOME",
@@ -155,7 +169,7 @@ pub struct PluginChannel {
     /// Confirmed platform connectivity, distinct from process existence.
     connected: AtomicBool,
     child_handle: Mutex<Option<Arc<AsyncMutex<Child>>>>,
-    seen: Mutex<(HashSet<String>, VecDeque<String>)>,
+    seen: Mutex<(HashSet<DedupeKey>, VecDeque<DedupeKey>)>,
     timeout: Duration,
 }
 
@@ -496,15 +510,16 @@ impl PluginChannel {
     }
 
     fn is_seen(&self, id: &str) -> bool {
-        self.seen.lock().unwrap().0.contains(id)
+        self.seen.lock().unwrap().0.contains(&dedupe_key(id))
     }
 
     fn remember(&self, id: &str) {
+        let key = dedupe_key(id);
         let mut seen = self.seen.lock().unwrap();
-        if !seen.0.insert(id.to_owned()) {
+        if !seen.0.insert(key) {
             return;
         }
-        seen.1.push_back(id.to_owned());
+        seen.1.push_back(key);
         while seen.1.len() > DEDUPE_CAPACITY {
             if let Some(old) = seen.1.pop_front() {
                 seen.0.remove(&old);
@@ -653,6 +668,13 @@ impl ChannelSender for PluginChannel {
                 "plugin send channel and body must not be empty".into(),
             ));
         }
+        if conversation_id.len() > MAX_IDENTIFIER_BYTES
+            || reply_to.is_some_and(|reply| reply.len() > MAX_IDENTIFIER_BYTES)
+        {
+            return Err(EmoError::InvalidInput(
+                "plugin send reference exceeds the identifier limit".into(),
+            ));
+        }
         let mut encoded_text = Zeroizing::new(BASE64.encode(text.as_bytes()));
         let params = json!({
             "conversation_id": conversation_id,
@@ -673,6 +695,7 @@ impl ChannelSender for PluginChannel {
         if sent.channel != self.channel_id()
             || sent.conversation_id != conversation_id
             || sent.message_id.is_empty()
+            || sent.message_id.len() > MAX_IDENTIFIER_BYTES
             || sent.timestamp <= 0
             || sent.size != text.len()
         {
@@ -730,6 +753,14 @@ impl Channel for PluginChannel {
         }
         validate_required_credentials(&current.manifest)
     }
+}
+
+/// Derive the fixed-size deduplication key for one message id.
+///
+/// Only the digest is retained, so the host's deduplication memory is bounded
+/// by the entry count instead of by the identifier length a plugin chooses.
+fn dedupe_key(id: &str) -> DedupeKey {
+    Sha256::digest(id.as_bytes()).into()
 }
 
 /// Decode the protocol-v2 polling result. `connected` is an explicit platform
@@ -1009,7 +1040,10 @@ where
         }
         return Err(ResponseError::Protocol);
     }
-    if !response.ok {
+    // A non-null `error_code` is authoritative regardless of `ok`: the plugin
+    // reported a failure, so the error code's lifecycle semantics apply. The
+    // mapping is resolved before the code is zeroized.
+    if !response.ok || response.error_code.is_some() {
         let error = match response.error_code.as_deref() {
             Some("invalid_credential" | "invalid_config" | "missing_config") => {
                 ApplicationError::InvalidCredentials
@@ -1221,6 +1255,17 @@ mod tests {
                id=${{line#*\\\"request_id\\\":}}\n\
                id=${{id%%,*}}\n\
                printf '%s\\n' \"{{\\\"protocol_version\\\":{protocol_version},\\\"request_id\\\":$id,\\\"ok\\\":false,\\\"result\\\":null,\\\"error_code\\\":\\\"{error_code}\\\"}}\"\n\
+             done\n"
+        )
+    }
+
+    fn correlated_error_ok_script(error_code: &str) -> String {
+        format!(
+            "#!/bin/sh\nprintf 'x\\n' >> starts\nwhile IFS= read -r line; do\n\
+               printf 'x\\n' >> requests\n\
+               id=${{line#*\\\"request_id\\\":}}\n\
+               id=${{id%%,*}}\n\
+               printf '%s\\n' \"{{\\\"protocol_version\\\":{PROTOCOL_VERSION_V1},\\\"request_id\\\":$id,\\\"ok\\\":true,\\\"result\\\":null,\\\"error_code\\\":\\\"{error_code}\\\"}}\"\n\
              done\n"
         )
     }
@@ -1553,6 +1598,140 @@ mod tests {
                 .count(),
             1
         );
+        channel.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn ok_true_with_an_error_code_is_terminal_and_stops_the_child() {
+        let temp = tempfile::tempdir().unwrap();
+        let script = correlated_error_ok_script("invalid_credential");
+        let (manager, installed, directory) = install_script(
+            temp.path(),
+            "conflicting-ok-error-code",
+            &script,
+            1_000,
+            false,
+            &[],
+            &[],
+        );
+        let channel = PluginChannel::new(installed, directory.clone(), manager).unwrap();
+
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), channel.next_event())
+                .await
+                .unwrap()
+                .is_none(),
+            "a non-null error code must not be treated as an idle success"
+        );
+        assert!(!channel.info().connected);
+        assert_eq!(
+            fs::read_to_string(directory.join("starts"))
+                .unwrap()
+                .lines()
+                .count(),
+            1,
+            "the child must be stopped instead of respawned"
+        );
+        assert_eq!(
+            fs::read_to_string(directory.join("requests"))
+                .unwrap()
+                .lines()
+                .count(),
+            1
+        );
+        {
+            let state = channel.state.lock().await;
+            assert_eq!(state.attempts.len(), 1);
+            assert!(state.terminal);
+        }
+
+        assert!(matches!(
+            channel
+                .request("channel.next_event", json!({"wait_ms": 1_000}))
+                .await,
+            Err(EmoError::Unavailable)
+        ));
+        assert_eq!(
+            fs::read_to_string(directory.join("requests"))
+                .unwrap()
+                .lines()
+                .count(),
+            1
+        );
+        channel.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn oversized_inbound_identifiers_are_rejected_and_never_retained() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut result = inbound_result("oversized", "eA==");
+        result["envelope"]["message_id"] = json!("m".repeat(1024 * 1024));
+        let result = result.to_string();
+        let (manager, installed, directory) = install_script(
+            temp.path(),
+            "oversized",
+            &correlated_response_script(&result),
+            1_000,
+            false,
+            &[],
+            &[],
+        );
+        let channel = PluginChannel::new(installed, directory.clone(), manager).unwrap();
+
+        assert!(
+            tokio::time::timeout(Duration::from_secs(5), channel.next_event())
+                .await
+                .unwrap()
+                .is_none(),
+            "an oversized identifier must not be delivered as an event"
+        );
+        assert!(
+            channel.seen.lock().unwrap().0.is_empty(),
+            "an oversized identifier must never be retained"
+        );
+        assert!(!channel.info().connected);
+        assert_eq!(
+            fs::read_to_string(directory.join("starts"))
+                .unwrap()
+                .lines()
+                .count(),
+            MAX_ATTEMPTS
+        );
+        channel.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn dedupe_retains_bounded_bytes_for_oversized_identifiers() {
+        let temp = tempfile::tempdir().unwrap();
+        let (manager, installed, directory) = install_script(
+            temp.path(),
+            "dedupe-budget",
+            &correlated_response_script("null"),
+            1_000,
+            false,
+            &[],
+            &[],
+        );
+        let channel = PluginChannel::new(installed, directory.clone(), manager).unwrap();
+
+        // Simulate a hostile adapter delivering identifiers far larger than
+        // the envelope limit. Each id is dropped after hashing; only the
+        // fixed-size digest may survive in the dedupe structure.
+        for index in 0..DEDUPE_CAPACITY {
+            let oversized = format!("{index}-{}", "m".repeat(64 * 1024));
+            channel.remember(&oversized);
+        }
+
+        let seen = channel.seen.lock().unwrap();
+        assert_eq!(seen.0.len(), DEDUPE_CAPACITY);
+        assert_eq!(seen.1.len(), DEDUPE_CAPACITY);
+        let retained = seen.0.len() * std::mem::size_of::<DedupeKey>()
+            + seen.1.len() * std::mem::size_of::<DedupeKey>();
+        assert!(
+            retained <= DEDUPE_BYTE_BUDGET,
+            "dedupe retained {retained} bytes, budget is {DEDUPE_BYTE_BUDGET}"
+        );
+        drop(seen);
         channel.shutdown().await;
     }
 

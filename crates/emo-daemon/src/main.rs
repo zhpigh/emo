@@ -2,7 +2,7 @@ use std::io;
 
 use clap::{Parser, Subcommand};
 use emo_core::Policy;
-use emo_daemon::{EmoPaths, IpcClient, ServerConfig, start};
+use emo_daemon::{ChannelSource, EmoPaths, IpcClient, ServerConfig, start_with_channels};
 use emo_plugin_host::PluginManager;
 use emo_webhook::WebhookConfig;
 
@@ -59,27 +59,6 @@ fn comma_list(name: &str) -> Result<Vec<String>, Box<dyn std::error::Error>> {
     }
 }
 
-fn warn_staged_channel_configuration() {
-    for (channel, variables) in [
-        (
-            "dingtalk",
-            &["EMO_DINGTALK_CLIENT_ID", "EMO_DINGTALK_CLIENT_SECRET"][..],
-        ),
-        ("qq", &["EMO_QQ_APP_ID", "EMO_QQ_CLIENT_SECRET"][..]),
-        ("wechat", &["EMO_WECHAT_DESKTOP"][..]),
-    ] {
-        if variables
-            .iter()
-            .any(|name| std::env::var_os(name).is_some())
-        {
-            tracing::warn!(
-                channel,
-                "staged adapter configuration detected; no runtime plugin wrapper is loaded"
-            );
-        }
-    }
-}
-
 fn policy_from_env() -> Result<Policy, Box<dyn std::error::Error>> {
     let allow_send = match std::env::var("EMO_ALLOW_SEND") {
         Ok(value) => match value.as_str() {
@@ -113,13 +92,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     match Args::parse().command {
         Command::Run { home } => {
             let paths = home.map_or_else(EmoPaths::discover, EmoPaths::from_home);
-            warn_staged_channel_configuration();
-            let plugins = PluginManager::new(paths.root.join("plugins"), env!("CARGO_PKG_VERSION"));
-            let channels = plugins.enabled_channels().map_err(|error| {
-                io::Error::other(format!(
-                    "installed channel plugin validation failed: {error}"
-                ))
-            })?;
             // The webhook ingress remains available, but channel-specific adapters
             // are loaded only through independently installed runtime plugins.
             let webhook = WebhookConfig::from_env()?;
@@ -128,7 +100,26 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 webhook,
                 ..ServerConfig::default()
             };
-            let handle = start(paths, config, channels)
+            let plugin_root = paths.root.join("plugins");
+            // Plugin discovery runs inside the daemon's exclusive home lock. A
+            // concurrent `emo plugin enable|disable|remove` therefore either
+            // completes before the daemon owns the home or fails, and the
+            // daemon never observes a half-applied plugin state.
+            let source = ChannelSource::Factory(Box::new(move || {
+                let plugins = PluginManager::new(plugin_root, env!("CARGO_PKG_VERSION"));
+                let channels = plugins.enabled_channels().map_err(|error| {
+                    io::Error::other(format!(
+                        "installed channel plugin validation failed: {error}"
+                    ))
+                })?;
+                let enabled: Vec<String> = channels
+                    .iter()
+                    .map(|channel| channel.id().to_owned())
+                    .collect();
+                emo_daemon::staged::warn_unbacked_staged_adapters(&enabled);
+                Ok(channels)
+            }));
+            let handle = start_with_channels(paths, config, source)
                 .await
                 .map_err(|error| io::Error::other(error.to_string()))?;
             eprintln!(

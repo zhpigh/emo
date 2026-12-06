@@ -10,8 +10,8 @@
 mod runtime;
 
 pub use runtime::{
-    MAX_FRAME_BYTES, PluginChannel, ProtocolRequest, ProtocolResponse, invoke_harness_plugin,
-    read_protocol_frame, zeroize_json_strings,
+    DEDUPE_BYTE_BUDGET, MAX_FRAME_BYTES, PluginChannel, ProtocolRequest, ProtocolResponse,
+    invoke_harness_plugin, read_protocol_frame, zeroize_json_strings,
 };
 
 use std::collections::HashSet;
@@ -53,6 +53,116 @@ pub enum PluginError {
 }
 
 pub type Result<T> = std::result::Result<T, PluginError>;
+
+/// One channel adapter that the frozen base loaded from the environment and
+/// that the plugin architecture stages behind an installed runtime plugin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StagedChannelAdapter {
+    /// Channel id of the staged adapter.
+    pub id: &'static str,
+    /// Display name of the staged adapter.
+    pub display_name: &'static str,
+    /// Environment variables that configure the staged adapter.
+    pub variables: &'static [&'static str],
+}
+
+/// Every staged channel adapter, in one table.
+///
+/// The table is the single source of truth for the staged-adapter diagnostic
+/// so it cannot drift from the adapters the base used to load. Feishu and
+/// WeCom are absent on purpose: both ship a runtime plugin wrapper.
+pub const STAGED_CHANNEL_ADAPTERS: &[StagedChannelAdapter] = &[
+    StagedChannelAdapter {
+        id: "dingtalk",
+        display_name: "DingTalk",
+        variables: &[
+            "EMO_DINGTALK_CLIENT_ID",
+            "EMO_DINGTALK_CLIENT_SECRET",
+            "EMO_DINGTALK_ROBOT_CODE",
+        ],
+    },
+    StagedChannelAdapter {
+        id: "discord",
+        display_name: "Discord",
+        variables: &["EMO_DISCORD_BOT_TOKEN", "EMO_DISCORD_MESSAGE_CONTENT"],
+    },
+    StagedChannelAdapter {
+        id: "qq",
+        display_name: "QQ",
+        variables: &["EMO_QQ_APP_ID", "EMO_QQ_CLIENT_SECRET"],
+    },
+    StagedChannelAdapter {
+        id: "slack",
+        display_name: "Slack",
+        variables: &["EMO_SLACK_APP_TOKEN", "EMO_SLACK_BOT_TOKEN"],
+    },
+    StagedChannelAdapter {
+        id: "telegram",
+        display_name: "Telegram",
+        variables: &["EMO_TELEGRAM_BOT_TOKEN"],
+    },
+    StagedChannelAdapter {
+        id: "viber",
+        display_name: "Viber",
+        variables: &[
+            "EMO_VIBER_BOT_TOKEN",
+            "EMO_VIBER_SENDER_NAME",
+            "EMO_VIBER_ALLOWED_RECEIVERS",
+        ],
+    },
+    StagedChannelAdapter {
+        id: "googlechat",
+        display_name: "Google Chat",
+        variables: &[
+            "EMO_GOOGLE_CHAT_SERVICE_ACCOUNT_FILE",
+            "EMO_GOOGLE_CHAT_SPACES",
+        ],
+    },
+    StagedChannelAdapter {
+        id: "matrix",
+        display_name: "Matrix",
+        variables: &[
+            "EMO_MATRIX_ACCESS_TOKEN",
+            "EMO_MATRIX_HOMESERVER",
+            "EMO_MATRIX_ROOMS",
+        ],
+    },
+    StagedChannelAdapter {
+        id: "mastodon",
+        display_name: "Mastodon",
+        variables: &["EMO_MASTODON_BASE_URL", "EMO_MASTODON_ACCESS_TOKEN"],
+    },
+    StagedChannelAdapter {
+        id: "messenger",
+        display_name: "Messenger",
+        variables: &["EMO_MESSENGER_PAGE_ACCESS_TOKEN", "EMO_MESSENGER_PAGE_ID"],
+    },
+    StagedChannelAdapter {
+        id: "wechat",
+        display_name: "WeChat",
+        variables: &["EMO_WECHAT_DESKTOP", "EMO_WECHAT_DESKTOP_APP_PATH"],
+    },
+];
+
+/// Staged adapters whose configuration is present but that no enabled plugin
+/// provides.
+///
+/// `is_configured` reports whether one environment variable is set. An adapter
+/// that an enabled plugin already backs is never reported: the plugin is the
+/// runtime path for that channel.
+pub fn unbacked_staged_adapters<'a>(
+    adapters: &'a [StagedChannelAdapter],
+    enabled_channel_ids: &[String],
+    is_configured: impl Fn(&str) -> bool,
+) -> Vec<&'a StagedChannelAdapter> {
+    adapters
+        .iter()
+        .filter(|adapter| {
+            !enabled_channel_ids.iter().any(|id| id == adapter.id)
+                && adapter.variables.iter().any(|name| is_configured(name))
+        })
+        .collect()
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

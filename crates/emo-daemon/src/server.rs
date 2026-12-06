@@ -162,18 +162,52 @@ struct DispatchOutcome {
     subscription: Option<(u64, Option<String>, mpsc::UnboundedReceiver<MessageView>)>,
 }
 
+/// Source of the daemon's channel set.
+///
+/// The daemon resolves the source only after it owns the exclusive home lock.
+/// Plugin discovery therefore cannot interleave with a concurrent
+/// `emo plugin enable|disable|remove` mutation of the same home: the daemon
+/// either observes the mutation or fails to start.
+pub enum ChannelSource {
+    /// Channels that were built before the lock was taken.
+    Prebuilt(Vec<Arc<dyn Channel>>),
+    /// A factory that discovers channels while the home lock is held.
+    Factory(Box<dyn FnOnce() -> EmoResult<Vec<Arc<dyn Channel>>> + Send>),
+}
+
+impl ChannelSource {
+    fn resolve(self) -> EmoResult<Vec<Arc<dyn Channel>>> {
+        match self {
+            ChannelSource::Prebuilt(channels) => Ok(channels),
+            ChannelSource::Factory(factory) => factory(),
+        }
+    }
+}
+
 pub async fn start(
     paths: EmoPaths,
     config: ServerConfig,
     channels: Vec<Arc<dyn Channel>>,
 ) -> EmoResult<DaemonHandle> {
-    start_with_accept_failure(paths, config, channels, false).await
+    start_with_accept_failure(paths, config, ChannelSource::Prebuilt(channels), false).await
+}
+
+/// Start the daemon with a channel source that is resolved under the exclusive
+/// home lock. The daemon holds the lock from before discovery until the
+/// channels are connected, so a concurrent CLI plugin mutation cannot produce
+/// a half-applied plugin state.
+pub async fn start_with_channels(
+    paths: EmoPaths,
+    config: ServerConfig,
+    source: ChannelSource,
+) -> EmoResult<DaemonHandle> {
+    start_with_accept_failure(paths, config, source, false).await
 }
 
 async fn start_with_accept_failure(
     paths: EmoPaths,
     config: ServerConfig,
-    channels: Vec<Arc<dyn Channel>>,
+    source: ChannelSource,
     inject_accept_failure: bool,
 ) -> EmoResult<DaemonHandle> {
     let ServerConfig {
@@ -196,6 +230,11 @@ async fn start_with_accept_failure(
         .try_lock_exclusive()
         .map_err(|_| EmoError::Channel("emo-daemon is already running for this home".into()))?;
     set_file_private_permissions(&paths.lock())?;
+
+    // Discovery runs only after this process owns the home. A concurrent CLI
+    // plugin mutation either completes before the lock is taken, or fails
+    // because the daemon already owns the home.
+    let channels = source.resolve()?;
 
     // Hold the lock through a guard so every later failure removes the socket
     // and capability token. It is also the proof that this process owns the
@@ -1233,10 +1272,14 @@ mod tests {
     async fn ipc_accept_failure_closes_daemon_and_releases_home_lock() {
         let temp = tempfile::tempdir().unwrap();
         let paths = EmoPaths::from_home(temp.path().join("emo"));
-        let mut handle =
-            start_with_accept_failure(paths.clone(), ServerConfig::default(), Vec::new(), true)
-                .await
-                .unwrap();
+        let mut handle = start_with_accept_failure(
+            paths.clone(),
+            ServerConfig::default(),
+            ChannelSource::Prebuilt(Vec::new()),
+            true,
+        )
+        .await
+        .unwrap();
         let error = tokio::time::timeout(Duration::from_secs(2), handle.wait_closed())
             .await
             .expect("daemon must notice the accept failure promptly")

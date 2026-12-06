@@ -218,6 +218,16 @@ Stable `error_code` values have host-side lifecycle semantics:
 - Other `channel.next_event` failures consume the same bounded runtime budget.
   Other send failures are ordinary request rejections.
 
+`ok` and `error_code` are not independent: `error_code` must be `null` exactly
+when `ok` is `true`, and a non-null `error_code` must be accompanied by
+`ok: false`. The host treats a non-null `error_code` as authoritative
+regardless of `ok`, because the plugin reported a failure. The mapping above is
+applied before the error code is zeroized, so `{"ok": true, "error_code":
+"invalid_credential"}` is terminal: the child is stopped and the runtime does
+not loop as if the poll had idled. A plugin that reports a failure with `ok:
+true` gets no success semantics; a plugin that reports success must send
+`error_code: null`.
+
 ### Channel methods
 
 | Method | Params | Result |
@@ -231,6 +241,26 @@ The envelope contains references and metadata only. It must not contain a body,
 text, content, payload, raw platform event, credential, or attachment key. The
 base64 field is the only body carrier and exists only for the lifetime of the
 request/response exchange. Channel plugins drop non-text events.
+
+### Identifier and reference limits
+
+Every envelope identifier is bounded to 512 UTF-8 bytes
+(`MAX_IDENTIFIER_BYTES` in `emo-core`). `source`, `conversation_id`,
+`message_id`, `sender_hash`, `reply_to`, and every mention must stay within
+that limit. A larger identifier is rejected as an invalid envelope: the host
+stops the child and restarts the channel pump instead of retaining the value.
+The same bound applies to the conversation id and reply reference the host
+sends, to the message id the host validates on a send result, and to the
+references the task-fact store writes. The bound limits identifier bytes only;
+it never carries, logs, or persists message content.
+
+Host-side deduplication retains a fixed-size SHA-256 digest per accepted
+message id instead of the raw identifier, and keeps at most 2048 entries. The
+retained key payload is therefore bounded by a documented budget of 131072
+bytes (`DEDUPE_BYTE_BUDGET` in `emo-plugin-host`); the remaining container
+overhead is bounded by the same fixed entry count. No raw identifier is
+retained, so the deduplication memory does not grow with the identifier length
+a plugin chooses.
 
 Process existence is not platform connectivity. Protocol v1's bare `null` result
 is ambiguous between timeout and disconnect, so the host fails closed and keeps

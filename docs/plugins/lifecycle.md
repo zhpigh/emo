@@ -38,6 +38,13 @@ The first slice deliberately uses restart-based configuration:
    daemon start from racing the mutation.
 4. Start `emo-daemon` so it reconstructs the enabled channel set.
 
+The daemon takes that exclusive lock **before** it discovers enabled plugins
+and holds it through channel construction and startup. Discovery therefore
+runs under the lock, not before it: a concurrent `emo plugin enable|disable|
+remove` either completes before the daemon owns the home or fails because the
+daemon already owns it. The daemon can never observe a half-applied plugin
+state, and it never discovers plugins before it owns the home.
+
 `emo plugin enable`, `emo plugin disable`, and `emo plugin remove` fail if the
 daemon is running. They never change an enabled marker or unlink an executable
 from under a live plugin process. A running process is stopped and joined by
@@ -107,12 +114,35 @@ failures become terminal immediately rather than rehashing or respawning.
 
 ### Staged adapters
 
-DingTalk, QQ, and WeChat remain independently buildable and tested, but this
-slice does not yet ship runtime plugin wrappers for them. If their legacy
-environment configuration is present, `emo-daemon` emits a value-free migration
-warning and does not load a static fallback. Install and enable a reviewed
-plugin wrapper once one is available; do not infer runtime support from the
-presence of the adapter crate.
+The adapters the frozen base loaded from the environment remain independently
+buildable and tested, but this slice does not yet ship runtime plugin wrappers
+for them. If their legacy environment configuration is present, `emo-daemon`
+emits a value-free migration warning and does not load a static fallback.
+Install and enable a reviewed plugin wrapper once one is available; do not infer
+runtime support from the presence of the adapter crate.
+
+The staged set is one shared table (`STAGED_CHANNEL_ADAPTERS` in
+`emo-plugin-host`), so the diagnostic cannot drift from the adapters the base
+used to load:
+
+| Channel | Configuration variables |
+| --- | --- |
+| `dingtalk` | `EMO_DINGTALK_CLIENT_ID`, `EMO_DINGTALK_CLIENT_SECRET`, `EMO_DINGTALK_ROBOT_CODE` |
+| `discord` | `EMO_DISCORD_BOT_TOKEN`, `EMO_DISCORD_MESSAGE_CONTENT` |
+| `qq` | `EMO_QQ_APP_ID`, `EMO_QQ_CLIENT_SECRET` |
+| `slack` | `EMO_SLACK_APP_TOKEN`, `EMO_SLACK_BOT_TOKEN` |
+| `telegram` | `EMO_TELEGRAM_BOT_TOKEN` |
+| `viber` | `EMO_VIBER_BOT_TOKEN`, `EMO_VIBER_SENDER_NAME`, `EMO_VIBER_ALLOWED_RECEIVERS` |
+| `googlechat` | `EMO_GOOGLE_CHAT_SERVICE_ACCOUNT_FILE`, `EMO_GOOGLE_CHAT_SPACES` |
+| `matrix` | `EMO_MATRIX_ACCESS_TOKEN`, `EMO_MATRIX_HOMESERVER`, `EMO_MATRIX_ROOMS` |
+| `mastodon` | `EMO_MASTODON_BASE_URL`, `EMO_MASTODON_ACCESS_TOKEN` |
+| `messenger` | `EMO_MESSENGER_PAGE_ACCESS_TOKEN`, `EMO_MESSENGER_PAGE_ID` |
+| `wechat` | `EMO_WECHAT_DESKTOP`, `EMO_WECHAT_DESKTOP_APP_PATH` |
+
+The warning is emitted once per configured staged adapter that no enabled
+plugin already provides. Feishu and WeCom are absent from the table on purpose:
+both ship a runtime plugin wrapper, so they never need a staged-adapter
+warning.
 
 ## Installation rollback
 
