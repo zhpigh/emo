@@ -131,6 +131,101 @@ jobs:
       - name: Test WeCom with Rust 1.89 on the merge candidate
         run: cargo +1.89.0 test -p emo-channel-wecom --all-targets --all-features --locked
 
+  macos-wechat-check:
+    name: WeChat macOS FFI gate on exact PR head
+    if: github.event_name == 'pull_request'
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out and prove the exact PR head SHA
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Record and verify checkout identity
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          MERGE_CANDIDATE_SHA: ${{ github.sha }}
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$EVENT_NAME" == pull_request ]]
+          [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$MERGE_CANDIDATE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$EXPECTED_SHA" == "$HEAD_SHA" ]]
+          actual=$(git rev-parse HEAD)
+          printf 'event=%s\nhead_sha=%s\nmerge_candidate_sha=%s\nactual_checkout_sha=%s\n' \
+            "$EVENT_NAME" "$HEAD_SHA" "$MERGE_CANDIDATE_SHA" "$actual"
+          [[ "$actual" == "$EXPECTED_SHA" ]]
+      - name: Prove the macOS-only regression tests are present on this checkout
+        env:
+          SOURCE_FILE: crates/emo-channel-wechat-desktop/src/macos.rs
+        run: |
+          set -euo pipefail
+          test -f "$SOURCE_FILE"
+          grep -q 'fn zero_length_cf_string_is_positive_empty_evidence()' "$SOURCE_FILE"
+          grep -q 'fn draft_writes_require_positive_readable_composer_evidence()' "$SOURCE_FILE"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Build the macOS FFI path and all targets on the exact head
+        run: cargo build -p emo-channel-wechat-desktop --all-targets --all-features
+      - name: Clippy the macOS FFI path and all targets on the exact head
+        run: cargo clippy -p emo-channel-wechat-desktop --all-targets --all-features -- -D warnings
+      - name: Test the macOS FFI path, including zero-length and composer regressions
+        run: cargo test -p emo-channel-wechat-desktop --all-targets --all-features
+
+  macos-wechat-integration-check:
+    name: WeChat macOS FFI gate on current base plus PR head
+    if: github.event_name == 'pull_request'
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out and prove the synthetic merge candidate
+        uses: actions/checkout@v7
+        with:
+          ref: refs/pull/${{ github.event.pull_request.number }}/merge
+          fetch-depth: 2
+      - name: Record and verify checkout identity
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          MERGE_CANDIDATE_SHA: ${{ github.sha }}
+          EXPECTED_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$EVENT_NAME" == pull_request ]]
+          [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$MERGE_CANDIDATE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$EXPECTED_SHA" == "$MERGE_CANDIDATE_SHA" ]]
+          actual=$(git rev-parse HEAD)
+          printf 'event=%s\nhead_sha=%s\nbase_sha=%s\nmerge_candidate_sha=%s\nactual_checkout_sha=%s\n' \
+            "$EVENT_NAME" "$HEAD_SHA" "$BASE_SHA" "$MERGE_CANDIDATE_SHA" "$actual"
+          [[ "$actual" == "$EXPECTED_SHA" ]]
+          test "$(git rev-parse HEAD^1)" = "$BASE_SHA"
+          test "$(git rev-parse HEAD^2)" = "$HEAD_SHA"
+      - name: Prove the macOS-only regression tests are present on this checkout
+        env:
+          SOURCE_FILE: crates/emo-channel-wechat-desktop/src/macos.rs
+        run: |
+          set -euo pipefail
+          test -f "$SOURCE_FILE"
+          grep -q 'fn zero_length_cf_string_is_positive_empty_evidence()' "$SOURCE_FILE"
+          grep -q 'fn draft_writes_require_positive_readable_composer_evidence()' "$SOURCE_FILE"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Build the macOS FFI path and all targets on the merge candidate
+        run: cargo build -p emo-channel-wechat-desktop --all-targets --all-features
+      - name: Clippy the macOS FFI path and all targets on the merge candidate
+        run: cargo clippy -p emo-channel-wechat-desktop --all-targets --all-features -- -D warnings
+      - name: Test the macOS FFI path, including zero-length and composer regressions
+        run: cargo test -p emo-channel-wechat-desktop --all-targets --all-features
+
   master-check:
     name: Completion gate on master push
     if: github.event_name == 'push' && github.ref == 'refs/heads/master'

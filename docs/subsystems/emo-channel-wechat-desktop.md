@@ -112,9 +112,14 @@ longer match:
   cannot satisfy the empty-composer gate.
 - Exactly one enabled `AXButton` whose text is exactly `Send` or `发送` is
   accepted. Zero or multiple candidates is `error`.
-- Duplicate visible labels collapse to the same target hash; that ambiguity is
-  rejected rather than guessed. Visible rows that share an `AXIdentifier` are
-  also rejected, because a shared identifier is a role name rather than a
+- Duplicate visible labels are not collapsed into a shared target: `target_id_for`
+  hashes the trimmed label together with the client-supplied `AXIdentifier` when
+  that identity is present. Rows with the same label but distinct identities get
+  distinct target IDs and may pass analyze; a repeated label plus identical
+  identity produces a repeated target ID and is rejected as ambiguous. Visible
+  rows with no identity at all are listed but cannot send; duplicate identityless
+  labels are likewise not given a send target. Rows that share an `AXIdentifier`
+  are also rejected, because a shared identifier is a role name rather than a
   conversation identity.
 - The adapter does **not** click conversation rows to change the target. The
   caller must first make the requested conversation active; otherwise the send
