@@ -805,30 +805,17 @@ fn safe_terminal_text(text: &str) -> String {
 }
 
 /// Render the owner approval preview without terminal control sequences or
-/// invisible bidirectional formatting. Backslashes are escaped too, so a
-/// literal `\n` spelling is distinct from an actual newline rendered as `\n`.
+/// invisible Unicode 16.0 `Cf` format characters. The ranges below also include
+/// U+206A..=U+206F, a reserved deprecated formatting range. Backslashes are
+/// escaped too, so a literal `\n` spelling is distinct from an actual newline
+/// rendered as `\n`.
 fn line_preview_text(text: &str) -> String {
     let mut output = String::with_capacity(text.len());
     for character in text.chars() {
         if character == '\\'
             || character.is_control()
-            || matches!(
-                character,
-                '\u{061c}'
-                    | '\u{00ad}'
-                    | '\u{200e}'
-                    | '\u{200f}'
-                    | '\u{2028}'
-                    | '\u{2029}'
-                    | '\u{2060}'
-                    | '\u{feff}'
-                    | '\u{fff9}'
-                    | '\u{fffa}'
-                    | '\u{fffb}'
-            )
-            || ('\u{202a}'..='\u{202e}').contains(&character)
-            || ('\u{2066}'..='\u{206f}').contains(&character)
-            || ('\u{e0000}'..='\u{e007f}').contains(&character)
+            || matches!(character, '\u{2028}' | '\u{2029}')
+            || is_unicode_format_control(character)
         {
             output.extend(character.escape_default());
         } else {
@@ -836,6 +823,32 @@ fn line_preview_text(text: &str) -> String {
         }
     }
     output
+}
+
+fn is_unicode_format_control(character: char) -> bool {
+    matches!(
+        character as u32,
+        0x00ad
+            | 0x061c
+            | 0x06dd
+            | 0x070f
+            | 0x08e2
+            | 0x180e
+            | 0x200b..=0x200f
+            | 0x202a..=0x202e
+            | 0x2060..=0x2064
+            | 0x2066..=0x206f
+            | 0xfeff
+            | 0xfff9..=0xfffb
+            | 0x110bd
+            | 0x110cd
+            | 0x1bca0..=0x1bca3
+            | 0x1d173..=0x1d17a
+            | 0xe0001
+            | 0xe0020..=0xe007f
+    ) || ('\u{0600}'..='\u{0605}').contains(&character)
+        || ('\u{0890}'..='\u{0891}').contains(&character)
+        || ('\u{13430}'..='\u{1343f}').contains(&character)
 }
 
 fn doctor_offline(
@@ -1081,6 +1094,26 @@ mod tests {
             assert_eq!(rendered, control.escape_default().to_string());
             assert!(!rendered.contains(control));
         }
+    }
+
+    #[test]
+    fn line_preview_escapes_format_controls_and_preserves_ordinary_unicode() {
+        let controls = [
+            '\u{0600}',
+            '\u{200b}',
+            '\u{200c}',
+            '\u{200d}',
+            '\u{2060}',
+            '\u{feff}',
+            '\u{13430}',
+            '\u{e007f}',
+        ];
+        for control in controls {
+            let rendered = line_preview_text(&control.to_string());
+            assert_eq!(rendered, control.escape_default().to_string());
+            assert!(!rendered.contains(control));
+        }
+        assert_eq!(line_preview_text("你好 café Ω 🙂"), "你好 café Ω 🙂");
     }
 
     #[test]

@@ -125,9 +125,10 @@ the preparation response contains metadata, never a second copy of the body.
 The owner must inspect its destination and full content and approve it through
 `emo approve-line-send <operation_id>` with both stdin and stderr attached to
 visible interactive terminals. The preview escapes backslashes, all control
-characters, line/paragraph separators, and the full Unicode bidirectional/format
-control set, including deprecated U+206A–U+206F, so literal escape spellings
-cannot be confused with rendered controls. `--yes`
+characters, line/paragraph separators, and Unicode 16.0 format controls (General
+Category `Cf`, including ZERO WIDTH SPACE/JOINER/NON-JOINER and the reserved
+deprecated U+206A–U+206F formatting range), so literal escape spellings cannot
+be confused with rendered controls. `--yes`
 skips only the prompt, never the visible exact preview. Approval uses an
 HMAC-SHA256 proof bound to the operation id and a digest of channel, operation
 kind, destination, and full message bytes. The daemon atomically consumes the

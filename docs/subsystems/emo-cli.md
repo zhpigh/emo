@@ -83,9 +83,10 @@ webhook ingress.
 
 `emo send --channel line` prepares an exact pending operation. In an interactive
 owner session it retrieves and prints the destination and full content, escaping
-backslashes, all controls, line/paragraph separators, and the full Unicode
-bidi/format control set (including deprecated U+206A–U+206F) so the preview is
-visible and unambiguous. If stdin or
+backslashes, all controls, line/paragraph separators, and Unicode 16.0 format
+controls (General Category `Cf`, including ZERO WIDTH SPACE/JOINER/NON-JOINER and
+the reserved deprecated U+206A–U+206F formatting range) so the preview is visible
+and unambiguous. If stdin or
 stderr is not a visible terminal, it leaves the operation pending, prints only
 metadata plus the `emo approve-line-send <operation_id>` command, and never
 fetches or prints the body. Approval requires `EMO_LINE_SEND_CONFIRMATION_KEY`

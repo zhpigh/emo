@@ -112,8 +112,10 @@ The confirmation flow is:
 2. The owner retrieves and inspects the exact destination and content, then runs
    `emo approve-line-send <operation_id>` with `EMO_LINE_SEND_CONFIRMATION_KEY`
    set and both stdin and stderr attached to visible interactive terminals. The
-   preview escapes backslashes, controls, line separators, and the full Unicode
-   bidi/format control set, including deprecated U+206A–U+206F.
+   preview escapes backslashes, controls, line separators, and Unicode 16.0
+   format controls (General Category `Cf`, including ZERO WIDTH
+   SPACE/JOINER/NON-JOINER and the reserved deprecated U+206A–U+206F formatting
+   range).
    `emo send --channel line` uses the same
    prepare/inspect/confirm flow; non-interactive invocation returns metadata and
    leaves the body in the daemon. MCP returns `owner_confirmation_required` and
