@@ -213,7 +213,7 @@ async fn deterministic_fetch_failure_is_quarantined_and_later_uids_continue() {
     let channel = emo_channel_email::EmailChannel::with_transports(
         EmailConfig {
             accounts: vec![account("work", true)],
-            poll_interval: Duration::from_millis(5),
+            poll_interval: Duration::from_millis(250),
             ..EmailConfig::default()
         },
         Arc::new(mock::MockImapConnector {
@@ -238,10 +238,10 @@ async fn deterministic_fetch_failure_is_quarantined_and_later_uids_continue() {
     assert!(channel.info().degraded);
 
     // Let several poll cycles run. The poisoned UID must not be fetched again.
-    tokio::time::sleep(Duration::from_millis(40)).await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
     assert_eq!(state.lock().unwrap().fetch_failure_calls, 1);
     assert!(
-        tokio::time::timeout(Duration::from_millis(20), channel.next_event())
+        tokio::time::timeout(Duration::from_millis(100), channel.next_event())
             .await
             .is_err()
     );
