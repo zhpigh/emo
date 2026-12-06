@@ -330,7 +330,7 @@ fn validate_hermes_merge_mapping(
             validate_hermes_merge_operand(&value, registry, visited)?;
         } else {
             ensure!(
-                !yaml_eq(&key, "mcp_servers"),
+                !yaml_eq(&key, &"mcp_servers"),
                 "{HERMES_YAML_MERGE_AMBIGUITY}"
             );
             validate_no_merge_keys(&key)?;
@@ -428,7 +428,7 @@ fn render_hermes_yaml(existing: Option<&str>, command: &str, home: &str) -> Resu
         .as_mapping()
         .ok_or_else(|| anyhow!("Hermes YAML config must be a mapping"))?;
     validate_yaml_mapping(&root)?;
-    validate_hermes_merge_ambiguity(document, &root)?;
+    validate_hermes_merge_ambiguity(&document, &root)?;
     let servers = if root.contains_key("mcp_servers") {
         root.get_mapping("mcp_servers")
             .ok_or_else(|| anyhow!("mcp_servers must be a mapping"))?
