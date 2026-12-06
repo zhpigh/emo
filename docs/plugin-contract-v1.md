@@ -2,14 +2,49 @@
 
 本文定义 emo 的 **plugin-contract-v1（下称契约 v1）** 验收口径：新人照此实现并打包一个独立插件后，应能新增渠道或 Harness，而不改核心业务代码。本文只描述契约与测试口径，不替代现有实现文档。
 
-参考基线是 PR #28（已验收 head `6efdf6e5e79c60d246c7eac6bac624ae7088c7d9`）中的插件架构：独立可执行文件、版本化换行 JSON、本地 Unix-socket IPC、按 manifest 声明启动、默认最小 profile。现有实现事实以该 head 的 `docs/plugins/contract.md`、`crates/emo-plugin-host`、`crates/emo-core`、`crates/emo-harness` 与 `packaging/harness-adapters/<tool>/plugin.json.in` 为准。
+## 0. 评审基线与状态边界（B4）
 
-## 0. 先说结论：今天还没完全做到
+本文不把候选分支说成已经合入的主线，也不把文档核对说成端到端验收。核对基线如下：
 
-- **已经做到**：运行时渠道通过插件宿主装载；`emo-daemon` 不静态链接渠道适配器；CLI/daemon 通过本地 IPC 使用 channel；Harness 插件可返回声明式 plan，由 CLI 做路径授权、符号链接边界检查和事务写入。
+| 基线 | 标识 | 本文如何使用 |
+| --- | --- | --- |
+| `master` | `340ea10693163a6fbcde23fc9c8141fd5aed4236` | 评审时的主线状态。**没有** `emo-plugin-host` 运行时插件宿主。 |
+| 冻结候选 | PR #28 head `6efdf6e5e79c60d246c7eac6bac624ae7088c7d9` | 只用于核对候选实现与协议。该 head **不是** `master` 的祖先，不能写成“master 已实现”。 |
+| 本文 | PR #49 上的文档 | 只修订本文件，不修改 #28 或 #51 的文件，不声称宿主已合入。 |
+
+因此本文有两种状态标签：
+
+- **候选已实现**：只在 `6efdf6e5` 的代码/测试中为真；`master` 上可能不存在或语义不同。
+- **`[尚未实现]`**：候选与 `master` 都未提供，或只有不可执行的规划元数据，不能作为已接入能力。
+
+基线可检验的正反例（只读）：
+
+```sh
+# 候选不是 master 祖先：预期退出码非 0
+git merge-base --is-ancestor 6efdf6e5e79c60d246c7eac6bac624ae7088c7d9 340ea10693163a6fbcde23fc9c8141fd5aed4236
+
+# master 没有插件宿主：预期 path 不存在
+git cat-file -e 340ea10693163a6fbcde23fc9c8141fd5aed4236:crates/emo-plugin-host/src/lib.rs
+
+# 候选有插件宿主：预期 path 存在
+git cat-file -e 6efdf6e5e79c60d246c7eac6bac624ae7088c7d9:crates/emo-plugin-host/src/lib.rs
+```
+
+| 行为 | `master` `340ea106` | 冻结候选 `6efdf6e5` |
+| --- | --- | --- |
+| 运行时渠道插件宿主 | 无 | 有 `emo-plugin-host` 与 `PluginChannel` |
+| daemon 静态链接渠道适配器 | 有 | 无；只通过插件宿主装载 |
+| `Policy::default().allow_send` | `true` | `false` |
+| `EMO_ALLOW_SEND` 未设置时 | `true` | `false` |
+| Harness runtime plugin | 无 | 仅有 Codex 专用 overlay |
+| 13 字段 Harness descriptor 文件 | 有，但只是规划元数据 | 有；仍不是通用可执行插件 |
+
+## 0.1 先说结论：契约还没有达到“只写插件”
+
+- **候选已实现**：`6efdf6e5` 中，运行时渠道通过插件宿主装载；`emo-daemon` 不静态链接渠道适配器；CLI/daemon 通过本地 IPC 使用 channel；Harness 插件可返回声明式 plan，由 CLI 做路径授权、符号链接边界检查和事务写入。以上都不是 `master` 的现状。
 - **还没有做到**：新增一个渠道仍要手改 onboarding 的静态 `CHANNELS` 表、字段校验分支、staged adapter 警示表、默认 profile、文档索引等；新增一个普通文件型 Harness 仍要手改 `emo-harness` 的注册表、`Format` 枚举、`render`/`capability` 分支和 CLI `harness show` 的格式说明。
 - **协议外条款**：附件的收发/下载、`install_args`/`remove_args` 连接器命令插件化、邮件两阶段草稿/审批、动态凭据名、OS 级沙箱，当前 v1 不支持，不能宣称支持。
-- 因此本文一部分是 **现行 v1 约束**，一部分是 **v1 必须补齐的契约目标**。凡未实现之处均在文中明确标注 `[尚未实现]`。
+- 因此本文一部分是 **候选 v1 约束**，一部分是 **v1 必须补齐的契约目标**。凡未实现之处均在文中明确标注 `[尚未实现]`。
 
 ## 1. 渠道契约
 
@@ -23,7 +58,7 @@
   bin/<executable>
 ```
 
-宿主只接受显式本地目录安装到 `$EMO_HOME/plugins/<plugin-id>/`，目录名必须与 manifest `id` 一致；安装后默认禁用，必须 `emo plugin enable <id>`。没有注册表、下载器、安装钩子或 manifest 驱动的任意命令执行。这个流程由 PR #28 实现，不是待办设计。
+宿主只接受显式本地目录安装到 `$EMO_HOME/plugins/<plugin-id>/`，目录名必须与 manifest `id` 一致；安装后默认禁用，必须 `emo plugin enable <id>`。没有注册表、下载器、安装钩子或 manifest 驱动的任意命令执行。该流程只在冻结候选 `6efdf6e5` 中实现，`master` 没有这套运行时宿主，不能写成主线已具备。
 
 插件进程与 emo 之间使用 UTF-8 JSON 行协议；每帧含换行最多 2 MiB；stderr 不进入宿主；stdout 只能写协议帧，不能写日志。请求/响应的 `protocol_version` 必须匹配并回显；channel 可用 v1 或 v2，Harness 只允许 v1。`error_code` 必须与 `ok` 一致：`ok=true` 时 `error_code=null`，非 null 视为失败，即使 `ok=true` 也按失败生命周期处理。
 
@@ -39,7 +74,33 @@
 
 ### 1.2 能力、状态与 fail-closed 点
 
-渠道必须提供 `channel.receive_text`。只有声明 `channel.send_text` 且 `send_scope="conversation"` 时才能尝试发送；capability 只是元数据，**不代表授权**。发送仍由 daemon 的 `EMO_ALLOW_SEND=1` 和 channel/conversation allowlist 决定；空 allowlist 不再隐含放行。`attachments` 在 v1 必须为 `false`，附件发送/下载 fail closed；email 的草稿、附件审批和动态凭据不能被伪装成 v1 channel。
+渠道必须提供 `channel.receive_text`。只有声明 `channel.send_text` 且 `send_scope="conversation"` 时才能尝试发送；capability 只是元数据，**不代表授权**。发送仍由 daemon 的 `EMO_ALLOW_SEND` 和 channel/conversation allowlist 决定。`attachments` 在 v1 必须为 `false`，附件发送/下载 fail closed；email 的草稿、附件审批和动态凭据不能被伪装成 v1 channel。
+
+发送授权的精确语义（B1）：
+
+- `allow_send=false`：无论 allowlist 是否为空，`permits_channel` 对所有 channel 都返回 `false`，发送被全局否决。
+- `allow_send=true` 且 `allowed_channels=[]`：**所有 channel 都允许**；非空时只允许精确匹配项。
+- `allowed_conversations=[]`：**所有 conversation 都允许**；非空时只允许精确匹配项。`permits_conversation` 本身不检查 `allow_send`，因此必须与 channel gate 一起判断，不能只看它。
+- 空 allowlist 的准确含义是：**它不能把发送打开**，但在 `allow_send=true` 后也**不会缩小**目标范围。把“空 allowlist”写成“空即拒绝/空即放行”都不准确。
+- `EMO_ALLOW_SEND` 未设置时：候选 `6efdf6e5` 为 `false`，`master` 为 `true`。这是候选与主线最重要的行为差异之一。
+- `EMO_ALLOW_SEND` 取值只接受 `1`/`true`/`TRUE`（开启）和 `0`/`false`/`FALSE`（关闭）；其它值（包括 `True`、`yes`、空串）使 daemon 启动失败，不按默认值猜测。
+
+可检验的正反例：
+
+| 场景 | `master` `340ea106` | 候选 `6efdf6e5` |
+| --- | --- | --- |
+| 全部默认，检查 channel `feishu` | `true` | `false` |
+| 全部默认，检查 conversation `oc_any` | `true` | `true`（但 channel gate 仍拒绝发送） |
+| `allow_send=true`，两个 allowlist 都为空 | `true` / `true` | `true` / `true` |
+| `allow_send=true`，`allowed_channels=["feishu"]`，检查 `dingtalk` | `false` | `false` |
+| `allow_send=true`，`allowed_channels=["feishu"]`，检查 `feishu` | `true` | `true` |
+| `allow_send=false`，`allowed_channels=["feishu"]`，检查 `feishu` | `false` | `false` |
+| `allow_send=true`，`allowed_conversations=["oc_a"]`，检查 `oc_b` | `false` | `false` |
+| `allow_send=true`，`allowed_conversations=["oc_a"]`，检查 `oc_a` | `true` | `true` |
+| `EMO_ALLOW_SEND` 未设置 | `true` | `false` |
+| `EMO_ALLOW_SEND=0` / `false` / `FALSE` | `false` | `false` |
+| `EMO_ALLOW_SEND=1` / `true` / `TRUE` | `true` | `true` |
+| `EMO_ALLOW_SEND=True`、`yes`、空串 | 启动失败 | 启动失败 |
 
 状态要求：
 
@@ -49,15 +110,52 @@
 - `acknowledge()` 语义：带宿主侧去重的渠道只能在 daemon 确认接受后记录 id。插件不能在宿主确认前吞掉可能被平台重发的同一 id；宿主确认后的去重是权威。v2 渠道插件必须返回平台重发，由宿主在确认后去重。
 - envelope 字段：`source`、`conversation_id`、`message_id`、`timestamp`、`sender_hash`、`kind`、`size`、`reply_to`、`mentions`，只含引用和元数据，不含正文、文本、content、payload、原始平台事件、凭据或附件 key。所有单个标识最多 512 UTF-8 字节；超限 envelope 拒绝，宿主停止 child 并重启 channel pump。去重只保留固定大小 SHA-256 digest，最多 2048 条，预算 131072 字节。
 
-必须 fail closed 的点（v1 已实现）：
+必须 fail closed 的点（候选 `6efdf6e5` 已实现；`master` 未提供插件宿主，不能套用为已实现）：
 
 1. `manifest_version != 1`、`api_version != 1`、channel `protocol_version` 非 1/2、core 版本不在闭区间内。
 2. `id` 非法、空/重复 capability、跨插件类型 capability、channel 缺 `channel.receive_text`、send capability 与 `send_scope` 不一致。
 3. `entrypoint` 不是安全相对路径、含空段/`.`/`..`/绝对路径/shell 片段、根级保留名 `enabled` 或 `plugin.json`、父组件不是目录、组件含符号链接、目标不是普通文件、超过 256 MiB、SHA-256 不匹配。
 4. `config_schema` 不是 `type: object, additionalProperties: false` 空 schema；未知 manifest 字段在 serde 层拒绝。
-5. 声明的凭据未出现在环境；凭据值写入 manifest、包、命令行、日志或测试产物。
+5. 声明为 `required: true` 的凭据未出现或为空；凭据值写入 manifest、包、命令行、日志或测试产物。`required: false` 的凭据缺失不会阻止启动。
 6. 帧超限、协议版本不匹配、request id 不匹配、`ok`/`error_code` 矛盾、未知方法、附件操作。
 7. daemon 未取得 home 独占锁就装载渠道；插件 mutate 与 daemon discovery/startup 交错导致半应用状态。
+
+### 1.2.1 `credential_variables` 的精确形状（B2）
+
+`permissions.credential_variables` 是**对象数组**，不是字符串数组；`environment_variables` 才是字符串数组。合法示例：
+
+```json
+"permissions": {
+  "credential_variables": [
+    { "name": "EMO_FEISHU_APP_ID", "required": true },
+    { "name": "EMO_FEISHU_APP_SECRET", "required": true },
+    { "name": "EMO_FEISHU_OPTIONAL_TOKEN", "required": false }
+  ],
+  "environment_variables": ["EMO_FEISHU_DOMAIN"]
+}
+```
+
+精确规则：
+
+- 每个凭据对象必须有且只有 `name` 与 `required`；`name` 是环境变量**名**，不是值；`required` 必须是 JSON boolean。
+- `name` 遵循大写 ASCII 名称规则：首字符为 `A-Z` 或 `_`，后续为 `A-Z`、`0-9` 或 `_`；小写、空格、连字符、空串都拒绝。
+- `required: true`：宿主在 spawn 前检查该变量存在且非空，否则 spawn 失败并返回脱敏诊断。
+- `required: false`：缺失是合法的；存在时仍会转发给 child。
+- `credential_variables[].name` 与 `environment_variables[]` 共享同一个唯一性集合；同一名称在任一列表重复都拒绝。
+- 宿主先清空 child 环境，再只复制固定基础变量、manifest 声明的非秘密变量，以及存在且声明过的凭据；不会把凭据值写入 manifest、包、命令行或日志。
+
+正例/反例（均可写成 fixture 断言）：
+
+| 输入 | 结果 |
+| --- | --- |
+| `[{"name":"EMO_A","required":true}]`，环境有非空 `EMO_A` | 允许 spawn，变量被转发 |
+| `[{"name":"EMO_A","required":true}]`，环境缺失或 `EMO_A=""` | spawn 失败 |
+| `[{"name":"EMO_A","required":false}]`，环境缺失 | 允许 spawn，不转发 |
+| `["EMO_A"]`（字符串而非对象） | manifest 反序列化失败 |
+| `[{"name":"EMO_A"}]`（缺 `required`） | manifest 反序列化失败 |
+| `[{"name":"EMO_A","required":"true"}]` | manifest 反序列化失败 |
+| `[{"name":"emo_a","required":true}]` | manifest 校验失败 |
+| `credential_variables` 与 `environment_variables` 同时声明 `EMO_A` | manifest 校验失败 |
 
 `[尚未实现]` OS 级网络/文件沙箱：`network_domains` 只是审查元数据，不强制执行；原生 child 继承本机 OS 用户权限。不要宣称插件“被沙箱隔离”。
 
@@ -77,7 +175,7 @@ v1 manifest 共 13 个顶层字段，渠道与 Harness 共用：
 | `core_compatibility` | 是 | `min_core_version` 与 `max_core_version` 闭区间；当前实现按三段语义版本比较。 |
 | `entrypoint` | 是 | 包内相对可执行文件路径；见 1.2 的 fail-closed 规则。 |
 | `integrity` | 是 | `sha256` 为 64 位小写十六进制；安装、list/info 与 spawn 前都会校验。 |
-| `permissions` | 是 | 声明 `network_domains`、`credential_variables`、`environment_variables`、`capabilities`、`send_scope`、`attachments`；只声明，不自我授权。 |
+| `permissions` | 是 | 声明 `network_domains`、`credential_variables`（`{name, required}` 对象数组）、`environment_variables`（字符串数组）、`capabilities`、`send_scope`、`attachments`；只声明，不自我授权。 |
 | `config_schema` | 是 | 当前仅接受空对象 schema；防止未校验用户配置跨边界。完整 schema 求值器尚未实现。 |
 | `lifecycle` | 是 | `startup=on_demand`、`shutdown=graceful_then_terminate`、`crash_policy=bounded_restart`；`request_timeout_ms` 1–60000；`max_in_flight` 1–1024，但 v1 运行时实际串行化，有效并发为 1。 |
 
@@ -92,18 +190,18 @@ v1 manifest 共 13 个顶层字段，渠道与 Harness 共用：
 5. **标识符**：512 字节边界与超限拒绝；每个字段（source/conversation/message/sender hash/reply/mentions）单独测；去重只保存固定 digest；确认前重发仍可投递，确认后重复被抑制。
 6. **正文不落盘**：用唯一 canary 文本走一遍“入站 → 读取 → 发送 → 重启”，扫描数据库、日志、插件包、测试产物目录和临时目录中的文件字节，canary 不得出现；同时断言 store schema 只含 task facts 引用字段，不允许 `body/text/content/payload/plaintext/message_body` 之类列。envelope 的 Debug 输出不得打印正文。此口径对应现有 `canary_does_not_reach_disk_after_send_receive_and_restart` 与 store architecture test。
 7. **不抢焦点**：只适用于桌面自动化渠道。用 fake desktop 记录所有 UI 操作，断言没有 activate/frontmost/点击非授权窗口/按键注入/修改剪贴板；锁定屏幕、辅助功能权限未知或撤销、目标不匹配时必须返回明确 `DesktopFailure` 且不能操作 UI。现有 `wechat_desktop_privacy` 测试覆盖部分语义，但当前仅为静态 fake，不是真实 GUI 证明；新增桌面渠道必须在自己的 fake/隔离环境里给出同等断言。
-8. **显式发送授权**：默认 `Policy::default()` 与 `EMO_ALLOW_SEND` 均为拒绝；空 allowlist 不视为放行。用两个用例：未设置 `EMO_ALLOW_SEND=1` 时 `send_text` 被拒；开启后 channel 或 conversation 不在 allowlist 仍被拒。桌面渠道还要人工目标批准与 draft/target 校验。现有 `policy_default_denies_send_until_explicitly_enabled` 和 `wechat_desktop_send_is_blocked_without_explicit_allowlist` 是参考。
+8. **显式发送授权**：按第 1.2 节的正反例表逐项断言，不能只测“默认拒绝”。至少覆盖：`allow_send=false` 时无论 allowlist 空/非空都拒绝 channel；候选默认拒绝而 `master` 默认允许（用于基线区分）；`allow_send=true` 且两个 allowlist 都为空时所有目标允许；非空 channel/conversation 列表的精确匹配与不匹配；`EMO_ALLOW_SEND` 的合法值、非法值启动失败，以及未设置时候选/主线的差异。桌面渠道还要人工目标批准与 draft/target 校验。现有 `policy_default_denies_send_until_explicitly_enabled` 和 `wechat_desktop_send_is_blocked_without_explicit_allowlist` 是参考，但前者只覆盖候选默认，不能单独证明 allowlist 语义。
 9. **架构**：`emo-daemon` 与 `emo-cli` 生产依赖不静态链接 `emo-channel-*`；新增渠道只有插件包依赖。对应 `emo-plugin-host/tests/architecture.rs`。
 10. **进程与隐私**：默认禁用；启用后按需启动；disable/remove 需 daemon 停止；凭据只按 manifest 名称传递且诊断脱敏；stderr 不进入日志；stdout 无内容。
 
 ## 2. Harness 契约
 
-### 2.1 已实现的 Harness 适配器与插件
+### 2.1 Harness 路径：候选与 `master` 的分界
 
-今日存在两条 Harness 路径，不要混写：
+存在两条 Harness 路径，不要混写：
 
-- **内置文件型 registry**：`crates/emo-harness/src/registry.rs` 的 `ADAPTERS` 列出 20 个官方 user-scope stdio 配置契约；`capability.rs` 保存路径解析/检测/项目层覆盖检查；`render.rs` 负责严格 JSON、TOML、YAML 的无损合并。`emo setup` 当前从这里生成计划。
-- **Harness runtime plugin**：manifest 同为 13 字段；必须只声明 `harness.plan`，协议 v1；插件返回声明式 plan，CLI 保留路径授权、符号链接边界检查、0600/0644 mode 校验、base64 校验、锁写与回滚。当前 `plan_with_plugins()` 是 **Codex 专用 overlay**：它硬编码 `enabled_harness("codex")`、两个精确路径和 `plugin_id=="codex"`。其它 Harness descriptor 在 `packaging/harness-adapters/` 只是 disabled 的规划元数据，不是可执行 runtime plugin。
+- **内置文件型 registry（`master` 与候选都有）**：`crates/emo-harness/src/registry.rs` 的 `ADAPTERS` 列出 20 个官方 user-scope stdio 配置契约；`capability.rs` 保存路径解析/检测/项目层覆盖检查；`render.rs` 负责严格 JSON、TOML、YAML 的无损合并。`emo setup` 当前从这里生成计划。
+- **Harness runtime plugin（仅候选 `6efdf6e5`）**：manifest 同为 13 字段；必须只声明 `harness.plan`，协议 v1；插件返回声明式 plan，CLI 保留路径授权、符号链接边界检查、0600/0644 mode 校验、base64 校验、锁写与回滚。候选的 `plan_with_plugins()` 仍是 **Codex 专用 overlay**：它硬编码 `enabled_harness("codex")`、两个精确路径和 `plugin_id=="codex"`。其它 Harness descriptor 在 `packaging/harness-adapters/` 只是 disabled 的规划元数据，不是可执行 runtime plugin。`master` 没有这条 runtime plugin 路径。
 
 新增 Harness 插件必须实现 `harness.plan` 和 `shutdown`。plan 返回 `plugin_id`、`label`、`detected`、`evidence`、`writes`、`restart`；每个 write 含 `path`、`bytes_base64`、`mode`。插件不执行写操作，不启动 Harness，不读取凭据，不做登录。宿主是唯一的写入授权者。
 
@@ -123,11 +221,44 @@ v1 manifest 共 13 个顶层字段，渠道与 Harness 共用：
 | 8 | `core_compatibility` | 是 | `min_core_version`/`max_core_version`，当前示例均为 `0.1.0..=0.1.0`。 |
 | 9 | `entrypoint` | 是 | `bin/emo-plugin-<id>` 一类包内相对路径；descriptor 阶段允许尚未构建，但真正安装前必须存在、非符号链接、SHA-256 匹配。不能把“descriptor 存在”当成可执行。 |
 | 10 | `integrity` | 是 | `sha256: "@SHA256@"` 模板由打包步骤替换为真实摘要；禁止通配、空值或关闭校验。 |
-| 11 | `permissions` | 是 | Harness 当前必须 `capabilities: ["harness.plan"]`、`send_scope` 缺失、`attachments: false`；`network_domains`、`credential_variables`、`environment_variables` 为空或按真实需求声明。声明不是授权。 |
+| 11 | `permissions` | 是 | Harness 当前必须 `capabilities: ["harness.plan"]`、`send_scope` 缺失、`attachments: false`。当前 13 个 packaging descriptor 还要求 `network_domains`、`credential_variables`、`environment_variables` 精确为空数组；通用 host 虽然允许声明合法项，但 descriptor 测试的精确期望尚未放宽。声明不是授权。 |
 | 12 | `config_schema` | 是 | `{type:"object", additionalProperties:false, properties:{}}`；当前不允许未知配置字段。 |
 | 13 | `lifecycle` | 是 | 固定 `on_demand` / `graceful_then_terminate` / `bounded_restart`，timeout 1–60000 ms，`max_in_flight` 1–1024（实际串行）。 |
 
-现有 descriptor 与 `ADAPTERS` 中的 `id`、`label`、`api_version`、`protocol_version`、`core_min_version`、`core_max_version`、`capabilities` 由 `packaging_descriptors_match_registry_metadata_and_closed_contract` 交叉检查。新增 descriptor 时必须同步该 fixture 和测试，否则一致性测试失败。
+现有 descriptor 与 `ADAPTERS` 的交叉检查（B3）不是“整个 Rust struct 序列化后全等”，而是 `packaging_descriptors_match_registry_metadata_and_closed_contract` 对指定字段做精确投影。新增 descriptor 必须满足下表；任何一项不等都失败。
+
+| descriptor 字段 | 精确断言 |
+| --- | --- |
+| 顶层键集合 | 必须**恰好**是 13 个字段；多一个 `install_args`、少一个 `lifecycle` 都失败 |
+| `manifest_version` | JSON 数字 `1` |
+| `id` | 等于 descriptor 所在条目的 id，也等于 `ADAPTERS` 中该条目的 `id` |
+| `display_name` | 等于 registry 的 `label`（不是 `id`，也不是 `version`） |
+| `version` | 等于 registry 的 `adapter_version`（当前全为 `0.1.0`） |
+| `plugin_type` | 字符串 `harness` |
+| `api_version` | 等于 registry 的 `api_version`（当前全为 `1`） |
+| `protocol_version` | 等于 registry 的 `protocol_version`（当前全为 `1`） |
+| `core_compatibility` | 恰好为 `{"min_core_version": <adapter.core_min_version>, "max_core_version": <adapter.core_max_version>}`；不能多键或少键 |
+| `entrypoint` | 恰好为 `bin/emo-plugin-{id}` |
+| `integrity` | 恰好为 `{"sha256": "@SHA256@"}`；模板阶段不是实际摘要，打包后才替换 |
+| `permissions` | 恰好为 `{"network_domains": [], "credential_variables": [], "environment_variables": [], "capabilities": ["harness.plan"], "attachments": false}`；不能出现 `send_scope` |
+| `config_schema` | 恰好为 `{"type":"object","additionalProperties":false,"properties":{}}` |
+| `lifecycle` | 恰好为 `{"startup":"on_demand","shutdown":"graceful_then_terminate","request_timeout_ms":5000,"max_in_flight":1,"crash_policy":"bounded_restart"}` |
+
+注意：`lifecycle` 的 5000/1 是**这个 descriptor 测试的精确期望值**，不是 host 校验范围的全部；host 仍允许 1–60000 ms 和 1–1024，但当前 13 个 descriptor 必须写精确值。当前测试枚举 13 个 descriptor（`amp`、`continue`、`cursor`、`devin-local`、`factory-droid`、`goose`、`gptme`、`junie-cli`、`opencode`、`pi`、`roo-code`、`t3-code`、`zed`），`ADAPTERS` 另有 7 个 registry-only 条目没有 packaging descriptor；因此不能反推“20 个都有 descriptor”。每个 id 在 fixture 中还必须恰好出现一次。
+
+可检验的正反例：
+
+| descriptor 变化 | 预期 |
+| --- | --- |
+| `amp` 原样 | 通过 |
+| 增加 `"install_args": ["bot","tools","add"]` | 顶层键集合失败 |
+| `display_name` 从 `"Amp"` 改为 `"amp"` | 与 registry `label` 不等，失败 |
+| `version` 从 `"0.1.0"` 改为 `"0.2.0"` | 与 `adapter_version` 不等，失败 |
+| `entrypoint` 从 `"bin/emo-plugin-amp"` 改为 `"bin/emo-plugin-other"` | 失败 |
+| `permissions` 增加 `"send_scope": "conversation"` | 精确对象断言失败 |
+| `lifecycle.request_timeout_ms` 改为 `6000` | 精确对象断言失败（即使 host 范围允许） |
+| `config_schema.properties` 增加一个配置键 | 精确 schema 断言失败（且 host 只接受空 properties） |
+| fixture 中同一 id 出现两次 | “恰好一次”断言失败 |
 
 ### 2.3 `install_args` / `remove_args` 与 `<NAME>` 守卫
 
@@ -145,7 +276,7 @@ v1 manifest 共 13 个顶层字段，渠道与 Harness 共用：
 
 ### 2.4 渲染规则：合法配置与必须拒绝
 
-已实现的 fail-closed 规则应提炼为新增 Harness 的一致性要求；插件/适配器引用时必须逐条满足：
+候选 `6efdf6e5` 中已实现的 fail-closed 规则应提炼为新增 Harness 的一致性要求；`master` 没有 runtime plugin 路径，不能把这些规则说成主线已具备。插件/适配器引用时必须逐条满足：
 
 1. **路径**：`emo-mcp` 命令与 `EMO_HOME` 必须是绝对路径且 UTF-8可编码；配置路径默认相对 user home，不能猜 workspace 路径；location override 必须以官方路径为准，未知 override 不猜路径。
 2. **JSON**：只接受严格 JSON；JSONC 不支持。JSONC/strict JSON 同时存在导致读取歧义时 fail closed，不猜客户端读哪个。重复对象键在任意深度拒绝，避免 last-wins 丢掉安全策略。非 object 根、容器不是 object（`mcpServers`、`amp.mcpServers`、`mcp.servers`、`context_servers`）拒绝。
@@ -159,7 +290,7 @@ v1 manifest 共 13 个顶层字段，渠道与 Harness 共用：
 
 ### 2.5 Harness 一致性测试清单
 
-1. **descriptor**：13 字段且无未知字段；与 `ADAPTERS` fixture 的 id/label/version/api/protocol/core/capabilities 一致；`harness.plan` 唯一 capability；空 config schema；`attachments=false`；没有 send scope。
+1. **descriptor**：13 个顶层键精确匹配；`display_name==label`、`version==adapter_version`、`entrypoint=="bin/emo-plugin-{id}"`、`integrity.sha256=="@SHA256@"`、`permissions`/`config_schema`/`lifecycle` 精确对象匹配（见 2.2 表）；`harness.plan` 唯一 capability；`attachments=false`；没有 send scope；每个 fixture id 恰好一次。不要只比较 `id`/`api_version`/`protocol_version` 就宣称通过。
 2. **integrity**：模板 SHA 占位符被替换；缺失/篡改可执行 fail closed；未知占位符拒绝。
 3. **plan 协议**：v1 版本回显、request id 匹配、2 MiB 边界、错误码一致；未知方法拒绝；detected=false 时无 writes。
 4. **路径授权**：任何不在 registry/宿主席白名单内的路径拒绝；override 只在官方允许时使用；相对路径、非 UTF-8、越界路径拒绝。
@@ -172,7 +303,7 @@ v1 manifest 共 13 个顶层字段，渠道与 Harness 共用：
 
 ## 3. 注册点目录：今天新增一个渠道/适配器必须手改哪些核心文件
 
-下表是 PR #28 head 的实际耦合证据。**契约 v1 的目标是让这张表变空或只保留声明式一行**；今天它还远非空表。所有路径相对仓库根。
+下表是冻结候选 PR #28 head `6efdf6e5` 的实际耦合证据；它不表示 `master` 已有插件宿主。`master` `340ea106` 没有 `emo-plugin-host`，因此“只写插件”在主线尚未成立，本表是其候选路径上仍需消灭的耦合。**契约 v1 的目标是让这张表变空或只保留声明式一行**；今天它还远非空表。所有路径相对仓库根。
 
 | # | 必须手改的核心位置 | 新增渠道 | 新增文件型 Harness | 新增 connector Harness | 今天为什么必须改 | v1 目标如何消灭 |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -188,7 +319,7 @@ v1 manifest 共 13 个顶层字段，渠道与 Harness 共用：
 | 10 | `crates/emo-harness/src/lib.rs` 的 `pub use` 导出 | — | ✓ | ✓ | 新模块/类型需导出给 CLI | 插件化后核心不应为新平台改导出 |
 | 11 | `crates/emo-cli/src/main.rs` 的 `HarnessAction::Show` 格式 match | — | ✓ | ✓ | `harness show` 对 10 种格式硬编码人类说明 | `[尚未实现]` 说明文本由适配器/插件提供且经 terminal-safe 过滤 |
 | 12 | `crates/emo-cli/src/setup.rs` 的 `SetupOptions::from_env`、`plan()`、`plan_with_plugins()` | — | ✓ | ✓ | native 路径 redirect、project override 校验、Codex 专用 overlay 都在核心 | `[尚未实现]` 通用 plan 管线 + 插件声明；删除 `plugin_id=="codex"` 和两路径硬编码 |
-| 13 | `crates/emo-harness/tests/fixtures/install.json` 与 `tests/install_contract.rs` | — | ✓ | ✓ | 每个 registry 条目必须有离线 fixture，descriptor 交叉检查也枚举路径 | 可保留通用一致性测试，但不应枚举每个插件路径 |
+| 13 | `crates/emo-harness/tests/fixtures/install.json` 与 `tests/install_contract.rs` | — | ✓ | — | 当前只为 13 个有 packaging descriptor 的 registry 条目建 fixture，并由测试枚举这些 descriptor 路径；新增 descriptor 要同时加 fixture/测试 | 可保留通用一致性测试，但不应枚举每个插件路径 |
 | 14 | `crates/emo-core/tests/docs_index.rs` 及 `docs/subsystems/*` 索引 | ✓ | ✓ | ✓ | 文档索引测试覆盖本地链接；新子系统文档必须挂进索引 | 插件目录自带文档链接，核心索引仅保留通用入口 |
 | 15 | `packaging/harness-adapters/README.md`、`docs/install.md`、`docs/security.md`、`docs/harness-matrix.md` | — | ✓ | ✓ | 支持矩阵/限制需人工维护 | 部分可声明式生成；本文不改这些正在集成的文档 |
 
@@ -203,7 +334,7 @@ v1 manifest 共 13 个顶层字段，渠道与 Harness 共用：
 - `protocol_version`：wire 格式破坏性变化时递增。channel v2 改变 idle result 以携带显式 connectivity，host 保留 v1 兼容；Harness 仍为 v1。
 - 插件 `version`：插件自身 semver，独立升级，不改变契约。
 - `core_compatibility`：闭区间；插件作者不能通过扩大上限声称未验证兼容。
-- 契约文档版本：本文描述 v1；`install_args`/`remove_args`/`<NAME>` 连接器条款标为 v1.1 目标，只有核心改造完成并通过一致性测试后才能从 `[尚未实现]` 转为“已实现”。
+- 契约文档版本：本文描述 v1；`install_args`/`remove_args`/`<NAME>` 连接器条款标为 v1.1 目标，只有核心改造完成、通过一致性测试并进入主线后，才能从 `[尚未实现]` 转为“主线已实现”。候选分支上的实现最多标为“候选已实现”。
 
 ### 4.2 什么算破坏性变更
 
@@ -231,7 +362,7 @@ v1 manifest 共 13 个顶层字段，渠道与 Harness 共用：
 1. 在插件自己的包目录建 `plugin.json` 和 `bin/<executable>`；`id` 用小写 ASCII，目录名与 `id` 一致。
 2. 填 13 个 manifest 字段；channel 协议建议 v2；声明 `channel.receive_text`，需要发送才声明 `channel.send_text` 与 `send_scope:"conversation"`；`attachments` 保持 false。
 3. 实现 `channel.next_event`、`channel.send_text`、`shutdown`；envelope 只带引用；显式上报 connectivity；按 `error_code` 生命周期返回错误；在宿主确认后再记录去重 id。
-4. 只通过 manifest 声明凭据名；环境变量名不含真实值；stdin/stdout 严格 JSON 行；不向 stdout/stderr 写正文。
+4. 只通过 `credential_variables: [{name, required}]` 声明凭据名和必填性；`environment_variables` 用字符串数组；环境变量名不含真实值；stdin/stdout 严格 JSON 行；不向 stdout/stderr 写正文。
 5. 计算 entrypoint SHA-256，填入 `integrity.sha256`；按打包约定生成安装包。
 6. 用 fake/本地 fixture 跑第 1.4 节全部一致性测试，尤其是 canary 不落盘、不抢焦点（桌面渠道）、显式发送授权。
 7. 安装并默认禁用；由操作员审查 manifest、设置凭据、`emo plugin enable <id>`；发送由 `EMO_ALLOW_SEND=1` 和 allowlist 单独授权。
