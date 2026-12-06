@@ -1532,7 +1532,7 @@ fn diagnose_email_accounts(environment: &dyn Environment, diagnostic: &mut Chann
     let mut prefixes = BTreeSet::new();
     let mut parsed = Vec::with_capacity(account_ids.len());
     let mut collision = false;
-    for account_id in account_ids {
+    for account_id in &account_ids {
         let prefix = account_env_prefix(account_id);
         collision |= !prefixes.insert(prefix.clone());
         if validate_account_id(account_id).is_err() {
