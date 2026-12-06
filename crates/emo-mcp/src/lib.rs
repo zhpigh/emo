@@ -156,15 +156,15 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "send_message",
-            "description": "Send a text message or a local file through a connected channel. Google Chat, Matrix, Mastodon, and Viber are text-only; file_path is unsupported for googlechat, matrix, mastodon, and viber. Mastodon sends are replies only and require reply_to. Viber receive is blocked pending owner-approved public webhook ingress. Use wechat for WeChat, wecom for Enterprise WeChat, slack for Slack, googlechat for Google Chat, matrix for Matrix, mastodon for Mastodon, and viber for Viber; these are separate channels.",
+            "description": "Send a text message or a local file through a connected channel. Google Chat, LINE, Matrix, Mastodon, and Viber are text-only; file_path is unsupported for googlechat, line, matrix, mastodon, and viber. LINE supports explicit push only; receive and reply are unavailable pending an owner-approved inbound path. LINE sends are prepared by the daemon but not executed until the owner approves the exact pending operation with `emo approve-line-send`; MCP cannot approve it. Mastodon sends are replies only and require reply_to. Matrix uses explicit text sends with raw room ids. Viber supports outbound text only; Viber receive is blocked pending owner-approved public HTTPS webhook ingress. Use wechat for WeChat, wecom for Enterprise WeChat, slack for Slack, googlechat for Google Chat, line for LINE, matrix for Matrix, mastodon for Mastodon, and viber for Viber; these are separate channels.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "channel": { "type": "string", "description": "Channel id, for example feishu, dingtalk, qq, discord, slack, telegram, googlechat (official Google Chat API), matrix (official Matrix Client-Server API), mastodon (official Mastodon API), viber (official Viber Bot API, outbound-only), wechat (WeChat), or wecom (Enterprise WeChat)." },
-                    "conversation_id": { "type": "string", "description": "Feishu chat id; DingTalk, QQ, or WeCom user:<id> / group:<id>; Discord channel:<channel_id>; Slack channel:<channel_id> / dm:<app_dm_id>; Telegram chat:<numeric_chat_id> or chat:<numeric_chat_id>:topic:<topic_id>; Google Chat spaces/{space_id}; Matrix raw room id such as !room:example.org; Mastodon mention:<account_id>; Viber user:<viber_user_id>" },
+                    "channel": { "type": "string", "description": "Channel id, for example feishu, dingtalk, qq, discord, slack, telegram, googlechat (official Google Chat API), line (official LINE Messaging API push only), matrix (official Matrix Client-Server API), mastodon (official Mastodon API), viber (official Viber Bot API, outbound-only), wechat (WeChat), or wecom (Enterprise WeChat)." },
+                    "conversation_id": { "type": "string", "description": "Feishu chat id; DingTalk, QQ, or WeCom user:<id> / group:<id>; Discord channel:<channel_id>; Slack channel:<channel_id> / dm:<app_dm_id>; Telegram chat:<numeric_chat_id> or chat:<numeric_chat_id>:topic:<topic_id>; Google Chat spaces/{space_id}; LINE user:U<userId>, group:C<groupId>, or room:R<roomId>; Matrix raw room id such as !room:example.org; Mastodon mention:<account_id>; Viber user:<viber_user_id>" },
                     "text": { "type": "string" },
-                    "file_path": { "type": "string", "description": "Path inside EMO_SEND_ROOT for channels that support file sends; arbitrary local paths are rejected. Google Chat (googlechat), Matrix (matrix), Mastodon (mastodon), and Viber (viber) are text-only and reject file_path." },
-                    "reply_to": { "type": "string", "description": "Mastodon requires the inbound envelope message_id as reply_to: mention:<account_id>:<status_id> for a status observed in an authenticated mention notification. Matrix replies are unsupported." }
+                    "file_path": { "type": "string", "description": "Path inside EMO_SEND_ROOT for channels that support file sends; arbitrary local paths are rejected. Google Chat (googlechat), LINE (line), Matrix (matrix), Mastodon (mastodon), and Viber (viber) are text-only and reject file_path." },
+                    "reply_to": { "type": "string", "description": "Mastodon requires the inbound envelope message_id as reply_to: mention:<account_id>:<status_id> for a status observed in an authenticated mention notification. LINE reply is unavailable pending an owner-approved inbound path. Matrix replies are unsupported." }
                 },
                 "required": ["channel", "conversation_id"],
                 "additionalProperties": false
@@ -259,6 +259,11 @@ async fn call_tool(client: &IpcClient, params: &Value) -> Result<String, String>
             let channel = required_string(&arguments, "channel")?;
             let conversation_id = required_string(&arguments, "conversation_id")?;
             let reply_to = optional_string(&arguments, "reply_to")?;
+            if channel == "line" && reply_to.is_some() {
+                return Err(
+                    "LINE reply is unavailable until an owner-approved inbound path exists".into(),
+                );
+            }
             let text = arguments.get("text").and_then(Value::as_str);
             let file_path = arguments.get("file_path").and_then(Value::as_str);
             let (body_base64, file_name) = match (text, file_path) {
@@ -267,21 +272,22 @@ async fn call_tool(client: &IpcClient, params: &Value) -> Result<String, String>
                 }
                 (Some(text), None) => (BASE64.encode(text.as_bytes()), None),
                 (None, Some(path)) => {
-                    if channel == "googlechat" {
-                        return Err(
-                            "Google Chat supports text sends only; file_path is unsupported".into(),
-                        );
-                    }
-                    if channel == "mastodon" {
-                        return Err(
-                            "Mastodon supports reply text sends only; file_path is unsupported"
-                                .into(),
-                        );
-                    }
-                    if channel == "viber" {
-                        return Err(
-                            "Viber supports text sends only; file_path is unsupported".into()
-                        );
+                    let text_only_channel = match channel.as_str() {
+                        "googlechat" => Some("Google Chat"),
+                        "line" => Some("LINE"),
+                        "mastodon" => Some("Mastodon"),
+                        "viber" => Some("Viber"),
+                        _ => None,
+                    };
+                    if let Some(display_name) = text_only_channel {
+                        let behavior = if display_name == "Mastodon" {
+                            "reply text sends"
+                        } else {
+                            "text sends"
+                        };
+                        return Err(format!(
+                            "{display_name} supports {behavior} only; file_path is unsupported"
+                        ));
                     }
                     if channel == "matrix" {
                         return Err(
@@ -310,16 +316,26 @@ async fn call_tool(client: &IpcClient, params: &Value) -> Result<String, String>
                 }
                 (None, None) => return Err("provide text or file_path".into()),
             };
-            client
-                .request(Command::SendMessage {
-                    channel,
-                    conversation_id,
-                    body_base64,
-                    file_name,
-                    reply_to,
-                })
-                .await
-                .map_err(|error| error.to_string())?
+            if channel == "line" {
+                client
+                    .request(Command::PrepareLineSend {
+                        conversation_id,
+                        body_base64,
+                    })
+                    .await
+                    .map_err(|error| error.to_string())?
+            } else {
+                client
+                    .request(Command::SendMessage {
+                        channel,
+                        conversation_id,
+                        body_base64,
+                        file_name,
+                        reply_to,
+                    })
+                    .await
+                    .map_err(|error| error.to_string())?
+            }
         }
         _ => return Err(format!("unknown tool: {name}")),
     };
@@ -332,6 +348,24 @@ async fn call_tool(client: &IpcClient, params: &Value) -> Result<String, String>
         }
         ResponseBody::Messages { messages } => json!({ "messages": messages }),
         ResponseBody::Sent { sent } => json!({ "sent": sent }),
+        ResponseBody::SentButRecordingFailed { sent } => json!({
+            "status": "sent_but_recording_failed",
+            "sent": sent,
+            "next_step": "Do not retry or reapprove automatically; the channel accepted the message but its task fact could not be recorded."
+        }),
+        ResponseBody::LineSendPrepared { prepared } => {
+            let operation_id = prepared.operation_id.clone();
+            json!({
+                "status": "owner_confirmation_required",
+                "prepared": prepared,
+                "next_step": format!("The owner must inspect the exact destination and content, then run `emo approve-line-send {operation_id}` with EMO_LINE_SEND_CONFIRMATION_KEY set. MCP cannot confirm on the owner's behalf.")
+            })
+        }
+        ResponseBody::LineSendPending { pending } => json!({
+            "status": "owner_confirmation_required",
+            "prepared": emo_daemon::confirmation::LineSendPrepared::from(&pending),
+            "next_step": "The owner must inspect the exact destination and content in a visible terminal. MCP cannot confirm on the owner's behalf."
+        }),
         ResponseBody::DesktopStatus { status } => json!({ "status": status }),
         ResponseBody::DesktopConversations {
             status,
@@ -396,6 +430,169 @@ async fn write_message<W: AsyncWrite + Unpin>(writer: &mut W, value: &Value) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use async_trait::async_trait;
+    use emo_core::{
+        AttachmentRef, Channel, ChannelInfo, ChannelSender, EmoResult, EventSource, InboundMessage,
+        Policy, RateBudget, SecretBytes, SentRef,
+    };
+    use emo_daemon::{EmoPaths, ServerConfig, start};
+    use emo_testkit::FakeChannel;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct FakeLineChannel {
+        inner: FakeChannel,
+        sends: Arc<AtomicUsize>,
+    }
+
+    impl FakeLineChannel {
+        fn new() -> (Self, emo_testkit::FakeInjector) {
+            let (inner, injector) = FakeChannel::new();
+            (
+                Self {
+                    inner,
+                    sends: Arc::new(AtomicUsize::new(0)),
+                },
+                injector,
+            )
+        }
+    }
+
+    #[async_trait]
+    impl EventSource for FakeLineChannel {
+        fn id(&self) -> &str {
+            "line"
+        }
+
+        async fn next_event(&self) -> Option<InboundMessage> {
+            self.inner.next_event().await
+        }
+
+        async fn shutdown(&self) {
+            self.inner.shutdown().await;
+        }
+    }
+
+    #[async_trait]
+    impl ChannelSender for FakeLineChannel {
+        async fn send_text(
+            &self,
+            conversation_id: &str,
+            text: &SecretBytes,
+            reply_to: Option<&str>,
+        ) -> EmoResult<SentRef> {
+            self.sends.fetch_add(1, Ordering::SeqCst);
+            self.inner.send_text(conversation_id, text, reply_to).await
+        }
+
+        async fn send_file(
+            &self,
+            conversation_id: &str,
+            file_name: &str,
+            bytes: &SecretBytes,
+            reply_to: Option<&str>,
+        ) -> EmoResult<SentRef> {
+            self.sends.fetch_add(1, Ordering::SeqCst);
+            self.inner
+                .send_file(conversation_id, file_name, bytes, reply_to)
+                .await
+        }
+
+        async fn download_file(
+            &self,
+            attachment: &AttachmentRef,
+            destination: &std::path::Path,
+        ) -> EmoResult<u64> {
+            self.inner.download_file(attachment, destination).await
+        }
+    }
+
+    #[async_trait]
+    impl Channel for FakeLineChannel {
+        fn info(&self) -> ChannelInfo {
+            ChannelInfo {
+                id: self.id().into(),
+                display_name: "Fake LINE".into(),
+                connected: true,
+                can_send_text: true,
+                can_send_file: false,
+                can_download: false,
+            }
+        }
+
+        async fn connect(&self) -> EmoResult<()> {
+            self.inner.connect().await
+        }
+    }
+
+    #[tokio::test]
+    async fn mcp_line_send_prepares_without_adapter_execution() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = EmoPaths::from_home(temp.path().join("emo"));
+        let (line, _injector) = FakeLineChannel::new();
+        let sends = line.sends.clone();
+        let config = ServerConfig {
+            policy: Policy {
+                allowed_channels: vec!["line".into()],
+                allowed_conversations: vec!["user:U123".into()],
+                rate: RateBudget {
+                    per_minute: 1,
+                    per_hour: 1,
+                },
+                ..Policy::default()
+            },
+            line_send_confirmation_key: Some(SecretBytes::from_text(
+                "0123456789abcdef0123456789abcdef",
+            )),
+            ..ServerConfig::default()
+        };
+        let daemon = start(paths.clone(), config, vec![Arc::new(line)])
+            .await
+            .unwrap();
+        let client = IpcClient::new(&paths);
+        let result = call_tool(
+            &client,
+            &json!({
+                "name": "send_message",
+                "arguments": {
+                    "channel": "line",
+                    "conversation_id": "user:U123",
+                    "text": "exact MCP fixture"
+                }
+            }),
+        )
+        .await
+        .unwrap();
+        let value: Value = serde_json::from_str(&result).unwrap();
+        assert_eq!(value["status"], "owner_confirmation_required");
+        assert_eq!(value["prepared"]["channel"], "line");
+        assert_eq!(value["prepared"]["conversation_id"], "user:U123");
+        assert!(value.get("pending").is_none());
+        assert!(!result.contains("exact MCP fixture"));
+        assert!(!result.contains(&BASE64.encode(b"exact MCP fixture")));
+        assert!(!result.contains("body_base64"));
+        assert!(
+            value["next_step"]
+                .as_str()
+                .unwrap()
+                .contains(value["prepared"]["operation_id"].as_str().unwrap())
+        );
+        assert_eq!(sends.load(Ordering::SeqCst), 0);
+
+        let direct_error = client
+            .request(Command::SendMessage {
+                channel: "line".into(),
+                conversation_id: "user:U123".into(),
+                body_base64: BASE64.encode(b"exact MCP fixture"),
+                file_name: None,
+                reply_to: None,
+            })
+            .await
+            .unwrap_err();
+        assert!(direct_error.to_string().contains("owner confirmation"));
+        assert_eq!(sends.load(Ordering::SeqCst), 0);
+        daemon.shutdown().await.unwrap();
+    }
 
     #[test]
     fn exposes_required_tools() {
@@ -440,6 +637,7 @@ mod tests {
         assert!(description.contains("wechat"));
         assert!(description.contains("wecom"));
         assert!(description.contains("slack"));
+        assert!(description.contains("line"));
         assert!(description.contains("separate channels"));
         assert!(
             send["inputSchema"]["properties"]["conversation_id"]["description"]
@@ -450,7 +648,7 @@ mod tests {
     }
 
     #[test]
-    fn googlechat_mastodon_and_viber_are_advertised_as_text_only() {
+    fn googlechat_line_mastodon_and_viber_are_advertised_as_text_only() {
         let send = tool_definitions()
             .into_iter()
             .find(|tool| tool["name"] == "send_message")
@@ -458,6 +656,7 @@ mod tests {
         let description = send["description"].as_str().unwrap();
         assert!(description.contains("text-only"));
         assert!(description.contains("Viber receive is blocked"));
+        assert!(description.contains("LINE supports explicit push only"));
         assert!(description.contains("Mastodon sends are replies only"));
         let schema = &send["inputSchema"]["properties"];
         assert!(
@@ -475,19 +674,24 @@ mod tests {
     }
 
     #[test]
-    fn matrix_is_advertised_with_raw_room_ids_and_text_only_support() {
+    fn line_and_matrix_are_advertised_with_their_send_contracts() {
         let send = tool_definitions()
             .into_iter()
             .find(|tool| tool["name"] == "send_message")
             .unwrap();
-        assert!(send["description"].as_str().unwrap().contains("matrix"));
+        let description = send["description"].as_str().unwrap();
+        assert!(description.contains("LINE supports explicit push only"));
+        assert!(description.contains("receive and reply are unavailable"));
+        assert!(description.contains("Matrix"));
         let channel = send["inputSchema"]["properties"]["channel"]["description"]
             .as_str()
             .unwrap();
+        assert!(channel.contains("line"));
         assert!(channel.contains("matrix"));
         let target = send["inputSchema"]["properties"]["conversation_id"]["description"]
             .as_str()
             .unwrap();
+        assert!(target.contains("LINE user:U<userId>, group:C<groupId>, or room:R<roomId>"));
         assert!(target.contains("!room:example.org"));
         assert!(
             send["inputSchema"]["properties"]["file_path"]["description"]
@@ -530,6 +734,45 @@ mod tests {
                 .unwrap()
                 .contains("Mastodon (mastodon)")
         );
+    }
+
+    #[tokio::test]
+    async fn line_rejects_file_and_reply_before_ipc() {
+        let client = IpcClient::from_paths(
+            std::path::PathBuf::from("unused-line-socket"),
+            std::path::PathBuf::from("unused-line-token"),
+        );
+        let file_error = call_tool(
+            &client,
+            &json!({
+                "name": "send_message",
+                "arguments": {
+                    "channel": "line",
+                    "conversation_id": "user:U123",
+                    "file_path": "unused.txt"
+                }
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert!(file_error.contains("file_path is unsupported"));
+
+        let reply_error = call_tool(
+            &client,
+            &json!({
+                "name": "send_message",
+                "arguments": {
+                    "channel": "line",
+                    "conversation_id": "user:U123",
+                    "text": "fixture",
+                    "reply_to": "unverified-token"
+                }
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert!(reply_error.contains("owner-approved inbound path"));
+        assert!(!reply_error.contains("unverified-token"));
     }
 
     #[test]

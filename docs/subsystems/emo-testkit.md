@@ -38,6 +38,13 @@ bytes to a caller-chosen destination and record references.
   connector and HTTP transport, then scans isolated files and logs for plaintext.
 - `slack_lock_order.rs`: asserts only exclusive lock owners start Slack Socket
   Mode and a losing daemon makes zero connector calls or HTTP requests.
+- LINE crate tests: an in-process recording transport verifies push requests,
+  destination mapping, metadata-only sent references, reply rejection, and
+  fail-closed receive. Same-machine loopback mock servers verify the official
+  push/reply paths, JSON shapes, bearer/header handling, bounded responses, and
+  redacted failures. Architecture tests inspect production source for listener,
+  network-override, and capability violations. None contacts LINE or requires
+  real credentials.
 - `viber_canary.rs`: exercises real Viber outbound authorization with a fake
   transport, then restarts and scans isolated files and logs for plaintext.
 - `viber_lock_order.rs`: asserts Viber readiness runs only after an exclusive

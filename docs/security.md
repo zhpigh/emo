@@ -74,7 +74,7 @@ be steered by a malicious message body. The owner can narrow sending without
 recompiling:
 
 - `EMO_ALLOW_SEND=0` is the global kill switch (`1`, `true`, `false`, and `0` are accepted).
-- `EMO_ALLOWED_CHANNELS=feishu,dingtalk,qq,discord,wecom,slack,telegram,googlechat,matrix,mastodon,messenger,viber` is a comma-separated channel
+- `EMO_ALLOWED_CHANNELS=feishu,dingtalk,qq,discord,wecom,wechat,telegram,googlechat,matrix,mastodon,messenger,viber,slack,line` is a comma-separated channel
   allowlist.
 - `EMO_ALLOWED_CONVERSATIONS` is a comma-separated destination allowlist. Feishu
   examples are `oc_one,oc_two`; DingTalk destinations use
@@ -85,31 +85,94 @@ recompiling:
   `channel:C012ABC,dm:D012ABC`, where `dm:` is Slack's app-DM conversation id;
   Telegram destinations use `chat:<numeric_chat_id>` or
   `chat:<numeric_chat_id>:topic:<topic_id>` for forum topics; Google Chat uses
-  `spaces/{space_id}`; Matrix uses the raw room ID, for example
-  `!room:example.org`; Mastodon uses `mention:<account_id>`; Messenger uses
-  `psid:<PSID>` with a separate explicit Page-scoped PSID allowlist and
-  `EMO_MESSENGER_SEND_AUTHORIZED=true`; Viber uses `user:<viber_user_id>` and
-  also requires an exact match in `EMO_VIBER_ALLOWED_RECEIVERS`. Google Chat uses
-  a local service-account key file and pins requests to official Google OAuth and
-  Chat API endpoints. Messenger's safe slice permits only explicit text replies
-  with a reply message id and permanently disables receive; the Page token, Page
-  ID, PSIDs, URLs, bodies, and raw responses are not logged. Telegram uses only
-  the official Bot API; its token-bearing request URLs are never logged,
-  redirects are disabled, and no personal-account history or webhook is used.
-  Matrix uses only the official Client-Server API with a validated HTTPS
-  homeserver, explicit receive-room filter, and separate send opt-in and send-room
-  allowlist. Mastodon requires its own adapter send opt-in and account allowlist
-  in addition to daemon policy, accepts only a canonical HTTPS instance origin,
-  disables redirects and proxies, and sends replies only with a same-account
-  `mention:<account_id>:<status_id>` reference for a status actually observed in
-  an authenticated mention notification. Synthesized or thread-parent-only
-  references are not send authority. Viber uses only the official Bot API over
+  `spaces/{space_id}`; LINE targets use `user:U<userId>`, `group:C<groupId>`, or
+  `room:R<roomId>`, with only exact owner-intended targets authorized; Matrix uses
+  the raw room ID, for example `!room:example.org`; Mastodon uses
+  `mention:<account_id>`; Messenger uses `psid:<PSID>` with a separate explicit
+  Page-scoped PSID allowlist and `EMO_MESSENGER_SEND_AUTHORIZED=true`; Viber uses
+  `user:<viber_user_id>` and also requires an exact match in
+  `EMO_VIBER_ALLOWED_RECEIVERS`. Google Chat uses a local service-account key file
+  and pins requests to official Google OAuth and Chat API endpoints. Messenger's
+  safe slice permits only explicit text replies with a reply message id and
+  permanently disables receive; the Page token, Page ID, PSIDs, URLs, bodies, and
+  raw responses are not logged. Telegram uses only the official Bot API; its
+  token-bearing request URLs are never logged, redirects are disabled, and no
+  personal-account history or webhook is used. Matrix uses only the official
+  Client-Server API with a validated HTTPS homeserver, explicit receive-room
+  filter, and separate send opt-in and send-room allowlist. Mastodon requires its
+  own adapter send opt-in and account allowlist in addition to daemon policy,
+  accepts only a canonical HTTPS instance origin, disables redirects and proxies,
+  and sends replies only with a same-account `mention:<account_id>:<status_id>`
+  reference for a status actually observed in an authenticated mention
+  notification. Synthesized or thread-parent-only references are not send
+  authority. Viber uses only the official Bot API over
   outbound HTTPS, with redirects disabled and no callback receiver or public
   listener.
 
 These are read by `emo-daemon run` at startup; empty allowlists mean no
-restriction. Deny-by-default deployment should set explicit allowlists before
-accepting untrusted traffic.
+restriction for existing channels. LINE is the explicit-grant exception: the
+daemon requires an exact `line` channel entry and an exact destination entry
+before budget is charged or the adapter is called. Credentials alone, a
+channel-only grant, or wildcard entries do not authorize LINE sends.
+
+Every LINE send also requires operation-bound owner confirmation. The owner sets
+`EMO_LINE_SEND_CONFIRMATION_KEY` (at least 32 bytes) in the daemon and owner
+approval terminal environments, never in an agent or MCP environment. The daemon
+rejects direct IPC `send_message` for `line` after the authorization gate but
+before decoding, recipient/content/channel checks, budget charging, or adapter
+execution, even for a permanently allowlisted target.
+MCP and non-interactive CLI callers can only prepare an exact pending operation;
+the preparation response contains metadata, never a second copy of the body.
+The owner must inspect its destination and full content and approve it through
+`emo approve-line-send <operation_id>` with both stdin and stderr attached to
+visible interactive terminals. The preview escapes backslashes, all control
+characters, line/paragraph separators, and Unicode 16.0 format controls (General
+Category `Cf`, including ZERO WIDTH SPACE/JOINER/NON-JOINER and the reserved
+deprecated U+206A–U+206F formatting range), so literal escape spellings cannot
+be confused with rendered controls. `--yes`
+skips only the prompt, never the visible exact preview. Approval uses an
+HMAC-SHA256 proof bound to the operation id and a digest of channel, operation
+kind, destination, and full message bytes. The daemon atomically consumes the
+proof before every post-approval check; current authorization, recipient and
+content validation, channel existence/capability, and only then the budget charge
+and adapter execution occur in that order. If the exact channel or destination
+grant approved at preparation is revoked or unavailable at confirmation, the
+daemon returns `channel_authorization_revoked`, typed as
+`EmoError::ChannelAuthorizationRevoked`; the consumed approval cannot be replayed,
+no budget is charged, and the adapter is not called. This remains distinct from
+`line_confirmation_rejected` for malformed, expired, or replayed proof and from
+`delivery_outcome_unknown` for transport or delivery ambiguity. Fresh preparation
+fails with `not_permitted` until the owner restores and reviews the grant, so
+retry or reapproval cannot silently bypass the authorization change. Desktop
+text readiness remains authoritative inside the adapter so its detailed,
+content-free failure semantics
+are not replaced by a generic preflight error. Default expiry is five minutes
+measured with a monotonic deadline checked under the
+consume lock, replay and cross-target, cross-content, and cross-operation proofs
+fail closed, and at most
+64 pending operations are retained in memory. The confirmation IPC deadline
+covers the LINE HTTP deadline plus margin; a post-submission timeout,
+response-body failure, unparseable
+success response, ambiguous non-200 HTTP status (including 5xx), or
+malformed/mismatched/unexpected confirmation IPC response is reported as the
+content-free `delivery_outcome_unknown` IPC error and typed as
+`EmoError::DeliveryOutcomeUnknown` by clients. It writes
+neither a sent nor failed task fact and must not trigger automatic retry or
+reapproval. A new attempt requires a newly prepared operation and fresh explicit
+owner confirmation. Pending bodies, proofs, and keys are never persisted or
+logged, and protocol `Debug` output is redacted. A valid LINE sent-message id
+followed by sent-fact storage failure is a separate
+`sent_but_recording_failed` outcome carrying the authoritative sent reference and
+typed as `EmoError::SentButRecordingFailed`; it is not rejection or an unknown
+delivery outcome. No failed fact is written and no automatic retry occurs.
+Replay is rejected; the integrated one-slot budget regression proves that
+immediate fresh reapproval cannot issue a second POST. Clients must not retry or
+reapprove automatically.
+
+Deny-by-default deployment should set explicit allowlists before accepting
+untrusted traffic. Same-user processes that can read the Unix-socket capability
+still cannot authorize LINE sends without the separate owner-only confirmation
+key.
 
 File send is deliberately stricter: `emo send --file` and the MCP
 `send_message(file_path=...)` both require `EMO_SEND_ROOT` to name an allowed
@@ -129,8 +192,8 @@ is explicit opt-in.
 - Any same-user process that reads the token can use the daemon.
 - Plaintext exists in process memory while being handled and in responses to
   authorized Harnesses.
-- Feishu, DingTalk, QQ, Discord, WeCom, Slack, Telegram, WeChat, and other platforms retain messages
-  independently.
+- Feishu, DingTalk, QQ, Discord, WeCom, Slack, Telegram, LINE, WeChat, and other
+  platforms retain messages independently.
 - Slack uses only official app/bot credentials and outbound Socket Mode. The
   signed AppsNet URL, tokens, frame payloads, and bodies are never logged or
   persisted. There is no personal-account access or history import.
@@ -146,6 +209,26 @@ is explicit opt-in.
   assertions, service-account key bytes, and message bodies are never logged or
   persisted by emo; the key file must be private. There is no personal-account
   access, history import, webhook, or public listener.
+- LINE uses only the official Messaging API for explicitly authorized text push.
+  Every send additionally requires the single-use owner confirmation described
+  above; direct IPC sends are denied and MCP cannot approve. This protects
+  against a socket-capability-only caller, but it does not create a separate OS
+  principal: an attacker who can read the owner key or the daemon/owner process
+  environment can still authorize a send. Keep the key out of agent and MCP
+  environments and treat same-user environment access as sensitive.
+  The channel access token is required and the channel secret is optional for
+  push; when supplied, both are zeroizing, redacted `SecretBytes`. The secret is
+  reserved for a future fail-closed webhook signature verifier and is not
+  required by the official push contract. Production requests are pinned to
+  `https://api.line.me`, redirects are disabled, and ambient/system or explicitly
+  configured proxies cannot reroute requests; error bodies are never logged.
+  Invalid or expired bearer-token 401 responses are credential failures;
+  403 responses are permission denials. The low-level reply client exists, but
+  the daemon rejects `reply_to` because no verified reply-token source exists.
+  Receive remains fail closed: LINE requires a public HTTPS webhook, while public
+  ingress, tunnels, VPS proxies, and cloud relays are paused. emo adds no
+  listener, relay, scraping, desktop automation, unofficial protocol, attachment
+  path, telemetry, or live-account shortcut.
 - Matrix uses only the official Client-Server API. The access token comes from
   `EMO_MATRIX_ACCESS_TOKEN`, the homeserver must be a validated HTTPS base URL,
   and sync requests plus returned timelines are restricted to explicitly allowed

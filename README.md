@@ -8,6 +8,11 @@ Slack 仅使用官方应用与 bot token，Telegram 仅使用官方 Bot API，Go
 Messenger 仅实现官方 Page Send API 的显式文本回复；Viber 仅实现官方 Bot API 出站文本。两者接收均保持阻塞，因为当前没有获批的公网 webhook 入站路径。
 企业微信是独立渠道 `wecom`（显示名“企业微信”），仅使用官方智能机器人长连接，渠道 id、配置、凭据、状态与发送目标均不与微信共用。
 
+另实现 **LINE 官方 Messaging API 的出站文本推送切片**：仅支持显式 push，
+接收与 daemon 回复因公网 Webhook 入口仍被主人暂停而保持关闭；这不是完整
+LINE 双向接入，也不代表平台权限或投递已经验证。详见
+[LINE 子系统](docs/subsystems/emo-channel-line.md)。
+
 另提供 **opt-in 微信桌面连接器**（`wechat`，显示名“微信”）：macOS Accessibility
 仅驱动官方客户端，非官方 API、非个人号协议。微信连接器在隔离且保持解锁的 macOS
 会话中运行；主桌面锁屏不会绕过。emo 不实现微信个人号非官方协议、注入、Hook、缓存提取、
@@ -41,7 +46,8 @@ Claude Code / Codex / other Harness
                     |
    Feishu / DingTalk / QQ / Discord / WeCom / Slack WebSocket + HTTPS (outbound only)
    Telegram Bot API getUpdates long polling (outbound only)
-   Google Chat REST polling / Matrix Client-Server sync / Mastodon API polling (outbound only)
+   LINE Messaging API explicit text push only (receive blocked)
+   Google Chat API / Matrix Client-Server sync / Mastodon API polling (outbound only)
    Messenger Page Send API text replies (outbound only; receive blocked)
    Viber Bot API send_message (outbound only; public webhook receive blocked)
    WeChat desktop AX (opt-in, isolated unlocked macOS session)
@@ -66,7 +72,7 @@ cargo build --workspace
 just check
 ```
 
-`just check` 是唯一完成门槛：格式检查、clippy `-D warnings`、工作区全部 feature 测试、存储/Webhook/小红书架构测试、文档索引与链接测试、开发速度采集器测试、静态隔离 `audit-guard`、只读 worker 恢复脚本测试。所有测试都不需要真实飞书、钉钉、QQ、Discord、企业微信、Slack、Telegram、Google Chat、Mastodon、Messenger、Viber、小红书或 Webhook 凭据或外部网络；Webhook 测试只使用合成请求和本机私有 Unix socket。GitHub Actions 复用同一门禁并额外执行 `cargo build --workspace`，另用 Rust 1.89 构建工作区并运行企业微信测试，防止最低版本兼容性回归。开发过程改进循环、指标与复核清单见 [Development RSI](docs/engineering/development-rsi.md)。
+`just check` 是唯一完成门槛：格式检查、clippy `-D warnings`、工作区全部 feature 测试、存储/Webhook/小红书/LINE/Viber 架构测试、文档索引与链接测试、开发速度采集器测试、静态隔离 `audit-guard`、只读 worker 恢复脚本测试。所有测试都不需要真实飞书、钉钉、QQ、Discord、企业微信、Slack、Telegram、Google Chat、LINE、Mastodon、Messenger、Viber、小红书或 Webhook 凭据或外部网络；Webhook 测试只使用合成请求和本机私有 Unix socket，LINE 只使用 fake transport 与同机 loopback mock。GitHub Actions 复用同一门禁并额外执行 `cargo build --workspace`，另用 Rust 1.89 构建工作区并运行企业微信测试，防止最低版本兼容性回归。开发过程改进循环、指标与复核清单见 [Development RSI](docs/engineering/development-rsi.md)。
 
 ## 安装到本机
 
@@ -236,7 +242,44 @@ emo-daemon run
 的 URL 和错误响应不会写入日志。真实账号行为仍需 Bot 所有者验证，见
 [Telegram 子系统文档](docs/subsystems/emo-channel-telegram.md#owner-supplied-requirements)。
 
-没有飞书、钉钉、QQ、Discord、企业微信、Slack、Telegram、Google Chat、Matrix、Mastodon、Messenger 或 Viber 凭据也可以运行 `emo doctor` 和所有测试；此时 daemon 显示 `channels: none configured`。
+## LINE 出站配置（接收关闭）
+
+LINE 使用官方 Messaging API，但只实现显式文本 push。接收需要公网 HTTPS
+Webhook，而当前公网 ingress 与云中继仍被暂停；`emo recv` 不会收到 LINE 消息，
+daemon 也拒绝 LINE `reply_to`，不会猜测、缓存或重放 reply token：
+
+```sh
+export EMO_LINE_CHANNEL_ACCESS_TOKEN='...'
+# 可选：仅在未来获准的 inbound Webhook 签名验证路径中需要
+export EMO_LINE_CHANNEL_SECRET='...'
+# 仅主人审批终端与 daemon 环境持有；至少 32 字节，不能交给 agent/MCP
+export EMO_LINE_SEND_CONFIRMATION_KEY='...'
+export EMO_ALLOW_SEND=1
+export EMO_ALLOWED_CHANNELS=line
+export EMO_ALLOWED_CONVERSATIONS='user:UExample,group:CExample,room:RExample'
+emo-daemon run
+```
+
+每条 LINE 发送还必须经过 daemon 强制执行的主人确认：MCP、脚本和非交互
+调用只能准备一条精确待发送操作，不能执行；直接 IPC `send_message(channel=line)`
+会被拒绝。主人在带 `EMO_LINE_SEND_CONFIRMATION_KEY` 的交互终端运行
+`emo approve-line-send <operation_id>`，核对完整目标与正文后批准。确认绑定
+渠道、目标、完整正文和操作 id，默认 5 分钟过期，单次执行且不可重放；批准前
+不扣预算、不调用 adapter。待发送正文、proof 与 key 仅驻留内存，不写日志或磁盘。
+若 LINE 已明确接受消息、随后 sent fact 写入失败，daemon 返回独立的
+`sent_but_recording_failed` 及权威发送引用；这不是拒绝，也不得自动重试或重新审批。
+提交后的超时、响应体/成功响应解析失败、非 200 的歧义状态（含 5xx），以及
+畸形、id 错配或意外的确认 IPC 响应均返回 `delivery_outcome_unknown`，不写
+sent/failed fact，也不得自动重试或重新审批。可见预览会转义完整 bidi 控制集，
+包括已弃用的 U+206A–U+206F。
+
+目标必须分别使用 `user:U...`、`group:C...`、`room:R...`，裸 id 或错配前缀会被
+拒绝。LINE 是发送策略的显式授权例外：即使通用 allowlist 为空表示不限制，LINE
+仍必须同时精确列出 `line` 和目标 destination；仅有凭据或 channel allowlist 不会
+放行发送。附件、文件发送和下载未实现。完整前置条件、阻塞原因与剩余风险见
+[LINE 子系统文档](docs/subsystems/emo-channel-line.md)。
+
+没有飞书、钉钉、QQ、Discord、企业微信、Telegram、Google Chat、Matrix、Mastodon、Messenger、Viber、Slack 或 LINE 凭据也可以运行 `emo doctor` 和所有测试；此时 daemon 显示 `channels: none configured`。
 
 ## Matrix 配置
 
@@ -288,6 +331,9 @@ daemon 或已实现渠道列表。微博旧版公开私信发送接口已被官�
 [微博子系统文档](docs/subsystems/emo-channel-weibo.md)。在官方收发契约与主人认可的入站
 路径成立前，微博整体事项仍未完成。
 
+没有飞书、钉钉、QQ、Discord、企业微信、Slack、Telegram、Google Chat、Bilibili、微博、LINE、Matrix、Mastodon、Messenger 或 Viber 凭据也可以运行
+`emo doctor` 和所有测试；此时 daemon 显示 `channels: none configured`。
+
 ## Mastodon 配置
 
 Mastodon 只使用所有者选定实例的官方 HTTPS REST API：`GET /api/v1/notifications`
@@ -336,6 +382,7 @@ emo send --channel wecom --to 'group:<chatid>' --text '你好'
 emo send --channel slack --to 'channel:<channel_id>' --text '你好'
 emo send --channel slack --to 'dm:<app_dm_id>' --text '你好'
 emo send --channel telegram --to 'chat:424242' --text '你好'
+emo send --channel line --to 'user:UExample' --text '你好'   # outbound push only; owner confirmation required
 emo send --channel matrix --to '!room:example.org' --text '你好'  # explicit send opt-in required
 emo send --channel mastodon --to 'mention:7' --reply-to 'mention:7:99' --text '你好'
 emo send --channel messenger --to 'psid:<PSID>' --reply-to '<message-id>' --text '你好'
@@ -353,7 +400,8 @@ emo doctor
 `group_openid`；企业微信 `user:` 表示单聊 `userid`，`group:` 表示群 `chatid`；Slack `channel:` 表示频道，
 `dm:` 表示 bot 与用户的应用私聊（使用 Slack 的 `D...` 会话 id，而不是 `U...` 用户 id）；
 Telegram 使用 `chat:<numeric_chat_id>`，forum topic 使用
-`chat:<numeric_chat_id>:topic:<topic_id>`；Mastodon 使用 `mention:<account_id>`，回复引用使用
+`chat:<numeric_chat_id>:topic:<topic_id>`；LINE 使用 `user:U<userId>`、`group:C<groupId>`
+或 `room:R<roomId>`，且只支持 push；Mastodon 使用 `mention:<account_id>`，回复引用使用
 `mention:<account_id>:<status_id>`；Messenger 使用 `psid:<PSID>` 并要求显式回复消息 ID；
 Viber 使用 `user:<viber_user_id>`，且必须精确命中 `EMO_VIBER_ALLOWED_RECEIVERS`。裸 id 会被拒绝，避免把目标路由到错误的发送接口。
 

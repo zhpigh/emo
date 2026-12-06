@@ -2,8 +2,9 @@
 //! onboarding diagnostics.
 //!
 //! The registry describes implementation capability, not live authorization.
-//! Offline checks never open a channel, start a process, or inspect credential
-//! values. Secret fields are presence-only; their values are never requested.
+//! Offline checks never open a channel, start a process, or perform network I/O.
+//! Secret fields are presence-only except where a channel has an explicit local
+//! pure-validation contract; LINE validates credential shape without echoing it.
 
 use std::collections::BTreeSet;
 use std::ffi::OsString;
@@ -130,7 +131,7 @@ const REASON_METADATA: &[ReasonMetadata] = &[
     ReasonMetadata {
         code: "invalid_value",
         remediation: "correct_config_field",
-        summary: "A non-secret configuration field has an invalid value.",
+        summary: "A configuration field has an invalid value.",
     },
     ReasonMetadata {
         code: "app_not_found",
@@ -495,6 +496,21 @@ const SLACK_FIELDS: &[ConfigField] = &[
     },
 ];
 
+const LINE_FIELDS: &[ConfigField] = &[
+    ConfigField {
+        name: "EMO_LINE_CHANNEL_ACCESS_TOKEN",
+        required: true,
+        secret: true,
+        validation: None,
+    },
+    ConfigField {
+        name: "EMO_LINE_CHANNEL_SECRET",
+        required: false,
+        secret: true,
+        validation: None,
+    },
+];
+
 const FEISHU_ENDPOINTS: &[EndpointProfile] = &[EndpointProfile {
     id: "feishu",
     official_endpoint: FEISHU_ENDPOINT.default,
@@ -612,6 +628,13 @@ const VIBER_REASONS: &[ReasonMetadata] = &[
 const SLACK_ENDPOINTS: &[EndpointProfile] = &[EndpointProfile {
     id: "slack",
     official_endpoint: "wss://wss-slack.com",
+    override_var: None,
+    policy: None,
+}];
+
+const LINE_ENDPOINTS: &[EndpointProfile] = &[EndpointProfile {
+    id: "line-messaging-api",
+    official_endpoint: "https://api.line.me",
     override_var: None,
     policy: None,
 }];
@@ -925,6 +948,30 @@ pub const CHANNELS: &[ChannelDescriptor] = &[
         docs_path: "docs/subsystems/emo-channel-slack.md",
         reasons: REASON_METADATA,
     },
+    ChannelDescriptor {
+        id: "line",
+        display_name: "LINE",
+        official_api: true,
+        capabilities: Capabilities {
+            receive: false,
+            send_text: true,
+            send_file: false,
+            download: false,
+        },
+        fields: LINE_FIELDS,
+        credential_pairs: &[],
+        endpoints: LINE_ENDPOINTS,
+        authorizations: &[
+            "Official LINE provider and Messaging API channel",
+            "Channel access token permitted to push to approved targets",
+            "Target user, group, or room satisfies LINE delivery conditions",
+            "Public webhook ingress remains blocked by owner policy",
+        ],
+        default_mode: "send_only",
+        target_format: "user:U<userId> | group:C<groupId> | room:R<roomId>",
+        docs_path: "docs/subsystems/emo-channel-line.md",
+        reasons: REASON_METADATA,
+    },
 ];
 
 pub fn channel(id: &str) -> Option<&'static ChannelDescriptor> {
@@ -968,8 +1015,9 @@ pub fn credential_guide() -> String {
     lines.join("\n")
 }
 
-/// Existence-only environment access. Implementations must not call `value`
-/// for fields marked `secret`.
+/// Environment access for offline diagnostics. Secret fields are normally
+/// existence-only; a channel may opt into a documented local pure-validation
+/// contract such as LINE and must report those reads via `value_inspected`.
 pub trait Environment {
     fn present(&self, name: &str) -> bool;
     fn value(&self, name: &str) -> Option<OsString>;
@@ -1274,8 +1322,24 @@ fn diagnose_channel(
     } else {
         descriptor.fields.iter().any(|field| {
             environment.present(field.name)
-                && (field.required || matches!(descriptor.id, "googlechat" | "matrix"))
+                && (field.required
+                    || matches!(descriptor.id, "googlechat" | "matrix")
+                    || descriptor.id == "line")
         })
+    };
+    let line_credentials = if descriptor.id == "line" && enabled {
+        let read_present = |name| {
+            environment
+                .present(name)
+                .then(|| environment.value(name))
+                .flatten()
+        };
+        Some((
+            read_present(emo_channel_line::LINE_ACCESS_TOKEN_ENV),
+            read_present(emo_channel_line::LINE_CHANNEL_SECRET_ENV),
+        ))
+    } else {
+        None
     };
     let credential_refs = descriptor
         .fields
@@ -1284,11 +1348,28 @@ fn diagnose_channel(
         .map(|field| CredentialReference {
             name: field.name,
             present: environment.present(field.name),
-            value_inspected: false,
+            value_inspected: descriptor.id == "line" && environment.present(field.name),
         })
         .collect();
     let mut reasons = Vec::new();
     if enabled {
+        if let Some((access_token, channel_secret)) = &line_credentials
+            && emo_channel_line::validate_credentials(
+                access_token.as_deref(),
+                channel_secret.as_deref(),
+            )
+            .is_err()
+        {
+            reasons.push(DiagnosticReason::new(
+                reason("invalid_value"),
+                descriptor
+                    .fields
+                    .iter()
+                    .filter(|field| field.secret && environment.present(field.name))
+                    .map(|field| field.name)
+                    .collect(),
+            ));
+        }
         for field in descriptor.fields.iter().filter(|field| field.required) {
             if !environment.present(field.name) {
                 let pair = descriptor
@@ -1678,7 +1759,8 @@ mod tests {
                 "mastodon",
                 "messenger",
                 "viber",
-                "slack"
+                "slack",
+                "line"
             ]
         );
         assert!(channel("email").is_none());
@@ -1686,7 +1768,7 @@ mod tests {
         for descriptor in CHANNELS {
             assert!(!descriptor.fields.is_empty());
             let expected_mode = match descriptor.id {
-                "viber" => "send_only",
+                "line" | "viber" => "send_only",
                 "messenger" => "outbound_only",
                 _ => "receive_only",
             };
@@ -1782,6 +1864,136 @@ mod tests {
                 download: false,
             }
         );
+    }
+
+    #[test]
+    fn line_registry_is_outbound_only_and_uses_shared_pure_validation() {
+        let descriptor = channel("line").unwrap();
+        assert!(descriptor.official_api);
+        assert_eq!(descriptor.default_mode, "send_only");
+        assert!(descriptor.credential_pairs.is_empty());
+        assert!(!descriptor.fields[1].required);
+        assert_eq!(
+            descriptor.capabilities,
+            Capabilities {
+                receive: false,
+                send_text: true,
+                send_file: false,
+                download: false,
+            }
+        );
+        assert_eq!(descriptor.endpoints.len(), 1);
+        assert!(descriptor.endpoints[0].override_var.is_none());
+
+        let absent = diagnose_channel(descriptor, &FakeEnvironment::new(&[]));
+        assert!(!absent.enabled);
+        assert_eq!(absent.configured, ConfiguredState::NotConfigured);
+        assert!(
+            absent
+                .credential_refs
+                .iter()
+                .all(|item| !item.present && !item.value_inspected)
+        );
+
+        let token_only = diagnose_channel(
+            descriptor,
+            &FakeEnvironment::new(&[("EMO_LINE_CHANNEL_ACCESS_TOKEN", "synthetic-token")]),
+        );
+        assert_eq!(token_only.configured, ConfiguredState::Configured);
+        assert_eq!(token_only.authorized, "not_checked");
+        assert_eq!(token_only.credential_refs.len(), 2);
+        assert!(token_only.credential_refs[0].present);
+        assert!(token_only.credential_refs[0].value_inspected);
+        assert!(!token_only.credential_refs[1].present);
+        assert!(!token_only.credential_refs[1].value_inspected);
+
+        let complete = diagnose_channel(
+            descriptor,
+            &FakeEnvironment::new(&[
+                ("EMO_LINE_CHANNEL_ACCESS_TOKEN", "synthetic-token"),
+                ("EMO_LINE_CHANNEL_SECRET", "synthetic-secret-canary"),
+            ]),
+        );
+        assert_eq!(complete.configured, ConfiguredState::Configured);
+        assert!(
+            complete
+                .credential_refs
+                .iter()
+                .all(|item| item.present && item.value_inspected)
+        );
+        let json = serde_json::to_string(&complete).unwrap();
+        assert!(!json.contains("synthetic-token"));
+        assert!(!json.contains("synthetic-secret-canary"));
+
+        let secret_only = diagnose_channel(
+            descriptor,
+            &FakeEnvironment::new(&[("EMO_LINE_CHANNEL_SECRET", "synthetic-secret-canary")]),
+        );
+        assert!(secret_only.enabled);
+        assert_eq!(secret_only.configured, ConfiguredState::Invalid);
+        assert!(
+            secret_only
+                .reasons
+                .iter()
+                .any(|reason| reason.code == "invalid_value")
+        );
+        assert!(!secret_only.credential_refs[0].present);
+        assert!(secret_only.credential_refs[1].present);
+        assert!(secret_only.credential_refs[1].value_inspected);
+        let json = serde_json::to_string(&secret_only).unwrap();
+        assert!(!json.contains("synthetic-secret-canary"));
+    }
+
+    #[test]
+    fn line_offline_rejects_the_same_invalid_credential_shapes_as_startup() {
+        let descriptor = channel("line").unwrap();
+        let oversized = "x".repeat(4_097);
+        for (token, secret) in [
+            ("", None),
+            ("token with spaces", None),
+            (&oversized, None),
+            ("synthetic-token", Some("")),
+            ("synthetic-token", Some("secret\nvalue")),
+            ("synthetic-token", Some(oversized.as_str())),
+        ] {
+            let values = match secret {
+                Some(secret) => vec![
+                    ("EMO_LINE_CHANNEL_ACCESS_TOKEN", token),
+                    ("EMO_LINE_CHANNEL_SECRET", secret),
+                ],
+                None => vec![("EMO_LINE_CHANNEL_ACCESS_TOKEN", token)],
+            };
+            let report = diagnose_channel(descriptor, &FakeEnvironment::new(&values));
+            assert_eq!(report.configured, ConfiguredState::Invalid);
+            assert!(
+                report
+                    .reasons
+                    .iter()
+                    .any(|reason| reason.code == "invalid_value")
+            );
+            let json = serde_json::to_string(&report).unwrap();
+            assert!(!json.contains("secret\nvalue"));
+            assert!(!json.contains(&oversized));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn line_offline_rejects_non_utf8_credentials_without_echoing_them() {
+        use std::os::unix::ffi::OsStringExt;
+
+        let descriptor = channel("line").unwrap();
+        let mut environment = FakeEnvironment::new(&[]);
+        environment.0.insert(
+            "EMO_LINE_CHANNEL_ACCESS_TOKEN",
+            OsString::from_vec(b"synthetic-\xff-token".to_vec()),
+        );
+        let report = diagnose_channel(descriptor, &environment);
+        assert_eq!(report.configured, ConfiguredState::Invalid);
+        assert!(report.credential_refs[0].value_inspected);
+        let json = serde_json::to_string(&report).unwrap();
+        assert!(!json.contains("synthetic-"));
+        assert!(!json.contains("\u{fffd}"));
     }
 
     #[test]
@@ -2229,8 +2441,8 @@ mod tests {
             ]
         );
         assert_eq!(value["schema_version"], 2);
-        assert_eq!(value["summary"]["implemented"], 13);
-        assert_eq!(value["summary"]["registry_total"], 13);
+        assert_eq!(value["summary"]["implemented"], CHANNELS.len());
+        assert_eq!(value["summary"]["registry_total"], CHANNELS.len());
         assert_eq!(value["mode"], "offline");
         assert_eq!(value["status"], "warn");
         assert_eq!(value["exit_code"], 2);
@@ -2517,7 +2729,7 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(ids, ["feishu", "slack", "email"]);
         assert_eq!(report.summary.implemented, 2);
-        assert_eq!(report.summary.registry_total, 13);
+        assert_eq!(report.summary.registry_total, CHANNELS.len());
         assert_eq!(
             report.summary.implemented,
             report

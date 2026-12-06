@@ -19,6 +19,8 @@ emo send --channel wechat --to <approved-desktop-target-id> --text <text>
 emo send --channel mastodon --to mention:<account_id> --reply-to mention:<account_id>:<status_id> --text <text>
 emo send --channel telegram --to chat:<numeric_chat_id> --text <text>
 emo send --channel slack --to channel:<channel_id> --text <text>
+emo send --channel line --to user:U<userId> --text <text>
+emo approve-line-send <operation_id> [--yes]
 emo send --channel viber --to user:<viber_user_id> --text <text>
 emo recv [--conversation <id>] [--after <message_id>] [--limit N] \
          [--wait] [--timeout SECONDS] [--json | --ids-only]
@@ -68,12 +70,48 @@ is the `wecom` / 企业微信 channel; WeChat (`wechat` / `微信`) is a
 separate opt-in desktop channel provided by `emo-channel-wechat-desktop`.
 Telegram text targets use `chat:<numeric_chat_id>`; forum topics use
 `chat:<numeric_chat_id>:topic:<topic_id>`. Replies append `:<message_id>` to
-the exact conversation id, so cross-topic replies are rejected. Mastodon text
-targets use `mention:<account_id>` and require a same-account reply reference
-`mention:<account_id>:<status_id>`; file sends are unsupported. Viber text
-targets use `user:<viber_user_id>` and must exactly match
-`EMO_VIBER_ALLOWED_RECEIVERS`; replies, files, and downloads are unsupported,
-and receive remains blocked pending owner-approved public HTTPS webhook ingress.
+the exact conversation id, so cross-topic replies are rejected. LINE supports
+explicit text push to `user:U<userId>`, `group:C<groupId>`, or `room:R<roomId>`.
+Receive is unavailable and daemon reply is rejected because LINE requires a
+public HTTPS webhook and public ingress/cloud relays are paused; file
+send/download are unsupported. Mastodon text targets use `mention:<account_id>`
+and require a same-account reply reference `mention:<account_id>:<status_id>`;
+file sends are unsupported. Viber text targets use `user:<viber_user_id>` and
+must exactly match `EMO_VIBER_ALLOWED_RECEIVERS`; replies, files, and downloads
+are unsupported, and receive remains blocked pending owner-approved public HTTPS
+webhook ingress.
+
+`emo send --channel line` prepares an exact pending operation. In an interactive
+owner session it retrieves and prints the destination and full content, escaping
+backslashes, all controls, line/paragraph separators, and Unicode 16.0 format
+controls (General Category `Cf`, including ZERO WIDTH SPACE/JOINER/NON-JOINER and
+the reserved deprecated U+206A–U+206F formatting range) so the preview is visible
+and unambiguous. If stdin or
+stderr is not a visible terminal, it leaves the operation pending, prints only
+metadata plus the `emo approve-line-send <operation_id>` command, and never
+fetches or prints the body. Approval requires `EMO_LINE_SEND_CONFIRMATION_KEY`
+in the owner terminal; `--yes` skips only the prompt and still requires both
+stdin and stderr to be visible terminals and still renders the exact pending
+operation before signing. The daemon enforces a single-use, operation-bound
+confirmation with a monotonic five-minute default expiry for every LINE send,
+so direct IPC, MCP, and scripted CLI calls cannot bypass it. Its confirmation IPC
+wait covers the LINE HTTP deadline plus margin; a post-submission timeout,
+response-body failure, unparseable success response, ambiguous non-200 HTTP
+status (including 5xx), or malformed/mismatched/unexpected confirmation IPC
+response surfaces as the content-free `delivery_outcome_unknown` error (typed as
+`EmoError::DeliveryOutcomeUnknown`), not an invitation to retry or reapprove.
+If the exact channel or destination grant is revoked or unavailable after
+preparation, confirmation surfaces the distinct
+`EmoError::ChannelAuthorizationRevoked`; the approval is consumed, no budget is
+charged, and the adapter is not called. Malformed, expired, or replayed proof
+remains a separate confirmation rejection, and fresh preparation fails closed
+until the owner restores and reviews the grant.
+The preview neutralizes the full bidi-control set, including deprecated
+U+206A–U+206F.
+If LINE accepts the push but the daemon cannot store its sent fact, the IPC client
+maps `sent_but_recording_failed` to `EmoError::SentButRecordingFailed`; the CLI
+prints the authoritative sent reference and an explicit do-not-retry warning
+instead of claiming rejection. See [emo-channel-line](emo-channel-line.md).
 
 ## setup
 
@@ -149,8 +187,8 @@ After writing, setup prints the configured channel ids. When none are
 configured it lists the implemented registry and registry-generated credential
 names; otherwise it lists implemented-but-not-configured ids. The fallback
 send recipe and generated guide also derive their channel lists from
-[emo-onboarding](emo-onboarding.md), including WeCom and the separate opt-in
-WeChat connector. Setup prints manual steps for restarting each Harness and
+[emo-onboarding](emo-onboarding.md), including WeCom, the separate opt-in
+WeChat connector, and outbound-only LINE. Setup prints manual steps for restarting each Harness and
 restarting the daemon after credentials change. Configs contain the `emo-mcp`
 command and `EMO_HOME`, never app secrets or message content.
 
@@ -191,11 +229,12 @@ emo doctor --offline --json
 emo doctor --offline --json --channel feishu --channel wecom
 ```
 
-Offline mode performs no daemon/process startup or network I/O and does not
-request secret values. It checks local configuration completeness, credential
-reference presence, non-secret endpoint/value constraints, file permissions,
-and the read-only task-fact schema invariant. It reports `implemented`,
-`configured`, and `authorized` separately; authorization is always
+Offline mode performs no daemon/process startup or network I/O. Secret fields
+are presence-only except LINE's documented local pure credential-shape
+validation, which never echoes values. It checks local configuration
+completeness, credential reference presence, non-secret endpoint/value
+constraints, file permissions, and the read-only task-fact schema invariant. It
+reports `implemented`, `configured`, and `authorized` separately; authorization is always
 `not_checked`. JSON schema version `1`, reason/remediation metadata, and the
 full contract are documented in [emo-onboarding](emo-onboarding.md).
 

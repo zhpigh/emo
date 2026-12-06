@@ -76,6 +76,11 @@ fn offline_json_starts_no_daemon_writes_nothing_and_never_prints_secrets() {
                 "EMO_TELEGRAM_BOT_TOKEN",
                 Path::new("telegram-secret-canary"),
             ),
+            (
+                "EMO_LINE_CHANNEL_ACCESS_TOKEN",
+                Path::new("line-token-canary"),
+            ),
+            ("EMO_LINE_CHANNEL_SECRET", Path::new("line-secret-canary")),
             ("EMO_FEISHU_DOMAIN", Path::new(endpoint)),
             ("EMO_VIBER_BOT_TOKEN", Path::new("viber-secret-canary")),
             ("EMO_VIBER_SENDER_NAME", Path::new("emo")),
@@ -110,6 +115,8 @@ fn offline_json_starts_no_daemon_writes_nothing_and_never_prints_secrets() {
         &[
             "feishu-secret-canary",
             "telegram-secret-canary",
+            "line-token-canary",
+            "line-secret-canary",
             "viber-secret-canary",
         ],
     );
@@ -118,7 +125,10 @@ fn offline_json_starts_no_daemon_writes_nothing_and_never_prints_secrets() {
     assert_eq!(json["schema_version"], 2);
     assert_eq!(json["mode"], "offline");
     assert_eq!(json["exit_code"], 0);
-    assert_eq!(json["channels"].as_array().unwrap().len(), 13);
+    assert_eq!(
+        json["channels"].as_array().unwrap().len(),
+        emo_onboarding::CHANNELS.len()
+    );
     assert_eq!(
         json["channels"][0]["credential_refs"][0]["value_inspected"],
         false
@@ -132,6 +142,72 @@ fn offline_json_starts_no_daemon_writes_nothing_and_never_prints_secrets() {
     assert_eq!(viber["configured"], "configured");
     assert_eq!(viber["capabilities"]["receive"], false);
     assert_eq!(viber["capabilities"]["send_text"], true);
+}
+
+#[test]
+fn line_push_is_configured_with_only_the_access_token() {
+    let home = private_tempdir();
+    emo_store::FactStore::open(home.path().join("facts.db")).unwrap();
+    let output = isolated_command(
+        home.path(),
+        &[(
+            "EMO_LINE_CHANNEL_ACCESS_TOKEN",
+            Path::new("line-token-only-canary"),
+        )],
+    )
+    .args(["--channel", "line"])
+    .output()
+    .unwrap();
+
+    assert_eq!(output.status.code(), Some(0));
+    assert_secret_free(&output, &["line-token-only-canary"]);
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json["channels"][0]["configured"], "configured");
+    assert_eq!(json["channels"][0]["credential_refs"][0]["present"], true);
+    assert_eq!(
+        json["channels"][0]["credential_refs"][0]["value_inspected"],
+        true
+    );
+    assert_eq!(json["channels"][0]["credential_refs"][1]["present"], false);
+    assert_eq!(
+        json["channels"][0]["credential_refs"][1]["value_inspected"],
+        false
+    );
+}
+
+#[test]
+fn line_secret_without_access_token_is_invalid_and_redacted() {
+    let home = private_tempdir();
+    emo_store::FactStore::open(home.path().join("facts.db")).unwrap();
+    let output = isolated_command(
+        home.path(),
+        &[(
+            "EMO_LINE_CHANNEL_SECRET",
+            Path::new("line-secret-only-canary"),
+        )],
+    )
+    .args(["--channel", "line"])
+    .output()
+    .unwrap();
+
+    assert_eq!(output.status.code(), Some(1));
+    assert_secret_free(&output, &["line-secret-only-canary"]);
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json["channels"][0]["enabled"], true);
+    assert_eq!(json["channels"][0]["configured"], "invalid");
+    assert_eq!(json["channels"][0]["credential_refs"][0]["present"], false);
+    assert_eq!(json["channels"][0]["credential_refs"][1]["present"], true);
+    assert_eq!(
+        json["channels"][0]["credential_refs"][1]["value_inspected"],
+        true
+    );
+    assert!(
+        json["channels"][0]["reasons"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|reason| reason["code"] == "invalid_value")
+    );
 }
 
 #[test]
@@ -417,7 +493,10 @@ fn selected_summary_and_partial_pairs_are_selection_scoped() {
         assert_eq!(output.status.code(), Some(1));
         let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(json["summary"]["implemented"], 1);
-        assert_eq!(json["summary"]["registry_total"], 13);
+        assert_eq!(
+            json["summary"]["registry_total"],
+            emo_onboarding::CHANNELS.len()
+        );
         assert_eq!(json["summary"]["invalid"], 1);
         assert_eq!(
             json["channels"][0]["reasons"][0]["code"],
