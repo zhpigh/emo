@@ -505,6 +505,52 @@ impl DesktopCapabilities {
     }
 }
 
+/// Whether a desktop connector completely traversed the accessibility tree.
+/// Any result other than `Complete` fails structural readiness closed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DesktopTreeTraversalStatus {
+    NotAttempted,
+    Complete,
+    DepthExhausted,
+    NodeBudgetExhausted,
+    ChildEnumerationFailed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DesktopGateStatus {
+    Pass,
+    Blocked,
+    Unverified,
+}
+
+/// One named, content-free structural diagnostic gate.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DesktopDiagnosticGate {
+    pub name: String,
+    pub status: DesktopGateStatus,
+}
+
+/// Metadata-only diagnostics produced inside the process that performed the
+/// desktop observation. This intentionally has no labels, identifiers, drafts,
+/// message bodies, or other accessibility strings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DesktopStructuralDiagnostics {
+    pub observer_process_id: u32,
+    pub traversal: DesktopTreeTraversalStatus,
+    pub ax_tree_complete: bool,
+    pub node_count: usize,
+    pub visible_row_count: usize,
+    pub conversation_count: usize,
+    pub identity_count: usize,
+    pub selected_count: usize,
+    pub composer_empty: Option<bool>,
+    pub send_control_count: usize,
+    pub send_structure_ready: bool,
+    pub gates: Vec<DesktopDiagnosticGate>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DesktopStatus {
     pub connector: String,
@@ -513,6 +559,10 @@ pub struct DesktopStatus {
     pub capabilities: DesktopCapabilities,
     /// Bundle version reported by the operating system. No UI text.
     pub app_version: Option<String>,
+    /// Optional process-specific structural metadata. Connectors that do not
+    /// expose it keep `None`; no UI text is ever carried here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diagnostics: Option<DesktopStructuralDiagnostics>,
 }
 
 impl DesktopStatus {
@@ -529,7 +579,13 @@ impl DesktopStatus {
             reason,
             capabilities,
             app_version,
+            diagnostics: None,
         }
+    }
+
+    pub fn with_diagnostics(mut self, diagnostics: DesktopStructuralDiagnostics) -> Self {
+        self.diagnostics = Some(diagnostics);
+        self
     }
 }
 

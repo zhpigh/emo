@@ -66,6 +66,11 @@ impl FakeUi {
                     state: DesktopConnectorState::Ready,
                     reason: DesktopReasonCode::None,
                     app_version: Some("4.2.1".into()),
+                    locked: false,
+                    trusted: true,
+                    app_running: true,
+                    traversal: crate::readiness::AxTraversalStatus::Complete,
+                    node_count: 3,
                     visible_row_count: 1,
                     composer_status: crate::readiness::ComposerStatus::Empty,
                     conversations: vec![VisibleTarget {
@@ -272,6 +277,68 @@ fn ready_state_exposes_capabilities_but_requires_send_allowlist() {
     let open = channel(&ui, &["wechat:any"]);
     let status = DesktopConnector::status(open.as_ref());
     assert!(status.capabilities.send_text);
+}
+
+#[test]
+fn desktop_status_diagnostics_are_process_specific_and_metadata_only() {
+    let label = "diagnostic-contact-canary";
+    let body = "diagnostic-body-canary";
+    let ui = FakeUi::ready(label, &[body]);
+    let channel = channel(&ui, &[]);
+    let status = DesktopConnector::status(channel.as_ref());
+    let diagnostics = status
+        .diagnostics
+        .expect("ready status must expose diagnostics");
+
+    assert_eq!(diagnostics.observer_process_id, std::process::id());
+    assert_eq!(
+        diagnostics.traversal,
+        crate::readiness::AxTraversalStatus::Complete
+    );
+    assert!(diagnostics.ax_tree_complete);
+    assert_eq!(diagnostics.node_count, 3);
+    assert_eq!(diagnostics.visible_row_count, 1);
+    assert_eq!(diagnostics.conversation_count, 1);
+    assert_eq!(diagnostics.identity_count, 1);
+    assert_eq!(diagnostics.selected_count, 1);
+    assert_eq!(diagnostics.composer_empty, Some(true));
+    assert_eq!(diagnostics.send_control_count, 1);
+    assert!(diagnostics.send_structure_ready);
+    assert!(
+        diagnostics
+            .gates
+            .iter()
+            .all(|gate| { gate.status == emo_core::DesktopGateStatus::Pass })
+    );
+
+    for rendered in [
+        format!("{status:?}"),
+        serde_json::to_string(&status).unwrap(),
+    ] {
+        assert!(!rendered.contains(label));
+        assert!(!rendered.contains(body));
+        assert!(!rendered.contains(IDENTITY));
+    }
+}
+
+#[test]
+fn incomplete_traversal_blocks_daemon_structural_diagnostics() {
+    let ui = FakeUi::ready("Alice", &["hello"]);
+    let mut observation = ui.observe();
+    observation.traversal = crate::readiness::AxTraversalStatus::NodeBudgetExhausted;
+    ui.set_observation(observation);
+    let channel = channel(&ui, &[]);
+    let status = DesktopConnector::status(channel.as_ref());
+    let diagnostics = status
+        .diagnostics
+        .expect("blocked status must expose diagnostics");
+
+    assert_eq!(diagnostics.observer_process_id, std::process::id());
+    assert!(!diagnostics.ax_tree_complete);
+    assert!(!diagnostics.send_structure_ready);
+    assert!(diagnostics.gates.iter().any(|gate| {
+        gate.name == "ax_tree_complete" && gate.status == emo_core::DesktopGateStatus::Blocked
+    }));
 }
 
 #[test]

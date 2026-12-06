@@ -141,7 +141,13 @@ jobs:
           set -euo pipefail
           test -f "$SOURCE_FILE"
           grep -q 'fn zero_length_cf_string_is_positive_empty_evidence()' "$SOURCE_FILE"
+          grep -q 'fn nul_containing_cfstrings_are_never_empty_or_positive_send_evidence()' "$SOURCE_FILE"
           grep -q 'fn draft_writes_require_positive_readable_composer_evidence()' "$SOURCE_FILE"
+          grep -q 'fn depth_exhaustion_fails_structural_readiness_closed()' "$SOURCE_FILE"
+          grep -q 'fn node_budget_exhaustion_fails_structural_readiness_closed()' "$SOURCE_FILE"
+          grep -q 'fn child_enumeration_failure_after_ready_partial_tree_fails_closed()' "$SOURCE_FILE"
+          grep -q 'fn frameless_non_sidebar_row_is_ambiguous_and_fails_closed()' "$SOURCE_FILE"
+          grep -q 'fn frameless_row_with_known_sidebar_ancestry_is_accepted()' "$SOURCE_FILE"
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -191,7 +197,13 @@ jobs:
           set -euo pipefail
           test -f "$SOURCE_FILE"
           grep -q 'fn zero_length_cf_string_is_positive_empty_evidence()' "$SOURCE_FILE"
+          grep -q 'fn nul_containing_cfstrings_are_never_empty_or_positive_send_evidence()' "$SOURCE_FILE"
           grep -q 'fn draft_writes_require_positive_readable_composer_evidence()' "$SOURCE_FILE"
+          grep -q 'fn depth_exhaustion_fails_structural_readiness_closed()' "$SOURCE_FILE"
+          grep -q 'fn node_budget_exhaustion_fails_structural_readiness_closed()' "$SOURCE_FILE"
+          grep -q 'fn child_enumeration_failure_after_ready_partial_tree_fails_closed()' "$SOURCE_FILE"
+          grep -q 'fn frameless_non_sidebar_row_is_ambiguous_and_fails_closed()' "$SOURCE_FILE"
+          grep -q 'fn frameless_row_with_known_sidebar_ancestry_is_accepted()' "$SOURCE_FILE"
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy

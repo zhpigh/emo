@@ -57,6 +57,18 @@ async fn cli_desktop_commands_expose_read_view_without_persisting_bodies() {
         panic!("expected desktop status");
     };
     assert_eq!(status.connector, "wechat");
+    let diagnostics = status
+        .diagnostics
+        .expect("CLI desktop status must expose daemon-process diagnostics");
+    assert_eq!(diagnostics.observer_process_id, std::process::id());
+    assert!(diagnostics.send_structure_ready);
+    let rendered = serde_json::to_string(&status).unwrap();
+    for canary in ["cli-contact", "cli-identity", "cli-canary"] {
+        assert!(
+            !rendered.contains(canary),
+            "desktop status diagnostics leaked UI content: {canary}"
+        );
+    }
 
     let list = client
         .request(emo_daemon::Command::ListDesktopConversations {
@@ -97,6 +109,11 @@ fn fake_channel() -> Arc<WeChatDesktopChannel> {
         state: DesktopConnectorState::Ready,
         reason: DesktopReasonCode::None,
         app_version: Some("4.2.1".into()),
+        locked: false,
+        trusted: true,
+        app_running: true,
+        traversal: emo_channel_wechat_desktop::readiness::AxTraversalStatus::Complete,
+        node_count: 3,
         visible_row_count: 1,
         composer_status: ComposerStatus::Empty,
         conversations: vec![VisibleTarget {

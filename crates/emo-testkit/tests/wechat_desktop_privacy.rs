@@ -29,6 +29,11 @@ impl FakeDesktopUi {
                 state: DesktopConnectorState::Ready,
                 reason: DesktopReasonCode::None,
                 app_version: Some("4.2.1".into()),
+                locked: false,
+                trusted: true,
+                app_running: true,
+                traversal: emo_channel_wechat_desktop::readiness::AxTraversalStatus::Complete,
+                node_count: 3,
                 visible_row_count: 1,
                 composer_status: ComposerStatus::Empty,
                 conversations: vec![VisibleTarget {
@@ -187,6 +192,18 @@ async fn desktop_ipc_reports_state_and_target_mismatch_without_history() {
     };
     assert_eq!(status.state, DesktopConnectorState::Ready);
     assert!(!status.capabilities.send_text, "no allowlist means no send");
+    let diagnostics = status
+        .diagnostics
+        .expect("daemon desktop status must expose process-specific diagnostics");
+    assert_eq!(diagnostics.observer_process_id, std::process::id());
+    assert!(diagnostics.send_structure_ready);
+    let rendered = serde_json::to_string(&status).unwrap();
+    for canary in ["Secret Contact", IDENTITY, "body-that-must-not-persist"] {
+        assert!(
+            !rendered.contains(canary),
+            "desktop status diagnostics leaked UI content: {canary}"
+        );
+    }
 
     let ResponseBody::DesktopConversations {
         conversations,

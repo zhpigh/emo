@@ -96,6 +96,11 @@ async fn mcp_desktop_read_returns_opaque_ids_without_persisting_the_body() {
         state: DesktopConnectorState::Ready,
         reason: DesktopReasonCode::None,
         app_version: Some("4.2.1".into()),
+        locked: false,
+        trusted: true,
+        app_running: true,
+        traversal: emo_channel_wechat_desktop::readiness::AxTraversalStatus::Complete,
+        node_count: 3,
         visible_row_count: 1,
         composer_status: ComposerStatus::Empty,
         conversations: vec![VisibleTarget {
@@ -138,10 +143,33 @@ async fn mcp_desktop_read_returns_opaque_ids_without_persisting_the_body() {
     ));
     let mut responses = BufReader::new(client_reader).lines();
 
-    let read = call(
+    let status = call(
         &mut client_writer,
         &mut responses,
         1,
+        "desktop_status",
+        json!({ "connector": "wechat" }),
+    )
+    .await;
+    assert_eq!(status["kind"], "desktop_status");
+    let diagnostics = &status["status"]["diagnostics"];
+    assert_eq!(
+        diagnostics["observer_process_id"],
+        json!(std::process::id())
+    );
+    assert_eq!(diagnostics["send_structure_ready"], json!(true));
+    let rendered = status.to_string();
+    for canary in [BODY, label, IDENTITY] {
+        assert!(
+            !rendered.contains(canary),
+            "MCP desktop status diagnostics leaked UI content: {canary}"
+        );
+    }
+
+    let read = call(
+        &mut client_writer,
+        &mut responses,
+        2,
         "read_desktop_conversation",
         json!({ "connector": "wechat", "target_id": target }),
     )
@@ -164,7 +192,7 @@ async fn mcp_desktop_read_returns_opaque_ids_without_persisting_the_body() {
     let send = call(
         &mut client_writer,
         &mut responses,
-        2,
+        3,
         "send_message",
         json!({ "channel": "wechat", "conversation_id": target, "text": BODY }),
     )

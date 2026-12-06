@@ -4,6 +4,8 @@ use std::time::Duration;
 
 use emo_core::{DesktopReasonCode, EmoError};
 
+use crate::readiness::valid_supported_version_prefix;
+
 pub const ENV_ENABLE: &str = "EMO_WECHAT_DESKTOP";
 pub const ENV_APP_PATH: &str = "EMO_WECHAT_DESKTOP_APP_PATH";
 pub const ENV_ALLOWED_TARGETS: &str = "EMO_WECHAT_DESKTOP_ALLOWED_TARGETS";
@@ -27,9 +29,10 @@ pub struct WeChatDesktopConfig {
 impl WeChatDesktopConfig {
     /// Build a configuration without performing platform I/O.
     ///
-    /// The supported-version prefix is trimmed and must be non-empty and
-    /// non-wildcard. Invalid values fail here before a desktop UI, readiness
-    /// evaluation, or send path can be constructed.
+    /// The supported-version prefix is trimmed and must be a non-empty literal
+    /// using only ASCII letters, digits, `.`, `-`, `_`, or `+`. Invalid values
+    /// fail here before a desktop UI, readiness evaluation, or send path can be
+    /// constructed.
     pub fn new(
         app_path: impl Into<PathBuf>,
         supported_version_prefix: impl Into<String>,
@@ -129,19 +132,12 @@ impl DesktopFailureError {
 }
 
 fn normalize_supported_version_prefix(prefix: &str) -> Result<String, EmoError> {
-    let normalized = prefix.trim();
-    if normalized == "*" {
+    if !valid_supported_version_prefix(prefix) {
         return Err(EmoError::InvalidInput(
-            "wildcard WeChat desktop version prefix is not supported; set an exact tested prefix"
-                .into(),
+            "WeChat desktop supported version prefix must be a non-empty literal using only ASCII letters, digits, '.', '-', '_', or '+'".into(),
         ));
     }
-    if normalized.is_empty() {
-        return Err(EmoError::InvalidInput(
-            "WeChat desktop supported version prefix must not be empty".into(),
-        ));
-    }
-    Ok(normalized.to_owned())
+    Ok(prefix.trim().to_owned())
 }
 
 fn comma_list(name: &str) -> Result<Vec<String>, EmoError> {
@@ -165,7 +161,23 @@ mod tests {
 
     #[test]
     fn public_constructor_rejects_invalid_prefixes_before_any_consumer() {
-        for prefix in ["", " ", " \t\n", "*", " * "] {
+        for prefix in [
+            "",
+            " ",
+            " \t\n",
+            "*",
+            " * ",
+            "4.*",
+            "*4.2",
+            "4.?",
+            "4.[2]",
+            "4.2|3",
+            "4.2/3",
+            "4.2\\3",
+            "4.2 {3}",
+            "4.2 beta",
+            "4.2\0beta",
+        ] {
             let result = WeChatDesktopConfig::new(
                 "/Applications/WeChat.app",
                 prefix,

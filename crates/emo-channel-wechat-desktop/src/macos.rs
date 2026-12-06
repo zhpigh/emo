@@ -18,7 +18,8 @@ use crate::model::{
     DesktopUi, UiObservation, VisibleConversation, VisibleTarget, sanitize_ui_text, target_id_for,
 };
 use crate::readiness::{
-    AxReadiness, AxReadinessInput, ComposerStatus, evaluate as evaluate_readiness,
+    AxReadiness, AxReadinessInput, AxTraversalStatus, ComposerStatus,
+    evaluate as evaluate_readiness, positively_empty_after_send,
 };
 
 type CFTypeRef = *const c_void;
@@ -75,6 +76,13 @@ struct Rect {
     size: CgSize,
 }
 
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct CFRange {
+    location: c_long,
+    length: c_long,
+}
+
 unsafe extern "C" {
     fn CFRelease(value: CFTypeRef);
     fn CFRetain(value: CFTypeRef) -> CFTypeRef;
@@ -83,14 +91,14 @@ unsafe extern "C" {
         text: *const c_char,
         encoding: u32,
     ) -> CFStringRef;
+    #[cfg(test)]
+    fn CFStringCreateWithCharacters(
+        alloc: CFAllocatorRef,
+        characters: *const u16,
+        length: c_long,
+    ) -> CFStringRef;
     fn CFStringGetLength(value: CFStringRef) -> c_long;
-    fn CFStringGetMaximumSizeForEncoding(length: c_long, encoding: u32) -> c_long;
-    fn CFStringGetCString(
-        value: CFStringRef,
-        buffer: *mut c_char,
-        buffer_size: c_long,
-        encoding: u32,
-    ) -> Boolean;
+    fn CFStringGetCharacters(value: CFStringRef, range: CFRange, buffer: *mut u16);
     fn CFGetTypeID(value: CFTypeRef) -> usize;
     fn CFStringGetTypeID() -> usize;
     fn CFArrayGetTypeID() -> usize;
@@ -185,6 +193,13 @@ impl CfString {
         CfOwned::owned(pointer).map(Self)
     }
 
+    #[cfg(test)]
+    fn from_utf16(value: &[u16]) -> Option<Self> {
+        let length = c_long::try_from(value.len()).ok()?;
+        let pointer = unsafe { CFStringCreateWithCharacters(ptr::null(), value.as_ptr(), length) };
+        CfOwned::owned(pointer).map(Self)
+    }
+
     fn as_ref(&self) -> CFTypeRef {
         self.0.as_ref()
     }
@@ -202,40 +217,30 @@ fn cf_string(value: CFTypeRef) -> Option<String> {
         return None;
     }
     unsafe {
-        let length = CFStringGetLength(value);
-        if length == 0 {
+        let length_c = CFStringGetLength(value);
+        if length_c == 0 {
             // A zero-length CFString is positive evidence of an empty value.
-            // Return it directly so the conversion never allocates a
-            // zero-capacity buffer or asks CoreFoundation to fill one.
             return Some(String::new());
         }
-        if length < 0 {
+        if length_c < 0 {
             return None;
         }
-        let capacity = CFStringGetMaximumSizeForEncoding(length, UTF8_ENCODING);
-        if capacity <= 0 {
-            return None;
-        }
-        let capacity = usize::try_from(capacity).ok()?;
-        let buffer_size = capacity.checked_add(1)?;
-        let buffer_size_c = c_long::try_from(buffer_size).ok()?;
+        let length = usize::try_from(length_c).ok()?;
         let mut buffer = Vec::new();
-        buffer.try_reserve_exact(buffer_size).ok()?;
-        buffer.resize(buffer_size, 0_u8);
-        if CFStringGetCString(
+        buffer.try_reserve_exact(length).ok()?;
+        buffer.resize(length, 0_u16);
+        // Read exactly the CFString's UTF-16 length. Unlike a NUL-terminated
+        // conversion, this preserves leading and embedded NUL characters so a
+        // non-empty value can never be misclassified as positively empty.
+        CFStringGetCharacters(
             value,
-            buffer.as_mut_ptr().cast::<c_char>(),
-            buffer_size_c,
-            UTF8_ENCODING,
-        ) == 0
-        {
-            return None;
-        }
-        let end = buffer
-            .iter()
-            .position(|byte| *byte == 0)
-            .unwrap_or(buffer.len());
-        String::from_utf8(buffer[..end].to_vec()).ok()
+            CFRange {
+                location: 0,
+                length: length_c,
+            },
+            buffer.as_mut_ptr(),
+        );
+        String::from_utf16(&buffer).ok()
     }
 }
 
@@ -284,12 +289,36 @@ fn ax_array(element: AXUIElementRef, name: &str) -> Result<Vec<CfOwned>, Desktop
     if count <= 0 {
         return Ok(Vec::new());
     }
-    let mut children = Vec::with_capacity(count as usize);
+    let count = usize::try_from(count).map_err(|_| tree_unavailable())?;
+    let mut children = Vec::with_capacity(count);
     for index in 0..count {
-        let child = unsafe { CFArrayGetValueAtIndex(value.as_ref(), index) };
-        if let Some(child) = CfOwned::retained(child) {
-            children.push(child);
-        }
+        let child = unsafe { CFArrayGetValueAtIndex(value.as_ref(), index as c_long) };
+        children.push(CfOwned::retained(child).ok_or_else(tree_unavailable)?);
+    }
+    Ok(children)
+}
+
+/// Internal AX error used when a child array cannot be retained completely.
+/// AX has no public error constant for this malformed-value case.
+const CHILD_ENUMERATION_FAILED: AXError = -1;
+
+/// `AXChildren` being unsupported is positive evidence that an element is a
+/// leaf. Every other failure, including a malformed array or null child, makes
+/// the traversal incomplete and therefore fails readiness closed.
+fn ax_children(element: AXUIElementRef) -> Result<Vec<CfOwned>, AXError> {
+    let value = ax_copy(element, "AXChildren")?;
+    if !cf_is(value.as_ref(), CFArrayGetTypeID) {
+        return Err(CHILD_ENUMERATION_FAILED);
+    }
+    let count = unsafe { CFArrayGetCount(value.as_ref()) };
+    if count < 0 {
+        return Err(CHILD_ENUMERATION_FAILED);
+    }
+    let count = usize::try_from(count).map_err(|_| CHILD_ENUMERATION_FAILED)?;
+    let mut children = Vec::with_capacity(count);
+    for index in 0..count {
+        let child = unsafe { CFArrayGetValueAtIndex(value.as_ref(), index as c_long) };
+        children.push(CfOwned::retained(child).ok_or(CHILD_ENUMERATION_FAILED)?);
     }
     Ok(children)
 }
@@ -351,6 +380,13 @@ fn with_readable_composer<T>(
     }
 }
 
+/// A readable non-empty draft may only be replaced by the exact same bytes;
+/// otherwise the write is an overwrite and must be refused. NUL-containing
+/// values therefore cannot become overwrite permission through truncation.
+fn draft_is_replaceable(current: &str, body: &[u8]) -> bool {
+    current.is_empty() || current.as_bytes() == body
+}
+
 fn ax_frame(element: AXUIElementRef) -> Option<Rect> {
     let position = ax_copy(element, "AXPosition").ok()?;
     let size = ax_copy(element, "AXSize").ok()?;
@@ -393,13 +429,18 @@ struct Node {
     children: Vec<Node>,
 }
 
-fn build_node(element: CfOwned, depth: usize, remaining: &mut usize) -> Node {
-    if depth > MAX_DEPTH || *remaining == 0 {
-        return Node::default();
-    }
-    *remaining -= 1;
+trait TraversalElement: Sized {
+    type Node;
+
+    fn children(&mut self) -> Result<Vec<Self>, AXError>;
+    fn into_node(self) -> Self::Node;
+    fn empty_node() -> Self::Node;
+    fn push_child(node: &mut Self::Node, child: Self::Node);
+}
+
+fn node_from_element(element: CfOwned) -> Node {
     let role = ax_string(element.as_ref(), "AXRole").unwrap_or_default();
-    let mut node = Node {
+    Node {
         role,
         title: ax_string(element.as_ref(), "AXTitle"),
         value: ax_string(element.as_ref(), "AXValue"),
@@ -410,17 +451,69 @@ fn build_node(element: CfOwned, depth: usize, remaining: &mut usize) -> Node {
         enabled: ax_boolean(element.as_ref(), "AXEnabled").unwrap_or(false),
         children: Vec::new(),
         element: Some(element),
-    };
-    let children = node
-        .element
-        .as_ref()
-        .and_then(|owned| ax_array(owned.as_ref(), "AXChildren").ok());
-    if let Some(children) = children {
-        for child in children {
-            node.children.push(build_node(child, depth + 1, remaining));
+    }
+}
+
+impl TraversalElement for CfOwned {
+    type Node = Node;
+
+    fn children(&mut self) -> Result<Vec<Self>, AXError> {
+        match ax_children(self.as_ref()) {
+            Ok(children) => Ok(children),
+            Err(AX_ERROR_ATTRIBUTE_UNSUPPORTED) => Ok(Vec::new()),
+            Err(error) => Err(error),
         }
     }
-    node
+
+    fn into_node(self) -> Self::Node {
+        node_from_element(self)
+    }
+
+    fn empty_node() -> Self::Node {
+        Node::default()
+    }
+
+    fn push_child(node: &mut Self::Node, child: Self::Node) {
+        node.children.push(child);
+    }
+}
+
+/// Build a bounded tree and report completeness explicitly. Exhaustion and
+/// child-enumeration failures never masquerade as leaf nodes.
+fn build_tree<E: TraversalElement>(
+    mut element: E,
+    depth: usize,
+    remaining: &mut usize,
+) -> (E::Node, AxTraversalStatus) {
+    if depth > MAX_DEPTH {
+        return (E::empty_node(), AxTraversalStatus::DepthExhausted);
+    }
+    if *remaining == 0 {
+        return (E::empty_node(), AxTraversalStatus::NodeBudgetExhausted);
+    }
+    *remaining -= 1;
+    let children = match element.children() {
+        Ok(children) => children,
+        Err(_) => {
+            return (
+                element.into_node(),
+                AxTraversalStatus::ChildEnumerationFailed,
+            );
+        }
+    };
+    let mut node = element.into_node();
+    for child in children {
+        let (child, status) = build_tree(child, depth + 1, remaining);
+        E::push_child(&mut node, child);
+        if status != AxTraversalStatus::Complete {
+            return (node, status);
+        }
+    }
+    (node, AxTraversalStatus::Complete)
+}
+
+fn build_node(element: CfOwned, depth: usize, remaining: &mut usize) -> (Node, AxTraversalStatus) {
+    build_tree(element, depth, remaining)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -577,17 +670,33 @@ fn first_text(node: &Node) -> Option<String> {
     None
 }
 
-fn collect_rows<'a>(node: &'a Node, split_x: f64, rows: &mut Vec<&'a Node>) {
-    let is_row = node.role == "AXRow" || node.role == "AXOutlineRow";
-    let in_sidebar = node
+/// Collect rows only when their own readable frame is in the sidebar or a
+/// readable sidebar ancestor supplies positive geometry. A frameless row with
+/// no such ancestry is ambiguous; silently ignoring it could hide a main-pane
+/// row and let a partial sidebar satisfy readiness.
+fn collect_rows<'a>(
+    node: &'a Node,
+    split_x: f64,
+    inherited_sidebar: bool,
+    rows: &mut Vec<&'a Node>,
+) -> Result<(), DesktopFailure> {
+    let own_sidebar_evidence = node
         .frame
-        .is_none_or(|frame| frame.origin.x + frame.size.width / 2.0 < split_x);
-    if is_row && in_sidebar {
-        rows.push(node);
+        .map(|frame| frame.origin.x + frame.size.width / 2.0 < split_x);
+    let is_row = node.role == "AXRow" || node.role == "AXOutlineRow";
+    if is_row {
+        match own_sidebar_evidence {
+            Some(true) => rows.push(node),
+            Some(false) => {}
+            None if inherited_sidebar => rows.push(node),
+            None => return Err(ui_structure_unrecognized()),
+        }
     }
+    let child_inherits_sidebar = own_sidebar_evidence.unwrap_or(inherited_sidebar);
     for child in &node.children {
-        collect_rows(child, split_x, rows);
+        collect_rows(child, split_x, child_inherits_sidebar, rows)?;
     }
+    Ok(())
 }
 
 fn collect_input<'a>(node: &'a Node, window: Rect, split_x: f64, inputs: &mut Vec<&'a Node>) {
@@ -685,6 +794,10 @@ fn composer_status(inputs: &[&Node], input: Option<&Node>) -> ComposerStatus {
     }
 }
 
+fn count_nodes(node: &Node) -> usize {
+    1 + node.children.iter().map(count_nodes).sum::<usize>()
+}
+
 fn analyze(window: &Node) -> Result<UiObservation, DesktopFailure> {
     let frame = window.frame.ok_or_else(ui_structure_unrecognized)?;
     if frame.size.width < 100.0 || frame.size.height < 100.0 {
@@ -692,7 +805,7 @@ fn analyze(window: &Node) -> Result<UiObservation, DesktopFailure> {
     }
     let split_x = frame.origin.x + (frame.size.width * 0.42).min(360.0);
     let mut rows = Vec::new();
-    collect_rows(window, split_x, &mut rows);
+    collect_rows(window, split_x, false, &mut rows)?;
     if rows.is_empty() {
         return Err(ui_structure_unrecognized());
     }
@@ -805,6 +918,11 @@ fn analyze(window: &Node) -> Result<UiObservation, DesktopFailure> {
         state: DesktopConnectorState::Ready,
         reason: DesktopReasonCode::None,
         app_version: None,
+        locked: false,
+        trusted: true,
+        app_running: true,
+        traversal: AxTraversalStatus::Complete,
+        node_count: count_nodes(window),
         visible_row_count: rows.len(),
         composer_status: observed_composer_status,
         conversations: targets,
@@ -866,7 +984,16 @@ impl MacDesktopUi {
                 DesktopReasonCode::LockStateUnknown
             };
             return Evaluated {
-                observation: UiObservation::blocked(DesktopConnectorState::Locked, reason),
+                observation: UiObservation::blocked_with_context(
+                    DesktopConnectorState::Locked,
+                    reason,
+                    None,
+                    true,
+                    false,
+                    false,
+                    0,
+                    AxTraversalStatus::NotAttempted,
+                ),
                 window: None,
                 pid: None,
                 locked: true,
@@ -881,7 +1008,16 @@ impl MacDesktopUi {
                 DesktopReasonCode::AccessibilityPermissionUnknown
             };
             return Evaluated {
-                observation: UiObservation::blocked(DesktopConnectorState::NeedsPermission, reason),
+                observation: UiObservation::blocked_with_context(
+                    DesktopConnectorState::NeedsPermission,
+                    reason,
+                    None,
+                    false,
+                    false,
+                    false,
+                    0,
+                    AxTraversalStatus::NotAttempted,
+                ),
                 window: None,
                 pid: None,
                 locked: false,
@@ -890,9 +1026,15 @@ impl MacDesktopUi {
         }
         let Some(pid) = running_pid(&self.app_path) else {
             return Evaluated {
-                observation: UiObservation::blocked(
+                observation: UiObservation::blocked_with_context(
                     DesktopConnectorState::AppNotRunning,
                     DesktopReasonCode::AppNotRunning,
+                    None,
+                    false,
+                    true,
+                    false,
+                    0,
+                    AxTraversalStatus::NotAttempted,
                 ),
                 window: None,
                 pid: None,
@@ -903,9 +1045,15 @@ impl MacDesktopUi {
         let version = bundle_version(&self.app_path);
         let Some(version) = version else {
             return Evaluated {
-                observation: UiObservation::blocked(
+                observation: UiObservation::blocked_with_context(
                     DesktopConnectorState::UnsupportedVersion,
                     DesktopReasonCode::VersionUnknown,
+                    None,
+                    false,
+                    true,
+                    true,
+                    0,
+                    AxTraversalStatus::NotAttempted,
                 ),
                 window: None,
                 pid: Some(pid),
@@ -915,9 +1063,15 @@ impl MacDesktopUi {
         };
         if !version.starts_with(&self.supported_version_prefix) {
             return Evaluated {
-                observation: UiObservation::blocked(
+                observation: UiObservation::blocked_with_context(
                     DesktopConnectorState::UnsupportedVersion,
                     DesktopReasonCode::UnsupportedAppVersion,
+                    Some(version),
+                    false,
+                    true,
+                    true,
+                    0,
+                    AxTraversalStatus::NotAttempted,
                 ),
                 window: None,
                 pid: Some(pid),
@@ -926,13 +1080,20 @@ impl MacDesktopUi {
             };
         }
 
-        let result = (|| -> Result<(UiObservation, Node), DesktopFailure> {
+        type EvaluationError = (DesktopFailure, AxTraversalStatus, usize);
+        let result = (|| -> Result<(UiObservation, Node), EvaluationError> {
             let application = CfOwned::owned(unsafe { AXUIElementCreateApplication(pid) })
-                .ok_or_else(tree_unavailable)?;
-            let window_element = Self::active_window(application.as_ref())?;
+                .ok_or_else(|| (tree_unavailable(), AxTraversalStatus::NotAttempted, 0))?;
+            let window_element = Self::active_window(application.as_ref())
+                .map_err(|failure| (failure, AxTraversalStatus::NotAttempted, 0))?;
             let mut remaining = MAX_NODES;
-            let window = build_node(window_element, 0, &mut remaining);
-            let mut observation = analyze(&window)?;
+            let (window, traversal) = build_node(window_element, 0, &mut remaining);
+            let node_count = count_nodes(&window);
+            if traversal != AxTraversalStatus::Complete {
+                return Err((tree_unavailable(), traversal, node_count));
+            }
+            let mut observation = analyze(&window)
+                .map_err(|failure| (failure, AxTraversalStatus::Complete, node_count))?;
             observation.app_version = Some(version.clone());
             Ok((observation, window))
         })();
@@ -944,16 +1105,17 @@ impl MacDesktopUi {
                 locked: false,
                 trusted: true,
             },
-            Err(failure) => Evaluated {
-                observation: UiObservation {
-                    state: failure.state,
-                    reason: failure.reason,
-                    app_version: Some(version),
-                    visible_row_count: 0,
-                    composer_status: ComposerStatus::Absent,
-                    conversations: Vec::new(),
-                    active: None,
-                },
+            Err((failure, traversal, node_count)) => Evaluated {
+                observation: UiObservation::blocked_with_context(
+                    failure.state,
+                    failure.reason,
+                    Some(version),
+                    false,
+                    true,
+                    true,
+                    node_count,
+                    traversal,
+                ),
                 window: None,
                 pid: Some(pid),
                 locked: false,
@@ -1024,7 +1186,9 @@ impl MacDesktopUi {
     /// switching chats between the observation and the action fails closed.
     fn selection_matches(root: &Node, split_x: f64, label: &str, identity: Option<&str>) -> bool {
         let mut rows = Vec::new();
-        collect_rows(root, split_x, &mut rows);
+        if collect_rows(root, split_x, false, &mut rows).is_err() {
+            return false;
+        }
         let selected: Vec<_> = rows
             .into_iter()
             .filter(|row| {
@@ -1075,7 +1239,7 @@ impl MacDesktopUi {
             )
         })?;
         let current = Self::live_draft(&input).ok_or_else(draft_mismatch)?;
-        if !current.is_empty() && current.as_bytes() != body.as_bytes() {
+        if !draft_is_replaceable(&current, body.as_bytes()) {
             return Err(DesktopFailure::new(
                 DesktopConnectorState::Error,
                 DesktopReasonCode::DraftNotEmpty,
@@ -1230,6 +1394,7 @@ pub struct MacProbeReport {
     pub pid: Option<i32>,
     pub process_selection: String,
     pub app_version: Option<String>,
+    pub traversal: AxTraversalStatus,
     pub node_count: usize,
     pub roles: BTreeMap<String, usize>,
     pub max_title_len: usize,
@@ -1272,14 +1437,14 @@ pub fn probe(config: &WeChatDesktopConfig) -> MacProbeReport {
     let ui = MacDesktopUi::new(config);
     let evaluated = ui.evaluate();
     let observation = evaluated.observation;
-    let (node_count, roles, max_title_len, max_value_len) =
+    let (roles, max_title_len, max_value_len) =
         evaluated
             .window
             .as_ref()
-            .map_or((0, BTreeMap::new(), 0, 0), |window| {
+            .map_or((BTreeMap::new(), 0, 0), |window| {
                 let mut roles = BTreeMap::new();
-                let (count, title, value) = count_roles(window, &mut roles);
-                (count, roles, title, value)
+                let (_, title, value) = count_roles(window, &mut roles);
+                (roles, title, value)
             });
     let message_lengths: Vec<_> = observation.active.as_ref().map_or_else(Vec::new, |active| {
         active.messages.iter().map(SecretBytes::len).collect()
@@ -1297,7 +1462,8 @@ pub fn probe(config: &WeChatDesktopConfig) -> MacProbeReport {
             main_process_command(config.app_path()).unwrap_or("unknown")
         ),
         app_version: observation.app_version.clone(),
-        node_count,
+        traversal: observation.traversal,
+        node_count: observation.node_count,
         roles,
         max_title_len,
         max_value_len,
@@ -1329,12 +1495,13 @@ pub fn probe(config: &WeChatDesktopConfig) -> MacProbeReport {
         ),
         readiness: evaluate_readiness(AxReadinessInput {
             state_ready: observation.state == DesktopConnectorState::Ready,
-            locked: evaluated.locked,
-            trusted: evaluated.trusted,
-            app_running: evaluated.pid.is_some(),
+            locked: observation.locked,
+            trusted: observation.trusted,
+            app_running: observation.app_running,
             app_version: observation.app_version.as_deref(),
             supported_version_prefix: &ui.supported_version_prefix,
-            node_count,
+            traversal: observation.traversal,
+            node_count: observation.node_count,
             visible_row_count: observation.visible_row_count,
             conversation_count: observation.conversations.len(),
             identity_count: observation
@@ -1384,6 +1551,105 @@ mod tests {
         }
     }
 
+    fn send_button() -> Node {
+        Node {
+            role: "AXButton".into(),
+            title: Some("Send".into()),
+            enabled: true,
+            frame: Some(frame(700.0, 300.0, 80.0, 40.0)),
+            ..Node::default()
+        }
+    }
+
+    fn ready_tree() -> Node {
+        let mut selected = row(Some("conversation"), Some("identity"));
+        selected.selected = true;
+        window(vec![selected, input(Some("")), send_button()])
+    }
+
+    fn structural_readiness(
+        observation: &UiObservation,
+        traversal: AxTraversalStatus,
+    ) -> AxReadiness {
+        evaluate_readiness(AxReadinessInput {
+            state_ready: observation.state == DesktopConnectorState::Ready,
+            locked: observation.locked,
+            trusted: observation.trusted,
+            app_running: observation.app_running,
+            app_version: observation.app_version.as_deref().or(Some("4.2.1")),
+            supported_version_prefix: "4.2.1",
+            traversal,
+            node_count: observation.node_count,
+            visible_row_count: observation.visible_row_count,
+            conversation_count: observation.conversations.len(),
+            identity_count: observation
+                .conversations
+                .iter()
+                .filter(|target| target.identity.is_some())
+                .count(),
+            selected_count: usize::from(observation.active.is_some()),
+            composer_status: observation.composer_status,
+            send_controls: usize::from(
+                observation
+                    .active
+                    .as_ref()
+                    .is_some_and(|active| active.send_control_available),
+            ),
+        })
+    }
+
+    struct TestElement {
+        node: Node,
+        children: Vec<TestElement>,
+        fail_children: bool,
+    }
+
+    impl Default for TestElement {
+        fn default() -> Self {
+            Self {
+                node: Node::default(),
+                children: Vec::new(),
+                fail_children: false,
+            }
+        }
+    }
+
+    impl TraversalElement for TestElement {
+        type Node = Node;
+
+        fn children(&mut self) -> Result<Vec<Self>, AXError> {
+            if self.fail_children {
+                Err(CHILD_ENUMERATION_FAILED)
+            } else {
+                Ok(std::mem::take(&mut self.children))
+            }
+        }
+
+        fn into_node(self) -> Self::Node {
+            self.node
+        }
+
+        fn empty_node() -> Self::Node {
+            Node::default()
+        }
+
+        fn push_child(node: &mut Self::Node, child: Self::Node) {
+            node.children.push(child);
+        }
+    }
+
+    fn nested_element(levels: usize) -> TestElement {
+        let mut element = TestElement::default();
+        for _ in 0..levels {
+            element = TestElement {
+                node: Node::default(),
+                children: vec![element],
+                fail_children: false,
+            };
+        }
+        element
+    }
+
     #[test]
     fn zero_length_cf_string_is_positive_empty_evidence() {
         let empty = CfString::new("").expect("CoreFoundation must create an empty CFString");
@@ -1394,6 +1660,55 @@ mod tests {
             composer_status(std::slice::from_ref(&&node), Some(&node)),
             ComposerStatus::Empty
         );
+    }
+
+    #[test]
+    fn nul_containing_cfstrings_are_never_empty_or_positive_send_evidence() {
+        for units in [
+            vec![0_u16],
+            vec![
+                0,
+                b'd' as u16,
+                b'r' as u16,
+                b'a' as u16,
+                b'f' as u16,
+                b't' as u16,
+            ],
+            vec![
+                b'd' as u16,
+                b'r' as u16,
+                b'a' as u16,
+                b'f' as u16,
+                b't' as u16,
+                0,
+            ],
+            vec![0, b'd' as u16, 0, b'r' as u16, 0],
+        ] {
+            let value = CfString::from_utf16(&units).expect("CoreFoundation must preserve NUL");
+            let value =
+                cf_string(value.as_ref()).expect("NUL-containing CFString must be readable");
+            assert!(
+                !value.is_empty(),
+                "NUL must not truncate the value to empty"
+            );
+            let node = input(Some(&value));
+            let status = composer_status(std::slice::from_ref(&&node), Some(&node));
+            assert_eq!(status, ComposerStatus::NonEmpty);
+            assert!(
+                !draft_is_replaceable(&value, b"replacement"),
+                "a NUL-containing draft must not authorize overwrite"
+            );
+            assert!(
+                !positively_empty_after_send(status, value.len()),
+                "a NUL-containing draft must not authorize false post-send success"
+            );
+        }
+    }
+
+    #[test]
+    fn unpaired_surrogate_cfstring_remains_unreadable() {
+        let value = CfString::from_utf16(&[0xd800]).expect("CoreFoundation must create the string");
+        assert_eq!(cf_string(value.as_ref()), None);
     }
 
     #[test]
@@ -1465,6 +1780,7 @@ mod tests {
                 app_running: true,
                 app_version: Some("4.2.1"),
                 supported_version_prefix: "4.2.1",
+                traversal: AxTraversalStatus::Complete,
                 node_count: 3,
                 visible_row_count: observation.visible_row_count,
                 conversation_count: observation.conversations.len(),
@@ -1479,6 +1795,81 @@ mod tests {
             })
             .send_structure_ready
         );
+    }
+
+    #[test]
+    fn depth_exhaustion_fails_structural_readiness_closed() {
+        let mut remaining = MAX_NODES;
+        let (_, traversal) = build_tree(nested_element(MAX_DEPTH + 2), 0, &mut remaining);
+        assert_eq!(traversal, AxTraversalStatus::DepthExhausted);
+        let observation = analyze(&ready_tree()).unwrap();
+        assert!(!structural_readiness(&observation, traversal).send_structure_ready);
+    }
+
+    #[test]
+    fn node_budget_exhaustion_fails_structural_readiness_closed() {
+        let root = TestElement {
+            node: Node::default(),
+            children: vec![TestElement::default()],
+            fail_children: false,
+        };
+        let mut remaining = 1;
+        let (_, traversal) = build_tree(root, 0, &mut remaining);
+        assert_eq!(traversal, AxTraversalStatus::NodeBudgetExhausted);
+        let observation = analyze(&ready_tree()).unwrap();
+        assert!(!structural_readiness(&observation, traversal).send_structure_ready);
+    }
+
+    #[test]
+    fn child_enumeration_failure_after_ready_partial_tree_fails_closed() {
+        let root = TestElement {
+            node: ready_tree(),
+            children: Vec::new(),
+            fail_children: true,
+        };
+        let mut remaining = MAX_NODES;
+        let (window, traversal) = build_tree(root, 0, &mut remaining);
+        assert_eq!(traversal, AxTraversalStatus::ChildEnumerationFailed);
+        let observation = analyze(&window).unwrap();
+        assert_eq!(observation.state, DesktopConnectorState::Ready);
+        assert!(
+            !structural_readiness(&observation, traversal).send_structure_ready,
+            "an otherwise-ready partial tree must not pass after child enumeration fails"
+        );
+    }
+
+    #[test]
+    fn frameless_non_sidebar_row_is_ambiguous_and_fails_closed() {
+        let valid_sidebar_row = row(Some("sidebar"), Some("sidebar-identity"));
+        let mut frameless = row(Some("not-sidebar"), Some("identity"));
+        frameless.frame = None;
+        frameless.selected = true;
+        let tree = window(vec![
+            valid_sidebar_row,
+            frameless,
+            input(Some("")),
+            send_button(),
+        ]);
+        let failure = analyze(&tree).expect_err(
+            "a valid sidebar row must not hide an adjacent frameless row with unknown geometry",
+        );
+        assert_eq!(failure.reason, DesktopReasonCode::UiStructureUnrecognized);
+    }
+
+    #[test]
+    fn frameless_row_with_known_sidebar_ancestry_is_accepted() {
+        let mut frameless = row(Some("sidebar"), Some("identity"));
+        frameless.frame = None;
+        frameless.selected = true;
+        let sidebar = Node {
+            role: "AXGroup".into(),
+            frame: Some(frame(0.0, 0.0, 300.0, 500.0)),
+            children: vec![frameless],
+            ..Node::default()
+        };
+        let observation = analyze(&window(vec![sidebar, input(Some("")), send_button()])).unwrap();
+        assert_eq!(observation.visible_row_count, 1);
+        assert!(observation.active.is_some());
     }
 
     #[test]

@@ -5,6 +5,7 @@
   "app_running": true,
   "app_version": "4.2.1.0",
   "supported_version_prefix": "4.2.1",
+  "traversal": "complete",
   "node_count": 86,
   "visible_row_count": 3,
   "conversation_count": 3,
