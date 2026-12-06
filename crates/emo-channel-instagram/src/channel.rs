@@ -7,15 +7,14 @@ use emo_core::{
     AttachmentRef, Channel, ChannelInfo, ChannelSender, EmoError, EmoResult, EventSource,
     InboundAcceptance, InboundMessage, InboundOffer, SecretBytes, SentRef, now_unix_ms,
 };
+use futures_channel::oneshot;
 use serde::Serialize;
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{mpsc, watch};
 use zeroize::Zeroizing;
 
 use crate::config::{InstagramConfig, normalize_recipient_id};
 use crate::inbound::{InstagramInboundState, RawReply};
-use crate::transport::{
-    HttpTransport, InstagramTransport, MAX_TEXT_BYTES, TransportError, attachment_metadata,
-};
+use crate::transport::{HttpTransport, InstagramTransport, MAX_TEXT_BYTES, attachment_metadata};
 
 pub const INBOUND_BLOCKER: &str =
     "Instagram inbound is disabled; explicit private-ingress configuration is required";
@@ -321,7 +320,7 @@ impl ChannelSender for InstagramChannel {
                 self.config.page_id(),
                 &recipient_id,
                 text,
-                reply_mid.as_deref(),
+                reply_mid.as_deref().map(String::as_str),
             )
             .await?;
         Ok(SentRef {
@@ -362,7 +361,7 @@ impl ChannelSender for InstagramChannel {
                 file_name,
                 bytes.as_bytes(),
                 attachment_type,
-                reply_mid.as_deref(),
+                reply_mid.as_deref().map(String::as_str),
             )
             .await?;
         Ok(SentRef {

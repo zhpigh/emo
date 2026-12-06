@@ -7,7 +7,6 @@ use emo_webhook::{
     WebhookAdapter, WebhookCapability, WebhookEnvelope, WebhookEvent, WebhookRegistry,
     WebhookReject, opaque_ref, verify_hmac_sha256_hex, verify_timestamp,
 };
-use hmac::{Hmac, Mac};
 use serde_json::{Map, Value, json};
 use subtle::ConstantTimeEq;
 use zeroize::{Zeroize, Zeroizing};
@@ -712,7 +711,9 @@ fn required_message_id(value: Option<&Value>) -> Result<String, WebhookReject> {
 }
 
 fn optional_message_id(value: Option<&Value>) -> Result<Option<String>, WebhookReject> {
-    value.map(required_message_id).transpose()
+    value
+        .map(|value| required_message_id(Some(value)))
+        .transpose()
 }
 
 fn required_platform_text(

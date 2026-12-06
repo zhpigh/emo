@@ -416,6 +416,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "emo-channel-bilibili"
+version = "0.1.0"
+
+[[package]]
 name = "emo-channel-dingtalk"
 version = "0.1.0"
 dependencies = [
@@ -472,10 +476,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "emo-channel-bilibili"
-version = "0.1.0"
-
-[[package]]
 name = "emo-channel-googlechat"
 version = "0.1.0"
 dependencies = [
@@ -500,26 +500,18 @@ dependencies = [
  "async-trait",
  "bytes",
  "emo-core",
+ "emo-webhook",
+ "futures-channel",
  "futures-util",
+ "hex",
+ "hmac",
  "reqwest",
  "serde",
  "serde_json",
+ "sha2",
+ "subtle",
  "tokio",
- "zeroize",
-]
-
-[[package]]
-name = "emo-channel-matrix"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "emo-core",
- "futures-util",
- "rand 0.9.5",
- "reqwest",
- "serde_json",
- "tokio",
- "tracing",
+ "url",
  "zeroize",
 ]
 
@@ -535,6 +527,21 @@ dependencies = [
  "tokio",
  "tracing",
  "url",
+ "zeroize",
+]
+
+[[package]]
+name = "emo-channel-matrix"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "emo-core",
+ "futures-util",
+ "rand 0.9.5",
+ "reqwest",
+ "serde_json",
+ "tokio",
+ "tracing",
  "zeroize",
 ]
 
@@ -703,6 +710,7 @@ name = "emo-core"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "futures-channel",
  "hex",
  "serde",
  "serde_json",
@@ -726,8 +734,8 @@ dependencies = [
  "emo-channel-feishu",
  "emo-channel-googlechat",
  "emo-channel-instagram",
- "emo-channel-matrix",
  "emo-channel-mastodon",
+ "emo-channel-matrix",
  "emo-channel-messenger",
  "emo-channel-qq",
  "emo-channel-slack",
@@ -740,6 +748,7 @@ dependencies = [
  "emo-store",
  "emo-webhook",
  "fs2",
+ "futures-channel",
  "futures-util",
  "hex",
  "rand 0.9.5",
@@ -801,8 +810,8 @@ name = "emo-onboarding"
 version = "0.1.0"
 dependencies = [
  "emo-channel-instagram",
- "emo-channel-matrix",
  "emo-channel-mastodon",
+ "emo-channel-matrix",
  "emo-core",
  "emo-store",
  "rusqlite",

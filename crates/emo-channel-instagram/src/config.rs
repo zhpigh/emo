@@ -417,6 +417,7 @@ impl InstagramConfig {
         let ingress_configured_present = ingress_configured.is_some();
         let ingress_configured =
             parse_strict_bool(ENV_INGRESS_CONFIGURED, ingress_configured, false)?;
+        let attachment_receive_authorized_present = attachment_receive_authorized.is_some();
         let receive_authorized = parse_strict_bool(
             ENV_ATTACHMENT_RECEIVE_AUTHORIZED,
             attachment_receive_authorized,
@@ -431,7 +432,7 @@ impl InstagramConfig {
             || dedup_ttl_seconds.is_some()
             || max_body_bytes.is_some()
             || max_timestamp_skew_seconds.is_some()
-            || attachment_receive_authorized.is_some();
+            || attachment_receive_authorized_present;
 
         let inbound = if enabled {
             let app_secret = required_token(ENV_APP_SECRET, app_secret)?;

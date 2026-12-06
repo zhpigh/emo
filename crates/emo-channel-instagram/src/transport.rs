@@ -293,22 +293,26 @@ impl InstagramTransport for HttpTransport {
         let upload_message_bytes = Zeroizing::new(
             serde_json::to_vec(&*upload_message).map_err(|_| TransportError::Malformed)?,
         );
+        let upload_message_len = upload_message_bytes.len() as u64;
         let owned_bytes = Zeroizing::new(bytes.to_vec());
+        let owned_bytes_len = owned_bytes.len() as u64;
         let form = reqwest::multipart::Form::new()
             .text("platform", "instagram")
             .part(
                 "message",
-                reqwest::multipart::Part::bytes(bytes::Bytes::from_owner(ZeroizingBytes(
-                    upload_message_bytes,
-                )))
+                reqwest::multipart::Part::stream_with_length(
+                    bytes::Bytes::from_owner(ZeroizingBytes(upload_message_bytes)),
+                    upload_message_len,
+                )
                 .mime_str("application/json")
                 .map_err(|_| TransportError::Malformed)?,
             )
             .part(
                 "filedata",
-                reqwest::multipart::Part::bytes(bytes::Bytes::from_owner(ZeroizingBytes(
-                    owned_bytes,
-                )))
+                reqwest::multipart::Part::stream_with_length(
+                    bytes::Bytes::from_owner(ZeroizingBytes(owned_bytes)),
+                    owned_bytes_len,
+                )
                 .file_name(file_name.to_owned())
                 .mime_str(mime)
                 .map_err(|_| TransportError::Malformed)?,

@@ -11,6 +11,7 @@ async-trait.workspace = true
 bytes = "1"
 emo-core.workspace = true
 emo-webhook.workspace = true
+futures-channel.workspace = true
 futures-util.workspace = true
 hex.workspace = true
 hmac.workspace = true
