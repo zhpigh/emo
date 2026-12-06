@@ -249,11 +249,11 @@ async fn bounded_imap_server(
     identity: Identity,
     snapshot_upper: u32,
     existing: Vec<u32>,
-    omitted_fetch: Option<u32>,
-    rejected_fetch: Option<u32>,
+    fetch_failures: (Option<u32>, Option<u32>),
     oversized_search: bool,
     expected_searches: usize,
 ) -> tokio::task::JoinHandle<()> {
+    let (omitted_fetch, rejected_fetch) = fetch_failures;
     tokio::spawn(async move {
         let (tcp, _) = listener.accept().await.unwrap();
         let stream = identity.acceptor.accept(tcp).await.unwrap();
@@ -390,8 +390,7 @@ async fn tls_imap_drains_bounded_pages_and_advances_sparse_windows() {
         },
         400,
         (1..=400).collect(),
-        None,
-        None,
+        (None, None),
         false,
         2,
     )
@@ -425,8 +424,7 @@ async fn tls_imap_drains_bounded_pages_and_advances_sparse_windows() {
         },
         1000,
         vec![900],
-        None,
-        None,
+        (None, None),
         false,
         4,
     )
@@ -466,8 +464,7 @@ async fn tls_imap_quarantines_deterministic_fetch_rejection_and_continues() {
         },
         7,
         vec![2, 7],
-        None,
-        Some(2),
+        (None, Some(2)),
         false,
         1,
     )
@@ -500,8 +497,7 @@ async fn tls_imap_fails_closed_on_missing_fetch_and_rejects_oversized_search() {
         },
         7,
         vec![7],
-        Some(7),
-        None,
+        (Some(7), None),
         false,
         1,
     )
@@ -525,8 +521,7 @@ async fn tls_imap_fails_closed_on_missing_fetch_and_rejects_oversized_search() {
         },
         1,
         vec![1],
-        None,
-        None,
+        (None, None),
         true,
         1,
     )
@@ -553,8 +548,7 @@ async fn tls_imap_deduplicates_search_uids_and_handles_max_uid_cursor() {
         },
         7,
         vec![2, 7, 7],
-        None,
-        None,
+        (None, None),
         false,
         1,
     )
@@ -587,8 +581,7 @@ async fn tls_imap_deduplicates_search_uids_and_handles_max_uid_cursor() {
         },
         u32::MAX - 1,
         Vec::new(),
-        None,
-        None,
+        (None, None),
         false,
         0,
     )

@@ -800,7 +800,7 @@ fn bounded_messages_response(
     let mut low = 0;
     let mut high = messages.len();
     while low < high {
-        let middle = low + (high - low + 1) / 2;
+        let middle = low + (high - low).div_ceil(2);
         let next_cursor = if middle == 0 {
             messages
                 .first()

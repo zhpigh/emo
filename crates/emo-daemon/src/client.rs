@@ -265,30 +265,6 @@ fn read_token(path: &Path) -> io::Result<Zeroizing<String>> {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn ipc_line_boundary_is_exact_and_never_truncates() {
-        let exact_payload = "x".repeat(MAX_IPC_LINE_BYTES - 3);
-        let exact = encode_line(&exact_payload).unwrap();
-        assert_eq!(exact.len(), MAX_IPC_LINE_BYTES);
-        let mut reader = IpcLineReader::new(exact.as_slice());
-        let decoded = reader.read_line(true).await.unwrap().unwrap();
-        assert_eq!(decoded.len(), MAX_IPC_LINE_BYTES);
-        assert_eq!(decoded[0], b'"');
-        assert_eq!(decoded[MAX_IPC_LINE_BYTES - 1], b'\n');
-
-        let oversized_payload = "x".repeat(MAX_IPC_LINE_BYTES - 2);
-        assert!(encode_line(&oversized_payload).is_err());
-        let mut oversized = Zeroizing::new(vec![b'x'; MAX_IPC_LINE_BYTES]);
-        oversized.push(b'\n');
-        let mut reader = IpcLineReader::new(oversized.as_slice());
-        assert!(reader.read_line(true).await.is_err());
-    }
-}
-
 fn response_kind(body: &ResponseBody) -> &'static str {
     match body {
         ResponseBody::Pong { .. } => "pong",
@@ -361,4 +337,28 @@ fn daemon_binary() -> EmoResult<PathBuf> {
         "emo-daemon{}",
         std::env::consts::EXE_SUFFIX
     )))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn ipc_line_boundary_is_exact_and_never_truncates() {
+        let exact_payload = "x".repeat(MAX_IPC_LINE_BYTES - 3);
+        let exact = encode_line(&exact_payload).unwrap();
+        assert_eq!(exact.len(), MAX_IPC_LINE_BYTES);
+        let mut reader = IpcLineReader::new(exact.as_slice());
+        let decoded = reader.read_line(true).await.unwrap().unwrap();
+        assert_eq!(decoded.len(), MAX_IPC_LINE_BYTES);
+        assert_eq!(decoded[0], b'"');
+        assert_eq!(decoded[MAX_IPC_LINE_BYTES - 1], b'\n');
+
+        let oversized_payload = "x".repeat(MAX_IPC_LINE_BYTES - 2);
+        assert!(encode_line(&oversized_payload).is_err());
+        let mut oversized = Zeroizing::new(vec![b'x'; MAX_IPC_LINE_BYTES]);
+        oversized.push(b'\n');
+        let mut reader = IpcLineReader::new(oversized.as_slice());
+        assert!(reader.read_line(true).await.is_err());
+    }
 }
