@@ -279,7 +279,7 @@ pub const ADAPTERS: &[HarnessAdapter] = &[
         core_min_version: "0.1.0",
         core_max_version: "0.1.0",
         capabilities: &["harness.plan"],
-        verification: "official user-scope MCP schema checked 2026-12-06; strict-JSON fixtures only, no live Pi session; project .pi/mcp.json is not written",
+        verification: "official user-scope MCP schema checked 2026-12-06; any project mcpServers.emo entry, including enabled=false, is conservatively treated as a possible replacement or disablement; strict-JSON fixtures only, no live Pi session; project .pi/mcp.json is not written",
     },
     HarnessAdapter {
         id: "t3-code",
@@ -311,13 +311,13 @@ pub const ADAPTERS: &[HarnessAdapter] = &[
         core_min_version: "0.1.0",
         core_max_version: "0.1.0",
         capabilities: &["harness.plan"],
-        verification: "official user TOML schema and default path checked 2026-12-06; sibling runtime/local overlays abort planning; offline fixtures only, no live gptme session",
+        verification: "official user TOML schema, XDG default and project loader checked 2026-12-06; workspace/.github gptme.toml and sibling gptme.local.toml layers are inspected read-only; sibling runtime/local user overlays and newly appeared layers abort apply; offline fixtures only, no live gptme session",
     },
     HarnessAdapter {
         id: "goose",
         label: "Goose",
         binary: "goose",
-        file: "Library/Application Support/Block/goose/config.yaml",
+        file: ".config/goose/config.yaml",
         format: Format::GooseYaml,
         location_override: Some("EMO_GOOSE_CONFIG_PATH"),
         docs_url: "https://goose-docs.ai/docs/getting-started/using-extensions/",
@@ -327,6 +327,6 @@ pub const ADAPTERS: &[HarnessAdapter] = &[
         core_min_version: "0.1.0",
         core_max_version: "0.1.0",
         capabilities: &["harness.plan"],
-        verification: "official stdio extension schema checked 2026-12-06; source config paths differ from docs on macOS, so existing file or EMO_GOOSE_CONFIG_PATH is required; no live Goose session",
+        verification: "official stdio extension schema and etcetera 0.11 choose_app_strategy checked 2026-12-06; XDG_CONFIG_HOME is honored on macOS and Linux, GOOSE_PATH_ROOT is honored when absolute, and an existing config file is required; no live Goose session",
     },
 ];

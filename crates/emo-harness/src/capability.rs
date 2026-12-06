@@ -78,7 +78,6 @@ impl HarnessAdapter {
                 Format::RooJson => {
                     ".config/Code/User/globalStorage/rooveterinaryinc.roo-cline/settings/mcp_settings.json"
                 }
-                Format::GooseYaml => ".config/goose/config.yaml",
                 _ => self.file,
             }
         }
@@ -169,26 +168,44 @@ impl HarnessAdapter {
     }
 
     /// Project files are inspected only at the supplied workspace root. This
-    /// intentionally does not search parents or execute Harness binaries.
-    pub fn project_override_path(&self, context: &InstallContext) -> Option<PathBuf> {
-        let root = context.project_root.as_ref()?;
+    /// intentionally does not search parents or execute Harness binaries. gptme
+    /// selects a workspace or `.github` project file and merges a `gptme.local.toml`
+    /// sibling, so every supported layer must be inspected conservatively.
+    pub fn project_override_paths(&self, context: &InstallContext) -> Vec<PathBuf> {
+        let Some(root) = context.project_root.as_ref() else {
+            return Vec::new();
+        };
         match self.format {
-            Format::PiJson => Some(root.join(".pi/mcp.json")),
+            Format::PiJson => vec![root.join(".pi/mcp.json")],
             // T3 Code stores project-specific settings in the user settings file.
-            Format::T3CodeJson => Some(self.config_path(context)),
-            Format::GptmeToml => Some(root.join("gptme.toml")),
-            _ => None,
+            Format::T3CodeJson => vec![self.config_path(context)],
+            Format::GptmeToml => vec![
+                root.join("gptme.toml"),
+                root.join("gptme.local.toml"),
+                root.join(".github/gptme.toml"),
+                root.join(".github/gptme.local.toml"),
+            ],
+            _ => Vec::new(),
         }
+    }
+
+    /// Primary project path, retained for callers that need a single target.
+    /// Setup checks every path returned by `project_override_paths`.
+    pub fn project_override_path(&self, context: &InstallContext) -> Option<PathBuf> {
+        self.project_override_paths(context).into_iter().next()
     }
 
     /// Detect a possible project override without exposing its contents. T3's
     /// docs do not define project-id derivation, so any project override for
     /// `emo` is conservatively treated as applicable to the current workspace.
+    /// Pi treats any same-name project entry as a potential replacement or
+    /// disablement of the user-level server, including `enabled = false`.
     pub fn has_project_emo_override(&self, context: &InstallContext) -> anyhow::Result<bool> {
-        let Some(path) = self.project_override_path(context) else {
-            return Ok(false);
-        };
-        self.has_project_emo_override_at(&path)
+        let mut present = false;
+        for path in self.project_override_paths(context) {
+            present |= self.has_project_emo_override_at(&path)?;
+        }
+        Ok(present)
     }
 
     /// Recheck a previously selected project-layer path before setup writes.

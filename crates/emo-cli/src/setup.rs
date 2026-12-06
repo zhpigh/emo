@@ -65,11 +65,22 @@ impl SetupOptions {
                 config_overrides.insert("EMO_GPTME_CONFIG_PATH", config);
             }
         }
-        if !config_overrides.contains_key("EMO_GOOSE_CONFIG_PATH")
-            && let Some(base) = std::env::var_os("GOOSE_PATH_ROOT").map(PathBuf::from)
-            && base.is_absolute()
-        {
-            config_overrides.insert("EMO_GOOSE_CONFIG_PATH", base.join("config/config.yaml"));
+        if !config_overrides.contains_key("EMO_GOOSE_CONFIG_PATH") {
+            // Goose uses GOOSE_PATH_ROOT when it is absolute; otherwise its
+            // etcetera 0.11 AppStrategy is XDG on both macOS and Linux.
+            let native_path = std::env::var_os("GOOSE_PATH_ROOT")
+                .map(PathBuf::from)
+                .filter(|path| path.is_absolute())
+                .map(|base| base.join("config/config.yaml"))
+                .or_else(|| {
+                    std::env::var_os("XDG_CONFIG_HOME")
+                        .map(PathBuf::from)
+                        .filter(|path| path.is_absolute())
+                        .map(|base| base.join("goose/config.yaml"))
+                });
+            if let Some(path) = native_path {
+                config_overrides.insert("EMO_GOOSE_CONFIG_PATH", path);
+            }
         }
         Ok(Self {
             user_home,
@@ -137,10 +148,11 @@ struct PlannedWrite {
 }
 
 #[derive(Debug)]
-struct ProjectOverrideTarget {
+struct HarnessValidationTarget {
     harness: &'static HarnessAdapter,
-    path: PathBuf,
-    present_when_planned: bool,
+    harness_config: InstallContext,
+    project_paths: Vec<PathBuf>,
+    project_override_present_when_planned: bool,
 }
 
 #[derive(Debug)]
@@ -153,7 +165,7 @@ pub struct SetupReport {
     pub guide_paths: Vec<PathBuf>,
     dry_run: bool,
     acknowledge_project_overrides: bool,
-    project_override_targets: Vec<ProjectOverrideTarget>,
+    harness_validation_targets: Vec<HarnessValidationTarget>,
     planned_writes: Vec<PlannedWrite>,
 }
 
@@ -289,7 +301,7 @@ pub fn plan(options: &SetupOptions) -> Result<SetupReport> {
         .collect();
     let mut planned_writes = Vec::new();
     let mut guide_paths = Vec::new();
-    let mut project_override_targets = Vec::new();
+    let mut harness_validation_targets = Vec::new();
     let spec = McpServerSpec {
         // Dry runs must still report detection if the binary is missing.
         command: if !mcp_ok && options.dry_run {
@@ -304,9 +316,10 @@ pub fn plan(options: &SetupOptions) -> Result<SetupReport> {
         if !report.detected {
             continue;
         }
-        let project_path = report.harness.project_override_path(&context);
-        if let Some(path) = &project_path {
-            let project_override = report
+        let project_paths = report.harness.project_override_paths(&context);
+        let mut project_override = false;
+        for path in &project_paths {
+            project_override |= report
                 .harness
                 .has_project_emo_override_at(path)
                 .with_context(|| {
@@ -315,26 +328,30 @@ pub fn plan(options: &SetupOptions) -> Result<SetupReport> {
                         report.harness.label
                     )
                 })?;
-            if project_override {
-                if !options.acknowledge_project_overrides {
-                    bail!(
-                        "{} has a project-layer emo MCP override that may disable or shadow the user-scope entry; \
-                         review it without modifying it, then rerun with --acknowledge-project-overrides to proceed",
-                        report.harness.label
-                    );
-                }
-                manual_steps.push(format!(
-                    "WARNING: {} project-layer emo MCP override was detected and left unchanged; \
-                     user-scope installation does not guarantee this project will use emo.",
-                    report.harness.label
-                ));
-            }
-            project_override_targets.push(ProjectOverrideTarget {
-                harness: report.harness,
-                path: path.clone(),
-                present_when_planned: project_override,
-            });
         }
+        if project_override {
+            if !options.acknowledge_project_overrides {
+                bail!(
+                    "{} has a project-layer emo MCP override that may override or disable the user-scope entry; \
+                     review it without modifying it, then rerun with --acknowledge-project-overrides to proceed",
+                    report.harness.label
+                );
+            }
+            manual_steps.push(format!(
+                "WARNING: {} project-layer emo MCP override was detected and left unchanged; \
+                 user-scope installation does not guarantee this project will use emo.",
+                report.harness.label
+            ));
+        }
+        // Every detected Harness gets an apply-time validation target, even
+        // when it has no project-layer paths. Sibling runtime/local or JSONC
+        // layers can appear after planning and must still fail closed.
+        harness_validation_targets.push(HarnessValidationTarget {
+            harness: report.harness,
+            harness_config: context.clone(),
+            project_paths,
+            project_override_present_when_planned: project_override,
+        });
         if report.harness.has_ambiguous_jsonc(&context) {
             bail!(
                 "{} config is ambiguous: both strict JSON and JSONC files are present; \
@@ -452,7 +469,7 @@ pub fn plan(options: &SetupOptions) -> Result<SetupReport> {
         guide_paths,
         dry_run: options.dry_run,
         acknowledge_project_overrides: options.acknowledge_project_overrides,
-        project_override_targets,
+        harness_validation_targets,
         planned_writes,
     })
 }
@@ -528,29 +545,49 @@ pub fn apply(report: &mut SetupReport) -> Result<()> {
     // the schema exists before any Harness file is touched.
     verify_store_initialized(&report.emo_home)?;
 
-    for target in &report.project_override_targets {
-        let present = target
-            .harness
-            .has_project_emo_override_at(&target.path)
-            .with_context(|| {
-                format!(
-                    "{} project-layer config cannot be validated",
-                    target.harness.label
-                )
-            })?;
+    for target in &report.harness_validation_targets {
+        let mut present = false;
+        for path in &target.project_paths {
+            present |= target
+                .harness
+                .has_project_emo_override_at(path)
+                .with_context(|| {
+                    format!(
+                        "{} project-layer config cannot be validated",
+                        target.harness.label
+                    )
+                })?;
+        }
         if present && !report.acknowledge_project_overrides {
             bail!(
-                "{} has a project-layer emo MCP override that may disable or shadow the user-scope entry; \
+                "{} has a project-layer emo MCP override that may override or disable the user-scope entry; \
                  review it without modifying it, then rerun with --acknowledge-project-overrides to proceed",
                 target.harness.label
             );
         }
-        if present && !target.present_when_planned {
+        if present && !target.project_override_present_when_planned {
             report.manual_steps.push(format!(
                 "WARNING: {} project-layer emo MCP override appeared after planning and was left unchanged; \
                  user-scope installation does not guarantee this project will use emo.",
                 target.harness.label
             ));
+        }
+        if target.harness.has_ambiguous_jsonc(&target.harness_config) {
+            bail!(
+                "{} config is ambiguous: both strict JSON and JSONC files are present; \
+                 remove or rename one before running setup",
+                target.harness.label
+            );
+        }
+        if target
+            .harness
+            .has_unsafe_config_layers(&target.harness_config)
+        {
+            bail!(
+                "{} config is ambiguous: sibling runtime/local config layers are present; \
+                 remove or consolidate them before running setup",
+                target.harness.label
+            );
         }
     }
 

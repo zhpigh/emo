@@ -127,15 +127,20 @@ fn every_registered_adapter_has_a_local_install_contract() {
                     Some(path.clone())
                 );
             }
-            Some("<workspace>/gptme.toml") => {
+            Some("<workspace>/{gptme,gptme.local,.github/gptme,.github/gptme.local}.toml") => {
                 assert_eq!(
-                    adapter.project_override_path(&project_ctx),
-                    Some(project_root.join("gptme.toml"))
+                    adapter.project_override_paths(&project_ctx),
+                    vec![
+                        project_root.join("gptme.toml"),
+                        project_root.join("gptme.local.toml"),
+                        project_root.join(".github/gptme.toml"),
+                        project_root.join(".github/gptme.local.toml"),
+                    ]
                 );
             }
             Some(other) => panic!("unexpected project override fixture for {id}: {other}"),
             None => assert!(
-                adapter.project_override_path(&project_ctx).is_none(),
+                adapter.project_override_paths(&project_ctx).is_empty(),
                 "{id}"
             ),
         }
@@ -521,6 +526,35 @@ fn project_layer_detection_is_bounded_and_content_redacted() {
     .unwrap();
     assert!(gptme.has_project_emo_override(&ctx).unwrap());
 
+    // Each documented gptme project layer must independently fail closed.
+    fs::remove_file(&gptme_project).unwrap();
+    for (relative, contents) in [
+        ("gptme.toml", "[[mcp.servers]]\nname = 'emo'\n"),
+        ("gptme.local.toml", "[mcp]\nenabled = false\n"),
+        (
+            ".github/gptme.toml",
+            "mcp = { servers = [{ name = 'emo', enabled = false }] }\n",
+        ),
+        (".github/gptme.local.toml", "[mcp]\nenabled = false\n"),
+    ] {
+        let path = project.join(relative);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, contents).unwrap();
+        assert!(gptme.has_project_emo_override(&ctx).unwrap(), "{relative}");
+        fs::remove_file(path).unwrap();
+    }
+
+    // Finding an override in one layer must not hide malformed later layers.
+    let gptme_local = project.join("gptme.local.toml");
+    fs::write(&gptme_project, "[[mcp.servers]]\nname = 'emo'\n").unwrap();
+    fs::write(&gptme_local, "private_canary = !\n").unwrap();
+    let error = format!("{:#}", gptme.has_project_emo_override(&ctx).unwrap_err());
+    assert!(error.contains("invalid project TOML"), "{error}");
+    assert!(!error.contains("private_canary"), "{error}");
+    fs::remove_file(&gptme_project).unwrap();
+    fs::remove_file(&gptme_local).unwrap();
+    fs::write(&gptme_project, "model = 'other'\n").unwrap();
+
     // The supported scope is the supplied workspace only, not its parents.
     ctx.project_root = None;
     assert!(!pi.has_project_emo_override(&ctx).unwrap());
@@ -850,6 +884,22 @@ fn batch_55_exact_overrides_and_gptme_layers_are_checked() {
     let runtime = root.path().join("gptme/config.runtime.toml");
     fs::write(&runtime, "[mcp]\nenabled = true\n").unwrap();
     assert!(gptme.has_unsafe_config_layers(&ctx));
+    fs::remove_file(&runtime).unwrap();
+    assert!(!gptme.has_unsafe_config_layers(&ctx));
+    let local = root.path().join("gptme/config.local.toml");
+    fs::write(&local, "[mcp]\nenabled = false\n").unwrap();
+    assert!(gptme.has_unsafe_config_layers(&ctx));
+
+    let goose = ADAPTERS.iter().find(|a| a.id == "goose").unwrap();
+    assert_eq!(goose.default_file(), ".config/goose/config.yaml");
+    let default_ctx = InstallContext {
+        user_home: root.path().join("goose-home"),
+        ..Default::default()
+    };
+    assert_eq!(
+        goose.config_path(&default_ctx),
+        root.path().join("goose-home/.config/goose/config.yaml")
+    );
 }
 
 #[test]

@@ -18,10 +18,10 @@ Research snapshot: 2026-12-06. The original 2026-12-05 survey recorded 66 **cand
 | New batch 52 | [Zed](https://zed.dev/docs/assistant/model-context-protocol) | Official `context_servers` with `command`/`args`/`env`; macOS and normal Linux default to `~/.config/zed/settings.json`. `EMO_ZED_SETTINGS_PATH` is an exact file override and is required for nonstandard Linux `XDG_CONFIG_HOME` locations. Strict-JSON offline fixtures only; JSONC and live Zed are excluded. |
 | New batch 52 | [Devin Local](https://docs.devin.ai/desktop/cascade/mcp) | Official user `~/.config/devin/mcp_config.json`, root `mcpServers`, `command`/`args`/`env`; current path documented for Local 3.6 / v3000.3. `EMO_DEVIN_MCP_PATH` is an exact file override. Strict-JSON offline fixtures only; no live Devin or legacy Windsurf session. |
 | New batch 52 | [Roo Code](https://roocodeinc.github.io/Roo-Code/features/mcp/using-mcp-in-roo) | Official extension 3.53.0 global `mcp_settings.json`, root `mcpServers`. Default path follows VS Code globalStorage on macOS/Linux and can be redirected by the editor; an existing file is required and `EMO_ROO_MCP_SETTINGS_PATH` is an exact override. Strict-JSON offline fixtures only; no live Roo Code session. |
-| New batch 55 | [Pi](https://docs.pi.dev/latest/mcp) | Official user `~/.pi/agent/mcp.json`, root `mcpServers`, stdio `command`/`args`/`env` and optional `type: stdio`. `EMO_PI_MCP_PATH` is an exact file override. Setup checks only workspace-root `.pi/mcp.json` read-only; an `emo` override fails closed unless explicitly acknowledged, and project config is never written. Strict-JSON offline fixtures only; no live Pi session. |
+| New batch 55 | [Pi](https://docs.pi.dev/latest/mcp) | Official user `~/.pi/agent/mcp.json`, root `mcpServers`, stdio `command`/`args`/`env` and optional `type: stdio`. `EMO_PI_MCP_PATH` is an exact file override. Setup checks only workspace-root `.pi/mcp.json` read-only; any same-name `mcpServers.emo` entry is conservatively treated as a possible replacement or disablement, including the official `enabled: false` setting, and fails closed unless explicitly acknowledged. Project config is never written. Strict-JSON offline fixtures only; no live Pi session. |
 | New batch 55 | [T3 Code](https://t3.codes/docs/tools) | Official user `~/.t3/userdata/settings.json`, root `mcpServers`, flattened stdio `command`/`args`/`env`; current official source converts that snippet to T3's internal transport shape. `EMO_T3_CODE_SETTINGS_PATH` is an exact file override. Because project IDs are opaque, setup conservatively checks every `projectSettingsOverrides[*].mcpServers.emo` entry in the effective settings file; known shadowing fails closed unless acknowledged and is never modified. Strict-JSON offline fixtures only; no live T3 Code session. |
-| New batch 55 | [gptme](https://gptme.org/docs/mcp.html) | Official user `$XDG_CONFIG_HOME/gptme/config.toml` or `~/.config/gptme/config.toml`, `[[mcp.servers]]` with `name`, `enabled`, `command`, `args` and `env`. Missing MCP enablement is added, explicit disablement aborts, and sibling `config.runtime.toml`/`config.local.toml` overlays abort planning. Setup also checks only workspace-root `gptme.toml` for an `emo` override or `[mcp] enabled = false`, including equivalent inline TOML; either requires acknowledgment and is never modified. An absolute `XDG_CONFIG_HOME` is honored only with config-file, parent-directory or `gptme`-on-`PATH` installation evidence. `EMO_GPTME_CONFIG_PATH` is an exact file override. Offline TOML fixtures only; no live gptme session. |
-| New batch 55 | [Goose](https://goose-docs.ai/docs/getting-started/using-extensions/) | Official root `extensions` stdio entry with `name`, `type: stdio`, `cmd`, `args`, `envs` and `enabled`. An existing shared YAML file is required; comments and unrelated provider/model/permission settings are preserved, while aliases, tags and merge keys fail closed. macOS docs name `~/.config/goose/config.yaml`, but current source retains `~/Library/Application Support/Block/goose/config.yaml`; `EMO_GOOSE_CONFIG_PATH` selects the documented or another source-supported file. Autonomy and permission policy are not changed. Offline YAML fixtures only; no live Goose session. |
+| New batch 55 | [gptme](https://gptme.org/docs/mcp.html) | Official user `$XDG_CONFIG_HOME/gptme/config.toml` or `~/.config/gptme/config.toml`, `[[mcp.servers]]` with `name`, `enabled`, `command`, `args` and `env`. Missing MCP enablement is added, explicit disablement aborts, and sibling `config.runtime.toml`/`config.local.toml` overlays abort planning and are rechecked before writes. Setup also checks workspace-root `gptme.toml`, `gptme.local.toml`, `.github/gptme.toml` and `.github/gptme.local.toml` read-only for an `emo` override or `[mcp] enabled = false`, including equivalent inline TOML; any match requires acknowledgment and is never modified. An absolute `XDG_CONFIG_HOME` is honored only with config-file, parent-directory or `gptme`-on-`PATH` installation evidence. `EMO_GPTME_CONFIG_PATH` is an exact file override. Offline TOML fixtures only; no live gptme session. |
+| New batch 55 | [Goose](https://goose-docs.ai/docs/getting-started/using-extensions/) | Official root `extensions` stdio entry with `name`, `type: stdio`, `cmd`, `args`, `envs` and `enabled`. An existing shared YAML file is required; comments and unrelated provider/model/permission settings are preserved, while aliases, tags and merge keys fail closed. Current source uses etcetera 0.11 `choose_app_strategy`, whose default is XDG on macOS and Linux: `$XDG_CONFIG_HOME/goose/config.yaml` or `~/.config/goose/config.yaml`; an absolute `GOOSE_PATH_ROOT` selects `$GOOSE_PATH_ROOT/config/config.yaml`, and `EMO_GOOSE_CONFIG_PATH` is an exact file override. Autonomy and permission policy are not changed. Offline YAML fixtures only; no live Goose session. |
 
 ## Packaging and compatibility
 
@@ -46,15 +46,15 @@ Goose require an existing config even when an exact-file override is set, becaus
 Continue needs user-owned metadata, Roo Code storage can be redirected by the
 editor, and Goose stores provider/model/permission policy in the same YAML file.
 Zed, Pi and T3 Code are strict-JSON only and never edit JSONC. gptme aborts when
-sibling runtime/local TOML layers could shadow the planned server, and Goose
-rejects aliases, tags and merge keys before mutation. Detected Pi, T3 Code and
-gptme installs also fail closed on known project-layer `emo` shadowing unless
-`--acknowledge-project-overrides` is supplied; the acknowledged warning states
-that user-scope installation does not guarantee effective project behavior.
-The read-only scope is workspace-root `.pi/mcp.json`, all opaque T3
-`projectSettingsOverrides` IDs in the effective settings file, and
-workspace-root `gptme.toml`; it does not search ancestors or gptme's
-`.github/gptme.toml` and `gptme.local.toml` layers.
+sibling runtime/local TOML layers could shadow the planned server, rechecks those
+layers under the setup lock, and Goose rejects aliases, tags and merge keys
+before mutation. Detected Pi, T3 Code and gptme installs also fail closed on known
+project-layer `emo` shadowing unless `--acknowledge-project-overrides` is
+supplied; the acknowledged warning states that user-scope installation does not
+guarantee effective project behavior. The read-only scope is workspace-root
+`.pi/mcp.json`, all opaque T3 `projectSettingsOverrides` IDs in the effective
+settings file, and gptme's workspace `gptme.toml`/`gptme.local.toml` plus
+`.github/gptme.toml`/`.github/gptme.local.toml`; it does not search ancestors.
 
 ## Remaining candidates (unsupported by this installer)
 

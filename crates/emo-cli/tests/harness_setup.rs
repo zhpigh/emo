@@ -363,6 +363,47 @@ fn gptme_sibling_layers_abort_planning_before_any_write() {
 }
 
 #[test]
+fn gptme_sibling_layers_appearing_after_planning_abort_apply_before_writes() {
+    for layer in ["config.runtime.toml", "config.local.toml"] {
+        let user = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let target = user.path().join("gptme/config.toml");
+        fs::create_dir_all(target.parent().unwrap()).unwrap();
+        let before = "# keep user config\nmodel = 'other'\n";
+        fs::write(&target, before).unwrap();
+        emo_store::FactStore::open(home.path().join("facts.db")).unwrap();
+        let options = SetupOptions {
+            user_home: user.path().into(),
+            config_overrides: [("EMO_GPTME_CONFIG_PATH", target.clone())].into(),
+            emo_home: home.path().into(),
+            mcp_command: std::env::current_exe().unwrap(),
+            daemon_command: None,
+            path_entries: vec![],
+            // Sibling-layer validation must not depend on project-root scope.
+            project_root: None,
+            acknowledge_project_overrides: false,
+            dry_run: false,
+        };
+        let mut report = plan(&options).unwrap();
+        let sibling = target.with_file_name(layer);
+        fs::write(&sibling, "[mcp]\nenabled = false\n").unwrap();
+
+        let error = format!("{:#}", apply(&mut report).unwrap_err());
+        assert!(
+            error.contains("sibling runtime/local config layers"),
+            "{layer}: {error}"
+        );
+        assert_eq!(fs::read_to_string(&target).unwrap(), before);
+        assert_eq!(
+            fs::read_to_string(&sibling).unwrap(),
+            "[mcp]\nenabled = false\n"
+        );
+        assert!(!home.path().join("GUIDE.md").exists());
+        assert!(!report.harnesses.iter().any(|harness| harness.configured));
+    }
+}
+
+#[test]
 fn project_layer_emo_overrides_fail_closed_before_any_write() {
     for (
         case,
@@ -397,6 +438,33 @@ fn project_layer_emo_overrides_fail_closed_before_any_write() {
             "# keep user config\nmodel = 'other'\n",
             "gptme.toml",
             "# keep project config\n[[mcp.servers]]\nname = 'emo'\nenabled = false\nargs = ['project-canary']\n",
+            Some("EMO_GPTME_CONFIG_PATH"),
+            "gptme",
+        ),
+        (
+            "gptme-local",
+            "gptme/config.toml",
+            "# keep user config\nmodel = 'other'\n",
+            "gptme.local.toml",
+            "[mcp]\nenabled = false\n",
+            Some("EMO_GPTME_CONFIG_PATH"),
+            "gptme",
+        ),
+        (
+            "gptme-github",
+            "gptme/config.toml",
+            "# keep user config\nmodel = 'other'\n",
+            ".github/gptme.toml",
+            "mcp = { servers = [{ name = 'emo', enabled = false }] }\n",
+            Some("EMO_GPTME_CONFIG_PATH"),
+            "gptme",
+        ),
+        (
+            "gptme-github-local",
+            "gptme/config.toml",
+            "# keep user config\nmodel = 'other'\n",
+            ".github/gptme.local.toml",
+            "[mcp]\nenabled = false\n",
             Some("EMO_GPTME_CONFIG_PATH"),
             "gptme",
         ),
@@ -436,6 +504,7 @@ fn project_layer_emo_overrides_fail_closed_before_any_write() {
             error.contains("--acknowledge-project-overrides"),
             "{case}: {error}"
         );
+        assert!(error.contains("may override or disable"), "{case}: {error}");
         assert!(
             !error.contains("project-canary"),
             "{case}: project contents leaked: {error}"
@@ -460,7 +529,7 @@ fn acknowledged_project_layer_emo_overrides_warn_without_rewriting_them() {
             "pi/mcp.json",
             r#"{"mcpServers":{"other":{"command":"other"}}}"#,
             ".pi/mcp.json",
-            r#"{"mcpServers":{"emo":{"command":"project-emo"}}}"#,
+            r#"{"mcpServers":{"emo":{"enabled":false}}}"#,
             "EMO_PI_MCP_PATH",
         ),
         (
@@ -477,6 +546,30 @@ fn acknowledged_project_layer_emo_overrides_warn_without_rewriting_them() {
             "# keep user config\nmodel = 'other'\n",
             "gptme.toml",
             "[mcp]\nenabled = false\n",
+            "EMO_GPTME_CONFIG_PATH",
+        ),
+        (
+            "gptme-local",
+            "gptme/config.toml",
+            "# keep user config\nmodel = 'other'\n",
+            "gptme.local.toml",
+            "[[mcp.servers]]\nname = 'emo'\nenabled = false\n",
+            "EMO_GPTME_CONFIG_PATH",
+        ),
+        (
+            "gptme-github",
+            "gptme/config.toml",
+            "# keep user config\nmodel = 'other'\n",
+            ".github/gptme.toml",
+            "[mcp]\nenabled = false\n",
+            "EMO_GPTME_CONFIG_PATH",
+        ),
+        (
+            "gptme-github-local",
+            "gptme/config.toml",
+            "# keep user config\nmodel = 'other'\n",
+            ".github/gptme.local.toml",
+            "[[mcp.servers]]\nname = 'emo'\n",
             "EMO_GPTME_CONFIG_PATH",
         ),
     ] {
@@ -752,6 +845,41 @@ fn native_gptme_and_goose_path_redirects_are_honored_with_emo_overrides_winning(
 }
 
 #[test]
+fn goose_xdg_config_home_redirect_uses_the_etcetera_default() {
+    let root = tempfile::tempdir().unwrap();
+    let user = root.path().join("home");
+    let xdg = root.path().join("xdg");
+    let goose = xdg.join("goose/config.yaml");
+    fs::create_dir_all(goose.parent().unwrap()).unwrap();
+    fs::write(&goose, "GOOSE_MODE: auto\nextensions: {}\n").unwrap();
+    // The former native macOS spelling must not be selected or parsed.
+    let legacy = user.join("Library/Application Support/Block/goose/config.yaml");
+    fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+    fs::write(&legacy, "extensions: [unterminated\n").unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_emo"))
+        .current_dir(root.path())
+        .env_clear()
+        .env("HOME", &user)
+        .env("PATH", root.path())
+        .env("EMO_HOME", root.path().join("emo-home"))
+        .env("EMO_MCP_BIN", std::env::current_exe().unwrap())
+        .env("XDG_CONFIG_HOME", &xdg)
+        .args(["setup", "--dry-run"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let output = String::from_utf8(output.stdout).unwrap();
+    assert!(output.contains("detected Goose"), "{output}");
+    assert!(!root.path().join("emo-home").exists());
+}
+
+#[test]
 fn registry_queries_and_setup_preview_are_read_only_and_redacted() {
     let root = tempfile::tempdir().unwrap();
     let private = root.path().join("private-location-canary");
@@ -840,7 +968,7 @@ fn registry_queries_and_setup_preview_are_read_only_and_redacted() {
             ),
             (
                 "gptme",
-                "workspace-root gptme.toml emo overrides or MCP disablement",
+                "workspace/.github gptme.toml and sibling gptme.local.toml emo overrides or MCP disablement",
             ),
             ("goose", "aliases, tags and merge keys are rejected"),
         ] {
