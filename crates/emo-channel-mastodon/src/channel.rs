@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashSet, VecDeque};
+use std::collections::{HashSet, VecDeque};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -126,7 +126,6 @@ impl MastodonChannel {
         let connected = Arc::clone(&self.connected);
         let seen = Arc::clone(&self.seen);
         let reply_targets = Arc::clone(&self.reply_targets);
-        let allowed_accounts = Arc::new(self.config.allowed_accounts().clone());
         let interval = self.config.poll_interval();
         let stop = self.stop.subscribe();
         *task = Some(tokio::spawn(async move {
@@ -136,7 +135,6 @@ impl MastodonChannel {
                 connected,
                 seen,
                 reply_targets,
-                allowed_accounts,
                 interval,
                 stop,
             )
@@ -355,7 +353,6 @@ async fn run_poll_loop(
     connected: Arc<AtomicBool>,
     seen: Arc<Mutex<SeenIds>>,
     reply_targets: Arc<Mutex<ReplyTargets>>,
-    allowed_accounts: Arc<BTreeSet<String>>,
     interval: Duration,
     mut stop: watch::Receiver<bool>,
 ) {
@@ -393,15 +390,10 @@ async fn run_poll_loop(
                         continue;
                     }
                     let id = notification.id.clone();
-                    let reply_target =
-                        allowed_accounts
-                            .contains(&notification.account_id)
-                            .then(|| {
-                                format!(
-                                    "mention:{}:{}",
-                                    notification.account_id, notification.status_id
-                                )
-                            });
+                    let reply_target = format!(
+                        "mention:{}:{}",
+                        notification.account_id, notification.status_id
+                    );
                     tokio::select! {
                         _ = stop.changed() => {
                             connected.store(false, Ordering::SeqCst);
@@ -414,9 +406,7 @@ async fn run_poll_loop(
                             }
                         }
                     }
-                    if let Some(target) = reply_target {
-                        reply_targets.lock().unwrap().insert(target);
-                    }
+                    reply_targets.lock().unwrap().insert(reply_target);
                     seen.lock().unwrap().insert(id);
                     unseen += 1;
                 }
@@ -592,10 +582,6 @@ mod tests {
         }
     }
 
-    fn allowed_accounts() -> Arc<std::collections::BTreeSet<String>> {
-        Arc::new(std::collections::BTreeSet::from(["7".to_owned()]))
-    }
-
     fn config(allow_send: bool, accounts: &[&str]) -> MastodonConfig {
         MastodonConfig::new(
             "https://mastodon.example",
@@ -711,7 +697,6 @@ mod tests {
             connected,
             seen,
             Arc::new(Mutex::new(ReplyTargets::default())),
-            allowed_accounts(),
             Duration::from_secs(60),
             stop_receiver,
         ));
@@ -750,7 +735,6 @@ mod tests {
             connected,
             seen,
             Arc::new(Mutex::new(ReplyTargets::default())),
-            allowed_accounts(),
             Duration::from_millis(5),
             stop_receiver,
         ));
@@ -785,7 +769,6 @@ mod tests {
             connected,
             seen,
             Arc::new(Mutex::new(ReplyTargets::default())),
-            Arc::new(BTreeSet::new()),
             Duration::from_secs(60),
             stop_receiver,
         ));
@@ -823,7 +806,6 @@ mod tests {
             connected,
             seen,
             Arc::new(Mutex::new(ReplyTargets::default())),
-            allowed_accounts(),
             Duration::from_secs(60),
             stop_receiver,
         ));
@@ -868,7 +850,6 @@ mod tests {
             connected,
             seen.clone(),
             Arc::new(Mutex::new(ReplyTargets::default())),
-            allowed_accounts(),
             Duration::from_millis(1),
             stop_receiver,
         ));
@@ -925,7 +906,6 @@ mod tests {
                 connected.clone(),
                 seen,
                 Arc::new(Mutex::new(ReplyTargets::default())),
-                Arc::new(BTreeSet::new()),
                 Duration::from_millis(1),
                 stop,
             ),
@@ -953,7 +933,6 @@ mod tests {
                 connected.clone(),
                 seen,
                 Arc::new(Mutex::new(ReplyTargets::default())),
-                Arc::new(BTreeSet::new()),
                 Duration::from_millis(1),
                 stop,
             ),
