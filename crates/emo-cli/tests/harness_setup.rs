@@ -1332,7 +1332,7 @@ fn antigravity_missing_config_is_skipped_without_blocking_other_clients() {
     let claude = user.join(".claude.json");
     fs::create_dir_all(config.parent().unwrap()).unwrap();
     fs::write(&claude, b"{\"keep\":true}\n").unwrap();
-    let mut options = antigravity_options(&user, &home);
+    let options = antigravity_options(&user, &home);
     emo_store::FactStore::open(home.join("facts.db")).unwrap();
     let before = snapshot_tree(&user);
 
@@ -1393,7 +1393,7 @@ fn antigravity_zero_byte_config_is_skipped_without_writing() {
     fs::create_dir_all(config.parent().unwrap()).unwrap();
     fs::write(&config, b"").unwrap();
     fs::write(&claude, b"{\"keep\":true}\n").unwrap();
-    let mut options = antigravity_options(&user, &home);
+    let options = antigravity_options(&user, &home);
     emo_store::FactStore::open(home.join("facts.db")).unwrap();
 
     let mut report = plan(&options).unwrap();
@@ -1433,7 +1433,7 @@ fn antigravity_symlinked_config_skips_only_that_client() {
     let outside = root.path().join("outside.json");
     fs::write(&outside, b"{}").unwrap();
     std::os::unix::fs::symlink(&outside, &config).unwrap();
-    let mut options = antigravity_options(&user, &home);
+    let options = antigravity_options(&user, &home);
     emo_store::FactStore::open(home.join("facts.db")).unwrap();
 
     let mut report = plan(&options).unwrap();
@@ -1652,7 +1652,7 @@ fn antigravity_fifo_config_skips_only_that_client() {
         std::io::Error::last_os_error()
     );
 
-    let mut options = antigravity_options(&user, &home);
+    let options = antigravity_options(&user, &home);
     emo_store::FactStore::open(home.join("facts.db")).unwrap();
     let before = snapshot_tree(root.path());
 
