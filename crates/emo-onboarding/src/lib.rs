@@ -52,6 +52,13 @@ pub enum FieldValidation {
     Boolean,
     GoogleChatSpaces,
     GoogleChatPollMillis,
+    MatrixHomeserver,
+    MatrixRooms,
+    MatrixSendRooms,
+    MastodonBaseUrl,
+    MastodonAllowedAccounts,
+    MastodonPollMillis,
+    MastodonVisibility,
     MessengerPageId,
     MessengerPsids,
     MessengerSendAuthorization,
@@ -353,6 +360,78 @@ const GOOGLECHAT_FIELDS: &[ConfigField] = &[
     },
 ];
 
+const MATRIX_FIELDS: &[ConfigField] = &[
+    ConfigField {
+        name: emo_channel_matrix::ENV_ACCESS_TOKEN,
+        required: true,
+        secret: true,
+        validation: None,
+    },
+    ConfigField {
+        name: emo_channel_matrix::ENV_HOMESERVER,
+        required: true,
+        secret: false,
+        validation: Some(FieldValidation::MatrixHomeserver),
+    },
+    ConfigField {
+        name: emo_channel_matrix::ENV_ROOMS,
+        required: true,
+        secret: false,
+        validation: Some(FieldValidation::MatrixRooms),
+    },
+    ConfigField {
+        name: emo_channel_matrix::ENV_SEND_ENABLED,
+        required: false,
+        secret: false,
+        validation: Some(FieldValidation::Boolean),
+    },
+    ConfigField {
+        name: emo_channel_matrix::ENV_SEND_ROOMS,
+        required: false,
+        secret: false,
+        validation: Some(FieldValidation::MatrixSendRooms),
+    },
+];
+
+const MASTODON_FIELDS: &[ConfigField] = &[
+    ConfigField {
+        name: "EMO_MASTODON_BASE_URL",
+        required: true,
+        secret: false,
+        validation: Some(FieldValidation::MastodonBaseUrl),
+    },
+    ConfigField {
+        name: "EMO_MASTODON_ACCESS_TOKEN",
+        required: true,
+        secret: true,
+        validation: None,
+    },
+    ConfigField {
+        name: "EMO_MASTODON_ALLOW_SEND",
+        required: false,
+        secret: false,
+        validation: Some(FieldValidation::Boolean),
+    },
+    ConfigField {
+        name: "EMO_MASTODON_VISIBILITY",
+        required: false,
+        secret: false,
+        validation: Some(FieldValidation::MastodonVisibility),
+    },
+    ConfigField {
+        name: "EMO_MASTODON_ALLOWED_ACCOUNTS",
+        required: false,
+        secret: false,
+        validation: Some(FieldValidation::MastodonAllowedAccounts),
+    },
+    ConfigField {
+        name: "EMO_MASTODON_POLL_INTERVAL_MS",
+        required: false,
+        secret: false,
+        validation: Some(FieldValidation::MastodonPollMillis),
+    },
+];
+
 const MESSENGER_FIELDS: &[ConfigField] = &[
     ConfigField {
         name: "EMO_MESSENGER_PAGE_ACCESS_TOKEN",
@@ -488,6 +567,20 @@ const GOOGLECHAT_ENDPOINTS: &[EndpointProfile] = &[
         policy: None,
     },
 ];
+
+const MATRIX_ENDPOINTS: &[EndpointProfile] = &[EndpointProfile {
+    id: "matrix-client-server",
+    official_endpoint: "https://<validated-homeserver>",
+    override_var: Some(emo_channel_matrix::ENV_HOMESERVER),
+    policy: None,
+}];
+
+const MASTODON_ENDPOINTS: &[EndpointProfile] = &[EndpointProfile {
+    id: "mastodon-instance",
+    official_endpoint: "https://mastodon.example",
+    override_var: Some("EMO_MASTODON_BASE_URL"),
+    policy: None,
+}];
 
 const MESSENGER_ENDPOINTS: &[EndpointProfile] = &[EndpointProfile {
     id: "messenger-graph",
@@ -710,6 +803,52 @@ pub const CHANNELS: &[ChannelDescriptor] = &[
         default_mode: "receive_only",
         target_format: "spaces/{space_id}",
         docs_path: "docs/subsystems/emo-channel-googlechat.md",
+        reasons: REASON_METADATA,
+    },
+    ChannelDescriptor {
+        id: "matrix",
+        display_name: "Matrix",
+        official_api: true,
+        capabilities: Capabilities {
+            receive: true,
+            send_text: true,
+            send_file: false,
+            download: false,
+        },
+        fields: MATRIX_FIELDS,
+        credential_pairs: &[],
+        endpoints: MATRIX_ENDPOINTS,
+        authorizations: &[
+            "Owner-supplied Matrix access token",
+            "Bot joined to every explicitly allowed receive room",
+            "Explicit send enablement and send-room allowlist",
+        ],
+        default_mode: "receive_only",
+        target_format: "!<room_id>",
+        docs_path: "docs/subsystems/emo-channel-matrix.md",
+        reasons: REASON_METADATA,
+    },
+    ChannelDescriptor {
+        id: "mastodon",
+        display_name: "Mastodon",
+        official_api: true,
+        capabilities: Capabilities {
+            receive: true,
+            send_text: true,
+            send_file: false,
+            download: false,
+        },
+        fields: MASTODON_FIELDS,
+        credential_pairs: &[("EMO_MASTODON_BASE_URL", "EMO_MASTODON_ACCESS_TOKEN")],
+        endpoints: MASTODON_ENDPOINTS,
+        authorizations: &[
+            "Owner-provided OAuth user token with read:notifications; write:statuses only when sending",
+            "Explicit EMO_MASTODON_ALLOW_SEND=true opt-in",
+            "Explicit account allowlist for outbound sends",
+        ],
+        default_mode: "receive_only",
+        target_format: "mention:<account_id>",
+        docs_path: "docs/subsystems/emo-channel-mastodon.md",
         reasons: REASON_METADATA,
     },
     ChannelDescriptor {
@@ -945,7 +1084,12 @@ fn validate_field(
     let Some(raw) = environment.value(field.name) else {
         return;
     };
-    let invalid_reason = if matches!(validation, FieldValidation::Endpoint(_)) {
+    let invalid_reason = if matches!(
+        validation,
+        FieldValidation::Endpoint(_)
+            | FieldValidation::MatrixHomeserver
+            | FieldValidation::MastodonBaseUrl
+    ) {
         "invalid_endpoint"
     } else {
         "invalid_value"
@@ -984,6 +1128,42 @@ fn validate_field(
         FieldValidation::GoogleChatPollMillis => value
             .parse::<u64>()
             .is_ok_and(|millis| (1_000..=60_000).contains(&millis)),
+        FieldValidation::MatrixHomeserver => {
+            emo_channel_matrix::config::validate_homeserver(value).is_ok()
+        }
+        FieldValidation::MatrixRooms => {
+            emo_channel_matrix::config::parse_room_list(value, emo_channel_matrix::ENV_ROOMS)
+                .is_ok()
+        }
+        FieldValidation::MatrixSendRooms => {
+            emo_channel_matrix::config::parse_room_list(value, emo_channel_matrix::ENV_SEND_ROOMS)
+                .is_ok()
+        }
+        FieldValidation::MastodonBaseUrl => {
+            emo_channel_mastodon::config::validate_instance_base_url(value)
+                .is_ok_and(|normalized| normalized == value)
+        }
+        FieldValidation::MastodonAllowedAccounts => {
+            let accounts = value
+                .split(',')
+                .map(str::trim)
+                .filter(|account| !account.is_empty())
+                .collect::<BTreeSet<_>>();
+            accounts.len() <= 256
+                && accounts.iter().all(|account| {
+                    account.len() <= 128
+                        && account.bytes().any(|byte| byte.is_ascii_alphanumeric())
+                        && account.bytes().all(|byte| {
+                            byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.')
+                        })
+                })
+        }
+        FieldValidation::MastodonPollMillis => value
+            .parse::<u64>()
+            .is_ok_and(|millis| (1_000..=60_000).contains(&millis)),
+        FieldValidation::MastodonVisibility => {
+            matches!(value, "public" | "unlisted" | "private" | "direct")
+        }
         FieldValidation::ViberSenderName => {
             !value.trim().is_empty()
                 && value.chars().count() <= 28
@@ -1031,6 +1211,50 @@ fn validate_field(
     }
 }
 
+fn validate_matrix_relationships(
+    environment: &dyn Environment,
+    issues: &mut Vec<DiagnosticReason>,
+) {
+    let send_enabled = environment
+        .value(emo_channel_matrix::ENV_SEND_ENABLED)
+        .and_then(|value| value.into_string().ok())
+        .as_deref()
+        .and_then(emo_core::config::parse_config_bool)
+        == Some(true);
+    let rooms = environment
+        .value(emo_channel_matrix::ENV_ROOMS)
+        .and_then(|value| value.into_string().ok())
+        .and_then(|value| {
+            emo_channel_matrix::config::parse_room_list(&value, emo_channel_matrix::ENV_ROOMS).ok()
+        });
+    let send_rooms = environment
+        .value(emo_channel_matrix::ENV_SEND_ROOMS)
+        .and_then(|value| value.into_string().ok())
+        .and_then(|value| {
+            emo_channel_matrix::config::parse_room_list(&value, emo_channel_matrix::ENV_SEND_ROOMS)
+                .ok()
+        });
+    if send_enabled && send_rooms.as_ref().is_none_or(Vec::is_empty) {
+        issues.push(DiagnosticReason::new(
+            reason("invalid_value"),
+            vec![emo_channel_matrix::ENV_SEND_ROOMS],
+        ));
+    }
+    if let (Some(rooms), Some(send_rooms)) = (rooms, send_rooms)
+        && send_rooms
+            .iter()
+            .any(|room| !rooms.iter().any(|allowed| allowed == room))
+    {
+        issues.push(DiagnosticReason::new(
+            reason("invalid_value"),
+            vec![
+                emo_channel_matrix::ENV_SEND_ROOMS,
+                emo_channel_matrix::ENV_ROOMS,
+            ],
+        ));
+    }
+}
+
 fn diagnose_channel(
     descriptor: &ChannelDescriptor,
     environment: &dyn Environment,
@@ -1049,7 +1273,8 @@ fn diagnose_channel(
                 == Some(true)
     } else {
         descriptor.fields.iter().any(|field| {
-            environment.present(field.name) && (field.required || descriptor.id == "googlechat")
+            environment.present(field.name)
+                && (field.required || matches!(descriptor.id, "googlechat" | "matrix"))
         })
     };
     let credential_refs = descriptor
@@ -1095,6 +1320,9 @@ fn diagnose_channel(
         }
         for field in descriptor.fields {
             validate_field(environment, descriptor, field, &mut reasons);
+        }
+        if descriptor.id == "matrix" {
+            validate_matrix_relationships(environment, &mut reasons);
         }
     }
     let configured = if !enabled {
@@ -1446,6 +1674,8 @@ mod tests {
                 "wechat",
                 "telegram",
                 "googlechat",
+                "matrix",
+                "mastodon",
                 "messenger",
                 "viber",
                 "slack"
@@ -1581,6 +1811,177 @@ mod tests {
                 .unwrap()
                 .contains("private-key-canary")
         );
+    }
+
+    #[test]
+    fn matrix_registry_capabilities_match_the_adapter() {
+        let descriptor = channel("matrix").unwrap();
+        assert!(descriptor.official_api);
+        assert_eq!(descriptor.display_name, "Matrix");
+        assert_eq!(
+            descriptor.capabilities,
+            Capabilities {
+                receive: true,
+                send_text: true,
+                send_file: false,
+                download: false,
+            }
+        );
+        assert_eq!(descriptor.default_mode, "receive_only");
+    }
+
+    #[test]
+    fn matrix_offline_validation_never_inspects_the_access_token() {
+        struct MatrixEnvironment;
+        impl Environment for MatrixEnvironment {
+            fn present(&self, name: &str) -> bool {
+                matches!(
+                    name,
+                    "EMO_MATRIX_ACCESS_TOKEN" | "EMO_MATRIX_HOMESERVER" | "EMO_MATRIX_ROOMS"
+                )
+            }
+
+            fn value(&self, name: &str) -> Option<OsString> {
+                match name {
+                    "EMO_MATRIX_ACCESS_TOKEN" => panic!("secret value requested for {name}"),
+                    "EMO_MATRIX_HOMESERVER" => Some(OsString::from("https://matrix.example.org")),
+                    "EMO_MATRIX_ROOMS" => Some(OsString::from("!room:example.org")),
+                    _ => None,
+                }
+            }
+        }
+        let diagnostic = diagnose_channel(channel("matrix").unwrap(), &MatrixEnvironment);
+        assert_eq!(diagnostic.configured, ConfiguredState::Configured);
+        assert_eq!(diagnostic.authorized, "not_checked");
+        assert_eq!(diagnostic.credential_refs.len(), 1);
+        assert!(diagnostic.credential_refs[0].present);
+        assert!(!diagnostic.credential_refs[0].value_inspected);
+    }
+
+    #[test]
+    fn matrix_offline_validation_fails_closed_on_https_rooms_and_send_policy() {
+        let invalid = FakeEnvironment::new(&[
+            ("EMO_MATRIX_ACCESS_TOKEN", "synthetic-secret"),
+            ("EMO_MATRIX_HOMESERVER", "http://matrix.example.org"),
+            ("EMO_MATRIX_ROOMS", "!room:example.org"),
+            ("EMO_MATRIX_SEND_ENABLED", "true"),
+            ("EMO_MATRIX_SEND_ROOMS", "!other:example.org"),
+        ]);
+        let diagnostic = diagnose_channel(channel("matrix").unwrap(), &invalid);
+        assert_eq!(diagnostic.configured, ConfiguredState::Invalid);
+        assert!(
+            diagnostic
+                .reasons
+                .iter()
+                .any(|reason| reason.fields == ["EMO_MATRIX_HOMESERVER"])
+        );
+        assert!(
+            diagnostic
+                .reasons
+                .iter()
+                .any(|reason| reason.fields == ["EMO_MATRIX_SEND_ROOMS", "EMO_MATRIX_ROOMS"])
+        );
+        let json = serde_json::to_string(&diagnostic).unwrap();
+        assert!(!json.contains("synthetic-secret"));
+        assert!(!json.contains("matrix.example.org"));
+
+        let missing_send_rooms = FakeEnvironment::new(&[
+            ("EMO_MATRIX_ACCESS_TOKEN", "synthetic-secret"),
+            ("EMO_MATRIX_HOMESERVER", "https://matrix.example.org"),
+            ("EMO_MATRIX_ROOMS", "!room:example.org"),
+            ("EMO_MATRIX_SEND_ENABLED", "true"),
+        ]);
+        let diagnostic = diagnose_channel(channel("matrix").unwrap(), &missing_send_rooms);
+        assert_eq!(diagnostic.configured, ConfiguredState::Invalid);
+        assert!(
+            diagnostic
+                .reasons
+                .iter()
+                .any(|reason| reason.fields == ["EMO_MATRIX_SEND_ROOMS"])
+        );
+    }
+
+    #[test]
+    fn mastodon_registry_capabilities_match_the_adapter() {
+        let descriptor = channel("mastodon").unwrap();
+        assert!(descriptor.official_api);
+        assert_eq!(descriptor.display_name, "Mastodon");
+        assert_eq!(
+            descriptor.capabilities,
+            Capabilities {
+                receive: true,
+                send_text: true,
+                send_file: false,
+                download: false,
+            }
+        );
+        assert_eq!(descriptor.default_mode, "receive_only");
+        assert_eq!(descriptor.target_format, "mention:<account_id>");
+    }
+
+    #[test]
+    fn mastodon_offline_validates_partial_and_optional_settings() {
+        let descriptor = channel("mastodon").unwrap();
+        let optional_only = FakeEnvironment::new(&[("EMO_MASTODON_VISIBILITY", "direct")]);
+        let report = diagnose_channel(descriptor, &optional_only);
+        assert!(!report.enabled);
+        assert_eq!(report.configured, ConfiguredState::NotConfigured);
+        assert!(report.reasons.is_empty());
+
+        let partial =
+            FakeEnvironment::new(&[("EMO_MASTODON_BASE_URL", "https://mastodon.example")]);
+        let report = diagnose_channel(descriptor, &partial);
+        assert_eq!(report.configured, ConfiguredState::Invalid);
+        assert_eq!(report.reasons[0].code, "partial_credential_pair");
+        assert_eq!(
+            report.reasons[0].fields,
+            ["EMO_MASTODON_ACCESS_TOKEN", "EMO_MASTODON_BASE_URL"]
+        );
+
+        let configured = FakeEnvironment::new(&[
+            ("EMO_MASTODON_BASE_URL", "https://mastodon.example"),
+            ("EMO_MASTODON_ACCESS_TOKEN", "synthetic-token-canary"),
+            ("EMO_MASTODON_ALLOW_SEND", "TRUE"),
+            ("EMO_MASTODON_VISIBILITY", "direct"),
+            ("EMO_MASTODON_ALLOWED_ACCOUNTS", "7,, 8"),
+            ("EMO_MASTODON_POLL_INTERVAL_MS", "60000"),
+        ]);
+        let report = diagnose_channel(descriptor, &configured);
+        assert_eq!(report.configured, ConfiguredState::Configured);
+        assert_eq!(report.authorized, "not_checked");
+        assert!(!report.credential_refs[0].value_inspected);
+        assert!(
+            !serde_json::to_string(&report)
+                .unwrap()
+                .contains("synthetic-token-canary")
+        );
+
+        for (field, value) in [
+            ("EMO_MASTODON_BASE_URL", "http://private-canary.example"),
+            ("EMO_MASTODON_BASE_URL", "https://mastodon.example/"),
+            ("EMO_MASTODON_VISIBILITY", "followers"),
+            ("EMO_MASTODON_ALLOWED_ACCOUNTS", "7,../8"),
+            ("EMO_MASTODON_POLL_INTERVAL_MS", "999"),
+        ] {
+            let invalid = FakeEnvironment::new(&[
+                ("EMO_MASTODON_BASE_URL", "https://mastodon.example"),
+                ("EMO_MASTODON_ACCESS_TOKEN", "synthetic-token-canary"),
+                (field, value),
+            ]);
+            let report = diagnose_channel(descriptor, &invalid);
+            assert_eq!(report.configured, ConfiguredState::Invalid, "{field}");
+            assert_eq!(
+                report.reasons.last().unwrap().code,
+                if field == "EMO_MASTODON_BASE_URL" {
+                    "invalid_endpoint"
+                } else {
+                    "invalid_value"
+                }
+            );
+            let serialized = serde_json::to_string(&report).unwrap();
+            assert!(!serialized.contains("private-canary.example"));
+            assert!(!serialized.contains("synthetic-token-canary"));
+        }
     }
 
     #[test]
@@ -1828,8 +2229,8 @@ mod tests {
             ]
         );
         assert_eq!(value["schema_version"], 2);
-        assert_eq!(value["summary"]["implemented"], 11);
-        assert_eq!(value["summary"]["registry_total"], 11);
+        assert_eq!(value["summary"]["implemented"], 13);
+        assert_eq!(value["summary"]["registry_total"], 13);
         assert_eq!(value["mode"], "offline");
         assert_eq!(value["status"], "warn");
         assert_eq!(value["exit_code"], 2);
@@ -2116,7 +2517,7 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(ids, ["feishu", "slack", "email"]);
         assert_eq!(report.summary.implemented, 2);
-        assert_eq!(report.summary.registry_total, 11);
+        assert_eq!(report.summary.registry_total, 13);
         assert_eq!(
             report.summary.implemented,
             report
