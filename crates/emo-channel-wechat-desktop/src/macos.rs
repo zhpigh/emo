@@ -927,6 +927,7 @@ fn analyze(window: &Node) -> Result<UiObservation, DesktopFailure> {
         node_count: count_nodes(window),
         visible_row_count: rows.len(),
         composer_status: observed_composer_status,
+        send_control_count: send_buttons.len(),
         conversations: targets,
         active,
     })
@@ -1489,12 +1490,7 @@ pub fn probe(config: &WeChatDesktopConfig) -> MacProbeReport {
             .active
             .as_ref()
             .map_or(0, |active| active.draft.len()),
-        send_controls: usize::from(
-            observation
-                .active
-                .as_ref()
-                .is_some_and(|active| active.send_control_available),
-        ),
+        send_controls: observation.send_control_count,
         readiness: evaluate_readiness(AxReadinessInput {
             state_ready: observation.state == DesktopConnectorState::Ready,
             locked: observation.locked,
@@ -1564,9 +1560,13 @@ mod tests {
     }
 
     fn ready_tree() -> Node {
+        window(vec![selected_row(), input(Some("")), send_button()])
+    }
+
+    fn selected_row() -> Node {
         let mut selected = row(Some("conversation"), Some("identity"));
         selected.selected = true;
-        window(vec![selected, input(Some("")), send_button()])
+        selected
     }
 
     fn structural_readiness(
@@ -1787,6 +1787,57 @@ mod tests {
                 send_controls: 0,
             })
             .send_structure_ready
+        );
+    }
+
+    #[test]
+    fn analysis_reports_the_collected_send_control_count() {
+        let single = analyze(&ready_tree()).unwrap();
+        assert_eq!(single.send_control_count, 1);
+        assert!(
+            single
+                .active
+                .as_ref()
+                .expect("an active conversation")
+                .send_control_available
+        );
+        assert!(
+            structural_readiness(&single, AxTraversalStatus::Complete).send_structure_ready,
+            "exactly one send control keeps the tree ready"
+        );
+
+        let none = analyze(&window(vec![selected_row(), input(Some(""))])).unwrap();
+        assert_eq!(none.send_control_count, 0);
+        assert!(
+            !none
+                .active
+                .as_ref()
+                .expect("an active conversation")
+                .send_control_available
+        );
+        assert!(
+            !structural_readiness(&none, AxTraversalStatus::Complete).send_structure_ready,
+            "no send control must block the send-structure gate"
+        );
+
+        let doubled = analyze(&window(vec![
+            selected_row(),
+            input(Some("")),
+            send_button(),
+            send_button(),
+        ]))
+        .unwrap();
+        assert_eq!(doubled.send_control_count, 2);
+        assert!(
+            !doubled
+                .active
+                .as_ref()
+                .expect("an active conversation")
+                .send_control_available
+        );
+        assert!(
+            !structural_readiness(&doubled, AxTraversalStatus::Complete).send_structure_ready,
+            "an ambiguous send control must block the send-structure gate"
         );
     }
 

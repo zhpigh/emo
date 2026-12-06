@@ -562,3 +562,76 @@ fn extra_user_table_fails_the_schema_audit() {
     );
     assert!(!String::from_utf8_lossy(&output.stdout).contains("raw_messages"));
 }
+
+#[test]
+fn wechat_version_prefix_must_be_literal_or_the_channel_is_invalid() {
+    let home = private_tempdir();
+    emo_store::FactStore::open(home.path().join("facts.db")).unwrap();
+    for value in [
+        "4.*", "*4.2", "4.?", "4.[2]", "4.2|3", "4.2 beta",
+        // Interior NULs are rejected in the in-memory validator tests. The OS
+        // cannot represent one in a subprocess environment value, so they are
+        // deliberately not exercised through the CLI.
+        "*", "", "   ",
+    ] {
+        let output = isolated_command(
+            home.path(),
+            &[
+                ("EMO_WECHAT_DESKTOP", Path::new("1")),
+                (
+                    "EMO_WECHAT_DESKTOP_SUPPORTED_VERSION_PREFIX",
+                    Path::new(value),
+                ),
+            ],
+        )
+        .args(["--channel", "wechat"])
+        .output()
+        .unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "the prefix {value:?} must fail closed"
+        );
+        let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(
+            json["channels"][0]["configured"], "invalid",
+            "the prefix {value:?} must not be reported as configured"
+        );
+        assert!(
+            json["channels"][0]["reasons"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|reason| {
+                    reason["fields"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|field| field == "EMO_WECHAT_DESKTOP_SUPPORTED_VERSION_PREFIX")
+                }),
+            "the prefix {value:?} must name the rejected variable"
+        );
+    }
+    for value in ["4.2.1", "4.2", "4.2.1-beta", " 4.2.1 "] {
+        let output = isolated_command(
+            home.path(),
+            &[
+                ("EMO_WECHAT_DESKTOP", Path::new("1")),
+                (
+                    "EMO_WECHAT_DESKTOP_SUPPORTED_VERSION_PREFIX",
+                    Path::new(value),
+                ),
+            ],
+        )
+        .args(["--channel", "wechat"])
+        .output()
+        .unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "the literal prefix {value:?} must stay valid"
+        );
+        let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(json["channels"][0]["configured"], "configured");
+    }
+}

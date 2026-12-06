@@ -1109,7 +1109,7 @@ fn validate_field(
             .and_then(|profile| profile.policy)
             .is_some_and(|policy| policy.accepts(value)),
         FieldValidation::WeChatOptIn => emo_core::config::parse_config_bool(value) == Some(true),
-        FieldValidation::VersionPrefix => !value.trim().is_empty() && value.trim() != "*",
+        FieldValidation::VersionPrefix => emo_core::config::valid_supported_version_prefix(value),
         // The connector clamps any parsed integer into its supported range.
         FieldValidation::PollMillis => emo_core::config::parse_wechat_poll_ms(value).is_some(),
         FieldValidation::Boolean => emo_core::config::parse_config_bool(value).is_some(),
@@ -2559,6 +2559,96 @@ mod tests {
                 diagnose_channel(channel("wechat").unwrap(), &env).configured,
                 ConfiguredState::Invalid,
                 "connector rejects unparseable poll value {value}"
+            );
+        }
+    }
+
+    #[test]
+    fn wechat_version_prefix_matches_the_daemon_and_invalid_values_are_not_configured() {
+        use emo_channel_wechat_desktop::WeChatDesktopConfig;
+        use std::time::Duration;
+
+        let daemon_accepts = |value| {
+            WeChatDesktopConfig::new(
+                "/Applications/WeChat.app",
+                value,
+                Vec::new(),
+                Duration::from_millis(750),
+            )
+            .is_ok()
+        };
+        let root = private_tempdir();
+        for value in [
+            "4.2.1",
+            "4.2",
+            "4.2.1-beta",
+            "4.2.1_build",
+            "4.2.1+build",
+            "  4.2.1  ",
+        ] {
+            assert!(daemon_accepts(value), "daemon must accept {value:?}");
+            let env = FakeEnvironment::new(&[
+                ("EMO_WECHAT_DESKTOP", "1"),
+                ("EMO_WECHAT_DESKTOP_SUPPORTED_VERSION_PREFIX", value),
+            ]);
+            let diagnostic = diagnose_channel(channel("wechat").unwrap(), &env);
+            assert_eq!(
+                diagnostic.configured,
+                ConfiguredState::Configured,
+                "doctor must accept the same literal prefix {value:?}"
+            );
+            let report = doctor_offline(root.path(), &env, &["wechat".into()]);
+            assert_eq!(
+                report.channels[0].configured,
+                ConfiguredState::Configured,
+                "doctor report must stay configured for {value:?}"
+            );
+            assert_eq!(report.summary.configured, 1, "doctor summary for {value:?}");
+            assert_ne!(
+                report.exit_code, 1,
+                "doctor must not fail the channel for {value:?}"
+            );
+        }
+        for value in [
+            "4.*",
+            "*4.2",
+            "4.?",
+            "4.[2]",
+            "4.2|3",
+            "4.2 beta",
+            "4.2\0beta",
+            "*",
+            "",
+            "   ",
+        ] {
+            assert!(
+                !daemon_accepts(value),
+                "daemon must reject invalid prefix {value:?}"
+            );
+            let env = FakeEnvironment::new(&[
+                ("EMO_WECHAT_DESKTOP", "1"),
+                ("EMO_WECHAT_DESKTOP_SUPPORTED_VERSION_PREFIX", value),
+            ]);
+            let diagnostic = diagnose_channel(channel("wechat").unwrap(), &env);
+            assert_ne!(
+                diagnostic.configured,
+                ConfiguredState::Configured,
+                "doctor must not report invalid prefix {value:?} as configured"
+            );
+            assert!(diagnostic.reasons.iter().any(|reason| {
+                reason
+                    .fields
+                    .contains(&"EMO_WECHAT_DESKTOP_SUPPORTED_VERSION_PREFIX")
+            }));
+            let report = doctor_offline(root.path(), &env, &["wechat".into()]);
+            assert_eq!(
+                report.exit_code, 1,
+                "doctor must fail closed for invalid prefix {value:?}"
+            );
+            assert_eq!(
+                report.channels[0].configured,
+                ConfiguredState::Invalid,
+                "doctor must diagnose invalid prefix {value:?} as invalid"
             );
         }
     }

@@ -145,16 +145,10 @@ pub struct AxReadinessInput<'a> {
     pub send_controls: usize,
 }
 
-/// Validate the literal-only supported-version prefix shared by configuration
-/// and the live probe. Surrounding whitespace is ignored; embedded whitespace,
-/// controls, and glob/pattern metacharacters are rejected.
-pub fn valid_supported_version_prefix(prefix: &str) -> bool {
-    let normalized = prefix.trim();
-    !normalized.is_empty()
-        && normalized
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_' | b'+'))
-}
+/// Validate the literal-only supported-version prefix shared by configuration,
+/// the live probe, and the doctor. The rule itself lives in `emo-core` so no
+/// surface can drift from the value the daemon actually accepts.
+pub use emo_core::config::valid_supported_version_prefix;
 
 /// A send is verified empty only by a positive empty composer observation and
 /// a zero-length draft. An absent/unreadable/ambiguous observation never passes.

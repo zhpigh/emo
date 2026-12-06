@@ -26,5 +26,5 @@ async-trait.workspace = true
 emo-channel-wechat-desktop.workspace = true
 emo-testkit.workspace = true
 tempfile.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["process"] }
 walkdir.workspace = true

@@ -79,7 +79,10 @@ AX verification on a blocking worker rather than a Tokio runtime thread.
    pattern metacharacter (including `4.*`, `*4.2`, `?`, character classes,
    alternation, path separators, braces, embedded whitespace, and NUL) fail in
    both the public constructor and probe before any AX observation. No shell-style
-   wildcard expansion is performed.
+   wildcard expansion is performed. The rule itself lives in `emo-core`
+   (`config::valid_supported_version_prefix`) and is used by the connector, the
+   probe, and `emo doctor --offline`, so the doctor cannot report a channel as
+   configured when the daemon would refuse to start with the same value.
 
    No send allowlist means no sends are permitted. Target ids come from
    `list_desktop_conversations`; each id commits to the trimmed label and the
@@ -115,11 +118,21 @@ composer was positively observed empty, Send-control count, the structural
 readiness result, and fixed named gate statuses. It contains no AX labels,
 identifiers, drafts, message bodies, filenames, or raw accessibility strings.
 
-The PID is evidence that the diagnostic came from the AX-calling daemon process,
-not from a separately granted probe or client. It is not host-isolation or
-occupancy evidence. The same `DesktopStatus` value is returned by MCP
+The PID is the process id of the daemon that produced the observation: it is
+filled in by the daemon-side status construction, never by a client. The
+integration tests pin that provenance by running the client (`emo`,
+`emo-mcp`, and the testkit helper) in a separate OS process and asserting that
+the reported PID equals the daemon's PID and differs from the client's PID. It
+is not host-isolation or occupancy evidence, and it is not evidence that a
+live AX observation happened. The same `DesktopStatus` value is returned by MCP
 `desktop_status` and the other desktop IPC responses; no second daemon, public
 listener, probe grant, or new MCP tool is required.
+
+The Send-control count is the number of send controls collected in the observed
+tree (0, 1, 2, …), not a yes/no flag, so a missing control and an ambiguous
+one remain distinguishable in the diagnostic. The structural readiness gate is
+unchanged: exactly one send control is required, and zero or more than one
+blocks the send.
 
 ## UI-structure assumptions and send behavior
 

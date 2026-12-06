@@ -1,3 +1,4 @@
+use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -7,9 +8,9 @@ use emo_channel_wechat_desktop::{
 };
 use emo_core::{DesktopConnectorState, DesktopFailure, DesktopReasonCode, SecretBytes};
 use emo_daemon::{EmoPaths, ServerConfig, start};
-use emo_mcp::serve;
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, duplex};
+use tokio::io::{AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::process::ChildStdout;
 
 const IDENTITY: &str = "mcp-desktop-identity";
 const BODY: &str = "mcp-desktop-body-that-must-not-persist";
@@ -50,13 +51,16 @@ impl DesktopUi for FakeDesktopUi {
     }
 }
 
-async fn call(
-    writer: &mut tokio::io::DuplexStream,
-    lines: &mut tokio::io::Lines<BufReader<tokio::io::DuplexStream>>,
+async fn call<W>(
+    writer: &mut W,
+    lines: &mut tokio::io::Lines<BufReader<ChildStdout>>,
     id: u64,
     name: &str,
     arguments: Value,
-) -> Value {
+) -> Value
+where
+    W: AsyncWrite + Unpin,
+{
     let request = json!({
         "jsonrpc": "2.0",
         "id": id,
@@ -103,6 +107,7 @@ async fn mcp_desktop_read_returns_opaque_ids_without_persisting_the_body() {
         node_count: 3,
         visible_row_count: 1,
         composer_status: ComposerStatus::Empty,
+        send_control_count: 1,
         conversations: vec![VisibleTarget {
             target_id: target.clone(),
             label: label.into(),
@@ -134,14 +139,27 @@ async fn mcp_desktop_read_returns_opaque_ids_without_persisting_the_body() {
         .await
         .unwrap();
 
-    let (client_reader, server_writer) = duplex(64 * 1024);
-    let (server_reader, mut client_writer) = duplex(64 * 1024);
-    let server = tokio::spawn(serve(
-        server_reader,
-        server_writer,
-        emo_daemon::IpcClient::new(&paths),
-    ));
-    let mut responses = BufReader::new(client_reader).lines();
+    // The daemon owns the fake AX UI and stays in this test process. The MCP
+    // client is a separate OS process, so a daemon-side observer PID must
+    // equal this process and must differ from the client's PID. A client-side
+    // population of the field would fail both assertions.
+    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_emo-mcp"))
+        .env("EMO_HOME", paths.root.as_path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .expect("the emo-mcp binary must start");
+    let client_pid = child.id().expect("the MCP client must have a process id");
+    let mut client_writer = child.stdin.take().expect("the MCP client stdin");
+    let client_stdout = child.stdout.take().expect("the MCP client stdout");
+    let mut responses = BufReader::new(client_stdout).lines();
+    assert_ne!(
+        client_pid,
+        std::process::id() as u32,
+        "the MCP client must be a distinct process from the daemon"
+    );
 
     let status = call(
         &mut client_writer,
@@ -153,9 +171,17 @@ async fn mcp_desktop_read_returns_opaque_ids_without_persisting_the_body() {
     .await;
     assert_eq!(status["status"]["connector"], "wechat");
     let diagnostics = &status["status"]["diagnostics"];
+    let observed_pid = diagnostics["observer_process_id"]
+        .as_u64()
+        .expect("the MCP status must expose a daemon-process observer PID");
     assert_eq!(
-        diagnostics["observer_process_id"],
-        json!(std::process::id())
+        observed_pid,
+        std::process::id() as u64,
+        "the diagnostic must be produced by the daemon process"
+    );
+    assert_ne!(
+        observed_pid, client_pid as u64,
+        "the client PID must not be reported as the daemon observer"
     );
     assert_eq!(diagnostics["send_structure_ready"], json!(true));
     let rendered = status.to_string();
@@ -207,7 +233,9 @@ async fn mcp_desktop_read_returns_opaque_ids_without_persisting_the_body() {
         "unexpected send result: {send}"
     );
 
-    server.abort();
+    drop(client_writer);
+    let _ = child.kill().await;
+    let _ = child.wait().await;
     handle.shutdown().await.unwrap();
 
     for entry in walkdir::WalkDir::new(root) {

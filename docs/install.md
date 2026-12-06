@@ -278,7 +278,10 @@ Set these in the environment that starts `emo-daemon`, never in the repository:
   `EMO_WECHAT_DESKTOP_APP_PATH`, `EMO_WECHAT_DESKTOP_ALLOWED_TARGETS`,
   `EMO_WECHAT_DESKTOP_SUPPORTED_VERSION_PREFIX`, and
   `EMO_WECHAT_DESKTOP_POLL_MS` tune the connector; an empty target allowlist
-  forbids sends. It requires an isolated unlocked macOS host, Accessibility
+  forbids sends. The supported-version prefix is literal-only (ASCII letters,
+  digits, `.`, `-`, `_`, `+` after trimming); glob or pattern values are
+  rejected by the daemon and reported as invalid by `emo doctor`. It requires
+  an isolated unlocked macOS host, Accessibility
   permission for the exact daemon, manual login, and acceptance of ToS and
   account-ban risk. WeCom and WeChat credentials are never shared.
 - Slack (`slack`): `EMO_SLACK_APP_TOKEN` (`xapp-`), `EMO_SLACK_BOT_TOKEN`
