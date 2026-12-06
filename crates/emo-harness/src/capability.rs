@@ -4,7 +4,7 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-use anyhow::{Result, anyhow, ensure};
+use anyhow::{Result, anyhow, bail, ensure};
 
 /// Only explicit, user-scope local stdio adapters belong in the registry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
