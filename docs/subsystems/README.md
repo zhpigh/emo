@@ -18,6 +18,7 @@ and the [no-persistence decision](../adr/0002-no-message-storage.md).
 | [emo-channel-telegram](emo-channel-telegram.md) | Official Telegram Bot API outbound long polling and text sends |
 | [emo-channel-xiaohongshu](emo-channel-xiaohongshu.md) | Official Xiaohongshu mini-program customer-service GET challenge only; POST/send/media fail closed |
 | [emo-channel-googlechat](emo-channel-googlechat.md) | Official Google Chat API polling and text sends |
+| [emo-channel-mastodon](emo-channel-mastodon.md) | Official Mastodon API mention polling and reply-only text sends |
 | [emo-channel-messenger](emo-channel-messenger.md) | Official Messenger Send API text replies; receive blocked |
 | [emo-channel-viber](emo-channel-viber.md) | Official Viber Bot API outbound-only text sender; inbound remains blocked |
 | [emo-channel-weibo](emo-channel-weibo.md) | Official Weibo configuration/readiness only; direct-message send and receive remain blocked |
@@ -49,6 +50,7 @@ Cross-cutting material:
 - [Telegram owner checklist](emo-channel-telegram.md#owner-supplied-requirements)
 - [Xiaohongshu owner checklist](emo-channel-xiaohongshu.md#official-facts-and-missing-facts)
 - [Google Chat owner checklist](emo-channel-googlechat.md#owner-supplied-requirements)
+- [Mastodon owner checklist](emo-channel-mastodon.md#owner-supplied-requirements)
 - [Messenger owner checklist](emo-channel-messenger.md#owner-supplied-requirements)
 - [Viber owner checklist](emo-channel-viber.md#owner-supplied-requirements)
 - [Weibo official facts and blockers](emo-channel-weibo.md#official-facts-and-missing-facts)
