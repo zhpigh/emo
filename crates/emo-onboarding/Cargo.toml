@@ -10,6 +10,7 @@ repository.workspace = true
 emo-channel-matrix.workspace = true
 emo-core.workspace = true
 emo-store.workspace = true
+emo-channel-mastodon.workspace = true
 serde.workspace = true
 
 [dev-dependencies]
