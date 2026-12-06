@@ -425,10 +425,10 @@ pub(crate) fn parse_sync_batch(value: &Value) -> Result<SyncBatch, TransportErro
                 .get("limited")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
-            let events_array = match timeline.get("events") {
-                None => continue,
-                Some(events) => events.as_array().ok_or(TransportError::Malformed)?,
-            };
+            let events_array = timeline
+                .get("events")
+                .and_then(Value::as_array)
+                .ok_or(TransportError::Malformed)?;
             total_events = total_events.saturating_add(events_array.len());
             if total_events > MAX_EVENTS_PER_SYNC {
                 return Err(TransportError::ResponseTooLarge);
@@ -685,44 +685,54 @@ mod tests {
             reqwest::Url::parse(&format!("http://{address}")).unwrap(),
             &token,
         );
-        let filter = json!({
+        let expected_filter = json!({
             "room": {
                 "rooms": ["!room:example.org"],
                 "timeline": {"limit": MAX_EVENTS_PER_SYNC},
             }
-        })
-        .to_string();
-        let first_path = format!(
-            "/_matrix/client/v3/sync?timeout=30000&filter={}",
-            percent_encoding_component(&filter)
-        );
-        let second_path = format!("{first_path}&since=cursor-1");
+        });
         let server = tokio::spawn(async move {
             let mut requests = Vec::new();
-            for (path, response) in [
+            for (method, path, since, response) in [
                 (
-                    first_path.as_str(),
+                    "GET",
+                    "/_matrix/client/v3/sync",
+                    None,
                     r#"{"next_batch":"cursor-1","rooms":{"join":{"!room:example.org":{"timeline":{"events":[{"type":"m.room.message","event_id":"$event:example.org","room_id":"!room:example.org","sender":"@user:example.org","origin_server_ts":1700000000000,"content":{"msgtype":"m.text","body":"synthetic-body"}}]}}}}}"#,
                 ),
                 (
-                    second_path.as_str(),
+                    "GET",
+                    "/_matrix/client/v3/sync",
+                    Some("cursor-1"),
                     r#"{"next_batch":"cursor-2","rooms":{"join":{}}}"#,
                 ),
                 (
+                    "PUT",
                     "/_matrix/client/v3/rooms/!room:example.org/send/m.room.message/txn-1",
+                    None,
                     r#"{"event_id":"$sent:example.org"}"#,
                 ),
             ] {
                 let (mut stream, _) = listener.accept().await.unwrap();
                 let request = read_request(&mut stream).await;
-                assert!(request.starts_with(&format!(
-                    "{} {path} ",
-                    if path.contains("/send/") {
-                        "PUT"
-                    } else {
-                        "GET"
-                    }
-                )));
+                let mut parts = request.split_whitespace();
+                assert_eq!(parts.next(), Some(method));
+                let target = parts.next().unwrap();
+                let url = reqwest::Url::parse(&format!("https://mock.invalid{target}")).unwrap();
+                assert_eq!(url.path(), path);
+                if path == "/_matrix/client/v3/sync" {
+                    let query: BTreeMap<String, String> = url
+                        .query_pairs()
+                        .map(|(name, value)| (name.into_owned(), value.into_owned()))
+                        .collect();
+                    assert_eq!(query.get("timeout").map(String::as_str), Some("30000"));
+                    let filter: Value = serde_json::from_str(query.get("filter").unwrap()).unwrap();
+                    assert_eq!(&filter, &expected_filter);
+                    assert_eq!(query.get("since").map(String::as_str), since);
+                    assert_eq!(query.len(), if since.is_some() { 3 } else { 2 });
+                } else {
+                    assert!(url.query().is_none());
+                }
                 assert!(
                     request
                         .to_ascii_lowercase()
@@ -785,6 +795,24 @@ mod tests {
         let batch = parse_sync_batch(&value).unwrap();
         assert!(batch.events.is_empty());
         assert!(batch.limited);
+    }
+
+    #[test]
+    fn sync_batch_rejects_present_timeline_without_events() {
+        for timeline in [json!({}), json!({"events": {}})] {
+            let value = json!({
+                "next_batch": "cursor",
+                "rooms": {
+                    "join": {
+                        "!room:example.org": {"timeline": timeline}
+                    }
+                }
+            });
+            assert_eq!(
+                parse_sync_batch(&value).unwrap_err(),
+                TransportError::Malformed
+            );
+        }
     }
 
     #[test]
