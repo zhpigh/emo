@@ -149,14 +149,50 @@ impl HarnessAdapter {
         )
     }
 
-    /// JSONC-capable clients are ambiguous when both strict JSON and JSONC
-    /// files exist. Setup must not guess which file the client will read.
+    /// Return alternate config files that make the selected target ambiguous.
+    /// Setup must not guess which file the client will read. Kilo's official
+    /// pages disagree on the standard global filename and document no
+    /// same-scope precedence, so every documented global variant is relevant.
+    pub fn ambiguous_config_files(&self, context: &InstallContext) -> Vec<PathBuf> {
+        let target = self.config_path(context);
+        match self.format {
+            Format::AmpJson | Format::OpenCodeJson => {
+                let jsonc = target.with_extension("jsonc");
+                if target.exists() && jsonc.exists() {
+                    vec![jsonc]
+                } else {
+                    vec![]
+                }
+            }
+            Format::KiloJson => {
+                // A JSONC-only or alternate-only default install is not
+                // detected in the first place. An exact override, however, is
+                // sufficient evidence even before its target exists; reject
+                // that case too rather than creating another active filename.
+                if self.custom_path(context).is_none() && !target.exists() {
+                    return vec![];
+                }
+                let directory = target.parent().unwrap_or_else(|| Path::new("."));
+                [
+                    "kilo.json",
+                    "kilo.jsonc",
+                    "config.json",
+                    "opencode.json",
+                    "opencode.jsonc",
+                ]
+                .into_iter()
+                .map(|name| directory.join(name))
+                .filter(|path| path != &target && path.exists())
+                .collect()
+            }
+            _ => vec![],
+        }
+    }
+
+    /// Backward-compatible predicate for callers that only need to know
+    /// whether any alternate config file is present.
     pub fn has_ambiguous_jsonc(&self, context: &InstallContext) -> bool {
-        matches!(
-            self.format,
-            Format::AmpJson | Format::OpenCodeJson | Format::KiloJson
-        ) && self.config_path(context).exists()
-            && self.config_path(context).with_extension("jsonc").exists()
+        !self.ambiguous_config_files(context).is_empty()
     }
 
     /// Detect using local file metadata, never by executing a discovered CLI.
@@ -169,14 +205,20 @@ impl HarnessAdapter {
             return vec![];
         }
         // Copilot and OpenClaw can redirect their config through official
-        // environment variables, Kilo also accepts JSONC/alternate filenames,
-        // and Hermes owns a broader YAML config. Do not infer that the default
-        // path is active from a directory or executable alone. An explicit
-        // emo file override is sufficient evidence and may create the file.
+        // environment variables, Kilo accepts alternate global filenames,
+        // Hermes owns a broader YAML config, and Amazon Q's legacy file is
+        // read only by agents that opt in (including the built-in default).
+        // Do not infer that the default path is active from a directory or
+        // executable alone. An explicit emo file override is sufficient
+        // evidence and may create the file.
         if self.custom_path(context).is_none()
             && matches!(
                 self.format,
-                Format::CopilotJson | Format::KiloJson | Format::OpenClawJson | Format::HermesYaml
+                Format::CopilotJson
+                    | Format::AmazonQJson
+                    | Format::KiloJson
+                    | Format::OpenClawJson
+                    | Format::HermesYaml
             )
             && !file.is_file()
         {

@@ -295,7 +295,7 @@ pub const ADAPTERS: &[HarnessAdapter] = &[
         core_min_version: "0.1.0",
         core_max_version: "0.1.0",
         capabilities: &["harness.plan"],
-        verification: "official CLI agent-format and default-agent docs checked 2026-12-06; offline strict-JSON fixtures only; the built-in default agent uses the legacy global mcp.json through useLegacyMcpJson, custom agents must opt in explicitly, and no live Amazon Q session was used",
+        verification: "official CLI agent-format and default-agent docs checked 2026-12-06; offline strict-JSON fixtures only; certified only for the built-in default agent's legacy global mcp.json through useLegacyMcpJson, default detection requires that existing file or EMO_AMAZON_Q_MCP_PATH, custom/user-default agents must opt in explicitly, workspace .amazonq/mcp.json is not written, and no live Amazon Q session was used",
     },
     HarnessAdapter {
         id: "kilocode",
@@ -311,7 +311,7 @@ pub const ADAPTERS: &[HarnessAdapter] = &[
         core_min_version: "0.1.0",
         core_max_version: "0.1.0",
         capabilities: &["harness.plan"],
-        verification: "official CLI MCP docs checked 2026-12-06; offline strict-JSON fixtures only; default detection requires an existing kilo.json, EMO_KILO_CONFIG_PATH may create an exact file, JSONC and live Kilo sessions are excluded",
+        verification: "official CLI MCP and settings docs checked 2026-12-06; the CLI recommends kilo.json while settings describes kilo.jsonc as standard, and no same-scope filename precedence is documented; offline strict-JSON fixtures only; default detection requires an existing kilo.json, coexisting supported global filenames fail closed, EMO_KILO_CONFIG_PATH may create an isolated exact file, and JSONC and live Kilo sessions are excluded",
     },
     HarnessAdapter {
         id: "openclaw",

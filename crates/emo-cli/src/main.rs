@@ -284,10 +284,10 @@ async fn run() -> anyhow::Result<ExitCode> {
                             "configuration: default detection requires an existing strict-JSON user config; COPILOT_HOME users set EMO_COPILOT_MCP_PATH; project MCP files are not written"
                         ),
                         emo_harness::Format::AmazonQJson => println!(
-                            "configuration: targets the built-in default agent's legacy global mcp.json through useLegacyMcpJson; custom agents must opt in explicitly"
+                            "configuration: certified only for the built-in default agent's legacy global mcp.json through useLegacyMcpJson; default detection requires that existing file or EMO_AMAZON_Q_MCP_PATH, directory/q-binary presence is insufficient, custom/user-default agents must opt in explicitly, and workspace .amazonq/mcp.json is not written"
                         ),
                         emo_harness::Format::KiloJson => println!(
-                            "configuration: default detection requires an existing kilo.json; EMO_KILO_CONFIG_PATH may create an exact file; JSONC fails closed"
+                            "configuration: default detection requires an existing kilo.json; Kilo docs conflict on kilo.json versus standard kilo.jsonc and document no same-scope precedence, so coexisting supported global filenames fail closed; EMO_KILO_CONFIG_PATH may create an isolated exact file; JSONC fails closed"
                         ),
                         emo_harness::Format::OpenClawJson => println!(
                             "configuration: default detection requires an existing strict-JSON file; OPENCLAW_CONFIG_PATH users set EMO_OPENCLAW_CONFIG_PATH; normal JSON5 fails closed"

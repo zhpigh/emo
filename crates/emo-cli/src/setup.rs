@@ -261,10 +261,16 @@ pub fn plan(options: &SetupOptions) -> Result<SetupReport> {
         if !report.detected {
             continue;
         }
-        if report.harness.has_ambiguous_jsonc(&context) {
+        let ambiguous_files = report.harness.ambiguous_config_files(&context);
+        if !ambiguous_files.is_empty() {
+            let filenames = ambiguous_files
+                .iter()
+                .map(|path| path.display().to_string())
+                .collect::<Vec<_>>()
+                .join(", ");
             bail!(
-                "{} config is ambiguous: both strict JSON and JSONC files are present; \
-                 remove or rename one before running setup",
+                "{} config is ambiguous: multiple supported config files are present ({filenames}); \
+                 remove or rename the inactive files before running setup",
                 report.harness.label
             );
         }

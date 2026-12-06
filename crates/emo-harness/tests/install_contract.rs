@@ -302,6 +302,7 @@ fn ambiguous_or_jsonc_only_installation_evidence_is_not_detected() {
         "continue",
         "roo-code",
         "github-copilot-cli",
+        "amazon-q-developer-cli",
         "kilocode",
         "openclaw",
         "hermes-agent",
@@ -313,7 +314,13 @@ fn ambiguous_or_jsonc_only_installation_evidence_is_not_detected() {
         fs::set_permissions(exe, fs::Permissions::from_mode(0o700)).unwrap();
         assert!(adapter.detect(&ctx).is_empty(), "{id}");
     }
-    for id in ["github-copilot-cli", "kilocode", "openclaw", "hermes-agent"] {
+    for id in [
+        "github-copilot-cli",
+        "amazon-q-developer-cli",
+        "kilocode",
+        "openclaw",
+        "hermes-agent",
+    ] {
         let adapter = ADAPTERS.iter().find(|a| a.id == id).unwrap();
         let default_path = adapter.config_path(&ctx);
         fs::create_dir_all(default_path.parent().unwrap()).unwrap();
@@ -412,29 +419,16 @@ fn jsonc_ambiguity_is_checked_against_the_effective_config_path() {
         ..Default::default()
     };
     let opencode = ADAPTERS.iter().find(|a| a.id == "opencode").unwrap();
-    assert!(!opencode.has_ambiguous_jsonc(&ctx));
+    assert!(opencode.ambiguous_config_files(&ctx).is_empty());
     fs::create_dir_all(&custom).unwrap();
     let json = custom.join("opencode.json");
     let jsonc = custom.join("opencode.jsonc");
     fs::write(&json, b"{}").unwrap();
     fs::write(&jsonc, b"{}").unwrap();
-    assert!(opencode.has_ambiguous_jsonc(&ctx));
+    assert_eq!(opencode.ambiguous_config_files(&ctx), [jsonc]);
     assert_eq!(opencode.detect(&ctx), ["official location override set"]);
 
-    let custom_kilo = isolated.path().join("custom-kilo");
-    let ctx = InstallContext {
-        user_home: isolated.path().join("default-home"),
-        overrides: [("EMO_KILO_CONFIG_PATH", custom_kilo.join("kilo.json"))].into(),
-        ..Default::default()
-    };
-    let kilo = ADAPTERS.iter().find(|a| a.id == "kilocode").unwrap();
-    fs::create_dir_all(&custom_kilo).unwrap();
-    fs::write(custom_kilo.join("kilo.json"), b"{}").unwrap();
-    fs::write(custom_kilo.join("kilo.jsonc"), b"{}").unwrap();
-    assert!(kilo.has_ambiguous_jsonc(&ctx));
-    assert_eq!(kilo.detect(&ctx), ["official location override set"]);
-
-    for id in ["amp", "opencode", "kilocode"] {
+    for id in ["amp", "opencode"] {
         let adapter = ADAPTERS.iter().find(|a| a.id == id).unwrap();
         let isolated = tempfile::tempdir().unwrap();
         let ctx = InstallContext {
@@ -442,14 +436,132 @@ fn jsonc_ambiguity_is_checked_against_the_effective_config_path() {
             ..Default::default()
         };
         let path = adapter.config_path(&ctx);
-        assert!(!adapter.has_ambiguous_jsonc(&ctx));
+        assert!(adapter.ambiguous_config_files(&ctx).is_empty());
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path.with_extension("jsonc"), b"{}").unwrap();
         assert!(adapter.detect(&ctx).is_empty(), "{id}");
-        assert!(!adapter.has_ambiguous_jsonc(&ctx), "{id}");
+        assert!(adapter.ambiguous_config_files(&ctx).is_empty(), "{id}");
         fs::write(&path, b"{}").unwrap();
-        assert!(adapter.has_ambiguous_jsonc(&ctx), "{id}");
+        assert_eq!(
+            adapter.ambiguous_config_files(&ctx),
+            [path.with_extension("jsonc")]
+        );
     }
+}
+
+#[test]
+fn kilo_rejects_every_coexisting_documented_global_filename() {
+    let isolated = tempfile::tempdir().unwrap();
+    let directory = isolated.path().join("kilo");
+    fs::create_dir_all(&directory).unwrap();
+    let target = directory.join("kilo.json");
+    fs::write(&target, b"{}").unwrap();
+    let ctx = InstallContext {
+        user_home: isolated.path().to_owned(),
+        ..Default::default()
+    };
+    let kilo = ADAPTERS.iter().find(|a| a.id == "kilocode").unwrap();
+
+    for alternate in [
+        "kilo.jsonc",
+        "config.json",
+        "opencode.json",
+        "opencode.jsonc",
+    ] {
+        let path = directory.join(alternate);
+        fs::write(&path, b"{}").unwrap();
+        assert_eq!(
+            kilo.ambiguous_config_files(&ctx),
+            [path.clone()],
+            "{alternate}"
+        );
+        fs::remove_file(path).unwrap();
+    }
+
+    let config_json = directory.join("config.json");
+    let jsonc = directory.join("kilo.jsonc");
+    fs::write(&config_json, b"{}").unwrap();
+    fs::write(&jsonc, b"{}").unwrap();
+    assert_eq!(
+        kilo.ambiguous_config_files(&ctx),
+        [jsonc, config_json],
+        "all coexisting alternates must be reported"
+    );
+}
+
+#[test]
+fn kilo_alternate_only_defaults_are_not_detected_or_ambiguous() {
+    for alternate in [
+        "kilo.jsonc",
+        "config.json",
+        "opencode.json",
+        "opencode.jsonc",
+    ] {
+        let isolated = tempfile::tempdir().unwrap();
+        let ctx = InstallContext {
+            user_home: isolated.path().to_owned(),
+            ..Default::default()
+        };
+        let kilo = ADAPTERS.iter().find(|a| a.id == "kilocode").unwrap();
+        let target = kilo.config_path(&ctx);
+        fs::create_dir_all(target.parent().unwrap()).unwrap();
+        fs::write(target.parent().unwrap().join(alternate), b"{}").unwrap();
+        assert!(kilo.detect(&ctx).is_empty(), "{alternate}");
+        assert!(kilo.ambiguous_config_files(&ctx).is_empty(), "{alternate}");
+    }
+}
+
+#[test]
+fn kilo_exact_override_cannot_create_a_second_active_global_filename() {
+    let isolated = tempfile::tempdir().unwrap();
+    let directory = isolated.path().join("kilo");
+    fs::create_dir_all(&directory).unwrap();
+    let target = directory.join("kilo.json");
+    let alternate = directory.join("config.json");
+    fs::write(&alternate, b"{}").unwrap();
+    let ctx = InstallContext {
+        user_home: isolated.path().join("default-home"),
+        overrides: [("EMO_KILO_CONFIG_PATH", target.clone())].into(),
+        ..Default::default()
+    };
+    let kilo = ADAPTERS.iter().find(|a| a.id == "kilocode").unwrap();
+    assert_eq!(kilo.detect(&ctx), ["official location override set"]);
+    assert_eq!(kilo.ambiguous_config_files(&ctx), [alternate]);
+    assert!(!target.exists());
+}
+
+#[test]
+fn amazon_q_requires_an_existing_mcp_file_or_exact_override() {
+    let isolated = tempfile::tempdir().unwrap();
+    let bin = isolated.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    let q = bin.join("q");
+    fs::write(&q, b"").unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(&q, fs::Permissions::from_mode(0o700)).unwrap();
+    let mut ctx = InstallContext {
+        user_home: isolated.path().to_owned(),
+        path_entries: vec![bin],
+        ..Default::default()
+    };
+    let amazon_q = ADAPTERS
+        .iter()
+        .find(|a| a.id == "amazon-q-developer-cli")
+        .unwrap();
+    let target = amazon_q.config_path(&ctx);
+    fs::create_dir_all(target.parent().unwrap()).unwrap();
+    assert!(
+        amazon_q.detect(&ctx).is_empty(),
+        "directory and q binary are insufficient"
+    );
+
+    fs::write(&target, b"{}").unwrap();
+    assert_eq!(amazon_q.detect(&ctx), ["user config present"]);
+    fs::remove_file(&target).unwrap();
+
+    let override_path = isolated.path().join("custom/amazon-q.json");
+    ctx.overrides.insert("EMO_AMAZON_Q_MCP_PATH", override_path);
+    assert_eq!(amazon_q.detect(&ctx), ["official location override set"]);
 }
 
 #[test]

@@ -179,7 +179,11 @@ fn jsonc_ambiguity_aborts_planning_before_any_write() {
     let error = plan(&options).unwrap_err();
     let message = format!("{error:#}");
     assert!(message.contains("Amp config is ambiguous"), "{message}");
-    assert!(message.contains("strict JSON and JSONC"), "{message}");
+    assert!(
+        message.contains("multiple supported config files"),
+        "{message}"
+    );
+    assert!(message.contains("settings.jsonc"), "{message}");
     assert_eq!(fs::read(&qwen).unwrap(), qwen_before.as_bytes());
     assert_eq!(fs::read(&amp).unwrap(), amp_before);
     assert_eq!(fs::read(&amp_jsonc).unwrap(), b"{}");
@@ -187,21 +191,57 @@ fn jsonc_ambiguity_aborts_planning_before_any_write() {
 }
 
 #[test]
-fn kilo_jsonc_ambiguity_aborts_planning_before_any_write() {
+fn kilo_alternate_config_ambiguity_aborts_planning_before_any_write() {
+    for alternate in ["kilo.jsonc", "config.json"] {
+        let user = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let kilo = user.path().join("kilo/kilo.json");
+        let alternate_path = kilo.parent().unwrap().join(alternate);
+        fs::create_dir_all(kilo.parent().unwrap()).unwrap();
+        let kilo_before = r#"{"mcp":{"other":{"command":"other"}}}"#;
+        fs::write(&kilo, kilo_before).unwrap();
+        fs::write(&alternate_path, b"{}").unwrap();
+        let claude = user.path().join(".claude.json");
+        let claude_before = r#"{"mcpServers":{"other":{"command":"other"}}}"#;
+        fs::write(&claude, claude_before).unwrap();
+        let options = SetupOptions {
+            user_home: user.path().into(),
+            config_overrides: [("EMO_KILO_CONFIG_PATH", kilo.clone())].into(),
+            emo_home: home.path().into(),
+            mcp_command: std::env::current_exe().unwrap(),
+            daemon_command: None,
+            path_entries: vec![],
+            dry_run: false,
+        };
+
+        let error = plan(&options).unwrap_err();
+        let message = format!("{error:#}");
+        assert!(
+            message.contains("Kilo Code CLI config is ambiguous"),
+            "{message}"
+        );
+        assert!(
+            message.contains("multiple supported config files"),
+            "{message}"
+        );
+        assert!(message.contains(alternate), "{message}");
+        assert_eq!(fs::read(&kilo).unwrap(), kilo_before.as_bytes());
+        assert_eq!(fs::read(&alternate_path).unwrap(), b"{}");
+        assert_eq!(fs::read(&claude).unwrap(), claude_before.as_bytes());
+        assert_eq!(fs::read_dir(home.path()).unwrap().count(), 0);
+    }
+}
+
+#[test]
+fn kilo_jsonc_only_default_is_not_detected_or_written() {
     let user = tempfile::tempdir().unwrap();
     let home = tempfile::tempdir().unwrap();
-    let kilo = user.path().join("kilo/kilo.json");
-    let kilo_jsonc = kilo.with_extension("jsonc");
-    fs::create_dir_all(kilo.parent().unwrap()).unwrap();
-    let kilo_before = r#"{"mcp":{"other":{"command":"other"}}}"#;
-    fs::write(&kilo, kilo_before).unwrap();
+    let kilo_jsonc = user.path().join(".config/kilo/kilo.jsonc");
+    fs::create_dir_all(kilo_jsonc.parent().unwrap()).unwrap();
     fs::write(&kilo_jsonc, b"{}").unwrap();
-    let claude = user.path().join(".claude.json");
-    let claude_before = r#"{"mcpServers":{"other":{"command":"other"}}}"#;
-    fs::write(&claude, claude_before).unwrap();
     let options = SetupOptions {
         user_home: user.path().into(),
-        config_overrides: [("EMO_KILO_CONFIG_PATH", kilo.clone())].into(),
+        config_overrides: [].into(),
         emo_home: home.path().into(),
         mcp_command: std::env::current_exe().unwrap(),
         daemon_command: None,
@@ -209,16 +249,10 @@ fn kilo_jsonc_ambiguity_aborts_planning_before_any_write() {
         dry_run: false,
     };
 
-    let error = plan(&options).unwrap_err();
-    let message = format!("{error:#}");
-    assert!(
-        message.contains("Kilo Code CLI config is ambiguous"),
-        "{message}"
-    );
-    assert!(message.contains("strict JSON and JSONC"), "{message}");
-    assert_eq!(fs::read(&kilo).unwrap(), kilo_before.as_bytes());
+    let report = plan(&options).unwrap();
+    assert_eq!(report.detected_count(), 0);
     assert_eq!(fs::read(&kilo_jsonc).unwrap(), b"{}");
-    assert_eq!(fs::read(&claude).unwrap(), claude_before.as_bytes());
+    assert!(!kilo_jsonc.with_extension("json").exists());
     assert_eq!(fs::read_dir(home.path()).unwrap().count(), 0);
 }
 

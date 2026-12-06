@@ -90,8 +90,8 @@ It also writes `$EMO_HOME/GUIDE.md`, the Harness-independent fallback guide.
 | Devin Local | `~/.config/devin/mcp_config.json`, `~/.config/devin/`, `devin` on `PATH`, or exact `EMO_DEVIN_MCP_PATH` | `mcpServers.emo` with `command`/`args`/`env`; current Local 3.6 / v3000.3 path | Official docs + offline strict-JSON fixture; no live Devin or legacy Windsurf session |
 | Roo Code | Existing VS Code globalStorage `settings/mcp_settings.json`, or exact `EMO_ROO_MCP_SETTINGS_PATH` | `mcpServers.emo` with `command`/`args`/`env`; editor-redirected storage requires the override | Official docs/extension 3.53.0 + offline strict-JSON fixture; no live session |
 | GitHub Copilot CLI | Existing `~/.copilot/mcp-config.json`, or exact `EMO_COPILOT_MCP_PATH` | `mcpServers.emo` with `type: local`, `command`/`args`/`env`, and a four-tool `tools` allowlist; project `.mcp.json` files are not written | Official docs + offline strict-JSON fixture; no live session |
-| Amazon Q Developer CLI | `~/.aws/amazonq/mcp.json`, `~/.aws/amazonq/`, `q` on `PATH`, or exact `EMO_AMAZON_Q_MCP_PATH` | `mcpServers.emo` with `command`/`args`/`env`; targets the built-in default agent's legacy global config | Official CLI docs + offline strict-JSON fixture; custom agents need `useLegacyMcpJson: true`; no live session |
-| Kilo Code CLI | Existing `~/.config/kilo/kilo.json`, or exact `EMO_KILO_CONFIG_PATH` | Root `mcp.emo` with `type: local`, command array, `environment`, and `enabled: true`; JSONC fails closed | Official docs + offline strict-JSON fixture; no live session |
+| Amazon Q Developer CLI | Existing `~/.aws/amazonq/mcp.json`, or exact `EMO_AMAZON_Q_MCP_PATH`; a directory or `q` binary alone is insufficient | `mcpServers.emo` with `command`/`args`/`env`; certified only for the built-in default agent's legacy global config; workspace `.amazonq/mcp.json` is not written | Official CLI docs + offline strict-JSON fixture; custom/user-default agents must opt in with `useLegacyMcpJson: true`; no live session |
+| Kilo Code CLI | Existing `~/.config/kilo/kilo.json`, or exact `EMO_KILO_CONFIG_PATH`; alternate-only defaults are not detected | Root `mcp.emo` with `type: local`, command array, `environment`, and `enabled: true`; any coexisting supported global filename fails closed before writing | Official CLI/settings docs + offline strict-JSON fixture; `kilo.json` versus `kilo.jsonc` guidance conflicts and no same-scope precedence is documented; no live session |
 | OpenClaw | Existing `~/.openclaw/openclaw.json`, or exact `EMO_OPENCLAW_CONFIG_PATH` | `mcp.servers.emo` with `command`/`args`/`env` and `enabled: true`; normal JSON5 fails closed | Official docs + offline strict-JSON fixture; documented on-demand stdio startup was not live-tested; no telemetry setting is changed |
 | Hermes Agent | Existing `~/.hermes/config.yaml`, or exact `EMO_HERMES_CONFIG_PATH` | Root `mcp_servers.emo` with `command`/`args`/`env`; comments preserved; `lazy` is omitted without a prior live schema cache | Official docs + offline YAML fixture; no live session |
 
@@ -99,14 +99,20 @@ It also writes `$EMO_HOME/GUIDE.md`, the Harness-independent fallback guide.
 
 Amp, OpenCode, Kilo and Zed can use JSONC, but emo's renderer is intentionally
 strict JSON. For those clients, create or retain a strict-JSON config at the
-documented path; if an Amp, OpenCode or Kilo sibling `.jsonc` file is present,
-setup fails closed rather than stripping comments or editing an ambiguous file.
-Zed JSONC is unsupported and fails closed. OpenClaw's normal config is JSON5;
-comments and trailing commas therefore fail closed instead of being rewritten.
-Copilot, Kilo, OpenClaw and Hermes default detection require an existing config
-because an official environment variable, alternate filename, or broader config
-format can redirect the active file. Their exact-file overrides are sufficient
-detection evidence and may create a missing file.
+documented path; if an Amp or OpenCode sibling `.jsonc` file is present, setup
+fails closed rather than stripping comments or editing an ambiguous file. Kilo
+also fails closed when `kilo.jsonc`, `config.json`, `opencode.json`, or
+`opencode.jsonc` coexists with the selected file: its CLI docs recommend
+`kilo.json`, its settings docs call `kilo.jsonc` standard, and neither pins
+same-scope precedence. A JSONC-only or alternate-only Kilo default is not
+detected, so emo never creates a second active global filename. Zed JSONC is
+unsupported and fails closed. OpenClaw's normal config is JSON5; comments and
+trailing commas therefore fail closed instead of being rewritten. Copilot,
+Amazon Q, Kilo, OpenClaw and Hermes default detection require an existing config
+because an official environment variable, alternate filename, agent policy, or
+broader config format can redirect the active file. Their exact-file overrides
+are sufficient detection evidence and may create a missing file, subject to the
+ambiguity checks above.
 
 Setting `EMO_OPENCODE_CONFIG_DIR` explicitly is sufficient detection evidence and
 may create `opencode.json` in an empty override directory.
@@ -116,9 +122,9 @@ may create `opencode.json` in an empty override directory.
 `EMO_HERMES_CONFIG_PATH` are exact config-file overrides, while
 `EMO_OPENCODE_CONFIG_DIR` is a directory containing `opencode.json`. Continue and
 Roo Code still require the override file to exist. If `COPILOT_HOME`,
-`OPENCLAW_CONFIG_PATH`, or a nonstandard `XDG_CONFIG_HOME` redirects Kilo, set
-the corresponding emo override to the active file explicitly. On Linux, emo does
-not infer a nonstandard `XDG_CONFIG_HOME` for Zed either; set
+`OPENCLAW_CONFIG_PATH`, or a nonstandard `XDG_CONFIG_HOME` changes the
+corresponding client's location, set the emo override to the active file
+explicitly; emo does not infer nonstandard XDG locations for Kilo or Zed. Set
 `EMO_ZED_SETTINGS_PATH` to `$XDG_CONFIG_HOME/zed/settings.json` when it differs
 from the normal `$HOME/.config/zed/settings.json` default. These names are
 emo-specific overrides, not client environment variables.
