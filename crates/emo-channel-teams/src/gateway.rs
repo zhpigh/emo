@@ -30,7 +30,7 @@ const READY_TIMEOUT: Duration = Duration::from_secs(30);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
 const PING_INTERVAL: Duration = Duration::from_secs(15);
 const SERVER_TIMEOUT: Duration = Duration::from_secs(30);
-const DRAIN_TIME: Duration = Duration::from_secs(5);
+const DRAIN_IDLE_TIME: Duration = Duration::from_secs(5);
 const MAX_BACKOFF: Duration = Duration::from_secs(15);
 
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
@@ -443,10 +443,13 @@ impl TeamsSocketSession for AcsSession {
 }
 
 fn terminal_notice(notice: &serde_json::Value) -> bool {
+    if notice.get("reconnect").and_then(serde_json::Value::as_bool) == Some(false) {
+        return true;
+    }
     match notice.get("code").and_then(serde_json::Value::as_str) {
         Some("SocketModeDisabled") => true,
         Some("TokenReused" | "NoIdentity" | "Replaced") => false,
-        _ => notice.get("reconnect").and_then(serde_json::Value::as_bool) == Some(false),
+        _ => false,
     }
 }
 
@@ -518,7 +521,7 @@ pub(crate) async fn run_gateway(
                     match result {
                         Ok(socket) => {
                             if let Some(old) = current.replace(socket) {
-                                retired = Some((old, Instant::now() + DRAIN_TIME));
+                                retired = Some((old, Instant::now() + DRAIN_IDLE_TIME));
                             }
                             connected.store(true, Ordering::SeqCst);
                             backoff = Duration::from_secs(1);
@@ -580,10 +583,15 @@ async fn drain_next(
     let (socket, deadline) = retired
         .as_mut()
         .expect("enabled only with a retired socket");
+    let idle_deadline = *deadline;
     tokio::select! {
         biased;
-        _ = sleep_until(*deadline) => None,
-        activity = socket.next_activity() => activity.ok()?,
+        activity = socket.next_activity() => {
+            let activity = activity.ok()?;
+            *deadline = Instant::now() + DRAIN_IDLE_TIME;
+            Some(activity)
+        }
+        _ = sleep_until(idle_deadline) => None,
     }
 }
 
@@ -620,6 +628,24 @@ mod tests {
         }
     }
 
+    struct DrainSession {
+        activity: Option<ActivityFrame>,
+    }
+
+    #[async_trait]
+    impl TeamsSocketSession for DrainSession {
+        async fn next_activity(&mut self) -> EmoResult<Option<ActivityFrame>> {
+            match self.activity.take() {
+                Some(activity) => Ok(Some(activity)),
+                None => std::future::pending().await,
+            }
+        }
+
+        async fn acknowledge(&mut self, _: &ActivityFrame, _: u16) -> EmoResult<()> {
+            Ok(())
+        }
+    }
+
     fn message() -> ActivityFrame {
         ActivityFrame::new(
             json!({"type":"activity","payload":{
@@ -628,6 +654,41 @@ mod tests {
             }}),
             None,
         )
+    }
+
+    #[test]
+    fn explicit_no_reconnect_is_terminal_even_for_replaced() {
+        assert!(terminal_notice(
+            &json!({"code":"Replaced","reconnect":false})
+        ));
+        assert!(terminal_notice(&json!({"code":"SocketModeDisabled"})));
+        assert!(!terminal_notice(&json!({"code":"Replaced"})));
+    }
+
+    #[tokio::test]
+    async fn retired_socket_drain_extends_idle_deadline_for_ready_activity() {
+        let expired = Instant::now() - Duration::from_secs(1);
+        let mut retired = Some((
+            Box::new(DrainSession {
+                activity: Some(message()),
+            }) as Box<dyn TeamsSocketSession>,
+            expired,
+        ));
+        let before = Instant::now();
+
+        assert!(drain_next(&mut retired).await.is_some());
+        assert!(retired.as_ref().unwrap().1 >= before + DRAIN_IDLE_TIME);
+    }
+
+    #[tokio::test]
+    async fn retired_socket_drain_stops_after_idle_timeout() {
+        let expired = Instant::now() - Duration::from_secs(1);
+        let mut retired = Some((
+            Box::new(DrainSession { activity: None }) as Box<dyn TeamsSocketSession>,
+            expired,
+        ));
+
+        assert!(drain_next(&mut retired).await.is_none());
     }
 
     #[tokio::test]

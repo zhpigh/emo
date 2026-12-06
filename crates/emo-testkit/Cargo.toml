@@ -23,6 +23,7 @@ emo-channel-wecom.workspace = true
 emo-channel-slack.workspace = true
 emo-channel-teams.workspace = true
 emo-channel-telegram.workspace = true
+emo-channel-viber.workspace = true
 emo-daemon.workspace = true
 emo-store.workspace = true
 emo-webhook.workspace = true

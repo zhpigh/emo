@@ -42,6 +42,7 @@ fn subsystem_index_covers_every_page_and_crate() {
         "emo-channel-slack",
         "emo-channel-teams",
         "emo-channel-telegram",
+        "emo-channel-viber",
         "emo-channel-xiaohongshu",
         "emo-channel-googlechat",
         "emo-channel-messenger",

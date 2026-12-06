@@ -61,11 +61,13 @@ for global delivery; connectivity in one geo does not establish it for the other
   to 30 seconds for `SocketReady`, sends a SignalR keepalive every 15 seconds,
   and reconnects on socket inactivity or loss. It reconnects with a fresh ACS
   token after drops and requests replacement about 60 seconds before expiry,
-  keeping the retired socket up to five seconds to drain outstanding client
-  results. ACS `401`/`403` stop retries until restart; `429` honors a numeric
-  `Retry-After` (capped at 24 hours), and other transient failures use jittered
-  backoff. Microsoft applies per-bot regional socket quotas; do not run extra
-  instances for the same test bot.
+  keeping the retired socket for five seconds of inactivity after its last
+  received activity so pending client invocations can drain. An explicit
+  `reconnect: false` close notice is terminal, including `Replaced`; the gateway
+  does not reconnect after an external replacement. ACS `401`/`403` stop retries
+  until restart; `429` honors a numeric `Retry-After` (capped at 24 hours), and
+  other transient failures use jittered backoff. Microsoft applies per-bot
+  regional socket quotas; do not run extra instances for the same test bot.
 - Intake: a SignalR `Activity` carries the ACS envelope. A text delivery gets
   a client result `200` after its normalized message enters the bounded queue;
   a full queue gets `500`. Unsupported non-invoke events are ignored and
@@ -91,8 +93,10 @@ The destination is the full `conversation_id` from a received message, such as
 `https://smba.trafficmanager.net/amer|conversation:19:example@thread.tacv2`. Copy it
 exactly into `EMO_ALLOWED_CONVERSATIONS` (as a single entry), and include `teams` in
 `EMO_ALLOWED_CHANNELS`. The service URL is limited to `smba.trafficmanager.net` on
-HTTPS port 443, with a supported public Teams path. Other endpoint shapes fail
-closed. Do not infer the service URL from display names or remove its path.
+HTTPS port 443, with a supported public Teams path, including Microsoft's
+documented `https://smba.trafficmanager.net/amer-client-ss.msg/` form. Other
+endpoint shapes fail closed. Do not infer the service URL from display names or
+remove its path.
 
 Only the owner (or an operator expressly authorized by the owner) should verify live:
 

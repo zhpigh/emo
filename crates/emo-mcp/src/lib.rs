@@ -156,14 +156,14 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "send_message",
-            "description": "Send a text message or a local file through a connected channel. Google Chat (googlechat) and Microsoft Teams (teams) are text-only; file_path is unsupported for both. Use wechat for WeChat, wecom for Enterprise WeChat, slack for Slack, and googlechat for Google Chat; these are separate channels.",
+            "description": "Send a text message or a local file through a connected channel. Google Chat (googlechat), Microsoft Teams (teams), and Viber (viber) are text-only; file_path is unsupported for all three. Viber receive is blocked pending owner-approved public webhook ingress. Use wechat for WeChat, wecom for Enterprise WeChat, slack for Slack, googlechat for Google Chat, teams for Microsoft Teams, and viber for Viber; these are separate channels.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "channel": { "type": "string", "description": "Channel id, for example feishu, dingtalk, qq, discord, slack, telegram, googlechat (official Google Chat API), teams (Microsoft Teams), wechat (WeChat), or wecom (Enterprise WeChat)." },
-                    "conversation_id": { "type": "string", "description": "Feishu chat id; DingTalk, QQ, or WeCom user:<id> / group:<id>; Discord channel:<channel_id>; Slack channel:<channel_id> / dm:<app_dm_id>; Telegram chat:<numeric_chat_id> or chat:<numeric_chat_id>:topic:<topic_id>; Google Chat spaces/{space_id}; Teams <official-service-url>|conversation:<conversation-id>" },
+                    "channel": { "type": "string", "description": "Channel id, for example feishu, dingtalk, qq, discord, slack, telegram, googlechat (official Google Chat API), teams (Microsoft Teams ACS Socket Mode), viber (official Viber Bot API, outbound-only), wechat (WeChat), or wecom (Enterprise WeChat)." },
+                    "conversation_id": { "type": "string", "description": "Feishu chat id; DingTalk, QQ, or WeCom user:<id> / group:<id>; Discord channel:<channel_id>; Slack channel:<channel_id> / dm:<app_dm_id>; Telegram chat:<numeric_chat_id> or chat:<numeric_chat_id>:topic:<topic_id>; Google Chat spaces/{space_id}; Teams <official-service-url>|conversation:<conversation-id>; Viber user:<viber_user_id>" },
                     "text": { "type": "string" },
-                    "file_path": { "type": "string", "description": "Path inside EMO_SEND_ROOT for channels that support file sends; arbitrary local paths are rejected. Google Chat (googlechat) and Microsoft Teams (teams) are text-only and reject file_path." },
+                    "file_path": { "type": "string", "description": "Path inside EMO_SEND_ROOT for channels that support file sends; arbitrary local paths are rejected. Google Chat (googlechat), Microsoft Teams (teams), and Viber (viber) are text-only and reject file_path." },
                     "reply_to": { "type": "string" }
                 },
                 "required": ["channel", "conversation_id"],
@@ -267,10 +267,16 @@ async fn call_tool(client: &IpcClient, params: &Value) -> Result<String, String>
                 }
                 (Some(text), None) => (BASE64.encode(text.as_bytes()), None),
                 (None, Some(path)) => {
-                    if matches!(channel.as_str(), "googlechat" | "teams") {
-                        return Err(
-                            "Google Chat and Microsoft Teams support text sends only; file_path is unsupported".into(),
-                        );
+                    let text_only_channel = match channel.as_str() {
+                        "googlechat" => Some("Google Chat"),
+                        "teams" => Some("Microsoft Teams"),
+                        "viber" => Some("Viber"),
+                        _ => None,
+                    };
+                    if let Some(display_name) = text_only_channel {
+                        return Err(format!(
+                            "{display_name} supports text sends only; file_path is unsupported"
+                        ));
                     }
                     let root = std::env::var_os("EMO_SEND_ROOT")
                         .map(std::path::PathBuf::from)
@@ -434,27 +440,39 @@ mod tests {
     }
 
     #[test]
-    fn googlechat_and_teams_are_advertised_as_text_only() {
+    fn googlechat_teams_and_viber_are_advertised_as_text_only() {
         let send = tool_definitions()
             .into_iter()
             .find(|tool| tool["name"] == "send_message")
             .unwrap();
         let description = send["description"].as_str().unwrap();
+        assert!(description.contains(
+            "Google Chat (googlechat), Microsoft Teams (teams), and Viber (viber) are text-only"
+        ));
         assert!(
-            description
-                .contains("Google Chat (googlechat) and Microsoft Teams (teams) are text-only")
-        );
-        assert!(
-            send["inputSchema"]["properties"]["file_path"]["description"]
+            send["description"]
                 .as_str()
                 .unwrap()
-                .contains("Google Chat (googlechat) and Microsoft Teams (teams) are text-only and reject file_path")
+                .contains("Viber receive is blocked")
+        );
+        let schema = &send["inputSchema"]["properties"];
+        assert!(
+            schema["file_path"]["description"]
+                .as_str()
+                .unwrap()
+                .contains("Google Chat (googlechat), Microsoft Teams (teams), and Viber (viber) are text-only and reject file_path")
         );
         assert!(
             send["inputSchema"]["properties"]["conversation_id"]["description"]
                 .as_str()
                 .unwrap()
                 .contains("<official-service-url>|conversation:<conversation-id>")
+        );
+        assert!(
+            schema["conversation_id"]["description"]
+                .as_str()
+                .unwrap()
+                .contains("Viber user:<viber_user_id>")
         );
     }
 

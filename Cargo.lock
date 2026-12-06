@@ -576,6 +576,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "emo-channel-viber"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "emo-core",
+ "futures-util",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "zeroize",
+]
+
+[[package]]
 name = "emo-channel-wechat-desktop"
 version = "0.1.0"
 dependencies = [
@@ -688,6 +702,7 @@ dependencies = [
  "emo-channel-slack",
  "emo-channel-teams",
  "emo-channel-telegram",
+ "emo-channel-viber",
  "emo-channel-wechat-desktop",
  "emo-channel-wecom",
  "emo-channel-xiaohongshu",
@@ -786,6 +801,7 @@ dependencies = [
  "emo-channel-slack",
  "emo-channel-teams",
  "emo-channel-telegram",
+ "emo-channel-viber",
  "emo-channel-wechat-desktop",
  "emo-channel-wecom",
  "emo-core",

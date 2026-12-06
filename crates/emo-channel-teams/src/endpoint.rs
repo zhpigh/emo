@@ -66,6 +66,13 @@ fn raw_https_parts(value: &str) -> Option<(&str, &str)> {
     Some(rest.split_at(index))
 }
 
+fn is_approved_service_prefix(segment: Option<&str>) -> bool {
+    matches!(
+        segment,
+        Some("amer" | "emea" | "apac" | "teams" | "amer-client-ss.msg")
+    )
+}
+
 /// Only send credentials to the exact documented public Teams connector host.
 /// Inspect the raw path before `Url` can normalize dot segments or escapes.
 pub fn validate_service_url(value: &str) -> EmoResult<Url> {
@@ -87,7 +94,7 @@ pub fn validate_service_url(value: &str) -> EmoResult<Url> {
         .strip_prefix('/')
         .ok_or_else(error)?;
     let mut segments = segments.split('/');
-    if !matches!(segments.next(), Some("amer" | "emea" | "apac" | "teams"))
+    if !is_approved_service_prefix(segments.next())
         || segments.any(|segment| {
             segment.is_empty()
                 || !segment
@@ -129,6 +136,7 @@ mod tests {
             "https://smba.trafficmanager.net/amer/",
             "https://smba.trafficmanager.net:443/teams/",
             "https://smba.trafficmanager.net/emea/example-id/",
+            "https://smba.trafficmanager.net/amer-client-ss.msg/",
         ] {
             assert!(validate_service_url(url).is_ok());
         }
@@ -143,6 +151,7 @@ mod tests {
             "https://smba.trafficmanager.net/amer/%2e%2e/teams/",
             "https://smba.trafficmanager.net/amer//",
             "https://smba.trafficmanager.net/other/",
+            "https://smba.trafficmanager.net/amer-client-ss.msg.evil/",
         ] {
             assert!(validate_service_url(url).is_err());
         }
