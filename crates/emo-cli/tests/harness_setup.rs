@@ -452,7 +452,7 @@ fn pi_selector_ownership_appearing_after_planning_aborts_apply_before_writes() {
     let shared_agent = root.path().join("shared-agent");
     let planned_pi = shared_agent.join("mcp.json");
     let default_pi = user.join(".pi/agent/mcp.json");
-    fs::create_dir_all(&default_pi).unwrap();
+    fs::create_dir_all(default_pi.parent().unwrap()).unwrap();
     fs::create_dir_all(&shared_agent).unwrap();
     let before = br#"{"keep":true}"#;
     fs::write(&planned_pi, before).unwrap();
