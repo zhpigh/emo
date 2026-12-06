@@ -128,7 +128,7 @@ fn fake_channel() -> Arc<WeChatDesktopChannel> {
             identity: Some("cli-identity".into()),
             messages: vec![SecretBytes::from_text("cli-canary")],
             draft: SecretBytes::from_text(""),
-            send_control_available: false,
+            send_control_available: true,
         }),
     };
     let config = WeChatDesktopConfig::new(

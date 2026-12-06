@@ -114,7 +114,7 @@ async fn mcp_desktop_read_returns_opaque_ids_without_persisting_the_body() {
             identity: Some(IDENTITY.into()),
             messages: vec![SecretBytes::from_text(BODY)],
             draft: SecretBytes::from_text(""),
-            send_control_available: false,
+            send_control_available: true,
         }),
     };
     let config = WeChatDesktopConfig::new(
@@ -151,7 +151,7 @@ async fn mcp_desktop_read_returns_opaque_ids_without_persisting_the_body() {
         json!({ "connector": "wechat" }),
     )
     .await;
-    assert_eq!(status["kind"], "desktop_status");
+    assert_eq!(status["status"]["connector"], "wechat");
     let diagnostics = &status["status"]["diagnostics"];
     assert_eq!(
         diagnostics["observer_process_id"],
