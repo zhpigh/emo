@@ -279,7 +279,7 @@ sent/failed fact，也不得自动重试或重新审批。可见预览会转义�
 放行发送。附件、文件发送和下载未实现。完整前置条件、阻塞原因与剩余风险见
 [LINE 子系统文档](docs/subsystems/emo-channel-line.md)。
 
-没有飞书、钉钉、QQ、Discord、企业微信、Slack、Telegram、Google Chat、Matrix、Mastodon、Messenger 或 Viber 凭据也可以运行 `emo doctor` 和所有测试；此时 daemon 显示 `channels: none configured`。
+没有飞书、钉钉、QQ、Discord、企业微信、Telegram、Google Chat、Matrix、Mastodon、Messenger、Viber、Slack 或 LINE 凭据也可以运行 `emo doctor` 和所有测试；此时 daemon 显示 `channels: none configured`。
 
 ## Matrix 配置
 

@@ -181,7 +181,7 @@ Enterprise WeChat channel. It owns no channel connection; see
 emo doctor --offline --json
 emo doctor
 emo recv --conversation <conversation-id>
-emo send --channel <feishu|dingtalk|qq|discord|wechat|wecom|slack|telegram|googlechat|line|matrix|mastodon|messenger|viber> --to <conversation-id> [--reply-to <reference>] --text <text>
+emo send --channel <feishu|dingtalk|qq|discord|wecom|wechat|telegram|googlechat|matrix|mastodon|messenger|viber|slack|line> --to <conversation-id> [--reply-to <reference>] --text <text>
 emo approve-line-send <operation_id> [--yes]
 emo desktop-status
 emo desktop-conversations

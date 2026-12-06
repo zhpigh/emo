@@ -1170,7 +1170,10 @@ async fn execute_send(
                         sent.channel.as_str(),
                         sent.conversation_id.as_str()
                     ),
-                    message_id = %sent.message_id,
+                    message_id = %log_message_id(
+                        sent.channel.as_str(),
+                        sent.message_id.as_str()
+                    ),
                     size = sent.size,
                     error = %error,
                     "message sent but task fact recording failed"
@@ -1183,7 +1186,10 @@ async fn execute_send(
                     sent.channel.as_str(),
                     sent.conversation_id.as_str()
                 ),
-                message_id = %sent.message_id,
+                message_id = %log_message_id(
+                    sent.channel.as_str(),
+                    sent.message_id.as_str()
+                ),
                 size = sent.size,
                 "sent outbound message"
             );
@@ -1224,6 +1230,7 @@ mod tests {
         sends: AtomicUsize,
         targets: Mutex<Vec<String>>,
         body_hashes: Mutex<Vec<String>>,
+        sent_message_id: &'static str,
         unknown_outcome: bool,
     }
 
@@ -1242,7 +1249,19 @@ mod tests {
                 sends: AtomicUsize::new(0),
                 targets: Mutex::new(Vec::new()),
                 body_hashes: Mutex::new(Vec::new()),
+                sent_message_id: "synthetic-message",
                 unknown_outcome,
+            })
+        }
+
+        fn with_sent_message_id(id: &'static str, message_id: &'static str) -> Arc<Self> {
+            Arc::new(Self {
+                id,
+                sends: AtomicUsize::new(0),
+                targets: Mutex::new(Vec::new()),
+                body_hashes: Mutex::new(Vec::new()),
+                sent_message_id: message_id,
+                unknown_outcome: false,
             })
         }
 
@@ -1286,7 +1305,7 @@ mod tests {
             Ok(SentRef {
                 channel: self.id.into(),
                 conversation_id: conversation_id.into(),
-                message_id: "synthetic-message".into(),
+                message_id: self.sent_message_id.into(),
                 timestamp: now_unix_ms(),
                 size: text.len(),
             })
@@ -1857,6 +1876,71 @@ mod tests {
         assert_eq!(task_facts, 0);
         daemon.shutdown().await.unwrap();
         mock.abort();
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn post_success_recording_failure_redacts_mastodon_message_id() {
+        #[derive(Clone)]
+        struct CaptureWriter(Arc<Mutex<Vec<u8>>>);
+
+        impl std::io::Write for CaptureWriter {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let logs = Arc::new(Mutex::new(Vec::new()));
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::WARN)
+            .without_time()
+            .with_ansi(false)
+            .with_writer(move || CaptureWriter(logs.clone()))
+            .finish();
+        let _subscriber_guard = tracing::subscriber::set_default(subscriber);
+
+        let temp = tempfile::tempdir().unwrap();
+        let paths = EmoPaths::from_home(temp.path().join("emo"));
+        let channel = RecordingChannel::with_sent_message_id("mastodon", "mention:7:99");
+        let daemon = start(
+            paths.clone(),
+            ServerConfig::default(),
+            vec![channel.clone() as Arc<dyn Channel>],
+        )
+        .await
+        .unwrap();
+        let trigger = rusqlite::Connection::open(paths.database()).unwrap();
+        trigger
+            .execute_batch(
+                "CREATE TRIGGER fail_outbound_sent
+                 BEFORE INSERT ON task_facts
+                 WHEN NEW.direction = 'outbound' AND NEW.status = 'sent'
+                 BEGIN
+                     SELECT RAISE(ABORT, 'fixture fact-store failure');
+                 END;",
+            )
+            .unwrap();
+        drop(trigger);
+
+        let outcome = raw_request(&paths, send_fixture("mastodon", "mention:7")).await;
+        let ResponseBody::SentButRecordingFailed { sent } = outcome else {
+            panic!("expected an explicit post-success recording failure");
+        };
+        assert_eq!(sent.message_id, "mention:7:99");
+        assert_eq!(channel.sends.load(AtomicOrdering::SeqCst), 1);
+        daemon.shutdown().await.unwrap();
+
+        let rendered = String::from_utf8(logs.lock().unwrap().clone()).unwrap();
+        assert!(rendered.contains("message sent but task fact recording failed"));
+        assert!(rendered.contains("message_id=<redacted>"));
+        assert!(rendered.contains("conversation_id=<redacted>"));
+        assert!(!rendered.contains("mention:7:99"));
+        assert!(!rendered.contains("mention:7"));
+        assert!(!rendered.contains("fixture-body-canary"));
     }
 
     #[tokio::test]

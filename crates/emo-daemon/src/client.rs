@@ -164,7 +164,7 @@ impl IpcClient {
                 Err(EmoError::SentButRecordingFailed { sent })
             }
             ResponseBody::Sent { sent } => Ok(ResponseBody::Sent { sent }),
-            body if line_confirmation => Err(EmoError::DeliveryOutcomeUnknown),
+            _body if line_confirmation => Err(EmoError::DeliveryOutcomeUnknown),
             body => Ok(body),
         }
     }

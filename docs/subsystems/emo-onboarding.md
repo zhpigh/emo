@@ -8,7 +8,7 @@ CLI channel summary use this registry instead of maintaining separate lists.
 
 `CHANNELS` has a stable order and contains only adapters implemented on this
 branch: `feishu`, `dingtalk`, `qq`, `discord`, `wecom`, `wechat`, `telegram`,
-`googlechat`, `matrix`, `messenger`, `viber`, `slack`, `line`, `mastodon`.
+`googlechat`, `matrix`, `mastodon`, `messenger`, `viber`, `slack`, `line`.
 Messenger is an official outbound-only text reply slice; its receive capability
 is false because the required public webhook path is not implemented. Viber is
 an official outbound-only text sender whose receive capability is false while
@@ -155,12 +155,12 @@ remediation ids are stable; schema changes require incrementing
   "status": "warn",
   "exit_code": 2,
   "summary": {
-    "implemented": 13,
-    "registry_total": 13,
+    "implemented": 14,
+    "registry_total": 14,
     "enabled": 0,
     "configured": 0,
     "invalid": 0,
-    "not_configured": 13
+    "not_configured": 14
   },
   "checks": [
     {
@@ -208,7 +208,7 @@ remediation ids are stable; schema changes require incrementing
 ```
 
 The example is abbreviated to one channel; the real all-channel report contains
-all thirteen in registry order. Check evidence contains fixed labels and counts,
+all fourteen in registry order. Check evidence contains fixed labels and counts,
 not credential values, configuration values, row data, or schema column names.
 Unknown channels have `implemented: false`, `configured: "invalid"`, and an
 `unknown_channel` reason.
