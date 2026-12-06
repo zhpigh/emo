@@ -109,15 +109,24 @@ Every LINE send also requires operation-bound owner confirmation. The owner sets
 approval terminal environments, never in an agent or MCP environment. The daemon
 rejects direct IPC `send_message` for `line` before decoding, policy evaluation,
 budget charging, or adapter execution, even for a permanently allowlisted target.
-MCP and non-interactive CLI callers can only prepare an exact pending operation.
+MCP and non-interactive CLI callers can only prepare an exact pending operation;
+the preparation response contains metadata, never a second copy of the body.
 The owner must inspect its destination and full content and approve it through
-`emo approve-line-send <operation_id>` in an interactive terminal. Approval uses
-an HMAC-SHA256 proof bound to the operation id and a digest of channel, operation
+`emo approve-line-send <operation_id>` with both stdin and stderr attached to
+visible interactive terminals. The preview escapes backslashes, all control
+characters, line/paragraph separators, and Unicode bidirectional/format controls,
+so literal escape spellings cannot be confused with rendered controls. `--yes`
+skips only the prompt, never the visible exact preview. Approval uses an
+HMAC-SHA256 proof bound to the operation id and a digest of channel, operation
 kind, destination, and full message bytes. The daemon atomically consumes the
-proof before execution; default expiry is five minutes, replay and cross-target,
-cross-content, and cross-operation proofs fail closed, and at most 64 pending
-operations are retained in memory. Pending bodies, proofs, and keys are never
-persisted or logged, and protocol `Debug` output is redacted.
+proof before execution; default expiry is five minutes measured with a monotonic
+deadline checked under the consume lock, replay and cross-target, cross-content,
+and cross-operation proofs fail closed, and at most 64 pending operations are
+retained in memory. The confirmation IPC deadline covers the LINE HTTP deadline
+plus margin; a post-request response timeout is reported as an unknown delivery
+outcome and must not trigger automatic retry or reapproval. Pending bodies,
+proofs, and keys are never persisted or logged, and protocol `Debug` output is
+redacted.
 
 Deny-by-default deployment should set explicit allowlists before accepting
 untrusted traffic. Same-user processes that can read the Unix-socket capability

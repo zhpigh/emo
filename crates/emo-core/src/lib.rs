@@ -40,6 +40,8 @@ pub enum EmoError {
     Channel(String),
     #[error("daemon IPC failed: {0}")]
     Ipc(String),
+    #[error("delivery outcome is unknown; do not retry or reapprove automatically")]
+    DeliveryOutcomeUnknown,
     #[error("daemon authorization failed")]
     Unauthorized,
     #[error("requested item was not found")]

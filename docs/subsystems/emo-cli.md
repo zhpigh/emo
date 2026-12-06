@@ -78,15 +78,20 @@ must exactly match `EMO_VIBER_ALLOWED_RECEIVERS`; replies, files, and downloads
 are unsupported, and receive remains blocked pending owner-approved public HTTPS
 webhook ingress.
 
-`emo send --channel line` prepares an exact pending operation, prints its
-destination and full content with dangerous control characters escaped, and
-requires interactive owner approval before it executes. If stdin or stderr is
-not a visible terminal, it leaves the operation pending and prints the
-`emo approve-line-send <operation_id>` command instead. Approval requires
-`EMO_LINE_SEND_CONFIRMATION_KEY` in the owner terminal; `--yes` skips only the
-prompt and still requires a visible interactive approval surface and the exact
-pending operation. The daemon enforces a single-use, operation-bound confirmation
-for every LINE send, so direct IPC, MCP, and scripted CLI calls cannot bypass it.
+`emo send --channel line` prepares an exact pending operation. In an interactive
+owner session it retrieves and prints the destination and full content, escaping
+backslashes, all controls, line/paragraph separators, and Unicode
+bidi/format controls so the preview is visible and unambiguous. If stdin or
+stderr is not a visible terminal, it leaves the operation pending, prints only
+metadata plus the `emo approve-line-send <operation_id>` command, and never
+fetches or prints the body. Approval requires `EMO_LINE_SEND_CONFIRMATION_KEY`
+in the owner terminal; `--yes` skips only the prompt and still requires both
+stdin and stderr to be visible terminals and still renders the exact pending
+operation before signing. The daemon enforces a single-use, operation-bound
+confirmation with a monotonic five-minute default expiry for every LINE send,
+so direct IPC, MCP, and scripted CLI calls cannot bypass it. Its confirmation IPC
+wait covers the LINE HTTP deadline plus margin; a response timeout after the
+request is an unknown delivery outcome, not an invitation to retry or reapprove.
 See [emo-channel-line](emo-channel-line.md).
 
 ## setup

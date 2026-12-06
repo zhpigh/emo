@@ -134,6 +134,9 @@ pub enum ResponseBody {
     Sent {
         sent: SentRef,
     },
+    LineSendPrepared {
+        prepared: crate::confirmation::LineSendPrepared,
+    },
     LineSendPending {
         pending: crate::confirmation::LineSendPending,
     },
@@ -172,6 +175,7 @@ impl std::fmt::Debug for ResponseBody {
             Self::Conversations { .. } => "conversations",
             Self::Messages { .. } => "messages",
             Self::Sent { .. } => "sent",
+            Self::LineSendPrepared { .. } => "line_send_prepared",
             Self::LineSendPending { .. } => "line_send_pending",
             Self::Subscribed => "subscribed",
             Self::Event { .. } => "event",
@@ -251,5 +255,25 @@ mod tests {
         assert!(rendered.contains("line_send_pending"));
         assert!(!rendered.contains("c2VjcmV0LWJvZHk="));
         assert!(!rendered.contains("operation-canary"));
+
+        let prepared = Response::new(
+            8,
+            ResponseBody::LineSendPrepared {
+                prepared: crate::confirmation::LineSendPrepared {
+                    operation_id: "prepared-operation".into(),
+                    channel: "line".into(),
+                    conversation_id: "user:U123".into(),
+                    content_sha256: "prepared-digest".into(),
+                    expires_at_unix_ms: 123,
+                },
+            },
+        );
+        let encoded = serde_json::to_string(&prepared).unwrap();
+        assert!(encoded.contains("line_send_prepared"));
+        assert!(!encoded.contains("body"));
+        assert!(!encoded.contains("operation_digest"));
+        let rendered = format!("{prepared:?}");
+        assert!(rendered.contains("line_send_prepared"));
+        assert!(!rendered.contains("prepared-operation"));
     }
 }

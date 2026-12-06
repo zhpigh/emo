@@ -775,13 +775,13 @@ async fn dispatch(shared: &Shared, request: Request) -> DispatchOutcome {
             conversation_id,
             body_base64,
         } => match prepare_line_send(shared, conversation_id, &body_base64) {
-            Ok(pending) => Response::new(request.id, ResponseBody::LineSendPending { pending }),
+            Ok(prepared) => Response::new(request.id, ResponseBody::LineSendPrepared { prepared }),
             Err(error) => {
                 Response::error(request.id, "line_confirmation_required", error.to_string())
             }
         },
         Command::GetLineSendPending { operation_id } => {
-            match shared.line_sends.get(&operation_id, confirmation_now_ms()) {
+            match shared.line_sends.get(&operation_id) {
                 Ok(pending) => Response::new(request.id, ResponseBody::LineSendPending { pending }),
                 Err(_) => Response::error(
                     request.id,
@@ -996,7 +996,7 @@ fn prepare_line_send(
     shared: &Shared,
     conversation_id: String,
     body_base64: &str,
-) -> EmoResult<crate::confirmation::LineSendPending> {
+) -> EmoResult<crate::confirmation::LineSendPrepared> {
     if !shared
         .policy
         .permits_explicit_grant("line", &conversation_id)
@@ -1037,7 +1037,6 @@ async fn confirm_line_send(
         operation_id,
         owner_confirmation,
         shared.line_send_confirmation_key.as_ref(),
-        confirmation_now_ms(),
     )?;
     execute_send(
         shared,
@@ -1277,6 +1276,33 @@ mod tests {
         }
     }
 
+    async fn prepare_and_get_line_pending(
+        client: &crate::IpcClient,
+        conversation_id: &str,
+        body: &str,
+    ) -> crate::confirmation::LineSendPending {
+        let prepared = client
+            .request(prepare_line_fixture(conversation_id, body))
+            .await
+            .unwrap();
+        let ResponseBody::LineSendPrepared { prepared } = prepared else {
+            panic!("expected metadata-only LINE preparation");
+        };
+        let encoded = serde_json::to_string(&prepared).unwrap();
+        assert!(!encoded.contains("body"));
+        assert!(!encoded.contains(body));
+        let ResponseBody::LineSendPending { pending } = client
+            .request(Command::GetLineSendPending {
+                operation_id: prepared.operation_id,
+            })
+            .await
+            .unwrap()
+        else {
+            panic!("expected owner pending LINE operation");
+        };
+        pending
+    }
+
     fn owner_key() -> SecretBytes {
         SecretBytes::from_text("0123456789abcdef0123456789abcdef")
     }
@@ -1386,13 +1412,8 @@ mod tests {
         .unwrap();
         let client = crate::IpcClient::new(&paths);
 
-        let pending_response = client
-            .request(prepare_line_fixture("user:U123", "fixture-body-canary"))
-            .await
-            .unwrap();
-        let ResponseBody::LineSendPending { pending } = pending_response else {
-            panic!("expected pending confirmation");
-        };
+        let pending =
+            prepare_and_get_line_pending(&client, "user:U123", "fixture-body-canary").await;
         assert_eq!(line.sends.load(AtomicOrdering::SeqCst), 0);
 
         let direct_error = client
@@ -1435,13 +1456,8 @@ mod tests {
         .unwrap();
         let client = crate::IpcClient::new(&paths);
 
-        let response = client
-            .request(prepare_line_fixture("user:U123", "fixture-body-canary"))
-            .await
-            .unwrap();
-        let ResponseBody::LineSendPending { pending } = response else {
-            panic!("expected pending confirmation");
-        };
+        let pending =
+            prepare_and_get_line_pending(&client, "user:U123", "fixture-body-canary").await;
         let key = owner_key();
         let proof = crate::confirmation::line_send_confirmation_proof(
             key.as_bytes(),
@@ -1509,20 +1525,8 @@ mod tests {
         .await
         .unwrap();
         let client = crate::IpcClient::new(&paths);
-        let ResponseBody::LineSendPending { pending: first } = client
-            .request(prepare_line_fixture("user:U123", "first-body-canary"))
-            .await
-            .unwrap()
-        else {
-            panic!("expected first pending confirmation");
-        };
-        let ResponseBody::LineSendPending { pending: second } = client
-            .request(prepare_line_fixture("user:U456", "second-body-canary"))
-            .await
-            .unwrap()
-        else {
-            panic!("expected second pending confirmation");
-        };
+        let first = prepare_and_get_line_pending(&client, "user:U123", "first-body-canary").await;
+        let second = prepare_and_get_line_pending(&client, "user:U456", "second-body-canary").await;
         let key = owner_key();
         let first_proof = crate::confirmation::line_send_confirmation_proof(
             key.as_bytes(),

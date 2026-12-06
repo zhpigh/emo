@@ -100,23 +100,30 @@ boundary.
 The confirmation flow is:
 
 1. `prepare_line_send` validates the exact channel grant, destination, UTF-8
-   text, 5,000 UTF-16-code-unit limit, and policy size limit. It returns a
+   text, 5,000 UTF-16-code-unit limit, and policy size limit. It stores a
    memory-only pending operation containing the full outbound bytes, their
-   SHA-256 digest, a domain-separated operation digest, and an expiry. It does
-   not charge budget or call the adapter.
-2. The owner inspects the exact destination and content, then runs
-   `emo approve-line-send <operation_id>` in an interactive terminal with
-   `EMO_LINE_SEND_CONFIRMATION_KEY` set. `emo send --channel line` uses the same
-   prepare/inspect/confirm flow. MCP returns
-   `owner_confirmation_required` and cannot approve on the owner's behalf.
+   SHA-256 digest, a domain-separated operation digest, and a monotonic deadline,
+   but returns only metadata to the caller. It does not charge budget or call the
+   adapter.
+2. The owner retrieves and inspects the exact destination and content, then runs
+   `emo approve-line-send <operation_id>` with `EMO_LINE_SEND_CONFIRMATION_KEY`
+   set and both stdin and stderr attached to visible interactive terminals. The
+   preview escapes backslashes, controls, line separators, and Unicode
+   bidi/format controls. `emo send --channel line` uses the same
+   prepare/inspect/confirm flow; non-interactive invocation returns metadata and
+   leaves the body in the daemon. MCP returns `owner_confirmation_required` and
+   cannot approve on the owner's behalf.
 3. The owner terminal computes an HMAC-SHA256 proof over the unguessable
    operation id and operation digest. The digest binds channel `line`, operation
    kind `push-text-v1`, destination, and the full message bytes.
 4. `confirm_line_send` validates the proof and atomically consumes the pending
    operation before charging budget or calling the adapter. The default lifetime
-   is five minutes. Confirmation is single-use and single-execution: replay,
-   expiration, another destination, another message, or another operation fails
-   closed.
+   is five minutes, measured monotonically and checked under the consume lock;
+   wall-clock changes cannot extend it. Confirmation is single-use and
+   single-execution: replay, expiration, another destination, another message, or
+   another operation fails closed. The confirmation IPC deadline covers the LINE
+   HTTP deadline plus margin. A post-request response timeout is an unknown
+   delivery outcome and must not be retried or reapproved automatically.
 
 The daemon keeps at most 64 pending LINE operations in memory. Pending bodies,
 owner proofs, and confirmation keys are never persisted or logged; protocol

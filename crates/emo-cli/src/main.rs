@@ -341,10 +341,20 @@ async fn run() -> anyhow::Result<ExitCode> {
             match outgoing {
                 command @ DaemonCommand::PrepareLineSend { .. } => {
                     let response = client.request(command).await?;
-                    let ResponseBody::LineSendPending { pending } = response else {
+                    let ResponseBody::LineSendPrepared { prepared } = response else {
                         anyhow::bail!("unexpected LINE preparation response");
                     };
-                    confirm_line_send_interactively(&client, pending).await?;
+                    if std::io::stdin().is_terminal() && std::io::stderr().is_terminal() {
+                        confirm_line_send_interactively(&client, prepared).await?;
+                    } else {
+                        // Non-interactive callers receive metadata only. The
+                        // owner retrieves the exact body in a visible terminal.
+                        println!("{}", serde_json::to_string_pretty(&prepared)?);
+                        eprintln!(
+                            "LINE send prepared; run `emo approve-line-send {}` from a terminal where both stdin and stderr are visible before it expires.",
+                            prepared.operation_id
+                        );
+                    }
                 }
                 command @ DaemonCommand::SendMessage { .. } => {
                     let response = client.request(command).await?;
@@ -360,6 +370,10 @@ async fn run() -> anyhow::Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         Command::ApproveLineSend(args) => {
+            require_visible_owner_surface(
+                std::io::stdin().is_terminal(),
+                std::io::stderr().is_terminal(),
+            )?;
             let client = ensure_running(&paths).await?;
             let response = client
                 .request(DaemonCommand::GetLineSendPending {
@@ -371,10 +385,6 @@ async fn run() -> anyhow::Result<ExitCode> {
             };
             if args.yes {
                 print_pending_line_send(&pending)?;
-                anyhow::ensure!(
-                    std::io::stdin().is_terminal(),
-                    "--yes requires an interactive terminal; use an interactive owner session"
-                );
                 eprintln!("Explicit --yes approval was supplied for this exact LINE operation.");
             } else {
                 prompt_for_line_send_approval(&pending)?;
@@ -630,17 +640,41 @@ fn outgoing_send_command(
     }
 }
 
+fn require_visible_owner_surface(
+    stdin_terminal: bool,
+    stderr_terminal: bool,
+) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        stdin_terminal && stderr_terminal,
+        "LINE owner confirmation requires both stdin and stderr to be visible interactive terminals; redirecting either stream disables approval"
+    );
+    Ok(())
+}
+
 async fn confirm_line_send_interactively(
     client: &IpcClient,
-    pending: emo_daemon::confirmation::LineSendPending,
+    prepared: emo_daemon::confirmation::LineSendPrepared,
 ) -> anyhow::Result<()> {
+    require_visible_owner_surface(
+        std::io::stdin().is_terminal(),
+        std::io::stderr().is_terminal(),
+    )?;
+    let response = client
+        .request(DaemonCommand::GetLineSendPending {
+            operation_id: prepared.operation_id.clone(),
+        })
+        .await?;
+    let ResponseBody::LineSendPending { pending } = response else {
+        anyhow::bail!("unexpected LINE pending-operation response");
+    };
+    anyhow::ensure!(
+        pending.operation_id == prepared.operation_id
+            && pending.channel == prepared.channel
+            && pending.conversation_id == prepared.conversation_id
+            && pending.content_sha256 == prepared.content_sha256,
+        "pending LINE operation metadata changed during approval"
+    );
     print_pending_line_send(&pending)?;
-    if !std::io::stdin().is_terminal() {
-        anyhow::bail!(
-            "LINE owner confirmation requires an interactive terminal. Run `emo approve-line-send {}` from the owner terminal before it expires.",
-            pending.operation_id
-        );
-    }
     prompt_for_line_send_approval(&pending)?;
     execute_confirmed_line_send(client, &pending).await
 }
@@ -653,15 +687,15 @@ fn print_pending_line_send(
         .map_err(|_| anyhow::anyhow!("pending LINE body is invalid"))?;
     let text = std::str::from_utf8(&bytes)
         .map_err(|_| anyhow::anyhow!("pending LINE body is not UTF-8"))?;
-    eprintln!("LINE channel: {}", pending.channel);
+    eprintln!("LINE channel: {}", line_preview_text(&pending.channel));
     eprintln!(
         "LINE destination: {}",
-        safe_terminal_text(&pending.conversation_id)
+        line_preview_text(&pending.conversation_id)
     );
     eprintln!("LINE content SHA-256: {}", pending.content_sha256);
     eprintln!("LINE expires at (unix ms): {}", pending.expires_at_unix_ms);
-    eprintln!("--- exact LINE content (control characters escaped) ---");
-    eprintln!("{}", safe_terminal_text(text));
+    eprintln!("--- exact LINE content (controls, bidi, and backslashes escaped) ---");
+    eprintln!("{}", line_preview_text(text));
     eprintln!("--- end LINE content ---");
     Ok(())
 }
@@ -669,13 +703,13 @@ fn print_pending_line_send(
 fn prompt_for_line_send_approval(
     pending: &emo_daemon::confirmation::LineSendPending,
 ) -> anyhow::Result<()> {
-    anyhow::ensure!(
+    require_visible_owner_surface(
         std::io::stdin().is_terminal(),
-        "LINE owner confirmation requires an interactive terminal"
-    );
+        std::io::stderr().is_terminal(),
+    )?;
     eprint!(
         "Approve this exact LINE operation {}? [y/N] ",
-        pending.operation_id
+        line_preview_text(&pending.operation_id)
     );
     std::io::stderr().flush()?;
     let mut answer = String::new();
@@ -742,6 +776,43 @@ fn safe_terminal_text(text: &str) -> String {
     let mut output = String::with_capacity(text.len());
     for character in text.chars() {
         if character.is_control() && character != '\n' && character != '\t' {
+            output.extend(character.escape_default());
+        } else {
+            output.push(character);
+        }
+    }
+    output
+}
+
+/// Render the owner approval preview without terminal control sequences or
+/// invisible bidirectional formatting. Backslashes are escaped too, so a
+/// literal `\n` spelling is distinct from an actual newline rendered as `\n`.
+fn line_preview_text(text: &str) -> String {
+    let mut output = String::with_capacity(text.len());
+    for character in text.chars() {
+        if character == '\\'
+            || character.is_control()
+            || matches!(
+                character,
+                '\u{061c}'
+                    | '\u{00ad}'
+                    | '\u{200e}'
+                    | '\u{200f}'
+                    | '\u{2028}'
+                    | '\u{2029}'
+                    | '\u{2060}'
+                    | '\u{2066}'
+                    | '\u{2067}'
+                    | '\u{2068}'
+                    | '\u{2069}'
+                    | '\u{feff}'
+                    | '\u{fff9}'
+                    | '\u{fffa}'
+                    | '\u{fffb}'
+            )
+            || ('\u{202a}'..='\u{202e}').contains(&character)
+            || ('\u{e0000}'..='\u{e007f}').contains(&character)
+        {
             output.extend(character.escape_default());
         } else {
             output.push(character);
@@ -943,6 +1014,74 @@ mod tests {
                 Some("message-id".into())
             )
             .is_err()
+        );
+    }
+
+    #[test]
+    fn owner_approval_requires_both_streams_to_be_visible_terminals() {
+        assert!(require_visible_owner_surface(true, true).is_ok());
+        assert!(require_visible_owner_surface(false, true).is_err());
+        assert!(require_visible_owner_surface(true, false).is_err());
+        assert!(require_visible_owner_surface(false, false).is_err());
+    }
+
+    #[test]
+    fn line_preview_distinguishes_literal_escapes_controls_and_bidi() {
+        let input = concat!(
+            r"literal \n",
+            "\n",
+            "\t",
+            "\r",
+            "\u{202e}",
+            "\u{2066}",
+            "\u{2028}",
+            "\\",
+        );
+        let expected = concat!(
+            r"literal \\n",
+            r"\n",
+            r"\t",
+            r"\r",
+            r"\u{202e}",
+            r"\u{2066}",
+            r"\u{2028}",
+            r"\\",
+        );
+        assert_eq!(line_preview_text(input), expected);
+        assert!(!line_preview_text(input).contains('\u{202e}'));
+        assert!(!line_preview_text(input).contains('\n'));
+    }
+
+    #[test]
+    fn line_preparation_is_metadata_only() {
+        let prepared = emo_daemon::confirmation::LineSendPrepared {
+            operation_id: "fixture-operation".into(),
+            channel: "line".into(),
+            conversation_id: "user:U123".into(),
+            content_sha256: "fixture-digest".into(),
+            expires_at_unix_ms: 123,
+        };
+        let value = serde_json::to_value(prepared).unwrap();
+        let object = value.as_object().unwrap();
+        assert_eq!(
+            object
+                .keys()
+                .map(String::as_str)
+                .collect::<std::collections::BTreeSet<_>>(),
+            [
+                "channel",
+                "content_sha256",
+                "conversation_id",
+                "expires_at_unix_ms",
+                "operation_id",
+            ]
+            .into_iter()
+            .collect()
+        );
+        assert!(
+            object
+                .values()
+                .all(|value| !value.as_str().is_some_and(|text| text.contains("body")))
         );
     }
 

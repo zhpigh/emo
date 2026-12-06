@@ -156,7 +156,7 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "send_message",
-            "description": "Send a text message or a local file through a connected channel. Google Chat, LINE, and Viber are text-only; file_path is unsupported for googlechat, line, and viber. LINE supports explicit push only; receive and reply are unavailable pending an owner-approved inbound path. LINE sends are prepared by the daemon but not executed until the owner approves the exact pending operation with `emo approve-line-send`; MCP cannot approve it. Viber supports outbound text only and receive is blocked pending owner-approved public HTTPS webhook ingress. Use wechat for WeChat, wecom for Enterprise WeChat, slack for Slack, googlechat for Google Chat, line for LINE, and viber for Viber; these are separate channels.",
+            "description": "Send a text message or a local file through a connected channel. Google Chat, LINE, and Viber are text-only; file_path is unsupported for googlechat, line, and viber. LINE supports explicit push only; receive and reply are unavailable pending an owner-approved inbound path. LINE sends are prepared by the daemon but not executed until the owner approves the exact pending operation with `emo approve-line-send`; MCP cannot approve it. Viber supports outbound text only; Viber receive is blocked pending owner-approved public HTTPS webhook ingress. Use wechat for WeChat, wecom for Enterprise WeChat, slack for Slack, googlechat for Google Chat, line for LINE, and viber for Viber; these are separate channels.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -282,8 +282,6 @@ async fn call_tool(client: &IpcClient, params: &Value) -> Result<String, String>
                             "{display_name} supports text sends only; file_path is unsupported"
                         ));
                     }
-                        ));
-                    }
                     let root = std::env::var_os("EMO_SEND_ROOT")
                         .map(std::path::PathBuf::from)
                         .ok_or_else(|| {
@@ -338,10 +336,18 @@ async fn call_tool(client: &IpcClient, params: &Value) -> Result<String, String>
         }
         ResponseBody::Messages { messages } => json!({ "messages": messages }),
         ResponseBody::Sent { sent } => json!({ "sent": sent }),
+        ResponseBody::LineSendPrepared { prepared } => {
+            let operation_id = prepared.operation_id.clone();
+            json!({
+                "status": "owner_confirmation_required",
+                "prepared": prepared,
+                "next_step": format!("The owner must inspect the exact destination and content, then run `emo approve-line-send {operation_id}` with EMO_LINE_SEND_CONFIRMATION_KEY set. MCP cannot confirm on the owner's behalf.")
+            })
+        }
         ResponseBody::LineSendPending { pending } => json!({
             "status": "owner_confirmation_required",
-            "pending": pending,
-            "next_step": "The owner must inspect the exact destination and content, then run `emo approve-line-send <operation_id>` with EMO_LINE_SEND_CONFIRMATION_KEY set. MCP cannot confirm on the owner's behalf."
+            "prepared": emo_daemon::confirmation::LineSendPrepared::from(&pending),
+            "next_step": "The owner must inspect the exact destination and content in a visible terminal. MCP cannot confirm on the owner's behalf."
         }),
         ResponseBody::DesktopStatus { status } => json!({ "status": status }),
         ResponseBody::DesktopConversations {
@@ -542,8 +548,18 @@ mod tests {
         .unwrap();
         let value: Value = serde_json::from_str(&result).unwrap();
         assert_eq!(value["status"], "owner_confirmation_required");
-        assert_eq!(value["pending"]["channel"], "line");
-        assert_eq!(value["pending"]["conversation_id"], "user:U123");
+        assert_eq!(value["prepared"]["channel"], "line");
+        assert_eq!(value["prepared"]["conversation_id"], "user:U123");
+        assert!(value.get("pending").is_none());
+        assert!(!result.contains("exact MCP fixture"));
+        assert!(!result.contains(&BASE64.encode(b"exact MCP fixture")));
+        assert!(!result.contains("body_base64"));
+        assert!(
+            value["next_step"]
+                .as_str()
+                .unwrap()
+                .contains(value["prepared"]["operation_id"].as_str().unwrap())
+        );
         assert_eq!(sends.load(Ordering::SeqCst), 0);
 
         let direct_error = client

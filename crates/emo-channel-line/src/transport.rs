@@ -11,7 +11,7 @@ pub const PUSH_PATH: &str = "/v2/bot/message/push";
 pub const REPLY_PATH: &str = "/v2/bot/message/reply";
 pub const MAX_TEXT_UTF16_UNITS: usize = 5_000;
 pub const MAX_RESPONSE_BYTES: usize = 64 * 1024;
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
+pub const HTTP_REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_TARGET_BYTES: usize = 129;
 const MAX_REPLY_TOKEN_BYTES: usize = 4_096;
@@ -107,7 +107,7 @@ impl HttpTransport {
 
     fn with_base_url(base_url: &str) -> Result<Self, TransportError> {
         let client = reqwest::Client::builder()
-            .timeout(REQUEST_TIMEOUT)
+            .timeout(HTTP_REQUEST_TIMEOUT)
             .connect_timeout(CONNECT_TIMEOUT)
             .redirect(reqwest::redirect::Policy::none())
             .user_agent(concat!("emo-line/", env!("CARGO_PKG_VERSION")))

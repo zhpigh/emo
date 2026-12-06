@@ -10,7 +10,9 @@ mod transport;
 
 pub use channel::{LineCapabilityState, LineChannel, LineReadiness, parse_target};
 pub use config::{LINE_ACCESS_TOKEN_ENV, LINE_CHANNEL_SECRET_ENV, LineConfig};
-pub use transport::{HttpTransport, LineTransport, PushRequest, ReplyRequest, TransportError};
+pub use transport::{
+    HTTP_REQUEST_TIMEOUT, HttpTransport, LineTransport, PushRequest, ReplyRequest, TransportError,
+};
 
 use std::sync::Arc;
 
