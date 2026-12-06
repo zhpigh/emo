@@ -36,7 +36,8 @@ use crate::config::XConfig;
 use crate::cursor::{PollCursor, PollKind};
 use crate::model::{
     DmEvent, EVENT_TYPE_MESSAGE_CREATE, InboundDisposition, SendTarget, classify_inbound,
-    hash_text, is_valid_event_id, message_create_is_malformed, parse_created_at, parse_target,
+    event_type_is_recognized, hash_text, is_valid_event_id, message_create_is_malformed,
+    parse_created_at, parse_target,
 };
 use crate::transport::{EventQuery, XApiError, XTransport};
 
@@ -607,7 +608,9 @@ async fn run_polling(task: PollingTask) {
                         .data
                         .iter()
                         .find(|event| {
-                            is_valid_event_id(&event.id) && !message_create_is_malformed(event)
+                            is_valid_event_id(&event.id)
+                                && event_type_is_recognized(event)
+                                && !message_create_is_malformed(event)
                         })
                         .map(|event| event.id.clone());
                     let oldest_event_id = page
@@ -615,7 +618,9 @@ async fn run_polling(task: PollingTask) {
                         .iter()
                         .rev()
                         .find(|event| {
-                            is_valid_event_id(&event.id) && !message_create_is_malformed(event)
+                            is_valid_event_id(&event.id)
+                                && event_type_is_recognized(event)
+                                && !message_create_is_malformed(event)
                         })
                         .map(|event| event.id.clone());
                     let mut malformed_page = false;
@@ -628,6 +633,16 @@ async fn run_polling(task: PollingTask) {
                             malformed_page = true;
                             tracing::warn!(
                                 "X DM event with invalid id found; valid neighbors may be delivered but polling will stop without advancing"
+                            );
+                            continue;
+                        }
+                        if !event_type_is_recognized(&event) {
+                            // An absent or unknown type cannot be classified as
+                            // intentional metadata. Fail the page before its id
+                            // or token can become a durable cursor boundary.
+                            malformed_page = true;
+                            tracing::warn!(
+                                "X DM event with an unrecognized type found; valid neighbors may be delivered but polling will stop without advancing"
                             );
                             continue;
                         }
@@ -1089,7 +1104,16 @@ impl Channel for XChannel {
     }
 
     async fn connect(&self) -> EmoResult<()> {
-        self.start_polling().await
+        // Readiness is a per-channel operational state, not a daemon startup
+        // failure. A partial X configuration or an explicit missing-entitlement
+        // marker must not take down unrelated channels; X operations still fail
+        // closed through ensure_ready().
+        match self.readiness() {
+            ChannelReadiness::MissingCredentials | ChannelReadiness::MissingEntitlement => Ok(()),
+            ChannelReadiness::ImplementedButUnverified | ChannelReadiness::LiveVerified => {
+                self.start_polling().await
+            }
+        }
     }
 
     fn send_approval(&self) -> Option<&dyn SendApprovalChannel> {
@@ -2395,6 +2419,127 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn missing_event_type_fails_newest_page_without_advancing_and_replays() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("x-poll-cursor.json");
+        let interval = Duration::from_secs(60);
+        let mut missing_type = event("102", "two");
+        missing_type.event_type = None;
+        let mut malformed_newest = page(Some("OLDER"));
+        malformed_newest.data = vec![event("103", "three"), missing_type, event("101", "one")];
+        let mut corrected_newest = page(Some("OLDER"));
+        corrected_newest.data = vec![
+            event("103", "three"),
+            event("102", "two"),
+            event("101", "one"),
+        ];
+        let transport = PollingTransport::new(vec![
+            Ok((malformed_newest, RateLimitSnapshot::default())),
+            Ok((corrected_newest, RateLimitSnapshot::default())),
+        ]);
+        let (task, _stop, mut receiver) = polling_task_with_interval(
+            transport.clone(),
+            Some(path.clone()),
+            PollCursor::new("99".into()),
+            3,
+            interval,
+        );
+        let handle = tokio::spawn(run_polling(task));
+        tokio::task::yield_now().await;
+
+        tokio::time::advance(interval).await;
+        let first = receive_event(&mut receiver).await;
+        let second = receive_event(&mut receiver).await;
+        assert_eq!(first.envelope.message_id, "101");
+        assert_eq!(second.envelope.message_id, "103");
+        finish_task(handle, "missing event type newest page shutdown").await;
+        assert!(!path.exists());
+        assert_eq!(transport.tokens(), vec![None]);
+
+        // The corrected type is delivered from the untouched newest position.
+        let (task, stop, mut receiver) = polling_task_with_interval(
+            transport.clone(),
+            Some(path.clone()),
+            PollCursor::new("99".into()),
+            3,
+            interval,
+        );
+        let handle = tokio::spawn(run_polling(task));
+        tokio::task::yield_now().await;
+        tokio::time::advance(interval).await;
+        for expected in ["101", "102", "103"] {
+            let message = receive_event(&mut receiver).await;
+            assert_eq!(message.envelope.message_id, expected);
+        }
+        let _ = stop.send(true);
+        finish_task(handle, "corrected missing event type page shutdown").await;
+        assert_eq!(transport.tokens(), vec![None, None]);
+        assert_eq!(
+            PollCursor::load(&path, "99").unwrap(),
+            PollCursor::new("99".into())
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn unknown_event_type_fails_backlog_page_without_advancing_and_replays() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("x-poll-cursor.json");
+        let interval = Duration::from_secs(60);
+        let mut cursor = PollCursor::new("99".into());
+        cursor
+            .after_newest(Some("UNREAD".into()), true, Some("100"), Some("100"))
+            .unwrap();
+        cursor.save(&path).unwrap();
+        let before = cursor.clone();
+
+        let mut unknown_type = event("101", "one");
+        unknown_type.event_type = Some("FutureEventType".into());
+        let mut malformed_backlog = page(Some("OLDER-2"));
+        malformed_backlog.data = vec![event("102", "two"), unknown_type];
+        let mut corrected_backlog = page(Some("OLDER-2"));
+        corrected_backlog.data = vec![event("102", "two"), event("101", "one")];
+        let transport = PollingTransport::new(vec![
+            Ok((malformed_backlog, RateLimitSnapshot::default())),
+            Ok((corrected_backlog, RateLimitSnapshot::default())),
+        ]);
+        let (task, _stop, mut receiver) =
+            polling_task_with_interval(transport.clone(), Some(path.clone()), cursor, 2, interval);
+        let handle = tokio::spawn(run_polling(task));
+        tokio::task::yield_now().await;
+
+        tokio::time::advance(interval).await;
+        let valid_neighbor = receive_event(&mut receiver).await;
+        assert_eq!(valid_neighbor.envelope.message_id, "102");
+        finish_task(handle, "unknown event type backlog page shutdown").await;
+        assert_eq!(PollCursor::load(&path, "99").unwrap(), before);
+        assert_eq!(transport.tokens(), vec![Some("UNREAD".into())]);
+
+        // The same unread backlog token is requested again, and the corrected
+        // event is delivered rather than hidden by an advanced page token.
+        let (task, stop, mut receiver) = polling_task_with_interval(
+            transport.clone(),
+            Some(path.clone()),
+            before.clone(),
+            2,
+            interval,
+        );
+        let handle = tokio::spawn(run_polling(task));
+        tokio::task::yield_now().await;
+        tokio::time::advance(interval).await;
+        for expected in ["101", "102"] {
+            let message = receive_event(&mut receiver).await;
+            assert_eq!(message.envelope.message_id, expected);
+        }
+        let _ = stop.send(true);
+        finish_task(handle, "corrected unknown event type page shutdown").await;
+        assert_eq!(
+            transport.tokens(),
+            vec![Some("UNREAD".into()), Some("UNREAD".into())]
+        );
+        assert_eq!(PollCursor::load(&path, "99").unwrap(), before);
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn rate_limit_backoff_replaces_the_normal_poll_interval() {
         let interval = Duration::from_secs(3_600);
         let transport = PollingTransport::new(vec![
@@ -3325,14 +3470,17 @@ mod tests {
 
     #[tokio::test]
     async fn readiness_reflects_missing_credentials_and_polling_fails_closed() {
+        let transport = MockTransport::new();
         let config = XConfig::new("");
-        let channel = XChannel::new(config, MockTransport::new()).unwrap();
+        let channel = XChannel::new(config, Arc::clone(&transport) as Arc<dyn XTransport>).unwrap();
         assert_eq!(channel.readiness(), ChannelReadiness::MissingCredentials);
         assert_eq!(
             channel.info().readiness,
             Some(ChannelReadiness::MissingCredentials)
         );
+        assert!(channel.connect().await.is_ok());
         assert!(channel.start_polling().await.is_err());
+        assert_eq!(transport.fetches.load(Ordering::SeqCst), 0);
     }
 
     #[tokio::test]
@@ -3347,6 +3495,7 @@ mod tests {
         assert!(!info.connected);
         assert!(!info.can_send_text);
 
+        assert!(channel.connect().await.is_ok());
         assert!(channel.start_polling().await.is_err());
         assert_eq!(transport.fetches.load(Ordering::SeqCst), 0);
 

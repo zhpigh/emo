@@ -31,7 +31,9 @@ Disabled:
 ## OAuth and credentials
 
 Configure the daemon environment; do not put secrets in the repository or a
-plain-text config file:
+plain-text config file. The original owning allocation returned for the access
+token is zeroized after its normalized copy is produced, and the configured
+copy is retained only in a zeroizing wrapper:
 
 - `EMO_X_ACCESS_TOKEN`: user-context OAuth 2.0 bearer token.
 - `EMO_X_CLIENT_ID`: public client id, needed to construct an authorization URL
@@ -75,6 +77,11 @@ emo does not retain or revoke tokens automatically.
   request may leave the process while it is set.
 - `live_verified`: owner-attested only; set `EMO_X_READINESS=live_verified`
   after completing the acceptance steps below.
+
+Readiness is a per-channel operational state, not a daemon-startup gate. An
+unready X channel does not abort startup or unrelated channels; X polling,
+preparation, validation, and sends still fail closed through the channel's
+readiness checks.
 
 The marker is not an automated X entitlement check and must not be used to
 claim support before evidence exists. It also does not verify account activity,
@@ -138,6 +145,7 @@ retain their current behavior.
 
 If X accepts a confirmed send but the subsequent metadata-only task-fact write
 fails, the daemon returns `sent_but_recording_failed` with the sent reference.
+That SQLite write runs on a blocking worker rather than the async executor.
 The one-time approval is already consumed, so the CLI prints the reference,
 warns the operator not to retry, and exits successfully rather than inviting a
 duplicate send.
@@ -166,6 +174,12 @@ unverifiable token. A full page containing any already observed id has room for
 all unseen ids on that page and does not restart the crawl. Newest-page events
 at or below the high-water mark are treated as already observed even after the
 volatile dedupe window evicts them; backlog pages still deliver older history.
+While an older backlog token remains active, the durable high-water mark does
+not advance, so a newer newest-page overflow frontier cannot be lost when that
+older backlog eventually drains. Newest events above the unchanged mark still
+deliver, and after the backlog drains the next newest page can establish the
+newer overflow token; a long backlog may therefore cause bounded replay rather
+than skipped events.
 A DM event response must contain the documented `data` array; a page missing it
 is rejected as malformed without cursor advancement. Read requests select only
 documented `dm_event.fields`:
@@ -174,8 +188,11 @@ In particular, `dm_conversation_id`, `participant_ids`, and `sender_id` are even
 fields; the latter two are also requested through `expansions` for the
 corresponding User objects. Expansion-only requests do not populate the inline
 identity fields consumed by the adapter. Event ids must be nonempty ASCII decimal
-strings of at most 19 digits. A decodable event with an invalid id fails the whole
-page before either polling lane advances; skipping it individually could let valid
+strings of at most 19 digits. A decodable event with a missing or unrecognized
+`event_type` also fails the whole page before either polling lane advances;
+ignoring it as metadata while using its id as a boundary could permanently hide
+it. A decodable event with an invalid id fails the whole page before either
+polling lane advances; skipping it individually could let valid
 neighbors become cursor boundaries that permanently hide the invalid event. An
 item that cannot be decoded also rejects the whole page before either polling lane
 advances; replacing it with a placeholder would discard its raw id while valid

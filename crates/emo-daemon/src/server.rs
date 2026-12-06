@@ -969,11 +969,10 @@ async fn send_message_confirmed(
             }),
         )
         .await?;
+    let fact = sent.clone();
     let recording = shared
-        .store
-        .lock()
-        .await
-        .record_outbound(&sent, TaskStatus::Sent);
+        .with_store(move |store| store.record_outbound(&fact, TaskStatus::Sent))
+        .await;
     match recording {
         Ok(_) => {
             tracing::info!(

@@ -100,9 +100,14 @@ impl XConfig {
     /// variable is present but the access token is missing, the channel is
     /// still registered and reports [`ChannelReadiness::MissingCredentials`].
     pub fn from_env() -> Result<Option<Self>, EmoError> {
-        let access_token = std::env::var(ENV_ACCESS_TOKEN)
-            .ok()
-            .map(|value| value.trim().to_owned());
+        let access_token = std::env::var(ENV_ACCESS_TOKEN).ok().map(|value| {
+            // `std::env::var` returns an owning String that may contain the
+            // credential. Zeroize that original allocation after producing the
+            // normalized value instead of dropping it without scrubbing.
+            let normalized = value.trim().to_owned();
+            let _original = Zeroizing::new(value);
+            normalized
+        });
         let client_id = std::env::var(ENV_CLIENT_ID)
             .ok()
             .map(|value| value.trim().to_owned())

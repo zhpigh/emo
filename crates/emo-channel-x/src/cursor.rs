@@ -133,6 +133,12 @@ impl PollCursor {
     /// not overflow and must not restart the crawl. If a full page has a token
     /// but no valid id boundary, stop rather than silently skipping possible
     /// overflow or repeatedly walking an unverifiable token.
+    ///
+    /// While a backlog token is active, the durable high-water mark does not
+    /// advance. Otherwise a newest page could move the mark past events that
+    /// are still hidden behind the older backlog token. Newest-page filtering
+    /// remains safe: events above the unchanged mark are delivered, and the
+    /// backlog drains before the mark can move forward again.
     pub(crate) fn after_newest(
         &mut self,
         next_token: Option<String>,
@@ -167,7 +173,9 @@ impl PollCursor {
                 self.backlog_token = next_token;
             }
         }
-        self.observe_event_id(newest_event_id);
+        if self.backlog_token.is_none() {
+            self.observe_event_id(newest_event_id);
+        }
         self.next_poll = if self.backlog_token.is_some() {
             PollKind::Backlog
         } else {
@@ -524,6 +532,43 @@ mod tests {
             .after_newest(Some("OVERFLOW".into()), true, Some("201"), Some("202"))
             .unwrap();
         assert_eq!(cursor.request_token().unwrap(), Some("OVERFLOW"));
+    }
+
+    #[test]
+    fn active_backlog_does_not_advance_high_water_past_unfetched_overflow() {
+        let mut cursor = PollCursor::new("42".into());
+        cursor.backlog_initialized = true;
+        cursor.backlog_token = Some("OLDER-BACKLOG".into());
+        cursor.next_poll = PollKind::Backlog;
+        cursor.seen_through_event_id = Some("200".into());
+
+        // More than one page of new events arrives while the older backlog is
+        // still active. The newest page's token points at the unseen overflow,
+        // but the older backlog must drain first. Advancing the high-water mark
+        // here would make that overflow look already observed after the drain.
+        cursor
+            .after_newest(
+                Some("NEWER-OVERFLOW".into()),
+                true,
+                Some("301"),
+                Some("350"),
+            )
+            .unwrap();
+        assert_eq!(cursor.request_token().unwrap(), Some("OLDER-BACKLOG"));
+        assert_eq!(cursor.seen_through_event_id.as_deref(), Some("200"));
+
+        cursor.after_backlog(None, Some("100")).unwrap();
+        assert_eq!(cursor.seen_through_event_id.as_deref(), Some("200"));
+        cursor
+            .after_newest(
+                Some("NEWER-OVERFLOW".into()),
+                true,
+                Some("301"),
+                Some("350"),
+            )
+            .unwrap();
+        assert_eq!(cursor.request_token().unwrap(), Some("NEWER-OVERFLOW"));
+        assert_eq!(cursor.seen_through_event_id.as_deref(), Some("350"));
     }
 
     #[test]

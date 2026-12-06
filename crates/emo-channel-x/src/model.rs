@@ -271,8 +271,25 @@ pub(crate) enum InboundDisposition {
     Message(Box<InboundMessage>),
     /// Conversation metadata or the authenticated user's own valid event.
     Ignored,
-    /// A `MessageCreate` without valid routing references or timestamp.
+    /// An event with an unknown type or a `MessageCreate` without valid routing
+    /// references or timestamp.
     Malformed,
+}
+
+/// Whether the event type is one this adapter can classify safely.
+///
+/// An absent or unknown type is not intentional metadata: ignoring it while
+/// allowing its id to become a cursor boundary could permanently hide a future
+/// or malformed event. Such pages fail closed instead.
+pub(crate) fn event_type_is_recognized(event: &DmEvent) -> bool {
+    matches!(
+        event.event_type.as_deref(),
+        Some(
+            EVENT_TYPE_MESSAGE_CREATE
+                | EVENT_TYPE_PARTICIPANTS_JOIN
+                | EVENT_TYPE_PARTICIPANTS_LEAVE
+        )
+    )
 }
 
 /// Whether a `MessageCreate` lacks the references required to route it safely.
@@ -304,6 +321,9 @@ pub(crate) fn message_create_is_malformed(event: &DmEvent) -> bool {
 /// inbound, so both are ignored. A malformed `MessageCreate` is distinguished
 /// so the poller can apply its explicit skip-and-continue policy.
 pub(crate) fn classify_inbound(event: DmEvent, authenticated_user_id: &str) -> InboundDisposition {
+    if !event_type_is_recognized(&event) {
+        return InboundDisposition::Malformed;
+    }
     if event.event_type.as_deref() != Some(EVENT_TYPE_MESSAGE_CREATE) {
         return InboundDisposition::Ignored;
     }
@@ -709,6 +729,28 @@ mod tests {
             classify_inbound(join, "99"),
             InboundDisposition::Ignored
         ));
+    }
+
+    #[test]
+    fn missing_or_unknown_event_types_are_malformed() {
+        let mut event = DmEvent {
+            id: "3".into(),
+            created_at: None,
+            dm_conversation_id: Some("123456789012345".into()),
+            event_type: Some(EVENT_TYPE_MESSAGE_CREATE.into()),
+            sender_id: Some("4".into()),
+            participant_ids: vec!["4".into()],
+            text: Some("hello".into()),
+            attachments: vec![],
+        };
+        for event_type in [None, Some("FutureEventType".to_owned())] {
+            event.event_type = event_type;
+            assert!(!event_type_is_recognized(&event));
+            assert!(matches!(
+                classify_inbound(event.clone(), "99"),
+                InboundDisposition::Malformed
+            ));
+        }
     }
 
     #[test]
