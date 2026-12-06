@@ -570,7 +570,7 @@ fn codebuddy_accepts_jsonc_only_in_mcp_json_and_ignores_mcp_jsonc() {
     let path = root.path().join(".mcp.json");
     let sibling = root.path().join(".mcp.jsonc");
     fs::write(&sibling, br#"{"mcpServers":{"emo":{"command":"shadow"}}}"#).unwrap();
-    let mut ctx = InstallContext {
+    let ctx = InstallContext {
         user_home: root.path().to_owned(),
         overrides: [("EMO_CODEBUDDY_MCP_PATH", path.clone())].into(),
         ..Default::default()
