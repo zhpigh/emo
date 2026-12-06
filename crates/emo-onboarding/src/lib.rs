@@ -58,6 +58,8 @@ pub enum FieldValidation {
     MessengerPageId,
     MessengerPsids,
     MessengerSendAuthorization,
+    ViberSenderName,
+    ViberReceivers,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -381,6 +383,27 @@ const MESSENGER_FIELDS: &[ConfigField] = &[
     },
 ];
 
+const VIBER_FIELDS: &[ConfigField] = &[
+    ConfigField {
+        name: "EMO_VIBER_BOT_TOKEN",
+        required: true,
+        secret: true,
+        validation: None,
+    },
+    ConfigField {
+        name: "EMO_VIBER_SENDER_NAME",
+        required: true,
+        secret: false,
+        validation: Some(FieldValidation::ViberSenderName),
+    },
+    ConfigField {
+        name: "EMO_VIBER_ALLOWED_RECEIVERS",
+        required: true,
+        secret: false,
+        validation: Some(FieldValidation::ViberReceivers),
+    },
+];
+
 const SLACK_FIELDS: &[ConfigField] = &[
     ConfigField {
         name: "EMO_SLACK_APP_TOKEN",
@@ -496,6 +519,26 @@ const MESSENGER_ENDPOINTS: &[EndpointProfile] = &[EndpointProfile {
     override_var: None,
     policy: None,
 }];
+
+const VIBER_ENDPOINTS: &[EndpointProfile] = &[EndpointProfile {
+    id: "viber-bot-api",
+    official_endpoint: "https://chatapi.viber.com/pa",
+    override_var: None,
+    policy: None,
+}];
+
+const VIBER_REASONS: &[ReasonMetadata] = &[
+    ReasonMetadata {
+        code: "inbound_blocked",
+        remediation: "approve_public_webhook_ingress",
+        summary: "Viber receive is blocked until an owner-approved public HTTPS webhook path exists.",
+    },
+    ReasonMetadata {
+        code: "authorization_not_checked",
+        remediation: "run_explicit_read_only_probe",
+        summary: "Offline diagnostics cannot prove platform authorization.",
+    },
+];
 
 const SLACK_ENDPOINTS: &[EndpointProfile] = &[EndpointProfile {
     id: "slack",
@@ -725,6 +768,30 @@ pub const CHANNELS: &[ChannelDescriptor] = &[
         target_format: "psid:<PSID>",
         docs_path: "docs/subsystems/emo-channel-messenger.md",
         reasons: REASON_METADATA,
+    },
+    ChannelDescriptor {
+        id: "viber",
+        display_name: "Viber",
+        official_api: true,
+        capabilities: Capabilities {
+            receive: false,
+            send_text: true,
+            send_file: false,
+            download: false,
+        },
+        fields: VIBER_FIELDS,
+        credential_pairs: &[],
+        endpoints: VIBER_ENDPOINTS,
+        authorizations: &[
+            "Active Viber account and active Bot API bot",
+            "Exact subscribed Viber user ids in EMO_VIBER_ALLOWED_RECEIVERS",
+            "Outbound readiness through get_account_info",
+            "Public HTTPS webhook ingress is blocked and not provided",
+        ],
+        default_mode: "send_only",
+        target_format: "user:<viber_user_id>",
+        docs_path: "docs/subsystems/emo-channel-viber.md",
+        reasons: VIBER_REASONS,
     },
     ChannelDescriptor {
         id: "slack",
@@ -975,6 +1042,24 @@ fn validate_field(
             .is_ok_and(|millis| (1_000..=60_000).contains(&millis)),
         FieldValidation::WhatsAppPhoneNumberId => valid_whatsapp_account_id(value),
         FieldValidation::WhatsAppGraphVersion => valid_whatsapp_graph_version(value),
+        FieldValidation::ViberSenderName => {
+            !value.trim().is_empty()
+                && value.chars().count() <= 28
+                && !value.chars().any(char::is_control)
+        }
+        FieldValidation::ViberReceivers => {
+            let receivers = value.split(',').map(str::trim).collect::<Vec<_>>();
+            value.len() <= 64 * 257
+                && (1..=64).contains(&receivers.len())
+                && receivers.iter().all(|receiver| {
+                    !receiver.is_empty()
+                        && receiver.len() <= 256
+                        && receiver.bytes().all(|byte| {
+                            byte.is_ascii_graphic() && !matches!(byte, b',' | b':' | b'*' | b'?')
+                        })
+                })
+                && receivers.iter().collect::<BTreeSet<_>>().len() == receivers.len()
+        }
         FieldValidation::MessengerPageId => valid_messenger_numeric_id(value),
         FieldValidation::MessengerPsids => {
             value.len() <= 8_192
@@ -1421,6 +1506,7 @@ mod tests {
                 "telegram",
                 "googlechat",
                 "messenger",
+                "viber",
                 "slack",
                 "whatsapp"
             ]
@@ -1431,7 +1517,7 @@ mod tests {
             assert!(!descriptor.fields.is_empty());
             let expected_mode = match descriptor.id {
                 "messenger" => "outbound_only",
-                "whatsapp" => "send_only",
+                "viber" | "whatsapp" => "send_only",
                 _ => "receive_only",
             };
             assert_eq!(descriptor.default_mode, expected_mode);
@@ -1441,6 +1527,75 @@ mod tests {
                     .iter()
                     .any(|item| item.code == "authorization_not_checked")
             );
+        }
+    }
+
+    #[test]
+    fn viber_registry_is_official_send_only_and_inbound_is_explicitly_blocked() {
+        let descriptor = channel("viber").unwrap();
+        assert!(descriptor.official_api);
+        assert_eq!(descriptor.default_mode, "send_only");
+        assert_eq!(descriptor.target_format, "user:<viber_user_id>");
+        assert_eq!(descriptor.endpoints[0].override_var, None);
+        assert_eq!(
+            descriptor.capabilities,
+            Capabilities {
+                receive: false,
+                send_text: true,
+                send_file: false,
+                download: false,
+            }
+        );
+        assert!(
+            descriptor
+                .reasons
+                .iter()
+                .any(|item| item.code == "inbound_blocked")
+        );
+        for other in CHANNELS
+            .iter()
+            .filter(|descriptor| descriptor.id != "viber")
+        {
+            assert!(
+                other
+                    .reasons
+                    .iter()
+                    .all(|item| item.code != "inbound_blocked"),
+                "{} must not advertise Viber inbound remediation",
+                other.id
+            );
+        }
+    }
+
+    #[test]
+    fn viber_offline_validates_allowlist_without_inspecting_token() {
+        let descriptor = channel("viber").unwrap();
+        let partial = FakeEnvironment::new(&[("EMO_VIBER_SENDER_NAME", "emo")]);
+        let report = diagnose_channel(descriptor, &partial);
+        assert_eq!(report.configured, ConfiguredState::Invalid);
+        assert_eq!(report.reasons[0].fields, ["EMO_VIBER_BOT_TOKEN"]);
+
+        let complete = FakeEnvironment::new(&[
+            ("EMO_VIBER_BOT_TOKEN", "viber-secret-canary"),
+            ("EMO_VIBER_SENDER_NAME", "emo"),
+            ("EMO_VIBER_ALLOWED_RECEIVERS", "abc123=, xyz-._+/"),
+        ]);
+        let report = diagnose_channel(descriptor, &complete);
+        assert_eq!(report.configured, ConfiguredState::Configured);
+        assert_eq!(report.authorized, "not_checked");
+        assert!(!report.capabilities.unwrap().receive);
+        assert!(!report.credential_refs[0].value_inspected);
+        let json = serde_json::to_string(&report).unwrap();
+        assert!(!json.contains("viber-secret-canary"));
+
+        for receivers in ["", "*", "user:abc", "one,,two", "one,one"] {
+            let invalid = FakeEnvironment::new(&[
+                ("EMO_VIBER_BOT_TOKEN", "viber-secret-canary"),
+                ("EMO_VIBER_SENDER_NAME", "emo"),
+                ("EMO_VIBER_ALLOWED_RECEIVERS", receivers),
+            ]);
+            let report = diagnose_channel(descriptor, &invalid);
+            assert_eq!(report.configured, ConfiguredState::Invalid, "{receivers:?}");
         }
     }
 
@@ -1834,8 +1989,8 @@ mod tests {
             ]
         );
         assert_eq!(value["schema_version"], 2);
-        assert_eq!(value["summary"]["implemented"], 11);
-        assert_eq!(value["summary"]["registry_total"], 11);
+        assert_eq!(value["summary"]["implemented"], 12);
+        assert_eq!(value["summary"]["registry_total"], 12);
         assert_eq!(value["mode"], "offline");
         assert_eq!(value["status"], "warn");
         assert_eq!(value["exit_code"], 2);
@@ -2122,7 +2277,7 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(ids, ["feishu", "slack", "email"]);
         assert_eq!(report.summary.implemented, 2);
-        assert_eq!(report.summary.registry_total, 11);
+        assert_eq!(report.summary.registry_total, 12);
         assert_eq!(
             report.summary.implemented,
             report

@@ -24,6 +24,7 @@ emo-channel-wechat-desktop.workspace = true
 emo-channel-wecom.workspace = true
 emo-channel-slack.workspace = true
 emo-channel-telegram.workspace = true
+emo-channel-viber.workspace = true
 emo-channel-xiaohongshu.workspace = true
 emo-channel-googlechat.workspace = true
 emo-channel-whatsapp.workspace = true

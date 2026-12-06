@@ -8,10 +8,12 @@ CLI channel summary use this registry instead of maintaining separate lists.
 
 `CHANNELS` has a stable order and contains only adapters implemented on this
 branch: `feishu`, `dingtalk`, `qq`, `discord`, `wecom`, `wechat`, `telegram`,
-`googlechat`, `messenger`, `slack`, `whatsapp`. Messenger is an official outbound-only text
-reply slice; its receive capability is false because the required public webhook
-path is not implemented. The planned `email` adapter is deliberately absent;
-requesting it produces an `unknown_channel` diagnostic.
+`googlechat`, `messenger`, `slack`, `viber`, `whatsapp`. Messenger is an official
+outbound-only text reply slice; its receive capability is false because the
+required public webhook path is not implemented. Viber is an official outbound-only
+text sender whose receive capability is false while public HTTPS webhook ingress
+remains blocked. The planned `email` adapter is deliberately absent; requesting it
+produces an `unknown_channel` diagnostic.
 
 `googlechat` is an official Google Chat API channel with receive polling and
 text sends. File send and download are unsupported. Its registry entry records
@@ -23,6 +25,14 @@ only. Receive is false because Meta normally requires a public HTTPS webhook
 and public ingress/cloud relays remain paused. File send and download are also
 unsupported. Its `send_only` onboarding mode and local configuration readiness
 do not claim live token authorization or delivery.
+
+`viber` is an official Viber Bot API channel with outbound text sends only. Its
+`receive` capability is false and its default mode is `send_only`; public HTTPS
+webhook ingress is paused. File send and download are unsupported. Its registry
+descriptor associates `inbound_blocked` with `approve_public_webhook_ingress`;
+offline doctor reports `receive: false` but does not claim that receive can be
+enabled. Live account authorization and delivery remain **未验证** until owner
+evidence exists.
 
 `weibo` is deliberately absent from `CHANNELS`. The
 [Weibo readiness crate](emo-channel-weibo.md) is not a daemon adapter and has no
@@ -36,21 +46,25 @@ Each descriptor records:
 - explicit credential pairs shared by every multi-field channel;
 - official endpoint profiles and host/path override allowlists;
 - platform-side authorization requirements;
-- recommended onboarding mode (`receive_only`, `send_only`, or `outbound_only`), target format, and owner guide;
+- recommended onboarding mode (`receive_only`, `outbound_only` for Messenger, or
+  `send_only` for Viber and WhatsApp while inbound is blocked), target format, and owner guide;
 - stable reason codes and remediation ids.
 
 `official_api: false` is explicit for personal WeChat (`wechat`, 微信). WeCom
 (`wecom`, 企业微信) remains a separate official API channel and shares no
 configuration, credentials, destination syntax, or status semantics with it.
-Telegram, Slack, Google Chat, WhatsApp Cloud, and Messenger use official APIs; no
-public webhook or relay is introduced. Google Chat pins its OAuth and Chat API
-hosts. WhatsApp Cloud pins the Graph API host and exposes only outbound text in
-this slice; its receive capability stays false. Messenger advertises `send_text`
-only; receive, file send, and download are false, and its Graph API base is pinned.
+Telegram, Slack, Google Chat, WhatsApp Cloud, Messenger, and Viber use official
+APIs; no public webhook or relay is introduced. Google Chat pins its OAuth and
+Chat API hosts. WhatsApp Cloud pins the Graph API host and exposes only outbound
+text in this slice; its receive capability stays false. Messenger advertises
+`send_text` only; receive, file send, and download are false, and its Graph API
+base is pinned. Viber also advertises outbound text only, keeps receive blocked,
+and pins its Bot API host.
 
 The registry describes implementation, not live authorization. The
-`receive_only` / `send_only` / `outbound_only` field is onboarding metadata for
-this slice: it does not change the existing daemon send policy.
+`receive_only` field and the `outbound_only` / `send_only` exceptions are
+onboarding metadata for this slice: they do not change the existing daemon send
+policy.
 
 ## Offline doctor
 
@@ -119,12 +133,12 @@ remediation ids are stable; schema changes require incrementing
   "status": "warn",
   "exit_code": 2,
   "summary": {
-    "implemented": 11,
-    "registry_total": 11,
+    "implemented": 12,
+    "registry_total": 12,
     "enabled": 0,
     "configured": 0,
     "invalid": 0,
-    "not_configured": 11
+    "not_configured": 12
   },
   "checks": [
     {
@@ -197,8 +211,9 @@ Registry tests pin the implemented set/order and exclude planned channels.
 Diagnostic tests cover exact partial-pair reasons, secret non-access, endpoint
 redaction, schema key stability, exit-code precedence, unknown/filter ordering,
 WeChat poll bounds, Discord intent-flag values, WhatsApp's send-only capability
-and metadata validation, empty schemas, forbidden columns, permissions, and
-missing or uncheckpointed stores. CLI integration tests run with a fake daemon that
+and metadata validation, Viber's exact receiver allowlist and blocked receive
+state, empty schemas, forbidden columns, permissions, and missing or
+uncheckpointed stores. CLI integration tests run with a fake daemon that
 would leave a marker if spawned, verify byte-for-byte database and directory
 snapshots, and assert secret canaries never reach stdout or stderr. No test
 requires channel credentials or network access.
