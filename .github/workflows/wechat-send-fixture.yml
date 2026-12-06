@@ -1,0 +1,37 @@
+name: WeChat desktop fixture
+
+on:
+  push:
+    branches:
+      - zhpigh/wechat-send
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wechat-desktop-fixture-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  fixture:
+    name: WeChat desktop synthetic fixtures
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out the exact pushed SHA
+        uses: actions/checkout@v4
+      - name: Verify checkout identity
+        env:
+          EXPECTED_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          actual=$(git rev-parse HEAD)
+          printf 'expected_sha=%s\nactual_checkout_sha=%s\n' "$EXPECTED_SHA" "$actual"
+          test "$actual" = "$EXPECTED_SHA"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: List fixture tests
+        run: cargo test -p emo-channel-wechat-desktop --all-targets --locked -- --list
+      - name: Run fixture tests
+        run: cargo test -p emo-channel-wechat-desktop --all-targets --locked
