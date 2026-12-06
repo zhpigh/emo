@@ -29,6 +29,13 @@ event`.
   session. Wait for the channel's connected state before injecting a frame,
   and assert the expected reconnect before shutdown.
 
+## Recipient identifier logging
+
+- **Seen 2×** for Meta user-scoped recipient ids: Messenger send logs needed
+  redaction, and the Instagram integration initially repeated the omission for
+  IGSIDs. Keep the daemon's successful-send log redaction centralized and cover
+  each new user-scoped Meta channel with a regression test.
+
 ## SQLite shutdown and benchmark scans
 
 Seen 2× or more: benchmark CLI tests failed before guard evaluation when the

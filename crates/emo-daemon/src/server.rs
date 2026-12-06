@@ -935,6 +935,14 @@ async fn desktop_conversation(
     .map_err(|_| DesktopCommandError::internal("desktop conversation task failed"))?
 }
 
+fn logged_conversation_id<'a>(channel_id: &str, conversation_id: &'a str) -> &'a str {
+    if matches!(channel_id, "messenger" | "instagram") {
+        "<redacted>"
+    } else {
+        conversation_id
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn send_message(
     shared: &Shared,
@@ -988,11 +996,7 @@ async fn send_message(
                 .await?;
             tracing::info!(
                 channel = %sent.channel,
-                conversation_id = %if sent.channel == "messenger" {
-                    "<redacted>"
-                } else {
-                    sent.conversation_id.as_str()
-                },
+                conversation_id = %logged_conversation_id(&sent.channel, &sent.conversation_id),
                 message_id = %sent.message_id,
                 size = sent.size,
                 "sent outbound message"
@@ -1018,6 +1022,20 @@ async fn send_message(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn user_scoped_meta_conversation_ids_are_redacted_from_send_logs() {
+        for channel_id in ["messenger", "instagram"] {
+            assert_eq!(
+                logged_conversation_id(channel_id, "synthetic-user-scoped-id"),
+                "<redacted>"
+            );
+        }
+        assert_eq!(
+            logged_conversation_id("slack", "synthetic-channel-id"),
+            "synthetic-channel-id"
+        );
+    }
 
     #[tokio::test]
     async fn ipc_accept_failure_closes_daemon_and_releases_home_lock() {

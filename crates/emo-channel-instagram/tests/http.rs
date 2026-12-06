@@ -130,6 +130,42 @@ async fn provider_error_details_are_not_exposed() {
 }
 
 #[tokio::test]
+async fn graph_rate_limit_errors_are_classified_without_provider_details() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        let _ = read_request(&mut stream).await;
+        write_response(
+            &mut stream,
+            "400 Bad Request",
+            "application/json",
+            br#"{"error":{"message":"synthetic provider detail","code":613}}"#,
+            "Retry-After: 7\r\n",
+        )
+        .await;
+    });
+    let transport =
+        HttpTransport::with_base_for_tests(config(), &format!("http://{address}")).unwrap();
+    let error = transport
+        .send_text("page-1", "igsid-1", "synthetic body")
+        .await
+        .unwrap_err();
+    server.await.unwrap();
+
+    assert_eq!(
+        error,
+        TransportError::RateLimited {
+            retry_after: Duration::from_secs(7)
+        }
+    );
+    assert!(!error.to_string().contains("provider detail"));
+}
+
+#[tokio::test]
 async fn oversized_responses_fail_closed() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();

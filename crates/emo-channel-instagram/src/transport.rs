@@ -188,7 +188,7 @@ impl InstagramTransport for HttpTransport {
             .and_then(|value| value.parse::<u64>().ok())
             .map(Duration::from_secs);
         let bytes = read_limited(response).await?;
-        if status == 429 {
+        if status == 429 || (status == 400 && is_graph_rate_limit_response(&bytes)) {
             return Err(TransportError::RateLimited {
                 retry_after: retry_after.unwrap_or(Duration::from_secs(1)),
             });
@@ -255,6 +255,20 @@ fn zeroize_json(value: &mut Value) {
     }
 }
 
+fn is_graph_rate_limit_response(body: &[u8]) -> bool {
+    if body.len() > MAX_RESPONSE_BYTES {
+        return false;
+    }
+    let Ok(ZeroizingJson(value)) = serde_json::from_slice::<Value>(body) else {
+        return false;
+    };
+    value
+        .get("error")
+        .and_then(|error| error.get("code"))
+        .and_then(Value::as_u64)
+        .is_some_and(|code| matches!(code, 4 | 17 | 613))
+}
+
 pub(crate) fn parse_send_response(
     body: &[u8],
     expected_recipient: &str,
@@ -313,6 +327,23 @@ mod tests {
             parse_send_response(&vec![b'x'; MAX_RESPONSE_BYTES + 1], "igsid-1"),
             Err(TransportError::ResponseTooLarge)
         );
+    }
+
+    #[test]
+    fn graph_rate_limit_codes_are_recognized_without_exposing_error_details() {
+        for code in [4, 17, 613] {
+            let body =
+                format!(r#"{{"error":{{"message":"synthetic provider detail","code":{code}}}}}"#);
+            assert!(is_graph_rate_limit_response(body.as_bytes()));
+        }
+        for body in [
+            br#"{"error":{"message":"synthetic provider detail","code":190}}"#.as_slice(),
+            br#"{"error":{"message":"synthetic provider detail"}}"#.as_slice(),
+            br#"{"message":"not a Graph error"}"#.as_slice(),
+            br#"not json"#.as_slice(),
+        ] {
+            assert!(!is_graph_rate_limit_response(body));
+        }
     }
 
     #[test]
