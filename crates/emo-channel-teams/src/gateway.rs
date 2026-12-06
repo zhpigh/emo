@@ -738,6 +738,13 @@ mod tests {
         ack_started: Arc<Notify>,
         release_ack: Arc<Notify>,
         acknowledged: Arc<AtomicUsize>,
+        dropped: Arc<AtomicBool>,
+    }
+
+    impl Drop for SlowRetiredSession {
+        fn drop(&mut self) {
+            self.dropped.store(true, Ordering::SeqCst);
+        }
     }
 
     #[async_trait]
@@ -826,6 +833,8 @@ mod tests {
         ack_started: Arc<Notify>,
         release_ack: Arc<Notify>,
         acknowledged: Arc<AtomicUsize>,
+        retired_dropped: Arc<AtomicBool>,
+        third_connected: Arc<Notify>,
     }
 
     #[async_trait]
@@ -847,12 +856,28 @@ mod tests {
                         ack_started: self.ack_started.clone(),
                         release_ack: self.release_ack.clone(),
                         acknowledged: self.acknowledged.clone(),
+                        dropped: self.retired_dropped.clone(),
                     }))
                 }
                 1 => {
                     assert_eq!(replaces, Some("retired-connection"));
                     Ok(Box::new(ActiveSession {
                         activities: VecDeque::from([message_with_id("active-1")]),
+                        release_activity: self.release_active.clone(),
+                        released: false,
+                        active_started: self.active_started.clone(),
+                        started: false,
+                        refresh_at: Instant::now() + Duration::from_secs(60),
+                        next_keepalive: Instant::now() + PING_INTERVAL,
+                        keepalive_progress: self.keepalive_progress.clone(),
+                        keepalive_sent: self.keepalive_sent.clone(),
+                    }))
+                }
+                2 => {
+                    assert_eq!(replaces, Some("active-connection"));
+                    self.third_connected.notify_one();
+                    Ok(Box::new(ActiveSession {
+                        activities: VecDeque::new(),
                         release_activity: self.release_active.clone(),
                         released: false,
                         active_started: self.active_started.clone(),
@@ -1064,6 +1089,8 @@ mod tests {
         let ack_started = Arc::new(Notify::new());
         let release_ack = Arc::new(Notify::new());
         let acknowledged = Arc::new(AtomicUsize::new(0));
+        let retired_dropped = Arc::new(AtomicBool::new(false));
+        let third_connected = Arc::new(Notify::new());
         let connector = Arc::new(FairnessConnector {
             calls: AtomicUsize::new(0),
             release_activities: release_activities.clone(),
@@ -1074,6 +1101,8 @@ mod tests {
             ack_started: ack_started.clone(),
             release_ack: release_ack.clone(),
             acknowledged: acknowledged.clone(),
+            retired_dropped: retired_dropped.clone(),
+            third_connected: third_connected.clone(),
         });
         let (sender, mut receiver) = mpsc::channel(8);
         let connected = Arc::new(AtomicBool::new(false));
@@ -1122,6 +1151,156 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(!connected.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn retired_ack_blocks_third_socket_until_drain_completes() {
+        let release_activities = Arc::new(Notify::new());
+        let release_active = Arc::new(Notify::new());
+        let active_started = Arc::new(Notify::new());
+        let keepalive_progress = Arc::new(AtomicUsize::new(0));
+        let keepalive_sent = Arc::new(Notify::new());
+        let ack_started = Arc::new(Notify::new());
+        let release_ack = Arc::new(Notify::new());
+        let acknowledged = Arc::new(AtomicUsize::new(0));
+        let retired_dropped = Arc::new(AtomicBool::new(false));
+        let third_connected = Arc::new(Notify::new());
+        let connector = Arc::new(FairnessConnector {
+            calls: AtomicUsize::new(0),
+            release_activities: release_activities.clone(),
+            release_active: release_active.clone(),
+            active_started: active_started.clone(),
+            keepalive_progress: keepalive_progress.clone(),
+            keepalive_sent: keepalive_sent.clone(),
+            ack_started: ack_started.clone(),
+            release_ack: release_ack.clone(),
+            acknowledged: acknowledged.clone(),
+            retired_dropped: retired_dropped.clone(),
+            third_connected: third_connected.clone(),
+        });
+        let (sender, mut receiver) = mpsc::channel(8);
+        let connected = Arc::new(AtomicBool::new(false));
+        let (stop_tx, stop) = watch::channel(false);
+        let gateway = tokio::spawn(run_gateway(
+            connector.clone(),
+            sender,
+            connected.clone(),
+            stop,
+        ));
+
+        timeout(Duration::from_secs(1), active_started.notified())
+            .await
+            .expect("replacement active socket was not polled");
+        release_activities.notify_one();
+        timeout(Duration::from_secs(1), ack_started.notified())
+            .await
+            .expect("retired activity did not reach its blocked ACK");
+
+        // The active refresh deadline passes while the retired ACK is blocked.
+        // The one-retired-drain gate must still prevent a third socket.
+        tokio::time::advance(Duration::from_secs(61)).await;
+        assert!(
+            timeout(Duration::from_millis(1), third_connected.notified())
+                .await
+                .is_err(),
+            "third socket opened while the retired drain was blocked"
+        );
+        assert_eq!(connector.calls.load(Ordering::SeqCst), 2);
+        assert!(!retired_dropped.load(Ordering::SeqCst));
+
+        release_ack.notify_one();
+        let retired_two = timeout(Duration::from_secs(1), receiver.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(retired_two.envelope.message_id, "retired-2");
+        assert_eq!(acknowledged.load(Ordering::SeqCst), 2);
+
+        // Once the retired drain reaches its inactivity deadline, replacement
+        // becomes eligible again and the expired active refresh opens normally.
+        tokio::time::advance(DRAIN_IDLE_TIME + Duration::from_secs(1)).await;
+        timeout(Duration::from_secs(1), third_connected.notified())
+            .await
+            .expect("replacement did not resume after the retired drain completed");
+        assert_eq!(connector.calls.load(Ordering::SeqCst), 3);
+        assert!(retired_dropped.load(Ordering::SeqCst));
+
+        stop_tx.send_replace(true);
+        tokio::time::advance(Duration::from_secs(3)).await;
+        timeout(Duration::from_secs(1), gateway)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!connected.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn shutdown_aborts_blocked_retired_drain_within_grace() {
+        let release_activities = Arc::new(Notify::new());
+        let release_active = Arc::new(Notify::new());
+        let active_started = Arc::new(Notify::new());
+        let keepalive_progress = Arc::new(AtomicUsize::new(0));
+        let keepalive_sent = Arc::new(Notify::new());
+        let ack_started = Arc::new(Notify::new());
+        let release_ack = Arc::new(Notify::new());
+        let acknowledged = Arc::new(AtomicUsize::new(0));
+        let retired_dropped = Arc::new(AtomicBool::new(false));
+        let third_connected = Arc::new(Notify::new());
+        let connector = Arc::new(FairnessConnector {
+            calls: AtomicUsize::new(0),
+            release_activities: release_activities.clone(),
+            release_active: release_active.clone(),
+            active_started: active_started.clone(),
+            keepalive_progress: keepalive_progress.clone(),
+            keepalive_sent: keepalive_sent.clone(),
+            ack_started: ack_started.clone(),
+            release_ack: release_ack.clone(),
+            acknowledged: acknowledged.clone(),
+            retired_dropped: retired_dropped.clone(),
+            third_connected: third_connected.clone(),
+        });
+        let (sender, _receiver) = mpsc::channel(8);
+        let connected = Arc::new(AtomicBool::new(false));
+        let (stop_tx, stop) = watch::channel(false);
+        let gateway = tokio::spawn(run_gateway(
+            connector.clone(),
+            sender,
+            connected.clone(),
+            stop,
+        ));
+
+        timeout(Duration::from_secs(1), active_started.notified())
+            .await
+            .expect("replacement active socket was not polled");
+        assert!(connected.load(Ordering::SeqCst));
+        release_activities.notify_one();
+        timeout(Duration::from_secs(1), ack_started.notified())
+            .await
+            .expect("retired activity did not reach its blocked ACK");
+
+        let stop_at = Instant::now();
+        stop_tx.send_replace(true);
+        tokio::task::yield_now().await;
+        assert!(!gateway.is_finished());
+        assert!(!retired_dropped.load(Ordering::SeqCst));
+
+        // The blocked drain survives the first second of the shutdown grace.
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert!(!gateway.is_finished());
+        assert!(!retired_dropped.load(Ordering::SeqCst));
+
+        // Advancing past the two-second grace aborts and drops the blocked
+        // retired session, while the gateway itself still terminates cleanly.
+        tokio::time::advance(Duration::from_secs(2)).await;
+        timeout(Duration::from_secs(1), gateway)
+            .await
+            .expect("gateway did not terminate after the shutdown grace")
+            .unwrap();
+        assert!(Instant::now() - stop_at <= Duration::from_secs(3));
+        assert!(retired_dropped.load(Ordering::SeqCst));
+        assert!(!connected.load(Ordering::SeqCst));
+        assert_eq!(connector.calls.load(Ordering::SeqCst), 2);
+        assert_eq!(acknowledged.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]
