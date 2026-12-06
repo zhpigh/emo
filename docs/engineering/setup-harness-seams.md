@@ -95,14 +95,27 @@ not rechecked because it is never written.
 
 ## Seams with the #53 integration batch
 
-#53 is the integration branch itself; the D1/skip/D5 work is based on
-`4ef5bee`, which is #53's published head. Nothing here modifies #53's
-branch, and #53 does not modify these commits.
+#53 is the integration branch itself. The D1/skip/D2–D5 work was originally
+based on `4ef5bee`, #53's first published head. After the integrator published
+`2d6bbd3` ("reconcile cross-PR integration regressions in the batch tree"),
+which fixes the base compile breaks below, `2d6bbd3` was **merged** into this
+branch (`e7d57ae7`), not rebased, so every D1–D5 commit keeps its hash and the
+seam table stays accurate. The merge had no conflicts: the integrator's
+`guide_text` fix is byte-identical to `f2428689`, and their `main.rs` error
+conversions are in regions disjoint from the Setup command. Nothing here
+modified #53's branch.
+
+`2d6bbd3`'s exact-head PR run hit one unrelated flaky `emo-channel-x` timeout
+(`ambiguous_reconciliation_covers_an_intervening_backlog_poll_without_resending`),
+while its merge-candidate gate passed. The aligned isolated branch passed both
+hosted jobs on a fresh run; see the verification section.
 
 ## Base-blocking compile breaks (not introduced here)
 
-The `4ef5bee` base does not compile. These are pre-existing on the base and
-were confirmed by stashing the local changes and rebuilding:
+The `4ef5bee` base did not compile. These were pre-existing on that base and
+were confirmed by stashing the local changes and rebuilding. The integrator's
+`2d6bbd3` reconciles them; the list is kept so the original block is
+distinguishable from this branch's changes:
 
 - `crates/emo-daemon/src/server.rs`: `line.zeroize()` on a non-value, an
   untyped `mpsc::channel`, and `Arc<Shared>` passed where `&Shared` is
@@ -131,10 +144,20 @@ the integration owner, and `cargo build`, `cargo test`, `cargo clippy` and
 `rustfmt --edition 2024 --check`, `bash -n` on the scripts, and
 `git diff --check`. Hosted verification is branch-scoped in
 `.github/workflows/isolated-branch.yml`, because `ci.yml` triggers only on
-pushes to `master` and on pull requests. Until the integration owner lands a
-compiling base, the hosted `check` job fails on the pre-existing
-`4ef5bee` breakage recorded below, and the hosted `package` job cannot build
-the real artifact; a synthetic package is not a substitute for that run.
+pushes to `master` and on pull requests.
+
+After merging `2d6bbd3`, hosted run
+[47669121614](https://github.com/zhpigh/emo/actions/runs/47669121614) passed
+both jobs on commit `58d83fb9`:
+
+- **Completion gate on the isolated branch head** — `just check` (fmt, clippy
+  with `-D warnings`, all tests including the new D2/D3/D4 tests, architecture,
+  docs, dev-speed-test, audit-guard, worker-recovery, release-package-test) and
+  the Rust 1.89 workspace build.
+- **Real release artifact ships all three binaries** — `cargo build --release
+  --workspace`, `scripts/dev/package-release.sh dist/emo`, the checker on both
+  `dist/emo` and `dist/emo.tar.gz`, and the missing-`emo-daemon` negative case,
+  which failed as required. This is a real build, not a synthetic package.
 
 The D1 batch ran these before the heavy-slot restriction:
 
