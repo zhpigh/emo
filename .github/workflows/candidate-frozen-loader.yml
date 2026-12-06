@@ -1,0 +1,32 @@
+name: Frozen loader candidate
+on:
+  push:
+    branches: [candidate/pr28-pr53-loader-4ef5bee]
+permissions:
+  contents: read
+concurrency:
+  group: frozen-loader-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Prove exact candidate checkout
+        run: |
+          git rev-parse HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: extractions/setup-just@v4
+      - name: Test actual daemon channel factory and IPC policy
+        id: loader
+        run: cargo test --locked -p emo-daemon --bin emo-daemon loader_tests::frozen_channel_loading_contract -- --exact --nocapture
+      - name: Repository completion gate (independent of loader result)
+        if: ${{ !cancelled() && steps.loader.outcome != 'skipped' }}
+        run: just check
