@@ -614,7 +614,7 @@ async fn serve_connection(
                     break;
                 }
             }
-            read = reader.read_until(b'\n', &mut *line) => {
+            read = reader.read_until(b'\n', &mut line) => {
                 match read {
                     Ok(0) | Err(_) => break,
                     Ok(_) => {}

@@ -1664,7 +1664,7 @@ mod tests {
         let preview = channel.prepare_send("user:42", &text).await.unwrap();
 
         assert!(transport.sends.lock().unwrap().is_empty());
-        assert_eq!(channel.approvals.lock().unwrap().len(), 1);
+        assert_eq!(channel.approvals.lock().unwrap().pending.len(), 1);
         let debug = format!("{preview:?}");
         for private in [
             "user:42",
@@ -1689,7 +1689,7 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(error, EmoError::InvalidInput(_)));
-        assert!(channel.approvals.lock().unwrap().is_empty());
+        assert!(channel.approvals.lock().unwrap().pending.is_empty());
         assert!(transport.sends.lock().unwrap().is_empty());
     }
 
@@ -1887,7 +1887,7 @@ mod tests {
         assert!(!diagnostics.contains("user:42"));
         assert!(!diagnostics.contains("synthetic-private-body"));
         assert!(transport.sends.lock().unwrap().is_empty());
-        assert_eq!(channel.approvals.lock().unwrap().len(), 1);
+        assert_eq!(channel.approvals.lock().unwrap().pending.len(), 1);
     }
 
     #[tokio::test]

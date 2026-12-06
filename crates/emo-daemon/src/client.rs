@@ -91,7 +91,7 @@ impl IpcClient {
 
         let mut line = Zeroizing::new(Vec::new());
         let mut reader = BufReader::new(reader);
-        let read = tokio::time::timeout(response_timeout, reader.read_until(b'\n', &mut *line))
+        let read = tokio::time::timeout(response_timeout, reader.read_until(b'\n', &mut line))
             .await
             .map_err(|_| EmoError::Ipc("daemon response timed out".into()))?
             .map_err(|_| EmoError::Ipc("failed to read daemon response".into()))?;
