@@ -864,6 +864,32 @@ fn caller_id_must_match_the_label_owner() {
 }
 
 #[test]
+fn post_press_unconfirmed_is_distinct_from_pre_press_rejection() {
+    let pre_ui = FakeUi::ready("Alice", &["hello"]);
+    pre_ui.add_duplicate_target("Alice", "other-identity");
+    let target = target_id_for("Alice", Some(IDENTITY));
+    let pre_channel = channel(&pre_ui, &[&target]);
+    let pre_press = pre_channel
+        .send_text_verified_explicit(&target, "Alice", &SecretBytes::from_text("reply"))
+        .unwrap_err();
+    assert_eq!(pre_press.reason, DesktopReasonCode::SendTargetNotAllowed);
+
+    let post_ui = FakeUi::ready("Alice", &["hello"]);
+    post_ui.set_click_effect(ClickEffect::LoseActive);
+    let post_channel = channel(&post_ui, &[&target]);
+    let post_press = post_channel
+        .send_text_verified_explicit(&target, "Alice", &SecretBytes::from_text("reply"))
+        .unwrap_err();
+    assert_eq!(
+        post_press.reason,
+        DesktopReasonCode::SendConfirmationMissing
+    );
+    assert_ne!(post_press.reason, pre_press.reason);
+    assert_ne!(post_press.reason, DesktopReasonCode::NoActiveConversation);
+    assert_eq!(post_ui.counts().1, 1, "the press did happen");
+}
+
+#[test]
 fn missing_outgoing_bubble_is_not_reported_as_sent() {
     let ui = FakeUi::ready("Alice", &["hello"]);
     ui.set_send_bubble(SendBubble::None);
@@ -872,7 +898,9 @@ fn missing_outgoing_bubble_is_not_reported_as_sent() {
     let failure = channel
         .send_text_verified_explicit(&target, "Alice", &SecretBytes::from_text("reply"))
         .unwrap_err();
-    assert_eq!(failure.reason, DesktopReasonCode::SendUnverified);
+    assert_eq!(failure.reason, DesktopReasonCode::SendConfirmationMissing);
+    assert_ne!(failure.reason, DesktopReasonCode::SendUnverified);
+    assert_ne!(failure.reason, DesktopReasonCode::SendTargetNotAllowed);
     assert_eq!(ui.counts().1, 1, "the press happened but is not proof");
 }
 
@@ -885,7 +913,7 @@ fn wrong_outgoing_bubble_is_not_reported_as_sent() {
     let failure = channel
         .send_text_verified_explicit(&target, "Alice", &SecretBytes::from_text("reply"))
         .unwrap_err();
-    assert_eq!(failure.reason, DesktopReasonCode::SendUnverified);
+    assert_eq!(failure.reason, DesktopReasonCode::SendConfirmationMissing);
 }
 
 #[test]
@@ -897,7 +925,7 @@ fn multiple_new_bubbles_are_not_a_unique_confirmation() {
     let failure = channel
         .send_text_verified_explicit(&target, "Alice", &SecretBytes::from_text("reply"))
         .unwrap_err();
-    assert_eq!(failure.reason, DesktopReasonCode::SendUnverified);
+    assert_eq!(failure.reason, DesktopReasonCode::SendConfirmationMissing);
 }
 
 #[test]
@@ -909,7 +937,8 @@ fn losing_focus_after_press_is_not_reported_as_sent() {
     let failure = channel
         .send_text_verified_explicit(&target, "Alice", &SecretBytes::from_text("reply"))
         .unwrap_err();
-    assert_eq!(failure.reason, DesktopReasonCode::NoActiveConversation);
+    assert_eq!(failure.reason, DesktopReasonCode::SendConfirmationMissing);
+    assert_ne!(failure.reason, DesktopReasonCode::NoActiveConversation);
     assert_eq!(ui.counts().1, 1);
 }
 
@@ -925,7 +954,8 @@ fn target_switch_after_press_is_not_reported_as_sent() {
     let failure = channel
         .send_text_verified_explicit(&target, "Alice", &SecretBytes::from_text("reply"))
         .unwrap_err();
-    assert_eq!(failure.reason, DesktopReasonCode::ActiveTargetMismatch);
+    assert_eq!(failure.reason, DesktopReasonCode::SendConfirmationMissing);
+    assert_ne!(failure.reason, DesktopReasonCode::ActiveTargetMismatch);
     assert_eq!(ui.counts().1, 1);
 }
 
@@ -942,7 +972,8 @@ fn state_change_after_press_is_not_reported_as_sent() {
         .send_text_verified_explicit(&target, "Alice", &SecretBytes::from_text("reply"))
         .unwrap_err();
     assert_eq!(failure.state, DesktopConnectorState::Locked);
-    assert_eq!(failure.reason, DesktopReasonCode::ScreenLocked);
+    assert_eq!(failure.reason, DesktopReasonCode::SendConfirmationMissing);
+    assert_ne!(failure.reason, DesktopReasonCode::ScreenLocked);
     assert_eq!(ui.counts().1, 1);
 }
 
@@ -962,5 +993,5 @@ fn send_failure_does_not_echo_the_label_or_body() {
     let debug = format!("{failure:?}");
     assert!(!debug.contains("Secret Contact"));
     assert!(!debug.contains("secret body"));
-    assert_eq!(failure.reason, DesktopReasonCode::SendUnverified);
+    assert_eq!(failure.reason, DesktopReasonCode::SendConfirmationMissing);
 }

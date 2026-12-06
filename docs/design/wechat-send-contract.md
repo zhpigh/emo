@@ -177,6 +177,27 @@ Fail-closed 分支：
 
 `SentRef.conversation_id` 继续保存 `conversation_id`，不保存显示名。`message_id` 继续由进程内非内容派生值生成，不提交正文哈希。
 
+### 3.1 daemon 侧显示名校验（当前分支已实现，待 IPC 字段接入）
+
+`crates/emo-daemon/src/server.rs` 已在 `send_message` 旁边实现 `normalize_desktop_target_label`：
+
+- 只做首尾 `trim`，空值拒绝；
+- 最多 256 个字符且最多 1024 字节；
+- 拒绝控制字符、零宽字符、双向文本控制字符和 BOM；
+- 返回 `EmoError::InvalidInput`，错误文本只写字段名与规则，不回显显示名。
+
+该函数及其单元测试已在 `e6201c0` 之后的分支提交中落地，但当前 IPC `SendMessage` 还没有 `desktop_target_label` 字段，因此 `send_message` 尚未调用它。批次落地 `desktop_target_label: Option<DesktopTargetLabel>` 时，按下面精确位置接入即可：
+
+```rust
+// crates/emo-daemon/src/server.rs, inside send_message, before the channel lookup
+let desktop_target_label = match desktop_target_label {
+    Some(raw) => Some(normalize_desktop_target_label(raw.as_str())?),
+    None => None,
+};
+```
+
+调用点仍需按第 3 节对微信文本发送强制 `Some`，否则返回 `ExplicitTargetLabelRequired`；本条接入完成前，新显式发送路径仍标记为“未接线、不可用”。
+
 ## 4. core trait 与 reason code
 
 文件：`crates/emo-core/src/lib.rs`。
@@ -265,7 +286,7 @@ pub trait DesktopConnector: Send + Sync {
 
 等待窗口：沿用现有 `SEND_SETTLE_ATTEMPTS = 25` 与 100 ms 间隔，即最多约 2.5 秒。超时返回 `SendUnverified`，不做自动重试，避免第二次发送。清理草稿保持现有 best-effort 语义：只在 active 目标仍匹配时清理，不覆盖用户切换到其他会话后的草稿。
 
-拒绝与“未确认”必须分开理解：`click_send` 之前的拒绝（状态非 Ready、显示名空/多义/不一致、allowlist、identity、draft、send control）没有按下发送；`click_send` 之后的任何失败（失焦、目标切换、状态变化、气泡缺失/错误/多条、超时）只表示无法确认，不保证消息未发送，调用方不得据此自动重试。
+拒绝与“未确认”必须分开理解：`click_send` 之前的拒绝（状态非 Ready、显示名空/多义/不一致、allowlist、identity、draft、send control）没有按下发送，保留各自的原因码；`click_send` 之后的任何失败（失焦、目标切换、状态变化、气泡缺失/错误/多条、超时）统一返回 `SendConfirmationMissing`，只表示无法确认，不保证消息未发送，调用方不得据此自动重试。该原因码已在当前分支的 `emo-core` 中实现，所有点击后失败路径也已改用它。
 
 本地已实现入口为 `WeChatDesktopChannel::send_text_verified_explicit(target_id, target_label, body)`，不依赖共享 CLI/daemon 接口；现有 `ChannelSender::send_text` 与 `DesktopConnector::send_text_verified` 也复用同一确认路径，前者用 active label 做唯一性检查，并继续先执行原有的 per-target allowlist 授权检查。共享 IPC/trait 接线仍按第 1-4 节等待集成批次，因此新显式入口目前不能从 CLI、MCP 或 daemon 调用，也不能视为已可用。
 

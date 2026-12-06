@@ -322,6 +322,13 @@ impl WeChatDesktopChannel {
         }
     }
 
+    /// A failure after the press is not a pre-press rejection. The message may
+    /// already have been sent, so it gets its own stable reason and callers
+    /// must never auto-retry it.
+    fn send_confirmation_missing(state: DesktopConnectorState) -> DesktopFailure {
+        DesktopFailure::new(state, DesktopReasonCode::SendConfirmationMissing)
+    }
+
     fn clear_draft_best_effort(ui: &dyn DesktopUi, target_id: &str) {
         // The implementation re-checks the active target before writing, so a
         // user who switched conversations keeps their own draft.
@@ -685,10 +692,15 @@ impl WeChatDesktopChannel {
             if current.state != DesktopConnectorState::Ready {
                 // Losing permission, focus, or the unlocked session after the
                 // press means this send cannot be confirmed.
-                return Err(current.failure());
+                return Err(Self::send_confirmation_missing(current.state));
             }
-            Self::verify_explicit_target(&current, target_id, expected_label)?;
-            let active = Self::active_conversation(&current)?;
+            if Self::verify_explicit_target(&current, target_id, expected_label).is_err() {
+                return Err(Self::send_confirmation_missing(
+                    DesktopConnectorState::Error,
+                ));
+            }
+            let active = Self::active_conversation(&current)
+                .map_err(|_| Self::send_confirmation_missing(DesktopConnectorState::Error))?;
             match Self::confirmation_state(&before, &active.messages, body) {
                 ConfirmationState::Confirmed if active.draft.is_empty() => {
                     let timestamp = now_unix_ms();
@@ -703,16 +715,14 @@ impl WeChatDesktopChannel {
                 }
                 ConfirmationState::Confirmed | ConfirmationState::Pending => {}
                 ConfirmationState::Diverged => {
-                    return Err(DesktopFailure::new(
+                    return Err(Self::send_confirmation_missing(
                         DesktopConnectorState::Error,
-                        DesktopReasonCode::SendUnverified,
                     ));
                 }
             }
         }
-        Err(DesktopFailure::new(
+        Err(Self::send_confirmation_missing(
             DesktopConnectorState::Error,
-            DesktopReasonCode::SendUnverified,
         ))
     }
 }

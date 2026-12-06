@@ -32,6 +32,15 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: List fixture tests
-        run: cargo test -p emo-channel-wechat-desktop --all-targets --locked -- --list
+        run: |
+          set -euo pipefail
+          cargo test -p emo-channel-wechat-desktop --all-targets --locked -- --list
+          cargo test -p emo-core --lib --locked -- --list
+          cargo test -p emo-daemon --lib --locked -- --list
       - name: Run fixture tests
         run: cargo test -p emo-channel-wechat-desktop --all-targets --locked
+      - name: Run shared contract tests
+        run: |
+          set -euo pipefail
+          cargo test -p emo-core --lib --locked
+          cargo test -p emo-daemon --lib --locked
