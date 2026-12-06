@@ -139,6 +139,7 @@ impl IpcClient {
             ResponseBody::Error { code, message } => Err(match code.as_str() {
                 "unauthorized" => EmoError::Unauthorized,
                 "send_failed" => EmoError::Channel(message),
+                "channel_unavailable" => EmoError::ChannelUnavailable,
                 "delivery_outcome_unknown" => EmoError::DeliveryOutcomeUnknown,
                 "desktop_not_found" => EmoError::DesktopNotFound(message),
                 "desktop_internal" => EmoError::DesktopInternal(message),

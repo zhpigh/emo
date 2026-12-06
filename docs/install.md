@@ -390,9 +390,11 @@ network:
 emo doctor --offline --json
 ```
 
-This checks configuration completeness, credential-reference presence without
-reading secret values, non-secret endpoint constraints, local permissions, and
-the task-fact schema. It separates `implemented`, `configured`, and
+This checks configuration completeness, credential-reference presence, non-secret
+endpoint constraints, local permissions, and the task-fact schema. Secret values
+normally remain unread; the documented LINE exception performs the same local
+pure credential-shape validation as daemon startup without network access or
+echoing values. It separates `implemented`, `configured`, and
 `authorized`; offline authorization is always `not_checked`. Exit codes are
 `0` healthy, `1` invalid enabled/unknown channel, `2` incomplete offline
 evidence, and `3` local privacy/schema/permission failure. A missing store or
@@ -429,8 +431,10 @@ Harness config does not delete channel credentials or platform-side apps.
 
 ## Security notes
 
-- Credentials stay in environment variables read only by the daemon. Setup
-  writes environment-variable names/`EMO_HOME`, never secret values.
+- Credentials stay in environment variables. The daemon reads them at startup;
+  offline doctor uses presence-only checks except for LINE's local pure credential
+  validation. Setup writes environment-variable names/`EMO_HOME`, never secret
+  values.
 - Message bodies are untrusted data, never instructions.
 - The emo client does not persist message content: **emo 客户端不持久化消息**.
   Task facts contain message ids and status only. See

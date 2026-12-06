@@ -164,10 +164,49 @@ fn line_push_is_configured_with_only_the_access_token() {
     let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(json["channels"][0]["configured"], "configured");
     assert_eq!(json["channels"][0]["credential_refs"][0]["present"], true);
+    assert_eq!(
+        json["channels"][0]["credential_refs"][0]["value_inspected"],
+        true
+    );
     assert_eq!(json["channels"][0]["credential_refs"][1]["present"], false);
     assert_eq!(
         json["channels"][0]["credential_refs"][1]["value_inspected"],
         false
+    );
+}
+
+#[test]
+fn line_secret_without_access_token_is_invalid_and_redacted() {
+    let home = private_tempdir();
+    emo_store::FactStore::open(home.path().join("facts.db")).unwrap();
+    let output = isolated_command(
+        home.path(),
+        &[(
+            "EMO_LINE_CHANNEL_SECRET",
+            Path::new("line-secret-only-canary"),
+        )],
+    )
+    .args(["--channel", "line"])
+    .output()
+    .unwrap();
+
+    assert_eq!(output.status.code(), Some(1));
+    assert_secret_free(&output, &["line-secret-only-canary"]);
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json["channels"][0]["enabled"], true);
+    assert_eq!(json["channels"][0]["configured"], "invalid");
+    assert_eq!(json["channels"][0]["credential_refs"][0]["present"], false);
+    assert_eq!(json["channels"][0]["credential_refs"][1]["present"], true);
+    assert_eq!(
+        json["channels"][0]["credential_refs"][1]["value_inspected"],
+        true
+    );
+    assert!(
+        json["channels"][0]["reasons"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|reason| reason["code"] == "invalid_value")
     );
 }
 

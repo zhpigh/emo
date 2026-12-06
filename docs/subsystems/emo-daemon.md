@@ -41,11 +41,12 @@ the daemon requires an exact `line` channel grant and an exact destination grant
 even when both lists would otherwise be empty. It also requires
 `EMO_LINE_SEND_CONFIRMATION_KEY` (at least 32 bytes), loaded into daemon memory
 at startup and shared only with the owner approval terminal. Direct LINE
-`send_message` requests are rejected before decoding, budget charging, or channel
-lookup. A `prepare_line_send` request returns an expiring, memory-only operation;
-`confirm_line_send` requires an HMAC-SHA256 proof bound to operation id and the
-operation digest, then atomically consumes the operation before the normal budget
-and adapter path. The default expiry is five minutes, and the pending registry is
+`send_message` requests are rejected after authorization but before decoding,
+budget charging, or channel lookup. A `prepare_line_send` request returns an
+expiring, memory-only operation; `confirm_line_send` requires an HMAC-SHA256 proof
+bound to operation id and the operation digest, then atomically consumes the
+operation before post-approval authorization, request/channel checks, budget, and
+the adapter path. The default expiry is five minutes, and the pending registry is
 bounded to 64 operations. MCP cannot confirm. Set explicit grants before exposing
 the daemon to a Harness that reads untrusted channel messages.
 

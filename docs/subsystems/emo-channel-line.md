@@ -35,9 +35,9 @@ The implemented endpoints are:
 
 Requests use `Content-Type: application/json` and
 `Authorization: Bearer {channel access token}`. The API base is not
-configurable. Redirects are disabled, responses are bounded to 64 KiB, and
-transport errors never include response bodies, URLs, targets, tokens, or
-message text.
+configurable. Redirects are disabled, ambient/system and explicitly configured
+proxies are disabled, responses are bounded to 64 KiB, and transport errors never
+include response bodies, URLs, targets, tokens, or message text.
 
 Push accepts a raw `userId`, `groupId`, or `roomId`. Reply accepts a
 `replyToken`. Both requests contain one text message in this slice; LINE permits
@@ -96,10 +96,10 @@ requires an exact `line` channel grant and an exact destination grant before it
 charges budget or calls the adapter.
 
 Every LINE send also requires daemon-enforced, operation-bound owner
-confirmation. A direct IPC `send_message` for `line` is rejected before decoding,
-policy checks, budget charging, or adapter execution, including for a
-permanently allowlisted destination. MCP and CLI therefore cannot bypass this
-boundary.
+confirmation. A direct IPC `send_message` for `line` is rejected after the
+authorization gate but before decoding, recipient/content/channel checks, budget
+charging, or adapter execution, including for a permanently allowlisted
+destination. MCP and CLI therefore cannot bypass this boundary.
 
 The confirmation flow is:
 
@@ -124,9 +124,13 @@ The confirmation flow is:
    operation id and operation digest. The digest binds channel `line`, operation
    kind `push-text-v1`, destination, and the full message bytes.
 4. `confirm_line_send` validates the proof and atomically consumes the pending
-   operation before charging budget or calling the adapter. The default lifetime
-   is five minutes, measured monotonically and checked under the consume lock;
-   wall-clock changes cannot extend it. Confirmation is single-use and
+   operation before any post-approval check. Current authorization, recipient and
+   content validation, channel existence/capability, and only then budget charging
+   and adapter execution occur in that order. A missing or incapable channel is
+   reported as `channel_unavailable`, and every such failure still consumes the
+   approval without consuming budget. The default lifetime is five minutes,
+   measured monotonically and checked under the consume lock; wall-clock changes
+   cannot extend it. Confirmation is single-use and
    single-execution: replay, expiration, another destination, another message, or
    another operation fails closed. The confirmation IPC deadline covers the LINE
    HTTP deadline plus margin. A post-submission timeout, response-body failure,

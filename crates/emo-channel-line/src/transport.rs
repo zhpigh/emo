@@ -70,6 +70,12 @@ impl From<TransportError> for emo_core::EmoError {
     }
 }
 
+fn harden_client(builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
+    // Bearer credentials and message bodies must never be rerouted by ambient
+    // proxy configuration, including for hermetic loopback transports.
+    builder.no_proxy()
+}
+
 /// A push request. `to` is the raw LINE `userId`, `groupId`, or `roomId`.
 pub struct PushRequest {
     pub to: String,
@@ -130,7 +136,7 @@ impl HttpTransport {
         request_timeout: Duration,
         connect_timeout: Duration,
     ) -> Result<Self, TransportError> {
-        let client = reqwest::Client::builder()
+        let client = harden_client(reqwest::Client::builder())
             .timeout(request_timeout)
             .connect_timeout(connect_timeout)
             .redirect(reqwest::redirect::Policy::none())
@@ -487,6 +493,116 @@ mod tests {
 
     fn token() -> SecretBytes {
         SecretBytes::from_text("synthetic-token")
+    }
+
+    #[tokio::test]
+    async fn environment_proxy_variables_cannot_reroute_official_or_loopback_traffic() {
+        const CHILD_FLAG: &str = "EMO_LINE_PROXY_REGRESSION_CHILD";
+        const PROXY_URL_ENV: &str = "EMO_LINE_PROXY_REGRESSION_URL";
+        if std::env::var_os(CHILD_FLAG).is_some() {
+            return;
+        }
+        // Environment is process-global. Run the actual requests in an isolated
+        // child so parallel tests cannot race proxy configuration.
+        let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy_url = format!("http://{}", proxy.local_addr().unwrap());
+        let proxy_accept = tokio::spawn(async move { proxy.accept().await });
+        let output = tokio::task::spawn_blocking(move || {
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "transport::tests::environment_proxy_variables_cannot_reroute_official_or_loopback_traffic_child",
+                    "--nocapture",
+                ])
+                .env(CHILD_FLAG, "1")
+                .env(PROXY_URL_ENV, &proxy_url)
+                .env("HTTP_PROXY", &proxy_url)
+                .env("HTTPS_PROXY", &proxy_url)
+                .env("ALL_PROXY", &proxy_url)
+                .env("http_proxy", &proxy_url)
+                .env("https_proxy", &proxy_url)
+                .env("all_proxy", &proxy_url)
+                .env("NO_PROXY", "")
+                .env("no_proxy", "")
+                .output()
+                .unwrap()
+        })
+        .await
+        .unwrap();
+        assert!(
+            output.status.success(),
+            "proxy regression child failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), proxy_accept)
+                .await
+                .is_err(),
+            "official-origin request reached the ambient proxy"
+        );
+    }
+
+    #[tokio::test]
+    async fn environment_proxy_variables_cannot_reroute_official_or_loopback_traffic_child() {
+        const CHILD_FLAG: &str = "EMO_LINE_PROXY_REGRESSION_CHILD";
+        const PROXY_URL_ENV: &str = "EMO_LINE_PROXY_REGRESSION_URL";
+        if std::env::var_os(CHILD_FLAG).is_none() {
+            return;
+        }
+        let proxy_url = std::env::var(PROXY_URL_ENV).unwrap();
+        let direct = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let direct_address = direct.local_addr().unwrap();
+        let direct_accept = tokio::spawn(async move {
+            let (stream, _) = direct.accept().await.unwrap();
+            drop(stream);
+        });
+        // Inject a matcher before hardening so this exercises no_proxy's
+        // clearing behavior even without automatic system-proxy discovery.
+        let client = harden_client(
+            reqwest::Client::builder()
+                .resolve("api.line.me", direct_address)
+                .proxy(reqwest::Proxy::all(proxy_url.as_str()).unwrap())
+                .danger_accept_invalid_certs(true)
+                .timeout(Duration::from_secs(2)),
+        )
+        .build()
+        .unwrap();
+        // The direct listener accepts and closes before TLS, so this never
+        // contacts LINE and needs no certificate or live credentials.
+        assert!(
+            client
+                .post(format!("{API_BASE}{PUSH_PATH}"))
+                .send()
+                .await
+                .is_err()
+        );
+        assert!(
+            matches!(
+                tokio::time::timeout(Duration::from_secs(5), direct_accept).await,
+                Ok(Ok(_))
+            ),
+            "official-origin request did not reach the direct resolver"
+        );
+
+        let (base_url, server) =
+            serve_once("200 OK", r#"{"sentMessages":[{"id":42}]}"#.into()).await;
+        let transport = HttpTransport::with_base_url(&base_url).unwrap();
+        assert_eq!(
+            transport
+                .push(
+                    &token(),
+                    PushRequest {
+                        to: "U123".into(),
+                        text: SecretBytes::from_text("fixture-proxy-canary"),
+                    },
+                )
+                .await
+                .unwrap(),
+            "42"
+        );
+        let request = server.await.unwrap();
+        assert_eq!(request.start_line, "POST /v2/bot/message/push HTTP/1.1");
+        assert!(request.body.contains("fixture-proxy-canary"));
     }
 
     #[tokio::test]

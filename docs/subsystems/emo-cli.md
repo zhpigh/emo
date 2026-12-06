@@ -223,11 +223,12 @@ emo doctor --offline --json
 emo doctor --offline --json --channel feishu --channel wecom
 ```
 
-Offline mode performs no daemon/process startup or network I/O and does not
-request secret values. It checks local configuration completeness, credential
-reference presence, non-secret endpoint/value constraints, file permissions,
-and the read-only task-fact schema invariant. It reports `implemented`,
-`configured`, and `authorized` separately; authorization is always
+Offline mode performs no daemon/process startup or network I/O. Secret fields
+are presence-only except LINE's documented local pure credential-shape
+validation, which never echoes values. It checks local configuration
+completeness, credential reference presence, non-secret endpoint/value
+constraints, file permissions, and the read-only task-fact schema invariant. It
+reports `implemented`, `configured`, and `authorized` separately; authorization is always
 `not_checked`. JSON schema version `1`, reason/remediation metadata, and the
 full contract are documented in [emo-onboarding](emo-onboarding.md).
 

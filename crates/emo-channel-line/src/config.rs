@@ -1,3 +1,4 @@
+use std::ffi::OsStr;
 use std::fmt;
 
 use emo_core::{EmoError, EmoResult, SecretBytes};
@@ -30,6 +31,7 @@ impl LineConfig {
     pub fn from_env() -> EmoResult<Option<Self>> {
         let token = std::env::var_os(LINE_ACCESS_TOKEN_ENV);
         let secret = std::env::var_os(LINE_CHANNEL_SECRET_ENV);
+        validate_credentials(token.as_deref(), secret.as_deref())?;
         match (token, secret) {
             (None, None) => Ok(None),
             (None, Some(_)) => Err(EmoError::InvalidInput(
@@ -63,13 +65,11 @@ impl LineConfig {
     }
 
     pub(crate) fn from_values(access_token: &str, channel_secret: Option<&str>) -> EmoResult<Self> {
-        validate_credential(access_token, "channel access token")?;
-        let channel_secret = channel_secret
-            .map(|secret| {
-                validate_credential(secret, "channel secret")?;
-                Ok::<_, EmoError>(SecretBytes::from_text(secret))
-            })
-            .transpose()?;
+        validate_credentials(
+            Some(OsStr::new(access_token)),
+            channel_secret.map(OsStr::new),
+        )?;
+        let channel_secret = channel_secret.map(SecretBytes::from_text);
         Ok(Self {
             access_token: SecretBytes::from_text(access_token),
             channel_secret,
@@ -95,8 +95,36 @@ impl fmt::Debug for LineConfig {
     }
 }
 
-fn validate_credential(value: &str, label: &str) -> EmoResult<()> {
-    validate_credential_bytes(value.as_bytes(), label)
+/// Apply the complete daemon-startup LINE credential contract without network
+/// access or exposing credential values.
+///
+/// Both values absent means LINE is not configured. A channel secret without an
+/// access token is invalid. Present values must be UTF-8, contain 1..=4096
+/// printable ASCII bytes without whitespace, and the access token is required
+/// whenever either value is present.
+pub fn validate_credentials(
+    access_token: Option<&OsStr>,
+    channel_secret: Option<&OsStr>,
+) -> EmoResult<()> {
+    match (access_token, channel_secret) {
+        (None, None) => Ok(()),
+        (None, Some(_)) => Err(EmoError::InvalidInput(
+            "LINE channel secret requires a channel access token".into(),
+        )),
+        (Some(access_token), channel_secret) => {
+            let access_token = access_token.to_str().ok_or_else(|| {
+                EmoError::InvalidInput("LINE channel access token must be UTF-8".into())
+            })?;
+            validate_credential_bytes(access_token.as_bytes(), "channel access token")?;
+            if let Some(secret) = channel_secret {
+                let secret = secret.to_str().ok_or_else(|| {
+                    EmoError::InvalidInput("LINE channel secret must be UTF-8".into())
+                })?;
+                validate_credential_bytes(secret.as_bytes(), "channel secret")?;
+            }
+            Ok(())
+        }
+    }
 }
 
 fn validate_credential_bytes(value: &[u8], label: &str) -> EmoResult<()> {
@@ -154,5 +182,44 @@ mod tests {
         let debug = format!("{config:?}");
         assert!(!debug.contains("synthetic-token"));
         assert!(debug.contains("channel_secret: None"));
+    }
+
+    #[test]
+    fn pure_credential_validation_matches_startup_presence_and_value_rules() {
+        validate_credentials(None, None).unwrap();
+        validate_credentials(Some(OsStr::new("synthetic-token")), None).unwrap();
+        validate_credentials(
+            Some(OsStr::new("synthetic-token")),
+            Some(OsStr::new("synthetic-secret")),
+        )
+        .unwrap();
+        let oversized = "x".repeat(4_097);
+        for (token, secret) in [
+            (None, Some(OsStr::new("synthetic-secret"))),
+            (Some(OsStr::new("")), None),
+            (Some(OsStr::new("token with spaces")), None),
+            (
+                Some(OsStr::new("synthetic-token")),
+                Some(OsStr::new("secret\nvalue")),
+            ),
+            (Some(OsStr::new(&oversized)), None),
+        ] {
+            let error = validate_credentials(token, secret).unwrap_err().to_string();
+            assert!(!error.contains("synthetic-secret"));
+            assert!(!error.contains("secret\nvalue"));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pure_credential_validation_rejects_non_utf8_without_echoing_values() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let invalid = OsStr::from_bytes(b"synthetic-\xff-token");
+        let error = validate_credentials(Some(invalid), None)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("UTF-8"));
+        assert!(!error.contains("synthetic-"));
     }
 }

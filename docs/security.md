@@ -118,8 +118,9 @@ channel-only grant, or wildcard entries do not authorize LINE sends.
 Every LINE send also requires operation-bound owner confirmation. The owner sets
 `EMO_LINE_SEND_CONFIRMATION_KEY` (at least 32 bytes) in the daemon and owner
 approval terminal environments, never in an agent or MCP environment. The daemon
-rejects direct IPC `send_message` for `line` before decoding, policy evaluation,
-budget charging, or adapter execution, even for a permanently allowlisted target.
+rejects direct IPC `send_message` for `line` after the authorization gate but
+before decoding, recipient/content/channel checks, budget charging, or adapter
+execution, even for a permanently allowlisted target.
 MCP and non-interactive CLI callers can only prepare an exact pending operation;
 the preparation response contains metadata, never a second copy of the body.
 The owner must inspect its destination and full content and approve it through
@@ -132,11 +133,14 @@ be confused with rendered controls. `--yes`
 skips only the prompt, never the visible exact preview. Approval uses an
 HMAC-SHA256 proof bound to the operation id and a digest of channel, operation
 kind, destination, and full message bytes. The daemon atomically consumes the
-proof before execution; default expiry is five minutes measured with a monotonic
-deadline checked under the consume lock, replay and cross-target, cross-content,
-and cross-operation proofs fail closed, and at most 64 pending operations are
-retained in memory. The confirmation IPC deadline covers the LINE HTTP deadline
-plus margin; a post-submission timeout, response-body failure, unparseable
+proof before every post-approval check; current authorization, recipient and
+content validation, channel availability/capability, and only then the budget
+charge and adapter execution occur in that order. Default expiry is five minutes
+measured with a monotonic deadline checked under the consume lock, replay and
+cross-target, cross-content, and cross-operation proofs fail closed, and at most
+64 pending operations are retained in memory. The confirmation IPC deadline
+covers the LINE HTTP deadline plus margin; a post-submission timeout,
+response-body failure, unparseable
 success response, ambiguous non-200 HTTP status (including 5xx), or
 malformed/mismatched/unexpected confirmation IPC response is reported as the
 content-free `delivery_outcome_unknown` IPC error and typed as
@@ -204,8 +208,9 @@ is explicit opt-in.
   push; when supplied, both are zeroizing, redacted `SecretBytes`. The secret is
   reserved for a future fail-closed webhook signature verifier and is not
   required by the official push contract. Production requests are pinned to
-  `https://api.line.me`, redirects are disabled, and error bodies are never
-  logged. Invalid or expired bearer-token 401 responses are credential failures;
+  `https://api.line.me`, redirects are disabled, and ambient/system or explicitly
+  configured proxies cannot reroute requests; error bodies are never logged.
+  Invalid or expired bearer-token 401 responses are credential failures;
   403 responses are permission denials. The low-level reply client exists, but
   the daemon rejects `reply_to` because no verified reply-token source exists.
   Receive remains fail closed: LINE requires a public HTTPS webhook, while public

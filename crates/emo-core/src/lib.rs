@@ -38,6 +38,8 @@ pub enum EmoError {
     DesktopInternal(String),
     #[error("channel operation failed: {0}")]
     Channel(String),
+    #[error("requested channel is not configured or cannot perform this operation")]
+    ChannelUnavailable,
     #[error("daemon IPC failed: {0}")]
     Ipc(String),
     #[error("delivery outcome is unknown; do not retry or reapprove automatically")]

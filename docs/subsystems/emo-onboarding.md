@@ -107,8 +107,13 @@ Offline mode:
 
 - never starts, stops, signals, or contacts the daemon;
 - performs no network I/O and opens no channel connection;
-- never requests environment values for fields marked secret;
-- reports credential references as `present` / `value_inspected: false` only;
+- normally treats fields marked secret as presence-only;
+- makes one documented exception for LINE: it reads present LINE credential
+  values locally and applies the same pure UTF-8/printable-ASCII/length/pairing
+  contract as daemon startup, without network access or echoing values;
+- reports credential references truthfully: present LINE credentials use
+  `value_inspected: true`, while all other references remain
+  `present` / `value_inspected: false` only;
 - validates non-secret fields without echoing their values;
 - reads only existing local files and does not create `EMO_HOME` or runtime
   files;
@@ -116,9 +121,10 @@ Offline mode:
 
 Configuration validation is intentionally narrower than a live probe. Presence
 does not prove that a token is valid. `configured: "configured"` means required
-references are present and locally validated non-secret fields satisfy their
-profiles; it does not prove platform authorization, reachability, target
-validity, or permission to send.
+references are present and all applicable local pure-validation contracts and
+non-secret field profiles are satisfied; for LINE this includes rejecting a
+channel secret without an access token. It does not prove platform authorization,
+reachability, target validity, or permission to send.
 
 Credential-bearing endpoint overrides fail closed to explicit official host
 and path allowlists. Feishu additionally accepts the official Lark international
@@ -229,9 +235,11 @@ same report and process exit code.
 ## Tests
 
 Registry tests pin the implemented set/order and exclude planned channels.
-Diagnostic tests cover exact partial-pair reasons, secret non-access, endpoint
-redaction, schema key stability, exit-code precedence, unknown/filter ordering,
-WeChat poll bounds, Discord intent-flag values, Mastodon configuration and
+Diagnostic tests cover exact partial-pair reasons, secret non-access outside the
+LINE pure-validation exception, LINE invalid-pair/shape and non-UTF-8 redaction,
+endpoint redaction, schema key stability, exit-code precedence,
+unknown/filter ordering, WeChat poll bounds, Discord intent-flag values,
+Mastodon configuration and
 redaction, Viber's exact receiver allowlist and blocked receive state, empty
 schemas, forbidden columns, permissions, and missing or uncheckpointed stores.
 CLI integration tests run with a fake daemon that

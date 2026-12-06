@@ -860,7 +860,9 @@ fn doctor_offline(
     if json {
         println!("{}", serde_json::to_string_pretty(&report)?);
     } else {
-        println!("emo doctor — offline local audit (no daemon, network, or secret values)");
+        println!(
+            "emo doctor — offline local audit (no daemon or network; secret values are never printed)"
+        );
         for check in &report.checks {
             println!(
                 "{:?} {}: {}",
