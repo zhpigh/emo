@@ -38,9 +38,12 @@ onboarding registry.
 ### Shop customer service (`SHOP_BA_CHAT`)
 
 The official Open Platform includes a business-account customer-service category.
-Current review findings identify `SHOP_BA_CHAT` as the permission gate and
-`SEND_MSG` as both the send API identifier and the inbound private-message event
-identifier. Those two directions must not be conflated.
+The review identifies `SHOP_BA_CHAT` as the permission gate and `SEND_MSG` as a
+customer-service inbound event label based on the task's reviewed reference. The
+accessible official catalog did not independently confirm that event identifier
+or its delivery contract. Secondary documentation separately lists a send endpoint
+whose path ends in `/send_msg`; that path fragment does not establish that the
+send API identifier is `SEND_MSG` or that its contract matches the inbound event.
 
 The accessible official catalog used here did not expose the full customer-service
 request/event body. Secondary documentation records a send endpoint of
