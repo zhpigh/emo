@@ -1,10 +1,12 @@
 # Harness adapter artifacts
 
 This directory contains packaging planning metadata for the official user-scope
-stdio contracts implemented by `emo-harness`. It is not a second registry and it
-does not contain executable plugins. The Rust registry remains authoritative for
-`emo setup`; the current CLI writes plans through its host-owned transactional
-setup path.
+stdio contracts implemented by `emo-harness`, plus the connector-style Orca
+entry. The Orca descriptor is connector-style: its future artifact would register
+the local `emo-mcp` executable through Orca's own official CLI instead of editing
+a configuration file. It is not a second registry and it does not contain
+executable plugins. The Rust registry remains authoritative for `emo setup`; the
+current CLI writes plans through its host-owned transactional setup path.
 
 Each descriptor follows the item-88 plugin-v1 manifest shape, including its
 exact field allowlist. Every descriptor uses only `harness.plan`, has an empty
@@ -41,6 +43,7 @@ content.
 | `t3-code` | `~/.t3/userdata/settings.json` | exact `EMO_T3_CODE_SETTINGS_PATH` override wins; absolute `T3CODE_HOME` selects `<home>/userdata/settings.json`; flattened stdio schema; any opaque `projectSettingsOverrides[*].mcpServers.emo` entry requires acknowledgment; changed effective-settings bytes and a final-file symlink fail closed before writes; strict JSON and no live session |
 | `gptme` | `$XDG_CONFIG_HOME/gptme/config.toml` or `~/.config/gptme/config.toml` | exact `EMO_GPTME_CONFIG_PATH` override; XDG redirect requires installation evidence; comment-preserving TOML; explicit `enabled = false` or `auto_start = false` and sibling runtime/local overlays abort; workspace `gptme.toml`/`gptme.local.toml` and `.github/gptme.toml`/`.github/gptme.local.toml` are checked read-only for project override/disablement; absent optional `auto_start` is not classified as an explicit project override; workspace symlinks and changed project bytes fail closed; no live session |
 | `goose` | `$XDG_CONFIG_HOME/goose/config.yaml`, `~/.config/goose/config.yaml`, or `$GOOSE_PATH_ROOT/config/config.yaml` | etcetera 0.11 XDG default on macOS and Linux; exact `EMO_GOOSE_CONFIG_PATH` override; aliases, tags and merge keys rejected; provider/model/permission policy preserved; no live session |
+| `orca` | none: a connector-style registration with `orca bot tools add` | registers the local `emo-mcp` executable as the Orca bot tool `emo`; a same-name tool is never overwritten and never removed first, and an inherited name counts as taken too; `orca bot tools connect` stays a human step; the `orca agent-context` schema snapshot and the official `orca bot tools --json` listing envelope are the contract evidence, and no live `orca bot tools add`/`rm` was executed; the adapter is library-level only and is not wired into `emo setup` or `emo harness show` |
 
 Official sources and verification labels are recorded in the Rust registry and
 [the Harness matrix](../../docs/harness-matrix.md). Descriptor values are mirrored
