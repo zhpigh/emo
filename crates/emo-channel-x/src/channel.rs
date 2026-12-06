@@ -1157,6 +1157,23 @@ mod tests {
         panic!("timed out waiting for {context}");
     }
 
+    /// Advance a paused clock until the transport observes `count` requests.
+    /// The poller may still be finishing the preceding page when the clock
+    /// moves, so allow its next sleep to be registered before advancing again.
+    async fn advance_until_calls(transport: &PollingTransport, count: usize, interval: Duration) {
+        for _ in 0..10 {
+            tokio::time::advance(interval).await;
+            tokio::task::yield_now().await;
+            if transport.tokens().len() >= count {
+                return;
+            }
+        }
+        panic!(
+            "timed out waiting for {count} polls; saw {:?}",
+            transport.tokens()
+        );
+    }
+
     async fn receive_event(receiver: &mut mpsc::Receiver<InboundMessage>) -> InboundMessage {
         for _ in 0..10_000 {
             match receiver.try_recv() {
@@ -1170,7 +1187,7 @@ mod tests {
         panic!("timed out waiting for an inbound event");
     }
 
-    async fn finish_task(mut task: tokio::task::JoinHandle<()>, context: &str) {
+    async fn finish_task(task: tokio::task::JoinHandle<()>, context: &str) {
         yield_until(|| task.is_finished(), context).await;
         task.await.unwrap();
     }
@@ -1736,8 +1753,7 @@ mod tests {
         let handle = tokio::spawn(run_polling(task));
         tokio::task::yield_now().await;
 
-        tokio::time::advance(interval).await;
-        yield_until(|| transport.tokens().len() == 1, "first newest poll").await;
+        advance_until_calls(&transport, 1, interval).await;
         let first = receive_event(&mut receiver).await;
         assert_eq!(first.envelope.message_id, "101");
 
@@ -1754,8 +1770,7 @@ mod tests {
             reconciled_event_id: None,
         });
 
-        tokio::time::advance(interval).await;
-        yield_until(|| transport.tokens().len() == 2, "intervening backlog poll").await;
+        advance_until_calls(&transport, 2, interval).await;
         // The durable file is the pre-request replay checkpoint. After the
         // backlog request it therefore still names that backlog token, rather
         // than the advanced newest-lane position.
@@ -1770,8 +1785,7 @@ mod tests {
         )
         .await;
 
-        tokio::time::advance(interval).await;
-        yield_until(|| transport.tokens().len() == 3, "next newest poll").await;
+        advance_until_calls(&transport, 3, interval).await;
         yield_until(
             || {
                 let entries = ambiguous.lock().unwrap();
