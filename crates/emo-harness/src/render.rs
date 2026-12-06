@@ -7,7 +7,9 @@ use serde::{
 };
 use serde_json::{Value, json};
 use toml_edit::{Array, DocumentMut, Item, Table, value};
-use yaml_edit::{Mapping, ScalarType, ScalarValue, Sequence, YamlFile, YamlNode, yaml_eq};
+use yaml_edit::{
+    AsYaml, Mapping, ScalarType, ScalarValue, Sequence, SyntaxKind, YamlFile, YamlNode, yaml_eq,
+};
 
 use crate::{Format, HarnessAdapter, McpServerSpec};
 
@@ -168,6 +170,82 @@ fn validate_yaml_node(node: &YamlNode) -> Result<()> {
     }
 }
 
+const HERMES_YAML_MERGE_AMBIGUITY: &str = "Hermes YAML mcp_servers configuration with aliases or merge keys is unsupported; use a direct mapping without aliases or merge keys";
+
+fn yaml_node_contains_alias(node: &YamlNode) -> bool {
+    node.as_alias().is_some()
+        || node.as_node().is_some_and(|syntax| {
+            syntax
+                .descendants()
+                .any(|child| child.kind() == SyntaxKind::ALIAS)
+        })
+}
+
+fn is_yaml_merge_key(key: &YamlNode) -> bool {
+    match key {
+        YamlNode::Scalar(scalar) => scalar.value() == "<<",
+        YamlNode::TaggedNode(tagged) => tagged.resolved_tag().as_deref() == Some("!!merge"),
+        _ => false,
+    }
+}
+
+fn validate_no_merge_keys(node: &YamlNode) -> Result<()> {
+    match node {
+        YamlNode::Mapping(mapping) => {
+            for entry in mapping.entries() {
+                let key = entry
+                    .key_node()
+                    .ok_or_else(|| anyhow!("invalid YAML: mapping key missing"))?;
+                ensure!(!is_yaml_merge_key(&key), "{HERMES_YAML_MERGE_AMBIGUITY}");
+                validate_no_merge_keys(&key)?;
+                if let Some(value) = entry.value_node() {
+                    validate_no_merge_keys(&value)?;
+                }
+            }
+        }
+        YamlNode::Sequence(sequence) => {
+            for value in sequence.values() {
+                validate_no_merge_keys(&value)?;
+            }
+        }
+        YamlNode::TaggedNode(tagged) => {
+            if let Some(mapping) = tagged.as_mapping() {
+                validate_no_merge_keys(&YamlNode::Mapping(mapping))?;
+            }
+            if let Some(sequence) = tagged.as_sequence() {
+                validate_no_merge_keys(&YamlNode::Sequence(sequence))?;
+            }
+        }
+        YamlNode::Scalar(_) | YamlNode::Alias(_) => {}
+    }
+    Ok(())
+}
+
+/// `yaml-edit` lookup and insertion use direct children, while Hermes resolves
+/// YAML 1.1 merge keys. Reject root merge/alias keys and any alias or merge key
+/// in the `mcp_servers` subtree before mutation so setup cannot shadow an
+/// effective server or conflict without noticing it.
+fn validate_hermes_merge_ambiguity(root: &Mapping) -> Result<()> {
+    for entry in root.entries() {
+        let key = entry
+            .key_node()
+            .ok_or_else(|| anyhow!("invalid YAML: mapping key missing"))?;
+        ensure!(
+            !yaml_node_contains_alias(&key),
+            "{HERMES_YAML_MERGE_AMBIGUITY}"
+        );
+        validate_no_merge_keys(&key)?;
+    }
+    if let Some(servers) = root.get("mcp_servers") {
+        ensure!(
+            !yaml_node_contains_alias(&servers),
+            "{HERMES_YAML_MERGE_AMBIGUITY}"
+        );
+        validate_no_merge_keys(&servers)?;
+    }
+    Ok(())
+}
+
 fn continue_server_entry(command: &str, home: &str) -> Mapping {
     let env = Mapping::new();
     env.set("EMO_HOME", home);
@@ -211,6 +289,7 @@ fn render_hermes_yaml(existing: Option<&str>, command: &str, home: &str) -> Resu
         .as_mapping()
         .ok_or_else(|| anyhow!("Hermes YAML config must be a mapping"))?;
     validate_yaml_mapping(&root)?;
+    validate_hermes_merge_ambiguity(&root)?;
     let servers = if root.contains_key("mcp_servers") {
         root.get_mapping("mcp_servers")
             .ok_or_else(|| anyhow!("mcp_servers must be a mapping"))?

@@ -833,6 +833,83 @@ fn hermes_yaml_rejects_duplicate_keys_and_never_guesses_lazy_mode() {
 }
 
 #[test]
+fn hermes_yaml_rejects_merge_and_alias_ambiguity_without_echoing_contents() {
+    let adapter = ADAPTERS.iter().find(|a| a.id == "hermes-agent").unwrap();
+    for input in [
+        r#"defaults: &defaults
+  mcp_servers:
+    emo:
+      command: shadow-secret-canary
+other_setting: preserve
+<<: *defaults
+"#,
+        r#"defaults: &defaults
+  mcp_servers:
+    other:
+      command: keep-secret-canary
+<<: *defaults
+"#,
+        r#"first: &first
+  mcp_servers:
+    emo:
+      command: shadow-secret-canary
+second: &second
+  mcp_servers:
+    other:
+      command: keep-secret-canary
+<<: [*first, *second]
+"#,
+        r#"defaults: &defaults
+  mcp_servers:
+    other:
+      command: keep-secret-canary
+!!merge <<: *defaults
+"#,
+        r#"defaults: &defaults
+  mcp_servers:
+    other:
+      command: keep-secret-canary
+!!merge '<<': *defaults
+"#,
+        r#"key: &key mcp_servers
+*key:
+  other:
+    command: keep-secret-canary
+"#,
+        r#"defaults: &defaults
+  other:
+    command: keep-secret-canary
+mcp_servers: *defaults
+"#,
+        r#"defaults: &defaults
+  emo:
+    command: shadow-secret-canary
+  other:
+    command: keep-secret-canary
+mcp_servers:
+  <<: *defaults
+"#,
+        r#"mcp_servers:
+  other:
+    <<: &defaults
+      command: keep-secret-canary
+"#,
+        r#"command: &command keep-secret-canary
+mcp_servers:
+  other:
+    command: *command
+"#,
+    ] {
+        let error = adapter.render(Some(input), &fixture_spec()).unwrap_err();
+        let message = format!("{error:#}");
+        assert!(message.contains("aliases or merge keys"), "{message}");
+        assert!(!message.contains("shadow-secret-canary"), "{message}");
+        assert!(!message.contains("keep-secret-canary"), "{message}");
+        assert!(!message.contains("defaults"), "{message}");
+    }
+}
+
+#[test]
 fn new_adapter_renderers_use_the_official_server_containers_and_shapes() {
     let fixtures: Vec<Value> = serde_json::from_str(include_str!("fixtures/install.json")).unwrap();
     for id in [

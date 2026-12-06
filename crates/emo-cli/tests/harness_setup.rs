@@ -430,6 +430,61 @@ fn hermes_yaml_errors_abort_planning_before_any_write() {
 }
 
 #[test]
+fn hermes_merge_ambiguity_aborts_planning_before_any_write() {
+    for ambiguous in [
+        r#"defaults: &defaults
+  mcp_servers:
+    emo:
+      command: shadow-secret-canary
+other_setting: preserve
+<<: *defaults
+"#,
+        r#"defaults: &defaults
+  mcp_servers:
+    other:
+      command: keep-secret-canary
+<<: *defaults
+"#,
+        r#"defaults: &defaults
+  emo:
+    command: shadow-secret-canary
+  other:
+    command: keep-secret-canary
+mcp_servers:
+  <<: *defaults
+"#,
+    ] {
+        let user = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let target = user.path().join("hermes/config.yaml");
+        fs::create_dir_all(target.parent().unwrap()).unwrap();
+        fs::write(&target, ambiguous).unwrap();
+        let claude = user.path().join(".claude.json");
+        let claude_before = r#"{"mcpServers":{"other":{"command":"other"}}}"#;
+        fs::write(&claude, claude_before).unwrap();
+        let options = SetupOptions {
+            user_home: user.path().into(),
+            config_overrides: [("EMO_HERMES_CONFIG_PATH", target.clone())].into(),
+            emo_home: home.path().into(),
+            mcp_command: std::env::current_exe().unwrap(),
+            daemon_command: None,
+            path_entries: vec![],
+            dry_run: false,
+        };
+
+        let error = plan(&options).unwrap_err();
+        let message = format!("{error:#}");
+        assert!(message.contains("aliases or merge keys"), "{message}");
+        assert!(!message.contains("shadow-secret-canary"), "{message}");
+        assert!(!message.contains("keep-secret-canary"), "{message}");
+        assert!(!message.contains("defaults"), "{message}");
+        assert_eq!(fs::read(&target).unwrap(), ambiguous.as_bytes());
+        assert_eq!(fs::read(&claude).unwrap(), claude_before.as_bytes());
+        assert_eq!(fs::read_dir(home.path()).unwrap().count(), 0);
+    }
+}
+
+#[test]
 fn registry_queries_and_setup_preview_are_read_only_and_redacted() {
     let root = tempfile::tempdir().unwrap();
     let private = root.path().join("private-location-canary");

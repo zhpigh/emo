@@ -38,7 +38,7 @@ intercept prompts, execute hooks, or persist credentials or message content.
 | `amazon-q-developer-cli` | `~/.aws/amazonq/mcp.json` | certified only for the built-in default agent's legacy global config; default detection requires an existing file or `EMO_AMAZON_Q_MCP_PATH`; custom/user-default agents need `useLegacyMcpJson: true`; workspace MCP files are not written; strict JSON and no live session |
 | `kilocode` | `~/.config/kilo/kilo.json` | CLI docs recommend `kilo.json` while settings docs call `kilo.jsonc` standard, with no same-scope precedence; alternate-only defaults are not detected, coexisting supported global filenames fail closed, and `EMO_KILO_CONFIG_PATH` may create only an isolated exact file; JSONC and live sessions excluded |
 | `openclaw` | `~/.openclaw/openclaw.json` | existing strict JSON by default; `OPENCLAW_CONFIG_PATH` users set `EMO_OPENCLAW_CONFIG_PATH`; normal JSON5 fails closed; no telemetry setting is changed |
-| `hermes-agent` | `~/.hermes/config.yaml` | existing YAML by default; `EMO_HERMES_CONFIG_PATH` may create an exact file; comments preserved; `lazy` omitted without a prior live schema cache |
+| `hermes-agent` | `~/.hermes/config.yaml` | existing YAML by default; `EMO_HERMES_CONFIG_PATH` may create an exact file; comments preserved; aliases or merge keys affecting `mcp_servers` fail closed; `lazy` omitted without a prior live schema cache |
 
 Official sources and verification labels are recorded in the Rust registry and
 [the Harness matrix](../../docs/harness-matrix.md). Descriptor values are mirrored
