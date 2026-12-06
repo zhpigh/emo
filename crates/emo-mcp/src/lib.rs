@@ -156,7 +156,7 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "send_message",
-            "description": "Send a text message or a local file through a connected channel. Google Chat (googlechat), Microsoft Teams (teams), and Viber (viber) are text-only; file_path is unsupported for all three. Viber receive is blocked pending owner-approved public webhook ingress. Use wechat for WeChat, wecom for Enterprise WeChat, slack for Slack, googlechat for Google Chat, teams for Microsoft Teams, and viber for Viber; these are separate channels.",
+            "description": "Send a text message or a local file through a connected channel. Google Chat (googlechat), Microsoft Teams (teams), and Viber (viber) are text-only; file_path is unsupported for all three. Microsoft Teams rejects reply_to. Viber receive is blocked pending owner-approved public webhook ingress. Use wechat for WeChat, wecom for Enterprise WeChat, slack for Slack, googlechat for Google Chat, teams for Microsoft Teams, and viber for Viber; these are separate channels.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -164,7 +164,7 @@ pub fn tool_definitions() -> Vec<Value> {
                     "conversation_id": { "type": "string", "description": "Feishu chat id; DingTalk, QQ, or WeCom user:<id> / group:<id>; Discord channel:<channel_id>; Slack channel:<channel_id> / dm:<app_dm_id>; Telegram chat:<numeric_chat_id> or chat:<numeric_chat_id>:topic:<topic_id>; Google Chat spaces/{space_id}; Teams <official-service-url>|conversation:<conversation-id>; Viber user:<viber_user_id>" },
                     "text": { "type": "string" },
                     "file_path": { "type": "string", "description": "Path inside EMO_SEND_ROOT for channels that support file sends; arbitrary local paths are rejected. Google Chat (googlechat), Microsoft Teams (teams), and Viber (viber) are text-only and reject file_path." },
-                    "reply_to": { "type": "string" }
+                    "reply_to": { "type": "string", "description": "Reply reference for channels that support replies; Microsoft Teams rejects it." }
                 },
                 "required": ["channel", "conversation_id"],
                 "additionalProperties": false
@@ -259,6 +259,9 @@ async fn call_tool(client: &IpcClient, params: &Value) -> Result<String, String>
             let channel = required_string(&arguments, "channel")?;
             let conversation_id = required_string(&arguments, "conversation_id")?;
             let reply_to = optional_string(&arguments, "reply_to")?;
+            if channel == "teams" && reply_to.is_some() {
+                return Err("Microsoft Teams replies are unsupported".into());
+            }
             let text = arguments.get("text").and_then(Value::as_str);
             let file_path = arguments.get("file_path").and_then(Value::as_str);
             let (body_base64, file_name) = match (text, file_path) {
@@ -455,7 +458,14 @@ mod tests {
                 .unwrap()
                 .contains("Viber receive is blocked")
         );
+        assert!(description.contains("Microsoft Teams rejects reply_to"));
         let schema = &send["inputSchema"]["properties"];
+        assert!(
+            schema["reply_to"]["description"]
+                .as_str()
+                .unwrap()
+                .contains("Microsoft Teams rejects it")
+        );
         assert!(
             schema["file_path"]["description"]
                 .as_str()

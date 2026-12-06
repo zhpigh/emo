@@ -8,7 +8,8 @@ use emo_core::{EmoError, EmoResult, InboundMessage};
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use tokio::net::TcpStream;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{Notify, mpsc, watch};
+use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep_until, timeout};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -481,6 +482,74 @@ async fn wait_for_stop(stop: &mut watch::Receiver<bool>) {
     }
 }
 
+struct RetiredDrain {
+    task: Option<JoinHandle<()>>,
+}
+
+impl Drop for RetiredDrain {
+    fn drop(&mut self) {
+        if let Some(task) = self.task.as_mut() {
+            task.abort();
+        }
+    }
+}
+
+fn spawn_retired_drain(
+    socket: Box<dyn TeamsSocketSession>,
+    sender: mpsc::Sender<InboundMessage>,
+    stop: watch::Receiver<bool>,
+) -> (RetiredDrain, Notify) {
+    let done = Notify::new();
+    let finished = done.clone();
+    let task = tokio::spawn(async move {
+        drain_retired(socket, sender, stop, Instant::now() + DRAIN_IDLE_TIME).await;
+        finished.notify_one();
+    });
+    (RetiredDrain { task: Some(task) }, done)
+}
+
+async fn drain_retired(
+    mut socket: Box<dyn TeamsSocketSession>,
+    sender: mpsc::Sender<InboundMessage>,
+    mut stop: watch::Receiver<bool>,
+    mut idle_deadline: Instant,
+) {
+    loop {
+        let activity = tokio::select! {
+            biased;
+            _ = wait_for_stop(&mut stop) => {
+                socket.close().await;
+                return;
+            }
+            activity = socket.next_activity() => {
+                let Some(activity) = activity.ok().flatten() else {
+                    socket.close().await;
+                    return;
+                };
+                idle_deadline = Instant::now() + DRAIN_IDLE_TIME;
+                activity
+            }
+            _ = sleep_until(idle_deadline) => {
+                socket.close().await;
+                return;
+            }
+        };
+        tokio::select! {
+            biased;
+            _ = wait_for_stop(&mut stop) => {
+                socket.close().await;
+                return;
+            }
+            result = deliver(&mut *socket, activity, &sender) => {
+                if result.is_err() {
+                    socket.close().await;
+                    return;
+                }
+            }
+        }
+    }
+}
+
 pub(crate) async fn run_gateway(
     connector: Arc<dyn TeamsConnector>,
     sender: mpsc::Sender<InboundMessage>,
@@ -489,7 +558,8 @@ pub(crate) async fn run_gateway(
 ) {
     let mut backoff = Duration::from_secs(1);
     let mut current: Option<Box<dyn TeamsSocketSession>> = None;
-    let mut retired: Option<(Box<dyn TeamsSocketSession>, Instant)> = None;
+    let mut retired: Option<RetiredDrain> = None;
+    let mut retired_done: Option<Notify> = None;
     let mut retry_at = Instant::now();
     loop {
         let refresh = current.as_ref().and_then(|socket| socket.refresh());
@@ -508,20 +578,40 @@ pub(crate) async fn run_gateway(
                 .unwrap_or(Err(ConnectError::Transport))
         };
         tokio::pin!(reopen);
+        let retired_wait = {
+            let done = retired_done.clone();
+            async move {
+                if let Some(done) = done {
+                    done.notified().await;
+                    true
+                } else {
+                    std::future::pending::<bool>().await
+                }
+            }
+        };
+        tokio::pin!(retired_wait);
         loop {
             tokio::select! {
                 biased;
                 _ = wait_for_stop(&mut stop) => {
                     connected.store(false, Ordering::SeqCst);
+                    if let Some(mut drain) = retired.take()
+                        && let Some(task) = drain.task.as_mut()
+                        && timeout(Duration::from_secs(2), task).await.is_err()
+                    {
+                        task.abort();
+                    }
                     if let Some(mut socket) = current { socket.close().await; }
-                    if let Some((mut socket, _)) = retired { TeamsSocketSession::close(&mut *socket).await; }
                     return;
                 }
                 result = &mut reopen, if open_at.is_some() => {
                     match result {
                         Ok(socket) => {
                             if let Some(old) = current.replace(socket) {
-                                retired = Some((old, Instant::now() + DRAIN_IDLE_TIME));
+                                let (drain, done) =
+                                    spawn_retired_drain(old, sender.clone(), stop.subscribe());
+                                retired = Some(drain);
+                                retired_done = Some(done);
                             }
                             connected.store(true, Ordering::SeqCst);
                             backoff = Duration::from_secs(1);
@@ -529,6 +619,7 @@ pub(crate) async fn run_gateway(
                         }
                         Err(error) if error.is_fatal() => {
                             connected.store(false, Ordering::SeqCst);
+                            drop(retired.take());
                             tracing::warn!(channel = "teams", %error, "Teams connection stopped; check registration and restart");
                             return;
                         }
@@ -539,13 +630,9 @@ pub(crate) async fn run_gateway(
                     }
                     break;
                 }
-                outcome = drain_next(&mut retired), if retired.is_some() => {
-                    if let Some(activity) = outcome {
-                        let (socket, _) = retired.as_mut().expect("enabled only with a retired socket");
-                        if deliver(&mut **socket, activity, &sender).await.is_ok() { continue; }
-                    }
-                    // Dropping the retired socket never blocks the active one.
+                _ = &mut retired_wait => {
                     retired = None;
+                    retired_done = None;
                     break;
                 }
                 outcome = next(&mut current), if current.is_some() => {
@@ -556,7 +643,10 @@ pub(crate) async fn run_gateway(
                         continue;
                     }
                     connected.store(false, Ordering::SeqCst);
-                    if socket.terminal_close() { return; }
+                    if socket.terminal_close() {
+                        drop(retired.take());
+                        return;
+                    }
                     current = None;
                     retry_at = retry_at.max(Instant::now() + retry_delay(ConnectError::Transport, backoff));
                     backoff = (backoff * 2).min(MAX_BACKOFF);
@@ -577,24 +667,6 @@ async fn next(
         .await
 }
 
-async fn drain_next(
-    retired: &mut Option<(Box<dyn TeamsSocketSession>, Instant)>,
-) -> Option<ActivityFrame> {
-    let (socket, deadline) = retired
-        .as_mut()
-        .expect("enabled only with a retired socket");
-    let idle_deadline = *deadline;
-    tokio::select! {
-        biased;
-        activity = socket.next_activity() => {
-            let activity = activity.ok()??;
-            *deadline = Instant::now() + DRAIN_IDLE_TIME;
-            Some(activity)
-        }
-        _ = sleep_until(idle_deadline) => None,
-    }
-}
-
 fn retry_delay(error: ConnectError, backoff: Duration) -> Duration {
     if let ConnectError::RateLimited(Some(delay)) = error {
         return delay;
@@ -606,6 +678,8 @@ fn retry_delay(error: ConnectError, backoff: Duration) -> Duration {
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::collections::VecDeque;
+    use std::sync::atomic::{AtomicBool, AtomicUsize};
 
     struct VerifyingAck {
         receiver: mpsc::Receiver<InboundMessage>,
@@ -630,10 +704,66 @@ mod tests {
 
     struct DrainSession {
         activity: Option<ActivityFrame>,
+        close_after_activity: bool,
+        acknowledged: Arc<AtomicUsize>,
+        closed: Arc<AtomicBool>,
     }
 
     #[async_trait]
     impl TeamsSocketSession for DrainSession {
+        async fn next_activity(&mut self) -> EmoResult<Option<ActivityFrame>> {
+            match self.activity.take() {
+                Some(activity) => Ok(Some(activity)),
+                None if self.close_after_activity => Ok(None),
+                None => std::future::pending().await,
+            }
+        }
+
+        async fn acknowledge(&mut self, _: &ActivityFrame, _: u16) -> EmoResult<()> {
+            self.acknowledged.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+
+        async fn close(&mut self) {
+            self.closed.store(true, Ordering::SeqCst);
+        }
+    }
+
+    struct SlowRetiredSession {
+        activities: VecDeque<ActivityFrame>,
+        ack_started: Arc<Notify>,
+        release_ack: Arc<Notify>,
+        acknowledged: Arc<AtomicUsize>,
+    }
+
+    #[async_trait]
+    impl TeamsSocketSession for SlowRetiredSession {
+        async fn next_activity(&mut self) -> EmoResult<Option<ActivityFrame>> {
+            match self.activities.pop_front() {
+                Some(activity) => Ok(Some(activity)),
+                None => std::future::pending().await,
+            }
+        }
+
+        async fn acknowledge(&mut self, _: &ActivityFrame, _: u16) -> EmoResult<()> {
+            if self.acknowledged.fetch_add(1, Ordering::SeqCst) == 0 {
+                self.ack_started.notify_one();
+                self.release_ack.notified().await;
+            }
+            Ok(())
+        }
+
+        fn refresh(&self) -> Option<(Instant, String)> {
+            Some((Instant::now(), "retired-connection".into()))
+        }
+    }
+
+    struct ActiveSession {
+        activity: Option<ActivityFrame>,
+    }
+
+    #[async_trait]
+    impl TeamsSocketSession for ActiveSession {
         async fn next_activity(&mut self) -> EmoResult<Option<ActivityFrame>> {
             match self.activity.take() {
                 Some(activity) => Ok(Some(activity)),
@@ -646,14 +776,85 @@ mod tests {
         }
     }
 
-    fn message() -> ActivityFrame {
+    struct FairnessConnector {
+        calls: AtomicUsize,
+        ack_started: Arc<Notify>,
+        release_ack: Arc<Notify>,
+        acknowledged: Arc<AtomicUsize>,
+    }
+
+    #[async_trait]
+    impl TeamsConnector for FairnessConnector {
+        async fn connect(
+            &self,
+            replaces: Option<&str>,
+        ) -> Result<Box<dyn TeamsSocketSession>, ConnectError> {
+            match self.calls.fetch_add(1, Ordering::SeqCst) {
+                0 => {
+                    assert!(replaces.is_none());
+                    Ok(Box::new(SlowRetiredSession {
+                        activities: VecDeque::from([
+                            message_with_id("retired-1"),
+                            message_with_id("retired-2"),
+                        ]),
+                        ack_started: self.ack_started.clone(),
+                        release_ack: self.release_ack.clone(),
+                        acknowledged: self.acknowledged.clone(),
+                    }))
+                }
+                1 => {
+                    assert_eq!(replaces, Some("retired-connection"));
+                    Ok(Box::new(ActiveSession {
+                        activity: Some(message_with_id("active-1")),
+                    }))
+                }
+                _ => Err(ConnectError::Transport),
+            }
+        }
+    }
+
+    struct TerminalSession;
+
+    #[async_trait]
+    impl TeamsSocketSession for TerminalSession {
+        async fn next_activity(&mut self) -> EmoResult<Option<ActivityFrame>> {
+            Ok(None)
+        }
+
+        async fn acknowledge(&mut self, _: &ActivityFrame, _: u16) -> EmoResult<()> {
+            Ok(())
+        }
+
+        fn terminal_close(&self) -> bool {
+            true
+        }
+    }
+
+    struct TerminalConnector(AtomicUsize);
+
+    #[async_trait]
+    impl TeamsConnector for TerminalConnector {
+        async fn connect(
+            &self,
+            _: Option<&str>,
+        ) -> Result<Box<dyn TeamsSocketSession>, ConnectError> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(Box::new(TerminalSession))
+        }
+    }
+
+    fn message_with_id(id: &str) -> ActivityFrame {
         ActivityFrame::new(
             json!({"type":"activity","payload":{
-                "type":"message", "from":{"id":"29:sender"}, "id":"message-id", "text":"fixture",
+                "type":"message", "from":{"id":"29:sender"}, "id":id, "text":"fixture",
                 "serviceUrl":"https://smba.trafficmanager.net/amer/", "conversation":{"id":"19:test@thread.tacv2"}
             }}),
             None,
         )
+    }
+
+    fn message() -> ActivityFrame {
+        message_with_id("message-id")
     }
 
     #[test]
@@ -666,29 +867,132 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn retired_socket_drain_extends_idle_deadline_for_ready_activity() {
+    async fn retired_socket_drain_prioritizes_ready_activity_over_expired_idle_deadline() {
         let expired = Instant::now() - Duration::from_secs(1);
-        let mut retired = Some((
+        let acknowledged = Arc::new(AtomicUsize::new(0));
+        let closed = Arc::new(AtomicBool::new(false));
+        let (sender, mut receiver) = mpsc::channel(1);
+        let (_, stop) = watch::channel(false);
+
+        drain_retired(
             Box::new(DrainSession {
                 activity: Some(message()),
-            }) as Box<dyn TeamsSocketSession>,
+                close_after_activity: true,
+                acknowledged: acknowledged.clone(),
+                closed: closed.clone(),
+            }),
+            sender,
+            stop,
             expired,
-        ));
-        let before = Instant::now();
+        )
+        .await;
 
-        assert!(drain_next(&mut retired).await.is_some());
-        assert!(retired.as_ref().unwrap().1 >= before + DRAIN_IDLE_TIME);
+        assert_eq!(acknowledged.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            receiver.try_recv().unwrap().envelope.message_id,
+            "message-id"
+        );
+        assert!(closed.load(Ordering::SeqCst));
     }
 
     #[tokio::test]
     async fn retired_socket_drain_stops_after_idle_timeout() {
         let expired = Instant::now() - Duration::from_secs(1);
-        let mut retired = Some((
-            Box::new(DrainSession { activity: None }) as Box<dyn TeamsSocketSession>,
-            expired,
-        ));
+        let acknowledged = Arc::new(AtomicUsize::new(0));
+        let closed = Arc::new(AtomicBool::new(false));
+        let (sender, _receiver) = mpsc::channel(1);
+        let (_, stop) = watch::channel(false);
 
-        assert!(drain_next(&mut retired).await.is_none());
+        drain_retired(
+            Box::new(DrainSession {
+                activity: None,
+                close_after_activity: false,
+                acknowledged: acknowledged.clone(),
+                closed: closed.clone(),
+            }),
+            sender,
+            stop,
+            expired,
+        )
+        .await;
+
+        assert_eq!(acknowledged.load(Ordering::SeqCst), 0);
+        assert!(closed.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn retired_ack_does_not_block_active_reads_and_retired_work_still_drains() {
+        let ack_started = Arc::new(Notify::new());
+        let release_ack = Arc::new(Notify::new());
+        let acknowledged = Arc::new(AtomicUsize::new(0));
+        let connector = Arc::new(FairnessConnector {
+            calls: AtomicUsize::new(0),
+            ack_started: ack_started.clone(),
+            release_ack: release_ack.clone(),
+            acknowledged: acknowledged.clone(),
+        });
+        let (sender, mut receiver) = mpsc::channel(8);
+        let connected = Arc::new(AtomicBool::new(false));
+        let (stop_tx, stop) = watch::channel(false);
+        let gateway = tokio::spawn(run_gateway(connector, sender, connected.clone(), stop));
+
+        timeout(Duration::from_secs(2), ack_started.notified())
+            .await
+            .unwrap();
+        let mut retired_one_seen = false;
+        let active = loop {
+            let inbound = timeout(Duration::from_secs(1), receiver.recv())
+                .await
+                .expect("active read blocked by retired ACK")
+                .unwrap();
+            match inbound.envelope.message_id.as_str() {
+                "active-1" => break inbound,
+                "retired-1" => retired_one_seen = true,
+                other => panic!("unexpected fixture message {other}"),
+            }
+        };
+        assert_eq!(active.envelope.message_id, "active-1");
+        assert_eq!(acknowledged.load(Ordering::SeqCst), 1);
+
+        release_ack.notify_one();
+        if !retired_one_seen {
+            let retired = timeout(Duration::from_secs(1), receiver.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(retired.envelope.message_id, "retired-1");
+        }
+        let retired = timeout(Duration::from_secs(1), receiver.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(retired.envelope.message_id, "retired-2");
+        assert_eq!(acknowledged.load(Ordering::SeqCst), 2);
+
+        stop_tx.send_replace(true);
+        timeout(Duration::from_secs(2), gateway)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!connected.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn terminal_close_stops_without_reconnect() {
+        let connector = Arc::new(TerminalConnector(AtomicUsize::new(0)));
+        let (sender, _receiver) = mpsc::channel(1);
+        let connected = Arc::new(AtomicBool::new(false));
+        let (_stop_tx, stop) = watch::channel(false);
+
+        timeout(
+            Duration::from_secs(1),
+            run_gateway(connector.clone(), sender, connected.clone(), stop),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(connector.0.load(Ordering::SeqCst), 1);
+        assert!(!connected.load(Ordering::SeqCst));
     }
 
     #[tokio::test]

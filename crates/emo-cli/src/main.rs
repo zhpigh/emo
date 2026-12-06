@@ -287,6 +287,9 @@ async fn run() -> anyhow::Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         Command::Send(args) => {
+            if args.channel == "teams" && args.reply_to.is_some() {
+                anyhow::bail!("Microsoft Teams replies are unsupported");
+            }
             let client = ensure_running(&paths).await?;
             let (body_base64, file_name) = match (args.text, args.file) {
                 (Some(text), None) => (BASE64.encode(text.as_bytes()), None),

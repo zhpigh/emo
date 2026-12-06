@@ -74,10 +74,11 @@ for global delivery; connectivity in one geo does not establish it for the other
   acknowledged; interactive invokes return `501`. This is in-memory delivery,
   not a durable receipt. A bounded cache deduplicates by conversation and message ID.
 - Sending: the daemon posts a text `message` to the official `serviceUrl`, using
-  `/v3/conversations/{conversationId}/activities` or the documented reply route
-  with the activity ID. It returns an opaque ID from the successful response.
-  emo caps outgoing text at 28,000 UTF-8 bytes and incoming text at 1 MiB. A
-  send is attempted once: on `429`, wait per the service's retry guidance before
+  `/v3/conversations/{conversationId}/activities`. It returns an opaque ID from
+  the successful response. Teams outbound replies are unsupported: any
+  `reply_to` is rejected at the adapter, CLI, MCP, and raw IPC boundaries before
+  a transport send. emo caps outgoing text at 28,000 UTF-8 bytes and incoming
+  text at 1 MiB. A send is attempted once: on `429`, wait per the service's retry guidance before
   explicitly deciding whether to retry; on timeouts, check Teams first to avoid
   duplicates. The [Teams rate-limit guidance](https://learn.microsoft.com/en-us/microsoftteams/platform/bots/how-to/rate-limit)
   provides changeable estimates (including 50 requests/second per app per tenant
@@ -115,8 +116,8 @@ Only the owner (or an operator expressly authorized by the owner) should verify 
    ```
 
    Confirm the returned activity ID and the message in the same Teams conversation.
-   For a reply test, repeat after approval with `--reply-to <inbound-activity-id>`
-   and verify the reply in Teams. MCP uses the same daemon policy and target syntax.
+   Teams replies are unsupported; `--reply-to` and MCP `reply_to` are rejected.
+   MCP uses the same daemon policy and target syntax for ordinary explicit sends.
 4. After a daemon restart, verify old bodies are absent from local reads. Check
    log and store scans without saving test bodies or credentials in evidence. In
    an approved preview window, observe a token renewal and verify receipt still

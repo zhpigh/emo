@@ -32,14 +32,8 @@ impl Write for LogCapture {
 struct RecordingTransport(Mutex<Vec<String>>);
 #[async_trait]
 impl TeamsTransport for RecordingTransport {
-    async fn send_text(
-        &self,
-        destination: Destination,
-        text: &str,
-        reply_to: Option<&str>,
-    ) -> EmoResult<String> {
+    async fn send_text(&self, destination: Destination, text: &str) -> EmoResult<String> {
         assert_eq!(destination.to_string(), TARGET);
-        assert_eq!(reply_to, Some("inbound-1"));
         self.0.lock().unwrap().push(hash_bytes(text.as_bytes()));
         Ok("sent-1".into())
     }
@@ -174,7 +168,7 @@ async fn teams_connects_after_lock_and_round_trips_without_persistence() {
         conversation_id: target.into(),
         body_base64: BASE64.encode(marker.as_bytes()),
         file_name: None,
-        reply_to: Some("inbound-1".into()),
+        reply_to: None,
     };
     assert!(
         client
@@ -192,6 +186,24 @@ async fn teams_connects_after_lock_and_round_trips_without_persistence() {
     assert_eq!(
         transport.0.lock().unwrap().as_slice(),
         &[hash_bytes(marker.as_bytes())]
+    );
+    assert!(
+        client
+            .request(Command::SendMessage {
+                channel: "teams".into(),
+                conversation_id: TARGET.into(),
+                body_base64: BASE64.encode(marker.as_bytes()),
+                file_name: None,
+                reply_to: Some("inbound-1".into()),
+            })
+            .await
+            .is_err(),
+        "Teams reply_to must fail closed through raw IPC"
+    );
+    assert_eq!(
+        transport.0.lock().unwrap().as_slice(),
+        &[hash_bytes(marker.as_bytes())],
+        "rejected reply reached the transport"
     );
     handle.shutdown().await.unwrap();
 

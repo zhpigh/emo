@@ -177,22 +177,19 @@ impl ChannelSender for TeamsChannel {
         text: &SecretBytes,
         reply_to: Option<&str>,
     ) -> EmoResult<SentRef> {
+        if reply_to.is_some() {
+            return Err(EmoError::InvalidInput(
+                "Microsoft Teams replies are unsupported".into(),
+            ));
+        }
         let destination = parse_destination(conversation_id)?;
         if !self.connected.load(Ordering::SeqCst) {
             return Err(EmoError::Unavailable);
         }
-        if reply_to.is_some_and(|id| !reference(id, 512)) {
-            return Err(EmoError::InvalidInput(
-                "Teams reply reference is invalid".into(),
-            ));
-        }
         let message = std::str::from_utf8(text.as_bytes())
             .map_err(|_| EmoError::InvalidInput("Teams text must be valid UTF-8".into()))?;
         let conversation_id = destination.to_string();
-        let message_id = self
-            .transport
-            .send_text(destination, message, reply_to)
-            .await?;
+        let message_id = self.transport.send_text(destination, message).await?;
         Ok(SentRef {
             channel: "teams".into(),
             conversation_id,
@@ -255,7 +252,31 @@ impl Channel for TeamsChannel {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gateway::{ConnectError, TeamsSocketSession};
     use serde_json::json;
+    use std::sync::atomic::AtomicUsize;
+
+    struct CountingTransport(Arc<AtomicUsize>);
+
+    #[async_trait]
+    impl TeamsTransport for CountingTransport {
+        async fn send_text(&self, _: Destination, _: &str) -> EmoResult<String> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok("unexpected-send".into())
+        }
+    }
+
+    struct OfflineConnector;
+
+    #[async_trait]
+    impl TeamsConnector for OfflineConnector {
+        async fn connect(
+            &self,
+            _: Option<&str>,
+        ) -> Result<Box<dyn TeamsSocketSession>, ConnectError> {
+            panic!("reply rejection must not open a socket");
+        }
+    }
 
     #[test]
     fn message_normalization_keeps_only_validated_metadata_and_text() {
@@ -281,6 +302,27 @@ mod tests {
                 .unwrap()
                 .contains("private-content")
         );
+    }
+
+    #[tokio::test]
+    async fn outbound_replies_are_rejected_before_transport() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let channel = TeamsChannel::with_transport_and_connector(
+            Arc::new(CountingTransport(calls.clone())),
+            Arc::new(OfflineConnector),
+        );
+        channel.connected.store(true, Ordering::SeqCst);
+
+        let result = channel
+            .send_text(
+                "https://smba.trafficmanager.net/amer|conversation:19:test@thread.tacv2",
+                &SecretBytes::from_text("fixture"),
+                Some("inbound-1"),
+            )
+            .await;
+
+        assert!(matches!(result, Err(EmoError::InvalidInput(_))));
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
     }
 
     #[test]

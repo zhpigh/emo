@@ -31,12 +31,7 @@ impl fmt::Display for Destination {
 }
 
 impl Destination {
-    fn activity_url(&self, reply_to: Option<&str>) -> EmoResult<Url> {
-        if reply_to.is_some_and(|id| !reference(id, 512)) {
-            return Err(EmoError::InvalidInput(
-                "Teams reply reference is invalid".into(),
-            ));
-        }
+    fn activity_url(&self) -> EmoResult<Url> {
         let mut endpoint = self.service_url.clone();
         let mut segments = endpoint
             .path_segments_mut()
@@ -47,9 +42,6 @@ impl Destination {
             &self.conversation_id,
             "activities",
         ]);
-        if let Some(reply) = reply_to {
-            segments.push(reply);
-        }
         drop(segments);
         Ok(endpoint)
     }
@@ -77,12 +69,7 @@ pub fn parse_destination(value: &str) -> EmoResult<Destination> {
 
 #[async_trait]
 pub trait TeamsTransport: Send + Sync {
-    async fn send_text(
-        &self,
-        destination: Destination,
-        text: &str,
-        reply_to: Option<&str>,
-    ) -> EmoResult<String>;
+    async fn send_text(&self, destination: Destination, text: &str) -> EmoResult<String>;
 }
 
 pub(crate) struct HttpTransport {
@@ -103,8 +90,6 @@ struct TextActivity<'a> {
     kind: &'static str,
     text: &'a str,
     text_format: &'static str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    reply_to_id: Option<&'a str>,
 }
 
 #[derive(Deserialize)]
@@ -114,24 +99,18 @@ struct ActivityResponse {
 
 #[async_trait]
 impl TeamsTransport for HttpTransport {
-    async fn send_text(
-        &self,
-        destination: Destination,
-        text: &str,
-        reply_to: Option<&str>,
-    ) -> EmoResult<String> {
+    async fn send_text(&self, destination: Destination, text: &str) -> EmoResult<String> {
         if text.is_empty() || text.len() > MAX_SEND_BYTES {
             return Err(EmoError::InvalidInput(
                 "Teams text must be between 1 and 28000 bytes".into(),
             ));
         }
-        let endpoint = destination.activity_url(reply_to)?;
+        let endpoint = destination.activity_url()?;
         let token = self.tokens.acquire().await?;
         let activity = TextActivity {
             kind: "message",
             text,
             text_format: "plain",
-            reply_to_id: reply_to,
         };
         let response = self
             .client
@@ -162,21 +141,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn destination_and_reply_keep_connector_prefix_and_use_safe_segments() {
+    fn destination_keeps_connector_prefix_and_uses_safe_segments() {
         let destination = parse_destination("https://smba.trafficmanager.net/amer/region-id/|conversation:19:team@thread.tacv2;messageid=123").unwrap();
-        let endpoint = destination.activity_url(Some("message-123")).unwrap();
+        let endpoint = destination.activity_url().unwrap();
         assert_eq!(
             endpoint.as_str(),
-            "https://smba.trafficmanager.net/amer/region-id/v3/conversations/19:team@thread.tacv2;messageid=123/activities/message-123"
+            "https://smba.trafficmanager.net/amer/region-id/v3/conversations/19:team@thread.tacv2;messageid=123/activities"
         );
-        assert!(
-            destination
-                .activity_url(None)
-                .unwrap()
-                .path()
-                .ends_with("/activities")
-        );
-        assert!(destination.activity_url(Some("%2fexample")).is_err());
+        assert!(endpoint.path().ends_with("/activities"));
         for bad in [
             "conversation:id",
             "https://evil.example/amer/|conversation:id",
