@@ -205,7 +205,7 @@ fn email_environment_validation_is_fail_closed() {
         "EMO_EMAIL_OAUTH_TOKEN_URL",
         "http://private:secret@oauth.example.test/token",
     );
-    let error = EmailChannel::new(oauth_config)
+    let error = EmailChannel::new(oauth_config.clone())
         .err()
         .expect("invalid selected OAuth settings must fail startup");
     assert!(error.to_string().contains("HTTPS"));

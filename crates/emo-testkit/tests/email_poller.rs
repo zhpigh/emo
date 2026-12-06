@@ -312,7 +312,7 @@ async fn inbox_alias_polling_uses_one_canonical_state_and_delivery_identity() {
         Duration::from_millis(1),
     )
     .unwrap();
-    channel.connect().unwrap();
+    channel.connect().await.unwrap();
 
     let first = tokio::time::timeout(Duration::from_secs(2), channel.next_event())
         .await
