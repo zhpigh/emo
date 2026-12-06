@@ -2794,3 +2794,129 @@ fn antigravity_dangling_gemini_without_binary_is_not_detected() {
     assert_eq!(snapshot_tree(&user), before);
     assert!(!missing.exists());
 }
+
+/// D1: Claude Code and Codex must not overwrite a same-named `emo` entry that
+/// differs from the one emo would write, and must leave an identical entry
+/// byte-for-byte alone. Both properties are checked offline against synthetic
+/// configs: content, unrelated settings and the file mtime.
+#[test]
+fn claude_and_codex_same_name_entries_are_never_overwritten() {
+    let user = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let claude = user.path().join(".claude.json");
+    let codex = user.path().join(".codex/config.toml");
+    fs::create_dir_all(codex.parent().unwrap()).unwrap();
+
+    // Claude Code: a differing same-name entry must fail closed.
+    let claude_conflict = r#"{"theme":"dark","mcpServers":{"emo":{"type":"stdio","command":"/other/emo-mcp","args":[],"env":{"EMO_HOME":"/other"}}}}"#;
+    fs::write(&claude, claude_conflict).unwrap();
+    let options = SetupOptions {
+        user_home: user.path().into(),
+        config_overrides: [].into(),
+        emo_home: home.path().into(),
+        mcp_command: std::env::current_exe().unwrap(),
+        daemon_command: None,
+        path_entries: vec![],
+        project_root: None,
+        acknowledge_project_overrides: false,
+        dry_run: false,
+    };
+    let error = plan(&options).unwrap_err();
+    let message = format!("{error:#}");
+    assert!(message.contains("existing emo entry differs"), "{message}");
+    assert!(!message.contains("/other/emo-mcp"), "{message}");
+    assert_eq!(fs::read(&claude).unwrap(), claude_conflict.as_bytes());
+    assert_eq!(fs::read_dir(home.path()).unwrap().count(), 0);
+
+    // Codex: a differing same-name entry must fail closed too.
+    let codex_conflict = "# keep\n[mcp_servers.emo]\ncommand = \"/other/emo-mcp\"\nargs = []\n\n[mcp_servers.emo.env]\nEMO_HOME = \"/other\"\n";
+    fs::write(&claude, b"{}").unwrap();
+    fs::write(&codex, codex_conflict).unwrap();
+    let error = plan(&options).unwrap_err();
+    let message = format!("{error:#}");
+    assert!(message.contains("existing emo entry differs"), "{message}");
+    assert!(!message.contains("/other/emo-mcp"), "{message}");
+    assert_eq!(fs::read(&codex).unwrap(), codex_conflict.as_bytes());
+    assert_eq!(fs::read(&claude).unwrap(), b"{}");
+    assert_eq!(fs::read_dir(home.path()).unwrap().count(), 0);
+}
+
+/// D1: when the `emo` entry already matches, a rerun must leave the config
+/// byte-for-byte alone, including its mtime, and must keep unrelated settings.
+#[test]
+fn claude_and_codex_matching_entries_are_left_untouched_on_rerun() {
+    let user = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let claude = user.path().join(".claude.json");
+    let codex = user.path().join(".codex/config.toml");
+    fs::create_dir_all(codex.parent().unwrap()).unwrap();
+
+    let mcp = std::env::current_exe().unwrap();
+    let mcp_text = mcp.to_str().unwrap().to_owned();
+    let emo_home_text = home.path().to_str().unwrap().to_owned();
+
+    // First run creates both entries.
+    fs::write(
+        &claude,
+        br#"{"theme":"dark","mcpServers":{"other":{"command":"other"}}}"#,
+    )
+    .unwrap();
+    fs::write(&codex, b"# keep\nmodel = \"fixture-model\"\n").unwrap();
+    let options = SetupOptions {
+        user_home: user.path().into(),
+        config_overrides: [].into(),
+        emo_home: home.path().into(),
+        mcp_command: mcp.clone(),
+        daemon_command: None,
+        path_entries: vec![],
+        project_root: None,
+        acknowledge_project_overrides: false,
+        dry_run: false,
+    };
+    emo_store::FactStore::open(home.path().join("facts.db")).unwrap();
+    let mut report = plan(&options).unwrap();
+    apply(&mut report).unwrap();
+
+    let claude_after: Value = serde_json::from_slice(&fs::read(&claude).unwrap()).unwrap();
+    assert_eq!(claude_after["theme"], "dark");
+    assert_eq!(claude_after["mcpServers"]["other"]["command"], "other");
+    assert_eq!(claude_after["mcpServers"]["emo"]["command"], mcp_text);
+    assert_eq!(
+        claude_after["mcpServers"]["emo"]["env"]["EMO_HOME"],
+        emo_home_text
+    );
+    let codex_after = fs::read_to_string(&codex).unwrap();
+    assert!(codex_after.contains("# keep"));
+    assert!(codex_after.contains("[mcp_servers.emo]"));
+
+    // Record the exact bytes and mtimes the first run produced.
+    let claude_bytes = fs::read(&claude).unwrap();
+    let codex_bytes = fs::read(&codex).unwrap();
+    let claude_mtime = fs::metadata(&claude).unwrap().modified().unwrap();
+    let codex_mtime = fs::metadata(&codex).unwrap().modified().unwrap();
+
+    // Second run must not rewrite either file.
+    let mut report = plan(&options).unwrap();
+    apply(&mut report).unwrap();
+
+    assert_eq!(
+        fs::read(&claude).unwrap(),
+        claude_bytes,
+        "a rerun must not rewrite a matching Claude config"
+    );
+    assert_eq!(
+        fs::read(&codex).unwrap(),
+        codex_bytes,
+        "a rerun must not rewrite a matching Codex config"
+    );
+    assert_eq!(
+        fs::metadata(&claude).unwrap().modified().unwrap(),
+        claude_mtime,
+        "a rerun must not change the Claude config mtime"
+    );
+    assert_eq!(
+        fs::metadata(&codex).unwrap().modified().unwrap(),
+        codex_mtime,
+        "a rerun must not change the Codex config mtime"
+    );
+}
