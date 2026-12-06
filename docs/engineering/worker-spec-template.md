@@ -45,7 +45,10 @@ but emits no per-PR `pilot` records and rejects any supplied ledger rows.
 `evaluation_status` is `not_started`, `in_progress`, or `complete`.
 `not_started` requires an empty roster; `in_progress` requires at least one entry
 and may include all five while evaluation runs; `complete` requires exactly five
-entries and becomes valid only after all five dispositions are recorded.
+entries and a top-level `evaluation.dispositions` array with one
+`keep_revert_disposition` for every enrolled PR, in enrollment order. The local
+ledger must also contain a matching disposition for all five PRs; a complete
+status without that disposition-backed evidence fails collection.
 
 Use `scripts/dev/collect-dev-speed.sh --list-open-enrolled OWNER/REPO` to list
 still-open enrolled PR numbers without collecting merged-cycle metrics. For a
@@ -113,10 +116,11 @@ merge. In particular:
   change request. `ready_to_merge_at` is the final ready observation, recorded
   only when all emo non-waivable project gates have passed on one final head and
   base cutoff, the head has a fresh independent review, and there are no
-  unresolved review threads. If a change request invalidates an earlier ready
-  observation, record the later verified handoff and replace the stale timestamp
-  with the final re-ready timestamp; the latest known request without that
-  handoff and re-ready evidence is invalid. GitHub-enforced checks and draft/Greptile
+  unresolved review threads. No authoritative GitHub review may postdate the
+  final ready timestamp. If a review or change request invalidates an earlier
+  ready observation, record the later verified handoff when required and replace
+  the stale timestamp with the final re-ready timestamp; the latest known request
+  without that handoff and re-ready evidence is invalid. GitHub-enforced checks and draft/Greptile
   blockers are recorded separately. `merged_at` is supplied by GitHub.
 - `ci_flake_observations` is an array of metadata-only objects with `run_id`,
   `job_id`, `observed_at`, and `category`; use only observed nondeterministic or
@@ -142,7 +146,8 @@ merge. In particular:
   diffs or review text.
 - `keep_revert_disposition` is omitted until evaluation. It is then one of
   `keep`, `revert`, or `inconclusive`; it is a process decision, not a PR merge
-  state.
+  state. For a complete pilot, every ledger disposition must match the roster's
+  `evaluation.dispositions` summary.
 
 ## Optional local timing ledger
 

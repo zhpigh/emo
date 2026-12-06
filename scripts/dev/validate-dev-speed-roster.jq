@@ -2,6 +2,14 @@
 def utc: test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")
     and (. as $s | try ((fromdateiso8601 | todateiso8601) == $s) catch false);
 def valid_number: type == "number" and . > 0 and floor == .;
+def valid_disposition: IN("keep", "revert", "inconclusive");
+def valid_evaluation:
+    type == "object" and keys == ["dispositions"]
+    and (.dispositions | type == "array")
+    and all(.dispositions[];
+        type == "object" and keys == ["keep_revert_disposition", "number"]
+        and (.number | valid_number)
+        and (.keep_revert_disposition | valid_disposition));
 if .schema != "emo.dev-speed-pilot-roster/v1"
    or (.pilot | type != "object")
    or .pilot.target_size != 5
@@ -24,4 +32,12 @@ if .schema != "emo.dev-speed-pilot-roster/v1"
    or (if .pilot.evaluation_status == "not_started" then (.enrolled | length) != 0
        elif .pilot.evaluation_status == "in_progress" then (.enrolled | length) < 1
        else (.enrolled | length) != 5 end)
+   # Completion is a disposition-backed evaluation, not merely five enrollments.
+   # Keep enrollment rows closed at their four fields and require a separate,
+   # ordered evaluation summary that the metric layer must match to the ledger.
+   or (if .pilot.evaluation_status == "complete" then
+          if (.evaluation | valid_evaluation | not) then true
+          else ((.evaluation.dispositions | map(.number)) != (.enrolled | map(.number)))
+          end
+       else has("evaluation") end)
 then error("Invalid pilot enrollment roster") else . end

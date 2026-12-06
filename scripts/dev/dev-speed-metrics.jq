@@ -143,6 +143,22 @@ def valid_events($roster):
             and valid_lifecycle_order)
         and ((map(.number) | length) == (unique | length))
       end;
+def valid_complete_evaluation($roster):
+    . as $events
+    | if $roster.pilot.evaluation_status != "complete" then
+          ($roster | has("evaluation") | not)
+      else
+          ($roster.evaluation.dispositions // []) as $declared
+          | ($declared | map({key: (.number | tostring), value: .keep_revert_disposition})
+              | from_entries) as $dispositions
+          | (($declared | map(.number)) == ($roster.enrolled | map(.number)))
+            and all($roster.enrolled[];
+                . as $enrolled
+                | any($events[];
+                    .number == $enrolled.number
+                    and has("keep_revert_disposition")
+                    and .keep_revert_disposition == $dispositions[($enrolled.number | tostring)]))
+      end;
 def valid_event_for_pr($pr):
     . as $event
     | valid_lifecycle_order
@@ -188,6 +204,7 @@ def pr_metrics($event):
     . as $pr
     | if ($event | valid_event_for_pr($pr)) then . else error("Invalid lifecycle events for PR \($pr.number)") end
     | ($pr.reviews | map(select(.at >= $pr.created_at and .at <= $pr.merged_at)) | sort_by(.at)) as $reviews
+    | ([$reviews[].at] | max) as $latest_review
     | ([($reviews[0].at // empty), ($event.reviewed_at // empty), ($event.fix_requested_at // empty)]
         | map(select(. >= $pr.created_at and . <= $pr.merged_at)) | min) as $review
     # Submitted independent GitHub reviews are authoritative for change-request
@@ -213,13 +230,17 @@ def pr_metrics($event):
        then error("Fix handoff precedes first change request for PR \($pr.number)")
        else elapsed($fix; $event.fix_ready_at) end) as $fix_latency
     # ready_to_merge_at is the final ready observation, not a stale earlier
-    # observation. The latest known change request requires a verified later
-    # handoff and a final ready timestamp at or after that handoff.
-    | (if $event.ready_to_merge_at != null and $latest_fix != null
-       then $latest_fix <= $event.ready_to_merge_at
-            and $event.fix_ready_at != null
-            and $latest_fix <= $event.fix_ready_at
-            and $event.fix_ready_at <= $event.ready_to_merge_at
+    # observation. No authoritative GitHub review may postdate it, and the latest
+    # known change request requires a verified later handoff and a final ready
+    # timestamp at or after that handoff.
+    | (if $event.ready_to_merge_at != null
+       then ($latest_review == null or $latest_review <= $event.ready_to_merge_at)
+            and (if $latest_fix != null then
+                $latest_fix <= $event.ready_to_merge_at
+                and $event.fix_ready_at != null
+                and $latest_fix <= $event.fix_ready_at
+                and $event.fix_ready_at <= $event.ready_to_merge_at
+            else true end)
        else true end) as $ready_state_valid
     | (if $ready_state_valid then true
        else error("Stale or unverified ready-to-merge evidence for PR \($pr.number)")
@@ -264,6 +285,8 @@ def pr_metrics($event):
    else true end) as $empty_roster_checked
 | (if ($ledger | valid_events($roster)) then $ledger
    else error("Invalid metadata events") end) as $event_rows
+| (if ($event_rows | valid_complete_evaluation($roster)) then true
+   else error("Complete pilot evaluation lacks matching keep/revert dispositions") end) as $complete_evaluation_checked
 # An empty roster preserves the historical all-merged baseline and emits no
 # per-PR pilot records. A nonempty roster scopes this report to enrolled PRs.
 | (if ($roster_rows | length) == 0 then .

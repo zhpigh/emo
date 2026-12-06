@@ -94,6 +94,9 @@ gh() {
                 jq -nc '[
                     {user:{id:2,type:"User"}, submitted_at:"2026-12-01T10:20:00Z", state:"CHANGES_REQUESTED"},
                     {user:{id:2,type:"User"}, submitted_at:"2026-12-01T10:55:00Z", state:"CHANGES_REQUESTED"}]' | jq -c "$filter"
+            elif [[ -n ${APPROVED_REVIEW_AT:-} ]]; then
+                jq -nc --arg at "$APPROVED_REVIEW_AT" \
+                    '[{user:{id:2,type:"User"}, submitted_at:$at, state:"APPROVED"}]' | jq -c "$filter"
             else
                 jq -nc '[
                     {user:{id:42,type:"User"}, submitted_at:"2026-12-01T10:01:00Z", state:"COMMENTED"},
@@ -341,6 +344,23 @@ fi
 # state when no verified fix handoff and later final ready timestamp exist.
 expect_event_failure 'GitHub change request after stale ready timestamp' \
     '{"first_handoff_at":"2026-12-01T10:00:00Z","review_started_at":"2026-12-01T10:05:00Z","reviewed_at":"2026-12-01T10:10:00Z","ready_to_merge_at":"2026-12-01T10:10:00Z"}'
+# Authoritative review ordering applies to every review state, not only change
+# requests. A later approval cannot leave an earlier ready observation valid.
+if output=$(event_json '{"first_handoff_at":"2026-12-01T10:00:00Z","review_started_at":"2026-12-01T10:05:00Z","reviewed_at":"2026-12-01T10:10:00Z","ready_to_merge_at":"2026-12-01T10:10:00Z","review_cycle_complete":true}' \
+    | APPROVED_REVIEW_AT=2026-12-01T10:20:00Z bash -c 'exec 3<&0; exec "$@"' bash "$collector" "${window[@]}" /dev/fd/3 "$fixture_roster" 2>/dev/null); then
+    printf 'Collector accepted an approval after the final ready timestamp\n' >&2
+    exit 1
+fi
+[[ -z $output ]]
+# The boundary is inclusive: authoritative approval exactly at the final ready
+# timestamp is ordered evidence and preserves the measured ready duration.
+if ! event_json '{"first_handoff_at":"2026-12-01T10:00:00Z","review_started_at":"2026-12-01T10:05:00Z","reviewed_at":"2026-12-01T10:20:00Z","ready_to_merge_at":"2026-12-01T10:20:00Z","review_cycle_complete":true}' \
+    | APPROVED_REVIEW_AT=2026-12-01T10:20:00Z bash -c 'exec 3<&0; exec "$@"' bash "$collector" "${window[@]}" /dev/fd/3 "$fixture_roster" \
+    | jq -e '.prs[0].metrics.ready_to_merge_time_seconds == 1200
+        and .prs[0].metrics.rework == false' >/dev/null; then
+    printf 'Collector rejected authoritative approval at the final ready timestamp\n' >&2
+    exit 1
+fi
 # Readiness must account for the latest request, not only the first one used for
 # fix latency; an earlier handoff cannot clear a later change request.
 if output=$(event_json '{"first_handoff_at":"2026-12-01T10:00:00Z","review_started_at":"2026-12-01T10:05:00Z","reviewed_at":"2026-12-01T10:10:00Z","fix_requested_at":"2026-12-01T10:20:00Z","fix_ready_at":"2026-12-01T10:40:00Z","ready_to_merge_at":"2026-12-01T10:50:00Z"}' \
@@ -427,6 +447,71 @@ jq '.enrolled = [
     {enrollment_order:2, number:91, enrolled_at:"2026-12-01T09:01:00Z", scope_class:"docs"}]' \
     "$fixture_roster" > "$tmp/duplicate-number.json"
 expect_failure 'duplicate roster PR number' "$collector" "${window[@]}" /dev/null "$tmp/duplicate-number.json"
+# Completion is not implied by five enrollments. The roster must declare one
+# ordered disposition per enrolled PR, and the ledger must carry matching values.
+jq '.pilot.evaluation_status = "complete"
+    | .enrolled = [range(1;6) as $order
+        | {enrollment_order:$order, number:(90+$order),
+           enrolled_at:("2026-12-01T09:00:0\($order - 1)Z"), scope_class:"code"}]
+    | .evaluation = {dispositions: [.enrolled[]
+        | {number, keep_revert_disposition:"keep"}]}' \
+    "$checked_in_roster" > "$tmp/complete-roster.json"
+jq -e -f "$script_dir/validate-dev-speed-roster.jq" "$tmp/complete-roster.json" >/dev/null
+for disposition in keep revert inconclusive; do
+    jq --arg disposition "$disposition" \
+        '.evaluation.dispositions[0].keep_revert_disposition = $disposition' \
+        "$tmp/complete-roster.json" \
+        | jq -e -f "$script_dir/validate-dev-speed-roster.jq" >/dev/null
+done
+jq '.pilot.evaluation_status = "in_progress" | del(.evaluation)' \
+    "$tmp/complete-roster.json" > "$tmp/in-progress-five.json"
+jq -e -f "$script_dir/validate-dev-speed-roster.jq" "$tmp/in-progress-five.json" >/dev/null
+jq 'del(.evaluation)' "$tmp/complete-roster.json" > "$tmp/complete-no-evaluation.json"
+expect_failure 'complete roster without evaluation dispositions' \
+    jq -e -f "$script_dir/validate-dev-speed-roster.jq" "$tmp/complete-no-evaluation.json"
+jq '.evaluation.dispositions |= .[:4]' "$tmp/complete-roster.json" > "$tmp/complete-partial.json"
+expect_failure 'complete roster with a missing disposition' \
+    jq -e -f "$script_dir/validate-dev-speed-roster.jq" "$tmp/complete-partial.json"
+jq '.evaluation.dispositions[1].number = .evaluation.dispositions[0].number' \
+    "$tmp/complete-roster.json" > "$tmp/complete-duplicate.json"
+expect_failure 'complete roster with a duplicate disposition PR' \
+    jq -e -f "$script_dir/validate-dev-speed-roster.jq" "$tmp/complete-duplicate.json"
+jq '.evaluation.dispositions[0].number = 999' "$tmp/complete-roster.json" > "$tmp/complete-wrong-pr.json"
+expect_failure 'complete roster with a non-enrolled disposition PR' \
+    jq -e -f "$script_dir/validate-dev-speed-roster.jq" "$tmp/complete-wrong-pr.json"
+jq '.evaluation.dispositions |= reverse' "$tmp/complete-roster.json" > "$tmp/complete-wrong-order.json"
+expect_failure 'complete roster with dispositions out of enrollment order' \
+    jq -e -f "$script_dir/validate-dev-speed-roster.jq" "$tmp/complete-wrong-order.json"
+jq '.evaluation.dispositions[0].keep_revert_disposition = "unknown"' \
+    "$tmp/complete-roster.json" > "$tmp/complete-unknown-disposition.json"
+expect_failure 'complete roster with an unknown disposition' \
+    jq -e -f "$script_dir/validate-dev-speed-roster.jq" "$tmp/complete-unknown-disposition.json"
+jq '.evaluation.dispositions[0].unexpected = true' "$tmp/complete-roster.json" > "$tmp/complete-extra-field.json"
+expect_failure 'complete roster with an extra disposition field' \
+    jq -e -f "$script_dir/validate-dev-speed-roster.jq" "$tmp/complete-extra-field.json"
+jq '.pilot.evaluation_status = "in_progress"' "$tmp/complete-roster.json" > "$tmp/in-progress-with-evaluation.json"
+expect_failure 'evaluation summary before completion' \
+    jq -e -f "$script_dir/validate-dev-speed-roster.jq" "$tmp/in-progress-with-evaluation.json"
+expect_failure 'complete pilot evaluation without a disposition ledger' \
+    "$collector" "${window[@]}" /dev/null "$tmp/complete-roster.json"
+complete_events=$(jq -nc '[range(1;6) as $order
+    | {number:(90+$order), enrollment_order:$order,
+       enrolled_at:("2026-12-01T09:00:0\($order - 1)Z"), scope_class:"code",
+       keep_revert_disposition:"keep"}]')
+if ! printf '%s\n' "$complete_events" \
+    | bash -c 'exec 3<&0; exec "$@"' bash "$collector" "${window[@]}" /dev/fd/3 "$tmp/complete-roster.json" \
+    | jq -e '.pilot_roster.evaluation_status == "complete"
+        and .pilot_roster.enrolled_count == 5 and .cohort.merged_pr_count == 1
+        and .prs[0].pilot.keep_revert_disposition == "keep"' >/dev/null; then
+    printf 'Collector rejected disposition-backed complete evaluation\n' >&2
+    exit 1
+fi
+expect_ledger_failure 'complete evaluation missing an enrolled ledger row' \
+    "$(printf '%s\n' "$complete_events" | jq -c '.[0:4]')" "$tmp/complete-roster.json"
+expect_ledger_failure 'complete evaluation missing a ledger disposition' \
+    "$(printf '%s\n' "$complete_events" | jq -c '.[0] |= del(.keep_revert_disposition)')" "$tmp/complete-roster.json"
+expect_ledger_failure 'complete evaluation with a contradictory ledger disposition' \
+    "$(printf '%s\n' "$complete_events" | jq -c '.[0].keep_revert_disposition = "revert"')" "$tmp/complete-roster.json"
 # Pilot evaluation is scoped to the roster even if a broader merged cohort is
 # supplied to the metric layer.
 printf '%s\n' \
