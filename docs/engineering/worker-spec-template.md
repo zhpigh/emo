@@ -34,16 +34,35 @@ do not select by outcome or skip an enrolled PR that is slow, blocked, or revert
 Each roster entry contains only `enrollment_order`, `number`, `enrolled_at`, and
 `scope_class`; copy those enrollment fields into the local ledger below and keep
 lifecycle evidence in the authorized task/PR record, not in a second numeric
-ledger. The collector emits the per-PR pilot record from those same ledger rows.
+ledger. The collector validates the roster before any GitHub collection: orders
+must be unique and contiguous from 1, PR numbers must be unique, scope must be
+allowed, and every row must contain all four fields. Every ledger row must repeat
+those four values exactly; partial, duplicate, contradictory, or non-roster rows
+fail collection. A missing ledger row contributes only the roster enrollment
+fields and leaves lifecycle evidence unknown. A nonempty roster scopes pilot
+evaluation to its PRs; an empty roster preserves the historical merged-PR baseline
+but emits no per-PR `pilot` records and rejects any supplied ledger rows.
 `evaluation_status` is `not_started`, `in_progress`, or `complete`.
 `not_started` requires an empty roster; `in_progress` requires at least one entry
 and may include all five while evaluation runs; `complete` requires exactly five
 entries and becomes valid only after all five dispositions are recorded.
 
+Use `scripts/dev/collect-dev-speed.sh --list-open-enrolled OWNER/REPO` to list
+still-open enrolled PR numbers without collecting merged-cycle metrics. For a
+normal report, optional `OPEN_JSON` is an array of unique enrolled PR numbers
+still open at the cutoff. The report preserves `null` when that evidence was not
+supplied and `[]` when it was supplied and none remain open.
+
 ### Per-PR record fields
 
 Every timestamp is UTC `YYYY-MM-DDTHH:MM:SSZ`. Omit a field when it is unknown;
-never write a placeholder timestamp, `null`, or a guessed zero. In particular:
+never write a placeholder timestamp, `null`, or a guessed zero. Enrollment,
+request/spec/queue, dispatch, and worker-start timestamps are pre-PR
+implementation evidence and may precede PR creation. In contrast,
+`first_handoff_at` and every review/fix/ready observation are PR-scoped: when
+present they must be at or after GitHub `created_at` and no later than
+`merged_at`. All other known lifecycle timestamps must also be no later than
+merge. In particular:
 
 - `number` identifies the PR. `enrollment_order` and `enrolled_at` are recorded
   when the PR enters the roster. `scope_class` is exactly `docs`, `code`, or
@@ -78,7 +97,11 @@ never write a placeholder timestamp, `null`, or a guessed zero. In particular:
   canonical sync identity; a missing `review_sha` means targeted review evidence
   is unavailable and therefore prevents aggregate equivalence.
 - `reviewed_at` and `fix_requested_at` are the first formal review and first change
-  request timestamps. Submitted independent GitHub `User` reviews are
+  request timestamps. Every raw GitHub review row must contain an object `user`,
+  a positive integer `user.id`, and a nonempty string `user.type`; missing,
+  null, or malformed author metadata fails collection before any author/bot
+  exclusion. Only valid non-author `User` rows reach metrics, while valid author
+  and bot rows are excluded. Submitted independent GitHub `User` reviews are
   authoritative for review state and timing; missing or malformed review
   timestamps fail collection. When both `fix_requested_at` and GitHub
   `CHANGES_REQUESTED` evidence exist, they must identify the same first request
@@ -95,11 +118,17 @@ never write a placeholder timestamp, `null`, or a guessed zero. In particular:
   blockers are recorded separately. `merged_at` is supplied by GitHub.
 - `ci_flake_observations` is an array of metadata-only objects with `run_id`,
   `job_id`, `observed_at`, and `category`; use only observed nondeterministic or
-  retry-related behavior. Omit the field when no flake review has been performed,
-  and use `[]` only for a completed review that observed none.
+  retry-related behavior. `category` is exactly `retry`, `infrastructure`, or
+  `flaky_test`. Omit the field when no flake review has been performed, and use
+  `[]` only for a completed review that observed none.
 - `defect_categories` is the deduplicated, sorted array of category names actually
-  found by review. `ci_observations` is an array of metadata-only objects with
-  `run_id`, `job_id`, `head_sha`, and `conclusion`, never logs or message text.
+  found by review. Allowed values are `correctness`, `performance`, `security`,
+  `privacy`, `documentation`, `process`, and `other`. `ci_observations` is an
+  array of metadata-only objects with `run_id`, `job_id`, `head_sha`, and
+  `conclusion`, never logs or message text. `conclusion` is exactly `success`,
+  `failure`, `neutral`, `cancelled`, `skipped`, `timed_out`, `action_required`,
+  or `stale`; every observation's `head_sha` must equal the PR's final
+  `head_sha`, or the row is rejected.
 - `base_sync_evidence` is an array with `base_sha`, `head_sha`, `old_patch_id`,
   `new_patch_id`, `equivalent`, and `conflict` for each sync, plus `review_sha`
   only when targeted review evidence exists. `conflict` is `true` when the base
@@ -160,7 +189,9 @@ interval.
 
 Pass the local ledger as the fourth argument to the collector documented in
 [Development speed](development-speed.md). The report emits derived metrics and
-the metadata-only pilot record, not free-form task or review text. Unmatched PR
-numbers are ignored for that window. Matched rows must follow lifecycle order and
-stay within the request-to-merge bounds; invalid matched metadata fails collection
-rather than producing a duration.
+the metadata-only pilot record, not free-form task or review text. Every ledger
+row must belong to the roster and repeat its enrollment fields exactly; unmatched,
+partial, duplicate, or contradictory rows fail collection. Rows must follow
+lifecycle order, keep PR-scoped observations within the PR's creation-to-merge
+window, and keep all other known lifecycle timestamps no later than merge.
+Invalid metadata fails collection rather than producing a duration.

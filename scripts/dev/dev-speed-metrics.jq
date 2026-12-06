@@ -22,6 +22,8 @@ def sha: type == "string" and test("^[a-f0-9]{40}$");
 def nonempty_string: type == "string" and length > 0;
 def valid_review_state:
     IN("APPROVED", "CHANGES_REQUESTED", "COMMENTED", "DISMISSED", "PENDING");
+def valid_ci_conclusion:
+    IN("success", "failure", "neutral", "cancelled", "skipped", "timed_out", "action_required", "stale");
 def valid_reviews:
     type == "array" and all(.[];
         type == "object" and keys == ["at", "state"]
@@ -55,12 +57,12 @@ def valid_ci_observations:
     type == "array" and all(.[];
         type == "object" and keys == ["conclusion", "head_sha", "job_id", "run_id"]
         and (.run_id | valid_number) and (.job_id | valid_number)
-        and (.head_sha | sha) and (.conclusion | nonempty_string));
+        and (.head_sha | sha) and (.conclusion | valid_ci_conclusion));
 def valid_flake_observations:
     type == "array" and all(.[];
         type == "object" and keys == ["category", "job_id", "observed_at", "run_id"]
         and (.run_id | valid_number) and (.job_id | valid_number)
-        and (.observed_at | utc) and (.category | nonempty_string));
+        and (.observed_at | utc) and (.category | IN("retry", "infrastructure", "flaky_test")));
 def base_sync_identity:
     [.base_sha, .head_sha];
 def valid_base_sync_evidence:
@@ -97,54 +99,82 @@ def valid_base_sync_history:
                 . as $sync | $sync.equivalent and ($sync | has("review_sha")))
         end)
       else true end;
-def valid_events:
-    type == "array" and all(.[];
-        type == "object" and (.number | valid_number)
-        and all(keys[]; IN("number", "enrollment_order", "enrolled_at", "scope_class", "requested_at",
-            "spec_ready_at", "queued_at", "dispatch_at", "worker_started_at", "first_handoff_at",
-            "review_started_at", "first_review_pass", "rework_rounds", "base_sync_count",
-            "base_sync_equivalence", "base_sync_evidence", "reviewed_at", "fix_requested_at",
-            "fix_ready_at", "ready_to_merge_at", "defect_categories", "ci_observations",
-            "ci_flake_observations", "keep_revert_disposition", "review_cycle_complete", "blocked"))
-        and all(to_entries[] | select(.key as $key | valid_timestamp_keys | index($key) != null); .value | utc)
-        and (if has("enrollment_order") then .enrollment_order | valid_number else true end)
-        and (if has("scope_class") then .scope_class | valid_scope_class else true end)
-        and (if has("first_review_pass") then .first_review_pass | type == "boolean" else true end)
-        and valid_base_sync_history
-        and (if has("rework_rounds") then .rework_rounds | valid_nonnegative_integer else true end)
-        and (if has("defect_categories") then
-            .defect_categories | type == "array" and all(.[]; nonempty_string)
-            and (. == (. | unique)) and (. == (. | sort))
-            else true end)
-        and (if has("ci_observations") then .ci_observations | valid_ci_observations else true end)
-        and (if has("ci_flake_observations") then .ci_flake_observations | valid_flake_observations else true end)
-        and (if has("keep_revert_disposition") then
-            .keep_revert_disposition | IN("keep", "revert", "inconclusive") else true end)
-        and (if has("review_cycle_complete") then .review_cycle_complete | type == "boolean" else true end)
-        and (if has("blocked") then .blocked | type == "array" and all(.[];
-            type == "object" and keys == ["end", "start"] and (.start | utc) and (.end | utc)
-            and .start <= .end) and (. == sort_by(.start))
-            and (. as $spans | all(range(1; length); $spans[. - 1].end <= $spans[.].start))
-            else true end)
-        and valid_lifecycle_order)
-    and (map(.number) | length == (unique | length));
+def valid_events($roster):
+    . as $ledger
+    | ($roster.enrolled // []) as $roster_rows
+    | if type != "array" then false
+      else
+        all(.[];
+            . as $event
+            | ($roster_rows | map(select(.number == $event.number))) as $matches
+            | type == "object" and ($event.number | valid_number)
+            and all(keys[]; IN("number", "enrollment_order", "enrolled_at", "scope_class", "requested_at",
+                "spec_ready_at", "queued_at", "dispatch_at", "worker_started_at", "first_handoff_at",
+                "review_started_at", "first_review_pass", "rework_rounds", "base_sync_count",
+                "base_sync_equivalence", "base_sync_evidence", "reviewed_at", "fix_requested_at",
+                "fix_ready_at", "ready_to_merge_at", "defect_categories", "ci_observations",
+                "ci_flake_observations", "keep_revert_disposition", "review_cycle_complete", "blocked"))
+            and (($matches | length) == 1)
+            and has("enrollment_order") and has("enrolled_at") and has("scope_class")
+            and ($event.enrollment_order == $matches[0].enrollment_order)
+            and ($event.enrolled_at == $matches[0].enrolled_at)
+            and ($event.scope_class == $matches[0].scope_class)
+            and all(to_entries[] | select(.key as $key | valid_timestamp_keys | index($key) != null); .value | utc)
+            and (if has("enrollment_order") then .enrollment_order | valid_number else true end)
+            and (if has("scope_class") then .scope_class | valid_scope_class else true end)
+            and (if has("first_review_pass") then .first_review_pass | type == "boolean" else true end)
+            and valid_base_sync_history
+            and (if has("rework_rounds") then .rework_rounds | valid_nonnegative_integer else true end)
+            and (if has("defect_categories") then
+                .defect_categories | type == "array"
+                and all(.[]; IN("correctness", "performance", "security", "privacy", "documentation", "process", "other"))
+                and (. == (. | unique)) and (. == (. | sort))
+                else true end)
+            and (if has("ci_observations") then .ci_observations | valid_ci_observations else true end)
+            and (if has("ci_flake_observations") then .ci_flake_observations | valid_flake_observations else true end)
+            and (if has("keep_revert_disposition") then
+                .keep_revert_disposition | IN("keep", "revert", "inconclusive") else true end)
+            and (if has("review_cycle_complete") then .review_cycle_complete | type == "boolean" else true end)
+            and (if has("blocked") then .blocked | type == "array" and all(.[];
+                type == "object" and keys == ["end", "start"] and (.start | utc) and (.end | utc)
+                and .start <= .end) and (. == sort_by(.start))
+                and (. as $spans | all(range(1; length); $spans[. - 1].end <= $spans[.].start))
+                else true end)
+            and valid_lifecycle_order)
+        and ((map(.number) | length) == (unique | length))
+      end;
 def valid_event_for_pr($pr):
     . as $event
     | valid_lifecycle_order
-      and all([$event.enrolled_at, $event.requested_at, $event.spec_ready_at, $event.queued_at,
-          $event.dispatch_at, $event.worker_started_at, $event.first_handoff_at, $event.review_started_at,
-          $event.reviewed_at, $event.fix_requested_at, $event.fix_ready_at, $event.ready_to_merge_at][];
+      # Enrollment, request/spec/queue, dispatch, and worker start may precede PR
+      # creation. They remain separate pre-PR implementation evidence, but no
+      # known lifecycle timestamp may be after merge.
+      and all([$event.enrolled_at, $event.requested_at, $event.spec_ready_at,
+          $event.queued_at, $event.dispatch_at, $event.worker_started_at,
+          $event.first_handoff_at, $event.review_started_at, $event.reviewed_at,
+          $event.fix_requested_at, $event.fix_ready_at, $event.ready_to_merge_at][];
           if . == null then true else . <= $pr.merged_at end)
+      # Handoff and all review/fix/ready observations are PR-scoped and therefore
+      # cannot predate creation. Missing endpoints remain unknown, never zero.
+      and all([$event.first_handoff_at, $event.review_started_at, $event.reviewed_at,
+          $event.fix_requested_at, $event.fix_ready_at, $event.ready_to_merge_at][];
+          if . == null then true
+          else . >= $pr.created_at and . <= $pr.merged_at end)
       and (if ($event | has("blocked")) then
           $event.requested_at != null
           and all($event.blocked[]; .start >= $event.requested_at and .end <= $pr.merged_at)
+          else true end)
+      and (if ($event | has("ci_observations")) then
+          all($event.ci_observations[]; .head_sha == $pr.head_sha)
           else true end)
       and (if ($event | has("ci_flake_observations")) then
           all($event.ci_flake_observations[]; .observed_at >= $pr.created_at and .observed_at <= $pr.merged_at)
           else true end);
 def valid_pr:
-    (.number | valid_number) and (.created_at | utc) and (.merged_at | utc) and .created_at <= .merged_at
-    and (.reviews | valid_reviews);
+    . as $pr
+    | (.number | valid_number) and (.created_at | utc) and (.merged_at | utc) and .created_at <= .merged_at
+      and (.reviews | valid_reviews)
+      and all(.reviews[]; .at >= $pr.created_at and .at <= $pr.merged_at);
 
 def pilot_record($event):
     reduce ["enrollment_order", "enrolled_at", "scope_class", "dispatch_at", "worker_started_at",
@@ -165,6 +195,7 @@ def pr_metrics($event):
     # fail closed instead of letting either source make the metric pass.
     | [$reviews[] | select(.state == "CHANGES_REQUESTED") | .at] as $github_fix_requests
     | (if ($event | has("fix_requested_at")) and ($github_fix_requests | length) > 0
+        and $event.fix_requested_at >= $pr.created_at and $event.fix_requested_at <= $pr.merged_at
         and $event.fix_requested_at != $github_fix_requests[0]
        then error("Conflicting change-request evidence for PR \($pr.number)")
        else true end) as $fix_evidence_consistent
@@ -203,7 +234,6 @@ def pr_metrics($event):
         number, head_sha, created_at, merged_at,
         first_commit_at: $commits[0], last_commit_at: $commits[-1], non_merge_commit_count: ($commits | length),
         first_review_at: $review, ci_run_id: $ci.id,
-        pilot: pilot_record($event),
         metrics: {
             request_to_spec_seconds: elapsed($event.requested_at; $event.spec_ready_at),
             worker_queue_wait_seconds: elapsed($event.queued_at; $event.worker_started_at),
@@ -222,19 +252,28 @@ def pr_metrics($event):
                 then $event.blocked | map(elapsed(.start; .end)) | add // 0 else null end),
             commit_span_proxy_seconds: elapsed($commits[0]; $commits[-1])
         }
-    };
+    }
+    | if ($event | has("enrollment_order")) then . + {pilot: pilot_record($event)} else . end;
 
 (if ($events | length) == 0 then []
  elif ($events | length) == 1 and ($events[0] | type) == "array" then $events[0]
  else error("Expected one metadata events array") end) as $ledger
-| (map(.number)) as $cohort_numbers
-| [$ledger[] | select(type == "object")
-    | select(.number as $number | $cohort_numbers | index($number) != null)] as $matched_events
-| (if ($matched_events | valid_events) then $matched_events
-   else error("Invalid matched metadata events") end) as $event_rows
-| (map(. as $pr |
+| ($roster.enrolled // []) as $roster_rows
+| (if ($roster_rows | length) == 0 and ($ledger | length) > 0
+   then error("Metadata events supplied with an empty enrollment roster")
+   else true end) as $empty_roster_checked
+| (if ($ledger | valid_events($roster)) then $ledger
+   else error("Invalid metadata events") end) as $event_rows
+# An empty roster preserves the historical all-merged baseline and emits no
+# per-PR pilot records. A nonempty roster scopes this report to enrolled PRs.
+| (if ($roster_rows | length) == 0 then .
+   else map(. as $pr | select(any($roster_rows[]; .number == $pr.number)))
+   end) as $scoped_prs
+| ($scoped_prs | map(. as $pr |
     (if valid_pr then . else error("Invalid PR lifecycle for PR \(.number)") end) as $checked_pr
-    | $checked_pr | pr_metrics(([$event_rows[] | select(.number == $checked_pr.number)][0] // {})))) as $prs
+    | ([$event_rows[] | select(.number == $checked_pr.number)][0]
+       // ([$roster_rows[] | select(.number == $checked_pr.number)][0] // {})) as $event
+    | $checked_pr | pr_metrics($event))) as $prs
 | ($prs | map(.metrics)) as $metrics
 | ($metrics | map(.rework | select(. != null))) as $rework
 | (elapsed($from; $until) / 86400) as $days
@@ -243,6 +282,14 @@ def pr_metrics($event):
     repository: $repository,
     local_git_head: $head,
     cohort: {from_utc: $from, until_utc_exclusive: $until, utc_days: $days, merged_pr_count: ($prs | length)},
+    pilot_roster: {
+        schema: $roster.schema,
+        evaluation_status: $roster.pilot.evaluation_status,
+        target_size: $roster.pilot.target_size,
+        enrolled_count: ($roster_rows | length),
+        enrolled_numbers: ($roster_rows | map(.number)),
+        still_open_enrolled_numbers: (if $open_prs == null then null else $open_prs | sort end)
+    },
     sources: {github: "PRs, non-merge PR commits, formal independent reviews, and ci.yml Actions runs",
               operator_events: (if ($events | length) == 0 then "not supplied" else "local timestamp ledger" end)},
     summary: {

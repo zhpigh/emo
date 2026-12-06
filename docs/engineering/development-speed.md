@@ -9,11 +9,11 @@ measures, not individual performance scores. Use the
 
 Use UTC wall-clock seconds. Historical evidence comes from GitHub or explicitly
 linked operator timestamps, never inferred from task titles or message text. A
-missing endpoint is `null`, not zero. Invalid lifecycle order, events after merge,
-or malformed rows for a cohort PR fail collection rather than emitting impossible
-durations. Report `n`, median (mean of the middle two for even `n`), and
-nearest-rank p90 for durations. Durations can overlap; do not sum them into a lead
-time.
+missing endpoint is `null`, not zero. Invalid lifecycle order, PR-scoped events
+before creation, events after merge, or malformed metadata fail collection rather
+than emitting impossible durations. Report `n`, median (mean of the middle two
+for even `n`), and nearest-rank p90 for durations. Durations can overlap; do not
+sum them into a lead time.
 
 | Metric | Start → end and source |
 | --- | --- |
@@ -50,8 +50,12 @@ verified handoff at or after the latest request and at or before the final ready
 timestamp. In particular, a GitHub change request after an earlier ready
 observation invalidates that observation until the timestamp is replaced by a
 later verified re-ready; a stale timestamp never produces a duration. Every
-known lifecycle timestamp must be no later than `merged_at`. Missing endpoints
-do not assert an ordering. If either ready-metric endpoint is missing,
+known lifecycle timestamp must be no later than `merged_at`. Enrollment,
+request/spec/queue, dispatch, and worker-start timestamps are pre-PR
+implementation evidence and may precede creation. `first_handoff_at` and all
+review/fix/ready observations are PR-scoped and must be at or after `created_at`;
+GitHub review timestamps have the same creation-to-merge bounds. Missing
+endpoints do not assert an ordering. If either ready-metric endpoint is missing,
 `ready_to_merge_time_seconds` is `null` and contributes no sample to the summary.
 The pilot report must show ready-to-merge coverage next to p50/p90 and must not
 substitute merge lead time when that coverage is incomplete.
@@ -78,8 +82,12 @@ check, not a snapshot-consistency guarantee: concurrent changes can still produc
 a stable but incomplete view. A PR at GitHub's 250-commit pagination cap fails
 closed because truncation cannot be distinguished from a complete 250-commit PR.
 CI runs must link to the intended PR through Actions metadata or the PR check
-rollup, and event ledgers are matched to cohort PR numbers before validation so
-malformed unrelated rows do not block a window.
+rollup. Raw review rows are validated before author/bot exclusion: every row must
+have an object `user`, a positive integer `user.id`, and a nonempty string
+`user.type`. Only valid non-author `User` rows reach metrics; a malformed row
+fails collection instead of disappearing. Event ledgers are validated in full
+against the enrollment roster, so malformed, partial, duplicate, contradictory,
+or non-roster rows fail collection rather than being silently ignored.
 
 It uses existing `gh` access; it does not log in, write files, or access channel credentials.
 GitHub REST returns full objects to `gh` in memory; field projection happens
@@ -105,6 +113,39 @@ lead time for the whole cohort. The biggest measurement gap is off-GitHub
 handoff/review timing. This is not evidence that those stages took zero time.
 The checked-in cohort has no ready-to-merge timestamps, so that metric is
 unmeasured rather than zero.
+
+## Pilot roster and metadata validation
+
+The checked-in [five-PR roster](dev-speed-pilot.json) is the only enrollment
+source. The collector validates it before collection: each entry must contain
+exactly `enrollment_order`, `number`, `enrolled_at`, and `scope_class`; orders
+are unique and contiguous from 1; PR numbers are unique; and scope is `docs`,
+`code`, or `security_ci`. Every supplied ledger row must match exactly one roster
+entry and repeat all four enrollment values. Partial, duplicate, contradictory,
+and non-roster rows are rejected. A nonempty roster scopes the report and summary
+to enrolled PRs. The empty checked-in roster preserves the historical all-merged
+baseline, emits no per-PR `pilot` records, and rejects any supplied ledger rows;
+it does not claim that the pilot started or completed.
+
+To list enrolled PRs that remain open at a cutoff, run:
+
+```sh
+scripts/dev/collect-dev-speed.sh --list-open-enrolled zhpigh/emo
+```
+
+The normal collector accepts optional `EVENTS.json`, `ROSTER.json`, and
+`OPEN_JSON` arguments after the time window. `OPEN_JSON` is an array of unique
+enrolled PR numbers still open at the cutoff. The report stores `null` when this
+evidence is omitted and `[]` when it was supplied and no enrolled PR remains
+open; neither value is inferred from merged-cycle data.
+
+Metadata vocabularies are closed. Defect categories are `correctness`,
+`performance`, `security`, `privacy`, `documentation`, `process`, and `other`;
+CI conclusions are `success`, `failure`, `neutral`, `cancelled`, `skipped`,
+`timed_out`, `action_required`, and `stale`; flake categories are `retry`,
+`infrastructure`, and `flaky_test`. Every `ci_observations[].head_sha` must equal
+the PR's final `head_sha`. Unknown values are omitted rather than replaced with a
+synthetic category, and malformed metadata fails collection.
 
 ## Gate enforcement: live GitHub versus emo policy
 

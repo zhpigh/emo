@@ -3,14 +3,60 @@
 set -euo pipefail
 
 usage() {
-    printf '%s\n' 'Usage: collect-dev-speed.sh OWNER/REPO FROM_UTC UNTIL_UTC [EVENTS.json]' \
+    printf '%s\n' 'Usage: collect-dev-speed.sh OWNER/REPO FROM_UTC UNTIL_UTC [EVENTS.json] [ROSTER.json] [OPEN_JSON]' \
+        '       collect-dev-speed.sh --list-open-enrolled OWNER/REPO [ROSTER.json]' \
         'Collect PRs merged in [FROM, UNTIL); use YYYY-MM-DDTHH:MM:SSZ.' \
         'Requires gh, git and jq 1.6+. Run from the repository root.' \
-        'Optional events: explicitly linked metadata only; see docs/engineering/worker-spec-template.md.'
+        'Optional events: explicitly linked metadata only; see docs/engineering/worker-spec-template.md.' \
+        'Roster defaults to docs/engineering/dev-speed-pilot.json; OPEN_JSON, when set, lists still-open enrolled PRs.'
 }
 
-if [[ ${1:-} == --help ]]; then usage; exit 0; fi
-if (( $# < 3 || $# > 4 )) || [[ ! $1 =~ ^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+$ ]] || [[ ${1#*/} == . || ${1#*/} == .. ]]; then
+valid_repo() {
+    [[ $1 =~ ^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+$ ]] \
+        && [[ ${1#*/} != . && ${1#*/} != .. ]]
+}
+
+load_roster() {
+    local path=$1
+    if [[ ! -f $path ]]; then
+        printf '%s\n' 'Pilot roster is missing; no report produced.' >&2
+        return 1
+    fi
+    jq -e -f "$script_dir/validate-dev-speed-roster.jq" "$path"
+}
+
+if [[ ${1:-} == --help ]]; then
+    usage
+    exit 0
+fi
+
+script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+default_roster=$script_dir/../../docs/engineering/dev-speed-pilot.json
+
+# This mode answers the pilot's still-open question directly. It emits only an
+# array of enrolled PR numbers whose current GitHub state is open.
+if [[ ${1:-} == --list-open-enrolled ]]; then
+    if (( $# < 2 || $# > 3 )) || ! valid_repo "$2"; then
+        usage >&2
+        exit 2
+    fi
+    repo=$2
+    roster_path=${3:-$default_roster}
+    roster=$(load_roster "$roster_path") || exit 1
+    open_rows=$(
+        printf '%s\n' "$roster" | jq -c '.enrolled[].number' \
+            | while IFS= read -r number; do
+                [[ -n $number ]] || continue
+                gh api --method GET "repos/$repo/pulls/$number" --jq '{number, state}' \
+                    | jq -ce --argjson number "$number" \
+                        'select(.number == $number and (.state == "open" or .state == "closed"))'
+            done
+    ) || exit 1
+    printf '%s\n' "$open_rows" | jq -es 'map(select(.state == "open") | .number) | unique'
+    exit 0
+fi
+
+if (( $# < 3 || $# > 6 )) || ! valid_repo "$1"; then
     usage >&2
     exit 2
 fi
@@ -25,7 +71,30 @@ if ! jq -en --arg from "$2" --arg until "$3" '
 fi
 from=$2
 until=$3
-script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+roster_path=${5:-$default_roster}
+open_path=${6:-}
+roster=$(load_roster "$roster_path") || exit 1
+
+if [[ -n $open_path ]]; then
+    if [[ ! -f $open_path ]]; then
+        printf '%s\n' 'Open enrolled-PR input is missing; no report produced.' >&2
+        exit 1
+    fi
+    open_prs=$(jq -e 'if type == "array" and all(.[];
+        type == "number" and . > 0 and floor == .) and (. == (. | unique))
+        then . else error("Invalid open enrolled-PR input") end' "$open_path") || exit 1
+else
+    open_prs=null
+fi
+
+enrolled_numbers=$(printf '%s\n' "$roster" | jq -c '[.enrolled[].number]')
+if [[ $open_prs != null ]]; then
+    if ! printf '%s\n' "$open_prs" | jq -e --argjson enrolled "$enrolled_numbers" \
+        'all(.[]; . as $number | ($enrolled | index($number)) != null)' >/dev/null; then
+        printf '%s\n' 'Open-PR input contains a PR absent from the enrollment roster.' >&2
+        exit 1
+    fi
+fi
 
 # REST sends full objects to gh in memory; --jq emits only the fields below.
 # No comments, diffs, logs, task specs, or review text are selected or saved.
@@ -46,6 +115,7 @@ fi
 # fails closed on observed instability but is not a snapshot-consistency guarantee.
 query=$(jq -nr --arg repo "$repo" --arg from "$from" --arg until "$until" \
     '"repo:\($repo) is:pr is:merged merged:\($from)..\($until)" | @uri')
+
 collect_search_pass() {
     local search_pages
     search_pages=$(gh api --method GET --paginate "search/issues?q=$query&per_page=100" \
@@ -71,6 +141,7 @@ collect_search_pass() {
               end
         end'
 }
+
 search_rows=
 for attempt in 1 2 3; do
     candidate=$(collect_search_pass) || exit 1
@@ -85,6 +156,14 @@ for attempt in 1 2 3; do
         search_rows=$candidate
     fi
 done
+
+# Keep GitHub search semantics stable and scope pilot collection locally. The
+# metric layer repeats this roster filter, so a broader search response cannot
+# add an unenrolled PR to pilot evaluation.
+search_rows=$(printf '%s\n' "$search_rows" | jq -c --argjson enrolled "$enrolled_numbers" '
+    if ($enrolled | length) == 0 then .
+    else map(. as $number | select(($enrolled | index($number)) != null) | $number)
+    end')
 
 collect_prs() {
     local row number pr
@@ -121,14 +200,24 @@ collect_records() {
         fi
         commits=$(printf '%s\n' "$commit_rows" | jq -c 'map(select(.parents <= 1) | .at)') || return 1
         # The stable author ID stays in the local pipe, never in gh or jq argv.
-        # Do not discard reviews with missing submitted_at: incomplete formal
-        # review evidence must fail validation rather than look like no review.
+        # Validate every raw review row before excluding the author or bots so a
+        # malformed independent CHANGES_REQUESTED row cannot disappear.
         reviews=$(
             {
                 printf '%s\n' "$author"
                 gh api --method GET --paginate "repos/$repo/pulls/$number/reviews?per_page=100" \
-                    --jq '.[] | {at: .submitted_at, state, user_id: .user.id, user_type: .user.type}'
-            } | jq -sc '.[0] as $author | .[1:] | map(select(.user_type == "User" and .user_id != $author) | {at, state})'
+                    --jq '.[] | {at: .submitted_at, state, user: {id: .user.id, type: .user.type}}'
+            } | jq -sc '
+                .[0] as $author
+                | if (.[1:] | all(type == "object"
+                    and has("user") and (.user | type == "object")
+                    and (.user.id | type == "number" and . > 0 and floor == .)
+                    and (.user.type | type == "string" and length > 0)
+                    and (.state | type == "string" and length > 0)
+                    and has("at")))
+                  then [.[1:][] | select(.user.type == "User" and .user.id != $author) | {at, state}]
+                  else error("Malformed raw GitHub review author metadata")
+                  end'
         ) || return 1
         # GitHub can clear a workflow run's pull_requests list after merge. The
         # PR check rollup still links its check jobs to the intended PR, so use
@@ -139,8 +228,8 @@ collect_records() {
             | jq -c '[.[] | select(type == "string") | capture("/actions/runs/(?<id>[0-9]+)").id | tonumber] | unique') || return 1
         ci=$(gh api --method GET --paginate "repos/$repo/actions/workflows/ci.yml/runs?event=pull_request&head_sha=$sha&per_page=100" \
             --jq '.workflow_runs[] | select(.status == "completed" and .run_attempt == 1) | {id, sha: .head_sha, created_at, updated_at, pr_numbers: [.pull_requests[]? | .number]}' \
-            | jq -sc --arg sha "$sha" --argjson number "$number" --argjson run_ids "$pr_ci_run_ids" \
-                'map(select(
+            | jq -sc --arg sha "$sha" --argjson number "$number" --argjson run_ids "$pr_ci_run_ids" '
+                map(select(
                     .sha == $sha
                     and (
                         (((.pr_numbers // []) | index($number)) != null)
@@ -160,4 +249,5 @@ if [[ $(printf '%s\n' "$records" | jq -s length) != $(printf '%s\n' "$prs" | jq 
 fi
 printf '%s\n' "$records" | jq -es --arg repository "$repo" --arg head "$head" \
     --arg from "$from" --arg until "$until" --slurpfile events "${4:-/dev/null}" \
+    --argjson roster "$roster" --argjson open_prs "$open_prs" \
     -f "$script_dir/dev-speed-metrics.jq"
