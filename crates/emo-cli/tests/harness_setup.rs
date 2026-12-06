@@ -119,7 +119,8 @@ fn batch_56_clients_share_the_transaction_without_skills_or_policy_resets() {
             fs::metadata(&path).unwrap().permissions().mode() & 0o777,
             0o600
         );
-        snapshots.insert(path.to_owned(), fs::read(&path).unwrap());
+        let snapshot = fs::read(&path).unwrap();
+        snapshots.insert(path.to_owned(), snapshot.clone());
         if relative.ends_with(".toml") {
             let text = String::from_utf8_lossy(&snapshot);
             assert!(text.contains("# keep this user comment"));
