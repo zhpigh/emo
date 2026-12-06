@@ -565,7 +565,7 @@ mod tests {
         let wait = serde_json::to_value(success(
             Operation::MessagesWait,
             Data::WaitReferences {
-                envelopes: vec![message.envelope],
+                envelopes: vec![message.envelope.clone()],
                 timed_out: false,
             },
             "request-reference",
