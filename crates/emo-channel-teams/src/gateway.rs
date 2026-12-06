@@ -738,6 +738,9 @@ mod tests {
         ack_started: Arc<Notify>,
         release_ack: Arc<Notify>,
         acknowledged: Arc<AtomicUsize>,
+        close_started: Arc<Notify>,
+        release_close: Arc<Notify>,
+        block_close: bool,
         dropped: Arc<AtomicBool>,
         drop_signal: Arc<Notify>,
     }
@@ -768,6 +771,13 @@ mod tests {
                 self.release_ack.notified().await;
             }
             Ok(())
+        }
+
+        async fn close(&mut self) {
+            if self.block_close {
+                self.close_started.notify_one();
+                self.release_close.notified().await;
+            }
         }
 
         fn refresh(&self) -> Option<(Instant, String)> {
@@ -835,6 +845,9 @@ mod tests {
         ack_started: Arc<Notify>,
         release_ack: Arc<Notify>,
         acknowledged: Arc<AtomicUsize>,
+        close_started: Arc<Notify>,
+        release_close: Arc<Notify>,
+        block_retired_close: bool,
         retired_dropped: Arc<AtomicBool>,
         retired_drop_signal: Arc<Notify>,
         third_connected: Arc<Notify>,
@@ -859,6 +872,9 @@ mod tests {
                         ack_started: self.ack_started.clone(),
                         release_ack: self.release_ack.clone(),
                         acknowledged: self.acknowledged.clone(),
+                        close_started: self.close_started.clone(),
+                        release_close: self.release_close.clone(),
+                        block_close: self.block_retired_close,
                         dropped: self.retired_dropped.clone(),
                         drop_signal: self.retired_drop_signal.clone(),
                     }))
@@ -1093,6 +1109,8 @@ mod tests {
         let ack_started = Arc::new(Notify::new());
         let release_ack = Arc::new(Notify::new());
         let acknowledged = Arc::new(AtomicUsize::new(0));
+        let close_started = Arc::new(Notify::new());
+        let release_close = Arc::new(Notify::new());
         let retired_dropped = Arc::new(AtomicBool::new(false));
         let retired_drop_signal = Arc::new(Notify::new());
         let third_connected = Arc::new(Notify::new());
@@ -1106,6 +1124,9 @@ mod tests {
             ack_started: ack_started.clone(),
             release_ack: release_ack.clone(),
             acknowledged: acknowledged.clone(),
+            close_started: close_started.clone(),
+            release_close: release_close.clone(),
+            block_retired_close: false,
             retired_dropped: retired_dropped.clone(),
             retired_drop_signal: retired_drop_signal.clone(),
             third_connected: third_connected.clone(),
@@ -1169,6 +1190,8 @@ mod tests {
         let ack_started = Arc::new(Notify::new());
         let release_ack = Arc::new(Notify::new());
         let acknowledged = Arc::new(AtomicUsize::new(0));
+        let close_started = Arc::new(Notify::new());
+        let release_close = Arc::new(Notify::new());
         let retired_dropped = Arc::new(AtomicBool::new(false));
         let retired_drop_signal = Arc::new(Notify::new());
         let third_connected = Arc::new(Notify::new());
@@ -1182,6 +1205,9 @@ mod tests {
             ack_started: ack_started.clone(),
             release_ack: release_ack.clone(),
             acknowledged: acknowledged.clone(),
+            close_started: close_started.clone(),
+            release_close: release_close.clone(),
+            block_retired_close: false,
             retired_dropped: retired_dropped.clone(),
             retired_drop_signal: retired_drop_signal.clone(),
             third_connected: third_connected.clone(),
@@ -1203,6 +1229,11 @@ mod tests {
         timeout(Duration::from_secs(1), ack_started.notified())
             .await
             .expect("retired activity did not reach its blocked ACK");
+        let retired_one = timeout(Duration::from_secs(1), receiver.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(retired_one.envelope.message_id, "retired-1");
 
         // The active refresh deadline passes while the retired ACK is blocked.
         // The one-retired-drain gate must still prevent a third socket.
@@ -1252,6 +1283,8 @@ mod tests {
         let ack_started = Arc::new(Notify::new());
         let release_ack = Arc::new(Notify::new());
         let acknowledged = Arc::new(AtomicUsize::new(0));
+        let close_started = Arc::new(Notify::new());
+        let release_close = Arc::new(Notify::new());
         let retired_dropped = Arc::new(AtomicBool::new(false));
         let retired_drop_signal = Arc::new(Notify::new());
         let third_connected = Arc::new(Notify::new());
@@ -1265,6 +1298,9 @@ mod tests {
             ack_started: ack_started.clone(),
             release_ack: release_ack.clone(),
             acknowledged: acknowledged.clone(),
+            close_started: close_started.clone(),
+            release_close: release_close.clone(),
+            block_retired_close: true,
             retired_dropped: retired_dropped.clone(),
             retired_drop_signal: retired_drop_signal.clone(),
             third_connected: third_connected.clone(),
@@ -1290,7 +1326,9 @@ mod tests {
 
         let stop_at = Instant::now();
         stop_tx.send_replace(true);
-        tokio::task::yield_now().await;
+        timeout(Duration::from_secs(1), close_started.notified())
+            .await
+            .expect("retired drain did not enter its blocked close");
         assert!(!gateway.is_finished());
         assert!(!retired_dropped.load(Ordering::SeqCst));
 
