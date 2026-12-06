@@ -5,7 +5,6 @@ use async_trait::async_trait;
 use serde_json::{Value, json};
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::config::DEFAULT_GRAPH_VERSION;
 use emo_core::config::{
     WHATSAPP_GRAPH_ENDPOINT, valid_whatsapp_account_id, valid_whatsapp_graph_version,
 };
@@ -301,6 +300,7 @@ mod tests {
     use tokio::task::JoinHandle;
 
     use super::*;
+    use crate::config::DEFAULT_GRAPH_VERSION;
 
     #[derive(Debug)]
     struct CapturedRequest {

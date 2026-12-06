@@ -1,7 +1,6 @@
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
 
 use async_trait::async_trait;
 use emo_core::{
@@ -10,9 +9,7 @@ use emo_core::{
 };
 
 use crate::config::{WhatsAppConfig, normalize_destination};
-use crate::transport::{
-    HttpTransport, MAX_TEXT_BYTES, MAX_TEXT_CHARS, TransportError, WhatsAppTransport,
-};
+use crate::transport::{HttpTransport, MAX_TEXT_BYTES, MAX_TEXT_CHARS, WhatsAppTransport};
 
 pub struct WhatsAppChannel {
     phone_number_id: String,
@@ -162,9 +159,11 @@ impl Channel for WhatsAppChannel {
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;
+    use std::time::Duration;
 
     use super::*;
     use crate::config::DEFAULT_GRAPH_VERSION;
+    use crate::transport::TransportError;
 
     #[derive(Default)]
     struct RecordingTransport {
