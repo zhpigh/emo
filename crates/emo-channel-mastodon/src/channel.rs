@@ -194,16 +194,7 @@ impl MastodonChannel {
             }
             return false;
         }
-        if permit.send(notification).is_err() {
-            self.seen.lock().unwrap().remove(&id);
-            if target_inserted {
-                self.reply_targets
-                    .lock()
-                    .unwrap()
-                    .remove(target.as_deref().unwrap());
-            }
-            return false;
-        }
+        permit.send(notification);
         true
     }
 }
@@ -454,14 +445,7 @@ async fn run_poll_loop(
                         }
                         continue;
                     }
-                    if permit.send(notification).is_err() {
-                        seen.lock().unwrap().remove(&id);
-                        if target_inserted {
-                            reply_targets.lock().unwrap().remove(&reply_target);
-                        }
-                        connected.store(false, Ordering::SeqCst);
-                        return;
-                    }
+                    permit.send(notification);
                     unseen += 1;
                 }
                 if !started {
