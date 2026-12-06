@@ -20,7 +20,7 @@
   {"id":"gptme", "file":".config/gptme/config.toml", "project_override":"<workspace>/{gptme,gptme.local,.github/gptme,.github/gptme.local}.toml", "toml":true, "toml_kind":"gptme"},
   {"id":"goose", "file":".config/goose/config.yaml", "yaml":true, "yaml_kind":"goose"},
   {"id":"codewhale", "file":".codewhale/mcp.json", "container":"servers", "extra":{}},
-  {"id":"jcode", "file":".jcode/mcp.json", "extra":{}},
+  {"id":"jcode", "file":".jcode/mcp.json", "container":"servers", "extra":{}},
   {"id":"deepcode", "file":".deepcode/deepcode_config.json", "extra":{"type":"stdio"}},
   {"id":"oh-my-pi", "file":".omp/agent/mcp.json", "extra":{}},
   {"id":"grok-build", "file":".grok/config.toml", "toml":true}

@@ -719,6 +719,26 @@ impl HarnessAdapter {
                 .or_insert_with(|| json!({}))
                 .as_object_mut()
                 .ok_or_else(|| anyhow!("context_servers must be an object"))?
+        } else if self.format == Format::JcodeJson {
+            let has_servers = root_object.contains_key("servers");
+            let has_compat_servers = root_object.contains_key("mcpServers");
+            ensure!(
+                !(has_servers && has_compat_servers),
+                "Jcode config has duplicate servers and mcpServers containers; review it manually"
+            );
+            // Jcode serializes the canonical `servers` field, while accepting
+            // `mcpServers` as a compatibility alias. Preserve a sole existing
+            // alias so reruns do not rewrite unrelated user layout.
+            let container = if has_compat_servers {
+                "mcpServers"
+            } else {
+                "servers"
+            };
+            root_object
+                .entry(container)
+                .or_insert_with(|| json!({}))
+                .as_object_mut()
+                .ok_or_else(|| anyhow!("Jcode {container} must be an object"))?
         } else {
             root_object
                 .entry("mcpServers")

@@ -366,10 +366,12 @@ fn batch_56_overrides_respect_the_official_config_scopes() {
     }
 
     let codewhale_file = root.path().join("custom/codewhale.json");
+    let jcode_home = root.path().join("custom/jcode");
     let deepcode_home = root.path().join("custom/deepcode");
     let grok_home = root.path().join("custom/grok");
     ctx.overrides = [
         ("CODEWHALE_MCP_CONFIG", codewhale_file.clone()),
+        ("JCODE_HOME", jcode_home.clone()),
         ("DEEPCODE_HOME", deepcode_home.clone()),
         ("PI_CONFIG_DIR", ".config/omp".into()),
         ("GROK_HOME", grok_home.clone()),
@@ -377,6 +379,7 @@ fn batch_56_overrides_respect_the_official_config_scopes() {
     .into();
     for (id, expected) in [
         ("codewhale", codewhale_file),
+        ("jcode", jcode_home.join("mcp.json")),
         ("deepcode", deepcode_home.join("deepcode_config.json")),
         ("oh-my-pi", user.join(".config/omp/agent/mcp.json")),
         ("grok-build", grok_home.join("config.toml")),
@@ -1599,6 +1602,74 @@ EMO_HOME = '/fixture/data dir'
         assert!(!message.contains("secret-canary"), "{message}");
         assert!(!message.contains("slow_op"), "{message}");
     }
+}
+
+#[test]
+fn jcode_uses_canonical_servers_and_preserves_a_sole_compatibility_alias() {
+    let jcode = ADAPTERS
+        .iter()
+        .find(|adapter| adapter.id == "jcode")
+        .unwrap();
+    let created = jcode.render(None, &fixture_spec()).unwrap();
+    let created: Value = serde_json::from_slice(&created).unwrap();
+    assert_eq!(
+        created["servers"]["emo"],
+        expected_entry("jcode", &json!({}))
+    );
+    assert!(created.get("mcpServers").is_none());
+    let created = serde_json::to_vec_pretty(&created).unwrap();
+    assert_eq!(
+        jcode
+            .render(
+                Some(std::str::from_utf8(&created).unwrap()),
+                &fixture_spec()
+            )
+            .unwrap(),
+        created
+    );
+
+    for (input, container, absent) in [
+        (
+            r#"{"theme":"dark","servers":{"other":{"command":"other"}}}"#,
+            "servers",
+            "mcpServers",
+        ),
+        (
+            r#"{"theme":"dark","mcpServers":{"other":{"command":"other"}}}"#,
+            "mcpServers",
+            "servers",
+        ),
+    ] {
+        let rendered =
+            String::from_utf8(jcode.render(Some(input), &fixture_spec()).unwrap()).unwrap();
+        let config: Value = serde_json::from_str(&rendered).unwrap();
+        assert_eq!(config["theme"], "dark");
+        assert_eq!(config[container]["other"]["command"], "other");
+        assert_eq!(
+            config[container]["emo"],
+            expected_entry("jcode", &json!({}))
+        );
+        assert!(config.get(absent).is_none());
+        assert_eq!(
+            jcode.render(Some(&rendered), &fixture_spec()).unwrap(),
+            rendered.as_bytes()
+        );
+    }
+
+    for invalid in [
+        r#"{"servers":{"other":{"command":"secret-canary"}},"mcpServers":{"other":{"command":"other"}}}"#,
+        r#"{"servers":[],"note":"secret-canary"}"#,
+        r#"{"mcpServers":"secret-canary"}"#,
+    ] {
+        let error = jcode.render(Some(invalid), &fixture_spec()).unwrap_err();
+        let message = format!("{error:#}");
+        assert!(!message.contains("secret-canary"), "{message}");
+        assert!(!message.contains("other"), "{message}");
+    }
+    let duplicate = jcode
+        .render(Some(r#"{"servers":{},"mcpServers":{}}"#), &fixture_spec())
+        .unwrap_err();
+    assert!(format!("{duplicate:#}").contains("duplicate"));
 }
 
 #[test]

@@ -352,7 +352,7 @@ pub const ADAPTERS: &[HarnessAdapter] = &[
         binary: "jcode",
         file: ".jcode/mcp.json",
         format: Format::JcodeJson,
-        location_override: None,
+        location_override: Some("JCODE_HOME"),
         docs_url: "https://learnjcode.org/how-to-use-jcode/",
         adapter_version: "0.1.0",
         api_version: 1,
@@ -360,7 +360,7 @@ pub const ADAPTERS: &[HarnessAdapter] = &[
         core_min_version: "0.1.0",
         core_max_version: "0.1.0",
         capabilities: &["harness.plan"],
-        verification: "official project usage guide checked 2026-12-06; strict-JSON `mcpServers` shape and offline fixtures only; no live Jcode session was used",
+        verification: "official Jcode MCP source and usage guide checked 2026-12-06; absolute JCODE_HOME selects mcp.json, canonical strict-JSON `servers` is created, a sole compatibility `mcpServers` container is preserved, and duplicate containers fail closed; offline fixtures only, no live Jcode session was used",
     },
     HarnessAdapter {
         id: "deepcode",

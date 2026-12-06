@@ -152,6 +152,56 @@ fn batch_56_clients_share_the_transaction_without_skills_or_policy_resets() {
 }
 
 #[test]
+fn jcode_home_writes_canonical_servers_in_the_redirected_user_config() {
+    let user = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let jcode_home = user.path().join("custom-jcode");
+    let options = SetupOptions {
+        user_home: user.path().into(),
+        config_overrides: [("JCODE_HOME", jcode_home.clone())].into(),
+        emo_home: home.path().into(),
+        mcp_command: std::env::current_exe().unwrap(),
+        daemon_command: None,
+        path_entries: vec![],
+        project_root: None,
+        acknowledge_project_overrides: false,
+        dry_run: false,
+    };
+    emo_store::FactStore::open(home.path().join("facts.db")).unwrap();
+    let mut report = plan(&options).unwrap();
+    assert_eq!(report.detected_count(), 1);
+    let jcode = report
+        .harnesses
+        .iter()
+        .find(|item| item.harness.id == "jcode")
+        .unwrap();
+    assert!(jcode.detected);
+    assert_eq!(jcode.evidence, ["official location override set"]);
+    assert_eq!(jcode.config_path, jcode_home.join("mcp.json"));
+    assert!(!user.path().join(".jcode/mcp.json").exists());
+
+    apply(&mut report).unwrap();
+    let target = jcode_home.join("mcp.json");
+    assert_eq!(
+        fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    let snapshot = fs::read(&target).unwrap();
+    let config: Value = serde_json::from_slice(&snapshot).unwrap();
+    assert_eq!(
+        config["servers"]["emo"]["command"],
+        std::env::current_exe().unwrap().to_str().unwrap()
+    );
+    assert_eq!(
+        config["servers"]["emo"]["env"]["EMO_HOME"],
+        home.path().to_str().unwrap()
+    );
+    assert!(config.get("mcpServers").is_none());
+    apply(&mut plan(&options).unwrap()).unwrap();
+    assert_eq!(fs::read(target).unwrap(), snapshot);
+}
+
+#[test]
 fn batch_56_errors_abort_planning_before_any_write() {
     for (relative, malformed, label) in [
         (
@@ -1591,13 +1641,15 @@ fn native_pi_and_t3_redirected_writes_leave_default_paths_untouched() {
 }
 
 #[test]
-fn invalid_native_pi_and_t3_path_redirects_fail_without_echoing_values() {
+fn invalid_native_path_redirects_fail_without_echoing_values() {
     let root = tempfile::tempdir().unwrap();
     for (name, value) in [
         ("PI_CODING_AGENT_DIR", "relative/private-pi-value"),
         ("PI_CODING_AGENT_DIR", ""),
         ("T3CODE_HOME", "relative/private-t3-value"),
         ("T3CODE_HOME", ""),
+        ("JCODE_HOME", "relative/private-jcode-value"),
+        ("JCODE_HOME", ""),
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_emo"))
             .current_dir(root.path())
