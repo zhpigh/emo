@@ -508,9 +508,12 @@ impl AckWriter {
                 .map_err(|_| ConnectError::Transport)?;
             receiver.await.map_err(|_| ConnectError::Transport)
         })
-        .await
-        .map_err(|_| ConnectError::Transport)?;
-        result.map_err(|_| ConnectError::Transport)
+        .await;
+        match result {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(error)) => Err(error),
+            Err(_) => Err(ConnectError::Transport),
+        }
     }
 
     async fn close(&self) {
@@ -561,15 +564,21 @@ async fn flush_acks(state: Arc<WriterState>, mut requests: mpsc::Receiver<AckReq
                 Err(_) => break,
             }
         }
-        let result = timeout(WRITE_TIMEOUT, async {
+        let mut completions = Vec::with_capacity(batch.len());
+        let messages = batch
+            .into_iter()
+            .map(|request| {
+                completions.push(request.completion);
+                request.message
+            })
+            .collect::<Vec<_>>();
+        let result = match timeout(WRITE_TIMEOUT, async {
             let mut sink = &mut state.sink;
             let mut result = Ok::<(), ConnectError>(());
-            let mut completions = Vec::with_capacity(batch.len());
-            for request in batch {
-                completions.push(request.completion);
+            for message in messages {
                 if result.is_ok() {
                     result = sink
-                        .feed(request.message)
+                        .feed(message)
                         .await
                         .map_err(|_| ConnectError::Transport);
                 }
@@ -577,12 +586,16 @@ async fn flush_acks(state: Arc<WriterState>, mut requests: mpsc::Receiver<AckReq
             if result.is_ok() {
                 result = sink.flush().await.map_err(|_| ConnectError::Transport);
             }
-            for completion in completions {
-                let _ = completion.send(result);
-            }
+            result
         })
         .await
-        .unwrap_or(Err(ConnectError::Transport));
+        {
+            Ok(result) => result,
+            Err(_) => Err(ConnectError::Transport),
+        };
+        for completion in completions {
+            let _ = completion.send(result);
+        }
         if result.is_err() {
             state.closed.store(true, Ordering::SeqCst);
             // Dropping the sole sink owner closes this retired socket without
