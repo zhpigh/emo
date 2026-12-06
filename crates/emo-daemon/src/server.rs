@@ -453,6 +453,10 @@ async fn start_with_accept_failure(
     // plugin mutation either completes before the lock is taken, or fails
     // because the daemon already owns the home.
     let channels = source.resolve()?;
+    let mut ids = HashSet::with_capacity(channels.len());
+    if channels.iter().any(|channel| !ids.insert(channel.id())) {
+        return Err(EmoError::InvalidInput("duplicate channel id".into()));
+    }
 
     // Hold the lock through a guard so every later failure removes the socket
     // and capability token. It is also the proof that this process owns the

@@ -36,8 +36,14 @@ fn assert_no_channel_adapters(dependencies: &HashSet<String>) {
 }
 
 #[test]
-fn daemon_loads_channels_only_through_the_plugin_host() {
-    assert_no_channel_adapters(&dependency_names("emo-daemon", "dependencies"));
+fn daemon_links_only_the_five_host_native_migration_exceptions() {
+    let adapters: HashSet<_> = dependency_names("emo-daemon", "dependencies")
+        .into_iter()
+        .filter(|name| name.starts_with("emo-channel-"))
+        .collect();
+    let expected =
+        ["email", "teams", "x", "line", "whatsapp"].map(|id| format!("emo-channel-{id}"));
+    assert_eq!(adapters, HashSet::from(expected));
 }
 
 #[test]

@@ -88,11 +88,41 @@ fn load_channels(
 ) -> emo_core::EmoResult<Vec<std::sync::Arc<dyn emo_core::Channel>>> {
     let plugin_root = paths.root.join("plugins");
     let plugins = PluginManager::new(plugin_root, env!("CARGO_PKG_VERSION"));
-    let channels = plugins.enabled_channels().map_err(|error| {
+    let mut channels = plugins.enabled_channels().map_err(|error| {
         io::Error::other(format!(
             "installed channel plugin validation failed: {error}"
         ))
     })?;
+    // Reserve these routes even when the owner supplied no native credentials:
+    // a generic text plugin cannot substitute for channel-specific approval.
+    if channels
+        .iter()
+        .any(|c| matches!(c.id(), "email" | "teams" | "x" | "line" | "whatsapp"))
+    {
+        return Err(emo_core::EmoError::InvalidInput(
+            "plugin claims a host-native channel id".into(),
+        ));
+    }
+    if let Some(channel) = emo_channel_email::from_env()? {
+        channels.push(channel);
+    }
+    if let Some(channel) = emo_channel_teams::from_env()? {
+        channels.push(channel);
+    }
+    if let Some(channel) = emo_channel_line::from_env()? {
+        channels.push(channel);
+    }
+    if let Some(channel) = emo_channel_whatsapp::from_env()? {
+        channels.push(channel);
+    }
+    match emo_channel_x::from_env(paths.run_dir().join("x-poll-cursor.json")) {
+        Ok(Some(channel)) => channels.push(channel),
+        Ok(None) => {}
+        Err(_) => tracing::warn!(
+            channel = "x",
+            "channel configuration invalid; channel disabled"
+        ),
+    }
     let enabled: Vec<String> = channels
         .iter()
         .map(|channel| channel.id().to_owned())
@@ -111,8 +141,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     match Args::parse().command {
         Command::Run { home } => {
             let paths = home.map_or_else(EmoPaths::discover, EmoPaths::from_home);
-            // The webhook ingress remains available, but channel-specific adapters
-            // are loaded only through independently installed runtime plugins.
             let webhook = WebhookConfig::from_env()?;
             let config = ServerConfig {
                 policy: policy_from_env()?,

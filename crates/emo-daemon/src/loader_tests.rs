@@ -114,6 +114,17 @@ async fn factory_probe() {
         // LINE has neither a network connect hook nor an inbound poller. Exercise
         // routing and authorization over the real Unix socket. Even if global
         // policy regresses, direct LINE sends cannot transmit without confirmation.
+        let line = load_channels(&paths).unwrap().pop().unwrap();
+        let duplicate = emo_daemon::start(
+            paths.clone(),
+            ServerConfig::default(),
+            vec![line.clone(), line],
+        )
+        .await;
+        assert!(
+            matches!(duplicate, Err(emo_core::EmoError::InvalidInput(detail)) if detail == "duplicate channel id")
+        );
+        assert!(!paths.socket().exists() && !paths.token().exists());
         let discovery_paths = paths.clone();
         let handle = start_with_channels(
             paths.clone(),
