@@ -3,6 +3,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use async_trait::async_trait;
 use emo_channel_viber::{TransportError, ViberChannel, ViberConfig, ViberTransport};
+use emo_core::Channel;
 use emo_daemon::{EmoPaths, ServerConfig, start};
 
 struct CountingTransport {

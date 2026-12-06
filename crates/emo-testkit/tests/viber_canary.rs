@@ -7,7 +7,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use async_trait::async_trait;
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use emo_channel_viber::{TransportError, ViberChannel, ViberConfig, ViberTransport};
-use emo_core::hash_bytes;
+use emo_core::{Channel, hash_bytes};
 use emo_daemon::{Command, EmoPaths, IpcClient, ResponseBody, ServerConfig, start};
 
 #[derive(Clone, Default)]
