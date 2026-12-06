@@ -730,7 +730,8 @@ mod tests {
             if serialized["content"].as_str() != Some("synthetic reply") {
                 panic!("synthetic content mismatch");
             }
-            let serialized_text = std::str::from_utf8(request.body().as_bytes()).unwrap();
+            let body = request.body();
+            let serialized_text = std::str::from_utf8(body.as_bytes()).unwrap();
             assert!(!serialized_text.contains("app_id"));
             assert!(!serialized_text.contains("access_token"));
         })
