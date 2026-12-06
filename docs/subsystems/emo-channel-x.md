@@ -162,12 +162,15 @@ A DM event response must contain the documented `data` array; a page missing it
 is rejected as malformed without cursor advancement. Read requests select only
 documented `dm_event.fields`; `participant_ids` and `sender_id` are requested
 through `expansions`, never as event-field selectors. Event ids must be nonempty
-ASCII decimal strings of at most 19 digits. An invalid event id, an item that
-cannot be decoded, or a `MessageCreate` with missing/invalid conversation or
-sender references is skipped individually; the poller continues through the
-remaining page events before advancing the cursor, so one malformed middle event
-cannot discard later valid messages. Malformed items retain their page position
-so a full page remains full for overflow inference.
+ASCII decimal strings of at most 19 digits. An invalid event id or an item that
+cannot be decoded is skipped individually, and the poller continues through the
+remaining page events. A `MessageCreate` with a valid numeric id but
+missing/invalid conversation, sender, or participant identity instead fails the
+page before either polling lane advances. Safe valid neighbors may already have
+been delivered, but the malformed event is never used as a cursor boundary and
+its page token is not persisted, so a corrected page can be replayed after
+restart. Individually skipped non-identity items retain their page position so a
+full page remains full for overflow inference.
 
 The daemon persists a bounded, content-free cursor at
 `$EMO_HOME/run/x-poll-cursor.json` (or the selected home's `run` directory). It
@@ -179,10 +182,13 @@ bodies, attachment data, sender metadata, or a seen-message ledger.
 
 Transient failures retain the current lane and token so unread backlog pages are
 not skipped. Corrupt, oversized, user-mismatched, or explicitly rejected cursors
-stop polling rather than resetting to the newest page. A cursor with a high-water
-mark but neither a backlog token nor an initialized backlog is also rejected:
-that impossible state could otherwise hide unread history. An untouched cursor
-without a high-water mark remains valid. Cursor-write failure also stops polling.
+stop polling rather than resetting to the newest page. Before load, save,
+request-token access, or mutation, the only valid uninitialized state is the
+untouched cursor: next lane `Newest`, no backlog token, and no high-water mark.
+An uninitialized cursor with a backlog token, a high-water mark, or a backlog
+request is rejected; any backlog request without a token is also rejected. Those
+impossible states could otherwise hide unread history. Cursor-write failure also
+stops polling.
 After each successful request, emo persists the request position as a one-page
 replay checkpoint, not the advanced result position, and only after
 the volatile event queue has been observed empty. If queued pages remain, the
@@ -207,14 +213,19 @@ response with invalid conversation/event ids is ambiguous because X may have
 accepted the DM before the failure. Emo does not retry it. It records metadata
 and looks for an event sent by the authenticated user within a bounded window:
 its timestamp may be no more than one second before the attempt (to account for
-API timestamp precision) and no more than one configured polling interval plus
+API timestamp precision) and no more than two configured polling intervals plus
 60 seconds after it. With the supported 180–3,600 second interval, that gives a
-bounded 240–3,660 second post-attempt window so the next normal read can observe
-the sent event. Participant targets reconcile only against direct one-to-one
-events containing exactly the authenticated user and target participant; group
-conversations do not qualify.
-The event must also match the target and body hash during polling. This is
-best-effort reconciliation, not proof of exactly-once delivery.
+bounded 420–7,260 second post-attempt window. Newest and backlog reads alternate
+and each cycle performs at most one read, so a send just after a newest read may
+not be observable until the newest read two intervals later; this window covers
+that worst-case polling schedule. Participant targets reconcile only against
+direct one-to-one events containing exactly the authenticated user and target
+participant; group conversations do not qualify.
+The event must also match the target and body hash during polling. Reconciliation
+remains best effort: poll failures, rate-limit backoff, cursor-stop conditions,
+or other scheduling interruptions can still prevent observation before expiry.
+It is not proof of exactly-once delivery, and emo never retries the ambiguous
+send.
 
 ## Plugin v1 migration seam
 

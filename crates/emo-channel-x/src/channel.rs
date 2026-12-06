@@ -52,10 +52,10 @@ pub const APPROVAL_CAPACITY: usize = 32;
 /// Bounded number of sends whose outcome is unknown.
 pub const AMBIGUOUS_CAPACITY: usize = 64;
 
-/// Extra time beyond one configured polling interval for an ambiguous send's
-/// event to become visible. The interval itself is supplied by the poller, so
-/// the window covers the actual cadence without allowing an hour-old match on
-/// the default three-minute cadence.
+/// Extra time beyond the worst-case newest-lane read cadence for an ambiguous
+/// send's event to become visible. Newest and backlog reads alternate, so a
+/// send just after a newest read may not be observed until the newest read two
+/// configured polling intervals later. The interval is supplied by the poller.
 const AMBIGUOUS_RECONCILE_MARGIN_MS: i64 = 60_000;
 
 /// How long a prepared send confirmation stays valid.
@@ -226,8 +226,9 @@ impl Ambiguous {
                     parse_created_at(created_at).is_some_and(|timestamp| {
                         // X timestamps have one-second precision; tolerate only
                         // that rounding before the attempt. After the attempt,
-                        // cover one full configured poll interval plus margin so
-                        // the next normal read can observe the sent event.
+                        // cover two full configured poll intervals plus margin:
+                        // newest/backlog alternation can put the next newest
+                        // read two intervals after a send.
                         timestamp + 1_000 >= entry.attempted_at_unix_ms
                             && timestamp <= ambiguous_reconcile_deadline(entry, poll_interval)
                     })
@@ -244,7 +245,7 @@ fn ambiguous_reconcile_deadline(entry: &AmbiguousSend, poll_interval: Duration) 
     let poll_interval_ms = i64::try_from(poll_interval.as_millis()).unwrap_or(i64::MAX);
     entry
         .attempted_at_unix_ms
-        .saturating_add(poll_interval_ms)
+        .saturating_add(poll_interval_ms.saturating_mul(2))
         .saturating_add(AMBIGUOUS_RECONCILE_MARGIN_MS)
 }
 
@@ -480,20 +481,28 @@ async fn run_polling(task: PollingTask) {
                     connected.store(true, Ordering::SeqCst);
                     let page_full = page.data.len() >= max_results;
                     // Cursor boundaries must come only from validated event
-                    // ids. A malformed id in a page is skipped individually,
-                    // without preventing valid neighbors from establishing the
-                    // durable high-water mark.
+                    // ids with structurally valid inbound identity fields. An
+                    // invalid id can be skipped individually, but a malformed
+                    // MessageCreate with a valid id makes the whole page fail
+                    // closed before either lane advances; otherwise its id
+                    // could become a high-water mark or its page token could
+                    // move past it permanently.
                     let newest_event_id = page
                         .data
                         .iter()
-                        .find(|event| is_valid_event_id(&event.id))
+                        .find(|event| {
+                            is_valid_event_id(&event.id) && !message_create_is_malformed(event)
+                        })
                         .map(|event| event.id.clone());
                     let oldest_event_id = page
                         .data
                         .iter()
                         .rev()
-                        .find(|event| is_valid_event_id(&event.id))
+                        .find(|event| {
+                            is_valid_event_id(&event.id) && !message_create_is_malformed(event)
+                        })
                         .map(|event| event.id.clone());
+                    let mut malformed_identity = false;
                     // Results are reverse chronological. Deliver them oldest first
                     // so the daemon sees a conversation in reading order.
                     for event in page.data.into_iter().rev() {
@@ -505,12 +514,16 @@ async fn run_polling(task: PollingTask) {
                             continue;
                         }
                         if message_create_is_malformed(&event) {
-                            // A malformed MessageCreate cannot be delivered or
-                            // used for reconciliation. Skip only this event,
-                            // then process the rest of the page before the
-                            // cursor advances so later valid events are not
-                            // lost. Do not log untrusted fields or bodies.
-                            tracing::warn!("malformed X DM event skipped; continuing page");
+                            // A malformed MessageCreate with a valid numeric id
+                            // cannot safely be skipped: its id must not become a
+                            // durable boundary and its page token must not move
+                            // past it. Deliver safe valid neighbors, then fail
+                            // the page before advancing either lane. Do not log
+                            // untrusted fields or bodies.
+                            malformed_identity = true;
+                            tracing::warn!(
+                                "malformed X DM event found; valid neighbors may be delivered but polling will stop without advancing"
+                            );
                             continue;
                         }
                         if event.event_type.as_deref() == Some(EVENT_TYPE_MESSAGE_CREATE)
@@ -539,11 +552,16 @@ async fn run_polling(task: PollingTask) {
                                 // classify_inbound repeats the structural
                                 // check above; keep this fail-closed if a new
                                 // validation rule is added later.
+                                malformed_identity = true;
                                 tracing::warn!(
-                                    "malformed X DM event skipped after classification; continuing page"
+                                    "malformed X DM event found after classification; polling will stop without advancing"
                                 );
                             }
                         }
+                    }
+                    if malformed_identity {
+                        connected.store(false, Ordering::SeqCst);
+                        return;
                     }
                     let advance = match poll_kind {
                         PollKind::Newest => cursor.after_newest(
@@ -990,6 +1008,8 @@ mod tests {
     struct PollingTransport {
         calls: std::sync::Mutex<Vec<Option<String>>>,
         results: std::sync::Mutex<std::collections::VecDeque<PollResult>>,
+        call_notify: tokio::sync::Notify,
+        send_calls: std::sync::atomic::AtomicUsize,
     }
 
     impl PollingTransport {
@@ -997,11 +1017,27 @@ mod tests {
             Arc::new(Self {
                 calls: std::sync::Mutex::new(Vec::new()),
                 results: std::sync::Mutex::new(results.into()),
+                call_notify: tokio::sync::Notify,
+                send_calls: std::sync::atomic::AtomicUsize::new(0),
             })
         }
 
         fn tokens(&self) -> Vec<Option<String>> {
             self.calls.lock().unwrap().clone()
+        }
+
+        fn send_call_count(&self) -> usize {
+            self.send_calls.load(Ordering::SeqCst)
+        }
+
+        async fn wait_for_calls(&self, count: usize) {
+            loop {
+                let notified = self.call_notify.notified();
+                if self.tokens().len() >= count {
+                    return;
+                }
+                notified.await;
+            }
         }
     }
 
@@ -1017,12 +1053,14 @@ mod tests {
                 .lock()
                 .unwrap()
                 .push(pagination_token.map(str::to_owned));
-            self.results.lock().unwrap().pop_front().unwrap_or_else(|| {
+            let result = self.results.lock().unwrap().pop_front().unwrap_or_else(|| {
                 Ok((
                     crate::model::DmEventPage::default(),
                     RateLimitSnapshot::default(),
                 ))
-            })
+            });
+            self.call_notify.notify_one();
+            result
         }
 
         async fn send_text(
@@ -1030,7 +1068,11 @@ mod tests {
             _target: &SendTarget,
             _text: &str,
         ) -> Result<crate::transport::SendOutcome, XApiError> {
-            unreachable!("polling tests do not send")
+            self.send_calls.fetch_add(1, Ordering::SeqCst);
+            Ok(crate::transport::SendOutcome {
+                dm_conversation_id: "123456789012345".into(),
+                dm_event_id: "1900000000000000001".into(),
+            })
         }
     }
 
@@ -1056,6 +1098,26 @@ mod tests {
         watch::Sender<bool>,
         mpsc::Receiver<InboundMessage>,
     ) {
+        polling_task_with_interval(
+            transport,
+            cursor_path,
+            cursor,
+            max_results,
+            Duration::from_millis(1),
+        )
+    }
+
+    fn polling_task_with_interval(
+        transport: Arc<dyn XTransport>,
+        cursor_path: Option<PathBuf>,
+        cursor: PollCursor,
+        max_results: usize,
+        interval: Duration,
+    ) -> (
+        PollingTask,
+        watch::Sender<bool>,
+        mpsc::Receiver<InboundMessage>,
+    ) {
         let (sender, receiver) = mpsc::channel(EVENT_QUEUE_CAPACITY);
         let (stop, stop_rx) = watch::channel(false);
         let task = PollingTask {
@@ -1064,7 +1126,7 @@ mod tests {
             connected: Arc::new(AtomicBool::new(false)),
             ambiguous: Arc::new(Mutex::new(Ambiguous::new())),
             stop: stop_rx,
-            interval: Duration::from_millis(1),
+            interval,
             max_results,
             cursor_path,
             cursor,
@@ -1073,18 +1135,14 @@ mod tests {
     }
 
     async fn wait_for_calls(transport: &PollingTransport, count: usize) {
-        tokio::time::timeout(Duration::from_secs(2), async {
-            while transport.tokens().len() < count {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .unwrap_or_else(|_| {
-            panic!(
-                "timed out waiting for {count} polls; saw {:?}",
-                transport.tokens()
-            )
-        });
+        tokio::time::timeout(Duration::from_secs(2), transport.wait_for_calls(count))
+            .await
+            .unwrap_or_else(|_| {
+                panic!(
+                    "timed out waiting for {count} polls; saw {:?}",
+                    transport.tokens()
+                )
+            });
     }
 
     fn page(next_token: Option<&str>) -> crate::model::DmEventPage {
@@ -1497,7 +1555,7 @@ mod tests {
         let mut late_event = event("110", "hello");
         late_event.participant_ids = vec!["42".into(), "99".into()];
         late_event.sender_id = Some("99".into());
-        late_event.created_at = Some("2099-01-02T03:08:06Z".into());
+        late_event.created_at = Some("2099-01-02T03:11:06Z".into());
         assert!(
             ambiguous
                 .reconcile_event(&late_event, "99", poll_interval)
@@ -1559,13 +1617,13 @@ mod tests {
         for (interval_seconds, at_deadline, one_second_late) in [
             (
                 MIN_POLL_INTERVAL_SECONDS,
-                "2099-01-02T03:08:05Z",
-                "2099-01-02T03:08:06Z",
+                "2099-01-02T03:11:05Z",
+                "2099-01-02T03:11:06Z",
             ),
             (
                 MAX_POLL_INTERVAL_SECONDS,
-                "2099-01-02T04:05:05Z",
-                "2099-01-02T04:05:06Z",
+                "2099-01-02T05:05:05Z",
+                "2099-01-02T05:05:06Z",
             ),
         ] {
             let interval = Duration::from_secs(interval_seconds);
@@ -1611,6 +1669,133 @@ mod tests {
         }
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn ambiguous_reconciliation_covers_an_intervening_backlog_poll_without_resending() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("x-poll-cursor.json");
+        let interval = Duration::from_secs(MIN_POLL_INTERVAL_SECONDS);
+        let mut newest = page(Some("OLDER"));
+        newest.data = vec![event("101", "first")];
+        let backlog = page(None);
+        let mut matching_newest = page(None);
+        let mut matching_event = event("110", "hello");
+        matching_event.participant_ids = vec!["42".into(), "99".into()];
+        matching_event.sender_id = Some("99".into());
+        // Two intervals after the fixed attempt time, plus one second. This
+        // is outside the old one-interval-plus-margin deadline.
+        matching_event.created_at = Some("2099-01-02T03:07:06Z".into());
+        matching_newest.data = vec![matching_event];
+        let transport = PollingTransport::new(vec![
+            Ok((newest, RateLimitSnapshot::default())),
+            Ok((backlog, RateLimitSnapshot::default())),
+            Ok((matching_newest, RateLimitSnapshot::default())),
+        ]);
+        let ambiguous = Arc::new(Mutex::new(Ambiguous::new()));
+        let (sender, receiver) = mpsc::channel(EVENT_QUEUE_CAPACITY);
+        let (stop, stop_rx) = watch::channel(false);
+        let task = PollingTask {
+            transport: transport.clone(),
+            sender,
+            connected: Arc::new(AtomicBool::new(false)),
+            ambiguous: Arc::clone(&ambiguous),
+            stop: stop_rx,
+            interval,
+            max_results: 2,
+            cursor_path: Some(path.clone()),
+            cursor: PollCursor::new("99".into()),
+        };
+        let handle = tokio::spawn(run_polling(task));
+        tokio::task::yield_now().await;
+
+        tokio::time::advance(interval).await;
+        tokio::time::timeout(Duration::from_secs(1), transport.wait_for_calls(1))
+            .await
+            .unwrap();
+        let mut receiver = receiver;
+        let first = tokio::time::timeout(Duration::from_secs(1), receiver.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(first.envelope.message_id, "101");
+        for _ in 0..100 {
+            if path.exists() {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert!(path.exists(), "newest page must checkpoint before the send");
+
+        // Insert the ambiguous send immediately after the newest read. The
+        // next cycle is a backlog read; only the following newest read can
+        // observe the matching own event.
+        ambiguous.lock().unwrap().push(AmbiguousSend {
+            target: SendTarget::Participant("42".into()),
+            authenticated_user_id: "99".into(),
+            body_hash: hash_text("hello"),
+            body_size: 5,
+            attempted_at_unix_ms: parse_created_at("2099-01-02T03:04:05Z")
+                .expect("valid fixed timestamp"),
+            reconciled_event_id: None,
+        });
+
+        tokio::time::advance(interval).await;
+        tokio::time::timeout(Duration::from_secs(1), transport.wait_for_calls(2))
+            .await
+            .unwrap();
+        for _ in 0..100 {
+            if PollCursor::load(&path, "99")
+                .is_ok_and(|cursor| cursor.next_poll() == PollKind::Newest)
+            {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(
+            PollCursor::load(&path, "99").unwrap().next_poll(),
+            PollKind::Newest
+        );
+
+        tokio::time::advance(interval).await;
+        tokio::time::timeout(Duration::from_secs(1), transport.wait_for_calls(3))
+            .await
+            .unwrap();
+        let mut reconciled = false;
+        for _ in 0..100 {
+            let entries = ambiguous.lock().unwrap();
+            if entries[0].reconciled_event_id.as_deref() == Some("110") {
+                reconciled = true;
+                break;
+            }
+            drop(entries);
+            tokio::task::yield_now().await;
+        }
+        assert!(reconciled, "the next newest read must reconcile the send");
+        for _ in 0..100 {
+            if PollCursor::load(&path, "99").is_ok_and(|cursor| cursor.newest_event_is_seen("110"))
+            {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert!(
+            PollCursor::load(&path, "99")
+                .unwrap()
+                .newest_event_is_seen("110")
+        );
+        assert_eq!(transport.send_call_count(), 0);
+        assert_eq!(transport.tokens(), vec![None, Some("OLDER".into()), None]);
+
+        let _ = stop.send(true);
+        tokio::time::timeout(Duration::from_secs(1), handle)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(
+            receiver.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty | mpsc::error::TryRecvError::Disconnected)
+        ));
+    }
+
     #[tokio::test]
     async fn duplicate_events_are_dropped_without_closing_the_event_source() {
         let channel = channel(MockTransport::new());
@@ -1624,20 +1809,31 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn malformed_middle_event_is_skipped_without_losing_later_valid_events() {
+    async fn malformed_newest_event_does_not_advance_and_corrected_event_is_delivered() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("x-poll-cursor.json");
-        let mut newest = page(Some("OLDER"));
-        newest.data = vec![
+        let mut malformed_newest = page(Some("OLDER"));
+        malformed_newest.data = vec![
+            malformed_event("104"),
             event("103", "three"),
-            malformed_event("102"),
             event("101", "one"),
         ];
-        let transport = PollingTransport::new(vec![Ok((newest, RateLimitSnapshot::default()))]);
-        let (task, stop, mut receiver) = polling_task(
+        let mut corrected_newest = page(Some("OLDER"));
+        corrected_newest.data = vec![
+            event("104", "four"),
+            event("103", "three"),
+            event("101", "one"),
+        ];
+        let transport = PollingTransport::new(vec![
+            Ok((malformed_newest, RateLimitSnapshot::default())),
+            Ok((corrected_newest, RateLimitSnapshot::default())),
+        ]);
+        let (task, _stop, mut receiver) = polling_task_with_interval(
             transport.clone(),
             Some(path.clone()),
             PollCursor::new("99".into()),
+            2,
+            Duration::from_secs(60),
         );
         let handle = tokio::spawn(run_polling(task));
 
@@ -1651,26 +1847,45 @@ mod tests {
             .unwrap();
         assert_eq!(first.envelope.message_id, "101");
         assert_eq!(second.envelope.message_id, "103");
+        tokio::time::timeout(Duration::from_secs(2), handle)
+            .await
+            .unwrap()
+            .unwrap();
 
-        // The malformed middle event does not stop the page. The cursor walks
-        // the returned backlog token, drains it on the alternating poll, and
-        // then persists the advanced newest position.
-        wait_for_calls(&transport, 3).await;
+        // The malformed newest id never became a high-water mark and the
+        // returned backlog token was not persisted.
+        assert!(!path.exists());
+        assert_eq!(transport.tokens(), vec![None]);
+
+        // A corrected page is readable from the same untouched position. The
+        // formerly malformed newest event is delivered rather than suppressed
+        // as already seen.
+        let (task, stop, mut receiver) = polling_task_with_interval(
+            transport.clone(),
+            Some(path.clone()),
+            PollCursor::new("99".into()),
+            2,
+            Duration::from_secs(60),
+        );
+        let handle = tokio::spawn(run_polling(task));
+        for expected in ["101", "103", "104"] {
+            let message = tokio::time::timeout(Duration::from_secs(2), receiver.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(message.envelope.message_id, expected);
+        }
         let _ = stop.send(true);
         tokio::time::timeout(Duration::from_secs(2), handle)
             .await
             .unwrap()
             .unwrap();
 
-        let tokens = transport.tokens();
-        assert!(tokens.len() >= 3);
-        assert_eq!(&tokens[..3], &[None, Some("OLDER".into()), None]);
         let cursor = PollCursor::load(&path, "99").unwrap();
-        assert_eq!(cursor.next_poll(), PollKind::Newest);
-        assert_eq!(cursor.request_token().unwrap(), None);
-        assert!(cursor.newest_event_is_seen("102"));
-        assert!(cursor.newest_event_is_seen("103"));
-        assert!(!cursor.newest_event_is_seen("104"));
+        assert_eq!(cursor.next_poll(), PollKind::Backlog);
+        assert_eq!(cursor.request_token().unwrap(), Some("OLDER"));
+        assert!(cursor.newest_event_is_seen("104"));
+        assert_eq!(transport.tokens(), vec![None, None]);
         assert!(matches!(
             receiver.try_recv(),
             Err(mpsc::error::TryRecvError::Empty | mpsc::error::TryRecvError::Disconnected)
@@ -1727,19 +1942,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn http_transport_skips_a_malformed_middle_event_and_advances_the_cursor() {
+    async fn http_transport_retains_backlog_after_a_malformed_event_and_delivers_its_correction() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("x-poll-cursor.json");
-        let newest = serde_json::json!({
+        let mut cursor = PollCursor::new("99".into());
+        cursor
+            .after_newest(Some("UNREAD".into()), true, Some("100"), Some("100"))
+            .unwrap();
+        cursor.save(&path).unwrap();
+        let before = cursor.clone();
+
+        let malformed_backlog = serde_json::json!({
             "data": [
-                {
-                    "id": "103",
-                    "event_type": "MessageCreate",
-                    "dm_conversation_id": "123456789012345",
-                    "sender_id": "42",
-                    "participant_ids": ["42"],
-                    "text": "three"
-                },
                 {
                     "id": "102",
                     "event_type": "MessageCreate",
@@ -1756,62 +1970,97 @@ mod tests {
                     "text": "one"
                 }
             ],
-            "meta": { "next_token": "OLDER" }
+            "meta": { "next_token": "OLDER-2" }
         })
         .to_string();
-        let empty = serde_json::json!({ "data": [], "meta": {} }).to_string();
+        let corrected_backlog = serde_json::json!({
+            "data": [
+                {
+                    "id": "102",
+                    "event_type": "MessageCreate",
+                    "dm_conversation_id": "123456789012345",
+                    "sender_id": "42",
+                    "participant_ids": ["42"],
+                    "text": "two"
+                },
+                {
+                    "id": "101",
+                    "event_type": "MessageCreate",
+                    "dm_conversation_id": "123456789012345",
+                    "sender_id": "42",
+                    "participant_ids": ["42"],
+                    "text": "one"
+                }
+            ],
+            "meta": { "next_token": "OLDER-2" }
+        })
+        .to_string();
         let (base, requests, server) = spawn_http_server(vec![
-            (200, newest, None),
-            (200, empty.clone(), None),
-            (200, empty, None),
+            (200, malformed_backlog, None),
+            (200, corrected_backlog, None),
         ])
         .await;
         let config = XConfig::new("test-token")
             .with_user_id("99")
             .with_api_base(base);
         let transport = Arc::new(crate::transport::HttpTransport::new(config).unwrap());
-        let (task, stop, mut receiver) = polling_task_with_max_results(
-            transport,
+        let (task, _stop, mut receiver) = polling_task_with_interval(
+            transport.clone(),
             Some(path.clone()),
-            PollCursor::new("99".into()),
-            3,
+            cursor,
+            2,
+            Duration::from_secs(60),
         );
         let handle = tokio::spawn(run_polling(task));
 
-        let first = tokio::time::timeout(Duration::from_secs(2), receiver.recv())
+        let valid_neighbor = tokio::time::timeout(Duration::from_secs(2), receiver.recv())
             .await
             .unwrap()
             .unwrap();
-        let second = tokio::time::timeout(Duration::from_secs(2), receiver.recv())
+        assert_eq!(valid_neighbor.envelope.message_id, "101");
+        tokio::time::timeout(Duration::from_secs(2), handle)
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(first.envelope.message_id, "101");
-        assert_eq!(second.envelope.message_id, "103");
+        assert_eq!(PollCursor::load(&path, "99").unwrap(), before);
 
-        tokio::time::timeout(Duration::from_secs(2), server)
-            .await
-            .unwrap()
-            .unwrap();
+        // The same unread token is requested again. The corrected event is
+        // delivered instead of being skipped by an advanced backlog position.
+        let (task, stop, mut receiver) = polling_task_with_interval(
+            transport,
+            Some(path.clone()),
+            before,
+            2,
+            Duration::from_secs(60),
+        );
+        let handle = tokio::spawn(run_polling(task));
+        for expected in ["101", "102"] {
+            let message = tokio::time::timeout(Duration::from_secs(2), receiver.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(message.envelope.message_id, expected);
+        }
         let _ = stop.send(true);
         tokio::time::timeout(Duration::from_secs(2), handle)
             .await
             .unwrap()
             .unwrap();
+        tokio::time::timeout(Duration::from_secs(2), server)
+            .await
+            .unwrap()
+            .unwrap();
 
         let requests = requests.lock().unwrap();
-        assert_eq!(requests.len(), 3);
-        assert!(!requests[0].contains("pagination_token"));
-        assert!(requests[1].contains("pagination_token=OLDER"));
-        assert!(!requests[2].contains("pagination_token"));
+        assert_eq!(requests.len(), 2);
+        assert!(requests[0].contains("pagination_token=UNREAD"));
+        assert!(requests[1].contains("pagination_token=UNREAD"));
         drop(requests);
 
         let cursor = PollCursor::load(&path, "99").unwrap();
         assert_eq!(cursor.next_poll(), PollKind::Newest);
-        assert_eq!(cursor.request_token().unwrap(), None);
         assert!(cursor.newest_event_is_seen("102"));
-        assert!(cursor.newest_event_is_seen("103"));
-        assert!(!cursor.newest_event_is_seen("104"));
+        assert!(!cursor.newest_event_is_seen("103"));
         assert!(matches!(
             receiver.try_recv(),
             Err(mpsc::error::TryRecvError::Empty | mpsc::error::TryRecvError::Disconnected)

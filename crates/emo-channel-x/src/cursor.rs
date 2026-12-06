@@ -101,6 +101,7 @@ impl PollCursor {
     }
 
     pub(crate) fn request_token(&self) -> EmoResult<Option<&str>> {
+        self.validate(&self.authenticated_user_id)?;
         match self.next_poll {
             PollKind::Newest => Ok(None),
             PollKind::Backlog => match self.backlog_token.as_deref() {
@@ -139,6 +140,7 @@ impl PollCursor {
         oldest_event_id: Option<&str>,
         newest_event_id: Option<&str>,
     ) -> EmoResult<()> {
+        self.validate(&self.authenticated_user_id)?;
         validate_token(next_token.as_deref())?;
         validate_event_id(oldest_event_id)?;
         validate_event_id(newest_event_id)?;
@@ -184,6 +186,7 @@ impl PollCursor {
         next_token: Option<String>,
         newest_event_id: Option<&str>,
     ) -> EmoResult<()> {
+        self.validate(&self.authenticated_user_id)?;
         validate_token(next_token.as_deref())?;
         validate_event_id(newest_event_id)?;
         self.backlog_initialized = true;
@@ -223,16 +226,26 @@ impl PollCursor {
         }
         validate_token(self.backlog_token.as_deref())?;
         validate_event_id(self.seen_through_event_id.as_deref())?;
-        // An untouched cursor is safe: it has never observed a newest page.
-        // Once a high-water mark exists, however, dropping both backlog fields
-        // would make the next poll start at newest and silently skip history.
-        if self.seen_through_event_id.is_some()
-            && self.backlog_token.is_none()
-            && !self.backlog_initialized
-        {
-            return Err(EmoError::Channel(
-                "X polling cursor has an unread backlog but no backlog state; refusing to skip unread pages".into(),
-            ));
+        // The only valid uninitialized state is the untouched cursor: no
+        // high-water mark, no backlog token, and no request for a backlog page.
+        // Every other uninitialized combination is impossible and could make
+        // the next newest-page success overwrite unread history.
+        if !self.backlog_initialized {
+            if self.backlog_token.is_some() {
+                return Err(EmoError::Channel(
+                    "X polling cursor has a backlog token but no initialized backlog; refusing to skip unread pages".into(),
+                ));
+            }
+            if self.seen_through_event_id.is_some() {
+                return Err(EmoError::Channel(
+                    "X polling cursor has a high-water mark but no initialized backlog; refusing to skip unread pages".into(),
+                ));
+            }
+            if self.next_poll != PollKind::Newest {
+                return Err(EmoError::Channel(
+                    "X polling cursor requests a backlog before initialization; refusing to skip unread pages".into(),
+                ));
+            }
         }
         if self.next_poll == PollKind::Backlog && self.backlog_token.is_none() {
             return Err(EmoError::Channel(
@@ -411,6 +424,69 @@ mod tests {
             PollCursor::load(&path, "42").unwrap().seen_through_event_id,
             None
         );
+    }
+
+    #[test]
+    fn every_impossible_uninitialized_cursor_state_fails_closed_before_mutation() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("x-poll-cursor.json");
+
+        for next_poll in [PollKind::Newest, PollKind::Backlog] {
+            for backlog_token in [None, Some("UNREAD")] {
+                for seen_through_event_id in [None, Some("100")] {
+                    // The untouched cursor is the sole valid uninitialized
+                    // state. Every other combination is impossible.
+                    if next_poll == PollKind::Newest
+                        && backlog_token.is_none()
+                        && seen_through_event_id.is_none()
+                    {
+                        continue;
+                    }
+                    let mut cursor = PollCursor::new("42".into());
+                    cursor.next_poll = next_poll;
+                    cursor.backlog_token = backlog_token.map(str::to_owned);
+                    cursor.seen_through_event_id = seen_through_event_id.map(str::to_owned);
+                    let before = cursor.clone();
+
+                    assert!(cursor.save(&path).is_err());
+                    assert!(cursor.request_token().is_err());
+                    assert!(
+                        cursor
+                            .after_newest(
+                                Some("REPLACEMENT".into()),
+                                true,
+                                Some("200"),
+                                Some("200"),
+                            )
+                            .is_err()
+                    );
+                    assert_eq!(cursor, before);
+                    assert!(cursor.after_backlog(None, Some("200")).is_err());
+                    assert_eq!(cursor, before);
+
+                    // Persisted impossible state is rejected on load too,
+                    // before it can overwrite or discard the unread token.
+                    std::fs::write(&path, serde_json::to_vec(&cursor).unwrap()).unwrap();
+                    assert!(PollCursor::load(&path, "42").is_err());
+                }
+            }
+        }
+
+        // Valid untouched and initialized cursors remain usable.
+        PollCursor::new("42".into()).save(&path).unwrap();
+        assert_eq!(
+            PollCursor::load(&path, "42").unwrap(),
+            PollCursor::new("42".into())
+        );
+        let mut initialized = PollCursor::new("42".into());
+        initialized
+            .after_newest(Some("UNREAD".into()), true, Some("100"), Some("100"))
+            .unwrap();
+        initialized.save(&path).unwrap();
+        assert_eq!(PollCursor::load(&path, "42").unwrap(), initialized);
+        initialized.after_backlog(None, Some("99")).unwrap();
+        initialized.save(&path).unwrap();
+        assert_eq!(PollCursor::load(&path, "42").unwrap(), initialized);
     }
 
     #[test]
