@@ -187,7 +187,8 @@ fn every_registered_adapter_has_a_local_install_contract() {
                     &other.as_mapping().unwrap().get("name").unwrap(),
                     &"other"
                 ));
-                let entry = extensions.get("emo").unwrap().as_mapping().unwrap();
+                let entry_node = extensions.get("emo").unwrap();
+                let entry = entry_node.as_mapping().unwrap();
                 assert!(yaml_eq(&entry.get("name").unwrap(), &"emo"));
                 assert!(yaml_eq(&entry.get("type").unwrap(), &"stdio"));
                 assert!(yaml_eq(&entry.get("cmd").unwrap(), &"/fixture/bin/emo-mcp"));
