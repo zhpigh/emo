@@ -227,7 +227,7 @@ Enterprise WeChat channel. It owns no channel connection; see
 emo doctor --offline --json
 emo doctor
 emo recv --conversation <conversation-id>
-emo send --channel <feishu|dingtalk|qq|discord|wechat|wecom|slack|telegram|googlechat|messenger> --to <conversation-id> --text <text>
+emo send --channel <feishu|dingtalk|qq|discord|wechat|wecom|slack|telegram|googlechat|messenger|viber> --to <conversation-id> --text <text>
 emo desktop-status
 emo desktop-conversations
 emo desktop-conversation --target <desktop-target-id>
@@ -274,11 +274,18 @@ Set these in the environment that starts `emo-daemon`, never in the repository:
   `EMO_GOOGLE_CHAT_SPACES` to a comma-separated list of `spaces/{space_id}`
   resources and `EMO_GOOGLE_CHAT_POLL_INTERVAL_MS` (1000–60000, default 5000).
   Text targets use `spaces/{space_id}`; file send/download are unsupported.
-- Messenger (`messenger`): `EMO_MESSENGER_PAGE_ACCESS_TOKEN`, `EMO_MESSENGER_PAGE_ID`,
-  `EMO_MESSENGER_ALLOWED_PSIDS`, and `EMO_MESSENGER_SEND_AUTHORIZED=true` are required.
-  Only official Send API text replies to `psid:<PSID>` are implemented; receive,
-  attachments, and public webhook ingress are blocked. See
+- Messenger (`messenger`): `EMO_MESSENGER_PAGE_ACCESS_TOKEN`,
+  `EMO_MESSENGER_PAGE_ID`, `EMO_MESSENGER_ALLOWED_PSIDS`, and
+  `EMO_MESSENGER_SEND_AUTHORIZED=true` are required. Only official Send API text
+  replies to `psid:<PSID>` are implemented; receive, attachments, and public
+  webhook ingress are blocked. See
   [emo-channel-messenger](subsystems/emo-channel-messenger.md).
+- Viber (`viber`): `EMO_VIBER_BOT_TOKEN`, `EMO_VIBER_SENDER_NAME`, and
+  `EMO_VIBER_ALLOWED_RECEIVERS` are all required. The allowlist is a
+  comma-separated list of exact subscribed Viber user ids, and text targets use
+  `user:<viber_user_id>`. Only outbound text is implemented; receive, replies,
+  file send, and download are unsupported, and public webhook ingress is paused.
+  See [emo-channel-viber](subsystems/emo-channel-viber.md).
 - Bilibili (`bilibili`): no credentials are read and no daemon channel is enabled.
   Documented `SHOP_BA_CHAT`/`SEND_MSG` customer-service, `OPEN_LIVEROOM_DM`
   danmaku receive (developer program unverified), and restricted danmaku-send surfaces remain blocked on
@@ -300,6 +307,7 @@ invitations are manual administrator work and cannot be automated by emo:
 - [Xiaohongshu owner checklist](subsystems/emo-channel-xiaohongshu.md#official-facts-and-missing-facts)
 - [Google Chat owner checklist](subsystems/emo-channel-googlechat.md#owner-supplied-requirements)
 - [Messenger owner checklist](subsystems/emo-channel-messenger.md#owner-supplied-requirements)
+- [Viber owner checklist](subsystems/emo-channel-viber.md#owner-supplied-requirements)
 
 After adding credentials, restart the daemon so it reads them:
 
