@@ -1923,7 +1923,7 @@ mod tests {
     async fn documented_dm_event_query_avoids_http_400_and_saves_the_cursor() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("x-poll-cursor.json");
-        let empty = r#"{"data":[],"meta":{}}"#.into();
+        let empty: String = r#"{"data":[],"meta":{}}"#.into();
         let (base, requests, server) =
             spawn_http_server(vec![(200, empty.clone(), None), (200, empty, None)]).await;
         let config = XConfig::new("test-token")
