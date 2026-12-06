@@ -430,7 +430,7 @@ fn jsonc_ambiguity_is_checked_against_the_effective_config_path() {
     fs::write(&jsonc, b"{}").unwrap();
     assert_eq!(
         opencode.ambiguous_config_files(&ctx),
-        [jsonc.clone()],
+        std::slice::from_ref(&jsonc),
         "an override must not create opencode.json beside an existing JSONC config"
     );
     assert_eq!(opencode.detect(&ctx), ["official location override set"]);
