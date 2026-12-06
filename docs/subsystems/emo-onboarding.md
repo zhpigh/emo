@@ -8,27 +8,35 @@ CLI channel summary use this registry instead of maintaining separate lists.
 
 `CHANNELS` has a stable order and contains only adapters implemented on this
 branch: `feishu`, `dingtalk`, `qq`, `discord`, `wecom`, `wechat`, `telegram`,
-`googlechat`, `mastodon`, `messenger`, `viber`, `slack`, `x`. Mastodon provides
-official mention polling and reply-only text sends. Messenger is an official
-outbound-only text reply slice; its receive capability is false because the
-required public webhook path is not implemented. Viber is an official
+`googlechat`, `matrix`, `mastodon`, `messenger`, `viber`, `slack`, `x`. Mastodon
+provides official mention polling and reply-only text sends. Messenger is an
+official outbound-only text reply slice; its receive capability is false because
+the required public webhook path is not implemented. Viber is an official
 outbound-only text sender whose receive capability is false while public HTTPS
-webhook ingress remains blocked. X provides official DM polling and
-human-confirmed text sends. The planned `email` adapter is deliberately absent;
-requesting it produces an `unknown_channel` diagnostic.
+webhook ingress remains blocked. Matrix provides official Client-Server API
+receive polling and explicitly authorized text sends. X provides official DM
+polling and human-confirmed text sends. The planned `email` adapter is
+deliberately absent; requesting it produces an `unknown_channel` diagnostic.
 
 `googlechat` is an official Google Chat API channel with receive polling and
 text sends. File send and download are unsupported. Its registry entry records
 implementation capability only: live Workspace authorization, Chat app
 deployment, and real delivery remain **未验证** until owner evidence exists.
 
+`matrix` is an official Matrix Client-Server API channel with bounded outbound
+`/sync` receive polling and explicitly authorized text sends. File send and
+download are unsupported. Its registry records the access token as a secret
+reference, validates the HTTPS homeserver and room lists offline, and enforces
+that send rooms are a subset of receive rooms. Live homeserver compatibility and
+delivery remain **未验证** until owner evidence exists.
+
 `viber` is an official Viber Bot API channel with outbound text sends only. Its
 `receive` capability is false and its default mode is `send_only`; public HTTPS
-webhook ingress is paused. File send and download are unsupported. Its registry descriptor associates
-`inbound_blocked` with
-`approve_public_webhook_ingress`; offline doctor reports `receive: false` but
-does not claim that receive can be enabled. Live account authorization and
-delivery remain **未验证** until owner evidence exists.
+webhook ingress is paused. File send and download are unsupported. Its registry
+descriptor associates `inbound_blocked` with `approve_public_webhook_ingress`;
+offline doctor reports `receive: false` but does not claim that receive can be
+enabled. Live account authorization and delivery remain **未验证** until owner
+evidence exists.
 
 `weibo` is deliberately absent from `CHANNELS`. The
 [Weibo readiness crate](emo-channel-weibo.md) is not a daemon adapter and has no
@@ -49,8 +57,9 @@ Each descriptor records:
 `official_api: false` is explicit for personal WeChat (`wechat`, 微信). WeCom
 (`wecom`, 企业微信) remains a separate official API channel and shares no
 configuration, credentials, destination syntax, or status semantics with it.
-Telegram, Slack, Google Chat, Mastodon, Messenger, Viber, and X use official
-APIs; no public webhook or relay is introduced. Messenger advertises `send_text`
+Telegram, Slack, Google Chat, Matrix, Mastodon, Messenger, Viber, and X use
+official APIs; no public webhook or relay is introduced. Messenger advertises
+`send_text`
 only; receive, file send, and download are false. Viber also advertises outbound
 text only and keeps receive blocked. Google Chat pins its OAuth and Chat API
 hosts, Messenger pins the Graph API base, and Viber pins its Bot API host.
@@ -132,12 +141,12 @@ remediation ids are stable; schema changes require incrementing
   "status": "warn",
   "exit_code": 2,
   "summary": {
-    "implemented": 13,
-    "registry_total": 13,
+    "implemented": 14,
+    "registry_total": 14,
     "enabled": 0,
     "configured": 0,
     "invalid": 0,
-    "not_configured": 12
+    "not_configured": 14
   },
   "checks": [
     {
@@ -185,7 +194,7 @@ remediation ids are stable; schema changes require incrementing
 ```
 
 The example is abbreviated to one channel; the real all-channel report contains
-all thirteen in registry order. Check evidence contains fixed labels and counts,
+all fourteen in registry order. Check evidence contains fixed labels and counts,
 not credential values, configuration values, row data, or schema column names.
 Unknown channels have `implemented: false`, `configured: "invalid"`, and an
 `unknown_channel` reason.

@@ -156,15 +156,15 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "send_message",
-            "description": "Send a text message or a local file through a connected channel. X sends fail closed here and require the human-confirmed emo CLI flow. Google Chat, Mastodon, Viber, and X are text-only; file_path is unsupported for googlechat, mastodon, viber, and x. Mastodon sends are replies only and require reply_to. Viber receive is blocked pending owner-approved public webhook ingress. Use wechat for WeChat, wecom for Enterprise WeChat, slack for Slack, googlechat for Google Chat, mastodon for Mastodon, and viber for Viber; these are separate channels.",
+            "description": "Send a text message or a local file through a connected channel. X sends fail closed here and require the human-confirmed emo CLI flow. Google Chat, Matrix, Mastodon, Viber, and X are text-only; file_path is unsupported for googlechat, matrix, mastodon, viber, and x. Mastodon sends are replies only and require reply_to. Viber receive is blocked pending owner-approved public webhook ingress. Use wechat for WeChat, wecom for Enterprise WeChat, slack for Slack, googlechat for Google Chat, matrix for Matrix, mastodon for Mastodon, and viber for Viber; these are separate channels.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "channel": { "type": "string", "description": "Channel id, for example feishu, dingtalk, qq, discord, slack, telegram, googlechat (official Google Chat API), mastodon (official Mastodon API), viber (official Viber Bot API, outbound-only), wechat (WeChat), or wecom (Enterprise WeChat). X requires the human CLI confirmation flow and is rejected here." },
-                    "conversation_id": { "type": "string", "description": "Feishu chat id; DingTalk, QQ, or WeCom user:<id> / group:<id>; Discord channel:<channel_id>; Slack channel:<channel_id> / dm:<app_dm_id>; Telegram chat:<numeric_chat_id> or chat:<numeric_chat_id>:topic:<topic_id>; Google Chat spaces/{space_id}; Mastodon mention:<account_id>; Viber user:<viber_user_id>; X user:<participant_id> / conversation:<dm_conversation_id>" },
+                    "channel": { "type": "string", "description": "Channel id, for example feishu, dingtalk, qq, discord, slack, telegram, googlechat (official Google Chat API), matrix (official Matrix Client-Server API), mastodon (official Mastodon API), viber (official Viber Bot API, outbound-only), wechat (WeChat), or wecom (Enterprise WeChat). X requires the human CLI confirmation flow and is rejected here." },
+                    "conversation_id": { "type": "string", "description": "Feishu chat id; DingTalk, QQ, or WeCom user:<id> / group:<id>; Discord channel:<channel_id>; Slack channel:<channel_id> / dm:<app_dm_id>; Telegram chat:<numeric_chat_id> or chat:<numeric_chat_id>:topic:<topic_id>; Google Chat spaces/{space_id}; Matrix raw room id such as !room:example.org; Mastodon mention:<account_id>; Viber user:<viber_user_id>; X user:<participant_id> / conversation:<dm_conversation_id>" },
                     "text": { "type": "string" },
-                    "file_path": { "type": "string", "description": "Path inside EMO_SEND_ROOT for channels that support file sends; arbitrary local paths are rejected. Google Chat (googlechat), Mastodon (mastodon), Viber (viber), and X (x) are text-only and reject file_path." },
-                    "reply_to": { "type": "string", "description": "Mastodon requires the inbound envelope message_id as reply_to: mention:<account_id>:<status_id> for a status observed in an authenticated mention notification." }
+                    "file_path": { "type": "string", "description": "Path inside EMO_SEND_ROOT for channels that support file sends; arbitrary local paths are rejected. Google Chat (googlechat), Matrix (matrix), Mastodon (mastodon), Viber (viber), and X (x) are text-only and reject file_path." },
+                    "reply_to": { "type": "string", "description": "Mastodon requires the inbound envelope message_id as reply_to: mention:<account_id>:<status_id> for a status observed in an authenticated mention notification. Matrix replies are unsupported." }
                 },
                 "required": ["channel", "conversation_id"],
                 "additionalProperties": false
@@ -281,6 +281,11 @@ async fn call_tool(client: &IpcClient, params: &Value) -> Result<String, String>
                     if channel == "viber" {
                         return Err(
                             "Viber supports text sends only; file_path is unsupported".into()
+                        );
+                    }
+                    if channel == "matrix" {
+                        return Err(
+                            "Matrix supports text sends only; file_path is unsupported".into()
                         );
                     }
                     let root = std::env::var_os("EMO_SEND_ROOT")
@@ -469,6 +474,29 @@ mod tests {
                 .as_str()
                 .unwrap()
                 .contains("Viber user:<viber_user_id>")
+        );
+    }
+
+    #[test]
+    fn matrix_is_advertised_with_raw_room_ids_and_text_only_support() {
+        let send = tool_definitions()
+            .into_iter()
+            .find(|tool| tool["name"] == "send_message")
+            .unwrap();
+        assert!(send["description"].as_str().unwrap().contains("matrix"));
+        let channel = send["inputSchema"]["properties"]["channel"]["description"]
+            .as_str()
+            .unwrap();
+        assert!(channel.contains("matrix"));
+        let target = send["inputSchema"]["properties"]["conversation_id"]["description"]
+            .as_str()
+            .unwrap();
+        assert!(target.contains("!room:example.org"));
+        assert!(
+            send["inputSchema"]["properties"]["file_path"]["description"]
+                .as_str()
+                .unwrap()
+                .contains("Matrix (matrix)")
         );
     }
 
