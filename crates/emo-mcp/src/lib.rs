@@ -472,7 +472,7 @@ mod tests {
                 .contains("igsid:<IGSID>")
         );
         assert!(
-            send["inputSchema"]["properties"]["file_path"]
+            send["inputSchema"]["properties"]["file_path"]["description"]
                 .as_str()
                 .unwrap()
                 .contains("Instagram (instagram)")
