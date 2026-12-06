@@ -21,8 +21,8 @@ use zeroize::Zeroizing;
 use crate::{
     config::{MatrixConfig, SYNC_TIMEOUT, valid_event_id, valid_room_id, valid_user_id_for_sync},
     transport::{
-        MAX_EVENTS_PER_SYNC, MAX_RATE_LIMIT_DELAY, MatrixTransport, SyncEvent, TransportError,
-        validate_send_text,
+        MAX_EVENTS_PER_SYNC, MAX_RATE_LIMIT_DELAY, MIN_RATE_LIMIT_DELAY, MatrixTransport,
+        SyncEvent, TransportError, validate_send_text,
     },
 };
 
@@ -525,7 +525,9 @@ fn is_retryable(error: &TransportError) -> bool {
 
 fn retry_delay(error: &TransportError, failures: u32) -> Duration {
     match error {
-        TransportError::RateLimited { retry_after } => (*retry_after).min(MAX_RATE_LIMIT_DELAY),
+        TransportError::RateLimited { retry_after } => (*retry_after)
+            .max(MIN_RATE_LIMIT_DELAY)
+            .min(MAX_RATE_LIMIT_DELAY),
         _ => {
             let multiplier = 1_u32.checked_shl(failures.min(16)).unwrap_or(u32::MAX);
             INITIAL_BACKOFF
@@ -544,6 +546,8 @@ fn transaction_id() -> EmoResult<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Instant;
+
     use super::*;
     use crate::transport::{MAX_SEND_CONTENT_BYTES, SyncBatch};
     use serde_json::json;
@@ -552,7 +556,9 @@ mod tests {
     struct FakeTransport {
         whoami: String,
         batches: Mutex<VecDeque<SyncBatch>>,
+        sync_failures: Mutex<VecDeque<TransportError>>,
         sync_requests: Mutex<Vec<Option<String>>>,
+        sync_request_times: Mutex<Vec<Instant>>,
         sends: Mutex<Vec<(String, String, String)>>,
         send_attempts: Mutex<Vec<(String, String)>>,
         send_failures: Mutex<VecDeque<TransportError>>,
@@ -564,7 +570,9 @@ mod tests {
             Self {
                 whoami: whoami.into(),
                 batches: Mutex::new(batches.into()),
+                sync_failures: Mutex::new(VecDeque::new()),
                 sync_requests: Mutex::new(Vec::new()),
+                sync_request_times: Mutex::new(Vec::new()),
                 sends: Mutex::new(Vec::new()),
                 send_attempts: Mutex::new(Vec::new()),
                 send_failures: Mutex::new(VecDeque::new()),
@@ -594,6 +602,10 @@ mod tests {
                 .lock()
                 .unwrap()
                 .push(since.map(str::to_owned));
+            self.sync_request_times.lock().unwrap().push(Instant::now());
+            if let Some(error) = self.sync_failures.lock().unwrap().pop_front() {
+                return Err(error);
+            }
             let call = self.sync_requests.lock().unwrap().len();
             Ok(self
                 .batches
@@ -674,6 +686,28 @@ mod tests {
         })
         .await
         .expect("condition was not reached");
+    }
+
+    #[test]
+    fn rate_limit_retry_delay_is_clamped_to_positive_bounds() {
+        assert_eq!(
+            retry_delay(
+                &TransportError::RateLimited {
+                    retry_after: Duration::ZERO
+                },
+                0
+            ),
+            MIN_RATE_LIMIT_DELAY
+        );
+        assert_eq!(
+            retry_delay(
+                &TransportError::RateLimited {
+                    retry_after: MAX_RATE_LIMIT_DELAY + Duration::from_secs(1)
+                },
+                0
+            ),
+            MAX_RATE_LIMIT_DELAY
+        );
     }
 
     #[tokio::test]
@@ -834,6 +868,41 @@ mod tests {
             assert_eq!(requests[2].as_deref(), Some("cursor-1"));
         }
         assert!(channel.info().connected);
+        channel.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn zero_rate_limit_delay_does_not_cause_sync_request_storm() {
+        let transport = Arc::new(FakeTransport::new("@bot:example.org", Vec::new()));
+        for error in [
+            TransportError::RateLimited {
+                retry_after: Duration::ZERO,
+            },
+            TransportError::RateLimited {
+                retry_after: Duration::ZERO,
+            },
+            TransportError::Malformed,
+        ] {
+            transport.sync_failures.lock().unwrap().push_back(error);
+        }
+        let channel = MatrixChannel::with_transport(config(false), transport.clone()).unwrap();
+        channel.connect().await.unwrap();
+        wait_for(|| transport.sync_request_times.lock().unwrap().len() == 3).await;
+        {
+            let task = channel.sync_task.lock().await;
+            wait_for(|| task.as_ref().is_some_and(|task| task.is_finished())).await;
+        }
+        let request_times = transport.sync_request_times.lock().unwrap();
+        assert_eq!(request_times.len(), 3);
+        assert!(
+            request_times[1].duration_since(request_times[0]) >= MIN_RATE_LIMIT_DELAY,
+            "first zero-delay rate-limit retry formed a request storm"
+        );
+        assert!(
+            request_times[2].duration_since(request_times[1]) >= MIN_RATE_LIMIT_DELAY,
+            "second zero-delay rate-limit retry formed a request storm"
+        );
+        drop(request_times);
         channel.shutdown().await;
     }
 

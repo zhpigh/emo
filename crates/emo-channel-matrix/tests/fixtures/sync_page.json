@@ -4,6 +4,7 @@
     "join": {
       "!room:example.org": {
         "timeline": {
+          "limited": false,
           "events": [
             {
               "type": "m.room.message",

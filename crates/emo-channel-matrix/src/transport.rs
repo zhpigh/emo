@@ -23,6 +23,7 @@ pub(crate) const MAX_SEND_CONTENT_BYTES: usize =
     MAX_SEND_EVENT_BYTES - SEND_EVENT_OVERHEAD_RESERVE_BYTES;
 const MAX_CURSOR_BYTES: usize = 4_096;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(45);
+pub(crate) const MIN_RATE_LIMIT_DELAY: Duration = Duration::from_millis(100);
 pub(crate) const MAX_RATE_LIMIT_DELAY: Duration = Duration::from_secs(300);
 
 /// Sanitized errors: never contain response bodies, request URLs, tokens, or text.
@@ -382,6 +383,7 @@ fn parse_json_response(
         let retry_after = retry_after
             .or_else(|| retry_after_ms_from_body(body))
             .unwrap_or(Duration::from_secs(1))
+            .max(MIN_RATE_LIMIT_DELAY)
             .min(MAX_RATE_LIMIT_DELAY);
         return Err(TransportError::RateLimited { retry_after });
     }
@@ -449,11 +451,10 @@ pub(crate) fn parse_sync_batch(value: &Value) -> Result<SyncBatch, TransportErro
                 continue;
             };
             let timeline = timeline.as_object().ok_or(TransportError::Malformed)?;
-            let timeline_limited = match timeline.get("limited") {
-                None => false,
-                Some(Value::Bool(limited)) => *limited,
-                Some(_) => return Err(TransportError::Malformed),
-            };
+            let timeline_limited = timeline
+                .get("limited")
+                .and_then(Value::as_bool)
+                .ok_or(TransportError::Malformed)?;
             limited |= timeline_limited;
             let events_array = timeline
                 .get("events")
@@ -616,6 +617,27 @@ mod tests {
     }
 
     #[test]
+    fn rate_limit_zero_from_header_or_body_is_clamped_positive() {
+        let header_error =
+            parse_json_response(429, Some(Duration::ZERO), br#"{"retry_after_ms":2500}"#)
+                .unwrap_err();
+        assert_eq!(
+            header_error,
+            TransportError::RateLimited {
+                retry_after: MIN_RATE_LIMIT_DELAY
+            }
+        );
+
+        let body_error = parse_json_response(429, None, br#"{"retry_after_ms":0}"#).unwrap_err();
+        assert_eq!(
+            body_error,
+            TransportError::RateLimited {
+                retry_after: MIN_RATE_LIMIT_DELAY
+            }
+        );
+    }
+
+    #[test]
     fn send_size_bound_counts_serialized_content_and_reserves_event_envelope() {
         let empty_content = json!({"msgtype":"m.text","body":""});
         let content_overhead = serde_json::to_vec(&empty_content).unwrap().len();
@@ -753,7 +775,7 @@ mod tests {
                     "GET",
                     "/_matrix/client/v3/sync",
                     None,
-                    r#"{"next_batch":"cursor-1","rooms":{"join":{"!room:example.org":{"timeline":{"events":[{"type":"m.room.message","event_id":"$event:example.org","room_id":"!room:example.org","sender":"@user:example.org","origin_server_ts":1700000000000,"content":{"msgtype":"m.text","body":"synthetic-body"}}]}}}}}"#,
+                    r#"{"next_batch":"cursor-1","rooms":{"join":{"!room:example.org":{"timeline":{"limited":false,"events":[{"type":"m.room.message","event_id":"$event:example.org","room_id":"!room:example.org","sender":"@user:example.org","origin_server_ts":1700000000000,"content":{"msgtype":"m.text","body":"synthetic-body"}}]}}}}}"#,
                 ),
                 (
                     "GET",
@@ -837,14 +859,13 @@ mod tests {
     }
 
     #[test]
-    fn sync_batch_accepts_missing_timelines_and_flags_limited_ones() {
+    fn sync_batch_accepts_missing_timelines_and_explicit_limited_flags() {
         let value = json!({
             "next_batch": "cursor",
             "rooms": {
                 "join": {
                     "!empty:example.org": {},
-                    "!unlimited:example.org": {"timeline": {"events": []}},
-                    "!explicit-unlimited:example.org": {
+                    "!unlimited:example.org": {
                         "timeline": {"limited": false, "events": []}
                     },
                     "!limited:example.org": {"timeline": {"limited": true, "events": []}}
@@ -854,6 +875,22 @@ mod tests {
         let batch = parse_sync_batch(&value).unwrap();
         assert!(batch.events.is_empty());
         assert!(batch.limited);
+    }
+
+    #[test]
+    fn sync_batch_rejects_missing_limited_flags() {
+        let value = json!({
+            "next_batch": "cursor",
+            "rooms": {
+                "join": {
+                    "!room:example.org": {"timeline": {"events": []}}
+                }
+            }
+        });
+        assert_eq!(
+            parse_sync_batch(&value).unwrap_err(),
+            TransportError::Malformed
+        );
     }
 
     #[test]
@@ -885,7 +922,10 @@ mod tests {
 
     #[test]
     fn sync_batch_rejects_present_timeline_without_events() {
-        for timeline in [json!({}), json!({"events": {}})] {
+        for timeline in [
+            json!({"limited": false}),
+            json!({"limited": false, "events": {}}),
+        ] {
             let value = json!({
                 "next_batch": "cursor",
                 "rooms": {
@@ -909,6 +949,7 @@ mod tests {
                 "join": {
                     "!outer:example.org": {
                         "timeline": {
+                            "limited": false,
                             "events": [{
                                 "type": "m.room.message",
                                 "event_id": "$event:example.org",

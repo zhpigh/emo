@@ -25,9 +25,9 @@ call in the automated tests. See [ADR 0013](../adr/0013-matrix-client-server-api
   within that bound. A repeated `next_batch` is valid when nothing changed and
   causes bounded backoff rather than termination. Malformed responses, room-key
   mismatches, invalid references, invalid cursors, authorization failures, and
-  oversized pages fail closed with redacted diagnostics. A present
-  `timeline.limited` value that is not a JSON boolean is malformed; absence and
-  `false` are accepted.
+  oversized pages fail closed with redacted diagnostics. Every returned
+  `timeline.limited` must be present and a JSON boolean; missing or malformed
+  values fail closed before cursor advancement.
 - This slice does not implement timeline backfill. If the homeserver reports
   `timeline.limited: true`, the adapter stops without advancing the cursor or
   delivering that incomplete batch. This can expose a timeline gap, so delivery
@@ -50,8 +50,9 @@ call in the automated tests. See [ADR 0013](../adr/0013-matrix-client-server-api
 - File sends, attachment downloads, reply formatting, auto-reply, and forwarding
   are unsupported. MCP `file_path` calls for `matrix` fail closed.
 - Redirects are disabled. HTTP requests, connection setup, response sizes, queue
-  capacity, retry counts, and rate-limit delays are bounded. Diagnostics never
-  include access tokens, request targets, response bodies, or message text.
+  capacity, retry counts, and rate-limit delays are bounded; rate-limit delays
+  are clamped to a positive minimum. Diagnostics never include access tokens,
+  request targets, response bodies, or message text.
 
 ## Configuration
 
