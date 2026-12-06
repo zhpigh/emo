@@ -615,10 +615,11 @@ pub fn guide_text() -> String {
          only an explicitly allowlisted `igsid:<id>` for a professional account linked to a Facebook \
          Page. Bare DingTalk, QQ, Discord, WeCom, Slack, Telegram, Viber, Messenger, and Instagram \
          ids are rejected. Slack, Google Chat, Viber, Messenger, and Instagram file sends and \
-         inbound media download are unsupported. Messenger replies require explicit authorization; \
-         Viber receive is blocked pending owner-approved public HTTPS webhook ingress; Instagram \
-         receive is blocked until an owner-approved inbound path exists, with no public listener or \
-         relay. Instagram requires `EMO_INSTAGRAM_PAGE_ID`, `EMO_INSTAGRAM_ACCESS_TOKEN`, a \
+         inbound media download are unsupported. Messenger replies require explicit authorization, \
+         and Messenger receive remains unimplemented. Viber receive is blocked pending \
+         owner-approved public HTTPS webhook ingress; Instagram receive is blocked until an \
+         owner-approved inbound path exists, with no public listener or relay. Instagram requires \
+         `EMO_INSTAGRAM_PAGE_ID`, `EMO_INSTAGRAM_ACCESS_TOKEN`, a \
          non-empty `EMO_INSTAGRAM_ALLOWED_RECIPIENTS` list, and explicit \
          `EMO_INSTAGRAM_SEND_AUTHORIZED=true`; unset, false, or malformed authorization disables \
          sending before network I/O. File sends on supported channels require `EMO_SEND_ROOT`; \
@@ -1129,6 +1130,15 @@ mod tests {
         let guide = guide_text();
         assert!(guide.contains(&emo_onboarding::channel_ids().join(", ")));
         assert!(!guide.contains("planned but not implemented"));
+    }
+
+    #[test]
+    fn guide_marks_outbound_only_receive_limits() {
+        let guide = guide_text();
+        assert!(guide.contains("Messenger receive remains unimplemented"));
+        assert!(guide.contains("Viber receive is blocked"));
+        assert!(guide.contains("Instagram receive is blocked"));
+        assert!(guide.contains("EMO_INSTAGRAM_SEND_AUTHORIZED=true"));
     }
 
     #[test]
