@@ -1,0 +1,74 @@
+name: Email loopback E2E
+
+# This workflow exists only on the test branch. It is deliberately separate
+# from the shared CI workflow and does not run on master or pull requests.
+on:
+  push:
+    branches:
+      - test/email-local-e2e
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: email-local-e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  email-local-e2e:
+    name: Hosted email_local_e2e with no-egress execution
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out the exact pushed head
+        uses: actions/checkout@v7
+
+      - name: Prove checkout identity
+        env:
+          EXPECTED_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          actual=$(git rev-parse HEAD)
+          printf 'event=%s\nexpected_sha=%s\nactual_checkout_sha=%s\n' \
+            "$GITHUB_EVENT_NAME" "$EXPECTED_SHA" "$actual"
+          [[ "$actual" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$actual" == "$EXPECTED_SHA" ]]
+
+      # Compilation has network access; the test itself is not run here.
+      - name: Compile test binary and CLI in Rust 1.89
+        run: |
+          set -euo pipefail
+          docker run --rm \
+            -v "$PWD:/work" -w /work \
+            rust:1.89 \
+            sh -c 'cargo build -p emo-cli --locked && cargo test -p emo-testkit --test email_local_e2e --no-run --locked'
+
+      # Execution has no route to the host or the Internet. The image is the
+      # same one used for compilation, so the prebuilt binaries run unchanged.
+      - name: Execute the named E2E test with no egress
+        run: |
+          set -euo pipefail
+          test_bin=$(find target/debug/deps -maxdepth 1 -type f -perm -111 -name 'email_local_e2e-*' -print -quit)
+          test -n "$test_bin"
+          rel=${test_bin#./}
+          printf 'test_binary=%s\n' "$rel"
+          docker run --rm --network none \
+            -v "$PWD:/work:ro" -w /work \
+            --tmpfs /tmp:rw,mode=1777 \
+            -e TMPDIR=/tmp \
+            -e EMO_BIN=/work/target/debug/emo \
+            -e RUST_BACKTRACE=1 \
+            rust:1.89 \
+            sh -c '
+              set -eu
+              if [ "$(awk "NR > 1 { n++ } END { print n + 0 }" /proc/net/route)" -ne 0 ]; then
+                echo "unexpected network route inside execution container" >&2
+                cat /proc/net/route >&2
+                exit 1
+              fi
+              "$1" --list --format terse > /tmp/email-local-e2e-list.txt
+              cat /tmp/email-local-e2e-list.txt
+              grep -Fx "email_loopback_tls_recv_send_and_no_persistence: test" /tmp/email-local-e2e-list.txt
+              "$1" --exact email_loopback_tls_recv_send_and_no_persistence --nocapture
+            ' sh "$rel"
