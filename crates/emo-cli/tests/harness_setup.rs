@@ -515,7 +515,7 @@ fn registry_queries_and_setup_preview_are_read_only_and_redacted() {
             ),
             (
                 "amazon-q-developer-cli",
-                "built-in default agent uses the legacy global mcp.json",
+                "certified only for the built-in default agent's legacy global mcp.json",
             ),
             (
                 "kilocode",
