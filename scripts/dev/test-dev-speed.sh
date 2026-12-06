@@ -180,6 +180,18 @@ expect_failure() {
     fi
     [[ -z $output ]]
 }
+event_json() {
+    jq -nc --argjson event "$1" '[$event + {number:91}]'
+}
+expect_event_failure() {
+    local label=$1 event=$2 output
+    if output=$(event_json "$event" \
+        | bash -c 'exec 3<&0; exec "$@" /dev/fd/3' bash "$collector" "${window[@]}" 2>/dev/null); then
+        printf 'Collector accepted %s\n' "$label" >&2
+        exit 1
+    fi
+    [[ -z $output ]]
+}
 expect_failure 'a failed metadata request' env FAIL_REVIEWS=1 "$collector" "${window[@]}"
 expect_failure 'the GitHub 250-commit cap' env FAIL_COMMIT_CAP=1 "$collector" "${window[@]}"
 expect_failure 'an unverified local HEAD' env FAIL_HEAD_OWNERSHIP=1 "$collector" "${window[@]}"
@@ -207,9 +219,32 @@ if printf '%s\n' '[{"number":91,"blocked":[{"start":"2026-12-01T10:00:00Z","end"
     printf 'Collector accepted overlapping blocked intervals\n' >&2
     exit 1
 fi
-if printf '%s\n' '[{"number":91,"requested_at":"2026-12-01T10:00:00Z","spec_ready_at":"2026-12-01T09:00:00Z"}]' \
-    | bash -c 'exec 3<&0; exec "$@" /dev/fd/3' bash "$collector" "${window[@]}" >/dev/null 2>&1; then
-    printf 'Collector accepted reversed lifecycle events\n' >&2
+for invalid in \
+    '{"requested_at":"2026-12-01T10:00:00Z","spec_ready_at":"2026-12-01T09:00:00Z"}' \
+    '{"enrolled_at":"2026-12-01T09:16:00Z","dispatch_at":"2026-12-01T09:15:00Z"}' \
+    '{"spec_ready_at":"2026-12-01T09:11:00Z","queued_at":"2026-12-01T09:10:00Z"}' \
+    '{"queued_at":"2026-12-01T09:16:00Z","dispatch_at":"2026-12-01T09:15:00Z"}' \
+    '{"dispatch_at":"2026-12-01T09:21:00Z","worker_started_at":"2026-12-01T09:20:00Z"}' \
+    '{"worker_started_at":"2026-12-01T09:20:00Z","first_handoff_at":"2026-12-01T09:19:00Z"}' \
+    '{"first_handoff_at":"2026-12-01T10:06:00Z","review_started_at":"2026-12-01T10:05:00Z"}' \
+    '{"review_started_at":"2026-12-01T10:11:00Z","reviewed_at":"2026-12-01T10:10:00Z"}' \
+    '{"first_handoff_at":"2026-12-01T10:11:00Z","reviewed_at":"2026-12-01T10:10:00Z"}' \
+    '{"reviewed_at":"2026-12-01T10:11:00Z","fix_requested_at":"2026-12-01T10:10:00Z"}' \
+    '{"fix_requested_at":"2026-12-01T10:11:00Z","fix_ready_at":"2026-12-01T10:10:00Z"}' \
+    '{"first_handoff_at":"2026-12-01T10:51:00Z","ready_to_merge_at":"2026-12-01T10:50:00Z"}' \
+    '{"review_started_at":"2026-12-01T10:51:00Z","ready_to_merge_at":"2026-12-01T10:50:00Z"}' \
+    '{"reviewed_at":"2026-12-01T10:51:00Z","ready_to_merge_at":"2026-12-01T10:50:00Z"}' \
+    '{"reviewed_at":"2026-12-01T10:10:00Z","fix_requested_at":"2026-12-01T10:51:00Z","ready_to_merge_at":"2026-12-01T10:50:00Z"}' \
+    '{"fix_ready_at":"2026-12-01T10:51:00Z","ready_to_merge_at":"2026-12-01T10:50:00Z"}'; do
+    expect_event_failure "reversed lifecycle ordering: $invalid" "$invalid"
+done
+if ! event_json '{"first_handoff_at":"2026-12-01T10:00:00Z","review_started_at":"2026-12-01T10:05:00Z","reviewed_at":"2026-12-01T10:10:00Z","fix_requested_at":"2026-12-01T10:20:00Z","ready_to_merge_at":"2026-12-01T10:50:00Z"}' \
+    | bash -c 'exec 3<&0; exec "$@" /dev/fd/3' bash "$collector" "${window[@]}" \
+    | jq -e '(.prs[0].pilot | has("fix_ready_at") | not)
+        and .prs[0].pilot.ready_to_merge_at == "2026-12-01T10:50:00Z"
+        and .prs[0].metrics.fix_latency_seconds == null
+        and .prs[0].metrics.ready_to_merge_time_seconds == 3000' >/dev/null; then
+    printf 'Collector did not preserve an absent fix handoff with valid ready ordering\n' >&2
     exit 1
 fi
 if printf '%s\n' '[{"number":91,"worker_started_at":"2026-12-01T09:20:00Z","first_handoff_at":"2026-12-01T11:30:00Z"}]' \
@@ -233,14 +268,10 @@ for invalid in \
     '{"defect_categories":["correctness","correctness"]}' \
     '{"ci_flake_observations":[{"run_id":4,"job_id":1,"observed_at":"not-a-date","category":"retry"}]}' \
     '{"base_sync_count":1,"base_sync_equivalence":true,"base_sync_evidence":[]}' \
-    '{"ready_to_merge_at":"2026-12-01T09:59:59Z"}' \
+    '{"first_handoff_at":"2026-12-01T10:00:00Z","ready_to_merge_at":"2026-12-01T09:59:59Z"}' \
     '{"ready_to_merge_at":"2026-12-01T11:00:01Z"}' \
     '{"keep_revert_disposition":"unknown"}'; do
-    if printf '[{"number":91,%s}]\n' "${invalid#\{}" \
-        | bash -c 'exec 3<&0; exec "$@" /dev/fd/3' bash "$collector" "${window[@]}" >/dev/null 2>&1; then
-        printf 'Collector accepted invalid pilot metadata: %s\n' "$invalid" >&2
-        exit 1
-    fi
+    expect_event_failure "invalid pilot metadata: $invalid" "$invalid"
 done
 if ! printf '%s\n' '[{"number":91,"first_handoff_at":"2026-12-01T10:00:00Z"}]' \
     | bash -c 'exec 3<&0; exec "$@" /dev/fd/3' bash "$collector" "${window[@]}" \
@@ -248,11 +279,28 @@ if ! printf '%s\n' '[{"number":91,"first_handoff_at":"2026-12-01T10:00:00Z"}]' \
     printf 'Collector did not preserve missing ready-to-merge evidence\n' >&2
     exit 1
 fi
-if printf '%s\n' '[{"number":91,"base_sync_count":0,"base_sync_equivalence":false}]' \
-    | bash -c 'exec 3<&0; exec "$@" /dev/fd/3' bash "$collector" "${window[@]}" >/dev/null 2>&1; then
-    printf 'Collector accepted non-equivalence with zero base syncs\n' >&2
+# Unknown base-sync history stays omitted; it must not become zero or false.
+if ! event_json '{"enrollment_order":1}' \
+    | bash -c 'exec 3<&0; exec "$@" /dev/fd/3' bash "$collector" "${window[@]}" \
+    | jq -e '.prs[0].pilot == {enrollment_order:1}' >/dev/null; then
+    printf 'Collector did not preserve missing base-sync history\n' >&2
     exit 1
 fi
+# A known count is a complete-history assertion and requires the matching
+# evidence array and aggregate equivalence, including the vacuous zero case.
+for invalid in \
+    '{"base_sync_count":1}' \
+    '{"base_sync_count":1,"base_sync_equivalence":true}' \
+    '{"base_sync_count":1,"base_sync_evidence":[{"base_sha":"cccccccccccccccccccccccccccccccccccccccc","head_sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","old_patch_id":"stable","new_patch_id":"stable","equivalent":true,"conflict":false}]}' \
+    '{"base_sync_count":0}' \
+    '{"base_sync_count":0,"base_sync_equivalence":true}' \
+    '{"base_sync_count":0,"base_sync_evidence":[]}' \
+    '{"base_sync_count":0,"base_sync_equivalence":false,"base_sync_evidence":[]}' \
+    '{"base_sync_evidence":[]}' \
+    '{"base_sync_equivalence":true}' \
+    '{"base_sync_evidence":[],"base_sync_equivalence":true}'; do
+    expect_event_failure "incomplete base-sync history: $invalid" "$invalid"
+done
 # Equivalent patch IDs without targeted review evidence must not claim equivalence.
 if ! printf '%s\n' '[{"number":91,"base_sync_count":1,"base_sync_equivalence":false,"base_sync_evidence":[{"base_sha":"cccccccccccccccccccccccccccccccccccccccc","head_sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","old_patch_id":"stable","new_patch_id":"stable","equivalent":true,"conflict":false}]}]' \
     | bash -c 'exec 3<&0; exec "$@" /dev/fd/3' bash "$collector" "${window[@]}" \
@@ -260,14 +308,18 @@ if ! printf '%s\n' '[{"number":91,"base_sync_count":1,"base_sync_equivalence":fa
     printf 'Collector did not preserve missing targeted-review evidence\n' >&2
     exit 1
 fi
+# Complete targeted-review evidence supports aggregate equivalence.
+if ! event_json '{"base_sync_count":1,"base_sync_equivalence":true,"base_sync_evidence":[{"base_sha":"cccccccccccccccccccccccccccccccccccccccc","head_sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","old_patch_id":"stable","new_patch_id":"stable","equivalent":true,"conflict":false,"review_sha":"dddddddddddddddddddddddddddddddddddddddd"}]}' \
+    | bash -c 'exec 3<&0; exec "$@" /dev/fd/3' bash "$collector" "${window[@]}" \
+    | jq -e '.prs[0].pilot.base_sync_equivalence == true
+        and .prs[0].pilot.base_sync_evidence[0].review_sha == "dddddddddddddddddddddddddddddddddddddddd"' >/dev/null; then
+    printf 'Collector rejected complete targeted base-sync review evidence\n' >&2
+    exit 1
+fi
 for invalid in \
     '{"base_sync_count":1,"base_sync_equivalence":true,"base_sync_evidence":[{"base_sha":"cccccccccccccccccccccccccccccccccccccccc","head_sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","old_patch_id":"stable","new_patch_id":"stable","equivalent":true,"conflict":false}]}' \
-    '{"base_sync_count":1,"base_sync_equivalence":true,"base_sync_evidence":[{"base_sha":"cccccccccccccccccccccccccccccccccccccccc","head_sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","old_patch_id":"stable","new_patch_id":"stable","equivalent":true,"conflict":false,"review_sha":"dddddddddddddddddddddddddddddddddddddddd"}]}' \
-    '{"base_sync_count":1,"base_sync_equivalence":true,"base_sync_evidence":[{"base_sha":"cccccccccccccccccccccccccccccccccccccccc","head_sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","old_patch_id":"stable","new_patch_id":"changed","equivalent":true,"conflict":true,"review_sha":"dddddddddddddddddddddddddddddddddddddddd"}]}'; do
-    if printf '[{"number":91,%s}]\n' "${invalid#\{}" \
-        | bash -c 'exec 3<&0; exec "$@" /dev/fd/3' bash "$collector" "${window[@]}" >/dev/null 2>&1; then
-        printf 'Collector accepted invalid base-sync evidence: %s\n' "$invalid" >&2
-        exit 1
-    fi
+    '{"base_sync_count":1,"base_sync_equivalence":true,"base_sync_evidence":[{"base_sha":"cccccccccccccccccccccccccccccccccccccccc","head_sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","old_patch_id":"stable","new_patch_id":"changed","equivalent":true,"conflict":true,"review_sha":"dddddddddddddddddddddddddddddddddddddddd"}]}' \
+    '{"base_sync_count":1,"base_sync_equivalence":false,"base_sync_evidence":[{"base_sha":"cccccccccccccccccccccccccccccccccccccccc","head_sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","old_patch_id":"stable","new_patch_id":"stable","equivalent":true,"conflict":false,"review_sha":"dddddddddddddddddddddddddddddddddddddddd"}]}'; do
+    expect_event_failure "invalid base-sync evidence: $invalid" "$invalid"
 done
 printf 'development-speed collector offline test: PASS\n'

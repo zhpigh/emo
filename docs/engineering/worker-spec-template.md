@@ -62,12 +62,18 @@ never write a placeholder timestamp, `null`, or a guessed zero. In particular:
   needed to count cycles is complete.
 - `base_sync_count` is the number of times the PR branch receives a base update
   after the first reviewable head. Reformatting or adding PR commits is not a
-  base sync. Omit the field until the branch's base-sync history is known.
+  base sync. Treat `base_sync_count`, `base_sync_equivalence`, and
+  `base_sync_evidence` as one complete-history set: omit all three while the
+  history is incomplete; when the count is known, include the evidence array and
+  aggregate boolean, with exactly `base_sync_count` evidence entries. A known
+  count of zero requires `base_sync_evidence: []` and
+  `base_sync_equivalence: true`.
 - `base_sync_equivalence` is `true` only when every recorded base sync has
   stable-patch-ID equivalence and a named targeted review of the base delta;
-  `false` means at least one sync is non-equivalent or lacks that evidence.
-  Omit it when the sync history is incomplete. With a known `base_sync_count` of
-  zero, `true` is the vacuous equivalence case.
+  `false` means at least one sync is non-equivalent or lacks that evidence. For
+  a positive count, the evidence array preserves one metadata-only record per
+  sync; a missing `review_sha` means targeted review evidence is unavailable
+  and therefore prevents aggregate equivalence.
 - `reviewed_at` and `fix_requested_at` are the first formal review and first change
   request timestamps. `fix_ready_at` is the first candidate handed back for
   review after that request. `ready_to_merge_at` is recorded only when all emo

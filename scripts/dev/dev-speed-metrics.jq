@@ -24,6 +24,12 @@ def valid_timestamp_keys:
     ["enrolled_at", "requested_at", "spec_ready_at", "queued_at", "dispatch_at", "worker_started_at",
      "first_handoff_at", "review_started_at", "reviewed_at", "fix_requested_at",
      "fix_ready_at", "ready_to_merge_at"];
+def valid_ready_to_merge_order:
+    ordered(.first_handoff_at; .ready_to_merge_at)
+    and ordered(.review_started_at; .ready_to_merge_at)
+    and ordered(.reviewed_at; .ready_to_merge_at)
+    and ordered(.fix_requested_at; .ready_to_merge_at)
+    and ordered(.fix_ready_at; .ready_to_merge_at);
 def valid_lifecycle_order:
     ordered(.enrolled_at; .dispatch_at)
     and ordered(.requested_at; .spec_ready_at)
@@ -36,10 +42,7 @@ def valid_lifecycle_order:
     and ordered(.first_handoff_at; .reviewed_at)
     and ordered(.reviewed_at; .fix_requested_at)
     and ordered(.fix_requested_at; .fix_ready_at)
-    and ordered(.first_handoff_at; .ready_to_merge_at)
-    and ordered(.review_started_at; .ready_to_merge_at)
-    and ordered(.reviewed_at; .ready_to_merge_at)
-    and ordered(.fix_ready_at; .ready_to_merge_at);
+    and valid_ready_to_merge_order;
 def valid_scope_class:
     . == "docs" or . == "code" or . == "security_ci";
 def valid_ci_observations:
@@ -63,6 +66,24 @@ def valid_base_sync_evidence:
         and (.old_patch_id | nonempty_string) and (.new_patch_id | nonempty_string)
         and (.equivalent | type == "boolean")
         and (.equivalent == (.old_patch_id == .new_patch_id)));
+def valid_base_sync_history:
+    . as $event
+    | if ($event | has("base_sync_count")) or ($event | has("base_sync_evidence"))
+        or ($event | has("base_sync_equivalence")) then
+        ($event | has("base_sync_count"))
+        and ($event | has("base_sync_evidence"))
+        and ($event | has("base_sync_equivalence"))
+        and ($event.base_sync_count | valid_nonnegative_integer)
+        and ($event.base_sync_equivalence | type == "boolean")
+        and ($event.base_sync_evidence | valid_base_sync_evidence)
+        and (($event.base_sync_evidence | length) == $event.base_sync_count)
+        and (if $event.base_sync_count == 0 then
+            $event.base_sync_equivalence == true
+        else
+            $event.base_sync_equivalence == all($event.base_sync_evidence[];
+                . as $sync | $sync.equivalent and ($sync | has("review_sha")))
+        end)
+      else true end;
 def valid_events:
     type == "array" and all(.[];
         type == "object" and (.number | valid_number)
@@ -76,13 +97,8 @@ def valid_events:
         and (if has("enrollment_order") then .enrollment_order | valid_number else true end)
         and (if has("scope_class") then .scope_class | valid_scope_class else true end)
         and (if has("first_review_pass") then .first_review_pass | type == "boolean" else true end)
-        and (if has("base_sync_count") and .base_sync_count == 0 and has("base_sync_equivalence")
-            then .base_sync_equivalence == true else true end)
+        and valid_base_sync_history
         and (if has("rework_rounds") then .rework_rounds | valid_nonnegative_integer else true end)
-        and (if has("base_sync_count") then .base_sync_count | valid_nonnegative_integer else true end)
-        and (if has("base_sync_equivalence") then .base_sync_equivalence | type == "boolean" else true end)
-        and (if has("base_sync_equivalence") then has("base_sync_count") and has("base_sync_evidence") else true end)
-        and (if has("base_sync_evidence") then .base_sync_evidence | valid_base_sync_evidence else true end)
         and (if has("defect_categories") then
             .defect_categories | type == "array" and all(.[]; nonempty_string)
             and (. == (. | unique)) and (. == (. | sort))
@@ -97,13 +113,7 @@ def valid_events:
             and .start <= .end) and (. == sort_by(.start))
             and (. as $spans | all(range(1; length); $spans[. - 1].end <= $spans[.].start))
             else true end)
-        and valid_lifecycle_order
-        and (if has("base_sync_count") and has("base_sync_evidence") then
-            (.base_sync_evidence | length) == .base_sync_count else true end)
-        and (if has("base_sync_equivalence") and has("base_sync_evidence") then
-            ((.base_sync_evidence | length) == 0 or
-            (.base_sync_equivalence == all(.base_sync_evidence[]; . as $sync | $sync.equivalent and ($sync | has("review_sha")))))
-            else true end))
+        and valid_lifecycle_order)
     and (map(.number) | length == (unique | length));
 def valid_event_for_pr($pr):
     . as $event

@@ -33,13 +33,21 @@ The report also gives a **commit-span proxy**: earliest to latest GitHub PR
 non-merge commit author date. One commit gives a span of zero. It is not
 implementation time; backdating, rebases and later fixes can distort it.
 
-`ready_to_merge_at` must be at or after `first_handoff_at`, `review_started_at`,
-`reviewed_at`, and any `fix_ready_at`, and no later than `merged_at` when merge is
-known; the collector rejects reversed ordering or an endpoint after merge. If either
-endpoint is missing, `ready_to_merge_time_seconds` is `null` and contributes no
-sample to the summary. The pilot report must show ready-to-merge coverage next
-to p50/p90 and must not substitute merge lead time when that coverage is
-incomplete.
+Whenever both timestamps are present, the collector requires these lifecycle
+orderings: `enrolled_at ≤ dispatch_at`; `requested_at ≤ spec_ready_at`;
+`spec_ready_at ≤ queued_at`; `queued_at ≤ dispatch_at`;
+`dispatch_at ≤ worker_started_at`; `worker_started_at ≤ first_handoff_at`;
+`first_handoff_at ≤ review_started_at`; `review_started_at ≤ reviewed_at`;
+`first_handoff_at ≤ reviewed_at`; `reviewed_at ≤ fix_requested_at`;
+`fix_requested_at ≤ fix_ready_at`; and `first_handoff_at`, `review_started_at`,
+`reviewed_at`, `fix_requested_at`, and any `fix_ready_at` must each be at or
+before `ready_to_merge_at`. In particular, a known `fix_requested_at` must not
+follow `ready_to_merge_at` even when `fix_ready_at` is absent. Every known
+lifecycle timestamp must be no later than `merged_at`. Missing endpoints do not
+assert an ordering. If either ready-metric endpoint is missing,
+`ready_to_merge_time_seconds` is `null` and contributes no sample to the summary.
+The pilot report must show ready-to-merge coverage next to p50/p90 and must not
+substitute merge lead time when that coverage is incomplete.
 
 ## Baseline: 2026-12-05 00:00–19:00 UTC
 
@@ -179,16 +187,17 @@ base syncs also require targeted independent review of the base delta.
 **Keep/revert:** The pilot is not complete at this head, and no keep/revert result
 is claimed. Evaluate it only after all five enrolled PRs have reached a
 disposition. Keep only if all five emo hard gates hold, there are no P0/P1 escapes
-or privacy/invariant regressions, first-review coverage is at least 4/5, rework
-does not worsen relative to the 14-PR baseline's classifiable evidence (which is
-currently zero, so any positive pilot rework must be treated as worse unless a
-comparable baseline is added), and ready-to-merge p50 is at or below **3,746.0
-seconds**. That provisional target is calculated as `4,682.5 × 0.80` from the
-checked-in 14-PR merge-lead p50; the p90 reference is **10,314 seconds**. These are
-process thresholds, not a claim that merge lead time and ready-to-merge time are
-the same metric. Revert only the added process steps if ready-to-merge p50 exceeds
-4,682.5 seconds, an emo hard gate is bypassed, or a review/security/privacy escape
-occurs.
-Treat the result as inconclusive if ready-to-merge coverage is below 4/5, PRs
-remain unmerged, or scope mix is materially incomparable; missing data is not
-zero.
+or privacy/invariant regressions, first-review coverage is at least 4/5, and
+ready-to-merge p50 is at or below **3,746.0 seconds**. That provisional target is
+calculated as `4,682.5 × 0.80` from the checked-in 14-PR merge-lead p50; the p90
+reference is **10,314 seconds**. These are process thresholds, not a claim that
+merge lead time and ready-to-merge time are the same metric. The 14-PR rework
+baseline has 0/14 classifiable observations and is unmeasured, not a measured
+zero rework rate. Report pilot rework with its own coverage, but do not call
+positive pilot rework worse against this baseline or use rework as a keep/revert
+gate until comparable baseline evidence is actually classifiable. If a decision
+depends on that comparison, mark it inconclusive pending such evidence. Revert
+only the added process steps if ready-to-merge p50 exceeds 4,682.5 seconds, an emo
+hard gate is bypassed, or a review/security/privacy escape occurs. Treat the
+result as inconclusive if ready-to-merge coverage is below 4/5, PRs remain
+unmerged, or scope mix is materially incomparable; missing data is not zero.
