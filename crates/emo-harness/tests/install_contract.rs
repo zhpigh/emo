@@ -2,7 +2,7 @@ use std::{collections::BTreeSet, fs, path::Path};
 
 use emo_harness::{ADAPTERS, Format, InstallContext, McpServerSpec};
 use serde_json::{Value, json};
-use yaml_edit::yaml_eq;
+use yaml_edit::{DocumentMergedExt, yaml_eq};
 
 const CONTINUE_YAML_BEFORE: &str = r#"# keep this user comment
 name: fixture-project
@@ -804,6 +804,8 @@ fn hermes_yaml_rejects_duplicate_keys_and_never_guesses_lazy_mode() {
         "mcp_servers: {}\nmcp_servers: {}\n",
         "theme: {mode: dark, mode: light}\n",
         "mcp_servers:\n  other:\n    command: first\n    command: second\n",
+        "defaults: &defaults\n  model: first\n  model: second\nmcp_servers: {}\n<<: *defaults\n",
+        "first: &first\n  model: first\nsecond: &second\n  model: second\n<<: *first\n<<: *second\n",
     ] {
         let error = adapter.render(Some(input), &fixture_spec()).unwrap_err();
         let message = format!("{error:#}");
@@ -815,6 +817,7 @@ fn hermes_yaml_rejects_duplicate_keys_and_never_guesses_lazy_mode() {
         "mcp_servers: []\n",
         "mcp_servers:\n  emo:\n    command: shadow\n",
         "mcp_servers:\n  emo:\n    command: /fixture/bin/emo-mcp\n    args: []\n    env:\n      EMO_HOME: /fixture/data dir\n    lazy: true\n",
+        "defaults: &defaults\n  model: fixture-model\nmcp_servers:\n  emo:\n    command: shadow\n<<: *defaults\n",
     ] {
         assert!(
             adapter.render(Some(input), &fixture_spec()).is_err(),
@@ -830,6 +833,52 @@ fn hermes_yaml_rejects_duplicate_keys_and_never_guesses_lazy_mode() {
     let emo = servers.get("emo").unwrap();
     let entry = emo.as_mapping().unwrap();
     assert!(entry.get("lazy").is_none());
+}
+
+#[test]
+fn hermes_yaml_preserves_safe_root_merges_while_updating_direct_servers() {
+    let adapter = ADAPTERS.iter().find(|a| a.id == "hermes-agent").unwrap();
+    let input = r#"defaults: &defaults
+  model: fixture-model
+mcp_servers:
+  other:
+    command: other
+<<: *defaults
+"#;
+    let output = adapter.render(Some(input), &fixture_spec()).unwrap();
+    let rendered = String::from_utf8_lossy(&output);
+    assert!(rendered.contains("<<: *defaults"));
+
+    let file = yaml_edit::YamlFile::parse(&rendered).to_result().unwrap();
+    let document = file.document().unwrap();
+    let root = document.as_mapping().unwrap();
+    let defaults = root.get_mapping("defaults").unwrap();
+    assert!(yaml_eq(&defaults.get("model").unwrap(), &"fixture-model"));
+    let servers = root.get_mapping("mcp_servers").unwrap();
+    assert!(yaml_eq(
+        &servers
+            .get("other")
+            .unwrap()
+            .as_mapping()
+            .unwrap()
+            .get("command")
+            .unwrap(),
+        &"other"
+    ));
+    let emo = servers.get("emo").unwrap().as_mapping().unwrap();
+    assert!(yaml_eq(
+        &emo.get("command").unwrap(),
+        &"/fixture/bin/emo-mcp"
+    ));
+    assert!(emo.get("lazy").is_none());
+
+    let merged = document.merged().unwrap().unwrap();
+    assert!(yaml_eq(&merged.get("model").unwrap(), &"fixture-model"));
+    assert!(merged.get("mcp_servers").unwrap().get("emo").is_some());
+    assert_eq!(
+        adapter.render(Some(&rendered), &fixture_spec()).unwrap(),
+        output
+    );
 }
 
 #[test]
@@ -920,6 +969,57 @@ backup:
     command: keep-secret-canary
 backup: *shared
 "#,
+        r#"defaults: &defaults
+  model: fixture-model
+  mcp_servers:
+    other:
+      command: keep-secret-canary
+mcp_servers:
+  direct:
+    command: direct-secret-canary
+<<: *defaults
+"#,
+        r#"base: &base
+  mcp_servers:
+    other:
+      command: keep-secret-canary
+defaults: &defaults
+  model: fixture-model
+  <<: *base
+mcp_servers:
+  direct:
+    command: direct-secret-canary
+<<: *defaults
+"#,
+        r#"first: &first
+  mcp_servers:
+    emo:
+      command: shadow-secret-canary
+second: &second
+  mcp_servers:
+    other:
+      command: keep-secret-canary
+mcp_servers:
+  direct:
+    command: direct-secret-canary
+<<: [*first, *second]
+"#,
+        "<<: keep-secret-canary\n",
+        r#"key: &key mcp_servers
+defaults: &defaults
+  *key:
+    other:
+      command: keep-secret-canary
+<<: *defaults
+"#,
+        r#"defaults: &defaults
+  model: fixture-model
+mcp_servers: &shared
+  other:
+    command: keep-secret-canary
+backup: *shared
+<<: *defaults
+"#,
     ] {
         let error = adapter.render(Some(input), &fixture_spec()).unwrap_err();
         let message = format!("{error:#}");
@@ -932,6 +1032,7 @@ backup: *shared
         );
         assert!(!message.contains("shadow-secret-canary"), "{message}");
         assert!(!message.contains("keep-secret-canary"), "{message}");
+        assert!(!message.contains("direct-secret-canary"), "{message}");
         assert!(!message.contains("defaults"), "{message}");
         assert!(!message.contains("shared"), "{message}");
     }

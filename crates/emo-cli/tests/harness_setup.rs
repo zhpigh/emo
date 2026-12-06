@@ -69,7 +69,7 @@ fn batch_53_clients_share_the_transaction_without_getting_skills() {
         ),
         (
             &hermes,
-            "# keep this user comment\nmodel: fixture-model\nmcp_servers:\n  other:\n    command: other\n",
+            "# keep this user comment\ndefaults: &defaults\n  model: fixture-model\nmcp_servers:\n  other:\n    command: other\n<<: *defaults\n",
         ),
     ] {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -136,6 +136,7 @@ fn batch_53_clients_share_the_transaction_without_getting_skills() {
     let hermes_yaml = fs::read_to_string(&hermes).unwrap();
     assert!(hermes_yaml.contains("# keep this user comment"));
     assert!(hermes_yaml.contains("model: fixture-model"));
+    assert!(hermes_yaml.contains("<<: *defaults"));
     assert!(hermes_yaml.contains("other:"));
     assert!(hermes_yaml.contains("emo:"));
     assert!(!hermes_yaml.contains("lazy:"));
@@ -398,6 +399,8 @@ fn hermes_yaml_errors_abort_planning_before_any_write() {
         "model: first\nmodel: second\n",
         "model: [unterminated\n",
         "mcp_servers: []\n",
+        "defaults: &defaults\n  model: first\n  model: second\nmcp_servers: {}\n<<: *defaults\n",
+        "first: &first\n  model: first\nsecond: &second\n  model: second\n<<: *first\n<<: *second\n",
     ] {
         let user = tempfile::tempdir().unwrap();
         let home = tempfile::tempdir().unwrap();
@@ -430,7 +433,7 @@ fn hermes_yaml_errors_abort_planning_before_any_write() {
 }
 
 #[test]
-fn hermes_merge_ambiguity_aborts_planning_before_any_write() {
+fn hermes_merge_errors_abort_planning_before_any_write() {
     for ambiguous in [
         r#"defaults: &defaults
   mcp_servers:
@@ -464,6 +467,56 @@ backup: *shared
 backup:
   <<: *shared
 "#,
+        r#"defaults: &defaults
+  model: fixture-model
+  mcp_servers:
+    other:
+      command: keep-secret-canary
+mcp_servers:
+  direct:
+    command: direct-secret-canary
+<<: *defaults
+"#,
+        r#"base: &base
+  mcp_servers:
+    other:
+      command: keep-secret-canary
+defaults: &defaults
+  model: fixture-model
+  <<: *base
+mcp_servers:
+  direct:
+    command: direct-secret-canary
+<<: *defaults
+"#,
+        r#"first: &first
+  mcp_servers:
+    emo:
+      command: shadow-secret-canary
+second: &second
+  mcp_servers:
+    other:
+      command: keep-secret-canary
+mcp_servers:
+  direct:
+    command: direct-secret-canary
+<<: [*first, *second]
+"#,
+        r#"defaults: &defaults
+  model: fixture-model
+mcp_servers: &shared
+  other:
+    command: keep-secret-canary
+backup: *shared
+<<: *defaults
+"#,
+        r#"defaults: &defaults
+  model: fixture-model
+mcp_servers:
+  emo:
+    command: shadow-secret-canary
+<<: *defaults
+"#,
     ] {
         let user = tempfile::tempdir().unwrap();
         let home = tempfile::tempdir().unwrap();
@@ -485,9 +538,14 @@ backup:
 
         let error = plan(&options).unwrap_err();
         let message = format!("{error:#}");
-        assert!(message.contains("aliases or merge keys"), "{message}");
+        assert!(
+            message.contains("aliases or merge keys")
+                || message.contains("existing emo entry differs"),
+            "{message}"
+        );
         assert!(!message.contains("shadow-secret-canary"), "{message}");
         assert!(!message.contains("keep-secret-canary"), "{message}");
+        assert!(!message.contains("direct-secret-canary"), "{message}");
         assert!(!message.contains("defaults"), "{message}");
         assert!(!message.contains("shared"), "{message}");
         assert_eq!(fs::read(&target).unwrap(), ambiguous.as_bytes());

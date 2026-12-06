@@ -8,7 +8,8 @@ use serde::{
 use serde_json::{Value, json};
 use toml_edit::{Array, DocumentMut, Item, Table, value};
 use yaml_edit::{
-    AsYaml, Mapping, ScalarType, ScalarValue, Sequence, SyntaxKind, YamlFile, YamlNode, yaml_eq,
+    AnchorRegistry, AsYaml, Document, Mapping, ScalarType, ScalarValue, Sequence, SyntaxKind,
+    YamlFile, YamlNode, yaml_eq,
 };
 
 use crate::{Format, HarnessAdapter, McpServerSpec};
@@ -170,7 +171,7 @@ fn validate_yaml_node(node: &YamlNode) -> Result<()> {
     }
 }
 
-const HERMES_YAML_MERGE_AMBIGUITY: &str = "Hermes YAML mcp_servers configuration with aliases or merge keys is unsupported; use a direct mapping without aliases or merge keys";
+const HERMES_YAML_MERGE_AMBIGUITY: &str = "Hermes YAML mcp_servers configuration has aliases or merge keys that can affect or propagate it; use a direct mcp_servers mapping and unrelated root merges only";
 
 fn yaml_node_contains_alias(node: &YamlNode) -> bool {
     node.as_alias().is_some()
@@ -244,12 +245,113 @@ fn validate_no_merge_keys(node: &YamlNode) -> Result<()> {
     Ok(())
 }
 
+fn resolve_hermes_merge_alias(node: &YamlNode, registry: &AnchorRegistry) -> Result<YamlNode> {
+    match node {
+        YamlNode::Alias(alias) => registry
+            .resolve_alias(alias)
+            .map_err(|_| anyhow!("{HERMES_YAML_MERGE_AMBIGUITY}")),
+        _ => Ok(node.clone()),
+    }
+}
+
+fn validate_hermes_merge_source(
+    node: &YamlNode,
+    registry: &AnchorRegistry,
+    visited: &mut Vec<Mapping>,
+) -> Result<()> {
+    let node = resolve_hermes_merge_alias(node, registry)?;
+    let mapping = match &node {
+        YamlNode::Mapping(mapping) => mapping.clone(),
+        YamlNode::TaggedNode(tagged) => tagged
+            .as_mapping()
+            .ok_or_else(|| anyhow!("{HERMES_YAML_MERGE_AMBIGUITY}"))?,
+        _ => return Err(anyhow!("{HERMES_YAML_MERGE_AMBIGUITY}")),
+    };
+    validate_hermes_merge_mapping(&mapping, registry, visited)
+}
+
+fn validate_hermes_merge_operand(
+    node: &YamlNode,
+    registry: &AnchorRegistry,
+    visited: &mut Vec<Mapping>,
+) -> Result<()> {
+    let node = resolve_hermes_merge_alias(node, registry)?;
+    match &node {
+        YamlNode::Mapping(_) => validate_hermes_merge_source(&node, registry, visited),
+        YamlNode::TaggedNode(tagged) => {
+            if let Some(mapping) = tagged.as_mapping() {
+                validate_hermes_merge_mapping(&mapping, registry, visited)
+            } else if let Some(sequence) = tagged.as_sequence() {
+                for source in sequence.values() {
+                    validate_hermes_merge_source(&source, registry, visited)?;
+                }
+                Ok(())
+            } else {
+                Err(anyhow!("{HERMES_YAML_MERGE_AMBIGUITY}"))
+            }
+        }
+        YamlNode::Sequence(sequence) => {
+            for source in sequence.values() {
+                validate_hermes_merge_source(&source, registry, visited)?;
+            }
+            Ok(())
+        }
+        _ => Err(anyhow!("{HERMES_YAML_MERGE_AMBIGUITY}")),
+    }
+}
+
+fn validate_hermes_merge_mapping(
+    mapping: &Mapping,
+    registry: &AnchorRegistry,
+    visited: &mut Vec<Mapping>,
+) -> Result<()> {
+    if visited
+        .iter()
+        .any(|seen| seen.as_node() == mapping.as_node())
+    {
+        return Ok(());
+    }
+    visited.push(mapping.clone());
+    let mut merge_entries = 0usize;
+    for entry in mapping.entries() {
+        let key = entry
+            .key_node()
+            .ok_or_else(|| anyhow!("invalid YAML: mapping key missing"))?;
+        ensure!(
+            !yaml_node_contains_alias(&key),
+            "{HERMES_YAML_MERGE_AMBIGUITY}"
+        );
+        if is_yaml_merge_key(&key) {
+            merge_entries += 1;
+            ensure!(merge_entries == 1, "invalid YAML: duplicate mapping key");
+            let value = entry
+                .value_node()
+                .ok_or_else(|| anyhow!("invalid YAML: mapping value missing"))?;
+            validate_hermes_merge_operand(&value, registry, visited)?;
+        } else {
+            ensure!(
+                !yaml_eq(&key, "mcp_servers"),
+                "{HERMES_YAML_MERGE_AMBIGUITY}"
+            );
+            validate_no_merge_keys(&key)?;
+        }
+    }
+    let _ = visited.pop();
+    Ok(())
+}
+
 /// `yaml-edit` lookup and insertion use direct children, while Hermes resolves
-/// YAML 1.1 merge keys. Reject root merge/alias keys, anchors on `mcp_servers`
-/// that outbound aliases or merges could observe, and any alias or merge key in
-/// the `mcp_servers` subtree before mutation so setup cannot shadow an effective
-/// server/conflict or propagate the insertion into unrelated configuration.
-fn validate_hermes_merge_ambiguity(root: &Mapping) -> Result<()> {
+/// YAML 1.1 merge keys. Preserve root merges whose sources cannot contribute
+/// `mcp_servers`, including through nested merges, so the direct server mapping
+/// can be updated without changing effective merged settings. Reject merge
+/// sources that can introduce or shadow `mcp_servers`, aliases in merge-source
+/// keys, anchors on `mcp_servers` that outbound aliases or merges could observe,
+/// and any alias or merge key in the direct `mcp_servers` subtree before
+/// mutation so setup cannot drop a server/conflict or propagate the insertion.
+fn validate_hermes_merge_ambiguity(document: &Document, root: &Mapping) -> Result<()> {
+    let registry = AnchorRegistry::from_document(document);
+    let mut visited = Vec::new();
+    let mut merge_entries = 0usize;
     for entry in root.entries() {
         let key = entry
             .key_node()
@@ -258,8 +360,16 @@ fn validate_hermes_merge_ambiguity(root: &Mapping) -> Result<()> {
             !yaml_node_contains_alias(&key),
             "{HERMES_YAML_MERGE_AMBIGUITY}"
         );
-        ensure!(!is_yaml_merge_key(&key), "{HERMES_YAML_MERGE_AMBIGUITY}");
-        validate_no_merge_keys(&key)?;
+        if is_yaml_merge_key(&key) {
+            merge_entries += 1;
+            ensure!(merge_entries == 1, "invalid YAML: duplicate mapping key");
+            let value = entry
+                .value_node()
+                .ok_or_else(|| anyhow!("invalid YAML: mapping value missing"))?;
+            validate_hermes_merge_operand(&value, &registry, &mut visited)?;
+        } else {
+            validate_no_merge_keys(&key)?;
+        }
     }
     if let Some(servers) = root.get("mcp_servers") {
         ensure!(
@@ -318,7 +428,7 @@ fn render_hermes_yaml(existing: Option<&str>, command: &str, home: &str) -> Resu
         .as_mapping()
         .ok_or_else(|| anyhow!("Hermes YAML config must be a mapping"))?;
     validate_yaml_mapping(&root)?;
-    validate_hermes_merge_ambiguity(&root)?;
+    validate_hermes_merge_ambiguity(document, &root)?;
     let servers = if root.contains_key("mcp_servers") {
         root.get_mapping("mcp_servers")
             .ok_or_else(|| anyhow!("mcp_servers must be a mapping"))?
