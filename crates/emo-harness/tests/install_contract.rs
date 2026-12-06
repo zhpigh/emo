@@ -418,6 +418,42 @@ fn shared_agent_selector_without_ownership_evidence_is_rejected() {
 }
 
 #[test]
+fn invalid_oh_my_pi_profile_does_not_suppress_pi_agent_selector() {
+    let root = tempfile::tempdir().unwrap();
+    let user = root.path().join("user");
+    let custom_agent = root.path().join("custom/agent");
+    fs::create_dir_all(user.join(".pi/agent")).unwrap();
+    fs::create_dir_all(&custom_agent).unwrap();
+    fs::write(custom_agent.join("mcp.json"), b"{}").unwrap();
+    let pi = ADAPTERS.iter().find(|adapter| adapter.id == "pi").unwrap();
+    let oh_my_pi = ADAPTERS
+        .iter()
+        .find(|adapter| adapter.id == "oh-my-pi")
+        .unwrap();
+
+    for (name, value) in [("OMP_PROFILE", "Work"), ("PI_PROFILE", "../secret")] {
+        let context = InstallContext {
+            user_home: user.clone(),
+            overrides: [
+                ("PI_CODING_AGENT_DIR", custom_agent.clone()),
+                (name, value.into()),
+            ]
+            .into(),
+            ..Default::default()
+        };
+        validate_shared_agent_selector(&context).unwrap();
+        assert_eq!(
+            pi.config_path(&context),
+            custom_agent.join("mcp.json"),
+            "{name}"
+        );
+        assert_eq!(pi.detect(&context), ["user config present"], "{name}");
+        assert!(oh_my_pi.detect(&context).is_empty(), "{name}");
+        assert!(oh_my_pi.validate_overrides(&context).is_err(), "{name}");
+    }
+}
+
+#[test]
 fn oh_my_pi_config_root_uses_node_home_join_semantics() {
     let user = tempfile::tempdir().unwrap();
     let adapter = ADAPTERS.iter().find(|a| a.id == "oh-my-pi").unwrap();

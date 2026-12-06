@@ -181,10 +181,7 @@ impl HarnessAdapter {
                     });
         }
         if self.format == Format::OhMyPiJson {
-            if ["PI_CONFIG_DIR", "OMP_PROFILE", "PI_PROFILE"]
-                .into_iter()
-                .any(|name| context.overrides.contains_key(name))
-            {
+            if has_valid_oh_my_pi_selector(context) {
                 return true;
             }
             // The agent-directory variable is shared. Pi-owned evidence keeps
@@ -196,14 +193,33 @@ impl HarnessAdapter {
     }
 }
 
+/// Invalid selectors abort setup, but they are not evidence that the native
+/// client selected an oh-my-pi location. Counting their mere presence could
+/// suppress Pi's valid shared agent-directory override before that abort.
+fn has_valid_oh_my_pi_selector(context: &InstallContext) -> bool {
+    if context
+        .overrides
+        .get("PI_CONFIG_DIR")
+        .is_some_and(|path| is_representable_path(path))
+    {
+        return true;
+    }
+    context
+        .overrides
+        .get("OMP_PROFILE")
+        .or_else(|| context.overrides.get("PI_PROFILE"))
+        .is_some_and(|profile| {
+            profile.to_str().is_some_and(|value| {
+                is_default_profile(value) || normalize_profile_name(value).is_some()
+            })
+        })
+}
+
 /// Oh-my-pi-specific selectors or installation evidence make the shared agent
 /// directory variable an oh-my-pi selector; Pi then uses its own default path
 /// unless EMO_PI_MCP_PATH explicitly selects another file.
 fn has_oh_my_pi_context(context: &InstallContext) -> bool {
-    if ["PI_CONFIG_DIR", "OMP_PROFILE", "PI_PROFILE"]
-        .into_iter()
-        .any(|name| context.overrides.contains_key(name))
-    {
+    if has_valid_oh_my_pi_selector(context) {
         return true;
     }
     if context.user_home.join(".omp/agent").is_dir() {
