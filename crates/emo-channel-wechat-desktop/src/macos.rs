@@ -1391,7 +1391,7 @@ mod tests {
         assert!(value.is_empty());
         let node = input(Some(&value));
         assert_eq!(
-            composer_status(std::slice::from_ref(&node), Some(&node)),
+            composer_status(std::slice::from_ref(&&node), Some(&node)),
             ComposerStatus::Empty
         );
     }
@@ -1486,17 +1486,17 @@ mod tests {
         let unreadable = input(None);
         assert_eq!(composer_status(&[], None), ComposerStatus::Absent);
         assert_eq!(
-            composer_status(std::slice::from_ref(&unreadable), Some(&unreadable)),
+            composer_status(std::slice::from_ref(&&unreadable), Some(&unreadable)),
             ComposerStatus::Unreadable
         );
         let empty = input(Some(""));
         assert_eq!(
-            composer_status(std::slice::from_ref(&empty), Some(&empty)),
+            composer_status(std::slice::from_ref(&&empty), Some(&empty)),
             ComposerStatus::Empty
         );
         let non_empty = input(Some("draft"));
         assert_eq!(
-            composer_status(std::slice::from_ref(&non_empty), Some(&non_empty)),
+            composer_status(std::slice::from_ref(&&non_empty), Some(&non_empty)),
             ComposerStatus::NonEmpty
         );
         assert_eq!(
