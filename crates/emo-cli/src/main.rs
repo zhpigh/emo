@@ -187,6 +187,10 @@ struct SendArgs {
     /// One-time confirmation code printed for this exact X target and body.
     #[arg(long, requires = "approval_id", value_parser = clap::value_parser!(SecretString))]
     confirmation_code: Option<SecretString>,
+    /// Exact display name of an explicitly chosen visible conversation.
+    /// Required for personal WeChat text sends; other channels ignore it.
+    #[arg(long)]
+    desktop_target_label: Option<String>,
 }
 
 /// Approve and execute one exact pending LINE push after reviewing it.
@@ -515,6 +519,7 @@ async fn run(cli: Cli, operation: Operation, request_id: &str) -> Result<ExitCod
                         .and_then(|path| path.file_name())
                         .map(|name| name.to_string_lossy().into_owned()),
                     args.reply_to.clone(),
+                    args.desktop_target_label.clone(),
                 )?;
                 let client = ensure_running(&paths).await?;
                 let response = client.request(command).await?;
@@ -639,6 +644,7 @@ async fn run(cli: Cli, operation: Operation, request_id: &str) -> Result<ExitCod
                     outbound,
                     reply_to: None,
                     email: None,
+                    desktop_target_label: args.desktop_target_label.clone(),
                 };
                 let sent = app
                     .send_confirmed(&request, &approval_id, confirmation_code.as_str())
@@ -687,12 +693,20 @@ async fn run(cli: Cli, operation: Operation, request_id: &str) -> Result<ExitCod
                     .ok_or(EmoError::InvalidInput("email draft is missing".into()))?;
                 conversation_id = draft.to_owned();
             }
+            if let Some(label) = args.desktop_target_label.as_deref()
+                && label.trim().is_empty()
+            {
+                return Err(EmoError::InvalidInput(
+                    "desktop_target_label must not be empty when provided".into(),
+                ));
+            }
             let request = SendRequest {
                 channel: args.channel.clone(),
                 conversation_id,
                 outbound,
                 reply_to: args.reply_to.clone(),
                 email,
+                desktop_target_label: args.desktop_target_label.clone(),
             };
             let sent = match app.send(&request).await {
                 Ok(sent) => sent,
@@ -1379,6 +1393,7 @@ fn outgoing_send_command(
     body_base64: String,
     file_name: Option<String>,
     reply_to: Option<String>,
+    desktop_target_label: Option<String>,
 ) -> Result<DaemonCommand, EmoError> {
     if channel == "line" {
         if file_name.is_some() {
@@ -1408,6 +1423,7 @@ fn outgoing_send_command(
             // The CLI has no email draft handle: the email channel is driven
             // through the dedicated prepare/review/approve path.
             email: None,
+            desktop_target_label,
         })
     }
 }
@@ -2302,6 +2318,7 @@ mod tests {
             BASE64.encode(b"exact text"),
             None,
             None,
+            None,
         )
         .unwrap();
         assert!(matches!(command, DaemonCommand::PrepareLineSend { .. }));
@@ -2312,6 +2329,7 @@ mod tests {
                 "user:U123".into(),
                 BASE64.encode(b"x"),
                 Some("file.txt".into()),
+                None,
                 None
             )
             .is_err()
@@ -2322,7 +2340,8 @@ mod tests {
                 "user:U123".into(),
                 BASE64.encode(b"x"),
                 None,
-                Some("message-id".into())
+                Some("message-id".into()),
+                None
             )
             .is_err()
         );
@@ -2431,6 +2450,27 @@ mod tests {
     }
 
     #[test]
+    fn wechat_send_command_carries_the_desktop_target_label() {
+        let command = outgoing_send_command(
+            "wechat".into(),
+            "wechat:target".into(),
+            BASE64.encode(b"exact text"),
+            None,
+            None,
+            Some("Alice 张".into()),
+        )
+        .unwrap();
+        let DaemonCommand::SendMessage {
+            desktop_target_label,
+            ..
+        } = command
+        else {
+            panic!("expected a direct send command");
+        };
+        assert_eq!(desktop_target_label.as_deref(), Some("Alice 张"));
+    }
+
+    #[test]
     fn non_line_send_keeps_direct_send_path() {
         let command = outgoing_send_command(
             "feishu".into(),
@@ -2438,6 +2478,7 @@ mod tests {
             BASE64.encode(b"exact text"),
             Some("file.txt".into()),
             Some("message-id".into()),
+            None,
         )
         .unwrap();
         assert!(matches!(command, DaemonCommand::SendMessage { .. }));

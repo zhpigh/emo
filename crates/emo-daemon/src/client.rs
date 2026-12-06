@@ -568,6 +568,8 @@ mod tests {
             file_name: None,
             reply_to: None,
             email: None,
+
+            desktop_target_label: None,
         };
         let confirmed = Command::SendMessageConfirmed {
             channel: "x".into(),

@@ -108,6 +108,8 @@ async fn send_message_cannot_retarget_prepared_email_with_forged_fields() {
                 file_name: None,
                 reply_to: None,
                 email: Some(json!({ "draft": prepared.conversation_id })),
+
+                desktop_target_label: None,
             })
             .await,
         Err(emo_core::EmoError::HumanApprovalUnavailable)
@@ -135,6 +137,8 @@ async fn send_message_cannot_retarget_prepared_email_with_forged_fields() {
                 "subject": "forged subject",
                 "thread": "email:conv:forged"
             })),
+
+            desktop_target_label: None,
         })
         .await
         .unwrap()
@@ -162,6 +166,8 @@ async fn send_message_cannot_retarget_prepared_email_with_forged_fields() {
                 file_name: None,
                 reply_to: None,
                 email: None,
+
+                desktop_target_label: None,
             })
             .await
             .is_err()
@@ -230,6 +236,8 @@ async fn denied_external_send_does_not_consume_send_budget() {
                 file_name: None,
                 reply_to: None,
                 email: Some(json!({ "draft": prepared.conversation_id })),
+
+                desktop_target_label: None,
             })
             .await,
         Err(emo_core::EmoError::HumanApprovalUnavailable)
@@ -251,6 +259,8 @@ async fn denied_external_send_does_not_consume_send_budget() {
                 file_name: None,
                 reply_to: None,
                 email: Some(json!({ "draft": prepared.conversation_id })),
+
+                desktop_target_label: None,
             })
             .await
             .unwrap(),
@@ -368,6 +378,8 @@ async fn attachment_approval_requires_a_separate_owner_command_and_rejects_calle
                 file_name: Some("fixture.bin".into()),
                 reply_to: None,
                 email: Some(json!({"draft": prepared.conversation_id})),
+
+                desktop_target_label: None,
             })
             .await
             .is_err()
@@ -413,6 +425,8 @@ async fn attachment_approval_requires_a_separate_owner_command_and_rejects_calle
                 "cc": ["cc-attacker@example.test"],
                 "subject": "forged subject"
             })),
+
+            desktop_target_label: None,
         })
         .await
         .unwrap();
@@ -430,6 +444,8 @@ async fn attachment_approval_requires_a_separate_owner_command_and_rejects_calle
                 file_name: Some("fixture.bin".into()),
                 reply_to: None,
                 email: Some(json!({"draft": prepared.conversation_id})),
+
+                desktop_target_label: None,
             })
             .await
             .is_err()

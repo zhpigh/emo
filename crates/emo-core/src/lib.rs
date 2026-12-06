@@ -895,6 +895,13 @@ pub enum DesktopReasonCode {
     DraftMismatch,
     DraftNotEmpty,
     SendControlUnavailable,
+    /// The caller's display name matched no visible conversation.
+    DesktopTargetNotFound,
+    /// The caller's display name matched more than one visible conversation.
+    DesktopTargetAmbiguous,
+    /// A desktop text send was requested without a caller-provided display
+    /// name, or with one that normalizes to nothing.
+    ExplicitTargetLabelRequired,
     SendUnverified,
     /// The send control was pressed, but the new outgoing bubble could not be
     /// confirmed. This is deliberately distinct from any pre-press rejection:
@@ -925,6 +932,9 @@ impl DesktopReasonCode {
             Self::DraftMismatch => "draft_mismatch",
             Self::DraftNotEmpty => "draft_not_empty",
             Self::SendControlUnavailable => "send_control_unavailable",
+            Self::DesktopTargetNotFound => "desktop_target_not_found",
+            Self::DesktopTargetAmbiguous => "desktop_target_ambiguous",
+            Self::ExplicitTargetLabelRequired => "explicit_target_label_required",
             Self::SendUnverified => "send_unverified",
             Self::SendConfirmationMissing => "send_confirmation_missing",
             Self::InternalError => "internal_error",
@@ -952,6 +962,9 @@ impl DesktopReasonCode {
             "draft_mismatch" => Self::DraftMismatch,
             "draft_not_empty" => Self::DraftNotEmpty,
             "send_control_unavailable" => Self::SendControlUnavailable,
+            "desktop_target_not_found" => Self::DesktopTargetNotFound,
+            "desktop_target_ambiguous" => Self::DesktopTargetAmbiguous,
+            "explicit_target_label_required" => Self::ExplicitTargetLabelRequired,
             "send_unverified" => Self::SendUnverified,
             "send_confirmation_missing" => Self::SendConfirmationMissing,
             "internal_error" => Self::InternalError,
@@ -1090,9 +1103,14 @@ pub trait DesktopConnector: Send + Sync {
     fn status(&self) -> DesktopStatus;
     fn list_visible_conversations(&self) -> Result<Vec<DesktopConversation>, DesktopFailure>;
     fn read_visible_conversation(&self) -> Result<DesktopConversationView, DesktopFailure>;
+    /// Send only to an explicitly chosen visible conversation. `target_id` is
+    /// the opaque conversation identity and `target_label` is the caller's
+    /// exact display name; implementations must cross-check both and fail
+    /// closed on any ambiguity. The body stays in memory.
     fn send_text_verified(
         &self,
         target_id: &str,
+        target_label: &str,
         text: &SecretBytes,
     ) -> Result<SentRef, DesktopFailure>;
 }
@@ -1456,6 +1474,28 @@ mod tests {
             DesktopReasonCode::SendConfirmationMissing,
             DesktopReasonCode::ActiveTargetMismatch
         );
+    }
+
+    #[test]
+    fn explicit_desktop_target_reasons_are_stable_and_distinct() {
+        for (reason, code) in [
+            (
+                DesktopReasonCode::DesktopTargetNotFound,
+                "desktop_target_not_found",
+            ),
+            (
+                DesktopReasonCode::DesktopTargetAmbiguous,
+                "desktop_target_ambiguous",
+            ),
+            (
+                DesktopReasonCode::ExplicitTargetLabelRequired,
+                "explicit_target_label_required",
+            ),
+        ] {
+            assert_eq!(reason.code(), code);
+            assert_eq!(DesktopReasonCode::from_code(code), Some(reason));
+            assert_ne!(reason, DesktopReasonCode::SendTargetNotAllowed);
+        }
     }
 
     #[test]

@@ -161,6 +161,10 @@ pub struct SendRequest {
     /// Namespaced email request. Internal account ids and provider names are
     /// never accepted here.
     pub email: Option<serde_json::Value>,
+    /// Exact display name of an explicitly chosen visible conversation.
+    /// Required by personal WeChat text sends; ignored by other channels. It is
+    /// UI text, never message content, and is never persisted.
+    pub desktop_target_label: Option<String>,
 }
 
 /// One bounded page of messages plus the paging state the daemon reported.
@@ -385,6 +389,7 @@ impl Application {
                 file_name,
                 reply_to: request.reply_to.clone(),
                 email: request.email.clone(),
+                desktop_target_label: request.desktop_target_label.clone(),
             })
             .await?
         {

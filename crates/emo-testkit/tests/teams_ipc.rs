@@ -173,6 +173,8 @@ async fn teams_connects_after_lock_and_round_trips_without_persistence() {
         file_name: None,
         reply_to: None,
         email: None,
+
+        desktop_target_label: None,
     };
     assert!(
         client
@@ -200,6 +202,8 @@ async fn teams_connects_after_lock_and_round_trips_without_persistence() {
                 file_name: None,
                 reply_to: Some("inbound-1".into()),
                 email: None,
+
+                desktop_target_label: None,
             })
             .await
             .is_err(),

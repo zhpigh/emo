@@ -306,6 +306,7 @@ impl emo_core::DesktopConnector for FakeDesktopChannel {
     fn send_text_verified(
         &self,
         _target_id: &str,
+        _target_label: &str,
         _text: &SecretBytes,
     ) -> Result<SentRef, emo_core::DesktopFailure> {
         Err(emo_core::DesktopFailure::new(

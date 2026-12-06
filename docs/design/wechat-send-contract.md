@@ -1,6 +1,6 @@
 # 微信显式目标发送共享接口设计
 
-本设计针对个人微信渠道 `wechat`（桌面客户端 + macOS Accessibility），只描述共享接口需要怎样变化，不在本文档中落地实现。企业微信 `wecom` 是独立渠道，不受此设计影响。
+本设计针对个人微信渠道 `wechat`（桌面客户端 + macOS Accessibility），描述共享接口契约。`zhpigh/wechat-send` 候选分支已按本文接线，尚未合入 master；企业微信 `wecom` 是独立渠道，不受此设计影响。
 
 ## 范围与结论
 
@@ -10,7 +10,7 @@
 - `DesktopConnector::send_text_verified` 只接收目标 ID，不接收显示名，不能做 ID 与显示名的交叉核对。
 - 发送结果以“草稿清空”为成功条件；草稿被系统清空不等于新出站消息已经出现。
 
-要补齐这些缺口，必须同时修改五个 hub 文件：`emo-daemon` 的 IPC 和服务端、`emo-cli`、`emo-mcp`、`emo-core`。这些文件正由集成批次合并，所以现在只提供精确设计，不改实现，也不改其他文档或共享代码。
+补齐这些缺口需要同时修改五个 hub 文件：`emo-daemon` 的 IPC 和服务端、`emo-cli`、`emo-mcp`、`emo-core`。集成批次合入 master 后，候选分支已完成这些修改并通过分支限定的托管 fixture；是否合入由协调者决定。
 
 ## 1. IPC `SendMessage`
 
@@ -177,9 +177,9 @@ Fail-closed 分支：
 
 `SentRef.conversation_id` 继续保存 `conversation_id`，不保存显示名。`message_id` 继续由进程内非内容派生值生成，不提交正文哈希。
 
-### 3.1 daemon 侧显示名校验（当前分支已实现，待 IPC 字段接入）
+### 3.1 daemon 侧显示名校验（已接入 `send_message`）
 
-`crates/emo-daemon/src/server.rs` 已在 `send_message` 旁边实现 `normalize_desktop_target_label`：
+`crates/emo-daemon/src/server.rs` 在 `send_message` 旁边实现并调用 `normalize_desktop_target_label`：
 
 - 字符检查在 `trim` **之前**执行：位于首尾边界的不可见/双向/行段分隔字符同样拒绝，不会被 `trim` 静默删除；只有普通 Unicode 首尾空白（包括 U+3000 全角空格）会被裁剪；
 - 裁剪后必须非空，最多 256 个字符且最多 1024 字节；
@@ -188,17 +188,23 @@ Fail-closed 分支：
 - 保留有效中文、字母、普通空格和常见可见标点；不做大小写折叠、宽度折叠、Unicode 规范化、前缀或子串匹配；
 - 返回 `EmoError::InvalidInput`，错误文本只写字段名与规则，不回显显示名。
 
-该函数及其单元测试已在 `e6201c0` 之后的分支提交中落地，但当前 IPC `SendMessage` 还没有 `desktop_target_label` 字段，因此 `send_message` 尚未调用它。批次落地 `desktop_target_label: Option<DesktopTargetLabel>` 时，按下面精确位置接入即可：
+`Command::SendMessage` 已携带 `desktop_target_label`，`send_message` 在微信分支上调用该校验；附件、缺失标签和非 ready 状态都在进入 AX 前 fail closed，缺失标签返回稳定的 `ExplicitTargetLabelRequired`：
 
 ```rust
-// crates/emo-daemon/src/server.rs, inside send_message, before the channel lookup
-let desktop_target_label = match desktop_target_label {
-    Some(raw) => Some(normalize_desktop_target_label(raw.as_str())?),
-    None => None,
-};
+if channel_id == "wechat" {
+    if file_name.is_some() {
+        return Err(EmoError::DesktopUnsupported);
+    }
+    let Some(raw_label) = desktop_target_label else {
+        return Err(DesktopFailure::error(
+            DesktopConnectorState::Error,
+            DesktopReasonCode::ExplicitTargetLabelRequired,
+        ));
+    };
+    let target_label = normalize_desktop_target_label(raw_label)?;
+    return send_desktop_verified(shared, conversation_id, target_label, body).await;
+}
 ```
-
-调用点仍需按第 3 节对微信文本发送强制 `Some`，否则返回 `ExplicitTargetLabelRequired`；本条接入完成前，新显式发送路径仍标记为“未接线、不可用”。
 
 ## 4. core trait 与 reason code
 
@@ -290,7 +296,7 @@ pub trait DesktopConnector: Send + Sync {
 
 拒绝与“未确认”必须分开理解：`click_send` 之前的拒绝（状态非 Ready、显示名空/多义/不一致、allowlist、identity、draft、send control）没有按下发送，保留各自的原因码；`click_send` 之后的任何失败（失焦、目标切换、状态变化、气泡缺失/错误/多条、超时）统一返回 `SendConfirmationMissing`，只表示无法确认，不保证消息未发送，调用方不得据此自动重试。该原因码已在当前分支的 `emo-core` 中实现，所有点击后失败路径也已改用它。
 
-本地已实现入口为 `WeChatDesktopChannel::send_text_verified_explicit(target_id, target_label, body)`，不依赖共享 CLI/daemon 接口；现有 `ChannelSender::send_text` 与 `DesktopConnector::send_text_verified` 也复用同一确认路径，前者用 active label 做唯一性检查，并继续先执行原有的 per-target allowlist 授权检查。共享 IPC/trait 接线仍按第 1-4 节等待集成批次，因此新显式入口目前不能从 CLI、MCP 或 daemon 调用，也不能视为已可用。
+本地已实现入口为 `WeChatDesktopChannel::send_text_verified_explicit(target_id, target_label, body)`，不依赖共享 CLI/daemon 接口；现有 `ChannelSender::send_text` 与 `DesktopConnector::send_text_verified` 也复用同一确认路径，前者用 active label 做唯一性检查，并继续先执行原有的 per-target allowlist 授权检查。共享 IPC/trait 接线已按第 1-4 节完成：CLI、MCP 和 daemon 都能把显式标签送到该入口。真实微信账号、AX 和锁屏宿主的实机行为仍未验证。
 
 ## 7. 正文与显示名的不落盘约束
 
@@ -312,6 +318,6 @@ pub trait DesktopConnector: Send + Sync {
 
 ## 9. 批次落地后的实施顺序与验证
 
-批次合入后，按下列顺序实现即可，无需再改设计：先改 `emo-core` 的 trait 和 reason code；再改 IPC/CLI/MCP 参数透传；再改 daemon 分发；最后改微信 crate 内的精确匹配、气泡确认和离线 fixture。离线测试至少覆盖：唯一目标成功、同名多义拒绝、状态非 ready 拒绝、目标不存在拒绝，并补上 ID 与显示名不一致、气泡超时、旧调用方缺 label 的拒绝测试。
+候选分支按下列顺序完成实现：先改 `emo-core` 的 trait 和 reason code；再改 IPC/CLI/MCP 参数透传；再改 daemon 分发；最后改微信 crate 内的精确匹配、气泡确认和离线 fixture。离线测试至少覆盖：唯一目标成功、同名多义拒绝、状态非 ready 拒绝、目标不存在拒绝，并补上 ID 与显示名不一致、气泡超时、旧调用方缺 label 的拒绝测试。
 
 本设计本身未验证真实微信账号在隔离宿主上的实机发送；本地 GUI 自动化、真实平台调用和真实账号发送都不在本次范围内。

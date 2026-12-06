@@ -44,3 +44,16 @@ jobs:
           set -euo pipefail
           cargo test -p emo-core --lib --locked
           cargo test -p emo-daemon --lib --locked
+          cargo test -p emo-api --lib --locked
+          cargo test -p emo-cli --bins --locked
+          cargo test -p emo-mcp --lib --locked
+      - name: Compile all testkit and CLI integration fixtures
+        run: |
+          set -euo pipefail
+          cargo test -p emo-testkit --tests --no-run --locked
+          cargo test -p emo-cli --tests --no-run --locked
+      - name: Run desktop privacy fixtures
+        run: |
+          set -euo pipefail
+          cargo test -p emo-testkit --test wechat_desktop_privacy --locked
+          cargo test -p emo-mcp --test desktop_privacy --locked

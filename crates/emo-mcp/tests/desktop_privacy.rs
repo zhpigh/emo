@@ -173,7 +173,12 @@ async fn mcp_desktop_read_returns_opaque_ids_without_persisting_the_body() {
         &mut responses,
         2,
         "send_message",
-        json!({ "channel": "wechat", "conversation_id": target, "text": BODY }),
+        json!({
+            "channel": "wechat",
+            "conversation_id": target,
+            "text": BODY,
+            "desktop_target_label": label
+        }),
     )
     .await;
     assert_eq!(send["ok"], false);

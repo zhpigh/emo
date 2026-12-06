@@ -347,6 +347,8 @@ fn send(body: &str, draft: &str) -> Command {
         file_name: Some("fixture.bin".into()),
         reply_to: None,
         email: Some(serde_json::json!({"draft": draft})),
+
+        desktop_target_label: None,
     }
 }
 

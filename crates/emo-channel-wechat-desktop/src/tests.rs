@@ -415,14 +415,14 @@ fn target_verification_is_fail_closed() {
     let target = target_id_for("Alice", Some(IDENTITY));
     let channel = channel(&ui, &[&target]);
     let sent = channel
-        .send_text_verified(&target, &SecretBytes::from_text("reply"))
+        .send_text_verified(&target, "Alice", &SecretBytes::from_text("reply"))
         .unwrap();
     assert_eq!(sent.channel, "wechat");
     assert_eq!(sent.conversation_id, target);
 
     let wrong = target_id_for("Bob", Some(IDENTITY));
     let failure = channel
-        .send_text_verified(&wrong, &SecretBytes::from_text("reply"))
+        .send_text_verified(&wrong, "Alice", &SecretBytes::from_text("reply"))
         .unwrap_err();
     assert_eq!(failure.reason, DesktopReasonCode::SendTargetNotAllowed);
     let (sets, clicks) = ui.counts();
@@ -442,7 +442,7 @@ fn active_target_mismatch_fails_before_writing_the_draft() {
     observation.active.as_mut().unwrap().target_id = target_id_for("Bob", Some(IDENTITY));
     ui.state.lock().unwrap().observation = observation;
     let failure = channel
-        .send_text_verified(&target, &SecretBytes::from_text("reply"))
+        .send_text_verified(&target, "Alice", &SecretBytes::from_text("reply"))
         .unwrap_err();
     assert_eq!(failure.reason, DesktopReasonCode::ActiveTargetMismatch);
     assert_eq!(ui.counts(), (0, 0));
@@ -455,7 +455,7 @@ fn existing_unrelated_draft_is_not_overwritten() {
     let target = target_id_for("Alice", Some(IDENTITY));
     let channel = channel(&ui, &[&target]);
     let failure = channel
-        .send_text_verified(&target, &SecretBytes::from_text("reply"))
+        .send_text_verified(&target, "Alice", &SecretBytes::from_text("reply"))
         .unwrap_err();
     assert_eq!(failure.reason, DesktopReasonCode::DraftNotEmpty);
     assert_eq!(ui.counts(), (0, 0));
@@ -468,7 +468,7 @@ fn exact_draft_is_verified_before_send() {
     let target = target_id_for("Alice", Some(IDENTITY));
     let channel = channel(&ui, &[&target]);
     let failure = channel
-        .send_text_verified(&target, &SecretBytes::from_text("reply"))
+        .send_text_verified(&target, "Alice", &SecretBytes::from_text("reply"))
         .unwrap_err();
     assert_eq!(failure.reason, DesktopReasonCode::DraftMismatch);
     let (sets, clicks) = ui.counts();
@@ -483,7 +483,7 @@ fn draft_that_does_not_arrive_fails_closed() {
     let target = target_id_for("Alice", Some(IDENTITY));
     let channel = channel(&ui, &[&target]);
     let failure = channel
-        .send_text_verified(&target, &SecretBytes::from_text("reply"))
+        .send_text_verified(&target, "Alice", &SecretBytes::from_text("reply"))
         .unwrap_err();
     assert_eq!(failure.reason, DesktopReasonCode::DraftMismatch);
     assert_eq!(ui.counts().1, 0);
@@ -496,7 +496,7 @@ fn target_switch_after_writing_the_draft_prevents_send() {
     ui.switch_target_after_set(target_id_for("Bob", Some(IDENTITY)));
     let channel = channel(&ui, &[&target]);
     let failure = channel
-        .send_text_verified(&target, &SecretBytes::from_text("reply"))
+        .send_text_verified(&target, "Alice", &SecretBytes::from_text("reply"))
         .unwrap_err();
     assert!(
         matches!(
@@ -520,7 +520,7 @@ fn draft_change_between_verification_and_press_prevents_send() {
     ui.replace_draft_before_click("someone-else-draft");
     let channel = channel(&ui, &[&target]);
     let failure = channel
-        .send_text_verified(&target, &SecretBytes::from_text("reply"))
+        .send_text_verified(&target, "Alice", &SecretBytes::from_text("reply"))
         .unwrap_err();
     assert_eq!(failure.reason, DesktopReasonCode::DraftMismatch);
     assert_eq!(ui.counts().1, 0);
@@ -540,7 +540,7 @@ fn send_requires_a_single_available_send_control() {
     let target = target_id_for("Alice", Some(IDENTITY));
     let channel = channel(&ui, &[&target]);
     let failure = channel
-        .send_text_verified(&target, &SecretBytes::from_text("reply"))
+        .send_text_verified(&target, "Alice", &SecretBytes::from_text("reply"))
         .unwrap_err();
     assert_eq!(failure.reason, DesktopReasonCode::SendControlUnavailable);
     assert_eq!(ui.counts(), (0, 0));
@@ -782,7 +782,7 @@ fn label_only_targets_are_listed_but_cannot_send() {
         "no stable client identity means send must not be advertised"
     );
     let failure = channel
-        .send_text_verified(&target, &SecretBytes::from_text("reply"))
+        .send_text_verified(&target, "Alice", &SecretBytes::from_text("reply"))
         .unwrap_err();
     assert_eq!(failure.reason, DesktopReasonCode::UnstableTargetIdentity);
     assert_eq!(ui.counts(), (0, 0));
@@ -821,7 +821,7 @@ fn missing_visible_target_is_rejected_before_touching_the_ui() {
     let failure = channel
         .send_text_verified_explicit(&target, "Alice", &SecretBytes::from_text("reply"))
         .unwrap_err();
-    assert_eq!(failure.reason, DesktopReasonCode::SendTargetNotAllowed);
+    assert_eq!(failure.reason, DesktopReasonCode::DesktopTargetNotFound);
     assert_eq!(ui.counts(), (0, 0));
 }
 
@@ -834,7 +834,7 @@ fn duplicate_display_label_is_rejected_before_touching_the_ui() {
     let failure = channel
         .send_text_verified_explicit(&target, "Alice", &SecretBytes::from_text("reply"))
         .unwrap_err();
-    assert_eq!(failure.reason, DesktopReasonCode::SendTargetNotAllowed);
+    assert_eq!(failure.reason, DesktopReasonCode::DesktopTargetAmbiguous);
     assert_eq!(ui.counts(), (0, 0));
 }
 
@@ -847,6 +847,21 @@ fn caller_label_must_match_the_active_target() {
         .send_text_verified_explicit(&target, "Bob", &SecretBytes::from_text("reply"))
         .unwrap_err();
     assert_eq!(failure.reason, DesktopReasonCode::ActiveTargetMismatch);
+    assert_eq!(ui.counts(), (0, 0));
+}
+
+#[test]
+fn empty_caller_label_is_rejected_as_a_missing_explicit_target() {
+    let ui = FakeUi::ready("Alice", &["hello"]);
+    let target = target_id_for("Alice", Some(IDENTITY));
+    let channel = channel(&ui, &[&target]);
+    let failure = channel
+        .send_text_verified_explicit(&target, "   ", &SecretBytes::from_text("reply"))
+        .unwrap_err();
+    assert_eq!(
+        failure.reason,
+        DesktopReasonCode::ExplicitTargetLabelRequired
+    );
     assert_eq!(ui.counts(), (0, 0));
 }
 
@@ -872,7 +887,7 @@ fn post_press_unconfirmed_is_distinct_from_pre_press_rejection() {
     let pre_press = pre_channel
         .send_text_verified_explicit(&target, "Alice", &SecretBytes::from_text("reply"))
         .unwrap_err();
-    assert_eq!(pre_press.reason, DesktopReasonCode::SendTargetNotAllowed);
+    assert_eq!(pre_press.reason, DesktopReasonCode::DesktopTargetAmbiguous);
 
     let post_ui = FakeUi::ready("Alice", &["hello"]);
     post_ui.set_click_effect(ClickEffect::LoseActive);

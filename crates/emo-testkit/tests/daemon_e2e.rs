@@ -157,6 +157,8 @@ async fn fake_channel_round_trip_and_restart() {
             file_name: None,
             reply_to: None,
             email: None,
+
+            desktop_target_label: None,
         })
         .await
         .unwrap()
@@ -241,6 +243,8 @@ async fn daemon_size_errors_keep_structured_limit_details() {
             file_name: None,
             reply_to: None,
             email: None,
+
+            desktop_target_label: None,
         })
         .await
         .unwrap_err();
@@ -289,11 +293,13 @@ async fn unsupported_file_send_does_not_consume_the_shared_budget() {
             file_name: Some("synthetic.txt".into()),
             reply_to: None,
             email: None,
+
+            desktop_target_label: None,
         })
         .await;
-    // An incapable channel reports `channel_unavailable` before the budget is
-    // charged, as documented in docs/subsystems/emo-daemon.md.
-    assert!(matches!(unsupported, Err(EmoError::ChannelUnavailable)));
+    // Personal WeChat attachments are unsupported and rejected before the
+    // budget is charged.
+    assert!(matches!(unsupported, Err(EmoError::DesktopUnsupported)));
 
     assert!(
         client
@@ -304,6 +310,8 @@ async fn unsupported_file_send_does_not_consume_the_shared_budget() {
                 file_name: None,
                 reply_to: None,
                 email: None,
+
+                desktop_target_label: None,
             })
             .await
             .is_ok()
@@ -317,6 +325,8 @@ async fn unsupported_file_send_does_not_consume_the_shared_budget() {
                 file_name: None,
                 reply_to: None,
                 email: None,
+
+                desktop_target_label: None,
             })
             .await,
         Err(EmoError::BudgetExceeded { .. })

@@ -248,7 +248,7 @@ impl WeChatDesktopChannel {
         let Some(label) = Self::normalized_label(expected_label.unwrap_or(&active.label)) else {
             return Err(DesktopFailure::new(
                 DesktopConnectorState::Error,
-                DesktopReasonCode::SendTargetNotAllowed,
+                DesktopReasonCode::ExplicitTargetLabelRequired,
             ));
         };
         if active.label.trim() != label {
@@ -265,13 +265,13 @@ impl WeChatDesktopChannel {
         let Some(only_match) = matches.next() else {
             return Err(DesktopFailure::new(
                 DesktopConnectorState::Error,
-                DesktopReasonCode::SendTargetNotAllowed,
+                DesktopReasonCode::DesktopTargetNotFound,
             ));
         };
         if matches.next().is_some() {
             return Err(DesktopFailure::new(
                 DesktopConnectorState::Error,
-                DesktopReasonCode::SendTargetNotAllowed,
+                DesktopReasonCode::DesktopTargetAmbiguous,
             ));
         }
         if only_match.target_id != target_id {
@@ -552,9 +552,10 @@ impl DesktopConnector for WeChatDesktopChannel {
     fn send_text_verified(
         &self,
         target_id: &str,
+        target_label: &str,
         text: &SecretBytes,
     ) -> Result<SentRef, DesktopFailure> {
-        WeChatDesktopChannel::send_text_verified(self, target_id, text)
+        self.send_text_verified_explicit(target_id, target_label, text)
     }
 }
 
