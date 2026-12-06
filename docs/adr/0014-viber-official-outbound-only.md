@@ -1,4 +1,4 @@
-# ADR 0013: Viber uses an official outbound-only slice
+# ADR 0014: Viber uses an official outbound-only slice
 
 - Status: Proposed
 - Date: 2026-12-06
