@@ -156,15 +156,16 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "send_message",
-            "description": "Send a text message or a local file through a connected channel. Google Chat, Matrix, Mastodon, and Viber are text-only; file_path is unsupported for googlechat, matrix, mastodon, and viber. Mastodon sends are replies only and require reply_to. Viber receive is blocked pending owner-approved public webhook ingress. Use wechat for WeChat, wecom for Enterprise WeChat, slack for Slack, googlechat for Google Chat, matrix for Matrix, mastodon for Mastodon, and viber for Viber; these are separate channels.",
+            "description": "Send a text message or a local file through a connected channel. Google Chat, Matrix, WhatsApp Cloud, Mastodon, and Viber are text-only; file_path is unsupported for googlechat, matrix, whatsapp, mastodon, and viber. WhatsApp Cloud is outbound-only and does not support receive, replies, or templates. Mastodon sends are replies only and require reply_to. Viber receive is blocked pending owner-approved public webhook ingress. Use wechat for WeChat, wecom for Enterprise WeChat, slack for Slack, googlechat for Google Chat, matrix for Matrix, whatsapp for WhatsApp Cloud, mastodon for Mastodon, and viber for Viber; these are separate channels.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "channel": { "type": "string", "description": "Channel id, for example feishu, dingtalk, qq, discord, slack, telegram, googlechat (official Google Chat API), matrix (official Matrix Client-Server API), mastodon (official Mastodon API), viber (official Viber Bot API, outbound-only), wechat (WeChat), or wecom (Enterprise WeChat)." },
-                    "conversation_id": { "type": "string", "description": "Feishu chat id; DingTalk, QQ, or WeCom user:<id> / group:<id>; Discord channel:<channel_id>; Slack channel:<channel_id> / dm:<app_dm_id>; Telegram chat:<numeric_chat_id> or chat:<numeric_chat_id>:topic:<topic_id>; Google Chat spaces/{space_id}; Matrix raw room id such as !room:example.org; Mastodon mention:<account_id>; Viber user:<viber_user_id>" },
+                    "channel": { "type": "string", "description": "Channel id, for example feishu, dingtalk, qq, discord, slack, telegram, googlechat (official Google Chat API), matrix (official Matrix Client-Server API), whatsapp (official WhatsApp Cloud API, outbound-only), mastodon (official Mastodon API), viber (official Viber Bot API, outbound-only), wechat (WeChat), or wecom (Enterprise WeChat)." },
+                    "conversation_id": { "type": "string", "description": "Feishu chat id; DingTalk, QQ, or WeCom user:<id> / group:<id>; Discord channel:<channel_id>; Slack channel:<channel_id> / dm:<app_dm_id>; Telegram chat:<numeric_chat_id> or chat:<numeric_chat_id>:topic:<topic_id>; Google Chat spaces/{space_id}; Matrix raw room id such as !room:example.org; WhatsApp Cloud phone:<8-15 decimal digits>; Mastodon mention:<account_id>; Viber user:<viber_user_id>" },
                     "text": { "type": "string" },
-                    "file_path": { "type": "string", "description": "Path inside EMO_SEND_ROOT for channels that support file sends; arbitrary local paths are rejected. Google Chat (googlechat), Matrix (matrix), Mastodon (mastodon), and Viber (viber) are text-only and reject file_path." },
-                    "reply_to": { "type": "string", "description": "Mastodon requires the inbound envelope message_id as reply_to: mention:<account_id>:<status_id> for a status observed in an authenticated mention notification. Matrix replies are unsupported." }
+                    "file_path": { "type": "string", "description": "Path inside EMO_SEND_ROOT for channels that support file sends; arbitrary local paths are rejected. Google Chat (googlechat), Matrix (matrix), WhatsApp Cloud (whatsapp), Mastodon (mastodon), and Viber (viber) are text-only and reject file_path." },
+                    "reply_to": { "type": "string", "description": "Mastodon requires the inbound envelope message_id as reply_to: mention:<account_id>:<status_id> for a status observed in an authenticated mention notification. Matrix and WhatsApp Cloud replies are unsupported." }
+
                 },
                 "required": ["channel", "conversation_id"],
                 "additionalProperties": false
@@ -267,21 +268,22 @@ async fn call_tool(client: &IpcClient, params: &Value) -> Result<String, String>
                 }
                 (Some(text), None) => (BASE64.encode(text.as_bytes()), None),
                 (None, Some(path)) => {
-                    if channel == "googlechat" {
-                        return Err(
-                            "Google Chat supports text sends only; file_path is unsupported".into(),
-                        );
-                    }
                     if channel == "mastodon" {
                         return Err(
                             "Mastodon supports reply text sends only; file_path is unsupported"
                                 .into(),
                         );
                     }
-                    if channel == "viber" {
-                        return Err(
-                            "Viber supports text sends only; file_path is unsupported".into()
-                        );
+                    let text_only_channel = match channel.as_str() {
+                        "googlechat" => Some("Google Chat"),
+                        "whatsapp" => Some("WhatsApp Cloud"),
+                        "viber" => Some("Viber"),
+                        _ => None,
+                    };
+                    if let Some(display_name) = text_only_channel {
+                        return Err(format!(
+                            "{display_name} supports text sends only; file_path is unsupported"
+                        ));
                     }
                     if channel == "matrix" {
                         return Err(
@@ -475,6 +477,32 @@ mod tests {
     }
 
     #[test]
+    fn whatsapp_is_advertised_as_outbound_text_only() {
+        let send = tool_definitions()
+            .into_iter()
+            .find(|tool| tool["name"] == "send_message")
+            .unwrap();
+        assert!(
+            send["description"]
+                .as_str()
+                .unwrap()
+                .contains("outbound-only")
+        );
+        assert!(
+            send["inputSchema"]["properties"]["conversation_id"]["description"]
+                .as_str()
+                .unwrap()
+                .contains("phone:<8-15 decimal digits>")
+        );
+        assert!(
+            send["inputSchema"]["properties"]["file_path"]["description"]
+                .as_str()
+                .unwrap()
+                .contains("WhatsApp Cloud (whatsapp)")
+        );
+    }
+
+    #[test]
     fn matrix_is_advertised_with_raw_room_ids_and_text_only_support() {
         let send = tool_definitions()
             .into_iter()
@@ -532,6 +560,33 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn whatsapp_file_send_is_rejected_before_file_or_ipc_access() {
+        let directory = tempfile::tempdir().unwrap();
+        let client = IpcClient::from_paths(
+            directory.path().join("missing.sock"),
+            directory.path().join("missing.token"),
+        );
+        let error = call_tool(
+            &client,
+            &json!({
+                "name": "send_message",
+                "arguments": {
+                    "channel": "whatsapp",
+                    "conversation_id": "phone:8613812345678",
+                    "file_path": directory.path().join("missing.txt")
+                }
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            error,
+            "WhatsApp Cloud supports text sends only; file_path is unsupported"
+        );
+        assert!(!directory.path().join("missing.sock").exists());
+        assert!(!directory.path().join("missing.token").exists());
+    }
     #[test]
     fn initialize_advertises_tools() {
         let result = initialize_result();

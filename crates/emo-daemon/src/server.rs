@@ -469,7 +469,7 @@ fn log_message_id<'a>(channel: &str, message_id: &'a str) -> &'a str {
 }
 
 fn log_conversation_id<'a>(channel: &str, conversation_id: &'a str) -> &'a str {
-    if matches!(channel, "mastodon" | "messenger") {
+    if matches!(channel, "mastodon" | "messenger" | "whatsapp") {
         "<redacted>"
     } else {
         conversation_id
@@ -1041,6 +1041,9 @@ async fn send_message(
 
 #[cfg(test)]
 mod tests {
+    use async_trait::async_trait;
+    use emo_core::{ChannelSender, EventSource};
+
     use super::*;
 
     #[test]
@@ -1048,6 +1051,10 @@ mod tests {
         assert_eq!(log_message_id("mastodon", "mention:7:99"), "<redacted>");
         assert_eq!(log_conversation_id("mastodon", "mention:7"), "<redacted>");
         assert_eq!(log_conversation_id("messenger", "psid:7"), "<redacted>");
+        assert_eq!(
+            log_conversation_id("whatsapp", "phone:8613812345678"),
+            "<redacted>"
+        );
         assert_eq!(log_message_id("feishu", "om_7"), "om_7");
         assert_eq!(log_conversation_id("feishu", "oc_7"), "oc_7");
     }
@@ -1112,5 +1119,94 @@ mod tests {
         replacement.shutdown().await.unwrap();
         assert!(!paths.socket().exists());
         assert!(!paths.webhook_socket().exists());
+    }
+
+    struct UnconfirmedChannel;
+
+    #[async_trait]
+    impl EventSource for UnconfirmedChannel {
+        fn id(&self) -> &str {
+            "whatsapp"
+        }
+
+        async fn next_event(&self) -> Option<InboundMessage> {
+            std::future::pending().await
+        }
+    }
+
+    #[async_trait]
+    impl ChannelSender for UnconfirmedChannel {
+        async fn send_text(
+            &self,
+            _conversation_id: &str,
+            _text: &SecretBytes,
+            _reply_to: Option<&str>,
+        ) -> EmoResult<SentRef> {
+            Err(EmoError::Channel("unconfirmed fixture outcome".into()))
+        }
+
+        async fn send_file(
+            &self,
+            _conversation_id: &str,
+            _file_name: &str,
+            _bytes: &SecretBytes,
+            _reply_to: Option<&str>,
+        ) -> EmoResult<SentRef> {
+            Err(EmoError::Channel("unconfirmed fixture outcome".into()))
+        }
+
+        async fn download_file(
+            &self,
+            _attachment: &emo_core::AttachmentRef,
+            _destination: &std::path::Path,
+        ) -> EmoResult<u64> {
+            Err(EmoError::Channel("unsupported fixture download".into()))
+        }
+    }
+
+    #[async_trait]
+    impl Channel for UnconfirmedChannel {
+        fn info(&self) -> emo_core::ChannelInfo {
+            emo_core::ChannelInfo {
+                id: self.id().into(),
+                display_name: "Synthetic unconfirmed channel".into(),
+                connected: true,
+                can_send_text: true,
+                can_send_file: false,
+                can_download: false,
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn unconfirmed_send_is_recorded_as_failed_not_sent() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = EmoPaths::from_home(temp.path().join("emo"));
+        let daemon = start(
+            paths.clone(),
+            ServerConfig::default(),
+            vec![Arc::new(UnconfirmedChannel)],
+        )
+        .await
+        .unwrap();
+        let client = crate::IpcClient::new(&paths);
+        let error = client
+            .request(crate::Command::SendMessage {
+                channel: "whatsapp".into(),
+                conversation_id: "phone:8613812345678".into(),
+                body_base64: BASE64.encode(b"synthetic fixture body"),
+                file_name: None,
+                reply_to: None,
+            })
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("unconfirmed fixture outcome"));
+        daemon.shutdown().await.unwrap();
+
+        let store = FactStore::open_existing(paths.database()).unwrap();
+        let facts = store.list(10).unwrap();
+        assert_eq!(facts.len(), 1);
+        assert_eq!(facts[0].status, TaskStatus::Failed);
+        assert!(!facts.iter().any(|fact| fact.status == TaskStatus::Sent));
     }
 }

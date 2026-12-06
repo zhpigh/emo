@@ -26,12 +26,15 @@ evaluation set and policy engine are future work.
 ## Logging rules
 
 Allowed in logs: channel id, conversation id, message id, sender hash, kind,
-byte size, status, retention counts, error category.
+byte size, status, retention counts, error category. Messenger PSIDs and WhatsApp
+recipient phone numbers are replaced with `<redacted>` in the generic daemon
+success log.
 
 Forbidden in logs: message bodies, attachment bytes, app secrets, tenant access
-tokens, capability tokens, full platform event JSON, raw sender ids. Mastodon
-envelope references contain account ids, so the daemon redacts Mastodon message
-and conversation ids; Messenger conversation ids are also redacted.
+tokens, capability tokens, full platform event JSON, raw sender ids, WhatsApp
+recipient phone numbers, Messenger PSIDs, and Mastodon message and conversation
+references. The daemon redacts Mastodon message and conversation ids as well as
+Messenger conversation ids.
 
 `SECRET` environment values are read only by the daemon process. Setup writes
 only environment-variable names/`EMO_HOME` into Harness configs, never secret
@@ -74,8 +77,8 @@ be steered by a malicious message body. The owner can narrow sending without
 recompiling:
 
 - `EMO_ALLOW_SEND=0` is the global kill switch (`1`, `true`, `false`, and `0` are accepted).
-- `EMO_ALLOWED_CHANNELS=feishu,dingtalk,qq,discord,wecom,slack,telegram,googlechat,matrix,mastodon,messenger,viber` is a comma-separated channel
-  allowlist.
+- `EMO_ALLOWED_CHANNELS=feishu,dingtalk,qq,discord,wecom,slack,telegram,googlechat,matrix,whatsapp,mastodon,messenger,viber`
+  is a comma-separated channel allowlist.
 - `EMO_ALLOWED_CONVERSATIONS` is a comma-separated destination allowlist. Feishu
   examples are `oc_one,oc_two`; DingTalk destinations use
   `user:staff_one,group:cid_one`; QQ destinations use
@@ -85,31 +88,39 @@ recompiling:
   `channel:C012ABC,dm:D012ABC`, where `dm:` is Slack's app-DM conversation id;
   Telegram destinations use `chat:<numeric_chat_id>` or
   `chat:<numeric_chat_id>:topic:<topic_id>` for forum topics; Google Chat uses
-  `spaces/{space_id}`; Matrix uses the raw room ID, for example
-  `!room:example.org`; Mastodon uses `mention:<account_id>`; Messenger uses
-  `psid:<PSID>` with a separate explicit Page-scoped PSID allowlist and
-  `EMO_MESSENGER_SEND_AUTHORIZED=true`; Viber uses `user:<viber_user_id>` and
-  also requires an exact match in `EMO_VIBER_ALLOWED_RECEIVERS`. Google Chat uses
-  a local service-account key file and pins requests to official Google OAuth and
-  Chat API endpoints. Messenger's safe slice permits only explicit text replies
-  with a reply message id and permanently disables receive; the Page token, Page
+  `spaces/{space_id}` and a local service-account key file, with requests pinned
+  to official Google OAuth and Chat API endpoints. WhatsApp Cloud uses
+  `phone:<8-15 decimal digits>`, pins requests to the official
+  `https://graph.facebook.com` host with redirects disabled, and additionally
+  requires an exact match in the bounded, non-empty
+  `EMO_WHATSAPP_ALLOWED_RECIPIENTS` plus
+  `EMO_WHATSAPP_SEND_AUTHORIZED=true` before transport. Matrix uses the raw
+  room ID, for example `!room:example.org`. Mastodon uses `mention:<account_id>`;
+  it requires its own adapter send opt-in and account allowlist in addition to
+  daemon policy, accepts only a canonical HTTPS instance origin, disables
+  redirects and proxies, and sends replies only with a same-account
+  `mention:<account_id>:<status_id>` reference for a status actually observed in
+  an authenticated mention notification. Synthesized or thread-parent-only
+  references are not send authority. Messenger uses `psid:<PSID>` with a separate
+  explicit Page-scoped PSID allowlist and `EMO_MESSENGER_SEND_AUTHORIZED=true`;
+  its safe slice permits only explicit text replies with a reply message id and
+  permanently disables receive. Viber uses `user:<viber_user_id>` and also
+  requires an exact match in `EMO_VIBER_ALLOWED_RECEIVERS`. The Page token, Page
   ID, PSIDs, URLs, bodies, and raw responses are not logged. Telegram uses only
   the official Bot API; its token-bearing request URLs are never logged,
   redirects are disabled, and no personal-account history or webhook is used.
   Matrix uses only the official Client-Server API with a validated HTTPS
   homeserver, explicit receive-room filter, and separate send opt-in and send-room
-  allowlist. Mastodon requires its own adapter send opt-in and account allowlist
-  in addition to daemon policy, accepts only a canonical HTTPS instance origin,
-  disables redirects and proxies, and sends replies only with a same-account
-  `mention:<account_id>:<status_id>` reference for a status actually observed in
-  an authenticated mention notification. Synthesized or thread-parent-only
-  references are not send authority. Viber uses only the official Bot API over
-  outbound HTTPS, with redirects disabled and no callback receiver or public
-  listener.
+  allowlist. Viber uses only the official Bot API over outbound HTTPS, with
+  redirects disabled and no callback receiver or public listener.
 
-These are read by `emo-daemon run` at startup; empty allowlists mean no
-restriction. Deny-by-default deployment should set explicit allowlists before
-accepting untrusted traffic.
+These are read by `emo-daemon run` at startup; empty generic allowlists mean no
+additional generic restriction. Adapter-owned allowlists remain independent:
+WhatsApp requires its non-empty exact recipient list and explicit send
+authorization, Messenger requires its PSID allowlist and explicit authorization,
+and Viber requires its exact receiver allowlist. Deny-by-default deployment
+should set explicit generic and adapter allowlists before accepting untrusted
+traffic.
 
 File send is deliberately stricter: `emo send --file` and the MCP
 `send_message(file_path=...)` both require `EMO_SEND_ROOT` to name an allowed
@@ -129,8 +140,8 @@ is explicit opt-in.
 - Any same-user process that reads the token can use the daemon.
 - Plaintext exists in process memory while being handled and in responses to
   authorized Harnesses.
-- Feishu, DingTalk, QQ, Discord, WeCom, Slack, Telegram, WeChat, and other platforms retain messages
-  independently.
+- Feishu, DingTalk, QQ, Discord, WeCom, Slack, Telegram, WhatsApp, WeChat, and
+  other platforms retain messages independently.
 - Slack uses only official app/bot credentials and outbound Socket Mode. The
   signed AppsNet URL, tokens, frame payloads, and bodies are never logged or
   persisted. There is no personal-account access or history import.
@@ -146,6 +157,35 @@ is explicit opt-in.
   assertions, service-account key bytes, and message bodies are never logged or
   persisted by emo; the key file must be private. There is no personal-account
   access, history import, webhook, or public listener.
+- WhatsApp Cloud uses only the official Graph API for explicitly authorized
+  outbound text. Sends require an exact match in the bounded, non-empty
+  `EMO_WHATSAPP_ALLOWED_RECIPIENTS` and
+  `EMO_WHATSAPP_SEND_AUTHORIZED=true` in addition to generic daemon policy; the
+  CLI and MCP reject file sends before file access or IPC. A local sent result
+  requires the official response shape (`messaging_product: "whatsapp"`, exactly
+  one valid `messages[].id`, and matching recipient metadata when supplied).
+  `message_status` is optional in the ordinary send response; absence or explicit
+  `accepted` grants success. Explicit `failed` is diagnosed as not accepted;
+  held, paused, null, non-string, or unknown status leaves acceptance
+  unconfirmed. An unexpected top-level `message_status` is rejected. A
+  response-body read failure after a 2xx response also leaves acceptance
+  unconfirmed, while known HTTP 429/401/403 classifications are preserved when
+  the body cannot be read. Webhook `statuses[].status` updates (`sent`,
+  `delivered`, `read`, `failed`) are a separate schema, not send-response
+  acceptance. These non-success outcomes never produce `SentRef` or a `Sent`
+  task fact. The access token, recipient
+  phone numbers, response bodies, provider error text, and message body are
+  never logged; the canonical recipient may be stored only as the task-fact
+  conversation reference, never as message content. Only bounded numeric Graph
+  API error codes and retry timing may be diagnosed. Confirmed throttling code
+  `80008` and HTTP `429` use bounded `Retry-After`/BUC timing; undocumented
+  numeric codes are not classified as throttling. Environment-configured proxies
+  are disabled. emo never automatically retries an ambiguous send because the
+  provider may already have accepted it.
+  Receive remains fail-closed because Meta normally requires a public HTTPS
+  webhook and public ingress/cloud relays remain paused; no listener, tunnel,
+  proxy, relay, polling, or personal-account path is implemented. Attachments,
+  replies, and templates are unsupported.
 - Matrix uses only the official Client-Server API. The access token comes from
   `EMO_MATRIX_ACCESS_TOKEN`, the homeserver must be a validated HTTPS base URL,
   and sync requests plus returned timelines are restricted to explicitly allowed

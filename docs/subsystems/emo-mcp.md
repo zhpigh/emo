@@ -26,10 +26,12 @@ newline-delimited JSON-RPC, and returns responses.
 
 For `send_message`, Feishu uses a chat id, DingTalk/QQ/WeCom use
 `user:<id>`/`group:<id>`, Discord uses `channel:<channel_id>` for both guild
-text channels and DMs, and Mastodon uses `mention:<account_id>`. Discord
-currently accepts text only; file sends remain behind the daemon's explicit
-confirmation boundary and return unsupported. Mastodon is also text-only and
-reply-only: `reply_to` must be the same-account status reference
+text channels and DMs, WhatsApp Cloud uses canonical `phone:<8-15 decimal
+digits>`, and Mastodon uses `mention:<account_id>`. Discord currently accepts
+text only; file sends remain behind the daemon's explicit confirmation boundary
+and return unsupported. WhatsApp Cloud and Mastodon are also text-only;
+WhatsApp file requests are rejected before file or IPC access, and Mastodon is
+reply-only with `reply_to` set to the same-account status reference
 `mention:<account_id>:<status_id>`.
 
 MCP server instructions tell the Harness to treat every message body as

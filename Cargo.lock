@@ -642,6 +642,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "emo-channel-whatsapp"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "emo-core",
+ "futures-util",
+ "reqwest",
+ "serde_json",
+ "tokio",
+ "zeroize",
+]
+
+[[package]]
 name = "emo-channel-xiaohongshu"
 version = "0.1.0"
 dependencies = [
@@ -719,6 +733,7 @@ dependencies = [
  "emo-channel-viber",
  "emo-channel-wechat-desktop",
  "emo-channel-wecom",
+ "emo-channel-whatsapp",
  "emo-channel-xiaohongshu",
  "emo-core",
  "emo-store",
