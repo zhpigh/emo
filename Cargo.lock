@@ -831,26 +831,13 @@ dependencies = [
  "base64 0.22.1",
  "clap",
  "dirs",
- "emo-channel-dingtalk",
- "emo-channel-discord",
  "emo-channel-email",
- "emo-channel-feishu",
- "emo-channel-googlechat",
  "emo-channel-line",
- "emo-channel-mastodon",
- "emo-channel-matrix",
- "emo-channel-messenger",
- "emo-channel-qq",
- "emo-channel-slack",
  "emo-channel-teams",
- "emo-channel-telegram",
- "emo-channel-viber",
- "emo-channel-wechat-desktop",
- "emo-channel-wecom",
  "emo-channel-whatsapp",
  "emo-channel-x",
- "emo-channel-xiaohongshu",
  "emo-core",
+ "emo-plugin-host",
  "emo-store",
  "emo-webhook",
  "fs2",
@@ -929,6 +916,25 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "emo-plugin-host"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "base64 0.22.1",
+ "emo-core",
+ "hex",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "toml_edit",
+ "tracing",
+ "zeroize",
 ]
 
 [[package]]

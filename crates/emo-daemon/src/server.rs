@@ -298,6 +298,14 @@ struct RuntimeFiles {
     paths: EmoPaths,
 }
 
+async fn shutdown_channels(channels: Vec<Arc<dyn Channel>>) {
+    let mut shutdowns = JoinSet::new();
+    for channel in channels {
+        shutdowns.spawn(async move { channel.shutdown().await });
+    }
+    while shutdowns.join_next().await.is_some() {}
+}
+
 impl Drop for RuntimeFiles {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(self.paths.socket());
@@ -361,18 +369,58 @@ enum ConfirmedSendOutcome {
     SentButRecordingFailed(SentRef),
 }
 
+/// A factory that discovers the daemon's channels.
+///
+/// The factory runs while the daemon holds the exclusive home lock, so it must
+/// not perform any other locking or long-lived work.
+pub type ChannelFactory = Box<dyn FnOnce() -> EmoResult<Vec<Arc<dyn Channel>>> + Send>;
+
+/// Source of the daemon's channel set.
+///
+/// The daemon resolves the source only after it owns the exclusive home lock.
+/// Plugin discovery therefore cannot interleave with a concurrent
+/// `emo plugin enable|disable|remove` mutation of the same home: the daemon
+/// either observes the mutation or fails to start.
+pub enum ChannelSource {
+    /// Channels that were built before the lock was taken.
+    Prebuilt(Vec<Arc<dyn Channel>>),
+    /// A factory that discovers channels while the home lock is held.
+    Factory(ChannelFactory),
+}
+
+impl ChannelSource {
+    fn resolve(self) -> EmoResult<Vec<Arc<dyn Channel>>> {
+        match self {
+            ChannelSource::Prebuilt(channels) => Ok(channels),
+            ChannelSource::Factory(factory) => factory(),
+        }
+    }
+}
+
 pub async fn start(
     paths: EmoPaths,
     config: ServerConfig,
     channels: Vec<Arc<dyn Channel>>,
 ) -> EmoResult<DaemonHandle> {
-    start_with_accept_failure(paths, config, channels, false).await
+    start_with_accept_failure(paths, config, ChannelSource::Prebuilt(channels), false).await
+}
+
+/// Start the daemon with a channel source that is resolved under the exclusive
+/// home lock. The daemon holds the lock from before discovery until the
+/// channels are connected, so a concurrent CLI plugin mutation cannot produce
+/// a half-applied plugin state.
+pub async fn start_with_channels(
+    paths: EmoPaths,
+    config: ServerConfig,
+    source: ChannelSource,
+) -> EmoResult<DaemonHandle> {
+    start_with_accept_failure(paths, config, source, false).await
 }
 
 async fn start_with_accept_failure(
     paths: EmoPaths,
     config: ServerConfig,
-    channels: Vec<Arc<dyn Channel>>,
+    source: ChannelSource,
     inject_accept_failure: bool,
 ) -> EmoResult<DaemonHandle> {
     let ServerConfig {
@@ -400,6 +448,11 @@ async fn start_with_accept_failure(
         .try_lock_exclusive()
         .map_err(|_| EmoError::Channel("emo-daemon is already running for this home".into()))?;
     set_file_private_permissions(&paths.lock())?;
+
+    // Discovery runs only after this process owns the home. A concurrent CLI
+    // plugin mutation either completes before the lock is taken, or fails
+    // because the daemon already owns the home.
+    let channels = source.resolve()?;
 
     // Hold the lock through a guard so every later failure removes the socket
     // and capability token. It is also the proof that this process owns the
@@ -433,9 +486,7 @@ async fn start_with_accept_failure(
     // already returned above without touching the platform.
     for channel in &channels {
         if let Err(error) = channel.connect().await {
-            for channel in &channels {
-                channel.shutdown().await;
-            }
+            shutdown_channels(channels.clone()).await;
             return Err(error);
         }
     }
@@ -586,9 +637,7 @@ async fn start_with_accept_failure(
             let _ = pump.await;
         }
         while pump_join.join_next().await.is_some() {}
-        for channel in channels {
-            channel.shutdown().await;
-        }
+        shutdown_channels(channels).await;
         // Let connection tasks observe shutdown and abort their own request,
         // subscription, and writer tasks. Abort only the slow clients that do
         // not finish within the bounded grace period.
@@ -722,17 +771,20 @@ async fn spawn_channel_pump(
             }
             event = channel.next_event() => {
                 let Some(message) = event else { break };
-                if let Err(error) = accept_inbound(&shared, &message).await {
-                    tracing::warn!(
-                        channel = %channel_id,
-                        message_id = %log_message_id(
-                            channel_id.as_str(),
-                            message.envelope.message_id.as_str()
-                        ),
-                        size = message.envelope.size,
-                        error = %error,
-                        "rejected inbound message"
-                    );
+                match accept_inbound(&shared, &message).await {
+                    Ok(()) => channel.acknowledge(&message.envelope.message_id),
+                    Err(error) => {
+                        tracing::warn!(
+                            channel = %channel_id,
+                            message_id = %log_message_id(
+                                channel_id.as_str(),
+                                message.envelope.message_id.as_str()
+                            ),
+                            size = message.envelope.size,
+                            error = %error,
+                            "rejected inbound message"
+                        );
+                    }
                 }
             }
         }
@@ -3950,10 +4002,14 @@ mod tests {
     async fn ipc_accept_failure_closes_daemon_and_releases_home_lock() {
         let temp = tempfile::tempdir().unwrap();
         let paths = EmoPaths::from_home(temp.path().join("emo"));
-        let mut handle =
-            start_with_accept_failure(paths.clone(), ServerConfig::default(), Vec::new(), true)
-                .await
-                .unwrap();
+        let mut handle = start_with_accept_failure(
+            paths.clone(),
+            ServerConfig::default(),
+            ChannelSource::Prebuilt(Vec::new()),
+            true,
+        )
+        .await
+        .unwrap();
         let error = tokio::time::timeout(Duration::from_secs(2), handle.wait_closed())
             .await
             .expect("daemon must notice the accept failure promptly")

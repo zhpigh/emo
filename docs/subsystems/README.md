@@ -8,6 +8,7 @@ and the [no-persistence decision](../adr/0002-no-message-storage.md).
 | [emo-core](emo-core.md) | Domain types, envelope, errors, policy, redaction |
 | [emo-api](emo-api.md) | Shared typed application layer and stable CLI envelope |
 | [emo-webhook](emo-webhook.md) | Private Unix-socket user-gateway ingress, verification framework, connection capability manifests, fail-closed domestic readiness model |
+| [emo-plugin-host](emo-plugin-host.md) | Local package validation and bounded subprocess protocol |
 | [emo-daemon](emo-daemon.md) | Resident process, memory ring, bounded wait/subscribe IPC, routing |
 | [emo-channel-feishu](emo-channel-feishu.md) | Feishu long connection and REST transport |
 | [emo-channel-dingtalk](emo-channel-dingtalk.md) | DingTalk Stream callbacks and OpenAPI transport |

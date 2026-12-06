@@ -13,6 +13,12 @@ use zeroize::Zeroizing;
 
 pub const PROTOCOL_VERSION: u32 = 1;
 pub const DEFAULT_MAX_MESSAGE_BYTES: usize = 1024 * 1024;
+/// Maximum UTF-8 bytes for any single envelope identifier or reference.
+///
+/// Platform message, conversation, sender-hash, reply, and mention identifiers
+/// are short. Rejecting larger values at validation prevents untrusted
+/// plugin-provided references from being retained by the host or fact store.
+pub const MAX_IDENTIFIER_BYTES: usize = 512;
 
 pub mod config;
 
@@ -400,6 +406,26 @@ impl Envelope {
                 limit: DEFAULT_MAX_MESSAGE_BYTES,
             });
         }
+        // Identifier bytes are bounded, not just identifier counts. A hostile
+        // adapter must not be able to pin arbitrary memory with one long
+        // reference that the host retains in the ring or the fact store.
+        if self.source.len() > MAX_IDENTIFIER_BYTES
+            || self.conversation_id.len() > MAX_IDENTIFIER_BYTES
+            || self.message_id.len() > MAX_IDENTIFIER_BYTES
+            || self.sender_hash.len() > MAX_IDENTIFIER_BYTES
+            || self
+                .reply_to
+                .as_ref()
+                .is_some_and(|reply| reply.len() > MAX_IDENTIFIER_BYTES)
+            || self
+                .mentions
+                .iter()
+                .any(|mention| mention.len() > MAX_IDENTIFIER_BYTES)
+        {
+            return Err(EmoError::InvalidInput(
+                "envelope reference exceeds the identifier limit".into(),
+            ));
+        }
         Ok(())
     }
 }
@@ -564,6 +590,12 @@ impl std::fmt::Debug for EmailApprovalReview {
 pub trait EventSource: Send + Sync {
     fn id(&self) -> &str;
     async fn next_event(&self) -> Option<InboundMessage>;
+
+    /// Confirm that the daemon accepted an inbound message. Sources with
+    /// host-side deduplication must record the id only after this callback;
+    /// rejected or cancelled acceptance therefore leaves redelivery retryable.
+    fn acknowledge(&self, _message_id: &str) {}
+
     async fn shutdown(&self) {}
 }
 
@@ -1430,6 +1462,33 @@ mod tests {
     fn inbound_size_must_match_body() {
         let message = InboundMessage::new(envelope(4), SecretBytes::from_text("abc"));
         assert!(message.validate().is_err());
+    }
+
+    #[test]
+    fn envelope_rejects_oversized_identifiers() {
+        let mut oversized = envelope(1);
+        oversized.message_id = "m".repeat(MAX_IDENTIFIER_BYTES + 1);
+        assert!(oversized.validate().is_err());
+
+        let mut oversized = envelope(1);
+        oversized.conversation_id = "c".repeat(MAX_IDENTIFIER_BYTES + 1);
+        assert!(oversized.validate().is_err());
+
+        let mut oversized = envelope(1);
+        oversized.source = "s".repeat(MAX_IDENTIFIER_BYTES + 1);
+        assert!(oversized.validate().is_err());
+
+        let mut oversized = envelope(1);
+        oversized.reply_to = Some("r".repeat(MAX_IDENTIFIER_BYTES + 1));
+        assert!(oversized.validate().is_err());
+
+        let mut oversized = envelope(1);
+        oversized.mentions = vec!["x".repeat(MAX_IDENTIFIER_BYTES + 1)];
+        assert!(oversized.validate().is_err());
+
+        let mut boundary = envelope(1);
+        boundary.message_id = "m".repeat(MAX_IDENTIFIER_BYTES);
+        assert!(boundary.validate().is_ok());
     }
 
     #[test]
