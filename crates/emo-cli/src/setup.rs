@@ -268,8 +268,8 @@ struct PlannedWrite {
     path: PathBuf,
     bytes: Zeroizing<Vec<u8>>,
     mode: u32,
-    /// Config writes are bound to the directory handle captured while
-    /// planning. Non-config artifacts use `None` and the path-based writer.
+    /// Harness configs and plugin-declared writes are bound to the target
+    /// captured during planning. Built-in guides use the path-based writer.
     config: Option<ConfigTarget>,
     /// Plugin-controlled writes may name exact paths, but may not follow a
     /// symlink at or below this root. Built-in setup plans leave this unset so
@@ -943,6 +943,31 @@ pub async fn plan_with_plugins_and_policy(
         .skill_path(&context)
         .ok_or_else(|| anyhow!("Codex Harness adapter does not declare a skill path"))?;
 
+    // Identify the original by adapter, not by path: ConfigTarget may have
+    // canonicalized a system path prefix (such as /var on macOS).
+    let mut original_config = report
+        .planned_writes
+        .iter()
+        .position(|write| {
+            write
+                .config
+                .as_ref()
+                .is_some_and(|target| target.label == codex.label)
+        })
+        .map(|index| report.planned_writes.remove(index));
+    // Check the plugin's stricter path boundary before invoking it. Keep the
+    // original config snapshot; a fresh snapshot here could bless an edit
+    // made after the built-in D1 check.
+    for path in [&expected_config, &expected_skill] {
+        reject_symlink_components(path, &codex_home)?;
+    }
+    let mut skill_target = Some(ConfigTarget::plan(
+        codex.label,
+        &expected_skill,
+        &context.user_home,
+        true,
+    )?);
+
     let params = json!({
         "user_home": options.user_home,
         "emo_home": options.emo_home,
@@ -995,23 +1020,42 @@ pub async fn plan_with_plugins_and_policy(
                 .ok_or_else(|| anyhow!("Codex Harness plugin write has no mode"))?;
             let mode = validate_harness_write_mode(&path, &expected_config, mode)?;
             let mut bytes = Zeroizing::new(bytes);
-            // The plugin can serialize a matching entry differently. If the
-            // built-in plan found no config change, preserve the user's bytes.
-            if path == expected_config
-                && let Some(original) = report
-                    .planned_writes
-                    .iter()
-                    .find(|write| write.path == path)
-                && let Some(target) = &original.config
-                && matches!(&target.plan_state, ConfigState::Regular { bytes, .. } if bytes.as_slice() == original.bytes.as_slice())
-            {
-                bytes = original.bytes.clone();
-            }
+            let config = if path == expected_config {
+                let original = original_config.take().ok_or_else(|| {
+                    anyhow!("Codex Harness plugin config write has no matching built-in plan; rerun setup")
+                })?;
+                let target = original
+                    .config
+                    .context("Codex config snapshot is missing")?;
+                if target.path != expected_config {
+                    // Allow a canonicalized system prefix, but not a config
+                    // symlink that was resolved by the built-in planner.
+                    let authorized = codex_home.canonicalize()?.join(
+                        expected_config
+                            .file_name()
+                            .context("Codex config path has no file name")?,
+                    );
+                    anyhow::ensure!(
+                        target.path == authorized,
+                        "Codex Harness plugin config target moved outside its authorized path"
+                    );
+                }
+                // D1: keep the user's exact bytes if the entry already matches.
+                if matches!(&target.plan_state, ConfigState::Regular { bytes, .. } if bytes.as_slice() == original.bytes.as_slice())
+                {
+                    bytes = original.bytes;
+                }
+                target
+            } else {
+                skill_target.take().ok_or_else(|| {
+                    anyhow!("Codex Harness plugin returned duplicate skill writes")
+                })?
+            };
             plugin_writes.push(PlannedWrite {
                 path,
                 bytes,
                 mode,
-                config: None,
+                config: Some(config),
                 fields: &[],
                 symbolic: None,
                 symlink_boundary: Some(codex_home.clone()),
@@ -1036,7 +1080,7 @@ pub async fn plan_with_plugins_and_policy(
 
     report
         .planned_writes
-        .retain(|write| write.path != expected_config && write.path != expected_skill);
+        .retain(|write| write.path != expected_skill);
     report.guide_paths.retain(|path| path != &expected_skill);
     report
         .manual_steps
@@ -1393,12 +1437,12 @@ impl std::fmt::Debug for ResolvedWrite {
 
 impl ResolvedWrite {
     fn resolve(planned: &PlannedWrite) -> Result<Self> {
+        if let Some(boundary) = &planned.symlink_boundary {
+            reject_symlink_components(&planned.path, boundary)?;
+        }
         let backend = match &planned.config {
             Some(target) => WriteBackend::Config(target.try_clone()?),
             None => {
-                if let Some(boundary) = &planned.symlink_boundary {
-                    reject_symlink_components(&planned.path, boundary)?;
-                }
                 let real_path = resolve_write_target(&planned.path)?;
                 let backup = match std::fs::symlink_metadata(&real_path) {
                     Ok(metadata) if metadata.is_file() => Some((
@@ -1728,7 +1772,12 @@ impl ConfigTarget {
     }
 
     fn try_clone(&self) -> Result<Self> {
-        Self::plan(self.label, &self.path, Path::new(""), false)
+        Ok(Self {
+            label: self.label,
+            path: self.path.clone(),
+            file_name: self.file_name.clone(),
+            plan_state: self.plan_state.clone(),
+        })
     }
 
     fn recheck(&self, planned_bytes: &[u8]) -> Result<()> {
@@ -3033,6 +3082,108 @@ mod tests {
             step.contains("Harness plugin planning was not executed during dry-run")
         }));
         assert!(!user.path().join(".codex").exists());
+    }
+
+    #[tokio::test]
+    async fn an_enabled_codex_plugin_never_bypasses_the_config_snapshot() {
+        let user = tempfile::tempdir().unwrap();
+        let emo = tempfile::tempdir().unwrap();
+        let bin = tempfile::tempdir().unwrap();
+        let (mcp, _) = fake_binaries(bin.path());
+        let user_home = user.path().canonicalize().unwrap();
+        let codex_home = user_home.join(".codex");
+        fs::create_dir_all(&codex_home).unwrap();
+        let config = codex_home.join("config.toml");
+        let skill = codex_home.join("skills/emo/SKILL.md");
+        let original = format!(
+            "# user comment\n[mcp_servers.emo]\ncommand = \"{}\"\nargs = [ ]\nenv = {{ EMO_HOME = \"{}\" }}\n",
+            mcp.display(),
+            emo.path().display()
+        );
+        let edited = original.replace(&*mcp.to_string_lossy(), "/user/edited-server");
+        assert_ne!(original, edited);
+        fs::write(&config, &original).unwrap();
+
+        // Use an enabled local package and the real stdio planner protocol.
+        // Only the script is hashed; the per-test response lives separately.
+        let package = emo.path().join("plugins/codex");
+        let entrypoint = package.join("bin/emo-plugin-codex");
+        write_executable(&entrypoint);
+        fs::write(
+            &entrypoint,
+            "#!/bin/sh\nIFS= read -r request || exit 1\nexec /bin/cat response.json\n",
+        )
+        .unwrap();
+        let manifest = include_str!("../../../packaging/plugins/codex/plugin.json.in").replace(
+            "@SHA256@",
+            "f2bca2eccd4673fd9eaeca17b2336c96621d3de9d4f04b2f747e35f191bc922c",
+        );
+        fs::write(package.join("plugin.json"), manifest).unwrap();
+        fs::write(package.join("enabled"), b"enabled\n").unwrap();
+        let response = json!({
+            "protocol_version": 1, "request_id": 1, "ok": true,
+            "result": {
+                "plugin_id": "codex", "detected": true, "evidence": ["fixture planner"],
+                "writes": [
+                    {"path": config, "mode": 0o600, "bytes_base64": BASE64.encode(original.replace("[ ]", "[]"))},
+                    {"path": skill, "mode": 0o644, "bytes_base64": BASE64.encode("plugin guide\n")}
+                ]
+            }
+        });
+        fs::write(package.join("response.json"), format!("{response}\n")).unwrap();
+        ensure_store(emo.path());
+        let setup = options(&user_home, emo.path(), &mcp);
+        let manager = PluginManager::new(emo.path().join("plugins"), env!("CARGO_PKG_VERSION"));
+        let mut report = plan_with_plugins(&setup, &manager).await.unwrap();
+        assert!(report.harnesses.iter().any(|harness| {
+            harness.harness.id == "codex"
+                && harness
+                    .plugin_evidence
+                    .iter()
+                    .any(|item| item.as_str() == "fixture planner")
+        }));
+
+        fs::write(&config, &edited).unwrap();
+        let result = apply(&mut report);
+        assert_eq!(fs::read(&config).unwrap(), edited.as_bytes());
+        let error = result.unwrap_err();
+        assert!(
+            format!("{error:#}").contains("Codex config changed after planning"),
+            "unexpected error: {error:#}"
+        );
+        assert!(!skill.exists());
+        assert!(!emo.path().join("GUIDE.md").exists());
+
+        // A plugin-proposed skill write must not overwrite an edit either.
+        fs::write(&config, &original).unwrap();
+        let mut report = plan_with_plugins(&setup, &manager).await.unwrap();
+        fs::create_dir_all(skill.parent().unwrap()).unwrap();
+        fs::write(&skill, b"user guide\n").unwrap();
+        let result = apply(&mut report);
+        assert_eq!(fs::read(&skill).unwrap(), b"user guide\n");
+        assert!(format!("{:#}", result.unwrap_err()).contains("changed after planning"));
+        assert!(!emo.path().join("GUIDE.md").exists());
+
+        // With no competing edit, the plugin guide is installed while the
+        // original, already matching config keeps its exact bytes.
+        let mut report = plan_with_plugins(&setup, &manager).await.unwrap();
+        apply(&mut report).unwrap();
+        assert_eq!(fs::read(&config).unwrap(), original.as_bytes());
+        assert_eq!(fs::read(&skill).unwrap(), b"plugin guide\n");
+
+        #[cfg(unix)]
+        {
+            let mut report = plan_with_plugins(&setup, &manager).await.unwrap();
+            let moved = user_home.join("moved-codex");
+            fs::rename(&codex_home, &moved).unwrap();
+            std::os::unix::fs::symlink(&moved, &codex_home).unwrap();
+            let error = apply(&mut report).unwrap_err();
+            assert!(format!("{error:#}").contains("symlinked authorized root"));
+            assert_eq!(
+                fs::read(moved.join("config.toml")).unwrap(),
+                original.as_bytes()
+            );
+        }
     }
 
     #[tokio::test]
