@@ -23,6 +23,7 @@ architecture:
     cargo test -p emo-webhook --test architecture
     cargo test -p emo-channel-xiaohongshu --test architecture
     cargo test -p emo-channel-line --test architecture
+    cargo test -p emo-channel-bilibili --all-targets --all-features
 
 docs:
     cargo test -p emo-core --test docs_index

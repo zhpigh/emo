@@ -20,6 +20,8 @@ members = [
     "crates/emo-channel-googlechat",
     "crates/emo-channel-line",
     "crates/emo-channel-messenger",
+    "crates/emo-channel-weibo",
+    "crates/emo-channel-bilibili",
     "crates/emo-email-onboarding",
     "crates/emo-mcp",
     "crates/emo-harness",
@@ -52,6 +54,7 @@ emo-channel-xiaohongshu = { path = "crates/emo-channel-xiaohongshu" }
 emo-channel-googlechat = { path = "crates/emo-channel-googlechat" }
 emo-channel-line = { path = "crates/emo-channel-line" }
 emo-channel-messenger = { path = "crates/emo-channel-messenger" }
+emo-channel-weibo = { path = "crates/emo-channel-weibo" }
 emo-email-onboarding = { path = "crates/emo-email-onboarding" }
 emo-testkit = { path = "crates/emo-testkit" }
 emo-mcp = { path = "crates/emo-mcp" }

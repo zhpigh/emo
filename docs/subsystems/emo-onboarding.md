@@ -24,6 +24,11 @@ explicitly authorized targets, but receive and daemon reply remain fail closed
 because LINE requires a public HTTPS webhook and public ingress/cloud relays are
 paused. Offline configuration never proves LINE authorization or delivery.
 
+`weibo` is deliberately absent from `CHANNELS`. The
+[Weibo readiness crate](emo-channel-weibo.md) is not a daemon adapter and has no
+send or receive capability, so listing it as an implemented channel would be
+misleading. Its documented capability matrix remains fail-closed.
+
 Each descriptor records:
 
 - implementation capabilities: `receive`, `send_text`, `send_file`, `download`;
