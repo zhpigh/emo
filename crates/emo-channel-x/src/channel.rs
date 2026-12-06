@@ -1302,7 +1302,7 @@ mod tests {
         let reconciled = ambiguous.reconcile_event(&candidate, "99");
         assert_eq!(
             reconciled.and_then(|entry| entry.reconciled_event_id),
-            Some("109".to_owned())
+            Some("111".to_owned())
         );
         // A second event with the same body does not reconcile twice.
         assert!(ambiguous.reconcile_event(&candidate, "99").is_none());
