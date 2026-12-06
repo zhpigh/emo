@@ -661,7 +661,7 @@ async fn serve_connection(
 ) {
     let (reader, writer) = stream.into_split();
     let mut reader = IpcLineReader::new(reader);
-    let (out_tx, mut out_rx) = mpsc::unbounded_channel();
+    let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Response>();
     let writer_task = tokio::spawn(async move {
         let mut writer = writer;
         while let Some(response) = out_rx.recv().await {
@@ -1341,6 +1341,7 @@ async fn send_message(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::client::MAX_IPC_LINE_BYTES;
     use emo_core::{Envelope, MessageKind};
 
     fn ring_message(id: &str, body_len: usize) -> InboundMessage {

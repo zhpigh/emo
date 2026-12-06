@@ -2643,9 +2643,12 @@ mod tests {
                     environment
                         .0
                         .get(name)
-                        .map(|raw| raw.to_str().map(str::to_owned))
+                        .map(|raw| {
+                            raw.to_str()
+                                .map(str::to_owned)
+                                .ok_or_else(|| emo_core::EmoError::InvalidInput(name.to_owned()))
+                        })
                         .transpose()
-                        .map_err(|_| emo_core::EmoError::InvalidInput(name.to_owned()))
                 });
                 assert!(startup.is_err(), "startup accepted non-Unicode {field}");
             }
