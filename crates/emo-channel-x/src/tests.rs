@@ -16,7 +16,9 @@ use tokio::net::{TcpListener, TcpStream};
 use crate::channel::XChannel;
 use crate::config::XConfig;
 use crate::model::{EVENT_TYPE_MESSAGE_CREATE, SendTarget, message_create_is_malformed};
-use crate::transport::{EventQuery, HttpTransport, XTransport};
+use crate::transport::{
+    DM_EVENT_EXPANSIONS, DM_EVENT_FIELDS, EventQuery, HttpTransport, XTransport,
+};
 
 /// A recorded HTTP request.
 #[derive(Debug, Clone)]
@@ -200,18 +202,17 @@ async fn the_read_route_matches_the_documented_endpoint() {
         .find(|(name, _)| name == "dm_event.fields")
         .map(|(_, value)| value.as_str())
         .unwrap();
-    assert_eq!(
-        fields,
-        "attachments,created_at,dm_conversation_id,entities,event_type,id,text"
-    );
-    assert!(!fields.split(',').any(|field| field == "sender_id"));
-    assert!(!fields.split(',').any(|field| field == "participant_ids"));
+    assert_eq!(fields, DM_EVENT_FIELDS);
+    assert!(fields.split(',').any(|field| field == "sender_id"));
+    assert!(fields.split(',').any(|field| field == "participant_ids"));
+    assert!(fields.split(',').any(|field| field == "dm_conversation_id"));
+    assert!(!fields.split(',').any(|field| field == "entities"));
     let expansions = query
         .iter()
         .find(|(name, _)| name == "expansions")
         .map(|(_, value)| value.as_str())
         .unwrap();
-    assert_eq!(expansions, "participant_ids,sender_id");
+    assert_eq!(expansions, DM_EVENT_EXPANSIONS);
 }
 
 #[tokio::test]

@@ -341,6 +341,16 @@ fn retry_after_for_snapshot(
     wait
 }
 
+/// Documented DM event fields required by the adapter's inline event model.
+/// `sender_id` and `participant_ids` are valid event fields as well as expansion
+/// values; requesting them only as expansions does not populate these fields.
+pub(crate) const DM_EVENT_FIELDS: &str =
+    "attachments,created_at,dm_conversation_id,event_type,id,participant_ids,sender_id,text";
+
+/// Request the corresponding User objects as documented expansions. The adapter
+/// currently consumes the inline ids above and ignores expansion payloads.
+pub(crate) const DM_EVENT_EXPANSIONS: &str = "participant_ids,sender_id";
+
 #[async_trait]
 impl XTransport for HttpTransport {
     async fn fetch_events(
@@ -351,14 +361,8 @@ impl XTransport for HttpTransport {
     ) -> Result<(DmEventPage, RateLimitSnapshot), XApiError> {
         let mut params: Vec<(&str, String)> = vec![
             ("max_results", max_results.to_string()),
-            (
-                "dm_event.fields",
-                // `participant_ids` and `sender_id` are expansion values, not
-                // valid `dm_event.fields` selectors. Requesting them as fields
-                // makes X reject the read with HTTP 400.
-                "attachments,created_at,dm_conversation_id,entities,event_type,id,text".into(),
-            ),
-            ("expansions", "participant_ids,sender_id".into()),
+            ("dm_event.fields", DM_EVENT_FIELDS.into()),
+            ("expansions", DM_EVENT_EXPANSIONS.into()),
         ];
         if let Some(token) = pagination_token {
             params.push(("pagination_token", token.to_owned()));

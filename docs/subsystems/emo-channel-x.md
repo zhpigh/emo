@@ -160,11 +160,13 @@ at or below the high-water mark are treated as already observed even after the
 volatile dedupe window evicts them; backlog pages still deliver older history.
 A DM event response must contain the documented `data` array; a page missing it
 is rejected as malformed without cursor advancement. Read requests select only
-documented `dm_event.fields`: `attachments,created_at,dm_conversation_id,entities,event_type,id,text`.
-In particular, `dm_conversation_id` is an event field; `participant_ids` and
-`sender_id` are requested through `expansions`, never as event-field selectors.
-Event ids must be nonempty
-ASCII decimal strings of at most 19 digits. An invalid event id or an item that
+documented `dm_event.fields`:
+`attachments,created_at,dm_conversation_id,event_type,id,participant_ids,sender_id,text`.
+In particular, `dm_conversation_id`, `participant_ids`, and `sender_id` are event
+fields; the latter two are also requested through `expansions` for the
+corresponding User objects. Expansion-only requests do not populate the inline
+identity fields consumed by the adapter. Event ids must be nonempty ASCII decimal
+strings of at most 19 digits. An invalid event id or an item that
 cannot be decoded is skipped individually, and the poller continues through the
 remaining page events. A `MessageCreate` with a valid numeric id but
 missing/invalid conversation, sender, or participant identity instead fails the
@@ -253,6 +255,8 @@ not an independently installable plugin and must not be described as one.
 
 The API base, route paths, scopes, OAuth endpoints, quotas, and pricing above
 were verified against the official X developer documentation for this adapter
-slice on 2026-12-06. Recheck the X Developer Console and current official docs
-before enabling a live integration because availability and commercial terms
-can change.
+slice on 2026-12-06. The DM event field and expansion selectors were checked
+against the [X API Public Workspace DM event examples](https://www.postman.com/xapidevelopers/x-api-public-workspace/http-request/34902927-ca747f93-37c2-4c2e-83b5-d6ce07de620b)
+and the [X API v2 call builder](https://developer.twitter.com/apitools/api?endpoint=%2F2%2Fdm_conversations%2Fwith%2F%7Bparticipant_id%7D%2Fdm_events&method=get).
+Recheck the X Developer Console and current official docs before enabling a live
+integration because availability and commercial terms can change.

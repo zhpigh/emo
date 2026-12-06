@@ -38,7 +38,7 @@ use crate::model::{
     DmEvent, EVENT_TYPE_MESSAGE_CREATE, InboundDisposition, SendTarget, classify_inbound,
     hash_text, is_valid_event_id, message_create_is_malformed, parse_created_at, parse_target,
 };
-use crate::transport::{EventQuery, XApiError, XTransport};
+use crate::transport::{DM_EVENT_EXPANSIONS, DM_EVENT_FIELDS, EventQuery, XApiError, XTransport};
 
 /// Bounded queue of inbound events waiting to be handed to the daemon.
 pub const EVENT_QUEUE_CAPACITY: usize = 1_024;
@@ -1206,8 +1206,7 @@ mod tests {
             .find(|(name, _)| name == "expansions")
             .map(|(_, value)| value.as_str())
             .unwrap_or_default();
-        fields == "attachments,created_at,dm_conversation_id,entities,event_type,id,text"
-            && expansions == "participant_ids,sender_id"
+        fields == DM_EVENT_FIELDS && expansions == DM_EVENT_EXPANSIONS
     }
 
     async fn spawn_http_server(
