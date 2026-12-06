@@ -223,6 +223,11 @@ impl PollCursor {
         }
         validate_token(self.backlog_token.as_deref())?;
         validate_event_id(self.seen_through_event_id.as_deref())?;
+        if self.backlog_token.is_none() && !self.backlog_initialized {
+            return Err(EmoError::Channel(
+                "X polling cursor has an unread backlog but no backlog state; refusing to skip unread pages",
+            ));
+        }
         if self.next_poll == PollKind::Backlog && self.backlog_token.is_none() {
             return Err(EmoError::Channel(
                 "X polling cursor requests a backlog without a token".into(),
@@ -370,6 +375,36 @@ mod tests {
         let path = temp.path().join("x-poll-cursor.json");
         PollCursor::new("42".into()).save(&path).unwrap();
         assert!(PollCursor::load(&path, "43").is_err());
+    }
+
+    #[test]
+    fn cursor_with_unread_history_but_no_backlog_state_fails_closed() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("x-poll-cursor.json");
+        let mut cursor = PollCursor::new("42".into());
+        cursor
+            .after_newest(Some("UNREAD".into()), true, Some("100"), Some("100"))
+            .unwrap();
+        // An uninitialized flag with no token can only arise from invalid or
+        // manually corrupted state: a real drained backlog sets the flag, while
+        // unread history retains its token. It must never silently reset to the
+        // newest page and discard the unread backlog.
+        cursor.backlog_initialized = false;
+        cursor.backlog_token = None;
+        assert!(cursor.save(&path).is_err());
+        std::fs::write(
+            &path,
+            br#"{"version":1,"authenticated_user_id":"42","next_poll":"newest","backlog_token":null,"backlog_initialized":false,"seen_through_event_id":"100"}"#,
+        )
+        .unwrap();
+        assert!(PollCursor::load(&path, "42").is_err());
+
+        // The initial, untouched cursor has no high-water mark and is safe.
+        PollCursor::new("42".into()).save(&path).unwrap();
+        assert_eq!(
+            PollCursor::load(&path, "42").unwrap().seen_through_event_id,
+            None
+        );
     }
 
     #[test]

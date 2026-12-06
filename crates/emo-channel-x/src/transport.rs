@@ -42,8 +42,8 @@ pub struct RateLimitSnapshot {
 }
 
 impl RateLimitSnapshot {
-    /// The earliest moment the credential may issue another request, if the
-    /// headers say so.
+    /// The latest reset among exhausted windows, which is the earliest moment
+    /// every exhausted quota permits another request.
     pub fn next_allowed_unix_seconds(&self, now_unix_seconds: i64) -> Option<i64> {
         let candidates = [
             (self.remaining == Some(0))
@@ -60,7 +60,7 @@ impl RateLimitSnapshot {
             .into_iter()
             .flatten()
             .filter(|reset| *reset > now_unix_seconds)
-            .min()
+            .max()
     }
 
     /// True when the headers show the credential is out of budget.
@@ -539,7 +539,7 @@ mod tests {
     }
 
     #[test]
-    fn only_exhausted_windows_contribute_the_next_reset() {
+    fn latest_exhausted_window_reset_controls_the_next_allowed_time() {
         let snapshot = RateLimitSnapshot {
             remaining: Some(0),
             reset_unix_seconds: Some(300),
@@ -549,7 +549,20 @@ mod tests {
             app_reset_24h_unix_seconds: Some(400),
             ..RateLimitSnapshot::default()
         };
-        assert_eq!(snapshot.next_allowed_unix_seconds(100), Some(300));
+        // The short window resets first, but the app window remains exhausted
+        // until 400, so issuing a request at 300 would still be rate limited.
+        assert_eq!(snapshot.next_allowed_unix_seconds(100), Some(400));
+
+        let all_exhausted = RateLimitSnapshot {
+            remaining: Some(0),
+            reset_unix_seconds: Some(300),
+            user_remaining_24h: Some(0),
+            user_reset_24h_unix_seconds: Some(500),
+            app_remaining_24h: Some(0),
+            app_reset_24h_unix_seconds: Some(400),
+            ..RateLimitSnapshot::default()
+        };
+        assert_eq!(all_exhausted.next_allowed_unix_seconds(100), Some(500));
 
         let non_exhausted = RateLimitSnapshot {
             remaining: Some(5),
