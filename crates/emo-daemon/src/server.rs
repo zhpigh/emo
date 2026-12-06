@@ -1895,11 +1895,12 @@ mod tests {
         }
 
         let logs = Arc::new(Mutex::new(Vec::new()));
+        let logs_for_writer = logs.clone();
         let subscriber = tracing_subscriber::fmt()
             .with_max_level(tracing::Level::WARN)
             .without_time()
             .with_ansi(false)
-            .with_writer(move || CaptureWriter(logs.clone()))
+            .with_writer(move || CaptureWriter(logs_for_writer.clone()))
             .finish();
         let _subscriber_guard = tracing::subscriber::set_default(subscriber);
 
