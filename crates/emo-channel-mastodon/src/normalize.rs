@@ -164,13 +164,7 @@ pub fn html_to_text(html: &str) -> Option<String> {
                     .split_whitespace()
                     .next()?
                     .to_ascii_lowercase();
-                if name == "br" {
-                    push_newline(&mut output)?;
-                } else if matches!(name.as_str(), "p" | "div")
-                    && !closing
-                    && !output.is_empty()
-                    && !output.ends_with('\n')
-                {
+                if name == "br" || (matches!(name.as_str(), "p" | "div") && !closing) {
                     push_newline(&mut output)?;
                 }
                 index = end + 1;
@@ -337,6 +331,7 @@ mod tests {
     fn html_conversion_is_bounded_and_does_not_fetch_links() {
         assert_eq!(html_to_text("<p>Hello</p>").unwrap(), "Hello");
         assert_eq!(html_to_text("a<br>b").unwrap(), "a\nb");
+        assert_eq!(html_to_text("<br><p>Hello</p><br>").unwrap(), "Hello");
         assert_eq!(html_to_text("&lt;script&gt;").unwrap(), "<script>");
         assert!(html_to_text(&format!("<p>{}</p>", "x".repeat(MAX_TEXT_BYTES))).is_none());
         assert!(html_to_text(&"&amp;".repeat(MAX_TEXT_BYTES)).is_none());
