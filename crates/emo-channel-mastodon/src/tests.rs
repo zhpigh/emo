@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use emo_core::{Channel, EmoError, SecretBytes};
+use emo_core::{Channel, ChannelSender, EmoError, EventSource, SecretBytes};
 
 use crate::channel::MastodonChannel;
 use crate::config::{DEFAULT_POLL_INTERVAL_MS, MastodonConfig};

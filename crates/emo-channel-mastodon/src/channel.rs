@@ -586,14 +586,14 @@ mod tests {
         let (sender, _receiver) = mpsc::channel(EVENT_QUEUE_CAPACITY);
         let connected = Arc::new(AtomicBool::new(false));
         let seen = Arc::new(Mutex::new(SeenIds::default()));
-        let (_stop, stop) = watch::channel(false);
+        let (stop_sender, stop_receiver) = watch::channel(false);
         let task = tokio::spawn(run_poll_loop(
             transport.clone(),
             sender,
             connected,
             seen,
             Duration::from_secs(60),
-            stop,
+            stop_receiver,
         ));
         tokio::time::timeout(Duration::from_secs(1), async {
             while transport.requests.lock().unwrap().is_empty() {
@@ -602,7 +602,7 @@ mod tests {
         })
         .await
         .unwrap();
-        let _ = stop.send(true);
+        let _ = stop_sender.send(true);
         task.await.unwrap();
         assert_eq!(transport.requests.lock().unwrap().as_slice(), &[None]);
     }
@@ -623,14 +623,14 @@ mod tests {
         let (sender, _receiver) = mpsc::channel(EVENT_QUEUE_CAPACITY);
         let connected = Arc::new(AtomicBool::new(false));
         let seen = Arc::new(Mutex::new(SeenIds::default()));
-        let (_stop, stop) = watch::channel(false);
+        let (stop_sender, stop_receiver) = watch::channel(false);
         let task = tokio::spawn(run_poll_loop(
             transport.clone(),
             sender,
             connected,
             seen,
             Duration::from_millis(5),
-            stop,
+            stop_receiver,
         ));
         tokio::time::timeout(Duration::from_secs(1), async {
             while transport.requests.lock().unwrap().len() < 3 {
@@ -639,7 +639,7 @@ mod tests {
         })
         .await
         .unwrap();
-        let _ = stop.send(true);
+        let _ = stop_sender.send(true);
         task.await.unwrap();
         assert_eq!(
             transport.requests.lock().unwrap().as_slice(),
