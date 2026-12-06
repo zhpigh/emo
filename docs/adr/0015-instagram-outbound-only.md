@@ -1,4 +1,4 @@
-# ADR 0014: Instagram Messaging is outbound-only until an inbound path is approved
+# ADR 0015: Instagram Messaging is outbound-only until an inbound path is approved
 
 - Status: Proposed
 - Date: 2026-12-06

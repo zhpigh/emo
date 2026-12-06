@@ -460,6 +460,22 @@ async fn spawn_webhook_pump(
     }
 }
 
+fn log_message_id<'a>(channel: &str, message_id: &'a str) -> &'a str {
+    if channel == "mastodon" {
+        "<redacted>"
+    } else {
+        message_id
+    }
+}
+
+fn log_conversation_id<'a>(channel: &str, conversation_id: &'a str) -> &'a str {
+    if matches!(channel, "mastodon" | "messenger" | "instagram") {
+        "<redacted>"
+    } else {
+        conversation_id
+    }
+}
+
 async fn spawn_channel_pump(
     channel_id: String,
     channel: Arc<dyn Channel>,
@@ -479,7 +495,10 @@ async fn spawn_channel_pump(
                 if let Err(error) = accept_inbound(&shared, &message).await {
                     tracing::warn!(
                         channel = %channel_id,
-                        message_id = %message.envelope.message_id,
+                        message_id = %log_message_id(
+                            channel_id.as_str(),
+                            message.envelope.message_id.as_str()
+                        ),
                         size = message.envelope.size,
                         error = %error,
                         "rejected inbound message"
@@ -537,8 +556,14 @@ async fn accept_inbound(
     }
     shared.publish(message);
     tracing::info!(
-        message_id = %message.envelope.message_id,
-        conversation_id = %message.envelope.conversation_id,
+        message_id = %log_message_id(
+            message.envelope.source.as_str(),
+            message.envelope.message_id.as_str()
+        ),
+        conversation_id = %log_conversation_id(
+            message.envelope.source.as_str(),
+            message.envelope.conversation_id.as_str()
+        ),
         channel = %message.envelope.source,
         size = message.envelope.size,
         retained,
@@ -935,14 +960,6 @@ async fn desktop_conversation(
     .map_err(|_| DesktopCommandError::internal("desktop conversation task failed"))?
 }
 
-fn logged_conversation_id<'a>(channel_id: &str, conversation_id: &'a str) -> &'a str {
-    if matches!(channel_id, "messenger" | "instagram") {
-        "<redacted>"
-    } else {
-        conversation_id
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 async fn send_message(
     shared: &Shared,
@@ -996,7 +1013,10 @@ async fn send_message(
                 .await?;
             tracing::info!(
                 channel = %sent.channel,
-                conversation_id = %logged_conversation_id(&sent.channel, &sent.conversation_id),
+                conversation_id = %log_conversation_id(
+                    sent.channel.as_str(),
+                    sent.conversation_id.as_str()
+                ),
                 message_id = %sent.message_id,
                 size = sent.size,
                 "sent outbound message"
@@ -1024,15 +1044,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn user_scoped_meta_conversation_ids_are_redacted_from_send_logs() {
+    fn platform_identifiers_are_redacted_in_daemon_logs() {
+        assert_eq!(log_message_id("mastodon", "mention:7:99"), "<redacted>");
+        assert_eq!(log_conversation_id("mastodon", "mention:7"), "<redacted>");
         for channel_id in ["messenger", "instagram"] {
             assert_eq!(
-                logged_conversation_id(channel_id, "synthetic-user-scoped-id"),
+                log_conversation_id(channel_id, "synthetic-user-scoped-id"),
                 "<redacted>"
             );
         }
+        assert_eq!(log_message_id("feishu", "om_7"), "om_7");
+        assert_eq!(log_conversation_id("feishu", "oc_7"), "oc_7");
         assert_eq!(
-            logged_conversation_id("slack", "synthetic-channel-id"),
+            log_conversation_id("slack", "synthetic-channel-id"),
             "synthetic-channel-id"
         );
     }

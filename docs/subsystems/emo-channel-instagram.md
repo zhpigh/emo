@@ -1,6 +1,6 @@
 # emo-channel-instagram
 
-Official outbound-only Instagram Messaging API adapter (`instagram`, display name `Instagram`). This slice supports text sends only for an Instagram professional account linked to a Facebook Page through Facebook Login for Business. Receive remains blocked; this adapter creates no callback, webhook listener, tunnel, VPS proxy, cloud relay, poller, or synthetic inbound event. See [ADR 0014](../adr/0014-instagram-outbound-only.md).
+Official outbound-only Instagram Messaging API adapter (`instagram`, display name `Instagram`). This slice supports text sends only for an Instagram professional account linked to a Facebook Page through Facebook Login for Business. Receive remains blocked; this adapter creates no callback, webhook listener, tunnel, VPS proxy, cloud relay, poller, or synthetic inbound event. See [ADR 0015](../adr/0015-instagram-outbound-only.md).
 
 ## Runtime behavior
 
