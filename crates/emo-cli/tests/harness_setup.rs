@@ -378,14 +378,14 @@ fn project_layer_emo_overrides_fail_closed_before_any_write() {
             "pi/mcp.json",
             r#"{"mcpServers":{"other":{"command":"other"}}}"#,
             ".pi/mcp.json",
-            r#"{"mcpServers":{"emo":{"enabled":false}}}"#,
+            r#"{"mcpServers":{"emo":{"enabled":false,"note":"project-canary"}}}"#,
             Some("EMO_PI_MCP_PATH"),
             "Pi",
         ),
         (
             "t3",
             "t3/settings.json",
-            r#"{"mcpServers":{"other":{"command":"other"}},"projectSettingsOverrides":{"opaque-project-id":{"mcpServers":{"emo":{"command":"shadow"}}}}}"#,
+            r#"{"mcpServers":{"other":{"command":"other"}},"projectSettingsOverrides":{"opaque-project-id":{"mcpServers":{"emo":{"command":"project-canary"}}}}}"#,
             "unused",
             "",
             Some("EMO_T3_CODE_SETTINGS_PATH"),
@@ -396,7 +396,7 @@ fn project_layer_emo_overrides_fail_closed_before_any_write() {
             "gptme/config.toml",
             "# keep user config\nmodel = 'other'\n",
             "gptme.toml",
-            "# keep project config\n[[mcp.servers]]\nname = 'emo'\nenabled = false\n",
+            "# keep project config\n[[mcp.servers]]\nname = 'emo'\nenabled = false\nargs = ['project-canary']\n",
             Some("EMO_GPTME_CONFIG_PATH"),
             "gptme",
         ),
@@ -437,7 +437,7 @@ fn project_layer_emo_overrides_fail_closed_before_any_write() {
             "{case}: {error}"
         );
         assert!(
-            !error.contains("shadow"),
+            !error.contains("project-canary"),
             "{case}: project contents leaked: {error}"
         );
         assert_eq!(fs::read(&user_config).unwrap(), user_before.as_bytes());
