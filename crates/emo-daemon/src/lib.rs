@@ -7,6 +7,7 @@ pub mod client;
 pub mod confirmation;
 pub mod host_channels;
 pub mod ipc;
+pub mod lock;
 pub mod paths;
 pub mod ring;
 pub mod server;
@@ -14,6 +15,7 @@ pub mod staged;
 
 pub use client::{IpcClient, ensure_running};
 pub use ipc::{Command, Request, Response, ResponseBody};
+pub use lock::ExclusiveFileLock;
 pub use paths::EmoPaths;
 pub use ring::{BoundedRing, RingConfig, RingStats};
 pub use server::{

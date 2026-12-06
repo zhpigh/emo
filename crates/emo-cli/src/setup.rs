@@ -19,11 +19,11 @@ use std::os::unix::ffi::OsStrExt;
 
 use anyhow::{Context, Result, anyhow, bail};
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
+use emo_daemon::ExclusiveFileLock;
 use emo_harness::{
     ADAPTERS, Format, HarnessAdapter, InstallContext, McpServerSpec, ProjectConfigSnapshot,
 };
 use emo_plugin_host::{PluginManager, invoke_harness_plugin, zeroize_json_strings};
-use fs2::FileExt;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use zeroize::Zeroizing;
@@ -1536,7 +1536,7 @@ fn verify_store_initialized(emo_home: &Path) -> Result<()> {
     Ok(())
 }
 
-fn acquire_setup_lock(emo_home: &Path) -> Result<File> {
+fn acquire_setup_lock(emo_home: &Path) -> Result<ExclusiveFileLock> {
     let path = emo_home.join("setup.lock");
     let file = OpenOptions::new()
         .create(true)
@@ -1546,8 +1546,12 @@ fn acquire_setup_lock(emo_home: &Path) -> Result<File> {
         .open(&path)
         .context("open setup lock")?;
     set_mode(&path, 0o600)?;
-    file.lock_exclusive().context("lock setup lock")?;
-    Ok(file)
+    // The setup lock is a separate file from the daemon's home lock, so the
+    // two never contend for the same lock. It uses the same guard so that its
+    // release is deterministic: a duplicate of the locked descriptor,
+    // inherited by a child between `fork` and `exec`, would otherwise keep
+    // the setup lock held after this process closed its own descriptor.
+    ExclusiveFileLock::lock_file(file).context("lock setup lock")
 }
 
 #[cfg(unix)]
