@@ -29,7 +29,7 @@ pub const EVENT_QUEUE_CAPACITY: usize = 1_024;
 pub const SEEN_CAPACITY: usize = 2_048;
 const INITIAL_BACKOFF: Duration = Duration::from_secs(1);
 const MAX_BACKOFF: Duration = Duration::from_secs(30);
-const MAX_SEND_ATTEMPTS: u8 = 4;
+const MAX_SEND_ATTEMPTS: u32 = 4;
 
 struct SeenIds {
     ids: BTreeSet<String>,
