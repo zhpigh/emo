@@ -9,14 +9,19 @@ scripts/dev/verify-harness.sh  <harness> [options]
 
 Both commands run inside a temporary `HOME` and `EMO_HOME`, print one citable
 evidence line per phase, and remove the temporary directory unless `--keep` is
-given (or, for `verify-harness.sh`, a daemon process survived SIGKILL; then the
-work directory is kept as evidence). Credential **values** are never printed or written to any file; only the
-names of missing variables are reported.
+given (or a daemon process survived SIGKILL, or the process table cannot be
+read; then the work directory is kept as evidence). Credential **values** are
+never printed or written to any file; only the names of missing variables are
+reported.
 
-Every child process is started with `env -i` plus a short, explicit allowlist.
+Every emo child process gets a constructed environment: the launcher removes
+every inherited exported variable, then exports a short, explicit allowlist.
 Nothing is inherited. That is structural, not a blocklist: a variable that is
 not named on the allowlist cannot reach a child, so adding a new channel
 credential or a new Harness path override never requires editing these scripts.
+The launcher exports the values itself and `exec`s the command, so a credential
+value never appears in a wrapper's argv (`env NAME=value …` is not used). It
+lives only in the shell's memory and the child's environment.
 
 ## Channel matrix
 
@@ -28,25 +33,33 @@ credential or a new Harness path override never requires editing these scripts.
 | `qq` | Ready when credentials exist; real round trip not executed here | `EMO_QQ_APP_ID`, `EMO_QQ_CLIENT_SECRET` | `user:<user_openid>` or `group:<group_openid>` |
 | `wecom` | Ready when credentials exist; real round trip not executed here | `EMO_WECOM_BOT_ID`, `EMO_WECOM_BOT_SECRET` | `user:<userid>` or `group:<chatid>` |
 | `wechat` | Ready on an unlocked, isolated macOS session with Accessibility permission | `EMO_WECHAT_DESKTOP=1`, `EMO_WECHAT_DESKTOP_ALLOWED_TARGETS` | target id from `emo desktop-conversations` |
+| `discord` | Ready when credentials exist; real round trip not executed here | `EMO_DISCORD_BOT_TOKEN` (optional: `EMO_DISCORD_MESSAGE_CONTENT`, default `1`) | `channel:<snowflake_id>` |
 | `telegram` | Ready when credentials exist; real round trip not executed here | `EMO_TELEGRAM_BOT_TOKEN` | `chat:<numeric_chat_id>` or `chat:<numeric_chat_id>:topic:<topic_id>` |
 | `slack` | Ready when credentials exist; real round trip not executed here | `EMO_SLACK_APP_TOKEN`, `EMO_SLACK_BOT_TOKEN` | `channel:<channel_id>` or `dm:<app_dm_id>` |
 
 The target formats are not guesses: they are the formats that
-`crates/emo-channel-telegram/src/channel.rs` (`conversation_id` builds
-`chat:{id}[:topic:{thread}]`) and
+`crates/emo-channel-discord/src/channel.rs` / `transport.rs`
+(`channel:<snowflake>`), `crates/emo-channel-telegram/src/channel.rs`
+(`conversation_id` builds `chat:{id}[:topic:{thread}]`) and
 `crates/emo-channel-slack/src/channel.rs` (`conversation_id` builds
 `channel:{id}` or `dm:{id}`, and `parse_destination` accepts exactly those two
 prefixes) consume.
 
-Telegram (`getUpdates` long polling) and Slack (Socket Mode) both receive over
-an outbound connection, so neither needs a public ingress. Slack additionally
-needs the app token with `connections:write`, the bot token with event and
-`chat:write` scopes, and the bot invited to the target channel.
+Discord (Gateway WebSocket), Telegram (`getUpdates` long polling), and Slack
+(Socket Mode) all receive over an **outbound** connection from this machine, so
+none needs a public ingress, a public listener, or a relay. The Discord Gateway
+URL is fixed in the channel crate; there is no environment endpoint override
+(the ws://127.0.0.1 test seam exists only in Rust unit tests). Discord
+additionally needs the Message Content intent when
+`EMO_DISCORD_MESSAGE_CONTENT=1` (the default). Slack additionally needs the app
+token with `connections:write`, the bot token with event and `chat:write`
+scopes, and the bot invited to the target channel.
 
 The script checks only that the required variables are present; token format is
 left to emo itself (`EMO_TELEGRAM_BOT_TOKEN` as `numeric-id:secret`, Slack
-tokens with the `xapp-` / `xoxb-` prefix). A malformed value fails later in
-`phase=daemon-channel-connect`, naming the channel but never the value.
+tokens with the `xapp-` / `xoxb-` prefix, a Discord bot token). A malformed
+value fails later in `phase=daemon-channel-connect` (exit `4`), naming the
+channel but never the value.
 
 Each run performs, in order:
 
@@ -64,16 +77,46 @@ Each run performs, in order:
 For `mock`, the fixture also proves the reply body: it records only the SHA-256
 of the outbound text and the reply target, and the script checks both.
 
-### What the live path does and does not prove
+For `--loopback`, the synthetic service writes a receipt containing only names,
+sizes, and SHA-256 digests. The script requires `result=accepted`, the exact
+reply body hash/size, `reply_to == inbound_message_id`, the inbound marker hash,
+`env_required_present=true` (this channel's synthetic credential names reached
+the service's environment), `env_foreign_absent=true` (no other channel's
+credential name did), and `credential_in_argv=false` (the service's own argv
+holds no credential value). The receipt contains neither marker nor any
+credential value and is itself scanned for both markers.
 
-The live receive leg proves that the daemon's ring contains a message whose text
-equals the exact marker, and that the channel reports `connected=true`; it does
-not prove which real account sent it. The live reply leg proves that `emo send`
-reached the daemon and that the daemon returned a `SentRef` with the expected
-body size. It does **not** prove that the platform accepted the message, that
-`reply_to` was honored, or that the peer account saw anything. Proving delivery
-needs a second real account reading the message back, which this harness does
-not do.
+### Evidence tiers — do not collapse them
+
+The harness distinguishes four different claims. They are not interchangeable:
+
+1. **`mock` (offline fixture).** The real `emo` CLI and the fixture daemon
+   (`emo-verify-fixture`) run the full orchestration in-process: send marker,
+   `emo recv` exact-match, `emo send --reply-to`, stop, leak scan. The fixture
+   independently records the outbound body hash, size, target, and reply link.
+   This proves the client/daemon/IPC contract and the scanner, **not** any
+   channel. It needs no credentials and no network.
+2. **`--loopback` (synthetic live orchestration).** The real `emo` CLI talks to a
+   synthetic daemon service (`scripts/dev/lib/loopback-daemon.py`) over a Unix
+   socket, using the *live* branch of this script: the same allowlist, target
+   parsing, `recv` marker match, `send`/`SentRef` path, receipt checks, and
+   scans. The service injects its own synthetic credentials, never reads the
+   operator's, never opens a network connection, and writes only a
+   names/hashes receipt. This proves the live orchestration and the
+   credential-environment boundary. It does **not** exercise a channel crate,
+   a platform API, or real account addressing. It is not "the channel works".
+3. **Live `daemon-committed` (real platform configured).** The receive leg
+   proves the daemon's ring holds a message whose text equals the exact marker
+   and that the channel reports `connected=true`; it does not prove which real
+   account sent it. The reply leg proves `emo send` reached the daemon and the
+   daemon returned a `SentRef` with the expected body size. It does **not**
+   prove platform acceptance, `reply_to` honoring, or peer visibility.
+4. **`peer-really-received`.** Only a second real account reading the reply back
+   proves delivery. This harness never performs that leg and never claims it.
+
+Without real credentials and a second real account, tiers 3 and 4 remain
+**unverified**. Tier 1 is fully self-tested; tier 2 is covered by the offline
+self-test's loopback case.
 
 ### Who sends the inbound marker
 
@@ -87,8 +130,10 @@ real account, so the first leg is deliberately external:
 - Otherwise the command prints the marker and waits for a human to send it from
   a real account. `--non-interactive` turns that wait into a failure.
 
-Without real credentials and a second real account, the live send/receive/reply
-phases remain **unverified**. The offline `mock` path is fully self-tested.
+Without real credentials and a second real account, the live `daemon-committed`
+and `peer-really-received` tiers remain **unverified**. The offline `mock` tier
+and the synthetic loopback tier are fully self-tested; neither is evidence that
+a real channel works.
 
 ## Harness matrix
 
@@ -106,8 +151,8 @@ The MCP check launches the exact command written into the config and asserts
 ### Isolation
 
 `emo setup` reads Harness and channel configuration from the environment and
-writes wherever those variables point. To keep that hermetic, every child runs
-under `env -i` with only:
+writes wherever those variables point. To keep that hermetic, every child gets
+a constructed environment containing only:
 
 `HOME`, `PATH`, `EMO_HOME`, `EMO_BIN`, `EMO_MCP_BIN`, `EMO_DAEMON_BIN`,
 `TMPDIR`, `LANG`.
@@ -119,8 +164,11 @@ not matter how many override variables emo later reads (`XDG_CONFIG_HOME`,
 `GEMINI_CLI_HOME`, `KIMI_CODE_HOME`, `GOOSE_PATH_ROOT`,
 `PI_CODING_AGENT_DIR`, `T3CODE_HOME`, `CLINE_MCP_SETTINGS_PATH`, the
 `EMO_*_CONFIG_PATH` family, every channel credential, …): none of them can reach
-the child. In particular, no emo child reads or writes a Harness config under
-the operator's real `$HOME` or `EMO_HOME`.
+the child. Proxy and CA variables (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`,
+`NO_PROXY`, `SSL_CERT_FILE`, …) are likewise not inherited, so an isolated run
+does not silently route through an operator proxy. In particular, no emo child
+reads or writes a Harness config under the operator's real `$HOME` or
+`EMO_HOME`.
 
 The scripts themselves create their work directory under the host `TMPDIR`; the
 emo children are then pointed at a `TMPDIR` inside that work directory.
@@ -137,11 +185,11 @@ scripts/dev/verify-harness.sh codex
 scripts/dev/verify-harness.sh generic
 ```
 
-`--self-test` runs three full `mock` flows, each in its own `env -i` child, and
-then two offline credential-presence assertions (Telegram and Slack must exit
-`3` with no credentials and name only their variables):
+`--self-test` runs every offline case, each in its own constructed-environment
+child:
 
-1. **happy path** — must print `VERIFY PASS channel=mock` and exit `0`;
+1. **happy path** — a full `mock` flow: must print `VERIFY PASS channel=mock`
+   and exit `0`;
 2. **negative control** — the fixture deliberately writes the inbound marker to
    a disposable `leak-canary.log` inside the temporary home. The script must
    fail at the leak scan, print `落盘检查 FAIL`, name the hit path, and exit `7`.
@@ -151,15 +199,30 @@ then two offline credential-presence assertions (Telegram and Slack must exit
    environment. Those names are not on the allowlist, so the fixture never sees
    them: the run must exit `0` and the outside file must not exist. This is the
    regression test for the earlier false PASS, where an inherited variable could
-   turn the fixture into a leak writer outside the scanned roots.
+   turn the fixture into a leak writer outside the scanned roots;
+4. **env-wrapper** — a probe child receives a synthetic credential-like value.
+   It must see the value's SHA-256 in its environment and must **not** find the
+   literal value in its own argv (`$0`, positional args, or `ps -o args=`). This
+   is the regression test for a launcher that passed `NAME=value` to `env` or
+   any other process's argv;
+5. **loopback** — `discord --loopback` drives the real `emo` CLI against the
+   synthetic loopback service. It must print `VERIFY PASS channel=discord`, pass
+   `phase=loopback-receipt`, and report `credential_in_argv=false`;
+6. **missing credentials** — `discord`, `telegram`, and `slack` with no
+   credentials must exit `3` and name only their own variables.
+
+Loopback and the env-wrapper probe require `python3` (standard library only);
+`--self-test` fails with exit `3` if it is absent.
 
 Inner exit codes are passed through: if the happy path fails with `4`/`5`/`6`,
 `--self-test` exits with that same code after printing the inner log. Code `8`
 means the self-test found a semantic violation (unexpected success, missing
-required strings, or the env-isolation case leaking), not that the leak scan
-itself ran.
+required strings, the env-isolation case leaking, the env-wrapper probe seeing
+a value in argv, or a loopback receipt mismatch), not that the leak scan itself
+ran.
 
-`--self-test` requires the fixture built from `crates/emo-testkit`:
+The fixture comes from `crates/emo-testkit`; the loopback service is the
+Python file in this directory:
 
 ```sh
 cargo build -p emo-testkit --bin emo-verify-fixture
@@ -179,12 +242,30 @@ Common:
 
 Channel:
 
-- `--target ID` — conversation id (or `EMO_VERIFY_TARGET`).
+- `--target ID` — conversation id (or `EMO_VERIFY_TARGET`). With `--loopback`
+  it defaults to a synthetic, channel-shaped target, so no operator input is
+  needed.
 - `--timeout SECONDS` — inbound wait, default `300`.
 - `--non-interactive` — fail rather than wait for an operator.
+- `--loopback` — synthetic-only live-orchestration branch (see evidence tier 2).
+  Valid only for a real channel id, not `mock`, and not with
+  `--negative-control`. It never reads the operator's credentials, never
+  contacts a platform, and never sends a real message.
 - `--list` — print the channel/credential matrix.
-- `--self-test` — run the offline happy path, negative control, env-isolation, and missing-credential cases.
+- `--self-test` — run the offline happy path, negative control, env-isolation,
+  env-wrapper, loopback, and missing-credential cases.
 - `--negative-control` — internal; only valid with `mock`.
+
+Environment knobs (all non-negative integers, validated before any work):
+
+- `EMO_VERIFY_TIMEOUT` — inbound marker wait (same as `--timeout`), default `300`;
+- `EMO_VERIFY_CONNECT_TIMEOUT` — daemon/socket/connect wait, default `60`;
+- `EMO_VERIFY_STOP_GRACE` (harness) — seconds to wait for a clean stop before
+  force-stopping, default `20`;
+- `EMO_VERIFY_KILL_GRACE` (harness) — seconds to wait after SIGTERM before
+  SIGKILL, default `5`.
+
+A non-integer value exits `2`; nothing is started.
 
 Harness:
 
@@ -199,18 +280,18 @@ meaning.
 | Code | Both scripts |
 | --- | --- |
 | `0` | all phases passed |
-| `2` | usage error: bad option, missing channel/harness/target, or missing `jq` |
-| `3` | missing or unusable credential variables **or** required binaries |
+| `2` | usage error: bad option, missing channel/harness/target, missing `jq`, or a non-integer timeout/grace knob |
+| `3` | missing credentials (`--non-interactive`, required names absent), or a required binary/tool not found (`emo`, emo component, `jq`, `python3`) |
 
 `verify-channel.sh`:
 
 | Code | Meaning |
 | --- | --- |
-| `4` | daemon start/connect failure (including a channel that never reaches `connected=true`) |
+| `4` | daemon start/connect failure: the daemon never became usable, `emo doctor` did not confirm no message persistence, or the channel never reached `connected=true` (a malformed credential value fails here, after presence alone passed) |
 | `5` | inbound marker not received before the timeout, or `--non-interactive` with no peer command |
 | `6` | reply send failed or returned no `SentRef` |
 | `7` | leak scan found a marker on disk or in diagnostics |
-| `8` | evidence drift (SentRef size or fixture body hash mismatch) |
+| `8` | evidence drift: `SentRef` size mismatch, fixture body/target/reply-to mismatch, or a loopback receipt mismatch |
 | `9` | daemon did not stop cleanly |
 
 `verify-harness.sh`:
@@ -228,24 +309,36 @@ meaning.
 process (matched by `emo-daemon run --home <EMO_HOME>`) and its socket are gone.
 A mismatch is reported as one or more of:
 
-- `stop-command(exit=N)` — `emo-daemon stop` itself returned non-zero;
+- `stop-command(exit=N)` — `emo-daemon stop` itself returned non-zero. A
+  non-zero stop command is a failure **even when** the process and socket are
+  already gone;
 - `process-alive(pid=...)` — the process is still running;
-- `socket-remains(path=...)` — the socket file survived.
+- `socket-remains(path=...)` — the socket file survived;
+- `process-enumeration-failed` — the process table could not be read.
 
-On any of these the run force-stops the daemon it started (SIGTERM, then SIGKILL
-after a grace period) before failing, so a failed run does not leave an orphan
-holding a deleted home. Only if the process survives even SIGKILL is the work
-directory kept, with the pid and a `kill -TERM <pid>` remediation printed.
+On the first three the run force-stops the daemon it started (SIGTERM, then
+SIGKILL after `EMO_VERIFY_KILL_GRACE`) before failing, so a failed run does not
+leave an orphan holding a deleted home. Only if the process survives even
+SIGKILL is the work directory kept, with the pid and a `kill -TERM <pid>`
+remediation printed.
+
+If process enumeration itself fails, the state is **unknown**, not "no
+process": the run reports `process-enumeration-failed`, kills nothing, deletes
+nothing, and keeps the work directory with a `cleanup: process state UNKNOWN`
+message naming it. Treating an unreadable table as empty would risk deleting a
+home still owned by a live daemon or killing the wrong process.
 
 ## Safety notes
 
-- No credential values are printed, written to the temporary home, or passed in
-  argv by these scripts. Children see at most the credentials of the single
-  channel under test, because their environment is built from an allowlist.
+- No credential values are printed, written to the temporary home, or placed in
+  any process's argv by these scripts. Children see at most the credentials of
+  the single channel under test, because their environment is built from an
+  allowlist and exported rather than passed to `env` as arguments.
 - **Scanned roots:** the entire temporary `$FAKE_HOME` (task-fact database,
   WAL/SHM, capability file, logs, fixture/daemon log), the diagnostics
-  directory, the children's `TMPDIR`, the fixture's `evidence.json`, and
-  captured CLI stdout. Both markers are searched in every regular file.
+  directory, the children's `TMPDIR`, the fixture's `evidence.json`, the
+  loopback `receipt.json` (names and hashes only), and captured `emo doctor`
+  stdout. Both markers are searched in every regular file.
 - **Not scanned, by design:**
   - `$WORK/peer/send.out` and `send.err` — output of the operator's own
     outbound send command, which may legitimately echo the marker it is sending;
@@ -256,10 +349,13 @@ directory kept, with the pid and a `kill -TERM <pid>` remediation printed.
 - The scanner ignores symlinks, sockets, and FIFOs and reads regular files only.
 - Matching is **literal byte substring** only. Base64, compression, sharding, or
   other encodings of a marker would not be detected.
+- The receive leg matches the marker with a **literal substring test**
+  (`contains`), then requires `message_id` to exist; it is not a fuzzy or
+  normalized comparison.
 - The negative control proves that a literal marker written **inside the scanned
   roots** is detected. It does not prove the scan-root set is complete, and it
   does not detect copies written outside those roots. External
   `EMO_VERIFY_NEGATIVE_CONTROL` / `EMO_VERIFY_LEAK_PATH` cannot widen it, because
-  `env -i` keeps them out of the fixture's environment.
+  the constructed environment keeps them out of the fixture's environment.
 - `scripts/dev/verify-harness.sh` never runs a live Harness session, and no emo
   child it starts reads or writes the operator's real `$HOME` or `EMO_HOME`.

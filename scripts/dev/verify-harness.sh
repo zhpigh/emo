@@ -19,6 +19,12 @@ EXIT_STOP=13
 
 STOP_GRACE="${EMO_VERIFY_STOP_GRACE:-20}"
 KILL_GRACE="${EMO_VERIFY_KILL_GRACE:-5}"
+case "$STOP_GRACE" in
+    ''|*[!0-9]*) die "$EXIT_USAGE" "EMO_VERIFY_STOP_GRACE must be a non-negative integer" ;;
+esac
+case "$KILL_GRACE" in
+    ''|*[!0-9]*) die "$EXIT_USAGE" "EMO_VERIFY_KILL_GRACE must be a non-negative integer" ;;
+esac
 
 usage() {
     cat <<'EOF'
@@ -34,11 +40,13 @@ Options:
   -h, --help      Show this help
 
 The command seeds only the Harness detection path it is verifying, then runs
-`emo setup` with a constructed environment: `env -i` plus a fixed allowlist
-(HOME, EMO_HOME, PATH, TMPDIR, LANG, EMO_DAEMON_BIN, EMO_MCP_BIN, EMO_BIN).
-Nothing is inherited, so no channel credential and no Harness path override can
-reach the child. It validates the generated config strictly, launches the
-command named in that config over stdio MCP, and requires the emo tool table.
+`emo setup` with a constructed environment: every inherited exported variable
+is removed, then a fixed allowlist is exported (HOME, EMO_HOME, PATH, TMPDIR,
+LANG, EMO_DAEMON_BIN, EMO_MCP_BIN, EMO_BIN). Nothing is inherited, so no
+channel credential and no Harness path override can reach the child, and no
+value is placed in a process argv. It validates the generated config strictly,
+launches the command named in that config over stdio MCP, and requires the emo
+tool table.
 EOF
 }
 
@@ -127,10 +135,11 @@ esac
 CHILD_PATH="$WORK/empty-bin"
 mkdir -p "$CHILD_PATH"
 
-# Every child starts from a constructed environment: `env -i` plus this fixed
-# allowlist. This is structural rather than a blocklist: a variable that is not
-# named here cannot reach a child no matter how many new channel credentials or
-# Harness path overrides emo grows later.
+# Every child gets a constructed environment: all inherited exported variables
+# are removed, then this fixed allowlist is exported. This is structural rather
+# than a blocklist: a variable that is not named here cannot reach a child no
+# matter how many new channel credentials or Harness path overrides emo grows
+# later. Values are exported in the shell and exec'd, never placed in argv.
 CHILD_ENV=(
     "HOME=$HOME_DIR"
     "PATH=$CHILD_PATH"
@@ -143,15 +152,24 @@ CHILD_ENV=(
 )
 
 run_tool() {
-    env -i "${CHILD_ENV[@]}" "$@"
+    run_isolated "${CHILD_ENV[@]}" "$@"
 }
 
-# Print the PIDs whose command line is exactly this daemon's `run --home`.
+# Enumerate the PIDs whose command line is exactly this daemon's `run --home`.
 # `emo setup` detaches the daemon, so there is no pidfile to read; the command
 # line is the only durable identity. Matching is a literal substring test, not
 # a regex, so paths containing regex metacharacters are safe.
-daemon_pids_for_home() {
-    ps -axo pid=,args= 2>/dev/null | awk -v needle="$DAEMON_BIN run --home $EMO_HOME" '
+#
+# Returns 0 when the process table was read successfully (ENUMERATED_PIDS may
+# still be empty) and 1 when it could not be read. Callers must treat 1 as
+# "unknown", never as "no process": deleting or force-killing on an unknown
+# process table could orphan or kill the wrong daemon.
+enumerate_daemon_pids() {
+    ENUMERATED_PIDS=""
+    local table enumerated
+    table=$(ps -axo pid=,args= 2>/dev/null) || return 1
+    [ -n "$table" ] || return 1
+    enumerated=$(printf '%s\n' "$table" | awk -v needle="$DAEMON_BIN run --home $EMO_HOME" '
         {
             pid = $1
             line = $0
@@ -160,33 +178,45 @@ daemon_pids_for_home() {
             # its own argv, and ps would otherwise match it as a false daemon.
             if (index(line, needle) == 1) print pid
         }
-    ' | sort -u
+    ' | sort -u) || return 1
+    ENUMERATED_PIDS="$enumerated"
+    return 0
 }
 
 # Try to stop the daemon and report exactly what failed. Returns 0 only when
-# both the process and the socket are gone. Sets STOP_FAILURES to a
-# space-separated list of `stop-command(...)`, `process-alive(...)`, and
-# `socket-remains(...)` entries otherwise.
+# the process and the socket are gone and the stop command itself succeeded.
+# Sets STOP_FAILURES to a space-separated list of `stop-command(...)`,
+# `process-alive(...)`, `socket-remains(...)`, and
+# `process-enumeration-failed`.
 stop_setup_daemon() {
     STOP_FAILURES=""
     local cmd_rc=0
     local waited=0
-    local pids
     run_tool "$DAEMON_BIN" stop --home "$EMO_HOME" >"$DIAG/stop.out" 2>"$DIAG/stop.err" || cmd_rc=$?
     while [ "$waited" -lt "$STOP_GRACE" ]; do
-        pids=$(daemon_pids_for_home)
-        if [ -z "$pids" ] && [ ! -S "$EMO_HOME/run/emo.sock" ]; then
-            return 0
+        if ! enumerate_daemon_pids; then
+            STOP_FAILURES="process-enumeration-failed"
+            return 1
+        fi
+        if [ -z "$ENUMERATED_PIDS" ] && [ ! -S "$EMO_HOME/run/emo.sock" ]; then
+            # Process and socket are gone. A non-zero stop command is still a
+            # contract failure, not a pass (S6).
+            [ "$cmd_rc" -eq 0 ] && return 0
+            STOP_FAILURES="stop-command(exit=$cmd_rc)"
+            return 1
         fi
         sleep 1
         waited=$((waited + 1))
     done
-    pids=$(daemon_pids_for_home)
+    if ! enumerate_daemon_pids; then
+        STOP_FAILURES="process-enumeration-failed"
+        return 1
+    fi
     if [ "$cmd_rc" -ne 0 ]; then
         STOP_FAILURES="$STOP_FAILURES stop-command(exit=$cmd_rc)"
     fi
-    if [ -n "$pids" ]; then
-        STOP_FAILURES="$STOP_FAILURES process-alive(pid=$(printf '%s' "$pids" | tr '\n' ',' | sed 's/,$//'))"
+    if [ -n "$ENUMERATED_PIDS" ]; then
+        STOP_FAILURES="$STOP_FAILURES process-alive(pid=$(printf '%s' "$ENUMERATED_PIDS" | tr '\n' ',' | sed 's/,$//'))"
     fi
     if [ -S "$EMO_HOME/run/emo.sock" ]; then
         STOP_FAILURES="$STOP_FAILURES socket-remains(path=$EMO_HOME/run/emo.sock)"
@@ -195,44 +225,57 @@ stop_setup_daemon() {
 }
 
 # Force-stop the daemons this run started: SIGTERM, then SIGKILL after a grace
-# period. Returns 0 when none remain and 1 when something survived even KILL.
+# period. Returns 0 when none remain, 1 when something survived even KILL, and
+# 1 without killing anything when the process table cannot be read.
 force_stop_setup_daemon() {
-    local pids pid waited
-    pids=$(daemon_pids_for_home)
-    [ -n "$pids" ] || return 0
-    for pid in $pids; do
+    local pid waited
+    enumerate_daemon_pids || return 1
+    [ -n "$ENUMERATED_PIDS" ] || return 0
+    for pid in $ENUMERATED_PIDS; do
         kill -TERM "$pid" 2>/dev/null || true
     done
     waited=0
     while [ "$waited" -lt "$KILL_GRACE" ]; do
-        pids=$(daemon_pids_for_home)
-        [ -z "$pids" ] && return 0
+        enumerate_daemon_pids || return 1
+        [ -z "$ENUMERATED_PIDS" ] && return 0
         sleep 1
         waited=$((waited + 1))
     done
-    pids=$(daemon_pids_for_home)
-    for pid in $pids; do
+    enumerate_daemon_pids || return 1
+    for pid in $ENUMERATED_PIDS; do
         kill -KILL "$pid" 2>/dev/null || true
     done
     sleep 1
-    [ -z "$(daemon_pids_for_home)" ]
+    enumerate_daemon_pids || return 1
+    [ -z "$ENUMERATED_PIDS" ]
 }
 
 cleanup() {
     local status=$?
-    local alive
+    local enum_ok=1
+    local pid
     trap - EXIT INT TERM
-    # Only pursue a graceful stop when a process is actually alive. A stale
-    # socket with no process is removed with the work directory.
-    if [ -n "$(daemon_pids_for_home)" ]; then
+    if ! enumerate_daemon_pids; then
+        enum_ok=0
+    fi
+    if [ "$enum_ok" -eq 1 ] && [ -n "$ENUMERATED_PIDS" ]; then
         stop_setup_daemon >/dev/null 2>&1 || true
         force_stop_setup_daemon >/dev/null 2>&1 || true
+        if ! enumerate_daemon_pids; then
+            enum_ok=0
+        fi
     fi
-    alive=$(daemon_pids_for_home)
-    if [ -n "$alive" ]; then
+    # Never delete the work directory while the process state is unknown: a live
+    # daemon could still own its home, and we cannot prove otherwise.
+    if [ "$enum_ok" -eq 0 ]; then
+        printf '[%s] cleanup: process state UNKNOWN (ps unavailable or unreadable); keeping workdir=%s; cannot confirm whether a daemon remains\n' \
+            "$(timestamp_utc)" "$WORK" >&2
+        return "$status"
+    fi
+    if [ -n "$ENUMERATED_PIDS" ]; then
         printf '[%s] cleanup: daemon survived force-stop; keeping workdir=%s\n' \
             "$(timestamp_utc)" "$WORK" >&2
-        for pid in $alive; do
+        for pid in $ENUMERATED_PIDS; do
             printf '[%s] cleanup: orphan pid=%s; remediation: kill -TERM %s\n' \
                 "$(timestamp_utc)" "$pid" "$pid" >&2
         done
@@ -358,7 +401,7 @@ list_request='{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}'
 
 mcp_rc=0
 mcp_out=$(printf '%s\n%s\n%s\n' "$init_request" "$initialized_notification" "$list_request" |
-    env -i "${CHILD_ENV[@]}" "EMO_HOME=$CONFIG_HOME" \
+    run_isolated "${CHILD_ENV[@]}" "EMO_HOME=$CONFIG_HOME" \
         "$CONFIG_MCP" 2>"$DIAG/mcp.err") || mcp_rc=$?
 if [ "$mcp_rc" -ne 0 ]; then
     sed -n '1,120p' "$DIAG/mcp.err" >&2 || true
@@ -391,11 +434,14 @@ if ! stop_setup_daemon; then
     printf '[%s] FAIL phase=stop: emo-daemon did not stop cleanly:%s\n' \
         "$(timestamp_utc)" "$STOP_FAILURES" >&2
     # The daemon was started by this run, so force-stop it before failing:
-    # never leave an orphan whose home is about to be deleted.
+    # never leave an orphan whose home is about to be deleted. If the process
+    # table is unreadable, kill nothing and keep the work directory.
     force_stop_setup_daemon || true
-    alive=$(daemon_pids_for_home)
-    if [ -n "$alive" ]; then
-        for pid in $alive; do
+    if ! enumerate_daemon_pids; then
+        die "$EXIT_STOP" "phase=stop result=FAIL:$STOP_FAILURES; process enumeration failed so cleanup cannot be confirmed; workdir kept at $WORK"
+    fi
+    if [ -n "$ENUMERATED_PIDS" ]; then
+        for pid in $ENUMERATED_PIDS; do
             printf '[%s] phase=stop: daemon pid=%s still alive; remediation: kill -TERM %s\n' \
                 "$(timestamp_utc)" "$pid" "$pid" >&2
         done

@@ -188,6 +188,46 @@ add_scan_results() {
     SCAN_HIT_PATHS=""
 }
 
+# Launch a command with a constructed environment. Leading `NAME=value`
+# arguments are exported into the child; the first argument that is not an
+# assignment begins the command. Inherited exported variables are all removed
+# first, so this has the isolation of `env -i` without putting any value into a
+# process argv: the values exist only in this shell's memory and in the child's
+# environment. The final step is `exec`, so call this from a context that
+# already owns a process (`&`, `$(...)`, a pipeline, or `run_isolated`).
+run_constructed() {
+    local -a assignments=()
+    local -a command=()
+    local seen_command=0
+    local argument name
+    for argument in "$@"; do
+        if [ "$seen_command" -eq 0 ] && [[ "$argument" == *=* ]]; then
+            assignments+=("$argument")
+        else
+            seen_command=1
+            command+=("$argument")
+        fi
+    done
+    if compgen -e >/dev/null 2>&1; then
+        while IFS= read -r name; do
+            [ -n "$name" ] && unset "$name" 2>/dev/null || true
+        done < <(compgen -e)
+    else
+        while IFS= read -r name; do
+            [ -n "$name" ] && unset "$name" 2>/dev/null || true
+        done < <(env | sed 's/=.*//')
+    fi
+    for argument in "${assignments[@]}"; do
+        export "$argument"
+    done
+    exec "${command[@]}"
+}
+
+# Synchronous form for callers that must keep running afterwards.
+run_isolated() {
+    ( run_constructed "$@" )
+}
+
 # Stop a child process with TERM, then KILL after the grace period. Returns 0
 # on a clean exit and 1 when it had to be killed.
 stop_pid() {

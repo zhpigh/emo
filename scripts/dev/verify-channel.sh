@@ -23,7 +23,7 @@ usage() {
     cat <<'EOF'
 Usage: scripts/dev/verify-channel.sh <channel> [options]
 
-Channels: mock, feishu, dingtalk, qq, wecom, wechat, telegram, slack
+Channels: mock, feishu, dingtalk, qq, wecom, wechat, discord, telegram, slack
 
 Options:
   --bin-dir DIR        Directory containing emo, emo-daemon, and (for mock)
@@ -33,9 +33,15 @@ Options:
                        (or set EMO_VERIFY_TARGET)
   --timeout SECONDS    Seconds to wait for the inbound marker (default 300)
   --non-interactive    Fail instead of waiting for an operator to send
+  --loopback           Synthetic-only branch: run the live orchestration against
+                       a loopback fake daemon service (python3). It injects its
+                       own synthetic credentials and never reads the operator's,
+                       never contacts a platform, and never sends a real message.
   --keep               Keep the temporary home and logs after the run
   --list               Print the channel/credential matrix
-  --self-test          Run the offline happy path and the negative control
+  --self-test          Run the offline happy path, negative control,
+                       env-isolation, env-wrapper, loopback, and
+                       missing-credential cases
   --negative-control   Internal: make the mock fixture leak the marker on disk
   -h, --help           Show this help
 
@@ -60,16 +66,20 @@ dingtalk   EMO_DINGTALK_CLIENT_ID EMO_DINGTALK_CLIENT_SECRET           user:<sta
 qq         EMO_QQ_APP_ID EMO_QQ_CLIENT_SECRET                          user:<user_openid> or group:<group_openid>
 wecom      EMO_WECOM_BOT_ID EMO_WECOM_BOT_SECRET                       user:<userid> or group:<chatid>
 wechat     EMO_WECHAT_DESKTOP=1 EMO_WECHAT_DESKTOP_ALLOWED_TARGETS     target id from emo desktop-conversations
+discord    EMO_DISCORD_BOT_TOKEN                                      channel:<snowflake_id>
 telegram   EMO_TELEGRAM_BOT_TOKEN                                     chat:<numeric_chat_id>[:topic:<topic_id>]
 slack      EMO_SLACK_APP_TOKEN EMO_SLACK_BOT_TOKEN                    channel:<channel_id> or dm:<app_dm_id>
 
 Recommended: EMO_FEISHU_BOT_OPEN_ID. Optional overrides:
 EMO_DINGTALK_ROBOT_CODE, EMO_QQ_API_BASE, EMO_QQ_TOKEN_URL,
 EMO_WECOM_WS_URL, EMO_WECHAT_DESKTOP_APP_PATH,
-EMO_WECHAT_DESKTOP_SUPPORTED_VERSION_PREFIX, EMO_WECHAT_DESKTOP_POLL_MS.
+EMO_WECHAT_DESKTOP_SUPPORTED_VERSION_PREFIX, EMO_WECHAT_DESKTOP_POLL_MS,
+EMO_DISCORD_MESSAGE_CONTENT (0/1, default 1).
 
-telegram and slack both receive over an outbound connection (Telegram Bot API
-long polling / Slack Socket Mode), so neither needs a public ingress.
+discord, telegram, and slack all receive over an outbound connection (Discord
+Gateway WebSocket / Telegram Bot API long polling / Slack Socket Mode), so none
+needs a public ingress. Discord additionally needs the Message Content intent
+when EMO_DISCORD_MESSAGE_CONTENT=1 (the default).
 EOF
 }
 
@@ -81,6 +91,7 @@ channel_required_vars() {
         qq) printf '%s\n' "EMO_QQ_APP_ID EMO_QQ_CLIENT_SECRET" ;;
         wecom) printf '%s\n' "EMO_WECOM_BOT_ID EMO_WECOM_BOT_SECRET" ;;
         wechat) printf '%s\n' "EMO_WECHAT_DESKTOP EMO_WECHAT_DESKTOP_ALLOWED_TARGETS" ;;
+        discord) printf '%s\n' "EMO_DISCORD_BOT_TOKEN" ;;
         telegram) printf '%s\n' "EMO_TELEGRAM_BOT_TOKEN" ;;
         slack) printf '%s\n' "EMO_SLACK_APP_TOKEN EMO_SLACK_BOT_TOKEN" ;;
         *) return 1 ;;
@@ -88,9 +99,10 @@ channel_required_vars() {
 }
 
 # Every environment variable this channel's daemon may legitimately read. The
-# live daemon child starts from `env -i`, so only these names (and the fixed
-# base allowlist) can reach it; credentials belonging to other channels cannot
-# leak in. Optionals are included for operators who use non-default endpoints.
+# live daemon child gets a constructed environment, so only these names (and the
+# fixed base allowlist) can reach it; credentials belonging to other channels
+# cannot leak in. Optionals are included for operators who use non-default
+# endpoints.
 channel_env_vars() {
     case "$1" in
         feishu)
@@ -108,6 +120,9 @@ channel_env_vars() {
         wechat)
             printf '%s\n' "EMO_WECHAT_DESKTOP EMO_WECHAT_DESKTOP_APP_PATH EMO_WECHAT_DESKTOP_ALLOWED_TARGETS EMO_WECHAT_DESKTOP_SUPPORTED_VERSION_PREFIX EMO_WECHAT_DESKTOP_POLL_MS EMO_WECHAT_DESKTOP_AX_DENIED"
             ;;
+        discord)
+            printf '%s\n' "EMO_DISCORD_BOT_TOKEN EMO_DISCORD_MESSAGE_CONTENT"
+            ;;
         telegram)
             printf '%s\n' "EMO_TELEGRAM_BOT_TOKEN"
             ;;
@@ -118,8 +133,8 @@ channel_env_vars() {
     esac
 }
 
-# Copy the values of the named variables into a `name=value` array suitable for
-# `env -i`. Empty or unset variables are skipped; values are never echoed.
+# Copy the values of the named variables into a `name=value` array. Empty or
+# unset variables are skipped; values are never echoed.
 collect_env() {
     local name value
     for name in "$@"; do
@@ -128,8 +143,55 @@ collect_env() {
     done
 }
 
+# Channels that the synthetic loopback branch can drive.
+loopback_channel_supported() {
+    case "$1" in
+        feishu|dingtalk|qq|wecom|wechat|discord|telegram|slack) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+# A syntactically plausible synthetic target per channel, so the loopback branch
+# needs no operator input and never reads a real conversation id.
+loopback_default_target() {
+    case "$1" in
+        feishu) printf '%s' "oc_loopback_chat" ;;
+        dingtalk) printf '%s' "user:loopback-staff" ;;
+        qq) printf '%s' "user:loopback-openid" ;;
+        wecom) printf '%s' "user:loopback-user" ;;
+        wechat) printf '%s' "loopback-desktop-target" ;;
+        discord) printf '%s' "channel:123456789012345678" ;;
+        telegram) printf '%s' "chat:1" ;;
+        slack) printf '%s' "channel:C0000000000" ;;
+        *) return 1 ;;
+    esac
+}
+
+# Build synthetic values for exactly this channel's variables. The loopback
+# branch never reads the operator's environment for credentials.
+synthetic_channel_env() {
+    COLLECTED_ENV=()
+    local name var_list
+    var_list=$(channel_required_vars "$CHANNEL") || return 1
+    for name in $var_list; do
+        COLLECTED_ENV+=("$name=synthetic-$(printf '%s' "$name" | tr '[:upper:]' '[:lower:]')-$(random_hex 6)")
+    done
+}
+
+# Every variable belonging to a different channel. The loopback fake service
+# asserts that none of these names (and therefore no other channel's secret)
+# reached it.
+foreign_channel_vars() {
+    local other
+    for other in feishu dingtalk qq wecom wechat discord telegram slack; do
+        [ "$other" = "$1" ] && continue
+        channel_env_vars "$other" || return 1
+    done
+}
+
 MODE=run
 NEGATIVE_CONTROL=0
+LOOPBACK=0
 CHANNEL=""
 BIN_DIR="${EMO_BIN_DIR:-}"
 TARGET="${EMO_VERIFY_TARGET:-}"
@@ -160,6 +222,7 @@ while [ "$#" -gt 0 ]; do
         --list) list_matrix; exit 0 ;;
         --self-test) MODE=self-test; shift ;;
         --negative-control) NEGATIVE_CONTROL=1; shift ;;
+        --loopback) LOOPBACK=1; shift ;;
         -h|--help) usage; exit 0 ;;
         -*) die "$EXIT_USAGE" "unknown option: $1" ;;
         *)
@@ -243,11 +306,11 @@ run_selftest() {
     local negative_rc=0
     local isolation_rc=0
 
-    # Each inner run starts from `env -i`: only these variables exist, so an
-    # operator's channel credentials or EMO_VERIFY_* variables cannot influence
-    # it. This is what makes the outer self-test trustworthy.
+    # Each inner run gets a constructed environment: every inherited exported
+    # variable is removed and only these names are exported, so an operator's
+    # channel credentials or EMO_VERIFY_* variables cannot influence it. The
+    # values are never placed in a process argv (no `env` wrapper assignment).
     local -a inner_env=(
-        env -i
         "HOME=$selftest_home"
         "PATH=$PATH"
         # Keep the inner work directory at the host temp depth: nesting it under
@@ -258,15 +321,18 @@ run_selftest() {
         "EMO_BIN=$emo"
         "EMO_VERIFY_FIXTURE_BIN=$fixture"
     )
+    run_inner() {
+        run_isolated "${inner_env[@]}" "$@"
+    }
 
-    if "${inner_env[@]}" "$SCRIPT_PATH" mock --bin-dir "$BIN_DIR" --timeout 30 \
+    if run_inner "$SCRIPT_PATH" mock --bin-dir "$BIN_DIR" --timeout 30 \
         >"$happy_log" 2>&1; then
         happy_rc=0
     else
         happy_rc=$?
     fi
 
-    if "${inner_env[@]}" "$SCRIPT_PATH" mock --bin-dir "$BIN_DIR" --timeout 30 --negative-control \
+    if run_inner "$SCRIPT_PATH" mock --bin-dir "$BIN_DIR" --timeout 30 --negative-control \
         >"$negative_log" 2>&1; then
         negative_rc=0
     else
@@ -277,7 +343,7 @@ run_selftest() {
     # fixture to leak outside the scan root must be ignored, because the inner
     # child never inherits those variables.
     rm -f "$isolation_leak"
-    if "${inner_env[@]}" \
+    if run_inner \
         "EMO_VERIFY_NEGATIVE_CONTROL=1" "EMO_VERIFY_LEAK_PATH=$isolation_leak" \
         "$SCRIPT_PATH" mock --bin-dir "$BIN_DIR" --timeout 30 \
         >"$isolation_log" 2>&1; then
@@ -326,18 +392,98 @@ run_selftest() {
         exit "$EXIT_DRIFT"
     fi
 
+    # Regression for S4: a credential-like value must reach a child through the
+    # environment only. The probe reports the value's hash from its environment
+    # and checks its own argv (including what `ps` observes) for the literal
+    # value. A wrapper that passed `NAME=value` as an argument would fail here.
+    local probe_value probe_hash probe_log probe_rc probe_out
+    probe_value="EMO-VERIFY-probe-$(random_hex 12)"
+    probe_hash=$(sha256_hex "$probe_value")
+    probe_log="$WORK/selftest/env-wrapper.log"
+    probe_rc=0
+    probe_out=$(run_isolated \
+        "HOME=$selftest_home" "PATH=$PATH" "TMPDIR=${TMPDIR:-/tmp}" "LANG=${LANG:-C}" \
+        "EMO_VERIFY_PROBE_VALUE=$probe_value" \
+        /bin/sh -c '
+            value=${EMO_VERIFY_PROBE_VALUE:-}
+            if [ -n "$value" ]; then
+                printf "env_present=1\n"
+            else
+                printf "env_present=0\n"
+            fi
+            hash=$(printf "%s" "$value" | sha256sum 2>/dev/null | awk "{print \$1}")
+            [ -n "$hash" ] || hash=$(printf "%s" "$value" | shasum -a 256 2>/dev/null | awk "{print \$1}")
+            printf "env_hash=%s\n" "$hash"
+            argv_hit=0
+            for arg in "$@"; do
+                case "$arg" in *"$value"*) argv_hit=1 ;; esac
+            done
+            case "$0" in *"$value"*) argv_hit=1 ;; esac
+            psv=$(ps -o args= -p $$ 2>/dev/null || true)
+            case "$psv" in *"$value"*) argv_hit=1 ;; esac
+            printf "argv_hit=%s\n" "$argv_hit"
+            printf "arg0=%s\n" "$0"
+            printf "argc=%s\n" "$#"
+        ' probe 2>"$probe_log") || probe_rc=$?
+    if [ "$probe_rc" -ne 0 ]; then
+        sed -n '1,50p' "$probe_log" >&2
+        printf '[%s] FAIL env-wrapper probe exited %s\n' "$(timestamp_utc)" "$probe_rc" >&2
+        exit "$probe_rc"
+    fi
+    if ! printf '%s\n' "$probe_out" | grep -q '^env_present=1$' ||
+        ! printf '%s\n' "$probe_out" | grep -q "^env_hash=$probe_hash$" ||
+        ! printf '%s\n' "$probe_out" | grep -q '^argv_hit=0$' ||
+        ! printf '%s\n' "$probe_out" | grep -q '^arg0=probe$' ||
+        ! printf '%s\n' "$probe_out" | grep -q '^argc=0$'; then
+        printf '%s\n' "$probe_out" | sed -n '1,20p' >&2
+        die "$EXIT_DRIFT" "env-wrapper: credential-like value did not arrive via the environment only"
+    fi
+
+    # Loopback case: the real emo CLI drives a synthetic in-process service over
+    # a Unix socket. This proves send -> receive -> reply against the real
+    # client with no platform, no real credentials, and no network.
+    require_command python3 ||
+        die "$EXIT_BINARY" "self-test loopback requires python3"
+    local loopback_log loopback_rc
+    loopback_log="$WORK/selftest/loopback.log"
+    loopback_rc=0
+    if run_inner "$SCRIPT_PATH" discord --loopback --bin-dir "$BIN_DIR" --timeout 30 \
+        >"$loopback_log" 2>&1; then
+        loopback_rc=0
+    else
+        loopback_rc=$?
+    fi
+    if [ "$loopback_rc" -ne 0 ]; then
+        sed -n '1,200p' "$loopback_log" >&2
+        printf '[%s] FAIL self-test loopback exited %s\n' "$(timestamp_utc)" "$loopback_rc" >&2
+        exit "$loopback_rc"
+    fi
+    grep -q -F "VERIFY PASS channel=discord" "$loopback_log" || {
+        sed -n '1,200p' "$loopback_log" >&2
+        die "$EXIT_DRIFT" "self-test loopback did not print VERIFY PASS"
+    }
+    grep -q -F "phase=loopback-receipt" "$loopback_log" || {
+        sed -n '1,200p' "$loopback_log" >&2
+        die "$EXIT_DRIFT" "self-test loopback did not verify the synthetic receipt"
+    }
+    grep -q -F "credential_in_argv=false" "$loopback_log" || {
+        sed -n '1,200p' "$loopback_log" >&2
+        die "$EXIT_DRIFT" "self-test loopback did not report a clean synthetic argv"
+    }
+
     # New channels must fail closed and name only the missing variables when no
     # credentials exist. The inner environment is credential-free by
     # construction, so this needs no real tokens and no network.
     local cred_channel cred_target cred_log cred_rc cred_var
-    for cred_channel in telegram slack; do
+    for cred_channel in discord telegram slack; do
         case "$cred_channel" in
+            discord) cred_target="channel:123456789012345678" ; cred_var="EMO_DISCORD_BOT_TOKEN" ;;
             telegram) cred_target="chat:1" ; cred_var="EMO_TELEGRAM_BOT_TOKEN" ;;
             slack) cred_target="channel:C1" ; cred_var="EMO_SLACK_APP_TOKEN EMO_SLACK_BOT_TOKEN" ;;
         esac
         cred_log="$WORK/selftest/credentials-$cred_channel.log"
         cred_rc=0
-        if "${inner_env[@]}" "$SCRIPT_PATH" "$cred_channel" --target "$cred_target" \
+        if run_inner "$SCRIPT_PATH" "$cred_channel" --target "$cred_target" \
             --non-interactive --bin-dir "$BIN_DIR" >"$cred_log" 2>&1; then
             cred_rc=0
         else
@@ -362,14 +508,19 @@ run_selftest() {
     evidence "suite=selftest" "case=happy-path" "result=PASS" "exit=0"
     evidence "suite=selftest" "case=negative-control" "result=PASS" "exit=$EXIT_LEAK" "leak=detected"
     evidence "suite=selftest" "case=env-isolation" "result=PASS" "exit=0" "outer_leak_ignored=1"
+    evidence "suite=selftest" "case=env-wrapper" "result=PASS" "exit=0" "env=present" "argv=clean"
+    evidence "suite=selftest" "case=loopback" "channel=discord" "result=PASS" "exit=0" "platform=not-contacted"
     printf '[%s] SELFTEST PASS\n' "$(timestamp_utc)"
 }
 
-# Run an emo client with a constructed environment: `env -i` plus the fixed
-# base allowlist. Credential values are never part of this environment, and
-# nothing from the operator's shell can reach it.
+# Run an emo client with a constructed environment: all inherited exported
+# variables are removed, then only the fixed base allowlist is exported. No
+# credential value passes through a wrapper's argv: the value lives only in this
+# shell's memory and the child's environment. CALLERS must use this in a
+# command substitution or through `run_isolated`, because the final step is
+# `exec`.
 child() {
-    env -i "${BASE_ENV[@]}" "$@"
+    run_constructed "${BASE_ENV[@]}" "$@"
 }
 
 run_doctor() {
@@ -390,6 +541,11 @@ run_scans() {
     files=$((files + SCAN_FILE_COUNT))
     add_scan_results
     scan_file "workdir:evidence.json" "$WORK/evidence.json" "$INBOUND_MARKER" "$REPLY_MARKER"
+    add_scan_results
+    # The synthetic loopback branch writes a digest-only receipt here; it must
+    # not contain either marker either.
+    scan_tree "$WORK/loopback" "$INBOUND_MARKER" "$REPLY_MARKER"
+    files=$((files + SCAN_FILE_COUNT))
     add_scan_results
     scan_text "diagnostics:emo-doctor" "$DOCTOR_OUT" "$INBOUND_MARKER" "$REPLY_MARKER"
     add_scan_results
@@ -458,7 +614,7 @@ wait_for_inbound() {
 
 stop_real_daemon() {
     local waited=0
-    child "$DAEMON_CLI" stop --home "$EMO_HOME" >/dev/null 2>"$DIAG/stop.err" || true
+    run_isolated "${BASE_ENV[@]}" "$DAEMON_CLI" stop --home "$EMO_HOME" >/dev/null 2>"$DIAG/stop.err" || true
     while kill -0 "$DAEMON_PID" 2>/dev/null; do
         waited=$((waited + 1))
         if [ "$waited" -ge 15 ]; then
@@ -496,39 +652,65 @@ channel_required_vars "$CHANNEL" >/dev/null 2>&1 ||
 if [ "$NEGATIVE_CONTROL" -eq 1 ] && [ "$CHANNEL" != mock ]; then
     die "$EXIT_USAGE" "--negative-control is only valid with the mock channel"
 fi
+if [ "$LOOPBACK" -eq 1 ]; then
+    [ "$NEGATIVE_CONTROL" -eq 0 ] ||
+        die "$EXIT_USAGE" "--loopback and --negative-control are mutually exclusive"
+    [ "$CHANNEL" != mock ] ||
+        die "$EXIT_USAGE" "--loopback needs a real channel id, not mock"
+    loopback_channel_supported "$CHANNEL" ||
+        die "$EXIT_USAGE" "--loopback does not support channel: $CHANNEL"
+fi
 
 if [ "$CHANNEL" = mock ]; then
     CHANNEL_ID=fake
     TARGET="${TARGET:-verify-conversation}"
 else
     CHANNEL_ID="$CHANNEL"
+    if [ "$LOOPBACK" -eq 1 ]; then
+        TARGET="${TARGET:-$(loopback_default_target "$CHANNEL")}"
+    fi
     [ -n "$TARGET" ] ||
         die "$EXIT_USAGE" "missing --target or EMO_VERIFY_TARGET for channel $CHANNEL"
 fi
 
-missing=""
-for name in $(channel_required_vars "$CHANNEL"); do
-    if ! var_nonempty "$name"; then
-        missing="$missing $name"
+COLLECTED_ENV=()
+if [ "$LOOPBACK" -eq 1 ]; then
+    # Synthetic-only: never read the operator's credentials. The fake service
+    # receives exactly this channel's variable names with synthetic values.
+    synthetic_channel_env ||
+        die "$EXIT_USAGE" "could not build synthetic credentials for $CHANNEL"
+    evidence "channel=$CHANNEL" "phase=credentials" "result=PASS" "source=synthetic-loopback"
+else
+    missing=""
+    for name in $(channel_required_vars "$CHANNEL"); do
+        if ! var_nonempty "$name"; then
+            missing="$missing $name"
+        fi
+    done
+    if [ "$CHANNEL" = wechat ]; then
+        [ "$(uname -s)" = Darwin ] ||
+            die "$EXIT_CREDENTIALS" "phase=credentials result=FAIL: wechat desktop requires macOS"
+        if [ "$(var_value EMO_WECHAT_DESKTOP)" != "1" ]; then
+            missing="$missing EMO_WECHAT_DESKTOP=1"
+        fi
     fi
-done
-if [ "$CHANNEL" = wechat ]; then
-    [ "$(uname -s)" = Darwin ] ||
-        die "$EXIT_CREDENTIALS" "phase=credentials result=FAIL: wechat desktop requires macOS"
-    if [ "$(var_value EMO_WECHAT_DESKTOP)" != "1" ]; then
-        missing="$missing EMO_WECHAT_DESKTOP=1"
+    if [ -n "$missing" ]; then
+        evidence "channel=$CHANNEL" "phase=credentials" "result=FAIL" "missing=\"$missing\""
+        die "$EXIT_CREDENTIALS" "phase=credentials result=FAIL: set${missing} (values are never printed)"
     fi
-fi
-if [ -n "$missing" ]; then
-    evidence "channel=$CHANNEL" "phase=credentials" "result=FAIL" "missing=\"$missing\""
-    die "$EXIT_CREDENTIALS" "phase=credentials result=FAIL: set${missing} (values are never printed)"
-fi
-if [ "$CHANNEL" = wechat ]; then
-    allowed=",$(var_value EMO_WECHAT_DESKTOP_ALLOWED_TARGETS),"
-    case "$allowed" in
-        *",$TARGET,"*) ;;
-        *) die "$EXIT_CREDENTIALS" "phase=credentials result=FAIL: target is not in EMO_WECHAT_DESKTOP_ALLOWED_TARGETS" ;;
-    esac
+    if [ "$CHANNEL" = wechat ]; then
+        allowed=",$(var_value EMO_WECHAT_DESKTOP_ALLOWED_TARGETS),"
+        case "$allowed" in
+            *",$TARGET,"*) ;;
+            *) die "$EXIT_CREDENTIALS" "phase=credentials result=FAIL: target is not in EMO_WECHAT_DESKTOP_ALLOWED_TARGETS" ;;
+        esac
+    fi
+    if [ "$CHANNEL" != mock ]; then
+        IFS=' ' read -r -a channel_var_names <<<"$(channel_env_vars "$CHANNEL")"
+        collect_env "${channel_var_names[@]}"
+    fi
+    evidence "channel=$CHANNEL" "phase=credentials" "result=PASS" \
+        "required=\"$(channel_required_vars "$CHANNEL")\""
 fi
 
 EMO_CLI=$(resolve_binary emo EMO_BIN "$BIN_DIR") ||
@@ -539,6 +721,14 @@ if [ "$CHANNEL" = mock ]; then
     FIXTURE_CLI=$(resolve_binary emo-verify-fixture EMO_VERIFY_FIXTURE_BIN "$BIN_DIR") ||
         die "$EXIT_BINARY" "emo-verify-fixture not found; build with: cargo build -p emo-testkit --bin emo-verify-fixture"
     FIXTURE_CLI=$(absolute_path "$FIXTURE_CLI")
+    DAEMON_ENV_BIN="$WORK/absent-emo-daemon"
+elif [ "$LOOPBACK" -eq 1 ]; then
+    require_command python3 ||
+        die "$EXIT_BINARY" "python3 is required for --loopback (loopback fake daemon service)"
+    PYTHON=$(command -v python3)
+    LOOPBACK_DAEMON="$SCRIPT_DIR/lib/loopback-daemon.py"
+    [ -f "$LOOPBACK_DAEMON" ] ||
+        die "$EXIT_BINARY" "loopback fake daemon is missing: $LOOPBACK_DAEMON"
     DAEMON_ENV_BIN="$WORK/absent-emo-daemon"
 else
     DAEMON_CLI=$(resolve_binary emo-daemon EMO_DAEMON_BIN "$BIN_DIR") ||
@@ -553,9 +743,11 @@ LOGS="$FAKE_HOME/logs"
 DIAG="$WORK/diagnostics"
 mkdir -p "$EMO_HOME" "$LOGS" "$DIAG" "$WORK/peer" "$WORK/tmp"
 
-# The fixed allowlist every child receives. `env -i` starts from an empty
-# environment, so nothing here is inherited: credentials, Harness path
-# overrides, and EMO_VERIFY_* variables only exist when this script adds them.
+# The fixed allowlist every child receives. The launcher first removes every
+# inherited exported variable, then exports only what this script adds, so
+# credentials, Harness path overrides, and EMO_VERIFY_* variables cannot be
+# inherited. Unlike `env -i NAME=value`, no value is ever placed in a process
+# argv: it exists only in this shell's memory and the child's environment.
 BASE_ENV=(
     "HOME=$FAKE_HOME"
     "EMO_HOME=$EMO_HOME"
@@ -568,9 +760,6 @@ BASE_ENV=(
 INBOUND_MARKER=$(make_marker in)
 REPLY_MARKER=$(make_marker out)
 start_scan_totals
-
-evidence "channel=$CHANNEL" "phase=credentials" "result=PASS" \
-    "required=\"$(channel_required_vars "$CHANNEL")\""
 
 # --- start the daemon in an isolated home ----------------------------------
 
@@ -585,15 +774,32 @@ if [ "$CHANNEL" = mock ]; then
         FIXTURE_ENV+=("EMO_VERIFY_NEGATIVE_CONTROL=1")
         FIXTURE_ENV+=("EMO_VERIFY_LEAK_PATH=$FAKE_HOME/leak-canary.log")
     fi
-    env -i "${BASE_ENV[@]}" "${FIXTURE_ENV[@]}" "$FIXTURE_CLI" --home "$EMO_HOME" \
+    run_constructed "${BASE_ENV[@]}" "${FIXTURE_ENV[@]}" "$FIXTURE_CLI" --home "$EMO_HOME" \
         >"$LOGS/fixture.log" 2>&1 &
     DAEMON_PID=$!
     evidence "channel=$CHANNEL" "phase=daemon-start" "mode=mock" "daemon=emo-verify-fixture" "home=$EMO_HOME"
+elif [ "$LOOPBACK" -eq 1 ]; then
+    mkdir -p "$WORK/loopback"
+    # The fake service receives the synthetic credential names (not other
+    # channels' names), the synthetic marker, and a receipt path. It never
+    # contacts a platform and writes only hashes and names.
+    LOOPBACK_ENV=(
+        "EMO_VERIFY_LOOPBACK_CHANNEL=$CHANNEL_ID"
+        "EMO_VERIFY_LOOPBACK_CONVERSATION=$TARGET"
+        "EMO_VERIFY_LOOPBACK_MARKER=$INBOUND_MARKER"
+        "EMO_VERIFY_LOOPBACK_MESSAGE_ID=loopback-inbound-1"
+        "EMO_VERIFY_LOOPBACK_RECEIPT=$WORK/loopback/receipt.json"
+        "EMO_VERIFY_LOOPBACK_REQUIRED=$(channel_required_vars "$CHANNEL" | tr '\n' ' ')"
+        "EMO_VERIFY_LOOPBACK_FOREIGN=$(foreign_channel_vars "$CHANNEL" | tr '\n' ' ')"
+    )
+    run_constructed "${BASE_ENV[@]}" "${COLLECTED_ENV[@]}" "${LOOPBACK_ENV[@]}" \
+        "$PYTHON" "$LOOPBACK_DAEMON" run --home "$EMO_HOME" \
+        >"$LOGS/daemon.log" 2>&1 &
+    DAEMON_PID=$!
+    evidence "channel=$CHANNEL" "phase=daemon-start" "mode=loopback" \
+        "daemon=loopback-fake" "home=$EMO_HOME" "platform=not-contacted"
 else
-    COLLECTED_ENV=()
-    IFS=' ' read -r -a channel_var_names <<<"$(channel_env_vars "$CHANNEL")"
-    collect_env "${channel_var_names[@]}"
-    env -i "${BASE_ENV[@]}" "${COLLECTED_ENV[@]}" \
+    run_constructed "${BASE_ENV[@]}" "${COLLECTED_ENV[@]}" \
         "EMO_ALLOW_SEND=1" \
         "EMO_ALLOWED_CHANNELS=$CHANNEL_ID" \
         "EMO_ALLOWED_CONVERSATIONS=$TARGET" \
@@ -632,6 +838,9 @@ fi
 if [ "$CHANNEL" = mock ]; then
     evidence "channel=$CHANNEL" "phase=send-marker" "result=PASS" \
         "marker=$INBOUND_MARKER" "source=fixture"
+elif [ "$LOOPBACK" -eq 1 ]; then
+    evidence "channel=$CHANNEL" "phase=send-marker" "result=PASS" \
+        "marker=$INBOUND_MARKER" "source=loopback-daemon" "delivery=synthetic-in-memory"
 else
     if [ -n "${EMO_VERIFY_PEER_SEND_CMD:-}" ]; then
         EMO_VERIFY_PEER_MARKER="$INBOUND_MARKER" \
@@ -680,12 +889,14 @@ evidence "channel=$CHANNEL" "phase=reply" "result=PASS" "reply_marker=$REPLY_MAR
 run_scans
 evidence "channel=$CHANNEL" "phase=leak-scan-live" "files=$SCAN_FILES_THIS_PASS" "hits=$TOTAL_HITS"
 
-if [ "$CHANNEL" = mock ]; then
+if [ "$CHANNEL" = mock ] || [ "$LOOPBACK" -eq 1 ]; then
+    stop_label=fixture
+    [ "$LOOPBACK" -eq 1 ] && stop_label="loopback daemon"
     if stop_pid "$DAEMON_PID" 15; then
         :
     else
         DAEMON_PID=""
-        die "$EXIT_STOP" "phase=stop result=FAIL: fixture did not stop cleanly"
+        die "$EXIT_STOP" "phase=stop result=FAIL: $stop_label did not stop cleanly"
     fi
     DAEMON_PID=""
 else
@@ -708,6 +919,34 @@ if [ "$CHANNEL" = mock ]; then
     ' "$WORK/evidence.json" >/dev/null ||
         die "$EXIT_DRIFT" "phase=reply-verification result=FAIL: fixture did not record the expected reply"
     evidence "channel=$CHANNEL" "phase=reply-verification" "result=PASS" "body_hash=$expected_hash"
+elif [ "$LOOPBACK" -eq 1 ]; then
+    # The receipt proves what the loopback service accepted: the exact reply
+    # body hash/size, the reply-to link to the inbound message, that only this
+    # channel's synthetic credential names arrived, and that its own argv holds
+    # no credential value. It contains no marker and no credential value.
+    [ -f "$WORK/loopback/receipt.json" ] ||
+        die "$EXIT_DRIFT" "phase=loopback-receipt result=FAIL: loopback service did not write a receipt"
+    expected_hash=$(sha256_hex "$REPLY_MARKER")
+    inbound_hash=$(sha256_hex "$INBOUND_MARKER")
+    jq -e --arg hash "$expected_hash" --arg inbound "$inbound_hash" \
+        --arg channel "$CHANNEL_ID" --arg target "$TARGET" --arg reply "$INBOUND_MESSAGE_ID" \
+        --argjson size "${#REPLY_MARKER}" '
+        (.result == "accepted") and
+        (.transport == "loopback") and
+        (.channel == $channel) and
+        (.conversation_id == $target) and
+        (.reply_to == $reply) and
+        (.inbound_message_id == $reply) and
+        (.inbound_sha256 == $inbound) and
+        (.body_sha256 == $hash) and
+        (.body_size == $size) and
+        (.env_required_present == true) and
+        (.env_foreign_absent == true) and
+        (.credential_in_argv == false)
+    ' "$WORK/loopback/receipt.json" >/dev/null ||
+        die "$EXIT_DRIFT" "phase=loopback-receipt result=FAIL: loopback receipt did not match the expected send/receive contract"
+    evidence "channel=$CHANNEL" "phase=loopback-receipt" "result=PASS" \
+        "body_hash=$expected_hash" "credential_in_argv=false" "platform=not-contacted"
 fi
 
 run_scans
