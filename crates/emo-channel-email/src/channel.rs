@@ -1231,7 +1231,7 @@ async fn submit(
             let references = parent
                 .references
                 .iter()
-                .map(|value| sanitize_header(value))
+                .map(|value| format!("<{}>", sanitize_header(value)))
                 .collect::<Vec<_>>()
                 .join(" ");
             let _ = writeln!(wire, "References: {references} {rfc_id}\r");
