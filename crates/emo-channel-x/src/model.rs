@@ -15,6 +15,8 @@ use emo_core::{
     EmoError, EmoResult, Envelope, InboundMessage, MessageKind, SecretBytes, now_unix_ms,
 };
 use serde::{Deserialize, Deserializer, de::Error as _};
+use serde_json::value::RawValue;
+use zeroize::Zeroizing;
 
 /// One DM event as returned by the read endpoints.
 #[derive(Clone, Default, Deserialize)]
@@ -47,17 +49,74 @@ pub struct DmAttachment {
     pub attachment_id: Option<String>,
 }
 
-/// Deserialize sensitive wire strings directly into zeroizing storage. The
-/// temporary `String` allocation is moved into `SecretBytes`, so no second
-/// plaintext copy is made and the owning allocation is wiped on drop.
+/// Borrow the raw token from the response, not a decoded string. `serde_json`
+/// otherwise uses non-zeroizing scratch space to unescape JSON strings.
 fn deserialize_optional_secret_bytes<'de, D>(
     deserializer: D,
 ) -> Result<Option<SecretBytes>, D::Error>
 where
     D: Deserializer<'de>,
 {
-    Option::<String>::deserialize(deserializer)
-        .map(|value| value.map(|value| SecretBytes::new(value.into_bytes())))
+    Option::<&RawValue>::deserialize(deserializer)?
+        .map(|raw| {
+            decode_secret_json_string(raw.get())
+                .ok_or_else(|| D::Error::custom("invalid sensitive X string"))
+        })
+        .transpose()
+}
+
+fn decode_secret_json_string(raw: &str) -> Option<SecretBytes> {
+    let encoded = raw.strip_prefix('"')?.strip_suffix('"')?;
+    // Decoding never expands beyond the encoded length. Reserve once so no
+    // partially decoded allocation can be freed during a reallocation.
+    let mut decoded = Zeroizing::new(Vec::with_capacity(encoded.len()));
+    let mut bytes = encoded.bytes();
+    while let Some(byte) = bytes.next() {
+        let byte = match byte {
+            b'\\' => match bytes.next()? {
+                byte @ (b'"' | b'\\' | b'/') => byte,
+                b'b' => 0x08,
+                b'f' => 0x0c,
+                b'n' => b'\n',
+                b'r' => b'\r',
+                b't' => b'\t',
+                b'u' => {
+                    let first = u32::from(decode_hex_quad(&mut bytes)?);
+                    let codepoint = if (0xd800..=0xdbff).contains(&first) {
+                        if bytes.next()? != b'\\' || bytes.next()? != b'u' {
+                            return None;
+                        }
+                        let second = u32::from(decode_hex_quad(&mut bytes)?);
+                        if !(0xdc00..=0xdfff).contains(&second) {
+                            return None;
+                        }
+                        0x10000 + ((first - 0xd800) << 10) + (second - 0xdc00)
+                    } else {
+                        first
+                    };
+                    let mut utf8 = Zeroizing::new([0; 4]);
+                    decoded.extend_from_slice(
+                        char::from_u32(codepoint)?
+                            .encode_utf8(utf8.as_mut_slice())
+                            .as_bytes(),
+                    );
+                    continue;
+                }
+                _ => return None,
+            },
+            b'"' | 0..=0x1f => return None,
+            byte => byte,
+        };
+        decoded.push(byte);
+    }
+    Some(SecretBytes::new(std::mem::take(&mut *decoded)))
+}
+
+fn decode_hex_quad(bytes: &mut std::str::Bytes<'_>) -> Option<u16> {
+    (0..4).try_fold(0_u16, |value, _| {
+        let digit = char::from(bytes.next()?).to_digit(16)? as u16;
+        Some((value << 4) | digit)
+    })
 }
 
 impl fmt::Debug for DmAttachment {
@@ -611,6 +670,38 @@ mod tests {
     }
 
     #[test]
+    fn escaped_sensitive_fields_decode_without_parser_scratch() {
+        let event: DmEvent = serde_json::from_slice(
+            r#"{
+                "text": "éa😀\n\t\r\b\f\"\\\/",
+                "attachments": [{"media_key":"key-1-\uD83D\uDE00"}, {"media_key":null}]
+            }"#
+            .as_bytes(),
+        )
+        .unwrap();
+        assert_eq!(
+            event.text.as_ref().map(SecretBytes::as_bytes),
+            Some("éa😀\n\t\r\u{8}\u{c}\"\\/".as_bytes())
+        );
+        assert_eq!(
+            event.attachments[0]
+                .media_key
+                .as_ref()
+                .map(SecretBytes::as_bytes),
+            Some("key-1-😀".as_bytes())
+        );
+        assert!(event.attachments[1].media_key.is_none());
+    }
+
+    #[test]
+    fn malformed_sensitive_strings_reject_the_page() {
+        for value in [r#""\uD800""#, r#""\uDC00""#, r#""\uD800A""#, "42"] {
+            let page = format!(r#"{{"data":[{{"text":{value}}}]}}"#);
+            assert!(serde_json::from_str::<DmEventPage>(&page).is_err());
+        }
+    }
+
+    #[test]
     fn conversation_ids_follow_the_documented_formats() {
         assert!(is_valid_conversation_id("123456789012345"));
         assert!(is_valid_conversation_id("1234567890123456789"));
@@ -707,13 +798,15 @@ mod tests {
 
     #[test]
     fn malformed_message_creates_are_distinct_from_intentional_ignores() {
-        let missing_id: DmEvent = serde_json::from_value(serde_json::json!({
-            "event_type": "MessageCreate",
-            "dm_conversation_id": "123456789012345",
-            "sender_id": "4",
-            "participant_ids": ["4"],
-            "text": "hello"
-        }))
+        let missing_id: DmEvent = serde_json::from_str(
+            r#"{
+                "event_type": "MessageCreate",
+                "dm_conversation_id": "123456789012345",
+                "sender_id": "4",
+                "participant_ids": ["4"],
+                "text": "hello"
+            }"#,
+        )
         .unwrap();
         assert!(missing_id.id.is_empty());
         assert!(message_create_is_malformed(&missing_id));

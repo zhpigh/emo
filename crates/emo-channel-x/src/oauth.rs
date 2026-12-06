@@ -37,9 +37,7 @@ impl PkcePair {
     /// satisfies the RFC 7636 requirement that the verifier be 43-128
     /// characters long.
     pub fn generate() -> Self {
-        let mut bytes = [0_u8; 32];
-        rand::rng().fill_bytes(&mut bytes);
-        let verifier = Zeroizing::new(BASE64_URL.encode(bytes));
+        let verifier = random_oauth_value();
         let challenge = challenge_for(&verifier);
         Self {
             verifier,
@@ -92,9 +90,13 @@ pub fn challenge_for(verifier: &str) -> String {
 /// `state` is not a bearer credential, but it must still be unguessable and
 /// must be checked exactly by the callback receiver before code exchange.
 pub fn generate_state() -> Zeroizing<String> {
-    let mut bytes = [0_u8; 32];
-    rand::rng().fill_bytes(&mut bytes);
-    Zeroizing::new(BASE64_URL.encode(bytes))
+    random_oauth_value()
+}
+
+fn random_oauth_value() -> Zeroizing<String> {
+    let mut bytes = Zeroizing::new([0_u8; 32]);
+    rand::rng().fill_bytes(bytes.as_mut_slice());
+    Zeroizing::new(BASE64_URL.encode(bytes.as_slice()))
 }
 
 /// Constant-time OAuth `state` validation for the callback receiver.

@@ -100,25 +100,17 @@ impl XConfig {
     /// variable is present but the access token is missing, the channel is
     /// still registered and reports [`ChannelReadiness::MissingCredentials`].
     pub fn from_env() -> Result<Option<Self>, EmoError> {
-        let access_token = std::env::var(ENV_ACCESS_TOKEN).ok().map(|value| {
-            // `std::env::var` returns an owning String that may contain the
-            // credential. Zeroize that original allocation after producing the
-            // normalized value instead of dropping it without scrubbing.
-            let normalized = value.trim().to_owned();
-            let _original = Zeroizing::new(value);
-            normalized
-        });
-        let client_id = std::env::var(ENV_CLIENT_ID)
-            .ok()
+        // Wrap the original credential before reading any other setting,
+        // including settings whose decoding may fail.
+        let access_token = env_text(ENV_ACCESS_TOKEN)?.map(Zeroizing::new);
+        let client_id = env_text(ENV_CLIENT_ID)?
             .map(|value| value.trim().to_owned())
             .filter(|value| !value.is_empty());
-        let redirect_uri = std::env::var(ENV_REDIRECT_URI)
-            .ok()
-            .filter(|v| !v.is_empty());
-        let readiness = std::env::var(ENV_READINESS).ok().filter(|v| !v.is_empty());
-        let poll_interval = std::env::var(ENV_POLL_INTERVAL_SECONDS).ok();
-        let max_results = std::env::var(ENV_MAX_RESULTS).ok();
-        let user_id = std::env::var(ENV_USER_ID).ok().filter(|v| !v.is_empty());
+        let redirect_uri = env_text(ENV_REDIRECT_URI)?.filter(|v| !v.is_empty());
+        let readiness = env_text(ENV_READINESS)?.filter(|v| !v.is_empty());
+        let poll_interval = env_text(ENV_POLL_INTERVAL_SECONDS)?;
+        let max_results = env_text(ENV_MAX_RESULTS)?;
+        let user_id = env_text(ENV_USER_ID)?.filter(|v| !v.is_empty());
 
         if access_token.is_none()
             && client_id.is_none()
@@ -127,12 +119,15 @@ impl XConfig {
             && poll_interval.is_none()
             && max_results.is_none()
             && user_id.is_none()
-            && std::env::var_os(ENV_ACCESS_TOKEN).is_none()
         {
             return Ok(None);
         }
 
-        let mut config = Self::new(access_token.unwrap_or_default());
+        let mut config = Self::new(
+            access_token
+                .as_ref()
+                .map_or_else(String::new, |value| value.trim().to_owned()),
+        );
         config.client_id = client_id;
         config.redirect_uri = redirect_uri;
         config.user_id = user_id;
@@ -267,6 +262,25 @@ impl fmt::Debug for XConfig {
     }
 }
 
+fn env_text(name: &'static str) -> Result<Option<String>, EmoError> {
+    decode_env_text(name, std::env::var(name))
+}
+
+fn decode_env_text(
+    name: &'static str,
+    value: Result<String, std::env::VarError>,
+) -> Result<Option<String>, EmoError> {
+    match value {
+        Ok(value) => Ok(Some(value)),
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(std::env::VarError::NotUnicode(value)) => {
+            // The invalid bytes may still contain credential material.
+            let _discarded = Zeroizing::new(value.into_encoded_bytes());
+            Err(EmoError::InvalidInput(format!("{name} must be Unicode")))
+        }
+    }
+}
+
 /// Parse the owner-attested readiness marker. An unknown value is an error
 /// rather than a silent default: an unrecognized marker must not be read as
 /// "verified".
@@ -320,6 +334,30 @@ fn parse_max_results(value: Option<&str>) -> Result<usize, EmoError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(unix)]
+    fn non_unicode_environment_settings_are_not_treated_as_absent() {
+        use std::{ffi::OsString, os::unix::ffi::OsStringExt as _};
+
+        assert_eq!(
+            decode_env_text(
+                ENV_POLL_INTERVAL_SECONDS,
+                Err(std::env::VarError::NotPresent)
+            )
+            .unwrap(),
+            None
+        );
+        let invalid = OsString::from_vec(vec![0xff]);
+        let error = decode_env_text(
+            ENV_POLL_INTERVAL_SECONDS,
+            Err(std::env::VarError::NotUnicode(invalid)),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(error, EmoError::InvalidInput(detail) if detail == "EMO_X_POLL_INTERVAL_SECONDS must be Unicode")
+        );
+    }
 
     #[test]
     fn readiness_markers_are_distinct_and_fail_closed() {

@@ -157,7 +157,10 @@ duplicate send.
 
 Bodies are held only in bounded volatile memory and the request/response path;
 application-owned response buffers, parsed body fields, attachment keys, and
-serialized request bodies use zeroizing storage. There is no body persistence,
+serialized request bodies use zeroizing storage. DM text and attachment keys
+are borrowed as raw JSON tokens and decoded into zeroizing storage so escapes do
+not put decoded plaintext in parser scratch space. X problem details are not
+decoded or displayed. There is no body persistence,
 disk spool, payload logging, telemetry, or cloud relay. Dedupe ids and
 ambiguous-send records are bounded and volatile. Ambiguous
 records contain only target, body hash, body size, timestamp, and eventual event

@@ -14,7 +14,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use bytes::{Bytes, BytesMut};
 use emo_core::EmoError;
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
 use url::Url;
 use zeroize::{Zeroize, Zeroizing};
 
@@ -319,48 +319,21 @@ pub fn retry_after_seconds(headers: &reqwest::header::HeaderMap) -> Option<u64> 
 }
 
 #[derive(Deserialize)]
-struct ProblemResponse {
-    #[serde(default)]
-    errors: Option<Vec<Problem>>,
+struct ProblemResponse<'a> {
+    #[serde(default, borrow)]
+    errors: Option<&'a serde_json::value::RawValue>,
 }
 
-#[derive(Deserialize)]
-struct Problem {
-    #[serde(
-        rename = "type",
-        default,
-        deserialize_with = "deserialize_optional_zeroizing_string"
-    )]
-    kind: Option<Zeroizing<String>>,
-}
-
-fn deserialize_optional_zeroizing_string<'de, D>(
-    deserializer: D,
-) -> Result<Option<Zeroizing<String>>, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    Option::<String>::deserialize(deserializer).map(|value| value.map(Zeroizing::new))
-}
-
-/// Summarize a documented problem list without quoting message content.
+/// Treat a nonempty problem list as a rejection. Even a plausible-looking
+/// problem type may echo message content, so never decode or display its text.
 fn problem_summary(bytes: &[u8]) -> Option<String> {
-    let response: ProblemResponse = serde_json::from_slice(bytes).ok()?;
-    let kind = response.errors?.into_iter().next()?.kind?;
-    let kind = kind.rsplit('/').next().unwrap_or(kind.as_str());
-    // Problem types are machine identifiers, but the response is still
-    // untrusted. Permit only a bounded slug so an echoed body can never become
-    // a log field.
-    let safe = !kind.is_empty()
-        && kind.len() <= 64
-        && kind
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_');
-    Some(if safe {
-        kind.to_owned()
-    } else {
-        "unknown".into()
-    })
+    let response: ProblemResponse<'_> = serde_json::from_slice(bytes).ok()?;
+    let errors = response
+        .errors?
+        .get()
+        .strip_prefix('[')?
+        .strip_suffix(']')?;
+    (!errors.trim().is_empty()).then(|| "problem details omitted".into())
 }
 
 #[derive(Serialize)]
@@ -537,7 +510,6 @@ pub const DEFAULT_RETRY_AFTER_SECONDS: u64 = 60;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     #[test]
     fn query_paths_match_the_documented_routes() {
@@ -630,22 +602,14 @@ mod tests {
     }
 
     #[test]
-    fn problem_summaries_name_the_problem_not_the_content() {
-        let value = json!({
-            "errors": [{
-                "type": "https://api.x.com/2/problems/dm-duplicate-problem",
-                "title": "message mentions  it was a duplicate",
-                "status": 409
-            }]
-        });
-        let value = serde_json::to_vec(&value).unwrap();
+    fn problem_summaries_never_echo_even_slug_shaped_content() {
+        let response = br#"{"errors":[{"type":"fixture-private-text","title":"example"}]}"#;
         assert_eq!(
-            problem_summary(&value).as_deref(),
-            Some("dm-duplicate-problem")
+            problem_summary(response).as_deref(),
+            Some("problem details omitted")
         );
-        assert!(!problem_summary(&value).unwrap().contains("message text"));
-        let hostile = json!({"errors": [{"type": "private message text"}]});
-        let hostile = serde_json::to_vec(&hostile).unwrap();
-        assert_eq!(problem_summary(&hostile).as_deref(), Some("unknown"));
+        assert!(problem_summary(br#"{"errors":[ ]}"#).is_none());
+        assert!(problem_summary(br#"{"errors":null}"#).is_none());
+        assert!(problem_summary(br#"{"data":[]}"#).is_none());
     }
 }
