@@ -1219,7 +1219,7 @@ mod tests {
             Some(qoder_dir.clone().into_os_string()),
         )
         .unwrap();
-        let mut report = run_sync(&setup_options).unwrap();
+        let report = run_sync(&setup_options).unwrap();
         for (id, expected) in [("codebuddy-cli", &codebuddy), ("qoder", &qoder)] {
             let harness = report
                 .harnesses
