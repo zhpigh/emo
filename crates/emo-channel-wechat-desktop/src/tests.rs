@@ -169,7 +169,7 @@ impl DesktopUi for FakeUi {
         let mut state = self.state.lock().unwrap();
         let draft = state.draft.clone();
         if let Some(active) = state.observation.active.as_mut() {
-            active.draft = draft;
+            active.draft = draft.clone();
         }
         state.observation.composer_status = if draft.is_empty() {
             crate::readiness::ComposerStatus::Empty
