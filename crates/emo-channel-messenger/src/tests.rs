@@ -149,10 +149,8 @@ async fn requires_reply_and_validates_text_without_network() {
                 Some("mid.1")
             )
             .await,
-        Err(
-            EmoError::MessageTooLarge { size, limit }
+        Err(EmoError::MessageTooLarge { size, limit })
             if size == DEFAULT_MAX_MESSAGE_BYTES + 1 && limit == DEFAULT_MAX_MESSAGE_BYTES,
-        )
     ));
     assert!(transport.calls.lock().unwrap().is_empty());
 }
