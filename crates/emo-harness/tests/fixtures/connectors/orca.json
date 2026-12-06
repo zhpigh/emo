@@ -37,20 +37,24 @@
     "registered": [
       {
         "name": "emo",
-        "source": "/fixture/bin/emo-mcp"
+        "source": "/fixture/bin/emo-mcp",
+        "origin": "Own"
       }
     ],
     "expected_error": "AlreadyInstalled",
+    "expected_origin": "Own",
     "expected_argv": []
   },
   "conflict": {
     "registered": [
       {
         "name": "emo",
-        "source": "/fixture/other/bin/other-mcp"
+        "source": "/fixture/other/bin/other-mcp",
+        "origin": "Inherited"
       }
     ],
     "expected_error": "AlreadyInstalled",
+    "expected_origin": "Inherited",
     "expected_argv": []
   },
   "missing_target": {
@@ -71,8 +75,60 @@
     "harness.plan"
   ],
   "listing_shape_samples": {
-    "note": "Synthetic shapes the tolerant listing parser accepts. `orca bot tools --json` was not executed in this batch, so the real listing shape is not pinned here; an unreadable listing fails closed.",
+    "note": "The first three accepted samples are the official listing envelope of `orca bot tools --bot <handle> --json`, checked against Orca 1.4.291 on 2026-12-06 with the ids and names redacted. The remaining samples are bare listing shapes kept for other connectors; they are not Orca's shape. `own` entries were empty on that machine, so their real field names are still unobserved: only a non-empty `name` string is read and any other shape fails closed.",
     "accepted": [
+      {
+        "id": "00000000-0000-4000-8000-000000000000",
+        "ok": true,
+        "result": {
+          "agent": "claude",
+          "own": [],
+          "inherited": [],
+          "hostMcpServers": false,
+          "problems": {}
+        },
+        "_meta": {
+          "runtimeId": "00000000-0000-4000-8000-000000000000"
+        }
+      },
+      {
+        "id": "00000000-0000-4000-8000-000000000000",
+        "ok": true,
+        "result": {
+          "agent": "claude",
+          "own": [
+            {
+              "name": "emo",
+              "detail": "",
+              "remote": false
+            }
+          ],
+          "inherited": [],
+          "hostMcpServers": false,
+          "problems": {}
+        },
+        "_meta": {
+          "runtimeId": "00000000-0000-4000-8000-000000000000"
+        }
+      },
+      {
+        "id": "00000000-0000-4000-8000-000000000000",
+        "ok": true,
+        "result": {
+          "agent": "claude",
+          "own": [],
+          "inherited": [
+            {
+              "name": "emo"
+            }
+          ],
+          "hostMcpServers": false,
+          "problems": {}
+        },
+        "_meta": {
+          "runtimeId": "00000000-0000-4000-8000-000000000000"
+        }
+      },
       {
         "tools": [
           {
@@ -98,6 +154,34 @@
       }
     ],
     "rejected": [
+      {
+        "id": "00000000-0000-4000-8000-000000000000",
+        "ok": false,
+        "error": {
+          "code": "invalid_argument",
+          "message": "Name the bot with --bot, or run this from the bot's chat."
+        }
+      },
+      {
+        "ok": true,
+        "result": {
+          "agent": "claude",
+          "own": [
+            {
+              "detail": ""
+            }
+          ],
+          "inherited": []
+        }
+      },
+      {
+        "ok": true,
+        "result": {
+          "agent": "claude",
+          "own": "not-a-list",
+          "inherited": []
+        }
+      },
       {
         "note": "a listed tool without a readable name is not silently skipped"
       },

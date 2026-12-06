@@ -16,8 +16,10 @@ pub const CONNECTOR_ADAPTERS: &[ConnectorAdapter] = &[ORCA];
 ///
 /// The command shapes are taken from Orca 1.4.291's official
 /// `orca agent-context --json` schema (`schemaVersion` 1, 429 commands),
-/// captured on 2026-12-06 and pinned by the offline fixture. This entry does
-/// not claim that a live installation was performed.
+/// captured on 2026-12-06 and pinned by the offline fixture. The listing shape
+/// is taken from Orca 1.4.291's `orca bot tools --bot <handle> --json`, checked
+/// the same day. This entry does not claim that a live installation was
+/// performed.
 pub const ORCA: ConnectorAdapter = ConnectorAdapter {
     id: "orca",
     label: "Orca",
@@ -44,5 +46,5 @@ pub const ORCA: ConnectorAdapter = ConnectorAdapter {
     ],
     docs_url: "https://github.com/zhpigh/emo/blob/master/docs/orca-integration.md",
     adapter_version: "0.1.0",
-    verification: "official Orca CLI surface and orca agent-context schemaVersion 1 snapshot (429 commands, captured 2026-12-06) plus offline fixtures; live orca bot tools add/rm installation was not executed in this batch",
+    verification: "official Orca CLI surface, orca agent-context schemaVersion 1 snapshot (429 commands) and the official orca bot tools --json listing envelope, all captured 2026-12-06, plus offline fixtures; live orca bot tools add/rm installation was not executed in this batch",
 };

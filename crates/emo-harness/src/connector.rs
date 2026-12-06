@@ -41,18 +41,41 @@ pub enum InstallTargetKind {
 }
 
 /// A resolved install target.
+///
+/// The fields are private on purpose. A target can only be built by
+/// [`resolve_install_target`], which proves that the path is absolute and
+/// names an executable file, so an invalid target cannot be handed to
+/// [`plan_install`] from outside this module. [`plan_install`] re-checks the
+/// path anyway, so a target that was forged inside the crate is still
+/// refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum InstallTarget {
-    /// The absolute path of the local `emo-mcp` executable.
-    McpBinary(PathBuf),
+pub struct InstallTarget {
+    kind: InstallTargetKind,
+    path: PathBuf,
 }
 
 impl InstallTarget {
+    /// Which local artifact this target names.
+    pub fn kind(&self) -> InstallTargetKind {
+        self.kind
+    }
+
     /// Absolute path of the resolved executable.
     pub fn path(&self) -> &Path {
-        match self {
-            InstallTarget::McpBinary(path) => path.as_path(),
+        &self.path
+    }
+
+    /// Build a target, refusing anything that is not an absolute path.
+    fn mcp_binary(path: PathBuf) -> Result<Self, ConnectorError> {
+        if !path.is_absolute() {
+            return Err(ConnectorError::TargetNotResolved {
+                reason: "the install target is not an absolute path",
+            });
         }
+        Ok(Self {
+            kind: InstallTargetKind::McpBinary,
+            path,
+        })
     }
 }
 
@@ -95,6 +118,20 @@ pub struct ConnectorAdapter {
     pub verification: &'static str,
 }
 
+/// Where a listed tool comes from.
+///
+/// The origin decides how a listed name is treated. A name the bot owns and a
+/// name it inherits both occupy the tool name, so both refuse an install.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolOrigin {
+    /// The bot's own tool: it is registered on the bot itself.
+    Own,
+    /// A tool the bot inherits from its owner's own agent setup.
+    Inherited,
+    /// A tool from a listing shape that does not say where it comes from.
+    Unknown,
+}
+
 /// A tool the Harness already reports for the target bot.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RegisteredTool {
@@ -104,6 +141,8 @@ pub struct RegisteredTool {
     /// It is kept for diagnostics only and is never used to decide that a
     /// same-name tool may be replaced.
     pub source: Option<String>,
+    /// Where the listed tool comes from.
+    pub origin: ToolOrigin,
 }
 
 /// A planned command. `argv` is a complete argument vector that the caller
@@ -123,6 +162,7 @@ pub enum ConnectorError {
     AlreadyInstalled {
         tool: String,
         source: Option<String>,
+        origin: ToolOrigin,
     },
     /// The tool is not registered, so there is nothing to remove.
     NotInstalled { tool: String },
@@ -143,10 +183,15 @@ pub enum ConnectorError {
 impl fmt::Display for ConnectorError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            ConnectorError::AlreadyInstalled { tool, .. } => {
+            ConnectorError::AlreadyInstalled { tool, origin, .. } => {
+                let origin = match origin {
+                    ToolOrigin::Own => "its own tool",
+                    ToolOrigin::Inherited => "a tool it inherits",
+                    ToolOrigin::Unknown => "a listed tool",
+                };
                 write!(
                     formatter,
-                    "tool '{tool}' is already registered; it is not replaced"
+                    "tool '{tool}' is already taken by {origin}; it is not replaced"
                 )
             }
             ConnectorError::NotInstalled { tool } => {
@@ -220,6 +265,9 @@ impl TargetInputs {
 /// then a sibling of the running executable, then `PATH`. A candidate must be
 /// an absolute path to an existing executable file; anything else fails
 /// closed instead of registering a path that cannot start.
+///
+/// This is the only way to obtain an [`InstallTarget`], so a target handed to
+/// [`plan_install`] has already been proven absolute and executable.
 pub fn resolve_install_target(
     inputs: &TargetInputs,
     is_executable: impl Fn(&Path) -> bool,
@@ -273,7 +321,7 @@ fn checked_target(
             reason: "the resolved path is not an executable file",
         });
     }
-    Ok(InstallTarget::McpBinary(candidate.to_path_buf()))
+    InstallTarget::mcp_binary(candidate.to_path_buf())
 }
 
 /// Command that lists the tools already registered for the target bot.
@@ -292,6 +340,8 @@ pub fn plan_preflight(
 ///
 /// The call fails closed when a tool with the same name is already
 /// registered. No add, no remove and no overwrite is planned in that case.
+/// A name the bot inherits counts as taken too: registering the same name
+/// again would collide with the inherited tool.
 pub fn plan_install(
     adapter: &ConnectorAdapter,
     target: &InstallTarget,
@@ -299,6 +349,11 @@ pub fn plan_install(
     registered: &[RegisteredTool],
 ) -> Result<ConnectorCommand, ConnectorError> {
     let bot = validate_bot(bot)?;
+    if !target.path().is_absolute() {
+        return Err(ConnectorError::TargetNotResolved {
+            reason: "the install target is not an absolute path",
+        });
+    }
     if adapter.requires_human_auth {
         return Err(ConnectorError::HumanAuthRequired {
             command: adapter
@@ -313,6 +368,7 @@ pub fn plan_install(
         return Err(ConnectorError::AlreadyInstalled {
             tool: adapter.tool_name.to_owned(),
             source: existing.source.clone(),
+            origin: existing.origin,
         });
     }
     Ok(ConnectorCommand {
@@ -329,14 +385,19 @@ pub fn plan_install(
 /// Command that removes the registered tool from the target bot.
 ///
 /// Removing a tool that is not registered is reported as
-/// [`ConnectorError::NotInstalled`] so the caller can stay idempotent.
+/// [`ConnectorError::NotInstalled`] so the caller can stay idempotent. Only
+/// a tool the bot owns is removable: a name it inherits belongs to the
+/// owner's setup, not to the bot.
 pub fn plan_remove(
     adapter: &ConnectorAdapter,
     bot: &str,
     registered: &[RegisteredTool],
 ) -> Result<ConnectorCommand, ConnectorError> {
     let bot = validate_bot(bot)?;
-    if !registered.iter().any(|tool| tool.name == adapter.tool_name) {
+    if !registered
+        .iter()
+        .any(|tool| tool.name == adapter.tool_name && tool.origin == ToolOrigin::Own)
+    {
         return Err(ConnectorError::NotInstalled {
             tool: adapter.tool_name.to_owned(),
         });
@@ -349,41 +410,92 @@ pub fn plan_remove(
 
 /// Parse the Harness's own tool listing into registered tools.
 ///
-/// The listing shape belongs to the Harness, not to emo, so the parser stays
-/// tolerant of the documented shapes: a top-level array, an object with a
-/// `tools` array, or an object with a `mcpServers` map. An entry whose name
-/// cannot be read fails the whole parse, because a missed name would hide a
-/// conflict.
+/// Orca's official listing is an envelope, not a bare list. The shape was
+/// checked against `orca bot tools --bot <handle> --json` on Orca 1.4.291 on
+/// 2026-12-06:
+///
+/// ```text
+/// {"id":<request id>,"ok":true,
+///  "result":{"agent":<str>,"own":[…],"inherited":[{"name":<str>}],
+///            "hostMcpServers":<bool>,"problems":{}},
+///  "_meta":{"runtimeId":<str>}}
+/// ```
+///
+/// An error envelope (`"ok":false` with an `error` object) and any entry
+/// without a readable name fail closed, because a missed name would hide a
+/// conflict. The tool name is the only field the parser reads; the other
+/// fields Orca reports are diagnostics.
 pub fn parse_registered_tools(json_text: &str) -> Result<Vec<RegisteredTool>, ConnectorError> {
     let value: serde_json::Value =
         serde_json::from_str(json_text).map_err(|_| ConnectorError::PreflightUnreadable {
             reason: "the listing is not valid JSON",
         })?;
-    let entries = tool_entries(&value).ok_or(ConnectorError::PreflightUnreadable {
+    if let Some(object) = value.as_object()
+        && (object.contains_key("ok") || object.contains_key("error"))
+    {
+        return parse_listing_envelope(object);
+    }
+    let entries = listing_entries(&value).ok_or(ConnectorError::PreflightUnreadable {
         reason: "the listing has no recognizable tool list",
     })?;
     let mut tools = Vec::new();
     for entry in entries {
-        let (name, source) = match entry {
-            ToolEntry::Named(name, source) => (name.to_owned(), source.map(str::to_owned)),
-            ToolEntry::Object(object) => {
-                let name = object
-                    .get("name")
-                    .and_then(serde_json::Value::as_str)
-                    .ok_or(ConnectorError::PreflightUnreadable {
-                        reason: "a listed tool has no readable name",
-                    })?;
-                let source = object
-                    .get("source")
-                    .or_else(|| object.get("command"))
-                    .and_then(serde_json::Value::as_str)
-                    .map(str::to_owned);
-                (name.to_owned(), source)
-            }
-        };
-        tools.push(RegisteredTool { name, source });
+        tools.push(named_tool(entry, ToolOrigin::Unknown)?);
     }
     Ok(tools)
+}
+
+/// Read the official listing envelope.
+fn parse_listing_envelope(
+    object: &serde_json::Map<String, serde_json::Value>,
+) -> Result<Vec<RegisteredTool>, ConnectorError> {
+    if object.get("ok").and_then(serde_json::Value::as_bool) == Some(false) {
+        return Err(ConnectorError::PreflightUnreadable {
+            reason: "the listing reports that the command failed",
+        });
+    }
+    if object.contains_key("error") {
+        return Err(ConnectorError::PreflightUnreadable {
+            reason: "the listing carries an error",
+        });
+    }
+    let result = object
+        .get("result")
+        .and_then(serde_json::Value::as_object)
+        .ok_or(ConnectorError::PreflightUnreadable {
+            reason: "the listing envelope has no result object",
+        })?;
+    let mut tools = Vec::new();
+    for (key, origin) in [
+        ("own", ToolOrigin::Own),
+        ("inherited", ToolOrigin::Inherited),
+    ] {
+        let entries = result
+            .get(key)
+            .and_then(serde_json::Value::as_array)
+            .ok_or(ConnectorError::PreflightUnreadable {
+                reason: "the listing result has no readable tool list",
+            })?;
+        for entry in entries {
+            tools.push(named_tool(strict_tool_entry(entry)?, origin)?);
+        }
+    }
+    Ok(tools)
+}
+
+/// Read one entry of the official listing.
+///
+/// The official listing reports each tool as an object. Only an object with a
+/// non-empty `name` string is accepted; every other shape fails closed,
+/// because an entry the parser cannot name might be a conflict it would
+/// otherwise miss.
+fn strict_tool_entry(value: &serde_json::Value) -> Result<ToolEntry<'_>, ConnectorError> {
+    match value {
+        serde_json::Value::Object(object) => Ok(ToolEntry::Object(object)),
+        _ => Err(ConnectorError::PreflightUnreadable {
+            reason: "a listed tool is not an object with a readable name",
+        }),
+    }
 }
 
 enum ToolEntry<'a> {
@@ -391,15 +503,54 @@ enum ToolEntry<'a> {
     Object(&'a serde_json::Map<String, serde_json::Value>),
 }
 
-/// Normalize the documented listing shapes into a flat entry list.
-fn tool_entries(value: &serde_json::Value) -> Option<Vec<ToolEntry<'_>>> {
+/// Read the name of one listed tool.
+///
+/// The name must be a non-empty string. Every other shape fails closed: an
+/// entry the parser cannot name might be a conflict it would otherwise miss.
+fn named_tool(entry: ToolEntry<'_>, origin: ToolOrigin) -> Result<RegisteredTool, ConnectorError> {
+    let (name, source) = match entry {
+        ToolEntry::Named(name, source) => (name, source),
+        ToolEntry::Object(object) => {
+            let name = object
+                .get("name")
+                .and_then(serde_json::Value::as_str)
+                .ok_or(ConnectorError::PreflightUnreadable {
+                    reason: "a listed tool has no readable name",
+                })?;
+            let source = object
+                .get("source")
+                .or_else(|| object.get("command"))
+                .and_then(serde_json::Value::as_str);
+            (name, source)
+        }
+    };
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(ConnectorError::PreflightUnreadable {
+            reason: "a listed tool has no readable name",
+        });
+    }
+    Ok(RegisteredTool {
+        name: name.to_owned(),
+        source: source.map(str::to_owned),
+        origin,
+    })
+}
+
+/// Normalize a bare listing shape into a flat entry list.
+///
+/// These shapes are not Orca's: Orca's own listing is an envelope. They stay
+/// here so another connector can be added without changing this module's
+/// contract, and a listing in one of these shapes is read with an unknown
+/// origin, which is treated as a taken name.
+fn listing_entries(value: &serde_json::Value) -> Option<Vec<ToolEntry<'_>>> {
     match value {
-        serde_json::Value::Array(items) => items.iter().map(tool_entry).collect(),
+        serde_json::Value::Array(items) => Some(items.iter().map(tool_entry).collect::<Vec<_>>()),
         serde_json::Value::Object(object) => {
             for key in ["tools", "mcpServers", "servers"] {
                 match object.get(key) {
                     Some(serde_json::Value::Array(items)) => {
-                        return items.iter().map(tool_entry).collect();
+                        return Some(items.iter().map(tool_entry).collect::<Vec<_>>());
                     }
                     Some(serde_json::Value::Object(map)) => {
                         return Some(
@@ -424,11 +575,13 @@ fn tool_entries(value: &serde_json::Value) -> Option<Vec<ToolEntry<'_>>> {
     }
 }
 
-fn tool_entry(value: &serde_json::Value) -> Option<ToolEntry<'_>> {
+fn tool_entry(value: &serde_json::Value) -> ToolEntry<'_> {
     match value {
-        serde_json::Value::String(name) => Some(ToolEntry::Named(name, None)),
-        serde_json::Value::Object(object) => Some(ToolEntry::Object(object)),
-        _ => None,
+        serde_json::Value::String(name) => ToolEntry::Named(name, None),
+        serde_json::Value::Object(object) => ToolEntry::Object(object),
+        // A listed entry that is neither a name nor an object has no readable
+        // name, and the caller turns that into a fail-closed error.
+        _ => ToolEntry::Named("", None),
     }
 }
 
@@ -478,4 +631,48 @@ fn render(
         argv.push(rendered);
     }
     Ok(argv)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ORCA;
+
+    /// A target that never went through [`resolve_install_target`] must still
+    /// be refused by the plan, and no command may be produced for it.
+    ///
+    /// The target's fields are private, so this is the only way to hold one
+    /// that skipped the resolver, and it proves the plan does its own check
+    /// instead of trusting where the target came from.
+    #[test]
+    fn a_forged_relative_target_is_refused_by_the_plan() {
+        let forged = InstallTarget {
+            kind: InstallTargetKind::McpBinary,
+            path: PathBuf::from("relative/emo-mcp"),
+        };
+        let error = plan_install(&ORCA, &forged, "emo-bot", &[]).unwrap_err();
+        assert!(matches!(error, ConnectorError::TargetNotResolved { .. }));
+    }
+
+    /// The same holds for the constructor every target goes through.
+    #[test]
+    fn the_constructor_refuses_a_relative_path() {
+        let error = InstallTarget::mcp_binary(PathBuf::from("relative/emo-mcp")).unwrap_err();
+        assert!(matches!(error, ConnectorError::TargetNotResolved { .. }));
+    }
+
+    /// A target the resolver produced is accepted and keeps its path.
+    #[test]
+    fn a_resolved_target_is_accepted_by_the_plan() {
+        let path = PathBuf::from("/fixture/bin/emo-mcp");
+        let inputs = TargetInputs {
+            env_override: Some(path.clone()),
+            current_exe: None,
+            path_entries: Vec::new(),
+        };
+        let target = resolve_install_target(&inputs, |candidate| candidate == path).unwrap();
+        let command = plan_install(&ORCA, &target, "emo-bot", &[]).unwrap();
+        assert_eq!(command.argv[4], "/fixture/bin/emo-mcp");
+        assert_eq!(command.target, Some(target));
+    }
 }

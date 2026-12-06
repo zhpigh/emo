@@ -12,7 +12,7 @@ pub use capability::{
 };
 pub use connector::{
     ConnectorAdapter, ConnectorCommand, ConnectorError, InstallTarget, InstallTargetKind,
-    RegisteredTool, TargetInputs, parse_registered_tools, plan_install, plan_preflight,
+    RegisteredTool, TargetInputs, ToolOrigin, parse_registered_tools, plan_install, plan_preflight,
     plan_remove, resolve_install_target,
 };
 pub use registry::ADAPTERS;
