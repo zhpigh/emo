@@ -359,9 +359,9 @@ run_selftest() {
         printf '[%s] FAIL self-test happy path failed with exit %s\n' "$(timestamp_utc)" "$happy_rc" >&2
         exit "$happy_rc"
     fi
-    grep -q -F "VERIFY PASS channel=mock" "$happy_log" || {
+    grep -q -F "VERIFY PASS channel=mock mode=mock" "$happy_log" || {
         sed -n '1,200p' "$happy_log" >&2
-        die "$EXIT_DRIFT" "self-test happy path did not print VERIFY PASS"
+        die "$EXIT_DRIFT" "self-test happy path did not print VERIFY PASS with mode=mock"
     }
     if [ "$negative_rc" -eq 0 ]; then
         sed -n '1,200p' "$negative_log" >&2
@@ -392,39 +392,71 @@ run_selftest() {
         exit "$EXIT_DRIFT"
     fi
 
-    # Regression for S4: a credential-like value must reach a child through the
-    # environment only. The probe reports the value's hash from its environment
-    # and checks its own argv (including what `ps` observes) for the literal
-    # value. A wrapper that passed `NAME=value` as an argument would fail here.
+    # Regression for S4. A probe alone cannot distinguish the old
+    # `env -i NAME=value` launcher from the current one: both deliver the value
+    # through the child's environment, and the child's own argv is clean either
+    # way. A PATH shim for `env` observes the wrapper's argv, where the old
+    # mechanism leaks the value. The self-test runs both mechanisms and
+    # requires the old one to leak (proving the shim can see the failure mode)
+    # and the current one never to spawn `env` at all.
     local probe_value probe_hash probe_log probe_rc probe_out
     probe_value="EMO-VERIFY-probe-$(random_hex 12)"
     probe_hash=$(sha256_hex "$probe_value")
     probe_log="$WORK/selftest/env-wrapper.log"
+    local shim_dir shim_old_log shim_new_log old_out old_rc
+    shim_dir="$WORK/selftest/argv-shim"
+    shim_old_log="$WORK/selftest/argv-old.log"
+    shim_new_log="$WORK/selftest/argv-new.log"
+    mkdir -p "$shim_dir"
+    cat >"$shim_dir/env" <<'SHIM'
+#!/usr/bin/env bash
+# Test-only shim: record this process's argv, then delegate to the real env.
+{ printf 'begin\n'; printf '%s\n' "$0" "$@"; printf 'end\n'; } >>"${EMO_VERIFY_ARGV_LOG:?}"
+exec /usr/bin/env "$@"
+SHIM
+    chmod +x "$shim_dir/env"
+    rm -f "$shim_old_log" "$shim_new_log"
+
+    local probe_script
+    probe_script='
+        value=${EMO_VERIFY_PROBE_VALUE:-}
+        if [ -n "$value" ]; then printf "env_present=1\n"; else printf "env_present=0\n"; fi
+        hash=$(printf "%s" "$value" | sha256sum 2>/dev/null | awk "{print \$1}")
+        [ -n "$hash" ] || hash=$(printf "%s" "$value" | shasum -a 256 2>/dev/null | awk "{print \$1}")
+        printf "env_hash=%s\n" "$hash"
+        argv_hit=0
+        for arg in "$@"; do case "$arg" in *"$value"*) argv_hit=1 ;; esac; done
+        case "$0" in *"$value"*) argv_hit=1 ;; esac
+        psv=$(ps -o args= -p $$ 2>/dev/null || true)
+        case "$psv" in *"$value"*) argv_hit=1 ;; esac
+        printf "argv_hit=%s\n" "$argv_hit"
+        printf "arg0=%s\n" "$0"
+        printf "argc=%s\n" "$#"
+    '
+
+    # Positive control: the old mechanism, resolved through PATH, must put the
+    # value in the env shim's argv. The probe's own view stays clean, which is
+    # exactly why the shim (not the probe) is the regression detector.
+    old_rc=0
+    old_out=$(EMO_VERIFY_ARGV_LOG="$shim_old_log" PATH="$shim_dir:$PATH" \
+        env -i "PATH=$shim_dir:$PATH" "EMO_VERIFY_PROBE_VALUE=$probe_value" \
+        /bin/sh -c "$probe_script" probe 2>/dev/null) || old_rc=$?
+    if [ "$old_rc" -ne 0 ] ||
+        ! printf '%s\n' "$old_out" | grep -q '^env_present=1$' ||
+        ! printf '%s\n' "$old_out" | grep -q '^argv_hit=0$' ||
+        ! grep -q -F "$probe_value" "$shim_old_log"; then
+        printf 'old-style control output:\n%s\n' "$old_out" >&2
+        die "$EXIT_DRIFT" "env-wrapper: the old env -i control did not leak into the shim's argv, so the shim cannot detect the failure mode"
+    fi
+
+    # Current mechanism: no env(1) process is spawned, so the shim records
+    # nothing, while the probe still receives the value through the environment.
     probe_rc=0
     probe_out=$(run_isolated \
-        "HOME=$selftest_home" "PATH=$PATH" "TMPDIR=${TMPDIR:-/tmp}" "LANG=${LANG:-C}" \
+        "HOME=$selftest_home" "PATH=$shim_dir:$PATH" "TMPDIR=${TMPDIR:-/tmp}" "LANG=${LANG:-C}" \
+        "EMO_VERIFY_ARGV_LOG=$shim_new_log" \
         "EMO_VERIFY_PROBE_VALUE=$probe_value" \
-        /bin/sh -c '
-            value=${EMO_VERIFY_PROBE_VALUE:-}
-            if [ -n "$value" ]; then
-                printf "env_present=1\n"
-            else
-                printf "env_present=0\n"
-            fi
-            hash=$(printf "%s" "$value" | sha256sum 2>/dev/null | awk "{print \$1}")
-            [ -n "$hash" ] || hash=$(printf "%s" "$value" | shasum -a 256 2>/dev/null | awk "{print \$1}")
-            printf "env_hash=%s\n" "$hash"
-            argv_hit=0
-            for arg in "$@"; do
-                case "$arg" in *"$value"*) argv_hit=1 ;; esac
-            done
-            case "$0" in *"$value"*) argv_hit=1 ;; esac
-            psv=$(ps -o args= -p $$ 2>/dev/null || true)
-            case "$psv" in *"$value"*) argv_hit=1 ;; esac
-            printf "argv_hit=%s\n" "$argv_hit"
-            printf "arg0=%s\n" "$0"
-            printf "argc=%s\n" "$#"
-        ' probe 2>"$probe_log") || probe_rc=$?
+        /bin/sh -c "$probe_script" probe 2>"$probe_log") || probe_rc=$?
     if [ "$probe_rc" -ne 0 ]; then
         sed -n '1,50p' "$probe_log" >&2
         printf '[%s] FAIL env-wrapper probe exited %s\n' "$(timestamp_utc)" "$probe_rc" >&2
@@ -437,6 +469,13 @@ run_selftest() {
         ! printf '%s\n' "$probe_out" | grep -q '^argc=0$'; then
         printf '%s\n' "$probe_out" | sed -n '1,20p' >&2
         die "$EXIT_DRIFT" "env-wrapper: credential-like value did not arrive via the environment only"
+    fi
+    if [ -e "$shim_new_log" ]; then
+        sed -n '1,20p' "$shim_new_log" >&2 2>/dev/null || true
+        if grep -q -F "$probe_value" "$shim_new_log" 2>/dev/null; then
+            die "$EXIT_DRIFT" "env-wrapper: a wrapper's argv recorded the synthetic credential value"
+        fi
+        die "$EXIT_DRIFT" "env-wrapper: the launcher spawned an env wrapper; export in-shell and exec instead"
     fi
 
     # Loopback case: the real emo CLI drives a synthetic in-process service over
@@ -458,9 +497,13 @@ run_selftest() {
         printf '[%s] FAIL self-test loopback exited %s\n' "$(timestamp_utc)" "$loopback_rc" >&2
         exit "$loopback_rc"
     fi
-    grep -q -F "VERIFY PASS channel=discord" "$loopback_log" || {
+    grep -q -E "phase=daemon-channel-connect .*mode=loopback" "$loopback_log" || {
         sed -n '1,200p' "$loopback_log" >&2
-        die "$EXIT_DRIFT" "self-test loopback did not print VERIFY PASS"
+        die "$EXIT_DRIFT" "self-test loopback connect line was not tagged mode=loopback"
+    }
+    grep -q -E "VERIFY PASS channel=discord mode=loopback" "$loopback_log" || {
+        sed -n '1,200p' "$loopback_log" >&2
+        die "$EXIT_DRIFT" "self-test loopback did not print VERIFY PASS mode=loopback"
     }
     grep -q -F "phase=loopback-receipt" "$loopback_log" || {
         sed -n '1,200p' "$loopback_log" >&2
@@ -508,8 +551,10 @@ run_selftest() {
     evidence "suite=selftest" "case=happy-path" "result=PASS" "exit=0"
     evidence "suite=selftest" "case=negative-control" "result=PASS" "exit=$EXIT_LEAK" "leak=detected"
     evidence "suite=selftest" "case=env-isolation" "result=PASS" "exit=0" "outer_leak_ignored=1"
-    evidence "suite=selftest" "case=env-wrapper" "result=PASS" "exit=0" "env=present" "argv=clean"
-    evidence "suite=selftest" "case=loopback" "channel=discord" "result=PASS" "exit=0" "platform=not-contacted"
+    evidence "suite=selftest" "case=env-wrapper" "result=PASS" "exit=0" \
+        "env=present" "argv=clean" "wrapper=none" "old_style=leak-detected"
+    evidence "suite=selftest" "case=loopback" "channel=discord" "result=PASS" "exit=0" \
+        "mode=loopback" "platform=not-contacted"
     printf '[%s] SELFTEST PASS\n' "$(timestamp_utc)"
 }
 
@@ -673,6 +718,16 @@ else
         die "$EXIT_USAGE" "missing --target or EMO_VERIFY_TARGET for channel $CHANNEL"
 fi
 
+# Evidence mode. A synthetic loopback PASS must never be readable as a real
+# channel PASS, so every shared success line carries this tag.
+if [ "$CHANNEL" = mock ]; then
+    RUN_MODE=mock
+elif [ "$LOOPBACK" -eq 1 ]; then
+    RUN_MODE=loopback
+else
+    RUN_MODE=live
+fi
+
 COLLECTED_ENV=()
 if [ "$LOOPBACK" -eq 1 ]; then
     # Synthetic-only: never read the operator's credentials. The fake service
@@ -820,7 +875,7 @@ if ! wait_for_connected; then
     printf '%s\n' "$DOCTOR_OUT" | sed -n '/channels:/,$p' >&2 || true
     die "$EXIT_DAEMON" "phase=daemon-channel-connect channel=$CHANNEL_ID result=FAIL: channel did not report connected=true within ${CONNECT_TIMEOUT}s"
 fi
-evidence "channel=$CHANNEL" "phase=daemon-channel-connect" "result=PASS" "connected=true"
+evidence "channel=$CHANNEL" "phase=daemon-channel-connect" "result=PASS" "connected=true" "mode=$RUN_MODE"
 
 if [ "$CHANNEL" = wechat ]; then
     status_json=$(child "$EMO_CLI" --home "$EMO_HOME" \
@@ -960,5 +1015,5 @@ if [ "$TOTAL_HITS" -gt 0 ]; then
     die "$EXIT_LEAK" "落盘检查 FAIL: $TOTAL_HITS hit(s); marker reached disk or diagnostics"
 fi
 
-printf '[%s] VERIFY PASS channel=%s inbound_marker=%s reply_marker=%s message_id=%s files=%s hits=0\n' \
-    "$(timestamp_utc)" "$CHANNEL" "$INBOUND_MARKER" "$REPLY_MARKER" "$INBOUND_MESSAGE_ID" "$SCAN_FILES_THIS_PASS"
+printf '[%s] VERIFY PASS channel=%s mode=%s inbound_marker=%s reply_marker=%s message_id=%s files=%s hits=0\n' \
+    "$(timestamp_utc)" "$CHANNEL" "$RUN_MODE" "$INBOUND_MARKER" "$REPLY_MARKER" "$INBOUND_MESSAGE_ID" "$SCAN_FILES_THIS_PASS"

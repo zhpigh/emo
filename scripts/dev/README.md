@@ -105,6 +105,11 @@ The harness distinguishes four different claims. They are not interchangeable:
    names/hashes receipt. This proves the live orchestration and the
    credential-environment boundary. It does **not** exercise a channel crate,
    a platform API, or real account addressing. It is not "the channel works".
+   Every shared success line carries an explicit mode tag:
+   `phase=daemon-channel-connect … mode=loopback` and
+   `VERIFY PASS channel=… mode=loopback`; real runs print `mode=live` and the
+   offline fixture prints `mode=mock`, so a tier-2 line cannot be mistaken for
+   a tier-3 line.
 3. **Live `daemon-committed` (real platform configured).** The receive leg
    proves the daemon's ring holds a message whose text equals the exact marker
    and that the channel reports `connected=true`; it does not prove which real
@@ -173,13 +178,21 @@ reads or writes a Harness config under the operator's real `$HOME` or
 The scripts themselves create their work directory under the host `TMPDIR`; the
 emo children are then pointed at a `TMPDIR` inside that work directory.
 
-## Offline CI self-test (including the negative control)
+## Offline self-test (wired into `just check`)
 
-Build once, then run the harness without credentials or network access:
+`just check` includes the `verify-selftest` recipe, so CI and every local
+completion gate run the offline self-test. The recipe builds only the two
+binaries it drives and binds the run to them:
 
 ```sh
-cargo build --workspace
-scripts/dev/verify-channel.sh --self-test
+cargo build -q -p emo-cli -p emo-testkit --bins
+scripts/dev/verify-channel.sh --self-test --bin-dir target/debug
+```
+
+It needs no credentials and no network. The Harness runs are operator commands,
+not part of the gate:
+
+```sh
 scripts/dev/verify-harness.sh claude-code
 scripts/dev/verify-harness.sh codex
 scripts/dev/verify-harness.sh generic
@@ -188,8 +201,8 @@ scripts/dev/verify-harness.sh generic
 `--self-test` runs every offline case, each in its own constructed-environment
 child:
 
-1. **happy path** — a full `mock` flow: must print `VERIFY PASS channel=mock`
-   and exit `0`;
+1. **happy path** — a full `mock` flow: must print
+   `VERIFY PASS channel=mock mode=mock` and exit `0`;
 2. **negative control** — the fixture deliberately writes the inbound marker to
    a disposable `leak-canary.log` inside the temporary home. The script must
    fail at the leak scan, print `落盘检查 FAIL`, name the hit path, and exit `7`.
@@ -200,14 +213,23 @@ child:
    them: the run must exit `0` and the outside file must not exist. This is the
    regression test for the earlier false PASS, where an inherited variable could
    turn the fixture into a leak writer outside the scanned roots;
-4. **env-wrapper** — a probe child receives a synthetic credential-like value.
-   It must see the value's SHA-256 in its environment and must **not** find the
-   literal value in its own argv (`$0`, positional args, or `ps -o args=`). This
-   is the regression test for a launcher that passed `NAME=value` to `env` or
-   any other process's argv;
+4. **env-wrapper (argv shim)** — a probe alone cannot tell the old
+   `env -i NAME=value` launcher from the current one: both deliver the value
+   through the child's environment and the child's own argv is clean either
+   way. The self-test therefore puts an `env` shim first on `PATH` that records
+   its own argv, and runs both mechanisms:
+   - **positive control, old mechanism:** `env -i …` resolved through `PATH`
+     must leave the synthetic value in the shim's argv log (and the probe's own
+     `argv_hit` stays `0`, which is why the shim is needed). If the shim does
+     not see the leak, the detector is broken and the self-test fails;
+   - **current mechanism:** the probe must see the value's SHA-256 in its
+     environment, its own argv (`$0`, positional args, `ps -o args=`) must stay
+     clean, and the shim log must be **absent** — the current launcher spawns
+     no `env`, so nothing can put the value in a wrapper's argv;
 5. **loopback** — `discord --loopback` drives the real `emo` CLI against the
-   synthetic loopback service. It must print `VERIFY PASS channel=discord`, pass
-   `phase=loopback-receipt`, and report `credential_in_argv=false`;
+   synthetic loopback service. Its connect line and `VERIFY PASS` line must both
+   carry `mode=loopback`, it must pass `phase=loopback-receipt`, and it must
+   report `credential_in_argv=false`;
 6. **missing credentials** — `discord`, `telegram`, and `slack` with no
    credentials must exit `3` and name only their own variables.
 
@@ -217,9 +239,10 @@ Loopback and the env-wrapper probe require `python3` (standard library only);
 Inner exit codes are passed through: if the happy path fails with `4`/`5`/`6`,
 `--self-test` exits with that same code after printing the inner log. Code `8`
 means the self-test found a semantic violation (unexpected success, missing
-required strings, the env-isolation case leaking, the env-wrapper probe seeing
-a value in argv, or a loopback receipt mismatch), not that the leak scan itself
-ran.
+required strings, the env-isolation case leaking, the env-wrapper shim seeing
+the value in a wrapper argv or failing to see it in the old-mechanism control,
+a loopback line missing `mode=loopback`, or a loopback receipt mismatch), not
+that the leak scan itself ran.
 
 The fixture comes from `crates/emo-testkit`; the loopback service is the
 Python file in this directory:
@@ -344,8 +367,10 @@ home still owned by a live daemon or killing the wrong process.
   - `$WORK/peer/send.out` and `send.err` — output of the operator's own
     outbound send command, which may legitimately echo the marker it is sending;
     it is operator tooling, not an emo artifact;
-  - the `--self-test` driver transcripts under `$WORK/selftest/` — they quote the
-    synthetic markers and hit paths by construction;
+  - the `--self-test` driver transcripts under `$WORK/selftest/` — they quote
+    the synthetic markers and hit paths by construction, and the deliberate
+    old-mechanism control writes the synthetic probe value into
+    `argv-old.log` to prove the shim can see a wrapper argv leak;
   - platform-side storage and the far side of a live channel.
 - The scanner ignores symlinks, sockets, and FIFOs and reads regular files only.
 - Matching is **literal byte substring** only. Base64, compression, sharding, or
