@@ -29,7 +29,9 @@ Allowed in logs: channel id, conversation id, message id, sender hash, kind,
 byte size, status, retention counts, error category.
 
 Forbidden in logs: message bodies, attachment bytes, app secrets, tenant access
-tokens, capability tokens, full platform event JSON, raw sender ids.
+tokens, capability tokens, full platform event JSON, raw sender ids. Mastodon
+envelope references contain account ids, so the daemon redacts Mastodon message
+and conversation ids; Messenger conversation ids are also redacted.
 
 `SECRET` environment values are read only by the daemon process. Setup writes
 only environment-variable names/`EMO_HOME` into Harness configs, never secret

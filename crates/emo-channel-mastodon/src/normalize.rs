@@ -103,10 +103,17 @@ pub fn parse_notification(value: &Value) -> Option<MastodonNotification> {
         return None;
     }
     let reply_to = match status.get("in_reply_to_id") {
-        None | Some(Value::Null) => None,
+        None | Some(Value::Null) => match status.get("in_reply_to_account_id") {
+            None | Some(Value::Null) => None,
+            Some(_) => return None,
+        },
         Some(value) => {
             let parent = bounded_id(value.as_str()?)?;
-            Some(message_reference(&account_id, &parent))
+            let parent_account_id = bounded_id(status.get("in_reply_to_account_id")?.as_str()?)?;
+            // The envelope reply reference is useful only for a parent in the
+            // same account conversation. Cross-account replies remain valid
+            // notifications but must not manufacture a same-account parent.
+            (parent_account_id == account_id).then(|| message_reference(&account_id, &parent))
         }
     };
     let mention_values = status.get("mentions")?.as_array()?;
@@ -463,6 +470,7 @@ mod tests {
                 "account": {"id": "7"},
                 "content": "<p>Hello &amp; welcome</p><p>Second line<br>third</p>",
                 "in_reply_to_id": "98",
+                "in_reply_to_account_id": "7",
                 "mentions": [{"id": "8"}]
             }
         });
@@ -492,6 +500,28 @@ mod tests {
         value["status"]["id"] = json!("9");
         value["status"]["account"]["id"] = json!("8");
         assert!(parse_notification(&value).is_none());
+    }
+
+    #[test]
+    fn parent_references_require_the_official_parent_account_to_match() {
+        let mut value = json!({
+            "id": "1", "type": "mention", "created_at": "2026-12-06T12:34:56.000Z",
+            "account": {"id": "7"},
+            "status": {
+                "id": "9", "account": {"id": "7"}, "content": "<p>x</p>",
+                "in_reply_to_id": "8", "in_reply_to_account_id": "8", "mentions": []
+            }
+        });
+        let notification = parse_notification(&value).unwrap();
+        assert_eq!(notification.reply_to, None);
+
+        value["status"]["in_reply_to_account_id"] = Value::Null;
+        assert!(parse_notification(&value).is_none());
+        value["status"]["in_reply_to_account_id"] = json!("7");
+        value["status"]["in_reply_to_id"] = Value::Null;
+        assert!(parse_notification(&value).is_none());
+        value["status"]["in_reply_to_account_id"] = Value::Null;
+        assert_eq!(parse_notification(&value).unwrap().reply_to, None);
     }
 
     #[test]

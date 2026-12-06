@@ -47,6 +47,14 @@ impl SeenIds {
         }
         false
     }
+
+    fn remove(&mut self, id: &str) {
+        if self.ids.remove(id)
+            && let Some(index) = self.order.iter().position(|candidate| candidate == id)
+        {
+            self.order.remove(index);
+        }
+    }
 }
 
 #[derive(Default)]
@@ -60,14 +68,25 @@ impl ReplyTargets {
         self.ids.contains(id)
     }
 
-    fn insert(&mut self, id: String) {
-        if self.ids.insert(id.clone()) {
-            self.order.push_back(id);
-            while self.order.len() > REPLY_TARGET_CAPACITY {
-                if let Some(old) = self.order.pop_front() {
-                    self.ids.remove(&old);
-                }
+    /// Returns `true` when this call inserted a new target.
+    fn insert(&mut self, id: String) -> bool {
+        if !self.ids.insert(id.clone()) {
+            return false;
+        }
+        self.order.push_back(id);
+        while self.order.len() > REPLY_TARGET_CAPACITY {
+            if let Some(old) = self.order.pop_front() {
+                self.ids.remove(&old);
             }
+        }
+        true
+    }
+
+    fn remove(&mut self, id: &str) {
+        if self.ids.remove(id)
+            && let Some(index) = self.order.iter().position(|candidate| candidate == id)
+        {
+            self.order.remove(index);
         }
     }
 }
@@ -156,17 +175,35 @@ impl MastodonChannel {
                     notification.account_id, notification.status_id
                 )
             });
-        let mut seen = self.seen.lock().unwrap();
-        if seen.contains(&id) {
+        if self.seen.lock().unwrap().contains(&id) {
             return false;
         }
-        if self.sender.try_send(notification).is_err() {
+        let Ok(permit) = self.sender.try_reserve() else {
+            return false;
+        };
+        let target_inserted = target
+            .as_ref()
+            .is_some_and(|target| self.reply_targets.lock().unwrap().insert(target.clone()));
+        let already_seen = self.seen.lock().unwrap().insert(id.clone());
+        if already_seen {
+            if target_inserted {
+                self.reply_targets
+                    .lock()
+                    .unwrap()
+                    .remove(target.as_deref().unwrap());
+            }
             return false;
         }
-        if let Some(target) = target {
-            self.reply_targets.lock().unwrap().insert(target);
+        if permit.send(notification).is_err() {
+            self.seen.lock().unwrap().remove(&id);
+            if target_inserted {
+                self.reply_targets
+                    .lock()
+                    .unwrap()
+                    .remove(target.as_deref().unwrap());
+            }
+            return false;
         }
-        seen.insert(id);
         true
     }
 }
@@ -394,20 +431,37 @@ async fn run_poll_loop(
                         "mention:{}:{}",
                         notification.account_id, notification.status_id
                     );
-                    tokio::select! {
+                    // Reserve queue capacity first, then register send authority
+                    // before `Permit::send` can wake the receiver. A caller that
+                    // replies immediately after delivery must not race this write.
+                    let permit = tokio::select! {
                         _ = stop.changed() => {
                             connected.store(false, Ordering::SeqCst);
                             return;
                         }
-                        result = sender.send(notification) => {
-                            if result.is_err() {
-                                connected.store(false, Ordering::SeqCst);
-                                return;
-                            }
+                        result = sender.reserve() => result,
+                    };
+                    let Ok(permit) = permit else {
+                        connected.store(false, Ordering::SeqCst);
+                        return;
+                    };
+                    let target_inserted =
+                        reply_targets.lock().unwrap().insert(reply_target.clone());
+                    let already_seen = seen.lock().unwrap().insert(id.clone());
+                    if already_seen {
+                        if target_inserted {
+                            reply_targets.lock().unwrap().remove(&reply_target);
                         }
+                        continue;
                     }
-                    reply_targets.lock().unwrap().insert(reply_target);
-                    seen.lock().unwrap().insert(id);
+                    if permit.send(notification).is_err() {
+                        seen.lock().unwrap().remove(&id);
+                        if target_inserted {
+                            reply_targets.lock().unwrap().remove(&reply_target);
+                        }
+                        connected.store(false, Ordering::SeqCst);
+                        return;
+                    }
                     unseen += 1;
                 }
                 if !started {
@@ -433,17 +487,7 @@ async fn run_poll_loop(
             }
             Err(error) => {
                 connected.store(false, Ordering::SeqCst);
-                if matches!(
-                    &error,
-                    TransportError::ResponseTooLarge
-                        | TransportError::Unauthorized
-                        | TransportError::Forbidden
-                        | TransportError::NotFound
-                        | TransportError::Malformed
-                ) || matches!(
-                    &error,
-                    TransportError::Http { status } if (300..500).contains(status)
-                ) {
+                if is_permanent_error(&error) {
                     tracing::warn!(error = %error, "Mastodon polling paused");
                     return;
                 }
@@ -467,6 +511,20 @@ async fn run_poll_loop(
         }
     }
     connected.store(false, Ordering::SeqCst);
+}
+
+fn is_permanent_error(error: &TransportError) -> bool {
+    matches!(
+        error,
+        TransportError::ResponseTooLarge
+            | TransportError::Unauthorized
+            | TransportError::Forbidden
+            | TransportError::NotFound
+            | TransportError::Malformed
+    ) || matches!(
+        error,
+        TransportError::Http { status } if (300..500).contains(status) && !matches!(status, 408 | 429)
+    )
 }
 
 fn retry_delay(error: &TransportError, failures: u32) -> Duration {
@@ -542,6 +600,38 @@ mod tests {
                     notifications: Vec::new(),
                     next_max_id: None,
                 }))
+        }
+
+        async fn create_status(
+            &self,
+            _text: &str,
+            _reply_to: &str,
+            _visibility: &str,
+        ) -> Result<String, TransportError> {
+            Ok("100".into())
+        }
+    }
+
+    struct TimeoutThenEmptyTransport {
+        requests: StdMutex<Vec<Option<String>>>,
+    }
+
+    #[async_trait]
+    impl MastodonTransport for TimeoutThenEmptyTransport {
+        async fn mention_notifications(
+            &self,
+            max_id: Option<&str>,
+        ) -> Result<NotificationPage, TransportError> {
+            let mut requests = self.requests.lock().unwrap();
+            requests.push(max_id.map(str::to_owned));
+            if requests.len() == 1 {
+                Err(TransportError::Http { status: 408 })
+            } else {
+                Ok(NotificationPage {
+                    notifications: Vec::new(),
+                    next_max_id: None,
+                })
+            }
         }
 
         async fn create_status(
@@ -661,6 +751,31 @@ mod tests {
                 .await,
             Err(EmoError::InvalidInput(_))
         ));
+    }
+
+    #[tokio::test]
+    async fn observed_reply_is_authorized_before_delivery_wakes_receiver() {
+        let transport = Arc::new(SequenceTransport {
+            requests: StdMutex::new(Vec::new()),
+            pages: StdMutex::new([page(&["99"], None)].into()),
+        });
+        let channel = MastodonChannel::with_transport(config(true, &["7"]), transport).unwrap();
+        channel.connect().await.unwrap();
+        let inbound = tokio::time::timeout(Duration::from_secs(1), channel.next_event())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(inbound.envelope.message_id, "mention:7:99");
+        let sent = channel
+            .send_text(
+                "mention:7",
+                &SecretBytes::from_text("synthetic"),
+                Some(inbound.envelope.message_id.as_str()),
+            )
+            .await
+            .unwrap();
+        assert_eq!(sent.message_id, "100");
+        channel.shutdown().await;
     }
 
     #[tokio::test]
@@ -888,6 +1003,10 @@ mod tests {
         assert_eq!(seen.ids.len(), SEEN_CAPACITY);
         assert!(!seen.contains("notification-0"));
         assert!(seen.contains(&format!("notification-{SEEN_CAPACITY}")));
+        seen.remove(&format!("notification-{SEEN_CAPACITY}"));
+        assert!(!seen.contains(&format!("notification-{SEEN_CAPACITY}")));
+        assert_eq!(seen.ids.len(), SEEN_CAPACITY - 1);
+        assert_eq!(seen.order.len(), SEEN_CAPACITY - 1);
 
         let mut targets = ReplyTargets::default();
         for index in 0..=REPLY_TARGET_CAPACITY {
@@ -896,6 +1015,51 @@ mod tests {
         assert_eq!(targets.ids.len(), REPLY_TARGET_CAPACITY);
         assert!(!targets.contains("mention:7:0"));
         assert!(targets.contains(&format!("mention:7:{REPLY_TARGET_CAPACITY}")));
+        targets.remove(&format!("mention:7:{REPLY_TARGET_CAPACITY}"));
+        assert!(!targets.contains(&format!("mention:7:{REPLY_TARGET_CAPACITY}")));
+        assert_eq!(targets.ids.len(), REPLY_TARGET_CAPACITY - 1);
+        assert_eq!(targets.order.len(), REPLY_TARGET_CAPACITY - 1);
+    }
+
+    #[test]
+    fn request_timeout_and_rate_limit_statuses_are_retryable() {
+        assert!(!is_permanent_error(&TransportError::Http { status: 408 }));
+        assert!(!is_permanent_error(&TransportError::Http { status: 429 }));
+        assert!(!is_permanent_error(&TransportError::Http { status: 500 }));
+        assert!(!is_permanent_error(&TransportError::Network));
+        for status in [300, 400, 401, 403, 404, 422] {
+            assert!(is_permanent_error(&TransportError::Http { status }));
+        }
+    }
+
+    #[tokio::test]
+    async fn request_timeout_is_retried_instead_of_pausing() {
+        let transport = Arc::new(TimeoutThenEmptyTransport {
+            requests: StdMutex::new(Vec::new()),
+        });
+        let (sender, _receiver) = mpsc::channel(EVENT_QUEUE_CAPACITY);
+        let connected = Arc::new(AtomicBool::new(false));
+        let seen = Arc::new(Mutex::new(SeenIds::default()));
+        let (stop_sender, stop_receiver) = watch::channel(false);
+        let task = tokio::spawn(run_poll_loop(
+            transport.clone(),
+            sender,
+            connected,
+            seen,
+            Arc::new(Mutex::new(ReplyTargets::default())),
+            Duration::from_millis(1),
+            stop_receiver,
+        ));
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while transport.requests.lock().unwrap().len() < 2 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("HTTP 408 must be retried");
+        let _ = stop_sender.send(true);
+        task.await.unwrap();
+        assert!(transport.requests.lock().unwrap().len() >= 2);
     }
 
     #[tokio::test]
