@@ -460,6 +460,22 @@ async fn spawn_webhook_pump(
     }
 }
 
+fn log_message_id<'a>(channel: &str, message_id: &'a str) -> &'a str {
+    if channel == "mastodon" {
+        "<redacted>"
+    } else {
+        message_id
+    }
+}
+
+fn log_conversation_id<'a>(channel: &str, conversation_id: &'a str) -> &'a str {
+    if matches!(channel, "mastodon" | "messenger") {
+        "<redacted>"
+    } else {
+        conversation_id
+    }
+}
+
 async fn spawn_channel_pump(
     channel_id: String,
     channel: Arc<dyn Channel>,
@@ -479,7 +495,10 @@ async fn spawn_channel_pump(
                 if let Err(error) = accept_inbound(&shared, &message).await {
                     tracing::warn!(
                         channel = %channel_id,
-                        message_id = %message.envelope.message_id,
+                        message_id = %log_message_id(
+                            channel_id.as_str(),
+                            message.envelope.message_id.as_str()
+                        ),
                         size = message.envelope.size,
                         error = %error,
                         "rejected inbound message"
@@ -537,8 +556,14 @@ async fn accept_inbound(
     }
     shared.publish(message);
     tracing::info!(
-        message_id = %message.envelope.message_id,
-        conversation_id = %message.envelope.conversation_id,
+        message_id = %log_message_id(
+            message.envelope.source.as_str(),
+            message.envelope.message_id.as_str()
+        ),
+        conversation_id = %log_conversation_id(
+            message.envelope.source.as_str(),
+            message.envelope.conversation_id.as_str()
+        ),
         channel = %message.envelope.source,
         size = message.envelope.size,
         retained,
@@ -988,11 +1013,10 @@ async fn send_message(
                 .await?;
             tracing::info!(
                 channel = %sent.channel,
-                conversation_id = %if sent.channel == "messenger" {
-                    "<redacted>"
-                } else {
+                conversation_id = %log_conversation_id(
+                    sent.channel.as_str(),
                     sent.conversation_id.as_str()
-                },
+                ),
                 message_id = %sent.message_id,
                 size = sent.size,
                 "sent outbound message"
@@ -1018,6 +1042,15 @@ async fn send_message(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn platform_identifiers_are_redacted_in_daemon_logs() {
+        assert_eq!(log_message_id("mastodon", "mention:7:99"), "<redacted>");
+        assert_eq!(log_conversation_id("mastodon", "mention:7"), "<redacted>");
+        assert_eq!(log_conversation_id("messenger", "psid:7"), "<redacted>");
+        assert_eq!(log_message_id("feishu", "om_7"), "om_7");
+        assert_eq!(log_conversation_id("feishu", "oc_7"), "oc_7");
+    }
 
     #[tokio::test]
     async fn ipc_accept_failure_closes_daemon_and_releases_home_lock() {
