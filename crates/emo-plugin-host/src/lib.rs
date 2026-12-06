@@ -916,15 +916,14 @@ mod tests {
 
         assert!(!manager.info("directory-marker").unwrap().enabled);
         assert_eq!(manager.list().unwrap().len(), 2);
-        assert_eq!(
-            manager
+        assert!(
+            !manager
                 .list()
                 .unwrap()
                 .iter()
                 .find(|plugin| plugin.manifest.id == "directory-marker")
                 .unwrap()
-                .enabled,
-            false
+                .enabled
         );
         assert_eq!(manager.enabled_channels().unwrap().len(), 1);
         assert!(matches!(

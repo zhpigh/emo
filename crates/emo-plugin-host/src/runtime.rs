@@ -1089,6 +1089,14 @@ mod tests {
     use sha2::{Digest, Sha256};
     use std::fs;
 
+    struct ScriptInstallOptions<'a> {
+        timeout_ms: u64,
+        send: bool,
+        credentials: &'a [&'a str],
+        environment: &'a [&'a str],
+        protocol_version: u32,
+    }
+
     fn install_script(
         root: &Path,
         id: &str,
@@ -1102,11 +1110,13 @@ mod tests {
             root,
             id,
             script,
-            timeout_ms,
-            send,
-            credentials,
-            environment,
-            PROTOCOL_VERSION_V1,
+            ScriptInstallOptions {
+                timeout_ms,
+                send,
+                credentials,
+                environment,
+                protocol_version: PROTOCOL_VERSION_V1,
+            },
         )
     }
 
@@ -1114,12 +1124,15 @@ mod tests {
         root: &Path,
         id: &str,
         script: &str,
-        timeout_ms: u64,
-        send: bool,
-        credentials: &[&str],
-        environment: &[&str],
-        protocol_version: u32,
+        options: ScriptInstallOptions<'_>,
     ) -> (PluginManager, InstalledPlugin, PathBuf) {
+        let ScriptInstallOptions {
+            timeout_ms,
+            send,
+            credentials,
+            environment,
+            protocol_version,
+        } = options;
         let source = root.join(format!("source-{id}"));
         let executable = source.join("bin/plugin");
         fs::create_dir_all(executable.parent().unwrap()).unwrap();
@@ -1327,11 +1340,13 @@ mod tests {
             temp.path(),
             "idle-connected",
             &script,
-            1_000,
-            false,
-            &[],
-            &[],
-            PROTOCOL_VERSION_V2,
+            ScriptInstallOptions {
+                timeout_ms: 1_000,
+                send: false,
+                credentials: &[],
+                environment: &[],
+                protocol_version: PROTOCOL_VERSION_V2,
+            },
         );
         let channel = PluginChannel::new(installed, directory, manager).unwrap();
 
@@ -1356,11 +1371,13 @@ mod tests {
             temp.path(),
             "idle-disconnected",
             &script,
-            1_000,
-            false,
-            &[],
-            &[],
-            PROTOCOL_VERSION_V2,
+            ScriptInstallOptions {
+                timeout_ms: 1_000,
+                send: false,
+                credentials: &[],
+                environment: &[],
+                protocol_version: PROTOCOL_VERSION_V2,
+            },
         );
         let channel = PluginChannel::new(installed, directory, manager).unwrap();
         let pump_channel = channel.clone();
@@ -1399,11 +1416,13 @@ mod tests {
             temp.path(),
             "exit-connected",
             &script,
-            1_000,
-            false,
-            &[],
-            &[],
-            PROTOCOL_VERSION_V2,
+            ScriptInstallOptions {
+                timeout_ms: 1_000,
+                send: false,
+                credentials: &[],
+                environment: &[],
+                protocol_version: PROTOCOL_VERSION_V2,
+            },
         );
         let channel = PluginChannel::new(installed, directory.clone(), manager).unwrap();
         let message = channel.next_event().await.unwrap();

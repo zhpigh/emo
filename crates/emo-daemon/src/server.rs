@@ -1116,6 +1116,7 @@ mod tests {
 
             async fn send_file(
                 &self,
+                _conversation_id: &str,
                 _file_name: &str,
                 _bytes: &SecretBytes,
                 _reply_to: Option<&str>,
