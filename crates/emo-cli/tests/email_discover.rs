@@ -135,6 +135,34 @@ fn email_discover_reads_stdin_when_positional_is_omitted() {
 }
 
 #[test]
+fn email_discover_accepts_unterminated_stdin_at_eof() {
+    let home = tempfile::tempdir().unwrap();
+    let mut child = cli(home.path(), &["email", "discover", "--json"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("run emo CLI");
+    {
+        let mut stdin = child.stdin.take().expect("stdin pipe");
+        stdin
+            .write_all(b"user@corp.example")
+            .expect("write unterminated address to stdin");
+    }
+
+    let output = child.wait_with_output().expect("collect emo CLI output");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(stdout.contains("generic-imap-smtp"));
+    assert!(stdout.contains("\"source\": \"generic_fallback\""));
+    assert!(!stdout.contains("user@corp.example"));
+}
+
+#[test]
 fn email_discover_times_out_on_open_stdin_without_a_complete_line() {
     for input in ["", "alice@example.com"] {
         let home = tempfile::tempdir().unwrap();

@@ -553,25 +553,21 @@ async fn run() -> anyhow::Result<ExitCode> {
 }
 
 fn read_discovery_address(address: Option<String>) -> anyhow::Result<String> {
-    use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
-
     if let Some(address) = address.filter(|address| address != "-") {
         return Ok(address);
     }
 
+    let stdin = std::io::stdin().lock();
+    // A producer that opens the pipe and stalls must not own CLI liveness.
+    read_discovery_address_from(&stdin, Duration::from_secs(5))
+}
+
+fn read_discovery_address_from(stdin: &impl AsFd, timeout: Duration) -> anyhow::Result<String> {
     // RFC 5321's SMTP path limit is 256 octets including the angle brackets.
     // Leave room for CRLF separately; this is a stdin bound, not validation.
     const MAX_ADDRESS_BYTES: usize = 254;
-    // A producer that opens the pipe and stalls must not own CLI liveness.
-    const STDIN_TIMEOUT: Duration = Duration::from_secs(5);
-    let deadline = Instant::now() + STDIN_TIMEOUT;
-    let stdin = std::io::stdin().lock();
-    let original_flags = fcntl_getfl(&stdin)?;
-    fcntl_setfl(&stdin, original_flags | OFlags::NONBLOCK)?;
-    let result = read_stdin_line(&stdin, MAX_ADDRESS_BYTES, deadline);
-    // Restore the inherited descriptor flags even when input is rejected.
-    fcntl_setfl(&stdin, original_flags)?;
-    result
+    let deadline = Instant::now() + timeout;
+    read_stdin_line(stdin, MAX_ADDRESS_BYTES, deadline)
 }
 
 fn read_stdin_line(
@@ -594,12 +590,13 @@ fn read_stdin_line(
                 || (filled == max_address_bytes + 1 && input[filled - 1] == b'\r'),
             "email address exceeds the stdin limit of {max_address_bytes} bytes"
         );
+        // Poll instead of setting O_NONBLOCK on stdin. File status flags are
+        // shared with the caller's inherited descriptor, and default signal
+        // termination bypasses any restoration that a destructor could perform.
+        wait_until_readable(stdin, deadline)?;
         let count = match read(stdin, &mut input[filled..]) {
             Ok(count) => count,
-            Err(Errno::AGAIN) => {
-                wait_until_readable(stdin, deadline)?;
-                continue;
-            }
+            Err(Errno::AGAIN) => continue,
             Err(Errno::INTR) => continue,
             Err(error) => return Err(error.into()),
         };
@@ -613,15 +610,19 @@ fn read_stdin_line(
                 newline + 1 == end,
                 "invalid email address: extra stdin data"
             );
-            // Nonblocking reads drain bytes queued before or during this read.
-            // Draining also catches bytes beyond the fixed read buffer; bytes
-            // delivered only after EAGAIN are outside this one-line contract.
+            // Drain bytes queued before or during this read, including bytes
+            // beyond the fixed buffer. For blocking stdin, a zero-time poll is
+            // the EAGAIN boundary; bytes delivered only afterward are outside
+            // this one-line contract.
             let mut extra = [0; 1];
             loop {
                 anyhow::ensure!(
                     Instant::now() < deadline,
                     "timed out draining trailing stdin data"
                 );
+                if !poll_readable(stdin, Duration::ZERO)? {
+                    break;
+                }
                 match read(stdin, &mut extra) {
                     Ok(0) | Err(Errno::AGAIN) => break,
                     Err(Errno::INTR) => continue,
@@ -644,22 +645,33 @@ fn read_stdin_line(
 }
 
 fn wait_until_readable(stdin: &impl AsFd, deadline: Instant) -> anyhow::Result<()> {
-    use rustix::event::{PollFd, PollFlags, Timespec, poll};
-    use rustix::io::Errno;
-
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
         anyhow::ensure!(
             !remaining.is_zero(),
             "timed out waiting for one email address line on stdin"
         );
-        let timeout =
-            Timespec::try_from(remaining).map_err(|_| anyhow::anyhow!("invalid stdin timeout"))?;
+        if poll_readable(stdin, remaining)? {
+            return Ok(());
+        }
+    }
+}
+
+fn poll_readable(stdin: &impl AsFd, timeout: Duration) -> anyhow::Result<bool> {
+    use rustix::event::{PollFd, PollFlags, Timespec, poll};
+    use rustix::io::Errno;
+
+    let timeout =
+        Timespec::try_from(timeout).map_err(|_| anyhow::anyhow!("invalid stdin timeout"))?;
+    loop {
         let mut fds = [PollFd::new(stdin, PollFlags::IN)];
         match poll(&mut fds, Some(&timeout)) {
-            Ok(0) => anyhow::bail!("timed out waiting for one email address line on stdin"),
-            Ok(_) => return Ok(()),
-            Err(Errno::INTR) => continue,
+            Ok(0) => return Ok(false),
+            Ok(_) => return Ok(true),
+            // A zero-time drain can retry without extending any deadline. For
+            // a timed wait, let the caller recompute the remaining duration.
+            Err(Errno::INTR) if timeout.is_zero() => continue,
+            Err(Errno::INTR) => return Ok(false),
             Err(error) => return Err(error.into()),
         }
     }
@@ -858,5 +870,180 @@ fn token_is_private(path: &std::path::Path) -> anyhow::Result<bool> {
     {
         let _ = metadata;
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::read_discovery_address_from;
+    use std::cell::Cell;
+    use std::io::Write;
+    use std::os::fd::{AsFd, BorrowedFd};
+    use std::os::unix::net::UnixStream;
+    use std::os::unix::process::ExitStatusExt;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    use rustix::fs::fcntl_getfl;
+    use rustix::process::{Pid, Signal, kill_process};
+
+    const SIGNAL_PROBE_ENV: &str = "EMO_TEST_DISCOVERY_SIGNAL_PROBE";
+    const SIGNAL_PROBE_SIGNAL_ENV: &str = "EMO_TEST_DISCOVERY_SIGNAL_PROBE_SIGNAL";
+
+    struct PanicOnThirdAccess<'a> {
+        fd: &'a UnixStream,
+        accesses: Cell<usize>,
+    }
+
+    impl AsFd for PanicOnThirdAccess<'_> {
+        fn as_fd(&self) -> BorrowedFd<'_> {
+            let accesses = self.accesses.get() + 1;
+            self.accesses.set(accesses);
+            assert_ne!(accesses, 3, "injected panic after stdin access");
+            self.fd.as_fd()
+        }
+    }
+
+    struct SignalOnFirstAccess {
+        stdin: std::io::Stdin,
+        signal: Signal,
+        started: Cell<bool>,
+    }
+
+    impl AsFd for SignalOnFirstAccess {
+        fn as_fd(&self) -> BorrowedFd<'_> {
+            if !self.started.replace(true) {
+                let signal = self.signal;
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(100));
+                    let pid = Pid::from_raw(
+                        i32::try_from(std::process::id()).expect("process id fits in pid_t"),
+                    )
+                    .expect("nonzero process id");
+                    let _ = kill_process(pid, signal);
+                });
+            }
+            self.stdin.as_fd()
+        }
+    }
+
+    #[test]
+    fn discovery_results_leave_stdin_flags_unchanged() {
+        for (input, succeeds) in [
+            (b"alice@example.com\n".as_slice(), true),
+            (b"alice@example.com".as_slice(), true),
+            (b"alice@example.com\nextra\n".as_slice(), false),
+        ] {
+            let (reader, mut writer) = UnixStream::pair().unwrap();
+            writer.write_all(input).unwrap();
+            drop(writer);
+            let original_flags = fcntl_getfl(&reader).unwrap();
+
+            let result = read_discovery_address_from(&reader, Duration::from_secs(1));
+
+            assert_eq!(result.is_ok(), succeeds, "{result:?}");
+            assert_eq!(fcntl_getfl(&reader).unwrap(), original_flags);
+        }
+    }
+
+    #[test]
+    fn discovery_timeout_leaves_stdin_flags_unchanged() {
+        let (reader, _writer) = UnixStream::pair().unwrap();
+        let original_flags = fcntl_getfl(&reader).unwrap();
+
+        let result = read_discovery_address_from(&reader, Duration::from_millis(25));
+
+        let error = result.unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("timed out waiting for one email address line")
+        );
+        assert_eq!(fcntl_getfl(&reader).unwrap(), original_flags);
+    }
+
+    #[test]
+    fn discovery_panic_leaves_stdin_flags_unchanged() {
+        let (reader, mut writer) = UnixStream::pair().unwrap();
+        writer.write_all(b"alice@example.com\n").unwrap();
+        let original_flags = fcntl_getfl(&reader).unwrap();
+        let stdin = PanicOnThirdAccess {
+            fd: &reader,
+            accesses: Cell::new(0),
+        };
+
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            read_discovery_address_from(&stdin, Duration::from_secs(1))
+        }));
+
+        assert!(result.is_err(), "the injected stdin panic did not fire");
+        assert_eq!(fcntl_getfl(&reader).unwrap(), original_flags);
+    }
+
+    #[test]
+    fn discovery_signal_leaves_inherited_stdin_flags_unchanged() {
+        for (name, signal) in [("INT", Signal::INT), ("TERM", Signal::TERM)] {
+            let (reader, writer) = UnixStream::pair().unwrap();
+            let inherited = reader.try_clone().unwrap();
+            let original_flags = fcntl_getfl(&inherited).unwrap();
+            let mut child = Command::new(std::env::current_exe().unwrap())
+                .arg("--exact")
+                .arg("tests::discovery_signal_probe_child")
+                .arg("--nocapture")
+                .env(SIGNAL_PROBE_ENV, "1")
+                .env(SIGNAL_PROBE_SIGNAL_ENV, name)
+                .stdin(Stdio::from(reader))
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .expect("spawn discovery signal probe");
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while child
+                .try_wait()
+                .expect("check discovery signal probe")
+                .is_none()
+            {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    child.wait().expect("reap discovery signal probe");
+                    panic!("discovery signal probe did not terminate");
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let output = child
+                .wait_with_output()
+                .expect("collect signal probe output");
+            drop(writer);
+
+            assert_eq!(fcntl_getfl(&inherited).unwrap(), original_flags);
+            assert_eq!(
+                output.status.signal(),
+                Some(signal.as_raw()),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+    }
+
+    #[test]
+    fn discovery_signal_probe_child() {
+        if std::env::var_os(SIGNAL_PROBE_ENV).is_none() {
+            return;
+        }
+        let signal = match std::env::var(SIGNAL_PROBE_SIGNAL_ENV).as_deref() {
+            Ok("INT") => Signal::INT,
+            Ok("TERM") => Signal::TERM,
+            _ => panic!("unknown discovery signal probe signal"),
+        };
+        let stdin = SignalOnFirstAccess {
+            stdin: std::io::stdin(),
+            signal,
+            started: Cell::new(false),
+        };
+
+        let result = read_discovery_address_from(&stdin, Duration::from_secs(2));
+
+        panic!("discovery signal probe returned before termination: {result:?}");
     }
 }

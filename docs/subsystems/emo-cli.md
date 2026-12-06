@@ -46,11 +46,12 @@ angle brackets), excluding an LF or CRLF line ending. Discovery completes after
 Enter without waiting for EOF; an unterminated line is accepted at EOF. An open
 producer that supplies no complete line fails after five seconds. Embedded
 controls and trailing data in the same read or queued before/during the
-nonblocking trailing-data drain are rejected; bytes delivered only after that
-drain reaches EAGAIN are not inspected. Stdin keeps the address out of `emo`'s
-argument vector. Supplying the address as a positional argument may expose it through
-local process listings, shell history, or auditing tools. The process that
-supplies stdin may have its own exposure.
+trailing-data drain are rejected; bytes delivered only after the drain observes
+no queued data (EAGAIN for an already-nonblocking stdin) are not inspected. The
+CLI never changes the inherited stdin descriptor's flags. Stdin keeps the
+address out of `emo`'s argument vector. Supplying the address as a positional
+argument may expose it through local process listings, shell history, or
+auditing tools. The process that supplies stdin may have its own exposure.
 
 `recv` reads the daemon's memory ring only. It cannot replay expired or
 pre-restart messages. Default human output is terminal-escaped text; `--json`
