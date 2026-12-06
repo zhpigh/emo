@@ -7,7 +7,7 @@ install:
     ./target/release/emo setup
 
 # The single completion gate.
-check: fmt clippy test architecture docs dev-speed-test audit-guard worker-recovery
+check: fmt clippy test architecture docs dev-speed-test audit-guard worker-recovery release-package-test
 
 fmt:
     cargo fmt --all -- --check
@@ -31,6 +31,14 @@ docs:
 # Offline regression tests for the read-only development-speed collector.
 dev-speed-test:
     scripts/dev/test-dev-speed.sh
+
+# Offline contract test for the read-only release-package content check.
+release-package-test:
+    scripts/dev/test-release-package.sh
+
+# Inspect a built release directory or archive for emo, emo-mcp and emo-daemon.
+release-package-check directory:
+    scripts/dev/check-release-package.sh {{directory}}
 
 # Offline, read-only isolation audit (prints metadata-only JSON).
 audit:
