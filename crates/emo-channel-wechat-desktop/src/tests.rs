@@ -63,6 +63,8 @@ impl FakeUi {
                     state: DesktopConnectorState::Ready,
                     reason: DesktopReasonCode::None,
                     app_version: Some("4.2.1".into()),
+                    visible_row_count: 1,
+                    composer_status: crate::readiness::ComposerStatus::Empty,
                     conversations: vec![VisibleTarget {
                         target_id,
                         label: label.to_owned(),
@@ -126,6 +128,11 @@ impl DesktopUi for FakeUi {
         if let Some(active) = state.observation.active.as_mut() {
             active.draft = draft;
         }
+        state.observation.composer_status = if draft.is_empty() {
+            crate::readiness::ComposerStatus::Empty
+        } else {
+            crate::readiness::ComposerStatus::NonEmpty
+        };
         state.observation.clone()
     }
 

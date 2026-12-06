@@ -5,6 +5,8 @@ use emo_core::{
     SecretBytes,
 };
 
+use crate::readiness::ComposerStatus;
+
 /// One UI-observed conversation. `label` is untrusted accessibility text and
 /// must never be logged or persisted.
 #[derive(Clone, PartialEq, Eq)]
@@ -63,6 +65,10 @@ pub struct UiObservation {
     pub state: DesktopConnectorState,
     pub reason: DesktopReasonCode,
     pub app_version: Option<String>,
+    /// Number of sidebar rows observed before filtering rows without text.
+    pub visible_row_count: usize,
+    /// Composer state observed in the selected conversation, if any.
+    pub composer_status: ComposerStatus,
     pub conversations: Vec<VisibleTarget>,
     pub active: Option<VisibleConversation>,
 }
@@ -73,6 +79,8 @@ impl fmt::Debug for UiObservation {
             .field("state", &self.state)
             .field("reason", &self.reason)
             .field("app_version", &self.app_version)
+            .field("visible_row_count", &self.visible_row_count)
+            .field("composer_status", &self.composer_status)
             .field("conversations", &self.conversations)
             .field("active", &self.active)
             .finish()
@@ -85,6 +93,8 @@ impl UiObservation {
             state,
             reason,
             app_version: None,
+            visible_row_count: 0,
+            composer_status: ComposerStatus::Absent,
             conversations: Vec::new(),
             active: None,
         }

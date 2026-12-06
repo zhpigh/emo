@@ -3,7 +3,7 @@
 //! This is an offline contract for the live probe, not evidence that a real
 //! WeChat host is isolated, unlocked, or safe to use. It contains no AX strings.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// Maximum transitions retained by a single in-memory recovery cycle. The
 /// tracker stores no history, only the current state and bounded counter.
@@ -26,6 +26,17 @@ pub enum RecoverySignal {
     BeginRecovery,
     RecoverySucceeded,
     RecoveryFailed,
+}
+
+/// Metadata-only composer observation. Only `Empty` can satisfy readiness.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ComposerStatus {
+    Empty,
+    NonEmpty,
+    Absent,
+    Unreadable,
+    Ambiguous,
 }
 
 /// Fixed-size, metadata-only recovery diagnostic. Invalid transitions fail
@@ -71,6 +82,9 @@ impl RecoveryTracker {
             (RecoveryState::Failed, _) => return false,
             _ => return false,
         };
+        if next == self.state {
+            return true;
+        }
         if self.transitions >= MAX_RECOVERY_TRANSITIONS {
             self.state = RecoveryState::Failed;
             return false;
@@ -120,10 +134,11 @@ pub struct AxReadinessInput<'a> {
     pub app_version: Option<&'a str>,
     pub supported_version_prefix: &'a str,
     pub node_count: usize,
+    pub visible_row_count: usize,
     pub conversation_count: usize,
     pub identity_count: usize,
     pub selected_count: usize,
-    pub draft_len: usize,
+    pub composer_status: ComposerStatus,
     pub send_controls: usize,
 }
 
@@ -146,13 +161,27 @@ pub fn evaluate(input: AxReadinessInput<'_>) -> AxReadiness {
         gate("client_running", input.app_running),
         gate_optional("client_version_supported", version_supported),
         gate("ax_tree_observed", input.node_count > 0),
-        gate("conversation_rows_observed", input.conversation_count > 0),
         gate(
-            "all_visible_rows_have_identity",
-            input.conversation_count > 0 && input.identity_count == input.conversation_count,
+            "conversation_rows_observed",
+            input.visible_row_count > 0 && input.conversation_count > 0,
+        ),
+        gate(
+            "all_visible_rows_represented_and_have_identity",
+            input.visible_row_count > 0
+                && input.conversation_count == input.visible_row_count
+                && input.identity_count == input.visible_row_count,
         ),
         gate("one_active_conversation", input.selected_count == 1),
-        gate("composer_empty", input.draft_len == 0),
+        gate_optional(
+            "composer_empty",
+            match input.composer_status {
+                ComposerStatus::Empty => Some(true),
+                ComposerStatus::NonEmpty => Some(false),
+                ComposerStatus::Absent | ComposerStatus::Unreadable | ComposerStatus::Ambiguous => {
+                    None
+                }
+            },
+        ),
         gate("one_send_control", input.send_controls == 1),
     ];
     let send_structure_ready =
@@ -188,7 +217,25 @@ fn gate_optional(name: &'static str, satisfied: Option<bool>) -> Gate {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde::Deserialize;
+
+    fn fixture_ready_input() -> AxReadinessInput<'static> {
+        AxReadinessInput {
+            state_ready: true,
+            locked: false,
+            trusted: true,
+            app_running: true,
+            app_version: Some("4.2.1.0"),
+            supported_version_prefix: "4.2.1",
+            node_count: 10,
+            visible_row_count: 2,
+            conversation_count: 2,
+            identity_count: 2,
+            selected_count: 1,
+            composer_status: ComposerStatus::Empty,
+            draft_len: 0,
+            send_controls: 1,
+        }
+    }
 
     #[derive(Debug, Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -200,10 +247,11 @@ mod tests {
         app_version: Option<String>,
         supported_version_prefix: String,
         node_count: usize,
+        visible_row_count: usize,
         conversation_count: usize,
         identity_count: usize,
         selected_count: usize,
-        draft_len: usize,
+        composer_status: ComposerStatus,
         send_controls: usize,
         expected_send_structure_ready: bool,
     }
@@ -217,10 +265,11 @@ mod tests {
             app_version: fixture.app_version.as_deref(),
             supported_version_prefix: &fixture.supported_version_prefix,
             node_count: fixture.node_count,
+            visible_row_count: fixture.visible_row_count,
             conversation_count: fixture.conversation_count,
             identity_count: fixture.identity_count,
             selected_count: fixture.selected_count,
-            draft_len: fixture.draft_len,
+            composer_status: fixture.composer_status,
             send_controls: fixture.send_controls,
         })
     }
@@ -250,18 +299,8 @@ mod tests {
         assert!(valid_supported_version_prefix("4.2.1"));
 
         let input = AxReadinessInput {
-            state_ready: true,
-            locked: false,
-            trusted: true,
-            app_running: true,
-            app_version: Some("4.2.1.0"),
             supported_version_prefix: "   ",
-            node_count: 10,
-            conversation_count: 2,
-            identity_count: 2,
-            selected_count: 1,
-            draft_len: 0,
-            send_controls: 1,
+            ..fixture_ready_input()
         };
         let readiness = evaluate(input);
         assert!(!readiness.send_structure_ready);
@@ -279,18 +318,8 @@ mod tests {
     #[test]
     fn missing_identity_or_unknown_version_fails_closed() {
         let input = AxReadinessInput {
-            state_ready: true,
-            locked: false,
-            trusted: true,
-            app_running: true,
-            app_version: Some("4.2.1"),
-            supported_version_prefix: "4.2.1",
-            node_count: 10,
-            conversation_count: 2,
             identity_count: 1,
-            selected_count: 1,
-            draft_len: 0,
-            send_controls: 1,
+            ..fixture_ready_input()
         };
         assert!(!evaluate(input).send_structure_ready);
         assert!(
@@ -304,20 +333,7 @@ mod tests {
 
     #[test]
     fn blocked_and_ambiguous_structural_inputs_fail_closed() {
-        let ready = AxReadinessInput {
-            state_ready: true,
-            locked: false,
-            trusted: true,
-            app_running: true,
-            app_version: Some("4.2.1"),
-            supported_version_prefix: "4.2.1",
-            node_count: 10,
-            conversation_count: 2,
-            identity_count: 2,
-            selected_count: 1,
-            draft_len: 0,
-            send_controls: 1,
-        };
+        let ready = fixture_ready_input();
         for input in [
             AxReadinessInput {
                 locked: true,
@@ -344,7 +360,7 @@ mod tests {
                 ..ready
             },
             AxReadinessInput {
-                draft_len: 3,
+                composer_status: ComposerStatus::NonEmpty,
                 ..ready
             },
             AxReadinessInput {
@@ -358,6 +374,53 @@ mod tests {
         ] {
             assert!(!evaluate(input).send_structure_ready, "{input:?}");
         }
+    }
+
+    #[test]
+    fn composer_requires_positive_empty_observation() {
+        let ready = fixture_ready_input();
+        assert!(evaluate(ready).send_structure_ready);
+        for status in [
+            ComposerStatus::NonEmpty,
+            ComposerStatus::Absent,
+            ComposerStatus::Unreadable,
+            ComposerStatus::Ambiguous,
+        ] {
+            let readiness = evaluate(AxReadinessInput {
+                composer_status: status,
+                ..ready
+            });
+            assert!(!readiness.send_structure_ready, "{status:?}");
+            assert_ne!(
+                readiness
+                    .gates
+                    .iter()
+                    .find(|gate| gate.name == "composer_empty")
+                    .unwrap()
+                    .status,
+                GateStatus::Pass
+            );
+        }
+    }
+
+    #[test]
+    fn every_visible_row_must_be_represented_and_identified() {
+        let ready = fixture_ready_input();
+        let with_textless_visible_row = AxReadinessInput {
+            visible_row_count: 3,
+            ..ready
+        };
+        let readiness = evaluate(with_textless_visible_row);
+        assert!(!readiness.send_structure_ready);
+        assert_eq!(
+            readiness
+                .gates
+                .iter()
+                .find(|gate| gate.name == "all_visible_rows_represented_and_have_identity")
+                .unwrap()
+                .status,
+            GateStatus::Blocked
+        );
     }
 
     #[test]
@@ -378,14 +441,36 @@ mod tests {
         assert!(recovery.advance(RecoverySignal::BeginRecovery));
         assert!(recovery.advance(RecoverySignal::RecoverySucceeded));
 
-        let mut budgeted = RecoveryTracker::new();
-        assert!(budgeted.advance(RecoverySignal::ObserveBlocked));
-        assert!(budgeted.advance(RecoverySignal::BeginRecovery));
-        for _ in 0..MAX_RECOVERY_TRANSITIONS {
-            budgeted.advance(RecoverySignal::ObserveBlocked);
+        let mut repeated = RecoveryTracker::new();
+        assert!(repeated.advance(RecoverySignal::ObserveReady));
+        for _ in 0..(MAX_RECOVERY_TRANSITIONS as usize + 5) {
+            assert!(repeated.advance(RecoverySignal::ObserveReady));
         }
-        assert_eq!(budgeted.state(), RecoveryState::Failed);
+        assert_eq!(repeated.state(), RecoveryState::Ready);
+        assert_eq!(repeated.transitions(), 1);
+
+        assert!(repeated.advance(RecoverySignal::ObserveBlocked));
+        for _ in 0..4 {
+            assert!(repeated.advance(RecoverySignal::ObserveBlocked));
+        }
+        assert_eq!(repeated.transitions(), 2);
+
+        let mut budgeted = RecoveryTracker::new();
+        for signal in [
+            RecoverySignal::ObserveBlocked,
+            RecoverySignal::BeginRecovery,
+            RecoverySignal::RecoverySucceeded,
+            RecoverySignal::ObserveBlocked,
+            RecoverySignal::BeginRecovery,
+            RecoverySignal::RecoverySucceeded,
+            RecoverySignal::ObserveBlocked,
+            RecoverySignal::BeginRecovery,
+        ] {
+            assert!(budgeted.advance(signal));
+        }
+        assert_eq!(budgeted.transitions(), MAX_RECOVERY_TRANSITIONS);
         assert!(!budgeted.advance(RecoverySignal::RecoverySucceeded));
+        assert_eq!(budgeted.state(), RecoveryState::Failed);
         assert_eq!(budgeted.transitions(), MAX_RECOVERY_TRANSITIONS);
 
         let mut failed = RecoveryTracker::new();

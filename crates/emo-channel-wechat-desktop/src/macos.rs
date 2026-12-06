@@ -17,7 +17,9 @@ use crate::config::WeChatDesktopConfig;
 use crate::model::{
     DesktopUi, UiObservation, VisibleConversation, VisibleTarget, sanitize_ui_text, target_id_for,
 };
-use crate::readiness::{AxReadiness, AxReadinessInput, evaluate as evaluate_readiness};
+use crate::readiness::{
+    AxReadiness, AxReadinessInput, ComposerStatus, evaluate as evaluate_readiness,
+};
 
 type CFTypeRef = *const c_void;
 type CFAllocatorRef = CFTypeRef;
@@ -554,7 +556,7 @@ fn collect_rows<'a>(node: &'a Node, split_x: f64, rows: &mut Vec<&'a Node>) {
     let in_sidebar = node
         .frame
         .is_none_or(|frame| frame.origin.x + frame.size.width / 2.0 < split_x);
-    if is_row && in_sidebar && first_text(node).is_some() {
+    if is_row && in_sidebar {
         rows.push(node);
     }
     for child in &node.children {
@@ -643,6 +645,20 @@ fn collect_message_text(
     }
 }
 
+fn composer_status(inputs: &[&Node], input: Option<&Node>) -> ComposerStatus {
+    if inputs.is_empty() {
+        return ComposerStatus::Absent;
+    }
+    if inputs.len() != 1 || input.is_none() {
+        return ComposerStatus::Ambiguous;
+    }
+    match input.and_then(|node| node.value.as_deref()) {
+        Some(value) if value.is_empty() => ComposerStatus::Empty,
+        Some(_) => ComposerStatus::NonEmpty,
+        None => ComposerStatus::Unreadable,
+    }
+}
+
 fn analyze(window: &Node) -> Result<UiObservation, DesktopFailure> {
     let frame = window.frame.ok_or_else(ui_structure_unrecognized)?;
     if frame.size.width < 100.0 || frame.size.height < 100.0 {
@@ -707,6 +723,7 @@ fn analyze(window: &Node) -> Result<UiObservation, DesktopFailure> {
             })
     });
     let input = inputs.first().copied();
+    let observed_composer_status = composer_status(&inputs, input);
 
     let mut send_buttons = Vec::new();
     collect_send_buttons(window, frame, split_x, &mut send_buttons);
@@ -744,6 +761,12 @@ fn analyze(window: &Node) -> Result<UiObservation, DesktopFailure> {
             messages,
             draft: input
                 .and_then(|node| node.value.clone())
+                .filter(|_| {
+                    matches!(
+                        observed_composer_status,
+                        ComposerStatus::Empty | ComposerStatus::NonEmpty
+                    )
+                })
                 .map(SecretBytes::from_text)
                 .unwrap_or_else(|| SecretBytes::from_text("")),
             send_control_available: send_available,
@@ -756,6 +779,8 @@ fn analyze(window: &Node) -> Result<UiObservation, DesktopFailure> {
         state: DesktopConnectorState::Ready,
         reason: DesktopReasonCode::None,
         app_version: None,
+        visible_row_count: rows.len(),
+        composer_status: observed_composer_status,
         conversations: targets,
         active,
     })
@@ -898,6 +923,8 @@ impl MacDesktopUi {
                     state: failure.state,
                     reason: failure.reason,
                     app_version: Some(version),
+                    visible_row_count: 0,
+                    composer_status: ComposerStatus::Absent,
                     conversations: Vec::new(),
                     active: None,
                 },
@@ -1156,6 +1183,7 @@ pub struct MacProbeReport {
     pub roles: BTreeMap<String, usize>,
     pub max_title_len: usize,
     pub max_value_len: usize,
+    pub visible_row_count: usize,
     pub conversation_count: usize,
     pub identity_count: usize,
     pub selected_count: usize,
@@ -1163,6 +1191,7 @@ pub struct MacProbeReport {
     pub message_count: usize,
     pub message_len_min: Option<usize>,
     pub message_len_max: Option<usize>,
+    pub composer_status: ComposerStatus,
     pub draft_len: usize,
     pub send_controls: usize,
     /// Metadata-only structural diagnostics; not host isolation evidence.
@@ -1221,6 +1250,7 @@ pub fn probe(config: &WeChatDesktopConfig) -> MacProbeReport {
         roles,
         max_title_len,
         max_value_len,
+        visible_row_count: observation.visible_row_count,
         conversation_count: observation.conversations.len(),
         identity_count: observation
             .conversations
@@ -1235,6 +1265,7 @@ pub fn probe(config: &WeChatDesktopConfig) -> MacProbeReport {
         message_len_min: message_lengths.iter().min().copied(),
         message_len_max: message_lengths.iter().max().copied(),
         message_count,
+        composer_status: observation.composer_status,
         draft_len: observation
             .active
             .as_ref()
@@ -1253,6 +1284,7 @@ pub fn probe(config: &WeChatDesktopConfig) -> MacProbeReport {
             app_version: observation.app_version.as_deref(),
             supported_version_prefix: &ui.supported_version_prefix,
             node_count,
+            visible_row_count: observation.visible_row_count,
             conversation_count: observation.conversations.len(),
             identity_count: observation
                 .conversations
@@ -1260,10 +1292,7 @@ pub fn probe(config: &WeChatDesktopConfig) -> MacProbeReport {
                 .filter(|target| target.identity.is_some())
                 .count(),
             selected_count: usize::from(observation.active.is_some()),
-            draft_len: observation
-                .active
-                .as_ref()
-                .map_or(0, |active| active.draft.len()),
+            composer_status: observation.composer_status,
             send_controls: usize::from(
                 observation
                     .active
@@ -1271,5 +1300,102 @@ pub fn probe(config: &WeChatDesktopConfig) -> MacProbeReport {
                     .is_some_and(|active| active.send_control_available),
             ),
         }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn frame(x: f64, y: f64, width: f64, height: f64) -> Rect {
+        Rect {
+            origin: CgPoint { x, y },
+            size: CgSize { width, height },
+        }
+    }
+
+    fn row(label: Option<&str>, identity: Option<&str>) -> Node {
+        Node {
+            role: "AXRow".into(),
+            title: label.map(str::to_owned),
+            identifier: identity.map(str::to_owned),
+            frame: Some(frame(10.0, 10.0, 100.0, 40.0)),
+            ..Node::default()
+        }
+    }
+
+    fn input(value: Option<&str>) -> Node {
+        Node {
+            role: "AXTextArea".into(),
+            value: value.map(str::to_owned),
+            frame: Some(frame(500.0, 300.0, 200.0, 60.0)),
+            ..Node::default()
+        }
+    }
+
+    fn window(children: Vec<Node>) -> Node {
+        Node {
+            role: "AXWindow".into(),
+            frame: Some(frame(0.0, 0.0, 1000.0, 600.0)),
+            children,
+            ..Node::default()
+        }
+    }
+
+    #[test]
+    fn analysis_counts_textless_visible_rows_before_filtering() {
+        let observation = analyze(&window(vec![
+            row(Some("first"), Some("identity-1")),
+            row(None, Some("identity-2")),
+        ]))
+        .unwrap();
+        assert_eq!(observation.visible_row_count, 2);
+        assert_eq!(observation.conversations.len(), 1);
+        assert!(
+            !evaluate_readiness(AxReadinessInput {
+                state_ready: true,
+                locked: false,
+                trusted: true,
+                app_running: true,
+                app_version: Some("4.2.1"),
+                supported_version_prefix: "4.2.1",
+                node_count: 3,
+                visible_row_count: observation.visible_row_count,
+                conversation_count: observation.conversations.len(),
+                identity_count: observation
+                    .conversations
+                    .iter()
+                    .filter(|target| target.identity.is_some())
+                    .count(),
+                selected_count: usize::from(observation.active.is_some()),
+                composer_status: observation.composer_status,
+                send_controls: 0,
+            })
+            .send_structure_ready
+        );
+    }
+
+    #[test]
+    fn composer_observation_does_not_invent_empty_text() {
+        let unreadable = input(None);
+        assert_eq!(composer_status(&[], None), ComposerStatus::Absent);
+        assert_eq!(
+            composer_status(std::slice::from_ref(&unreadable), Some(&unreadable)),
+            ComposerStatus::Unreadable
+        );
+        let empty = input(Some(""));
+        assert_eq!(
+            composer_status(std::slice::from_ref(&empty), Some(&empty)),
+            ComposerStatus::Empty
+        );
+        let non_empty = input(Some("draft"));
+        assert_eq!(
+            composer_status(std::slice::from_ref(&non_empty), Some(&non_empty)),
+            ComposerStatus::NonEmpty
+        );
+        assert_eq!(
+            composer_status(&[&empty, &non_empty], Some(&empty)),
+            ComposerStatus::Ambiguous
+        );
     }
 }
