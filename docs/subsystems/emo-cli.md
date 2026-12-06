@@ -16,6 +16,7 @@ emo send --channel discord --to channel:<channel_id> --text <text>
 emo send --channel wecom --to user:<userid> --text <text>
 emo send --channel wecom --to group:<chatid> --text <text>
 emo send --channel wechat --to <approved-desktop-target-id> --text <text>
+emo send --channel mastodon --to mention:<account_id> --reply-to mention:<account_id>:<status_id> --text <text>
 emo send --channel telegram --to chat:<numeric_chat_id> --text <text>
 emo send --channel slack --to channel:<channel_id> --text <text>
 emo send --channel viber --to user:<viber_user_id> --text <text>
@@ -67,7 +68,9 @@ is the `wecom` / 企业微信 channel; WeChat (`wechat` / `微信`) is a
 separate opt-in desktop channel provided by `emo-channel-wechat-desktop`.
 Telegram text targets use `chat:<numeric_chat_id>`; forum topics use
 `chat:<numeric_chat_id>:topic:<topic_id>`. Replies append `:<message_id>` to
-the exact conversation id, so cross-topic replies are rejected. Viber text
+the exact conversation id, so cross-topic replies are rejected. Mastodon text
+targets use `mention:<account_id>` and require a same-account reply reference
+`mention:<account_id>:<status_id>`; file sends are unsupported. Viber text
 targets use `user:<viber_user_id>` and must exactly match
 `EMO_VIBER_ALLOWED_RECEIVERS`; replies, files, and downloads are unsupported,
 and receive remains blocked pending owner-approved public HTTPS webhook ingress.
