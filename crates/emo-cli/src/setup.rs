@@ -569,9 +569,18 @@ pub fn plan(options: &SetupOptions) -> Result<SetupReport> {
         let bytes = match report.harness.render(existing, &spec) {
             Ok(bytes) => bytes,
             Err(error) => {
-                // A client-local uninitialized config must not prevent other
-                // Harness adapters from being configured. Keep the actionable
-                // remedy and mark only this client as skipped.
+                if !strict {
+                    return Err(error).with_context(|| {
+                        format!(
+                            "invalid {} config {}",
+                            report.harness.label,
+                            report.harness.default_file()
+                        )
+                    });
+                }
+                // Only Antigravity's client-local uninitialized config is
+                // skipped; malformed/invalid configs for other adapters remain
+                // fail-closed for the whole setup transaction.
                 let reason = format!("{error:#}");
                 harnesses[index - 1].skipped_reason = Some(reason.clone());
                 manual_steps.push(reason);
