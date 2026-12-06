@@ -1,4 +1,4 @@
-use std::collections::{HashSet, VecDeque};
+use std::collections::{BTreeSet, HashSet, VecDeque};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -146,6 +146,7 @@ impl MastodonChannel {
         let connected = Arc::clone(&self.connected);
         let seen = Arc::clone(&self.seen);
         let reply_targets = Arc::clone(&self.reply_targets);
+        let allowed_accounts = self.config.allowed_accounts().clone();
         let interval = self.config.poll_interval();
         let stop = self.stop.subscribe();
         *task = Some(tokio::spawn(async move {
@@ -155,6 +156,7 @@ impl MastodonChannel {
                 connected,
                 seen,
                 reply_targets,
+                allowed_accounts,
                 interval,
                 stop,
             )
@@ -382,6 +384,7 @@ async fn run_poll_loop(
     connected: Arc<AtomicBool>,
     seen: Arc<Mutex<SeenIds>>,
     reply_targets: Arc<Mutex<ReplyTargets>>,
+    allowed_accounts: BTreeSet<String>,
     interval: Duration,
     mut stop: watch::Receiver<bool>,
 ) {
@@ -419,10 +422,15 @@ async fn run_poll_loop(
                         continue;
                     }
                     let id = notification.id.clone();
-                    let reply_target = format!(
-                        "mention:{}:{}",
-                        notification.account_id, notification.status_id
-                    );
+                    let reply_target =
+                        allowed_accounts
+                            .contains(&notification.account_id)
+                            .then(|| {
+                                format!(
+                                    "mention:{}:{}",
+                                    notification.account_id, notification.status_id
+                                )
+                            });
                     // Reserve queue capacity first, then register send authority
                     // before `Permit::send` can wake the receiver. A caller that
                     // replies immediately after delivery must not race this write.
@@ -437,12 +445,16 @@ async fn run_poll_loop(
                         connected.store(false, Ordering::SeqCst);
                         return;
                     };
-                    let target_inserted =
-                        reply_targets.lock().unwrap().insert(reply_target.clone());
+                    let target_inserted = reply_target
+                        .as_ref()
+                        .is_some_and(|target| reply_targets.lock().unwrap().insert(target.clone()));
                     let already_seen = seen.lock().unwrap().insert(id.clone());
                     if already_seen {
                         if target_inserted {
-                            reply_targets.lock().unwrap().remove(&reply_target);
+                            reply_targets
+                                .lock()
+                                .unwrap()
+                                .remove(reply_target.as_deref().unwrap());
                         }
                         continue;
                     }
@@ -797,6 +809,7 @@ mod tests {
             connected,
             seen,
             Arc::new(Mutex::new(ReplyTargets::default())),
+            BTreeSet::new(),
             Duration::from_secs(60),
             stop_receiver,
         ));
@@ -835,6 +848,7 @@ mod tests {
             connected,
             seen,
             Arc::new(Mutex::new(ReplyTargets::default())),
+            BTreeSet::new(),
             Duration::from_millis(5),
             stop_receiver,
         ));
@@ -869,6 +883,7 @@ mod tests {
             connected,
             seen,
             Arc::new(Mutex::new(ReplyTargets::default())),
+            BTreeSet::new(),
             Duration::from_secs(60),
             stop_receiver,
         ));
@@ -879,6 +894,56 @@ mod tests {
         assert_eq!(received.status_id, "receive-only");
         let _ = stop_sender.send(true);
         task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn non_allowlisted_mentions_do_not_evict_authorized_reply_targets() {
+        let mut targets = ReplyTargets::default();
+        targets.insert("mention:7:authorized".into());
+        for index in 0..REPLY_TARGET_CAPACITY - 1 {
+            targets.insert(format!("mention:7:filler-{index}"));
+        }
+        let reply_targets = Arc::new(Mutex::new(targets));
+
+        let mut notification = notification("receive-only");
+        notification.account_id = "8".into();
+        let transport = Arc::new(SequenceTransport {
+            requests: StdMutex::new(Vec::new()),
+            pages: StdMutex::new(
+                [NotificationPage {
+                    notifications: vec![notification],
+                    next_max_id: None,
+                }]
+                .into(),
+            ),
+        });
+        let (sender, mut receiver) = mpsc::channel(EVENT_QUEUE_CAPACITY);
+        let connected = Arc::new(AtomicBool::new(false));
+        let seen = Arc::new(Mutex::new(SeenIds::default()));
+        let (stop_sender, stop_receiver) = watch::channel(false);
+        let task = tokio::spawn(run_poll_loop(
+            transport,
+            sender,
+            connected,
+            seen,
+            Arc::clone(&reply_targets),
+            BTreeSet::from(["7".to_owned()]),
+            Duration::from_secs(60),
+            stop_receiver,
+        ));
+
+        let received = tokio::time::timeout(Duration::from_secs(1), receiver.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(received.account_id, "8");
+        let _ = stop_sender.send(true);
+        task.await.unwrap();
+
+        let targets = reply_targets.lock().unwrap();
+        assert_eq!(targets.ids.len(), REPLY_TARGET_CAPACITY);
+        assert!(targets.contains("mention:7:authorized"));
+        assert!(!targets.contains("mention:8:receive-only"));
     }
 
     #[tokio::test]
@@ -906,6 +971,7 @@ mod tests {
             connected,
             seen,
             Arc::new(Mutex::new(ReplyTargets::default())),
+            BTreeSet::new(),
             Duration::from_millis(1),
             stop_receiver,
         ));
@@ -960,6 +1026,7 @@ mod tests {
             connected,
             seen.clone(),
             Arc::new(Mutex::new(ReplyTargets::default())),
+            BTreeSet::new(),
             Duration::from_millis(1),
             stop_receiver,
         ));
@@ -1033,6 +1100,7 @@ mod tests {
             connected,
             seen,
             Arc::new(Mutex::new(ReplyTargets::default())),
+            BTreeSet::new(),
             Duration::from_millis(1),
             stop_receiver,
         ));
@@ -1066,6 +1134,7 @@ mod tests {
                 connected.clone(),
                 seen,
                 Arc::new(Mutex::new(ReplyTargets::default())),
+                BTreeSet::new(),
                 Duration::from_millis(1),
                 stop,
             ),
@@ -1093,6 +1162,7 @@ mod tests {
                 connected.clone(),
                 seen,
                 Arc::new(Mutex::new(ReplyTargets::default())),
+                BTreeSet::new(),
                 Duration::from_millis(1),
                 stop,
             ),
