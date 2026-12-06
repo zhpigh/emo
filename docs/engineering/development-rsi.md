@@ -158,7 +158,7 @@ without the same definition and cohort.
 | Rework rate | PRs requiring a post-review correctness or security fix ÷ PRs in the cohort. Count each PR once. | Review findings plus fix commits | ≤ 25% after three rounds |
 | Review escape rate | Confirmed defects found after merge ÷ merged PRs in the cohort. | Post-merge issues, incidents, review corrections | ≤ 5% over a rolling 10-PR cohort |
 | Flaky rate | CI runs with a non-deterministic failure ÷ completed CI runs. | GitHub Actions run history | ≤ 1%; every quarantine has an owner and expiry |
-| Human approval dependency | Required manual approvals or manual gate-copying steps per PR. | Branch protection, PR timeline, retrospective | 100% required checks plus one independent review; zero avoidable manual gate copying |
+| Human approval dependency | Required manual approvals or manual gate-copying steps per PR. | Branch protection, PR timeline, retrospective | 100% of GitHub-required checks pass; one independent exact-head review under emo policy; zero avoidable manual gate copying |
 | Guard coverage | Repeated finding classes with an automated guard ÷ repeated finding classes in the inventory. | Review checklist, tests, CI, ADR links | 100%; non-automatable classes need an ADR/checklist owner |
 | Worker interruption / hostFault count | Dispatches with a confirmed unexpected stop, lost assignment, host fault, or start failure in the cohort; count each Dispatch once and classify the cause. | Native escalation, Orca dispatch metadata, retrospective | Establish a baseline; every event has triage evidence and an owner |
 | Automatic recovery success rate | Eligible escalation-triggered recovery attempts that resume or retry the same Task with verified progress ÷ all eligible escalation-triggered recovery attempts in the same cohort. Coordinator- or owner-triggered attempts are excluded. “Automatic” means no new owner prompt after the native escalation; it does not mean polling. | Recovery action/result records and subsequent `worker-show` / `worker-read` evidence | ≥ 90%; unknown outcomes are failures, not successes |
@@ -175,21 +175,46 @@ raw data bounded and metadata-only; never add per-user or per-message tracking.
   review verdict.
 - **Weekly:** coordinator reviews metrics, flaky tests, escaped defects, and
   overdue backlog items.
-- **Before ready-to-merge:** merge current `master`, rerun `just check` and
-  `cargo build --workspace`, and confirm CI on the exact head commit.
+- **Before ready-to-merge:** merge current `master` through the single-cutoff
+  process, rerun `just check` and `cargo build --workspace`, and confirm CI on the
+  exact head and current-base-plus-head candidates.
 
 ## Ready-to-merge contract
 
 A PR is ready only when all of the following are true:
 
-1. Required CI is green on the current head.
-2. `just check` and `cargo build --workspace` pass after merging current
-   `master`.
+1. GitHub-enforced required checks are green on the current head. The live
+   2026-12-06 branch-protection snapshot requires only `Greptile Security` (app ID
+   `867647`); that snapshot is not a promise about future settings.
+2. Emo non-waivable project gates are green: exact-head hosted CI,
+   current-base-plus-head hosted CI, `just check`, and
+   `cargo build --workspace` on the final candidate.
 3. The PR template and review checklist are complete; N/A entries explain why.
-4. Independent review has no unresolved confirmed P0/P1 finding.
+4. A fresh independent exact-head review has no unresolved confirmed P0/P1
+   finding, and unresolved review-thread checks are clear.
 5. Repeated findings have a guard, ADR, baseline, or owned checklist item.
 6. Docs/index/operator contracts match the implementation.
 7. No message content, credential, or telemetry was introduced.
+
+The live snapshot has `enforce_admins=false` and no required pull-request
+reviews, so GitHub does not enforce items 2–4 for every PR. They remain emo
+policy and must not be described as GitHub-required checks. Draft status and a
+neutral Greptile result are separate blockers. Record `ready_to_merge_at` only
+when the emo project contract above is satisfied on one final head/base cutoff;
+do not substitute the PR merge timestamp or merge lead time. The collector
+enforces item 4 mechanically: recording a ready observation requires a submitted
+independent approval bound to the final head SHA, so a review of an earlier
+commit is stale evidence and no review at all is no evidence. That approval must
+also cover the last change request and its fix handoff, so an approval from
+before the final rework is stale evidence for this head even when it names the
+final SHA. The coverage is enforced, not assumed: every known change request
+must be answered by exactly one handoff, so a request that was never handed
+back cannot be covered by another request's handoff, and the last-request and
+last-handoff boundaries are decided by time value rather than by list position.
+A handoff's identity and its order are separate properties: the stable review
+ID says which request a handoff answers, and the request order is decided by
+request time, so a ledger that lists two simultaneous later requests in the
+opposite order is rejected instead of redefining the request order.
 
 RSI improves the process by making this contract executable and by measuring
 where it still fails.
