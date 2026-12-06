@@ -8,8 +8,11 @@ JSON contracts support strict JSON only, except CodeBuddy CLI, which accepts
 documented JSONC comments and trailing commas inside `.mcp.json` while
 preserving comments and unrelated bytes. Other malformed, JSONC and JSON5 files
 fail closed rather than stripping comments or trailing commas. A conflicting
-existing `emo` entry on a newly supported client must be reviewed manually, not
-overwritten; the pre-existing Claude/Codex replacement behavior is unchanged.
+existing `emo` entry must be reviewed manually, not overwritten, on every
+client including Claude Code and Codex: a differing same-name entry fails
+closed, and an identical entry is left byte-for-byte alone so a rerun does not
+rewrite the user's file or change its mtime. Unrelated configuration and
+comments are preserved in both cases.
 Cursor, Junie CLI, Factory Droid, Devin Local, Roo Code, GitHub Copilot CLI,
 Amazon Q Developer CLI, CodeBuddy CLI, Qoder, Warp Agent CLI, Pi and T3 Code use
 root `mcpServers`; Amp uses root `amp.mcpServers`; OpenCode and OpenClaw use
@@ -24,7 +27,10 @@ without risking an inherited opt-out.
 Codex and Open Interpreter use root `[mcp_servers.emo]` TOML tables with
 `command`, `args` and `env`. Open Interpreter preserves comments and rejects a
 differing pre-existing `emo` table, including partial entries or extra approval
-fields.
+fields. Codex preserves comments and applies the same rule: a differing
+pre-existing `emo` table, including a partial entry, an extra approval field or
+a non-empty `args` list, fails closed rather than being replaced, and an
+equivalent table is left untouched.
 
 Continue uses a root `mcpServers` YAML sequence and requires an existing `name`,
 `version` and `schema: v1`; Hermes uses root `mcp_servers` YAML. Both preserve
