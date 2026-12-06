@@ -142,6 +142,7 @@ impl ViberTransport for HttpTransport {
         text: &str,
     ) -> Result<String, TransportError> {
         crate::config::validate_receiver(receiver).map_err(|_| TransportError::Malformed)?;
+        crate::config::validate_sender_name(sender_name).map_err(|_| TransportError::Malformed)?;
         if text.is_empty() || text.chars().count() > MAX_TEXT_CHARS {
             return Err(TransportError::Malformed);
         }
@@ -241,7 +242,7 @@ mod tests {
                 response.len()
             );
             socket.write_all(response_headers.as_bytes()).await.unwrap();
-            socket.write_all(response).await.unwrap();
+            socket.write_all(&response).await.unwrap();
             (request_line, headers.to_ascii_lowercase(), body)
         });
         (address, server)
@@ -346,6 +347,20 @@ mod tests {
                 .to_string()
                 .contains("secret")
         );
+    }
+
+    #[tokio::test]
+    async fn invalid_sender_name_is_rejected_before_network() {
+        let transport = HttpTransport::new(config()).unwrap();
+        let oversized = "x".repeat(29);
+        for sender_name in ["", " ", "bad\nname", oversized.as_str()] {
+            assert_eq!(
+                transport
+                    .send_text("receiver123=", sender_name, "hello")
+                    .await,
+                Err(TransportError::Malformed)
+            );
+        }
     }
 
     #[test]

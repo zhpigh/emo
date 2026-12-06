@@ -62,14 +62,7 @@ impl ViberConfig {
                 "{ENV_BOT_TOKEN} must be a bounded non-whitespace token"
             )));
         }
-        if self.sender_name.trim().is_empty()
-            || self.sender_name.chars().count() > MAX_SENDER_CHARS
-            || self.sender_name.chars().any(char::is_control)
-        {
-            return Err(EmoError::Channel(format!(
-                "{ENV_SENDER_NAME} must contain 1..={MAX_SENDER_CHARS} non-control characters"
-            )));
-        }
+        validate_sender_name(&self.sender_name)?;
         if self.allowed_receivers.is_empty() || self.allowed_receivers.len() > MAX_RECEIVERS {
             return Err(EmoError::Channel(format!(
                 "{ENV_ALLOWED_RECEIVERS} must contain 1..={MAX_RECEIVERS} receivers"
@@ -160,7 +153,29 @@ pub fn parse_allowed_receivers(value: &str) -> EmoResult<Vec<String>> {
             "{ENV_ALLOWED_RECEIVERS} must contain 1..={MAX_RECEIVERS} receivers"
         )));
     }
+    if receivers
+        .iter()
+        .collect::<std::collections::BTreeSet<_>>()
+        .len()
+        != receivers.len()
+    {
+        return Err(EmoError::Channel(format!(
+            "{ENV_ALLOWED_RECEIVERS} contains a duplicate receiver"
+        )));
+    }
     Ok(receivers)
+}
+
+pub(crate) fn validate_sender_name(sender_name: &str) -> EmoResult<()> {
+    if sender_name.trim().is_empty()
+        || sender_name.chars().count() > MAX_SENDER_CHARS
+        || sender_name.chars().any(char::is_control)
+    {
+        return Err(EmoError::Channel(format!(
+            "{ENV_SENDER_NAME} must contain 1..={MAX_SENDER_CHARS} non-control characters"
+        )));
+    }
+    Ok(())
 }
 
 /// Accept opaque ASCII Viber user IDs without accepting target syntax or glob
