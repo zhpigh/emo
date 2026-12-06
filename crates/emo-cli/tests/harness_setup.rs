@@ -113,6 +113,18 @@ fn duplicate_json_keys_abort_planning_before_any_write() {
             Some("EMO_ROO_MCP_SETTINGS_PATH"),
             true,
         ),
+        (
+            "pi/mcp.json",
+            r#"{"mcpServers":{"other":{"disabled":true}},"mcpServers":{"emo":{"command":"shadow"}}}"#,
+            Some("EMO_PI_MCP_PATH"),
+            true,
+        ),
+        (
+            "t3/settings.json",
+            r#"{"mcpServers":{"other":{"disabled":true}},"mcpServers":{"emo":{"command":"shadow"}}}"#,
+            Some("EMO_T3_CODE_SETTINGS_PATH"),
+            true,
+        ),
     ] {
         let user = tempfile::tempdir().unwrap();
         let home = tempfile::tempdir().unwrap();
@@ -187,6 +199,222 @@ fn continue_yaml_errors_abort_planning_before_any_write() {
 }
 
 #[test]
+fn batch_55_clients_share_the_transaction_without_skills_or_policy_resets() {
+    let user = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let pi = user.path().join("pi/mcp.json");
+    let t3 = user.path().join("t3/settings.json");
+    let gptme = user.path().join("gptme/config.toml");
+    let goose = user.path().join("goose/config.yaml");
+    for (path, before) in [
+        (&pi, r#"{"mcpServers":{"other":{"command":"other"}}}"#),
+        (&t3, r#"{"mcpServers":{"other":{"command":"other"}}}"#),
+        (&gptme, "# keep\nmodel = 'other'\n"),
+        (&goose, "# keep\nGOOSE_MODE: auto\nextensions: {}\n"),
+    ] {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, before).unwrap();
+    }
+    let options = SetupOptions {
+        user_home: user.path().into(),
+        config_overrides: [
+            ("EMO_PI_MCP_PATH", pi.clone()),
+            ("EMO_T3_CODE_SETTINGS_PATH", t3.clone()),
+            ("EMO_GPTME_CONFIG_PATH", gptme.clone()),
+            ("EMO_GOOSE_CONFIG_PATH", goose.clone()),
+        ]
+        .into(),
+        emo_home: home.path().into(),
+        mcp_command: std::env::current_exe().unwrap(),
+        daemon_command: None,
+        path_entries: vec![],
+        dry_run: false,
+    };
+    emo_store::FactStore::open(home.path().join("facts.db")).unwrap();
+    let mut report = plan(&options).unwrap();
+    assert_eq!(report.detected_count(), 4);
+    assert_eq!(report.guide_paths, [home.path().join("GUIDE.md")]);
+    apply(&mut report).unwrap();
+    for path in [&pi, &t3, &gptme, &goose] {
+        let bytes = fs::read(path).unwrap();
+        assert_eq!(
+            fs::metadata(path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert!(String::from_utf8_lossy(&bytes).contains("EMO_HOME"));
+    }
+    assert!(fs::read_to_string(&gptme).unwrap().contains("# keep"));
+    assert!(
+        fs::read_to_string(&goose)
+            .unwrap()
+            .contains("GOOSE_MODE: auto")
+    );
+    let snapshots: Vec<_> = [&pi, &t3, &gptme, &goose]
+        .into_iter()
+        .map(|path| fs::read(path).unwrap())
+        .collect();
+    apply(&mut plan(&options).unwrap()).unwrap();
+    for (path, snapshot) in [&pi, &t3, &gptme, &goose].into_iter().zip(snapshots) {
+        assert_eq!(fs::read(path).unwrap(), snapshot);
+    }
+}
+
+#[test]
+fn gptme_and_goose_errors_abort_planning_before_any_write() {
+    for (relative, before, override_name, message) in [
+        (
+            "gptme/config.toml",
+            "[mcp]\nenabled = true\nenabled = false\n",
+            "EMO_GPTME_CONFIG_PATH",
+            "invalid TOML",
+        ),
+        (
+            "gptme/config.toml",
+            "[mcp]\nenabled = false\n",
+            "EMO_GPTME_CONFIG_PATH",
+            "disabled",
+        ),
+        (
+            "goose/config.yaml",
+            "defaults: &defaults\n  cmd: other\nextensions:\n  emo:\n    <<: *defaults\n",
+            "EMO_GOOSE_CONFIG_PATH",
+            "merge keys",
+        ),
+        (
+            "goose/config.yaml",
+            "extensions:\n  emo:\n    name: first\n    name: second\n",
+            "EMO_GOOSE_CONFIG_PATH",
+            "duplicate mapping key",
+        ),
+        (
+            "goose/config.yaml",
+            "extensions:\n  emo: [unterminated\n",
+            "EMO_GOOSE_CONFIG_PATH",
+            "invalid YAML",
+        ),
+    ] {
+        let user = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let target = user.path().join(relative);
+        fs::create_dir_all(target.parent().unwrap()).unwrap();
+        fs::write(&target, before).unwrap();
+        let qwen = user.path().join(".qwen/settings.json");
+        fs::create_dir_all(qwen.parent().unwrap()).unwrap();
+        let qwen_before = r#"{"mcpServers":{"other":{"command":"other"}}}"#;
+        fs::write(&qwen, qwen_before).unwrap();
+        let options = SetupOptions {
+            user_home: user.path().into(),
+            config_overrides: [(override_name, target.clone())].into(),
+            emo_home: home.path().into(),
+            mcp_command: std::env::current_exe().unwrap(),
+            daemon_command: None,
+            path_entries: vec![],
+            dry_run: false,
+        };
+        let error = plan(&options).unwrap_err();
+        let error = format!("{error:#}");
+        assert!(error.contains(message), "{error}");
+        assert_eq!(fs::read(&target).unwrap(), before.as_bytes());
+        assert_eq!(fs::read(&qwen).unwrap(), qwen_before.as_bytes());
+        assert_eq!(fs::read_dir(home.path()).unwrap().count(), 0);
+    }
+}
+
+#[test]
+fn gptme_sibling_layers_abort_planning_before_any_write() {
+    let user = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let target = user.path().join("gptme/config.toml");
+    let local = user.path().join("gptme/config.local.toml");
+    fs::create_dir_all(target.parent().unwrap()).unwrap();
+    fs::write(&target, "[mcp]\nenabled = true\n").unwrap();
+    fs::write(&local, "[mcp]\nenabled = false\n").unwrap();
+    let options = SetupOptions {
+        user_home: user.path().into(),
+        config_overrides: [("EMO_GPTME_CONFIG_PATH", target.clone())].into(),
+        emo_home: home.path().into(),
+        mcp_command: std::env::current_exe().unwrap(),
+        daemon_command: None,
+        path_entries: vec![],
+        dry_run: false,
+    };
+    let error = format!("{:#}", plan(&options).unwrap_err());
+    assert!(
+        error.contains("sibling runtime/local config layers"),
+        "{error}"
+    );
+    assert_eq!(fs::read(target).unwrap(), b"[mcp]\nenabled = true\n");
+    assert_eq!(fs::read(local).unwrap(), b"[mcp]\nenabled = false\n");
+    assert_eq!(fs::read_dir(home.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn native_gptme_and_goose_path_redirects_are_honored_with_emo_overrides_winning() {
+    let root = tempfile::tempdir().unwrap();
+    let user = root.path().join("home");
+    let xdg = root.path().join("xdg");
+    let goose_root = root.path().join("goose-root");
+    let gptme = xdg.join("gptme/config.toml");
+    let goose = goose_root.join("config/config.yaml");
+    fs::create_dir_all(gptme.parent().unwrap()).unwrap();
+    fs::create_dir_all(goose.parent().unwrap()).unwrap();
+    fs::write(&gptme, "[mcp]\nenabled = true\n").unwrap();
+    fs::write(&goose, "GOOSE_MODE: auto\nextensions: {}\n").unwrap();
+
+    let run = |extra: &[(&str, &std::ffi::OsStr)]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_emo"));
+        command
+            .env_clear()
+            .env("HOME", &user)
+            .env("PATH", root.path())
+            .env("EMO_HOME", root.path().join("emo-home"))
+            .env("EMO_MCP_BIN", std::env::current_exe().unwrap())
+            .env("XDG_CONFIG_HOME", &xdg)
+            .env("GOOSE_PATH_ROOT", &goose_root)
+            .args(["setup", "--dry-run"]);
+        for (name, value) in extra {
+            command.env(name, value);
+        }
+        let output = command.output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let output = run(&[]);
+    assert!(output.contains("harnesses detected: 2"), "{output}");
+    assert!(output.contains("detected gptme"), "{output}");
+    assert!(output.contains("detected Goose"), "{output}");
+    assert!(!root.path().join("emo-home").exists());
+
+    // An unrelated absolute XDG directory is not gptme installation evidence.
+    fs::remove_dir_all(gptme.parent().unwrap()).unwrap();
+    let output = run(&[]);
+    assert!(output.contains("harnesses detected: 1"), "{output}");
+    assert!(!output.contains("detected gptme"), "{output}");
+    assert!(output.contains("detected Goose"), "{output}");
+
+    // Malformed native-path files prove explicit emo overrides take precedence.
+    fs::create_dir_all(gptme.parent().unwrap()).unwrap();
+    fs::write(&gptme, "private_canary = !\n").unwrap();
+    fs::write(&goose, "extensions: [unterminated\n").unwrap();
+    let gptme_override = root.path().join("explicit-gptme.toml");
+    let goose_override = root.path().join("explicit-goose.yaml");
+    fs::write(&gptme_override, "[mcp]\nenabled = true\n").unwrap();
+    fs::write(&goose_override, "GOOSE_MODE: auto\nextensions: {}\n").unwrap();
+    let output = run(&[
+        ("EMO_GPTME_CONFIG_PATH", gptme_override.as_os_str()),
+        ("EMO_GOOSE_CONFIG_PATH", goose_override.as_os_str()),
+    ]);
+    assert!(output.contains("harnesses detected: 2"), "{output}");
+    assert!(!output.contains("private_canary"));
+    assert!(!root.path().join("emo-home").exists());
+}
+
+#[test]
 fn registry_queries_and_setup_preview_are_read_only_and_redacted() {
     let root = tempfile::tempdir().unwrap();
     let private = root.path().join("private-location-canary");
@@ -202,6 +430,10 @@ fn registry_queries_and_setup_preview_are_read_only_and_redacted() {
         (&["harness", "show", "zed"], true),
         (&["harness", "show", "devin-local"], true),
         (&["harness", "show", "roo-code"], true),
+        (&["harness", "show", "pi"], true),
+        (&["harness", "show", "t3-code"], true),
+        (&["harness", "show", "gptme"], true),
+        (&["harness", "show", "goose"], true),
         (&["harness", "show", "unknown-input-canary"], false),
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_emo"))
@@ -261,6 +493,10 @@ fn registry_queries_and_setup_preview_are_read_only_and_redacted() {
                 "roo-code",
                 "existing editor-globalStorage-specific file required",
             ),
+            ("pi", "project .pi/mcp.json is not written"),
+            ("t3-code", "flattened command/args/env entry"),
+            ("gptme", "sibling runtime/local overlays abort"),
+            ("goose", "aliases and merge keys are rejected"),
         ] {
             if args == ["harness", "show", id] {
                 assert!(text.contains(diagnostic), "{text}");

@@ -280,6 +280,18 @@ async fn run() -> anyhow::Result<ExitCode> {
                         emo_harness::Format::RooJson => println!(
                             "configuration: existing editor-globalStorage-specific file required; use EMO_ROO_MCP_SETTINGS_PATH for custom storage; strict JSON only"
                         ),
+                        emo_harness::Format::PiJson => println!(
+                            "configuration: user-scope mcpServers stdio entry; project .pi/mcp.json is not written; strict JSON only; EMO_PI_MCP_PATH is an exact file override"
+                        ),
+                        emo_harness::Format::T3CodeJson => println!(
+                            "configuration: user mcpServers flattened command/args/env entry; strict JSON only; EMO_T3_CODE_SETTINGS_PATH is an exact file override"
+                        ),
+                        emo_harness::Format::GptmeToml => println!(
+                            "configuration: comment-preserving [[mcp.servers]] TOML; missing MCP enablement is added, explicit disablement is not changed; sibling runtime/local overlays abort; absolute XDG_CONFIG_HOME is honored only with gptme installation evidence; EMO_GPTME_CONFIG_PATH is an exact file override"
+                        ),
+                        emo_harness::Format::GooseYaml => println!(
+                            "configuration: existing shared YAML required; comment-preserving extensions.emo stdio entry; aliases, tags and merge keys are rejected; absolute GOOSE_PATH_ROOT is honored; use EMO_GOOSE_CONFIG_PATH for the documented ~/.config/goose path or another source-supported file"
+                        ),
                         _ => {}
                     }
                 }

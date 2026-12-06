@@ -36,11 +36,33 @@ impl SetupOptions {
         path_entries: Vec<PathBuf>,
         dry_run: bool,
     ) -> Self {
-        let config_overrides = ADAPTERS
+        let mut config_overrides: BTreeMap<&'static str, PathBuf> = ADAPTERS
             .iter()
             .filter_map(|a| a.location_override)
             .filter_map(|name| std::env::var_os(name).map(|value| (name, PathBuf::from(value))))
             .collect();
+        // Honor the two clients' documented native path redirects only when
+        // they are absolute. The explicit emo override always wins.
+        if !config_overrides.contains_key("EMO_GPTME_CONFIG_PATH")
+            && let Some(base) = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from)
+            && base.is_absolute()
+        {
+            let config = base.join("gptme/config.toml");
+            let installation_evidence = config.is_file()
+                || config.parent().is_some_and(Path::is_dir)
+                || path_entries
+                    .iter()
+                    .any(|dir| is_executable(&dir.join("gptme")));
+            if installation_evidence {
+                config_overrides.insert("EMO_GPTME_CONFIG_PATH", config);
+            }
+        }
+        if !config_overrides.contains_key("EMO_GOOSE_CONFIG_PATH")
+            && let Some(base) = std::env::var_os("GOOSE_PATH_ROOT").map(PathBuf::from)
+            && base.is_absolute()
+        {
+            config_overrides.insert("EMO_GOOSE_CONFIG_PATH", base.join("config/config.yaml"));
+        }
         Self {
             user_home,
             config_overrides,
@@ -265,6 +287,13 @@ pub fn plan(options: &SetupOptions) -> Result<SetupReport> {
             bail!(
                 "{} config is ambiguous: both strict JSON and JSONC files are present; \
                  remove or rename one before running setup",
+                report.harness.label
+            );
+        }
+        if report.harness.has_unsafe_config_layers(&context) {
+            bail!(
+                "{} config is ambiguous: sibling runtime/local config layers are present; \
+                 remove or consolidate them before running setup",
                 report.harness.label
             );
         }

@@ -39,9 +39,9 @@ the recipe.
 
 `emo setup` is non-interactive and idempotent: rerunning it rewrites only files
 whose content changed, preserves unrelated JSON/TOML settings, and keeps
-comments in the Codex TOML and Continue YAML configs. It exits nonzero with a
-diagnostic when a prerequisite, daemon start, or MCP handshake fails; in that
-case it does not report the Harnesses as configured and writes no Harness config.
+comments in the Codex/gptme TOML and Continue/Goose YAML configs. It exits nonzero
+with a diagnostic when a prerequisite, daemon start, or MCP handshake fails; in
+that case it does not report the Harnesses as configured and writes no Harness config.
 
 ## What `emo setup` does
 
@@ -89,23 +89,42 @@ It also writes `$EMO_HOME/GUIDE.md`, the Harness-independent fallback guide.
 | Zed | `~/.config/zed/settings.json` on macOS and normal Linux, `~/.config/zed/`, `zed` on `PATH`, or exact `EMO_ZED_SETTINGS_PATH` | `context_servers.emo` with `command`/`args`/`env`; strict JSON only | Official docs + offline strict-JSON fixture; JSONC and live session excluded |
 | Devin Local | `~/.config/devin/mcp_config.json`, `~/.config/devin/`, `devin` on `PATH`, or exact `EMO_DEVIN_MCP_PATH` | `mcpServers.emo` with `command`/`args`/`env`; current Local 3.6 / v3000.3 path | Official docs + offline strict-JSON fixture; no live Devin or legacy Windsurf session |
 | Roo Code | Existing VS Code globalStorage `settings/mcp_settings.json`, or exact `EMO_ROO_MCP_SETTINGS_PATH` | `mcpServers.emo` with `command`/`args`/`env`; editor-redirected storage requires the override | Official docs/extension 3.53.0 + offline strict-JSON fixture; no live session |
+| Pi | `~/.pi/agent/mcp.json`, `~/.pi/agent/`, `pi` on `PATH`, or exact `EMO_PI_MCP_PATH` | `mcpServers.emo` with `type: stdio` and `command`/`args`/`env`; project `.pi/mcp.json` is not written | Official docs + offline strict-JSON fixture; no live session |
+| T3 Code | `~/.t3/userdata/settings.json`, `~/.t3/userdata/`, `t3` on `PATH`, or exact `EMO_T3_CODE_SETTINGS_PATH` | `mcpServers.emo` with flattened `command`/`args`/`env` | Official docs/source + offline strict-JSON fixture; no live session |
+| gptme | `~/.config/gptme/config.toml`, `~/.config/gptme/`, `gptme` on `PATH`, installation evidence under absolute `XDG_CONFIG_HOME`, or exact `EMO_GPTME_CONFIG_PATH` | Comment-preserving `[[mcp.servers]]` entry named `emo`; missing MCP enablement is added, explicit disablement and sibling runtime/local overlays abort | Official docs/source + offline TOML fixture; no live session |
+| Goose | Existing source-supported shared YAML, absolute `GOOSE_PATH_ROOT`, or exact `EMO_GOOSE_CONFIG_PATH`; binary presence alone is insufficient | Comment-preserving `extensions.emo` stdio entry; aliases, tags and merge keys are rejected; provider/model/permission policy is unchanged | Official docs/source + offline YAML fixture; no live session |
 
-`emo harness list` and `emo harness show <id>` work offline. `show` also prints the adapter version, API/protocol version, inclusive core compatibility, declared capabilities and verification label. See the [support matrix](harness-matrix.md) for official sources and deferred tools, including Goose. Other clients are **unsupported by setup**; consult their official configuration docs before using the generic recipe. New adapters do not overwrite conflicting `emo` entries, bypass approvals, or add skills. Use a trusted local path and confirm the target and content before sending. Reported paths are placeholders; the private MCP configuration uses real absolute paths so clients can launch the binary. No channel credential is passed in the generated server entry.
+`emo harness list` and `emo harness show <id>` work offline. `show` also prints the adapter version, API/protocol version, inclusive core compatibility, declared capabilities and verification label. See the [support matrix](harness-matrix.md) for official sources and deferred tools. Other clients are **unsupported by setup**; consult their official configuration docs before using the generic recipe. New adapters do not overwrite conflicting `emo` entries, bypass approvals, or add skills. Use a trusted local path and confirm the target and content before sending. Reported paths are placeholders; the private MCP configuration uses real absolute paths so clients can launch the binary. No channel credential is passed in the generated server entry.
 
 Amp, OpenCode and Zed can use JSONC, but emo's renderer is intentionally strict
 JSON. For those clients, create or retain a strict-JSON config at the documented
 path; if an Amp or OpenCode sibling `.jsonc` file is present, setup fails closed
 rather than stripping comments or editing an ambiguous file. Zed JSONC is
-unsupported and fails closed. Setting `EMO_OPENCODE_CONFIG_DIR` explicitly is
+unsupported and fails closed. gptme uses strict TOML and preserves comments; it
+adds missing MCP enablement but never reverses an explicit disablement, and it
+aborts when sibling `config.runtime.toml` or `config.local.toml` could shadow the
+planned server. Goose edits only an existing shared YAML file, preserves
+unrelated policy, and rejects aliases, tags, or merge keys that could change the
+effective `extensions` mapping. Setting `EMO_OPENCODE_CONFIG_DIR` explicitly is
 sufficient detection evidence and may create `opencode.json` in an empty
 override directory. `EMO_CURSOR_MCP_PATH`, `EMO_CONTINUE_CONFIG_PATH`,
-`EMO_ZED_SETTINGS_PATH`, `EMO_DEVIN_MCP_PATH` and `EMO_ROO_MCP_SETTINGS_PATH` are
-exact config-file overrides, while `EMO_OPENCODE_CONFIG_DIR` is a directory
-containing `opencode.json`. Continue and Roo Code still require the override file
-to exist. On Linux, emo does not infer a nonstandard `XDG_CONFIG_HOME` for Zed;
-set `EMO_ZED_SETTINGS_PATH` to `$XDG_CONFIG_HOME/zed/settings.json` when it differs
-from the normal `$HOME/.config/zed/settings.json` default. These names are
-emo-specific overrides, not client environment variables.
+`EMO_ZED_SETTINGS_PATH`, `EMO_DEVIN_MCP_PATH`, `EMO_ROO_MCP_SETTINGS_PATH`,
+`EMO_PI_MCP_PATH`, `EMO_T3_CODE_SETTINGS_PATH`, `EMO_GPTME_CONFIG_PATH` and
+`EMO_GOOSE_CONFIG_PATH` are exact config-file overrides, while
+`EMO_OPENCODE_CONFIG_DIR` is a directory containing `opencode.json`. Continue,
+Roo Code and Goose still require the override file to exist. On Linux, emo does
+not infer a nonstandard `XDG_CONFIG_HOME` for Zed; set `EMO_ZED_SETTINGS_PATH` to
+`$XDG_CONFIG_HOME/zed/settings.json` when it differs from the normal
+`$HOME/.config/zed/settings.json` default. For gptme, an absolute
+`XDG_CONFIG_HOME` selects `$XDG_CONFIG_HOME/gptme/config.toml` when that config,
+its parent directory, or a `gptme` executable on `PATH` provides installation
+evidence; an explicit `EMO_GPTME_CONFIG_PATH` wins. For Goose, an absolute
+`GOOSE_PATH_ROOT` selects `$GOOSE_PATH_ROOT/config/config.yaml`; an explicit
+`EMO_GOOSE_CONFIG_PATH` wins.
+On macOS, Goose documentation names `~/.config/goose/config.yaml` while current
+source retains `~/Library/Application Support/Block/goose/config.yaml`; use the
+exact override for the documented path or another source-supported location.
+The `EMO_*` names are emo-specific overrides, not client environment variables.
 
 Do not configure a Harness to run `emo-daemon` or to open a channel connection.
 Every Harness connects to the same resident daemon over the local Unix socket.

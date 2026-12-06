@@ -136,12 +136,52 @@ fn validate_yaml_mapping(mapping: &Mapping) -> Result<()> {
         if keys.iter().any(|previous| key.yaml_eq(previous)) {
             bail!("invalid YAML: duplicate mapping key");
         }
-        keys.push(key);
+        keys.push(key.clone());
         if let Some(value) = entry.value_node() {
             validate_yaml_node(&value)?;
         }
     }
     Ok(())
+}
+
+fn validate_goose_yaml_node(node: &YamlNode) -> Result<()> {
+    match node {
+        YamlNode::Mapping(mapping) => {
+            let mut keys = Vec::new();
+            for entry in mapping.entries() {
+                let key = entry
+                    .key_node()
+                    .ok_or_else(|| anyhow!("invalid YAML: mapping key missing"))?;
+                ensure!(
+                    !key.as_scalar()
+                        .is_some_and(|scalar| scalar.as_string() == "<<"),
+                    "Goose YAML merge keys are unsupported"
+                );
+                validate_goose_yaml_node(&key)?;
+                ensure!(
+                    !keys.iter().any(|previous| key.yaml_eq(previous)),
+                    "invalid YAML: duplicate mapping key"
+                );
+                keys.push(key.clone());
+                if let Some(value) = entry.value_node() {
+                    validate_goose_yaml_node(&value)?;
+                }
+            }
+            Ok(())
+        }
+        YamlNode::Sequence(sequence) => {
+            for value in sequence.values() {
+                validate_goose_yaml_node(&value)?;
+            }
+            Ok(())
+        }
+        // The parser represents aliases attached to a tag as a TaggedNode,
+        // without exposing the alias payload through this AST API. Reject tags
+        // entirely rather than risk allowing an alias to alter effective config.
+        YamlNode::TaggedNode(_) => bail!("Goose YAML tags are unsupported"),
+        YamlNode::Alias(_) => bail!("Goose YAML aliases are unsupported"),
+        YamlNode::Scalar(_) => Ok(()),
+    }
 }
 
 fn validate_yaml_sequence(sequence: &Sequence) -> Result<()> {
@@ -243,10 +283,120 @@ fn render_continue_yaml(existing: Option<&str>, command: &str, home: &str) -> Re
     Ok(file.to_string().into_bytes())
 }
 
+fn render_goose_yaml(existing: Option<&str>, command: &str, home: &str) -> Result<Vec<u8>> {
+    let existing = existing.ok_or_else(|| anyhow!("Goose shared config must already exist"))?;
+    let file = YamlFile::parse(existing)
+        .to_result()
+        .map_err(|_| anyhow!("invalid YAML"))?;
+    if file.documents().count() != 1 {
+        bail!("invalid YAML: exactly one document required");
+    }
+    let root = file
+        .document()
+        .and_then(|document| document.as_mapping())
+        .ok_or_else(|| anyhow!("Goose YAML config must be a mapping"))?;
+    validate_goose_yaml_node(&YamlNode::Mapping(root.clone()))?;
+    let extensions = if root.contains_key("extensions") {
+        root.get_mapping("extensions")
+            .ok_or_else(|| anyhow!("extensions must be a mapping"))?
+    } else {
+        root.entry("extensions").or_insert_mapping()
+    };
+    let mut envs = Mapping::new();
+    envs.set("EMO_HOME", home);
+    let mut entry = Mapping::new();
+    entry.set("name", "emo");
+    entry.set("type", "stdio");
+    entry.set("cmd", command);
+    entry.set("args", Sequence::new_flow());
+    entry.set("envs", envs);
+    entry.set("enabled", true);
+    match extensions.get("emo") {
+        None => extensions.set("emo", entry),
+        Some(previous) => ensure!(
+            previous.yaml_eq(&entry),
+            "existing emo entry differs; review it manually"
+        ),
+    }
+    Ok(file.to_string().into_bytes())
+}
+
+fn gptme_entry_matches(table: &Table, command: &str, home: &str) -> bool {
+    if table.len() != 5
+        || table.get("name").and_then(Item::as_str) != Some("emo")
+        || table.get("enabled").and_then(Item::as_bool) != Some(true)
+        || table.get("command").and_then(Item::as_str) != Some(command)
+    {
+        return false;
+    }
+    let Some(args) = table.get("args").and_then(Item::as_array) else {
+        return false;
+    };
+    let Some(env) = table.get("env").and_then(Item::as_table) else {
+        return false;
+    };
+    args.is_empty() && env.len() == 1 && env.get("EMO_HOME").and_then(Item::as_str) == Some(home)
+}
+
+fn render_gptme_toml(existing: Option<&str>, command: &str, home: &str) -> Result<Vec<u8>> {
+    let mut doc = existing
+        .unwrap_or("")
+        .parse::<DocumentMut>()
+        .map_err(|_| anyhow!("invalid TOML"))?;
+    if !doc.contains_key("mcp") {
+        doc["mcp"] = Item::Table(Table::new());
+    }
+    let mcp = doc["mcp"]
+        .as_table_mut()
+        .ok_or_else(|| anyhow!("mcp must be a table"))?;
+    for key in ["enabled", "auto_start"] {
+        match mcp.get(key).and_then(Item::as_bool) {
+            Some(false) => bail!("gptme mcp.{key} is disabled; review it manually"),
+            Some(true) => (),
+            None if mcp.contains_key(key) => bail!("gptme mcp.{key} must be a boolean"),
+            None => mcp[key] = value(true),
+        }
+    }
+    if !mcp.contains_key("servers") {
+        mcp["servers"] = Item::ArrayOfTables(toml_edit::ArrayOfTables::new());
+    }
+    let servers = mcp["servers"]
+        .as_array_of_tables_mut()
+        .ok_or_else(|| anyhow!("mcp.servers must be an array of tables"))?;
+    let matching_count = servers
+        .iter()
+        .filter(|server| server.get("name").and_then(Item::as_str) == Some("emo"))
+        .count();
+    match matching_count {
+        0 => {
+            let mut server = Table::new();
+            server["name"] = value("emo");
+            server["enabled"] = value(true);
+            server["command"] = value(command);
+            server["args"] = value(Array::new());
+            let mut env = Table::new();
+            env["EMO_HOME"] = value(home);
+            server["env"] = Item::Table(env);
+            servers.push(server);
+        }
+        1 => {
+            let previous = servers
+                .iter()
+                .find(|server| server.get("name").and_then(Item::as_str) == Some("emo"))
+                .expect("one matching server counted above");
+            ensure!(
+                gptme_entry_matches(previous, command, home),
+                "existing emo entry differs; review it manually"
+            );
+        }
+        _ => bail!("duplicate emo servers; review it manually"),
+    }
+    Ok(doc.to_string().into_bytes())
+}
+
 impl HarnessAdapter {
-    /// Merge a single local server into strict JSON, lossless YAML or Codex
-    /// TOML. Parsing errors are content-free (TOML diagnostics can quote the
-    /// input line).
+    /// Merge a single local server into strict JSON, lossless YAML or TOML.
+    /// Parsing errors are content-free (TOML diagnostics can quote the input line).
     pub fn render(&self, existing: Option<&str>, spec: &McpServerSpec<'_>) -> Result<Vec<u8>> {
         ensure!(
             spec.command.is_absolute() && spec.emo_home.is_absolute(),
@@ -262,6 +412,12 @@ impl HarnessAdapter {
             .ok_or_else(|| anyhow!("EMO_HOME must be UTF-8"))?;
         if self.format == Format::ContinueYaml {
             return render_continue_yaml(existing, command, home);
+        }
+        if self.format == Format::GooseYaml {
+            return render_goose_yaml(existing, command, home);
+        }
+        if self.format == Format::GptmeToml {
+            return render_gptme_toml(existing, command, home);
         }
         if self.format == Format::CodexToml {
             let mut doc = existing
@@ -341,14 +497,19 @@ impl HarnessAdapter {
             Format::KimiJson => entry["enabledTools"] = tools,
             Format::ClineJson => entry["autoApprove"] = json!([]),
             Format::OpenHandsJson => (),
-            Format::CursorJson | Format::JunieJson => (),
+            Format::CursorJson | Format::JunieJson | Format::T3CodeJson => (),
+            Format::PiJson => entry["type"] = json!("stdio"),
             Format::FactoryDroidJson => {
                 entry["type"] = json!("stdio");
                 entry["enabledTools"] = tools;
             }
             Format::AmpJson => (),
-            Format::OpenCodeJson | Format::CodexToml => (),
-            Format::ContinueYaml | Format::ZedJson | Format::DevinJson | Format::RooJson => (),
+            Format::OpenCodeJson | Format::CodexToml | Format::GptmeToml => (),
+            Format::ContinueYaml
+            | Format::GooseYaml
+            | Format::ZedJson
+            | Format::DevinJson
+            | Format::RooJson => (),
         }
         // Existing third-party policy (including disabled servers, tool
         // filters and approvals) must not silently be reset by a rerun.

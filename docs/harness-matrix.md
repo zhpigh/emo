@@ -18,14 +18,17 @@ Research snapshot: 2026-12-06. The original 2026-12-05 survey recorded 66 **cand
 | New batch 52 | [Zed](https://zed.dev/docs/assistant/model-context-protocol) | Official `context_servers` with `command`/`args`/`env`; macOS and normal Linux default to `~/.config/zed/settings.json`. `EMO_ZED_SETTINGS_PATH` is an exact file override and is required for nonstandard Linux `XDG_CONFIG_HOME` locations. Strict-JSON offline fixtures only; JSONC and live Zed are excluded. |
 | New batch 52 | [Devin Local](https://docs.devin.ai/desktop/cascade/mcp) | Official user `~/.config/devin/mcp_config.json`, root `mcpServers`, `command`/`args`/`env`; current path documented for Local 3.6 / v3000.3. `EMO_DEVIN_MCP_PATH` is an exact file override. Strict-JSON offline fixtures only; no live Devin or legacy Windsurf session. |
 | New batch 52 | [Roo Code](https://roocodeinc.github.io/Roo-Code/features/mcp/using-mcp-in-roo) | Official extension 3.53.0 global `mcp_settings.json`, root `mcpServers`. Default path follows VS Code globalStorage on macOS/Linux and can be redirected by the editor; an existing file is required and `EMO_ROO_MCP_SETTINGS_PATH` is an exact override. Strict-JSON offline fixtures only; no live Roo Code session. |
-| Unsupported by setup | [Goose](https://goose-docs.ai/docs/getting-started/using-extensions/) | Official user-config or `goose configure` stdio extension (`cmd`, `args`, `envs`, `type: stdio`). Use the official interface manually; a safe, comment-preserving merge into shared YAML is not implemented. |
+| New batch 55 | [Pi](https://docs.pi.dev/latest/mcp) | Official user `~/.pi/agent/mcp.json`, root `mcpServers`, stdio `command`/`args`/`env` and optional `type: stdio`. `EMO_PI_MCP_PATH` is an exact file override; project `.pi/mcp.json` is not written. Strict-JSON offline fixtures only; no live Pi session. |
+| New batch 55 | [T3 Code](https://t3.codes/docs/tools) | Official user `~/.t3/userdata/settings.json`, root `mcpServers`, flattened stdio `command`/`args`/`env`; current official source converts that snippet to T3's internal transport shape. `EMO_T3_CODE_SETTINGS_PATH` is an exact file override. Strict-JSON offline fixtures only; no live T3 Code session. |
+| New batch 55 | [gptme](https://gptme.org/docs/mcp.html) | Official user `$XDG_CONFIG_HOME/gptme/config.toml` or `~/.config/gptme/config.toml`, `[[mcp.servers]]` with `name`, `enabled`, `command`, `args` and `env`. Missing MCP enablement is added, explicit disablement aborts, and sibling `config.runtime.toml`/`config.local.toml` overlays abort planning. An absolute `XDG_CONFIG_HOME` is honored only with config-file, parent-directory or `gptme`-on-`PATH` installation evidence. `EMO_GPTME_CONFIG_PATH` is an exact file override. Offline TOML fixtures only; no live gptme session. |
+| New batch 55 | [Goose](https://goose-docs.ai/docs/getting-started/using-extensions/) | Official root `extensions` stdio entry with `name`, `type: stdio`, `cmd`, `args`, `envs` and `enabled`. An existing shared YAML file is required; comments and unrelated provider/model/permission settings are preserved, while aliases, tags and merge keys fail closed. macOS docs name `~/.config/goose/config.yaml`, but current source retains `~/Library/Application Support/Block/goose/config.yaml`; `EMO_GOOSE_CONFIG_PATH` selects the documented or another source-supported file. Autonomy and permission policy are not changed. Offline YAML fixtures only; no live Goose session. |
 
 ## Packaging and compatibility
 
-All sixteen registry entries declare adapter/plugin version `0.1.0`, API/protocol
+All twenty registry entries declare adapter/plugin version `0.1.0`, API/protocol
 version `1`, inclusive core compatibility `0.1.0`, and only the `harness.plan`
 capability. [Independent packaging descriptors](../packaging/harness-adapters/README.md)
-mirror the nine batch-51/52 adapters using the item-88 plugin-v1 manifest shape.
+mirror the thirteen batch-51/52/55 adapters using the item-88 plugin-v1 manifest shape.
 They are planning artifacts, not executable plugins; no default profile is
 created or modified and they remain disabled. The current CLI registry remains
 the only setup runtime; the host retains path/mode/symlink validation and
@@ -33,22 +36,26 @@ transactional writes.
 
 `emo harness show <id>` prints each adapter's version, compatibility,
 capabilities, official source and honest verification label. No live account or
-client session was used for batch 51 or 52. Amp and OpenCode default detection
+client session was used for batch 51, 52 or 55. Amp and OpenCode default detection
 deliberately require an existing strict-JSON config file and refuse a sibling
 `.jsonc` file: directory/binary presence alone does not prove that a
 strict-JSON writer can safely edit a JSONC-capable installation. OpenCode's
 explicit `EMO_OPENCODE_CONFIG_DIR` override is sufficient detection evidence and
-may create `opencode.json` in an empty override directory. Continue and Roo Code
-require an existing config even when an exact-file override is set, because
-Continue needs user-owned metadata and Roo Code storage can be redirected by the
-editor. Zed is strict-JSON only and never edits JSONC.
+may create `opencode.json` in an empty override directory. Continue, Roo Code and
+Goose require an existing config even when an exact-file override is set, because
+Continue needs user-owned metadata, Roo Code storage can be redirected by the
+editor, and Goose stores provider/model/permission policy in the same YAML file.
+Zed, Pi and T3 Code are strict-JSON only and never edit JSONC. gptme aborts when
+sibling runtime/local TOML layers could shadow the planned server, and Goose
+rejects aliases, tags and merge keys before mutation.
 
 ## Remaining candidates (unsupported by this installer)
 
 | Group | Candidates | Evidence needed before enabling writes |
 |---|---|---|
-| IDE, CLI and desktop | OpenClaw, Kilo, Copilot, Amazon Q Developer, JetBrains AI Assistant, CodeBuddy, CodeArts, Qoder, gptme, Open Interpreter, Crush | Crush now prefers Bash-based `crushrc`; legacy `crush.json` is deprecated. Remaining tools need an official local installation scope, release-specific path, permission defaults and fixtures. |
-| Unverified, retired, or platform-dependent | Aider, Void, legacy Windsurf, Warp, DeepSeek Harness, Hermes Agent, Pi, T3 Code, Herdr, Replit Agent, 通义灵码, Trae, 百度 Comate, CodeGeeX, Orca | Aider official docs did not surface MCP support. Current Windsurf MCP documentation redirects to Devin Local, which is supported above; no current legacy Windsurf user path was verified. TRAE global MCP config is UI-managed without a documented global file. Verify a maintained official entry point; do not substitute extension hooks, terminal steering or private APIs. |
+| Covered by unmerged batches | Copilot CLI, Amazon Q Developer CLI, Kilo Code CLI, OpenClaw and Hermes Agent (PR #35); CodeBuddy CLI, Qoder, Warp Agent CLI and Open Interpreter (PR #36) | These candidates already have implementation branches and were deliberately excluded from batch 55 to avoid duplicate or dependent work. This branch is based only on remote master `6b1efd97a4088740454d38ef82028d46a1f7b506`. |
+| IDE, CLI and desktop | JetBrains AI Assistant, CodeArts, Crush | Crush now prefers Bash-based `crushrc`; legacy `crush.json` is deprecated, and emo has no safe executable-Bash renderer. JetBrains AI Assistant and CodeArts still need a verified stable user-scope filesystem contract, release-specific path, permission defaults and fixtures. |
+| Unverified, retired, or platform-dependent | Aider, Void, legacy Windsurf, DeepSeek Harness, Herdr, Replit Agent, 通义灵码, Trae, 百度 Comate, CodeGeeX, Orca | Aider official docs did not surface MCP support. Void is archived/deprecated, Herdr evidence was community MCP-server material rather than an official Harness-local config contract, and Replit Agent did not expose a verified local user-scope config contract. Current Windsurf MCP documentation redirects to Devin Local, which is supported above. TRAE verifies global/project MCP but OS paths and release pinning remain incomplete. Verify a maintained official entry point; do not substitute extension hooks, terminal steering or private APIs. |
 | Runtime / SDK and orchestration | browser-use, Paperclip, AutoGPT, Deer-Flow, OpenAI Agents, Google ADK, smolagents, CLI-Anything, Qwen-Agent, UI-TARS, Trae Agent, ChatDev, AgentScope, MetaGPT, OpenManus, Alibaba Open Code Review, Spring AI Alibaba, AutoGen | SDK/tool integration is a separate contract, not a file to install into a CLI. |
 
 No per-version compatibility promise beyond the named contracts. Setup does not change project-level overrides or enterprise policy. Host/user approval settings still apply: confirm the destination and content before sending; a local stdio configuration alone cannot enforce every client's global policy.

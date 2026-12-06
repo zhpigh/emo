@@ -21,6 +21,10 @@ pub enum Format {
     ZedJson,
     DevinJson,
     RooJson,
+    PiJson,
+    T3CodeJson,
+    GptmeToml,
+    GooseYaml,
 }
 
 #[derive(Debug)]
@@ -71,6 +75,7 @@ impl HarnessAdapter {
                 Format::RooJson => {
                     ".config/Code/User/globalStorage/rooveterinaryinc.roo-cline/settings/mcp_settings.json"
                 }
+                Format::GooseYaml => ".config/goose/config.yaml",
                 _ => self.file,
             }
         }
@@ -93,6 +98,10 @@ impl HarnessAdapter {
                     | Format::ZedJson
                     | Format::DevinJson
                     | Format::RooJson
+                    | Format::PiJson
+                    | Format::T3CodeJson
+                    | Format::GptmeToml
+                    | Format::GooseYaml
             ) {
                 return path.clone();
             }
@@ -122,6 +131,10 @@ impl HarnessAdapter {
             | Format::ZedJson
             | Format::DevinJson
             | Format::RooJson
+            | Format::PiJson
+            | Format::T3CodeJson
+            | Format::GptmeToml
+            | Format::GooseYaml
             | Format::IncludeToolsJson
             | Format::KimiJson
             | Format::ClineJson => return None,
@@ -142,13 +155,27 @@ impl HarnessAdapter {
             && self.config_path(context).with_extension("jsonc").exists()
     }
 
+    /// gptme merges sibling runtime/local TOML layers by server name. Editing
+    /// only the main file without accounting for either layer could silently
+    /// change, shadow or disable the planned entry, so setup aborts if present.
+    pub fn has_unsafe_config_layers(&self, context: &InstallContext) -> bool {
+        self.format == Format::GptmeToml
+            && ["config.runtime.toml", "config.local.toml"]
+                .iter()
+                .any(|name| self.config_path(context).with_file_name(name).exists())
+    }
+
     /// Detect using local file metadata, never by executing a discovered CLI.
     pub fn detect(&self, context: &InstallContext) -> Vec<&'static str> {
         let file = self.config_path(context);
-        // Continue's YAML schema requires user-owned metadata, and Roo Code's
-        // global storage can be redirected by the editor. Neither contract is
-        // safe to create at a merely inferred path, even with an override.
-        if matches!(self.format, Format::ContinueYaml | Format::RooJson) && !file.is_file() {
+        // Continue requires user-owned metadata, Roo Code storage is
+        // editor-specific, and Goose shares a provider/model/permission config.
+        // None is safe to create at a merely inferred path, even with an override.
+        if matches!(
+            self.format,
+            Format::ContinueYaml | Format::RooJson | Format::GooseYaml
+        ) && !file.is_file()
+        {
             return vec![];
         }
         if self.custom_path(context).is_some() {
@@ -184,6 +211,7 @@ impl HarnessAdapter {
                 | Format::OpenCodeJson
                 | Format::ContinueYaml
                 | Format::RooJson
+                | Format::GooseYaml
         ) && context.path_entries.iter().any(|d| {
             use std::os::unix::fs::PermissionsExt;
             d.join(self.binary)

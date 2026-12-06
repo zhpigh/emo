@@ -13,6 +13,17 @@ mcpServers:
     command: other
 "#;
 
+const GOOSE_YAML_BEFORE: &str = r#"# keep this user comment
+GOOSE_MODE: auto
+extensions:
+  other:
+    name: other
+    type: stdio
+    cmd: other
+    args: []
+    enabled: true
+"#;
+
 fn fixture_spec() -> McpServerSpec<'static> {
     McpServerSpec {
         command: Path::new("/fixture/bin/emo-mcp"),
@@ -32,7 +43,11 @@ fn fixture_file(fixture: &Value) -> &str {
 
 fn fixture_before(fixture: &Value) -> String {
     if fixture["yaml"] == true {
-        return CONTINUE_YAML_BEFORE.into();
+        return if fixture["yaml_kind"] == "goose" {
+            GOOSE_YAML_BEFORE.into()
+        } else {
+            CONTINUE_YAML_BEFORE.into()
+        };
     }
     match fixture["container"].as_str() {
         Some("amp.mcpServers") => {
@@ -99,7 +114,11 @@ fn every_registered_adapter_has_a_local_install_contract() {
         let toml = fixture["toml"] == true;
         let yaml = fixture["yaml"] == true;
         let before = if toml {
-            "# keep\n[mcp_servers.other]\ncommand = 'other'\n".to_owned()
+            if fixture["toml_kind"] == "gptme" {
+                "# keep\nmodel = 'other'\n[mcp]\nenabled = true\nauto_start = true\n[[mcp.servers]]\nname = 'other'\nenabled = true\ncommand = 'other'\nargs = []\n[mcp.servers.env]\nOTHER = 'preserved'\n".to_owned()
+            } else {
+                "# keep\n[mcp_servers.other]\ncommand = 'other'\n".to_owned()
+            }
         } else {
             fixture_before(fixture)
         };
@@ -114,57 +133,113 @@ fn every_registered_adapter_has_a_local_install_contract() {
         if toml {
             let doc = rendered.parse::<toml_edit::DocumentMut>().unwrap();
             assert!(rendered.contains("# keep"));
-            assert_eq!(
-                doc["mcp_servers"]["other"]["command"].as_str(),
-                Some("other")
-            );
-            let server = doc["mcp_servers"]["emo"].as_table().unwrap();
-            assert_eq!(server.len(), 3);
-            assert_eq!(server["command"].as_str(), Some("/fixture/bin/emo-mcp"));
-            assert!(server["args"].as_array().unwrap().is_empty());
-            assert_eq!(server["env"].as_table().unwrap().len(), 1);
-            assert_eq!(
-                server["env"]["EMO_HOME"].as_str(),
-                Some("/fixture/data dir")
-            );
+            if fixture["toml_kind"] == "gptme" {
+                assert_eq!(doc["model"].as_str(), Some("other"));
+                assert_eq!(doc["mcp"]["enabled"].as_bool(), Some(true));
+                assert_eq!(doc["mcp"]["auto_start"].as_bool(), Some(true));
+                let servers = doc["mcp"]["servers"].as_array_of_tables().unwrap();
+                assert_eq!(servers.len(), 2);
+                let other = servers
+                    .iter()
+                    .find(|server| server["name"].as_str() == Some("other"))
+                    .unwrap();
+                assert_eq!(other["command"].as_str(), Some("other"));
+                assert_eq!(other["env"]["OTHER"].as_str(), Some("preserved"));
+                let server = servers
+                    .iter()
+                    .find(|server| server["name"].as_str() == Some("emo"))
+                    .unwrap();
+                assert_eq!(server.len(), 5);
+                assert_eq!(server["enabled"].as_bool(), Some(true));
+                assert_eq!(server["command"].as_str(), Some("/fixture/bin/emo-mcp"));
+                assert!(server["args"].as_array().unwrap().is_empty());
+                assert_eq!(server["env"].as_table().unwrap().len(), 1);
+                assert_eq!(
+                    server["env"]["EMO_HOME"].as_str(),
+                    Some("/fixture/data dir")
+                );
+            } else {
+                assert_eq!(
+                    doc["mcp_servers"]["other"]["command"].as_str(),
+                    Some("other")
+                );
+                let server = doc["mcp_servers"]["emo"].as_table().unwrap();
+                assert_eq!(server.len(), 3);
+                assert_eq!(server["command"].as_str(), Some("/fixture/bin/emo-mcp"));
+                assert!(server["args"].as_array().unwrap().is_empty());
+                assert_eq!(server["env"].as_table().unwrap().len(), 1);
+                assert_eq!(
+                    server["env"]["EMO_HOME"].as_str(),
+                    Some("/fixture/data dir")
+                );
+            }
         } else if yaml {
             assert!(rendered.contains("# keep this user comment"));
-            assert!(rendered.contains("name: other"));
-            assert!(rendered.contains("command: other"));
             let file = yaml_edit::YamlFile::parse(&rendered).to_result().unwrap();
             let root = file.document().unwrap().as_mapping().unwrap();
-            assert!(yaml_eq(&root.get("name").unwrap(), &"fixture-project"));
-            assert!(yaml_eq(&root.get("version").unwrap(), &"1.0.0"));
-            assert!(yaml_eq(&root.get("schema").unwrap(), &"v1"));
-            let servers = root.get_sequence("mcpServers").unwrap();
-            let emo = servers
-                .values()
-                .find(|value| {
-                    value
-                        .as_mapping()
-                        .and_then(|mapping| mapping.get("name"))
-                        .is_some_and(|name| yaml_eq(&name, &"emo"))
-                })
-                .unwrap();
-            let entry = emo.as_mapping().unwrap();
-            assert!(yaml_eq(
-                &entry.get("command").unwrap(),
-                &"/fixture/bin/emo-mcp"
-            ));
-            assert!(entry.get_sequence("args").unwrap().is_empty());
-            let env = entry.get_mapping("env").unwrap();
-            assert!(yaml_eq(&env.get("EMO_HOME").unwrap(), &"/fixture/data dir"));
-            let conflict = r#"name: fixture-project
+            if fixture["yaml_kind"] == "goose" {
+                assert!(yaml_eq(&root.get("GOOSE_MODE").unwrap(), &"auto"));
+                assert!(rendered.contains("name: other"));
+                assert!(rendered.contains("cmd: other"));
+                let extensions = root.get_mapping("extensions").unwrap();
+                let other = extensions.get("other").unwrap();
+                assert!(yaml_eq(
+                    &other.as_mapping().unwrap().get("name").unwrap(),
+                    &"other"
+                ));
+                let entry = extensions.get("emo").unwrap().as_mapping().unwrap();
+                assert!(yaml_eq(&entry.get("name").unwrap(), &"emo"));
+                assert!(yaml_eq(&entry.get("type").unwrap(), &"stdio"));
+                assert!(yaml_eq(&entry.get("cmd").unwrap(), &"/fixture/bin/emo-mcp"));
+                assert!(entry.get_sequence("args").unwrap().is_empty());
+                assert!(yaml_eq(&entry.get("enabled").unwrap(), &true));
+                let envs = entry.get_mapping("envs").unwrap();
+                assert!(yaml_eq(
+                    &envs.get("EMO_HOME").unwrap(),
+                    &"/fixture/data dir"
+                ));
+                let conflict =
+                    "extensions:\n  emo:\n    name: emo\n    type: stdio\n    cmd: shadow\n";
+                assert!(
+                    adapter.render(Some(conflict), &fixture_spec()).is_err(),
+                    "{id}"
+                );
+            } else {
+                assert!(rendered.contains("name: other"));
+                assert!(rendered.contains("command: other"));
+                assert!(yaml_eq(&root.get("name").unwrap(), &"fixture-project"));
+                assert!(yaml_eq(&root.get("version").unwrap(), &"1.0.0"));
+                assert!(yaml_eq(&root.get("schema").unwrap(), &"v1"));
+                let servers = root.get_sequence("mcpServers").unwrap();
+                let emo = servers
+                    .values()
+                    .find(|value| {
+                        value
+                            .as_mapping()
+                            .and_then(|mapping| mapping.get("name"))
+                            .is_some_and(|name| yaml_eq(&name, &"emo"))
+                    })
+                    .unwrap();
+                let entry = emo.as_mapping().unwrap();
+                assert!(yaml_eq(
+                    &entry.get("command").unwrap(),
+                    &"/fixture/bin/emo-mcp"
+                ));
+                assert!(entry.get_sequence("args").unwrap().is_empty());
+                let env = entry.get_mapping("env").unwrap();
+                assert!(yaml_eq(&env.get("EMO_HOME").unwrap(), &"/fixture/data dir"));
+                let conflict = r#"name: fixture-project
 version: 1.0.0
 schema: v1
 mcpServers:
   - name: emo
     command: shadow
 "#;
-            assert!(
-                adapter.render(Some(conflict), &fixture_spec()).is_err(),
-                "{id}"
-            );
+                assert!(
+                    adapter.render(Some(conflict), &fixture_spec()).is_err(),
+                    "{id}"
+                );
+            }
         } else {
             let mut expected: Value = serde_json::from_str(&before).unwrap();
             let container = fixture["container"].as_str();
@@ -247,6 +322,7 @@ fn ambiguous_or_jsonc_only_installation_evidence_is_not_detected() {
         "opencode",
         "continue",
         "roo-code",
+        "goose",
     ] {
         let adapter = ADAPTERS.iter().find(|a| a.id == id).unwrap();
         let exe = bin.join(adapter.binary);
@@ -344,7 +420,7 @@ fn jsonc_ambiguity_is_checked_against_the_effective_config_path() {
 }
 
 #[test]
-fn batch_51_52_packaging_descriptors_match_registry_metadata_and_closed_contract() {
+fn packaging_descriptors_match_registry_metadata_and_closed_contract() {
     let fixtures: Vec<Value> = serde_json::from_str(include_str!("fixtures/install.json")).unwrap();
     let fields: BTreeSet<&str> = [
         "manifest_version",
@@ -399,6 +475,22 @@ fn batch_51_52_packaging_descriptors_match_registry_metadata_and_closed_contract
         (
             "roo-code",
             include_str!("../../../packaging/harness-adapters/roo-code/plugin.json.in"),
+        ),
+        (
+            "pi",
+            include_str!("../../../packaging/harness-adapters/pi/plugin.json.in"),
+        ),
+        (
+            "t3-code",
+            include_str!("../../../packaging/harness-adapters/t3-code/plugin.json.in"),
+        ),
+        (
+            "gptme",
+            include_str!("../../../packaging/harness-adapters/gptme/plugin.json.in"),
+        ),
+        (
+            "goose",
+            include_str!("../../../packaging/harness-adapters/goose/plugin.json.in"),
         ),
     ] {
         let descriptor: Value = serde_json::from_str(descriptor_json).unwrap();
@@ -466,7 +558,7 @@ fn batch_51_52_packaging_descriptors_match_registry_metadata_and_closed_contract
 
 #[test]
 fn duplicate_json_keys_are_rejected_at_every_depth() {
-    for id in ["cursor", "zed", "devin-local", "roo-code"] {
+    for id in ["cursor", "zed", "devin-local", "roo-code", "pi", "t3-code"] {
         let adapter = ADAPTERS.iter().find(|a| a.id == id).unwrap();
         let container = if id == "zed" {
             "context_servers"
@@ -488,6 +580,129 @@ fn duplicate_json_keys_are_rejected_at_every_depth() {
             assert!(!message.contains("second"));
         }
     }
+}
+
+#[test]
+fn gptme_toml_is_strict_comment_preserving_and_fails_closed() {
+    let adapter = ADAPTERS.iter().find(|a| a.id == "gptme").unwrap();
+    let output = adapter.render(None, &fixture_spec()).unwrap();
+    let rendered = String::from_utf8(output.clone()).unwrap();
+    let doc = rendered.parse::<toml_edit::DocumentMut>().unwrap();
+    assert_eq!(doc["mcp"]["enabled"].as_bool(), Some(true));
+    assert_eq!(doc["mcp"]["auto_start"].as_bool(), Some(true));
+    assert_eq!(doc["mcp"]["servers"].as_array_of_tables().unwrap().len(), 1);
+    assert_eq!(
+        adapter.render(Some(&rendered), &fixture_spec()).unwrap(),
+        output
+    );
+
+    for input in [
+        "model = 'first'\nmodel = 'second'\n",
+        "[mcp]\nenabled = true\nenabled = false\n",
+        "[mcp]\nenabled = true\nother = { key = 'first', key = 'second' }\n",
+        "[mcp]\nenabled = true\n[[mcp.servers]]\nname = 'emo'\ncommand = 'first'\ncommand = 'second'\n",
+        "private_canary = !\n",
+    ] {
+        let error = adapter.render(Some(input), &fixture_spec()).unwrap_err();
+        assert!(!format!("{error:#}").contains("private_canary"));
+    }
+    for input in [
+        "[mcp]\nenabled = false\n",
+        "[mcp]\nauto_start = false\n",
+        "[mcp]\nenabled = 'yes'\n",
+        "mcp = { enabled = true }\n",
+        "[[mcp.servers]]\nname = 'emo'\nenabled = false\ncommand = '/fixture/bin/emo-mcp'\nargs = []\n[mcp.servers.env]\nEMO_HOME = '/fixture/data dir'\n",
+    ] {
+        assert!(
+            adapter.render(Some(input), &fixture_spec()).is_err(),
+            "{input}"
+        );
+    }
+    let duplicate_server = "[[mcp.servers]]\nname = 'emo'\n[[mcp.servers]]\nname = 'emo'\n";
+    let error = adapter
+        .render(Some(duplicate_server), &fixture_spec())
+        .unwrap_err();
+    assert!(format!("{error:#}").contains("duplicate emo servers"));
+}
+
+#[test]
+fn goose_yaml_rejects_aliases_merge_keys_and_requires_existing_shared_config() {
+    let adapter = ADAPTERS.iter().find(|a| a.id == "goose").unwrap();
+    assert!(adapter.render(None, &fixture_spec()).is_err());
+    let existing =
+        "# keep policy\nGOOSE_MODE: auto\nprovider: other\nmodel: other\npermissions: {}\n";
+    let output = adapter.render(Some(existing), &fixture_spec()).unwrap();
+    let rendered = String::from_utf8(output.clone()).unwrap();
+    let file = yaml_edit::YamlFile::parse(&rendered).to_result().unwrap();
+    let root = file.document().unwrap().as_mapping().unwrap();
+    assert!(yaml_eq(&root.get("GOOSE_MODE").unwrap(), &"auto"));
+    assert!(yaml_eq(&root.get("provider").unwrap(), &"other"));
+    assert!(yaml_eq(&root.get("model").unwrap(), &"other"));
+    assert!(root.get_mapping("permissions").unwrap().is_empty());
+    assert!(root.get_mapping("extensions").unwrap().contains_key("emo"));
+    assert_eq!(
+        adapter.render(Some(&rendered), &fixture_spec()).unwrap(),
+        output
+    );
+    let tagged = adapter
+        .render(Some("extensions: !custom {}\n"), &fixture_spec())
+        .unwrap_err();
+    assert!(format!("{tagged:#}").contains("tags are unsupported"));
+    for input in [
+        "defaults: &defaults\n  cmd: other\nextensions:\n  emo:\n    <<: *defaults\n",
+        "defaults: &defaults\n  cmd: other\nextensions:\n  other: *defaults\n",
+        "extensions:\n  emo:\n    name: first\n    name: second\n",
+        "extensions:\n  emo:\n    type: stdio\n    cmd: other\n    envs: {KEY: first, KEY: second}\n",
+        "extensions:\n  emo: [unterminated\n",
+        "extensions: {}\n---\nextensions: {}\n",
+    ] {
+        assert!(
+            adapter.render(Some(input), &fixture_spec()).is_err(),
+            "{input}"
+        );
+    }
+}
+
+#[test]
+fn batch_55_exact_overrides_and_gptme_layers_are_checked() {
+    let root = tempfile::tempdir().unwrap();
+    let mut ctx = InstallContext {
+        user_home: root.path().into(),
+        ..Default::default()
+    };
+    for (id, name, relative, before) in [
+        ("pi", "EMO_PI_MCP_PATH", "pi/mcp.json", "{}"),
+        (
+            "t3-code",
+            "EMO_T3_CODE_SETTINGS_PATH",
+            "t3/settings.json",
+            "{}",
+        ),
+        ("gptme", "EMO_GPTME_CONFIG_PATH", "gptme/config.toml", ""),
+        (
+            "goose",
+            "EMO_GOOSE_CONFIG_PATH",
+            "goose/config.yaml",
+            GOOSE_YAML_BEFORE,
+        ),
+    ] {
+        let path = root.path().join(relative);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, before).unwrap();
+        ctx.overrides.insert(name, path.clone());
+        let adapter = ADAPTERS.iter().find(|a| a.id == id).unwrap();
+        assert_eq!(adapter.config_path(&ctx), path, "{id}");
+        assert_eq!(
+            adapter.detect(&ctx),
+            ["official location override set"],
+            "{id}"
+        );
+    }
+    let gptme = ADAPTERS.iter().find(|a| a.id == "gptme").unwrap();
+    assert!(!gptme.has_unsafe_config_layers(&ctx));
+    let runtime = root.path().join("gptme/config.runtime.toml");
+    fs::write(&runtime, "[mcp]\nenabled = true\n").unwrap();
+    assert!(gptme.has_unsafe_config_layers(&ctx));
 }
 
 #[test]
@@ -537,6 +752,8 @@ fn new_adapter_renderers_use_the_official_server_containers_and_shapes() {
         "zed",
         "devin-local",
         "roo-code",
+        "pi",
+        "t3-code",
     ] {
         let fixture = fixtures.iter().find(|f| f["id"] == id).unwrap();
         let adapter = ADAPTERS.iter().find(|a| a.id == id).unwrap();
@@ -558,6 +775,10 @@ fn new_adapter_renderers_use_the_official_server_containers_and_shapes() {
         ("zed", Format::ZedJson),
         ("devin-local", Format::DevinJson),
         ("roo-code", Format::RooJson),
+        ("pi", Format::PiJson),
+        ("t3-code", Format::T3CodeJson),
+        ("gptme", Format::GptmeToml),
+        ("goose", Format::GooseYaml),
     ] {
         assert_eq!(ADAPTERS.iter().find(|a| a.id == id).unwrap().format, format);
     }
