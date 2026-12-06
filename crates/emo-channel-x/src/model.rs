@@ -370,7 +370,7 @@ pub fn into_inbound(event: DmEvent, authenticated_user_id: &str) -> Option<Inbou
 /// The documented shape is an ISO 8601 instant. emo does not pull in a
 /// date-time crate for a single field, so the common `YYYY-MM-DDTHH:MM:SS`
 /// form is parsed directly and anything else falls back to "now".
-fn parse_created_at(value: &str) -> Option<i64> {
+pub(crate) fn parse_created_at(value: &str) -> Option<i64> {
     let bytes = value.as_bytes();
     if bytes.len() < 19 {
         return None;

@@ -411,6 +411,26 @@ async fn a_successful_send_with_invalid_event_ids_is_ambiguous() {
 }
 
 #[tokio::test]
+async fn an_http_timeout_after_a_send_is_ambiguous() {
+    let server = MockServer::start(vec![Scripted {
+        status: 408,
+        headers: vec![],
+        body: "{}".into(),
+    }])
+    .await;
+    let transport = transport(&server.base);
+
+    let error = transport
+        .send_text(&SendTarget::Participant("42".into()), "hello")
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        crate::transport::XApiError::Ambiguous { .. }
+    ));
+}
+
+#[tokio::test]
 async fn a_conversation_send_uses_the_documented_path() {
     let server = MockServer::start(vec![Scripted {
         status: 201,

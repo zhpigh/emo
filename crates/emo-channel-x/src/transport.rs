@@ -423,12 +423,12 @@ impl XTransport for HttpTransport {
                 reset_unix_seconds: snapshot.reset_unix_seconds,
             });
         }
-        if status.is_server_error() {
-            // X may have accepted the DM before a server-side failure. Do not
-            // inspect or trust the error body here: even an unreadable 5xx body
-            // leaves the send outcome ambiguous and must never invite a retry.
+        if status.is_server_error() || status == reqwest::StatusCode::REQUEST_TIMEOUT {
+            // X may have accepted the DM before a server-side failure or timeout.
+            // Do not inspect or trust the error body here: even an unreadable 5xx
+            // body leaves the send outcome ambiguous and must never invite a retry.
             return Err(XApiError::Ambiguous {
-                detail: "X returned a server error after the send request",
+                detail: "X returned an ambiguous error after the send request",
             });
         }
         if !status.is_success() {

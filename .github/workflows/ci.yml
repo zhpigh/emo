@@ -96,7 +96,7 @@ jobs:
             "$BASE_REF" "$base_tip" "$merge_parent1" "$merge_parent2" "$EVENT_BASE_SHA"
           [[ "$actual" == "$EXPECTED_SHA" ]]
           [[ "$merge_parent2" == "$HEAD_SHA" ]]
-          git merge-base --is-ancestor "$merge_parent1" "$base_tip"
+          [[ "$merge_parent1" == "$base_tip" ]]
           git merge-base --is-ancestor "$EVENT_BASE_SHA" "$merge_parent1"
       - uses: dtolnay/rust-toolchain@stable
         with:

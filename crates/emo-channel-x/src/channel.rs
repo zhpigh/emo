@@ -36,7 +36,7 @@ use crate::config::XConfig;
 use crate::cursor::{PollCursor, PollKind};
 use crate::model::{
     DmEvent, EVENT_TYPE_MESSAGE_CREATE, InboundDisposition, SendTarget, classify_inbound,
-    hash_text, is_valid_event_id, message_create_is_malformed, parse_target,
+    hash_text, is_valid_event_id, message_create_is_malformed, parse_created_at, parse_target,
 };
 use crate::transport::{EventQuery, XApiError, XTransport};
 
@@ -76,12 +76,13 @@ impl PendingApproval {
 
 /// A send whose outcome could not be determined.
 ///
-/// Only metadata is retained: the target, the body hash, and the size. The
-/// body itself is not kept, so an inbound event can still be reconciled by
-/// hashing its text on arrival.
+/// Only metadata is retained: the target, authenticated user id, body hash,
+/// size, and attempt time. The body itself is not kept, so a polled event can
+/// still be reconciled by hashing its text in memory on arrival.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AmbiguousSend {
     pub target: SendTarget,
+    pub authenticated_user_id: String,
     pub body_hash: String,
     pub body_size: usize,
     pub attempted_at_unix_ms: i64,
@@ -180,15 +181,26 @@ impl Ambiguous {
 
     /// Try to match an inbound event against a pending ambiguous send.
     ///
-    /// The comparison uses the body hash, so the body never has to be kept,
-    /// and the target is matched against the event's own participants or
-    /// conversation id.
-    fn reconcile_event(&mut self, event: &DmEvent) -> Option<AmbiguousSend> {
+    /// The comparison uses the body hash, so the body never has to be kept.
+    /// Only a later event sent by the authenticated user can reconcile a send;
+    /// this prevents old history or an inbound copy from marking the attempt as
+    /// delivered. The body is rehashed in memory and never retained.
+    fn reconcile_event(
+        &mut self,
+        event: &DmEvent,
+        authenticated_user_id: &str,
+    ) -> Option<AmbiguousSend> {
         let body_hash = hash_text(event.text.as_deref().unwrap_or_default());
         let position = self.entries.iter().position(|entry| {
             entry.reconciled_event_id.is_none()
                 && entry.body_hash == body_hash
+                && entry.authenticated_user_id == authenticated_user_id
                 && target_matches_event(&entry.target, event)
+                && event.sender_id.as_deref() == Some(authenticated_user_id)
+                && event.created_at.as_deref().is_some_and(|created_at| {
+                    parse_created_at(created_at)
+                        .is_some_and(|timestamp| timestamp + 1_000 >= entry.attempted_at_unix_ms)
+                })
         })?;
         let mut entry = self.entries[position].clone();
         entry.reconciled_event_id = Some(event.id.clone());
@@ -201,8 +213,7 @@ impl Ambiguous {
 fn target_matches_event(target: &SendTarget, event: &DmEvent) -> bool {
     match target {
         SendTarget::Participant(participant) => {
-            event.sender_id.as_deref() == Some(participant.as_str())
-                || event.participant_ids.iter().any(|id| id == participant)
+            event.participant_ids.iter().any(|id| id == participant)
         }
         SendTarget::Conversation(conversation) => {
             event.dm_conversation_id.as_deref() == Some(conversation.as_str())
@@ -447,7 +458,7 @@ async fn run_polling(task: PollingTask) {
                             && let Some(entry) = ambiguous
                                 .lock()
                                 .unwrap_or_else(|poisoned| poisoned.into_inner())
-                                .reconcile_event(&event)
+                                .reconcile_event(&event, cursor.authenticated_user_id())
                         {
                             tracing::info!(
                                 event_id = %event.id,
@@ -778,6 +789,7 @@ impl SendApprovalChannel for XChannel {
                     .unwrap_or_else(|poisoned| poisoned.into_inner())
                     .push(AmbiguousSend {
                         target,
+                        authenticated_user_id: self.config.user_id().unwrap_or_default().to_owned(),
                         body_hash,
                         body_size: body.len(),
                         attempted_at_unix_ms: now_unix_ms(),
@@ -1225,7 +1237,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_ambiguous_send_is_reconciled_by_the_matching_inbound_event() {
+    async fn an_ambiguous_send_only_reconciles_after_a_matching_own_event() {
         let transport = MockTransport::new();
         *transport.send_result.lock().unwrap() = Some(Err(XApiError::Ambiguous {
             detail: "connection lost",
@@ -1246,13 +1258,25 @@ mod tests {
             .ambiguous
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let reconciled = ambiguous.reconcile_event(&event("109", "hello"));
+        let attempt_time = "2099-01-02T03:04:05Z";
+        ambiguous.entries[0].attempted_at_unix_ms =
+            parse_created_at(attempt_time).expect("valid fixed timestamp");
+        let mut inbound = event("108", "hello");
+        inbound.created_at = Some("2020-01-01T00:00:00Z".into());
+        assert!(ambiguous.reconcile_event(&inbound, "99").is_none());
+        let mut recipient_copy = event("108", "hello");
+        recipient_copy.created_at = Some(attempt_time.into());
+        assert!(ambiguous.reconcile_event(&recipient_copy, "99").is_none());
+        let mut candidate = event("109", "hello");
+        candidate.sender_id = Some("99".into());
+        candidate.created_at = Some(attempt_time.into());
+        let reconciled = ambiguous.reconcile_event(&candidate, "99");
         assert_eq!(
             reconciled.and_then(|entry| entry.reconciled_event_id),
             Some("109".to_owned())
         );
         // A second event with the same body does not reconcile twice.
-        assert!(ambiguous.reconcile_event(&event("110", "hello")).is_none());
+        assert!(ambiguous.reconcile_event(&candidate, "99").is_none());
     }
 
     #[tokio::test]
@@ -1279,7 +1303,7 @@ mod tests {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         assert!(
             ambiguous
-                .reconcile_event(&event("109", "different"))
+                .reconcile_event(&event("109", "different"), "99")
                 .is_none()
         );
     }
