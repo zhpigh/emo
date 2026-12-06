@@ -1660,6 +1660,32 @@ EMO_HOME = '/fixture/data dir'
 }
 
 #[test]
+fn grok_build_accepts_defaulted_setup_fields_and_variables() {
+    let grok = ADAPTERS
+        .iter()
+        .find(|adapter| adapter.id == "grok-build")
+        .unwrap();
+    let before = r#"[mcp_servers.emo]
+command = '/fixture/bin/emo-mcp'
+args = []
+"#;
+    let after = r#"[mcp_servers.emo.env]
+EMO_HOME = '/fixture/data dir'
+"#;
+    for setup in [
+        "setup = {}",
+        "setup = { fields = [] }",
+        "setup = { variables = {} }",
+        "setup = { fields = [{ id = 'site', label = 'Site', type = 'select', options = [{ label = 'US1', value = 'us1' }] }] }",
+        "setup = { variables = { endpoint = { from = 'site', map = { us1 = 'https://fixture.invalid/mcp' } } } }",
+    ] {
+        let input = format!("{before}{setup}\n{after}");
+        let rendered = grok.render(Some(&input), &fixture_spec()).unwrap();
+        assert_eq!(rendered, input.as_bytes(), "{setup}");
+    }
+}
+
+#[test]
 fn oh_my_pi_preserves_valid_per_server_enabled_policy() {
     let oh_my_pi = ADAPTERS
         .iter()

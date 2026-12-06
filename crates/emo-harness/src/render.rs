@@ -336,16 +336,17 @@ fn is_valid_grok_setup_variables(item: &Item) -> bool {
 }
 
 fn is_valid_grok_setup(item: &Item) -> bool {
+    // Official McpSetupConfig defaults both fields and variables to empty.
     let Some(table) = item.as_table_like() else {
         return false;
     };
     let variables = table.get("variables");
     let values = table.get("values");
-    table.get("fields").is_some_and(is_valid_grok_setup_fields)
+    table.get("fields").is_none_or(is_valid_grok_setup_fields)
         && !(variables.is_some() && values.is_some())
         && variables
             .or(values)
-            .is_some_and(is_valid_grok_setup_variables)
+            .is_none_or(is_valid_grok_setup_variables)
 }
 
 /// Grok Build keeps personal disable state in this top-level user-config
