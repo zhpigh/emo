@@ -8,13 +8,20 @@ CLI channel summary use this registry instead of maintaining separate lists.
 
 `CHANNELS` has a stable order and contains only adapters implemented on this
 branch: `feishu`, `dingtalk`, `qq`, `discord`, `wecom`, `wechat`, `telegram`,
-`googlechat`, `slack`. The planned `email` adapter is deliberately absent;
+`googlechat`, `matrix`, `slack`. The planned `email` adapter is deliberately absent;
 requesting it produces an `unknown_channel` diagnostic.
 
 `googlechat` is an official Google Chat API channel with receive polling and
 text sends. File send and download are unsupported. Its registry entry records
 implementation capability only: live Workspace authorization, Chat app
 deployment, and real delivery remain **未验证** until owner evidence exists.
+
+`matrix` is an official Matrix Client-Server API channel with bounded outbound
+`/sync` receive polling and explicitly authorized text sends. File send and
+download are unsupported. Its registry records the access token as a secret
+reference, validates the HTTPS homeserver and room lists offline, and enforces
+that send rooms are a subset of receive rooms. Live homeserver compatibility and
+delivery remain **未验证** until owner evidence exists.
 
 Each descriptor records:
 
@@ -103,12 +110,12 @@ remediation ids are stable; schema changes require incrementing
   "status": "warn",
   "exit_code": 2,
   "summary": {
-    "implemented": 9,
-    "registry_total": 9,
+    "implemented": 10,
+    "registry_total": 10,
     "enabled": 0,
     "configured": 0,
     "invalid": 0,
-    "not_configured": 9
+    "not_configured": 10
   },
   "checks": [
     {
@@ -156,7 +163,7 @@ remediation ids are stable; schema changes require incrementing
 ```
 
 The example is abbreviated to one channel; the real all-channel report contains
-all nine in registry order. Check evidence contains fixed labels and counts,
+all ten in registry order. Check evidence contains fixed labels and counts,
 not credential values, configuration values, row data, or schema column names.
 Unknown channels have `implemented: false`, `configured: "invalid"`, and an
 `unknown_channel` reason.

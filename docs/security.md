@@ -72,7 +72,7 @@ be steered by a malicious message body. The owner can narrow sending without
 recompiling:
 
 - `EMO_ALLOW_SEND=0` is the global kill switch (`1`, `true`, `false`, and `0` are accepted).
-- `EMO_ALLOWED_CHANNELS=feishu,dingtalk,qq,discord,wecom,slack,telegram,googlechat` is a comma-separated channel
+- `EMO_ALLOWED_CHANNELS=feishu,dingtalk,qq,discord,wecom,slack,telegram,googlechat,matrix` is a comma-separated channel
   allowlist.
 - `EMO_ALLOWED_CONVERSATIONS` is a comma-separated destination allowlist. Feishu
   examples are `oc_one,oc_two`; DingTalk destinations use
@@ -83,7 +83,8 @@ recompiling:
   `channel:C012ABC,dm:D012ABC`, where `dm:` is Slack's app-DM conversation id;
   Telegram destinations use `chat:<numeric_chat_id>` or
   `chat:<numeric_chat_id>:topic:<topic_id>` for forum topics; Google Chat uses
-  `spaces/{space_id}`. Google Chat uses a local service-account key file and
+  `spaces/{space_id}`; Matrix uses the raw room ID, for example
+  `!room:example.org`. Google Chat uses a local service-account key file and
   pins requests to official Google OAuth and Chat API endpoints.
   Telegram uses only the official Bot API; its token-bearing request URLs are
   never logged, redirects are disabled, and no personal-account history or
@@ -128,6 +129,16 @@ is explicit opt-in.
   assertions, service-account key bytes, and message bodies are never logged or
   persisted by emo; the key file must be private. There is no personal-account
   access, history import, webhook, or public listener.
+- Matrix uses only the official Client-Server API. The access token comes from
+  `EMO_MATRIX_ACCESS_TOKEN`, the homeserver must be a validated HTTPS base URL,
+  and received sync timelines are filtered locally to explicitly allowed receive
+  rooms. Sending also requires
+  `EMO_MATRIX_SEND_ENABLED=true` and a send-room allowlist. Tokens, response
+  bodies, request targets, and message text are never logged or persisted by emo;
+  sync cursors and dedupe IDs are memory-only. There is no public webhook, relay,
+  listener, telemetry, desktop automation, attachment support, auto-reply, or
+  forwarding. Restart may replay recent events, so delivery is at-least-once
+  rather than exactly-once.
 - The WeChat desktop connector reads accessibility text from an
   unlocked isolated session. Labels, drafts, message bodies, and contact names
   are never logged or persisted. Sending requires an explicit target allowlist

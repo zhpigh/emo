@@ -2,9 +2,9 @@
 
 emo 是一个开源的本机 Harness 消息桥：一次安装，让 Claude Code、Codex、其他 Harness 和终端都能通过同一套本地服务收发渠道消息。
 
-当前阶段实现 **飞书、钉钉、QQ 机器人、Discord Bot、企业微信智能机器人、Slack Socket Mode 与 Telegram Bot 纵向切片** 与基础架构；
+当前阶段实现 **飞书、钉钉、QQ 机器人、Discord Bot、企业微信智能机器人、Slack Socket Mode、Telegram Bot、Google Chat 与 Matrix 纵向切片** 与基础架构；
 QQ 仅使用官方 QQ 机器人网关与 OpenAPI，Discord 仅使用官方 Bot Gateway 与 REST API，
-Slack 仅使用官方应用与 bot token，Telegram 仅使用官方 Bot API。企业微信是独立渠道 `wecom`（显示名“企业微信”），
+Slack 仅使用官方应用与 bot token，Telegram 仅使用官方 Bot API，Google Chat 与 Matrix 仅使用官方 API。企业微信是独立渠道 `wecom`（显示名“企业微信”），
 仅使用官方智能机器人长连接，渠道 id、配置、凭据、状态与发送目标均不与微信共用。
 
 另提供 **opt-in 微信桌面连接器**（`wechat`，显示名“微信”）：macOS Accessibility
@@ -40,6 +40,7 @@ Claude Code / Codex / other Harness
                     |
    Feishu / DingTalk / QQ / Discord / WeCom / Slack WebSocket + HTTPS (outbound only)
    Telegram Bot API getUpdates long polling (outbound only)
+   Google Chat REST polling / Matrix Client-Server sync (outbound only)
    WeChat desktop AX (opt-in, isolated unlocked macOS session)
 
 Optional owner-approved Webhook channels:
@@ -232,8 +233,28 @@ emo-daemon run
 的 URL 和错误响应不会写入日志。真实账号行为仍需 Bot 所有者验证，见
 [Telegram 子系统文档](docs/subsystems/emo-channel-telegram.md#owner-supplied-requirements)。
 
-没有飞书、钉钉、QQ、Discord、企业微信、Slack 或 Telegram 凭据也可以运行 `emo doctor` 和所有测试；此时 daemon
-显示 `channels: none configured`。
+没有飞书、钉钉、QQ、Discord、企业微信、Slack、Telegram、Google Chat 或 Matrix 凭据也可以运行
+`emo doctor` 和所有测试；此时 daemon 显示 `channels: none configured`。
+
+## Matrix 配置
+
+Matrix 只使用官方 Client-Server API：通过环境变量提供 access token 和经校验的 HTTPS
+homeserver，daemon 取得独占锁后发起有界 `/sync` 出站长轮询，并在本地将返回时间线过滤为允许的
+接收房间。游标与去重集合仅存在内存中，重启后的首次 sync 没有 `since`，近期事件可能重放，
+因此是至少一次而非精确一次语义，也不承诺补齐离线 backlog。
+
+```sh
+export EMO_MATRIX_ACCESS_TOKEN='...'
+export EMO_MATRIX_HOMESERVER='https://matrix.example.org'
+export EMO_MATRIX_ROOMS='!room:example.org'
+emo-daemon run
+```
+
+发送默认关闭。需要发送时显式设置 `EMO_MATRIX_SEND_ENABLED=true`，并在
+`EMO_MATRIX_SEND_ROOMS` 中列出已包含于 `EMO_MATRIX_ROOMS` 的允许房间。发送目标是带前导 `!`
+的原始 room id。文件、附件下载与回复格式不支持，正文和凭据只驻留内存。真实 homeserver
+兼容性和账号授权尚未验证，见
+[Matrix 子系统文档](docs/subsystems/emo-channel-matrix.md#owner-supplied-requirements)。
 
 ## 使用
 
@@ -250,6 +271,7 @@ emo send --channel wecom --to 'group:<chatid>' --text '你好'
 emo send --channel slack --to 'channel:<channel_id>' --text '你好'
 emo send --channel slack --to 'dm:<app_dm_id>' --text '你好'
 emo send --channel telegram --to 'chat:424242' --text '你好'
+emo send --channel matrix --to '!room:example.org' --text '你好'  # explicit send opt-in required
 emo recv --conversation '<chat_id>'
 emo recv --conversation '<chat_id>' --wait --timeout 30
 emo recv --conversation '<chat_id>' --json
@@ -292,5 +314,6 @@ MCP Harness 使用 `list_channels`、`list_connections`、`connection_status`、
 [ADR 0002](docs/adr/0002-no-message-storage.md) 与
 [ADR 0003](docs/adr/0003-isolated-runtime-host.md) 与
 [Slack Socket Mode ADR](docs/adr/0010-slack-socket-mode.md)、
-[Telegram Bot API ADR](docs/adr/0008-telegram-official-bot-api.md)。全部子系统文档见
+[Telegram Bot API ADR](docs/adr/0008-telegram-official-bot-api.md)与
+[Matrix Client-Server API ADR](docs/adr/0013-matrix-client-server-api.md)。全部子系统文档见
 [索引](docs/subsystems/README.md)，贡献规则见 [AGENTS.md](AGENTS.md)。

@@ -1,0 +1,51 @@
+{
+  "next_batch": "synthetic-cursor-1",
+  "rooms": {
+    "join": {
+      "!room:example.org": {
+        "timeline": {
+          "events": [
+            {
+              "type": "m.room.message",
+              "event_id": "$event-1:example.org",
+              "room_id": "!room:example.org",
+              "sender": "@alice:example.org",
+              "origin_server_ts": 1700000000001,
+              "content": {
+                "msgtype": "m.text",
+                "body_placeholder": true
+              },
+              "unsigned": {}
+            },
+            {
+              "type": "m.room.message",
+              "event_id": "$event-2:example.org",
+              "room_id": "!room:example.org",
+              "sender": "@bob:example.org",
+              "origin_server_ts": 1700000000002,
+              "content": {
+                "msgtype": "m.text",
+                "body_placeholder": true
+              },
+              "unsigned": {
+                "redacted_in_fixture": true
+              }
+            },
+            {
+              "type": "m.room.message",
+              "event_id": "$event-3:example.org",
+              "room_id": "!room:example.org",
+              "sender": "@carol:example.org",
+              "origin_server_ts": 1700000000003,
+              "content": {
+                "msgtype": "m.text",
+                "body_placeholder": true
+              },
+              "unsigned": {}
+            }
+          ]
+        }
+      }
+    }
+  }
+}
