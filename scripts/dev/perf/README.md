@@ -100,24 +100,25 @@ The report contains:
 
 Measured on 2026-12-06 from a prebuilt release binary directory (the local
 path is stored in the generated report and omitted here). Machine: arm64,
-macOS 15.8.1 (Darwin 24.6.0), 8 CPUs. Git head:
-`340ea10693163a6fbcde23fc9c8141fd5aed4236`. Binary mtime:
-`2026-12-06T12:48:18Z`.
+macOS 15.8.1 (Darwin 24.6.0), 8 CPUs. Measurement checkout:
+`3e063735b0a2c36788a620ae1054852fcd710128` (this scripts commit). The supplied
+binaries have mtime `2026-12-06T12:48:18Z`; they predate the `doctor --offline`
+flag (see limitations).
 
 | Metric | Value |
 | --- | --- |
 | `size.emo.bytes` | 4,722,464 |
 | `size.emo-mcp.bytes` | 1,713,216 |
 | `size.emo-daemon.bytes` | 13,048,576 |
-| `startup.emo_version` min / median / p95 | 3.083 / 3.562 / 5.837 ms |
+| `startup.emo_version` min / median / p95 | 3.589 / 4.297 / 7.889 ms |
 | `startup.doctor_offline` | unsupported by this binary (see limitations) |
-| `memory.daemon_idle_rss_kib` median | 4,048 KiB (stable 15/15 samples, 5.0 s settle) |
-| `e2e.send_ack` min / median / p95 | 3.571 / 4.706 / 6.163 ms |
-| `e2e.recv` min / median / p95 | 3.294 / 4.401 / 5.293 ms |
-| `e2e.roundtrip` min / median / p95 | 6.866 / 8.788 / 10.853 ms |
+| `memory.daemon_idle_rss_kib` median | 4,032 KiB (stable 15/15 samples, 5.0 s settle) |
+| `e2e.send_ack` min / median / p95 | 3.996 / 4.670 / 6.753 ms |
+| `e2e.recv` min / median / p95 | 3.797 / 4.456 / 5.656 ms |
+| `e2e.roundtrip` min / median / p95 | 7.838 / 9.092 / 12.162 ms |
 
 Additional observed ranges on the same machine under load: `emo --version`
-median 3.5-15 ms, idle RSS 4.0-7.2 MiB, mock roundtrip median 8.8-16.3 ms. Treat
+median 3.5-15 ms, idle RSS 4.0-7.2 MiB, mock roundtrip median 7.8-16.3 ms. Treat
 those as the noise band for this machine, not as regressions.
 
 ## What counts as noise
