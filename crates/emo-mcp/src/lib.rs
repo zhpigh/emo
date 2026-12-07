@@ -321,7 +321,7 @@ pub fn tool_definitions() -> Vec<Value> {
                     "text": { "type": "string" },
                     "file_path": { "type": "string", "description": "Path inside EMO_SEND_ROOT for channels that support file sends; arbitrary local paths are rejected. Google Chat (googlechat), Microsoft Teams (teams), LINE (line), Matrix (matrix), WhatsApp Cloud (whatsapp), Mastodon (mastodon), Viber (viber), and X (x) are text-only and reject file_path." },
                     "reply_to": { "type": "string", "description": "Reply reference for channels that support replies; Microsoft Teams rejects it, LINE reply is unavailable pending an owner-approved inbound path, Matrix replies are unsupported, and WhatsApp Cloud replies are unsupported. Mastodon requires the inbound envelope message_id as reply_to: mention:<account_id>:<status_id> for a status observed in an authenticated mention notification." },
-                    "desktop_target_label": { "type": "string", "description": "Retained for compatibility; does not enable native personal WeChat sends. Omit it for other channels." },
+                    "desktop_target_label": { "type": "string", "description": "Retained for compatibility; does not enable native personal WeChat (wechat) sends. Omit it for other channels." },
                     "email": {
                         "type": "object",
                         "description": "Email-only namespaced request. Multiple mailboxes are internal accounts, not channels. Use from only to select an identity when several are configured; the first call prepares an opaque draft, and a later call with that draft can deliver only to allowlisted recipients with exact per-send owner approval. Every external send, including text-only and allowlisted mail, requires approval. No trustworthy owner-provenance broker is configured, so delivery fails closed with human_approval_unavailable; MCP, CLI, TTY input, strings, and raw IPC cannot mint or satisfy approval.",
@@ -1093,6 +1093,7 @@ mod tests {
                 tool["inputSchema"]["properties"]["connector"]["default"],
                 "wechat"
             );
+            assert!(tool["description"].as_str().unwrap().contains("paused"));
         }
         let send = tools
             .iter()
@@ -1357,12 +1358,11 @@ mod tests {
             schema["properties"]["desktop_target_label"]["type"],
             "string"
         );
-        assert!(
-            schema["properties"]["desktop_target_label"]["description"]
-                .as_str()
-                .unwrap()
-                .contains("wechat")
-        );
+        let field_help = schema["properties"]["desktop_target_label"]["description"]
+            .as_str()
+            .unwrap();
+        assert!(field_help.contains("wechat"));
+        assert!(field_help.contains("does not enable"));
         assert!(
             tool["description"]
                 .as_str()
