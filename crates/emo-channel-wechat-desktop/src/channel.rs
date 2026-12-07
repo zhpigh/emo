@@ -16,6 +16,9 @@ use crate::config::WeChatDesktopConfig;
 use crate::model::{DesktopUi, UiObservation, VisibleConversation, status_from};
 
 pub const CONNECTOR_ID: &str = "wechat";
+// AX can detect the official client, but this project has no authorized-host
+// evidence that visible AX text is a reliable inbound stream. Production
+// connectors therefore remain detection-only.
 const DRAFT_SETTLE_ATTEMPTS: usize = 8;
 const SEND_SETTLE_ATTEMPTS: usize = 25;
 fn process_nonce() -> u64 {
@@ -142,6 +145,7 @@ pub struct WeChatDesktopChannel {
     ui: Arc<dyn DesktopUi>,
     connected: Arc<AtomicBool>,
     stop: watch::Sender<bool>,
+    operations_enabled: bool,
     /// Bounded in-memory ids for visible messages. No body-derived value is
     /// logged or persisted, and there is no second eviction window.
     messages: Mutex<VisibleMessages>,
@@ -150,20 +154,30 @@ pub struct WeChatDesktopChannel {
 
 impl WeChatDesktopChannel {
     pub fn new(config: WeChatDesktopConfig, ui: Arc<dyn DesktopUi>) -> Arc<Self> {
+        Self::new_with_operations(config, ui, false)
+    }
+
+    fn new_with_operations(
+        config: WeChatDesktopConfig,
+        ui: Arc<dyn DesktopUi>,
+        operations_enabled: bool,
+    ) -> Arc<Self> {
         Arc::new(Self {
             config,
             ui,
             connected: Arc::new(AtomicBool::new(false)),
             stop: watch::channel(false).0,
+            operations_enabled,
             messages: Mutex::new(VisibleMessages::new()),
             last_state: Arc::new(Mutex::new(None)),
         })
     }
 
-    /// Test seam: construct with an explicit UI implementation.
+    /// Test seam: construct with an explicit fake UI. Synthetic observations
+    /// exercise the verification protocol only and are not production evidence.
     #[doc(hidden)]
     pub fn with_ui(config: WeChatDesktopConfig, ui: Arc<dyn DesktopUi>) -> Arc<Self> {
-        Self::new(config, ui)
+        Self::new_with_operations(config, ui, true)
     }
 
     pub fn config(&self) -> &WeChatDesktopConfig {
@@ -208,6 +222,21 @@ impl WeChatDesktopChannel {
             Ok(())
         } else {
             Err(observation.failure())
+        }
+    }
+
+    fn require_operations(
+        observation: &UiObservation,
+        operations_enabled: bool,
+    ) -> Result<(), DesktopFailure> {
+        Self::require_ready(observation)?;
+        if operations_enabled {
+            Ok(())
+        } else {
+            Err(DesktopFailure::new(
+                DesktopConnectorState::Error,
+                DesktopReasonCode::DesktopOperationsPaused,
+            ))
         }
     }
 
@@ -381,7 +410,7 @@ impl EventSource for WeChatDesktopChannel {
     }
 
     async fn next_event(&self) -> Option<InboundMessage> {
-        if !self.ui.polls_for_messages() {
+        if !self.operations_enabled || !self.ui.polls_for_messages() {
             return None;
         }
         let mut stop = self.stop.subscribe();
@@ -412,6 +441,9 @@ impl EventSource for WeChatDesktopChannel {
             };
             if observation.state != DesktopConnectorState::Ready {
                 continue;
+            }
+            if !self.operations_enabled {
+                return None;
             }
             let Some(active) = observation.active.as_ref() else {
                 continue;
@@ -453,6 +485,12 @@ impl ChannelSender for WeChatDesktopChannel {
         text: &SecretBytes,
         _reply_to: Option<&str>,
     ) -> emo_core::EmoResult<SentRef> {
+        if !self.operations_enabled {
+            return Err(emo_core::EmoError::Desktop {
+                state: DesktopConnectorState::Error,
+                reason: DesktopReasonCode::DesktopOperationsPaused,
+            });
+        }
         // AX calls block until WeChat responds and the verification loop
         // intentionally sleeps while waiting for the composer to settle.
         // Keep the whole sequence on the blocking pool so a send cannot pin a
@@ -526,18 +564,19 @@ impl DesktopConnector for WeChatDesktopChannel {
             &observation,
             self.config.send_allowlist_configured() && stable_identity,
             self.config.supported_version_prefix(),
+            self.operations_enabled,
         )
     }
 
     fn list_visible_conversations(&self) -> Result<Vec<DesktopConversation>, DesktopFailure> {
         let observation = self.observe();
-        Self::require_ready(&observation)?;
+        Self::require_operations(&observation, self.operations_enabled)?;
         Ok(Self::visible_targets(&observation))
     }
 
     fn read_visible_conversation(&self) -> Result<DesktopConversationView, DesktopFailure> {
         let observation = self.observe();
-        Self::require_ready(&observation)?;
+        Self::require_operations(&observation, self.operations_enabled)?;
         let active = Self::active_conversation(&observation)?;
         let message_ids = {
             let mut messages = self.messages.lock().unwrap();
@@ -578,6 +617,12 @@ impl WeChatDesktopChannel {
         target_label: &str,
         body: &SecretBytes,
     ) -> Result<SentRef, DesktopFailure> {
+        if !self.operations_enabled {
+            return Err(DesktopFailure::new(
+                DesktopConnectorState::Error,
+                DesktopReasonCode::DesktopOperationsPaused,
+            ));
+        }
         Self::send_verified(
             self.ui.as_ref(),
             self.connected.as_ref(),

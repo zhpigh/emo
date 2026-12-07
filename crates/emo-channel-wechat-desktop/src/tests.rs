@@ -3,7 +3,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use emo_core::{
-    Channel, DesktopConnector, DesktopConnectorState, DesktopReasonCode, EventSource, SecretBytes,
+    Channel, ChannelSender, DesktopConnector, DesktopConnectorState, DesktopReasonCode,
+    EventSource, SecretBytes,
 };
 use tokio::time::timeout;
 
@@ -742,6 +743,45 @@ fn channel_info_marks_unsupported_operations() {
     assert!(info.can_send_text);
     assert!(!info.can_send_file);
     assert!(!info.can_download);
+}
+
+#[test]
+fn production_constructor_reports_paused_operations() {
+    let ui = FakeUi::ready("Alice", &["synthetic body"]);
+    let target = target_id_for("Alice", Some(IDENTITY));
+    let channel =
+        WeChatDesktopChannel::new(config(&[&target]), Arc::clone(&ui) as Arc<dyn DesktopUi>);
+    let status = DesktopConnector::status(channel.as_ref());
+    assert_eq!(status.state, DesktopConnectorState::Ready);
+    assert_eq!(status.reason, DesktopReasonCode::DesktopOperationsPaused);
+    assert!(!status.capabilities.list_visible_conversations);
+    assert!(!status.capabilities.read_visible_conversation);
+    assert!(!status.capabilities.send_text);
+    let failure = DesktopConnector::list_visible_conversations(channel.as_ref()).unwrap_err();
+    assert_eq!(failure.reason, DesktopReasonCode::DesktopOperationsPaused);
+    let read = DesktopConnector::read_visible_conversation(channel.as_ref()).unwrap_err();
+    assert_eq!(read.reason, DesktopReasonCode::DesktopOperationsPaused);
+    let send = tokio::runtime::Runtime::new()
+        .unwrap()
+        .block_on(ChannelSender::send_text(
+            channel.as_ref(),
+            &target,
+            &SecretBytes::from_text("synthetic body"),
+            None,
+        ))
+        .unwrap_err();
+    assert!(matches!(
+        send,
+        emo_core::EmoError::Desktop {
+            reason: DesktopReasonCode::DesktopOperationsPaused,
+            ..
+        }
+    ));
+    let event = tokio::runtime::Runtime::new()
+        .unwrap()
+        .block_on(async { timeout(Duration::from_secs(1), channel.next_event()).await })
+        .unwrap();
+    assert!(event.is_none());
 }
 
 #[test]
