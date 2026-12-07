@@ -138,12 +138,11 @@ before relying on the recipe.
 ### Config-only installs
 
 `emo setup --config-only` writes the Harness configs and the guide without
-starting, pinging, or stopping the resident daemon. Setup initializes the
-task-fact store itself under the setup lock, so the generated configs point at
-a valid home that the daemon opens later. This mode does not verify the MCP
-handshake: start the daemon yourself (`emo-daemon run`) and rerun `emo setup`
-without `--config-only` to verify it. On a temporary exclusive home it leaves
-no daemon process behind, and it never operates on an existing process.
+starting, pinging, or stopping the resident daemon or launching `emo-mcp`.
+Setup initializes the task-fact store itself under the setup lock, so the
+configs point at a home that the daemon can open later. The written configs
+are **unverified**, not ready to use. Rerun ordinary `emo setup` with the
+matching binaries before connecting a Harness.
 
 `emo setup` is non-interactive and idempotent: rerunning it rewrites only files
 whose content changed, preserves unrelated JSON/TOML settings, and keeps
@@ -160,17 +159,22 @@ isolated and the remaining clients are still written.
    all new file contents first. Malformed JSON/TOML/YAML, duplicate JSON/YAML
    mapping keys (using consumer-equivalent YAML 1.1 identities for Hermes), or
    unsupported Hermes mapping keys abort before any file is changed.
-2. **Checks prerequisites** — Unix platform, an executable `emo-mcp`, an
-   executable `emo-daemon`, and a usable `EMO_HOME`. A detected Harness is not
-   given a broken config when `emo-mcp` is missing; setup fails with the exact
-   remedy instead.
+2. **Checks prerequisites** — Unix platform, an executable `emo-mcp` at an
+   absolute path, and a usable `EMO_HOME`. MCP selection uses `EMO_MCP_BIN`
+   first, then an executable beside `emo`, then `PATH`. Relative commands
+   are rejected rather than resolved differently by setup and the Harness.
 3. **Detects documented user-scope adapters** — uses the evidence below, never a guessed config or an executable probe.
-4. **Starts the daemon and verifies MCP** — starts `emo-daemon` if it is not
-   already reachable, waits for it to initialize the task-fact store, then
-   spawns `emo-mcp` once and requires a valid MCP `initialize` response and the six core tools from `tools/list`. Only
-   the daemon opens channel connections, and only after it owns the exclusive
-   home lock. `--config-only` skips this step entirely: it never starts or
-   contacts the daemon and initializes the store itself under the setup lock.
+4. **Verifies the daemon and the selected MCP command** — requires a compatible
+   daemon for the same home, starting `emo-daemon` if none is answering. It
+   launches the exact command planned for registration. MCP `initialize` must
+   declare `wechat_detection_only_v1` under the experimental capability
+   `emo.desktopContract`, and `tools/list` must return the six core tools.
+   Missing, unknown or unverifiable declarations stop setup before it writes
+   any Harness config, skill or guide, or reports ready. This checks release
+   compatibility, not executable identity or whether the file will be replaced
+   later. Only the daemon opens channel connections, after taking the home lock.
+   `--config-only` skips both probes and initializes the store under the setup
+   lock.
 5. **Applies transactionally** — takes a cross-process lock, re-checks that the
    store schema exists, then writes the MCP server entry and skill/guide files
    with mode `0600`/`0644` via temporary files and rename. Symlinked user-scope

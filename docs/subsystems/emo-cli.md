@@ -260,19 +260,25 @@ project override, and emo writes `auto_start = true` in the user-scope entry.
 Prerequisite checks:
 
 - Unix platform (emo uses Unix domain sockets).
-- `emo-mcp` resolves from `EMO_MCP_BIN`, a sibling of the running `emo`, or
-  `PATH`, and is executable. If not, a non-dry-run setup fails before writing a
-  Harness config that could never start.
+- `emo-mcp` resolves from `EMO_MCP_BIN`, an executable sibling of the running
+  `emo`, then `PATH`. The planned command must be an absolute executable path;
+  relative overrides and relative PATH hits fail before any write.
 - `emo-daemon` resolves from `EMO_DAEMON_BIN`, a sibling, or `PATH`.
 - `$EMO_HOME` is reported `UNVERIFIED` during planning and becomes `ok` only
   after the daemon has initialized the task-fact store.
 
-The binary also starts the resident daemon, waits for the store, and requires
-that `emo-mcp` answers MCP `initialize` and `tools/list` requests before applying config. A
-daemon or MCP failure exits nonzero and writes no Harness config.
-`--config-only` skips daemon startup, the MCP handshake, and the channel
-summary; it writes the configs and initializes the store without starting,
-pinging, or stopping any daemon process.
+Ordinary setup checks the same-home daemon's detection-only contract, then
+launches the exact `emo-mcp` command in the plan with the planned `EMO_HOME`.
+Along with MCP `initialize` and `tools/list` discovery, it requires the
+versioned [MCP desktop contract declaration](emo-mcp.md#protocol). It checks
+compatibility, not executable identity or protection against later file
+replacement. It then revalidates the daemon on the connection used for
+`ListChannels`. Any daemon or MCP verification failure exits nonzero before
+writing config, skills or guides or reporting ready.
+
+`--config-only` skips both probes and the channel summary. It initializes the
+store and writes **unverified** configs without launching MCP or contacting the
+daemon. Rerun ordinary setup before connecting a Harness.
 
 Automated Harness integrations, all written atomically (`0600` for config,
 `0644` for guides) via a temporary file and rename. Ordinary user-scope config
@@ -291,15 +297,16 @@ evidence and a write target:
   `$CODEX_HOME/skills/emo/SKILL.md`. A missing `CODEX_HOME` is created by the
   atomic write path. When the `codex` Harness plugin is installed and enabled,
   its declarative plan replaces the built-in planner; the CLI still authorizes
-  only these two exact paths and performs the same transactional writes.
+  only these two exact paths and requires the proposed MCP entry to use the
+  planned command, empty args and exact `EMO_HOME`. It keeps the original
+  snapshots and the pre-first-write recheck for the same transactional apply.
 - Every setup also writes `$EMO_HOME/GUIDE.md`.
 
 The [Harness registry](emo-harness.md) also installs user-scope MCP entries for Gemini CLI, Qwen Code, current Kimi Code CLI, Cline CLI, the JSON-based OpenHands CLI, Cursor, Junie CLI, Factory Droid, Amp and OpenCode, without skills. Amp requires an existing strict-JSON config. OpenCode default detection requires an existing strict-JSON config, while explicit `EMO_OPENCODE_CONFIG_DIR` may create `opencode.json` in an empty override directory; an existing `opencode.jsonc` makes that override ambiguous and aborts before any write. Their JSONC-capable directory/binary presence alone is not default detection evidence. `emo harness show` reports version/capability metadata and honest verification labels. See [detection rules and fallback](../install.md). Unknown tools are unsupported; no config is guessed.
 
-Ordinary setup verifies the same-home daemon's detection-only capability
-before writing Harness configs; it rejects older and unknown peers. Follow the
+When replacing binaries for an existing home, follow the
 [same-home upgrade procedure](emo-channel-wechat-desktop.md#upgrade-an-existing-home)
-before reconnecting Harnesses. Config-only setup does not probe the daemon.
+before reconnecting Harnesses.
 
 After writing, setup prints the configured channel ids. When none are
 configured it lists the implemented registry and registry-generated credential

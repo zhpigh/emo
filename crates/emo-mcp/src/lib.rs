@@ -188,7 +188,14 @@ where
 fn initialize_result() -> Value {
     json!({
         "protocolVersion": MCP_PROTOCOL_VERSION,
-        "capabilities": { "tools": { "listChanged": false } },
+        "capabilities": {
+            "tools": { "listChanged": false },
+            "experimental": {
+                (emo_daemon::ipc::MCP_DESKTOP_CONTRACT_CAPABILITY): {
+                    "contract": emo_daemon::ipc::WECHAT_DETECTION_ONLY
+                }
+            }
+        },
         "serverInfo": { "name": "emo", "version": env!("CARGO_PKG_VERSION") },
         "instructions": "emo gives this harness access to local channel messages. \
             Native personal WeChat 4.2.1 (wechat) is detection-only; do not list, read, receive, \

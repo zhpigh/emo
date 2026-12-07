@@ -152,7 +152,7 @@ CHILD_ENV=(
 )
 
 run_tool() {
-    run_isolated "${CHILD_ENV[@]}" "$@"
+    (cd -- "$HOME_DIR" && run_isolated "${CHILD_ENV[@]}" "$@")
 }
 
 # Enumerate the PIDs whose command line is exactly this daemon's `run --home`.
@@ -304,6 +304,8 @@ if [ "$setup_rc" -ne 0 ]; then
     sed -n '1,120p' "$DIAG/setup.err" >&2 || true
     die "$EXIT_SETUP" "phase=setup result=FAIL: emo setup exited $setup_rc"
 fi
+printf '%s\n' "$setup_out" | grep -q -F 'daemon ready at' ||
+    die "$EXIT_SETUP" "phase=setup result=FAIL: ordinary setup did not report readiness"
 [ -S "$EMO_HOME/run/emo.sock" ] ||
     die "$EXIT_SETUP" "phase=setup result=FAIL: emo setup did not leave a running daemon"
 
@@ -401,7 +403,7 @@ list_request='{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}'
 
 mcp_rc=0
 mcp_out=$(printf '%s\n%s\n%s\n' "$init_request" "$initialized_notification" "$list_request" |
-    run_isolated "${CHILD_ENV[@]}" "EMO_HOME=$CONFIG_HOME" \
+    run_tool "EMO_HOME=$CONFIG_HOME" \
         "$CONFIG_MCP" 2>"$DIAG/mcp.err") || mcp_rc=$?
 if [ "$mcp_rc" -ne 0 ]; then
     sed -n '1,120p' "$DIAG/mcp.err" >&2 || true
@@ -410,7 +412,9 @@ fi
 
 printf '%s\n' "$mcp_out" | jq -s -e '
     ([.[] | select(.id == 1)] | length) == 1 and
-    ([.[] | select(.id == 1)][0].result.serverInfo.name == "emo") and
+    ([.[] | select(.id == 1)][0].result |
+        .serverInfo.name == "emo" and
+        .capabilities.experimental["emo.desktopContract"].contract == "wechat_detection_only_v1") and
     ([.[] | select(.id == 2)] | length) == 1 and
     ([.[] | select(.id == 2)][0].result.tools as $tools
         | (["list_channels", "list_conversations", "read_messages", "send_message",
@@ -421,11 +425,12 @@ printf '%s\n' "$mcp_out" | jq -s -e '
               and (.inputSchema.type == "object")))
     )
 ' >/dev/null ||
-    die "$EXIT_MCP" "phase=mcp-tools result=FAIL: emo MCP tool table did not match the expected schema"
+    die "$EXIT_MCP" "phase=mcp-tools result=FAIL: emo MCP contract or tool table did not match the expected schema"
 
 TOOLS=$(printf '%s\n' "$mcp_out" |
     jq -s -r '[.[] | select(.id == 2)][0].result.tools | map(.name) | join(",")')
-evidence "harness=$HARNESS" "phase=mcp-tools" "result=PASS" "server=emo" "tools=$TOOLS"
+evidence "harness=$HARNESS" "phase=mcp-tools" "result=PASS" "server=emo" \
+    "desktop_contract=wechat_detection_only_v1" "tools=$TOOLS"
 
 # --- stop the daemon -------------------------------------------------------
 

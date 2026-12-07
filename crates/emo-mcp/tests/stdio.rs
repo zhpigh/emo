@@ -67,6 +67,10 @@ async fn stdio_session_proxies_required_tools_to_the_daemon() {
     )
     .await;
     assert_eq!(initialized["result"]["protocolVersion"], "2025-06-18");
+    assert_eq!(
+        initialized["result"]["capabilities"]["experimental"]["emo.desktopContract"],
+        json!({"contract": "wechat_detection_only_v1"})
+    );
     assert!(
         initialized["result"]["instructions"]
             .as_str()

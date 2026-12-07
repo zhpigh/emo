@@ -19,6 +19,15 @@ newline-delimited JSON-RPC, and returns responses.
   legacy or unknown peer returns `daemon_incompatible` with `isError: true`;
   tool discovery still works but is not proof of daemon readiness.
 
+MCP `initialize` advertises `capabilities.experimental["emo.desktopContract"]`
+as `{"contract":"wechat_detection_only_v1"}`. Ordinary `emo setup` requires
+this exact declaration from the executable it plans to register. The
+versioned value is shared with the daemon's IPC contract: it declares that
+this MCP client checks that contract on the connection it uses for each
+operation. It does not authenticate the binary, pin the file against later
+replacement, or prove daemon readiness. Generic discovery alone does not
+make an older MCP executable compatible.
+
 ## Tools
 
 | Tool | Arguments | Behavior |

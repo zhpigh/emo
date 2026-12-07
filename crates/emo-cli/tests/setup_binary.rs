@@ -82,6 +82,120 @@ fn daemon_failure_exits_nonzero_without_writing_harness_config() {
     assert!(!emo.path().join("GUIDE.md").exists());
 }
 
+#[tokio::test]
+async fn ordinary_setup_rejects_legacy_unknown_and_relative_mcp_before_writes() {
+    use emo_daemon::{EmoPaths, ServerConfig, start};
+    use std::time::Duration;
+
+    let root = tempfile::tempdir().unwrap();
+    let user = root.path().join("user");
+    let paths = EmoPaths::from_home(root.path().join("emo"));
+    let install = root.path().join("install");
+    let path_bin = root.path().join("path-bin");
+    let cli = install.join("emo");
+    let sibling = install.join("emo-mcp");
+    let path_candidate = path_bin.join("emo-mcp");
+    let explicit = root.path().join("explicit-mcp");
+    let launched = user.join("mcp-launched");
+    let config = user.join(".claude.json");
+    let skill = user.join(".claude/skills/emo/SKILL.md");
+    let guide = paths.root.join("GUIDE.md");
+    std::fs::create_dir_all(skill.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(&paths.root).unwrap();
+    std::fs::create_dir_all(&install).unwrap();
+    std::fs::copy(env!("CARGO_BIN_EXE_emo"), &cli).unwrap();
+    let originals: [(&Path, &[u8]); 3] = [
+        (&config, b"{\"keep\":true}\n"),
+        (&skill, b"existing skill\n"),
+        (&guide, b"existing guide\n"),
+    ];
+    for (path, bytes) in originals {
+        std::fs::write(path, bytes).unwrap();
+    }
+    let daemon = start(paths.clone(), ServerConfig::default(), vec![])
+        .await
+        .unwrap();
+
+    let legacy = include_str!("fixtures/mcp-catalog.sh");
+    let unknown = legacy.replace(
+        r#""serverInfo":{"name":"emo"}"#,
+        r#""serverInfo":{"name":"emo"},"capabilities":{"experimental":{"emo.desktopContract":{"contract":"fixture_unknown_v999"}}}"#,
+    );
+    assert_ne!(legacy, unknown);
+    for (file, label, script) in [
+        (&explicit, "override", legacy),
+        (&sibling, "sibling", legacy),
+        (&path_candidate, "PATH", unknown.as_str()),
+    ] {
+        let script = script.replacen(
+            "#!/bin/sh\n",
+            &format!("#!/bin/sh\nprintf '%s' '{label}' > \"$HOME/mcp-launched\"\n"),
+            1,
+        );
+        write_executable(file, &script);
+    }
+    // All absolute sources must be probed, not just an explicit override. With
+    // all three installed, an explicit override wins, then the sibling, then PATH.
+    for (source, override_command, diagnostic, expected_launch) in [
+        (
+            "override",
+            Some(explicit.as_path()),
+            "missing the required desktop contract",
+            Some("override"),
+        ),
+        (
+            "sibling",
+            None,
+            "missing the required desktop contract",
+            Some("sibling"),
+        ),
+        ("PATH", None, "declares an unknown one", Some("PATH")),
+        (
+            "relative",
+            Some(Path::new("./explicit-mcp")),
+            "must be an executable at an absolute path",
+            None,
+        ),
+    ] {
+        if source == "PATH" {
+            std::fs::remove_file(&sibling).unwrap();
+        }
+        let mut command = tokio::process::Command::new(&cli);
+        command
+            .env_clear()
+            .env("HOME", &user)
+            .env("PATH", &path_bin)
+            .current_dir(root.path())
+            .arg("--home")
+            .arg(&paths.root)
+            .arg("setup")
+            .stdin(std::process::Stdio::null())
+            .kill_on_drop(true);
+        if let Some(value) = override_command {
+            command.env("EMO_MCP_BIN", value);
+        }
+        let output = tokio::time::timeout(Duration::from_secs(15), command.output())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!output.status.success(), "{source} setup must fail");
+        assert!(output.stdout.is_empty(), "{source} emitted a setup report");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(diagnostic), "{source}: {stderr}");
+        assert!(!stderr.contains("fixture_unknown_v999"));
+        if let Some(expected) = expected_launch {
+            assert_eq!(std::fs::read_to_string(&launched).unwrap(), expected);
+            std::fs::remove_file(&launched).unwrap();
+        } else {
+            assert!(!launched.exists());
+        }
+        for (path, bytes) in originals {
+            assert_eq!(std::fs::read(path).unwrap(), bytes, "{source}: {path:?}");
+        }
+    }
+    daemon.shutdown().await.unwrap();
+}
+
 /// D4: a config-only install writes the Harness config and initializes the
 /// task-fact store without ever starting the daemon, so no process is left
 /// behind. The fake daemon records any spawn with a marker file. The test uses
@@ -92,38 +206,53 @@ fn config_only_setup_writes_configs_without_starting_the_daemon() {
     let emo = tempfile::tempdir().unwrap();
     let home = emo.path().join("fresh-home");
     let bin = tempfile::tempdir().unwrap();
-    let marker = bin.path().join("daemon-was-spawned");
+    let mcp_marker = user.path().join("mcp-was-spawned");
+    let daemon_marker = user.path().join("daemon-was-spawned");
     let mcp = bin.path().join("emo-mcp");
     let daemon = bin.path().join("emo-daemon");
-    write_executable(&mcp, "#!/bin/sh\nexit 0\n");
+    write_executable(&mcp, "#!/bin/sh\n: > \"$HOME/mcp-was-spawned\"\nexit 1\n");
     write_executable(
         &daemon,
-        &format!("#!/bin/sh\ntouch '{}'\nexit 0\n", marker.display()),
+        "#!/bin/sh\n: > \"$HOME/daemon-was-spawned\"\nexit 1\n",
     );
     let claude_config = user.path().join(".claude.json");
     std::fs::write(&claude_config, b"{\"keep\":true}\n").unwrap();
 
-    let output = Command::new(env!("CARGO_BIN_EXE_emo"))
-        .args(["--home"])
-        .arg(&home)
-        .arg("setup")
-        .arg("--config-only")
-        .env_clear()
-        .env("HOME", user.path())
-        .env("PATH", bin.path())
-        .env("EMO_MCP_BIN", &mcp)
-        .env("EMO_DAEMON_BIN", &daemon)
-        .output()
-        .unwrap();
+    let run = |mode| {
+        Command::new(env!("CARGO_BIN_EXE_emo"))
+            .arg("--home")
+            .arg(&home)
+            .args(["setup", mode])
+            .env_clear()
+            .env("HOME", user.path())
+            .env("PATH", bin.path())
+            .env("EMO_MCP_BIN", &mcp)
+            .env("EMO_DAEMON_BIN", &daemon)
+            .current_dir(user.path())
+            .output()
+            .unwrap()
+    };
+    let dry_run = run("--dry-run");
+    assert!(dry_run.status.success());
+    assert_eq!(std::fs::read(&claude_config).unwrap(), b"{\"keep\":true}\n");
+    assert!(!home.exists());
+    assert!(!mcp_marker.exists());
+    assert!(!daemon_marker.exists());
+
+    let output = run("--config-only");
 
     assert!(
         output.status.success(),
         "config-only setup failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("UNVERIFIED"));
+    assert!(!stdout.contains("daemon ready"));
+    assert!(!mcp_marker.exists(), "config-only must not probe MCP");
     assert!(
-        !marker.exists(),
-        "config-only setup must never spawn the daemon"
+        !daemon_marker.exists(),
+        "config-only must not spawn the daemon"
     );
     let rendered = std::fs::read_to_string(&claude_config).unwrap();
     assert!(rendered.contains("\"keep\""), "{rendered}");

@@ -20,6 +20,10 @@ pub const MAX_CONNECTION_REQUESTS: usize = 128;
 /// Explicit daemon contract, independent of the IPC schema and package versions.
 pub const WECHAT_DETECTION_ONLY: &str = "wechat_detection_only_v1";
 
+/// MCP `initialize` experimental capability declaring that the bridge enforces
+/// the daemon contract on every operational connection and reports the pause.
+pub const MCP_DESKTOP_CONTRACT_CAPABILITY: &str = "emo.desktopContract";
+
 /// Define `Command` and derive its wire-tag set from the same definition.
 ///
 /// The variant list is written exactly once, in the invocation below. The

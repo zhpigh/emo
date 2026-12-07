@@ -88,8 +88,11 @@ New CLI clients and MCP tool calls require the daemon's explicit
 `wechat_detection_only_v1` capability before sending any operational IPC,
 including generic ring queries that can include multiple channels. A missing
 or unknown capability returns `daemon_incompatible`. The capability is checked
-on the same connection as the operation. Ordinary setup checks before writing
-Harness configs; `--config-only` and offline doctor do not contact the daemon.
+on the same connection as the operation. Before writing Harness configs,
+ordinary setup checks both the same-home daemon and the
+[MCP declaration](emo-mcp.md#protocol) from the exact executable it will
+register. `--config-only` leaves the configuration unverified; it does not
+launch MCP or contact the daemon. Offline doctor does not contact the daemon.
 An ordinary Pong, package version, socket state, or Stop acknowledgement does
 not prove the pause has taken effect. New clients cannot restrict an old daemon's
 own background activity or any older clients still using it.
@@ -121,9 +124,11 @@ own background activity or any older clients still using it.
    A recognized structure reports `desktop_operations_paused`; a distinct
    blocked reason (locked, permissions, version, or missing structure) does
    not prove structure was detected. Do not try list/read/send to establish
-   readiness. Only then rerun ordinary setup or reconnect the Harness using
-   the new `emo-mcp`. If the operator uses a supervisor, point it at the new
-   binary and the same home before re-enabling restart.
+   readiness. Then rerun ordinary setup with the new CLI and `emo-mcp` before
+   reconnecting the Harness. If an existing MCP entry points at an old path,
+   review it manually; setup will not silently replace a conflicting entry.
+   If using a supervisor, point it at the new daemon and the same home before
+   re-enabling restart.
 
 The compatibility list/read commands retain `status`, `conversations` or
 `conversation`, and a redacted `error`. On rejection the CLI exits nonzero and

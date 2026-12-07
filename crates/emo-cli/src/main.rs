@@ -49,7 +49,7 @@ enum Command {
         /// the healthy clients still run.
         #[arg(long)]
         strict: bool,
-        /// Write Harness configs and the guide without starting the daemon.
+        /// Write unverified Harness configs offline, without running MCP or contacting the daemon.
         /// Setup initializes the task-fact store itself under the setup lock.
         #[arg(long)]
         config_only: bool,
@@ -1916,7 +1916,7 @@ async fn setup_command(
         .await
         .map_err(|error| EmoError::Channel(format!("{error:#}")))?;
     if dry_run {
-        println!("dry run: no files written; EMO_HOME and the daemon were not probed");
+        println!("dry run: no files written; neither the daemon nor MCP was probed");
         setup::print_report(&report);
         return Ok(ExitCode::SUCCESS);
     }
@@ -1929,9 +1929,8 @@ async fn setup_command(
         setup::apply(&mut report).map_err(|error| EmoError::Channel(format!("{error:#}")))?;
         setup::print_report(&report);
         println!(
-            "config-only setup: Harness configs written; the daemon was not started. \
-             Start it later with `emo-daemon run`, or rerun `emo setup` without \
-             --config-only to verify the MCP handshake."
+            "config-only setup: Harness configs written (UNVERIFIED). Neither MCP nor the \
+             daemon was probed. Rerun ordinary `emo setup` before connecting a Harness."
         );
         return Ok(ExitCode::SUCCESS);
     }
@@ -1945,12 +1944,12 @@ async fn setup_command(
              emo-daemon is on PATH or set EMO_DAEMON_BIN. No Harness config was written."
         )),
     })?;
-    setup::verify_mcp_surface(&options.mcp_command, &options.emo_home)
+    setup::verify_mcp_surface(&report.mcp_command, &report.emo_home)
         .await
         .map_err(|error| {
             EmoError::Channel(format!(
-                "MCP verification failed: {error:#}. The emo-mcp binary failed the \
-                 initialize/tools-list contract. No Harness config was written."
+                "MCP verification failed: {error:#}. Install the matching emo-mcp or set \
+                 EMO_MCP_BIN to its absolute path. No Harness config was written."
             ))
         })?;
     // Revalidate the peer after the separate MCP surface check and before
