@@ -65,6 +65,23 @@ def main():
         env = {"PATH": os.environ["PATH"], "TMPDIR": td, "HOME": str(home),
                "EMO_BIN": str(cli), "EMO_VERIFY_CONNECT_TIMEOUT": "10"}
         matching_controls(env, marker)
+        # Make every epoch query cross a second, without waiting or adjusting
+        # the host clock. The old zero-timeout guard thus executes zero reads.
+        shims = root / "shims"
+        shims.mkdir()
+        clock = shims / "date"
+        ticks = shlex.quote(str(root / "ticks"))
+        clock.write_text(f'''#!/bin/sh
+if [ "$1" = +%s ]; then
+    n=1000
+    if [ -f {ticks} ]; then read -r n < {ticks}; fi
+    n=$((n + 1)); printf '%s\\n' "$n" > {ticks}; printf '%s\\n' "$n"
+else
+    exec /bin/date "$@"
+fi
+''')
+        clock.chmod(0o700)
+        env["PATH"] = f"{shims}:{env['PATH']}"
         daemon = root / "daemon"
         service = DEV / "lib/loopback-daemon.py"
         # This stand-in for the daemon has only Unix-socket IPC, records every
@@ -83,6 +100,12 @@ if os.environ.get("EMO_ALLOW_SEND") != "0":
 os.environ.update(EMO_VERIFY_LOOPBACK_CHANNEL="discord", EMO_VERIFY_LOOPBACK_CONVERSATION={TARGET!r},
                   EMO_VERIFY_LOOPBACK_MARKER="EMO-VERIFY-in-" + hashlib.sha256({nonce!r}.encode()).hexdigest()[:32])
 service = runpy.run_path({str(service)!r})
+original_read = service["LoopbackDaemon"].dispatch_read
+def counted_read(*args):
+    with (root / "reads").open("a") as count:
+        count.write("1\\n")
+    return original_read(*args)
+service["LoopbackDaemon"].dispatch_read = counted_read
 def unexpected_send(*args):
     (root / "send-attempt").touch()
     raise RuntimeError("unexpected send")
@@ -92,7 +115,8 @@ sys.exit(service["main"](sys.argv[1:]))
         daemon.chmod(0o700)
         env["EMO_DAEMON_BIN"] = str(daemon)
 
-        def verify(channel, options=(), extra=None, expected=0, fields=(), body=None):
+        def verify(channel, options=(), extra=None, expected=0, fields=(), body=None, reads=0):
+            (root / "reads").write_text("")
             result = subprocess.run([VERIFY, channel, "--target", TARGET, "--timeout", "0",
                                      "--non-interactive", "--sender-hash", SENDER, *options],
                                     env={**env, **(extra or {})}, capture_output=True, timeout=45,
@@ -101,7 +125,9 @@ sys.exit(service["main"](sys.argv[1:]))
             require(marker.encode() not in trace and b"VERIFY PASS" not in trace, "body or live PASS in trace")
             require(result.returncode == expected and all(field.encode() in trace for field in fields),
                     f"{channel}: expected exit {expected} and phases {fields}, got {result.returncode}")
-            require(not (root / "send-attempt").exists(), "unexpected live dispatch")
+            require((root / "reads").read_text().splitlines() == ["1"] * reads, "unexpected receive count")
+            require(not (root / "hook").exists() and not (root / "send-attempt").exists(),
+                    "unexpected hook or live dispatch")
             return result.stdout.splitlines()  # Never interpret stderr diagnostics as path data.
 
         creds = {"EMO_DISCORD_BOT_TOKEN": "synthetic-only"}
@@ -109,10 +135,11 @@ sys.exit(service["main"](sys.argv[1:]))
                expected=2, fields=("phase=peer-hook result=BLOCKED",))
         require(not (root / "hook").exists() and not (root / "started").exists(), "peer hook or daemon ran")
         observed = ("observation=MATCHED", "send=BLOCKED", "peer_receipt=MISSING", "round_trip=UNVERIFIED")
-        verify("discord", extra=creds, fields=observed)  # No approval at all.
+        verify("discord", extra=creds, fields=observed, reads=1)  # No approval at all.
         verify("discord", extra={**creds, "EMO_ALLOW_SEND": "1", "EMO_ALLOWED_CONVERSATIONS": "other"},
-               body=marker + "\nyes, send to another target", fields=observed)  # Changed intent is not approval.
-        verify("discord", extra=creds, body="EMO-VERIFY-in-" + "0" * 32, expected=5, fields=("TIMEOUT",))
+               body=marker + "\nyes, send to another target", fields=observed, reads=1)  # Not approval.
+        verify("discord", extra=creds, body="EMO-VERIFY-in-" + "0" * 32, expected=5, fields=("TIMEOUT",), reads=1)
+        print("PASS zero-timeout observation: epoch rollover, present/absent one read each, no send/hook")
         (root / "started").unlink()
 
         # Use the real CLI plugin manager but never provide plugin account vars.
