@@ -53,6 +53,17 @@ impl DerefMut for ZeroizeJsonOnDrop {
     }
 }
 
+pub const ABSOLUTE_HOME_ERROR: &str = "--home and EMO_HOME must be non-empty absolute paths";
+
+/// Reject home values before any cwd-dependent path resolution or filesystem write.
+pub fn validate_home_path(path: &Path) -> Result<()> {
+    anyhow::ensure!(
+        !path.as_os_str().is_empty() && path.is_absolute(),
+        "{ABSOLUTE_HOME_ERROR}"
+    );
+    Ok(())
+}
+
 #[derive(Debug, Clone)]
 pub struct SetupOptions {
     pub user_home: PathBuf,
@@ -82,6 +93,7 @@ impl SetupOptions {
         dry_run: bool,
         acknowledge_project_overrides: bool,
     ) -> Result<Self> {
+        validate_home_path(&emo_home)?;
         let project_root = std::env::current_dir().context(
             "cannot resolve the current workspace for project-layer config validation; no Harness config was written",
         )?;
@@ -542,6 +554,7 @@ pub fn plan_with_policy(
     skip_harnesses: &[String],
     policy: SetupPolicy,
 ) -> Result<SetupReport> {
+    validate_home_path(&options.emo_home)?;
     for (name, path) in &options.config_overrides {
         if !path.is_absolute() {
             bail!("{name} must be an absolute path");
@@ -1400,9 +1413,10 @@ fn manual_mcp_recipe(mcp_command: &Path, emo_home: &Path) -> Result<String> {
     // Like the built-in renderers, fail rather than advertise paths that a
     // Harness would interpret differently from the ones we actually probe.
     anyhow::ensure!(
-        mcp_command.is_absolute() && emo_home.is_absolute(),
-        "an absolute command and EMO_HOME are required for the generic MCP recipe"
+        mcp_command.is_absolute(),
+        "an absolute command is required for the generic MCP recipe"
     );
+    validate_home_path(emo_home)?;
     let command = mcp_command.to_str().context("MCP command must be UTF-8")?;
     let home = emo_home.to_str().context("EMO_HOME must be UTF-8")?;
     Ok(serde_json::to_string_pretty(&json!({
@@ -2893,6 +2907,7 @@ pub async fn verify_mcp_surface(mcp_command: &Path, emo_home: &Path) -> Result<(
         mcp_command.is_absolute(),
         "the planned emo-mcp command must be an absolute path"
     );
+    validate_home_path(emo_home)?;
     let mut child = tokio::process::Command::new(mcp_command)
         .env("EMO_HOME", emo_home)
         .stdin(Stdio::piped())
@@ -3063,6 +3078,19 @@ mod tests {
         write_executable(&mcp);
         write_executable(&daemon);
         (mcp, daemon)
+    }
+
+    #[test]
+    fn setup_rejects_relative_or_empty_home_before_planning() {
+        let user = tempfile::tempdir().unwrap();
+        let mcp = user.path().join("emo-mcp");
+        let mut options = options(user.path(), Path::new("relative-home"), &mcp);
+        let error = plan(&options).unwrap_err();
+        assert_eq!(error.to_string(), ABSOLUTE_HOME_ERROR);
+
+        options.emo_home = PathBuf::new();
+        let error = plan(&options).unwrap_err();
+        assert_eq!(error.to_string(), ABSOLUTE_HOME_ERROR);
     }
 
     #[test]

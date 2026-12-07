@@ -61,7 +61,7 @@ fn binary_only_access_guide_and_printed_fallback_match_release_assets() {
             .args(args)
             .env_clear()
             .env("HOME", &user)
-            .env("EMO_HOME", root.path().join("ambient-unused"))
+            .env("EMO_HOME", &home)
             .env("PATH", root.path())
             .env("EMO_MCP_BIN", &mcp)
             .env("EMO_DAEMON_BIN", &daemon)
@@ -112,6 +112,59 @@ fn binary_only_access_guide_and_printed_fallback_match_release_assets() {
     assert!(guide.contains("emo --home <home> access-guide --format manifest"));
     assert!(guide.contains("emo --home <home> access-guide --format schema"));
     assert!(!root.path().join("ambient-unused").exists());
+}
+
+#[test]
+fn cli_rejects_relative_empty_and_ambiguous_home_values_before_setup() {
+    let user = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    let mcp = bin.path().join("emo-mcp");
+    let daemon = bin.path().join("emo-daemon");
+    write_executable(&mcp, "#!/bin/sh\nexit 0\n");
+    write_executable(&daemon, "#!/bin/sh\nexit 0\n");
+
+    let run = |home: Option<&str>, env_home: Option<&str>| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_emo"));
+        command
+            .args(["setup", "--dry-run"])
+            .env_clear()
+            .env("HOME", user.path())
+            .env("PATH", bin.path())
+            .env("EMO_MCP_BIN", &mcp)
+            .env("EMO_DAEMON_BIN", &daemon)
+            .current_dir(root.path());
+        if let Some(home) = home {
+            command.args(["--home", home]);
+        }
+        if let Some(env_home) = env_home {
+            command.env("EMO_HOME", env_home);
+        }
+        command.output().unwrap()
+    };
+
+    for (home, env_home) in [
+        (Some("relative-home"), None),
+        (None, Some("relative-home")),
+        (None, Some("")),
+        (Some("/fixture/absolute-home"), Some("relative-home")),
+    ] {
+        let output = run(home, env_home);
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr),
+            "emo: invalid_input: invalid input: --home and EMO_HOME must be non-empty absolute paths\n"
+        );
+    }
+    let output = run(Some("/fixture/absolute-home"), Some("/fixture/other-home"));
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        "emo: invalid_input: invalid input: --home and EMO_HOME must refer to the same absolute path when both are set\n"
+    );
+    assert!(!root.path().join("relative-home").exists());
 }
 
 #[test]

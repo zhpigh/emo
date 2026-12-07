@@ -116,7 +116,7 @@ async fn wait_for_waiters(
 }
 
 #[tokio::test]
-async fn portable_children_ignore_a_conflicting_ambient_daemon_home() {
+async fn portable_children_use_the_configured_daemon_home() {
     let temp = tempfile::tempdir().unwrap();
     let mut homes = Vec::new();
     let mut channels = Vec::new();
@@ -156,7 +156,7 @@ async fn portable_children_ignore_a_conflicting_ambient_daemon_home() {
             .find(|c| c["id"] == id)
             .unwrap();
         let mut command = Command::new(env!("CARGO_BIN_EXE_emo"));
-        command.env_clear().env("EMO_HOME", &homes[1]);
+        command.env_clear().env("EMO_HOME", &homes[0]);
         for arg in recipe["argv"].as_array().unwrap().iter().skip(1) {
             // Fixture-only substitution of the network adapter, never a real account.
             command.arg(match arg.as_str().unwrap() {
