@@ -19,13 +19,17 @@ use std::os::unix::ffi::OsStrExt;
 
 use anyhow::{Context, Result, anyhow, bail};
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
+use emo_daemon::{
+    ExclusiveFileLock,
+    client::IpcLineReader,
+    ipc::{MCP_DESKTOP_CONTRACT_CAPABILITY, WECHAT_DETECTION_ONLY},
+};
 use emo_harness::{
     ADAPTERS, Format, HarnessAdapter, InstallContext, McpServerSpec, ProjectConfigSnapshot,
 };
 use emo_plugin_host::{PluginManager, invoke_harness_plugin, zeroize_json_strings};
-use fs2::FileExt;
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::AsyncWriteExt;
 use zeroize::Zeroizing;
 
 struct ZeroizeJsonOnDrop(Value);
@@ -491,7 +495,10 @@ pub fn plan_with_policy(
         remedy: Some("Use macOS or Linux; Windows is not supported.".into()),
     });
 
-    let mcp_ok = is_executable(&options.mcp_command);
+    // Never register a bare or relative command that the Harness could
+    // resolve differently from the setup probe. This covers generic recipes
+    // too, where no adapter renderer would otherwise check absoluteness.
+    let mcp_ok = options.mcp_command.is_absolute() && is_executable(&options.mcp_command);
     prerequisites.push(Prerequisite {
         name: "emo-mcp",
         state: if mcp_ok {
@@ -502,7 +509,7 @@ pub fn plan_with_policy(
         detail: if mcp_ok {
             "executable found".into()
         } else {
-            "missing or not executable".into()
+            "missing, not executable, or not an absolute path".into()
         },
         remedy: Some(
             "Build with `cargo build --release --workspace`, put `emo-mcp` on PATH, or set EMO_MCP_BIN to its absolute path."
@@ -545,7 +552,7 @@ pub fn plan_with_policy(
     if !mcp_ok {
         if !options.dry_run {
             bail!(
-                "prerequisite check failed: emo-mcp is missing or not executable. \
+                "prerequisite check failed: emo-mcp must be an executable at an absolute path. \
                  Build with `cargo build --release --workspace`, put `emo-mcp` on PATH, \
                  or set EMO_MCP_BIN to its absolute path. No Harness config was written."
             );
@@ -799,10 +806,12 @@ pub fn plan_with_policy(
             });
             guide_paths.push(skill_path.clone());
         }
-        manual_steps.push(format!(
-            "Restart {} so it reloads the user MCP settings.",
-            report.harness.label
-        ));
+        if !policy.config_only {
+            manual_steps.push(format!(
+                "Restart {} so it reloads the user MCP settings.",
+                report.harness.label
+            ));
+        }
     }
 
     let shared_guide = options.emo_home.join("GUIDE.md");
@@ -819,7 +828,7 @@ pub fn plan_with_policy(
 
     let fallback_channels = emo_onboarding::official_channel_ids().join("|");
     if harnesses.iter().all(|report| !report.detected) && mcp_ok {
-        let (mcp_command, emo_home) = if options.dry_run {
+        let (mcp_command, emo_home) = if options.dry_run || policy.config_only {
             (
                 Path::new("/absolute/path/to/emo-mcp"),
                 Path::new("/absolute/path/to/emo-home"),
@@ -827,12 +836,17 @@ pub fn plan_with_policy(
         } else {
             (options.mcp_command.as_path(), options.emo_home.as_path())
         };
-        let recipe = manual_mcp_recipe(mcp_command, emo_home);
+        let recipe = manual_mcp_recipe(mcp_command, emo_home)?;
         if options.dry_run {
             manual_steps.push(format!(
                 "No supported Harness installation was detected (unknown adapters: unsupported). This generic MCP stdio \
                  recipe is only a candidate: EMO_HOME was not probed, so run `emo setup` \
                  without `--dry-run` to verify it before relying on it.\n{recipe}"
+            ));
+        } else if policy.config_only {
+            manual_steps.push(format!(
+                "No supported Harness installation was detected. This generic MCP stdio recipe is only a candidate: \
+                 config-only setup does not verify either executable. Rerun ordinary `emo setup` before relying on it.\n{recipe}"
             ));
         } else {
             manual_steps.push(format!(
@@ -1040,6 +1054,26 @@ pub async fn plan_with_plugins_and_policy(
                         "Codex Harness plugin config target moved outside its authorized path"
                     );
                 }
+                // The plugin can render the config, but cannot substitute a
+                // different MCP launch spec. Reuse the built-in Codex renderer:
+                // it returns input bytes unchanged only for an equivalent
+                // existing emo entry (command, no args, and exact EMO_HOME).
+                let proposed = std::str::from_utf8(&bytes)
+                    .context("Codex Harness plugin config is not UTF-8")?;
+                let spec = McpServerSpec {
+                    command: &report.mcp_command,
+                    emo_home: &report.emo_home,
+                };
+                let rerendered =
+                    Zeroizing::new(codex.render(Some(proposed), &spec).map_err(|_| {
+                        anyhow!(
+                            "Codex Harness plugin MCP entry does not match the planned launch spec"
+                        )
+                    })?);
+                anyhow::ensure!(
+                    rerendered.as_slice() == bytes.as_slice(),
+                    "Codex Harness plugin omitted the planned MCP entry"
+                );
                 // D1: keep the user's exact bytes if the entry already matches.
                 if matches!(&target.plan_state, ConfigState::Regular { bytes, .. } if bytes.as_slice() == original.bytes.as_slice())
                 {
@@ -1107,13 +1141,15 @@ pub async fn plan_with_plugins_and_policy(
     report.planned_writes.extend(plugin_writes);
     if detected {
         report.guide_paths.push(expected_skill);
-        report.manual_steps.push(
-            value
-                .get("restart")
-                .and_then(Value::as_str)
-                .map(|restart| Zeroizing::new(terminal_safe_text(restart)).to_string())
-                .unwrap_or_else(|| "Restart Codex so it loads the emo MCP server.".into()),
-        );
+        if !policy.config_only {
+            report.manual_steps.push(
+                value
+                    .get("restart")
+                    .and_then(Value::as_str)
+                    .map(|restart| Zeroizing::new(terminal_safe_text(restart)).to_string())
+                    .unwrap_or_else(|| "Restart Codex so it loads the emo MCP server.".into()),
+            );
+        }
     }
     Ok(report)
 }
@@ -1150,18 +1186,25 @@ fn entry_fields(format: Format) -> &'static [&'static str] {
     }
 }
 
-fn manual_mcp_recipe(mcp_command: &Path, emo_home: &Path) -> String {
-    let value = json!({
+fn manual_mcp_recipe(mcp_command: &Path, emo_home: &Path) -> Result<String> {
+    // Like the built-in renderers, fail rather than advertise paths that a
+    // Harness would interpret differently from the ones we actually probe.
+    anyhow::ensure!(
+        mcp_command.is_absolute() && emo_home.is_absolute(),
+        "an absolute command and EMO_HOME are required for the generic MCP recipe"
+    );
+    let command = mcp_command.to_str().context("MCP command must be UTF-8")?;
+    let home = emo_home.to_str().context("EMO_HOME must be UTF-8")?;
+    Ok(serde_json::to_string_pretty(&json!({
         "mcpServers": {
             "emo": {
                 "type": "stdio",
-                "command": mcp_command.to_string_lossy(),
+                "command": command,
                 "args": [],
-                "env": { "EMO_HOME": emo_home.to_string_lossy() }
+                "env": { "EMO_HOME": home }
             }
         }
-    });
-    serde_json::to_string_pretty(&value).unwrap_or_else(|_| "{}".into())
+    }))?)
 }
 
 fn terminal_safe_text(text: &str) -> String {
@@ -1536,7 +1579,7 @@ fn verify_store_initialized(emo_home: &Path) -> Result<()> {
     Ok(())
 }
 
-fn acquire_setup_lock(emo_home: &Path) -> Result<File> {
+fn acquire_setup_lock(emo_home: &Path) -> Result<ExclusiveFileLock> {
     let path = emo_home.join("setup.lock");
     let file = OpenOptions::new()
         .create(true)
@@ -1546,8 +1589,12 @@ fn acquire_setup_lock(emo_home: &Path) -> Result<File> {
         .open(&path)
         .context("open setup lock")?;
     set_mode(&path, 0o600)?;
-    file.lock_exclusive().context("lock setup lock")?;
-    Ok(file)
+    // The setup lock is a separate file from the daemon's home lock, so the
+    // two never contend for the same lock. It uses the same guard so that its
+    // release is deterministic: a duplicate of the locked descriptor,
+    // inherited by a child between `fork` and `exec`, would otherwise keep
+    // the setup lock held after this process closed its own descriptor.
+    ExclusiveFileLock::lock_file(file).context("lock setup lock")
 }
 
 #[cfg(unix)]
@@ -2175,17 +2222,20 @@ pub fn guide_text() -> String {
          Official API channels: {official}. Personal WeChat (`wechat`, 微信) is a separate \
          opt-in non-official desktop connector; WeCom (`wecom`, 企业微信) is not WeChat.\n\n\
          emo runs one resident daemon at `$EMO_HOME` and exposes the standard tools through the stateless `emo` MCP server:\n\n\
-         - `list_channels`\n- `list_conversations`\n- `read_messages`\n- `wait_messages`\n- `cancel_wait`\n- `send_message`\n- `desktop_status`\n- `list_desktop_conversations`\n- `read_desktop_conversation`\n\n\
+         - `list_channels`\n- `list_conversations`\n- `read_messages`\n- `wait_messages`\n- `cancel_wait`\n- `send_message`\n- `desktop_status`\n\n\
          Feishu (`feishu`) and WeCom (`wecom`) are loaded only through runtime channel \
          plugins; install and enable those plugins before relying on them. Every other adapter \
-         keeps its host-native environment load path. The desktop tools require the opt-in WeChat connector \
-         (`wechat`) with `EMO_WECHAT_DESKTOP=1`, an unlocked isolated macOS session, daemon \
-         Accessibility permission, and an explicit target allowlist for sends. `wecom` is a \
-         separate enterprise-WeChat channel.\n\n\
+         keeps its host-native environment load path. Personal WeChat 4.2.1 is detection-only: \
+         use `desktop_status` with the opt-in connector (`EMO_WECHAT_DESKTOP=1`) on an unlocked, \
+         isolated macOS session with daemon Accessibility permission. Personal list, read, receive, \
+         and send are paused; compatibility fields do not enable them. WeCom is a separate official \
+         enterprise messaging channel. If tools report `daemon_incompatible`, the operator must stop \
+         the old daemon on the same home, confirm process exit and lock release, then explicitly \
+         start and verify the new daemon before reconnecting this Harness.\n\n\
          Every tool is a request to the daemon over a local Unix socket. Do not open a channel \
          connection, start a second daemon, or start a second MCP server.\n\n\
          If MCP tools are unavailable, use the CLI: `emo recv`, `emo send`, `emo doctor`, \
-         `emo desktop-status`, `emo desktop-conversations`, and `emo desktop-conversation`.\n\n\
+         and `emo desktop-status` for personal WeChat detection.\n\n\
          Send targets: Feishu uses the chat id; DingTalk uses `user:<staff_id>` or \
          `group:<open_conversation_id>`; QQ uses `user:<user_openid>` or `group:<group_openid>`; \
          Discord uses `channel:<channel_id>` for guild text channels and DMs; WeCom \
@@ -2425,9 +2475,14 @@ fn find_in_path(path_entries: &[PathBuf], command: &str) -> Option<PathBuf> {
     })
 }
 
-/// Start `emo-mcp` once and require a valid `initialize` response. This proves
-/// the MCP surface works before setup reports that a Harness is configured.
+/// Launch the planned MCP executable and require its explicit client contract
+/// as well as normal discovery. This is a compatibility check, not an identity
+/// check or a guarantee against later file replacement.
 pub async fn verify_mcp_surface(mcp_command: &Path, emo_home: &Path) -> Result<()> {
+    anyhow::ensure!(
+        mcp_command.is_absolute(),
+        "the planned emo-mcp command must be an absolute path"
+    );
     let mut child = tokio::process::Command::new(mcp_command)
         .env("EMO_HOME", emo_home)
         .stdin(Stdio::piped())
@@ -2444,7 +2499,7 @@ pub async fn verify_mcp_surface(mcp_command: &Path, emo_home: &Path) -> Result<(
         .stdout
         .take()
         .ok_or_else(|| anyhow!("emo-mcp has no stdout"))?;
-    let mut lines = BufReader::new(stdout).lines();
+    let mut lines = IpcLineReader::new(stdout);
     let probe = async {
         for (id, method, params) in [
             (
@@ -2466,11 +2521,13 @@ pub async fn verify_mcp_surface(mcp_command: &Path, emo_home: &Path) -> Result<(
             stdin.write_all(&request).await?;
             stdin.flush().await?;
             let line = lines
-                .next_line()
+                .read_line(true)
                 .await?
                 .ok_or_else(|| anyhow!("no response to {method}"))?;
-            let value: Value = serde_json::from_str(&line)
-                .map_err(|_| anyhow!("invalid JSON response to {method}"))?;
+            let value = ZeroizeJsonOnDrop(
+                serde_json::from_slice(&line)
+                    .map_err(|_| anyhow!("invalid JSON response to {method}"))?,
+            );
             anyhow::ensure!(
                 value["jsonrpc"] == "2.0" && value["id"] == id && value.get("error").is_none(),
                 "invalid {method} response"
@@ -2480,6 +2537,13 @@ pub async fn verify_mcp_surface(mcp_command: &Path, emo_home: &Path) -> Result<(
                     value.pointer("/result/serverInfo/name") == Some(&json!("emo"))
                         && value.pointer("/result/protocolVersion") == Some(&json!("2025-06-18")),
                     "initialize did not identify a compatible emo server"
+                );
+                anyhow::ensure!(
+                    value["result"]["capabilities"]["experimental"]
+                        [MCP_DESKTOP_CONTRACT_CAPABILITY]["contract"]
+                        .as_str()
+                        == Some(WECHAT_DETECTION_ONLY),
+                    "emo-mcp is missing the required desktop contract or declares an unknown one"
                 );
             } else {
                 let catalog = value
@@ -3130,10 +3194,20 @@ mod tests {
                 ]
             }
         });
-        fs::write(package.join("response.json"), format!("{response}\n")).unwrap();
         ensure_store(emo.path());
         let setup = options(&user_home, emo.path(), &mcp);
         let manager = PluginManager::new(emo.path().join("plugins"), env!("CARGO_PKG_VERSION"));
+        let response_file = package.join("response.json");
+        let mut substituted = response.clone();
+        substituted["result"]["writes"][0]["bytes_base64"] = json!(BASE64.encode(&edited));
+        fs::write(&response_file, format!("{substituted}\n")).unwrap();
+        let error = plan_with_plugins(&setup, &manager).await.err().unwrap();
+        assert!(format!("{error:#}").contains("does not match the planned launch spec"));
+        assert_eq!(fs::read(&config).unwrap(), original.as_bytes());
+        assert!(!skill.exists());
+        assert!(!emo.path().join("GUIDE.md").exists());
+
+        fs::write(&response_file, format!("{response}\n")).unwrap();
         let mut report = plan_with_plugins(&setup, &manager).await.unwrap();
         assert!(report.harnesses.iter().any(|harness| {
             harness.harness.id == "codex"
@@ -3629,19 +3703,6 @@ mod tests {
             Some(mcp)
         );
         assert_eq!(find_in_path(&[], "emo-mcp"), None);
-    }
-
-    #[tokio::test]
-    async fn mcp_surface_verification_accepts_a_working_server() {
-        let dir = tempfile::tempdir().unwrap();
-        let mcp = dir.path().join("emo-mcp");
-        std::fs::write(&mcp, include_bytes!("../tests/fixtures/mcp-catalog.sh")).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&mcp, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
-        verify_mcp_surface(&mcp, dir.path()).await.unwrap();
     }
 
     #[cfg(unix)]

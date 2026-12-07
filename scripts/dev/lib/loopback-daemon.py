@@ -34,6 +34,7 @@ import threading
 import time
 
 PROTOCOL_VERSION = 1
+DESKTOP_CONTRACT = "wechat_detection_only_v1"
 
 # Exact emo-store schema. The daemon's doctor audits the task_facts column set
 # and rejects any body/content/payload column, so the fake creates the same
@@ -210,7 +211,9 @@ class LoopbackDaemon:
         command = request.get("command", "")
 
         if command == "ping":
-            return self.response(request_id, "pong", version="loopback")
+            return self.response(
+                request_id, "pong", version="loopback", desktop_contract=DESKTOP_CONTRACT
+            )
         if command == "status":
             size = len(self.marker.encode("utf-8"))
             return self.response(
@@ -345,38 +348,32 @@ class LoopbackDaemon:
     def handle(self, connection: socket.socket) -> None:
         with connection:
             connection.settimeout(10)
-            data = b""
-            while b"\n" not in data and len(data) < 1024 * 1024:
-                try:
-                    chunk = connection.recv(65536)
-                except OSError:
-                    return
-                if not chunk:
-                    break
-                data += chunk
-            line = data.split(b"\n", 1)[0]
-            if not line:
-                return
-            try:
-                request = json.loads(line.decode("utf-8"))
-            except Exception:
-                response = self.error(0, "bad_request", "invalid IPC request")
-            else:
-                request_id = request.get("id", 0)
-                authorized = request.get("protocol") == PROTOCOL_VERSION and hmac.compare_digest(
-                    str(request.get("token", "")), self.token
-                )
-                if authorized:
-                    response = self.dispatch(request)
-                else:
-                    response = self.error(
-                        request_id, "unauthorized", "invalid capability or protocol"
-                    )
-            try:
-                encoded = json.dumps(response, separators=(",", ":")).encode("utf-8") + b"\n"
-                connection.sendall(encoded)
-            except OSError:
-                return
+            with connection.makefile("rb") as requests:
+                while not self.stop_event.is_set():
+                    try:
+                        line = requests.readline(1024 * 1024)
+                        if not line or not line.endswith(b"\n"):
+                            return
+                        try:
+                            request = json.loads(line.decode("utf-8"))
+                        except (ValueError, UnicodeError):
+                            response = self.error(0, "bad_request", "invalid IPC request")
+                        else:
+                            request_id = request.get("id", 0)
+                            authorized = (
+                                request.get("protocol") == PROTOCOL_VERSION
+                                and hmac.compare_digest(str(request.get("token", "")), self.token)
+                            )
+                            if authorized:
+                                response = self.dispatch(request)
+                            else:
+                                response = self.error(
+                                    request_id, "unauthorized", "invalid capability or protocol"
+                                )
+                        encoded = json.dumps(response, separators=(",", ":")).encode("utf-8")
+                        connection.sendall(encoded + b"\n")
+                    except OSError:
+                        return
 
     def serve(self) -> None:
         while not self.stop_event.is_set():

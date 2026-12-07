@@ -196,6 +196,11 @@ const REASON_METADATA: &[ReasonMetadata] = &[
         summary: "Offline diagnostics cannot prove platform authorization.",
     },
     ReasonMetadata {
+        code: "desktop_operations_paused",
+        remediation: "check_daemon_desktop_status",
+        summary: "Personal WeChat is detection-only; offline doctor cannot check lock, Accessibility permission, app version, or AX tree.",
+    },
+    ReasonMetadata {
         code: "email_not_configured",
         remediation: "configure_email_account_environment",
         summary: "Email is implemented but no account environment is configured.",
@@ -1032,8 +1037,8 @@ pub const CHANNELS: &[ChannelDescriptor] = &[
         display_name: "微信",
         official_api: false,
         capabilities: Capabilities {
-            receive: true,
-            send_text: true,
+            receive: false,
+            send_text: false,
             send_file: false,
             download: false,
         },
@@ -1044,11 +1049,10 @@ pub const CHANNELS: &[ChannelDescriptor] = &[
             "Explicit owner opt-in",
             "Isolated unlocked macOS host",
             "Accessibility permission for the exact emo-daemon",
-            "Manual target approval",
             "ToS and account-ban risk acceptance",
         ],
-        default_mode: "receive_only",
-        target_format: "<approved desktop target id>",
+        default_mode: "detection_only",
+        target_format: "unavailable",
         docs_path: "docs/subsystems/emo-channel-wechat-desktop.md",
         reasons: REASON_METADATA,
     },
@@ -1580,7 +1584,7 @@ fn validate_field(
             .and_then(|profile| profile.policy)
             .is_some_and(|policy| policy.accepts(value)),
         FieldValidation::WeChatOptIn => emo_core::config::parse_config_bool(value) == Some(true),
-        FieldValidation::VersionPrefix => !value.trim().is_empty() && value.trim() != "*",
+        FieldValidation::VersionPrefix => emo_core::config::valid_supported_version_prefix(value),
         // The connector clamps any parsed integer into its supported range.
         FieldValidation::PollMillis => emo_core::config::parse_wechat_poll_ms(value).is_some(),
         FieldValidation::Boolean => emo_core::config::parse_config_bool(value).is_some(),
@@ -1924,6 +1928,14 @@ fn diagnose_channel(
     environment: &dyn Environment,
 ) -> ChannelDiagnostic {
     let mut diagnostic = diagnose_channel_fields(descriptor, environment);
+    if descriptor.id == "wechat" && diagnostic.enabled {
+        // This is an operational limitation, not an invalid configuration.
+        // The offline doctor must not connect to the daemon or open AX.
+        diagnostic.reasons.push(DiagnosticReason::new(
+            reason("desktop_operations_paused"),
+            std::iter::empty::<&str>(),
+        ));
+    }
     if descriptor.id == "email" {
         diagnose_email_accounts(environment, &mut diagnostic);
         diagnostic.configured = if !diagnostic.enabled {
@@ -2721,6 +2733,7 @@ mod tests {
             let expected_mode = match descriptor.id {
                 "line" | "viber" | "whatsapp" => "send_only",
                 "messenger" => "outbound_only",
+                "wechat" => "detection_only",
                 _ => "receive_only",
             };
             assert_eq!(descriptor.default_mode, expected_mode);
@@ -4486,6 +4499,82 @@ mod tests {
                 diagnose_channel(channel("wechat").unwrap(), &env).configured,
                 ConfiguredState::Invalid,
                 "connector rejects unparseable poll value {value}"
+            );
+        }
+    }
+
+    #[test]
+    fn wechat_version_prefix_uses_the_shared_literal_validation_rule() {
+        let root = private_tempdir();
+        for value in [
+            "4.2.1",
+            "4.2",
+            "4.2.1-beta",
+            "4.2.1_build",
+            "4.2.1+build",
+            "  4.2.1  ",
+        ] {
+            assert!(emo_core::config::valid_supported_version_prefix(value));
+            let env = FakeEnvironment::new(&[
+                ("EMO_WECHAT_DESKTOP", "1"),
+                ("EMO_WECHAT_DESKTOP_SUPPORTED_VERSION_PREFIX", value),
+            ]);
+            let diagnostic = diagnose_channel(channel("wechat").unwrap(), &env);
+            assert_eq!(
+                diagnostic.configured,
+                ConfiguredState::Configured,
+                "doctor must accept the same literal prefix {value:?}"
+            );
+            let report = doctor_offline(root.path(), &env, &["wechat".into()]);
+            assert_eq!(
+                report.channels[0].configured,
+                ConfiguredState::Configured,
+                "doctor report must stay configured for {value:?}"
+            );
+            assert_eq!(report.summary.configured, 1, "doctor summary for {value:?}");
+            assert_ne!(
+                report.exit_code, 1,
+                "doctor must not fail the channel for {value:?}"
+            );
+        }
+        for value in [
+            "4.*",
+            "*4.2",
+            "4.?",
+            "4.[2]",
+            "4.2|3",
+            "4.2 beta",
+            "4.2\0beta",
+            "*",
+            "",
+            "   ",
+        ] {
+            assert!(!emo_core::config::valid_supported_version_prefix(value));
+            let env = FakeEnvironment::new(&[
+                ("EMO_WECHAT_DESKTOP", "1"),
+                ("EMO_WECHAT_DESKTOP_SUPPORTED_VERSION_PREFIX", value),
+            ]);
+            let diagnostic = diagnose_channel(channel("wechat").unwrap(), &env);
+            assert_ne!(
+                diagnostic.configured,
+                ConfiguredState::Configured,
+                "doctor must not report invalid prefix {value:?} as configured"
+            );
+            assert!(diagnostic.reasons.iter().any(|reason| {
+                reason
+                    .fields
+                    .iter()
+                    .any(|field| field == "EMO_WECHAT_DESKTOP_SUPPORTED_VERSION_PREFIX")
+            }));
+            let report = doctor_offline(root.path(), &env, &["wechat".into()]);
+            assert_eq!(
+                report.exit_code, 1,
+                "doctor must fail closed for invalid prefix {value:?}"
+            );
+            assert_eq!(
+                report.channels[0].configured,
+                ConfiguredState::Invalid,
+                "doctor must diagnose invalid prefix {value:?} as invalid"
             );
         }
     }

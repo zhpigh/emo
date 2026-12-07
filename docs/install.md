@@ -138,12 +138,11 @@ before relying on the recipe.
 ### Config-only installs
 
 `emo setup --config-only` writes the Harness configs and the guide without
-starting, pinging, or stopping the resident daemon. Setup initializes the
-task-fact store itself under the setup lock, so the generated configs point at
-a valid home that the daemon opens later. This mode does not verify the MCP
-handshake: start the daemon yourself (`emo-daemon run`) and rerun `emo setup`
-without `--config-only` to verify it. On a temporary exclusive home it leaves
-no daemon process behind, and it never operates on an existing process.
+starting, pinging, or stopping the resident daemon or launching `emo-mcp`.
+Setup initializes the task-fact store itself under the setup lock, so the
+configs point at a home that the daemon can open later. The written configs
+are **unverified**, not ready to use. Rerun ordinary `emo setup` with the
+matching binaries before connecting a Harness.
 
 `emo setup` is non-interactive and idempotent: rerunning it rewrites only files
 whose content changed, preserves unrelated JSON/TOML settings, and keeps
@@ -160,17 +159,22 @@ isolated and the remaining clients are still written.
    all new file contents first. Malformed JSON/TOML/YAML, duplicate JSON/YAML
    mapping keys (using consumer-equivalent YAML 1.1 identities for Hermes), or
    unsupported Hermes mapping keys abort before any file is changed.
-2. **Checks prerequisites** — Unix platform, an executable `emo-mcp`, an
-   executable `emo-daemon`, and a usable `EMO_HOME`. A detected Harness is not
-   given a broken config when `emo-mcp` is missing; setup fails with the exact
-   remedy instead.
+2. **Checks prerequisites** — Unix platform, an executable `emo-mcp` at an
+   absolute path, and a usable `EMO_HOME`. MCP selection uses `EMO_MCP_BIN`
+   first, then an executable beside `emo`, then `PATH`. Relative commands
+   are rejected rather than resolved differently by setup and the Harness.
 3. **Detects documented user-scope adapters** — uses the evidence below, never a guessed config or an executable probe.
-4. **Starts the daemon and verifies MCP** — starts `emo-daemon` if it is not
-   already reachable, waits for it to initialize the task-fact store, then
-   spawns `emo-mcp` once and requires a valid MCP `initialize` response and the six core tools from `tools/list`. Only
-   the daemon opens channel connections, and only after it owns the exclusive
-   home lock. `--config-only` skips this step entirely: it never starts or
-   contacts the daemon and initializes the store itself under the setup lock.
+4. **Verifies the daemon and the selected MCP command** — requires a compatible
+   daemon for the same home, starting `emo-daemon` if none is answering. It
+   launches the exact command planned for registration. MCP `initialize` must
+   declare `wechat_detection_only_v1` under the experimental capability
+   `emo.desktopContract`, and `tools/list` must return the six core tools.
+   Missing, unknown or unverifiable declarations stop setup before it writes
+   any Harness config, skill or guide, or reports ready. This checks release
+   compatibility, not executable identity or whether the file will be replaced
+   later. Only the daemon opens channel connections, after taking the home lock.
+   `--config-only` skips both probes and initializes the store under the setup
+   lock.
 5. **Applies transactionally** — takes a cross-process lock, re-checks that the
    store schema exists, then writes the MCP server entry and skill/guide files
    with mode `0600`/`0644` via temporary files and rename. Symlinked user-scope
@@ -429,12 +433,12 @@ The server speaks newline-delimited JSON-RPC 2.0 on stdio and exposes
 `list_channels`, `list_conversations`, `read_messages`, `wait_messages`,
 `cancel_wait`, `send_message`, `desktop_status`, `list_desktop_conversations`,
 and `read_desktop_conversation`.
-The desktop tools require the opt-in WeChat desktop connector (`wechat`):
-`EMO_WECHAT_DESKTOP=1`, an unlocked isolated macOS session, daemon Accessibility
-permission, and an explicit target allowlist for sends. The first plugin slice
-does not yet package the WeChat desktop runtime, so the daemon does not load it
-automatically. `wecom` is a separate Enterprise WeChat channel available through
-its own plugin; see [emo-mcp](subsystems/emo-mcp.md).
+Personal WeChat 4.2.1 is detection-only: use `emo desktop-status --connector
+wechat` on the opt-in, isolated macOS connector. Listing personal conversations,
+reading, receiving, and sending are unsupported. Enterprise WeChat (`wecom`)
+is a separate official channel loaded through its own plugin. Before reconnecting
+an existing Harness, follow the [same-home daemon upgrade procedure](subsystems/emo-channel-wechat-desktop.md#upgrade-an-existing-home).
+Rejected desktop list/read requests return a nonzero CLI status or MCP `isError: true`.
 
 ### CLI-only Harness
 
@@ -446,15 +450,13 @@ emo channels
 emo recv --conversation <conversation-id>
 emo recv --conversation <conversation-id> --wait --timeout 30 --wait-id incoming-1
 emo cancel-wait --wait-id incoming-1
-emo send --channel <feishu|dingtalk|qq|discord|wechat|wecom|slack|telegram|googlechat|matrix|whatsapp|mastodon|messenger|teams|viber|x> --to <conversation-id> [--reply-to <reference>] --text <text>
+emo send --channel <feishu|dingtalk|qq|discord|wecom|slack|telegram|googlechat|matrix|whatsapp|mastodon|messenger|teams|viber|x> --to <conversation-id> [--reply-to <reference>] --text <text>
 printf '%s\n%s' '<json-header>' '<body>' | emo send --channel email # metadata stays out of argv
-emo send --channel <feishu|dingtalk|qq|discord|wechat|wecom|slack|telegram> --to <conversation-id> --text-stdin
-emo send --channel <feishu|dingtalk|qq|discord|wecom|wechat|telegram|googlechat|matrix|whatsapp|mastodon|messenger|viber|slack|line> --to <conversation-id> [--reply-to <reference>] --text <text>
+emo send --channel <feishu|dingtalk|qq|discord|wecom|slack|telegram> --to <conversation-id> --text-stdin
+emo send --channel <feishu|dingtalk|qq|discord|wecom|telegram|googlechat|matrix|whatsapp|mastodon|messenger|viber|slack|line> --to <conversation-id> [--reply-to <reference>] --text <text>
 emo approve-line-send <operation_id> [--yes]
 # Feishu and WeCom send commands require their installed, enabled runtime channel plugin.
-emo desktop-status
-emo desktop-conversations
-emo desktop-conversation --target <desktop-target-id>
+emo desktop-status --connector wechat
 ```
 
 Microsoft Teams rejects `--reply-to`. Set `EMO_SEND_ROOT` to enable file sends;
@@ -532,19 +534,12 @@ Set these in the environment that starts `emo-daemon`, never in the repository:
   integration test was available. See
   [the email subsystem page](subsystems/emo-channel-email.md) for the complete
   environment-only configuration and unverified deployment items.
-- Personal WeChat (`wechat`, 微信): only `EMO_WECHAT_DESKTOP=1` explicitly
-  enables this opt-in non-official desktop connector. Optional
-  `EMO_WECHAT_DESKTOP_APP_PATH`, `EMO_WECHAT_DESKTOP_ALLOWED_TARGETS`,
-Feishu (`feishu`) and WeCom (`wecom`) are loaded only through runtime channel
-plugins; install and enable those plugins before relying on them. Every other
-channel below keeps its host-native load path: setting its environment
-variables on the process that starts `emo-daemon` loads the channel directly,
-with no plugin required.
-  `EMO_WECHAT_DESKTOP_SUPPORTED_VERSION_PREFIX`, and
-  `EMO_WECHAT_DESKTOP_POLL_MS` tune the connector; an empty target allowlist
-  forbids sends. It requires an isolated unlocked macOS host, Accessibility
-  permission for the exact daemon, manual login, and acceptance of ToS and
-  account-ban risk. WeCom and WeChat credentials are never shared.
+- Personal WeChat (`wechat`, 微信): `EMO_WECHAT_DESKTOP=1` opts in to detection
+  only. The app path and literal version prefix select the client to inspect;
+  neither enables personal conversation operations. Detection requires an
+  isolated unlocked macOS session, process-specific Accessibility permission,
+  and owner acceptance of ToS and account risk. See the
+  [detection guide](subsystems/emo-channel-wechat-desktop.md).
 - Slack adapter: `EMO_SLACK_APP_TOKEN` (`xapp-`), `EMO_SLACK_BOT_TOKEN`
   (`xoxb-`); both are required by the official Socket Mode adapter.
 - Telegram adapter: `EMO_TELEGRAM_BOT_TOKEN`; text targets use

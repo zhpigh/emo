@@ -7,7 +7,9 @@ connections.
 
 1. Create `$EMO_HOME` and `$EMO_HOME/run` with mode `0700`.
 2. Take an exclusive lock on `run/daemon.lock`. A second daemon for the same
-   home fails here, before it opens any channel connection.
+   home fails here, before it opens any channel connection. The lock is
+   released explicitly on shutdown, not by closing the descriptor, so the home
+   is immediately available to a replacement daemon.
 3. Open `facts.db` (SQLite WAL) and ensure the task-fact schema exists.
 4. Generate a fresh 32-byte capability token and write `run/capability` with
    mode `0600`.
@@ -90,6 +92,11 @@ bodies. Restarting the daemon creates a new empty ring.
 Newline-delimited JSON over a Unix domain socket. Every request carries
 `protocol: 1` and the capability token. The token comparison is constant time.
 A wrong token or protocol receives `unauthorized` and the connection closes.
+New CLI/MCP clients require `desktop_contract: "wechat_detection_only_v1"`
+in a correlated Pong on the same connection before sending an operational
+request. Stop remains available to the operator for the legacy protocol;
+`stopping` acknowledges the request, not process exit or lock release. See
+[the same-home migration procedure](emo-channel-wechat-desktop.md#upgrade-an-existing-home).
 
 Commands: `ping`, `status`, `stop`, `list_channels`, `list_connections`,
 `connection_status`, `list_conversations`, `read_messages`, `wait_messages`,
@@ -176,6 +183,14 @@ abort their in-flight requests, subscriptions, and writer tasks; slow clients
 that do not finish are aborted. Pending blocking store work finishes before
 runtime files are released, then the lock/socket/token are released. The
 Webhook queue and ring are dropped with the process; neither is spooled to disk.
+
+The home lock belongs to its open file description, not to the process. A child
+that inherits the locked descriptor across `fork` holds a duplicate of that
+description for as long as it is between `fork` and `exec`. The daemon
+therefore unlocks the description explicitly when it releases the home.
+Closing the descriptor alone would leave the lock held while such a duplicate
+exists, and the next daemon for the same home would be refused with
+`emo-daemon is already running for this home`.
 
 ## Tests
 

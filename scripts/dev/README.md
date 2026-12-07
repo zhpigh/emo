@@ -32,7 +32,7 @@ lives only in the shell's memory and the child's environment.
 | `dingtalk` | Ready when credentials exist; real round trip not executed here | `EMO_DINGTALK_CLIENT_ID`, `EMO_DINGTALK_CLIENT_SECRET` (optional: `EMO_DINGTALK_ROBOT_CODE`) | `user:<staff_id>` or `group:<open_conversation_id>` |
 | `qq` | Ready when credentials exist; real round trip not executed here | `EMO_QQ_APP_ID`, `EMO_QQ_CLIENT_SECRET` | `user:<user_openid>` or `group:<group_openid>` |
 | `wecom` | Ready when credentials exist; real round trip not executed here | `EMO_WECOM_BOT_ID`, `EMO_WECOM_BOT_SECRET` | `user:<userid>` or `group:<chatid>` |
-| `wechat` | Ready on an unlocked, isolated macOS session with Accessibility permission | `EMO_WECHAT_DESKTOP=1`, `EMO_WECHAT_DESKTOP_ALLOWED_TARGETS` | target id from `emo desktop-conversations` |
+| `wechat` | Personal WeChat 4.2.1 is detection-only; live round trip is blocked, `--loopback` is synthetic only | No real credentials for `--loopback` | Synthetic target only |
 | `discord` | Ready when credentials exist; real round trip not executed here | `EMO_DISCORD_BOT_TOKEN` (optional: `EMO_DISCORD_MESSAGE_CONTENT`, default `1`) | `channel:<snowflake_id>` |
 | `telegram` | Ready when credentials exist; real round trip not executed here | `EMO_TELEGRAM_BOT_TOKEN` | `chat:<numeric_chat_id>` or `chat:<numeric_chat_id>:topic:<topic_id>` |
 | `slack` | Ready when credentials exist; real round trip not executed here | `EMO_SLACK_APP_TOKEN`, `EMO_SLACK_BOT_TOKEN` | `channel:<channel_id>` or `dm:<app_dm_id>` |

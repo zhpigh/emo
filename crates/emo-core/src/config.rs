@@ -43,6 +43,21 @@ pub fn parse_wechat_poll_ms(value: &str) -> Option<u64> {
         .map(|millis| millis.clamp(WECHAT_POLL_MIN_MS, WECHAT_POLL_MAX_MS))
 }
 
+/// Validate the literal-only supported-version prefix shared by the WeChat
+/// desktop connector and every surface that diagnoses it.
+///
+/// Surrounding whitespace is ignored; embedded whitespace, control
+/// characters, and glob/pattern metacharacters are rejected. The rule lives
+/// here so the daemon and the doctor cannot disagree about which values start
+/// the daemon.
+pub fn valid_supported_version_prefix(prefix: &str) -> bool {
+    let normalized = prefix.trim();
+    !normalized.is_empty()
+        && normalized
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_' | b'+'))
+}
+
 /// Shared allowlist for credential-bearing endpoint settings. The environment
 /// variable is the operator's explicit selection of an official endpoint, not
 /// an opt-in to arbitrary hosts.
@@ -307,6 +322,41 @@ mod tests {
             (" true", None),
         ] {
             assert_eq!(parse_config_bool(value), expected, "{value:?}");
+        }
+    }
+
+    #[test]
+    fn supported_version_prefix_accepts_only_literal_values() {
+        for value in [
+            "4.2.1",
+            "4.2",
+            "4",
+            "4.2.1-beta",
+            "4.2.1_beta",
+            "4.2.1+build",
+            "  4.2.1  ",
+            // Surrounding whitespace is trimmed, including a trailing newline.
+            "4.2\n",
+        ] {
+            assert!(valid_supported_version_prefix(value), "{value:?}");
+        }
+        for value in [
+            "",
+            "   ",
+            "*",
+            "4.*",
+            "*4.2",
+            "4.?",
+            "4.[2]",
+            "4.2|3",
+            "4.2 beta",
+            "4.2\0beta",
+            "4.2/1",
+            "4.2,1",
+            "4.2;1",
+            "版本",
+        ] {
+            assert!(!valid_supported_version_prefix(value), "{value:?}");
         }
     }
 

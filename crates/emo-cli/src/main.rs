@@ -49,7 +49,7 @@ enum Command {
         /// the healthy clients still run.
         #[arg(long)]
         strict: bool,
-        /// Write Harness configs and the guide without starting the daemon.
+        /// Write unverified Harness configs offline, without running MCP or contacting the daemon.
         /// Setup initializes the task-fact store itself under the setup lock.
         #[arg(long)]
         config_only: bool,
@@ -63,7 +63,7 @@ enum Command {
         #[command(subcommand)]
         action: HarnessAction,
     },
-    /// Send a text message or local file. X requires two-step human confirmation.
+    /// Send a text message or local file. Personal WeChat is paused; X requires human confirmation.
     Send(SendArgs),
     /// Approve and execute one exact pending LINE push after reviewing its content.
     ApproveLineSend(ApproveLineSendArgs),
@@ -76,17 +76,17 @@ enum Command {
     },
     /// Report webhook connection readiness and effective capabilities as JSON.
     Connections(ConnectionArgs),
-    /// Report desktop connector state without reading any message content.
+    /// Detect personal WeChat 4.2.1 without reading content. WeCom (wecom) is a separate official channel.
     DesktopStatus {
         #[arg(long, default_value = "wechat")]
         connector: String,
     },
-    /// List visible conversations from an unlocked, permitted desktop connector.
+    /// Compatibility command; listing native personal WeChat conversations is paused.
     DesktopConversations {
         #[arg(long, default_value = "wechat")]
         connector: String,
     },
-    /// Read only the active desktop conversation; no history export.
+    /// Compatibility command; reading native personal WeChat conversations is paused.
     DesktopConversation {
         #[arg(long, default_value = "wechat")]
         connector: String,
@@ -223,8 +223,7 @@ struct SendArgs {
     /// One-time confirmation code printed for this exact X target and body.
     #[arg(long, requires = "approval_id", value_parser = clap::value_parser!(SecretString))]
     confirmation_code: Option<SecretString>,
-    /// Exact display name of an explicitly chosen visible conversation.
-    /// Required for personal WeChat text sends; other channels ignore it.
+    /// Retained for compatibility; does not enable personal WeChat sends. Other channels ignore it.
     #[arg(long)]
     desktop_target_label: Option<String>,
 }
@@ -991,7 +990,11 @@ async fn run(cli: Cli, operation: Operation, request_id: &str) -> Result<ExitCod
                     "error": error,
                 }))?
             );
-            Ok(ExitCode::SUCCESS)
+            Ok(if error.is_some() {
+                ExitCode::FAILURE
+            } else {
+                ExitCode::SUCCESS
+            })
         }
         Command::DesktopConversation { connector, target } => {
             let client = ensure_running(&paths).await?;
@@ -1019,7 +1022,11 @@ async fn run(cli: Cli, operation: Operation, request_id: &str) -> Result<ExitCod
                     "error": error,
                 }))?
             );
-            Ok(ExitCode::SUCCESS)
+            Ok(if error.is_some() {
+                ExitCode::FAILURE
+            } else {
+                ExitCode::SUCCESS
+            })
         }
         Command::Doctor {
             offline,
@@ -1909,7 +1916,7 @@ async fn setup_command(
         .await
         .map_err(|error| EmoError::Channel(format!("{error:#}")))?;
     if dry_run {
-        println!("dry run: no files written; EMO_HOME and the daemon were not probed");
+        println!("dry run: no files written; neither the daemon nor MCP was probed");
         setup::print_report(&report);
         return Ok(ExitCode::SUCCESS);
     }
@@ -1922,34 +1929,40 @@ async fn setup_command(
         setup::apply(&mut report).map_err(|error| EmoError::Channel(format!("{error:#}")))?;
         setup::print_report(&report);
         println!(
-            "config-only setup: Harness configs written; the daemon was not started. \
-             Start it later with `emo-daemon run`, or rerun `emo setup` without \
-             --config-only to verify the MCP handshake."
+            "config-only setup: Harness configs written (UNVERIFIED). Neither MCP nor the \
+             daemon was probed. Rerun ordinary `emo setup` before connecting a Harness."
         );
         return Ok(ExitCode::SUCCESS);
     }
 
     // The daemon owns the exclusive home lock and initializes the
     // task-fact store before Harness config may be written.
-    let client = ensure_running(paths).await.map_err(|error| {
-        EmoError::Channel(format!(
+    let client = ensure_running(paths).await.map_err(|error| match error {
+        EmoError::DaemonIncompatible => error,
+        _ => EmoError::Channel(format!(
             "daemon startup failed: {error}. Build the workspace and ensure \
              emo-daemon is on PATH or set EMO_DAEMON_BIN. No Harness config was written."
-        ))
+        )),
     })?;
-    setup::verify_mcp_surface(&options.mcp_command, &options.emo_home)
+    setup::verify_mcp_surface(&report.mcp_command, &report.emo_home)
         .await
         .map_err(|error| {
             EmoError::Channel(format!(
-                "MCP verification failed: {error:#}. The emo-mcp binary failed the \
-                 initialize/tools-list contract. No Harness config was written."
+                "MCP verification failed: {error:#}. Install the matching emo-mcp or set \
+                 EMO_MCP_BIN to its absolute path. No Harness config was written."
             ))
         })?;
+    // Revalidate the peer after the separate MCP surface check and before
+    // writing configs or claiming daemon readiness.
+    let ResponseBody::Channels { channels } = client.request(DaemonCommand::ListChannels).await?
+    else {
+        return Err(EmoError::Ipc("unexpected channels response".into()));
+    };
     let skipped = setup::SkippedHarnesses::summarize(&report);
     setup::apply(&mut report).map_err(|error| EmoError::Channel(format!("{error:#}")))?;
     setup::print_report(&report);
     println!("daemon ready at {}", paths.socket().display());
-    print_channel_summary(&client).await?;
+    print_channel_summary(&channels);
     if skipped.is_empty() {
         Ok(ExitCode::SUCCESS)
     } else {
@@ -2074,11 +2087,7 @@ async fn doctor(paths: &EmoPaths) -> Result<(), EmoError> {
     Ok(())
 }
 
-async fn print_channel_summary(client: &IpcClient) -> Result<(), EmoError> {
-    let ResponseBody::Channels { channels } = client.request(DaemonCommand::ListChannels).await?
-    else {
-        return Err(EmoError::Ipc("unexpected channels response".into()));
-    };
+fn print_channel_summary(channels: &[emo_core::ChannelInfo]) {
     if channels.is_empty() {
         println!("channels: none configured");
         println!(
@@ -2106,7 +2115,6 @@ async fn print_channel_summary(client: &IpcClient) -> Result<(), EmoError> {
             println!("implemented but not configured: {}", missing.join(", "));
         }
     }
-    Ok(())
 }
 
 fn token_is_private(path: &std::path::Path) -> Result<bool, EmoError> {

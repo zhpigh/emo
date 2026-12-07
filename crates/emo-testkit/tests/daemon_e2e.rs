@@ -527,3 +527,122 @@ fn secret_bytes_have_no_visible_body() {
     let secret = SecretBytes::from_text("do-not-print");
     assert!(!format!("{secret:?}").contains("do-not-print"));
 }
+
+/// A child that is between `fork` and `exec` holds a duplicate of every
+/// descriptor its parent had open, including the daemon home lock's open file
+/// description. The helper below keeps such a child parked in that window
+/// until the caller releases it.
+///
+/// `Command::spawn` only returns once the child has exec'd, and the child
+/// parks before `exec`. The child is therefore spawned on its own thread and
+/// announces itself with a handshake byte written from `pre_exec`, which runs
+/// after `fork` and before `exec`. Seeing that byte proves the child holds
+/// the inherited duplicate right now. The caller must release the child
+/// before waiting for the spawn thread, otherwise the spawn thread stays
+/// blocked in `spawn` for as long as the child is parked.
+#[cfg(unix)]
+struct ForkWindowChild {
+    spawner: std::thread::JoinHandle<std::process::Child>,
+    release: std::os::unix::net::UnixStream,
+}
+
+#[cfg(unix)]
+impl ForkWindowChild {
+    fn spawn() -> Self {
+        use std::io::{Read, Write};
+        use std::os::unix::process::CommandExt;
+
+        let (mut ready_reader, ready_writer) = std::os::unix::net::UnixStream::pair().unwrap();
+        let (release_reader, release_writer) = std::os::unix::net::UnixStream::pair().unwrap();
+        let spawner = std::thread::spawn(move || {
+            let mut ready_writer = ready_writer;
+            let mut release_reader = release_reader;
+            let mut command = std::process::Command::new("/bin/sh");
+            command.arg("-c").arg("exit 0");
+            // SAFETY: the closure runs in the forked child before `exec`. It
+            // only writes one byte to a socket and blocks reading from
+            // another socket, so it neither allocates nor touches the daemon
+            // state.
+            unsafe {
+                command.pre_exec(move || {
+                    let _ = ready_writer.write_all(&[1_u8]);
+                    let mut byte = [0_u8; 1];
+                    let _ = release_reader.read(&mut byte);
+                    Ok(())
+                });
+            }
+            command.spawn().expect("the forked child must start")
+        });
+
+        // The handshake proves the child reached `pre_exec`, so it holds the
+        // inherited descriptors right now. The spawn thread is left running:
+        // it cannot return until the child execs.
+        let mut ready = [0_u8; 1];
+        ready_reader
+            .read_exact(&mut ready)
+            .expect("the child must announce the fork window");
+        Self {
+            spawner,
+            release: release_writer,
+        }
+    }
+
+    fn finish(self) {
+        use std::io::Write;
+        let mut release = self.release;
+        let _ = release.write_all(&[1_u8]);
+        let mut child = self.spawner.join().expect("the spawner thread must finish");
+        let _ = child.wait();
+    }
+}
+
+/// The home must be released deterministically, so a second daemon for the
+/// same home can start immediately after the first one stopped. This is the
+/// assertion the exact-head gate failed on: the second `start` was refused
+/// with "emo-daemon is already running for this home" because the lock
+/// descriptor's open file description was still held by a duplicate
+/// inherited by a child that was between `fork` and `exec`.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_home_is_free_immediately_after_shutdown_while_a_child_holds_a_duplicate() {
+    let temp = tempfile::tempdir().unwrap();
+    let paths = paths(temp.path());
+
+    let handle = start(paths.clone(), ServerConfig::default(), Vec::new())
+        .await
+        .unwrap();
+
+    // The child parks between `fork` and `exec`, holding a duplicate of the
+    // lock's open file description for the whole test.
+    let child = ForkWindowChild::spawn();
+
+    handle.shutdown().await.unwrap();
+
+    // The replacement must acquire the home immediately, with no waiting and
+    // no retry.
+    let replacement = start(paths.clone(), ServerConfig::default(), Vec::new())
+        .await
+        .expect("the home must be free immediately after shutdown");
+    replacement.shutdown().await.unwrap();
+
+    child.finish();
+}
+
+/// Repeated start/stop cycles on one home must never leave the home locked.
+#[tokio::test]
+async fn repeated_start_stop_cycles_on_one_home_never_leave_it_locked() {
+    let temp = tempfile::tempdir().unwrap();
+    let paths = paths(temp.path());
+    for cycle in 0..3 {
+        let handle = start(paths.clone(), ServerConfig::default(), Vec::new())
+            .await
+            .unwrap_or_else(|error| panic!("cycle {cycle} must acquire the home: {error}"));
+        handle.shutdown().await.unwrap();
+        let replacement = start(paths.clone(), ServerConfig::default(), Vec::new())
+            .await
+            .unwrap_or_else(|error| {
+                panic!("cycle {cycle} must reacquire the home after shutdown: {error}")
+            });
+        replacement.shutdown().await.unwrap();
+    }
+}
