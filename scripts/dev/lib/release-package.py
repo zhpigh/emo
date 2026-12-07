@@ -196,6 +196,18 @@ def gzip_stream(stream):
     require(not stream.read(1), 'trailing bytes after the gzip member')
 
 
+def bounded_decompress(decompressor, chunk):
+    """Yield decompressor output in bounded blocks, never accumulating it."""
+    while True:
+        out = decompressor.decompress(chunk, CHUNK)
+        require(len(out) <= CHUNK, 'decompressor output exceeds chunk limit')
+        if out:
+            yield out
+        if decompressor.needs_input or decompressor.eof:
+            return
+        chunk = b''
+
+
 def bzip2_stream(stream):
     """Exactly one bzip2 stream, then the end of the file."""
     decompressor = bz2.BZ2Decompressor()
@@ -203,11 +215,7 @@ def bzip2_stream(stream):
         chunk = stream.read(CHUNK)
         if not chunk:
             break
-        out = decompressor.decompress(chunk, CHUNK)
-        while not decompressor.needs_input and not decompressor.eof:
-            out += decompressor.decompress(b'', CHUNK)
-        if out:
-            yield out
+        yield from bounded_decompress(decompressor, chunk)
         require(not decompressor.unused_data, 'trailing bytes after the bzip2 stream')
         if decompressor.eof:
             break
@@ -222,11 +230,7 @@ def xz_stream(stream):
         chunk = stream.read(CHUNK)
         if not chunk:
             break
-        out = decompressor.decompress(chunk, CHUNK)
-        while not decompressor.needs_input and not decompressor.eof:
-            out += decompressor.decompress(b'', CHUNK)
-        if out:
-            yield out
+        yield from bounded_decompress(decompressor, chunk)
         require(not decompressor.unused_data, 'trailing bytes after the xz stream')
         if decompressor.eof:
             break
@@ -266,15 +270,20 @@ def zip_member_data(stream, entry):
             plain += len(chunk)
             continue
         out = decompressor.decompress(chunk, CHUNK)
-        while decompressor.unconsumed_tail:
-            out += decompressor.decompress(decompressor.unconsumed_tail, CHUNK)
+        require(not decompressor.unused_data, 'trailing bytes after the ZIP member')
         checksum = zlib.crc32(out, checksum)
         plain += len(out)
+        while decompressor.unconsumed_tail:
+            out = decompressor.decompress(decompressor.unconsumed_tail, CHUNK)
+            require(not decompressor.unused_data, 'trailing bytes after the ZIP member')
+            checksum = zlib.crc32(out, checksum)
+            plain += len(out)
     if decompressor is not None:
         out = decompressor.flush()
         checksum = zlib.crc32(out, checksum)
         plain += len(out)
         require(decompressor.eof, 'truncated ZIP member')
+        require(not decompressor.unused_data, 'trailing bytes after the ZIP member')
     require(checksum == entry['crc'] and plain == entry['usize'], 'ZIP member checksum mismatch')
 
 

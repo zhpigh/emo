@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import runpy
 import stat
+import struct
 import subprocess
 import sys
 import tarfile
@@ -102,7 +103,39 @@ class ReleaseTest(unittest.TestCase):
         # central directory, never from a scan for the end signature.
         path = self.root / 'trailing.zip'
         self.make_zip(path)
+        with zipfile.ZipFile(path) as archive:
+            self.assertTrue(all(info.compress_type == zipfile.ZIP_DEFLATED
+                                for info in archive.infolist()))
         self.check(path)
+        # Include bytes after a valid raw-deflate stream in the member's declared data.
+        # This must be rejected by the member decompressor before checksum validation.
+        with zipfile.ZipFile(path) as archive:
+            info = archive.infolist()[-1]
+        raw = bytearray(path.read_bytes())
+        local = info.header_offset
+        name_len, extra_len = struct.unpack_from('<HH', raw, local + 26)
+        data_end = local + 30 + name_len + extra_len + info.compress_size
+        member_trailing = b'trailing compressed bytes'
+        raw[data_end:data_end] = member_trailing
+        struct.pack_into('<I', raw, local + 18, info.compress_size + len(member_trailing))
+        eocd = raw.rfind(b'PK\x05\x06')
+        cd_start = struct.unpack_from('<I', raw, eocd + 16)[0]
+        struct.pack_into('<I', raw, eocd + 16, cd_start + len(member_trailing))
+        central = cd_start + len(member_trailing)
+        while raw[central:central + 4] == b'PK\x01\x02':
+            central_local = struct.unpack_from('<I', raw, central + 42)[0]
+            if central_local == local:
+                central_csize = struct.unpack_from('<I', raw, central + 20)[0]
+                struct.pack_into('<I', raw, central + 20, central_csize + len(member_trailing))
+                break
+            central_nlen, central_xlen, central_clen = struct.unpack_from('<HHH', raw, central + 28)
+            central += 46 + central_nlen + central_xlen + central_clen
+        else:
+            self.fail('missing central directory member')
+        path.write_bytes(raw)
+        self.check(path, False)
+
+        self.make_zip(path)
         with path.open('ab') as f:
             f.write(b'trailing payload')
         self.check(path, False)
@@ -129,6 +162,7 @@ class ReleaseTest(unittest.TestCase):
         with zipfile.ZipFile(path, 'w', zipfile.ZIP_DEFLATED) as z:
             for name in NAMES:
                 info = zipfile.ZipInfo(name)
+                info.compress_type = zipfile.ZIP_DEFLATED
                 info.create_system, info.external_attr = 3, (stat.S_IFREG | 0o755) << 16
                 with warnings.catch_warnings():
                     warnings.simplefilter('ignore', UserWarning)
@@ -167,22 +201,24 @@ class ReleaseTest(unittest.TestCase):
             self.check(path, False)
 
     def test_cleanup_never_deletes_a_concurrent_replacement(self):
-        # A replacement that lands between the identity check and the removal
-        # must survive. The cleanup path renames first and verifies the inode
-        # of the renamed entry, so it cannot unlink someone else's file.
+        # Replace the staged entry after rollback's initial inode stat but
+        # before its rename. The post-rename inode check must preserve it.
         stage = runpy.run_path(str(DEV / 'lib/release-package.py'))['stage']
         cwd = Path.cwd()
         os.chdir(self.root)
         try:
-            def replace(source, target):
-                # Simulate the concurrent replacement: the staged file is
-                # removed and an unrelated file takes its name.
-                (self.out / 'emo').unlink()
-                (self.out / 'emo').write_bytes(b'foreign replacement')
-                raise OSError('simulated staging fault')
-            with patch('shutil.copyfileobj', side_effect=replace):
-                with self.assertRaises(OSError):
-                    stage(self.out)
+            real_rename = os.rename
+
+            def replace_before_rename(source, target, **kwargs):
+                if source == 'emo':
+                    (self.out / 'emo').unlink()
+                    (self.out / 'emo').write_bytes(b'foreign replacement')
+                return real_rename(source, target, **kwargs)
+
+            with patch('shutil.copyfileobj', side_effect=OSError('simulated staging fault')):
+                with patch('os.rename', side_effect=replace_before_rename):
+                    with self.assertRaises(OSError):
+                        stage(self.out)
             survivor = self.out / 'emo'
             self.assertTrue(survivor.exists(), 'a replacement must not be deleted')
             self.assertEqual(survivor.read_bytes(), b'foreign replacement')
