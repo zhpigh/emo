@@ -2162,9 +2162,18 @@ async fn doctor(paths: &EmoPaths) -> Result<(), EmoError> {
 
 fn configured_home_for_child(paths: &EmoPaths) -> Result<&Path, EmoError> {
     validate_home(paths.root.clone())?;
-    if paths.root.to_str().is_none() {
-        return Err(EmoError::InvalidInput(
+    let home = paths.root.to_str().ok_or_else(|| {
+        EmoError::InvalidInput(
             "configured home must be valid UTF-8 for child command routing".into(),
+        )
+    })?;
+    if home.chars().any(|character| {
+        character.is_control()
+            || matches!(character, '\u{2028}' | '\u{2029}')
+            || is_unicode_format_control(character)
+    }) {
+        return Err(EmoError::InvalidInput(
+            "configured home contains terminal control characters".into(),
         ));
     }
     Ok(&paths.root)
