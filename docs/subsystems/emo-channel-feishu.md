@@ -10,6 +10,13 @@ Feishu/Lark self-built app adapter. Stage 1 also implements the
 WeCom and WeChat do not share configuration or credentials. Unofficial WeChat
 and QQ personal-account protocols remain out of scope.
 
+## Runtime boundary
+
+The daemon uses only the explicitly installed and enabled [Feishu plugin](emo-plugin-feishu.md).
+It exposes text events and same-chat text posts, not a native referenced reply,
+file upload, or download. The attachment operations and resource scope below
+belong to the underlying adapter crate, not the shipped plugin.
+
 ## Connection model
 
 Receive events use Feishu's official WebSocket long-connection protocol through

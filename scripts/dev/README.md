@@ -101,11 +101,17 @@ Live **Feishu and WeCom** additionally require `--plugin-package DIR` and
 `--manifest-sha256 HEX`. Use a local package from a trusted build or reviewed
 release. Obtain the manifest digest independently: hashing an unknown package
 and accepting its own digest is not review. The manifest pins the executable.
-The CLI validates/copies the package into a newly created empty home (disabled),
-the verifier checks its installed manifest digest, id and channel type, and the
-CLI enables just that id. No package code is run in preflight; it needs no
+The verifier checks the digest, id and channel type before install. The CLI
+validates/copies the package into a newly created empty home (disabled); the
+verifier rechecks the installed manifest before enabling just that id. No
+package code is run in preflight; it needs no
 credentials, discovery, network install or copy of an owner configuration.
 Without the package or trusted digest the verifier stops before account access.
+
+`just verify-observation` (also in `just check`) exercises the live branch against
+an in-memory Unix-socket peer. It checks zero sends and hook calls, marker and
+envelope mismatch controls, reviewed digest/identity rejection, and exclusive
+installation/enablement with the real CLI. It never starts a channel plugin.
 
 ## Harness matrix
 

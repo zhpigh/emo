@@ -757,22 +757,25 @@ case "$RUN_MODE:$CHANNEL" in
     *) [ -z "$PLUGIN_PACKAGE$MANIFEST_SHA256" ] || die "$EXIT_USAGE" "plugin inputs require a live Feishu or WeCom observation" ;;
 esac
 
-# Installed packages are inert until enabled. Check the pinned manifest in the
-# isolated installation (not just the source); it in turn pins the executable.
-prepare_plugin() {
-    local manifest="$EMO_HOME/plugins/$CHANNEL_ID/plugin.json" digest
-    run_isolated "HOME=$FAKE_HOME" "EMO_HOME=$EMO_HOME" "PATH=$PATH" "TMPDIR=$WORK/tmp" \
-        "$EMO_CLI" --home "$EMO_HOME" plugin install "$PLUGIN_PACKAGE" >/dev/null 2>&1 || return 1
-    [ -f "$manifest" ] || return 1
+# A reviewed manifest pins the executable. Reject wrong/unreviewed packages
+# before install; recheck the private copy before enable (source may change).
+reviewed_manifest() {
+    local manifest=$1 digest
+    [ -f "$manifest" ] && [ ! -L "$manifest" ] || return 1
     if require_command sha256sum; then
         digest=$(sha256sum <"$manifest") || return 1
     else
         digest=$(shasum -a 256 <"$manifest") || return 1
     fi
     [ "${digest%% *}" = "$MANIFEST_SHA256" ] &&
-        jq -e --arg id "$CHANNEL_ID" '.id == $id and .plugin_type == "channel"' "$manifest" >/dev/null &&
-        run_isolated "HOME=$FAKE_HOME" "EMO_HOME=$EMO_HOME" "PATH=$PATH" "TMPDIR=$WORK/tmp" \
-            "$EMO_CLI" --home "$EMO_HOME" plugin enable "$CHANNEL_ID" >/dev/null 2>&1
+        jq -e --arg id "$CHANNEL_ID" '.id == $id and .plugin_type == "channel"' "$manifest" >/dev/null
+}
+
+prepare_plugin() {
+    reviewed_manifest "$PLUGIN_PACKAGE/plugin.json" &&
+        run_isolated "${PLUGIN_ENV[@]}" "$EMO_CLI" --home "$EMO_HOME" plugin install "$PLUGIN_PACKAGE" >/dev/null 2>&1 &&
+        reviewed_manifest "$EMO_HOME/plugins/$CHANNEL_ID/plugin.json" &&
+        run_isolated "${PLUGIN_ENV[@]}" "$EMO_CLI" --home "$EMO_HOME" plugin enable "$CHANNEL_ID" >/dev/null 2>&1
 }
 
 resolve_cli() {
@@ -786,6 +789,7 @@ LOGS="$FAKE_HOME/logs"
 DIAG="$WORK/diagnostics"
 mkdir -p "$EMO_HOME" "$LOGS" "$DIAG" "$WORK/tmp"
 if [ -n "$PLUGIN_PACKAGE" ]; then
+    PLUGIN_ENV=("HOME=$FAKE_HOME" "EMO_HOME=$EMO_HOME" "PATH=$PATH" "TMPDIR=$WORK/tmp")
     resolve_cli
     prepare_plugin || die "$EXIT_USAGE" "phase=plugin result=BLOCKED: install, reviewed manifest identity, channel type or explicit enable failed"
     evidence "channel=$CHANNEL" "phase=plugin" "reviewed_digest=matched" "enabled=$CHANNEL_ID"
