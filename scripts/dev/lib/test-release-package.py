@@ -1,0 +1,205 @@
+"""Portable black-box release package tests. Payloads are synthetic, never run."""
+import contextlib
+import json
+import os
+from pathlib import Path
+import runpy
+import stat
+import subprocess
+import sys
+import tarfile
+import tempfile
+import unittest
+import warnings
+import zipfile
+from unittest.mock import patch
+
+DEV = Path(__file__).resolve().parents[1]
+NAMES = ('emo', 'emo-mcp', 'emo-daemon')
+
+
+class ReleaseTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        self.build = self.root / 'target/release'
+        self.build.mkdir(parents=True)
+        for name in NAMES:
+            f = self.build / name
+            f.write_bytes(('fixture:' + name).encode())
+            f.chmod(0o755)
+        (self.build / 'other-cargo-output').touch()
+        self.out = self.root / 'dist/core'
+        self.tar = self.root / 'dist/core.tar.gz'
+
+    def cli(self, script, *args, ok=True):
+        p = subprocess.run([DEV / (script + '.sh'), *args], cwd=self.root,
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True)
+        self.assertEqual(p.returncode == 0, ok, (p.stdout, p.stderr, args))
+        return p.stdout
+
+    def stage(self, ok=True):
+        self.cli('package-release', self.out, ok=ok)
+
+    def check(self, path, ok=True, *args):
+        result = json.loads(self.cli('check-release-package', path, '--json', *args, ok=ok))
+        self.assertIs(result['ok'], ok)
+        return result
+
+    def test_new_stage_and_build_preflight(self):
+        self.check(self.build, False)
+        self.assertEqual(self.check(self.build, True, '--build-dir')['mode'], 'build')
+        self.stage()
+        self.assertEqual(stat.S_IMODE(self.out.stat().st_mode), 0o700)
+        self.check(self.out)
+        self.check(self.tar)
+        with tarfile.open(self.tar) as archive:
+            self.assertEqual(archive.getnames(), ['core'] + ['core/' + n for n in NAMES])
+            for name in NAMES:
+                self.assertEqual((self.out / name).read_bytes(), (self.build / name).read_bytes())
+                self.assertEqual(archive.getmember('core/' + name).mode, 0o755)
+        before = self.tar.read_bytes()
+        self.stage(False)
+        self.assertEqual(self.tar.read_bytes(), before)
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'resource forks are macOS-specific')
+    def test_real_macos_resource_fork_not_packaged(self):
+        # Set an actual fork, not just COPYFILE_DISABLE or a simulated filename.
+        with open(str(self.build / 'emo') + '/..namedfork/rsrc', 'wb') as fork:
+            fork.write(b'synthetic fork')
+        self.stage()
+        self.check(self.tar)
+        self.assertEqual((self.out / 'emo').read_bytes(), b'fixture:emo')
+        with contextlib.suppress(FileNotFoundError):
+            self.assertEqual(Path(str(self.out / 'emo') + '/..namedfork/rsrc').read_bytes(), b'')
+
+    def test_preexisting_outputs_never_reused(self):
+        self.out.mkdir(parents=True)
+        self.stage(False)  # even an empty prior directory is not ours
+        (self.out / '.stale').write_bytes(b'keep')
+        self.stage(False)
+        self.assertEqual((self.out / '.stale').read_bytes(), b'keep')
+        self.assertFalse(self.tar.exists())
+        self.out.rename(self.out.with_name('previous'))
+        self.tar.write_bytes(b'prior archive')
+        self.stage(False)
+        self.assertEqual(self.tar.read_bytes(), b'prior archive')
+        self.assertFalse(self.out.exists())
+
+    def test_links_and_special_files_not_followed(self):
+        self.out.parent.mkdir()
+        self.out.symlink_to(self.build)
+        self.stage(False)
+        self.check(self.out, False)
+        self.assertTrue(self.out.is_symlink())
+        self.out.unlink()
+        self.tar.symlink_to(self.root / 'missing')
+        self.stage(False)
+        self.assertTrue(self.tar.is_symlink())
+        self.assertFalse(self.out.exists())
+        self.tar.unlink()
+        ref = self.build / 'emo'
+        ref.unlink()
+        ref.symlink_to(self.build / 'emo-mcp')
+        self.stage(False)
+        self.assertTrue(ref.is_symlink())
+        ref.unlink()
+        os.mkfifo(ref)
+        self.stage(False)
+        self.assertFalse(self.out.exists())
+
+    def test_cleanup_only_owned_entries_after_mid_copy_error(self):
+        # Inject a write failure after exclusive reservations. Leave a replacement
+        # and a foreign sibling to prove rollback is not a recursive delete.
+        stage = runpy.run_path(str(DEV / 'lib/release-package.py'))['stage']
+        def interrupt(source, target):
+            f = self.out / 'emo'
+            f.unlink()
+            f.write_bytes(b'not ours')
+            (self.out / 'foreign').touch()
+            raise OSError('simulated staging fault')
+        cwd = Path.cwd()
+        os.chdir(self.root)
+        try:
+            with patch('shutil.copyfileobj', side_effect=OSError('simulated failure')):
+                with self.assertRaises(OSError):
+                    stage(self.out)
+            self.assertFalse(self.out.exists())
+            self.assertFalse(self.tar.exists())
+            with patch('shutil.copyfileobj', side_effect=interrupt):
+                with self.assertRaises(OSError):
+                    stage(self.out)
+            self.assertEqual((self.out / 'emo').read_bytes(), b'not ours')
+            self.assertTrue((self.out / 'foreign').exists())
+        finally:
+            os.chdir(cwd)
+
+    def test_directory_is_exact(self):
+        self.stage()
+        other = self.out / '.DS_Store'
+        other.touch()
+        self.check(self.out, False)
+        other.unlink()
+        f = self.out / 'emo'
+        f.chmod(0o644)
+        self.check(self.out, False)
+        f.unlink()
+        os.link(self.build / 'emo', f)
+        self.check(self.out, False)
+        self.assertEqual(self.build.joinpath('emo').read_bytes(), b'fixture:emo')
+
+    def test_tar_allowed_types_paths_and_end(self):
+        path = self.root / 'test.tar'
+        def make(extra=None, fmt=tarfile.USTAR_FORMAT):
+            with tarfile.open(path, 'w', format=fmt) as t:
+                for name in NAMES:
+                    m = tarfile.TarInfo('core/' + name)
+                    m.mode = 0o755
+                    t.addfile(m)
+                if extra:
+                    t.addfile(extra)
+        for path_name, typ in [('core/extra', '0'), ('core/emo', '0'), ('./core/emo', '0'),
+                               ('../emo', '0'), ('/emo', '0'), ('core//emo', '0'),
+                               ('core/._emo', '0'), ('unused', '5'), ('other/bin/emo', '0'),
+                               ('core/emo-mcp', '1'), ('core/emo-mcp', '2'), ('core/emo-mcp', '6')]:
+            with self.subTest(path=path_name, type=typ):
+                m = tarfile.TarInfo(path_name)
+                m.type, m.mode = typ.encode(), 0o755
+                make(m)
+                self.check(path, False)
+        m = tarfile.TarInfo('label')
+        m.pax_headers = {'path': '../other'}
+        make(m, tarfile.PAX_FORMAT)
+        self.check(path, False)
+        make()
+        self.check(path)
+        with path.open('ab') as f:
+            f.write(path.read_bytes())
+        self.check(path, False)
+
+    def test_zip_checks_names_modes_duplicates_and_local_header(self):
+        path = self.root / 'case.zip'
+        def make(extra=None):
+            with zipfile.ZipFile(path, 'w') as z:
+                for name, mode in [(n, stat.S_IFREG | 0o755) for n in NAMES] + ([] if extra is None else [extra]):
+                    info = zipfile.ZipInfo(name)
+                    info.create_system, info.external_attr = 3, mode << 16
+                    with warnings.catch_warnings():
+                        warnings.simplefilter('ignore', UserWarning)
+                        z.writestr(info, b'fixture')
+        make()
+        self.check(path)
+        for extra in [('other', 0o100755), ('emo', 0o100755), ('../emo', 0o100755),
+                      ('core/emo', 0o120755), ('other/emo', 0o100644)]:
+            make(extra)
+            self.check(path, False)
+        make()
+        raw = bytearray(path.read_bytes())
+        raw[30:33] = b'bad'  # local entry no longer matches central name
+        path.write_bytes(raw)
+        self.check(path, False)
+
+
+if __name__ == '__main__':
+    unittest.main()
