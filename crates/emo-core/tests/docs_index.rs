@@ -263,7 +263,7 @@ fn unified_access_guides_share_the_portable_recipe() {
         assert!(!text.contains("owner-approved user-owned gateway"));
         assert!(!text.contains("may forward verified Webhook"));
         assert!(!text.contains("public/TCP listener or relay"));
-        assert!(text.contains("Webhook ingress") && text.contains("unsupported"));
+        assert_webhook_policy_is_closed(&text);
     }
     for path in [
         "docs/assets/emo-unified-access.json",
@@ -273,6 +273,19 @@ fn unified_access_guides_share_the_portable_recipe() {
         assert!(!text.contains("owner-approved user-owned gateway"));
         assert!(!text.contains("may forward verified Webhook"));
         assert!(!text.contains("public/TCP listener or relay"));
-        assert!(text.contains("Webhook ingress") && text.contains("unsupported"));
+        assert_webhook_policy_is_closed(&text);
     }
+}
+
+fn assert_webhook_policy_is_closed(text: &str) {
+    assert!(
+        text.contains("Webhook ingress, gateway mode, public listeners, and relays are unsupported")
+            || text.contains(
+                "Webhook ingress, gateway mode, public/TCP listeners, public relays, and cloud relays are unsupported"
+            )
+            || text.contains(
+                "Webhook ingress, gateway mode,\n   public/TCP listeners, public relays, and cloud relays are unsupported"
+            ),
+        "Webhook ingress policy is not explicitly closed"
+    );
 }
