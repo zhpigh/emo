@@ -250,7 +250,18 @@ impl WhatsAppTransport for HttpTransport {
                     .body(request_body),
             )
             .await?;
-        parse_send_response(&response, to)
+        parse_send_response(&response, to).map_err(classify_success_response_error)
+    }
+}
+
+fn classify_success_response_error(error: TransportError) -> TransportError {
+    match error {
+        // The POST reached Meta and returned 2xx, but the response could not
+        // prove acceptance. Meta may already have accepted the message.
+        TransportError::Malformed | TransportError::RecipientMismatch => {
+            TransportError::Unconfirmed
+        }
+        error => error,
     }
 }
 
@@ -1119,6 +1130,32 @@ mod tests {
             "x".repeat(MAX_BUC_HEADER_BYTES + 1).parse().unwrap(),
         );
         assert_eq!(retry_after_from_headers(&oversized), None);
+    }
+
+    #[tokio::test]
+    async fn successful_malformed_or_mismatched_responses_are_unknown() {
+        for response_body in [
+            r#"{"messaging_product":"whatsapp","messages":[]}"#,
+            r#"{"messaging_product":"whatsapp","contacts":[{"input":"8613812345679"}],"messages":[{"id":"wamid.SYNTHETIC_MESSAGE_ID"}]}"#,
+        ] {
+            let (base_url, server) = mock_server("200 OK", response_body).await;
+            let transport = HttpTransport::new_for_test(
+                &base_url,
+                Zeroizing::new("synthetic-token-canary".to_owned()),
+            );
+            assert_eq!(
+                transport
+                    .send_text(
+                        "106540352242922",
+                        DEFAULT_GRAPH_VERSION,
+                        "8613812345678",
+                        "synthetic fixture body",
+                    )
+                    .await,
+                Err(TransportError::Unconfirmed)
+            );
+            server.await.unwrap();
+        }
     }
 
     #[test]
