@@ -1099,15 +1099,30 @@ async fn overlay_harness_plugin(
         .context("Harness plugin config snapshot is missing")?
         .path
         .clone();
+    let expected_file_name = expected_config
+        .file_name()
+        .ok_or_else(|| anyhow!("{} Harness config path has no file name", adapter.label))?;
     let authorized_config = if pinned_config_path == expected_config {
         expected_config.clone()
-    } else if let Some(file_name) = expected_config.file_name() {
-        pinned_config_path
-            .parent()
-            .ok_or_else(|| anyhow!("{} Harness config has no parent directory", adapter.label))?
-            .join(file_name)
     } else {
-        bail!("{} Harness config path has no file name", adapter.label);
+        // The built-in planner may have canonicalized a system path prefix
+        // (such as /var on macOS), but it may also have resolved a config
+        // symlink to an arbitrary location. Only the canonical adapter-derived
+        // parent is authoritative; deriving the root from the pinned path
+        // would authorize writes outside the adapter config home.
+        let adapter_config_root = expected_config
+            .parent()
+            .ok_or_else(|| anyhow!("{} Harness config has no parent directory", adapter.label))?;
+        let canonical_config = adapter_config_root
+            .canonicalize()
+            .with_context(|| format!("canonicalize {} Harness config root", adapter.label))?
+            .join(expected_file_name);
+        anyhow::ensure!(
+            pinned_config_path == canonical_config,
+            "{} Harness plugin config target moved outside its authorized path",
+            adapter.label
+        );
+        canonical_config
     };
     let authorized_paths = std::iter::once(authorized_config.clone())
         .chain(expected_skill.iter().cloned())
@@ -3719,6 +3734,94 @@ mod tests {
                 }]
             }
         })
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn non_codex_plugin_config_symlink_cannot_escape_its_authorized_root() {
+        let user = tempfile::tempdir().unwrap();
+        let emo = tempfile::tempdir().unwrap();
+        let bin = tempfile::tempdir().unwrap();
+        let (mcp, _) = fake_binaries(bin.path());
+        let user_home = user.path().canonicalize().unwrap();
+        let config_home = user_home.join("codebuddy-config");
+        fs::create_dir_all(&config_home).unwrap();
+        let outside = user_home.join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        let adapter = ADAPTERS
+            .iter()
+            .find(|adapter| adapter.id == "codebuddy-cli")
+            .unwrap();
+        let spec = McpServerSpec {
+            command: &mcp,
+            emo_home: emo.path(),
+        };
+        let rendered = Zeroizing::new(adapter.render(None, &spec).unwrap());
+        let outside_config = outside.join(".mcp.json");
+        fs::write(&outside_config, rendered.as_slice()).unwrap();
+        let expected_config = config_home.join(".mcp.json");
+        std::os::unix::fs::symlink(&outside_config, &expected_config).unwrap();
+
+        let package = emo.path().join("plugins/codebuddy-cli");
+        let response = harness_plugin_response(
+            "codebuddy-cli",
+            "fixture planner",
+            &expected_config,
+            &rendered,
+        );
+        let manifest =
+            harness_plugin_manifest("codebuddy-cli", adapter.label, "CODEBUDDY_CONFIG_DIR");
+        write_harness_fixture(
+            &package,
+            "codebuddy-cli",
+            "#!/bin/sh\nIFS= read -r request || exit 1\nexec /bin/cat response.json\n",
+            response,
+            manifest,
+        );
+        ensure_store(emo.path());
+        let mut setup = options(&user_home, emo.path(), &mcp);
+        setup
+            .config_overrides
+            .insert("EMO_CODEBUDDY_MCP_PATH", expected_config.clone());
+        let setup = setup;
+        let manager = PluginManager::new(emo.path().join("plugins"), env!("CARGO_PKG_VERSION"));
+        let error = plan_with_plugins(&setup, &manager)
+            .await
+            .expect_err("a config symlink must not expand the plugin's authorized root");
+        assert!(
+            format!("{error:#}").contains("moved outside its authorized path"),
+            "unexpected error: {error:#}"
+        );
+        assert_eq!(fs::read(&outside_config).unwrap(), rendered.as_slice());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn canonicalized_harness_config_parent_is_accepted_for_plugin_overlay() {
+        let user = tempfile::tempdir().unwrap();
+        let config_root = user.path().join("cfg-root");
+        let var_root = config_root.join("var");
+        let private_var = config_root.join("private/var");
+        fs::create_dir_all(&var_root).unwrap();
+        fs::create_dir_all(&private_var).unwrap();
+        std::os::unix::fs::symlink(&private_var, var_root.join("link")).unwrap();
+
+        let expected_config = var_root.join("link/config.toml");
+        let file_name = expected_config.file_name().unwrap();
+        let pinned = var_root
+            .join("link")
+            .canonicalize()
+            .unwrap()
+            .join(file_name);
+        let authorized = expected_config
+            .parent()
+            .unwrap()
+            .canonicalize()
+            .unwrap()
+            .join(file_name);
+        assert_eq!(pinned, authorized);
+        assert_ne!(pinned, expected_config);
+        reject_symlink_components(&pinned, authorized.parent().unwrap()).unwrap();
     }
 
     #[tokio::test]
