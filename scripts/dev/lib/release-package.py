@@ -1,17 +1,16 @@
 """Offline Unix release packager. No archive extraction or payload execution."""
 import argparse
 import bz2
-import gzip
 import json
 import lzma
 import os
 import re
+import secrets
 import shutil
 import stat
+import struct
 import sys
 import tarfile
-import struct
-import zipfile
 import zlib
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
@@ -22,6 +21,10 @@ READ = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
 COMPONENT = re.compile(r'[A-Za-z0-9][A-Za-z0-9._ -]{0,79}\Z')
 # Generous package-format limits, not product size or performance targets.
 MAX_FILE = 512 * 1024 * 1024
+CHUNK = 1024 * 1024
+ZIP_LOCAL = b'PK\x03\x04'
+ZIP_CENTRAL = b'PK\x01\x02'
+ZIP_END = b'PK\x05\x06'
 
 
 def require(condition, reason):
@@ -115,6 +118,26 @@ class Layout:
         return self.files
 
 
+class Blocks:
+    """Read a decompressed byte stream from an iterator of blocks."""
+    def __init__(self, blocks):
+        self.blocks = iter(blocks)
+        self.buffer = b''
+
+    def read(self, size=-1):
+        while size < 0 or len(self.buffer) < size:
+            try:
+                chunk = next(self.blocks)
+            except StopIteration:
+                break
+            self.buffer += chunk
+        if size < 0:
+            out, self.buffer = self.buffer, b''
+            return out
+        out, self.buffer = self.buffer[:size], self.buffer[size:]
+        return out
+
+
 def check_tar(stream):
     # Inspect physical headers as well as decoded names. General-purpose readers
     # silently resolve PAX/GNU overrides and stop at the first end marker.
@@ -124,8 +147,8 @@ def check_tar(stream):
         block = stream.read(512)
         if block == zero:
             require(stream.read(512) == zero, 'incomplete tar end marker')
-            tail = stream.read(1024 * 1024 + 1)
-            require(len(tail) <= 1024 * 1024 and not any(tail) and len(tail) % 512 == 0,
+            tail = stream.read(CHUNK + 1)
+            require(len(tail) <= CHUNK and not any(tail) and len(tail) % 512 == 0,
                     'unexpected trailing archive data')
             return layout.result()
         info = tarfile.TarInfo.frombuf(block, 'ascii', 'strict')
@@ -146,9 +169,69 @@ def check_tar(stream):
         layout.add(raw, info.isdir(), stat.S_IFREG | info.mode)
         remaining = ((info.size + 511) // 512) * 512
         while remaining:
-            data = stream.read(min(remaining, 1024 * 1024))
+            data = stream.read(min(remaining, CHUNK))
             require(data, 'truncated tar member')
             remaining -= len(data)
+
+
+def gzip_stream(stream):
+    """Exactly one gzip member, then the end of the file."""
+    decompressor = zlib.decompressobj(31)
+    while True:
+        chunk = stream.read(CHUNK)
+        if not chunk:
+            break
+        while True:
+            out = decompressor.decompress(chunk, CHUNK)
+            chunk = decompressor.unconsumed_tail
+            if out:
+                yield out
+            if not chunk or decompressor.eof:
+                break
+        require(not decompressor.unused_data, 'trailing bytes after the gzip member')
+        if decompressor.eof:
+            break
+    require(decompressor.eof, 'truncated gzip member')
+    # Bytes after the member are not part of this archive.
+    require(not stream.read(1), 'trailing bytes after the gzip member')
+
+
+def bzip2_stream(stream):
+    """Exactly one bzip2 stream, then the end of the file."""
+    decompressor = bz2.BZ2Decompressor()
+    while True:
+        chunk = stream.read(CHUNK)
+        if not chunk:
+            break
+        out = decompressor.decompress(chunk, CHUNK)
+        while not decompressor.needs_input and not decompressor.eof:
+            out += decompressor.decompress(b'', CHUNK)
+        if out:
+            yield out
+        require(not decompressor.unused_data, 'trailing bytes after the bzip2 stream')
+        if decompressor.eof:
+            break
+    require(decompressor.eof, 'truncated bzip2 stream')
+    require(not stream.read(1), 'trailing bytes after the bzip2 stream')
+
+
+def xz_stream(stream):
+    """Exactly one xz stream, then the end of the file."""
+    decompressor = lzma.LZMADecompressor(format=lzma.FORMAT_AUTO)
+    while True:
+        chunk = stream.read(CHUNK)
+        if not chunk:
+            break
+        out = decompressor.decompress(chunk, CHUNK)
+        while not decompressor.needs_input and not decompressor.eof:
+            out += decompressor.decompress(b'', CHUNK)
+        if out:
+            yield out
+        require(not decompressor.unused_data, 'trailing bytes after the xz stream')
+        if decompressor.eof:
+            break
+    require(decompressor.eof, 'truncated xz stream')
+    require(not stream.read(1), 'trailing bytes after the xz stream')
 
 
 def check_zip_extra(extra):
@@ -161,76 +244,263 @@ def check_zip_extra(extra):
         extra = extra[4 + size:]
 
 
+def zip_read(stream, offset, size):
+    stream.seek(offset)
+    data = stream.read(size)
+    require(len(data) == size, 'truncated ZIP structure')
+    return data
+
+
+def zip_member_data(stream, entry):
+    """Verify one member's bytes and checksum without writing them anywhere."""
+    stream.seek(entry['data'])
+    remaining = entry['csize']
+    decompressor = zlib.decompressobj(-zlib.MAX_WBITS) if entry['method'] == 8 else None
+    checksum, plain = 0, 0
+    while remaining:
+        chunk = stream.read(min(remaining, CHUNK))
+        require(chunk, 'truncated ZIP member')
+        remaining -= len(chunk)
+        if decompressor is None:
+            checksum = zlib.crc32(chunk, checksum)
+            plain += len(chunk)
+            continue
+        out = decompressor.decompress(chunk, CHUNK)
+        while decompressor.unconsumed_tail:
+            out += decompressor.decompress(decompressor.unconsumed_tail, CHUNK)
+        checksum = zlib.crc32(out, checksum)
+        plain += len(out)
+    if decompressor is not None:
+        out = decompressor.flush()
+        checksum = zlib.crc32(out, checksum)
+        plain += len(out)
+        require(decompressor.eof, 'truncated ZIP member')
+    require(checksum == entry['crc'] and plain == entry['usize'], 'ZIP member checksum mismatch')
+
+
 def check_zip(stream):
+    """Parse one ZIP deterministically: local members, central directory, EOCD.
+
+    The end of the archive is derived from the members and the central
+    directory, never from a backwards scan for an end-of-central-directory
+    signature. Trailing bytes and a second end record are therefore rejected
+    instead of being read past.
+    """
+    total = os.fstat(stream.fileno()).st_size
     layout = Layout()
-    with zipfile.ZipFile(stream) as archive:
-        end = 0
-        for item in sorted(archive.infolist(), key=lambda m: m.header_offset):
-            require(item.header_offset == end, 'unlisted ZIP data')
-            mode = item.external_attr >> 16
-            require(item.create_system == 3 and item.orig_filename == item.filename
-                    and (stat.S_ISDIR(mode) if item.is_dir() else stat.S_ISREG(mode)),
-                    'ZIP lacks unambiguous Unix file type')
-            require(item.compress_type in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
-                    and item.flag_bits & ~0x806 == 0 and item.file_size <= MAX_FILE
-                    and (not item.is_dir() or not item.file_size), 'unsupported ZIP flags or size')
-            layout.add(item.orig_filename, item.is_dir(), mode)
-            check_zip_extra(item.extra)
-            # Both sets of metadata must describe the same bytes for streaming
-            # readers (local headers) and indexed readers (central directory).
-            stream.seek(item.header_offset)
-            header = stream.read(30)
-            require(len(header) == 30, 'truncated ZIP header')
-            sig, _, flags, method, _, _, crc, size, usize, nl, xl = struct.unpack('<4s5H3I2H', header)
-            require(sig == b'PK\x03\x04' and flags == item.flag_bits and method == item.compress_type
-                    and (crc, size, usize) == (item.CRC, item.compress_size, item.file_size)
-                    and stream.read(nl) == item.filename.encode('ascii'), 'conflicting ZIP header')
-            check_zip_extra(stream.read(xl))
-            end = stream.tell() + size
-            # CRC check without extracting to disk.
-            with archive.open(item) as payload:
-                while payload.read(1024 * 1024):
-                    pass
-        require(end == archive.start_dir, 'unlisted ZIP member')
+    locals_ = {}
+    offset = 0
+    while True:
+        signature = zip_read(stream, offset, 4)
+        if signature in (ZIP_CENTRAL, ZIP_END):
+            break
+        require(signature == ZIP_LOCAL, 'unexpected ZIP structure')
+        header = zip_read(stream, offset + 4, 26)
+        (_, flags, method, _, _, crc, csize, usize, nlen, xlen) = struct.unpack('<5H3I2H', header)
+        name = zip_read(stream, offset + 30, nlen)
+        extra = zip_read(stream, offset + 30 + nlen, xlen)
+        require(not flags & 0x9, 'unsupported ZIP flags')
+        require(method in (0, 8), 'unsupported ZIP compression method')
+        require(csize != 0xFFFFFFFF and usize != 0xFFFFFFFF, 'ZIP64 archives are not supported')
+        require(csize <= MAX_FILE and usize <= MAX_FILE, 'invalid ZIP size')
+        check_zip_extra(extra)
+        locals_[offset] = dict(name=name, flags=flags, method=method, crc=crc, csize=csize,
+                               usize=usize, data=offset + 30 + nlen + xlen)
+        offset += 30 + nlen + xlen + csize
+    cd_start = offset
+    central = []
+    while True:
+        signature = zip_read(stream, offset, 4)
+        if signature == ZIP_END:
+            break
+        require(signature == ZIP_CENTRAL, 'unexpected ZIP central directory')
+        header = zip_read(stream, offset + 4, 42)
+        (made_by, _, flags, method, _, _, crc, csize, usize,
+         nlen, xlen, clen, disk, internal, external, local_offset) = struct.unpack('<6H3I5H2I', header)
+        name = zip_read(stream, offset + 46, nlen)
+        extra = zip_read(stream, offset + 46 + nlen, xlen)
+        central_comment = zip_read(stream, offset + 46 + nlen + xlen, clen)
+        require(made_by >> 8 == 3, 'ZIP lacks unambiguous Unix file type')
+        require(not flags & 0x9 and method in (0, 8), 'unsupported ZIP flags')
+        require(csize != 0xFFFFFFFF and usize != 0xFFFFFFFF, 'ZIP64 archives are not supported')
+        require(csize <= MAX_FILE and usize <= MAX_FILE, 'invalid ZIP size')
+        require(disk == 0, 'ambiguous ZIP central directory entry')
+        require(ZIP_END not in central_comment, 'ambiguous ZIP end record')
+        check_zip_extra(extra)
+        require(local_offset in locals_, 'ZIP member without a local header')
+        local = locals_[local_offset]
+        require(local['name'] == name and local['flags'] == flags and local['method'] == method
+                and local['crc'] == crc and local['csize'] == csize and local['usize'] == usize,
+                'conflicting ZIP header')
+        central.append((name, external >> 16))
+        offset += 46 + nlen + xlen + clen
+    cd_end = offset
+    end = zip_read(stream, cd_end, 22)
+    require(end[:4] == ZIP_END, 'missing ZIP end record')
+    (disk, cd_disk, here, count, cd_size, cd_offset, comment_len) = struct.unpack('<4H2IH', end[4:])
+    require(disk == 0 and cd_disk == 0, 'ambiguous ZIP end record')
+    require(here == count == len(central) == len(locals_), 'ambiguous ZIP entry count')
+    require(cd_offset == cd_start and cd_size == cd_end - cd_start, 'ambiguous ZIP directory')
+    # The archive ends at the end record plus its declared comment. Anything
+    # after that is not part of this archive and is refused. A comment may not
+    # carry an end-of-central-directory signature, which would make the real
+    # end of the archive ambiguous.
+    require(cd_end + 22 + comment_len == total, 'unexpected trailing bytes after the ZIP archive')
+    if comment_len:
+        comment = zip_read(stream, cd_end + 22, comment_len)
+        require(ZIP_END not in comment, 'ambiguous ZIP end record')
+    for name, mode in central:
+        layout.add(name.decode('ascii'), name.endswith(b'/'), mode)
+    for entry in locals_.values():
+        zip_member_data(stream, entry)
     return layout.result()
 
 
 def inspect(path, build):
     with directory(path.parent) as parent:
+        # Open once and decide from the descriptor: a path that is replaced
+        # between a stat and an open cannot change what is inspected.
         if path.name:
-            st = os.stat(path.name, dir_fd=parent, follow_symlinks=False)
+            fd = os.open(path.name, READ, dir_fd=parent)
         else:
-            st = os.fstat(parent)
-        if stat.S_ISDIR(st.st_mode):
-            with directory(path) as fd:
+            fd = os.dup(parent)
+        try:
+            st = os.fstat(fd)
+            if stat.S_ISDIR(st.st_mode):
                 return check_dir(fd, build)
-        require(not build and stat.S_ISREG(st.st_mode), 'expected regular archive or directory')
-        with os.fdopen(os.open(path.name, READ, dir_fd=parent), 'rb') as stream:
-            require(stat.S_ISREG(os.fstat(stream.fileno()).st_mode), 'expected regular archive')
-            if path.suffix == '.zip':
-                return check_zip(stream)
-            if path.name.endswith(('.tgz', '.tar.gz')):
-                wrapper = gzip.GzipFile(fileobj=stream, mode='rb')
-            elif path.name.endswith('.tar.bz2'):
-                wrapper = bz2.BZ2File(stream)
-            elif path.name.endswith('.tar.xz'):
-                wrapper = lzma.LZMAFile(stream)
+            require(not build and stat.S_ISREG(st.st_mode), 'expected regular archive or directory')
+            with os.fdopen(fd, 'rb', closefd=False) as stream:
+                if path.suffix == '.zip':
+                    return check_zip(stream)
+                if path.name.endswith(('.tgz', '.tar.gz')):
+                    blocks = gzip_stream(stream)
+                elif path.name.endswith('.tar.bz2'):
+                    blocks = bzip2_stream(stream)
+                elif path.name.endswith('.tar.xz'):
+                    blocks = xz_stream(stream)
+                else:
+                    require(path.suffix == '.tar', 'unsupported archive format')
+                    return check_tar(stream)
+                return check_tar(Blocks(blocks))
+        finally:
+            os.close(fd)
+
+
+class Rollback:
+    """Undo only the entries this process created, verified by inode.
+
+    A name is never removed directly. It is first renamed into a private
+    quarantine directory, and only a renamed inode that still matches the
+    descriptor this process opened is unlinked. A path that was replaced in
+    the meantime is restored or left for the operator; it is never deleted.
+    """
+
+    def __init__(self, parent_fd):
+        self.parent_fd = parent_fd
+        self.quarantine_fd = None
+        self.quarantine_name = None
+        self.leftovers = []
+
+    def quarantine(self):
+        if self.quarantine_fd is None:
+            for _ in range(16):
+                name = '.emo-package-rollback-' + secrets.token_hex(8)
+                try:
+                    os.mkdir(name, 0o700, dir_fd=self.parent_fd)
+                except FileExistsError:
+                    continue
+                self.quarantine_name = name
+                self.quarantine_fd = os.open(name, DIRECTORY, dir_fd=self.parent_fd)
+                return self.quarantine_fd
+            raise OSError('cannot create a private rollback directory')
+        return self.quarantine_fd
+
+    def remove(self, parent_fd, name, expected, is_dir=False):
+        try:
+            current = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            return
+        if not os.path.samestat(current, expected):
+            # The path was replaced after this process created it.
+            return
+        try:
+            quarantine_fd = self.quarantine()
+        except OSError:
+            return
+        for _ in range(16):
+            target = 'entry-' + secrets.token_hex(8)
+            try:
+                os.stat(target, dir_fd=quarantine_fd)
+            except FileNotFoundError:
+                break
+        else:
+            return
+        try:
+            os.rename(name, target, src_dir_fd=parent_fd, dst_dir_fd=quarantine_fd)
+        except OSError:
+            return
+        try:
+            moved = os.stat(target, dir_fd=quarantine_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            return
+        if not os.path.samestat(moved, expected):
+            # Replaced between the identity check and the rename. Restore the
+            # foreign entry instead of deleting it.
+            try:
+                os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+            except FileNotFoundError:
+                try:
+                    os.rename(target, name, src_dir_fd=quarantine_fd, dst_dir_fd=parent_fd)
+                except OSError:
+                    self.leftovers.append(target)
             else:
-                require(path.suffix == '.tar', 'unsupported archive format')
-                return check_tar(stream)
-            with wrapper:
-                return check_tar(wrapper)
+                self.leftovers.append(target)
+            return
+        try:
+            if is_dir:
+                os.rmdir(target, dir_fd=quarantine_fd)
+            else:
+                os.unlink(target, dir_fd=quarantine_fd)
+        except OSError:
+            # Never leave the original path missing merely because a foreign
+            # child or transient filesystem error prevented cleanup. Restore
+            # the verified inode when the name is still free; otherwise retain
+            # the quarantined inode for the operator.
+            try:
+                os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+            except FileNotFoundError:
+                try:
+                    os.rename(target, name, src_dir_fd=quarantine_fd, dst_dir_fd=parent_fd)
+                except OSError:
+                    self.leftovers.append(target)
+            else:
+                self.leftovers.append(target)
 
-
-def remove_owned(parent, name, original, is_dir=False):
-    # Never recursively remove a path or someone else's replacement. If an
-    # unexpected entry appears, rmdir fails and leaves it for the operator.
-    try:
-        current = os.stat(name, dir_fd=parent, follow_symlinks=False)
-        if os.path.samestat(current, original):
-            (os.rmdir if is_dir else os.unlink)(name, dir_fd=parent)
-    except FileNotFoundError:
-        pass
+    def close(self):
+        if self.quarantine_fd is None:
+            return
+        try:
+            # Remove the quarantine directory by the same discipline: rename it
+            # to a fresh unpredictable name, verify the inode, then remove it.
+            for _ in range(16):
+                name = '.emo-package-quarantine-' + secrets.token_hex(8)
+                try:
+                    os.stat(name, dir_fd=self.parent_fd)
+                except FileNotFoundError:
+                    break
+            else:
+                return
+            os.rename(self.quarantine_name, name, src_dir_fd=self.parent_fd, dst_dir_fd=self.parent_fd)
+            if os.path.samestat(os.stat(name, dir_fd=self.parent_fd, follow_symlinks=False),
+                                os.fstat(self.quarantine_fd)):
+                os.rmdir(name, dir_fd=self.parent_fd)
+            else:
+                self.leftovers.append(name)
+        except OSError:
+            pass
+        finally:
+            os.close(self.quarantine_fd)
+            self.quarantine_fd = None
 
 
 def stage(path):
@@ -247,15 +517,17 @@ def stage(path):
         # mkdir is the exclusive reservation; never reuse even an empty directory.
         os.mkdir(path.name, 0o700, dir_fd=parent)
         fd = os.open(path.name, DIRECTORY, dir_fd=parent)
-        with ExitStack() as resources, ExitStack() as rollback:
+        rollback = Rollback(parent)
+        with ExitStack() as resources, ExitStack() as undo:
             resources.callback(os.close, fd)
-            rollback.callback(remove_owned, parent, path.name, os.fstat(fd), True)
+            resources.callback(rollback.close)
+            undo.callback(rollback.remove, parent, path.name, os.fstat(fd), True)
             for name in NAMES:
                 with os.fdopen(os.open(name, READ, dir_fd=build), 'rb') as source:
                     require(executable(os.fstat(source.fileno()).st_mode), 'invalid source executable')
                     dest = os.open(name, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600, dir_fd=fd)
                     with os.fdopen(dest, 'wb') as target:
-                        rollback.callback(remove_owned, fd, name, os.fstat(dest))
+                        undo.callback(rollback.remove, fd, name, os.fstat(dest))
                         shutil.copyfileobj(source, target)
                         os.fchmod(dest, 0o755)
             require(check_dir(fd) == list(NAMES), 'invalid staged package')
@@ -263,7 +535,7 @@ def stage(path):
             # roll back only entries reserved by this invocation, by inode.
             archive_fd = os.open(archive_name, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=parent)
             with os.fdopen(archive_fd, 'w+b') as output:
-                rollback.callback(remove_owned, parent, archive_name, os.fstat(archive_fd))
+                undo.callback(rollback.remove, parent, archive_name, os.fstat(archive_fd))
                 with tarfile.open(fileobj=output, mode='w:gz', format=tarfile.USTAR_FORMAT) as tar:
                     # Explicit headers + byte streams: no recursion, xattrs, resource forks or AppleDouble.
                     wrapper = tarfile.TarInfo(path.name)
@@ -277,9 +549,10 @@ def stage(path):
                             member.size, member.mode = st.st_size, 0o755
                             tar.addfile(member, payload)
                 output.seek(0)
-                with gzip.GzipFile(fileobj=output, mode='rb') as gz:
-                    require(check_tar(gz) == set(NAMES), 'invalid generated archive')
-            rollback.pop_all()
+                require(check_tar(Blocks(gzip_stream(output))) == set(NAMES), 'invalid generated archive')
+            undo.pop_all()
+    if rollback.leftovers:
+        raise ValueError('cleanup left entries in ' + str(rollback.quarantine_name))
     print('staged directory and archive (not published)')
 
 
@@ -298,8 +571,8 @@ def main():
             stage(args.path)
             return 0
         found = inspect(args.path, args.build_dir)
-    except (OSError, ValueError, EOFError, tarfile.TarError, zipfile.BadZipFile,
-            zlib.error, lzma.LZMAError) as exc:
+    except (OSError, ValueError, EOFError, tarfile.TarError, zlib.error,
+            lzma.LZMAError) as exc:
         error = str(exc)
     if args.command == 'stage':
         print('package staging failed:', error, file=sys.stderr)

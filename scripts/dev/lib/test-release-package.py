@@ -1,5 +1,6 @@
 """Portable black-box release package tests. Payloads are synthetic, never run."""
 import contextlib
+import io
 import json
 import os
 from pathlib import Path
@@ -94,6 +95,116 @@ class ReleaseTest(unittest.TestCase):
         link.symlink_to(self.build)
         self.cli('package-release', link / 'core', ok=False)
         self.assertFalse((self.build / 'core').exists())
+
+    def test_zip_rejects_trailing_bytes_and_ambiguous_end_records(self):
+        # A valid archive followed by extra bytes must not be accepted: the
+        # checker derives the end of the archive from its members and the
+        # central directory, never from a scan for the end signature.
+        path = self.root / 'trailing.zip'
+        self.make_zip(path)
+        self.check(path)
+        with path.open('ab') as f:
+            f.write(b'trailing payload')
+        self.check(path, False)
+        with path.open('ab') as f:
+            f.write(bytes(512))
+        self.check(path, False)
+        # A second end-of-central-directory record is ambiguous, not a comment.
+        self.make_zip(path)
+        raw = path.read_bytes()
+        eocd = raw.rfind(b'PK\x05\x06')
+        self.assertGreater(eocd, 0)
+        path.write_bytes(raw + raw[eocd:])
+        self.check(path, False)
+        # A ZIP comment is legitimate but must be the last thing in the file.
+        self.make_zip(path)
+        with zipfile.ZipFile(path, 'a') as z:
+            z.comment = b'a comment'
+        self.check(path)
+        raw = path.read_bytes()
+        path.write_bytes(raw + b'after comment')
+        self.check(path, False)
+
+    def make_zip(self, path):
+        with zipfile.ZipFile(path, 'w', zipfile.ZIP_DEFLATED) as z:
+            for name in NAMES:
+                info = zipfile.ZipInfo(name)
+                info.create_system, info.external_attr = 3, (stat.S_IFREG | 0o755) << 16
+                with warnings.catch_warnings():
+                    warnings.simplefilter('ignore', UserWarning)
+                    z.writestr(info, b'fixture')
+
+    def test_tar_and_compressed_tar_reject_trailing_bytes(self):
+        tar = self.root / 'trailing.tar'
+        with tarfile.open(tar, 'w', format=tarfile.USTAR_FORMAT) as t:
+            for name in NAMES:
+                member = tarfile.TarInfo('core/' + name)
+                member.mode = 0o755
+                t.addfile(member, io.BytesIO(b'fixture'))
+        clean_tar = tar.read_bytes()
+        self.check(tar)
+        with tar.open('ab') as f:
+            f.write(b'hidden trailing content')
+        self.check(tar, False)
+        for suffix, compress in (('.tar.gz', 'gzip'), ('.tgz', 'gzip'),
+                                  ('.tar.bz2', 'bz2'), ('.tar.xz', 'xz')):
+            path = self.root / ('core' + suffix)
+            if compress == 'gzip':
+                import gzip as gz
+                with gz.open(path, 'wb') as f:
+                    f.write(clean_tar)
+            elif compress == 'bz2':
+                import bz2 as bz
+                with bz.open(path, 'wb') as f:
+                    f.write(clean_tar)
+            else:
+                import lzma as lz
+                with lz.open(path, 'wb') as f:
+                    f.write(clean_tar)
+            self.check(path)
+            with path.open('ab') as f:
+                f.write(b'trailing')
+            self.check(path, False)
+
+    def test_cleanup_never_deletes_a_concurrent_replacement(self):
+        # A replacement that lands between the identity check and the removal
+        # must survive. The cleanup path renames first and verifies the inode
+        # of the renamed entry, so it cannot unlink someone else's file.
+        stage = runpy.run_path(str(DEV / 'lib/release-package.py'))['stage']
+        cwd = Path.cwd()
+        os.chdir(self.root)
+        try:
+            def replace(source, target):
+                # Simulate the concurrent replacement: the staged file is
+                # removed and an unrelated file takes its name.
+                (self.out / 'emo').unlink()
+                (self.out / 'emo').write_bytes(b'foreign replacement')
+                raise OSError('simulated staging fault')
+            with patch('shutil.copyfileobj', side_effect=replace):
+                with self.assertRaises(OSError):
+                    stage(self.out)
+            survivor = self.out / 'emo'
+            self.assertTrue(survivor.exists(), 'a replacement must not be deleted')
+            self.assertEqual(survivor.read_bytes(), b'foreign replacement')
+            leftovers = [p.name for p in self.out.parent.iterdir() if p.name.startswith('.emo-package-')]
+            self.assertEqual(leftovers, [], 'no quarantine directory may be left behind')
+        finally:
+            os.chdir(cwd)
+
+    def test_cleanup_removes_only_entries_this_process_created(self):
+        stage = runpy.run_path(str(DEV / 'lib/release-package.py'))['stage']
+        cwd = Path.cwd()
+        os.chdir(self.root)
+        try:
+            with patch('shutil.copyfileobj', side_effect=OSError('simulated failure')):
+                with self.assertRaises(OSError):
+                    stage(self.out)
+            self.assertFalse(self.out.exists())
+            self.assertFalse(self.tar.exists())
+            leftovers = [p.name for p in self.out.parent.iterdir() if p.name.startswith('.emo-package-')]
+            self.assertEqual(leftovers, [], 'no quarantine directory may be left behind')
+        finally:
+            os.chdir(cwd)
 
     def test_links_and_special_files_not_followed(self):
         self.out.parent.mkdir()
