@@ -20,7 +20,7 @@ use zeroize::{Zeroize, Zeroizing};
 #[derive(Debug, Parser)]
 #[command(name = "emo", version, about = "Local Harness channel bridge")]
 struct Cli {
-    #[arg(long, global = true, env = "EMO_HOME")]
+    #[arg(long, global = true)]
     home: Option<PathBuf>,
     /// Print a stable JSON envelope instead of human-readable text.
     #[arg(long, global = true)]
@@ -54,6 +54,11 @@ enum Command {
         /// Setup initializes the task-fact store itself under the setup lock.
         #[arg(long)]
         config_only: bool,
+    },
+    /// Print release-matched access guidance or its machine-readable assets, offline.
+    AccessGuide {
+        #[arg(long, value_enum, default_value = "guide")]
+        format: AccessGuideFormat,
     },
     /// Report resident daemon status.
     Status,
@@ -117,6 +122,13 @@ enum Command {
         #[command(subcommand)]
         command: EmailCommand,
     },
+}
+
+#[derive(Clone, Debug, clap::ValueEnum)]
+enum AccessGuideFormat {
+    Guide,
+    Manifest,
+    Schema,
 }
 
 #[derive(Debug, Args)]
@@ -271,7 +283,7 @@ struct RecvArgs {
 #[tokio::main]
 async fn main() -> ExitCode {
     let requested_json = std::env::args_os().skip(1).any(|arg| arg == "--json");
-    let cli = match Cli::try_parse() {
+    let mut cli = match Cli::try_parse() {
         Ok(cli) => cli,
         Err(error)
             if matches!(
@@ -296,6 +308,29 @@ async fn main() -> ExitCode {
             return ExitCode::from(emo_api::exit::USAGE);
         }
     };
+    cli.home = match resolve_home(cli.home.take(), std::env::var_os("EMO_HOME")) {
+        Ok(home) => home,
+        Err(error) => {
+            if requested_json {
+                report_failure(Operation::Unknown, "home-validation", &error);
+            } else {
+                eprintln!("emo: {}: {error}", emo_api::error_code(&error));
+            }
+            return ExitCode::from(emo_api::exit_code(&error));
+        }
+    };
+    if let Command::AccessGuide { format } = &cli.command {
+        let document = match format {
+            AccessGuideFormat::Guide => setup::access_authority(),
+            AccessGuideFormat::Manifest => setup::ACCESS_MANIFEST.to_owned(),
+            AccessGuideFormat::Schema => setup::ACCESS_SCHEMA.to_owned(),
+        };
+        return match std::io::stdout().lock().write_all(document.as_bytes()) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
+            Err(_) => ExitCode::FAILURE,
+        };
+    }
     let json = cli.json && uses_shared_envelope(&cli.command);
     if let Command::Doctor {
         offline: true,
@@ -303,10 +338,13 @@ async fn main() -> ExitCode {
         channel,
     } = &cli.command
     {
-        let paths = cli
-            .home
-            .as_ref()
-            .map_or_else(EmoPaths::discover, |home| EmoPaths::from_home(home.clone()));
+        let paths = match paths_for_home(cli.home.as_ref()) {
+            Ok(paths) => paths,
+            Err(error) => {
+                eprintln!("emo: {}: {error}", emo_api::error_code(&error));
+                return ExitCode::from(emo_api::exit_code(&error));
+            }
+        };
         return match doctor_offline(&paths.root, *offline_json || cli.json, channel) {
             Ok(code) => code,
             Err(error) => {
@@ -355,10 +393,39 @@ fn report_failure(operation: Operation, request_id: &str, error: &EmoError) {
     eprintln!("{}", serde_json::to_string(&envelope).unwrap_or_default());
 }
 
+const AMBIGUOUS_HOME_ERROR: &str =
+    "--home and EMO_HOME must refer to the same absolute path when both are set";
+
+fn resolve_home(
+    cli_home: Option<PathBuf>,
+    env_home: Option<std::ffi::OsString>,
+) -> Result<Option<PathBuf>, EmoError> {
+    let cli_home = cli_home.map(validate_home).transpose()?;
+    let env_home = env_home.map(PathBuf::from).map(validate_home).transpose()?;
+    match (cli_home, env_home) {
+        (Some(cli_home), Some(env_home)) if cli_home != env_home => {
+            Err(EmoError::InvalidInput(AMBIGUOUS_HOME_ERROR.into()))
+        }
+        (Some(home), _) | (_, Some(home)) => Ok(Some(home)),
+        (None, None) => Ok(None),
+    }
+}
+
+fn validate_home(path: PathBuf) -> Result<PathBuf, EmoError> {
+    setup::validate_home_path(&path)
+        .map_err(|_| EmoError::InvalidInput(setup::ABSOLUTE_HOME_ERROR.into()))?;
+    Ok(path)
+}
+
+fn paths_for_home(home: Option<&PathBuf>) -> Result<EmoPaths, EmoError> {
+    let root = home.cloned().unwrap_or_else(|| EmoPaths::discover().root);
+    validate_home(root.clone()).map(EmoPaths::from_home)
+}
+
 fn operation_for(command: &Command) -> Operation {
     match command {
         Command::Setup { .. } => Operation::Setup,
-        Command::Harness { .. } => Operation::Unknown,
+        Command::Harness { .. } | Command::AccessGuide { .. } => Operation::Unknown,
         Command::Status => Operation::DaemonStatus,
         Command::Channels => Operation::ChannelsList,
         Command::Send(_) => Operation::MessagesSend,
@@ -378,11 +445,9 @@ fn operation_for(command: &Command) -> Operation {
 
 async fn run(cli: Cli, operation: Operation, request_id: &str) -> Result<ExitCode, EmoError> {
     let json = cli.json;
-    let paths = cli
-        .home
-        .clone()
-        .map_or_else(EmoPaths::discover, EmoPaths::from_home);
+    let paths = paths_for_home(cli.home.as_ref())?;
     match cli.command {
+        Command::AccessGuide { .. } => unreachable!("access guide is printed before runtime setup"),
         Command::Setup {
             dry_run,
             acknowledge_project_overrides,
@@ -1931,7 +1996,7 @@ async fn setup_command(
         setup::print_report(&report);
         println!(
             "config-only setup: Harness configs written (UNVERIFIED). Neither MCP nor the \
-             daemon was probed. Rerun ordinary `emo setup` before connecting a Harness."
+             daemon was probed. Rerun ordinary `emo --home <home> setup` for the same configured absolute home before connecting a Harness."
         );
         return Ok(ExitCode::SUCCESS);
     }
@@ -2133,6 +2198,9 @@ fn token_is_private(path: &std::path::Path) -> Result<bool, EmoError> {
 }
 
 #[cfg(test)]
+mod access_contract_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
@@ -2148,6 +2216,58 @@ mod tests {
     use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::process::{Command as ProcessCommand, Stdio};
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn home_resolution_accepts_absolute_values_and_preserves_explicit_binding() {
+        let explicit = PathBuf::from("/fixture/explicit-home");
+        assert_eq!(
+            resolve_home(Some(explicit.clone()), None).unwrap(),
+            Some(explicit.clone())
+        );
+        assert_eq!(
+            resolve_home(None, Some("/fixture/env-home".into())).unwrap(),
+            Some(PathBuf::from("/fixture/env-home"))
+        );
+        assert_eq!(
+            resolve_home(
+                Some(explicit.clone()),
+                Some(explicit.as_os_str().to_owned())
+            )
+            .unwrap(),
+            Some(explicit)
+        );
+    }
+
+    #[test]
+    fn home_resolution_rejects_relative_empty_and_ambiguous_values_consistently() {
+        for (cli_home, env_home) in [
+            (Some(PathBuf::from("relative-home")), None),
+            (Some(PathBuf::new()), None),
+            (None, Some("relative-home".into())),
+            (None, Some(std::ffi::OsString::new())),
+            (
+                Some(PathBuf::from("/fixture/explicit-home")),
+                Some("relative-home".into()),
+            ),
+        ] {
+            let error = resolve_home(cli_home, env_home).unwrap_err();
+            assert_eq!(emo_api::error_code(&error), "invalid_input");
+            assert_eq!(
+                error.to_string(),
+                format!("invalid input: {}", setup::ABSOLUTE_HOME_ERROR)
+            );
+        }
+        let error = resolve_home(
+            Some(PathBuf::from("/fixture/explicit-home")),
+            Some("/fixture/other-home".into()),
+        )
+        .unwrap_err();
+        assert_eq!(emo_api::error_code(&error), "invalid_input");
+        assert_eq!(
+            error.to_string(),
+            format!("invalid input: {AMBIGUOUS_HOME_ERROR}")
+        );
+    }
 
     #[test]
     fn setup_and_desktop_commands_keep_their_existing_presentation() {
