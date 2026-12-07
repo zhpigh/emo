@@ -36,4 +36,4 @@ zeroize = { workspace = true, features = ["serde"] }
 [dev-dependencies]
 rcgen = "0.13"
 tempfile.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
