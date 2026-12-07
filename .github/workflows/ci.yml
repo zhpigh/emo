@@ -50,6 +50,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Run completion gate on the exact head
         run: just check
+      - name: Test affected crates on all targets
+        run: >-
+          cargo test --locked --all-targets --all-features
+          -p emo-channel-wechat-desktop -p emo-onboarding -p emo-cli -p emo-core
+          -p emo-daemon -p emo-mcp -p emo-testkit
       - name: Build workspace on the exact head
         run: cargo build --workspace
       - name: Install Rust 1.89

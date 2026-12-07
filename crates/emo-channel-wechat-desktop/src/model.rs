@@ -155,6 +155,11 @@ impl UiObservation {
 pub trait DesktopUi: Send + Sync {
     fn observe(&self) -> UiObservation;
 
+    /// Whether the daemon should poll this adapter for inbound messages.
+    fn polls_for_messages(&self) -> bool {
+        true
+    }
+
     /// Replace the composer text, but only after re-verifying inside the same
     /// accessibility snapshot that the active conversation is `target_id`.
     fn set_draft(&self, target_id: &str, body: &SecretBytes) -> Result<(), DesktopFailure>;

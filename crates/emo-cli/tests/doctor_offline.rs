@@ -869,6 +869,20 @@ fn wechat_version_prefix_must_be_literal_or_the_channel_is_invalid() {
             "the literal prefix {value:?} must stay valid"
         );
         let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-        assert_eq!(json["channels"][0]["configured"], "configured");
+        let diagnostic = &json["channels"][0];
+        assert_eq!(diagnostic["configured"], "configured");
+        assert_eq!(diagnostic["authorized"], "not_checked");
+        assert_eq!(diagnostic["capabilities"]["receive"], false);
+        assert_eq!(diagnostic["capabilities"]["send_text"], false);
+        assert!(
+            diagnostic["reasons"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|reason| {
+                    reason["code"] == "desktop_operations_paused"
+                        && reason["remediation"] == "check_daemon_desktop_status"
+                })
+        );
     }
 }

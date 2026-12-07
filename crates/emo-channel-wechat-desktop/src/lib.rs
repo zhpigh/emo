@@ -1,7 +1,8 @@
 //! Opt-in personal WeChat desktop connector.
 //!
-//! The only supported transport is macOS Accessibility driving the installed,
-//! official WeChat client. It does not use injection, hooks, private protocols,
+//! The native adapter uses macOS Accessibility for detection only. It does
+//! not read chats or interact with the installed WeChat client, and it does
+//! not use injection, hooks, private protocols,
 //! login-state forgery, cache/database access, screenshot OCR, or AppleScript.
 //! Every operation reports an explicit [`DesktopConnectorState`]; locked and
 //! unpermissioned sessions fail closed rather than looking empty.

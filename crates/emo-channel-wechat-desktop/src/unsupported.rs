@@ -12,6 +12,10 @@ impl DesktopUi for UnsupportedUi {
         )
     }
 
+    fn polls_for_messages(&self) -> bool {
+        false
+    }
+
     fn set_draft(&self, _target_id: &str, _body: &SecretBytes) -> Result<(), DesktopFailure> {
         Err(unsupported())
     }

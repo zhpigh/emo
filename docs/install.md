@@ -429,12 +429,10 @@ The server speaks newline-delimited JSON-RPC 2.0 on stdio and exposes
 `list_channels`, `list_conversations`, `read_messages`, `wait_messages`,
 `cancel_wait`, `send_message`, `desktop_status`, `list_desktop_conversations`,
 and `read_desktop_conversation`.
-The desktop tools require the opt-in WeChat desktop connector (`wechat`):
-`EMO_WECHAT_DESKTOP=1`, an unlocked isolated macOS session, daemon Accessibility
-permission, and an explicit target allowlist for sends. The first plugin slice
-does not yet package the WeChat desktop runtime, so the daemon does not load it
-automatically. `wecom` is a separate Enterprise WeChat channel available through
-its own plugin; see [emo-mcp](subsystems/emo-mcp.md).
+Personal WeChat 4.2.1 is detection-only: use `emo desktop-status --connector
+wechat` on the opt-in, isolated macOS connector. Listing personal conversations,
+reading, receiving, and sending are unsupported. Enterprise WeChat (`wecom`)
+is a separate official channel loaded through its own plugin.
 
 ### CLI-only Harness
 
@@ -446,10 +444,10 @@ emo channels
 emo recv --conversation <conversation-id>
 emo recv --conversation <conversation-id> --wait --timeout 30 --wait-id incoming-1
 emo cancel-wait --wait-id incoming-1
-emo send --channel <feishu|dingtalk|qq|discord|wechat|wecom|slack|telegram|googlechat|matrix|whatsapp|mastodon|messenger|teams|viber|x> --to <conversation-id> [--reply-to <reference>] --text <text>
+emo send --channel <feishu|dingtalk|qq|discord|wecom|slack|telegram|googlechat|matrix|whatsapp|mastodon|messenger|teams|viber|x> --to <conversation-id> [--reply-to <reference>] --text <text>
 printf '%s\n%s' '<json-header>' '<body>' | emo send --channel email # metadata stays out of argv
-emo send --channel <feishu|dingtalk|qq|discord|wechat|wecom|slack|telegram> --to <conversation-id> --text-stdin
-emo send --channel <feishu|dingtalk|qq|discord|wecom|wechat|telegram|googlechat|matrix|whatsapp|mastodon|messenger|viber|slack|line> --to <conversation-id> [--reply-to <reference>] --text <text>
+emo send --channel <feishu|dingtalk|qq|discord|wecom|slack|telegram> --to <conversation-id> --text-stdin
+emo send --channel <feishu|dingtalk|qq|discord|wecom|telegram|googlechat|matrix|whatsapp|mastodon|messenger|viber|slack|line> --to <conversation-id> [--reply-to <reference>] --text <text>
 emo approve-line-send <operation_id> [--yes]
 # Feishu and WeCom send commands require their installed, enabled runtime channel plugin.
 emo desktop-status
@@ -532,22 +530,12 @@ Set these in the environment that starts `emo-daemon`, never in the repository:
   integration test was available. See
   [the email subsystem page](subsystems/emo-channel-email.md) for the complete
   environment-only configuration and unverified deployment items.
-- Personal WeChat (`wechat`, 微信): only `EMO_WECHAT_DESKTOP=1` explicitly
-  enables this opt-in non-official desktop connector. Optional
-  `EMO_WECHAT_DESKTOP_APP_PATH`, `EMO_WECHAT_DESKTOP_ALLOWED_TARGETS`,
-Feishu (`feishu`) and WeCom (`wecom`) are loaded only through runtime channel
-plugins; install and enable those plugins before relying on them. Every other
-channel below keeps its host-native load path: setting its environment
-variables on the process that starts `emo-daemon` loads the channel directly,
-with no plugin required.
-  `EMO_WECHAT_DESKTOP_SUPPORTED_VERSION_PREFIX`, and
-  `EMO_WECHAT_DESKTOP_POLL_MS` tune the connector; an empty target allowlist
-  forbids sends. The supported-version prefix is literal-only (ASCII letters,
-  digits, `.`, `-`, `_`, `+` after trimming); glob or pattern values are
-  rejected by the daemon and reported as invalid by `emo doctor`. It requires
-  an isolated unlocked macOS host, Accessibility
-  permission for the exact daemon, manual login, and acceptance of ToS and
-  account-ban risk. WeCom and WeChat credentials are never shared.
+- Personal WeChat (`wechat`, 微信): `EMO_WECHAT_DESKTOP=1` opts in to detection
+  only. The app path and literal version prefix select the client to inspect;
+  neither enables personal conversation operations. Detection requires an
+  isolated unlocked macOS session, process-specific Accessibility permission,
+  and owner acceptance of ToS and account risk. See the
+  [detection guide](subsystems/emo-channel-wechat-desktop.md).
 - Slack adapter: `EMO_SLACK_APP_TOKEN` (`xapp-`), `EMO_SLACK_BOT_TOKEN`
   (`xoxb-`); both are required by the official Socket Mode adapter.
 - Telegram adapter: `EMO_TELEGRAM_BOT_TOKEN`; text targets use

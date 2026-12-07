@@ -2182,14 +2182,14 @@ pub fn guide_text() -> String {
          - `list_channels`\n- `list_conversations`\n- `read_messages`\n- `wait_messages`\n- `cancel_wait`\n- `send_message`\n- `desktop_status`\n- `list_desktop_conversations`\n- `read_desktop_conversation`\n\n\
          Feishu (`feishu`) and WeCom (`wecom`) are loaded only through runtime channel \
          plugins; install and enable those plugins before relying on them. Every other adapter \
-         keeps its host-native environment load path. The desktop tools require the opt-in WeChat connector \
-         (`wechat`) with `EMO_WECHAT_DESKTOP=1`, an unlocked isolated macOS session, daemon \
-         Accessibility permission, and an explicit target allowlist for sends. `wecom` is a \
-         separate enterprise-WeChat channel.\n\n\
+         keeps its host-native environment load path. Personal WeChat 4.2.1 is detection-only: \
+         use `desktop_status` with the opt-in connector (`EMO_WECHAT_DESKTOP=1`) on an unlocked, \
+         isolated macOS session with daemon Accessibility permission. Do not list, read, or send \
+         personal WeChat conversations. WeCom is a separate official enterprise messaging channel.\n\n\
          Every tool is a request to the daemon over a local Unix socket. Do not open a channel \
          connection, start a second daemon, or start a second MCP server.\n\n\
          If MCP tools are unavailable, use the CLI: `emo recv`, `emo send`, `emo doctor`, \
-         `emo desktop-status`, `emo desktop-conversations`, and `emo desktop-conversation`.\n\n\
+         and `emo desktop-status` for personal WeChat detection.\n\n\
          Send targets: Feishu uses the chat id; DingTalk uses `user:<staff_id>` or \
          `group:<open_conversation_id>`; QQ uses `user:<user_openid>` or `group:<group_openid>`; \
          Discord uses `channel:<channel_id>` for guild text channels and DMs; WeCom \

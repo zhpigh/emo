@@ -27,7 +27,7 @@ emo send --channel wecom --to user:<userid> --text <text>
 emo send --channel wecom --to group:<chatid> --text <text>
 printf '%s\n%s' '<json-header>' '<body>' | emo send --channel email
 emo send --channel slack --to dm:<app_dm_id> --text <text>
-emo send --channel wechat --to <approved-desktop-target-id> --text <text>
+emo desktop-status --connector wechat
 emo send --channel whatsapp --to phone:<8-15-decimal-digits> --text <text>
 emo send --channel mastodon --to mention:<account_id> --reply-to mention:<account_id>:<status_id> --text <text>
 emo send --channel telegram --to chat:<numeric_chat_id> --text <text>
@@ -140,7 +140,8 @@ prefix so the adapter can choose the correct API. Discord requires
 `channel:<channel_id>` for both guild text channels and DMs; a bare id is
 rejected. Discord file sends are not implemented. WeCom
 is the `wecom` / 企业微信 channel; WeChat (`wechat` / `微信`) is a
-separate opt-in desktop channel provided by `emo-channel-wechat-desktop`.
+separate opt-in connector provided by `emo-channel-wechat-desktop`. WeChat
+4.2.1 supports detection only, not listing, reading, receiving, or sending.
 Telegram text targets use `chat:<numeric_chat_id>`; forum topics use
 `chat:<numeric_chat_id>:topic:<topic_id>`. Replies append `:<message_id>` to
 the exact conversation id, so cross-topic replies are rejected. LINE supports

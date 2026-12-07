@@ -196,6 +196,11 @@ const REASON_METADATA: &[ReasonMetadata] = &[
         summary: "Offline diagnostics cannot prove platform authorization.",
     },
     ReasonMetadata {
+        code: "desktop_operations_paused",
+        remediation: "check_daemon_desktop_status",
+        summary: "Personal WeChat is detection-only; offline doctor cannot check lock, Accessibility permission, app version, or AX tree.",
+    },
+    ReasonMetadata {
         code: "email_not_configured",
         remediation: "configure_email_account_environment",
         summary: "Email is implemented but no account environment is configured.",
@@ -1032,8 +1037,8 @@ pub const CHANNELS: &[ChannelDescriptor] = &[
         display_name: "微信",
         official_api: false,
         capabilities: Capabilities {
-            receive: true,
-            send_text: true,
+            receive: false,
+            send_text: false,
             send_file: false,
             download: false,
         },
@@ -1044,11 +1049,10 @@ pub const CHANNELS: &[ChannelDescriptor] = &[
             "Explicit owner opt-in",
             "Isolated unlocked macOS host",
             "Accessibility permission for the exact emo-daemon",
-            "Manual target approval",
             "ToS and account-ban risk acceptance",
         ],
-        default_mode: "receive_only",
-        target_format: "<approved desktop target id>",
+        default_mode: "detection_only",
+        target_format: "unavailable",
         docs_path: "docs/subsystems/emo-channel-wechat-desktop.md",
         reasons: REASON_METADATA,
     },
@@ -1924,6 +1928,14 @@ fn diagnose_channel(
     environment: &dyn Environment,
 ) -> ChannelDiagnostic {
     let mut diagnostic = diagnose_channel_fields(descriptor, environment);
+    if descriptor.id == "wechat" && diagnostic.enabled {
+        // This is an operational limitation, not an invalid configuration.
+        // The offline doctor must not connect to the daemon or open AX.
+        diagnostic.reasons.push(DiagnosticReason::new(
+            reason("desktop_operations_paused"),
+            std::iter::empty::<&str>(),
+        ));
+    }
     if descriptor.id == "email" {
         diagnose_email_accounts(environment, &mut diagnostic);
         diagnostic.configured = if !diagnostic.enabled {
@@ -2721,6 +2733,7 @@ mod tests {
             let expected_mode = match descriptor.id {
                 "line" | "viber" | "whatsapp" => "send_only",
                 "messenger" => "outbound_only",
+                "wechat" => "detection_only",
                 _ => "receive_only",
             };
             assert_eq!(descriptor.default_mode, expected_mode);

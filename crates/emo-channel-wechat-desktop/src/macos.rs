@@ -1,11 +1,7 @@
-//! Direct, read-only Accessibility access to the installed WeChat app.
-//!
-//! This module does not use AppleScript, keystroke synthesis, screenshot OCR,
-//! database/cache access, injection, hooks, login-state forgery, or any
-//! unofficial client protocol. Writes are limited to setting the composer text
-//! through AX and pressing the verified Send button.
+//! Detection-only Accessibility access to the installed WeChat app.
+//! The live path inspects structure, never chat values or identifiers. It
+//! has no Accessibility write or action bindings.
 
-use std::collections::BTreeMap;
 use std::ffi::{CString, c_char, c_double, c_int, c_long, c_void};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -14,9 +10,9 @@ use std::ptr;
 use emo_core::{DesktopConnectorState, DesktopFailure, DesktopReasonCode, SecretBytes};
 
 use crate::config::WeChatDesktopConfig;
-use crate::model::{
-    DesktopUi, UiObservation, VisibleConversation, VisibleTarget, sanitize_ui_text, target_id_for,
-};
+use crate::model::{DesktopUi, UiObservation};
+#[cfg(test)]
+use crate::model::{VisibleConversation, VisibleTarget, sanitize_ui_text, target_id_for};
 #[cfg(test)]
 use crate::readiness::positively_empty_after_send;
 use crate::readiness::{
@@ -53,7 +49,6 @@ fn ax_trust_status() -> TrustStatus {
 const UTF8_ENCODING: u32 = 0x0800_0100;
 const AX_VALUE_CG_POINT: u32 = 1;
 const AX_VALUE_CG_SIZE: u32 = 2;
-const AX_ACTION_PRESS: &str = "AXPress";
 const MAX_NODES: usize = 8_000;
 const MAX_DEPTH: usize = 18;
 
@@ -129,12 +124,6 @@ unsafe extern "C" {
         attribute: CFStringRef,
         value: *mut CFTypeRef,
     ) -> AXError;
-    fn AXUIElementSetAttributeValue(
-        element: AXUIElementRef,
-        attribute: CFStringRef,
-        value: CFTypeRef,
-    ) -> AXError;
-    fn AXUIElementPerformAction(element: AXUIElementRef, action: CFStringRef) -> AXError;
     fn AXValueGetType(value: CFTypeRef) -> u32;
     fn AXValueGetValue(value: CFTypeRef, value_type: u32, destination: *mut c_void) -> Boolean;
 }
@@ -339,6 +328,7 @@ fn ui_structure_unrecognized() -> DesktopFailure {
     )
 }
 
+#[cfg(test)]
 fn no_active_conversation() -> DesktopFailure {
     DesktopFailure::new(
         DesktopConnectorState::Error,
@@ -346,20 +336,7 @@ fn no_active_conversation() -> DesktopFailure {
     )
 }
 
-fn active_target_mismatch() -> DesktopFailure {
-    DesktopFailure::new(
-        DesktopConnectorState::Error,
-        DesktopReasonCode::ActiveTargetMismatch,
-    )
-}
-
-fn unstable_target_identity() -> DesktopFailure {
-    DesktopFailure::new(
-        DesktopConnectorState::Error,
-        DesktopReasonCode::UnstableTargetIdentity,
-    )
-}
-
+#[cfg(test)]
 fn draft_mismatch() -> DesktopFailure {
     DesktopFailure::new(
         DesktopConnectorState::Error,
@@ -370,6 +347,7 @@ fn draft_mismatch() -> DesktopFailure {
 /// Gate every draft write on positive, readable composer evidence from the
 /// same observation. The closure is never invoked for absent, unreadable, or
 /// ambiguous evidence, and the returned failures contain metadata only.
+#[cfg(test)]
 fn with_readable_composer<T>(
     status: ComposerStatus,
     action: impl FnOnce() -> Result<T, DesktopFailure>,
@@ -385,6 +363,7 @@ fn with_readable_composer<T>(
 /// A readable non-empty draft may only be replaced by the exact same bytes;
 /// otherwise the write is an overwrite and must be refused. NUL-containing
 /// values therefore cannot become overwrite permission through truncation.
+#[cfg(test)]
 fn draft_is_replaceable(current: &str, body: &[u8]) -> bool {
     current.is_empty() || current.as_bytes() == body
 }
@@ -419,14 +398,19 @@ fn ax_frame(element: AXUIElementRef) -> Option<Rect> {
 
 #[derive(Default)]
 struct Node {
-    element: Option<CfOwned>,
     role: String,
+    #[cfg(test)]
     title: Option<String>,
+    #[cfg(test)]
     value: Option<String>,
+    #[cfg(test)]
     description: Option<String>,
+    #[cfg(test)]
     identifier: Option<String>,
     frame: Option<Rect>,
+    #[cfg(test)]
     selected: bool,
+    #[cfg(test)]
     enabled: bool,
     children: Vec<Node>,
 }
@@ -441,18 +425,22 @@ trait TraversalElement: Sized {
 }
 
 fn node_from_element(element: CfOwned) -> Node {
-    let role = ax_string(element.as_ref(), "AXRole").unwrap_or_default();
     Node {
-        role,
-        title: ax_string(element.as_ref(), "AXTitle"),
-        value: ax_string(element.as_ref(), "AXValue"),
-        description: ax_string(element.as_ref(), "AXDescription"),
-        identifier: ax_string(element.as_ref(), "AXIdentifier"),
+        role: ax_string(element.as_ref(), "AXRole").unwrap_or_default(),
         frame: ax_frame(element.as_ref()),
-        selected: ax_boolean(element.as_ref(), "AXSelected").unwrap_or(false),
-        enabled: ax_boolean(element.as_ref(), "AXEnabled").unwrap_or(false),
         children: Vec::new(),
-        element: Some(element),
+        #[cfg(test)]
+        title: None,
+        #[cfg(test)]
+        value: None,
+        #[cfg(test)]
+        description: None,
+        #[cfg(test)]
+        identifier: None,
+        #[cfg(test)]
+        selected: false,
+        #[cfg(test)]
+        enabled: false,
     }
 }
 
@@ -634,6 +622,7 @@ fn bundle_version(app_path: &Path) -> Option<String> {
 
 /// The client-supplied AX identifier, never a display label. Conversations
 /// without one cannot be sent to safely because a lookalike can copy a name.
+#[cfg(test)]
 fn first_identity(node: &Node) -> Option<String> {
     // Only the row's own identifier is trusted. Child identifiers are often
     // shared role names and would make lookalike rows collide again.
@@ -642,6 +631,7 @@ fn first_identity(node: &Node) -> Option<String> {
         .and_then(|value| sanitize_ui_text(value, 256))
 }
 
+#[cfg(test)]
 fn first_text(node: &Node) -> Option<String> {
     if let Some(text) = node
         .title
@@ -701,6 +691,7 @@ fn collect_rows<'a>(
     Ok(())
 }
 
+#[cfg(test)]
 fn collect_input<'a>(node: &'a Node, window: Rect, split_x: f64, inputs: &mut Vec<&'a Node>) {
     let is_input = node.role == "AXTextArea" || node.role == "AXTextField";
     let in_main = node.frame.is_some_and(|frame| {
@@ -715,11 +706,13 @@ fn collect_input<'a>(node: &'a Node, window: Rect, split_x: f64, inputs: &mut Ve
     }
 }
 
+#[cfg(test)]
 fn input_area(node: &Node) -> f64 {
     node.frame
         .map_or(0.0, |frame| frame.size.width * frame.size.height)
 }
 
+#[cfg(test)]
 fn collect_send_buttons<'a>(
     node: &'a Node,
     window: Rect,
@@ -741,6 +734,7 @@ fn collect_send_buttons<'a>(
     }
 }
 
+#[cfg(test)]
 fn message_is_send_control(node: &Node) -> bool {
     if node.role != "AXButton" {
         return false;
@@ -753,6 +747,7 @@ fn message_is_send_control(node: &Node) -> bool {
         .is_some_and(|text| matches!(text.trim().to_ascii_lowercase().as_str(), "send" | "发送"))
 }
 
+#[cfg(test)]
 fn collect_message_text(
     node: &Node,
     window: Rect,
@@ -782,6 +777,7 @@ fn collect_message_text(
     }
 }
 
+#[cfg(test)]
 fn composer_status(inputs: &[&Node], input: Option<&Node>) -> ComposerStatus {
     if inputs.is_empty() {
         return ComposerStatus::Absent;
@@ -800,6 +796,7 @@ fn count_nodes(node: &Node) -> usize {
     1 + node.children.iter().map(count_nodes).sum::<usize>()
 }
 
+#[cfg(test)]
 fn analyze(window: &Node) -> Result<UiObservation, DesktopFailure> {
     let frame = window.frame.ok_or_else(ui_structure_unrecognized)?;
     if frame.size.width < 100.0 || frame.size.height < 100.0 {
@@ -935,10 +932,7 @@ fn analyze(window: &Node) -> Result<UiObservation, DesktopFailure> {
 
 struct Evaluated {
     observation: UiObservation,
-    window: Option<Node>,
     pid: Option<c_int>,
-    locked: bool,
-    trusted: bool,
 }
 
 pub struct MacDesktopUi {
@@ -997,10 +991,7 @@ impl MacDesktopUi {
                     0,
                     AxTraversalStatus::NotAttempted,
                 ),
-                window: None,
                 pid: None,
-                locked: true,
-                trusted: false,
             };
         }
         let trust = ax_trust_status();
@@ -1021,10 +1012,7 @@ impl MacDesktopUi {
                     0,
                     AxTraversalStatus::NotAttempted,
                 ),
-                window: None,
                 pid: None,
-                locked: false,
-                trusted: trust == TrustStatus::Trusted,
             };
         }
         let Some(pid) = running_pid(&self.app_path) else {
@@ -1039,10 +1027,7 @@ impl MacDesktopUi {
                     0,
                     AxTraversalStatus::NotAttempted,
                 ),
-                window: None,
                 pid: None,
-                locked: false,
-                trusted: true,
             };
         };
         let version = bundle_version(&self.app_path);
@@ -1058,10 +1043,7 @@ impl MacDesktopUi {
                     0,
                     AxTraversalStatus::NotAttempted,
                 ),
-                window: None,
                 pid: Some(pid),
-                locked: false,
-                trusted: true,
             };
         };
         if !version.starts_with(&self.supported_version_prefix) {
@@ -1076,226 +1058,72 @@ impl MacDesktopUi {
                     0,
                     AxTraversalStatus::NotAttempted,
                 ),
-                window: None,
                 pid: Some(pid),
-                locked: false,
-                trusted: true,
             };
         }
 
-        type EvaluationError = (DesktopFailure, AxTraversalStatus, usize);
-        let result = (|| -> Result<(UiObservation, Node), EvaluationError> {
-            let application = CfOwned::owned(unsafe { AXUIElementCreateApplication(pid) })
-                .ok_or_else(|| (tree_unavailable(), AxTraversalStatus::NotAttempted, 0))?;
-            let window_element = Self::active_window(application.as_ref())
-                .map_err(|failure| (failure, AxTraversalStatus::NotAttempted, 0))?;
-            let mut remaining = MAX_NODES;
-            let (window, traversal) = build_node(window_element, 0, &mut remaining);
-            let node_count = count_nodes(&window);
-            if traversal != AxTraversalStatus::Complete {
-                return Err((tree_unavailable(), traversal, node_count));
+        let observation = match CfOwned::owned(unsafe { AXUIElementCreateApplication(pid) })
+            .ok_or_else(tree_unavailable)
+            .and_then(|application| Self::active_window(application.as_ref()))
+        {
+            Ok(element) => {
+                let mut remaining = MAX_NODES;
+                let (window, traversal) = build_node(element, 0, &mut remaining);
+                detect_structure(&window, traversal, version)
             }
-            let mut observation = analyze(&window)
-                .map_err(|failure| (failure, AxTraversalStatus::Complete, node_count))?;
-            observation.app_version = Some(version.clone());
-            Ok((observation, window))
-        })();
-        match result {
-            Ok((observation, window)) => Evaluated {
-                observation,
-                window: Some(window),
-                pid: Some(pid),
-                locked: false,
-                trusted: true,
-            },
-            Err((failure, traversal, node_count)) => Evaluated {
-                observation: UiObservation::blocked_with_context(
-                    failure.state,
-                    failure.reason,
-                    Some(version),
-                    false,
-                    true,
-                    true,
-                    node_count,
-                    traversal,
-                ),
-                window: None,
-                pid: Some(pid),
-                locked: false,
-                trusted: true,
-            },
+            Err(failure) => UiObservation::blocked_with_context(
+                failure.state,
+                failure.reason,
+                Some(version),
+                false,
+                true,
+                true,
+                0,
+                AxTraversalStatus::NotAttempted,
+            ),
+        };
+        Evaluated {
+            observation,
+            pid: Some(pid),
         }
     }
+}
 
-    fn window_geometry(root: &Node) -> Result<(Rect, f64), DesktopFailure> {
-        let frame = root.frame.ok_or_else(ui_structure_unrecognized)?;
+/// Report structural evidence, but never promote a native observation to
+/// Ready. A matched version prefix permits detection only.
+fn detect_structure(window: &Node, traversal: AxTraversalStatus, version: String) -> UiObservation {
+    let rows = (|| {
+        if traversal != AxTraversalStatus::Complete {
+            return Err(tree_unavailable());
+        }
+        let frame = window.frame.ok_or_else(ui_structure_unrecognized)?;
+        if frame.size.width < 100.0 || frame.size.height < 100.0 {
+            return Err(ui_structure_unrecognized());
+        }
         let split_x = frame.origin.x + (frame.size.width * 0.42).min(360.0);
-        Ok((frame, split_x))
-    }
-
-    fn find_input_in(root: &Node, frame: Rect, split_x: f64) -> Result<CfOwned, DesktopFailure> {
-        let mut inputs = Vec::new();
-        collect_input(root, frame, split_x, &mut inputs);
-        let node = inputs
-            .into_iter()
-            .max_by(|left, right| {
-                input_area(left)
-                    .total_cmp(&input_area(right))
-                    .then_with(|| {
-                        left.frame
-                            .map_or(0.0, |frame| frame.origin.y)
-                            .total_cmp(&right.frame.map_or(0.0, |frame| frame.origin.y))
-                    })
-            })
-            .ok_or(DesktopFailure::new(
-                DesktopConnectorState::Error,
-                DesktopReasonCode::SendControlUnavailable,
-            ))?;
-        node.element
-            .as_ref()
-            .and_then(|element| CfOwned::retained(element.as_ref()))
-            .ok_or(DesktopFailure::new(
-                DesktopConnectorState::Error,
-                DesktopReasonCode::SendControlUnavailable,
-            ))
-    }
-
-    fn find_send_button_in(
-        root: &Node,
-        frame: Rect,
-        split_x: f64,
-    ) -> Result<CfOwned, DesktopFailure> {
-        let mut buttons = Vec::new();
-        collect_send_buttons(root, frame, split_x, &mut buttons);
-        if buttons.len() != 1 {
-            return Err(DesktopFailure::new(
-                DesktopConnectorState::Error,
-                DesktopReasonCode::SendControlUnavailable,
-            ));
-        }
-        buttons[0]
-            .element
-            .as_ref()
-            .and_then(|element| CfOwned::retained(element.as_ref()))
-            .ok_or(DesktopFailure::new(
-                DesktopConnectorState::Error,
-                DesktopReasonCode::SendControlUnavailable,
-            ))
-    }
-
-    /// Re-reads live `AXSelected` on the retained row elements and requires
-    /// exactly the expected conversation (label + client identity) to be
-    /// selected. This runs immediately before a write or press so a user
-    /// switching chats between the observation and the action fails closed.
-    fn selection_matches(root: &Node, split_x: f64, label: &str, identity: Option<&str>) -> bool {
         let mut rows = Vec::new();
-        if collect_rows(root, split_x, false, &mut rows).is_err() {
-            return false;
+        collect_rows(window, split_x, false, &mut rows)?;
+        if rows.is_empty() {
+            return Err(tree_unavailable());
         }
-        let selected: Vec<_> = rows
-            .into_iter()
-            .filter(|row| {
-                row.element
-                    .as_ref()
-                    .and_then(|element| ax_boolean(element.as_ref(), "AXSelected"))
-                    .unwrap_or(false)
-            })
-            .collect();
-        if selected.len() != 1 {
-            return false;
-        }
-        let row = selected[0];
-        first_text(row).as_deref() == Some(label) && first_identity(row).as_deref() == identity
-    }
-
-    fn live_draft(input: &CfOwned) -> Option<String> {
-        ax_string(input.as_ref(), "AXValue")
-    }
-
-    fn set_draft_in_snapshot(
-        &self,
-        evaluated: &Evaluated,
-        target_id: &str,
-        body: &SecretBytes,
-    ) -> Result<(), DesktopFailure> {
-        let active = evaluated
-            .observation
-            .active
-            .as_ref()
-            .ok_or_else(no_active_conversation)?;
-        if active.target_id != target_id {
-            return Err(active_target_mismatch());
-        }
-        if active.identity.is_none() {
-            return Err(unstable_target_identity());
-        }
-        let window = evaluated.window.as_ref().ok_or_else(tree_unavailable)?;
-        let (frame, split_x) = Self::window_geometry(window)?;
-        if !Self::selection_matches(window, split_x, &active.label, active.identity.as_deref()) {
-            return Err(active_target_mismatch());
-        }
-        let input = Self::find_input_in(window, frame, split_x)?;
-        let text = std::str::from_utf8(body.as_bytes()).map_err(|_| {
-            DesktopFailure::new(
-                DesktopConnectorState::Error,
-                DesktopReasonCode::InternalError,
-            )
-        })?;
-        let current = Self::live_draft(&input).ok_or_else(draft_mismatch)?;
-        if !draft_is_replaceable(&current, body.as_bytes()) {
-            return Err(DesktopFailure::new(
-                DesktopConnectorState::Error,
-                DesktopReasonCode::DraftNotEmpty,
-            ));
-        }
-        let value = CfString::new(text).ok_or_else(draft_mismatch)?;
-        let attribute = CfString::new("AXValue").ok_or_else(draft_mismatch)?;
-        let error = unsafe {
-            AXUIElementSetAttributeValue(input.as_ref(), attribute.as_ref(), value.as_ref())
-        };
-        if error == AX_ERROR_SUCCESS {
-            Ok(())
-        } else {
-            Err(draft_mismatch())
-        }
-    }
-
-    fn clear_draft_in_snapshot(
-        &self,
-        evaluated: &Evaluated,
-        target_id: &str,
-    ) -> Result<(), DesktopFailure> {
-        let active = evaluated
-            .observation
-            .active
-            .as_ref()
-            .ok_or_else(no_active_conversation)?;
-        if active.target_id != target_id {
-            return Err(active_target_mismatch());
-        }
-        if active.identity.is_none() {
-            return Err(unstable_target_identity());
-        }
-        let window = evaluated.window.as_ref().ok_or_else(tree_unavailable)?;
-        let (frame, split_x) = Self::window_geometry(window)?;
-        if !Self::selection_matches(window, split_x, &active.label, active.identity.as_deref()) {
-            return Err(active_target_mismatch());
-        }
-        let input = Self::find_input_in(window, frame, split_x)?;
-        // Clearing is also a draft write. Require a fresh readable value rather
-        // than treating an absent or unreadable AXValue as permission to erase.
-        Self::live_draft(&input).ok_or_else(draft_mismatch)?;
-        let value = CfString::new("").ok_or_else(draft_mismatch)?;
-        let attribute = CfString::new("AXValue").ok_or_else(draft_mismatch)?;
-        let error = unsafe {
-            AXUIElementSetAttributeValue(input.as_ref(), attribute.as_ref(), value.as_ref())
-        };
-        if error == AX_ERROR_SUCCESS {
-            Ok(())
-        } else {
-            Err(draft_mismatch())
-        }
-    }
+        Ok(rows.len())
+    })();
+    let reason = match &rows {
+        Ok(_) => DesktopReasonCode::DesktopOperationsPaused,
+        Err(failure) => failure.reason,
+    };
+    let mut observation = UiObservation::blocked_with_context(
+        DesktopConnectorState::Error,
+        reason,
+        Some(version),
+        false,
+        true,
+        true,
+        count_nodes(window),
+        traversal,
+    );
+    observation.visible_row_count = rows.unwrap_or(0);
+    observation
 }
 
 impl DesktopUi for MacDesktopUi {
@@ -1303,84 +1131,20 @@ impl DesktopUi for MacDesktopUi {
         self.evaluate().observation
     }
 
-    fn set_draft(&self, target_id: &str, body: &SecretBytes) -> Result<(), DesktopFailure> {
-        let evaluated = self.evaluate();
-        if evaluated.observation.state != DesktopConnectorState::Ready {
-            return Err(evaluated.observation.failure());
-        }
-        with_readable_composer(evaluated.observation.composer_status, || {
-            self.set_draft_in_snapshot(&evaluated, target_id, body)
-        })
+    fn polls_for_messages(&self) -> bool {
+        false
     }
 
-    fn click_send(
-        &self,
-        target_id: &str,
-        expected_draft: &SecretBytes,
-    ) -> Result<(), DesktopFailure> {
-        let evaluated = self.evaluate();
-        if evaluated.observation.state != DesktopConnectorState::Ready {
-            return Err(evaluated.observation.failure());
-        }
-        let active = evaluated
-            .observation
-            .active
-            .as_ref()
-            .ok_or_else(no_active_conversation)?;
-        if active.target_id != target_id {
-            return Err(active_target_mismatch());
-        }
-        if active.identity.is_none() {
-            return Err(unstable_target_identity());
-        }
-        if !active.send_control_available {
-            return Err(DesktopFailure::new(
-                DesktopConnectorState::Error,
-                DesktopReasonCode::SendControlUnavailable,
-            ));
-        }
-        if active.draft.as_bytes() != expected_draft.as_bytes() {
-            return Err(draft_mismatch());
-        }
-        let window = evaluated.window.as_ref().ok_or_else(tree_unavailable)?;
-        let (frame, split_x) = Self::window_geometry(window)?;
-        if !Self::selection_matches(window, split_x, &active.label, active.identity.as_deref()) {
-            return Err(active_target_mismatch());
-        }
-        // Re-read the live composer and bind the button to this same tree.
-        // These checks run immediately before the press, so a conversation
-        // switch between the caller's observation and this action fails closed.
-        let input = Self::find_input_in(window, frame, split_x)?;
-        if Self::live_draft(&input).as_deref().map(str::as_bytes) != Some(expected_draft.as_bytes())
-        {
-            return Err(draft_mismatch());
-        }
-        let button = Self::find_send_button_in(window, frame, split_x)?;
-        let action = CfString::new(AX_ACTION_PRESS).ok_or_else(|| {
-            DesktopFailure::new(
-                DesktopConnectorState::Error,
-                DesktopReasonCode::SendControlUnavailable,
-            )
-        })?;
-        let error = unsafe { AXUIElementPerformAction(button.as_ref(), action.as_ref()) };
-        if error == AX_ERROR_SUCCESS {
-            Ok(())
-        } else {
-            Err(DesktopFailure::new(
-                DesktopConnectorState::Error,
-                DesktopReasonCode::SendControlUnavailable,
-            ))
-        }
+    fn set_draft(&self, _target_id: &str, _body: &SecretBytes) -> Result<(), DesktopFailure> {
+        Err(self.observe().failure())
     }
 
-    fn clear_draft(&self, target_id: &str) -> Result<(), DesktopFailure> {
-        let evaluated = self.evaluate();
-        if evaluated.observation.state != DesktopConnectorState::Ready {
-            return Err(evaluated.observation.failure());
-        }
-        with_readable_composer(evaluated.observation.composer_status, || {
-            self.clear_draft_in_snapshot(&evaluated, target_id)
-        })
+    fn click_send(&self, _target_id: &str, _expected: &SecretBytes) -> Result<(), DesktopFailure> {
+        Err(self.observe().failure())
+    }
+
+    fn clear_draft(&self, _target_id: &str) -> Result<(), DesktopFailure> {
+        Err(self.observe().failure())
     }
 }
 
@@ -1399,123 +1163,47 @@ pub struct MacProbeReport {
     pub app_version: Option<String>,
     pub traversal: AxTraversalStatus,
     pub node_count: usize,
-    pub roles: BTreeMap<String, usize>,
-    pub max_title_len: usize,
-    pub max_value_len: usize,
     pub visible_row_count: usize,
-    pub conversation_count: usize,
-    pub identity_count: usize,
-    pub selected_count: usize,
-    pub active_label_len: usize,
-    pub message_count: usize,
-    pub message_len_min: Option<usize>,
-    pub message_len_max: Option<usize>,
-    pub composer_status: ComposerStatus,
-    pub draft_len: usize,
-    pub send_controls: usize,
     /// Metadata-only structural diagnostics; not host isolation evidence.
     pub readiness: AxReadiness,
-}
-
-fn count_roles(node: &Node, roles: &mut BTreeMap<String, usize>) -> (usize, usize, usize) {
-    let role = if node.role.is_empty() {
-        "<unknown>"
-    } else {
-        node.role.as_str()
-    };
-    *roles.entry(role.to_owned()).or_insert(0) += 1;
-    let mut count = 1;
-    let mut max_title = node.title.as_ref().map_or(0, String::len);
-    let mut max_value = node.value.as_ref().map_or(0, String::len);
-    for child in &node.children {
-        let (child_count, child_title, child_value) = count_roles(child, roles);
-        count += child_count;
-        max_title = max_title.max(child_title);
-        max_value = max_value.max(child_value);
-    }
-    (count, max_title, max_value)
 }
 
 pub fn probe(config: &WeChatDesktopConfig) -> MacProbeReport {
     let ui = MacDesktopUi::new(config);
     let evaluated = ui.evaluate();
     let observation = evaluated.observation;
-    let (roles, max_title_len, max_value_len) =
-        evaluated
-            .window
-            .as_ref()
-            .map_or((BTreeMap::new(), 0, 0), |window| {
-                let mut roles = BTreeMap::new();
-                let (_, title, value) = count_roles(window, &mut roles);
-                (roles, title, value)
-            });
-    let message_lengths: Vec<_> = observation.active.as_ref().map_or_else(Vec::new, |active| {
-        active.messages.iter().map(SecretBytes::len).collect()
+    let readiness = evaluate_readiness(AxReadinessInput {
+        state_ready: false,
+        locked: observation.locked,
+        trusted: observation.trusted,
+        app_running: observation.app_running,
+        app_version: observation.app_version.as_deref(),
+        supported_version_prefix: &ui.supported_version_prefix,
+        traversal: observation.traversal,
+        node_count: observation.node_count,
+        visible_row_count: observation.visible_row_count,
+        conversation_count: 0,
+        identity_count: 0,
+        selected_count: 0,
+        composer_status: ComposerStatus::Absent,
+        send_controls: 0,
     });
-    let message_count = message_lengths.len();
     MacProbeReport {
         state: observation.state,
         reason: observation.reason,
-        locked: evaluated.locked,
-        trusted: evaluated.trusted,
-        app_running: evaluated.pid.is_some(),
+        locked: observation.locked,
+        trusted: observation.trusted,
+        app_running: observation.app_running,
         pid: evaluated.pid,
         process_selection: format!(
             "principal_executable:{}",
             main_process_command(config.app_path()).unwrap_or("unknown")
         ),
-        app_version: observation.app_version.clone(),
+        app_version: observation.app_version,
         traversal: observation.traversal,
         node_count: observation.node_count,
-        roles,
-        max_title_len,
-        max_value_len,
         visible_row_count: observation.visible_row_count,
-        conversation_count: observation.conversations.len(),
-        identity_count: observation
-            .conversations
-            .iter()
-            .filter(|target| target.identity.is_some())
-            .count(),
-        selected_count: usize::from(observation.active.is_some()),
-        active_label_len: observation
-            .active
-            .as_ref()
-            .map_or(0, |active| active.label.len()),
-        message_len_min: message_lengths.iter().min().copied(),
-        message_len_max: message_lengths.iter().max().copied(),
-        message_count,
-        composer_status: observation.composer_status,
-        draft_len: observation
-            .active
-            .as_ref()
-            .map_or(0, |active| active.draft.len()),
-        send_controls: observation.send_control_count,
-        readiness: evaluate_readiness(AxReadinessInput {
-            state_ready: observation.state == DesktopConnectorState::Ready,
-            locked: observation.locked,
-            trusted: observation.trusted,
-            app_running: observation.app_running,
-            app_version: observation.app_version.as_deref(),
-            supported_version_prefix: &ui.supported_version_prefix,
-            traversal: observation.traversal,
-            node_count: observation.node_count,
-            visible_row_count: observation.visible_row_count,
-            conversation_count: observation.conversations.len(),
-            identity_count: observation
-                .conversations
-                .iter()
-                .filter(|target| target.identity.is_some())
-                .count(),
-            selected_count: usize::from(observation.active.is_some()),
-            composer_status: observation.composer_status,
-            send_controls: usize::from(
-                observation
-                    .active
-                    .as_ref()
-                    .is_some_and(|active| active.send_control_available),
-            ),
-        }),
+        readiness,
     }
 }
 
@@ -1757,6 +1445,63 @@ mod tests {
     }
 
     #[test]
+    fn native_connector_does_not_poll_inbound() {
+        use std::time::Duration;
+
+        let config = WeChatDesktopConfig::new(
+            "/fixture/WeChat.app",
+            "4.2.1",
+            Vec::new(),
+            Duration::from_millis(250),
+        )
+        .unwrap();
+        // Check the receive policy without connecting or observing the host.
+        assert!(!MacDesktopUi::new(&config).polls_for_messages());
+    }
+
+    #[test]
+    fn native_detection_distinguishes_missing_tree_from_policy_pause() {
+        for (tree, traversal, reason, rows) in [
+            (
+                window(Vec::new()),
+                AxTraversalStatus::Complete,
+                DesktopReasonCode::AccessibilityTreeUnavailable,
+                0,
+            ),
+            (
+                ready_tree(),
+                AxTraversalStatus::ChildEnumerationFailed,
+                DesktopReasonCode::AccessibilityTreeUnavailable,
+                0,
+            ),
+            (
+                ready_tree(),
+                AxTraversalStatus::Complete,
+                DesktopReasonCode::DesktopOperationsPaused,
+                1,
+            ),
+        ] {
+            let observation = detect_structure(&tree, traversal, "4.2.1".into());
+            assert_eq!(observation.state, DesktopConnectorState::Error);
+            assert_eq!(observation.reason, reason);
+            assert_eq!(observation.visible_row_count, rows);
+            assert!(observation.conversations.is_empty());
+            assert!(observation.active.is_none());
+            let status = crate::model::status_from("wechat", &observation, true, "4.2.1");
+            assert_eq!(status.capabilities, emo_core::DesktopCapabilities::none());
+            let encoded = serde_json::to_string(&status).unwrap();
+            assert_eq!(
+                serde_json::from_str::<emo_core::DesktopStatus>(&encoded)
+                    .unwrap()
+                    .reason,
+                reason
+            );
+            assert!(!encoded.contains("\"identity\""));
+            assert!(!encoded.contains("\"conversation\""));
+        }
+    }
+
+    #[test]
     fn analysis_counts_textless_visible_rows_before_filtering() {
         let observation = analyze(&window(vec![
             row(Some("first"), Some("identity-1")),
@@ -1768,8 +1513,6 @@ mod tests {
         assert!(
             !evaluate_readiness(AxReadinessInput {
                 state_ready: true,
-                locked: false,
-                trusted: true,
                 app_running: true,
                 app_version: Some("4.2.1"),
                 supported_version_prefix: "4.2.1",

@@ -393,15 +393,12 @@ is explicit opt-in.
   exact allowlisted subscriber id in addition to daemon send policy. Public
   HTTPS webhook ingress is paused; no listener, callback parser, `set_webhook`
   call, or simulated receive exists, and full Viber receive remains blocked.
-- The WeChat desktop connector reads accessibility text from an
-  unlocked isolated session. Labels, drafts, message bodies, and contact names
-  are never logged or persisted. Sending requires an explicit target allowlist
-  and exact draft verification; ambiguous UI fails closed. Screen lock is
-  detected and reported; messages during lock may be missed and are not
-  replayed by emo. WeCom uses only the official Intelligent Bot long connection
-  and remains a separate channel with `wecom` config, credentials, state, and
-  target semantics. The connector is opt-in, unofficial, subject to Tencent's
-  terms, and carries possible account-ban risk.
+- Personal WeChat 4.2.1 is detection-only. On an unlocked isolated session,
+  the daemon checks AX structure without fetching chat labels, identifiers,
+  drafts, or bodies. It does not click, type, list chats, read messages, send,
+  or retry. WeCom is a separate official Intelligent Bot long-connection
+  channel, with its own configuration, credentials, and targets. Personal
+  desktop detection is opt-in and subject to Tencent’s terms and account risk.
 - Crash dumps or swap may contain process memory; emo does not control the OS.
 - File downloads requested by a caller are written wherever the caller asks;
   that is explicit, caller-driven behavior, not daemon persistence.
