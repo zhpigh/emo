@@ -21,7 +21,12 @@ package dir="dist/emo":
     scripts/dev/check-release-package.sh {{dir}}.tar.gz
 
 # The single completion gate.
-check: fmt clippy test architecture docs dev-speed-test verify-selftest audit-guard worker-recovery release-package-test
+check: fmt clippy test architecture docs dev-speed-test verify-selftest audit-guard worker-recovery release-package-test verify-observation
+
+# Exercise the observe-only live path using a Unix-socket stand-in, never a provider.
+verify-observation:
+    cargo build -q -p emo-cli --bin emo
+    python3 -I scripts/dev/test-live-observation.py target/debug/emo
 
 fmt:
     cargo fmt --all -- --check

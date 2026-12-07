@@ -4,11 +4,11 @@ This matrix records emo implementation capability, not live platform authorizati
 
 | Channel id | Display name | Official API | Receive | Send text | Send file | Download | Current transport and limits |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `feishu` | 飞书 | Yes | Yes | Yes | Yes | Yes | Official long connection plus REST transport |
-| `dingtalk` | 钉钉 | Yes | Yes | Yes | Yes | Yes | Official Stream callbacks plus OpenAPI transport |
+| `feishu` | 飞书 | Yes | Yes | Yes | No | No | Installed and explicitly enabled channel plugin only; official long connection + REST. Same-chat text, not a native referenced reply. |
+| `dingtalk` | 钉钉 | Yes | Yes | Yes | Yes | Yes | Official Stream callbacks plus OpenAPI transport; same-destination response, not a native referenced reply |
 | `qq` | QQ | Yes | Yes | Yes | Yes | Yes | Official QQ Bot gateway and OpenAPI v2 |
 | `discord` | Discord | Yes | Yes | Yes | No | No | Official Bot Gateway and REST text messages |
-| `wecom` | 企业微信 | Yes | Yes | Yes | No | No | Official Intelligent Bot long connection; separate from WeChat |
+| `wecom` | 企业微信 | Yes | Yes | Yes | No | No | Installed and explicitly enabled channel plugin only; official Intelligent Bot long connection, separate from WeChat |
 | `wechat` | 微信 | No, opt-in desktop detection | No | No | No | No | WeChat 4.2.1: structure-only Accessibility detection on an isolated unlocked macOS session; no personal conversation operations |
 | `telegram` | Telegram | Yes | Yes | Yes | No | No | Official Bot API outbound long polling and text sends |
 | `googlechat` | Google Chat | Yes | Yes | Yes | No | No | Official REST API polling and text sends |
