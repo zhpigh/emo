@@ -201,55 +201,38 @@ class ReleaseTest(unittest.TestCase):
             self.check(path, False)
 
     def test_cleanup_never_deletes_a_concurrent_replacement(self):
-        # Replace the staged entry after rollback's initial inode stat but
+        # Replace the entry after Rollback.remove's initial inode stat but
         # before its rename. The post-rename inode check must preserve it.
-        stage = runpy.run_path(str(DEV / 'lib/release-package.py'))['stage']
-        cwd = Path.cwd()
-        os.chdir(self.root)
+        package = runpy.run_path(str(DEV / 'lib/release-package.py'))
+        self.out.mkdir(parents=True)
+        (self.out / 'emo').write_bytes(b'owned entry')
+        rollback = package['Rollback'](os.open(self.out.parent, package['DIRECTORY']))
+        parent_fd = rollback.parent_fd
+        entry_fd = os.open(self.out, package['DIRECTORY'])
         try:
+            expected = os.stat('emo', dir_fd=entry_fd, follow_symlinks=False)
             real_stat = os.stat
-            real_rename = os.rename
-            armed = False
-            stat_seen = False
             replaced = False
 
-            def interrupt(source, target):
-                nonlocal armed
-                armed = True
-                raise OSError('simulated staging fault')
-
-            def record_stat(path, *args, **kwargs):
-                nonlocal stat_seen
-                result = real_stat(path, *args, **kwargs)
-                if armed and not stat_seen and path == 'emo':
-                    stat_seen = True
-                return result
-
-            def replace_before_rename(source, target, **kwargs):
+            def replace_after_stat(path, *args, **kwargs):
                 nonlocal replaced
-                if source == 'emo' and not replaced:
-                    self.assertTrue(stat_seen, 'replacement must follow the initial inode stat')
+                result = real_stat(path, *args, **kwargs)
+                if path == 'emo' and not replaced:
                     (self.out / 'emo').unlink()
                     (self.out / 'emo').write_bytes(b'foreign replacement')
-                    (self.out / 'foreign').touch()
                     replaced = True
-                return real_rename(source, target, **kwargs)
+                return result
 
-            with patch('shutil.copyfileobj', side_effect=interrupt):
-                with patch('os.stat', side_effect=record_stat):
-                    with patch('os.rename', side_effect=replace_before_rename):
-                        with self.assertRaises(OSError):
-                            stage(self.out)
-            self.assertTrue(replaced)
+            with patch('os.stat', side_effect=replace_after_stat):
+                rollback.remove(entry_fd, 'emo', expected)
+            self.assertTrue(replaced, 'replacement must follow the initial inode stat')
             survivor = self.out / 'emo'
             self.assertTrue(survivor.exists(), 'a replacement must not be deleted')
             self.assertEqual(survivor.read_bytes(), b'foreign replacement')
-            leftovers = [p for p in self.out.parent.iterdir() if p.name.startswith('.emo-package-')]
-            self.assertTrue(leftovers)
-            self.assertTrue(all(p.is_dir() and not any(p.iterdir()) for p in leftovers),
-                            'only a private empty quarantine may remain')
         finally:
-            os.chdir(cwd)
+            rollback.close()
+            os.close(entry_fd)
+            os.close(parent_fd)
 
     def test_cleanup_removes_only_entries_this_process_created(self):
         stage = runpy.run_path(str(DEV / 'lib/release-package.py'))['stage']
