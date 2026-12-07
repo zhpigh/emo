@@ -341,7 +341,9 @@ pub(crate) fn parse_json_response(
             } else if status == 401 || status == 403 {
                 TransportError::Permission
             } else if (200..300).contains(&status) {
-                TransportError::Malformed
+                // A successful POST may already have been accepted even when
+                // the body is empty or not valid JSON.
+                TransportError::Unconfirmed
             } else {
                 TransportError::Http { status }
             });
@@ -1135,6 +1137,8 @@ mod tests {
     #[tokio::test]
     async fn successful_malformed_or_mismatched_responses_are_unknown() {
         for response_body in [
+            "",
+            "not-json",
             r#"{"messaging_product":"whatsapp","messages":[]}"#,
             r#"{"messaging_product":"whatsapp","contacts":[{"input":"8613812345679"}],"messages":[{"id":"wamid.SYNTHETIC_MESSAGE_ID"}]}"#,
         ] {
