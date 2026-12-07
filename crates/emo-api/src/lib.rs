@@ -562,6 +562,7 @@ pub fn error_code(error: &EmoError) -> &'static str {
         EmoError::WaiterLimit => "waiter_limit",
         EmoError::DaemonStopping => "daemon_stopping",
         EmoError::Unavailable => "daemon_unavailable",
+        EmoError::DaemonIncompatible => "daemon_incompatible",
         // The email channel fails closed without an owner-provenance broker.
         // The code is stable so a client can branch on it without parsing prose.
         EmoError::HumanApprovalUnavailable => "human_approval_unavailable",
@@ -638,9 +639,10 @@ pub fn exit_code(error: &EmoError) -> u8 {
         EmoError::WaiterLimit
         | EmoError::MessageTooLarge { .. }
         | EmoError::BudgetExceeded { .. } => exit::LIMIT,
-        EmoError::Unavailable | EmoError::IpcDisconnected | EmoError::DaemonStopping => {
-            exit::UNAVAILABLE
-        }
+        EmoError::Unavailable
+        | EmoError::DaemonIncompatible
+        | EmoError::IpcDisconnected
+        | EmoError::DaemonStopping => exit::UNAVAILABLE,
         _ => exit::INTERNAL,
     }
 }

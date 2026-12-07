@@ -7,7 +7,11 @@ async fn main() -> anyhow::Result<()> {
     let client = match ensure_running(&paths).await {
         Ok(client) => client,
         Err(error) => {
-            eprintln!("emo-mcp: daemon unavailable ({error}); tools will report the outage");
+            eprintln!(
+                "emo-mcp: daemon not verified ({error}); operational tools require verification"
+            );
+            // Keep discovery available and retry verification on each tool's
+            // connection. The fallback client never skips the daemon contract.
             emo_daemon::IpcClient::new(&paths)
         }
     };

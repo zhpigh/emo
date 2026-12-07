@@ -23,9 +23,17 @@ enum Command {
     Run {
         #[arg(long)]
         home: Option<std::path::PathBuf>,
+        /// Refuse startup before loading connectors unless this contract is supported.
+        #[arg(long)]
+        require_desktop_contract: Option<String>,
     },
-    /// Ask the running daemon to stop.
+    /// Ask the running daemon to stop; the acknowledgement does not prove exit.
     Stop {
+        #[arg(long)]
+        home: Option<std::path::PathBuf>,
+    },
+    /// Check whether the existing home lock can be acquired, without starting a daemon.
+    CheckStopped {
         #[arg(long)]
         home: Option<std::path::PathBuf>,
     },
@@ -90,7 +98,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with_max_level(tracing::Level::INFO)
         .init();
     match Args::parse().command {
-        Command::Run { home } => {
+        Command::Run {
+            home,
+            require_desktop_contract,
+        } => {
+            if require_desktop_contract
+                .is_some_and(|contract| contract != emo_daemon::ipc::WECHAT_DETECTION_ONLY)
+            {
+                return Err(io::Error::other("unsupported daemon desktop contract").into());
+            }
             let paths = home.map_or_else(EmoPaths::discover, EmoPaths::from_home);
             // The webhook ingress remains available. Feishu and WeCom channels
             // load only through independently installed runtime plugins; email
@@ -140,15 +156,24 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Command::Stop { home } => {
             let paths = home.map_or_else(EmoPaths::discover, EmoPaths::from_home);
             let client = IpcClient::new(&paths);
-            if client.ping().await.is_err() {
-                return Err(
-                    io::Error::new(io::ErrorKind::NotFound, "daemon is not running").into(),
-                );
-            }
             match client.request(emo_daemon::ipc::Command::Stop).await {
-                Ok(_) => println!("emo-daemon stopping"),
+                Ok(emo_daemon::ResponseBody::Stopping) => {
+                    println!("emo-daemon stopping (request acknowledged; exit not verified)");
+                }
+                Ok(_) => return Err(io::Error::other("unexpected daemon stop response").into()),
                 Err(error) => return Err(io::Error::other(error.to_string()).into()),
             }
+        }
+        Command::CheckStopped { home } => {
+            let paths = home.map_or_else(EmoPaths::discover, EmoPaths::from_home);
+            let file = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(paths.lock())?;
+            let _lock = emo_daemon::ExclusiveFileLock::try_lock_file(file)?;
+            println!(
+                "home lock is free at the time of this check; verify the old process has also exited"
+            );
         }
     }
     Ok(())

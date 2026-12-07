@@ -65,7 +65,7 @@ feishu     EMO_FEISHU_APP_ID EMO_FEISHU_APP_SECRET                     chat id (
 dingtalk   EMO_DINGTALK_CLIENT_ID EMO_DINGTALK_CLIENT_SECRET           user:<staff_id> or group:<open_conversation_id>
 qq         EMO_QQ_APP_ID EMO_QQ_CLIENT_SECRET                          user:<user_openid> or group:<group_openid>
 wecom      EMO_WECOM_BOT_ID EMO_WECOM_BOT_SECRET                       user:<userid> or group:<chatid>
-wechat     EMO_WECHAT_DESKTOP=1 EMO_WECHAT_DESKTOP_ALLOWED_TARGETS     target id from emo desktop-conversations
+wechat     synthetic --loopback only (live operations paused)         synthetic target only
 discord    EMO_DISCORD_BOT_TOKEN                                      channel:<snowflake_id>
 telegram   EMO_TELEGRAM_BOT_TOKEN                                     chat:<numeric_chat_id>[:topic:<topic_id>]
 slack      EMO_SLACK_APP_TOKEN EMO_SLACK_BOT_TOKEN                    channel:<channel_id> or dm:<app_dm_id>
@@ -696,6 +696,9 @@ if [ -z "$CHANNEL" ]; then
 fi
 channel_required_vars "$CHANNEL" >/dev/null 2>&1 ||
     die "$EXIT_USAGE" "unknown channel: $CHANNEL (see --list)"
+if [ "$CHANNEL" = wechat ] && [ "$LOOPBACK" -eq 0 ]; then
+    die "$EXIT_USAGE" "phase=desktop-readiness result=BLOCKED: personal WeChat 4.2.1 is detection-only; use emo desktop-status --connector wechat"
+fi
 if [ "$NEGATIVE_CONTROL" -eq 1 ] && [ "$CHANNEL" != mock ]; then
     die "$EXIT_USAGE" "--negative-control is only valid with the mock channel"
 fi

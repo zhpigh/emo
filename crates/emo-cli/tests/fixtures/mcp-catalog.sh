@@ -1,5 +1,6 @@
 #!/bin/sh
-# Offline, content-free subset of emo-mcp's newline-delimited handshake.
+# Legacy discovery control: valid protocol, server name and generic tool
+# catalog, but no declaration of the same-connection desktop contract.
 IFS= read -r init || exit 1
 case "$init" in *'"method":"initialize"'*) ;; *) exit 1;; esac
 printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","serverInfo":{"name":"emo"}}}'

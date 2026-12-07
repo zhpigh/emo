@@ -381,6 +381,9 @@ impl EventSource for WeChatDesktopChannel {
     }
 
     async fn next_event(&self) -> Option<InboundMessage> {
+        if !self.ui.polls_for_messages() {
+            return None;
+        }
         let mut stop = self.stop.subscribe();
         loop {
             if *stop.borrow() {
@@ -522,6 +525,7 @@ impl DesktopConnector for WeChatDesktopChannel {
             CONNECTOR_ID,
             &observation,
             self.config.send_allowlist_configured() && stable_identity,
+            self.config.supported_version_prefix(),
         )
     }
 

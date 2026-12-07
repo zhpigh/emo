@@ -106,3 +106,20 @@ fail-closed rather than skipping files that disappear.
   for it: run only static checks (`rustfmt --check`, `bash -n`,
   `git diff --check`) and use branch-scoped hosted CI for the build/test
   evidence. Never commit the temporary base patches.
+
+## Releasing a flock home lock
+
+Seen 2× or more: a second `start()` on one home failed with `emo-daemon is
+already running for this home` after the first daemon had already shut down.
+A `flock` lock belongs to its open file description, so a child that inherits
+the locked descriptor across `fork` keeps the lock alive for as long as it is
+between `fork` and `exec`. Closing the descriptor does not release it. Unlock
+the description explicitly before closing it, and assert that a replacement
+owner acquires the home immediately after shutdown.
+
+Two traps when testing this. `Command::spawn` returns only after the child
+has exec'd, so a child parked in `pre_exec` needs its own thread plus a
+handshake byte, and the caller must release the child before joining that
+thread. And a test that parks the child in `pre_exec` inherits *every*
+descriptor the parent has open, so the parent must not hold descriptors that
+the test asserts on afterwards.

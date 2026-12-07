@@ -82,6 +82,10 @@ pub enum EmoError {
     NotFound,
     #[error("daemon is unavailable")]
     Unavailable,
+    #[error(
+        "daemon does not advertise the required WeChat detection-only contract; stop the old daemon on the same home, confirm exit and lock release, then start and verify the new binary"
+    )]
+    DaemonIncompatible,
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
     #[error("JSON error: {0}")]
@@ -920,6 +924,8 @@ pub enum DesktopReasonCode {
     VersionUnknown,
     AccessibilityTreeUnavailable,
     UiStructureUnrecognized,
+    /// This release allows only content-free detection for this connector.
+    DesktopOperationsPaused,
     UnsupportedHost,
     NoActiveConversation,
     SendTargetNotAllowed,
@@ -957,6 +963,7 @@ impl DesktopReasonCode {
             Self::VersionUnknown => "version_unknown",
             Self::AccessibilityTreeUnavailable => "accessibility_tree_unavailable",
             Self::UiStructureUnrecognized => "ui_structure_unrecognized",
+            Self::DesktopOperationsPaused => "desktop_operations_paused",
             Self::UnsupportedHost => "unsupported_host",
             Self::NoActiveConversation => "no_active_conversation",
             Self::SendTargetNotAllowed => "send_target_not_allowed",
@@ -987,6 +994,7 @@ impl DesktopReasonCode {
             "version_unknown" => Self::VersionUnknown,
             "accessibility_tree_unavailable" => Self::AccessibilityTreeUnavailable,
             "ui_structure_unrecognized" => Self::UiStructureUnrecognized,
+            "desktop_operations_paused" => Self::DesktopOperationsPaused,
             "unsupported_host" => Self::UnsupportedHost,
             "no_active_conversation" => Self::NoActiveConversation,
             "send_target_not_allowed" => Self::SendTargetNotAllowed,
@@ -1034,6 +1042,52 @@ impl DesktopCapabilities {
     }
 }
 
+/// Whether a desktop connector completely traversed the accessibility tree.
+/// Any result other than `Complete` fails structural readiness closed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DesktopTreeTraversalStatus {
+    NotAttempted,
+    Complete,
+    DepthExhausted,
+    NodeBudgetExhausted,
+    ChildEnumerationFailed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DesktopGateStatus {
+    Pass,
+    Blocked,
+    Unverified,
+}
+
+/// One named, content-free structural diagnostic gate.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DesktopDiagnosticGate {
+    pub name: String,
+    pub status: DesktopGateStatus,
+}
+
+/// Metadata-only diagnostics produced inside the process that performed the
+/// desktop observation. This intentionally has no labels, identifiers, drafts,
+/// message bodies, or other accessibility strings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DesktopStructuralDiagnostics {
+    pub observer_process_id: u32,
+    pub traversal: DesktopTreeTraversalStatus,
+    pub ax_tree_complete: bool,
+    pub node_count: usize,
+    pub visible_row_count: usize,
+    pub conversation_count: usize,
+    pub identity_count: usize,
+    pub selected_count: usize,
+    pub composer_empty: Option<bool>,
+    pub send_control_count: usize,
+    pub send_structure_ready: bool,
+    pub gates: Vec<DesktopDiagnosticGate>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DesktopStatus {
     pub connector: String,
@@ -1042,6 +1096,10 @@ pub struct DesktopStatus {
     pub capabilities: DesktopCapabilities,
     /// Bundle version reported by the operating system. No UI text.
     pub app_version: Option<String>,
+    /// Optional process-specific structural metadata. Connectors that do not
+    /// expose it keep `None`; no UI text is ever carried here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diagnostics: Option<DesktopStructuralDiagnostics>,
 }
 
 impl DesktopStatus {
@@ -1058,7 +1116,13 @@ impl DesktopStatus {
             reason,
             capabilities,
             app_version,
+            diagnostics: None,
         }
+    }
+
+    pub fn with_diagnostics(mut self, diagnostics: DesktopStructuralDiagnostics) -> Self {
+        self.diagnostics = Some(diagnostics);
+        self
     }
 }
 

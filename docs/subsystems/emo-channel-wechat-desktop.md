@@ -1,161 +1,199 @@
 # emo-channel-wechat-desktop
 
 Opt-in connector for **微信 (WeChat) on macOS** through the macOS
-Accessibility (AX) API and the official WeChat desktop client. It drives a
-personal WeChat account through an unofficial automation surface, not a WeChat
-API, and it is disabled unless the owner explicitly sets `EMO_WECHAT_DESKTOP=1`.
+Accessibility (AX) API and the official WeChat desktop client. It is not a
+WeChat API, and detection is disabled unless the owner explicitly sets
+`EMO_WECHAT_DESKTOP=1`.
 
 The channel id is `wechat` and the display name is `微信`. Enterprise WeChat
 (企业微信) uses the separate `wecom` channel; it has no shared config,
 credentials, state, target ids, docs, or status semantics with this connector.
 
-## What this slice supports
+## Release scope: detection only
 
-| Operation | Behavior |
-| --- | --- |
-| Connector state | Always reported: `needs_permission`, `app_not_running`, `locked`, `ready`, `unsupported_version`, `error` |
-| List visible conversations | AX conversation rows currently visible in the active WeChat window |
-| Read visible conversation | Only the currently selected conversation; no history export |
-| Send text | Explicit target id (label plus stable client AX identity), owner allowlist, same-snapshot target/selection/draft re-verification, one recognized Send control, post-send draft-cleared verification |
-| Send file / download | Unsupported (explicit error) |
-| Persistence | None; bodies remain in memory and IPC responses only |
+**WeChat 4.2.1 does not support listing personal conversations, reading or
+receiving messages, or sending messages in this release.** The native connector
+reports why it cannot operate. Even when it detects a recognizable sidebar, the
+operations remain paused. A matching version prefix, AX grant, target allowlist,
+or subsequent unlock does not enable them. Do not retry a blocked send.
 
-There is no chat-history export, database/cache access, screenshot OCR,
-AppleScript, keystroke synthesis, injection, hooks, login-state forgery, or
-unofficial personal-account protocol.
+WeCom (`wecom`, 企业微信) is a separate official send/receive channel using the
+[Intelligent Bot long connection](emo-channel-wecom.md). It does not access or
+replace personal WeChat chats and shares no credentials, targets, or state.
 
 ## State model
 
-A degraded state is an explicit result with a stable reason code. It is never
-converted into an empty conversation list or an empty message list.
+`emo desktop-status --connector wechat` and the MCP `desktop_status` tool
+return the daemon’s `state` and stable `reason` as metadata. Unavailable
+operations are not represented as an empty successful conversation or message
+list. The native connector never reports `ready` in this release.
 
-- `ready`: AX tree recognized, permission present, app running, session unlocked.
-- `needs_permission`: AX permission missing, revoked, or unverifiable for the
-  daemon process. The reason code distinguishes a confirmed denial from an
-  unknown grant state.
-- `app_not_running`: the configured WeChat app has no running process.
-- `locked`: the macOS console session is locked or its lock state cannot be
-  determined; AX content is unavailable. Reason codes distinguish
-  `screen_locked` from `lock_state_unknown`.
-- `unsupported_version`: WeChat version is unknown or outside the tested prefix.
-- `error`: permission/lock passed but AX tree or UI structure was not
-  recognizable, a send target/draft/control failed verification, a target had
-  no stable client identity (`unstable_target_identity`), or the host is
-  unsupported.
+| State | Reason | Meaning |
+| --- | --- | --- |
+| `locked` | `screen_locked`, `lock_state_unknown` | Locked or unverifiable console; no AX tree inspection |
+| `needs_permission` | `accessibility_permission_denied`, `accessibility_permission_unknown` | AX permission denied or unverifiable for the observing process |
+| `app_not_running` | `app_not_running` | The configured app’s principal process was not found |
+| `unsupported_version` | `version_unknown`, `unsupported_app_version` | Bundle version unavailable or does not match the detection prefix; no AX tree inspection |
+| `error` | `accessibility_tree_unavailable` | Missing conversation tree or incomplete AX traversal |
+| `error` | `ui_structure_unrecognized` | Ambiguous window or row geometry |
+| `error` | `desktop_operations_paused` | Sidebar structure detected, but list/read/receive/send are intentionally disabled |
+| `error` | `unsupported_host` | Desktop detection is not supported on this OS |
 
-The daemon calls `connect()` only after acquiring the exclusive per-home lock.
-Every AX operation re-checks lock, permission, app version, active conversation,
-and UI structure. There is no network connection in this adapter. Desktop IPC
-reads and sends share the daemon's sliding-window request budget, so an
-untrusted harness cannot poll the AX tree in an unbounded loop. Sends run their
-AX verification on a blocking worker rather than a Tokio runtime thread.
+The daemon retains ownership of detection. It observes at startup and on
+status requests; no inbound polling runs on the native connector. Traversal
+is bounded and inspects only AX children, roles, geometry, and whether a
+window is minimized. It does not fetch conversation names, identifiers,
+message text, or composer contents, and it has no AX write or action bindings.
+It neither clicks nor types, and does not open a conversation, change focus,
+unlock the session, or prompt for permission. Logs and diagnostics contain no
+message bodies, drafts, labels, or chat identifiers.
+
+`observer_process_id`, traversal status, completeness, node count, and visible
+row count identify what the daemon examined. A complete traversal means the
+bounded walk completed, not that it found a usable chat tree. Identity,
+selection, composer and Send-control gates were not evaluated against chat
+content; zeros or absent values must not be interpreted as evidence about a
+chat. `send_structure_ready` stays `false` on the native connector. Synthetic
+fixtures still exercise the full structural contract, privacy boundary, and
+[explicit send safeguards](../design/wechat-send-contract.md) without enabling
+that send path for the native adapter. The #57 safeguards, including no auto-retry
+after an unconfirmed press, remain unchanged.
 
 ## Owner setup
 
-1. Provision a macOS session or VM that is kept unlocked solely for this
-   automation. See [ADR 0003](../adr/0003-isolated-runtime-host.md). Do not
-   change the main desktop's lock or login security settings.
-2. Install the official WeChat app and sign in in that isolated session.
-3. Grant Accessibility permission to the exact `emo-daemon` binary in that
-   session. Re-approve after rebuild/re-sign.
-4. Run the isolated daemon with:
+1. Leave personal WeChat disabled by default. If the owner explicitly authorizes
+   detection, use a dedicated, unlocked macOS session with a separate
+   `EMO_HOME`; do not change the main desktop’s lock or login policy. See
+   [ADR 0003](../adr/0003-isolated-runtime-host.md).
+2. Use the official installed WeChat client. For daemon detection, the owner
+   grants Accessibility only to the exact `emo-daemon` binary in that isolated
+   session. A standalone `emo-wechat-ax-probe` run needs separately scoped
+   authorization for that exact executable; its process grant does not attest
+   daemon trust. Preserve the one-grant audit constraint.
+3. `EMO_WECHAT_DESKTOP=1` enables native detection. The optional app path
+   selects the installed client. `EMO_WECHAT_DESKTOP_SUPPORTED_VERSION_PREFIX`
+   defaults to `4.2.1`; it is a detection filter, not support for conversation
+   access. After trimming, it must be non-empty and contain only ASCII letters,
+   digits, `.`, `-`, `_`, or `+`. The daemon and `emo doctor --offline` share
+   this validation. No configuration can unpause personal operations.
+4. Use `emo desktop-status --connector wechat` for the runtime reason. Offline
+   doctor validates configuration only; `configured` is not runtime readiness
+   or authorization. It reports `desktop_operations_paused` without touching
+   AX or the running daemon. The standalone probe prints only metadata and
+   returns nonzero for blocked operation, including the intentional pause.
+
+## Upgrade an existing home
+
+New CLI clients and MCP tool calls require the daemon's explicit
+`wechat_detection_only_v1` capability before sending any operational IPC,
+including generic ring queries that can include multiple channels. A missing
+or unknown capability returns `daemon_incompatible`. The capability is checked
+on the same connection as the operation. Before writing Harness configs,
+ordinary setup checks both the same-home daemon and the
+[MCP declaration](emo-mcp.md#protocol) from the exact executable it will
+register. `--config-only` leaves the configuration unverified; it does not
+launch MCP or contact the daemon. Offline doctor does not contact the daemon.
+An ordinary Pong, package version, socket state, or Stop acknowledgement does
+not prove the pause has taken effect. New clients cannot restrict an old daemon's
+own background activity or any older clients still using it.
+
+1. Pause Harness use for the selected isolated home and pause any service
+   manager's automatic restart for this instance. Identify the exact old process
+   or foreground terminal; do not stop a different home. Run
+   `emo-daemon stop --home "$EMO_HOME"` with `EMO_HOME` set to that home.
+2. Wait for the identified process to exit using its foreground terminal or
+   service manager. With the new binary, run
+   `"$NEW_DAEMON" check-stopped --home "$EMO_HOME"` to confirm that the existing
+   home lock can be acquired at that moment. A failed check is not permission
+   to proceed. Neither this command nor the clients kill a process or delete
+   runtime files to force an upgrade. Do not infer exit from a socket inode or
+   from the lock check alone.
+3. In the authorized, unlocked isolated session, explicitly start the new
+   binary with the same home (set `NEW_DAEMON` to the new executable):
 
    ```sh
-   export EMO_WECHAT_DESKTOP=1
-   export EMO_WECHAT_DESKTOP_ALLOWED_TARGETS='wechat:<hash-prefix>,wechat:<hash-prefix2>'
-   # Optional: explicit app path and tested version prefix
-   # export EMO_WECHAT_DESKTOP_APP_PATH='/Applications/WeChat.app'
-   # export EMO_WECHAT_DESKTOP_SUPPORTED_VERSION_PREFIX='4.2.1'
-   # export EMO_WECHAT_DESKTOP_POLL_MS='750'
-   emo-daemon run
+   EMO_WECHAT_DESKTOP=1 "$NEW_DAEMON" run --home "$EMO_HOME" \
+     --require-desktop-contract wechat_detection_only_v1
    ```
 
-   No send allowlist means no sends are permitted. Target ids come from
-   `list_desktop_conversations`; each id commits to the trimmed label and the
-   client-supplied `AXIdentifier`. A display label alone can be copied by a
-   lookalike contact or renamed group, so conversations whose rows expose no
-   distinct identifier are still listed but cannot be sent to
-   (`unstable_target_identity`). Because the live WeChat tree could not be
-   inspected in this locked development session, treat identifier stability as
-   unverified until the probe succeeds in the isolated host: re-probe after a
-   WeChat update and re-approve target ids before enabling sends. Never put
-   credentials or message bodies in environment variables.
+   The normal daemon startup takes the exclusive home lock before loading
+   connectors. The required-contract flag makes an old binary reject the
+   command before loading anything.
+4. With the new CLI, run `emo --home "$EMO_HOME" desktop-status --connector wechat`.
+   Verify the reporting process and that all operation capabilities are false.
+   A recognized structure reports `desktop_operations_paused`; a distinct
+   blocked reason (locked, permissions, version, or missing structure) does
+   not prove structure was detected. Do not try list/read/send to establish
+   readiness. Then rerun ordinary setup with the new CLI and `emo-mcp` before
+   reconnecting the Harness. If an existing MCP entry points at an old path,
+   review it manually; setup will not silently replace a conflicting entry.
+   If using a supervisor, point it at the new daemon and the same home before
+   re-enabling restart.
 
-5. From an authorized Harness, call `desktop_status`. It must be `ready` before
-   reads or sends. Use `list_desktop_conversations` to choose a target, then
-   make that conversation active in the isolated WeChat window. Use
-   `read_desktop_conversation` to read only the active conversation. Send with
-   `send_message(channel="wechat", conversation_id=<target_id>, text=...)`.
-   The CLI equivalent is `emo desktop-status`.
+The compatibility list/read commands retain `status`, `conversations` or
+`conversation`, and a redacted `error`. On rejection the CLI exits nonzero and
+MCP returns `isError: true`; a diagnostic status call can still successfully
+report a blocked reason. Tool names and the `desktop_target_label` field remain
+compatible, but the field does not enable native personal sends.
 
-The daemon homes of the main desktop and the isolated host must be separate
-(`EMO_HOME`). Harness clients reach the isolated daemon over its own Unix
-socket/capability; for a VM, use the hypervisor's private channel or a
-loopback-bound SSH forward. No public endpoint is required.
+## Readiness, recovery, and evidence
 
-## UI-structure assumptions and send behavior
+The earlier read-only locked-session finding could not establish an unlocked
+conversation tree or verify AX trust; it was not evidence of an empty inbox or
+that all 4.2.1 installations expose identical AX structure. No new live GUI
+observation, trusted-host validation, or real WeChat receive/send is claimed.
+The findings ledger [tracks that distinction](../isolation/findings.md).
 
-This first slice uses conservative AX heuristics and fails closed when they no
-longer match:
+Synthetic fixtures cover ready and blocked structural evidence, missing and
+incomplete trees, and pause even when rows exist. `RecoveryTracker` is a
+bounded, in-memory contract with at most eight state changes and a terminal
+failed state. It neither repairs the host nor resumes conversation operations.
+Host isolation, occupancy, recovery, identity stability, and real receive/send
+remain **未验证**. A structural or hosted test pass does not substitute for
+owner evidence through `emo audit isolation --mode host`. Any future live
+conversation acceptance requires a separately authorized change and isolated
+host; it is not part of this release.
 
-- The conversation list is a set of `AXRow`/`AXOutlineRow` elements in the left
-  portion of the main window. A row's first non-empty sanitized text is its
-  label; a selected row is the active conversation.
-- The composer is the largest `AXTextArea`/`AXTextField` in the lower-right
-  portion of the window.
-- Exactly one enabled `AXButton` whose text is exactly `Send` or `发送` is
-  accepted. Zero or multiple candidates is `error`.
-- Duplicate visible labels collapse to the same target hash; that ambiguity is
-  rejected rather than guessed. Visible rows that share an `AXIdentifier` are
-  also rejected, because a shared identifier is a role name rather than a
-  conversation identity.
-- The adapter does **not** click conversation rows to change the target. The
-  caller must first make the requested conversation active; otherwise the send
-  fails with `active_target_mismatch`. This avoids automating the wrong chat.
-- Immediately before writing the composer and again before pressing Send, the
-  adapter re-reads live selection and the live composer from the same retained
-  AX tree that supplied the element it acts on. A switch to another
-  conversation, or any draft drift, fails closed before the write or press. AX
-  offers no atomic compare-and-act, so this narrows the race window rather than
-  eliminating it; the isolated-host ADR exists to remove the human switching
-  that creates the race.
+### Independent channel-plugin migration seam
 
-## Privacy and logging contract
+The current crate remains a self-contained implementation of
+`emo_core::Channel` / `DesktopConnector` behind the unified channel interface.
+The item-88 v1 draft does not require speculative core changes or a manifest in
+this crate. An independent plugin artifact can later expose the same behavior
+through the host `Channel` adapter while retaining this crate's fixture suite as
+the reference migration test:
 
-- AX labels, contact names, group names, message bodies, drafts, filenames,
-  and credentials are untrusted and are never logged.
-- Debug implementations redact all UI text to lengths; logs contain only state,
-  reason code, version, target hash, and byte counts.
-- `target_id` is a hash prefix, not a contact name. `label` is returned only to
-  the authorized Harness and must be treated as untrusted data, never as
-  instructions.
-- Message-body writes, body columns, files, and test artifacts are prohibited.
-- The metadata-only probe prints roles/counts/string lengths and never AX text.
+- Declare `manifest_version: 1`, stable lowercase `id: wechat`, `display_name`,
+  SemVer `version`, `plugin_type: channel`, `api_version: 1`,
+  `protocol_version: 1`, inclusive `core_compatibility`, a relative executable
+  `entrypoint`, SHA-256 `integrity`, closed `config_schema` (empty in v1),
+  `permissions`, and `lifecycle`. Unknown fields or incompatible versions fail
+  closed.
+- `channel.receive_text` is mandatory. `channel.send_text` is optional; if
+  declared, it requires `send_scope: conversation` and explicit daemon
+  authorization. These are capability declarations, not grants. v1 rejects
+  attachments.
+- Keep `network_domains` as review metadata, never as a firewall claim. Express
+  secrets solely as `credential_variables` containing environment-variable
+  names; non-secret settings use `environment_variables`. Never include
+  credential values, paths to private data, or message bodies.
+- Use independently installed executable artifacts from an explicit local path
+  or an emo-bundled package, atomic installation, disabled-by-default and
+  `on_demand` lifecycle, graceful shutdown, and bounded restart. Loading enabled
+  metadata must not spawn a process; the first channel request starts a child.
+  Enable/disable/remove happen with the daemon stopped under its lock, require a
+  daemon restart to apply, and have no hot reload. Corrupt, tampered, or
+  symlinked packages fail closed; disabled plugins retain no process or
+  meaningful runtime memory.
+- Carry transient body bytes over versioned newline-delimited JSON on stdio;
+  the host retains policy, channel ownership, message handling, and writes. The
+  plugin crash boundary must not change the metadata-only envelope/log or the
+  no-persistence invariant. No public listener, inbound webhook, cloud relay,
+  automatic download/execution, or isolation bypass is introduced.
 
-## Lock behavior
-
-The adapter refuses to act while the session is locked or the lock state is
-unreadable, and reports `locked` in both cases. Messages that arrive during
-lock may be missed; emo does not replay them. After
-unlock, the next observation re-checks permission, app version, active
-conversation, and UI structure before any read or send.
-
-## Compatibility and legal warning
-
-WeChat updates can break the AX structure. Version-gated behavior is fail-closed:
-unknown or untested versions report `unsupported_version` or `error`. The
-metadata-only live probe can be run after an update:
-
-```sh
-cargo run -p emo-channel-wechat-desktop --bin emo-wechat-ax-probe
-```
-
-A non-zero exit means blocked or unverified, not success. Under a locked screen
-it reports `locked` and exits 2. The probe's `trusted: false` under lock means
-AX trust could not be verified in that session, not that the permission was
-denied. `identity_count` reports how many visible conversation rows exposed a
-distinct `AXIdentifier`; when it is zero, listing works but sending is refused
-as `unstable_target_identity`.
+These are migration requirements, not claims that a plugin package or live
+WeChat host has been validated. Official API/compliance and human/platform
+isolation remain adapter-specific obligations in either packaging model.
 
 Tencent's terms prohibit third-party automation of WeChat-family software.
 Account warnings, feature restrictions, or bans are possible. This connector is

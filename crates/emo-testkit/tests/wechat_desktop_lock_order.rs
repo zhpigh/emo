@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use emo_channel_wechat_desktop::{
     DesktopUi, UiObservation, VisibleConversation, VisibleTarget, WeChatDesktopChannel,
-    config::WeChatDesktopConfig, target_id_for,
+    config::WeChatDesktopConfig, readiness::ComposerStatus, target_id_for,
 };
 use emo_core::{DesktopConnectorState, DesktopFailure, DesktopReasonCode, SecretBytes};
 use emo_daemon::{EmoPaths, ServerConfig, start};
@@ -25,6 +25,14 @@ impl CountingUi {
                 state: DesktopConnectorState::Ready,
                 reason: DesktopReasonCode::None,
                 app_version: Some("4.2.1".into()),
+                locked: false,
+                trusted: true,
+                app_running: true,
+                traversal: emo_channel_wechat_desktop::readiness::AxTraversalStatus::Complete,
+                node_count: 3,
+                visible_row_count: 1,
+                composer_status: ComposerStatus::Empty,
+                send_control_count: 1,
                 conversations: vec![VisibleTarget {
                     target_id: target_id.clone(),
                     label: label.into(),
@@ -76,7 +84,8 @@ fn channel(ui: &Arc<CountingUi>) -> Arc<WeChatDesktopChannel> {
         "4.2.1",
         vec![target_id_for("lock-order", Some("lock-order-identity"))],
         Duration::from_millis(250),
-    );
+    )
+    .expect("test version prefix must be valid");
     WeChatDesktopChannel::with_ui(config, Arc::clone(ui) as Arc<dyn DesktopUi>)
 }
 

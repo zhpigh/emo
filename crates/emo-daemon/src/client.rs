@@ -58,12 +58,54 @@ impl IpcClient {
     }
 
     pub async fn ping(&self) -> EmoResult<()> {
-        match self.request(Command::Ping).await? {
-            ResponseBody::Pong { .. } => Ok(()),
-            other => Err(EmoError::Ipc(format!(
-                "unexpected ping response: {}",
-                response_kind(&other)
-            ))),
+        let (mut reader, mut writer, token) = self.connect().await?;
+        self.require_detection_contract(&mut reader, &mut writer, &token)
+            .await
+    }
+
+    async fn connect(
+        &self,
+    ) -> EmoResult<(
+        IpcLineReader<tokio::net::unix::OwnedReadHalf>,
+        tokio::net::unix::OwnedWriteHalf,
+        Zeroizing<String>,
+    )> {
+        let token_path = self.token_path.clone();
+        let token = tokio::task::spawn_blocking(move || read_token(&token_path))
+            .await
+            .map_err(|_| EmoError::Unavailable)?
+            .map_err(|_| EmoError::Unavailable)?;
+        let stream = tokio::time::timeout(
+            Duration::from_secs(5),
+            UnixStream::connect(&self.socket_path),
+        )
+        .await
+        .map_err(|_| EmoError::Unavailable)?
+        .map_err(|_| EmoError::Unavailable)?;
+        let (reader, writer) = stream.into_split();
+        Ok((IpcLineReader::new(reader), writer, token))
+    }
+
+    async fn require_detection_contract(
+        &self,
+        reader: &mut IpcLineReader<tokio::net::unix::OwnedReadHalf>,
+        writer: &mut tokio::net::unix::OwnedWriteHalf,
+        token: &Zeroizing<String>,
+    ) -> EmoResult<()> {
+        let probe = Request {
+            protocol: PROTOCOL_VERSION,
+            token: token.clone(),
+            id: self.next_id.fetch_add(1, Ordering::Relaxed),
+            command: Command::Ping,
+        };
+        match Self::exchange(reader, writer, probe, DEFAULT_RESPONSE_TIMEOUT).await {
+            Ok(ResponseBody::Pong {
+                desktop_contract: Some(contract),
+                ..
+            }) if contract == crate::ipc::WECHAT_DETECTION_ONLY => Ok(()),
+            // Never surface unknown peer data as an upgrade diagnostic, and
+            // never interpret an unproven peer as permission to start a daemon.
+            _ => Err(EmoError::DaemonIncompatible),
         }
     }
 
@@ -83,23 +125,34 @@ impl IpcClient {
         command: Command,
         timeout: Duration,
     ) -> EmoResult<ResponseBody> {
-        // A LINE confirmation is a one-shot, side-effecting operation. Once
-        // the request bytes are on the wire, a transport failure cannot prove
-        // that the push did not happen, so it must surface as an unknown
-        // delivery outcome instead of a retryable error.
-        let line_confirmation = matches!(&command, Command::ConfirmLineSend { .. });
-        let token_path = self.token_path.clone();
-        let token = tokio::task::spawn_blocking(move || read_token(&token_path))
-            .await
-            .map_err(|_| EmoError::Unavailable)?
-            .map_err(|_| EmoError::Unavailable)?;
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let (mut reader, mut writer, token) = self.connect().await?;
+        // Generic operations can expose personal WeChat data even without
+        // naming a channel. Verify every operational request on the same
+        // stream, not a cached result from a potentially different daemon.
+        // Allow liveness probing and manual Stop for legacy migration.
+        if !matches!(&command, Command::Ping | Command::Stop) {
+            self.require_detection_contract(&mut reader, &mut writer, &token)
+                .await?;
+        }
         let request = Request {
             protocol: PROTOCOL_VERSION,
             token,
-            id,
+            id: self.next_id.fetch_add(1, Ordering::Relaxed),
             command,
         };
+        Self::exchange(&mut reader, &mut writer, request, timeout).await
+    }
+
+    async fn exchange(
+        reader: &mut IpcLineReader<tokio::net::unix::OwnedReadHalf>,
+        writer: &mut tokio::net::unix::OwnedWriteHalf,
+        request: Request,
+        timeout: Duration,
+    ) -> EmoResult<ResponseBody> {
+        // LINE failures after transmission must preserve unknown delivery.
+        // The probe runs separately, before sending any confirmation bytes.
+        let line_confirmation = matches!(&request.command, Command::ConfirmLineSend { .. });
+        let id = request.id;
         // A caller-supplied deadline covers server-side waits; a send needs at
         // least the daemon's own send budget. Use whichever is longer so a
         // slow but successful send is never reported as a disconnect.
@@ -107,14 +160,6 @@ impl IpcClient {
         let encoded = encode_line(&request)?;
         drop(request);
 
-        let stream = tokio::time::timeout(
-            Duration::from_secs(5),
-            UnixStream::connect(&self.socket_path),
-        )
-        .await
-        .map_err(|_| EmoError::Unavailable)?
-        .map_err(|_| EmoError::Unavailable)?;
-        let (reader, mut writer) = stream.into_split();
         writer.write_all(&encoded).await.map_err(|_| {
             if line_confirmation {
                 EmoError::DeliveryOutcomeUnknown
@@ -131,7 +176,6 @@ impl IpcClient {
             }
         })?;
 
-        let mut reader = IpcLineReader::new(reader);
         let line = tokio::time::timeout(timeout, reader.read_line(false))
             .await
             .map_err(|_| {
@@ -153,7 +197,6 @@ impl IpcClient {
             } else {
                 EmoError::IpcDisconnected
             })?;
-        drop(reader);
         if matches!(line.as_slice(), b"\n" | b"\r\n") {
             return Err(if line_confirmation {
                 EmoError::DeliveryOutcomeUnknown
@@ -169,11 +212,11 @@ impl IpcClient {
             }
         })?;
         drop(line);
-        if response.id != id {
+        if response.id != id || response.protocol != PROTOCOL_VERSION {
             return Err(if line_confirmation {
                 EmoError::DeliveryOutcomeUnknown
             } else {
-                EmoError::Ipc("daemon response id mismatch".into())
+                EmoError::Ipc("daemon response id or protocol mismatch".into())
             });
         }
         match response.body {
@@ -394,48 +437,22 @@ fn read_token(path: &Path) -> io::Result<Zeroizing<String>> {
     }
 }
 
-fn response_kind(body: &ResponseBody) -> &'static str {
-    match body {
-        ResponseBody::Pong { .. } => "pong",
-        ResponseBody::Status { .. } => "status",
-        ResponseBody::Stopping => "stopping",
-        ResponseBody::Channels { .. } => "channels",
-        ResponseBody::Connections { .. } => "connections",
-        ResponseBody::Connection { .. } => "connection",
-        ResponseBody::Conversations { .. } => "conversations",
-        ResponseBody::Messages { .. } => "messages",
-        ResponseBody::WaitResult { .. } => "wait_result",
-        ResponseBody::WaitCancelled { .. } => "wait_cancelled",
-        ResponseBody::Sent { .. } => "sent",
-        ResponseBody::EmailPrepared { .. } => "email_prepared",
-        ResponseBody::EmailReview { .. } => "email_review",
-        ResponseBody::EmailApproved => "email_approved",
-        ResponseBody::SentButRecordingFailed { .. } => "sent_but_recording_failed",
-        ResponseBody::ApprovalPending { .. } => "approval_pending",
-        ResponseBody::LineSendPrepared { .. } => "line_send_prepared",
-        ResponseBody::LineSendPending { .. } => "line_send_pending",
-        ResponseBody::Subscribed => "subscribed",
-        ResponseBody::Event { .. } => "event",
-        ResponseBody::SubscriptionOverflow { .. } => "subscription_overflow",
-        ResponseBody::DesktopStatus { .. } => "desktop_status",
-        ResponseBody::DesktopConversations { .. } => "desktop_conversations",
-        ResponseBody::DesktopConversation { .. } => "desktop_conversation",
-        ResponseBody::Error { .. } => "error",
-    }
-}
-
 /// Start the daemon if it is not already answering, then wait for its socket
 /// and capability file to become usable.
 pub async fn ensure_running(paths: &EmoPaths) -> EmoResult<IpcClient> {
     let client = IpcClient::new(paths);
-    if client.ping().await.is_ok() {
-        return Ok(client);
+    match client.ping().await {
+        Ok(()) => return Ok(client),
+        Err(EmoError::Unavailable) => {}
+        Err(error) => return Err(error),
     }
     spawn_daemon(paths)?;
     for _ in 0..100 {
         tokio::time::sleep(Duration::from_millis(50)).await;
-        if client.ping().await.is_ok() {
-            return Ok(client);
+        match client.ping().await {
+            Ok(()) => return Ok(client),
+            Err(EmoError::Unavailable) => {}
+            Err(error) => return Err(error),
         }
     }
     Err(EmoError::Unavailable)
@@ -448,6 +465,9 @@ fn spawn_daemon(paths: &EmoPaths) -> EmoResult<()> {
         .arg("run")
         .arg("--home")
         .arg(&paths.root)
+        // Older binaries must reject this argument before starting a connector.
+        .arg("--require-desktop-contract")
+        .arg(crate::ipc::WECHAT_DETECTION_ONLY)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
@@ -594,8 +614,27 @@ mod line_tests {
     use tokio::io::{AsyncBufReadExt, BufReader};
     use tokio::net::UnixListener;
 
+    async fn answer_probe(lines: &mut tokio::io::Lines<BufReader<UnixStream>>) {
+        let probe: Request =
+            serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+        assert!(matches!(probe.command, Command::Ping));
+        let pong = Response::new(
+            probe.id,
+            ResponseBody::Pong {
+                version: "fixture".into(),
+                desktop_contract: Some(crate::ipc::WECHAT_DETECTION_ONLY.into()),
+            },
+        );
+        lines
+            .get_mut()
+            .write_all(&encode_line(&pong).unwrap())
+            .await
+            .unwrap();
+    }
+
     async fn silent_server(
         close_immediately: bool,
+        negotiate: bool,
     ) -> (TempDir, IpcClient, tokio::task::JoinHandle<()>) {
         let directory = tempfile::tempdir().unwrap();
         let socket_path = directory.path().join("daemon.sock");
@@ -605,6 +644,9 @@ mod line_tests {
         let task = tokio::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();
             let mut lines = BufReader::new(stream).lines();
+            if negotiate {
+                answer_probe(&mut lines).await;
+            }
             assert!(lines.next_line().await.unwrap().is_some());
             if !close_immediately {
                 std::future::pending::<()>().await;
@@ -626,6 +668,7 @@ mod line_tests {
         let task = tokio::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();
             let mut lines = BufReader::new(stream).lines();
+            answer_probe(&mut lines).await;
             let line = lines.next_line().await.unwrap().unwrap();
             let request: Request = serde_json::from_str(&line).unwrap();
             let response = Response::error(request.id, code, "fixture delivery outcome");
@@ -652,6 +695,7 @@ mod line_tests {
         let task = tokio::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();
             let mut lines = BufReader::new(stream).lines();
+            answer_probe(&mut lines).await;
             let line = lines.next_line().await.unwrap().unwrap();
             let request: Request = serde_json::from_str(&line).unwrap();
             let response = Response::new(request.id, ResponseBody::SentButRecordingFailed { sent });
@@ -669,6 +713,7 @@ mod line_tests {
 
     async fn raw_response_server(
         mut response: Vec<u8>,
+        negotiate: bool,
     ) -> (TempDir, IpcClient, tokio::task::JoinHandle<()>) {
         let directory = tempfile::tempdir().unwrap();
         let socket_path = directory.path().join("daemon.sock");
@@ -678,6 +723,9 @@ mod line_tests {
         let task = tokio::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();
             let mut lines = BufReader::new(stream).lines();
+            if negotiate {
+                answer_probe(&mut lines).await;
+            }
             assert!(lines.next_line().await.unwrap().is_some());
             response.push(b'\n');
             lines.get_mut().write_all(&response).await.unwrap();
@@ -774,18 +822,12 @@ mod line_tests {
             panic!("expected the recording-failed body, got {response:?}");
         };
         assert_eq!(recorded, sent);
-        // The caller can still tell this apart from a fully recorded send even
-        // though both are successes.
-        assert_eq!(
-            response_kind(&ResponseBody::SentButRecordingFailed { sent: recorded }),
-            "sent_but_recording_failed"
-        );
         server.await.unwrap();
     }
 
     #[tokio::test]
     async fn line_confirmation_malformed_response_has_unknown_delivery_outcome() {
-        let (_directory, client, server) = raw_response_server(b"not-json".to_vec()).await;
+        let (_directory, client, server) = raw_response_server(b"not-json".to_vec(), true).await;
         let error = client
             .request(Command::ConfirmLineSend {
                 operation_id: "fixture-operation".into(),
@@ -803,10 +845,11 @@ mod line_tests {
             999,
             ResponseBody::Pong {
                 version: "fixture".into(),
+                desktop_contract: None,
             },
         );
         let (_directory, client, server) =
-            raw_response_server(serde_json::to_vec(&response).unwrap()).await;
+            raw_response_server(serde_json::to_vec(&response).unwrap(), true).await;
         let error = client
             .request(Command::ConfirmLineSend {
                 operation_id: "fixture-operation".into(),
@@ -821,13 +864,14 @@ mod line_tests {
     #[tokio::test]
     async fn line_confirmation_unexpected_response_has_unknown_delivery_outcome() {
         let response = Response::new(
-            1,
+            2,
             ResponseBody::Pong {
                 version: "fixture".into(),
+                desktop_contract: None,
             },
         );
         let (_directory, client, server) =
-            raw_response_server(serde_json::to_vec(&response).unwrap()).await;
+            raw_response_server(serde_json::to_vec(&response).unwrap(), true).await;
         let error = client
             .request(Command::ConfirmLineSend {
                 operation_id: "fixture-operation".into(),
@@ -841,7 +885,7 @@ mod line_tests {
 
     #[tokio::test]
     async fn ordinary_ipc_malformed_response_remains_a_json_error() {
-        let (_directory, client, server) = raw_response_server(b"not-json".to_vec()).await;
+        let (_directory, client, server) = raw_response_server(b"not-json".to_vec(), false).await;
         let error = client.request(Command::Ping).await.unwrap_err();
         assert!(matches!(error, EmoError::Json(_)));
         server.await.unwrap();
@@ -849,7 +893,7 @@ mod line_tests {
 
     #[tokio::test]
     async fn line_confirmation_response_timeout_has_unknown_delivery_outcome() {
-        let (_directory, client, server) = silent_server(false).await;
+        let (_directory, client, server) = silent_server(false, true).await;
         let error = client
             .request_with_timeout(
                 Command::ConfirmLineSend {
@@ -871,7 +915,7 @@ mod line_tests {
 
     #[tokio::test]
     async fn line_confirmation_connection_close_has_unknown_delivery_outcome() {
-        let (_directory, client, server) = silent_server(true).await;
+        let (_directory, client, server) = silent_server(true, true).await;
         let error = client
             .request(Command::ConfirmLineSend {
                 operation_id: "fixture-operation".into(),
@@ -885,7 +929,7 @@ mod line_tests {
 
     #[tokio::test]
     async fn ordinary_ipc_timeout_remains_a_typed_timeout_error() {
-        let (_directory, client, server) = silent_server(false).await;
+        let (_directory, client, server) = silent_server(false, false).await;
         let error = client
             .request_with_timeout(Command::Ping, Duration::from_millis(20))
             .await
