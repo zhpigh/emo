@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# One command proves send -> receive -> reply -> no message body on disk for a
-# single channel. See scripts/dev/README.md for the channel/credential matrix.
+# Observe only on live channels. The send/receipt exercises are synthetic only.
+set +x +v  # Neither credentials nor received message bodies belong in traces.
 set -euo pipefail
 
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
@@ -29,10 +29,12 @@ Options:
   --bin-dir DIR        Directory containing emo, emo-daemon, and (for mock)
                        emo-verify-fixture (default: target/release, then
                        target/debug, then PATH)
-  --target ID          Conversation that receives the marker and the reply
-                       (or set EMO_VERIFY_TARGET)
+  --target ID          Exact conversation to observe (or set EMO_VERIFY_TARGET)
+  --sender-hash HASH   Live: expected envelope sender SHA-256 from trusted metadata
+  --plugin-package DIR Live Feishu/WeCom: local reviewed package (no discovery)
+  --manifest-sha256 H  Independently trusted digest of that exact plugin.json
   --timeout SECONDS    Seconds to wait for the inbound marker (default 300)
-  --non-interactive    Fail instead of waiting for an operator to send
+  --non-interactive    Never prompt (live observations always require a marker on stdin)
   --loopback           Synthetic-only branch: run the live orchestration against
                        a loopback fake daemon service (python3). It injects its
                        own synthetic credentials and never reads the operator's,
@@ -45,15 +47,10 @@ Options:
   --negative-control   Internal: make the mock fixture leak the marker on disk
   -h, --help           Show this help
 
-The inbound marker must be sent by a real account. emo uses official outbound
-APIs only, so this command cannot impersonate a user. Set
-EMO_VERIFY_PEER_SEND_CMD to a shell command that sends the marker as that
-account (the marker, target, and channel arrive in EMO_VERIFY_PEER_MARKER,
-EMO_VERIFY_PEER_TARGET, and EMO_VERIFY_CHANNEL); otherwise the command prints
-the marker and waits for you to send it from the real account.
-
-The reply is sent by the daemon through the official API. Credential values are
-never printed or written to any file.
+Live observation reads one fresh test marker (EMO-VERIFY-in-<32 lowercase hex>)
+from stdin. Coordinate it independently; do not pass message text on the command
+line. The verifier never drives a peer or sends a live reply. It cannot attest
+peer delivery. Mock and loopback still exercise a synthetic send and receipt.
 EOF
 }
 
@@ -141,6 +138,7 @@ collect_env() {
         value=$(var_value "$name")
         [ -n "$value" ] && COLLECTED_ENV+=("$name=$value")
     done
+    return 0 # An absent optional variable is not a collection failure.
 }
 
 # Channels that the synthetic loopback branch can drive.
@@ -195,6 +193,9 @@ LOOPBACK=0
 CHANNEL=""
 BIN_DIR="${EMO_BIN_DIR:-}"
 TARGET="${EMO_VERIFY_TARGET:-}"
+SENDER_HASH=""
+PLUGIN_PACKAGE=""
+MANIFEST_SHA256=""
 INBOUND_TIMEOUT="${EMO_VERIFY_TIMEOUT:-300}"
 CONNECT_TIMEOUT="${EMO_VERIFY_CONNECT_TIMEOUT:-60}"
 KEEP=0
@@ -210,6 +211,15 @@ while [ "$#" -gt 0 ]; do
         --target)
             [ "$#" -ge 2 ] || die "$EXIT_USAGE" "--target needs a value"
             TARGET="$2"
+            shift 2
+            ;;
+        --sender-hash|--plugin-package|--manifest-sha256)
+            [ "$#" -ge 2 ] || die "$EXIT_USAGE" "$1 needs a value"
+            case "$1" in
+                --sender-hash) SENDER_HASH=$2 ;;
+                --plugin-package) PLUGIN_PACKAGE=$2 ;;
+                --manifest-sha256) MANIFEST_SHA256=$2 ;;
+            esac
             shift 2
             ;;
         --timeout)
@@ -642,13 +652,13 @@ wait_for_inbound() {
             return 2
         fi
         if json=$(child "$EMO_CLI" --home "$EMO_HOME" \
-            recv --conversation "$TARGET" --limit 100 --json 2>"$DIAG/recv.err"); then
+            recv --conversation "$TARGET" --limit 100 --json 2>/dev/null); then
             # `recv --json` emits the shared success envelope:
             # {"ok":true,"data":{"kind":"messages","messages":[...]},...}.
             message_id=$(printf '%s\n' "$json" |
-                jq -r --arg marker "$INBOUND_MARKER" \
-                    '.data.messages[] | select(.text != null and (.text | contains($marker))) | .envelope.message_id' 2>/dev/null |
-                head -n 1 || true)
+                jq -er --arg marker "$INBOUND_MARKER" --arg source "$CHANNEL_ID" \
+                    --arg target "$TARGET" --arg sender "$SENDER_HASH" --arg mode "$RUN_MODE" \
+                    -f "$SCRIPT_DIR/lib/verify-inbound.jq" 2>/dev/null) || message_id=""
             if [ -n "$message_id" ]; then
                 INBOUND_MESSAGE_ID="$message_id"
                 return 0
@@ -733,6 +743,58 @@ else
     RUN_MODE=live
 fi
 
+if [ "$RUN_MODE" = live ]; then
+    evidence "channel=$CHANNEL" "mode=live" "send=BLOCKED" "reason=no-independent-per-send-approval" \
+        "peer_receipt=MISSING" "round_trip=UNVERIFIED"
+    [ -z "${EMO_VERIFY_PEER_SEND_CMD:-}" ] ||
+        die "$EXIT_USAGE" "phase=peer-hook result=BLOCKED: live peer commands are not supported"
+fi
+case "$RUN_MODE:$CHANNEL" in
+    live:feishu|live:wecom)
+        [[ -d "$PLUGIN_PACKAGE" && "$MANIFEST_SHA256" =~ ^[0-9a-f]{64}$ ]] ||
+            die "$EXIT_USAGE" "phase=plugin result=BLOCKED: need local reviewed --plugin-package and trusted --manifest-sha256"
+        ;;
+    *) [ -z "$PLUGIN_PACKAGE$MANIFEST_SHA256" ] || die "$EXIT_USAGE" "plugin inputs require a live Feishu or WeCom observation" ;;
+esac
+
+# A reviewed manifest pins the executable. Reject wrong/unreviewed packages
+# before install; recheck the private copy before enable (source may change).
+reviewed_manifest() {
+    local manifest=$1 digest
+    [ -f "$manifest" ] && [ ! -L "$manifest" ] || return 1
+    if require_command sha256sum; then
+        digest=$(sha256sum <"$manifest") || return 1
+    else
+        digest=$(shasum -a 256 <"$manifest") || return 1
+    fi
+    [ "${digest%% *}" = "$MANIFEST_SHA256" ] &&
+        jq -e --arg id "$CHANNEL_ID" '.id == $id and .plugin_type == "channel"' "$manifest" >/dev/null
+}
+
+prepare_plugin() {
+    reviewed_manifest "$PLUGIN_PACKAGE/plugin.json" &&
+        run_isolated "${PLUGIN_ENV[@]}" "$EMO_CLI" --home "$EMO_HOME" plugin install "$PLUGIN_PACKAGE" >/dev/null 2>&1 &&
+        reviewed_manifest "$EMO_HOME/plugins/$CHANNEL_ID/plugin.json" &&
+        run_isolated "${PLUGIN_ENV[@]}" "$EMO_CLI" --home "$EMO_HOME" plugin enable "$CHANNEL_ID" >/dev/null 2>&1
+}
+
+resolve_cli() {
+    EMO_CLI=$(resolve_binary emo EMO_BIN "$BIN_DIR") ||
+        die "$EXIT_BINARY" "emo binary not found; build with cargo build --workspace or set EMO_BIN/--bin-dir"
+    EMO_CLI=$(absolute_path "$EMO_CLI")
+}
+FAKE_HOME="$WORK/home"
+EMO_HOME="$FAKE_HOME/emo-home"
+LOGS="$FAKE_HOME/logs"
+DIAG="$WORK/diagnostics"
+mkdir -p "$EMO_HOME" "$LOGS" "$DIAG" "$WORK/tmp"
+if [ -n "$PLUGIN_PACKAGE" ]; then
+    PLUGIN_ENV=("HOME=$FAKE_HOME" "EMO_HOME=$EMO_HOME" "PATH=$PATH" "TMPDIR=$WORK/tmp")
+    resolve_cli
+    prepare_plugin || die "$EXIT_USAGE" "phase=plugin result=BLOCKED: install, reviewed manifest identity, channel type or explicit enable failed"
+    evidence "channel=$CHANNEL" "phase=plugin" "reviewed_digest=matched" "enabled=$CHANNEL_ID"
+fi
+
 COLLECTED_ENV=()
 if [ "$LOOPBACK" -eq 1 ]; then
     # Synthetic-only: never read the operator's credentials. The fake service
@@ -773,9 +835,7 @@ else
         "required=\"$(channel_required_vars "$CHANNEL")\""
 fi
 
-EMO_CLI=$(resolve_binary emo EMO_BIN "$BIN_DIR") ||
-    die "$EXIT_BINARY" "emo binary not found; build with cargo build --workspace or set EMO_BIN/--bin-dir"
-EMO_CLI=$(absolute_path "$EMO_CLI")
+[ -n "$EMO_CLI" ] || resolve_cli
 
 if [ "$CHANNEL" = mock ]; then
     FIXTURE_CLI=$(resolve_binary emo-verify-fixture EMO_VERIFY_FIXTURE_BIN "$BIN_DIR") ||
@@ -794,14 +854,23 @@ else
     DAEMON_CLI=$(resolve_binary emo-daemon EMO_DAEMON_BIN "$BIN_DIR") ||
         die "$EXIT_BINARY" "emo-daemon binary not found; build with cargo build --workspace or set EMO_DAEMON_BIN/--bin-dir"
     DAEMON_CLI=$(absolute_path "$DAEMON_CLI")
-    DAEMON_ENV_BIN="$DAEMON_CLI"
+    # A read racing with daemon exit must never launch a replacement connector.
+    DAEMON_ENV_BIN="$WORK/absent-emo-daemon"
 fi
 
-FAKE_HOME="$WORK/home"
-EMO_HOME="$FAKE_HOME/emo-home"
-LOGS="$FAKE_HOME/logs"
-DIAG="$WORK/diagnostics"
-mkdir -p "$EMO_HOME" "$LOGS" "$DIAG" "$WORK/peer" "$WORK/tmp"
+case "$RUN_MODE" in
+    mock) SENDER_HASH=$(sha256_hex fake-sender) ;;
+    loopback) SENDER_HASH=$(sha256_hex loopback-peer) ;;
+    live)
+        [[ "$SENDER_HASH" =~ ^[0-9a-f]{64}$ ]] || die "$EXIT_USAGE" "need trusted --sender-hash for a live observation"
+        if [ -t 0 ]; then
+            [ "$NON_INTERACTIVE" -eq 0 ] || die "$EXIT_USAGE" "non-interactive observation needs a marker on stdin"
+            printf 'Enter the independently coordinated test marker (input hidden): ' >&2
+        fi
+        IFS= read -rs INBOUND_MARKER && [[ "$INBOUND_MARKER" =~ ^EMO-VERIFY-in-[0-9a-f]{32}$ ]] ||
+            die "$EXIT_USAGE" "expected one canonical test marker line on stdin"
+        ;;
+esac
 
 # The fixed allowlist every child receives. The launcher first removes every
 # inherited exported variable, then exports only what this script adds, so
@@ -817,8 +886,8 @@ BASE_ENV=(
     "LANG=${LANG:-C}"
 )
 
-INBOUND_MARKER=$(make_marker in)
-REPLY_MARKER=$(make_marker out)
+[ "$RUN_MODE" = live ] || INBOUND_MARKER=$(make_marker in)
+REPLY_MARKER=$(make_marker out) # Also a never-sent canary for live artifact scans.
 start_scan_totals
 
 # --- start the daemon in an isolated home ----------------------------------
@@ -860,24 +929,23 @@ elif [ "$LOOPBACK" -eq 1 ]; then
         "daemon=loopback-fake" "home=$EMO_HOME" "platform=not-contacted"
 else
     run_constructed "${BASE_ENV[@]}" "${COLLECTED_ENV[@]}" \
-        "EMO_ALLOW_SEND=1" \
+        "EMO_ALLOW_SEND=0" \
         "EMO_ALLOWED_CHANNELS=$CHANNEL_ID" \
         "EMO_ALLOWED_CONVERSATIONS=$TARGET" \
         "$DAEMON_CLI" run --home "$EMO_HOME" \
-        >"$LOGS/daemon.log" 2>&1 &
+        > /dev/null 2>&1 < /dev/null &
     DAEMON_PID=$!
     evidence "channel=$CHANNEL" "phase=daemon-start" "mode=live" "daemon=emo-daemon" "home=$EMO_HOME"
 fi
 
 if ! wait_for_daemon; then
-    die "$EXIT_DAEMON" "phase=daemon-start result=FAIL: daemon did not become usable (see $LOGS/daemon.log)"
+    die "$EXIT_DAEMON" "phase=daemon-start result=FAIL: daemon did not become usable"
 fi
 printf '%s' "$DOCTOR_OUT" | grep -q -F "no message persistence: PASS" ||
     die "$EXIT_DAEMON" "phase=daemon-start result=FAIL: emo doctor did not confirm no message persistence"
 evidence "channel=$CHANNEL" "phase=daemon-start" "result=PASS" "socket=$EMO_HOME/run/emo.sock"
 
 if ! wait_for_connected; then
-    printf '%s\n' "$DOCTOR_OUT" | sed -n '/channels:/,$p' >&2 || true
     die "$EXIT_DAEMON" "phase=daemon-channel-connect channel=$CHANNEL_ID result=FAIL: channel did not report connected=true within ${CONNECT_TIMEOUT}s"
 fi
 evidence "channel=$CHANNEL" "phase=daemon-channel-connect" "result=PASS" "connected=true" "mode=$RUN_MODE"
@@ -893,30 +961,15 @@ if [ "$CHANNEL" = wechat ]; then
     evidence "channel=$CHANNEL" "phase=desktop-readiness" "result=PASS" "state=ready"
 fi
 
-# --- send the inbound marker (real account) and confirm the daemon saw it ---
+# --- confirm a fixture injection or independently coordinated observation ---
 
 if [ "$CHANNEL" = mock ]; then
-    evidence "channel=$CHANNEL" "phase=send-marker" "result=PASS" \
-        "marker=$INBOUND_MARKER" "source=fixture"
+    evidence "channel=$CHANNEL" "phase=send-marker" "result=PASS" "source=fixture"
 elif [ "$LOOPBACK" -eq 1 ]; then
     evidence "channel=$CHANNEL" "phase=send-marker" "result=PASS" \
-        "marker=$INBOUND_MARKER" "source=loopback-daemon" "delivery=synthetic-in-memory"
+        "source=loopback-daemon" "delivery=synthetic-in-memory"
 else
-    if [ -n "${EMO_VERIFY_PEER_SEND_CMD:-}" ]; then
-        EMO_VERIFY_PEER_MARKER="$INBOUND_MARKER" \
-            EMO_VERIFY_PEER_TARGET="$TARGET" \
-            EMO_VERIFY_CHANNEL="$CHANNEL" \
-            sh -c "$EMO_VERIFY_PEER_SEND_CMD" >"$WORK/peer/send.out" 2>"$WORK/peer/send.err" ||
-            die "$EXIT_RECEIVE" "phase=send-marker result=FAIL: peer send command failed; see $WORK/peer/send.err"
-        evidence "channel=$CHANNEL" "phase=send-marker" "result=PASS" \
-            "marker=$INBOUND_MARKER" "source=peer-command"
-    else
-        [ "$NON_INTERACTIVE" -eq 0 ] ||
-            die "$EXIT_RECEIVE" "phase=send-marker result=FAIL: no EMO_VERIFY_PEER_SEND_CMD and --non-interactive is set"
-        printf '\n[%s] ACTION channel=%s target=%s\nSend this exact text from a real account to the bot (add the platform mention if the channel requires one):\n\n    %s\n\nWaiting up to %s seconds for the daemon to receive it...\n\n' \
-            "$(timestamp_utc)" "$CHANNEL" "$TARGET" "$INBOUND_MARKER" "$INBOUND_TIMEOUT" >&2
-        evidence "channel=$CHANNEL" "phase=await-operator-send" "marker=$INBOUND_MARKER" "source=operator"
-    fi
+    evidence "channel=$CHANNEL" "phase=observation" "result=WAITING" "mode=live"
 fi
 
 inbound_rc=0
@@ -925,24 +978,24 @@ if [ "$inbound_rc" -eq 2 ]; then
     die "$EXIT_DAEMON" "phase=receive result=FAIL: daemon exited before the inbound marker arrived"
 fi
 if [ "$inbound_rc" -ne 0 ]; then
-    die "$EXIT_RECEIVE" "phase=receive result=TIMEOUT marker=$INBOUND_MARKER after ${INBOUND_TIMEOUT}s"
+    die "$EXIT_RECEIVE" "phase=receive result=TIMEOUT after ${INBOUND_TIMEOUT}s"
 fi
-evidence "channel=$CHANNEL" "phase=receive" "result=PASS" "marker=$INBOUND_MARKER" "message_id=$INBOUND_MESSAGE_ID"
+evidence "channel=$CHANNEL" "phase=receive" "result=OBSERVED" "mode=$RUN_MODE"
 
-# --- reply through the official API ----------------------------------------
-
-reply_out=$(child "$EMO_CLI" --home "$EMO_HOME" send \
-    --channel "$CHANNEL_ID" --to "$TARGET" --text "$REPLY_MARKER" \
-    --reply-to "$INBOUND_MESSAGE_ID" 2>"$DIAG/send.err") ||
-    die "$EXIT_SEND" "phase=reply result=FAIL: emo send failed; see $DIAG/send.err"
-REPLY_REF=$(printf '%s\n' "$reply_out" | jq -r '.message_id // empty')
-REPLY_SIZE=$(printf '%s\n' "$reply_out" | jq -r '.size // 0')
-[ -n "$REPLY_REF" ] ||
-    die "$EXIT_SEND" "phase=reply result=FAIL: daemon did not return a SentRef"
-[ "$REPLY_SIZE" = "${#REPLY_MARKER}" ] ||
-    die "$EXIT_DRIFT" "phase=reply result=FAIL: SentRef size=$REPLY_SIZE, marker size=${#REPLY_MARKER}"
-evidence "channel=$CHANNEL" "phase=reply" "result=PASS" "reply_marker=$REPLY_MARKER" \
-    "sent_ref=$REPLY_REF" "size=$REPLY_SIZE"
+# No live send call site: a target, marker, stdin or env flag is not approval.
+if [ "$RUN_MODE" = mock ] || [ "$RUN_MODE" = loopback ]; then
+    reply_out=$(child "$EMO_CLI" --home "$EMO_HOME" send \
+        --channel "$CHANNEL_ID" --to "$TARGET" --text "$REPLY_MARKER" \
+        --reply-to "$INBOUND_MESSAGE_ID" 2>"$DIAG/send.err") ||
+        die "$EXIT_SEND" "phase=reply result=FAIL: synthetic send failed"
+    REPLY_REF=$(printf '%s\n' "$reply_out" | jq -r '.message_id // empty')
+    REPLY_SIZE=$(printf '%s\n' "$reply_out" | jq -r '.size // 0')
+    [ -n "$REPLY_REF" ] ||
+        die "$EXIT_SEND" "phase=reply result=FAIL: daemon did not return a SentRef"
+    [ "$REPLY_SIZE" = "${#REPLY_MARKER}" ] ||
+        die "$EXIT_DRIFT" "phase=reply result=FAIL: SentRef size mismatch"
+    evidence "channel=$CHANNEL" "phase=reply" "result=PASS" "size=$REPLY_SIZE" "mode=$RUN_MODE"
+fi
 
 # --- scan live artifacts, stop cleanly, scan final artifacts -----------------
 
@@ -1020,5 +1073,10 @@ if [ "$TOTAL_HITS" -gt 0 ]; then
     die "$EXIT_LEAK" "落盘检查 FAIL: $TOTAL_HITS hit(s); marker reached disk or diagnostics"
 fi
 
-printf '[%s] VERIFY PASS channel=%s mode=%s inbound_marker=%s reply_marker=%s message_id=%s files=%s hits=0\n' \
-    "$(timestamp_utc)" "$CHANNEL" "$RUN_MODE" "$INBOUND_MARKER" "$REPLY_MARKER" "$INBOUND_MESSAGE_ID" "$SCAN_FILES_THIS_PASS"
+if [ "$RUN_MODE" = live ]; then
+    evidence "channel=$CHANNEL" "mode=live" "observation=MATCHED" "send=BLOCKED" \
+        "peer_receipt=MISSING" "round_trip=UNVERIFIED"
+else
+    printf '[%s] VERIFY PASS channel=%s mode=%s files=%s hits=0\n' \
+        "$(timestamp_utc)" "$CHANNEL" "$RUN_MODE" "$SCAN_FILES_THIS_PASS"
+fi
