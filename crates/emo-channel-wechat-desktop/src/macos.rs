@@ -2,6 +2,8 @@
 //! The live path inspects structure, never chat values or identifiers. It
 //! has no Accessibility write or action bindings.
 
+#[cfg(test)]
+use std::collections::BTreeMap;
 use std::ffi::{CString, c_char, c_double, c_int, c_long, c_void};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -1513,6 +1515,8 @@ mod tests {
         assert!(
             !evaluate_readiness(AxReadinessInput {
                 state_ready: true,
+                locked: false,
+                trusted: true,
                 app_running: true,
                 app_version: Some("4.2.1"),
                 supported_version_prefix: "4.2.1",
