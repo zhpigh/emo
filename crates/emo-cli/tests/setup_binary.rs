@@ -43,6 +43,75 @@ fn initialize_store(emo_home: &Path) {
 }
 
 #[test]
+fn binary_only_access_guide_and_printed_fallback_match_release_assets() {
+    let root = tempfile::tempdir().unwrap();
+    let cli = root.path().join("emo");
+    let home = root.path().join("home");
+    let user = root.path().join("user");
+    std::fs::create_dir(&user).unwrap();
+    std::fs::copy(env!("CARGO_BIN_EXE_emo"), &cli).unwrap();
+    let mcp = root.path().join("emo-mcp");
+    let daemon = root.path().join("emo-daemon");
+    write_executable(&mcp, "#!/bin/sh\nexit 1\n");
+    write_executable(&daemon, "#!/bin/sh\nexit 1\n");
+    let run = |args: &[&str]| {
+        let result = Command::new(&cli)
+            .args(args)
+            .env_clear()
+            .env("HOME", &user)
+            .env("EMO_HOME", &home)
+            .env("PATH", root.path())
+            .env("EMO_MCP_BIN", &mcp)
+            .env("EMO_DAEMON_BIN", &daemon)
+            .current_dir(&user)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        String::from_utf8(result.stdout).unwrap()
+    };
+    for (format, expected) in [
+        ("guide", setup::access_authority()),
+        ("manifest", setup::ACCESS_MANIFEST.to_owned()),
+        ("schema", setup::ACCESS_SCHEMA.to_owned()),
+    ] {
+        assert_eq!(run(&["access-guide", "--format", format]), expected);
+    }
+    assert!(!home.exists());
+    let preview = run(&["setup", "--dry-run"]);
+    for line in setup::PORTABLE_QUICKSTART
+        .lines()
+        .filter(|line| !line.is_empty())
+    {
+        assert!(preview.contains(line));
+    }
+    assert!(preview.contains("/absolute/path/to/emo-mcp"));
+    assert!(preview.contains("top-level mcpServers key is only an example"));
+    let json_start = preview.find("{\n    \"mcpServers\"").unwrap();
+    let json_end = preview[json_start..].find("\n  }").unwrap() + json_start + 4;
+    let recipe: Value = serde_json::from_str(&preview[json_start..json_end]).unwrap();
+    assert_eq!(
+        recipe["mcpServers"]["emo"],
+        serde_json::json!({
+            "type": "stdio", "command": "/absolute/path/to/emo-mcp", "args": [],
+            "env": {"EMO_HOME": "/absolute/path/to/emo-home"}
+        })
+    );
+    assert!(!preview.contains("--text <"));
+    assert!(!home.exists());
+    let output = run(&["setup", "--config-only"]);
+    assert!(output.contains("UNVERIFIED"));
+    let guide = std::fs::read_to_string(home.join("GUIDE.md")).unwrap();
+    assert!(guide.contains(setup::PORTABLE_QUICKSTART.trim_end()));
+    assert_eq!(guide, setup::guide_text());
+    assert!(guide.contains("emo access-guide --format manifest"));
+    assert!(guide.contains("emo access-guide --format schema"));
+}
+
+#[test]
 fn daemon_failure_exits_nonzero_without_writing_harness_config() {
     let user = tempfile::tempdir().unwrap();
     let emo = tempfile::tempdir().unwrap();

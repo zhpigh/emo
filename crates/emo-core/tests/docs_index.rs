@@ -1,7 +1,6 @@
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 fn workspace_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -93,34 +92,60 @@ fn subsystem_index_covers_every_page_and_crate() {
     assert_eq!(indexed, expected_pages);
 }
 
+fn broken_local_link(file: &Path, text: &str) -> Option<String> {
+    let mut remainder = text;
+    while let Some(start) = remainder.find("](") {
+        remainder = &remainder[start + 2..];
+        let Some(end) = remainder.find(')') else {
+            break;
+        };
+        let target = remainder[..end].trim();
+        remainder = &remainder[end + 1..];
+        if target.is_empty()
+            || target.starts_with("https://")
+            || target.starts_with("http://")
+            || target.starts_with('#')
+        {
+            continue;
+        }
+        let target = target.split('#').next().unwrap();
+        if !file.parent().unwrap().join(target).exists() {
+            return Some(target.to_owned());
+        }
+    }
+    None
+}
+
+#[test]
+fn broken_authority_link_negative_control() {
+    let file = workspace_root().join("plugins/claude-code/skills/emo/SKILL.md");
+    assert_eq!(
+        broken_local_link(&file, "[authority](../../docs/unified-access.md)"),
+        Some("../../docs/unified-access.md".to_owned())
+    );
+    assert_eq!(
+        broken_local_link(&file, "[authority](../../../../docs/unified-access.md)"),
+        None
+    );
+}
+
 #[test]
 fn all_markdown_links_to_local_files_resolve() {
     let root = workspace_root();
-    let docs = root.join("docs");
-    for file in markdown_files(&docs) {
+    let mut files = markdown_files(&root.join("docs"));
+    files.extend([
+        root.join("plugins/claude-code/skills/emo/SKILL.md"),
+        root.join("plugins/codex/AGENTS.md"),
+        root.join("plugins/generic/GUIDE.md"),
+    ]);
+    for file in files {
         let text = fs::read_to_string(&file).unwrap();
-        let mut remainder = text.as_str();
-        while let Some(start) = remainder.find("](") {
-            remainder = &remainder[start + 2..];
-            let Some(end) = remainder.find(')') else {
-                break;
-            };
-            let target = remainder[..end].trim();
-            remainder = &remainder[end + 1..];
-            if target.is_empty()
-                || target.starts_with("https://")
-                || target.starts_with("http://")
-                || target.starts_with('#')
-            {
-                continue;
-            }
-            let target = target.split('#').next().unwrap();
-            assert!(
-                file.parent().unwrap().join(target).exists(),
-                "{} has a broken local link: {target}",
-                file.display()
-            );
-        }
+        assert_eq!(
+            broken_local_link(&file, &text),
+            None,
+            "broken local link in {}",
+            file.display()
+        );
     }
 }
 
@@ -203,6 +228,7 @@ fn unified_access_documents_and_assets_are_indexed() {
     for asset in [
         "docs/assets/emo-unified-access.json",
         "docs/assets/emo-unified-access.schema.json",
+        "docs/assets/emo-portable-quickstart.md",
     ] {
         assert!(
             root.join(asset).is_file(),
@@ -212,19 +238,27 @@ fn unified_access_documents_and_assets_are_indexed() {
 }
 
 #[test]
-fn unified_access_consistency_check_passes() {
+fn unified_access_guides_share_the_portable_recipe() {
     let root = workspace_root();
-    let script = root.join("scripts/check-unified-access.rb");
-    assert!(script.is_file(), "missing {}", script.display());
-    let output = Command::new("ruby")
-        .arg(&script)
-        .current_dir(&root)
-        .output()
-        .expect("ruby is required by the unified-access docs check");
-    assert!(
-        output.status.success(),
-        "unified-access consistency check failed:\nstdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
+    let recipe = fs::read_to_string(root.join("docs/assets/emo-portable-quickstart.md")).unwrap();
+    assert!(recipe.contains("--text-stdin"));
+    assert!(recipe.contains("--ids-only"));
+    assert!(recipe.contains("get the user's explicit approval of the exact channel, destination"));
+    assert!(recipe.contains("Personal listing, reading, receiving, and sending stay paused"));
+    for path in [
+        "docs/unified-access.md",
+        "plugins/claude-code/skills/emo/SKILL.md",
+        "plugins/codex/AGENTS.md",
+        "plugins/generic/GUIDE.md",
+    ] {
+        let text = fs::read_to_string(root.join(path)).unwrap();
+        let (_, body) = recipe.split_once('\n').unwrap();
+        assert!(
+            text.contains(body.trim()),
+            "portable recipe drift in {path}"
+        );
+        assert!(text.contains("emo access-guide --format manifest"));
+        assert!(text.contains("emo access-guide --format schema"));
+        assert!(!text.contains("--text <"));
+    }
 }

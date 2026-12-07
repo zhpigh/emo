@@ -927,7 +927,6 @@ pub fn plan_with_policy(
     });
     guide_paths.push(shared_guide);
 
-    let fallback_channels = emo_onboarding::official_channel_ids().join("|");
     if harnesses.iter().all(|report| !report.detected) && mcp_ok {
         let (mcp_command, emo_home) = if options.dry_run || policy.config_only {
             (
@@ -957,9 +956,8 @@ pub fn plan_with_policy(
             ));
         }
         manual_steps.push(format!(
-            "Harness-independent fallback: `emo recv --conversation <id>` and \
-             `emo send --channel <{fallback_channels}> --to <id> --text <text>`. \
-             Email sends accept a bounded JSON header and body on stdin; never pass mail metadata or content in argv."
+            "Merge the server entry into your native MCP config format; the top-level mcpServers key is only an example.\n{ACCESS_DISCOVERY}\n\n{}",
+            PORTABLE_QUICKSTART.trim_end()
         ));
     }
 
@@ -984,7 +982,7 @@ pub fn plan_with_policy(
          EMO_EMAIL_ACCOUNT_<PREFIX>_AUTH_MODE, EMO_EMAIL_ACCOUNT_<PREFIX>_CREDENTIAL, and \
          EMO_EMAIL_ACCOUNT_<PREFIX>_FROM, plus EMO_EMAIL_IMAP_USERNAME and \
          EMO_EMAIL_SMTP_USERNAME. Run `emo doctor --offline --channel email` for \
-         environment-only readiness guidance; see docs/subsystems/emo-channel-email.md."
+         environment-only readiness guidance; follow the separate stdin request and owner approval rules in `emo access-guide`."
             .into(),
     );
     manual_steps.push(
@@ -2577,6 +2575,17 @@ fn write_temp_contents(
     Ok(())
 }
 
+pub const PORTABLE_QUICKSTART: &str =
+    include_str!("../../../docs/assets/emo-portable-quickstart.md");
+pub const ACCESS_MANIFEST: &str = include_str!("../../../docs/assets/emo-unified-access.json");
+pub const ACCESS_SCHEMA: &str = include_str!("../../../docs/assets/emo-unified-access.schema.json");
+const ACCESS_DISCOVERY: &str = "The release-matched authority is `emo access-guide`; use `emo access-guide --format manifest` for the template and `emo access-guide --format schema` for validation. These work offline without a source checkout. Adapt the native Skill format/frontmatter and MCP config for your Harness.";
+
+/// The installed binary carries the same authority and portable recipe as the checkout.
+pub fn access_authority() -> String {
+    include_str!("../../../docs/unified-access.md").to_owned()
+}
+
 pub fn guide_text() -> String {
     let official = emo_onboarding::official_channel_ids().join(", ");
     let implemented = emo_onboarding::channel_ids().join(", ");
@@ -2584,8 +2593,8 @@ pub fn guide_text() -> String {
         "---\nname: emo\ndescription: Read and send messages through the local emo daemon. \
          Implemented channels: {implemented}.\n---\n\n\
          # emo\n\n\
-         The authoritative entry-point contract is `docs/unified-access.md` in the emo source checkout. \
-         Adapt that standard MCP/CLI/Skill template for other Harnesses instead of adding a new adapter.\n\n\
+         {ACCESS_DISCOVERY}\n\n\
+         {PORTABLE_QUICKSTART}\n\n\
          Official API channels: {official}. Personal WeChat (`wechat`, 微信) is a separate \
          opt-in non-official desktop connector; WeCom (`wecom`, 企业微信) is not WeChat.\n\n\
          emo runs one resident daemon at `$EMO_HOME` and exposes the standard tools through the stateless `emo` MCP server:\n\n\
@@ -2599,10 +2608,9 @@ pub fn guide_text() -> String {
          enterprise messaging channel. If tools report `daemon_incompatible`, the operator must stop \
          the old daemon on the same home, confirm process exit and lock release, then explicitly \
          start and verify the new daemon before reconnecting this Harness.\n\n\
-         Every tool is a request to the daemon over a local Unix socket. Do not open a channel \
-         connection, start a second daemon, or start a second MCP server.\n\n\
-         If MCP tools are unavailable, use the CLI: `emo recv`, `emo send`, `emo doctor`, \
-         and `emo desktop-status` for personal WeChat detection.\n\n\
+         Every tool is a request to the daemon over a local Unix socket. Direct channel traffic is outbound only; \
+         an owner-approved user-owned Webhook gateway may forward verified requests to private Unix ingress, \
+         never to a TCP/public listener or relay.\n\n\
          Send targets: Feishu uses the chat id; DingTalk uses `user:<staff_id>` or \
          `group:<open_conversation_id>`; QQ uses `user:<user_openid>` or `group:<group_openid>`; \
          Discord uses `channel:<channel_id>` for guild text channels and DMs; WeCom \
@@ -2625,14 +2633,13 @@ pub fn guide_text() -> String {
          media download are unsupported; WhatsApp Cloud also does not implement receive, replies, \
          or templates. File sends on supported channels require `EMO_SEND_ROOT`; Telegram, Google \
          Chat, Matrix, Mastodon, Teams, WhatsApp Cloud, Viber, and Messenger currently support text \
-         only. Viber receive is blocked pending owner-approved public HTTPS webhook ingress; \
+         only. Viber receive is blocked pending owner-approved HTTPS ingress through a user-owned gateway; \
          WhatsApp Cloud and Messenger receive are not implemented. Do not claim Viber, WhatsApp \
          Cloud, or Messenger can receive messages.\n\n\
          Email (`email`, 邮件) is one unified channel: mailboxes and providers are internal \
-         accounts, not separate channels. CLI email sends read one bounded JSON header line and the body \
-         from stdin, never argv: use `{{\"from\":\"owner@example.test\",\"to\":[\"friend@example.test\"],\"subject\":\"...\"}}` \
-         with a newline before the body, then repeat the call with `{{\"draft\":\"email:draft:...\"}}` for delivery. \
-         The first call prepares a short-lived opaque draft, and the second supplies the identical body/file bytes. \
+         accounts, not separate channels. CLI email sends use the separate `emo send --channel email` recipe: \
+         one bounded JSON header line and the body via an in-memory stdin pipe, never argv or shell history. \
+         The first call prepares a short-lived opaque draft; a later request would supply that draft and the identical body/file bytes. \
          The draft is a binding/replay-control handle, not an approval capability. Every To/Cc/Bcc recipient \
          must be in the owner's per-account recipient allowlist; an empty list fails closed. Every external \
          send, including text-only or allowlisted mail, requires explicit per-send owner approval. No trustworthy \
@@ -2656,8 +2663,8 @@ pub fn guide_text() -> String {
          reply message id. Bare DingTalk, QQ, Discord, WeCom, Slack, Telegram, LINE, Matrix, \
          Mastodon, WhatsApp, Viber, and Messenger ids are rejected; Matrix ids without the leading \
          `!` are rejected. LINE receive and daemon reply remain unavailable pending an owner-approved \
-         inbound path; Viber receive is blocked pending owner-approved public HTTPS webhook \
-         ingress; WhatsApp Cloud and Messenger receive are not implemented. Do not claim Viber, \
+         inbound path; Viber receive is blocked pending owner-approved HTTPS ingress through a \
+         user-owned gateway; WhatsApp Cloud and Messenger receive are not implemented. Do not claim Viber, \
          WhatsApp Cloud, or Messenger can receive messages. Slack, Google Chat, LINE, Matrix, \
          Mastodon, WhatsApp Cloud, Viber, and Messenger file sends and inbound media download are \
          unsupported. File sends on supported channels require `EMO_SEND_ROOT`; Telegram, LINE, \
@@ -2667,7 +2674,7 @@ Channel plugins do not grant attachment capability; sending is disabled until th
          operator explicitly enables it.\n\n\
          WeChat (`wechat`, 微信) is a separate opt-in desktop channel for personal
          accounts; do not treat WeCom as the WeChat channel.\n\n\
-         Confirm the destination and content with the user before sending. LINE is stricter: MCP and \
+         Confirm the exact channel, destination and content or intended file with the user before sending. X requires the human-confirmed CLI flow; LINE is stricter: MCP and \
          non-interactive callers can only prepare an exact pending send and receive metadata only; \
          the daemon rejects direct LINE sends and requires a single-use, operation-bound owner \
          confirmation before budget charging or adapter execution. The owner must inspect the exact \
@@ -3460,12 +3467,8 @@ mod tests {
         assert!(!steps.contains("/absolute/path/to/emo-mcp"));
         assert!(!steps.contains("/absolute/path/to/emo-home"));
         assert!(steps.contains("does not write unknown Harness configs"));
-        assert!(steps.contains("recv --conversation"));
-        let official = emo_onboarding::official_channel_ids().join("|");
-        assert!(
-            steps.contains(&format!("<{official}>")),
-            "the fallback must list every official API channel"
-        );
+        assert!(steps.contains(PORTABLE_QUICKSTART.trim_end()));
+        assert!(steps.contains(ACCESS_DISCOVERY));
         for channel in emo_onboarding::CHANNELS {
             assert!(
                 steps.contains(&format!("(`{}`", channel.id)),

@@ -55,6 +55,11 @@ enum Command {
         #[arg(long)]
         config_only: bool,
     },
+    /// Print release-matched access guidance or its machine-readable assets, offline.
+    AccessGuide {
+        #[arg(long, value_enum, default_value = "guide")]
+        format: AccessGuideFormat,
+    },
     /// Report resident daemon status.
     Status,
     /// List configured channel capabilities.
@@ -117,6 +122,13 @@ enum Command {
         #[command(subcommand)]
         command: EmailCommand,
     },
+}
+
+#[derive(Clone, Debug, clap::ValueEnum)]
+enum AccessGuideFormat {
+    Guide,
+    Manifest,
+    Schema,
 }
 
 #[derive(Debug, Args)]
@@ -296,6 +308,18 @@ async fn main() -> ExitCode {
             return ExitCode::from(emo_api::exit::USAGE);
         }
     };
+    if let Command::AccessGuide { format } = &cli.command {
+        let document = match format {
+            AccessGuideFormat::Guide => setup::access_authority(),
+            AccessGuideFormat::Manifest => setup::ACCESS_MANIFEST.to_owned(),
+            AccessGuideFormat::Schema => setup::ACCESS_SCHEMA.to_owned(),
+        };
+        return match std::io::stdout().lock().write_all(document.as_bytes()) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
+            Err(_) => ExitCode::FAILURE,
+        };
+    }
     let json = cli.json && uses_shared_envelope(&cli.command);
     if let Command::Doctor {
         offline: true,
@@ -358,7 +382,7 @@ fn report_failure(operation: Operation, request_id: &str, error: &EmoError) {
 fn operation_for(command: &Command) -> Operation {
     match command {
         Command::Setup { .. } => Operation::Setup,
-        Command::Harness { .. } => Operation::Unknown,
+        Command::Harness { .. } | Command::AccessGuide { .. } => Operation::Unknown,
         Command::Status => Operation::DaemonStatus,
         Command::Channels => Operation::ChannelsList,
         Command::Send(_) => Operation::MessagesSend,
@@ -383,6 +407,7 @@ async fn run(cli: Cli, operation: Operation, request_id: &str) -> Result<ExitCod
         .clone()
         .map_or_else(EmoPaths::discover, EmoPaths::from_home);
     match cli.command {
+        Command::AccessGuide { .. } => unreachable!("access guide is printed before runtime setup"),
         Command::Setup {
             dry_run,
             acknowledge_project_overrides,
@@ -2131,6 +2156,9 @@ fn token_is_private(path: &std::path::Path) -> Result<bool, EmoError> {
         Ok(true)
     }
 }
+
+#[cfg(test)]
+mod access_contract_tests;
 
 #[cfg(test)]
 mod tests {

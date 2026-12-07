@@ -793,6 +793,7 @@ dependencies = [
  "emo-daemon",
  "emo-email-onboarding",
  "emo-harness",
+ "emo-mcp",
  "emo-onboarding",
  "emo-plugin-host",
  "emo-store",
