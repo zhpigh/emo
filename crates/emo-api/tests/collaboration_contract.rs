@@ -1113,6 +1113,13 @@ fn a_recorded_send_lets_the_owner_resolve_the_session() {
             .state,
         emo_api::SessionState::Resolved
     );
+    assert_eq!(
+        fixture
+            .authority
+            .read_source_body(&fixture.owner, &session("session-1"), 1_070)
+            .unwrap_err(),
+        CollabError::InvalidTransition
+    );
 }
 
 #[test]

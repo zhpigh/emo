@@ -286,6 +286,13 @@ impl CollabAuthority {
     pub fn expire_due(&mut self, now: i64) -> Vec<SessionId> {
         let mut expired = Vec::new();
         for (id, record) in &mut self.sessions {
+            let source_body_expired = record
+                .source_body
+                .as_ref()
+                .is_some_and(|source_body| now >= source_body.expires_at);
+            if source_body_expired || record.facts.state.terminal() {
+                record.source_body = None;
+            }
             if record.facts.state.terminal() {
                 continue;
             }
@@ -293,13 +300,9 @@ impl CollabAuthority {
                 .facts
                 .deadline_at
                 .is_some_and(|deadline| now >= deadline);
-            if let Some(source_body) = &record.source_body
-                && now >= source_body.expires_at
-            {
-                record.source_body = None;
-            }
             if due {
                 record.facts.state = SessionState::Expired;
+                record.source_body = None;
                 record.facts.revision += 1;
                 record.facts.updated_at = now;
                 expired.push(id.clone());
@@ -432,19 +435,14 @@ impl CollabAuthority {
     ) -> Result<SecretBytes, CollabError> {
         self.expire_due(now);
         let visibility = self.visibility(actor, session_id)?;
-        if !matches!(
-            visibility,
-            Visibility::SourceBody | Visibility::HandoffPayload
-        ) {
+        if visibility != Visibility::SourceBody {
             return Err(CollabError::VisibilityDenied);
         }
+        self.require_session_active(session_id)?;
         let record = self
             .sessions
             .get(session_id)
             .ok_or(CollabError::SessionNotFound)?;
-        if record.facts.state == SessionState::Expired {
-            return Err(CollabError::SessionExpired);
-        }
         let body = record
             .source_body
             .as_ref()
@@ -1079,6 +1077,10 @@ impl CollabAuthority {
                     session.facts.revision += 1;
                     session.facts.updated_at = now;
                 }
+                if status.state == DeliveryState::Unknown {
+                    self.clear_source_body(session_id);
+                    self.invalidate_open_handoffs(session_id, HandoffState::Cancelled);
+                }
                 Ok(CollabResult::Delivery { status })
             }
             CollabOperation::ResolveSession { session_id } => {
@@ -1100,6 +1102,7 @@ impl CollabAuthority {
                     session.facts.revision += 1;
                     session.facts.updated_at = now;
                 }
+                self.clear_source_body(session_id);
                 Ok(self.session_result(session_id, actor))
             }
             CollabOperation::BlockSession { session_id } => {
@@ -1115,6 +1118,7 @@ impl CollabAuthority {
                     session.facts.revision += 1;
                     session.facts.updated_at = now;
                 }
+                self.clear_source_body(session_id);
                 self.invalidate_open_handoffs(session_id, HandoffState::Cancelled);
                 Ok(self.session_result(session_id, actor))
             }
@@ -1131,6 +1135,7 @@ impl CollabAuthority {
                     session.facts.revision += 1;
                     session.facts.updated_at = now;
                 }
+                self.clear_source_body(session_id);
                 self.invalidate_open_handoffs(session_id, HandoffState::Cancelled);
                 Ok(self.session_result(session_id, actor))
             }
@@ -1179,6 +1184,12 @@ impl CollabAuthority {
             return Err(CollabError::InvalidTransition);
         }
         Ok(())
+    }
+
+    fn clear_source_body(&mut self, session_id: &SessionId) {
+        if let Some(session) = self.sessions.get_mut(session_id) {
+            session.source_body = None;
+        }
     }
 
     fn invalidate_open_handoffs(&mut self, session_id: &SessionId, state: HandoffState) {
@@ -1504,6 +1515,110 @@ mod tests {
                 )
                 .unwrap_err(),
             CollabError::HandoffNotTarget
+        );
+    }
+
+    #[test]
+    fn an_accepted_handoff_target_cannot_read_the_source_body() {
+        let (mut authority, owner, first, second) = setup();
+        create_session(
+            &mut authority,
+            &owner,
+            SourceRef::new("feishu", "conv-1", "msg-1"),
+        );
+        attach_source_body(
+            &mut authority,
+            &session_id("session-1"),
+            SecretBytes::from_text("source body"),
+        )
+        .unwrap();
+        assign(&mut authority, &owner, &first);
+        propose_handoff(&mut authority, &first, &second);
+        authority
+            .execute(
+                &request(
+                    &second,
+                    "op-accept-source-read",
+                    CollabOperation::AcceptHandoff {
+                        session_id: session_id("session-1"),
+                        handoff_id: handoff_id("handoff-1"),
+                    },
+                ),
+                1_040,
+            )
+            .unwrap();
+        assert_eq!(
+            authority
+                .read_source_body(&second, &session_id("session-1"), 1_050)
+                .unwrap_err(),
+            CollabError::VisibilityDenied
+        );
+    }
+
+    #[test]
+    fn terminal_sessions_clear_source_bodies() {
+        let (mut authority, owner, _first, _second) = setup();
+        create_session(
+            &mut authority,
+            &owner,
+            SourceRef::new("feishu", "conv-1", "msg-1"),
+        );
+        attach_source_body(
+            &mut authority,
+            &session_id("session-1"),
+            SecretBytes::from_text("source body"),
+        )
+        .unwrap();
+        authority
+            .execute(
+                &request(
+                    &owner,
+                    "op-cancel-source",
+                    CollabOperation::CancelSession {
+                        session_id: session_id("session-1"),
+                    },
+                ),
+                1_010,
+            )
+            .unwrap();
+        assert!(
+            authority
+                .sessions
+                .get(&session_id("session-1"))
+                .unwrap()
+                .source_body
+                .is_none()
+        );
+
+        let (mut authority, owner, _first, _second) = setup();
+        authority
+            .execute(
+                &request(
+                    &owner,
+                    "op-create-expiring-source",
+                    CollabOperation::CreateSession {
+                        session_id: session_id("session-1"),
+                        source: SourceRef::new("feishu", "conv-1", "msg-1"),
+                        deadline_at: Some(1_100),
+                    },
+                ),
+                1_000,
+            )
+            .unwrap();
+        attach_source_body(
+            &mut authority,
+            &session_id("session-1"),
+            SecretBytes::from_text("source body"),
+        )
+        .unwrap();
+        authority.expire_due(1_100);
+        assert!(
+            authority
+                .sessions
+                .get(&session_id("session-1"))
+                .unwrap()
+                .source_body
+                .is_none()
         );
     }
 
