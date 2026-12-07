@@ -238,8 +238,11 @@ Setup is split into a read-only planning phase and a transactional apply phase:
    existence, identity, contents, mode and ownership through the held parent
    just before rename. The check and rename are separate syscalls, not an
    atomic compare-and-swap. On failure setup rolls back actual mutations only,
-   using their commit-time preimages. A target that no longer matches the
-   recorded output is left alone and reported. The last rollback check and
+   using their commit-time preimages. Undo checks bytes through the retained
+   output fd (even for a write-only guide), and checks identity and attributes
+   at the name relative to the held parent without following links. Linux
+   `O_PATH` and macOS `O_SEARCH` directory handles do not require listing the
+   directory. A target that no longer matches is left alone and reported. The last rollback check and
    unlink or replace are also separate operations. In `--config-only`
    mode no daemon is started, so apply initializes the same store schema itself
    under the lock instead of requiring the daemon to have done it.

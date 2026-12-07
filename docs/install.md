@@ -189,7 +189,11 @@ not report the Harnesses as configured or write any Harness config. Without
    Setup creates its lock at `0600` even with an owner-restricting umask; an
    existing lock is never widened. If a write fails, setup undoes only its own
    changes, using their actual pre-write state. It reports and leaves alone a
-   target that no longer matches its output. Configs contain the
+   target that no longer matches its output. On macOS and Linux, writing a
+   known destination does not require directory-listing permission. Undo can
+   verify a guide it just created even if its mode disallows new read opens;
+   setup still needs to read pre-existing files it will merge or replace.
+   Configs contain the
    `emo-mcp` command and `EMO_HOME`, never credentials.
 6. **Prints exact manual steps** — for an unknown Harness, missing binaries,
    missing channel credentials, acknowledged project-layer overrides, and the

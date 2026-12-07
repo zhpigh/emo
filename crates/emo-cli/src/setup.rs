@@ -1532,7 +1532,48 @@ struct CommitRecord {
     parent: OwnedFd,
     // Prevent inode-number reuse from making a later file look like our output.
     #[cfg(unix)]
-    _output: File,
+    output: File,
+}
+
+#[cfg(unix)]
+impl CommitRecord {
+    /// Verify bytes through the capability that produced the output. The final
+    /// mode may intentionally prevent *new* read opens. Check the name last,
+    /// without following links; an open fd alone says nothing about its name.
+    fn verify_output(&self, name: &OsStr) -> Result<()> {
+        use rustix::fs::{AtFlags, fstat, statat};
+        use std::os::unix::fs::FileExt;
+        let ConfigState::Regular { bytes, attrs } = &self.after else {
+            bail!("missing committed output snapshot");
+        };
+        let changed =
+            || anyhow!("rollback skipped: target changed externally; leaving it untouched");
+        let meta = self.output.metadata()?;
+        if FileAttrs::from_metadata(&meta) != *attrs || meta.len() != bytes.len() as u64 {
+            return Err(changed());
+        }
+        let mut buf = Zeroizing::new([0u8; 8192]);
+        let mut offset = 0;
+        for chunk in bytes.chunks(buf.len()) {
+            self.output.read_exact_at(&mut buf[..chunk.len()], offset)?;
+            if &buf[..chunk.len()] != chunk {
+                return Err(changed());
+            }
+            offset += chunk.len() as u64;
+        }
+        // Compare identifiers from the same stat ABI (dev_t differs across OSes).
+        let held = fstat(&self.output)?;
+        let named = statat(&self.parent, name, AtFlags::SYMLINK_NOFOLLOW)?;
+        let expected_mode: libc::mode_t = attrs.mode as _; // Snapshot contains only the low 12 bits.
+        if (named.st_dev, named.st_ino) != (held.st_dev, held.st_ino)
+            || (named.st_mode & 0o7777) != expected_mode
+            || (named.st_uid, named.st_gid) != (attrs.uid, attrs.gid)
+            || usize::try_from(named.st_size) != Ok(bytes.len())
+        {
+            return Err(changed());
+        }
+        Ok(())
+    }
 }
 
 struct ResolvedWrite {
@@ -1594,7 +1635,7 @@ impl ResolvedWrite {
             WriteBackend::Config(target) => target.commit(&self.bytes, self.mode),
             WriteBackend::Path {
                 real_path, planned, ..
-            } => write_atomic(real_path, &self.bytes, self.mode, planned, None),
+            } => write_atomic(real_path, &self.bytes, self.mode, planned),
         }
     }
 
@@ -1606,17 +1647,19 @@ impl ResolvedWrite {
                 .file_name()
                 .context("missing setup file name")?;
             let parent = &record.parent;
-            let current = read_state_at(parent, name)
-                .context("rollback skipped: cannot verify setup output")?;
-            anyhow::ensure!(
-                current == record.after,
-                "rollback skipped: target changed externally; leaving it untouched"
-            );
+            let verify = || {
+                record
+                    .verify_output(name)
+                    .context("rollback skipped: cannot verify setup output")
+            };
+            verify()?;
             match &record.before {
                 ConfigState::Missing => unlink_at(parent, name),
+                ConfigState::Regular { attrs, .. } if record.after.same_content(&record.before) => {
+                    attrs.restore(&record.output)
+                }
                 ConfigState::Regular { bytes, attrs } => {
-                    write_atomic_at(parent, name, bytes, attrs.mode, &record.after, Some(*attrs))
-                        .map(drop)
+                    replace_at(parent, name, bytes, attrs.mode, Some(*attrs), verify).map(drop)
                 }
             }
         }
@@ -1826,14 +1869,7 @@ impl ConfigTarget {
                 .context("clone config directory handle")?,
             None => self.open_parent_for_create()?,
         };
-        write_atomic_at(
-            &parent,
-            &self.file_name,
-            bytes,
-            mode,
-            &self.plan_state,
-            None,
-        )
+        write_atomic_at(&parent, &self.file_name, bytes, mode, &self.plan_state)
     }
 
     fn open_parent_existing(&self) -> Result<Option<OwnedFd>> {
@@ -1915,7 +1951,7 @@ impl ConfigTarget {
     }
 
     fn commit(&self, bytes: &[u8], mode: u32) -> Result<Option<CommitRecord>> {
-        write_atomic(&self.path, bytes, mode, &self.plan_state, None)
+        write_atomic(&self.path, bytes, mode, &self.plan_state)
     }
 }
 
@@ -1984,13 +2020,22 @@ fn verify_parent_matches_path(pinned: &OwnedFd, path: &Path) -> Result<()> {
     Ok(())
 }
 
+// Relative name operations need search, not readdir permission. Never retry a
+// failed search/path open with unpinned path-based operations.
+#[cfg(target_os = "linux")]
+const DIR_ACCESS: libc::c_int = libc::O_PATH;
+#[cfg(target_os = "macos")]
+const DIR_ACCESS: libc::c_int = libc::O_SEARCH;
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
+const DIR_ACCESS: libc::c_int = libc::O_RDONLY;
+
 #[cfg(unix)]
 fn open_trusted_dir(path: &Path) -> Result<DirOpen> {
     let name = cstring(path.as_os_str())?;
     let fd = unsafe {
         libc::open(
             name.as_ptr(),
-            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+            DIR_ACCESS | libc::O_DIRECTORY | libc::O_CLOEXEC,
         )
     };
     if fd < 0 {
@@ -2013,7 +2058,7 @@ fn open_dir_at(directory: &OwnedFd, component: &OsStr) -> Result<Option<OwnedFd>
         libc::openat(
             directory.as_raw_fd(),
             name.as_ptr(),
-            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            DIR_ACCESS | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
         )
     };
     if fd < 0 {
@@ -2125,48 +2170,34 @@ fn write_atomic_at(
     bytes: &[u8],
     mode: u32,
     expected: &ConfigState,
-    restore: Option<FileAttrs>,
 ) -> Result<Option<CommitRecord>> {
     let (before, existing) = open_state_at(directory, name)?;
-    verify_write(expected, &before, bytes, restore.is_some())?;
+    verify_write(expected, &before, bytes, false)?;
     // Clone before mutation so failure to retain the parent cannot lose undo.
     let parent = directory.try_clone()?;
     let (attrs, output) = if let (ConfigState::Regular { bytes: old, attrs }, Some(file)) =
         (&before, existing.as_ref())
         && old == bytes
     {
-        let Some(after) = apply_same_bytes(file, *attrs, mode, restore)? else {
+        let Some(after) = apply_same_bytes(file, *attrs, mode, None)? else {
             return Ok(None);
         };
         (after, existing.expect("open regular target"))
     } else {
-        let attrs = desired_attrs(&before, mode, restore);
-        let (mut file, temp) = create_temp_at(directory, name, attrs.map_or(mode, |a| a.mode))?;
-        let mut replace = || -> Result<FileAttrs> {
-            write_temp_contents(&mut file, bytes, attrs, (mode == 0o600).then_some(mode))?;
-            let after = FileAttrs::from_metadata(&file.metadata()?);
-            #[cfg(test)]
-            if let Some(hook) = BEFORE_RENAME.take() {
-                hook();
-            }
-            // All name operations use the held parent. This last check and
-            // renameat (like the rollback check and unlinkat) are separate
-            // syscalls: a non-cooperating editor can still race between them.
-            anyhow::ensure!(
-                read_state_at(directory, name)? == before,
-                "target changed before replace; leaving the external update untouched"
-            );
-            rename_at(directory, &temp, directory, name)?;
-            Ok(after)
-        };
-        match replace() {
-            Ok(after) => (after, file),
-            Err(error) => {
-                unlink_at(directory, OsStr::from_bytes(temp.as_bytes()))
-                    .context("clean up temporary setup file")?;
-                return Err(error).context("replace setup target");
-            }
-        }
+        replace_at(
+            directory,
+            name,
+            bytes,
+            mode,
+            desired_attrs(&before, mode, None),
+            || {
+                anyhow::ensure!(
+                    read_state_at(directory, name)? == before,
+                    "target changed before replace; leaving the external update untouched"
+                );
+                Ok(())
+            },
+        )?
     };
     Ok(Some(CommitRecord {
         before,
@@ -2175,8 +2206,41 @@ fn write_atomic_at(
             attrs,
         },
         parent,
-        _output: output,
+        output,
     }))
+}
+
+#[cfg(unix)]
+fn replace_at(
+    directory: &OwnedFd,
+    name: &OsStr,
+    bytes: &[u8],
+    mode: u32,
+    attrs: Option<FileAttrs>,
+    verify: impl FnOnce() -> Result<()>,
+) -> Result<(FileAttrs, File)> {
+    let (mut file, temp) = create_temp_at(directory, name, attrs.map_or(mode, |a| a.mode))?;
+    let result: Result<FileAttrs> = (|| {
+        write_temp_contents(&mut file, bytes, attrs, (mode == 0o600).then_some(mode))?;
+        let after = FileAttrs::from_metadata(&file.metadata()?);
+        #[cfg(test)]
+        if let Some(hook) = BEFORE_RENAME.take() {
+            hook();
+        }
+        // Last check and renameat (like rollback's check and unlinkat) remain
+        // separate syscalls, both relative to the same pinned directory.
+        verify()?;
+        rename_at(directory, &temp, directory, name)?;
+        Ok(after)
+    })();
+    match result {
+        Ok(after) => Ok((after, file)),
+        Err(error) => {
+            unlink_at(directory, OsStr::from_bytes(temp.as_bytes()))
+                .context("clean up temporary setup file")?;
+            Err(error).context("replace setup target")
+        }
+    }
 }
 
 #[cfg(unix)]
@@ -2191,7 +2255,9 @@ fn create_temp_at(directory: &OwnedFd, name: &OsStr, mode: u32) -> Result<(File,
             libc::openat(
                 directory.as_raw_fd(),
                 temp.as_ptr(),
-                libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                // Capability on our exclusively created inode, not permission
+                // granted to future opens. Retained for guarded rollback.
+                libc::O_RDWR | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
                 mode as libc::c_int,
             )
         };
@@ -2466,7 +2532,6 @@ fn write_atomic(
     bytes: &[u8],
     mode: u32,
     expected: &ConfigState,
-    restore: Option<FileAttrs>,
 ) -> Result<Option<CommitRecord>> {
     let parent = path.parent().context("missing setup parent")?;
     let name = path.file_name().context("missing setup file name")?;
@@ -2474,11 +2539,21 @@ fn write_atomic(
     let DirOpen::Open(parent) = open_trusted_dir(parent)? else {
         bail!("setup directory disappeared")
     };
-    write_atomic_at(&parent, name, bytes, mode, expected, restore)
+    write_atomic_at(&parent, name, bytes, mode, expected)
 }
 
 #[cfg(not(unix))]
 fn write_atomic(
+    path: &Path,
+    bytes: &[u8],
+    mode: u32,
+    expected: &ConfigState,
+) -> Result<Option<CommitRecord>> {
+    write_atomic_path(path, bytes, mode, expected, None)
+}
+
+#[cfg(not(unix))]
+fn write_atomic_path(
     path: &Path,
     bytes: &[u8],
     mode: u32,
@@ -2543,7 +2618,7 @@ fn restore_path(path: &Path, record: &CommitRecord) -> Result<()> {
     }
     match &record.before {
         ConfigState::Regular { bytes, attrs } => {
-            write_atomic(path, bytes, attrs.mode, &record.after, Some(*attrs)).map(|_| ())
+            write_atomic_path(path, bytes, attrs.mode, &record.after, Some(*attrs)).map(|_| ())
         }
         ConfigState::Missing => {
             std::fs::remove_file(path).context("remove setup target")?;
@@ -3849,6 +3924,61 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn undo_checks_write_only_bytes_and_directory_entry_without_reopening() {
+        use std::os::unix::fs::PermissionsExt;
+        for pinned in [true, false] {
+            let root = tempfile::tempdir().unwrap();
+            let path = root.path().join("guide");
+            let mut write = synthetic_write(&path, pinned);
+            write.mode = 0o200;
+            let record = write.commit().unwrap().unwrap();
+            assert_eq!(
+                fs::metadata(&path).unwrap().permissions().mode() & 0o7777,
+                0o200
+            );
+            fs::write(&path, b"alt").unwrap(); // Same inode, length and mode; only bytes differ.
+            assert!(write.restore(&record).is_err());
+            fs::write(&path, b"new").unwrap();
+            let moved = root.path().join("moved");
+            fs::rename(&path, &moved).unwrap();
+            std::os::unix::fs::symlink(&moved, &path).unwrap();
+            assert!(write.restore(&record).is_err());
+            assert_eq!(fs::read_link(&path).unwrap(), moved);
+            fs::remove_file(&path).unwrap();
+            fs::rename(moved, &path).unwrap();
+            write.restore(&record).unwrap();
+            assert!(!path.exists());
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn pinned_config_in_search_only_directory_still_needs_write_and_input_read() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let parent = root.path().join("config");
+        let path = parent.join("target");
+        fs::create_dir(&parent).unwrap();
+        fs::set_permissions(&parent, fs::Permissions::from_mode(0o300)).unwrap();
+        let plan = || ConfigTarget::plan("fixture", &path, root.path(), true);
+        let target = plan().unwrap();
+        target.commit(b"initial", 0o600).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o200)).unwrap();
+        assert!(
+            plan().is_err(),
+            "a pre-existing unreadable input has no transaction fd"
+        );
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        fs::set_permissions(&parent, fs::Permissions::from_mode(0o100)).unwrap();
+        let target = plan().unwrap();
+        assert!(target.commit(b"changed", 0o600).is_err());
+        fs::set_permissions(&parent, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"initial");
+        assert_eq!(fs::read_dir(parent).unwrap().count(), 1);
     }
 
     #[cfg(unix)]

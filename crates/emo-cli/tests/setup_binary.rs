@@ -514,6 +514,69 @@ fn newly_created_lock_is_reusable_under_owner_mask_and_existing_lock_never_widen
     assert_eq!((meta.mode() & 0o7777, meta.ino()), (0o400, inode));
 }
 
+/// In a real multi-file transaction the Claude skill precedes the failing
+/// Codex skill. Only the child has umask 0444; its new guides end up 0200.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn setup_undoes_write_only_skill_and_installs_without_listing_parent() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    assert!(
+        !rustix::process::geteuid().is_root(),
+        "run permission controls unprivileged"
+    );
+    let root = tempfile::tempdir().unwrap();
+    let user = root.path().join("user");
+    let home = root.path().join("home");
+    std::fs::create_dir(&user).unwrap();
+    std::fs::create_dir(&home).unwrap();
+    let mcp = root.path().join("bin/emo-mcp");
+    write_executable(&mcp, "#!/bin/sh\nexit 1\n");
+    let run = |mask: &str| {
+        Command::new("/bin/sh")
+            .current_dir(root.path())
+            .args(["-c", "umask \"$1\"; shift; exec \"$@\"", "setup-test", mask])
+            .arg(env!("CARGO_BIN_EXE_emo"))
+            .arg("--home")
+            .arg(&home)
+            .args(["setup", "--config-only"])
+            .env_clear()
+            .env("HOME", &user)
+            .env("PATH", root.path())
+            .env("EMO_MCP_BIN", &mcp)
+            .output()
+            .unwrap()
+    };
+    assert!(run("077").status.success()); // Initialize store independently.
+    let config = user.join(".claude.json");
+    std::fs::write(&config, b"{}").unwrap();
+    let parent = user.join(".claude/skills/emo");
+    let skill = parent.join("SKILL.md");
+    let blocked = user.join(".codex/skills/emo");
+    for path in [&parent, &blocked] {
+        std::fs::create_dir_all(path).unwrap();
+    }
+    std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let failed = run("0444");
+    let error = String::from_utf8_lossy(&failed.stderr);
+    assert!(
+        !failed.status.success() && error.contains("all completed writes were rolled back"),
+        "{error}"
+    );
+    assert!(!skill.exists() && !user.join(".codex/config.toml").exists());
+    assert_eq!(std::fs::read(&config).unwrap(), b"{}");
+    std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o300)).unwrap();
+    let ok = run("0444");
+    let dir_mode = std::fs::metadata(&parent).unwrap().mode() & 0o7777;
+    std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(ok.status.success(), "{ok:?}");
+    assert_eq!(
+        (dir_mode, std::fs::metadata(&skill).unwrap().mode() & 0o7777),
+        (0o300, 0o200)
+    );
+    assert!(std::fs::File::open(&skill).is_err());
+}
+
 /// Run umask only in the test child, not the Rust test process. The first
 /// replay exercises identical content, the next atomically replaces content.
 #[cfg(unix)]
