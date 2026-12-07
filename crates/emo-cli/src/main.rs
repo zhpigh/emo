@@ -612,7 +612,10 @@ async fn run(cli: Cli, operation: Operation, request_id: &str) -> Result<ExitCod
             // prepared first and is only transmitted after the owner confirms
             // that exact operation, so it never shares the direct-send path.
             if args.channel == "line" {
-                configured_home_for_child(&paths)?;
+                let interactive = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
+                if !interactive {
+                    configured_home_for_child(&paths)?;
+                }
                 let conversation_id = args
                     .conversation_id
                     .clone()
@@ -646,7 +649,7 @@ async fn run(cli: Cli, operation: Operation, request_id: &str) -> Result<ExitCod
                         "unexpected LINE preparation response".into(),
                     ));
                 };
-                if std::io::stdin().is_terminal() && std::io::stderr().is_terminal() {
+                if interactive {
                     confirm_line_send_interactively(&client, prepared)
                         .await
                         .map_err(into_emo_error)?;
@@ -1958,7 +1961,9 @@ async fn setup_command(
     strict: bool,
     config_only: bool,
 ) -> Result<ExitCode, EmoError> {
-    configured_home_for_child(paths)?;
+    if !dry_run && !config_only {
+        configured_home_for_child(paths)?;
+    }
     let home = dirs::home_dir().ok_or_else(|| {
         EmoError::InvalidInput("could not determine the user home directory".into())
     })?;
@@ -2165,8 +2170,17 @@ fn configured_home_for_child(paths: &EmoPaths) -> Result<&Path, EmoError> {
     Ok(&paths.root)
 }
 
-fn shell_quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "'\\''"))
+fn shell_quote(value: &str) -> Result<String, EmoError> {
+    if value.chars().any(|character| {
+        character.is_control()
+            || matches!(character, '\u{2028}' | '\u{2029}')
+            || is_unicode_format_control(character)
+    }) {
+        return Err(EmoError::InvalidInput(
+            "configured home contains terminal control characters".into(),
+        ));
+    }
+    Ok(format!("'{}'", value.replace('\'', "'\\''")))
 }
 
 fn line_approval_command(paths: &EmoPaths, operation_id: &str) -> Result<String, EmoError> {
@@ -2174,7 +2188,7 @@ fn line_approval_command(paths: &EmoPaths, operation_id: &str) -> Result<String,
     let home = shell_quote(
         home.to_str()
             .expect("configured home was validated as UTF-8"),
-    );
+    )?;
     Ok(format!(
         "emo --home {home} approve-line-send {operation_id}"
     ))
@@ -2185,7 +2199,7 @@ fn setup_retry_command(paths: &EmoPaths) -> Result<String, EmoError> {
     let home = shell_quote(
         home.to_str()
             .expect("configured home was validated as UTF-8"),
-    );
+    )?;
     Ok(format!("emo --home {home} setup"))
 }
 
@@ -2304,6 +2318,10 @@ mod tests {
         ]));
         assert!(line_approval_command(&non_utf8_paths, "line-op-1").is_err());
         assert!(setup_retry_command(&non_utf8_paths).is_err());
+
+        let control_paths = EmoPaths::from_home("/fixture/control\npath");
+        assert!(line_approval_command(&control_paths, "line-op-1").is_err());
+        assert!(setup_retry_command(&control_paths).is_err());
     }
 
     #[test]
