@@ -612,6 +612,7 @@ async fn run(cli: Cli, operation: Operation, request_id: &str) -> Result<ExitCod
             // prepared first and is only transmitted after the owner confirms
             // that exact operation, so it never shares the direct-send path.
             if args.channel == "line" {
+                configured_home_for_child(&paths)?;
                 let conversation_id = args
                     .conversation_id
                     .clone()
@@ -1957,6 +1958,7 @@ async fn setup_command(
     strict: bool,
     config_only: bool,
 ) -> Result<ExitCode, EmoError> {
+    configured_home_for_child(paths)?;
     let home = dirs::home_dir().ok_or_else(|| {
         EmoError::InvalidInput("could not determine the user home directory".into())
     })?;
@@ -2163,17 +2165,28 @@ fn configured_home_for_child(paths: &EmoPaths) -> Result<&Path, EmoError> {
     Ok(&paths.root)
 }
 
+fn shell_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
 fn line_approval_command(paths: &EmoPaths, operation_id: &str) -> Result<String, EmoError> {
     let home = configured_home_for_child(paths)?;
+    let home = shell_quote(
+        home.to_str()
+            .expect("configured home was validated as UTF-8"),
+    );
     Ok(format!(
-        "emo --home {} approve-line-send {operation_id}",
-        home.display()
+        "emo --home {home} approve-line-send {operation_id}"
     ))
 }
 
 fn setup_retry_command(paths: &EmoPaths) -> Result<String, EmoError> {
     let home = configured_home_for_child(paths)?;
-    Ok(format!("emo --home {} setup", home.display()))
+    let home = shell_quote(
+        home.to_str()
+            .expect("configured home was validated as UTF-8"),
+    );
+    Ok(format!("emo --home {home} setup"))
 }
 
 fn print_channel_summary(
@@ -2239,6 +2252,7 @@ mod tests {
     use std::cell::Cell;
     use std::io::Write;
     use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+    use std::os::unix::ffi::OsStringExt;
     use std::os::unix::net::UnixStream;
     use std::os::unix::process::ExitStatusExt;
     use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -2268,14 +2282,14 @@ mod tests {
 
     #[test]
     fn child_commands_preserve_the_configured_absolute_home() {
-        let paths = EmoPaths::from_home("/fixture/configured-home");
+        let paths = EmoPaths::from_home("/fixture/configured home/owner's-home");
         assert_eq!(
             line_approval_command(&paths, "line-op-1").unwrap(),
-            "emo --home /fixture/configured-home approve-line-send line-op-1"
+            "emo --home '/fixture/configured home/owner'\\''s-home' approve-line-send line-op-1"
         );
         assert_eq!(
             setup_retry_command(&paths).unwrap(),
-            "emo --home /fixture/configured-home setup"
+            "emo --home '/fixture/configured home/owner'\\''s-home' setup"
         );
     }
 
@@ -2284,6 +2298,12 @@ mod tests {
         let paths = EmoPaths::from_home("relative-home");
         assert!(line_approval_command(&paths, "line-op-1").is_err());
         assert!(setup_retry_command(&paths).is_err());
+
+        let non_utf8_paths = EmoPaths::from_home(std::ffi::OsString::from_vec(vec![
+            b'/', b'f', b'i', b'x', b't', b'u', b'r', b'e', 0xff,
+        ]));
+        assert!(line_approval_command(&non_utf8_paths, "line-op-1").is_err());
+        assert!(setup_retry_command(&non_utf8_paths).is_err());
     }
 
     #[test]
