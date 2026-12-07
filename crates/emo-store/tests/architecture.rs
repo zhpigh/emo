@@ -77,3 +77,45 @@ fn schema_contains_no_message_content_identifiers() {
         );
     }
 }
+
+/// The Stage 2 collaboration contract must not give the store a body carrier.
+/// This test reads the contract source directly so a future field addition
+/// fails here instead of silently making message content persistable.
+#[test]
+fn collaboration_metadata_has_no_body_carrying_field() {
+    let source = include_str!("../../emo-api/src/lib.rs");
+    for structure in [
+        "pub struct SessionFacts {",
+        "pub struct HandoffFacts {",
+        "pub struct DeliveryStatus {",
+        "pub struct ApprovalGrant {",
+    ] {
+        let body = source
+            .split(structure)
+            .nth(1)
+            .unwrap_or_else(|| panic!("{structure} exists"))
+            .split("\n}")
+            .next()
+            .unwrap();
+        for forbidden in [
+            "body",
+            "text",
+            "content",
+            "payload",
+            "transcript",
+            "summary",
+            "goal",
+            "title",
+            "prompt",
+            "result",
+            "filename",
+            "mention",
+            "raw_event",
+        ] {
+            assert!(
+                !body.contains(&format!("{forbidden}:")),
+                "{structure} must not carry a {forbidden} field"
+            );
+        }
+    }
+}

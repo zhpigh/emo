@@ -6,6 +6,7 @@ and the [no-persistence decision](../adr/0002-no-message-storage.md).
 | Crate | Responsibility |
 | --- | --- |
 | [emo-core](emo-core.md) | Domain types, envelope, errors, policy, redaction |
+| [emo-api](emo-api.md) | Shared typed access and Stage 2 collaboration contract |
 | [emo-daemon](emo-daemon.md) | Resident process, memory ring, IPC, routing |
 | [emo-channel-feishu](emo-channel-feishu.md) | Feishu long connection and REST transport |
 | [emo-channel-dingtalk](emo-channel-dingtalk.md) | DingTalk Stream callbacks and OpenAPI transport |
