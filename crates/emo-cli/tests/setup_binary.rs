@@ -422,6 +422,371 @@ fn ambiguous_clients_are_isolated_by_default_and_the_cli_succeeds() {
     }
 }
 
+/// Compare an initialized config, a typed conflict, and missing official
+/// initialization with the same otherwise-working CLI invocation.
+#[test]
+fn antigravity_strict_conflict_is_read_only_but_default_isolates_it() {
+    let root = tempfile::tempdir().unwrap();
+    let user = root.path().join("user");
+    let project = root.path().join("project");
+    let mcp = root.path().join("bin/emo-mcp");
+    let daemon = root.path().join("bin/emo-daemon");
+    let config = user.join(".gemini/config/mcp_config.json");
+    let qwen = user.join(".qwen/settings.json");
+    let marker = root.path().join("spawned");
+    let fixture = "#!/bin/sh\n: > \"$EMO_TEST_SPAWN_MARKER\"\nexit 1\n";
+    for binary in [&mcp, &daemon] {
+        write_executable(binary, fixture);
+    }
+    for dir in [
+        project.as_path(),
+        config.parent().unwrap(),
+        qwen.parent().unwrap(),
+    ] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let qwen_before = br#"{"mcpServers":{"other":{"command":"qwen-other"}}}"#;
+    let conflict = br#"{"mcpServers":{"emo":{"command":"private-config-canary"}}}"#;
+    std::fs::write(&qwen, qwen_before).unwrap();
+    std::fs::write(&config, conflict).unwrap();
+    let home = root.path().join("emo-home");
+    let run = |flags: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_emo"))
+            .current_dir(&project)
+            .args(["--home"])
+            .arg(&home)
+            .arg("setup")
+            .args(flags)
+            .env_clear()
+            .env("HOME", &user)
+            .env("PATH", mcp.parent().unwrap())
+            .env("EMO_MCP_BIN", &mcp)
+            .env("EMO_DAEMON_BIN", &daemon)
+            .env("EMO_TEST_SPAWN_MARKER", &marker)
+            .output()
+            .unwrap()
+    };
+    for flags in [
+        &["--strict", "--config-only"][..],
+        &["--strict", "--dry-run"],
+        &["--strict"],
+    ] {
+        let output = run(flags);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{flags:?}: {stderr}");
+        assert!(stderr.contains("Google Antigravity"), "{stderr}");
+        assert!(stderr.contains("existing emo entry differs"), "{stderr}");
+        assert!(!stderr.contains("private-config-canary"), "{stderr}");
+        assert_eq!(std::fs::read(&config).unwrap(), conflict);
+        assert_eq!(std::fs::read(&qwen).unwrap(), qwen_before);
+        assert!(!home.exists(), "must not write a lock, guide or facts.db");
+        assert!(!marker.exists(), "must not spawn either binary");
+    }
+
+    let output = run(&["--config-only"]);
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("skipped Google Antigravity: existing emo entry differs"));
+    assert!(stdout.contains("configured Qwen Code"));
+    assert!(!stdout.contains("private-config-canary"));
+    assert_eq!(std::fs::read(&config).unwrap(), conflict);
+    assert_ne!(std::fs::read(&qwen).unwrap(), qwen_before);
+
+    std::fs::write(&config, br#"{"mcpServers":{"other":{"command":"other"}}}"#).unwrap();
+    for _ in 0..2 {
+        let output = run(&["--strict", "--config-only"]);
+        assert!(output.status.success(), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stdout).contains("configured Google Antigravity"));
+        let rendered: Value = serde_json::from_slice(&std::fs::read(&config).unwrap()).unwrap();
+        assert_eq!(rendered["mcpServers"]["other"]["command"], "other");
+        assert_eq!(
+            rendered["mcpServers"]["emo"],
+            serde_json::json!({"command": mcp, "args": [], "env": {"EMO_HOME": home}})
+        );
+    }
+
+    std::fs::remove_file(&config).unwrap();
+    let output = run(&["--strict", "--config-only"]);
+    assert!(output.status.success(), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stdout).contains("Antigravity MCP config is missing"));
+    assert!(
+        !config.exists(),
+        "setup must never create the official config"
+    );
+    assert!(!marker.exists());
+}
+
+#[test]
+fn antigravity_dry_run_compares_only_a_known_absolute_candidate() {
+    let root = tempfile::tempdir().unwrap();
+    let user = root.path().join("user");
+    let home = root.path().join("home");
+    let config = user.join(".gemini/config/mcp_config.json");
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+    let candidate = root.path().join("missing/emo-mcp");
+    let run = |command: &Path, dry: bool| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_emo"));
+        cmd.current_dir(root.path())
+            .arg("--home")
+            .arg(&home)
+            .args(["setup", "--strict"])
+            .env_clear()
+            .env("HOME", &user)
+            .env("EMO_MCP_BIN", command)
+            .env("PATH", root.path());
+        if dry {
+            cmd.arg("--dry-run");
+        } else {
+            cmd.arg("--config-only");
+        }
+        cmd.output().unwrap()
+    };
+    for (stored, command, success, diagnostic) in [
+        (
+            candidate.as_path(),
+            candidate.as_path(),
+            true,
+            "detected Google Antigravity",
+        ),
+        (
+            Path::new("/different"),
+            candidate.as_path(),
+            false,
+            "existing emo entry differs",
+        ),
+        (
+            candidate.as_path(),
+            Path::new("unresolved"),
+            true,
+            "UNVERIFIED: no known absolute",
+        ),
+        (
+            Path::new("/absolute/path/to/emo-mcp"),
+            Path::new("unresolved"),
+            true,
+            "UNVERIFIED: no known absolute",
+        ),
+    ] {
+        let bytes=serde_json::to_vec(&serde_json::json!({"mcpServers":{"emo":{"command":stored,"args":[],"env":{"EMO_HOME":home}}}})).unwrap();
+        std::fs::write(&config, &bytes).unwrap();
+        let result = run(command, true);
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&result.stdout),
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert_eq!(result.status.success(), success, "{text}");
+        assert!(text.contains(diagnostic), "{text}");
+        if success {
+            assert!(!text.contains("existing emo entry differs"));
+        }
+        assert_eq!(std::fs::read(&config).unwrap(), bytes);
+        assert!(!home.exists());
+    }
+    let bytes = std::fs::read(&config).unwrap();
+    let apply = run(&candidate, false);
+    assert!(!apply.status.success());
+    assert!(
+        String::from_utf8_lossy(&apply.stderr)
+            .contains("must be an executable at an absolute path")
+    );
+    assert_eq!(std::fs::read(&config).unwrap(), bytes);
+    std::fs::remove_file(&config).unwrap();
+    let missing = run(Path::new("unresolved"), true);
+    assert!(missing.status.success());
+    assert!(String::from_utf8_lossy(&missing.stdout).contains("Antigravity MCP config is missing"));
+    assert!(!config.exists());
+    assert!(!home.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn newly_created_lock_is_reusable_under_owner_mask_and_existing_lock_never_widens() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let root = tempfile::tempdir().unwrap();
+    let user = root.path().join("user");
+    let home = root.path().join("home");
+    std::fs::create_dir(&user).unwrap();
+    std::fs::create_dir(&home).unwrap();
+    let mcp = root.path().join("bin/emo-mcp");
+    write_executable(&mcp, "#!/bin/sh\nexit 1\n");
+    // Initialize unrelated state normally, then exercise fresh setup.lock alone.
+    let run = |mask: &str| {
+        Command::new("/bin/sh")
+            .current_dir(root.path())
+            .args(["-c", "umask \"$1\"; shift; exec \"$@\"", "setup-test", mask])
+            .arg(env!("CARGO_BIN_EXE_emo"))
+            .arg("--home")
+            .arg(&home)
+            .args(["setup", "--config-only"])
+            .env_clear()
+            .env("HOME", &user)
+            .env("PATH", root.path())
+            .env("EMO_MCP_BIN", &mcp)
+            .output()
+            .unwrap()
+    };
+    let lock = home.join("setup.lock");
+    assert!(run("077").status.success());
+    std::fs::remove_file(&lock).unwrap();
+    for mask in ["0777", "022"] {
+        let result = run(mask);
+        assert!(result.status.success(), "{result:?}");
+        assert_eq!(std::fs::metadata(&lock).unwrap().mode() & 0o7777, 0o600);
+    }
+    let inode = std::fs::metadata(&lock).unwrap().ino();
+    std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o666)).unwrap();
+    assert!(run("022").status.success());
+    assert_eq!(std::fs::metadata(&lock).unwrap().mode() & 0o7777, 0o600);
+    std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o400)).unwrap();
+    let _ = run("022");
+    // Without write access a normal user fails closed; a privileged process can
+    // take the lock. Neither case may grant write access or replace the inode.
+    let meta = std::fs::metadata(lock).unwrap();
+    assert_eq!((meta.mode() & 0o7777, meta.ino()), (0o400, inode));
+}
+
+/// In a real multi-file transaction the Claude skill precedes the failing
+/// Codex skill. Only the child has umask 0444; its new guides end up 0200.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn setup_undoes_write_only_skill_and_installs_without_listing_parent() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    assert!(
+        !rustix::process::geteuid().is_root(),
+        "run permission controls unprivileged"
+    );
+    let root = tempfile::tempdir().unwrap();
+    let user = root.path().join("user");
+    let home = root.path().join("home");
+    std::fs::create_dir(&user).unwrap();
+    std::fs::create_dir(&home).unwrap();
+    let mcp = root.path().join("bin/emo-mcp");
+    write_executable(&mcp, "#!/bin/sh\nexit 1\n");
+    let run = |mask: &str| {
+        Command::new("/bin/sh")
+            .current_dir(root.path())
+            .args(["-c", "umask \"$1\"; shift; exec \"$@\"", "setup-test", mask])
+            .arg(env!("CARGO_BIN_EXE_emo"))
+            .arg("--home")
+            .arg(&home)
+            .args(["setup", "--config-only"])
+            .env_clear()
+            .env("HOME", &user)
+            .env("PATH", root.path())
+            .env("EMO_MCP_BIN", &mcp)
+            .output()
+            .unwrap()
+    };
+    assert!(run("077").status.success()); // Initialize store independently.
+    let config = user.join(".claude.json");
+    std::fs::write(&config, b"{}").unwrap();
+    let parent = user.join(".claude/skills/emo");
+    let skill = parent.join("SKILL.md");
+    let blocked = user.join(".codex/skills/emo");
+    for path in [&parent, &blocked] {
+        std::fs::create_dir_all(path).unwrap();
+    }
+    std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let failed = run("0444");
+    let error = String::from_utf8_lossy(&failed.stderr);
+    assert!(
+        !failed.status.success() && error.contains("all completed writes were rolled back"),
+        "{error}"
+    );
+    assert!(!skill.exists() && !user.join(".codex/config.toml").exists());
+    assert_eq!(std::fs::read(&config).unwrap(), b"{}");
+    std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o300)).unwrap();
+    let ok = run("0444");
+    let dir_mode = std::fs::metadata(&parent).unwrap().mode() & 0o7777;
+    std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(ok.status.success(), "{ok:?}");
+    assert_eq!(
+        (dir_mode, std::fs::metadata(&skill).unwrap().mode() & 0o7777),
+        (0o300, 0o200)
+    );
+    assert!(std::fs::File::open(&skill).is_err());
+}
+
+/// Run umask only in the test child, not the Rust test process. The first
+/// replay exercises identical content, the next atomically replaces content.
+#[cfg(unix)]
+#[test]
+fn setup_replays_never_widen_existing_guide_or_config_modes() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    let root = tempfile::tempdir().unwrap();
+    let user = root.path().join("user");
+    let home = root.path().join("emo-home");
+    let mcp = root.path().join("bin/emo-mcp");
+    let config = user.join(".claude.json");
+    let skill = user.join(".claude/skills/emo/SKILL.md");
+    let guide = home.join("GUIDE.md");
+    std::fs::create_dir(&user).unwrap();
+    std::fs::write(&config, b"{}\n").unwrap();
+    write_executable(&mcp, "#!/bin/sh\nexit 1\n");
+
+    let run = |mask: &str| {
+        let output = Command::new("/bin/sh")
+            .current_dir(root.path())
+            .args(["-c", "umask \"$1\"; shift; exec \"$@\"", "setup-test", mask])
+            .arg(env!("CARGO_BIN_EXE_emo"))
+            .args(["--home"])
+            .arg(&home)
+            .args(["setup", "--config-only"])
+            .env_clear()
+            .env("HOME", &user)
+            .env("PATH", mcp.parent().unwrap())
+            .env("EMO_MCP_BIN", &mcp)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+    };
+    run("077");
+    let snapshot = |path: &Path| {
+        let meta = std::fs::metadata(path).unwrap();
+        (
+            meta.mode() & 0o7777,
+            meta.uid(),
+            meta.gid(),
+            meta.ino(),
+            meta.modified().unwrap(),
+        )
+    };
+    let paths = [&guide, &skill, &config];
+    let private = std::fs::read(&config).unwrap();
+    let expected_guide = std::fs::read(&guide).unwrap();
+    for path in paths {
+        assert_eq!(snapshot(path).0, 0o600);
+    }
+    let before = paths.map(|path| snapshot(path));
+    run("022");
+    assert_eq!(paths.map(|path| snapshot(path)), before);
+
+    for path in [&guide, &skill] {
+        std::fs::write(path, b"synthetic previous version\n").unwrap();
+    }
+    std::fs::write(&config, b"{}\n").unwrap();
+    run("022");
+    for (path, metadata) in paths.into_iter().zip(before) {
+        let (mode, uid, gid, _, _) = snapshot(path);
+        assert_eq!((mode, uid, gid), (metadata.0, metadata.1, metadata.2));
+    }
+    assert_eq!(std::fs::read(&guide).unwrap(), expected_guide);
+    assert_eq!(std::fs::read(&skill).unwrap(), expected_guide);
+    assert_eq!(std::fs::read(&config).unwrap(), private);
+
+    // Unlike a numeric comparison, taking the bitwise intersection removes
+    // group access and the sticky bit without adding owner-write permission.
+    for path in [&guide, &config] {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o1440)).unwrap();
+    }
+    run("022");
+    assert_eq!(snapshot(&guide).0, 0o440);
+    assert_eq!(snapshot(&config).0, 0o400);
+}
+
 /// D2 at the CLI layer: `--strict` must fail the whole run before any client
 /// config is written when one client is ambiguous, and the error must name
 /// that client. Compared byte-for-byte, the ambiguous files and the healthy

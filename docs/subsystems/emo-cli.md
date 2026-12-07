@@ -213,8 +213,9 @@ base adapters are loaded host-native from the daemon environment.
 ## setup
 
 `emo setup` is the one-command onboarding path. It is non-interactive and
-idempotent: unchanged files are not rewritten, unrelated JSON/TOML is
-preserved, and comments in Codex TOML survive through `toml_edit`.
+idempotent: unchanged files are not rewritten, existing config/guide
+permissions cannot be widened, unrelated JSON/TOML is preserved, and comments
+in Codex TOML survive through `toml_edit`.
 
 Setup is split into a read-only planning phase and a transactional apply phase:
 
@@ -226,20 +227,34 @@ Setup is split into a read-only planning phase and a transactional apply phase:
    (multiple supported config files, or gptme runtime/local sibling layers) is
    isolated by default: its files are left byte-for-byte unchanged,
    `HarnessReport.skipped_reason` records why, and the healthy clients are
-   still written. `--strict` instead fails the whole run before any write.
+   still written. The same policy applies to a differing user-scope `emo`
+   entry in Antigravity: `--strict` instead fails the whole run before any
+   write. Without a known absolute command, dry-run reports the comparison as
+   unverified; missing or invalid official configs are still skipped.
 1. `plan` validates absolute `CLAUDE_CONFIG_DIR`/`CODEX_HOME` values, checks
-   prerequisites, detects Harnesses, and pre-parses every existing config into
-   the exact bytes to write. Malformed JSON/TOML fails here, before any file is
-   touched.
+   prerequisites, detects Harnesses, and parses configs into the exact bytes
+   to write. Malformed configs other than Antigravity's fail here.
 2. `apply` proves `$EMO_HOME/facts.db` exists, is nonzero, and has the
    `task_facts` schema, takes an exclusive cross-process `$EMO_HOME/setup.lock`,
    verifies the schema again under the lock, rechecks supported project-layer
-   overrides, then writes. On any failure, completed writes are rolled back; a
-   distinct message is printed if rollback itself fails. In `--config-only`
+   overrides, then writes. An exclusively created lock is set to `0600` on its
+   open fd; an existing lock can only be tightened. The setup guard explicitly
+   unlocks on drop, even if another process still has an inherited duplicate
+   of that fd. This does not affect the separate daemon home lock.
+   Configs and guides recheck
+   existence, identity, contents, mode and ownership through the held parent
+   just before rename. The check and rename are separate syscalls, not an
+   atomic compare-and-swap. On failure setup rolls back actual mutations only,
+   using their commit-time preimages. Undo checks bytes through the retained
+   output fd (even for a write-only guide), and checks identity and attributes
+   at the name relative to the held parent without following links. Linux
+   `O_PATH` and macOS `O_SEARCH` directory handles do not require listing the
+   directory. A target that no longer matches is left alone and reported. The last rollback check and
+   unlink or replace are also separate operations. In `--config-only`
    mode no daemon is started, so apply initializes the same store schema itself
    under the lock instead of requiring the daemon to have done it.
 
-For detected Pi, T3 Code and gptme installs, planning and the pre-write recheck
+For detected Pi, T3 Code, gptme and Antigravity installs, planning and the pre-write recheck
 inspect only the bounded project scopes documented in the
 [Harness subsystem](emo-harness.md#emo-harness). A known `emo` shadowing or
 disablement fails closed unless `--acknowledge-project-overrides` is supplied;
@@ -280,12 +295,14 @@ writing config, skills or guides or reporting ready.
 store and writes **unverified** configs without launching MCP or contacting the
 daemon. Rerun ordinary setup before connecting a Harness.
 
-Automated Harness integrations, all written atomically (`0600` for config,
-`0644` for guides) via a temporary file and rename. Ordinary user-scope config
-symlinks are canonicalized so the real target is updated and the link survives;
-project-config inspection never follows workspace file/parent symlinks, and a
-T3 Code effective-settings symlink is rejected because that file is both project
-evidence and a write target:
+Automated Harness integrations write changed contents via temporary file and
+rename. Existing configs and guides keep their owner/group and are capped at
+`0600` and `0644` respectively; new guides also honor umask. Ordinary user-scope
+config symlinks are canonicalized so the link survives. Antigravity rejects
+symlinked targets and parent directories. Project-config inspection never
+follows workspace file/parent symlinks, and a T3 Code effective-settings
+symlink is rejected because that file is both project evidence and a write
+target:
 
 - Claude Code: the user config gets `mcpServers.emo`. With
   `CLAUDE_CONFIG_DIR` set, the config is
