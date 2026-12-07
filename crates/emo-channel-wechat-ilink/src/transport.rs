@@ -1,13 +1,12 @@
 use std::time::Duration;
 
+use crate::config::WeChatIlinkConfig;
 use async_trait::async_trait;
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use rand::Rng;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use url::Url;
-
-use crate::config::WeChatIlinkConfig;
 
 pub const GET_UPDATES_PATH: &str = "/ilink/bot/getupdates";
 pub const SEND_MESSAGE_PATH: &str = "/ilink/bot/sendmessage";
@@ -189,27 +188,46 @@ impl HttpTransport {
     }
 
     fn url(&self, path: &str) -> Result<Url, TransportError> {
-        self.config
+        let mut url = self
+            .config
             .base_url()
             .join(path)
-            .map_err(|_| TransportError::Malformed)
+            .map_err(|_| TransportError::Malformed)?;
+        if let Some(route_tag) = self.config.route_tag() {
+            let cradle = if route_tag.starts_with('g') {
+                route_tag.to_owned()
+            } else {
+                format!("g{route_tag}")
+            };
+            url.query_pairs_mut()
+                .append_pair("_cradle_hostname", &cradle);
+        }
+        Ok(url)
     }
 
-    fn common_headers(&self, request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+    fn common_headers(
+        &self,
+        request: reqwest::RequestBuilder,
+    ) -> Result<reqwest::RequestBuilder, TransportError> {
+        let token = self.config.token();
+        if token.is_empty() {
+            return Err(TransportError::Revoked);
+        }
         let mut rng = rand::rng();
         let uin = BASE64.encode(rng.random::<u32>().to_string());
         let request = request
             .header("Content-Type", "application/json")
             .header("AuthorizationType", "ilink_bot_token")
-            .header("Authorization", format!("Bearer {}", self.config.token()))
+            .header("Authorization", format!("Bearer {token}"))
             .header("X-WECHAT-UIN", uin)
             .header("iLink-App-Id", "bot")
             .header("iLink-App-ClientVersion", client_version_decimal());
-        if let Some(route_tag) = self.config.route_tag() {
+        let request = if let Some(route_tag) = self.config.route_tag() {
             request.header("SKRouteTag", route_tag)
         } else {
             request
-        }
+        };
+        Ok(request)
     }
 
     async fn read_json<T: for<'de> Deserialize<'de>>(
@@ -237,7 +255,7 @@ impl IlinkTransport for HttpTransport {
     ) -> Result<GetUpdatesResponse, TransportError> {
         let url = self.url(GET_UPDATES_PATH)?;
         let response = self
-            .common_headers(self.client.post(url).json(&request))
+            .common_headers(self.client.post(url).json(&request))?
             .timeout(poll_timeout)
             .send()
             .await
@@ -270,7 +288,7 @@ impl IlinkTransport for HttpTransport {
     ) -> Result<SendMessageResponse, TransportError> {
         let url = self.url(SEND_MESSAGE_PATH)?;
         let response = self
-            .common_headers(self.client.post(url).json(&request))
+            .common_headers(self.client.post(url).json(&request))?
             .send()
             .await
             .map_err(|_| TransportError::SendOutcomeUnknown)?;
@@ -316,13 +334,17 @@ async fn read_limited(
 }
 
 pub fn client_version_decimal() -> String {
-    let mut parts = env!("CARGO_PKG_VERSION")
+    build_client_version(env!("CARGO_PKG_VERSION")).to_string()
+}
+
+fn build_client_version(version: &str) -> u32 {
+    let mut parts = version
         .split('.')
-        .map(|part| part.parse::<u64>().unwrap_or(0));
-    let major = parts.next().unwrap_or(0);
-    let minor = parts.next().unwrap_or(0);
-    let patch = parts.next().unwrap_or(0);
-    (major.saturating_mul(1_000_000) + minor.saturating_mul(1_000) + patch).to_string()
+        .map(|part| part.parse::<u32>().unwrap_or(0));
+    let major = parts.next().unwrap_or(0).min(255);
+    let minor = parts.next().unwrap_or(0).min(255);
+    let patch = parts.next().unwrap_or(0).min(255);
+    major << 16 | minor << 8 | patch
 }
 
 fn deserialize_opt_string<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
@@ -340,6 +362,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::{DEFAULT_BASE_URL, WeChatIlinkConfig};
 
     #[test]
     fn parses_numeric_ids_without_precision_loss() {
@@ -357,7 +380,7 @@ mod tests {
     fn outbound_shape_uses_official_text_direct_fields() {
         let request = SendMessageRequest {
             msg: OutboundMessage {
-                from_user_id: "bot".into(),
+                from_user_id: String::new(),
                 to_user_id: "user".into(),
                 client_id: "c".into(),
                 message_type: MESSAGE_TYPE_BOT,
@@ -378,5 +401,32 @@ mod tests {
         let json = serde_json::to_value(request).unwrap();
         assert_eq!(json["msg"]["item_list"][0]["type"], 1);
         assert_eq!(json["msg"]["context_token"], "ctx");
+        assert_eq!(json["msg"]["from_user_id"], "");
+    }
+
+    #[test]
+    fn client_version_uses_protocol_u32_encoding_and_route_cradle_query() {
+        assert_eq!(build_client_version("1.0.11"), 65_547);
+        assert_eq!(build_client_version("300.400.500"), 16_777_215);
+        let config = WeChatIlinkConfig::new(
+            "token",
+            "bot",
+            None,
+            DEFAULT_BASE_URL,
+            [],
+            Duration::from_secs(35),
+            Duration::from_secs(45),
+            Duration::from_secs(3600),
+            Some("route-1".into()),
+        )
+        .unwrap();
+        let transport = HttpTransport::new(config).unwrap();
+        let url = transport.url(GET_UPDATES_PATH).unwrap();
+        assert_eq!(
+            url.query_pairs()
+                .find(|(key, _)| key == "_cradle_hostname")
+                .map(|(_, value)| value.into_owned()),
+            Some("groute-1".into())
+        );
     }
 }

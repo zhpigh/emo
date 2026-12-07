@@ -38,19 +38,25 @@ struct QueuedEvent {
 
 struct SeenIds {
     ids: HashSet<String>,
+    inflight: HashSet<String>,
     order: VecDeque<String>,
 }
 impl SeenIds {
     fn new() -> Self {
         Self {
             ids: HashSet::new(),
+            inflight: HashSet::new(),
             order: VecDeque::new(),
         }
     }
     fn contains(&self, id: &str) -> bool {
-        self.ids.contains(id)
+        self.ids.contains(id) || self.inflight.contains(id)
     }
-    fn insert(&mut self, id: &str) {
+    fn reserve(&mut self, id: &str) {
+        self.inflight.insert(id.to_owned());
+    }
+    fn acknowledge(&mut self, id: &str) {
+        self.inflight.remove(id);
         if self.ids.insert(id.to_owned()) {
             self.order.push_back(id.to_owned());
         }
@@ -59,6 +65,9 @@ impl SeenIds {
                 self.ids.remove(&old);
             }
         }
+    }
+    fn reject(&mut self, id: &str) {
+        self.inflight.remove(id);
     }
 }
 
@@ -103,7 +112,7 @@ impl WeChatIlinkChannel {
     ) -> EmoResult<Arc<Self>> {
         let (sender, receiver) = mpsc::channel(EVENT_QUEUE_CAPACITY);
         let session_deadline = Instant::now() + config.session_ttl();
-        let session_token = Zeroizing::new(config.token().to_owned());
+        let session_token = config.token_handle();
         Ok(Arc::new(Self {
             config,
             transport,
@@ -114,7 +123,7 @@ impl WeChatIlinkChannel {
             connected: Arc::new(AtomicBool::new(false)),
             revoked: Arc::new(AtomicBool::new(false)),
             session_deadline,
-            session_token: Arc::new(Mutex::new(session_token)),
+            session_token,
             seen: Arc::new(Mutex::new(SeenIds::new())),
             contexts: Arc::new(Mutex::new(HashMap::new())),
             approvals: Mutex::new(Vec::new()),
@@ -157,14 +166,18 @@ impl WeChatIlinkChannel {
         Ok(())
     }
 
+    fn revoke(&self) {
+        self.session_token.lock().unwrap().zeroize();
+        self.revoked.store(true, Ordering::SeqCst);
+        self.connected.store(false, Ordering::SeqCst);
+    }
+
     fn session_valid(&self) -> bool {
         if self.revoked.load(Ordering::SeqCst) {
             return false;
         }
         if Instant::now() >= self.session_deadline {
-            self.session_token.lock().unwrap().zeroize();
-            self.revoked.store(true, Ordering::SeqCst);
-            self.connected.store(false, Ordering::SeqCst);
+            self.revoke();
             return false;
         }
         true
@@ -236,7 +249,9 @@ impl WeChatIlinkChannel {
         let client_id = opaque_id("client");
         let request = SendMessageRequest {
             msg: OutboundMessage {
-                from_user_id: self.config.user_id().to_owned(),
+                // iLink's bot sender identity is server-bound to the token; the
+                // official client sends an empty from_user_id, not ilink_user_id.
+                from_user_id: String::new(),
                 to_user_id: conversation_id.to_owned(),
                 client_id: client_id.clone(),
                 message_type: MESSAGE_TYPE_BOT,
@@ -251,11 +266,14 @@ impl WeChatIlinkChannel {
             },
             base_info: base_info(),
         };
-        let response = self
-            .transport
-            .send_message(request)
-            .await
-            .map_err(EmoError::from)?;
+        let response = match self.transport.send_message(request).await {
+            Ok(response) => response,
+            Err(error @ (TransportError::Unauthorized | TransportError::Revoked)) => {
+                self.revoke();
+                return Err(EmoError::from(error));
+            }
+            Err(error) => return Err(EmoError::from(error)),
+        };
         let message_id = response.message_id.unwrap_or(client_id);
         Ok(SentRef {
             channel: CONNECTOR_ID.into(),
@@ -285,7 +303,13 @@ impl EventSource for WeChatIlinkChannel {
         Some(event.message)
     }
 
-    fn acknowledge(&self, _message_id: &str) {}
+    fn acknowledge(&self, message_id: &str) {
+        self.seen.lock().unwrap().acknowledge(message_id);
+    }
+
+    fn reject(&self, message_id: &str) {
+        self.seen.lock().unwrap().reject(message_id);
+    }
 
     async fn shutdown(&self) {
         let _ = self.stop.send(true);
@@ -517,7 +541,7 @@ async fn run_poll_loop(
                         accepted_all = false;
                         break;
                     }
-                    seen.lock().unwrap().insert(&id);
+                    seen.lock().unwrap().reserve(&id);
                 }
                 if accepted_all
                     && let Some(next) = response.get_updates_buf.filter(|value| !value.is_empty())
@@ -628,6 +652,7 @@ mod tests {
     struct FakeTransport {
         updates: StdMutex<Vec<GetUpdatesResponse>>,
         sent: StdMutex<Vec<SendMessageRequest>>,
+        send_error: StdMutex<Option<TransportError>>,
     }
     #[async_trait]
     impl IlinkTransport for FakeTransport {
@@ -654,6 +679,9 @@ mod tests {
             &self,
             request: SendMessageRequest,
         ) -> Result<SendMessageResponse, TransportError> {
+            if let Some(error) = self.send_error.lock().unwrap().take() {
+                return Err(error);
+            }
             self.sent.lock().unwrap().push(request);
             Ok(SendMessageResponse {
                 ret: Some(0),
@@ -703,6 +731,7 @@ mod tests {
         let fake = Arc::new(FakeTransport {
             updates: StdMutex::new(Vec::new()),
             sent: StdMutex::new(Vec::new()),
+            send_error: StdMutex::new(None),
         });
         let channel = channel(fake.clone());
         channel.remember_context("user".into(), "ctx".into());
@@ -729,6 +758,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(sent.message_id, "server-id");
+        assert!(fake.sent.lock().unwrap()[0].msg.from_user_id.is_empty());
         assert!(
             channel
                 .send_text_confirmed(
@@ -741,5 +771,44 @@ mod tests {
                 .is_err()
         );
         assert_eq!(fake.sent.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn dedupe_commits_only_after_host_acknowledgement() {
+        let mut seen = SeenIds::new();
+        seen.reserve("message-1");
+        assert!(seen.contains("message-1"));
+        seen.reject("message-1");
+        assert!(!seen.contains("message-1"));
+        seen.reserve("message-1");
+        seen.acknowledge("message-1");
+        assert!(seen.contains("message-1"));
+        seen.reject("message-1");
+        assert!(seen.contains("message-1"));
+    }
+
+    #[tokio::test]
+    async fn send_authorization_failure_revokes_live_session() {
+        let fake = Arc::new(FakeTransport {
+            updates: StdMutex::new(Vec::new()),
+            sent: StdMutex::new(Vec::new()),
+            send_error: StdMutex::new(Some(TransportError::Revoked)),
+        });
+        let channel = channel(fake);
+        channel.remember_context("user".into(), "ctx".into());
+        let body = SecretBytes::from_text("opaque");
+        let preview = channel.prepare_send("user", &body).await.unwrap();
+        assert!(
+            channel
+                .send_text_confirmed(
+                    "user",
+                    &body,
+                    &preview.approval_id,
+                    &preview.confirmation_code
+                )
+                .await
+                .is_err()
+        );
+        assert!(!channel.session_valid());
     }
 }

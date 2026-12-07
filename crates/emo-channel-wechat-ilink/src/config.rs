@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 use std::fmt;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use emo_core::{EmoError, EmoResult};
@@ -33,7 +34,7 @@ pub const MAX_TARGETS: usize = 256;
 
 #[derive(Clone)]
 pub struct WeChatIlinkConfig {
-    token: Zeroizing<String>,
+    token: Arc<Mutex<Zeroizing<String>>>,
     user_id: String,
     bot_id: Option<String>,
     base_url: Url,
@@ -84,7 +85,7 @@ impl WeChatIlinkConfig {
         )?;
         let route_tag = route_tag.map(clean_route_tag).transpose()?;
         Ok(Self {
-            token: Zeroizing::new(token),
+            token: Arc::new(Mutex::new(Zeroizing::new(token))),
             user_id,
             bot_id,
             base_url,
@@ -98,6 +99,20 @@ impl WeChatIlinkConfig {
 
     pub fn from_env() -> EmoResult<Option<Self>> {
         let enabled = std::env::var(ENV_ENABLE).ok();
+        let legacy_desktop_enabled = std::env::var("EMO_WECHAT_DESKTOP")
+            .ok()
+            .and_then(|value| emo_core::config::parse_config_bool(&value))
+            == Some(true);
+        if legacy_desktop_enabled
+            && enabled
+                .as_deref()
+                .and_then(emo_core::config::parse_config_bool)
+                != Some(true)
+        {
+            return Err(EmoError::Channel(
+                "legacy EMO_WECHAT_DESKTOP is disabled; configure official iLink credentials instead".into(),
+            ));
+        }
         if enabled
             .as_deref()
             .and_then(emo_core::config::parse_config_bool)
@@ -128,8 +143,11 @@ impl WeChatIlinkConfig {
         .map(Some)
     }
 
-    pub fn token(&self) -> &str {
-        &self.token
+    pub fn token(&self) -> String {
+        self.token.lock().unwrap().to_string()
+    }
+    pub(crate) fn token_handle(&self) -> Arc<Mutex<Zeroizing<String>>> {
+        Arc::clone(&self.token)
     }
     pub fn user_id(&self) -> &str {
         &self.user_id

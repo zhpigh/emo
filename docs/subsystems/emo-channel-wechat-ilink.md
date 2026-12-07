@@ -51,6 +51,19 @@ HTTPS 主机。allowed targets 是精确 opaque user id；没有群聊或跨用�
 停机通过 cancellation 结束长轮询。发送网络请求后若结果不确定，返回
 `delivery_outcome_unknown`，绝不自动重试。
 
+协议兼容细节也固定在 transport 层：`iLink-App-ClientVersion` 使用官方的
+`major << 16 | minor << 8 | patch`（各分量最多 255）编码；route tag 同时进入
+`SKRouteTag` header 和 `_cradle_hostname=g<routeTag>` query；官方 bot sender
+字段 `from_user_id` 保持为空，由 token 绑定的服务端身份决定发送者。旧的
+`EMO_WECHAT_DESKTOP*` 配置不会隐藏缺失的 iLink 凭据；只设置 legacy desktop
+开关会被 offline doctor 和 daemon 配置读取共同 fail closed。daemon 的 `wechat`
+provider 只注册 iLink，绝不回退 AX desktop send path。
+
+授权撤销或发送鉴权失败会使同一 live session 使用的 token buffer 立即
+zeroize，并让连接失效。入站 id 先登记为 inflight，只有 daemon 接受并调用
+`acknowledge` 后才进入 bounded dedupe；daemon 拒绝时调用 `reject`，保留重投
+机会。这样不会因 host acceptance/ack 失败而吞掉消息。
+
 ## 出站确认
 
 `send_text` 直接拒绝。调用者必须先走 daemon `prepare_send`，再用一次性 approval

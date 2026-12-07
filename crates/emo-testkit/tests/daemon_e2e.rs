@@ -297,9 +297,9 @@ async fn unsupported_file_send_does_not_consume_the_shared_budget() {
             desktop_target_label: None,
         })
         .await;
-    // Personal WeChat attachments are unsupported and rejected before the
-    // budget is charged.
-    assert!(matches!(unsupported, Err(EmoError::DesktopUnsupported)));
+    // The legacy desktop fixture has no file-send capability and is rejected
+    // before the budget is charged.
+    assert!(matches!(unsupported, Err(EmoError::ChannelUnavailable)));
 
     assert!(
         client
