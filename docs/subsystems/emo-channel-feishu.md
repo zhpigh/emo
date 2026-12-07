@@ -2,11 +2,20 @@
 
 Feishu/Lark self-built app adapter. Stage 1 also implements the
 [DingTalk adapter](emo-channel-dingtalk.md), the official
-[QQ Bot adapter](emo-channel-qq.md), and the official
-[WeCom Intelligent Bot adapter](emo-channel-wecom.md). A separate personal
-WeChat desktop connector (macOS Accessibility with user consent) is planned but
-not implemented; unofficial WeChat and QQ personal-account protocols remain out
-of scope.
+[QQ Bot adapter](emo-channel-qq.md), the official
+[Discord Bot adapter](emo-channel-discord.md), the official
+[WeCom Intelligent Bot adapter](emo-channel-wecom.md), and the official
+[Slack](emo-channel-slack.md) and [Telegram](emo-channel-telegram.md) adapters. The separate personal [WeChat desktop connector](emo-channel-wechat-desktop.md)
+(macOS Accessibility with explicit user consent) is opt-in and non-official;
+WeCom and WeChat do not share configuration or credentials. Unofficial WeChat
+and QQ personal-account protocols remain out of scope.
+
+## Runtime boundary
+
+The daemon uses only the explicitly installed and enabled [Feishu plugin](emo-plugin-feishu.md).
+It exposes text events and same-chat text posts, not a native referenced reply,
+file upload, or download. The attachment operations and resource scope below
+belong to the underlying adapter crate, not the shipped plugin.
 
 ## Connection model
 
@@ -79,15 +88,16 @@ The app owner must provide/perform all of the following outside this repo:
    | `EMO_FEISHU_APP_ID` | yes | App ID (`cli_...`) |
    | `EMO_FEISHU_APP_SECRET` | yes | App secret; read once, stored only in env |
    | `EMO_FEISHU_BOT_OPEN_ID` | recommended | Bot `open_id` used to filter @-mentions |
-   | `EMO_FEISHU_DOMAIN` | no | Defaults to `https://open.feishu.cn`; use `https://open.larksuite.com` for Lark international |
+   | `EMO_FEISHU_DOMAIN` | no | Defaults to `https://open.feishu.cn`; only that host or `https://open.larksuite.com` for Lark international is accepted |
 
 7. For file download, grant the app access to the message resource. For file
    send, ensure the bot can upload to the target chat.
 
-If credentials are absent, the daemon starts with no channels and all other
-functionality (doctor, CLI guidance, fake-channel tests) still works. Tests
-never read real credentials and use recorded JSON fixtures plus a mock
-transport.
+If Feishu credentials are absent and no enabled plugin provides `feishu`, the
+daemon simply does not load a Feishu channel; other configured channels still
+load and all other functionality (doctor, CLI guidance, fake-channel tests)
+still works. Tests never read real credentials and use recorded JSON fixtures
+plus a mock transport.
 
 ## Format assumptions
 

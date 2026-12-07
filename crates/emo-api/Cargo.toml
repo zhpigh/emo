@@ -7,13 +7,18 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+base64 = "0.22"
 emo-core.workspace = true
+emo-daemon.workspace = true
+hex.workspace = true
+rand.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+zeroize.workspace = true
 
 [dev-dependencies]
-serde.workspace = true
-serde_json.workspace = true
+emo-testkit.workspace = true
 tempfile.workspace = true
+tokio.workspace = true
 walkdir.workspace = true

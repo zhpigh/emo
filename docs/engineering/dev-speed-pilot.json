@@ -1,0 +1,12 @@
+{
+  "schema": "emo.dev-speed-pilot-roster/v1",
+  "pilot": {
+    "name": "five-pr-development-process",
+    "target_size": 5,
+    "eligibility": "The next five consecutive eligible independent, non-stacked PRs after the process PR merges. Eligible means the scope is classifiable as docs, code, or security/CI; enrollment happens at dispatch, not after an outcome is known.",
+    "enrollment_rule": "Assign the next integer order at dispatch eligibility confirmation. Do not skip an eligible PR because it is slow, blocked, reverted, or has an unfavorable outcome; record the reason if a dispatch is not eligible.",
+    "enrolled_record_fields": ["enrollment_order", "number", "enrolled_at", "scope_class"],
+    "evaluation_status": "not_started"
+  },
+  "enrolled": []
+}

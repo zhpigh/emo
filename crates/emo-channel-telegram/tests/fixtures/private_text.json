@@ -1,0 +1,11 @@
+{
+  "update_id": 100,
+  "message": {
+    "message_id": 7,
+    "date": 1784599200,
+    "chat": { "id": 424242, "type": "private" },
+    "from": { "id": 424242, "is_bot": false, "first_name": "Fixture" },
+    "text": "hello from Telegram private",
+    "entities": [{ "type": "bot_command", "offset": 0, "length": 6 }]
+  }
+}

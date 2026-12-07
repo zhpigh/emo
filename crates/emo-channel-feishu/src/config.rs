@@ -1,6 +1,6 @@
 use std::fmt;
 
-use emo_core::EmoError;
+use emo_core::{EmoError, config::FEISHU_ENDPOINT};
 use zeroize::Zeroizing;
 
 pub const ENV_APP_ID: &str = "EMO_FEISHU_APP_ID";
@@ -41,12 +41,12 @@ impl FeishuConfig {
                         "Feishu app id and secret must not be empty".into(),
                     ));
                 }
-                let domain = std::env::var(ENV_DOMAIN)
-                    .unwrap_or_else(|_| feishu_ws::FEISHU_DOMAIN.to_owned());
+                let domain = FEISHU_ENDPOINT.from_env(ENV_DOMAIN)?;
                 let mut config = Self::new(app_id, app_secret, domain);
                 config.bot_open_id = std::env::var(ENV_BOT_OPEN_ID)
                     .ok()
                     .filter(|value| !value.is_empty());
+                config.validate()?;
                 Ok(Some(config))
             }
             _ => Err(EmoError::InvalidInput(format!(
@@ -87,12 +87,10 @@ impl FeishuConfig {
                 "Feishu credentials are empty".into(),
             ));
         }
-        let url = url::Url::parse(&self.domain)
-            .map_err(|_| EmoError::InvalidInput("Feishu domain is not a URL".into()))?;
-        if !matches!(url.scheme(), "https") || url.host_str().is_none() {
-            return Err(EmoError::InvalidInput(
-                "Feishu domain must be an absolute HTTPS URL".into(),
-            ));
+        if !FEISHU_ENDPOINT.accepts(&self.domain) {
+            return Err(EmoError::InvalidInput(format!(
+                "{ENV_DOMAIN} must select an official endpoint"
+            )));
         }
         Ok(())
     }
@@ -103,8 +101,36 @@ impl fmt::Debug for FeishuConfig {
         f.debug_struct("FeishuConfig")
             .field("app_id", &self.app_id)
             .field("app_secret", &"<redacted>")
-            .field("domain", &self.domain)
             .field("bot_open_id", &self.bot_open_id)
             .finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn domain_overrides_are_limited_to_official_hosts() {
+        for domain in ["https://open.feishu.cn", "https://open.larksuite.com"] {
+            assert!(
+                FeishuConfig::new("cli_test", "secret", domain)
+                    .validate()
+                    .is_ok()
+            );
+        }
+        for domain in [
+            "https://attacker.example",
+            "https://open.feishu.cn.attacker.example",
+            "https://user:password@open.feishu.cn",
+            "https://open.feishu.cn/path",
+            "http://open.feishu.cn",
+        ] {
+            assert!(
+                FeishuConfig::new("cli_test", "secret", domain)
+                    .validate()
+                    .is_err()
+            );
+        }
     }
 }

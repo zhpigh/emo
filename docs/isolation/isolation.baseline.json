@@ -1,0 +1,122 @@
+{
+  "schema_version": 1,
+  "commit": "6961d68db492769c6c30d9b84f2c50e08472247f",
+  "date": "2026-12-05",
+  "mode": "static",
+  "host": {
+    "os": "macos",
+    "arch": "aarch64",
+    "scope": "static"
+  },
+  "checks": {
+    "ax_api_surface": {
+      "status": "pass",
+      "evidence": "code",
+      "category": "ax-api-surface",
+      "summary": "Accessibility API is linked by the designated adapter only"
+    },
+    "ax_permission_scope": {
+      "status": "not_applicable",
+      "evidence": "not-executed",
+      "category": "host-probe-not-requested",
+      "summary": "Static audit does not claim to observe a GUI host"
+    },
+    "focus_paths": {
+      "status": "pass",
+      "evidence": "code",
+      "category": "focus-paths",
+      "summary": "No focus-capture path found in source"
+    },
+    "hook_paths": {
+      "status": "pass",
+      "evidence": "code",
+      "category": "hook-paths",
+      "summary": "No hook or injection path found in source"
+    },
+    "host_readiness": {
+      "status": "not_applicable",
+      "evidence": "not-executed",
+      "category": "host-probe-not-requested",
+      "summary": "Static audit does not claim to observe a GUI host"
+    },
+    "host_recovery": {
+      "status": "not_applicable",
+      "evidence": "not-executed",
+      "category": "host-probe-not-requested",
+      "summary": "Static audit does not claim to observe a GUI host"
+    },
+    "host_session": {
+      "status": "not_applicable",
+      "evidence": "not-executed",
+      "category": "host-probe-not-requested",
+      "summary": "Static audit does not claim to observe a GUI host"
+    },
+    "host_unlock": {
+      "status": "not_applicable",
+      "evidence": "not-executed",
+      "category": "host-probe-not-requested",
+      "summary": "Static audit does not claim to observe a GUI host"
+    },
+    "input_paths": {
+      "status": "pass",
+      "evidence": "code",
+      "category": "input-paths",
+      "summary": "No keyboard or mouse synthesis path found in source"
+    },
+    "log_permissions": {
+      "status": "not_applicable",
+      "evidence": "not-executed",
+      "category": "permission-paths-absent",
+      "summary": "No private directory was configured for this audit"
+    },
+    "privacy_capture_paths": {
+      "status": "pass",
+      "evidence": "code",
+      "category": "privacy-capture-paths",
+      "summary": "No screenshot or clipboard capture path found in source"
+    },
+    "process_boundary": {
+      "status": "degraded",
+      "evidence": "code",
+      "category": "process-boundary-shared",
+      "summary": "Known debt: a GUI adapter is linked into the daemon and is ratcheted"
+    },
+    "session_boundary": {
+      "status": "not_applicable",
+      "evidence": "not-executed",
+      "category": "host-probe-not-requested",
+      "summary": "Static audit does not claim to observe a GUI host"
+    },
+    "session_paths": {
+      "status": "degraded",
+      "evidence": "config",
+      "category": "session-paths-shared",
+      "summary": "Known debt: a GUI adapter is reachable from a non-host process"
+    },
+    "trace_permissions": {
+      "status": "not_applicable",
+      "evidence": "not-executed",
+      "category": "permission-paths-absent",
+      "summary": "No private directory was configured for this audit"
+    }
+  },
+  "metrics": {
+    "ax_api_linked_crates": 1,
+    "focus_capture_paths": 0,
+    "hook_injection_paths": 0,
+    "input_synthesis_paths": 0,
+    "out_of_bound_session_paths": 1,
+    "privacy_capture_paths": 0,
+    "privacy_scan_hits": 0,
+    "shared_process_adapters": 1,
+    "unsafe_log_dirs": 0,
+    "unsafe_trace_dirs": 0
+  },
+  "privacy_scan": "pass",
+  "notes": [
+    "Metadata only: no message bodies, clipboard, screenshots, or raw send requests are collected.",
+    "Static mode does not observe runtime input or focus events; zero counts mean no code path was found.",
+    "Real GUI isolation host readiness and recovery remain unverified unless host mode is run by the owner."
+  ],
+  "guard_decision": "pass"
+}

@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -20,7 +20,6 @@ use crate::gateway::{
 };
 use crate::transport::{GatewayTransport, SendTarget, WecomTransport, parse_destination};
 
-const SEEN_CAPACITY: usize = 2_048;
 const REPLY_TARGET_CAPACITY: usize = 2_048;
 
 /// WeCom's documented reply window after a message callback.
@@ -28,39 +27,6 @@ pub const REPLY_WINDOW: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// WeCom markdown content is documented as at most 20,480 bytes.
 pub const MAX_MARKDOWN_BYTES: usize = 20_480;
-
-struct SeenIds {
-    ids: HashSet<String>,
-    order: VecDeque<String>,
-    repeats: HashMap<String, usize>,
-}
-
-impl SeenIds {
-    fn new() -> Self {
-        Self {
-            ids: HashSet::new(),
-            order: VecDeque::new(),
-            repeats: HashMap::new(),
-        }
-    }
-
-    fn insert(&mut self, id: &str) -> Option<usize> {
-        if self.ids.contains(id) {
-            let count = self.repeats.entry(id.to_owned()).or_insert(1);
-            *count += 1;
-            return Some(*count);
-        }
-        self.ids.insert(id.to_owned());
-        self.order.push_back(id.to_owned());
-        while self.order.len() > SEEN_CAPACITY {
-            if let Some(old) = self.order.pop_front() {
-                self.ids.remove(&old);
-                self.repeats.remove(&old);
-            }
-        }
-        None
-    }
-}
 
 /// In-memory message id -> callback req_id map used for passive replies. It
 /// holds identifiers only and is bounded; entries older than the documented
@@ -124,7 +90,6 @@ pub struct WecomChannel {
     _command_sender: mpsc::Sender<GatewayCommand>,
     command_receiver: Arc<tokio::sync::Mutex<mpsc::Receiver<GatewayCommand>>>,
     connected: Arc<AtomicBool>,
-    seen: Mutex<SeenIds>,
     replies: Mutex<ReplyTargets>,
     stop: watch::Sender<bool>,
     gateway_task: tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
@@ -207,7 +172,6 @@ impl WecomChannel {
             _command_sender: command_sender,
             command_receiver: Arc::new(tokio::sync::Mutex::new(command_receiver)),
             connected: Arc::new(AtomicBool::new(false)),
-            seen: Mutex::new(SeenIds::new()),
             replies: Mutex::new(ReplyTargets::new()),
             stop: watch::channel(false).0,
             gateway_task: tokio::sync::Mutex::new(None),
@@ -281,21 +245,9 @@ impl EventSource for WecomChannel {
             let Some(message) = parse_callback(&event.cmd, &event.body) else {
                 continue;
             };
-            let duplicate = {
-                let mut seen = self
-                    .seen
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                seen.insert(&message.envelope.message_id)
-            };
-            if let Some(count) = duplicate {
-                tracing::info!(
-                    message_id = %message.envelope.message_id,
-                    "Seen {}× duplicate WeCom event",
-                    count
-                );
-                continue;
-            }
+            // The plugin host owns bounded deduplication after daemon
+            // acceptance. Suppressing a retry here would make a rejected
+            // delivery impossible to redeliver.
             if !event.req_id.is_empty() {
                 self.replies
                     .lock()
@@ -402,9 +354,11 @@ impl Channel for WecomChannel {
             id: self.id().into(),
             display_name: "企业微信".into(),
             connected: self.connected.load(Ordering::SeqCst),
+            degraded: false,
             can_send_text: true,
             can_send_file: false,
             can_download: false,
+            readiness: None,
         }
     }
 

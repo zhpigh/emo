@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
+use emo_core::Policy;
 use emo_daemon::{Command, EmoPaths, IpcClient, ResponseBody, ServerConfig, start};
 use emo_testkit::FakeChannel;
 
@@ -44,7 +45,13 @@ async fn canary_does_not_reach_disk_after_send_receive_and_restart() {
     let (channel, injector) = FakeChannel::new();
     let handle = start(
         paths.clone(),
-        ServerConfig::default(),
+        ServerConfig {
+            policy: Policy {
+                allow_send: true,
+                ..Policy::default()
+            },
+            ..ServerConfig::default()
+        },
         vec![Arc::new(channel)],
     )
     .await
@@ -56,7 +63,7 @@ async fn canary_does_not_reach_disk_after_send_receive_and_restart() {
         .unwrap();
     let mut read_body = String::new();
     for _ in 0..50 {
-        let ResponseBody::Messages { messages } = client
+        let ResponseBody::Messages { messages, .. } = client
             .request(Command::ReadMessages {
                 conversation_id: Some("canary-conversation".into()),
                 after: None,
@@ -82,9 +89,14 @@ async fn canary_does_not_reach_disk_after_send_receive_and_restart() {
         .request(Command::SendMessage {
             channel: "fake".into(),
             conversation_id: "canary-conversation".into(),
-            body_base64: BASE64.encode(format!("{canary}-outbound").as_bytes()),
+            body_base64: BASE64
+                .encode(format!("{canary}-outbound").as_bytes())
+                .into(),
             file_name: None,
             reply_to: None,
+            email: None,
+
+            desktop_target_label: None,
         })
         .await
         .unwrap()

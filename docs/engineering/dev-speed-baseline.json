@@ -1,0 +1,394 @@
+{
+  "schema": "emo.dev-speed-baseline/v1",
+  "repository": "zhpigh/emo",
+  "local_git_head": "3640630830a35e1c0cfdf54c824425d0db60cf6d",
+  "cohort": {
+    "from_utc": "2026-12-05T00:00:00Z",
+    "until_utc_exclusive": "2026-12-05T19:00:00Z",
+    "utc_days": 0.7916666666666666,
+    "merged_pr_count": 14
+  },
+  "sources": {
+    "github": "PRs, non-merge PR commits, formal independent reviews, and ci.yml Actions runs",
+    "operator_events": "not supplied"
+  },
+  "summary": {
+    "metrics": {
+      "request_to_spec_seconds": {
+        "sample_size": 0,
+        "p50_seconds": null,
+        "p90_seconds": null
+      },
+      "worker_queue_wait_seconds": {
+        "sample_size": 0,
+        "p50_seconds": null,
+        "p90_seconds": null
+      },
+      "implementation_time_seconds": {
+        "sample_size": 0,
+        "p50_seconds": null,
+        "p90_seconds": null
+      },
+      "first_review_latency_seconds": {
+        "sample_size": 0,
+        "p50_seconds": null,
+        "p90_seconds": null
+      },
+      "fix_latency_seconds": {
+        "sample_size": 0,
+        "p50_seconds": null,
+        "p90_seconds": null
+      },
+      "ci_wait_seconds": {
+        "sample_size": 4,
+        "p50_seconds": 144.5,
+        "p90_seconds": 183
+      },
+      "merge_lead_time_seconds": {
+        "sample_size": 14,
+        "p50_seconds": 4682.5,
+        "p90_seconds": 10314
+      },
+      "blocked_time_seconds": {
+        "sample_size": 0,
+        "p50_seconds": null,
+        "p90_seconds": null
+      },
+      "commit_span_proxy_seconds": {
+        "sample_size": 14,
+        "p50_seconds": 2565.5,
+        "p90_seconds": 9800
+      }
+    },
+    "throughput_merged_prs_per_utc_day": 17.68421052631579,
+    "rework": {
+      "classified": 0,
+      "requested_changes": 0,
+      "rate": null
+    }
+  },
+  "prs": [
+    {
+      "number": 4,
+      "head_sha": "278a2a2668f4978a1f10a11f058fa1759b1b5bd7",
+      "created_at": "2026-12-05T07:05:35Z",
+      "merged_at": "2026-12-05T07:47:01Z",
+      "first_commit_at": "2026-12-05T07:05:16Z",
+      "last_commit_at": "2026-12-05T07:26:57Z",
+      "non_merge_commit_count": 3,
+      "first_review_at": null,
+      "ci_run_id": null,
+      "metrics": {
+        "request_to_spec_seconds": null,
+        "worker_queue_wait_seconds": null,
+        "implementation_time_seconds": null,
+        "first_review_latency_seconds": null,
+        "fix_latency_seconds": null,
+        "ci_wait_seconds": null,
+        "merge_lead_time_seconds": 2486,
+        "rework": null,
+        "blocked_time_seconds": null,
+        "commit_span_proxy_seconds": 1301
+      }
+    },
+    {
+      "number": 5,
+      "head_sha": "56d2706cfad95d1112cc5908328de639030c02f5",
+      "created_at": "2026-12-05T07:12:58Z",
+      "merged_at": "2026-12-05T09:21:18Z",
+      "first_commit_at": "2026-12-05T07:12:46Z",
+      "last_commit_at": "2026-12-05T09:15:04Z",
+      "non_merge_commit_count": 10,
+      "first_review_at": null,
+      "ci_run_id": null,
+      "metrics": {
+        "request_to_spec_seconds": null,
+        "worker_queue_wait_seconds": null,
+        "implementation_time_seconds": null,
+        "first_review_latency_seconds": null,
+        "fix_latency_seconds": null,
+        "ci_wait_seconds": null,
+        "merge_lead_time_seconds": 7700,
+        "rework": null,
+        "blocked_time_seconds": null,
+        "commit_span_proxy_seconds": 7338
+      }
+    },
+    {
+      "number": 6,
+      "head_sha": "58aa16626088fb7c13619849a26bcb4c71bc2823",
+      "created_at": "2026-12-05T07:18:17Z",
+      "merged_at": "2026-12-05T08:42:23Z",
+      "first_commit_at": "2026-12-05T07:18:06Z",
+      "last_commit_at": "2026-12-05T08:33:06Z",
+      "non_merge_commit_count": 5,
+      "first_review_at": null,
+      "ci_run_id": null,
+      "metrics": {
+        "request_to_spec_seconds": null,
+        "worker_queue_wait_seconds": null,
+        "implementation_time_seconds": null,
+        "first_review_latency_seconds": null,
+        "fix_latency_seconds": null,
+        "ci_wait_seconds": null,
+        "merge_lead_time_seconds": 5046,
+        "rework": null,
+        "blocked_time_seconds": null,
+        "commit_span_proxy_seconds": 4500
+      }
+    },
+    {
+      "number": 7,
+      "head_sha": "1a9a9706a15e0eb44f43e9218fef9214a5056b5b",
+      "created_at": "2026-12-05T09:41:44Z",
+      "merged_at": "2026-12-05T12:31:20Z",
+      "first_commit_at": "2026-12-05T09:41:32Z",
+      "last_commit_at": "2026-12-05T12:24:52Z",
+      "non_merge_commit_count": 6,
+      "first_review_at": null,
+      "ci_run_id": null,
+      "metrics": {
+        "request_to_spec_seconds": null,
+        "worker_queue_wait_seconds": null,
+        "implementation_time_seconds": null,
+        "first_review_latency_seconds": null,
+        "fix_latency_seconds": null,
+        "ci_wait_seconds": null,
+        "merge_lead_time_seconds": 10176,
+        "rework": null,
+        "blocked_time_seconds": null,
+        "commit_span_proxy_seconds": 9800
+      }
+    },
+    {
+      "number": 9,
+      "head_sha": "475a665e073b8cc134d8ec6765c5f72d778f012c",
+      "created_at": "2026-12-05T11:14:01Z",
+      "merged_at": "2026-12-05T12:26:00Z",
+      "first_commit_at": "2026-12-05T11:13:51Z",
+      "last_commit_at": "2026-12-05T11:54:03Z",
+      "non_merge_commit_count": 2,
+      "first_review_at": null,
+      "ci_run_id": null,
+      "metrics": {
+        "request_to_spec_seconds": null,
+        "worker_queue_wait_seconds": null,
+        "implementation_time_seconds": null,
+        "first_review_latency_seconds": null,
+        "fix_latency_seconds": null,
+        "ci_wait_seconds": null,
+        "merge_lead_time_seconds": 4319,
+        "rework": null,
+        "blocked_time_seconds": null,
+        "commit_span_proxy_seconds": 2412
+      }
+    },
+    {
+      "number": 10,
+      "head_sha": "3c205965c801f386e313b2ba7a0f738e074fa3bb",
+      "created_at": "2026-12-05T11:21:01Z",
+      "merged_at": "2026-12-05T11:53:27Z",
+      "first_commit_at": "2026-12-05T11:20:43Z",
+      "last_commit_at": "2026-12-05T11:35:34Z",
+      "non_merge_commit_count": 2,
+      "first_review_at": null,
+      "ci_run_id": null,
+      "metrics": {
+        "request_to_spec_seconds": null,
+        "worker_queue_wait_seconds": null,
+        "implementation_time_seconds": null,
+        "first_review_latency_seconds": null,
+        "fix_latency_seconds": null,
+        "ci_wait_seconds": null,
+        "merge_lead_time_seconds": 1946,
+        "rework": null,
+        "blocked_time_seconds": null,
+        "commit_span_proxy_seconds": 891
+      }
+    },
+    {
+      "number": 11,
+      "head_sha": "e2fa9cfe263d0117728b239910c9cc68a8d71dc5",
+      "created_at": "2026-12-05T11:28:00Z",
+      "merged_at": "2026-12-05T12:03:32Z",
+      "first_commit_at": "2026-12-05T11:27:49Z",
+      "last_commit_at": "2026-12-05T11:50:54Z",
+      "non_merge_commit_count": 2,
+      "first_review_at": null,
+      "ci_run_id": null,
+      "metrics": {
+        "request_to_spec_seconds": null,
+        "worker_queue_wait_seconds": null,
+        "implementation_time_seconds": null,
+        "first_review_latency_seconds": null,
+        "fix_latency_seconds": null,
+        "ci_wait_seconds": null,
+        "merge_lead_time_seconds": 2132,
+        "rework": null,
+        "blocked_time_seconds": null,
+        "commit_span_proxy_seconds": 1385
+      }
+    },
+    {
+      "number": 12,
+      "head_sha": "db2101c82128565b1695827fd3f33185c2460260",
+      "created_at": "2026-12-05T11:33:45Z",
+      "merged_at": "2026-12-05T16:00:46Z",
+      "first_commit_at": "2026-12-05T11:33:27Z",
+      "last_commit_at": "2026-12-05T15:44:50Z",
+      "non_merge_commit_count": 9,
+      "first_review_at": null,
+      "ci_run_id": 47537991227,
+      "metrics": {
+        "request_to_spec_seconds": null,
+        "worker_queue_wait_seconds": null,
+        "implementation_time_seconds": null,
+        "first_review_latency_seconds": null,
+        "fix_latency_seconds": null,
+        "ci_wait_seconds": 183,
+        "merge_lead_time_seconds": 16021,
+        "rework": null,
+        "blocked_time_seconds": null,
+        "commit_span_proxy_seconds": 15083
+      }
+    },
+    {
+      "number": 14,
+      "head_sha": "38f37ea19cd8ee0a7ec3531c1c275ab83c6fa811",
+      "created_at": "2026-12-05T12:39:20Z",
+      "merged_at": "2026-12-05T15:31:14Z",
+      "first_commit_at": "2026-12-05T12:39:02Z",
+      "last_commit_at": "2026-12-05T13:57:13Z",
+      "non_merge_commit_count": 2,
+      "first_review_at": null,
+      "ci_run_id": 47535956416,
+      "metrics": {
+        "request_to_spec_seconds": null,
+        "worker_queue_wait_seconds": null,
+        "implementation_time_seconds": null,
+        "first_review_latency_seconds": null,
+        "fix_latency_seconds": null,
+        "ci_wait_seconds": 120,
+        "merge_lead_time_seconds": 10314,
+        "rework": null,
+        "blocked_time_seconds": null,
+        "commit_span_proxy_seconds": 4691
+      }
+    },
+    {
+      "number": 15,
+      "head_sha": "45a96fd28193e6776579b07cdcae0800a810ab47",
+      "created_at": "2026-12-05T13:21:16Z",
+      "merged_at": "2026-12-05T14:15:52Z",
+      "first_commit_at": "2026-12-05T13:20:58Z",
+      "last_commit_at": "2026-12-05T14:03:32Z",
+      "non_merge_commit_count": 3,
+      "first_review_at": null,
+      "ci_run_id": null,
+      "metrics": {
+        "request_to_spec_seconds": null,
+        "worker_queue_wait_seconds": null,
+        "implementation_time_seconds": null,
+        "first_review_latency_seconds": null,
+        "fix_latency_seconds": null,
+        "ci_wait_seconds": null,
+        "merge_lead_time_seconds": 3276,
+        "rework": null,
+        "blocked_time_seconds": null,
+        "commit_span_proxy_seconds": 2554
+      }
+    },
+    {
+      "number": 16,
+      "head_sha": "389577db33a515f2fb15c49b049b3549e2848266",
+      "created_at": "2026-12-05T13:21:53Z",
+      "merged_at": "2026-12-05T13:49:22Z",
+      "first_commit_at": "2026-12-05T13:21:46Z",
+      "last_commit_at": "2026-12-05T13:21:46Z",
+      "non_merge_commit_count": 1,
+      "first_review_at": null,
+      "ci_run_id": null,
+      "metrics": {
+        "request_to_spec_seconds": null,
+        "worker_queue_wait_seconds": null,
+        "implementation_time_seconds": null,
+        "first_review_latency_seconds": null,
+        "fix_latency_seconds": null,
+        "ci_wait_seconds": null,
+        "merge_lead_time_seconds": 1649,
+        "rework": null,
+        "blocked_time_seconds": null,
+        "commit_span_proxy_seconds": 0
+      }
+    },
+    {
+      "number": 17,
+      "head_sha": "6cae2747ae92852c39b11b6c138d2a4419abf641",
+      "created_at": "2026-12-05T13:22:18Z",
+      "merged_at": "2026-12-05T14:51:27Z",
+      "first_commit_at": "2026-12-05T13:22:00Z",
+      "last_commit_at": "2026-12-05T14:04:57Z",
+      "non_merge_commit_count": 2,
+      "first_review_at": null,
+      "ci_run_id": null,
+      "metrics": {
+        "request_to_spec_seconds": null,
+        "worker_queue_wait_seconds": null,
+        "implementation_time_seconds": null,
+        "first_review_latency_seconds": null,
+        "fix_latency_seconds": null,
+        "ci_wait_seconds": null,
+        "merge_lead_time_seconds": 5349,
+        "rework": null,
+        "blocked_time_seconds": null,
+        "commit_span_proxy_seconds": 2577
+      }
+    },
+    {
+      "number": 18,
+      "head_sha": "55e8447985284c7c0ca8813e9367af76863656b8",
+      "created_at": "2026-12-05T13:44:02Z",
+      "merged_at": "2026-12-05T15:15:42Z",
+      "first_commit_at": "2026-12-05T13:26:23Z",
+      "last_commit_at": "2026-12-05T14:57:55Z",
+      "non_merge_commit_count": 5,
+      "first_review_at": null,
+      "ci_run_id": 47533973090,
+      "metrics": {
+        "request_to_spec_seconds": null,
+        "worker_queue_wait_seconds": null,
+        "implementation_time_seconds": null,
+        "first_review_latency_seconds": null,
+        "fix_latency_seconds": null,
+        "ci_wait_seconds": 155,
+        "merge_lead_time_seconds": 5500,
+        "rework": null,
+        "blocked_time_seconds": null,
+        "commit_span_proxy_seconds": 5492
+      }
+    },
+    {
+      "number": 22,
+      "head_sha": "8d4e0ba5c1c7cf0f5a257c37f1646f413b50ba65",
+      "created_at": "2026-12-05T16:36:22Z",
+      "merged_at": "2026-12-05T17:46:28Z",
+      "first_commit_at": "2026-12-05T16:36:03Z",
+      "last_commit_at": "2026-12-05T17:01:42Z",
+      "non_merge_commit_count": 2,
+      "first_review_at": null,
+      "ci_run_id": 47545429003,
+      "metrics": {
+        "request_to_spec_seconds": null,
+        "worker_queue_wait_seconds": null,
+        "implementation_time_seconds": null,
+        "first_review_latency_seconds": null,
+        "fix_latency_seconds": null,
+        "ci_wait_seconds": 134,
+        "merge_lead_time_seconds": 4206,
+        "rework": null,
+        "blocked_time_seconds": null,
+        "commit_span_proxy_seconds": 1539
+      }
+    }
+  ]
+}

@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use emo_core::{Envelope, MessageKind, SentRef, hash_bytes, now_unix_ms};
+use emo_core::{Envelope, MAX_IDENTIFIER_BYTES, MessageKind, SentRef, hash_bytes, now_unix_ms};
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
@@ -12,9 +12,26 @@ pub enum StoreError {
     Database(#[from] rusqlite::Error),
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
+    #[error("invalid persisted reference: {0}")]
+    InvalidReference(&'static str),
 }
 
 pub type StoreResult<T> = Result<T, StoreError>;
+
+/// Exact persisted task-fact columns. Diagnostics use this allowlist rather
+/// than maintaining a second schema definition.
+pub const TASK_FACT_COLUMNS: &[&str] = &[
+    "id",
+    "message_id",
+    "source",
+    "conversation_id",
+    "sender_hash",
+    "direction",
+    "status",
+    "size",
+    "kind",
+    "occurred_at",
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -47,6 +64,12 @@ pub struct TaskFact {
     pub occurred_at: i64,
 }
 
+/// User-table metadata only; no row data is queried.
+pub struct SchemaTable {
+    pub name: String,
+    pub columns: Vec<(String, String)>,
+}
+
 pub struct FactStore {
     connection: Connection,
 }
@@ -56,6 +79,25 @@ impl FactStore {
         let path = path.as_ref();
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+
+            // Create the file with private permissions before SQLite can write
+            // any references or create WAL sidecars. Preserve existing data.
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(path)
+            {
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+                }
+                Err(error) => return Err(error.into()),
+            }
         }
         let connection = Connection::open(path)?;
         connection.execute_batch(SCHEMA)?;
@@ -81,7 +123,26 @@ impl FactStore {
         Ok(Self { connection })
     }
 
+    /// Open an existing store without creating, migrating, or writing it.
+    /// Offline diagnostics use immutable mode so SQLite cannot create WAL/SHM
+    /// sidecars in EMO_HOME. The caller must check for an uncheckpointed WAL
+    /// before relying on this snapshot for a schema audit.
+    pub fn open_read_only(path: impl AsRef<Path>) -> StoreResult<Self> {
+        let path = path.as_ref();
+        let uri = format!("file:{}?mode=ro&immutable=1", sqlite_file_uri_path(path));
+        let connection = Connection::open_with_flags(
+            uri,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_URI,
+        )?;
+        connection.pragma_update(None, "query_only", "ON")?;
+        Ok(Self { connection })
+    }
+
     pub fn record_inbound(&self, envelope: &Envelope) -> StoreResult<i64> {
+        check_reference(envelope.message_id.as_str(), "message_id")?;
+        check_reference(envelope.source.as_str(), "source")?;
+        check_reference(envelope.conversation_id.as_str(), "conversation_id")?;
+        check_reference(envelope.sender_hash.as_str(), "sender_hash")?;
         self.connection.execute(
             "INSERT INTO task_facts
                 (message_id, source, conversation_id, sender_hash, direction, status, size, kind, occurred_at)
@@ -100,6 +161,9 @@ impl FactStore {
     }
 
     pub fn record_outbound(&self, sent: &SentRef, status: TaskStatus) -> StoreResult<i64> {
+        check_reference(sent.message_id.as_str(), "message_id")?;
+        check_reference(sent.channel.as_str(), "source")?;
+        check_reference(sent.conversation_id.as_str(), "conversation_id")?;
         self.connection.execute(
             "INSERT INTO task_facts
                 (message_id, source, conversation_id, sender_hash, direction, status, size, kind, occurred_at)
@@ -173,12 +237,55 @@ impl FactStore {
     }
 
     pub fn table_columns(&self) -> StoreResult<Vec<(String, String)>> {
-        let mut statement = self.connection.prepare("PRAGMA table_info(task_facts)")?;
-        let rows = statement.query_map([], |row| {
-            Ok((row.get::<_, String>(1)?, row.get::<_, String>(2)?))
-        })?;
+        self.columns_for_table("task_facts")
+    }
+
+    /// List every user table and its column names/types without reading rows.
+    /// Internal SQLite tables (such as `sqlite_sequence`) are excluded.
+    pub fn schema_tables(&self) -> StoreResult<Vec<SchemaTable>> {
+        let mut statement = self.connection.prepare(
+            "SELECT name FROM main.sqlite_schema
+             WHERE type = 'table' AND name NOT GLOB 'sqlite_*'
+             ORDER BY name",
+        )?;
+        let names = statement
+            .query_map([], |row| row.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        names
+            .into_iter()
+            .map(|name| {
+                let columns = self.columns_for_table(&name)?;
+                Ok(SchemaTable { name, columns })
+            })
+            .collect()
+    }
+
+    fn columns_for_table(&self, table: &str) -> StoreResult<Vec<(String, String)>> {
+        let mut statement = self
+            .connection
+            .prepare("SELECT name, type FROM pragma_table_xinfo(?1, 'main')")?;
+        let rows = statement.query_map([table], |row| Ok((row.get(0)?, row.get(1)?)))?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
+}
+
+fn sqlite_file_uri_path(path: &Path) -> String {
+    let mut escaped = String::new();
+    #[cfg(unix)]
+    let bytes = std::os::unix::ffi::OsStrExt::as_bytes(path.as_os_str()).to_vec();
+    #[cfg(not(unix))]
+    let bytes = path.as_os_str().to_string_lossy().into_bytes();
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    for byte in bytes {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'-' | b'_' | b'.' | b'~' | b':') {
+            escaped.push(byte as char);
+        } else {
+            escaped.push('%');
+            escaped.push(HEX[(byte >> 4) as usize] as char);
+            escaped.push(HEX[(byte & 0x0f) as usize] as char);
+        }
+    }
+    escaped
 }
 
 const SCHEMA: &str = r#"
@@ -221,10 +328,20 @@ fn hash_ref(value: &str) -> String {
     hash_bytes(value.as_bytes())
 }
 
+/// Persisted references are bounded so an oversized identifier can never be
+/// written to the task-fact table. The store holds references only; this is a
+/// size guard, not a message-data filter.
+fn check_reference(value: &str, field: &'static str) -> StoreResult<()> {
+    if value.len() > MAX_IDENTIFIER_BYTES {
+        return Err(StoreError::InvalidReference(field));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use emo_core::{Envelope, MessageKind};
+    use emo_core::{Envelope, MessageKind, SentRef};
 
     #[test]
     fn stores_only_task_facts() {
@@ -246,6 +363,77 @@ mod tests {
         assert_eq!(facts[0].message_id, "message-1");
         assert_eq!(facts[0].size, 12);
         assert_eq!(store.table_columns().unwrap().len(), 10);
+    }
+
+    #[test]
+    fn oversized_references_are_never_persisted() {
+        let store = FactStore::open_in_memory().unwrap();
+        let oversized = "m".repeat(MAX_IDENTIFIER_BYTES + 1);
+        let envelope = Envelope::new(
+            "fake",
+            "conversation-1",
+            oversized.clone(),
+            "sender-1",
+            MessageKind::Text,
+            12,
+            None,
+            Vec::new(),
+        );
+        assert!(matches!(
+            store.record_inbound(&envelope),
+            Err(StoreError::InvalidReference("message_id"))
+        ));
+        let sent = SentRef {
+            channel: "fake".into(),
+            conversation_id: "conversation-1".into(),
+            message_id: oversized,
+            timestamp: 1,
+            size: 12,
+        };
+        assert!(matches!(
+            store.record_outbound(&sent, TaskStatus::Sent),
+            Err(StoreError::InvalidReference("message_id"))
+        ));
+        assert!(store.list(10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn open_read_only_never_creates_or_migrates() {
+        let directory = tempfile::tempdir().unwrap();
+        let missing = directory.path().join("missing.db");
+        assert!(FactStore::open_read_only(&missing).is_err());
+        assert!(!missing.exists());
+
+        let initialized = directory.path().join("initialized ?#%.db");
+        FactStore::open(&initialized).unwrap();
+        let store = FactStore::open_read_only(&initialized).unwrap();
+        assert_eq!(store.table_columns().unwrap().len(), 10);
+        assert!(
+            store
+                .record_inbound(&Envelope::new(
+                    "fake",
+                    "conversation-1",
+                    "message-1",
+                    "sender-1",
+                    MessageKind::Text,
+                    12,
+                    None,
+                    Vec::new(),
+                ))
+                .is_err()
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn open_creates_private_database_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory = tempfile::tempdir().unwrap();
+        let database = directory.path().join("facts.db");
+        drop(FactStore::open(&database).unwrap());
+        let mode = std::fs::metadata(&database).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
     }
 
     #[test]

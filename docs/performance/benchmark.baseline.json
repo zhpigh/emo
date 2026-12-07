@@ -1,0 +1,66 @@
+{
+  "schema_version": 2,
+  "commit": "e82774bb957137c397a6615bcab9d47679574645",
+  "date": "2026-12-05",
+  "mode": "offline",
+  "machine": "macos-aarch64",
+  "samples": 1000,
+  "scenario": "five-tools",
+  "metrics": {
+    "desktop_status(hot)": {
+      "p50_micros": 228.0,
+      "p95_micros": 342.0,
+      "p99_micros": 416.0,
+      "max_micros": 1028.0,
+      "samples": 1000,
+      "body_bytes": 256000
+    },
+    "list_channels(hot)": {
+      "p50_micros": 233.0,
+      "p95_micros": 258.0,
+      "p99_micros": 270.0,
+      "max_micros": 344.0,
+      "samples": 1000,
+      "body_bytes": 397000
+    },
+    "list_conversations(20)": {
+      "p50_micros": 204.0,
+      "p95_micros": 230.0,
+      "p99_micros": 250.0,
+      "max_micros": 514.0,
+      "samples": 1000,
+      "body_bytes": 176000
+    },
+    "read_messages(1)": {
+      "p50_micros": 250.0,
+      "p95_micros": 299.0,
+      "p99_micros": 390.0,
+      "max_micros": 617.0,
+      "samples": 1000,
+      "body_bytes": 448000
+    },
+    "read_messages(20)": {
+      "p50_micros": 1308.0,
+      "p95_micros": 1474.0,
+      "p99_micros": 1742.0,
+      "max_micros": 3004.0,
+      "samples": 1000,
+      "body_bytes": 8135000
+    },
+    "send_message(dry-run)": {
+      "p50_micros": 264.0,
+      "p95_micros": 320.0,
+      "p99_micros": 383.0,
+      "max_micros": 510.0,
+      "samples": 1000,
+      "body_bytes": 179000
+    }
+  },
+  "canary_hits": 0,
+  "canary_disk_scan": "pass",
+  "notes": [
+    "Schema-2 full-path baseline (debug build, macos-aarch64, 1000 samples). Compare like-for-like builds and machine classes when using A/B guardrails.",
+    "All timings are full-path microseconds: MCP request construction/encoding, transport, response decoding, JSON parsing, and tool-result extraction.",
+    "Message bodies, including send request bodies, are held in memory only; reports contain no message content."
+  ]
+}

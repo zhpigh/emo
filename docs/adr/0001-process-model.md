@@ -13,8 +13,13 @@ process.
 The product promise also says the emo client does not persist message content,
 so the number and lifetime of copies matter.
 
-Channels must connect outbound only. The design cannot depend on a public IP,
-domain, TLS certificate, or relay.
+The existing Feishu, DingTalk, QQ, WeCom, Telegram, Google Chat, Matrix, and WeChat channels connect
+outbound only. The design cannot depend on a public IP, domain, TLS certificate,
+or relay operated by emo. The owner-approved Webhook exception permits only a
+user-owned gateway to forward platform requests to emo's private local ingress.
+The implementation uses a Unix-domain socket inside the daemon's private run
+directory, which is stricter than loopback TCP and avoids recycled-port capture;
+it must not expose a public listener or become a public or cloud relay.
 
 ## Decision
 
@@ -38,6 +43,14 @@ domain, TLS certificate, or relay.
    because its ticket cannot be reused; QQ resumes with its session id and
    sequence when the platform allows it; WeCom re-subscribes after every
    reconnect because the long connection has no resume primitive.
+8. Optional Webhook channels use a `0600` Unix-domain socket at
+   `$EMO_HOME/run/webhook.sock` (or the platform-local equivalent), started only
+   after the home lock is held. A user-owned gateway connects to that private
+   socket, authenticates the platform source, preserves raw bytes, the complete
+   request target including its query, and signature headers, and injects
+   `X-Emo-Gateway-Token`. emo verifies before enqueueing into a bounded memory
+   queue and returns success only after the daemon accepts the event. Queue
+   pressure, policy rejection, downstream failure, and timeout fail closed.
 
 ## Consequences
 
@@ -57,8 +70,11 @@ domain, TLS certificate, or relay.
 
 - **Channel connection per Harness:** duplicate connections, duplicated
   plaintext, and inconsistent delivery.
-- **Webhook callback server:** requires a reachable public endpoint and
-  certificate management, contrary to the outbound-only constraint.
-- **A local TCP port:** broader exposure than a user-private Unix socket.
+- **Public Webhook callback server:** requires a reachable public endpoint and
+  certificate management, contrary to the no-public-listener constraint.
+- **Public or loopback TCP listener:** broader exposure and crash/restart
+  address-reuse risk compared with a filesystem-permissioned Unix socket. The
+  accepted Webhook foundation therefore uses no TCP listener at all; its
+  private Unix socket is reachable only by a user-owned local gateway.
 - **Persistent daemon queue:** would recreate message-body persistence under a
   different name.

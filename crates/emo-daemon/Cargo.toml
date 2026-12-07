@@ -11,30 +11,49 @@ name = "emo-daemon"
 path = "src/main.rs"
 
 [dependencies]
-anyhow.workspace = true
 async-trait.workspace = true
 base64 = "0.22"
 clap.workspace = true
 dirs.workspace = true
-emo-channel-feishu.workspace = true
 emo-channel-dingtalk.workspace = true
+emo-channel-discord.workspace = true
+emo-channel-email.workspace = true
+emo-channel-googlechat.workspace = true
+emo-channel-line.workspace = true
+emo-channel-mastodon.workspace = true
+emo-channel-matrix.workspace = true
+emo-channel-messenger.workspace = true
 emo-channel-qq.workspace = true
+emo-channel-slack.workspace = true
+emo-channel-teams.workspace = true
+emo-channel-telegram.workspace = true
+emo-channel-viber.workspace = true
 emo-channel-wechat-desktop.workspace = true
-emo-channel-wecom.workspace = true
+emo-channel-whatsapp.workspace = true
+emo-channel-x.workspace = true
+emo-channel-xiaohongshu.workspace = true
 emo-core.workspace = true
+emo-plugin-host.workspace = true
 emo-store.workspace = true
+emo-webhook.workspace = true
 fs2.workspace = true
-futures-util.workspace = true
 hex.workspace = true
+hmac.workspace = true
 rand.workspace = true
+sha2.workspace = true
 serde.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
 subtle.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
-zeroize.workspace = true
+zeroize = { workspace = true, features = ["serde"] }
 
 [dev-dependencies]
+# Test-only: the daemon's LINE send path is exercised against the adapter's
+# loopback transport. Production builds must stay plugin-only.
+emo-channel-line = { workspace = true, features = ["test-transport"] }
+rusqlite.workspace = true
 tempfile.workspace = true
+toml_edit.workspace = true

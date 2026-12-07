@@ -2,7 +2,9 @@ use std::io;
 
 use clap::{Parser, Subcommand};
 use emo_core::Policy;
-use emo_daemon::{EmoPaths, IpcClient, ServerConfig, start};
+use emo_daemon::confirmation::confirmation_key_from_env;
+use emo_daemon::{ChannelSource, EmoPaths, IpcClient, ServerConfig, start_with_channels};
+use emo_webhook::WebhookConfig;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -21,9 +23,17 @@ enum Command {
     Run {
         #[arg(long)]
         home: Option<std::path::PathBuf>,
+        /// Refuse startup before loading connectors unless this contract is supported.
+        #[arg(long)]
+        require_desktop_contract: Option<String>,
     },
-    /// Ask the running daemon to stop.
+    /// Ask the running daemon to stop; the acknowledgement does not prove exit.
     Stop {
+        #[arg(long)]
+        home: Option<std::path::PathBuf>,
+    },
+    /// Check whether the existing home lock can be acquired, without starting a daemon.
+    CheckStopped {
         #[arg(long)]
         home: Option<std::path::PathBuf>,
     },
@@ -69,7 +79,7 @@ fn policy_from_env() -> Result<Policy, Box<dyn std::error::Error>> {
                 .into());
             }
         },
-        Err(std::env::VarError::NotPresent) => true,
+        Err(std::env::VarError::NotPresent) => false,
         Err(error) => return Err(Box::new(error)),
     };
     Ok(Policy {
@@ -88,90 +98,82 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with_max_level(tracing::Level::INFO)
         .init();
     match Args::parse().command {
-        Command::Run { home } => {
+        Command::Run {
+            home,
+            require_desktop_contract,
+        } => {
+            if require_desktop_contract
+                .is_some_and(|contract| contract != emo_daemon::ipc::WECHAT_DETECTION_ONLY)
+            {
+                return Err(io::Error::other("unsupported daemon desktop contract").into());
+            }
             let paths = home.map_or_else(EmoPaths::discover, EmoPaths::from_home);
-            let mut channels = Vec::new();
-            match emo_channel_feishu::from_env() {
-                Ok(Some(channel)) => channels.push(channel),
-                Ok(None) => {}
-                Err(error) => {
-                    return Err(io::Error::other(format!(
-                        "Feishu configuration is invalid: {error}"
-                    ))
-                    .into());
-                }
-            }
-            match emo_channel_dingtalk::from_env() {
-                Ok(Some(channel)) => channels.push(channel),
-                Ok(None) => {}
-                Err(error) => {
-                    return Err(io::Error::other(format!(
-                        "DingTalk configuration is invalid: {error}"
-                    ))
-                    .into());
-                }
-            }
-            match emo_channel_qq::from_env() {
-                Ok(Some(channel)) => channels.push(channel),
-                Ok(None) => {}
-                Err(error) => {
-                    return Err(
-                        io::Error::other(format!("QQ configuration is invalid: {error}")).into(),
-                    );
-                }
-            }
-            match emo_channel_wecom::from_env() {
-                Ok(Some(channel)) => channels.push(channel),
-                Ok(None) => {}
-                Err(error) => {
-                    return Err(io::Error::other(format!(
-                        "WeCom configuration is invalid: {error}"
-                    ))
-                    .into());
-                }
-            }
-            match emo_channel_wechat_desktop::from_env() {
-                Ok(Some(channel)) => {
-                    tracing::info!(
-                        "personal WeChat desktop connector enabled (opt-in accessibility)"
-                    );
-                    channels.push(channel);
-                }
-                Ok(None) => {}
-                Err(error) => {
-                    return Err(io::Error::other(format!(
-                        "WeChat desktop configuration is invalid: {error}"
-                    ))
-                    .into());
-                }
-            }
+            // The webhook ingress remains available. Feishu and WeCom channels
+            // load only through independently installed runtime plugins; email
+            // stays host-native per ADR 0015, and the remaining base adapters
+            // keep their host-native load path until wrappers exist.
+            let mut webhook = WebhookConfig::from_env()?;
+            emo_channel_xiaohongshu::register(&mut webhook.registry)?;
             let config = ServerConfig {
                 policy: policy_from_env()?,
+                webhook,
+                line_send_confirmation_key: confirmation_key_from_env()?,
                 ..ServerConfig::default()
             };
-            let handle = start(paths, config, channels)
+            let plugin_root = paths.root.join("plugins");
+            let factory_paths = paths.clone();
+            // Plugin discovery and host-native construction run inside the
+            // daemon's exclusive home lock. A concurrent
+            // `emo plugin enable|disable|remove` therefore either completes
+            // before the daemon owns the home or fails, and the daemon never
+            // observes a half-applied plugin state. A channel id supplied by
+            // both paths fails closed instead of loading twice.
+            let source = ChannelSource::Factory(Box::new(move || {
+                emo_daemon::host_channels::load_channels(plugin_root, &factory_paths)
+            }));
+            let handle = start_with_channels(paths, config, source)
                 .await
                 .map_err(|error| io::Error::other(error.to_string()))?;
             eprintln!(
                 "emo-daemon ready at {} (no message persistence)",
                 handle.socket_path.display()
             );
-            wait_for_shutdown_signal().await?;
-            eprintln!("emo-daemon stopping");
-            handle.shutdown().await?;
+            let mut handle = handle;
+            tokio::select! {
+                signal = wait_for_shutdown_signal() => {
+                    signal?;
+                    eprintln!("emo-daemon stopping");
+                    handle.shutdown().await?;
+                }
+                result = handle.wait_closed() => {
+                    return Err(io::Error::other(format!(
+                        "emo-daemon stopped unexpectedly: {}",
+                        result.err().map_or_else(|| "listener closed".to_owned(), |error| error.to_string())
+                    )).into());
+                }
+            }
         }
         Command::Stop { home } => {
             let paths = home.map_or_else(EmoPaths::discover, EmoPaths::from_home);
             let client = IpcClient::new(&paths);
-            if client.ping().await.is_err() {
-                return Err(
-                    io::Error::new(io::ErrorKind::NotFound, "daemon is not running").into(),
-                );
-            }
             match client.request(emo_daemon::ipc::Command::Stop).await {
-                Ok(_) => println!("emo-daemon stopping"),
+                Ok(emo_daemon::ResponseBody::Stopping) => {
+                    println!("emo-daemon stopping (request acknowledged; exit not verified)");
+                }
+                Ok(_) => return Err(io::Error::other("unexpected daemon stop response").into()),
                 Err(error) => return Err(io::Error::other(error.to_string()).into()),
             }
+        }
+        Command::CheckStopped { home } => {
+            let paths = home.map_or_else(EmoPaths::discover, EmoPaths::from_home);
+            let file = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(paths.lock())?;
+            let _lock = emo_daemon::ExclusiveFileLock::try_lock_file(file)?;
+            println!(
+                "home lock is free at the time of this check; verify the old process has also exited"
+            );
         }
     }
     Ok(())

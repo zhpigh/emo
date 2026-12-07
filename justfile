@@ -1,13 +1,32 @@
 default:
     @just --list
 
-# Build release binaries and run the one-command Harness onboarding.
+# Build release binaries, verify the real build ships all three, then run the
+# one-command Harness onboarding. A missing binary fails before setup.
 install:
     cargo build --release --workspace
+    scripts/dev/check-release-package.sh target/release
     ./target/release/emo setup
 
+# Build independently distributable plugin packages in a new empty directory.
+plugin-packages:
+    ./scripts/package-plugins.sh
+
+# Build the real workspace, stage a releasable directory and archive, and
+# verify both carry emo, emo-mcp and emo-daemon. Never publishes a release.
+package dir="dist/emo":
+    cargo build --release --workspace
+    scripts/dev/package-release.sh {{dir}}
+    scripts/dev/check-release-package.sh {{dir}}
+    scripts/dev/check-release-package.sh {{dir}}.tar.gz
+
 # The single completion gate.
-check: fmt clippy test architecture docs
+check: fmt clippy test architecture docs dev-speed-test verify-selftest audit-guard worker-recovery release-package-test verify-observation
+
+# Exercise the observe-only live path using a Unix-socket stand-in, never a provider.
+verify-observation:
+    cargo build -q -p emo-cli --bin emo
+    python3 -I scripts/dev/test-live-observation.py target/debug/emo
 
 fmt:
     cargo fmt --all -- --check
@@ -20,6 +39,79 @@ test:
 
 architecture:
     cargo test -p emo-store --test architecture
+    cargo test -p emo-webhook --test architecture
+    cargo test -p emo-channel-xiaohongshu --test architecture
+    cargo test -p emo-channel-line --test architecture
+    cargo test -p emo-channel-bilibili --all-targets --all-features
 
 docs:
     cargo test -p emo-core --test docs_index
+
+# Offline regression tests for the read-only development-speed collector.
+dev-speed-test:
+    scripts/dev/test-dev-speed.sh
+
+# Bind the gate to Cargo's actual artifacts, including custom target dirs.
+# Running with unusable inherited overrides makes any reselection fail the gate.
+verify-selftest:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    bin_dir=$(cargo build --locked -q --message-format=json-render-diagnostics \
+        -p emo-cli --bin emo -p emo-mcp --bin emo-mcp -p emo-testkit --bin emo-verify-fixture | \
+        jq -ers '
+          [.[] | select(.reason == "compiler-artifact" and .executable != null and .target.kind == ["bin"])]
+          | if map(.target.name) | sort == ["emo", "emo-mcp", "emo-verify-fixture"] then
+              map(.executable | sub("/[^/]+$"; "")) | unique
+              | if length == 1 then .[0] else error("expected one artifact directory") end
+            else error("expected the three verifier executables") end')
+    poison=$(type -P false)
+    EMO_BIN="$poison" EMO_MCP_BIN="$poison" EMO_VERIFY_FIXTURE_BIN="$poison" \
+        scripts/dev/verify-channel.sh --self-test --built-bin-dir "$bin_dir"
+
+# Offline contract test for the read-only release-package content check.
+release-package-test:
+    scripts/dev/test-release-package.sh
+
+# Inspect a built release directory or archive for emo, emo-mcp and emo-daemon.
+release-package-check directory:
+    scripts/dev/check-release-package.sh {{directory}}
+
+# Offline, read-only isolation audit (prints metadata-only JSON).
+audit:
+    cargo run -q -p emo-cli -- audit isolation --source-root .
+
+# Static isolation guard + baseline comparison; blocking. Uses a private
+# temporary home so ambient desktop state cannot change the CI result.
+audit-guard:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    home="$(mktemp -d)"
+    trap 'rm -rf "$home"' EXIT
+    chmod 700 "$home"
+    cargo run -q -p emo-cli -- --home "$home" audit isolation \
+        --source-root . \
+        --guard docs/isolation/isolation-guard.json \
+        --baseline docs/isolation/isolation.baseline.json
+
+# Hermetic contract tests for the read-only Orca recovery helper.
+worker-recovery:
+    ./scripts/dev/test-worker-recovery.sh
+
+# Offline benchmark (local/operator-run; not currently enforced by CI).
+bench:
+    cargo run -p emo-bench -- --mode offline --samples 1000 --out docs/performance/benchmark.json
+
+# Offline guard-threshold comparison against perf-guard.json (local/operator-run; not currently enforced by CI).
+bench-guard:
+    cargo run -p emo-bench -- --mode offline --samples 1000 --guard docs/performance/perf-guard.json
+
+# Fixture-only online skeleton smoke path (status scenario skips the default full guard); no live send/e2e support.
+bench-online:
+    cargo run -p emo-bench -- --mode online --scenario status --samples 200 --out docs/performance/benchmark-online.json
+
+# Fixture-only e2e skeleton smoke path (status scenario skips the default full guard); no live send/e2e support.
+bench-e2e:
+    cargo run -p emo-bench -- --mode e2e --scenario status --samples 20 --out docs/performance/benchmark-e2e.json
+
+# Performance PR completion gate.
+perf: check bench-guard

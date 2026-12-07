@@ -104,7 +104,7 @@ must supply credentials and confirm the flow in their tenant:
    | `EMO_DINGTALK_CLIENT_ID` | yes | App client id (AppKey) |
    | `EMO_DINGTALK_CLIENT_SECRET` | yes | App client secret (AppSecret) |
    | `EMO_DINGTALK_ROBOT_CODE` | no | Robot code; defaults to the client id |
-   | `EMO_DINGTALK_API_BASE` | no | Defaults to `https://api.dingtalk.com`; must be absolute HTTPS |
+   | `EMO_DINGTALK_API_BASE` | no | Defaults to `https://api.dingtalk.com`; only the official HTTPS host is accepted |
 
 7. Confirm that the robot can send one-to-one messages to the intended staff
    users and group messages to the intended `openConversationId` values.

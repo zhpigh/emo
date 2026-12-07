@@ -9,7 +9,7 @@ use emo_channel_dingtalk::{
     Destination, DingTalkChannel, DingTalkConfig, DingTalkStreamConnector, DingTalkStreamSession,
     DingTalkTransport,
 };
-use emo_core::{SecretBytes, hash_bytes};
+use emo_core::{Policy, SecretBytes, hash_bytes};
 use emo_daemon::{Command, EmoPaths, IpcClient, ResponseBody, ServerConfig, start};
 use serde_json::json;
 
@@ -110,7 +110,13 @@ async fn dingtalk_canary_does_not_reach_disk_after_send_receive_and_restart() {
     let channel = make_channel(Arc::clone(&transport));
     let handle = start(
         paths.clone(),
-        ServerConfig::default(),
+        ServerConfig {
+            policy: Policy {
+                allow_send: true,
+                ..Policy::default()
+            },
+            ..ServerConfig::default()
+        },
         vec![channel.clone()],
     )
     .await
@@ -135,7 +141,7 @@ async fn dingtalk_canary_does_not_reach_disk_after_send_receive_and_restart() {
 
     let mut read_body = String::new();
     for _ in 0..50 {
-        let ResponseBody::Messages { messages } = client
+        let ResponseBody::Messages { messages, .. } = client
             .request(Command::ReadMessages {
                 conversation_id: Some("user:staff_1".into()),
                 after: None,
@@ -162,9 +168,12 @@ async fn dingtalk_canary_does_not_reach_disk_after_send_receive_and_restart() {
         .request(Command::SendMessage {
             channel: "dingtalk".into(),
             conversation_id: "user:staff_1".into(),
-            body_base64: BASE64.encode(outbound.as_bytes()),
+            body_base64: BASE64.encode(outbound.as_bytes()).into(),
             file_name: None,
             reply_to: None,
+            email: None,
+
+            desktop_target_label: None,
         })
         .await
         .unwrap()

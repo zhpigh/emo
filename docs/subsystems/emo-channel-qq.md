@@ -128,8 +128,8 @@ credentials and confirm the flow in their tenant:
    | --- | --- | --- |
    | `EMO_QQ_APP_ID` | yes | Bot app id |
    | `EMO_QQ_CLIENT_SECRET` | yes | Bot client secret |
-   | `EMO_QQ_API_BASE` | no | Defaults to `https://api.sgroup.qq.com`; must be absolute HTTPS |
-   | `EMO_QQ_TOKEN_URL` | no | Defaults to `https://bots.qq.com/app/getAppAccessToken`; must be absolute HTTPS |
+   | `EMO_QQ_API_BASE` | no | Defaults to `https://api.sgroup.qq.com`; only the official HTTPS host is accepted |
+   | `EMO_QQ_TOKEN_URL` | no | Defaults to `https://bots.qq.com/app/getAppAccessToken`; only the official HTTPS host and path are accepted |
 
 5. Confirm which API base and token URL the app's console currently issues.
 6. Confirm the bot can send C2C messages to a user openid and group messages to
