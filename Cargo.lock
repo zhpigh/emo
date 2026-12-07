@@ -698,6 +698,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "emo-channel-wechat-ilink"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "base64 0.22.1",
+ "emo-core",
+ "futures-util",
+ "hex",
+ "rand 0.9.5",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "url",
+ "zeroize",
+]
+
+[[package]]
 name = "emo-channel-wecom"
 version = "0.1.0"
 dependencies = [
@@ -848,7 +867,7 @@ dependencies = [
  "emo-channel-teams",
  "emo-channel-telegram",
  "emo-channel-viber",
- "emo-channel-wechat-desktop",
+ "emo-channel-wechat-ilink",
  "emo-channel-whatsapp",
  "emo-channel-x",
  "emo-channel-xiaohongshu",

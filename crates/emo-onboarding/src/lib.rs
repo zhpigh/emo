@@ -319,8 +319,69 @@ const WECOM_FIELDS: &[ConfigField] = &[
 
 const WECHAT_FIELDS: &[ConfigField] = &[
     ConfigField {
-        name: "EMO_WECHAT_DESKTOP",
+        name: "EMO_WECHAT_ILINK",
+        required: false,
+        secret: false,
+        validation: Some(FieldValidation::WeChatOptIn),
+    },
+    ConfigField {
+        name: "EMO_WECHAT_ILINK_TOKEN",
         required: true,
+        secret: true,
+        validation: None,
+    },
+    ConfigField {
+        name: "EMO_WECHAT_ILINK_USER_ID",
+        required: true,
+        secret: false,
+        validation: Some(FieldValidation::NonEmpty),
+    },
+    ConfigField {
+        name: "EMO_WECHAT_ILINK_BOT_ID",
+        required: false,
+        secret: false,
+        validation: Some(FieldValidation::NonEmpty),
+    },
+    ConfigField {
+        name: "EMO_WECHAT_ILINK_BASE_URL",
+        required: false,
+        secret: false,
+        validation: Some(FieldValidation::NonEmpty),
+    },
+    ConfigField {
+        name: "EMO_WECHAT_ILINK_ALLOWED_TARGETS",
+        required: false,
+        secret: false,
+        validation: None,
+    },
+    ConfigField {
+        name: "EMO_WECHAT_ILINK_POLL_TIMEOUT_MS",
+        required: false,
+        secret: false,
+        validation: Some(FieldValidation::NonEmpty),
+    },
+    ConfigField {
+        name: "EMO_WECHAT_ILINK_REQUEST_TIMEOUT_MS",
+        required: false,
+        secret: false,
+        validation: Some(FieldValidation::NonEmpty),
+    },
+    ConfigField {
+        name: "EMO_WECHAT_ILINK_SESSION_TTL_MS",
+        required: false,
+        secret: false,
+        validation: Some(FieldValidation::NonEmpty),
+    },
+    ConfigField {
+        name: "EMO_WECHAT_ILINK_ROUTE_TAG",
+        required: false,
+        secret: false,
+        validation: Some(FieldValidation::NonEmpty),
+    },
+    // Kept as optional legacy diagnostics only; these fields do not load a daemon provider.
+    ConfigField {
+        name: "EMO_WECHAT_DESKTOP",
+        required: false,
         secret: false,
         validation: Some(FieldValidation::WeChatOptIn),
     },
@@ -1034,25 +1095,24 @@ pub const CHANNELS: &[ChannelDescriptor] = &[
     ChannelDescriptor {
         id: "wechat",
         display_name: "微信",
-        official_api: false,
+        official_api: true,
         capabilities: Capabilities {
-            receive: false,
-            send_text: false,
+            receive: true,
+            send_text: true,
             send_file: false,
             download: false,
         },
         fields: WECHAT_FIELDS,
-        credential_pairs: &[],
+        credential_pairs: &[("EMO_WECHAT_ILINK_TOKEN", "EMO_WECHAT_ILINK_USER_ID")],
         endpoints: &[],
         authorizations: &[
-            "Explicit owner opt-in",
-            "Isolated unlocked macOS host",
-            "Accessibility permission for the exact emo-daemon",
-            "ToS and account-ban risk acceptance",
+            "Owner-completed official QR authorization",
+            "Tencent iLink/ClawBot beta entitlement",
+            "Exact direct-user target allowlist and per-send approval",
         ],
-        default_mode: "detection_only",
-        target_format: "unavailable",
-        docs_path: "docs/subsystems/emo-channel-wechat-desktop.md",
+        default_mode: "receive_only",
+        target_format: "opaque direct user id",
+        docs_path: "docs/subsystems/emo-channel-wechat-ilink.md",
         reasons: REASON_METADATA,
     },
     ChannelDescriptor {
@@ -1778,7 +1838,18 @@ fn diagnose_channel_fields(
     descriptor: &ChannelDescriptor,
     environment: &dyn Environment,
 ) -> ChannelDiagnostic {
-    let enabled = if let Some(opt_in) = descriptor
+    let enabled = if descriptor.id == "wechat" {
+        ["EMO_WECHAT_ILINK", "EMO_WECHAT_DESKTOP"]
+            .iter()
+            .any(|name| {
+                environment
+                    .value(name)
+                    .as_deref()
+                    .and_then(std::ffi::OsStr::to_str)
+                    .and_then(emo_core::config::parse_config_bool)
+                    == Some(true)
+            })
+    } else if let Some(opt_in) = descriptor
         .fields
         .iter()
         .find(|field| field.validation == Some(FieldValidation::WeChatOptIn))
@@ -1847,7 +1918,17 @@ fn diagnose_channel_fields(
                     .collect::<Vec<&'static str>>(),
             ));
         }
+        let legacy_wechat = descriptor.id == "wechat"
+            && environment
+                .value("EMO_WECHAT_DESKTOP")
+                .as_deref()
+                .and_then(std::ffi::OsStr::to_str)
+                .and_then(emo_core::config::parse_config_bool)
+                == Some(true);
         for field in descriptor.fields.iter().filter(|field| field.required) {
+            if legacy_wechat && field.name.starts_with("EMO_WECHAT_ILINK_") {
+                continue;
+            }
             if !environment.present(field.name) {
                 let pair = descriptor
                     .credential_pairs
@@ -1927,8 +2008,16 @@ fn diagnose_channel(
     environment: &dyn Environment,
 ) -> ChannelDiagnostic {
     let mut diagnostic = diagnose_channel_fields(descriptor, environment);
-    if descriptor.id == "wechat" && diagnostic.enabled {
-        // This is an operational limitation, not an invalid configuration.
+    if descriptor.id == "wechat"
+        && diagnostic.enabled
+        && environment
+            .value("EMO_WECHAT_ILINK")
+            .as_deref()
+            .and_then(std::ffi::OsStr::to_str)
+            .and_then(emo_core::config::parse_config_bool)
+            != Some(true)
+    {
+        // Legacy AX configuration is an operational limitation, not an invalid configuration.
         // The offline doctor must not connect to the daemon or open AX.
         diagnostic.reasons.push(DiagnosticReason::new(
             reason("desktop_operations_paused"),
@@ -2732,7 +2821,7 @@ mod tests {
             let expected_mode = match descriptor.id {
                 "line" | "viber" | "whatsapp" => "send_only",
                 "messenger" => "outbound_only",
-                "wechat" => "detection_only",
+                "wechat" => "receive_only",
                 _ => "receive_only",
             };
             assert_eq!(descriptor.default_mode, expected_mode);
@@ -3951,10 +4040,9 @@ mod tests {
 
     #[test]
     fn partial_credential_pairs_cover_all_multi_field_channels() {
-        for descriptor in CHANNELS
-            .iter()
-            .filter(|item| !item.credential_pairs.is_empty() && item.id != "teams")
-        {
+        for descriptor in CHANNELS.iter().filter(|item| {
+            !item.credential_pairs.is_empty() && item.id != "teams" && item.id != "wechat"
+        }) {
             for (identifier, secret) in descriptor.credential_pairs {
                 let identifier_only = FakeEnvironment::new(&[(identifier, "synthetic-id")]);
                 let diagnostic = diagnose_channel(descriptor, &identifier_only);

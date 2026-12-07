@@ -872,8 +872,8 @@ fn wechat_version_prefix_must_be_literal_or_the_channel_is_invalid() {
         let diagnostic = &json["channels"][0];
         assert_eq!(diagnostic["configured"], "configured");
         assert_eq!(diagnostic["authorized"], "not_checked");
-        assert_eq!(diagnostic["capabilities"]["receive"], false);
-        assert_eq!(diagnostic["capabilities"]["send_text"], false);
+        assert_eq!(diagnostic["capabilities"]["receive"], true);
+        assert_eq!(diagnostic["capabilities"]["send_text"], true);
         assert!(
             diagnostic["reasons"]
                 .as_array()

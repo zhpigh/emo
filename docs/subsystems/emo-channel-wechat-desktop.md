@@ -1,9 +1,10 @@
 # emo-channel-wechat-desktop
 
-Opt-in connector for **微信 (WeChat) on macOS** through the macOS
-Accessibility (AX) API and the official WeChat desktop client. It is not a
-WeChat API, and detection is disabled unless the owner explicitly sets
-`EMO_WECHAT_DESKTOP=1`.
+Historical, detection-only connector for **微信 (WeChat) on macOS** through the
+macOS Accessibility (AX) API and the official WeChat desktop client. It is not a
+WeChat API and is no longer loaded by the daemon's `wechat` provider. Real
+official direct text receive/send uses [emo-channel-wechat-ilink](emo-channel-wechat-ilink.md).
+Detection is disabled unless the owner explicitly sets `EMO_WECHAT_DESKTOP=1`.
 
 The channel id is `wechat` and the display name is `微信`. Enterprise WeChat
 (企业微信) uses the separate `wecom` channel; it has no shared config,
