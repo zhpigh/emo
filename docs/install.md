@@ -84,6 +84,9 @@ Pass `--strict` to stop the whole run with a diagnostic before **any** file
 is written. This also applies when Google Antigravity's user config already
 contains a different `emo` entry: by default setup reports and skips that
 client; with `--strict` the whole run fails. Setup never overwrites the entry.
+A dry run can compare a known absolute `emo-mcp` path even before installation.
+Without a known path, it reports the Antigravity comparison as `UNVERIFIED`;
+applying still requires an executable.
 Antigravity's missing or empty config still needs official UI initialization;
 setup skips it even with `--strict` and never creates it. A client excluded
 with `--skip-harness` is never inspected, so it cannot trigger these checks.
@@ -183,7 +186,10 @@ not report the Harnesses as configured or write any Harness config. Without
    umask. Supported user-config symlinks are resolved and the real target is
    updated in place, never the link. T3 Code's effective settings file rejects
    symlinks, and Antigravity does not follow symlinked configs or parent dirs.
-   If a write fails, earlier writes are rolled back. Configs contain the
+   Setup creates its lock at `0600` even with an owner-restricting umask; an
+   existing lock is never widened. If a write fails, setup undoes only its own
+   changes, using their actual pre-write state. It reports and leaves alone a
+   target that no longer matches its output. Configs contain the
    `emo-mcp` command and `EMO_HOME`, never credentials.
 6. **Prints exact manual steps** — for an unknown Harness, missing binaries,
    missing channel credentials, acknowledged project-layer overrides, and the

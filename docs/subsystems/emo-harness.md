@@ -10,7 +10,8 @@ preserving comments and unrelated bytes. Other malformed, JSONC and JSON5 files
 fail closed rather than stripping comments or trailing commas. A conflicting
 existing `emo` entry must be reviewed manually, not overwritten. Other clients
 fail the run on a conflict; Google Antigravity is skipped by default and fails
-the run under `--strict`. Claude Code and Codex return the original config
+the run under `--strict` for a confirmed difference. A dry run without a known
+absolute command validates the official file but cannot classify its entry. Claude Code and Codex return the original config
 bytes for an identical entry; other renderers may still normalize formatting.
 Antigravity edits only existing, valid, nonempty user configs; it never creates
 one in place of the official UI. Its project `.agents/mcp_config.json` is

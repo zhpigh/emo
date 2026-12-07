@@ -17,4 +17,6 @@ pub use connector::{
 };
 pub use registry::ADAPTERS;
 pub use registry_connector::{CONNECTOR_ADAPTERS, ORCA};
-pub use render::{ExistingEmoEntryConflict, parse_jsonc, parse_strict_json};
+pub use render::{
+    ExistingEmoEntryConflict, parse_jsonc, parse_strict_json, validate_antigravity_config,
+};

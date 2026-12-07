@@ -1256,7 +1256,7 @@ fn render_gptme_toml(existing: Option<&str>, command: &str, home: &str) -> Resul
 /// official contract has no JSON `type` or `enabled` field, so neither is
 /// emitted. A zero-byte file is the app's uninitialized placeholder and must be
 /// initialized in the official UI first, not guessed at here.
-fn render_antigravity_json(existing: Option<&str>, command: &str, home: &str) -> Result<Vec<u8>> {
+fn antigravity_root(existing: Option<&str>) -> Result<Value> {
     let existing = existing.ok_or_else(|| {
         anyhow!(
             "Antigravity MCP config is missing; open Antigravity once and initialize its MCP \
@@ -1269,15 +1269,32 @@ fn render_antigravity_json(existing: Option<&str>, command: &str, home: &str) ->
              running setup; emo does not write an uninitialized config"
         );
     }
-    let mut root = parse_strict_json(existing)?;
-    let root_object = root
-        .as_object_mut()
+    let root = parse_strict_json(existing)?;
+    let object = root
+        .as_object()
         .ok_or_else(|| anyhow!("Antigravity config must be a JSON object"))?;
-    let servers = root_object
+    ensure!(
+        object.get("mcpServers").is_none_or(Value::is_object),
+        "mcpServers must be an object"
+    );
+    Ok(root)
+}
+
+/// Validate official initialization and structure without inventing an expected command.
+/// A dry run with no known absolute command cannot classify a same-name entry.
+pub fn validate_antigravity_config(existing: Option<&str>) -> Result<()> {
+    antigravity_root(existing).map(drop)
+}
+
+fn render_antigravity_json(existing: Option<&str>, command: &str, home: &str) -> Result<Vec<u8>> {
+    let mut root = antigravity_root(existing)?;
+    let servers = root
+        .as_object_mut()
+        .expect("validated object")
         .entry("mcpServers")
         .or_insert_with(|| json!({}))
         .as_object_mut()
-        .ok_or_else(|| anyhow!("mcpServers must be an object"))?;
+        .expect("validated server map");
     let entry = json!({
         "command": command,
         "args": [],

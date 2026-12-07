@@ -305,8 +305,8 @@ struct HarnessValidationTarget {
     project_snapshots: Vec<ProjectConfigSnapshot>,
 }
 
-/// State observed while planning a config file. Apply rechecks the bytes;
-/// rollback also keeps the original mode and owner/group.
+/// A target observation. Plan acceptance compares content; replacement and
+/// rollback guards compare the full observation, including file identity.
 #[derive(Clone, PartialEq, Eq)]
 enum ConfigState {
     Missing,
@@ -320,6 +320,10 @@ struct FileAttrs {
     uid: u32,
     #[cfg(unix)]
     gid: u32,
+    #[cfg(unix)]
+    dev: u64,
+    #[cfg(unix)]
+    ino: u64,
 }
 
 impl FileAttrs {
@@ -331,6 +335,8 @@ impl FileAttrs {
                 mode: metadata.mode() & 0o7777,
                 uid: metadata.uid(),
                 gid: metadata.gid(),
+                dev: metadata.dev(),
+                ino: metadata.ino(),
             }
         }
         #[cfg(not(unix))]
@@ -407,6 +413,11 @@ impl ConfigState {
             }
             _ => false,
         }
+    }
+
+    fn allows_commit(&self, current: &Self, output: &[u8]) -> bool {
+        self.same_content(current)
+            || matches!(current, Self::Regular { bytes, .. } if bytes == output)
     }
 }
 
@@ -814,7 +825,30 @@ pub fn plan_with_policy(
                 }
             },
         };
-        let bytes = match report.harness.render(existing, &spec) {
+        // A known absolute path remains comparable even before the executable is
+        // installed. Never compare the display-only placeholder to a user entry.
+        let antigravity_spec;
+        let candidate = if strict && options.dry_run && !mcp_ok {
+            if !options.mcp_command.is_absolute() {
+                let reason = match emo_harness::validate_antigravity_config(existing) {
+                    Ok(()) => {
+                        "UNVERIFIED: no known absolute emo-mcp command; user entry not compared"
+                            .into()
+                    }
+                    Err(error) => format!("{error:#}"),
+                };
+                harnesses[index - 1].skipped_reason = Some(reason);
+                continue;
+            }
+            antigravity_spec = McpServerSpec {
+                command: &options.mcp_command,
+                emo_home: &options.emo_home,
+            };
+            &antigravity_spec
+        } else {
+            &spec
+        };
+        let bytes = match report.harness.render(existing, candidate) {
             Ok(bytes) => bytes,
             Err(error) => {
                 if !strict || (policy.strict && error.is::<ExistingEmoEntryConflict>()) {
@@ -1352,7 +1386,7 @@ impl std::fmt::Display for SkippedHarnesses {
 /// to have initialized the task-fact store first. A config-only run instead
 /// initializes that same store under the setup lock and never starts or
 /// contacts a daemon. Both hold a cross-process lock for the duration, and on
-/// a write failure every completed write is rolled back.
+/// a write failure undo only changes still identifiable as our own output.
 pub fn apply(report: &mut SetupReport) -> Result<()> {
     if report.dry_run {
         bail!("internal error: apply must not run for a dry run");
@@ -1458,11 +1492,14 @@ pub fn apply(report: &mut SetupReport) -> Result<()> {
     }
     let mut done = Vec::new();
     for (index, write) in writes.iter().enumerate() {
-        if let Err(error) = write.commit() {
-            let rollback = rollback(&writes, &done);
-            return Err(join_rollback_error(error, rollback));
+        match write.commit() {
+            Ok(Some(record)) => done.push((index, record)),
+            Ok(None) => {}
+            Err(error) => {
+                let rollback = rollback(&writes, &done);
+                return Err(join_rollback_error(error, rollback));
+            }
         }
-        done.push(index);
     }
 
     for harness in &mut report.harnesses {
@@ -1481,8 +1518,21 @@ enum WriteBackend {
     Config(ConfigTarget),
     Path {
         real_path: PathBuf,
-        backup: ConfigState,
+        planned: ConfigState,
     },
+}
+
+#[derive(Debug)]
+struct CommitRecord {
+    before: ConfigState,
+    after: ConfigState,
+    // Retain the exact parent used to commit, including for newly created
+    // directories and built-in guides. Rollback never resolves it afresh.
+    #[cfg(unix)]
+    parent: OwnedFd,
+    // Prevent inode-number reuse from making a later file look like our output.
+    #[cfg(unix)]
+    _output: File,
 }
 
 struct ResolvedWrite {
@@ -1511,8 +1561,11 @@ impl ResolvedWrite {
             Some(target) => WriteBackend::Config(target.try_clone()?),
             None => {
                 let real_path = planned.path.clone();
-                let backup = read_path_state(&real_path)?.0;
-                WriteBackend::Path { real_path, backup }
+                let planned_state = read_path_state(&real_path)?.0;
+                WriteBackend::Path {
+                    real_path,
+                    planned: planned_state,
+                }
             }
         };
         Ok(Self {
@@ -1536,34 +1589,46 @@ impl ResolvedWrite {
         Ok(())
     }
 
-    fn commit(&self) -> Result<()> {
+    fn commit(&self) -> Result<Option<CommitRecord>> {
         match &self.backend {
             WriteBackend::Config(target) => target.commit(&self.bytes, self.mode),
-            WriteBackend::Path { real_path, .. } => {
-                write_atomic(real_path, &self.bytes, self.mode, None)
-            }
+            WriteBackend::Path {
+                real_path, planned, ..
+            } => write_atomic(real_path, &self.bytes, self.mode, planned, None),
         }
     }
 
-    fn restore(&self) -> Result<()> {
-        match &self.backend {
-            WriteBackend::Config(target) => target.restore(),
-            WriteBackend::Path { real_path, backup } => match backup {
+    fn restore(&self, record: &CommitRecord) -> Result<()> {
+        #[cfg(unix)]
+        {
+            let name = self
+                .identity()
+                .file_name()
+                .context("missing setup file name")?;
+            let parent = &record.parent;
+            let current = read_state_at(parent, name)
+                .context("rollback skipped: cannot verify setup output")?;
+            anyhow::ensure!(
+                current == record.after,
+                "rollback skipped: target changed externally; leaving it untouched"
+            );
+            match &record.before {
+                ConfigState::Missing => unlink_at(parent, name),
                 ConfigState::Regular { bytes, attrs } => {
-                    write_atomic(real_path, bytes, attrs.mode, Some(*attrs))
+                    write_atomic_at(parent, name, bytes, attrs.mode, &record.after, Some(*attrs))
+                        .map(drop)
                 }
-                ConfigState::Missing => {
-                    std::fs::remove_file(real_path).context("remove setup target")
-                }
-            },
+            }
         }
+        #[cfg(not(unix))]
+        restore_path(self.identity(), record)
     }
 }
 
-fn rollback(writes: &[ResolvedWrite], done: &[usize]) -> Vec<String> {
+fn rollback(writes: &[ResolvedWrite], done: &[(usize, CommitRecord)]) -> Vec<String> {
     let mut errors = Vec::new();
-    for &index in done.iter().rev() {
-        if let Err(error) = writes[index].restore() {
+    for (index, record) in done.iter().rev() {
+        if let Err(error) = writes[*index].restore(record) {
             errors.push(format!("{error:#}"));
         }
     }
@@ -1601,7 +1666,7 @@ fn verify_store_initialized(emo_home: &Path) -> Result<()> {
 fn acquire_setup_lock(emo_home: &Path) -> Result<File> {
     let path = emo_home.join("setup.lock");
     let mut options = OpenOptions::new();
-    options.create(true).read(true).write(true).truncate(false);
+    options.read(true).write(true).truncate(false);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
@@ -1609,11 +1674,31 @@ fn acquire_setup_lock(emo_home: &Path) -> Result<File> {
             .mode(0o600)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
-    let file = options.open(&path).context("open setup lock")?;
+    let (file, created) = match options.create_new(true).open(&path) {
+        Ok(file) => (file, true),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => (
+            options
+                .create_new(false)
+                .open(&path)
+                .context("open existing setup lock")?,
+            false,
+        ),
+        Err(error) => return Err(error).context("create setup lock"),
+    };
     let metadata = file.metadata().context("inspect setup lock")?;
     anyhow::ensure!(metadata.is_file(), "setup lock is not a regular file");
     file.lock_exclusive().context("lock setup lock")?;
-    FileAttrs::restrict(&file, 0o600)?;
+    if created {
+        let current = FileAttrs::from_metadata(&file.metadata()?);
+        FileAttrs {
+            mode: 0o600,
+            ..current
+        }
+        .apply(&file, current)?;
+    } else {
+        FileAttrs::restrict(&file, 0o600)?;
+    }
+    // Never unlink on failure: another process may already hold this inode.
     Ok(file)
 }
 
@@ -1626,7 +1711,7 @@ impl ConfigTarget {
             // Documented behavior for non-Antigravity adapters: resolve the
             // final symlink and update the real target in place so the link
             // survives. Canonicalize once here, then pin the real parent fd;
-            // apply never re-resolves the path, closing the TOCTOU window.
+            // later file operations are relative to that parent, not the link.
             match std::fs::canonicalize(path) {
                 Ok(real) => real,
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => path.to_path_buf(),
@@ -1706,8 +1791,7 @@ impl ConfigTarget {
         self.verify_parent_unchanged(&parent)?;
         let current = read_state_at(&parent, &self.file_name)
             .with_context(|| format!("inspect {} config", self.label))?;
-        let acceptable = self.plan_state.same_content(&current)
-            || matches!(&current, ConfigState::Regular { bytes, .. } if bytes.as_slice() == planned_bytes);
+        let acceptable = self.plan_state.allows_commit(&current, planned_bytes);
         if acceptable {
             Ok(())
         } else {
@@ -1735,7 +1819,7 @@ impl ConfigTarget {
             .with_context(|| self.changed_error().to_string())
     }
 
-    fn commit(&self, bytes: &[u8], mode: u32) -> Result<()> {
+    fn commit(&self, bytes: &[u8], mode: u32) -> Result<Option<CommitRecord>> {
         let parent = match &self.parent {
             Some(parent) => parent
                 .try_clone()
@@ -1747,32 +1831,9 @@ impl ConfigTarget {
             &self.file_name,
             bytes,
             mode,
-            Some(&self.plan_state),
+            &self.plan_state,
             None,
         )
-    }
-
-    fn restore(&self) -> Result<()> {
-        let parent = match &self.parent {
-            Some(parent) => parent
-                .try_clone()
-                .context("clone config directory handle")?,
-            None => match self.open_parent_existing()? {
-                Some(parent) => parent,
-                None => return Ok(()),
-            },
-        };
-        match &self.plan_state {
-            ConfigState::Regular { bytes, attrs } => write_atomic_at(
-                &parent,
-                &self.file_name,
-                bytes,
-                attrs.mode,
-                None,
-                Some(*attrs),
-            ),
-            ConfigState::Missing => unlink_at(&parent, &self.file_name),
-        }
     }
 
     fn open_parent_existing(&self) -> Result<Option<OwnedFd>> {
@@ -1842,8 +1903,7 @@ impl ConfigTarget {
 
     fn recheck(&self, planned_bytes: &[u8]) -> Result<()> {
         let (current, _) = read_path_state(&self.path)?;
-        let acceptable = self.plan_state.same_content(&current)
-            || matches!(&current, ConfigState::Regular { bytes, .. } if bytes.as_slice() == planned_bytes);
+        let acceptable = self.plan_state.allows_commit(&current, planned_bytes);
         if acceptable {
             Ok(())
         } else {
@@ -1854,20 +1914,8 @@ impl ConfigTarget {
         }
     }
 
-    fn commit(&self, bytes: &[u8], mode: u32) -> Result<()> {
-        write_atomic(&self.path, bytes, mode, None)
-    }
-
-    fn restore(&self) -> Result<()> {
-        match &self.plan_state {
-            ConfigState::Regular { bytes, attrs } => {
-                write_atomic(&self.path, bytes, attrs.mode, Some(*attrs))
-            }
-            ConfigState::Missing => {
-                std::fs::remove_file(&self.path).context("remove setup target")?;
-                Ok(())
-            }
-        }
+    fn commit(&self, bytes: &[u8], mode: u32) -> Result<Option<CommitRecord>> {
+        write_atomic(&self.path, bytes, mode, &self.plan_state, None)
     }
 }
 
@@ -2012,55 +2060,123 @@ fn open_state_at(directory: &OwnedFd, name: &OsStr) -> Result<(ConfigState, Opti
     read_open_file(unsafe { File::from_raw_fd(fd) })
 }
 
+#[cfg(test)]
+thread_local! {
+    static BEFORE_RENAME: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+}
+
+// Planning only promises that the merge inputs still apply. A concurrent
+// install may already have produced our bytes, with different ownership or
+// permissions. Use the actual preimage, never the plan, for mode and undo.
+// Undo, in contrast, requires the *exact* output of our own operation.
+fn verify_write(
+    expected: &ConfigState,
+    current: &ConfigState,
+    bytes: &[u8],
+    undo: bool,
+) -> Result<()> {
+    if undo {
+        anyhow::ensure!(
+            expected == current,
+            "rollback skipped: target changed externally; leaving it untouched"
+        );
+    } else {
+        anyhow::ensure!(
+            expected.allows_commit(current, bytes),
+            "config changed after planning; rerun setup to review the current state before any write"
+        );
+    }
+    Ok(())
+}
+
+// Avoid inferring a chmod from a post-operation stat: a concurrent chmod is
+// not our mutation. The intended output uses the identity of the verified fd.
+fn apply_same_bytes(
+    file: &File,
+    before: FileAttrs,
+    ceiling: u32,
+    restore: Option<FileAttrs>,
+) -> Result<Option<FileAttrs>> {
+    let desired = restore.unwrap_or_else(|| before.restricted_to(ceiling));
+    // A restored preimage may have a different inode after replacement.
+    let after = FileAttrs {
+        mode: desired.mode,
+        #[cfg(unix)]
+        uid: desired.uid,
+        #[cfg(unix)]
+        gid: desired.gid,
+        ..before
+    };
+    if before == after {
+        return Ok(None);
+    }
+    anyhow::ensure!(
+        FileAttrs::from_metadata(&file.metadata()?) == before,
+        "setup target changed before chmod; left untouched"
+    );
+    after.apply(file, before)?;
+    Ok(Some(after))
+}
+
 #[cfg(unix)]
 fn write_atomic_at(
     directory: &OwnedFd,
     name: &OsStr,
     bytes: &[u8],
     mode: u32,
-    expected: Option<&ConfigState>,
+    expected: &ConfigState,
     restore: Option<FileAttrs>,
-) -> Result<()> {
-    // Compare-and-swap against the state observed at plan time. The separate
-    // recheck still gives a clear "changed after planning" error, but this
-    // closes the remaining window between recheck and commit.
-    let (current, existing_file) = open_state_at(directory, name)?;
-    if let Some(expected) = expected
-        && !expected.same_content(&current)
-        && !matches!(&current, ConfigState::Regular { bytes: written, .. } if written.as_slice() == bytes)
+) -> Result<Option<CommitRecord>> {
+    let (before, existing) = open_state_at(directory, name)?;
+    verify_write(expected, &before, bytes, restore.is_some())?;
+    // Clone before mutation so failure to retain the parent cannot lose undo.
+    let parent = directory.try_clone()?;
+    let (attrs, output) = if let (ConfigState::Regular { bytes: old, attrs }, Some(file)) =
+        (&before, existing.as_ref())
+        && old == bytes
     {
-        bail!(
-            "config changed after planning; rerun setup to review the current state before any write"
-        );
-    }
-    let attrs = desired_attrs(&current, mode, restore);
-    if let (
-        ConfigState::Regular {
-            bytes: existing, ..
-        },
-        Some(file),
-    ) = (&current, existing_file)
-        && existing == bytes
-    {
-        return match restore {
-            Some(attrs) => attrs.restore(&file),
-            None => FileAttrs::restrict(&file, mode),
+        let Some(after) = apply_same_bytes(file, *attrs, mode, restore)? else {
+            return Ok(None);
         };
-    }
-    // New private configs retain their explicit mode policy. A new plugin
-    // guide honors umask, just like a built-in guide.
-    let (mut file, temp) = create_temp_at(directory, name, attrs.map_or(mode, |attrs| attrs.mode))?;
-    let result = write_temp_contents(&mut file, bytes, attrs, (mode == 0o600).then_some(mode));
-    if let Err(error) = result {
-        let _ = unlink_at(directory, OsStr::from_bytes(temp.as_bytes()));
-        return Err(error).context("write config target");
-    }
-    drop(file);
-    if let Err(error) = rename_at(directory, &temp, directory, name) {
-        let _ = unlink_at(directory, OsStr::from_bytes(temp.as_bytes()));
-        return Err(error).context("replace config target");
-    }
-    Ok(())
+        (after, existing.expect("open regular target"))
+    } else {
+        let attrs = desired_attrs(&before, mode, restore);
+        let (mut file, temp) = create_temp_at(directory, name, attrs.map_or(mode, |a| a.mode))?;
+        let mut replace = || -> Result<FileAttrs> {
+            write_temp_contents(&mut file, bytes, attrs, (mode == 0o600).then_some(mode))?;
+            let after = FileAttrs::from_metadata(&file.metadata()?);
+            #[cfg(test)]
+            if let Some(hook) = BEFORE_RENAME.take() {
+                hook();
+            }
+            // All name operations use the held parent. This last check and
+            // renameat (like the rollback check and unlinkat) are separate
+            // syscalls: a non-cooperating editor can still race between them.
+            anyhow::ensure!(
+                read_state_at(directory, name)? == before,
+                "target changed before replace; leaving the external update untouched"
+            );
+            rename_at(directory, &temp, directory, name)?;
+            Ok(after)
+        };
+        match replace() {
+            Ok(after) => (after, file),
+            Err(error) => {
+                unlink_at(directory, OsStr::from_bytes(temp.as_bytes()))
+                    .context("clean up temporary setup file")?;
+                return Err(error).context("replace setup target");
+            }
+        }
+    };
+    Ok(Some(CommitRecord {
+        before,
+        after: ConfigState::Regular {
+            bytes: bytes.to_vec(),
+            attrs,
+        },
+        parent,
+        _output: output,
+    }))
 }
 
 #[cfg(unix)]
@@ -2342,39 +2458,102 @@ Channel plugins do not grant attachment capability; sending is disabled until th
     )
 }
 
-fn write_atomic(path: &Path, bytes: &[u8], mode: u32, restore: Option<FileAttrs>) -> Result<()> {
+// Preserve built-in guide parent resolution; once opened, all writes,
+// rechecks, temporary cleanup, and undo use the same directory handle.
+#[cfg(unix)]
+fn write_atomic(
+    path: &Path,
+    bytes: &[u8],
+    mode: u32,
+    expected: &ConfigState,
+    restore: Option<FileAttrs>,
+) -> Result<Option<CommitRecord>> {
+    let parent = path.parent().context("missing setup parent")?;
+    let name = path.file_name().context("missing setup file name")?;
+    std::fs::create_dir_all(parent).context("create setup directory")?;
+    let DirOpen::Open(parent) = open_trusted_dir(parent)? else {
+        bail!("setup directory disappeared")
+    };
+    write_atomic_at(&parent, name, bytes, mode, expected, restore)
+}
+
+#[cfg(not(unix))]
+fn write_atomic(
+    path: &Path,
+    bytes: &[u8],
+    mode: u32,
+    expected: &ConfigState,
+    restore: Option<FileAttrs>,
+) -> Result<Option<CommitRecord>> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).context("create directory setup target")?;
     }
-    let (current, existing_file) = read_path_state(path)?;
-    let attrs = desired_attrs(&current, mode, restore);
-    if let (
-        ConfigState::Regular {
-            bytes: existing, ..
-        },
-        Some(file),
-    ) = (&current, existing_file)
-        && existing == bytes
+    let (before, existing_file) = read_path_state(path)?;
+    verify_write(expected, &before, bytes, restore.is_some())?;
+    if let (ConfigState::Regular { bytes: old, attrs }, Some(file)) = (&before, existing_file)
+        && old == bytes
     {
-        return match restore {
-            Some(attrs) => attrs.restore(&file),
-            None => FileAttrs::restrict(&file, mode),
-        };
+        return Ok(
+            apply_same_bytes(&file, *attrs, mode, restore)?.map(|attrs| CommitRecord {
+                after: ConfigState::Regular {
+                    bytes: bytes.to_vec(),
+                    attrs,
+                },
+                before,
+            }),
+        );
     }
+    let attrs = desired_attrs(&before, mode, restore);
     let (mut file, temp) = create_temp_file(path, attrs.map_or(mode, |attrs| attrs.mode))?;
     if let Err(error) = write_temp_contents(&mut file, bytes, attrs, None) {
         let _ = std::fs::remove_file(&temp);
         return Err(error).context("write setup target");
+    }
+    let after_attrs = FileAttrs::from_metadata(&file.metadata().context("inspect setup target")?);
+    let latest = match read_path_state(path) {
+        Ok((state, _)) => state,
+        Err(error) => {
+            let _ = std::fs::remove_file(&temp);
+            return Err(error).context("recheck setup target before replace");
+        }
+    };
+    if latest != before {
+        let _ = std::fs::remove_file(&temp);
+        bail!("config target changed before replace; leaving the external update untouched");
     }
     drop(file);
     if let Err(error) = std::fs::rename(&temp, path) {
         let _ = std::fs::remove_file(&temp);
         return Err(error).context("replace setup target");
     }
-    Ok(())
+    Ok(Some(CommitRecord {
+        before,
+        after: ConfigState::Regular {
+            bytes: bytes.to_vec(),
+            attrs: after_attrs,
+        },
+    }))
 }
 
-fn create_temp_file(path: &Path, mode: u32) -> Result<(File, PathBuf)> {
+#[cfg(not(unix))]
+fn restore_path(path: &Path, record: &CommitRecord) -> Result<()> {
+    let (current, _) = read_path_state(path)?;
+    if current != record.after {
+        bail!("rollback skipped: setup target changed externally; leaving it untouched");
+    }
+    match &record.before {
+        ConfigState::Regular { bytes, attrs } => {
+            write_atomic(path, bytes, attrs.mode, &record.after, Some(*attrs)).map(|_| ())
+        }
+        ConfigState::Missing => {
+            std::fs::remove_file(path).context("remove setup target")?;
+            Ok(())
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn create_temp_file(path: &Path, _mode: u32) -> Result<(File, PathBuf)> {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
     let file_name = path
@@ -3550,6 +3729,8 @@ mod tests {
                 mode: 0o600,
                 uid: 0,
                 gid: 0,
+                dev: 0,
+                ino: 0,
             },
         };
         let debug = format!("{state:?}");
@@ -3586,6 +3767,168 @@ mod tests {
             "the Claude config write must be rolled back"
         );
         assert!(!emo.path().join("GUIDE.md").exists());
+    }
+
+    #[cfg(unix)]
+    fn synthetic_write(path: &Path, pinned: bool) -> ResolvedWrite {
+        let planned = PlannedWrite {
+            path: path.to_owned(),
+            bytes: Zeroizing::new(b"new".to_vec()),
+            mode: 0o600,
+            config: pinned.then(|| {
+                ConfigTarget::plan("fixture", path, path.parent().unwrap(), true).unwrap()
+            }),
+            symlink_boundary: None,
+            fields: &[],
+            symbolic: None,
+        };
+        ResolvedWrite::resolve(&planned).unwrap()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn undo_records_only_real_changes_and_uses_commit_time_permissions() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        for pinned in [true, false] {
+            let root = tempfile::tempdir().unwrap();
+            let path = root.path().join("target");
+            let write = synthetic_write(&path, pinned); // Missing when planned.
+            fs::write(&path, b"new").unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o400)).unwrap();
+            assert!(write.commit().unwrap().is_none()); // Never unlink another install's output.
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+            let inode = fs::metadata(&path).unwrap().ino();
+            let record = write.commit().unwrap().unwrap(); // chmod only.
+            assert_eq!(fs::metadata(&path).unwrap().mode() & 0o7777, 0o600);
+            write.restore(&record).unwrap();
+            let m = fs::metadata(&path).unwrap();
+            assert_eq!((m.ino(), m.mode() & 0o7777), (inode, 0o640));
+
+            fs::write(&path, b"old").unwrap();
+            let write = synthetic_write(&path, pinned);
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o400)).unwrap();
+            let record = write.commit().unwrap().unwrap(); // Replacement, not chmod.
+            write.restore(&record).unwrap();
+            assert_eq!(fs::read(&path).unwrap(), b"old");
+            assert_eq!(fs::metadata(&path).unwrap().mode() & 0o7777, 0o400);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn undo_preserves_external_edits_for_created_and_replaced_targets() {
+        use std::os::unix::fs::PermissionsExt;
+        for pinned in [true, false] {
+            for previously_present in [true, false] {
+                for change in ["content", "mode", "identity"] {
+                    let root = tempfile::tempdir().unwrap();
+                    let path = root.path().join("target");
+                    if previously_present {
+                        fs::write(&path, b"old").unwrap();
+                    }
+                    let write = synthetic_write(&path, pinned);
+                    let record = write.commit().unwrap().unwrap();
+                    match change {
+                        "content" => fs::write(&path, b"external").unwrap(),
+                        "mode" => {
+                            fs::set_permissions(&path, fs::Permissions::from_mode(0o400)).unwrap()
+                        }
+                        _ => {
+                            let other = root.path().join("other");
+                            fs::write(&other, b"new").unwrap();
+                            fs::set_permissions(&other, fs::metadata(&path).unwrap().permissions())
+                                .unwrap();
+                            fs::rename(other, &path).unwrap();
+                        }
+                    }
+                    let external = read_path_state(&path).unwrap().0;
+                    let errors = rollback(&[write], &[(0, record)]);
+                    assert_eq!(errors.len(), 1);
+                    assert!(errors[0].contains("rollback skipped"));
+                    assert_eq!(read_path_state(&path).unwrap().0, external);
+                }
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn both_writers_recheck_after_temp_is_ready_and_clean_up_on_change() {
+        use std::os::unix::fs::PermissionsExt;
+        for pinned in [true, false] {
+            for change in [
+                "appeared", "removed", "identity", "content", "mode", "symlink",
+            ] {
+                let root = tempfile::tempdir().unwrap();
+                let path = root.path().join("target");
+                if change != "appeared" {
+                    fs::write(&path, b"old").unwrap();
+                    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+                }
+                let write = synthetic_write(&path, pinned);
+                let target = path.clone();
+                BEFORE_RENAME.set(Some(Box::new(move || match change {
+                    "appeared" | "content" => fs::write(target, b"external").unwrap(),
+                    "removed" => fs::remove_file(target).unwrap(),
+                    "identity" => {
+                        let other = target.with_extension("other");
+                        fs::write(&other, b"old").unwrap();
+                        fs::set_permissions(&other, fs::Permissions::from_mode(0o600)).unwrap();
+                        fs::rename(other, target).unwrap();
+                    }
+                    "mode" => {
+                        fs::set_permissions(target, fs::Permissions::from_mode(0o400)).unwrap()
+                    }
+                    _ => {
+                        fs::remove_file(&target).unwrap();
+                        std::os::unix::fs::symlink("absent", target).unwrap();
+                    }
+                })));
+                let message = format!("{:#}", write.commit().unwrap_err());
+                assert!(
+                    message.contains("changed before replace") || message.contains("symlink"),
+                    "{message}"
+                );
+                assert_eq!(
+                    fs::read_dir(root.path()).unwrap().count(),
+                    usize::from(change != "removed")
+                );
+                match change {
+                    "appeared" | "content" => assert_eq!(fs::read(path).unwrap(), b"external"),
+                    "identity" => assert_eq!(fs::read(path).unwrap(), b"old"),
+                    "mode" => assert_eq!(
+                        fs::metadata(path).unwrap().permissions().mode() & 0o7777,
+                        0o400
+                    ),
+                    "symlink" => assert_eq!(fs::read_link(path).unwrap(), Path::new("absent")),
+                    _ => assert!(!path.exists()),
+                }
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn setup_lock_rejects_links_and_special_files() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let root = tempfile::tempdir().unwrap();
+        let lock = root.path().join("setup.lock");
+        let other = root.path().join("other");
+        fs::write(&other, b"fixture").unwrap();
+        fs::set_permissions(&other, fs::Permissions::from_mode(0o644)).unwrap();
+        symlink(&other, &lock).unwrap();
+        assert!(acquire_setup_lock(root.path()).is_err());
+        assert_eq!(
+            fs::metadata(other).unwrap().permissions().mode() & 0o7777,
+            0o644
+        );
+        fs::remove_file(&lock).unwrap();
+        fs::create_dir(&lock).unwrap();
+        assert!(acquire_setup_lock(root.path()).is_err());
+        fs::remove_dir(&lock).unwrap();
+        let name = cstring(lock.as_os_str()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        assert!(acquire_setup_lock(root.path()).is_err());
     }
 
     #[test]

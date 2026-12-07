@@ -387,6 +387,133 @@ fn antigravity_strict_conflict_is_read_only_but_default_isolates_it() {
     assert!(!marker.exists());
 }
 
+#[test]
+fn antigravity_dry_run_compares_only_a_known_absolute_candidate() {
+    let root = tempfile::tempdir().unwrap();
+    let user = root.path().join("user");
+    let home = root.path().join("home");
+    let config = user.join(".gemini/config/mcp_config.json");
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+    let candidate = root.path().join("missing/emo-mcp");
+    let run = |command: &Path, dry: bool| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_emo"));
+        cmd.current_dir(root.path())
+            .arg("--home")
+            .arg(&home)
+            .args(["setup", "--strict"])
+            .env_clear()
+            .env("HOME", &user)
+            .env("EMO_MCP_BIN", command)
+            .env("PATH", root.path());
+        if dry {
+            cmd.arg("--dry-run");
+        } else {
+            cmd.arg("--config-only");
+        }
+        cmd.output().unwrap()
+    };
+    for (stored, command, success, diagnostic) in [
+        (
+            candidate.as_path(),
+            candidate.as_path(),
+            true,
+            "detected Google Antigravity",
+        ),
+        (
+            Path::new("/different"),
+            candidate.as_path(),
+            false,
+            "existing emo entry differs",
+        ),
+        (
+            candidate.as_path(),
+            Path::new("unresolved"),
+            true,
+            "UNVERIFIED: no known absolute",
+        ),
+        (
+            Path::new("/absolute/path/to/emo-mcp"),
+            Path::new("unresolved"),
+            true,
+            "UNVERIFIED: no known absolute",
+        ),
+    ] {
+        let bytes=serde_json::to_vec(&serde_json::json!({"mcpServers":{"emo":{"command":stored,"args":[],"env":{"EMO_HOME":home}}}})).unwrap();
+        std::fs::write(&config, &bytes).unwrap();
+        let result = run(command, true);
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&result.stdout),
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert_eq!(result.status.success(), success, "{text}");
+        assert!(text.contains(diagnostic), "{text}");
+        if success {
+            assert!(!text.contains("existing emo entry differs"));
+        }
+        assert_eq!(std::fs::read(&config).unwrap(), bytes);
+        assert!(!home.exists());
+    }
+    let bytes = std::fs::read(&config).unwrap();
+    let apply = run(&candidate, false);
+    assert!(!apply.status.success());
+    assert!(String::from_utf8_lossy(&apply.stderr).contains("missing or not executable"));
+    assert_eq!(std::fs::read(&config).unwrap(), bytes);
+    std::fs::remove_file(&config).unwrap();
+    let missing = run(Path::new("unresolved"), true);
+    assert!(missing.status.success());
+    assert!(String::from_utf8_lossy(&missing.stdout).contains("Antigravity MCP config is missing"));
+    assert!(!config.exists());
+    assert!(!home.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn newly_created_lock_is_reusable_under_owner_mask_and_existing_lock_never_widens() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let root = tempfile::tempdir().unwrap();
+    let user = root.path().join("user");
+    let home = root.path().join("home");
+    std::fs::create_dir(&user).unwrap();
+    std::fs::create_dir(&home).unwrap();
+    let mcp = root.path().join("bin/emo-mcp");
+    write_executable(&mcp, "#!/bin/sh\nexit 1\n");
+    // Initialize unrelated state normally, then exercise fresh setup.lock alone.
+    let run = |mask: &str| {
+        Command::new("/bin/sh")
+            .current_dir(root.path())
+            .args(["-c", "umask \"$1\"; shift; exec \"$@\"", "setup-test", mask])
+            .arg(env!("CARGO_BIN_EXE_emo"))
+            .arg("--home")
+            .arg(&home)
+            .args(["setup", "--config-only"])
+            .env_clear()
+            .env("HOME", &user)
+            .env("PATH", root.path())
+            .env("EMO_MCP_BIN", &mcp)
+            .output()
+            .unwrap()
+    };
+    let lock = home.join("setup.lock");
+    assert!(run("077").status.success());
+    std::fs::remove_file(&lock).unwrap();
+    for mask in ["0777", "022"] {
+        let result = run(mask);
+        assert!(result.status.success(), "{result:?}");
+        assert_eq!(std::fs::metadata(&lock).unwrap().mode() & 0o7777, 0o600);
+    }
+    let inode = std::fs::metadata(&lock).unwrap().ino();
+    std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o666)).unwrap();
+    assert!(run("022").status.success());
+    assert_eq!(std::fs::metadata(&lock).unwrap().mode() & 0o7777, 0o600);
+    std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o400)).unwrap();
+    let _ = run("022");
+    // Without write access a normal user fails closed; a privileged process can
+    // take the lock. Neither case may grant write access or replace the inode.
+    let meta = std::fs::metadata(lock).unwrap();
+    assert_eq!((meta.mode() & 0o7777, meta.ino()), (0o400, inode));
+}
+
 /// Run umask only in the test child, not the Rust test process. The first
 /// replay exercises identical content, the next atomically replaces content.
 #[cfg(unix)]

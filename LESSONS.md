@@ -78,8 +78,9 @@ fail-closed rather than skipping files that disappear.
 - **Seen 9×** in isolated setup reruns: guide creation honored `umask 077`,
   but the unchanged-content path assigned the planned `0644` mode. Treat
   planned permissions as a ceiling for existing targets; test both unchanged
-  and replaced bytes, plus exact rollback, without changing the test runner's
-  process-wide umask.
+  and replaced bytes without changing the test runner's process-wide umask.
+  Undo only actual mutations: the plan is not the preimage, and another
+  writer's edit after commit is not ours to roll back.
 
 ## Ambiguous client configs
 

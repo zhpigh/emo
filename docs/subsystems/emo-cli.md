@@ -225,15 +225,22 @@ Setup is split into a read-only planning phase and a transactional apply phase:
    `HarnessReport.skipped_reason` records why, and the healthy clients are
    still written. The same policy applies to a differing user-scope `emo`
    entry in Antigravity: `--strict` instead fails the whole run before any
-   write. Missing or invalid Antigravity configs are still skipped.
+   write. Without a known absolute command, dry-run reports the comparison as
+   unverified; missing or invalid official configs are still skipped.
 1. `plan` validates absolute `CLAUDE_CONFIG_DIR`/`CODEX_HOME` values, checks
    prerequisites, detects Harnesses, and parses configs into the exact bytes
    to write. Malformed configs other than Antigravity's fail here.
 2. `apply` proves `$EMO_HOME/facts.db` exists, is nonzero, and has the
    `task_facts` schema, takes an exclusive cross-process `$EMO_HOME/setup.lock`,
    verifies the schema again under the lock, rechecks supported project-layer
-   overrides, then writes. On any failure, completed writes are rolled back; a
-   distinct message is printed if rollback itself fails. In `--config-only`
+   overrides, then writes. An exclusively created lock is set to `0600` on its
+   open fd; an existing lock can only be tightened. Configs and guides recheck
+   existence, identity, contents, mode and ownership through the held parent
+   just before rename. The check and rename are separate syscalls, not an
+   atomic compare-and-swap. On failure setup rolls back actual mutations only,
+   using their commit-time preimages. A target that no longer matches the
+   recorded output is left alone and reported. The last rollback check and
+   unlink or replace are also separate operations. In `--config-only`
    mode no daemon is started, so apply initializes the same store schema itself
    under the lock instead of requiring the daemon to have done it.
 
