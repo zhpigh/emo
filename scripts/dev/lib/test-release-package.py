@@ -208,7 +208,9 @@ class ReleaseTest(unittest.TestCase):
         os.chdir(self.root)
         try:
             real_stat = os.stat
+            real_rename = os.rename
             armed = False
+            stat_seen = False
             replaced = False
 
             def interrupt(source, target):
@@ -216,20 +218,29 @@ class ReleaseTest(unittest.TestCase):
                 armed = True
                 raise OSError('simulated staging fault')
 
-            def replace_after_stat(path, *args, **kwargs):
-                nonlocal replaced
+            def record_stat(path, *args, **kwargs):
+                nonlocal stat_seen
                 result = real_stat(path, *args, **kwargs)
-                if armed and not replaced and path == 'emo':
-                    (self.out / 'emo').unlink()
-                    (self.out / 'emo').write_bytes(b'foreign replacement')
-                    replaced = True
+                if armed and not stat_seen and path == 'emo':
+                    stat_seen = True
                 return result
 
+            def replace_before_rename(source, target, **kwargs):
+                nonlocal replaced
+                if source == 'emo' and not replaced:
+                    self.assertTrue(stat_seen, 'replacement must follow the initial inode stat')
+                    (self.out / 'emo').unlink()
+                    (self.out / 'emo').write_bytes(b'foreign replacement')
+                    (self.out / 'foreign').touch()
+                    replaced = True
+                return real_rename(source, target, **kwargs)
+
             with patch('shutil.copyfileobj', side_effect=interrupt):
-                with patch('os.stat', side_effect=replace_after_stat):
-                    with self.assertRaises(OSError):
-                        stage(self.out)
-            self.assertTrue(replaced, 'the replacement must follow the initial inode stat')
+                with patch('os.stat', side_effect=record_stat):
+                    with patch('os.rename', side_effect=replace_before_rename):
+                        with self.assertRaises(OSError):
+                            stage(self.out)
+            self.assertTrue(replaced)
             survivor = self.out / 'emo'
             self.assertTrue(survivor.exists(), 'a replacement must not be deleted')
             self.assertEqual(survivor.read_bytes(), b'foreign replacement')
