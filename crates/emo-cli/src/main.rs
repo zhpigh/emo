@@ -2183,24 +2183,29 @@ fn shell_quote(value: &str) -> Result<String, EmoError> {
     Ok(format!("'{}'", value.replace('\'', "'\\''")))
 }
 
-fn line_approval_command(paths: &EmoPaths, operation_id: &str) -> Result<String, EmoError> {
+fn configured_home_argument(paths: &EmoPaths) -> Result<String, EmoError> {
     let home = configured_home_for_child(paths)?;
-    let home = shell_quote(
+    shell_quote(
         home.to_str()
             .expect("configured home was validated as UTF-8"),
-    )?;
+    )
+}
+
+fn line_approval_command(paths: &EmoPaths, operation_id: &str) -> Result<String, EmoError> {
+    let home = configured_home_argument(paths)?;
     Ok(format!(
-        "emo --home {home} approve-line-send {operation_id}"
+        "EMO_HOME={home} emo --home {home} approve-line-send {operation_id}"
     ))
 }
 
 fn setup_retry_command(paths: &EmoPaths) -> Result<String, EmoError> {
-    let home = configured_home_for_child(paths)?;
-    let home = shell_quote(
-        home.to_str()
-            .expect("configured home was validated as UTF-8"),
-    )?;
-    Ok(format!("emo --home {home} setup"))
+    let home = configured_home_argument(paths)?;
+    Ok(format!("EMO_HOME={home} emo --home {home} setup"))
+}
+
+fn daemon_stop_command(paths: &EmoPaths) -> Result<String, EmoError> {
+    let home = configured_home_argument(paths)?;
+    Ok(format!("EMO_HOME={home} emo-daemon stop --home {home}"))
 }
 
 fn print_channel_summary(
@@ -2208,6 +2213,7 @@ fn print_channel_summary(
     channels: &[emo_core::ChannelInfo],
 ) -> Result<(), EmoError> {
     let setup_command = setup_retry_command(paths)?;
+    let stop_command = daemon_stop_command(paths)?;
     if channels.is_empty() {
         println!("channels: none configured");
         println!(
@@ -2221,7 +2227,7 @@ fn print_channel_summary(
         println!(
             "runtime: set a host-native adapter's credentials in the environment \
              that starts emo-daemon, or install and enable the Feishu/WeCom channel \
-             plugin, then run `emo-daemon stop` and `{setup_command}` again"
+             plugin, then run `{stop_command}` and `{setup_command}` again"
         );
     } else {
         let ids: Vec<&str> = channels.iter().map(|channel| channel.id.as_str()).collect();
@@ -2299,11 +2305,15 @@ mod tests {
         let paths = EmoPaths::from_home("/fixture/configured home/owner's-home");
         assert_eq!(
             line_approval_command(&paths, "line-op-1").unwrap(),
-            "emo --home '/fixture/configured home/owner'\\''s-home' approve-line-send line-op-1"
+            "EMO_HOME='/fixture/configured home/owner'\\''s-home' emo --home '/fixture/configured home/owner'\\''s-home' approve-line-send line-op-1"
         );
         assert_eq!(
             setup_retry_command(&paths).unwrap(),
-            "emo --home '/fixture/configured home/owner'\\''s-home' setup"
+            "EMO_HOME='/fixture/configured home/owner'\\''s-home' emo --home '/fixture/configured home/owner'\\''s-home' setup"
+        );
+        assert_eq!(
+            daemon_stop_command(&paths).unwrap(),
+            "EMO_HOME='/fixture/configured home/owner'\\''s-home' emo-daemon stop --home '/fixture/configured home/owner'\\''s-home'"
         );
     }
 
@@ -2318,10 +2328,12 @@ mod tests {
         ]));
         assert!(line_approval_command(&non_utf8_paths, "line-op-1").is_err());
         assert!(setup_retry_command(&non_utf8_paths).is_err());
+        assert!(daemon_stop_command(&non_utf8_paths).is_err());
 
         let control_paths = EmoPaths::from_home("/fixture/control\npath");
         assert!(line_approval_command(&control_paths, "line-op-1").is_err());
         assert!(setup_retry_command(&control_paths).is_err());
+        assert!(daemon_stop_command(&control_paths).is_err());
     }
 
     #[test]
