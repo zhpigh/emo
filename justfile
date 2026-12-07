@@ -51,13 +51,13 @@ docs:
 dev-speed-test:
     scripts/dev/test-dev-speed.sh
 
-# Builds only the two binaries it drives and binds them to target/debug, so a
+# Builds only the binaries it drives and binds them to target/debug, so a
 # stale target/release build cannot be tested by mistake.
 #
-# Offline verification self-test (mock, negative control, env isolation,
-# env-wrapper argv shim, synthetic loopback, missing credentials).
+# Offline verification self-test (mock CLI/MCP, negative controls, env
+# isolation, env-wrapper argv shim, synthetic loopback, missing credentials).
 verify-selftest:
-    cargo build -q -p emo-cli -p emo-testkit --bins
+    cargo build -q -p emo-cli --bin emo -p emo-mcp --bin emo-mcp -p emo-testkit --bin emo-verify-fixture
     scripts/dev/verify-channel.sh --self-test --bin-dir target/debug
 
 # Offline contract test for the read-only release-package content check.

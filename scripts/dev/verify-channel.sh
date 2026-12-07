@@ -41,10 +41,14 @@ Options:
                        never contacts a platform, and never sends a real message.
   --keep               Keep the temporary home and logs after the run
   --list               Print the channel/credential matrix
-  --self-test          Run the offline happy path, negative control,
-                       env-isolation, env-wrapper, loopback, and
-                       missing-credential cases
+  --mcp-stdio          With mock only, verify standard MCP and CLI read the
+                       same fixture envelope before the explicit CLI reply
+  --self-test          Run the offline happy path, MCP stdio comparison and
+                       negative controls, env-isolation, env-wrapper,
+                       loopback, and missing-credential cases
   --negative-control   Internal: make the mock fixture leak the marker on disk
+  --mcp-negative-control
+                       Internal: with --mcp-stdio, force a metadata mismatch
   -h, --help           Show this help
 
 Live observation reads one fresh test marker (EMO-VERIFY-in-<32 lowercase hex>)
@@ -189,6 +193,8 @@ foreign_channel_vars() {
 
 MODE=run
 NEGATIVE_CONTROL=0
+MCP_STDIO=0
+MCP_NEGATIVE_CONTROL=0
 LOOPBACK=0
 CHANNEL=""
 BIN_DIR="${EMO_BIN_DIR:-}"
@@ -232,6 +238,8 @@ while [ "$#" -gt 0 ]; do
         --list) list_matrix; exit 0 ;;
         --self-test) MODE=self-test; shift ;;
         --negative-control) NEGATIVE_CONTROL=1; shift ;;
+        --mcp-stdio) MCP_STDIO=1; shift ;;
+        --mcp-negative-control) MCP_NEGATIVE_CONTROL=1; shift ;;
         --loopback) LOOPBACK=1; shift ;;
         -h|--help) usage; exit 0 ;;
         -*) die "$EXIT_USAGE" "unknown option: $1" ;;
@@ -298,22 +306,27 @@ cleanup() {
 }
 
 run_selftest() {
-    local emo fixture
+    local emo fixture mcp
     emo=$(resolve_binary emo EMO_BIN "$BIN_DIR") ||
         die "$EXIT_BINARY" "emo binary not found; build with cargo build --workspace or set EMO_BIN/--bin-dir"
     emo=$(absolute_path "$emo")
     fixture=$(resolve_binary emo-verify-fixture EMO_VERIFY_FIXTURE_BIN "$BIN_DIR") ||
         die "$EXIT_BINARY" "emo-verify-fixture not found; build with: cargo build -p emo-testkit --bin emo-verify-fixture"
     fixture=$(absolute_path "$fixture")
+    mcp=$(resolve_binary emo-mcp EMO_MCP_BIN "$BIN_DIR") ||
+        die "$EXIT_BINARY" "emo-mcp binary not found; build with: cargo build -p emo-mcp --bin emo-mcp"
+    mcp=$(absolute_path "$mcp")
 
     mkdir -p "$WORK/selftest/home"
     local selftest_home="$WORK/selftest/home"
     local happy_log="$WORK/selftest/happy.log"
     local negative_log="$WORK/selftest/negative.log"
+    local mcp_negative_log="$WORK/selftest/mcp-negative.log"
     local isolation_log="$WORK/selftest/env-isolation.log"
     local isolation_leak="$WORK/selftest/outside-leak.log"
     local happy_rc=0
     local negative_rc=0
+    local mcp_negative_rc=0
     local isolation_rc=0
 
     # Each inner run gets a constructed environment: every inherited exported
@@ -330,12 +343,13 @@ run_selftest() {
         "LANG=${LANG:-C}"
         "EMO_BIN=$emo"
         "EMO_VERIFY_FIXTURE_BIN=$fixture"
+        "EMO_MCP_BIN=$mcp"
     )
     run_inner() {
         run_isolated "${inner_env[@]}" "$@"
     }
 
-    if run_inner "$SCRIPT_PATH" mock --bin-dir "$BIN_DIR" --timeout 30 \
+    if run_inner "$SCRIPT_PATH" mock --mcp-stdio --bin-dir "$BIN_DIR" --timeout 30 \
         >"$happy_log" 2>&1; then
         happy_rc=0
     else
@@ -347,6 +361,13 @@ run_selftest() {
         negative_rc=0
     else
         negative_rc=$?
+    fi
+
+    if run_inner "$SCRIPT_PATH" mock --mcp-stdio --mcp-negative-control --bin-dir "$BIN_DIR" --timeout 30 \
+        >"$mcp_negative_log" 2>&1; then
+        mcp_negative_rc=0
+    else
+        mcp_negative_rc=$?
     fi
 
     # Regression for the old false-PASS: an outer environment that asks the
@@ -362,6 +383,9 @@ run_selftest() {
         isolation_rc=$?
     fi
 
+    if grep -aEq 'EMO-VERIFY-(in|out)-[0-9]+-[[:xdigit:]]{16}' "$happy_log" "$mcp_negative_log"; then
+        die "$EXIT_LEAK" "self-test MCP stdio evidence contained a message body"
+    fi
     # Exit codes are passed through, except where the self-test itself detects a
     # semantic violation (unexpected success / missing required strings).
     if [ "$happy_rc" -ne 0 ]; then
@@ -373,6 +397,13 @@ run_selftest() {
         sed -n '1,200p' "$happy_log" >&2
         die "$EXIT_DRIFT" "self-test happy path did not print VERIFY PASS with mode=mock"
     }
+    grep -q -F "phase=mcp-stdio result=PASS" "$happy_log" ||
+        die "$EXIT_DRIFT" "self-test happy path did not verify cross-entry metadata"
+    if [ "$mcp_negative_rc" -ne "$EXIT_DRIFT" ] ||
+        ! grep -q -F "phase=mcp-stdio result=FAIL reason=envelope-mismatch" "$mcp_negative_log" ||
+        grep -q -E 'phase=reply |VERIFY PASS' "$mcp_negative_log"; then
+        die "$EXIT_DRIFT" "self-test MCP negative control did not reject the mismatch before the reply"
+    fi
     if [ "$negative_rc" -eq 0 ]; then
         sed -n '1,200p' "$negative_log" >&2
         die "$EXIT_DRIFT" "self-test negative control unexpectedly succeeded (exit 0); the leak scan is not failing closed"
@@ -558,7 +589,8 @@ SHIM
             "result=PASS" "exit=$EXIT_CREDENTIALS"
     done
 
-    evidence "suite=selftest" "case=happy-path" "result=PASS" "exit=0"
+    evidence "suite=selftest" "case=happy-path" "result=PASS" "exit=0" "mcp_stdio=verified"
+    evidence "suite=selftest" "case=mcp-negative-control" "result=PASS" "exit=$EXIT_DRIFT" "reply=not-run"
     evidence "suite=selftest" "case=negative-control" "result=PASS" "exit=$EXIT_LEAK" "leak=detected"
     evidence "suite=selftest" "case=env-isolation" "result=PASS" "exit=0" "outer_leak_ignored=1"
     evidence "suite=selftest" "case=env-wrapper" "result=PASS" "exit=0" \
@@ -709,6 +741,12 @@ channel_required_vars "$CHANNEL" >/dev/null 2>&1 ||
 if [ "$CHANNEL" = wechat ] && [ "$LOOPBACK" -eq 0 ]; then
     die "$EXIT_USAGE" "phase=desktop-readiness result=BLOCKED: personal WeChat 4.2.1 is detection-only; use emo desktop-status --connector wechat"
 fi
+if [ "$MCP_STDIO" -eq 1 ] && [ "$CHANNEL" != mock ]; then
+    die "$EXIT_USAGE" "--mcp-stdio is only valid with the mock channel"
+fi
+if [ "$MCP_NEGATIVE_CONTROL" -eq 1 ] && [ "$MCP_STDIO" -ne 1 ]; then
+    die "$EXIT_USAGE" "--mcp-negative-control requires --mcp-stdio"
+fi
 if [ "$NEGATIVE_CONTROL" -eq 1 ] && [ "$CHANNEL" != mock ]; then
     die "$EXIT_USAGE" "--negative-control is only valid with the mock channel"
 fi
@@ -841,6 +879,13 @@ if [ "$CHANNEL" = mock ]; then
     FIXTURE_CLI=$(resolve_binary emo-verify-fixture EMO_VERIFY_FIXTURE_BIN "$BIN_DIR") ||
         die "$EXIT_BINARY" "emo-verify-fixture not found; build with: cargo build -p emo-testkit --bin emo-verify-fixture"
     FIXTURE_CLI=$(absolute_path "$FIXTURE_CLI")
+    if [ "$MCP_STDIO" -eq 1 ]; then
+        require_command python3 || die "$EXIT_BINARY" "--mcp-stdio requires python3"
+        PYTHON=$(command -v python3)
+        MCP_CLI=$(resolve_binary emo-mcp EMO_MCP_BIN "$BIN_DIR") ||
+            die "$EXIT_BINARY" "emo-mcp binary not found; build with: cargo build -p emo-mcp --bin emo-mcp"
+        MCP_CLI=$(absolute_path "$MCP_CLI")
+    fi
     DAEMON_ENV_BIN="$WORK/absent-emo-daemon"
 elif [ "$LOOPBACK" -eq 1 ]; then
     require_command python3 ||
@@ -996,6 +1041,24 @@ if [ "$RUN_MODE" = mock ] || [ "$RUN_MODE" = loopback ]; then
         die "$EXIT_DRIFT" "phase=reply result=FAIL: SentRef size mismatch"
     evidence "channel=$CHANNEL" "phase=reply" "result=PASS" "size=$REPLY_SIZE" "mode=$RUN_MODE"
 fi
+# Only the mock fixture has this path. It makes no sends. Confirm the two
+# entries agree before the existing explicit synthetic reply below.
+if [ "$MCP_STDIO" -eq 1 ]; then
+    if ! mcp_out=$(child "$PYTHON" -I "$SCRIPT_DIR/lib/verify-mcp-stdio.py" \
+        "$EMO_CLI" "$MCP_CLI" "$TARGET" "$INBOUND_MESSAGE_ID" "$MCP_NEGATIVE_CONTROL" 2>/dev/null); then
+        case "$mcp_out" in
+            cli-read|cli-ids-only|cli-reference|mcp-timeout|mcp-framing|mcp-rpc|mcp-initialize|mcp-tool-list|mcp-read|envelope-mismatch|cli-body-leak|mcp-shutdown|socket-replaced) ;;
+            *) mcp_out=invalid-response-or-process-error ;;
+        esac
+        die "$EXIT_DRIFT" "phase=mcp-stdio result=FAIL reason=$mcp_out"
+    fi
+    IFS=' ' read -r mcp_hash tool_count <<<"$mcp_out"
+    [ "$mcp_hash" = "$(sha256_hex "$INBOUND_MARKER")" ] && [[ "$tool_count" =~ ^[0-9]+$ ]] ||
+        die "$EXIT_DRIFT" "phase=mcp-stdio result=FAIL reason=invalid-mcp-evidence"
+    evidence "channel=mock" "phase=mcp-stdio" "result=PASS" "mode=mock" \
+        "protocol=2025-06-18" "tools=$tool_count" "inbound_sha256=$mcp_hash"
+fi
+
 
 # --- scan live artifacts, stop cleanly, scan final artifacts -----------------
 
@@ -1077,6 +1140,6 @@ if [ "$RUN_MODE" = live ]; then
     evidence "channel=$CHANNEL" "mode=live" "observation=MATCHED" "send=BLOCKED" \
         "peer_receipt=MISSING" "round_trip=UNVERIFIED"
 else
-    printf '[%s] VERIFY PASS channel=%s mode=%s files=%s hits=0\n' \
-        "$(timestamp_utc)" "$CHANNEL" "$RUN_MODE" "$SCAN_FILES_THIS_PASS"
+    printf '[%s] VERIFY PASS channel=%s mode=%s message_id=%s files=%s hits=0\n' \
+        "$(timestamp_utc)" "$CHANNEL" "$RUN_MODE" "$INBOUND_MESSAGE_ID" "$SCAN_FILES_THIS_PASS"
 fi

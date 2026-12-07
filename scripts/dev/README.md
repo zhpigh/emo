@@ -154,13 +154,25 @@ emo children are then pointed at a `TMPDIR` inside that work directory.
 ## Offline self-test (wired into `just check`)
 
 `just check` includes the `verify-selftest` recipe, so CI and every local
-completion gate run the offline self-test. The recipe builds only the two
-binaries it drives and binds the run to them:
+completion gate run the offline self-test. To reuse matching binaries:
 
 ```sh
-cargo build -q -p emo-cli -p emo-testkit --bins
+cargo build -q -p emo-cli --bin emo -p emo-mcp --bin emo-mcp -p emo-testkit --bin emo-verify-fixture
 scripts/dev/verify-channel.sh --self-test --bin-dir target/debug
 ```
+
+To run only the cross-entry mock check:
+
+```sh
+scripts/dev/verify-channel.sh mock --mcp-stdio --bin-dir target/debug
+```
+
+The probe uses plain newline-delimited JSON-RPC (`initialize`,
+`notifications/initialized`, `tools/list`, and `read_messages`). It compares
+exact envelope metadata against `emo recv --ids-only --json` on the same
+fixture socket before the existing explicit CLI reply. It never sends from
+MCP or writes a transcript. Evidence includes hashes and counts, not bodies.
+This proves the local mock path, not any Harness or official platform.
 
 It needs no credentials and no network. The Harness runs are operator commands,
 not part of the gate:
@@ -174,12 +186,13 @@ scripts/dev/verify-harness.sh generic
 `--self-test` runs every offline case, each in its own constructed-environment
 child:
 
-1. **happy path** — a full `mock` flow: must print
-   `VERIFY PASS channel=mock mode=mock` and exit `0`;
-2. **negative control** — the fixture deliberately writes the inbound marker to
-   a disposable `leak-canary.log` inside the temporary home. The script must
-   fail at the leak scan, print `落盘检查 FAIL`, name the hit path, and exit `7`.
-   If it passes instead, the self-test fails;
+1. **happy path** — a full `mock --mcp-stdio` flow: must report MCP/CLI
+   agreement, print `VERIFY PASS channel=mock mode=mock` and exit `0`;
+2. **negative controls** — changing one expected envelope field while keeping
+   the message ID must fail the MCP comparison with exit `8` before any reply.
+   Separately, the deliberate `leak-canary.log` in the temporary home must be
+   named by the leak scan, which prints `落盘检查 FAIL` and exits `7`.
+   An unexpected pass in either case fails the self-test;
 3. **env-isolation** — the driver sets `EMO_VERIFY_NEGATIVE_CONTROL=1` and
    `EMO_VERIFY_LEAK_PATH` pointing outside the scan root in the **child's**
    environment. Those names are not on the allowlist, so the fixture never sees
@@ -250,8 +263,9 @@ Channel:
   `--negative-control`. It never reads the operator's credentials, never
   contacts a platform, and never sends a real message.
 - `--list` — print the channel/credential matrix.
-- `--self-test` — run the offline happy path, negative control, env-isolation,
-  env-wrapper, loopback, and missing-credential cases.
+- `--mcp-stdio` — `mock` only; requires `emo-mcp` and `python3` (standard library).
+- `--self-test` — run the offline happy path (including MCP stdio), negative
+  controls, env-isolation, env-wrapper, loopback, and missing-credential cases.
 - `--negative-control` — internal; only valid with `mock`.
 
 Environment knobs (all non-negative integers, validated before any work):
