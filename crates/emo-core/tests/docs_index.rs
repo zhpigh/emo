@@ -260,5 +260,19 @@ fn unified_access_guides_share_the_portable_recipe() {
         assert!(text.contains("emo --home <home> access-guide --format manifest"));
         assert!(text.contains("emo --home <home> access-guide --format schema"));
         assert!(!text.contains("--text <"));
+        assert!(!text.contains("owner-approved user-owned gateway"));
+        assert!(!text.contains("may forward verified Webhook"));
+        assert!(!text.contains("public/TCP listener or relay"));
+        assert!(text.contains("Webhook ingress") && text.contains("unsupported"));
+    }
+    for path in [
+        "docs/assets/emo-unified-access.json",
+        "docs/assets/emo-unified-access.schema.json",
+    ] {
+        let text = fs::read_to_string(root.join(path)).unwrap();
+        assert!(!text.contains("owner-approved user-owned gateway"));
+        assert!(!text.contains("may forward verified Webhook"));
+        assert!(!text.contains("public/TCP listener or relay"));
+        assert!(text.contains("Webhook ingress") && text.contains("unsupported"));
     }
 }
