@@ -363,7 +363,7 @@ export EMO_WHATSAPP_SEND_AUTHORIZED=true
 export EMO_WHATSAPP_VERIFY_TOKEN='owner-chosen-meta-challenge-token'
 export EMO_WHATSAPP_APP_SECRET='meta-app-secret' # only in the daemon environment
 export EMO_WEBHOOK_GATEWAY_TOKEN='random-local-gateway-token'
-export EMO_WEBHOOK_CONNECTIONS_JSON='[{"connection_id":"wa-main","channel":"whatsapp","enabled":true,"subject_type":"business_account","application_type":"cloud_api","ingress":{"configured":true},"capabilities":{"verified":true,"challenge":true,"inbound_event":true},"signing_secret_env":"EMO_WHATSAPP_APP_SECRET"}]'
+export EMO_WEBHOOK_CONNECTIONS_JSON='[{"connection_id":"wa-main","channel":"whatsapp","enabled":true,"subject_type":"business_account","application_type":"cloud_api","ingress":{"configured":true},"capabilities":{"verified":true,"challenge":true,"inbound_event":true},"signing_secret_env":"EMO_WHATSAPP_APP_SECRET","platform_identity":"106540352242922"}]'
 # 可选；默认 v27.0
 # export EMO_WHATSAPP_GRAPH_VERSION='v27.0'
 emo-daemon run

@@ -5075,7 +5075,7 @@ mod tests {
             _text: &SecretBytes,
             _reply_to: Option<&str>,
         ) -> EmoResult<SentRef> {
-            Err(EmoError::Channel("unconfirmed fixture outcome".into()))
+            Err(EmoError::DeliveryOutcomeUnknown)
         }
 
         async fn send_file(
@@ -5085,7 +5085,7 @@ mod tests {
             _bytes: &SecretBytes,
             _reply_to: Option<&str>,
         ) -> EmoResult<SentRef> {
-            Err(EmoError::Channel("unconfirmed fixture outcome".into()))
+            Err(EmoError::DeliveryOutcomeUnknown)
         }
 
         async fn download_file(
@@ -5114,7 +5114,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn unconfirmed_send_is_recorded_as_failed_not_sent() {
+    async fn unknown_send_outcome_is_not_recorded_as_failed_or_sent() {
         let temp = tempfile::tempdir().unwrap();
         let paths = EmoPaths::from_home(temp.path().join("emo"));
         let daemon = start(
@@ -5146,17 +5146,12 @@ mod tests {
             })
             .await
             .unwrap_err();
-        // The stable error code is the contract; the diagnostic prose is not.
-        // The adapter refused the send, so the failure is a channel failure
-        // and not a policy or argument rejection.
-        assert!(matches!(error, EmoError::Channel(_)));
+        assert!(matches!(error, EmoError::DeliveryOutcomeUnknown));
         daemon.shutdown().await.unwrap();
 
         let store = FactStore::open_existing(paths.database()).unwrap();
         let facts = store.list(10).unwrap();
-        assert_eq!(facts.len(), 1);
-        assert_eq!(facts[0].status, TaskStatus::Failed);
-        assert!(!facts.iter().any(|fact| fact.status == TaskStatus::Sent));
+        assert!(facts.is_empty());
     }
 
     #[test]

@@ -365,6 +365,7 @@ mod tests {
             TransportError::RecipientMismatch,
             TransportError::Malformed,
             TransportError::Network,
+            TransportError::ResponseTooLarge,
         ] {
             let channel = WhatsAppChannel::with_transport(
                 WhatsAppConfig::new(
@@ -374,7 +375,7 @@ mod tests {
                     vec!["phone:8613812345678".to_owned()],
                     true,
                 ),
-                Arc::new(FailedTransport(outcome)),
+                Arc::new(FailedTransport(outcome.clone())),
             )
             .unwrap();
             let error = channel
@@ -385,7 +386,16 @@ mod tests {
                 )
                 .await
                 .unwrap_err();
-            assert!(matches!(error, EmoError::Channel(_)));
+            if matches!(
+                outcome,
+                TransportError::Network
+                    | TransportError::ResponseTooLarge
+                    | TransportError::Unconfirmed
+            ) {
+                assert!(matches!(error, EmoError::DeliveryOutcomeUnknown));
+            } else {
+                assert!(matches!(error, EmoError::Channel(_)));
+            }
         }
     }
 

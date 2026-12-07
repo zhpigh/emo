@@ -76,7 +76,12 @@ impl std::error::Error for TransportError {}
 
 impl From<TransportError> for emo_core::EmoError {
     fn from(error: TransportError) -> Self {
-        Self::Channel(error.to_string())
+        match error {
+            TransportError::Network
+            | TransportError::ResponseTooLarge
+            | TransportError::Unconfirmed => Self::DeliveryOutcomeUnknown,
+            error => Self::Channel(error.to_string()),
+        }
     }
 }
 
@@ -899,6 +904,24 @@ mod tests {
             parse_send_response(&response, "8613812345679"),
             Err(TransportError::RecipientMismatch)
         );
+    }
+
+    #[test]
+    fn ambiguous_transport_errors_preserve_unknown_delivery_outcome() {
+        for error in [
+            TransportError::Network,
+            TransportError::ResponseTooLarge,
+            TransportError::Unconfirmed,
+        ] {
+            assert!(matches!(
+                emo_core::EmoError::from(error),
+                emo_core::EmoError::DeliveryOutcomeUnknown
+            ));
+        }
+        assert!(matches!(
+            emo_core::EmoError::from(TransportError::NotAccepted),
+            emo_core::EmoError::Channel(_)
+        ));
     }
 
     #[test]

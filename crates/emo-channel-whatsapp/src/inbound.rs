@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -17,6 +18,9 @@ const MAX_TEXT_BYTES: usize = 4 * 1024;
 const MAX_TEXT_CHARS: usize = 4 * 1024;
 const MAX_MESSAGE_ID_BYTES: usize = 256;
 const MAX_TIMESTAMP_SKEW_MS: i64 = 5 * 60 * 1_000;
+const MAX_ENTRIES: usize = 64;
+const MAX_CHANGES_PER_ENTRY: usize = 64;
+const MAX_MESSAGES_PER_BATCH: usize = 128;
 
 /// Meta Cloud webhook verification for the owner-operated public gateway.
 ///
@@ -106,105 +110,133 @@ impl WhatsAppWebhookAdapter {
         let entries = payload
             .get("entry")
             .and_then(Value::as_array)
+            .filter(|entries| !entries.is_empty() && entries.len() <= MAX_ENTRIES)
             .ok_or(WebhookReject::BadPayload)?;
-        if entries.len() != 1 {
-            return Err(WebhookReject::BadPayload);
-        }
-        let changes = entries[0]
-            .get("changes")
-            .and_then(Value::as_array)
-            .ok_or(WebhookReject::BadPayload)?;
-        if changes.len() != 1 || changes[0].get("field").and_then(Value::as_str) != Some("messages")
-        {
-            return Err(WebhookReject::BadPayload);
-        }
-        let value = changes[0].get("value").ok_or(WebhookReject::BadPayload)?;
-        if value.get("messaging_product").and_then(Value::as_str) != Some("whatsapp")
-            || value.get("statuses").is_some()
-            || value.get("errors").is_some()
-        {
-            return Err(WebhookReject::BadPayload);
-        }
-        let metadata = value.get("metadata").ok_or(WebhookReject::BadPayload)?;
-        if metadata
-            .get("phone_number_id")
-            .and_then(Value::as_str)
-            .is_none()
-        {
-            return Err(WebhookReject::BadPayload);
-        }
-        let messages = value
-            .get("messages")
-            .and_then(Value::as_array)
-            .ok_or(WebhookReject::BadPayload)?;
-        if messages.len() != 1 {
-            return Err(WebhookReject::BadPayload);
-        }
-        let message = &messages[0];
-        if message.get("type").and_then(Value::as_str) != Some("text") {
-            return Err(WebhookReject::BadPayload);
-        }
-        let sender = message
-            .get("from")
-            .and_then(Value::as_str)
-            .ok_or(WebhookReject::BadPayload)?;
-        if !valid_phone(sender) {
-            return Err(WebhookReject::BadPayload);
-        }
-        let message_id = message
-            .get("id")
-            .and_then(Value::as_str)
-            .ok_or(WebhookReject::BadPayload)?;
-        if message_id.is_empty()
-            || message_id.len() > MAX_MESSAGE_ID_BYTES
-            || message_id.chars().any(char::is_control)
-        {
-            return Err(WebhookReject::BadPayload);
-        }
-        let timestamp = message
-            .get("timestamp")
-            .and_then(Value::as_str)
-            .ok_or(WebhookReject::BadPayload)?
-            .parse::<i64>()
-            .map_err(|_| WebhookReject::BadPayload)?;
-        let occurred_at = timestamp
-            .checked_mul(1_000)
-            .ok_or(WebhookReject::BadPayload)?;
-        if timestamp <= 0 {
-            return Err(WebhookReject::BadPayload);
-        }
-        verify_timestamp(timestamp, now_unix_ms(), MAX_TIMESTAMP_SKEW_MS)?;
-        let text = message
-            .get("text")
-            .and_then(|text| text.get("body"))
-            .and_then(Value::as_str)
-            .ok_or(WebhookReject::BadPayload)?;
-        if text.is_empty() || text.len() > MAX_TEXT_BYTES || text.chars().count() > MAX_TEXT_CHARS {
-            return Err(WebhookReject::BadPayload);
-        }
         let received_at = now_unix_ms();
         let event_secret = secret.as_bytes();
-        let event = WebhookEvent {
-            envelope: WebhookEnvelope {
-                channel: "whatsapp".into(),
-                connection_id: profile.connection_id.clone(),
-                event_id: opaque_ref(event_secret, "event", message_id),
-                event_type: "message.received".into(),
-                occurred_at,
-                received_at,
-                sender_ref: Some(opaque_ref(event_secret, "sender", sender)),
-                conversation_ref: Some(opaque_ref(event_secret, "conversation", sender)),
-                message_ref: Some(opaque_ref(event_secret, "message", message_id)),
-                content_scope: ContentScope::MemoryOnly,
-                capabilities: vec![WebhookCapability::InboundEvent],
-            },
-            body: SecretBytes::from_text(text),
-        };
-        Ok(VerifiedRequest::Event {
-            event: Box::new(event),
-            ack: AckResponse::json(200, "{\"ok\":true}"),
-        })
+        let mut events = Vec::new();
+        let mut message_ids = HashSet::new();
+        for entry in entries {
+            let changes = entry
+                .get("changes")
+                .and_then(Value::as_array)
+                .filter(|changes| !changes.is_empty() && changes.len() <= MAX_CHANGES_PER_ENTRY)
+                .ok_or(WebhookReject::BadPayload)?;
+            for change in changes {
+                if change.get("field").and_then(Value::as_str) != Some("messages") {
+                    return Err(WebhookReject::BadPayload);
+                }
+                let value = change.get("value").ok_or(WebhookReject::BadPayload)?;
+                if value.get("messaging_product").and_then(Value::as_str) != Some("whatsapp")
+                    || value.get("statuses").is_some()
+                    || value.get("errors").is_some()
+                {
+                    return Err(WebhookReject::BadPayload);
+                }
+                let metadata = value.get("metadata").ok_or(WebhookReject::BadPayload)?;
+                let phone_number_id = metadata
+                    .get("phone_number_id")
+                    .and_then(Value::as_str)
+                    .filter(|id| !id.is_empty())
+                    .ok_or(WebhookReject::BadPayload)?;
+                if profile.platform_identity.as_deref() != Some(phone_number_id) {
+                    return Err(WebhookReject::BadPayload);
+                }
+                let messages = value
+                    .get("messages")
+                    .and_then(Value::as_array)
+                    .filter(|messages| !messages.is_empty())
+                    .ok_or(WebhookReject::BadPayload)?;
+                if events.len().saturating_add(messages.len()) > MAX_MESSAGES_PER_BATCH {
+                    return Err(WebhookReject::BadPayload);
+                }
+                for message in messages {
+                    let event = parse_text_message(message, event_secret, profile, received_at)?;
+                    if !message_ids.insert(event.envelope.event_id.clone()) {
+                        return Err(WebhookReject::BadPayload);
+                    }
+                    events.push(event);
+                }
+            }
+        }
+        if events.is_empty() {
+            return Err(WebhookReject::BadPayload);
+        }
+        let ack = AckResponse::json(200, "{\"ok\":true}");
+        if events.len() == 1 {
+            Ok(VerifiedRequest::Event {
+                event: Box::new(events.pop().expect("one event")),
+                ack,
+            })
+        } else {
+            Ok(VerifiedRequest::Events { events, ack })
+        }
     }
+}
+
+fn parse_text_message(
+    message: &Value,
+    event_secret: &[u8],
+    profile: &ConnectionProfile,
+    received_at: i64,
+) -> Result<WebhookEvent, WebhookReject> {
+    if message.get("type").and_then(Value::as_str) != Some("text") {
+        return Err(WebhookReject::BadPayload);
+    }
+    let sender = message
+        .get("from")
+        .and_then(Value::as_str)
+        .ok_or(WebhookReject::BadPayload)?;
+    if !valid_phone(sender) {
+        return Err(WebhookReject::BadPayload);
+    }
+    let message_id = message
+        .get("id")
+        .and_then(Value::as_str)
+        .ok_or(WebhookReject::BadPayload)?;
+    if message_id.is_empty()
+        || message_id.len() > MAX_MESSAGE_ID_BYTES
+        || message_id.chars().any(char::is_control)
+    {
+        return Err(WebhookReject::BadPayload);
+    }
+    let timestamp = message
+        .get("timestamp")
+        .and_then(Value::as_str)
+        .ok_or(WebhookReject::BadPayload)?
+        .parse::<i64>()
+        .map_err(|_| WebhookReject::BadPayload)?;
+    let occurred_at = timestamp
+        .checked_mul(1_000)
+        .ok_or(WebhookReject::BadPayload)?;
+    if timestamp <= 0 {
+        return Err(WebhookReject::BadPayload);
+    }
+    verify_timestamp(timestamp, now_unix_ms(), MAX_TIMESTAMP_SKEW_MS)?;
+    let text = message
+        .get("text")
+        .and_then(|text| text.get("body"))
+        .and_then(Value::as_str)
+        .ok_or(WebhookReject::BadPayload)?;
+    if text.is_empty() || text.len() > MAX_TEXT_BYTES || text.chars().count() > MAX_TEXT_CHARS {
+        return Err(WebhookReject::BadPayload);
+    }
+    Ok(WebhookEvent {
+        envelope: WebhookEnvelope {
+            channel: "whatsapp".into(),
+            connection_id: profile.connection_id.clone(),
+            event_id: opaque_ref(event_secret, "event", message_id),
+            event_type: "message.received".into(),
+            occurred_at,
+            received_at,
+            sender_ref: Some(opaque_ref(event_secret, "sender", sender)),
+            conversation_ref: Some(opaque_ref(event_secret, "conversation", sender)),
+            message_ref: Some(opaque_ref(event_secret, "message", message_id)),
+            content_scope: ContentScope::MemoryOnly,
+            capabilities: vec![WebhookCapability::InboundEvent],
+        },
+        body: SecretBytes::from_text(text),
+    })
 }
 
 #[async_trait]
@@ -254,6 +286,7 @@ mod tests {
         profile.capabilities.challenge = true;
         profile.capabilities.inbound_event = true;
         profile.signing_secret_env = Some("EMO_TEST_WHATSAPP_APP_SECRET".into());
+        profile.platform_identity = Some("123456789".into());
         profile
     }
 
@@ -300,6 +333,70 @@ mod tests {
         };
         assert_eq!(event.body.len(), 16);
         assert!(!format!("{event:?}").contains(&"x".repeat(16)));
+        unsafe { std::env::remove_var("EMO_TEST_WHATSAPP_APP_SECRET") };
+    }
+
+    #[tokio::test]
+    async fn accepts_bounded_batches_and_rejects_batch_overflow() {
+        let _lock = ENV_LOCK.lock().await;
+        unsafe { std::env::set_var("EMO_TEST_WHATSAPP_APP_SECRET", "test-app-secret") };
+        let mut payload: Value = serde_json::from_slice(&body()).unwrap();
+        let messages = payload["entry"][0]["changes"][0]["value"]["messages"]
+            .as_array_mut()
+            .unwrap();
+        let mut second = messages[0].clone();
+        second["id"] = Value::String("wamid.SYNTHETIC_2".into());
+        messages.push(second);
+        let batch = serde_json::to_vec(&payload).unwrap();
+        let result = WhatsAppWebhookAdapter
+            .verify(&request(&batch, true), &profile())
+            .await
+            .unwrap();
+        let VerifiedRequest::Events { events, .. } = result else {
+            panic!("two text messages must produce a batch");
+        };
+        assert_eq!(events.len(), 2);
+
+        let mut overflow: Value = serde_json::from_slice(&body()).unwrap();
+        let messages = overflow["entry"][0]["changes"][0]["value"]["messages"]
+            .as_array_mut()
+            .unwrap();
+        let message = messages[0].clone();
+        messages.extend((0..MAX_MESSAGES_PER_BATCH).map(|index| {
+            let mut message = message.clone();
+            message["id"] = Value::String(format!("wamid.OVERFLOW_{index}"));
+            message
+        }));
+        let overflow = serde_json::to_vec(&overflow).unwrap();
+        assert_eq!(
+            WhatsAppWebhookAdapter
+                .verify(&request(&overflow, true), &profile())
+                .await,
+            Err(WebhookReject::BadPayload)
+        );
+        unsafe { std::env::remove_var("EMO_TEST_WHATSAPP_APP_SECRET") };
+    }
+
+    #[tokio::test]
+    async fn rejects_missing_or_cross_number_phone_identity() {
+        let _lock = ENV_LOCK.lock().await;
+        unsafe { std::env::set_var("EMO_TEST_WHATSAPP_APP_SECRET", "test-app-secret") };
+        let mut mismatched = profile();
+        mismatched.platform_identity = Some("987654321".into());
+        assert_eq!(
+            WhatsAppWebhookAdapter
+                .verify(&request(&body(), true), &mismatched)
+                .await,
+            Err(WebhookReject::BadPayload)
+        );
+        let mut missing = profile();
+        missing.platform_identity = None;
+        assert_eq!(
+            WhatsAppWebhookAdapter
+                .verify(&request(&body(), true), &missing)
+                .await,
+            Err(WebhookReject::BadPayload)
+        );
         unsafe { std::env::remove_var("EMO_TEST_WHATSAPP_APP_SECRET") };
     }
 

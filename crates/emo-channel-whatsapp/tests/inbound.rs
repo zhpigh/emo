@@ -21,6 +21,7 @@ fn profile() -> ConnectionProfile {
     profile.capabilities.verified = true;
     profile.capabilities.inbound_event = true;
     profile.signing_secret_env = Some("EMO_TEST_WHATSAPP_IPC_APP_SECRET".into());
+    profile.platform_identity = Some("123456789".into());
     profile
 }
 
@@ -37,6 +38,17 @@ fn signature(body: &[u8]) -> String {
     let mut mac = Hmac::<Sha256>::new_from_slice(b"ipc-app-secret").unwrap();
     mac.update(body);
     format!("sha256={}", hex::encode(mac.finalize().into_bytes()))
+}
+
+fn batch_body() -> Vec<u8> {
+    let mut payload: serde_json::Value = serde_json::from_slice(&body()).unwrap();
+    let messages = payload["entry"][0]["changes"][0]["value"]["messages"]
+        .as_array_mut()
+        .unwrap();
+    let mut second = messages[0].clone();
+    second["id"] = serde_json::Value::String("wamid.IPC_SYNTHETIC_2".into());
+    messages.push(second);
+    serde_json::to_vec(&payload).unwrap()
 }
 
 async fn request(
@@ -127,6 +139,46 @@ async fn signed_meta_event_crosses_private_socket_once_and_never_persists_body()
 
     let forged = request(&socket, &body, "gateway-token", false).await;
     assert_eq!(status(&forged), 401);
+    server.shutdown().await.unwrap();
+    unsafe {
+        std::env::remove_var("EMO_TEST_WHATSAPP_IPC_APP_SECRET");
+    }
+}
+
+#[tokio::test]
+async fn signed_batch_is_queued_only_after_each_event_is_accepted() {
+    let _lock = ENV_LOCK.lock().await;
+    unsafe {
+        std::env::set_var("EMO_TEST_WHATSAPP_IPC_APP_SECRET", "ipc-app-secret");
+    }
+    let directory = tempdir().unwrap();
+    let socket = directory.path().join("webhook.sock");
+    let mut registry = WebhookRegistry::from_profiles(vec![profile()]).unwrap();
+    registry
+        .register_adapter("wa-main", WhatsAppWebhookAdapter::new())
+        .unwrap();
+    let listener = WebhookListenerConfig {
+        gateway_token: SecretBytes::from_text("gateway-token"),
+        ..WebhookListenerConfig::default()
+    };
+    let mut server = WebhookServer::start(listener, registry, &socket)
+        .await
+        .unwrap();
+    let mut inbound = server.take_inbound();
+    let batch = batch_body();
+    let request_task = tokio::spawn({
+        let batch = batch.clone();
+        let socket = socket.clone();
+        async move { request(&socket, &batch, "gateway-token", true).await }
+    });
+    for _ in 0..2 {
+        let pending = inbound.recv().await.unwrap();
+        let (event, acceptance) = pending.into_parts();
+        assert_eq!(event.body.len(), 16);
+        assert!(acceptance.try_start());
+        acceptance.finish(EventAcceptance::Accepted);
+    }
+    assert_eq!(status(&request_task.await.unwrap()), 200);
     server.shutdown().await.unwrap();
     unsafe {
         std::env::remove_var("EMO_TEST_WHATSAPP_IPC_APP_SECRET");

@@ -46,7 +46,10 @@ The user owns any gateway and its public endpoint.
 
 `EMO_WEBHOOK_CONNECTIONS_JSON` contains a JSON array of connection metadata. It
 is read at daemon startup without network I/O. Secret values are never placed in
-this JSON; `signing_secret_env` is an environment-variable name only.
+this JSON; `signing_secret_env` is an environment-variable name only. `platform_identity`
+is optional generic metadata for a platform-owned identity. WhatsApp profiles
+use it for the exact configured `phone_number_id`, and the adapter rejects
+missing or mismatched webhook metadata before queueing an event.
 
 Example shape (the capability flags below are illustrative and remain off unless
 an adapter has verified them):

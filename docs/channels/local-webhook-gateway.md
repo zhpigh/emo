@@ -56,7 +56,7 @@ emo 私有本地 ingress（run/webhook.sock，0600）→ 常驻 emo-daemon
 export EMO_WHATSAPP_VERIFY_TOKEN='choose-locally-and-keep-private'
 export EMO_WHATSAPP_APP_SECRET='Meta-app-secret-in-daemon-environment'
 export EMO_WEBHOOK_GATEWAY_TOKEN='random-local-forwarder-token'
-export EMO_WEBHOOK_CONNECTIONS_JSON='[{"connection_id":"wa-main","channel":"whatsapp","enabled":true,"subject_type":"business_account","application_type":"cloud_api","ingress":{"configured":true},"capabilities":{"verified":true,"challenge":true,"inbound_event":true},"signing_secret_env":"EMO_WHATSAPP_APP_SECRET"}]'
+export EMO_WEBHOOK_CONNECTIONS_JSON='[{"connection_id":"wa-main","channel":"whatsapp","enabled":true,"subject_type":"business_account","application_type":"cloud_api","ingress":{"configured":true},"capabilities":{"verified":true,"challenge":true,"inbound_event":true},"signing_secret_env":"EMO_WHATSAPP_APP_SECRET","platform_identity":"106540352242922"}]'
 ```
 
 入口必须将 Meta 的原始 method、完整 query、未经改写的 body、`X-Hub-Signature-256` 头以及 `X-Emo-Gateway-Token` 转发到 `/v1/webhooks/whatsapp/wa-main`；不得解析后重新序列化 JSON，不得写 access log/body、query、phone number、token 或 cookie。GET challenge 应转发并返回 emo 的精确 challenge response；POST 只有在私有 socket 返回 `2xx` 后才向 Meta ACK，`401`/`400` 不重试为成功，`429`/`503` 保留 Meta 重试。用户负责 CA-issued TLS、域名、WABA `messages` subscription、进程权限和 gateway 的本地 Unix client；仓库不索要或接收真实 Meta 凭据。
