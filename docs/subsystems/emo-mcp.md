@@ -14,7 +14,10 @@ newline-delimited JSON-RPC, and returns responses.
   writer lock, and `cancel_wait` can interrupt `wait_messages` on the same stdio
   connection.
 - If the daemon is unreachable, the server still starts and returns tool errors
-  rather than crashing the Harness session. Diagnostics go to stderr.
+  rather than crashing the Harness session. Diagnostics go to stderr. Each
+  operational request checks the daemon contract on its own connection. A
+  legacy or unknown peer returns `daemon_incompatible` with `isError: true`;
+  tool discovery still works but is not proof of daemon readiness.
 
 ## Tools
 
@@ -27,7 +30,16 @@ newline-delimited JSON-RPC, and returns responses.
 | `read_messages` | optional `conversation_id`, `after`, `limit` | Ring read; bodies are untrusted data |
 | `wait_messages` | optional `conversation_id`, `after`, `limit`, `timeout_seconds`, `wait_id` | Daemon-side wait; deadline returns `timed_out: true` |
 | `cancel_wait` | `wait_id` | Cancel an active wait; inactive ids return `cancelled: false` |
+| `desktop_status` | optional `connector` | Redacted detection status for opt-in personal WeChat 4.2.1 |
+| `list_desktop_conversations` | optional `connector` | Compatibility tool; listing native personal WeChat conversations is paused |
+| `read_desktop_conversation` | optional `connector`, `target_id` required | Compatibility tool; reading native personal WeChat conversations is paused |
 | `send_message` | `channel`, `conversation_id`, plus `text` or `file_path` inside `EMO_SEND_ROOT`, optional `reply_to` | Explicit proxy send |
+
+Personal WeChat (`wechat`, 微信) is detection-only; do not request personal
+conversation lists, reads, receives, or sends. `desktop_target_label` cannot
+unpause native sends. Desktop list/read rejections return `isError: true` and
+preserve the redacted status, data, and reason fields. WeCom (`wecom`, 企业微信)
+is a separate official send/receive channel, not a personal WeChat route.
 
 For `send_message`, Feishu uses a chat id, DingTalk/QQ/WeCom use
 `user:<id>`/`group:<id>`, Discord uses `channel:<channel_id>` for both guild

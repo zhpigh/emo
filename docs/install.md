@@ -432,7 +432,9 @@ and `read_desktop_conversation`.
 Personal WeChat 4.2.1 is detection-only: use `emo desktop-status --connector
 wechat` on the opt-in, isolated macOS connector. Listing personal conversations,
 reading, receiving, and sending are unsupported. Enterprise WeChat (`wecom`)
-is a separate official channel loaded through its own plugin.
+is a separate official channel loaded through its own plugin. Before reconnecting
+an existing Harness, follow the [same-home daemon upgrade procedure](subsystems/emo-channel-wechat-desktop.md#upgrade-an-existing-home).
+Rejected desktop list/read requests return a nonzero CLI status or MCP `isError: true`.
 
 ### CLI-only Harness
 
@@ -450,9 +452,7 @@ emo send --channel <feishu|dingtalk|qq|discord|wecom|slack|telegram> --to <conve
 emo send --channel <feishu|dingtalk|qq|discord|wecom|telegram|googlechat|matrix|whatsapp|mastodon|messenger|viber|slack|line> --to <conversation-id> [--reply-to <reference>] --text <text>
 emo approve-line-send <operation_id> [--yes]
 # Feishu and WeCom send commands require their installed, enabled runtime channel plugin.
-emo desktop-status
-emo desktop-conversations
-emo desktop-conversation --target <desktop-target-id>
+emo desktop-status --connector wechat
 ```
 
 Microsoft Teams rejects `--reply-to`. Set `EMO_SEND_ROOT` to enable file sends;

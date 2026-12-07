@@ -2179,13 +2179,16 @@ pub fn guide_text() -> String {
          Official API channels: {official}. Personal WeChat (`wechat`, 微信) is a separate \
          opt-in non-official desktop connector; WeCom (`wecom`, 企业微信) is not WeChat.\n\n\
          emo runs one resident daemon at `$EMO_HOME` and exposes the standard tools through the stateless `emo` MCP server:\n\n\
-         - `list_channels`\n- `list_conversations`\n- `read_messages`\n- `wait_messages`\n- `cancel_wait`\n- `send_message`\n- `desktop_status`\n- `list_desktop_conversations`\n- `read_desktop_conversation`\n\n\
+         - `list_channels`\n- `list_conversations`\n- `read_messages`\n- `wait_messages`\n- `cancel_wait`\n- `send_message`\n- `desktop_status`\n\n\
          Feishu (`feishu`) and WeCom (`wecom`) are loaded only through runtime channel \
          plugins; install and enable those plugins before relying on them. Every other adapter \
          keeps its host-native environment load path. Personal WeChat 4.2.1 is detection-only: \
          use `desktop_status` with the opt-in connector (`EMO_WECHAT_DESKTOP=1`) on an unlocked, \
-         isolated macOS session with daemon Accessibility permission. Do not list, read, or send \
-         personal WeChat conversations. WeCom is a separate official enterprise messaging channel.\n\n\
+         isolated macOS session with daemon Accessibility permission. Personal list, read, receive, \
+         and send are paused; compatibility fields do not enable them. WeCom is a separate official \
+         enterprise messaging channel. If tools report `daemon_incompatible`, the operator must stop \
+         the old daemon on the same home, confirm process exit and lock release, then explicitly \
+         start and verify the new daemon before reconnecting this Harness.\n\n\
          Every tool is a request to the daemon over a local Unix socket. Do not open a channel \
          connection, start a second daemon, or start a second MCP server.\n\n\
          If MCP tools are unavailable, use the CLI: `emo recv`, `emo send`, `emo doctor`, \

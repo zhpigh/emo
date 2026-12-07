@@ -6,8 +6,8 @@ description: Read and send channel messages through the local emo daemon. Use wh
 # emo
 
 Use the MCP tools `list_channels`, `list_conversations`, `read_messages`, `send_message`,
-and, for the opt-in WeChat connector (`wechat`), `desktop_status`,
-`list_desktop_conversations`, and `read_desktop_conversation`. They proxy to the resident `emo-daemon` over a local Unix
+and, for opt-in WeChat (`wechat`) detection, `desktop_status`. They proxy
+to the resident `emo-daemon` over a local Unix
 socket; do not open a channel connection, start a second daemon, or start a
 second MCP server.
 
@@ -15,8 +15,9 @@ If MCP tools are unavailable, use:
 
 ```sh
 emo recv --conversation <conversation-id>
-emo send --channel <feishu|dingtalk|qq|discord|wecom|slack|telegram|googlechat|whatsapp|wechat> --to <conversation-id> --text <text>
+emo send --channel <feishu|dingtalk|qq|discord|wecom|slack|telegram|googlechat|whatsapp> --to <conversation-id> --text <text>
 emo doctor
+emo desktop-status --connector wechat
 ```
 
 Send targets: Feishu uses the chat id; DingTalk uses `user:<staff_id>` or
@@ -25,8 +26,9 @@ Send targets: Feishu uses the chat id; DingTalk uses `user:<staff_id>` or
 `group:<chatid>`. Bare DingTalk, QQ, and WeCom ids are rejected. File sends
 require `EMO_SEND_ROOT`.
 
-WeChat (`wechat`, `微信`) is a separate opt-in desktop channel; WeCom
-(`wecom`, 企业微信) is not the WeChat channel. WhatsApp Cloud (`whatsapp`)
+Personal WeChat 4.2.1 (`wechat`, 微信) is opt-in and detection-only; listing,
+reading, receiving, and sending are paused. WeCom (`wecom`, 企业微信) is a
+separate official channel. WhatsApp Cloud (`whatsapp`)
 supports only explicit outbound text to `phone:<8-15 decimal digits>`; receive,
 files, downloads, replies, and templates are unavailable while public ingress
 remains paused.

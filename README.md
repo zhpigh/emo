@@ -34,11 +34,11 @@ OAuth refresh、IDLE 与 Sent 目录副作用仍是部署待验证项。
 LINE 双向接入，也不代表平台权限或投递已经验证。详见
 [LINE 子系统](docs/subsystems/emo-channel-line.md)。
 
-另提供 **opt-in 微信桌面连接器**（`wechat`，显示名“微信”）：macOS Accessibility
-仅驱动官方客户端，非官方 API、非个人号协议。微信连接器在隔离且保持解锁的 macOS
-会话中运行；主桌面锁屏不会绕过。emo 不实现微信个人号非官方协议、注入、Hook、缓存提取、
-遥测或锁定/登录绕过。驱动个人微信账号的桌面自动化存在违反平台条款和账号被封的风险，
-不声称锁屏可用。
+另提供 **opt-in 微信桌面检测**（`wechat`，显示名“微信”）：本版只在隔离、解锁且
+获得授权的 macOS 会话中，通过 Accessibility 检测官方微信 4.2.1 的界面结构。
+个人微信的列会话、读取、接收、发送均暂停。企业微信（`wecom`，显示名“企业微信”）
+是独立的官方收发渠道，不接入个人聊天。emo 不实现非官方个人号协议、注入、Hook、
+缓存提取、遥测或锁定/登录绕过；个人账号仍有平台条款与封禁风险，不声称锁屏可用。
 
 ## 承诺边界
 
@@ -159,14 +159,12 @@ emo setup
 其中渠道插件在设置凭据并审查 manifest 前保持禁用。发送必须显式设置 `EMO_ALLOW_SEND=1`，
 建议同时设置 `EMO_ALLOWED_CHANNELS` 与 `EMO_ALLOWED_CONVERSATIONS`。附件能力在 v1 中关闭。
 
-微信通道（`channel="wechat"`，显示名 `微信`）桌面连接器位于独立 crate `emo-channel-wechat-desktop`。它默认关闭：
-必须设置 `EMO_WECHAT_DESKTOP=1` 才会启用，并且需要为 daemon 显式授予
-Accessibility 权限、使用保持解锁的隔离 macOS 会话、配置发送目标 allowlist。
-锁定、权限缺失、版本不匹配或 UI 结构无法识别时会报告明确状态与原因，而不是
-返回空结果。首批插件尚未包装微信桌面连接器，daemon 当前不会自动加载它。WeChat 更新可能破坏适配器；腾讯条款禁止第三方自动化，可能导致
-账号限制或封禁。详见
-[微信子系统文档](docs/subsystems/emo-channel-wechat-desktop.md) 和
-[隔离运行宿主 ADR](docs/adr/0003-isolated-runtime-host.md)。
+个人微信 `wechat` 默认关闭；daemon 仅在显式设置 `EMO_WECHAT_DESKTOP=1` 时
+加载 host-native 检测器，无需发送目标 allowlist。只在授权的隔离、解锁 macOS
+会话中为实际运行的 daemon 授予 Accessibility 权限。锁定、权限缺失、版本不符、
+结构缺失以及识别成功后的安全暂停，都有脱敏原因。替换二进制不会替换同一 home 的
+旧进程；升级请按[同 home 迁移步骤](docs/subsystems/emo-channel-wechat-desktop.md#upgrade-an-existing-home)
+显式停止、确认退出及锁释放、启动并验证新版。企业微信 `wecom` 仍通过其独立官方插件收发。
 
 Microsoft Teams（`teams`）仅支持官方 ACS Socket Mode 公开预览：需要符合条件的新机器人和
 管理员授权，单区域收发纯文本，不启用附件，也不要求公网回调。真实租户的收发尚未验证；
@@ -525,8 +523,9 @@ draft 与未来审批都绑定精确内容、时效和单次投递。CLI 邮件�
 stdin 读取，不进入 argv。
 完整字段、身份与回复规则、环境变量见
 [邮件子系统文档](docs/subsystems/emo-channel-email.md)。
-微信通道 `wechat` 还提供 `desktop_status`、`list_desktop_conversations`、
-`read_desktop_conversation`；CLI 可用 `emo desktop-status` 只查看状态，不读取正文。
+个人微信只用 `desktop_status` 或 `emo desktop-status --connector wechat` 查看脱敏检测状态。
+列/读命令及 MCP 工具保留兼容名称和字段；被拒绝时 CLI 非零退出、MCP 返回
+`isError: true`，不会把空结果当成功。`desktop_target_label` 不会启用个人微信发送。
 
 `emo recv` 只读当前内存环，不能恢复重启前或已过期的消息。`--wait` 在 daemon 端等待匹配消息而非客户端轮询；超时作为成功结果返回。`--wait-id` 可由另一个进程用 `emo cancel-wait` 取消。终端文本输出会转义危险控制字符；共享操作的 `--json` 使用稳定 envelope，成功写 stdout、错误写 stderr，退出码与错误码见 [ADR 0011](docs/adr/0011-shared-access-layer.md)。`send --text` 保留兼容；自动化建议用 `--text-stdin` 避免正文进入 argv。
 

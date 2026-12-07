@@ -66,9 +66,13 @@ async fn run_cli(home: &Path, args: &[&str]) -> (i32, u32, String, String) {
 async fn cli_desktop_commands_expose_read_view_without_persisting_bodies() {
     let temp = tempfile::tempdir().unwrap();
     let paths = EmoPaths::from_home(temp.path().join("emo"));
-    let handle = start(paths.clone(), ServerConfig::default(), vec![fake_channel()])
-        .await
-        .unwrap();
+    let handle = start(
+        paths.clone(),
+        ServerConfig::default(),
+        vec![fake_channel(true)],
+    )
+    .await
+    .unwrap();
 
     // The daemon owns the fake AX UI and stays in this test process. The CLI
     // client is a separate OS process, so a daemon-side observer PID must
@@ -130,7 +134,7 @@ async fn cli_desktop_commands_expose_read_view_without_persisting_bodies() {
         ],
     )
     .await;
-    assert_eq!(code, 0, "desktop-conversation failed: {stderr}");
+    assert_eq!(code, 1, "unknown target must fail: {stderr}");
     let read: serde_json::Value =
         serde_json::from_str(&stdout).expect("desktop conversation JSON from the CLI");
     assert_eq!(read["status"]["connector"], "wechat");
@@ -140,7 +144,41 @@ async fn cli_desktop_commands_expose_read_view_without_persisting_bodies() {
     handle.shutdown().await.unwrap();
 }
 
-fn fake_channel() -> Arc<WeChatDesktopChannel> {
+#[tokio::test]
+async fn paused_desktop_list_and_read_fail_with_redacted_cli_json() {
+    let temp = tempfile::tempdir().unwrap();
+    let paths = EmoPaths::from_home(temp.path().join("emo"));
+    let handle = start(
+        paths.clone(),
+        ServerConfig::default(),
+        vec![fake_channel(false)],
+    )
+    .await
+    .unwrap();
+    for (args, field, empty) in [
+        (
+            &["desktop-conversations"][..],
+            "conversations",
+            serde_json::json!([]),
+        ),
+        (
+            &["desktop-conversation", "--target", "fixture-private-target"][..],
+            "conversation",
+            serde_json::Value::Null,
+        ),
+    ] {
+        let (code, _, stdout, stderr) = run_cli(&paths.root, args).await;
+        assert_eq!(code, 1, "blocked desktop operation must fail: {stderr}");
+        let result: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+        assert_eq!(result[field], empty);
+        assert_eq!(result["status"]["reason"], "desktop_operations_paused");
+        assert_eq!(result["error"]["reason"], "desktop_operations_paused");
+        assert!(!stdout.contains("fixture-private-target"));
+    }
+    handle.shutdown().await.unwrap();
+}
+
+fn fake_channel(ready: bool) -> Arc<WeChatDesktopChannel> {
     let target_id = "wechat:cli-target".to_owned();
     let observation = UiObservation {
         state: DesktopConnectorState::Ready,
@@ -177,6 +215,15 @@ fn fake_channel() -> Arc<WeChatDesktopChannel> {
     .expect("test version prefix must be valid");
     WeChatDesktopChannel::with_ui(
         config,
-        Arc::new(FakeUi { observation }) as Arc<dyn DesktopUi>,
+        Arc::new(FakeUi {
+            observation: if ready {
+                observation
+            } else {
+                UiObservation::blocked(
+                    DesktopConnectorState::Error,
+                    DesktopReasonCode::DesktopOperationsPaused,
+                )
+            },
+        }) as Arc<dyn DesktopUi>,
     )
 }

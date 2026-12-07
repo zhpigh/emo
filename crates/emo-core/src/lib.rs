@@ -82,6 +82,10 @@ pub enum EmoError {
     NotFound,
     #[error("daemon is unavailable")]
     Unavailable,
+    #[error(
+        "daemon does not advertise the required WeChat detection-only contract; stop the old daemon on the same home, confirm exit and lock release, then start and verify the new binary"
+    )]
+    DaemonIncompatible,
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
     #[error("JSON error: {0}")]

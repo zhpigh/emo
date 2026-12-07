@@ -92,6 +92,11 @@ bodies. Restarting the daemon creates a new empty ring.
 Newline-delimited JSON over a Unix domain socket. Every request carries
 `protocol: 1` and the capability token. The token comparison is constant time.
 A wrong token or protocol receives `unauthorized` and the connection closes.
+New CLI/MCP clients require `desktop_contract: "wechat_detection_only_v1"`
+in a correlated Pong on the same connection before sending an operational
+request. Stop remains available to the operator for the legacy protocol;
+`stopping` acknowledges the request, not process exit or lock release. See
+[the same-home migration procedure](emo-channel-wechat-desktop.md#upgrade-an-existing-home).
 
 Commands: `ping`, `status`, `stop`, `list_channels`, `list_connections`,
 `connection_status`, `list_conversations`, `read_messages`, `wait_messages`,

@@ -17,6 +17,9 @@ pub const SUBSCRIPTION_CAPACITY: usize = 64;
 pub const CONNECTION_QUEUE_CAPACITY: usize = 128;
 pub const MAX_CONNECTION_REQUESTS: usize = 128;
 
+/// Explicit daemon contract, independent of the IPC schema and package versions.
+pub const WECHAT_DETECTION_ONLY: &str = "wechat_detection_only_v1";
+
 /// Define `Command` and derive its wire-tag set from the same definition.
 ///
 /// The variant list is written exactly once, in the invocation below. The
@@ -224,6 +227,8 @@ impl std::fmt::Debug for Request {
 pub enum ResponseBody {
     Pong {
         version: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        desktop_contract: Option<String>,
     },
     Status {
         started_unix_ms: i64,

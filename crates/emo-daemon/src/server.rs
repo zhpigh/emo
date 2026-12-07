@@ -1267,6 +1267,7 @@ async fn dispatch(
             request.id,
             ResponseBody::Pong {
                 version: env!("CARGO_PKG_VERSION").into(),
+                desktop_contract: Some(crate::ipc::WECHAT_DETECTION_ONLY.into()),
             },
         ),
         Command::Status => Response::new(

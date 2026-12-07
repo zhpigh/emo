@@ -142,6 +142,9 @@ rejected. Discord file sends are not implemented. WeCom
 is the `wecom` / 企业微信 channel; WeChat (`wechat` / `微信`) is a
 separate opt-in connector provided by `emo-channel-wechat-desktop`. WeChat
 4.2.1 supports detection only, not listing, reading, receiving, or sending.
+Use `emo desktop-status --connector wechat` for redacted detection metadata.
+Rejected desktop list/read commands retain their JSON fields and exit nonzero;
+`--desktop-target-label` is retained for compatibility, not to enable sending.
 Telegram text targets use `chat:<numeric_chat_id>`; forum topics use
 `chat:<numeric_chat_id>:topic:<topic_id>`. Replies append `:<message_id>` to
 the exact conversation id, so cross-topic replies are rejected. LINE supports
@@ -292,6 +295,11 @@ evidence and a write target:
 - Every setup also writes `$EMO_HOME/GUIDE.md`.
 
 The [Harness registry](emo-harness.md) also installs user-scope MCP entries for Gemini CLI, Qwen Code, current Kimi Code CLI, Cline CLI, the JSON-based OpenHands CLI, Cursor, Junie CLI, Factory Droid, Amp and OpenCode, without skills. Amp requires an existing strict-JSON config. OpenCode default detection requires an existing strict-JSON config, while explicit `EMO_OPENCODE_CONFIG_DIR` may create `opencode.json` in an empty override directory; an existing `opencode.jsonc` makes that override ambiguous and aborts before any write. Their JSONC-capable directory/binary presence alone is not default detection evidence. `emo harness show` reports version/capability metadata and honest verification labels. See [detection rules and fallback](../install.md). Unknown tools are unsupported; no config is guessed.
+
+Ordinary setup verifies the same-home daemon's detection-only capability
+before writing Harness configs; it rejects older and unknown peers. Follow the
+[same-home upgrade procedure](emo-channel-wechat-desktop.md#upgrade-an-existing-home)
+before reconnecting Harnesses. Config-only setup does not probe the daemon.
 
 After writing, setup prints the configured channel ids. When none are
 configured it lists the implemented registry and registry-generated credential

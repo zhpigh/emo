@@ -10,6 +10,7 @@ use emo_core::{DesktopConnectorState, DesktopFailure, DesktopReasonCode, Policy,
 use emo_daemon::{EmoPaths, ServerConfig, start};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::net::UnixListener;
 use tokio::process::ChildStdout;
 
 const IDENTITY: &str = "mcp-desktop-identity";
@@ -51,13 +52,67 @@ impl DesktopUi for FakeDesktopUi {
     }
 }
 
+async fn legacy_ping(listener: &UnixListener) {
+    let (stream, _) = listener.accept().await.unwrap();
+    let mut peer = BufReader::new(stream).lines();
+    let probe: Value = serde_json::from_str(&peer.next_line().await.unwrap().unwrap()).unwrap();
+    assert_eq!(probe["command"], "ping");
+    let response = json!({
+        "protocol": 1, "id": probe["id"], "kind": "pong", "version": env!("CARGO_PKG_VERSION"),
+    });
+    peer.get_mut()
+        .write_all(format!("{response}\n").as_bytes())
+        .await
+        .unwrap();
+    assert!(peer.next_line().await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn mcp_startup_fallback_never_calls_operations_on_a_legacy_daemon() {
+    let temp = tempfile::tempdir().unwrap();
+    let paths = EmoPaths::from_home(temp.path().join("emo"));
+    paths.prepare().unwrap();
+    std::fs::write(paths.token(), "synthetic-token").unwrap();
+    let listener = UnixListener::bind(paths.socket()).unwrap();
+    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_emo-mcp"))
+        .env("EMO_HOME", &paths.root)
+        .env("EMO_DAEMON_BIN", temp.path().join("absent-daemon"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut writer = child.stdin.take().unwrap();
+    let mut responses = BufReader::new(child.stdout.take().unwrap()).lines();
+    let peer = async {
+        // First connection is the startup check; second is the fallback
+        // client handling the first tool call. Neither transmits a tool op.
+        legacy_ping(&listener).await;
+        legacy_ping(&listener).await;
+    };
+    let ((is_error, result), ()) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(
+            call(&mut writer, &mut responses, 1, "read_messages", json!({})),
+            peer
+        )
+    })
+    .await
+    .unwrap();
+    assert!(is_error);
+    assert_eq!(result["error"]["code"], "daemon_incompatible");
+    assert_eq!(result["error"]["retryable"], false);
+    drop(writer);
+    assert!(child.wait().await.unwrap().success());
+}
+
 async fn call<W>(
     writer: &mut W,
     lines: &mut tokio::io::Lines<BufReader<ChildStdout>>,
     id: u64,
     name: &str,
     arguments: Value,
-) -> Value
+) -> (bool, Value)
 where
     W: AsyncWrite + Unpin,
 {
@@ -80,13 +135,12 @@ where
     if let Some(error) = response.get("error").filter(|error| !error.is_null()) {
         panic!("MCP tool call failed: {error}");
     }
-    if let Some(text) = response["result"]["content"][0]["text"].as_str() {
-        if let Ok(value) = serde_json::from_str::<Value>(text) {
-            return value;
-        }
-        return json!({ "text": text });
-    }
-    response["result"].clone()
+    let result = &response["result"];
+    let is_error = result["isError"]
+        .as_bool()
+        .expect("MCP tool result isError");
+    let text = result["content"][0]["text"].as_str().unwrap();
+    (is_error, serde_json::from_str(text).unwrap())
 }
 
 #[tokio::test]
@@ -131,9 +185,7 @@ async fn mcp_desktop_read_returns_opaque_ids_without_persisting_the_body() {
     .expect("test version prefix must be valid");
     let channel = WeChatDesktopChannel::with_ui(
         config,
-        Arc::new(FakeDesktopUi {
-            observation: observation.clone(),
-        }) as Arc<dyn DesktopUi>,
+        Arc::new(FakeDesktopUi { observation }) as Arc<dyn DesktopUi>,
     );
     let handle = start(
         paths.clone(),
@@ -171,7 +223,7 @@ async fn mcp_desktop_read_returns_opaque_ids_without_persisting_the_body() {
         "the MCP client must be a distinct process from the daemon"
     );
 
-    let status = call(
+    let (is_error, status) = call(
         &mut client_writer,
         &mut responses,
         1,
@@ -179,6 +231,7 @@ async fn mcp_desktop_read_returns_opaque_ids_without_persisting_the_body() {
         json!({ "connector": "wechat" }),
     )
     .await;
+    assert!(!is_error);
     assert_eq!(status["status"]["connector"], "wechat");
     let diagnostics = &status["status"]["diagnostics"];
     let observed_pid = diagnostics["observer_process_id"]
@@ -202,7 +255,7 @@ async fn mcp_desktop_read_returns_opaque_ids_without_persisting_the_body() {
         );
     }
 
-    let read = call(
+    let (is_error, read) = call(
         &mut client_writer,
         &mut responses,
         2,
@@ -210,6 +263,7 @@ async fn mcp_desktop_read_returns_opaque_ids_without_persisting_the_body() {
         json!({ "connector": "wechat", "target_id": target }),
     )
     .await;
+    assert!(!is_error);
     assert_eq!(read["error"], Value::Null);
     let conversation = read["conversation"].as_object().unwrap();
     assert_eq!(conversation["target_id"], target);
@@ -225,7 +279,7 @@ async fn mcp_desktop_read_returns_opaque_ids_without_persisting_the_body() {
     );
     assert_eq!(messages[0]["text"], BODY);
 
-    let send = call(
+    let (is_error, send) = call(
         &mut client_writer,
         &mut responses,
         3,
@@ -238,6 +292,7 @@ async fn mcp_desktop_read_returns_opaque_ids_without_persisting_the_body() {
         }),
     )
     .await;
+    assert!(is_error);
     assert_eq!(send["ok"], false);
     assert_eq!(send["error"]["code"], "desktop_error");
     assert!(
@@ -269,4 +324,63 @@ async fn mcp_desktop_read_returns_opaque_ids_without_persisting_the_body() {
             );
         }
     }
+}
+
+#[tokio::test]
+async fn paused_desktop_list_and_read_are_mcp_tool_errors_with_redacted_reasons() {
+    let temp = tempfile::tempdir().unwrap();
+    let paths = EmoPaths::from_home(temp.path().join("emo"));
+    let channel = WeChatDesktopChannel::with_ui(
+        WeChatDesktopConfig::new(
+            "/Applications/WeChat.app",
+            "4.2.1",
+            Vec::new(),
+            Duration::from_millis(250),
+        )
+        .unwrap(),
+        Arc::new(FakeDesktopUi {
+            observation: UiObservation::blocked(
+                DesktopConnectorState::Error,
+                DesktopReasonCode::DesktopOperationsPaused,
+            ),
+        }),
+    );
+    let handle = start(paths.clone(), ServerConfig::default(), vec![channel])
+        .await
+        .unwrap();
+    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_emo-mcp"))
+        .env("EMO_HOME", &paths.root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut writer = child.stdin.take().unwrap();
+    let mut responses = BufReader::new(child.stdout.take().unwrap()).lines();
+    for (id, name, arguments, field, empty) in [
+        (
+            1,
+            "list_desktop_conversations",
+            json!({}),
+            "conversations",
+            json!([]),
+        ),
+        (
+            2,
+            "read_desktop_conversation",
+            json!({"target_id": "fixture-private-target"}),
+            "conversation",
+            Value::Null,
+        ),
+    ] {
+        let (is_error, result) = call(&mut writer, &mut responses, id, name, arguments).await;
+        assert!(is_error);
+        assert_eq!(result[field], empty);
+        assert_eq!(result["status"]["reason"], "desktop_operations_paused");
+        assert_eq!(result["error"]["reason"], "desktop_operations_paused");
+        assert!(!result.to_string().contains("fixture-private-target"));
+    }
+    drop(writer);
+    assert!(child.wait().await.unwrap().success());
+    handle.shutdown().await.unwrap();
 }

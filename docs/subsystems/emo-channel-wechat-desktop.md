@@ -82,6 +82,55 @@ after an unconfirmed press, remain unchanged.
    AX or the running daemon. The standalone probe prints only metadata and
    returns nonzero for blocked operation, including the intentional pause.
 
+## Upgrade an existing home
+
+New CLI clients and MCP tool calls require the daemon's explicit
+`wechat_detection_only_v1` capability before sending any operational IPC,
+including generic ring queries that can include multiple channels. A missing
+or unknown capability returns `daemon_incompatible`. The capability is checked
+on the same connection as the operation. Ordinary setup checks before writing
+Harness configs; `--config-only` and offline doctor do not contact the daemon.
+An ordinary Pong, package version, socket state, or Stop acknowledgement does
+not prove the pause has taken effect. New clients cannot restrict an old daemon's
+own background activity or any older clients still using it.
+
+1. Pause Harness use for the selected isolated home and pause any service
+   manager's automatic restart for this instance. Identify the exact old process
+   or foreground terminal; do not stop a different home. Run
+   `emo-daemon stop --home "$EMO_HOME"` with `EMO_HOME` set to that home.
+2. Wait for the identified process to exit using its foreground terminal or
+   service manager. With the new binary, run
+   `"$NEW_DAEMON" check-stopped --home "$EMO_HOME"` to confirm that the existing
+   home lock can be acquired at that moment. A failed check is not permission
+   to proceed. Neither this command nor the clients kill a process or delete
+   runtime files to force an upgrade. Do not infer exit from a socket inode or
+   from the lock check alone.
+3. In the authorized, unlocked isolated session, explicitly start the new
+   binary with the same home (set `NEW_DAEMON` to the new executable):
+
+   ```sh
+   EMO_WECHAT_DESKTOP=1 "$NEW_DAEMON" run --home "$EMO_HOME" \
+     --require-desktop-contract wechat_detection_only_v1
+   ```
+
+   The normal daemon startup takes the exclusive home lock before loading
+   connectors. The required-contract flag makes an old binary reject the
+   command before loading anything.
+4. With the new CLI, run `emo --home "$EMO_HOME" desktop-status --connector wechat`.
+   Verify the reporting process and that all operation capabilities are false.
+   A recognized structure reports `desktop_operations_paused`; a distinct
+   blocked reason (locked, permissions, version, or missing structure) does
+   not prove structure was detected. Do not try list/read/send to establish
+   readiness. Only then rerun ordinary setup or reconnect the Harness using
+   the new `emo-mcp`. If the operator uses a supervisor, point it at the new
+   binary and the same home before re-enabling restart.
+
+The compatibility list/read commands retain `status`, `conversations` or
+`conversation`, and a redacted `error`. On rejection the CLI exits nonzero and
+MCP returns `isError: true`; a diagnostic status call can still successfully
+report a blocked reason. Tool names and the `desktop_target_label` field remain
+compatible, but the field does not enable native personal sends.
+
 ## Readiness, recovery, and evidence
 
 The earlier read-only locked-session finding could not establish an unlocked
