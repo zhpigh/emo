@@ -20,4 +20,7 @@ toml_edit.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
+emo-cli = { path = "../emo-cli" }
+emo-core.workspace = true
+yaml-edit.workspace = true
 tempfile.workspace = true

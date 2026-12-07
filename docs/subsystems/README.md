@@ -45,6 +45,7 @@ and the [no-persistence decision](../adr/0002-no-message-storage.md).
 
 Cross-cutting material:
 
+- [Unified MCP/CLI/Skill access](../unified-access.md) — authoritative standard entry points and capability boundary
 - [System architecture and staged evolution](../architecture-and-evolution.md)
 - [Channel capability matrix](../channel-capability-matrix.md)
 - [Domestic official channel designs: Douyin, Kuaishou, Xiaohongshu](../channels/README.md)

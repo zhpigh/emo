@@ -795,6 +795,7 @@ dependencies = [
  "emo-daemon",
  "emo-email-onboarding",
  "emo-harness",
+ "emo-mcp",
  "emo-onboarding",
  "emo-plugin-host",
  "emo-store",
@@ -809,6 +810,7 @@ dependencies = [
  "tokio",
  "toml_edit",
  "walkdir",
+ "yaml-edit",
  "zeroize",
 ]
 
@@ -939,12 +941,15 @@ name = "emo-plugin-codex"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "emo-cli",
+ "emo-core",
  "emo-plugin-host",
  "serde",
  "serde_json",
  "tempfile",
  "tokio",
  "toml_edit",
+ "yaml-edit",
  "zeroize",
 ]
 

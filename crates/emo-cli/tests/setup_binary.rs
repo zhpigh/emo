@@ -43,6 +43,131 @@ fn initialize_store(emo_home: &Path) {
 }
 
 #[test]
+fn binary_only_access_guide_and_printed_fallback_match_release_assets() {
+    let root = tempfile::tempdir().unwrap();
+    let cli = root.path().join("emo");
+    let home = root.path().join("home");
+    let user = root.path().join("user");
+    std::fs::create_dir(&user).unwrap();
+    std::fs::copy(env!("CARGO_BIN_EXE_emo"), &cli).unwrap();
+    let mcp = root.path().join("emo-mcp");
+    let daemon = root.path().join("emo-daemon");
+    write_executable(&mcp, "#!/bin/sh\nexit 1\n");
+    write_executable(&daemon, "#!/bin/sh\nexit 1\n");
+    let run = |args: &[&str]| {
+        let result = Command::new(&cli)
+            .arg("--home")
+            .arg(&home)
+            .args(args)
+            .env_clear()
+            .env("HOME", &user)
+            .env("EMO_HOME", &home)
+            .env("PATH", root.path())
+            .env("EMO_MCP_BIN", &mcp)
+            .env("EMO_DAEMON_BIN", &daemon)
+            .current_dir(&user)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        String::from_utf8(result.stdout).unwrap()
+    };
+    for (format, expected) in [
+        ("guide", setup::access_authority()),
+        ("manifest", setup::ACCESS_MANIFEST.to_owned()),
+        ("schema", setup::ACCESS_SCHEMA.to_owned()),
+    ] {
+        assert_eq!(run(&["access-guide", "--format", format]), expected);
+    }
+    assert!(!home.exists());
+    let preview = run(&["setup", "--dry-run"]);
+    for line in setup::PORTABLE_QUICKSTART
+        .lines()
+        .filter(|line| !line.is_empty())
+    {
+        assert!(preview.contains(line));
+    }
+    assert!(preview.contains("/absolute/path/to/emo-mcp"));
+    assert!(preview.contains("top-level mcpServers key is only an example"));
+    let json_start = preview.find("{\n    \"mcpServers\"").unwrap();
+    let json_end = preview[json_start..].find("\n  }").unwrap() + json_start + 4;
+    let recipe: Value = serde_json::from_str(&preview[json_start..json_end]).unwrap();
+    assert_eq!(
+        recipe["mcpServers"]["emo"],
+        serde_json::json!({
+            "type": "stdio", "command": "/absolute/path/to/emo-mcp", "args": [],
+            "env": {"EMO_HOME": "/absolute/path/to/emo-home"}
+        })
+    );
+    assert!(!preview.contains("--text <"));
+    assert!(!home.exists());
+    let output = run(&["setup", "--config-only"]);
+    assert!(output.contains("UNVERIFIED"));
+    let guide = std::fs::read_to_string(home.join("GUIDE.md")).unwrap();
+    assert!(guide.contains(setup::PORTABLE_QUICKSTART.trim_end()));
+    assert_eq!(guide, setup::guide_text());
+    assert!(guide.contains("emo --home <home> access-guide --format manifest"));
+    assert!(guide.contains("emo --home <home> access-guide --format schema"));
+    assert!(!root.path().join("ambient-unused").exists());
+}
+
+#[test]
+fn cli_rejects_relative_empty_and_ambiguous_home_values_before_setup() {
+    let user = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    let mcp = bin.path().join("emo-mcp");
+    let daemon = bin.path().join("emo-daemon");
+    write_executable(&mcp, "#!/bin/sh\nexit 0\n");
+    write_executable(&daemon, "#!/bin/sh\nexit 0\n");
+
+    let run = |home: Option<&str>, env_home: Option<&str>| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_emo"));
+        command
+            .args(["setup", "--dry-run"])
+            .env_clear()
+            .env("HOME", user.path())
+            .env("PATH", bin.path())
+            .env("EMO_MCP_BIN", &mcp)
+            .env("EMO_DAEMON_BIN", &daemon)
+            .current_dir(root.path());
+        if let Some(home) = home {
+            command.args(["--home", home]);
+        }
+        if let Some(env_home) = env_home {
+            command.env("EMO_HOME", env_home);
+        }
+        command.output().unwrap()
+    };
+
+    for (home, env_home) in [
+        (Some("relative-home"), None),
+        (None, Some("relative-home")),
+        (None, Some("")),
+        (Some("/fixture/absolute-home"), Some("relative-home")),
+    ] {
+        let output = run(home, env_home);
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr),
+            "emo: invalid_input: invalid input: --home and EMO_HOME must be non-empty absolute paths\n"
+        );
+    }
+    let output = run(Some("/fixture/absolute-home"), Some("/fixture/other-home"));
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        "emo: invalid_input: invalid input: --home and EMO_HOME must refer to the same absolute path when both are set\n"
+    );
+    assert!(!root.path().join("relative-home").exists());
+}
+
+#[test]
 fn daemon_failure_exits_nonzero_without_writing_harness_config() {
     let user = tempfile::tempdir().unwrap();
     let emo = tempfile::tempdir().unwrap();
@@ -246,6 +371,23 @@ fn config_only_setup_writes_configs_without_starting_the_daemon() {
         "config-only setup failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
+    let native = std::fs::read_to_string(user.path().join(".claude/skills/emo/SKILL.md")).unwrap();
+    let (header, skill) = native
+        .strip_prefix("---\n")
+        .unwrap()
+        .split_once("\n---\n")
+        .unwrap();
+    let document = yaml_edit::YamlFile::parse(header).to_result().unwrap();
+    let fields = document.document().unwrap().as_mapping().unwrap();
+    assert!(yaml_edit::yaml_eq(&fields.get("name").unwrap(), &"emo"));
+    let description = fields
+        .get("description")
+        .unwrap()
+        .as_scalar()
+        .unwrap()
+        .as_string();
+    assert!(description.contains("Implemented channels:"));
+    assert!(skill.contains(setup::PORTABLE_QUICKSTART.trim_end()));
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("UNVERIFIED"));
     assert!(!stdout.contains("daemon ready"));
