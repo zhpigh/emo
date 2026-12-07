@@ -12,6 +12,7 @@ import sys
 import tarfile
 import struct
 import zipfile
+import zlib
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
@@ -32,10 +33,10 @@ def require(condition, reason):
 def directory(path, create=False):
     """Walk from cwd or / without following symlink components."""
     path = Path(path)
+    require('..' not in path.parts, 'parent traversal is not supported')
     fd = os.open('/' if path.is_absolute() else '.', DIRECTORY)
     try:
         for part in path.parts[int(path.is_absolute()):]:
-            require(part != '..', 'parent traversal is not supported')
             if create:
                 try:
                     os.mkdir(part, 0o700, dir_fd=fd)
@@ -170,7 +171,8 @@ def check_zip(stream):
             require(item.create_system == 3 and item.orig_filename == item.filename
                     and (stat.S_ISDIR(mode) if item.is_dir() else stat.S_ISREG(mode)),
                     'ZIP lacks unambiguous Unix file type')
-            require(item.flag_bits & ~0x806 == 0 and item.file_size <= MAX_FILE
+            require(item.compress_type in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
+                    and item.flag_bits & ~0x806 == 0 and item.file_size <= MAX_FILE
                     and (not item.is_dir() or not item.file_size), 'unsupported ZIP flags or size')
             layout.add(item.orig_filename, item.is_dir(), mode)
             check_zip_extra(item.extra)
@@ -296,7 +298,8 @@ def main():
             stage(args.path)
             return 0
         found = inspect(args.path, args.build_dir)
-    except (OSError, ValueError, EOFError, tarfile.TarError, zipfile.BadZipFile, lzma.LZMAError) as exc:
+    except (OSError, ValueError, EOFError, tarfile.TarError, zipfile.BadZipFile,
+            zlib.error, lzma.LZMAError) as exc:
         error = str(exc)
     if args.command == 'stage':
         print('package staging failed:', error, file=sys.stderr)

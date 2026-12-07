@@ -87,6 +87,14 @@ class ReleaseTest(unittest.TestCase):
         self.assertEqual(self.tar.read_bytes(), b'prior archive')
         self.assertFalse(self.out.exists())
 
+    def test_reject_unsafe_parent_before_creating_anything(self):
+        self.cli('package-release', self.root / 'new/../core', ok=False)
+        self.assertFalse((self.root / 'new').exists())
+        link = self.root / 'linked-parent'
+        link.symlink_to(self.build)
+        self.cli('package-release', link / 'core', ok=False)
+        self.assertFalse((self.build / 'core').exists())
+
     def test_links_and_special_files_not_followed(self):
         self.out.parent.mkdir()
         self.out.symlink_to(self.build)
