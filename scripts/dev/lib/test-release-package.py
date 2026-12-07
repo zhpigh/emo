@@ -186,8 +186,10 @@ class ReleaseTest(unittest.TestCase):
             survivor = self.out / 'emo'
             self.assertTrue(survivor.exists(), 'a replacement must not be deleted')
             self.assertEqual(survivor.read_bytes(), b'foreign replacement')
-            leftovers = [p.name for p in self.out.parent.iterdir() if p.name.startswith('.emo-package-')]
-            self.assertEqual(leftovers, [], 'no quarantine directory may be left behind')
+            leftovers = [p for p in self.out.parent.iterdir() if p.name.startswith('.emo-package-')]
+            self.assertTrue(leftovers)
+            self.assertTrue(all(p.is_dir() and not any(p.iterdir()) for p in leftovers),
+                            'only a private empty quarantine may remain')
         finally:
             os.chdir(cwd)
 
@@ -201,8 +203,10 @@ class ReleaseTest(unittest.TestCase):
                     stage(self.out)
             self.assertFalse(self.out.exists())
             self.assertFalse(self.tar.exists())
-            leftovers = [p.name for p in self.out.parent.iterdir() if p.name.startswith('.emo-package-')]
-            self.assertEqual(leftovers, [], 'no quarantine directory may be left behind')
+            leftovers = [p for p in self.out.parent.iterdir() if p.name.startswith('.emo-package-')]
+            self.assertTrue(leftovers)
+            self.assertTrue(all(p.is_dir() and not any(p.iterdir()) for p in leftovers),
+                            'only a private empty quarantine may remain')
         finally:
             os.chdir(cwd)
 

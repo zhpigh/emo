@@ -479,28 +479,13 @@ class Rollback:
     def close(self):
         if self.quarantine_fd is None:
             return
-        try:
-            # Remove the quarantine directory by the same discipline: rename it
-            # to a fresh unpredictable name, verify the inode, then remove it.
-            for _ in range(16):
-                name = '.emo-package-quarantine-' + secrets.token_hex(8)
-                try:
-                    os.stat(name, dir_fd=self.parent_fd)
-                except FileNotFoundError:
-                    break
-            else:
-                return
-            os.rename(self.quarantine_name, name, src_dir_fd=self.parent_fd, dst_dir_fd=self.parent_fd)
-            if os.path.samestat(os.stat(name, dir_fd=self.parent_fd, follow_symlinks=False),
-                                os.fstat(self.quarantine_fd)):
-                os.rmdir(name, dir_fd=self.parent_fd)
-            else:
-                self.leftovers.append(name)
-        except OSError:
-            pass
-        finally:
-            os.close(self.quarantine_fd)
-            self.quarantine_fd = None
+        # Do not stat-then-rmdir the quarantine path: an attacker could replace
+        # that name between the check and removal. The private directory is
+        # deliberately retained on a failed transaction; its contents have
+        # already been removed only by verified inode, and an operator can
+        # inspect or remove this newly-owned empty directory later.
+        os.close(self.quarantine_fd)
+        self.quarantine_fd = None
 
 
 def stage(path):
@@ -571,8 +556,8 @@ def main():
             stage(args.path)
             return 0
         found = inspect(args.path, args.build_dir)
-    except (OSError, ValueError, EOFError, tarfile.TarError, zlib.error,
-            lzma.LZMAError) as exc:
+    except (OSError, ValueError, EOFError, tarfile.TarError, struct.error,
+            zlib.error, lzma.LZMAError) as exc:
         error = str(exc)
     if args.command == 'stage':
         print('package staging failed:', error, file=sys.stderr)
