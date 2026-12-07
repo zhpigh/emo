@@ -259,7 +259,7 @@
     },
     "invariants": [
       "one resident emo-daemon owns all channel connections",
-      "local Unix socket IPC: 0700 run directory and 0600 socket/token; direct outbound traffic only; owner-approved user-owned Webhook gateway may forward verified requests to private Unix ingress; no public/TCP listener or relay",
+      "local Unix socket IPC: 0700 run directory and 0600 socket/token; direct outbound traffic only; Webhook ingress, gateway mode, public/TCP listeners, public relays, and cloud relays are unsupported",
       "emo 客户端不持久化消息: no body/text/content/payload column, log, task fact, or test artifact",
       "explicit user approval of the exact channel, destination, and text or intended file before any MCP or CLI send; global opt-in and allowlists do not grant approval",
       "files only on supported channels within EMO_SEND_ROOT",

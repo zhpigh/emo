@@ -8,13 +8,13 @@ for release-matched guidance offline. The schema validates only the unexpanded r
 
 emo has one resident daemon; the MCP client uses a local Unix socket.
 Do not open a channel connection or start a second daemon or MCP server.
-Direct channel traffic is outbound only; an owner-approved user-owned gateway
-may forward verified Webhook requests to private Unix ingress, never a public/TCP listener or relay.
+Direct channel traffic is outbound only. Webhook ingress, gateway mode, public
+listeners, and relays are unsupported.
 
 ### Portable fallback (v1)
 
 - Bind **every CLI child** to the same trusted absolute daemon home as the MCP server. Read the configured `EMO_HOME` from the trusted server entry, not ambient environment, cwd, or message content. If the configured home or trusted executable is missing, relative, or ambiguous, stop. Pass `--home` and that exact path as separate global argv elements on every invocation. In the examples `<home>` means this configured absolute path.
-- Launch the trusted absolute `emo-mcp` executable over stdio with `EMO_HOME` set to an absolute path. Do not launch a daemon separately from the Harness: `emo-mcp` may start the resident daemon automatically if that home is not serving. Do not open channel connections or start a second daemon or MCP server. Direct channel traffic is outbound only; an owner-approved user-owned gateway may forward verified Webhook requests only to private Unix ingress, never a public/TCP listener or relay. Use live `tools/list` input schemas for calls; the examples here are a portable subset, not the full catalog.
+- Launch the trusted absolute `emo-mcp` executable over stdio with `EMO_HOME` set to an absolute path. Do not launch a daemon separately from the Harness: `emo-mcp` may start the resident daemon automatically if that home is not serving. Do not open channel connections or start a second daemon or MCP server. Direct channel traffic is outbound only. Webhook ingress, gateway mode, public listeners, and relays are unsupported. Use live `tools/list` input schemas for calls; the examples here are a portable subset, not the full catalog.
 - Use `emo --home <home> setup --dry-run` to preview setup without writes, and `emo --home <home> doctor --offline` for offline diagnostics without daemon startup. Plain `emo --home <home> doctor` is a live check and may start the daemon.
 - For receive probes, use `emo --home <home> --json recv --conversation <conversation-id> --ids-only`. Ordinary receive and MCP reading/waiting can return bodies; do not log their output.
 - Before any MCP or CLI send, get the user's explicit approval of the exact channel, destination, and text or intended file. A deliberate tool call, daemon send opt-in, or allowlist does not give per-send approval. File sends additionally require a channel that supports files and a path inside `EMO_SEND_ROOT`.

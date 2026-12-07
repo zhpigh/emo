@@ -2621,9 +2621,8 @@ pub fn guide_text() -> String {
          enterprise messaging channel. If tools report `daemon_incompatible`, the operator must stop \
          the old daemon on the same home, confirm process exit and lock release, then explicitly \
          start and verify the new daemon before reconnecting this Harness.\n\n\
-         Every tool is a request to the daemon over a local Unix socket. Direct channel traffic is outbound only; \
-         an owner-approved user-owned Webhook gateway may forward verified requests to private Unix ingress, \
-         never to a TCP/public listener or relay.\n\n\
+         Every tool is a request to the daemon over a local Unix socket. Direct channel traffic is outbound only. \
+         Webhook ingress, gateway mode, public listeners, and relays are unsupported.\n\n\
          Send targets: Feishu uses the chat id; DingTalk uses `user:<staff_id>` or \
          `group:<open_conversation_id>`; QQ uses `user:<user_openid>` or `group:<group_openid>`; \
          Discord uses `channel:<channel_id>` for guild text channels and DMs; WeCom \
@@ -2646,7 +2645,7 @@ pub fn guide_text() -> String {
          media download are unsupported; WhatsApp Cloud also does not implement receive, replies, \
          or templates. File sends on supported channels require `EMO_SEND_ROOT`; Telegram, Google \
          Chat, Matrix, Mastodon, Teams, WhatsApp Cloud, Viber, and Messenger currently support text \
-         only. Viber receive is blocked pending owner-approved HTTPS ingress through a user-owned gateway; \
+         only. Viber receive is unsupported because it requires Webhook ingress; \
          WhatsApp Cloud and Messenger receive are not implemented. Do not claim Viber, WhatsApp \
          Cloud, or Messenger can receive messages.\n\n\
          Email (`email`, 邮件) is one unified channel: mailboxes and providers are internal \
@@ -2676,8 +2675,8 @@ pub fn guide_text() -> String {
          reply message id. Bare DingTalk, QQ, Discord, WeCom, Slack, Telegram, LINE, Matrix, \
          Mastodon, WhatsApp, Viber, and Messenger ids are rejected; Matrix ids without the leading \
          `!` are rejected. LINE receive and daemon reply remain unavailable pending an owner-approved \
-         inbound path; Viber receive is blocked pending owner-approved HTTPS ingress through a \
-         user-owned gateway; WhatsApp Cloud and Messenger receive are not implemented. Do not claim Viber, \
+         inbound path; Viber receive is unsupported because it requires Webhook ingress; \
+         WhatsApp Cloud and Messenger receive are not implemented. Do not claim Viber, \
          WhatsApp Cloud, or Messenger can receive messages. Slack, Google Chat, LINE, Matrix, \
          Mastodon, WhatsApp Cloud, Viber, and Messenger file sends and inbound media download are \
          unsupported. File sends on supported channels require `EMO_SEND_ROOT`; Telegram, LINE, \
@@ -3520,6 +3519,11 @@ mod tests {
         assert!(guide.contains("single-use, operation-bound owner confirmation"));
         assert!(guide.contains("emo --home <home> approve-line-send <operation_id>"));
         assert!(guide.contains("EMO_LINE_SEND_CONFIRMATION_KEY"));
+        assert!(guide.contains(
+            "Webhook ingress, gateway mode, public listeners, and relays are unsupported"
+        ));
+        assert!(!guide.contains("owner-approved user-owned gateway"));
+        assert!(!guide.contains("may forward verified Webhook"));
     }
 
     #[test]
