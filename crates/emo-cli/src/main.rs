@@ -1961,7 +1961,7 @@ async fn setup_command(
     strict: bool,
     config_only: bool,
 ) -> Result<ExitCode, EmoError> {
-    if !dry_run && !config_only {
+    if !dry_run {
         configured_home_for_child(paths)?;
     }
     let home = dirs::home_dir().ok_or_else(|| {
@@ -2202,6 +2202,7 @@ fn configured_home_argument(paths: &EmoPaths) -> Result<String, EmoError> {
 
 fn line_approval_command(paths: &EmoPaths, operation_id: &str) -> Result<String, EmoError> {
     let home = configured_home_argument(paths)?;
+    let operation_id = shell_quote(operation_id)?;
     Ok(format!(
         "EMO_HOME={home} emo --home {home} approve-line-send {operation_id}"
     ))
@@ -2314,7 +2315,7 @@ mod tests {
         let paths = EmoPaths::from_home("/fixture/configured home/owner's-home");
         assert_eq!(
             line_approval_command(&paths, "line-op-1").unwrap(),
-            "EMO_HOME='/fixture/configured home/owner'\\''s-home' emo --home '/fixture/configured home/owner'\\''s-home' approve-line-send line-op-1"
+            "EMO_HOME='/fixture/configured home/owner'\\''s-home' emo --home '/fixture/configured home/owner'\\''s-home' approve-line-send 'line-op-1'"
         );
         assert_eq!(
             setup_retry_command(&paths).unwrap(),
@@ -2331,6 +2332,11 @@ mod tests {
         let paths = EmoPaths::from_home("relative-home");
         assert!(line_approval_command(&paths, "line-op-1").is_err());
         assert!(setup_retry_command(&paths).is_err());
+
+        let unsafe_operation_paths = EmoPaths::from_home("/fixture/configured-home");
+        let safe_operation_command =
+            line_approval_command(&unsafe_operation_paths, "line-op; touch /tmp/x").unwrap();
+        assert!(safe_operation_command.ends_with("approve-line-send 'line-op; touch /tmp/x'"));
 
         let non_utf8_paths = EmoPaths::from_home(std::ffi::OsString::from_vec(vec![
             b'/', b'f', b'i', b'x', b't', b'u', b'r', b'e', 0xff,
