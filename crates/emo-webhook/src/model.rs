@@ -12,7 +12,7 @@ type HmacSha256 = Hmac<sha2::Sha256>;
 /// Product channel ids are stable. Subject type, application type, scopes, and
 /// ingress are connection details and never become additional channel ids.
 pub fn is_known_product_channel(channel: &str) -> bool {
-    matches!(channel, "douyin" | "kuaishou" | "xiaohongshu")
+    matches!(channel, "douyin" | "kuaishou" | "xiaohongshu" | "whatsapp")
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

@@ -787,6 +787,18 @@ const WHATSAPP_FIELDS: &[ConfigField] = &[
         secret: false,
         validation: Some(FieldValidation::WhatsAppSendAuthorization),
     },
+    ConfigField {
+        name: "EMO_WHATSAPP_VERIFY_TOKEN",
+        required: false,
+        secret: true,
+        validation: None,
+    },
+    ConfigField {
+        name: "EMO_WHATSAPP_APP_SECRET",
+        required: false,
+        secret: true,
+        validation: None,
+    },
 ];
 
 const FEISHU_ENDPOINTS: &[EndpointProfile] = &[EndpointProfile {
@@ -1381,7 +1393,7 @@ pub const CHANNELS: &[ChannelDescriptor] = &[
         display_name: "WhatsApp Cloud",
         official_api: true,
         capabilities: Capabilities {
-            receive: false,
+            receive: true,
             send_text: true,
             send_file: false,
             download: false,
@@ -1396,9 +1408,10 @@ pub const CHANNELS: &[ChannelDescriptor] = &[
             "Exact canonical recipients in the bounded EMO_WHATSAPP_ALLOWED_RECIPIENTS allowlist",
             "Explicit EMO_WHATSAPP_SEND_AUTHORIZED=true before any transport request",
             "Recipient opt-in and the customer-service window or an approved template",
-            "Owner-approved public HTTPS webhook ingress is required before receive can be enabled",
+            "Owner-operated public HTTPS gateway with Meta challenge, raw-body signature verification, and WABA messages subscription",
+            "Private Unix-socket forwarding into emo with bounded memory-only processing",
         ],
-        default_mode: "send_only",
+        default_mode: "receive_only",
         target_format: "phone:<8-15 decimal digits>",
         docs_path: "docs/subsystems/emo-channel-whatsapp.md",
         reasons: REASON_METADATA,
@@ -2812,7 +2825,8 @@ mod tests {
         for descriptor in CHANNELS {
             assert!(!descriptor.fields.is_empty());
             let expected_mode = match descriptor.id {
-                "line" | "viber" | "whatsapp" => "send_only",
+                "line" | "viber" => "send_only",
+                "whatsapp" => "receive_only",
                 "messenger" => "outbound_only",
                 "wechat" => "receive_only",
                 _ => "receive_only",
@@ -4665,19 +4679,19 @@ mod tests {
     }
 
     #[test]
-    fn whatsapp_registry_is_official_outbound_only_and_fail_closed() {
+    fn whatsapp_registry_is_official_gateway_receive_and_outbound() {
         let descriptor = channel("whatsapp").unwrap();
         assert!(descriptor.official_api);
         assert_eq!(
             descriptor.capabilities,
             Capabilities {
-                receive: false,
+                receive: true,
                 send_text: true,
                 send_file: false,
                 download: false,
             }
         );
-        assert_eq!(descriptor.default_mode, "send_only");
+        assert_eq!(descriptor.default_mode, "receive_only");
         assert_eq!(descriptor.target_format, "phone:<8-15 decimal digits>");
         for required in [
             "EMO_WHATSAPP_ALLOWED_RECIPIENTS",
@@ -4696,9 +4710,12 @@ mod tests {
             descriptor.endpoints[0].official_endpoint,
             "https://graph.facebook.com"
         );
-        assert!(descriptor.authorizations.iter().any(|item| item.contains(
-            "Owner-approved public HTTPS webhook ingress is required before receive can be enabled"
-        )));
+        assert!(
+            descriptor
+                .authorizations
+                .iter()
+                .any(|item| item.contains("Owner-operated public HTTPS gateway"))
+        );
     }
 
     #[test]

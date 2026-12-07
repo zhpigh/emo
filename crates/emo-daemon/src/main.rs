@@ -114,6 +114,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             // keep their host-native load path until wrappers exist.
             let mut webhook = WebhookConfig::from_env()?;
             emo_channel_xiaohongshu::register(&mut webhook.registry)?;
+            let whatsapp_adapter = emo_channel_whatsapp::WhatsAppWebhookAdapter::new();
+            for diagnostic in webhook.registry.diagnostics() {
+                if diagnostic.profile.channel == "whatsapp" {
+                    webhook.registry.register_adapter(
+                        &diagnostic.profile.connection_id,
+                        whatsapp_adapter.clone(),
+                    )?;
+                }
+            }
             let config = ServerConfig {
                 policy: policy_from_env()?,
                 webhook,
