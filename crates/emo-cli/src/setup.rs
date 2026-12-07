@@ -2584,6 +2584,8 @@ pub fn guide_text() -> String {
         "---\nname: emo\ndescription: Read and send messages through the local emo daemon. \
          Implemented channels: {implemented}.\n---\n\n\
          # emo\n\n\
+         The authoritative entry-point contract is `docs/unified-access.md` in the emo source checkout. \
+         Adapt that standard MCP/CLI/Skill template for other Harnesses instead of adding a new adapter.\n\n\
          Official API channels: {official}. Personal WeChat (`wechat`, 微信) is a separate \
          opt-in non-official desktop connector; WeCom (`wecom`, 企业微信) is not WeChat.\n\n\
          emo runs one resident daemon at `$EMO_HOME` and exposes the standard tools through the stateless `emo` MCP server:\n\n\

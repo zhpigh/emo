@@ -1,0 +1,86 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://emo.local/schemas/emo-unified-access-1.0.json",
+  "title": "emo unified access Skill manifest",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "kind", "name", "authority", "commands", "environment", "mcp_server", "capabilities", "invariants", "deny", "verification"],
+  "properties": {
+    "schema_version": { "const": "1.0" },
+    "kind": { "const": "emo-unified-skill" },
+    "name": { "const": "emo" },
+    "description": { "type": "string", "minLength": 1 },
+    "authority": { "const": "docs/unified-access.md" },
+    "commands": {
+      "type": "array",
+      "minItems": 4,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "argv", "purpose", "requires_explicit_authorization"],
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "argv": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
+          "purpose": { "type": "string", "minLength": 1 },
+          "requires_explicit_authorization": { "type": "boolean" }
+        }
+      }
+    },
+    "environment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["names_only", "rule"],
+      "properties": {
+        "names_only": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "pattern": "^EMO_[A-Z0-9_]+$" }
+        },
+        "rule": { "type": "string", "minLength": 1 }
+      }
+    },
+    "mcp_server": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["command", "args", "env", "transport", "protocol_version"],
+      "properties": {
+        "command": { "const": "emo-mcp" },
+        "args": { "type": "array", "maxItems": 0 },
+        "env": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["EMO_HOME"],
+          "properties": {
+            "EMO_HOME": { "type": "string", "minLength": 1 }
+          }
+        },
+        "transport": { "const": "stdio" },
+        "protocol_version": { "const": "2025-06-18" },
+        "note": { "type": "string" }
+      }
+    },
+    "capabilities": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mcp_tools", "cli_commands", "core_tools", "channels"],
+      "properties": {
+        "mcp_tools": { "type": "array", "minItems": 4, "items": { "type": "string", "minLength": 1 } },
+        "cli_commands": { "type": "array", "minItems": 4, "items": { "type": "string", "minLength": 1 } },
+        "core_tools": { "type": "array", "minItems": 4, "items": { "type": "string", "minLength": 1 } },
+        "desktop_tools_require": { "type": "string" },
+        "channels": { "type": "array", "minItems": 4, "items": { "type": "string", "minLength": 1 } }
+      }
+    },
+    "invariants": { "type": "array", "minItems": 6, "items": { "type": "string", "minLength": 1 } },
+    "deny": { "type": "array", "minItems": 5, "items": { "type": "string", "minLength": 1 } },
+    "verification": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["offline", "status_claims"],
+      "properties": {
+        "offline": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
+        "status_claims": { "type": "string", "minLength": 1 }
+      }
+    }
+  }
+}

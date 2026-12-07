@@ -5,6 +5,13 @@ description: Read and send channel messages through the local emo daemon. Use wh
 
 # emo
 
+Use the standard entry-point contract in
+[`docs/unified-access.md`](../../docs/unified-access.md). The machine-readable
+manifest/template is
+[`docs/assets/emo-unified-access.json`](../../docs/assets/emo-unified-access.json);
+other Harnesses should adapt that common template rather than a Claude-specific
+integration.
+
 Use the MCP tools `list_channels`, `list_conversations`, `read_messages`, `send_message`,
 and, for opt-in WeChat (`wechat`) detection, `desktop_status`. They proxy
 to the resident `emo-daemon` over a local Unix

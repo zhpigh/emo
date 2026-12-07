@@ -1,5 +1,11 @@
 # emo for Codex
 
+Use the standard entry-point contract in
+[`docs/unified-access.md`](../../docs/unified-access.md). The machine-readable
+manifest/template is
+[`docs/assets/emo-unified-access.json`](../../docs/assets/emo-unified-access.json);
+adapt that common template rather than creating a Codex-specific integration.
+
 Use the `emo` MCP server for `list_channels`, `list_conversations`,
 `read_messages`, `send_message`, and `desktop_status` for opt-in WeChat
 (`wechat`) detection. The MCP server is stateless; one resident

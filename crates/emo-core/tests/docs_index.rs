@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 fn workspace_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -189,4 +190,41 @@ fn performance_docs_index_covers_benchmark_pages() {
             "docs/performance/{page} is missing"
         );
     }
+}
+
+#[test]
+fn unified_access_documents_and_assets_are_indexed() {
+    let root = workspace_root();
+    let index = fs::read_to_string(root.join("docs/subsystems/README.md")).unwrap();
+    assert!(
+        index.contains("../unified-access.md"),
+        "docs/subsystems/README.md must index the authoritative unified-access page"
+    );
+    for asset in [
+        "docs/assets/emo-unified-access.json",
+        "docs/assets/emo-unified-access.schema.json",
+    ] {
+        assert!(
+            root.join(asset).is_file(),
+            "unified-access asset is missing: {asset}"
+        );
+    }
+}
+
+#[test]
+fn unified_access_consistency_check_passes() {
+    let root = workspace_root();
+    let script = root.join("scripts/check-unified-access.rb");
+    assert!(script.is_file(), "missing {}", script.display());
+    let output = Command::new("ruby")
+        .arg(&script)
+        .current_dir(&root)
+        .output()
+        .expect("ruby is required by the unified-access docs check");
+    assert!(
+        output.status.success(),
+        "unified-access consistency check failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
