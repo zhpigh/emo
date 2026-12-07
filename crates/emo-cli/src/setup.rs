@@ -1008,10 +1008,11 @@ pub fn plan_with_policy(
     })
 }
 
-/// Build the registry-based setup plan, then replace only the built-in Codex
-/// writes when an explicitly enabled Codex Harness plugin is installed. The
-/// plugin may propose exactly the two expected paths; the host performs the
-/// same locked, rollback-capable apply as before.
+/// Build the registry-based setup plan, then replace only the built-in writes
+/// for explicitly enabled Harness plugins. Each plugin is matched to a native
+/// adapter by its manifest id; the host still performs the same locked,
+/// rollback-capable apply and validates every proposed byte against the
+/// adapter's built-in renderer.
 pub async fn plan_with_plugins(
     options: &SetupOptions,
     manager: &PluginManager,
@@ -1029,35 +1030,51 @@ pub async fn plan_with_plugins_and_policy(
     if options.dry_run {
         report.manual_steps.push(
             "Harness plugin planning was not executed during dry-run; rerun `emo setup` without \
-             `--dry-run` to validate and apply the enabled Codex Harness plugin."
+             `--dry-run` to validate and apply enabled Harness plugins."
                 .into(),
         );
         return Ok(report);
     }
+    // Collect every enabled Harness plugin whose id matches a native adapter.
+    // Each overlay is applied independently to its own adapter, so one plugin
+    // cannot consume another plugin's snapshot, writes or report entries.
+    let mut enabled = Vec::new();
+    for adapter in ADAPTERS {
+        if skip_harnesses.iter().any(|id| id == adapter.id) {
+            continue;
+        }
+        if let Some(installed) = manager.enabled_harness(adapter.id)? {
+            enabled.push((adapter, installed.manifest.id));
+        }
+    }
+    for (adapter, plugin_id) in enabled {
+        overlay_harness_plugin(&mut report, options, manager, adapter, &plugin_id, policy).await?;
+    }
+    Ok(report)
+}
+
+/// Replace one adapter's built-in writes with the enabled plugin's plan. Each
+/// call owns its own snapshot, write set and report entries; a plugin that is
+/// not detected leaves the shared report untouched.
+async fn overlay_harness_plugin(
+    report: &mut SetupReport,
+    options: &SetupOptions,
+    manager: &PluginManager,
+    adapter: &'static HarnessAdapter,
+    plugin_id: &str,
+    policy: SetupPolicy,
+) -> Result<()> {
     if report
         .harnesses
         .iter()
-        .any(|client| client.harness.id == "codex" && client.skipped_reason.is_some())
+        .find(|client| client.harness.id == adapter.id)
+        .is_none_or(|client| !client.detected || client.skipped_reason.is_some())
     {
-        return Ok(report);
+        return Ok(());
     }
-    let Some(plugin) = manager.enabled_harness("codex")? else {
-        return Ok(report);
-    };
-    let codex = ADAPTERS
-        .iter()
-        .find(|adapter| adapter.id == "codex")
-        .ok_or_else(|| anyhow!("Codex Harness adapter is missing from the registry"))?;
     let context = options.install_context();
-    let expected_config = codex.config_path(&context);
-    let codex_home = expected_config
-        .parent()
-        .map(Path::to_path_buf)
-        .ok_or_else(|| anyhow!("Codex Harness config has no parent directory"))?;
-    let expected_skill = codex
-        .skill_path(&context)
-        .ok_or_else(|| anyhow!("Codex Harness adapter does not declare a skill path"))?;
-
+    let expected_config = adapter.config_path(&context);
+    let expected_skill = adapter.skill_path(&context);
     // Identify the original by adapter, not by path: ConfigTarget may have
     // canonicalized a system path prefix (such as /var on macOS).
     let mut original_config = report
@@ -1067,123 +1084,179 @@ pub async fn plan_with_plugins_and_policy(
             write
                 .config
                 .as_ref()
-                .is_some_and(|target| target.label == codex.label)
+                .is_some_and(|target| target.label == adapter.label)
         })
-        .map(|index| report.planned_writes.remove(index));
+        .map(|index| report.planned_writes.remove(index))
+        .ok_or_else(|| {
+            anyhow!(
+                "{} Harness plugin has no matching built-in plan; rerun setup",
+                adapter.label
+            )
+        })?;
+    let pinned_config_path = original_config
+        .config
+        .as_ref()
+        .context("Harness plugin config snapshot is missing")?
+        .path
+        .clone();
+    let authorized_config = if pinned_config_path == expected_config {
+        expected_config.clone()
+    } else if let Some(file_name) = expected_config.file_name() {
+        pinned_config_path
+            .parent()
+            .ok_or_else(|| anyhow!("{} Harness config has no parent directory", adapter.label))?
+            .join(file_name)
+    } else {
+        bail!("{} Harness config path has no file name", adapter.label);
+    };
+    let authorized_paths = std::iter::once(authorized_config.clone())
+        .chain(expected_skill.iter().cloned())
+        .collect::<Vec<_>>();
+    let config_root = authorized_config
+        .parent()
+        .map(Path::to_path_buf)
+        .ok_or_else(|| anyhow!("{} Harness config has no parent directory", adapter.label))?;
+
     // Check the plugin's stricter path boundary before invoking it. Keep the
     // original config snapshot; a fresh snapshot here could bless an edit
     // made after the built-in D1 check.
-    for path in [&expected_config, &expected_skill] {
-        reject_symlink_components(path, &codex_home)?;
+    for path in &authorized_paths {
+        reject_symlink_components(path, &config_root)?;
     }
-    let mut skill_target = Some(ConfigTarget::plan(
-        codex.label,
-        &expected_skill,
-        &context.user_home,
-        true,
-    )?);
+    let mut skill_target = match &expected_skill {
+        Some(path) => Some(ConfigTarget::plan(
+            adapter.label,
+            path,
+            &context.user_home,
+            true,
+        )?),
+        None => None,
+    };
 
     let params = json!({
         "user_home": options.user_home,
         "emo_home": options.emo_home,
         "mcp_command": options.mcp_command,
-        "codex_home": codex_home,
+        "harness_id": adapter.id,
+        "codex_home": config_root,
+        "config_path": pinned_config_path,
+        "harness_home": config_root,
         "codex_home_explicit": options.config_overrides.contains_key("CODEX_HOME"),
         "path_entries": options.path_entries,
     });
-    let value =
-        ZeroizeJsonOnDrop(invoke_harness_plugin(manager, &plugin.manifest.id, params).await?);
-    if value.get("plugin_id").and_then(Value::as_str) != Some("codex") {
-        bail!("Codex Harness plugin returned the wrong plugin id");
+    let value = ZeroizeJsonOnDrop(invoke_harness_plugin(manager, plugin_id, params).await?);
+    if value.get("plugin_id").and_then(Value::as_str) != Some(adapter.id) {
+        bail!(
+            "{} Harness plugin returned the wrong plugin id",
+            adapter.label
+        );
     }
     let detected = value
         .get("detected")
         .and_then(Value::as_bool)
-        .ok_or_else(|| anyhow!("Codex Harness plugin did not return a detection boolean"))?;
+        .ok_or_else(|| {
+            anyhow!(
+                "{} Harness plugin did not return a detection boolean",
+                adapter.label
+            )
+        })?;
     let mut plugin_writes = Vec::new();
     if detected {
         let writes = value
             .get("writes")
             .and_then(Value::as_array)
-            .ok_or_else(|| anyhow!("Codex Harness plugin did not return a write list"))?;
-        if writes.len() != 2 {
-            bail!("Codex Harness plugin must return exactly the config and skill writes");
+            .ok_or_else(|| {
+                anyhow!(
+                    "{} Harness plugin did not return a write list",
+                    adapter.label
+                )
+            })?;
+        if writes.len() != authorized_paths.len() {
+            bail!(
+                "{} Harness plugin must return exactly the built-in config write{}",
+                adapter.label,
+                if expected_skill.is_some() {
+                    " and skill write"
+                } else {
+                    ""
+                }
+            );
         }
         for write in writes {
-            let path = PathBuf::from(
-                write
-                    .get("path")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| anyhow!("Codex Harness plugin write has no path"))?,
-            );
-            if path != expected_config && path != expected_skill {
-                bail!("Codex Harness plugin attempted a write outside its authorized paths");
+            let path =
+                PathBuf::from(write.get("path").and_then(Value::as_str).ok_or_else(|| {
+                    anyhow!("{} Harness plugin write has no path", adapter.label)
+                })?);
+            if !authorized_paths.contains(&path) {
+                bail!(
+                    "{} Harness plugin attempted a write outside its authorized paths",
+                    adapter.label
+                );
             }
             let encoded = Zeroizing::new(
                 write
                     .get("bytes_base64")
                     .and_then(Value::as_str)
-                    .ok_or_else(|| anyhow!("Codex Harness plugin write has no content"))?
+                    .ok_or_else(|| {
+                        anyhow!("{} Harness plugin write has no content", adapter.label)
+                    })?
                     .to_owned(),
             );
             let bytes = BASE64
                 .decode(encoded.as_bytes())
-                .context("decode Codex Harness plugin write")?;
+                .with_context(|| format!("decode {} Harness plugin write", adapter.label))?;
             let mode = write
                 .get("mode")
                 .and_then(Value::as_u64)
-                .ok_or_else(|| anyhow!("Codex Harness plugin write has no mode"))?;
-            let mode = validate_harness_write_mode(&path, &expected_config, mode)?;
+                .ok_or_else(|| anyhow!("{} Harness plugin write has no mode", adapter.label))?;
+            let mode = validate_harness_write_mode(&path, &authorized_config, mode)?;
             let mut bytes = Zeroizing::new(bytes);
-            let config = if path == expected_config {
-                let original = original_config.take().ok_or_else(|| {
-                    anyhow!("Codex Harness plugin config write has no matching built-in plan; rerun setup")
-                })?;
-                let target = original
-                    .config
-                    .context("Codex config snapshot is missing")?;
-                if target.path != expected_config {
-                    // Allow a canonicalized system prefix, but not a config
-                    // symlink that was resolved by the built-in planner.
-                    let authorized = codex_home.canonicalize()?.join(
-                        expected_config
-                            .file_name()
-                            .context("Codex config path has no file name")?,
-                    );
-                    anyhow::ensure!(
-                        target.path == authorized,
-                        "Codex Harness plugin config target moved outside its authorized path"
-                    );
-                }
+            let config = if path == authorized_config {
                 // The plugin can render the config, but cannot substitute a
-                // different MCP launch spec. Reuse the built-in Codex renderer:
-                // it returns input bytes unchanged only for an equivalent
-                // existing emo entry (command, no args, and exact EMO_HOME).
-                let proposed = std::str::from_utf8(&bytes)
-                    .context("Codex Harness plugin config is not UTF-8")?;
+                // different MCP launch spec. Reuse the built-in renderer: it
+                // rejects a differing existing emo entry and returns input
+                // bytes unchanged only when the entry already matches.
+                let proposed = std::str::from_utf8(&bytes).with_context(|| {
+                    format!("{} Harness plugin config is not UTF-8", adapter.label)
+                })?;
                 let spec = McpServerSpec {
                     command: &report.mcp_command,
                     emo_home: &report.emo_home,
                 };
                 let rerendered =
-                    Zeroizing::new(codex.render(Some(proposed), &spec).map_err(|_| {
+                    Zeroizing::new(adapter.render(Some(proposed), &spec).map_err(|_| {
                         anyhow!(
-                            "Codex Harness plugin MCP entry does not match the planned launch spec"
+                            "{} Harness plugin MCP entry does not match the planned launch spec",
+                            adapter.label
                         )
                     })?);
                 anyhow::ensure!(
                     rerendered.as_slice() == bytes.as_slice(),
-                    "Codex Harness plugin omitted the planned MCP entry"
+                    "{} Harness plugin omitted the planned MCP entry",
+                    adapter.label
                 );
                 // D1: keep the user's exact bytes if the entry already matches.
-                if matches!(&target.plan_state, ConfigState::Regular { bytes, .. } if bytes.as_slice() == original.bytes.as_slice())
-                {
-                    bytes = original.bytes;
+                let existing_matches = original_config.config.as_ref().is_some_and(|target| {
+                    match &target.plan_state {
+                        ConfigState::Regular { bytes: planned, .. } => {
+                            planned.as_slice() == original_config.bytes.as_slice()
+                        }
+                        ConfigState::Missing => false,
+                    }
+                });
+                if existing_matches {
+                    bytes = std::mem::take(&mut original_config.bytes);
                 }
-                target
+                original_config
+                    .config
+                    .take()
+                    .context("Harness plugin config snapshot is missing")?
             } else {
                 skill_target.take().ok_or_else(|| {
-                    anyhow!("Codex Harness plugin returned duplicate skill writes")
+                    anyhow!(
+                        "{} Harness plugin returned duplicate skill writes",
+                        adapter.label
+                    )
                 })?
             };
             plugin_writes.push(PlannedWrite {
@@ -1193,41 +1266,62 @@ pub async fn plan_with_plugins_and_policy(
                 config: Some(config),
                 fields: &[],
                 symbolic: None,
-                symlink_boundary: Some(codex_home.clone()),
+                symlink_boundary: Some(config_root.clone()),
             });
         }
-        if !plugin_writes
-            .iter()
-            .any(|write| write.path == expected_config)
-            || !plugin_writes
-                .iter()
-                .any(|write| write.path == expected_skill)
-        {
-            bail!("Codex Harness plugin omitted a required write");
+        for path in &authorized_paths {
+            if !plugin_writes.iter().any(|write| &write.path == path) {
+                bail!("{} Harness plugin omitted a required write", adapter.label);
+            }
         }
     } else if value
         .get("writes")
         .and_then(Value::as_array)
         .is_some_and(|writes| !writes.is_empty())
     {
-        bail!("Codex Harness plugin returned writes without detecting Codex");
+        bail!(
+            "{} Harness plugin returned writes without detecting the Harness",
+            adapter.label
+        );
     }
 
-    report
-        .planned_writes
-        .retain(|write| write.path != expected_skill);
-    report.guide_paths.retain(|path| path != &expected_skill);
+    // The plugin did not replace this adapter's built-in plan, so restore its
+    // config snapshot before returning. A detected plugin that failed earlier
+    // aborts the whole run and never reaches this point.
+    if !detected {
+        let original = original_config.config.take().ok_or_else(|| {
+            anyhow!(
+                "{} Harness plugin config snapshot is missing",
+                adapter.label
+            )
+        })?;
+        report.planned_writes.push(PlannedWrite {
+            path: pinned_config_path,
+            bytes: original_config.bytes,
+            mode: 0o600,
+            config: Some(original),
+            fields: entry_fields(adapter.format),
+            symbolic: None,
+            symlink_boundary: None,
+        });
+        return Ok(());
+    }
+
+    if let Some(skill) = &expected_skill {
+        report.planned_writes.retain(|write| write.path != *skill);
+        report.guide_paths.retain(|path| path != skill);
+    }
     report
         .manual_steps
-        .retain(|step| !step.starts_with("Restart Codex"));
-    if let Some(codex) = report
+        .retain(|step| !step.starts_with(&format!("Restart {}", adapter.label)));
+    if let Some(harness) = report
         .harnesses
         .iter_mut()
-        .find(|item| item.harness.id == "codex")
+        .find(|item| item.harness.id == adapter.id)
     {
-        codex.detected = detected;
-        codex.evidence.clear();
-        codex.plugin_evidence = value
+        harness.detected = detected;
+        harness.evidence.clear();
+        harness.plugin_evidence = value
             .get("evidence")
             .and_then(Value::as_array)
             .map(|items| {
@@ -1240,25 +1334,27 @@ pub async fn plan_with_plugins_and_policy(
             .unwrap_or_default();
     }
     report.planned_writes.extend(plugin_writes);
-    if detected {
-        report.guide_paths.push(expected_skill);
-        if !policy.config_only {
-            report.manual_steps.push(
-                value
-                    .get("restart")
-                    .and_then(Value::as_str)
-                    .map(|restart| Zeroizing::new(terminal_safe_text(restart)).to_string())
-                    .unwrap_or_else(|| "Restart Codex so it loads the emo MCP server.".into()),
-            );
-        }
+    if let Some(skill) = expected_skill {
+        report.guide_paths.push(skill);
     }
-    Ok(report)
+    if !policy.config_only {
+        report.manual_steps.push(
+            value
+                .get("restart")
+                .and_then(Value::as_str)
+                .map(|restart| Zeroizing::new(terminal_safe_text(restart)).to_string())
+                .unwrap_or_else(|| {
+                    format!("Restart {} so it loads the emo MCP server.", adapter.label)
+                }),
+        );
+    }
+    Ok(())
 }
 
 fn validate_harness_write_mode(path: &Path, config_path: &Path, mode: u64) -> Result<u32> {
     let expected_mode = if path == config_path { 0o600 } else { 0o644 };
     if mode != expected_mode {
-        bail!("Codex Harness plugin returned an invalid file mode");
+        bail!("Harness plugin returned an invalid file mode");
     }
     Ok(mode as u32)
 }
@@ -3549,6 +3645,436 @@ mod tests {
                 original.as_bytes()
             );
         }
+    }
+
+    fn write_harness_fixture(
+        package: &Path,
+        id: &str,
+        script: &str,
+        response: Value,
+        manifest: Value,
+    ) {
+        let entrypoint = package.join("bin").join(format!("emo-plugin-{id}"));
+        write_executable(&entrypoint);
+        fs::write(&entrypoint, script).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&entrypoint, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        fs::write(package.join("plugin.json"), manifest.to_string()).unwrap();
+        fs::write(package.join("enabled"), b"enabled\n").unwrap();
+        fs::write(package.join("response.json"), format!("{response}\n")).unwrap();
+    }
+
+    fn harness_plugin_manifest(id: &str, label: &str, env: &str) -> Value {
+        json!({
+            "manifest_version": 1,
+            "id": id,
+            "display_name": label,
+            "version": "0.1.0",
+            "plugin_type": "harness",
+            "api_version": 1,
+            "protocol_version": 1,
+            "core_compatibility": {
+                "min_core_version": "0.1.0",
+                "max_core_version": "0.1.0"
+            },
+            "entrypoint": format!("bin/emo-plugin-{id}"),
+            "integrity": {
+                "sha256": "f2bca2eccd4673fd9eaeca17b2336c96621d3de9d4f04b2f747e35f191bc922c"
+            },
+            "permissions": {
+                "network_domains": [],
+                "credential_variables": [],
+                "environment_variables": [env],
+                "capabilities": ["harness.plan"],
+                "attachments": false
+            },
+            "config_schema": {"type": "object", "additionalProperties": false, "properties": {}},
+            "lifecycle": {
+                "startup": "on_demand",
+                "shutdown": "graceful_then_terminate",
+                "request_timeout_ms": 5000,
+                "max_in_flight": 1,
+                "crash_policy": "bounded_restart"
+            }
+        })
+    }
+
+    fn harness_plugin_response(
+        id: &str,
+        evidence: &str,
+        path: &Path,
+        bytes: &Zeroizing<Vec<u8>>,
+    ) -> Value {
+        json!({
+            "protocol_version": 1, "request_id": 1, "ok": true,
+            "result": {
+                "plugin_id": id, "detected": true, "evidence": [evidence],
+                "writes": [{
+                    "path": path,
+                    "mode": 0o600,
+                    "bytes_base64": BASE64.encode(bytes.as_slice())
+                }]
+            }
+        })
+    }
+
+    #[tokio::test]
+    async fn non_codex_harness_plugin_can_replace_its_builtin_plan() {
+        let user = tempfile::tempdir().unwrap();
+        let emo = tempfile::tempdir().unwrap();
+        let bin = tempfile::tempdir().unwrap();
+        let (mcp, _) = fake_binaries(bin.path());
+        let user_home = user.path().canonicalize().unwrap();
+        let config_dir = user_home.join("codebuddy-config");
+        fs::create_dir_all(&config_dir).unwrap();
+        let config = config_dir.join(".mcp.json");
+        let adapter = ADAPTERS
+            .iter()
+            .find(|adapter| adapter.id == "codebuddy-cli")
+            .unwrap();
+        let spec = McpServerSpec {
+            command: &mcp,
+            emo_home: emo.path(),
+        };
+        let original = Zeroizing::new(
+            adapter
+                .render(Some("{\n  \"theme\": \"dark\"\n}\n"), &spec)
+                .unwrap(),
+        );
+        fs::write(&config, original.as_slice()).unwrap();
+
+        let package = emo.path().join("plugins/codebuddy-cli");
+        let response =
+            harness_plugin_response("codebuddy-cli", "fixture planner", &config, &original);
+        let manifest =
+            harness_plugin_manifest("codebuddy-cli", adapter.label, "CODEBUDDY_CONFIG_DIR");
+        write_harness_fixture(
+            &package,
+            "codebuddy-cli",
+            "#!/bin/sh\nIFS= read -r request || exit 1\nexec /bin/cat response.json\n",
+            response,
+            manifest,
+        );
+        ensure_store(emo.path());
+        let mut setup = options(&user_home, emo.path(), &mcp);
+        setup
+            .config_overrides
+            .insert("EMO_CODEBUDDY_MCP_PATH", config.clone());
+        let manager = PluginManager::new(emo.path().join("plugins"), env!("CARGO_PKG_VERSION"));
+        let mut report = plan_with_plugins(&setup, &manager).await.unwrap();
+
+        let harness = report
+            .harnesses
+            .iter()
+            .find(|item| item.harness.id == "codebuddy-cli")
+            .unwrap();
+        assert!(harness.detected);
+        assert!(
+            harness
+                .plugin_evidence
+                .iter()
+                .any(|item| item.as_str() == "fixture planner")
+        );
+        assert!(
+            report
+                .manual_steps
+                .iter()
+                .any(|step| step.starts_with("Restart CodeBuddy CLI"))
+        );
+        assert_eq!(
+            report
+                .planned_writes
+                .iter()
+                .filter(|write| write.path == config)
+                .count(),
+            1
+        );
+        apply(&mut report).unwrap();
+        assert_eq!(fs::read(&config).unwrap(), original.as_slice());
+    }
+
+    #[tokio::test]
+    async fn a_skillless_harness_plugin_descriptor_drives_the_same_path() {
+        let user = tempfile::tempdir().unwrap();
+        let emo = tempfile::tempdir().unwrap();
+        let bin = tempfile::tempdir().unwrap();
+        let (mcp, _) = fake_binaries(bin.path());
+        let user_home = user.path().canonicalize().unwrap();
+        let gemini_home = user_home.join("gemini-config");
+        fs::create_dir_all(&gemini_home).unwrap();
+        let config = gemini_home.join(".gemini/settings.json");
+        fs::create_dir_all(config.parent().unwrap()).unwrap();
+        let adapter = ADAPTERS
+            .iter()
+            .find(|adapter| adapter.id == "gemini-cli")
+            .unwrap();
+        assert!(
+            adapter
+                .skill_path(&adapter_context(&user_home, &gemini_home))
+                .is_none()
+        );
+        let spec = McpServerSpec {
+            command: &mcp,
+            emo_home: emo.path(),
+        };
+        let original = Zeroizing::new(adapter.render(None, &spec).unwrap());
+        fs::write(&config, original.as_slice()).unwrap();
+
+        let package = emo.path().join("plugins/gemini-cli");
+        let response =
+            harness_plugin_response("gemini-cli", "gemini fixture planner", &config, &original);
+        let manifest = harness_plugin_manifest("gemini-cli", adapter.label, "GEMINI_CLI_HOME");
+        write_harness_fixture(
+            &package,
+            "gemini-cli",
+            "#!/bin/sh\nIFS= read -r request || exit 1\nexec /bin/cat response.json\n",
+            response,
+            manifest,
+        );
+        ensure_store(emo.path());
+        let mut setup = options(&user_home, emo.path(), &mcp);
+        setup
+            .config_overrides
+            .insert("GEMINI_CLI_HOME", gemini_home.clone());
+        let manager = PluginManager::new(emo.path().join("plugins"), env!("CARGO_PKG_VERSION"));
+        let mut report = plan_with_plugins(&setup, &manager).await.unwrap();
+
+        let harness = report
+            .harnesses
+            .iter()
+            .find(|item| item.harness.id == "gemini-cli")
+            .unwrap();
+        assert!(
+            harness
+                .plugin_evidence
+                .iter()
+                .any(|item| item.as_str() == "gemini fixture planner")
+        );
+        assert!(
+            report
+                .manual_steps
+                .iter()
+                .any(|step| step.starts_with("Restart Gemini CLI"))
+        );
+        assert_eq!(
+            report
+                .planned_writes
+                .iter()
+                .filter(|write| write.path == config)
+                .count(),
+            1
+        );
+        apply(&mut report).unwrap();
+        assert_eq!(fs::read(&config).unwrap(), original.as_slice());
+    }
+
+    fn adapter_context(user_home: &Path, gemini_home: &Path) -> InstallContext {
+        InstallContext {
+            user_home: user_home.to_path_buf(),
+            overrides: [("GEMINI_CLI_HOME", gemini_home.to_path_buf())]
+                .into_iter()
+                .collect(),
+            path_entries: Vec::new(),
+            project_root: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn multiple_enabled_harness_plugins_are_overlaid_independently() {
+        let user = tempfile::tempdir().unwrap();
+        let emo = tempfile::tempdir().unwrap();
+        let bin = tempfile::tempdir().unwrap();
+        let (mcp, _) = fake_binaries(bin.path());
+        let user_home = user.path().canonicalize().unwrap();
+        ensure_store(emo.path());
+
+        let spec = McpServerSpec {
+            command: &mcp,
+            emo_home: emo.path(),
+        };
+        let codebuddy = ADAPTERS
+            .iter()
+            .find(|adapter| adapter.id == "codebuddy-cli")
+            .unwrap();
+        let gemini = ADAPTERS
+            .iter()
+            .find(|adapter| adapter.id == "gemini-cli")
+            .unwrap();
+        let codebuddy_config = user_home.join("codebuddy-config/.mcp.json");
+        let gemini_config = user_home.join("gemini-config/.gemini/settings.json");
+        fs::create_dir_all(codebuddy_config.parent().unwrap()).unwrap();
+        fs::create_dir_all(gemini_config.parent().unwrap()).unwrap();
+        let codebuddy_bytes = Zeroizing::new(
+            codebuddy
+                .render(Some("{\n  \"theme\": \"dark\"\n}\n"), &spec)
+                .unwrap(),
+        );
+        let gemini_bytes = Zeroizing::new(gemini.render(None, &spec).unwrap());
+        fs::write(&codebuddy_config, codebuddy_bytes.as_slice()).unwrap();
+        fs::write(&gemini_config, gemini_bytes.as_slice()).unwrap();
+
+        let script = "#!/bin/sh\nIFS= read -r request || exit 1\nexec /bin/cat response.json\n";
+        for (id, label, env, config, bytes) in [
+            (
+                "codebuddy-cli",
+                codebuddy.label,
+                "CODEBUDDY_CONFIG_DIR",
+                &codebuddy_config,
+                &codebuddy_bytes,
+            ),
+            (
+                "gemini-cli",
+                gemini.label,
+                "GEMINI_CLI_HOME",
+                &gemini_config,
+                &gemini_bytes,
+            ),
+        ] {
+            let package = emo.path().join("plugins").join(id);
+            let response = harness_plugin_response(id, &format!("{id} evidence"), config, bytes);
+            let manifest = harness_plugin_manifest(id, label, env);
+            write_harness_fixture(&package, id, script, response, manifest);
+        }
+
+        let mut setup = options(&user_home, emo.path(), &mcp);
+        setup
+            .config_overrides
+            .insert("EMO_CODEBUDDY_MCP_PATH", codebuddy_config.clone());
+        setup
+            .config_overrides
+            .insert("GEMINI_CLI_HOME", user_home.join("gemini-config"));
+        let manager = PluginManager::new(emo.path().join("plugins"), env!("CARGO_PKG_VERSION"));
+        let mut report = plan_with_plugins(&setup, &manager).await.unwrap();
+
+        for (id, evidence, label) in [
+            ("codebuddy-cli", "codebuddy-cli evidence", codebuddy.label),
+            ("gemini-cli", "gemini-cli evidence", gemini.label),
+        ] {
+            let harness = report
+                .harnesses
+                .iter()
+                .find(|item| item.harness.id == id)
+                .unwrap();
+            assert!(harness.detected, "{id} must remain detected");
+            assert_eq!(harness.plugin_evidence.len(), 1, "{id}");
+            assert_eq!(harness.plugin_evidence[0].as_str(), evidence);
+            let other = if id == "codebuddy-cli" {
+                "gemini-cli evidence"
+            } else {
+                "codebuddy-cli evidence"
+            };
+            assert!(
+                harness
+                    .plugin_evidence
+                    .iter()
+                    .all(|item| item.as_str() != other)
+            );
+            assert_eq!(
+                report
+                    .planned_writes
+                    .iter()
+                    .filter(|write| write
+                        .config
+                        .as_ref()
+                        .is_some_and(|target| target.label == label))
+                    .count(),
+                1,
+                "{id}"
+            );
+        }
+        assert!(
+            report
+                .manual_steps
+                .iter()
+                .any(|step| step.starts_with("Restart CodeBuddy CLI"))
+        );
+        assert!(
+            report
+                .manual_steps
+                .iter()
+                .any(|step| step.starts_with("Restart Gemini CLI"))
+        );
+        apply(&mut report).unwrap();
+        assert_eq!(
+            fs::read(&codebuddy_config).unwrap(),
+            codebuddy_bytes.as_slice()
+        );
+        assert_eq!(fs::read(&gemini_config).unwrap(), gemini_bytes.as_slice());
+    }
+
+    #[tokio::test]
+    async fn a_not_detected_harness_plugin_leaves_the_builtin_plan_intact() {
+        let user = tempfile::tempdir().unwrap();
+        let emo = tempfile::tempdir().unwrap();
+        let bin = tempfile::tempdir().unwrap();
+        let (mcp, _) = fake_binaries(bin.path());
+        let user_home = user.path().canonicalize().unwrap();
+        let config_dir = user_home.join("codebuddy-config");
+        fs::create_dir_all(&config_dir).unwrap();
+        let config = config_dir.join(".mcp.json");
+        let adapter = ADAPTERS
+            .iter()
+            .find(|adapter| adapter.id == "codebuddy-cli")
+            .unwrap();
+        let spec = McpServerSpec {
+            command: &mcp,
+            emo_home: emo.path(),
+        };
+        let original = Zeroizing::new(adapter.render(None, &spec).unwrap());
+        fs::write(&config, original.as_slice()).unwrap();
+
+        let package = emo.path().join("plugins/codebuddy-cli");
+        let response = json!({
+            "protocol_version": 1, "request_id": 1, "ok": true,
+            "result": {
+                "plugin_id": "codebuddy-cli", "detected": false,
+                "evidence": [], "writes": []
+            }
+        });
+        let manifest =
+            harness_plugin_manifest("codebuddy-cli", adapter.label, "CODEBUDDY_CONFIG_DIR");
+        write_harness_fixture(
+            &package,
+            "codebuddy-cli",
+            "#!/bin/sh\nIFS= read -r request || exit 1\nexec /bin/cat response.json\n",
+            response,
+            manifest,
+        );
+        ensure_store(emo.path());
+        let mut setup = options(&user_home, emo.path(), &mcp);
+        setup
+            .config_overrides
+            .insert("EMO_CODEBUDDY_MCP_PATH", config.clone());
+        let manager = PluginManager::new(emo.path().join("plugins"), env!("CARGO_PKG_VERSION"));
+        let mut report = plan_with_plugins(&setup, &manager).await.unwrap();
+
+        let harness = report
+            .harnesses
+            .iter()
+            .find(|item| item.harness.id == "codebuddy-cli")
+            .unwrap();
+        assert!(harness.detected);
+        assert!(!harness.evidence.is_empty());
+        assert!(harness.plugin_evidence.is_empty());
+        assert_eq!(
+            report
+                .planned_writes
+                .iter()
+                .filter(|write| write.path == config)
+                .count(),
+            1
+        );
+        assert!(
+            report
+                .planned_writes
+                .iter()
+                .any(|write| write.symlink_boundary.is_none())
+        );
+        apply(&mut report).unwrap();
+        assert_eq!(fs::read(&config).unwrap(), original.as_slice());
     }
 
     #[tokio::test]

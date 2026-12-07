@@ -36,7 +36,7 @@ git cat-file -e 6efdf6e5e79c60d246c7eac6bac624ae7088c7d9:crates/emo-plugin-host/
 | daemon 静态链接渠道适配器 | 有 | 无；只通过插件宿主装载 |
 | `Policy::default().allow_send` | `true` | `false` |
 | `EMO_ALLOW_SEND` 未设置时 | `true` | `false` |
-| Harness runtime plugin | 无 | 仅有 Codex 专用 overlay |
+| Harness runtime plugin | 无 | 有 Codex 专用 overlay（本分支已泛化为按 adapter id 匹配） |
 | 13 字段 Harness descriptor 文件 | 有，但只是规划元数据 | 有；仍不是通用可执行插件 |
 
 ## 0.1 先说结论：契约还没有达到“只写插件”
@@ -201,7 +201,7 @@ v1 manifest 共 13 个顶层字段，渠道与 Harness 共用：
 存在两条 Harness 路径，不要混写：
 
 - **内置文件型 registry（`master` 与候选都有）**：`crates/emo-harness/src/registry.rs` 的 `ADAPTERS` 列出 20 个官方 user-scope stdio 配置契约；`capability.rs` 保存路径解析/检测/项目层覆盖检查；`render.rs` 负责严格 JSON、TOML、YAML 的无损合并。`emo setup` 当前从这里生成计划。
-- **Harness runtime plugin（仅候选 `6efdf6e5`）**：manifest 同为 13 字段；必须只声明 `harness.plan`，协议 v1；插件返回声明式 plan，CLI 保留路径授权、符号链接边界检查、0600/0644 mode 校验、base64 校验、锁写与回滚。候选的 `plan_with_plugins()` 仍是 **Codex 专用 overlay**：它硬编码 `enabled_harness("codex")`、两个精确路径和 `plugin_id=="codex"`。其它 Harness descriptor 在 `packaging/harness-adapters/` 只是 disabled 的规划元数据，不是可执行 runtime plugin。`master` 没有这条 runtime plugin 路径。
+- **Harness runtime plugin（仅候选 `6efdf6e5`）**：manifest 同为 13 字段；必须只声明 `harness.plan`，协议 v1；插件返回声明式 plan，CLI 保留路径授权、符号链接边界检查、0600/0644 mode 校验、base64 校验、锁写与回滚。冻结候选中 `plan_with_plugins()` 曾是 Codex 专用 overlay；本分支已把它泛化：按已启用 Harness plugin 的 manifest id 匹配 `ADAPTERS` 中的 native adapter，每个 adapter 独立快照、渲染、校验并替换自己的写入与报告条目；插件未检测到时保留内置计划。本分支只提供 Codex 可执行 runtime plugin；其它 Harness descriptor 在 `packaging/harness-adapters/` 仍是规划元数据，不是可执行 runtime plugin。
 
 新增 Harness 插件必须实现 `harness.plan` 和 `shutdown`。plan 返回 `plugin_id`、`label`、`detected`、`evidence`、`writes`、`restart`；每个 write 含 `path`、`bytes_base64`、`mode`。插件不执行写操作，不启动 Harness，不读取凭据，不做登录。宿主是唯一的写入授权者。
 
@@ -318,7 +318,7 @@ v1 manifest 共 13 个顶层字段，渠道与 Harness 共用：
 | 9 | `crates/emo-harness/src/render.rs` 的 `render()` 与各 `render_*` 函数 | — | ✓ | — | JSON/TOML/YAML 渲染根据该 `Format` 分支；新格式必须改核心序列化器 | `[尚未实现]` 插件返回经过授权的写计划，核心只做通用安全校验 |
 | 10 | `crates/emo-harness/src/lib.rs` 的 `pub use` 导出 | — | ✓ | ✓ | 新模块/类型需导出给 CLI | 插件化后核心不应为新平台改导出 |
 | 11 | `crates/emo-cli/src/main.rs` 的 `HarnessAction::Show` 格式 match | — | ✓ | ✓ | `harness show` 对 10 种格式硬编码人类说明 | `[尚未实现]` 说明文本由适配器/插件提供且经 terminal-safe 过滤 |
-| 12 | `crates/emo-cli/src/setup.rs` 的 `SetupOptions::from_env`、`plan()`、`plan_with_plugins()` | — | ✓ | ✓ | native 路径 redirect、project override 校验、Codex 专用 overlay 都在核心 | `[尚未实现]` 通用 plan 管线 + 插件声明；删除 `plugin_id=="codex"` 和两路径硬编码 |
+| 12 | `crates/emo-cli/src/setup.rs` 的 `SetupOptions::from_env`、`plan()`、`plan_with_plugins()` | — | ✓ | ✓ | native 路径 redirect、project override 校验、通用 Harness overlay 都在核心 | `[尚未实现]` 通用 plan 管线 + 插件声明；本分支的 overlay 已按 adapter id 泛化，不再有 `plugin_id=="codex"` 和固定两路径硬编码 |
 | 13 | `crates/emo-harness/tests/fixtures/install.json` 与 `tests/install_contract.rs` | — | ✓ | — | `install.json` fixture 实际包含全部 20 个 `ADAPTERS` 条目，`every_registered_adapter_has_a_local_install_contract` 断言 fixture ids 与 `ADAPTERS` ids 集合相等；13 只是 descriptor 测试枚举的 packaging descriptor 数，不是 fixture 条目数。新增 adapter/descriptor 要同步 fixture 或 descriptor 测试 | 可保留通用一致性测试，但不应枚举每个插件路径 |
 | 14 | `crates/emo-core/tests/docs_index.rs` 及 `docs/subsystems/*` 索引 | ✓ | ✓ | ✓ | 文档索引测试覆盖本地链接；新子系统文档必须挂进索引 | 插件目录自带文档链接，核心索引仅保留通用入口 |
 | 15 | `packaging/harness-adapters/README.md`、`docs/install.md`、`docs/security.md`、`docs/harness-matrix.md` | — | ✓ | ✓ | 支持矩阵/限制需人工维护 | 部分可声明式生成；本文不改这些正在集成的文档 |
@@ -349,7 +349,7 @@ v1 manifest 共 13 个顶层字段，渠道与 Harness 共用：
 
 ### 4.3 契约回归：核心为新平台加分支
 
-新增渠道/Harness 时，在 `emo-core`、`emo-daemon`、`emo-plugin-host`、`emo-harness`、`emo-cli` 中写 `if platform == ...`、`match Format::<new>`、新 `FieldValidation` 变体、专用 `plugin_id=="codex"` overlay 或专用两路径校验，均算 **契约回归**。例外只能是：
+新增渠道/Harness 时，在 `emo-core`、`emo-daemon`、`emo-plugin-host`、`emo-harness`、`emo-cli` 中写 `if platform == ...`、`match Format::<new>`、新 `FieldValidation` 变体、专用 `plugin_id=="codex"` overlay 或专用两路径校验，均算 **契约回归**（本分支的 overlay 已按 adapter id 泛化）。例外只能是：
 
 1. 修复已有安全边界的通用加固；
 2. 契约版本升级时新增通用规则类型；
