@@ -102,7 +102,7 @@ sys.exit(service["main"](sys.argv[1:]))
             require(result.returncode == expected and all(field.encode() in trace for field in fields),
                     f"{channel}: expected exit {expected} and phases {fields}, got {result.returncode}")
             require(not (root / "send-attempt").exists(), "unexpected live dispatch")
-            return trace
+            return result.stdout.splitlines()  # Never interpret stderr diagnostics as path data.
 
         creds = {"EMO_DISCORD_BOT_TOKEN": "synthetic-only"}
         verify("discord", extra={**creds, "EMO_VERIFY_PEER_SEND_CMD": "touch " + shlex.quote(td + "/hook")},
@@ -132,9 +132,12 @@ sys.exit(service["main"](sys.argv[1:]))
             verify(channel, opts + ["f" * 64], expected=2, fields=("phase=plugin result=BLOCKED",))
             other = "wecom" if channel == "feishu" else "feishu"
             verify(other, opts + [pin], expected=2, fields=("phase=plugin result=BLOCKED",))
-            trace = verify(channel, opts + [pin, "--keep"], expected=3,
+            lines = verify(channel, opts + [pin, "--keep"], expected=3,
                            fields=("phase=plugin reviewed_digest=matched", "phase=credentials result=FAIL"))
-            kept = Path(trace.decode().split("kept workdir=")[-1].strip())
+            paths = [line.partition(b"] kept workdir=")[2] for line in lines if b"] kept workdir=" in line]
+            require(len(paths) == 1, "expected one retained directory on stdout")
+            kept = Path(os.fsdecode(paths[0]))
+            require(kept.parent == root and kept.is_dir(), "kept path inside isolated fixture root")
             plugins = kept / "home/emo-home/plugins"
             require([p.name for p in plugins.iterdir()] == [channel] and (plugins / channel / "enabled").is_file(),
                     "only selected plugin installed and enabled")
