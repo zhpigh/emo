@@ -207,18 +207,29 @@ class ReleaseTest(unittest.TestCase):
         cwd = Path.cwd()
         os.chdir(self.root)
         try:
-            real_rename = os.rename
+            real_stat = os.stat
+            armed = False
+            replaced = False
 
-            def replace_before_rename(source, target, **kwargs):
-                if source == 'emo':
+            def interrupt(source, target):
+                nonlocal armed
+                armed = True
+                raise OSError('simulated staging fault')
+
+            def replace_after_stat(path, *args, **kwargs):
+                nonlocal replaced
+                result = real_stat(path, *args, **kwargs)
+                if armed and not replaced and path == 'emo':
                     (self.out / 'emo').unlink()
                     (self.out / 'emo').write_bytes(b'foreign replacement')
-                return real_rename(source, target, **kwargs)
+                    replaced = True
+                return result
 
-            with patch('shutil.copyfileobj', side_effect=OSError('simulated staging fault')):
-                with patch('os.rename', side_effect=replace_before_rename):
+            with patch('shutil.copyfileobj', side_effect=interrupt):
+                with patch('os.stat', side_effect=replace_after_stat):
                     with self.assertRaises(OSError):
                         stage(self.out)
+            self.assertTrue(replaced, 'the replacement must follow the initial inode stat')
             survivor = self.out / 'emo'
             self.assertTrue(survivor.exists(), 'a replacement must not be deleted')
             self.assertEqual(survivor.read_bytes(), b'foreign replacement')
