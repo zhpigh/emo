@@ -210,7 +210,7 @@ def inspect(path, build):
             if path.suffix == '.zip':
                 return check_zip(stream)
             if path.name.endswith(('.tgz', '.tar.gz')):
-                wrapper = gzip.GzipFile(fileobj=stream)
+                wrapper = gzip.GzipFile(fileobj=stream, mode='rb')
             elif path.name.endswith('.tar.bz2'):
                 wrapper = bz2.BZ2File(stream)
             elif path.name.endswith('.tar.xz'):
@@ -277,7 +277,7 @@ def stage(path):
                             member.size, member.mode = st.st_size, 0o755
                             tar.addfile(member, payload)
                 output.seek(0)
-                with gzip.GzipFile(fileobj=output) as gz:
+                with gzip.GzipFile(fileobj=output, mode='rb') as gz:
                     require(check_tar(gz) == set(NAMES), 'invalid generated archive')
             rollback.pop_all()
     print('staged directory and archive (not published)')
