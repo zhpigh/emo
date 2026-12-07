@@ -198,6 +198,7 @@ MCP_NEGATIVE_CONTROL=0
 LOOPBACK=0
 CHANNEL=""
 BIN_DIR="${EMO_BIN_DIR:-}"
+BUILT_BIN_DIR=""  # Internal gate mode. Exact paths, no env/PATH fallback.
 TARGET="${EMO_VERIFY_TARGET:-}"
 SENDER_HASH=""
 PLUGIN_PACKAGE=""
@@ -212,6 +213,11 @@ while [ "$#" -gt 0 ]; do
         --bin-dir)
             [ "$#" -ge 2 ] || die "$EXIT_USAGE" "--bin-dir needs a value"
             BIN_DIR="$2"
+            shift 2
+            ;;
+        --built-bin-dir)
+            [ "$#" -ge 2 ] && [ -n "$2" ] || die "$EXIT_USAGE" "--built-bin-dir needs a value"
+            BUILT_BIN_DIR="$2"
             shift 2
             ;;
         --target)
@@ -305,17 +311,27 @@ cleanup() {
     return "$status"
 }
 
+# Pinned children use an exact filename in Cargo's effective artifact dir.
+# Ordinary runs retain explicit overrides and the documented PATH fallback.
+resolve_verifier_bin() {
+    local name="$1" override="$2" binary
+    if [ -n "$BUILT_BIN_DIR" ]; then
+        binary="$BUILT_BIN_DIR/$name"
+        [ -f "$binary" ] && [ -x "$binary" ] || return 1
+    else
+        binary=$(resolve_binary "$name" "$override" "$BIN_DIR") || return 1
+    fi
+    absolute_path "$binary"
+}
+
 run_selftest() {
     local emo fixture mcp
-    emo=$(resolve_binary emo EMO_BIN "$BIN_DIR") ||
+    emo=$(resolve_verifier_bin emo EMO_BIN) ||
         die "$EXIT_BINARY" "emo binary not found; build with cargo build --workspace or set EMO_BIN/--bin-dir"
-    emo=$(absolute_path "$emo")
-    fixture=$(resolve_binary emo-verify-fixture EMO_VERIFY_FIXTURE_BIN "$BIN_DIR") ||
+    fixture=$(resolve_verifier_bin emo-verify-fixture EMO_VERIFY_FIXTURE_BIN) ||
         die "$EXIT_BINARY" "emo-verify-fixture not found; build with: cargo build -p emo-testkit --bin emo-verify-fixture"
-    fixture=$(absolute_path "$fixture")
-    mcp=$(resolve_binary emo-mcp EMO_MCP_BIN "$BIN_DIR") ||
+    mcp=$(resolve_verifier_bin emo-mcp EMO_MCP_BIN) ||
         die "$EXIT_BINARY" "emo-mcp binary not found; build with: cargo build -p emo-mcp --bin emo-mcp"
-    mcp=$(absolute_path "$mcp")
 
     mkdir -p "$WORK/selftest/home"
     local selftest_home="$WORK/selftest/home"
@@ -341,12 +357,20 @@ run_selftest() {
         # sun_path limit on macOS.
         "TMPDIR=${TMPDIR:-/tmp}"
         "LANG=${LANG:-C}"
-        "EMO_BIN=$emo"
-        "EMO_VERIFY_FIXTURE_BIN=$fixture"
-        "EMO_MCP_BIN=$mcp"
     )
+    local -a pin_args=()
+    if [ -n "$BUILT_BIN_DIR" ]; then
+        # Exercise the same pinning in each nested run with the gate's poison
+        # overrides still present. The exact artifact dir is the sole selector.
+        inner_env+=("EMO_BIN=${EMO_BIN-}" "EMO_MCP_BIN=${EMO_MCP_BIN-}"
+            "EMO_VERIFY_FIXTURE_BIN=${EMO_VERIFY_FIXTURE_BIN-}")
+        pin_args=(--built-bin-dir "$BUILT_BIN_DIR")
+    else
+        inner_env+=("EMO_BIN=$emo" "EMO_MCP_BIN=$mcp" "EMO_VERIFY_FIXTURE_BIN=$fixture")
+    fi
     run_inner() {
-        run_isolated "${inner_env[@]}" "$@"
+        # Bash 3.2 with nounset requires guarding an empty array expansion.
+        run_isolated "${inner_env[@]}" "$@" ${pin_args[@]+"${pin_args[@]}"}
     }
 
     if run_inner "$SCRIPT_PATH" mock --mcp-stdio --bin-dir "$BIN_DIR" --timeout 30 \
@@ -590,6 +614,9 @@ SHIM
     done
 
     evidence "suite=selftest" "case=happy-path" "result=PASS" "exit=0" "mcp_stdio=verified"
+    if [ -n "$BUILT_BIN_DIR" ]; then
+        evidence "suite=selftest" "case=binary-selection" "result=PASS" "source=pinned-cargo-artifacts"
+    fi
     evidence "suite=selftest" "case=mcp-negative-control" "result=PASS" "exit=$EXIT_DRIFT" "reply=not-run"
     evidence "suite=selftest" "case=negative-control" "result=PASS" "exit=$EXIT_LEAK" "leak=detected"
     evidence "suite=selftest" "case=env-isolation" "result=PASS" "exit=0" "outer_leak_ignored=1"
@@ -873,18 +900,17 @@ else
         "required=\"$(channel_required_vars "$CHANNEL")\""
 fi
 
-[ -n "$EMO_CLI" ] || resolve_cli
+EMO_CLI=$(resolve_verifier_bin emo EMO_BIN) ||
+    die "$EXIT_BINARY" "emo binary not found; build with cargo build --workspace or set EMO_BIN/--bin-dir"
 
 if [ "$CHANNEL" = mock ]; then
-    FIXTURE_CLI=$(resolve_binary emo-verify-fixture EMO_VERIFY_FIXTURE_BIN "$BIN_DIR") ||
+    FIXTURE_CLI=$(resolve_verifier_bin emo-verify-fixture EMO_VERIFY_FIXTURE_BIN) ||
         die "$EXIT_BINARY" "emo-verify-fixture not found; build with: cargo build -p emo-testkit --bin emo-verify-fixture"
-    FIXTURE_CLI=$(absolute_path "$FIXTURE_CLI")
     if [ "$MCP_STDIO" -eq 1 ]; then
         require_command python3 || die "$EXIT_BINARY" "--mcp-stdio requires python3"
         PYTHON=$(command -v python3)
-        MCP_CLI=$(resolve_binary emo-mcp EMO_MCP_BIN "$BIN_DIR") ||
+        MCP_CLI=$(resolve_verifier_bin emo-mcp EMO_MCP_BIN) ||
             die "$EXIT_BINARY" "emo-mcp binary not found; build with: cargo build -p emo-mcp --bin emo-mcp"
-        MCP_CLI=$(absolute_path "$MCP_CLI")
     fi
     DAEMON_ENV_BIN="$WORK/absent-emo-daemon"
 elif [ "$LOOPBACK" -eq 1 ]; then
@@ -1027,20 +1053,6 @@ if [ "$inbound_rc" -ne 0 ]; then
 fi
 evidence "channel=$CHANNEL" "phase=receive" "result=OBSERVED" "mode=$RUN_MODE"
 
-# No live send call site: a target, marker, stdin or env flag is not approval.
-if [ "$RUN_MODE" = mock ] || [ "$RUN_MODE" = loopback ]; then
-    reply_out=$(child "$EMO_CLI" --home "$EMO_HOME" send \
-        --channel "$CHANNEL_ID" --to "$TARGET" --text "$REPLY_MARKER" \
-        --reply-to "$INBOUND_MESSAGE_ID" 2>"$DIAG/send.err") ||
-        die "$EXIT_SEND" "phase=reply result=FAIL: synthetic send failed"
-    REPLY_REF=$(printf '%s\n' "$reply_out" | jq -r '.message_id // empty')
-    REPLY_SIZE=$(printf '%s\n' "$reply_out" | jq -r '.size // 0')
-    [ -n "$REPLY_REF" ] ||
-        die "$EXIT_SEND" "phase=reply result=FAIL: daemon did not return a SentRef"
-    [ "$REPLY_SIZE" = "${#REPLY_MARKER}" ] ||
-        die "$EXIT_DRIFT" "phase=reply result=FAIL: SentRef size mismatch"
-    evidence "channel=$CHANNEL" "phase=reply" "result=PASS" "size=$REPLY_SIZE" "mode=$RUN_MODE"
-fi
 # Only the mock fixture has this path. It makes no sends. Confirm the two
 # entries agree before the existing explicit synthetic reply below.
 if [ "$MCP_STDIO" -eq 1 ]; then
@@ -1059,7 +1071,20 @@ if [ "$MCP_STDIO" -eq 1 ]; then
         "protocol=2025-06-18" "tools=$tool_count" "inbound_sha256=$mcp_hash"
 fi
 
-
+# No live send call site: a target, marker, stdin or env flag is not approval.
+if [ "$RUN_MODE" = mock ] || [ "$RUN_MODE" = loopback ]; then
+    reply_out=$(child "$EMO_CLI" --home "$EMO_HOME" send \
+        --channel "$CHANNEL_ID" --to "$TARGET" --text "$REPLY_MARKER" \
+        --reply-to "$INBOUND_MESSAGE_ID" 2>"$DIAG/send.err") ||
+        die "$EXIT_SEND" "phase=reply result=FAIL: synthetic send failed"
+    REPLY_REF=$(printf '%s\n' "$reply_out" | jq -r '.message_id // empty')
+    REPLY_SIZE=$(printf '%s\n' "$reply_out" | jq -r '.size // 0')
+    [ -n "$REPLY_REF" ] ||
+        die "$EXIT_SEND" "phase=reply result=FAIL: daemon did not return a SentRef"
+    [ "$REPLY_SIZE" = "${#REPLY_MARKER}" ] ||
+        die "$EXIT_DRIFT" "phase=reply result=FAIL: SentRef size mismatch"
+    evidence "channel=$CHANNEL" "phase=reply" "result=PASS" "size=$REPLY_SIZE" "mode=$RUN_MODE"
+fi
 # --- scan live artifacts, stop cleanly, scan final artifacts -----------------
 
 run_scans

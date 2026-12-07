@@ -51,14 +51,22 @@ docs:
 dev-speed-test:
     scripts/dev/test-dev-speed.sh
 
-# Builds only the binaries it drives and binds them to target/debug, so a
-# stale target/release build cannot be tested by mistake.
-#
-# Offline verification self-test (mock CLI/MCP, negative controls, env
-# isolation, env-wrapper argv shim, synthetic loopback, missing credentials).
+# Bind the gate to Cargo's actual artifacts, including custom target dirs.
+# Running with unusable inherited overrides makes any reselection fail the gate.
 verify-selftest:
-    cargo build -q -p emo-cli --bin emo -p emo-mcp --bin emo-mcp -p emo-testkit --bin emo-verify-fixture
-    scripts/dev/verify-channel.sh --self-test --bin-dir target/debug
+    #!/usr/bin/env bash
+    set -euo pipefail
+    bin_dir=$(cargo build --locked -q --message-format=json-render-diagnostics \
+        -p emo-cli --bin emo -p emo-mcp --bin emo-mcp -p emo-testkit --bin emo-verify-fixture | \
+        jq -ers '
+          [.[] | select(.reason == "compiler-artifact" and .executable != null and .target.kind == ["bin"])]
+          | if map(.target.name) | sort == ["emo", "emo-mcp", "emo-verify-fixture"] then
+              map(.executable | sub("/[^/]+$"; "")) | unique
+              | if length == 1 then .[0] else error("expected one artifact directory") end
+            else error("expected the three verifier executables") end')
+    poison=$(type -P false)
+    EMO_BIN="$poison" EMO_MCP_BIN="$poison" EMO_VERIFY_FIXTURE_BIN="$poison" \
+        scripts/dev/verify-channel.sh --self-test --built-bin-dir "$bin_dir"
 
 # Offline contract test for the read-only release-package content check.
 release-package-test:

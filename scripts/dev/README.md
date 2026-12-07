@@ -154,7 +154,12 @@ emo children are then pointed at a `TMPDIR` inside that work directory.
 ## Offline self-test (wired into `just check`)
 
 `just check` includes the `verify-selftest` recipe, so CI and every local
-completion gate run the offline self-test. To reuse matching binaries:
+completion gate run the offline self-test. The gate uses Cargo's reported
+artifact directory and checks that even executable overrides of all three
+binaries cannot replace the built `emo`, `emo-mcp`, or `emo-verify-fixture`.
+Standalone runs still honor the explicit `EMO_BIN`, `EMO_MCP_BIN`, and
+`EMO_VERIFY_FIXTURE_BIN` overrides. With the default Cargo target directory,
+to build and run manually:
 
 ```sh
 cargo build -q -p emo-cli --bin emo -p emo-mcp --bin emo-mcp -p emo-testkit --bin emo-verify-fixture
