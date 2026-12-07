@@ -3,55 +3,11 @@
 use super::*;
 use serde_json::{Value, json};
 
+// The release schema intentionally has ONE draft-07 assertion: JSON equality
+// to its const. It validates the unexpanded template, never native config.
 fn schema_accepts(value: &Value, schema: &Value) -> bool {
-    // Only the small set of draft-07 keywords used by the bundled schema.
-    if let Some(expected) = schema.get("const") {
-        return value == expected;
-    }
-    match schema["type"].as_str() {
-        Some("object") => {
-            let Some(object) = value.as_object() else {
-                return false;
-            };
-            let properties = schema["properties"].as_object();
-            let required = schema["required"].as_array();
-            required.is_none_or(|keys| {
-                keys.iter()
-                    .all(|key| object.contains_key(key.as_str().unwrap()))
-            }) && object
-                .iter()
-                .all(|(key, value)| match properties.and_then(|p| p.get(key)) {
-                    Some(child) => schema_accepts(value, child),
-                    None => schema["additionalProperties"] != false,
-                })
-        }
-        Some("array") => {
-            let Some(items) = value.as_array() else {
-                return false;
-            };
-            items.len() >= schema["minItems"].as_u64().unwrap_or(0) as usize
-                && (schema["uniqueItems"] != true
-                    || items
-                        .iter()
-                        .enumerate()
-                        .all(|(i, item)| !items[..i].contains(item)))
-                && items
-                    .iter()
-                    .all(|item| schema_accepts(item, &schema["items"]))
-        }
-        Some("string") => value.as_str().is_some_and(|s| {
-            s.len() >= schema["minLength"].as_u64().unwrap_or(0) as usize
-                && (schema.get("pattern").is_none()
-                    || (schema["pattern"] == "^EMO_[A-Z0-9_]+$"
-                        && s.strip_prefix("EMO_").is_some_and(|name| {
-                            !name.is_empty()
-                                && name.bytes().all(|b| {
-                                    b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_'
-                                })
-                        })))
-        }),
-        _ => false,
-    }
+    schema["$schema"] == "http://json-schema.org/draft-07/schema#"
+        && schema.get("const") == Some(value)
 }
 
 fn strip_descriptions(value: &mut Value) {
@@ -119,13 +75,23 @@ fn check_manifest(manifest: &Value) -> Result<(), &'static str> {
         if argv.first() != Some(&"<absolute path to emo>") {
             return Err("executable path");
         }
+        let configured_home = manifest["mcp_server"]["env"]["EMO_HOME"]
+            .as_str()
+            .ok_or("MCP home")?;
+        if argv.get(1..3) != Some(["--home", configured_home].as_slice()) {
+            return Err("CLI home binding");
+        }
+        argv[2] = "/fixture/configured-home";
         if entry["id"] == "send" {
-            if argv.get(3) != Some(&"<feishu|dingtalk|qq|wecom>") {
+            if argv.get(5) != Some(&"<feishu|dingtalk|qq|wecom>") {
                 return Err("portable send channels");
             }
-            argv[3] = "wecom";
+            argv[5] = "wecom";
         }
         let cli = Cli::try_parse_from(argv).map_err(|_| "CLI parser")?;
+        if cli.home.as_deref() != Some(std::path::Path::new("/fixture/configured-home")) {
+            return Err("parsed CLI home");
+        }
         let authorized = entry["requires_explicit_authorization"] == true;
         let stdin = entry["stdin"].as_str();
         let valid = match (entry["id"].as_str(), cli.command) {
@@ -177,10 +143,27 @@ fn portable_manifest_matches_parser_and_mcp_schemas() {
 }
 
 #[test]
+fn exported_schema_validates_only_the_unexpanded_release_template() {
+    let template: Value = serde_json::from_str(setup::ACCESS_MANIFEST).unwrap();
+    let schema: Value = serde_json::from_str(setup::ACCESS_SCHEMA).unwrap();
+    assert!(schema_accepts(&template, &schema));
+    for (pointer, replacement) in [
+        ("/mcp_server/command", json!("/fixture/bin/emo-mcp")),
+        ("/mcp_server/env/EMO_HOME", json!("/fixture/home")),
+        ("/capabilities/mcp_tools/send_message", json!({})),
+        ("/commands/2/argv/1", json!("--unused")),
+    ] {
+        let mut adapted = template.clone();
+        *adapted.pointer_mut(pointer).unwrap() = replacement;
+        assert!(!schema_accepts(&adapted, &schema), "accepted {pointer}");
+    }
+}
+
+#[test]
 fn reviewer_negative_controls_are_rejected() {
     let source: Value = serde_json::from_str(setup::ACCESS_MANIFEST).unwrap();
     let mut changed = source.clone();
-    changed["commands"][2]["argv"][6] = json!("--unknown-flag");
+    changed["commands"][2]["argv"][8] = json!("--unknown-flag");
     assert!(check_manifest(&changed).is_err());
     let mut changed = source.clone();
     changed["commands"][2]["requires_explicit_authorization"] = json!(false);
@@ -191,7 +174,7 @@ fn reviewer_negative_controls_are_rejected() {
     let mut changed = source.clone();
     changed["capabilities"]["mcp_tools"]["read_messages"]["properties"]["limit"]["type"] =
         json!("string");
-    assert_eq!(check_manifest(&changed), Err("MCP schemas"));
+    assert!(check_manifest(&changed).is_err());
     let mut changed = source.clone();
     changed["capabilities"]["personal_wechat"]["paused_operations"] = json!([]);
     assert!(check_manifest(&changed).is_err());

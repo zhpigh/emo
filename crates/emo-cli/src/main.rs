@@ -1956,7 +1956,7 @@ async fn setup_command(
         setup::print_report(&report);
         println!(
             "config-only setup: Harness configs written (UNVERIFIED). Neither MCP nor the \
-             daemon was probed. Rerun ordinary `emo setup` before connecting a Harness."
+             daemon was probed. Rerun ordinary `emo --home <home> setup` for the same configured absolute home before connecting a Harness."
         );
         return Ok(ExitCode::SUCCESS);
     }

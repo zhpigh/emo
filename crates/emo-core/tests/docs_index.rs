@@ -257,8 +257,8 @@ fn unified_access_guides_share_the_portable_recipe() {
             text.contains(body.trim()),
             "portable recipe drift in {path}"
         );
-        assert!(text.contains("emo access-guide --format manifest"));
-        assert!(text.contains("emo access-guide --format schema"));
+        assert!(text.contains("emo --home <home> access-guide --format manifest"));
+        assert!(text.contains("emo --home <home> access-guide --format schema"));
         assert!(!text.contains("--text <"));
     }
 }

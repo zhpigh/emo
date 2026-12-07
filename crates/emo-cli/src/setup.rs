@@ -636,7 +636,7 @@ pub fn plan_with_policy(
             );
         }
         manual_steps.push(
-            "Install `emo-mcp`, then rerun `emo setup`. No usable MCP recipe can be \
+            "Install `emo-mcp`, then rerun `emo --home <home> setup`. No usable MCP recipe can be \
              reported until the binary exists."
                 .into(),
         );
@@ -940,13 +940,13 @@ pub fn plan_with_policy(
         if options.dry_run {
             manual_steps.push(format!(
                 "No supported Harness installation was detected (unknown adapters: unsupported). This generic MCP stdio \
-                 recipe is only a candidate: EMO_HOME was not probed, so run `emo setup` \
+                 recipe is only a candidate: EMO_HOME was not probed, so run `emo --home <home> setup` \
                  without `--dry-run` to verify it before relying on it.\n{recipe}"
             ));
         } else if policy.config_only {
             manual_steps.push(format!(
                 "No supported Harness installation was detected. This generic MCP stdio recipe is only a candidate: \
-                 config-only setup does not verify either executable. Rerun ordinary `emo setup` before relying on it.\n{recipe}"
+                 config-only setup does not verify either executable. Rerun ordinary `emo --home <home> setup` before relying on it.\n{recipe}"
             ));
         } else {
             manual_steps.push(format!(
@@ -963,7 +963,7 @@ pub fn plan_with_policy(
 
     if !daemon_ok {
         manual_steps.push(
-            "Place `emo-daemon` on PATH or set EMO_DAEMON_BIN before running `emo setup` again. \
+            "Place `emo-daemon` on PATH or set EMO_DAEMON_BIN before running `emo --home <home> setup` again. \
              A daemon that is already running satisfies this requirement."
                 .into(),
         );
@@ -981,13 +981,13 @@ pub fn plan_with_policy(
          EMO_EMAIL_ACCOUNT_<PREFIX>_IMAP_HOST, EMO_EMAIL_ACCOUNT_<PREFIX>_SMTP_HOST, \
          EMO_EMAIL_ACCOUNT_<PREFIX>_AUTH_MODE, EMO_EMAIL_ACCOUNT_<PREFIX>_CREDENTIAL, and \
          EMO_EMAIL_ACCOUNT_<PREFIX>_FROM, plus EMO_EMAIL_IMAP_USERNAME and \
-         EMO_EMAIL_SMTP_USERNAME. Run `emo doctor --offline --channel email` for \
-         environment-only readiness guidance; follow the separate stdin request and owner approval rules in `emo access-guide`."
+         EMO_EMAIL_SMTP_USERNAME. Run `emo --home <home> doctor --offline --channel email` for \
+         environment-only readiness guidance; follow the separate stdin request and owner approval rules in `emo --home <home> access-guide`."
             .into(),
     );
     manual_steps.push(
         "After adding credentials, restart the daemon with `emo-daemon stop` and rerun \
-         `emo setup` (or start `emo-daemon run` yourself), then verify with `emo doctor`."
+         `emo --home <home> setup` (or start `emo-daemon run` yourself), then verify with `emo --home <home> doctor`."
             .into(),
     );
 
@@ -1027,7 +1027,7 @@ pub async fn plan_with_plugins_and_policy(
     let mut report = plan_with_policy(options, skip_harnesses, policy)?;
     if options.dry_run {
         report.manual_steps.push(
-            "Harness plugin planning was not executed during dry-run; rerun `emo setup` without \
+            "Harness plugin planning was not executed during dry-run; rerun `emo --home <home> setup` without \
              `--dry-run` to validate and apply enabled Harness plugins."
                 .into(),
         );
@@ -2579,7 +2579,7 @@ pub const PORTABLE_QUICKSTART: &str =
     include_str!("../../../docs/assets/emo-portable-quickstart.md");
 pub const ACCESS_MANIFEST: &str = include_str!("../../../docs/assets/emo-unified-access.json");
 pub const ACCESS_SCHEMA: &str = include_str!("../../../docs/assets/emo-unified-access.schema.json");
-const ACCESS_DISCOVERY: &str = "The release-matched authority is `emo access-guide`; use `emo access-guide --format manifest` for the template and `emo access-guide --format schema` for validation. These work offline without a source checkout. Adapt the native Skill format/frontmatter and MCP config for your Harness.";
+const ACCESS_DISCOVERY: &str = "The release-matched authority is `emo --home <home> access-guide`; use `emo --home <home> access-guide --format manifest` for the template and `emo --home <home> access-guide --format schema` to validate only the unexpanded release template. After substitution validate native config with your Harness. These guidance commands work offline without a source checkout; for every CLI child prepend --home and the exact trusted absolute EMO_HOME from the MCP configuration. Adapt the native Skill format/frontmatter and MCP config for your Harness.";
 
 /// The installed binary carries the same authority and portable recipe as the checkout.
 pub fn access_authority() -> String {
@@ -2590,8 +2590,7 @@ pub fn guide_text() -> String {
     let official = emo_onboarding::official_channel_ids().join(", ");
     let implemented = emo_onboarding::channel_ids().join(", ");
     format!(
-        "---\nname: emo\ndescription: Read and send messages through the local emo daemon. \
-         Implemented channels: {implemented}.\n---\n\n\
+        "---\nname: emo\ndescription: >-\n  Read and send messages through the local emo daemon.\n  Implemented channels: {implemented}.\n---\n\n\
          # emo\n\n\
          {ACCESS_DISCOVERY}\n\n\
          {PORTABLE_QUICKSTART}\n\n\
@@ -2637,7 +2636,7 @@ pub fn guide_text() -> String {
          WhatsApp Cloud and Messenger receive are not implemented. Do not claim Viber, WhatsApp \
          Cloud, or Messenger can receive messages.\n\n\
          Email (`email`, 邮件) is one unified channel: mailboxes and providers are internal \
-         accounts, not separate channels. CLI email sends use the separate `emo send --channel email` recipe: \
+         accounts, not separate channels. CLI email sends use the separate `emo --home <home> send --channel email` recipe: \
          one bounded JSON header line and the body via an in-memory stdin pipe, never argv or shell history. \
          The first call prepares a short-lived opaque draft; a later request would supply that draft and the identical body/file bytes. \
          The draft is a binding/replay-control handle, not an approval capability. Every To/Cc/Bcc recipient \
@@ -2645,7 +2644,7 @@ pub fn guide_text() -> String {
          send, including text-only or allowlisted mail, requires explicit per-send owner approval. No trustworthy \
          owner-provenance broker is currently configured, so Harness and CLI approval attempts fail closed with \
          `human_approval_unavailable`; never use a TTY, typed phrase, or raw IPC call as proof of approval. \
-         For review, `emo email approve --draft -` accepts the handle on one bounded stdin line, not argv. \
+         For review, `emo --home <home> email approve --draft -` accepts the handle on one bounded stdin line, not argv. \
          The integration point is a separate owner-only broker that binds a single-use, expiring approval to the \
          exact operation, destination, body hash, and attachment labels without returning an approval secret to \
          the Harness. Replies use a thread or message id from `list_conversations` or `read_messages`; sends need \
@@ -2678,7 +2677,7 @@ Channel plugins do not grant attachment capability; sending is disabled until th
          non-interactive callers can only prepare an exact pending send and receive metadata only; \
          the daemon rejects direct LINE sends and requires a single-use, operation-bound owner \
          confirmation before budget charging or adapter execution. The owner must inspect the exact \
-         destination and content, then run `emo approve-line-send <operation_id>` with both stdin and \
+         destination and content, then run `emo --home <home> approve-line-send <operation_id>` with both stdin and \
          stderr attached to visible interactive terminals and `EMO_LINE_SEND_CONFIRMATION_KEY` set. \
          The preview escapes controls and bidirectional formatting; `--yes` never bypasses it. The \
          key and pending bodies stay in memory only. A `sent_but_recording_failed` result means the \
@@ -3491,7 +3490,7 @@ mod tests {
         assert!(!guide.contains("--email-json"));
         assert!(!guide.contains("planned but not implemented"));
         assert!(guide.contains("single-use, operation-bound owner confirmation"));
-        assert!(guide.contains("emo approve-line-send <operation_id>"));
+        assert!(guide.contains("emo --home <home> approve-line-send <operation_id>"));
         assert!(guide.contains("EMO_LINE_SEND_CONFIRMATION_KEY"));
     }
 

@@ -395,10 +395,10 @@ Every Harness connects to the same resident daemon over the local Unix socket.
 
 ## Manual fallback
 
-For the [portable access contract](unified-access.md), use `emo access-guide`
+For the [portable access contract](unified-access.md), use `emo --home <home> access-guide`
 from a trusted installed binary even without a checkout. Its `--format manifest`
 and `--format schema` outputs are the release-matched template and validation
-schema. Adapt native Skill frontmatter and config rather than copying a generic
+schema for the **unexpanded release template only**. After substituting trusted absolute paths, use the native Harness to validate its config. Bind every CLI child to the same configured MCP home by passing `--home <home>`; never fall back to an ambient home. Adapt native Skill frontmatter and config rather than copying a generic
 Markdown guide verbatim.
 
 Use these when a Harness stores configuration somewhere else, when setup could
@@ -469,14 +469,14 @@ Rejected desktop list/read requests return a nonzero CLI status or MCP `isError:
 ### CLI-only Harness
 
 ```text
-emo doctor --offline --json
-emo doctor                  # live; may start the resident daemon
-emo status
-emo channels
-emo --json recv --conversation <conversation-id> --ids-only
-emo --json recv --conversation <conversation-id> --ids-only --wait --timeout 30 --wait-id incoming-1
-emo cancel-wait --wait-id incoming-1
-emo desktop-status --connector wechat
+emo --home <home> doctor --offline --json
+emo --home <home> doctor                  # live; may start the resident daemon
+emo --home <home> status
+emo --home <home> channels
+emo --home <home> --json recv --conversation <conversation-id> --ids-only
+emo --home <home> --json recv --conversation <conversation-id> --ids-only --wait --timeout 30 --wait-id incoming-1
+emo --home <home> cancel-wait --wait-id incoming-1
+emo --home <home> desktop-status --connector wechat
 ```
 
 For non-email text send, use the [portable direct argv and in-memory stdin

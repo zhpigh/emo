@@ -56,10 +56,12 @@ fn binary_only_access_guide_and_printed_fallback_match_release_assets() {
     write_executable(&daemon, "#!/bin/sh\nexit 1\n");
     let run = |args: &[&str]| {
         let result = Command::new(&cli)
+            .arg("--home")
+            .arg(&home)
             .args(args)
             .env_clear()
             .env("HOME", &user)
-            .env("EMO_HOME", &home)
+            .env("EMO_HOME", root.path().join("ambient-unused"))
             .env("PATH", root.path())
             .env("EMO_MCP_BIN", &mcp)
             .env("EMO_DAEMON_BIN", &daemon)
@@ -107,8 +109,9 @@ fn binary_only_access_guide_and_printed_fallback_match_release_assets() {
     let guide = std::fs::read_to_string(home.join("GUIDE.md")).unwrap();
     assert!(guide.contains(setup::PORTABLE_QUICKSTART.trim_end()));
     assert_eq!(guide, setup::guide_text());
-    assert!(guide.contains("emo access-guide --format manifest"));
-    assert!(guide.contains("emo access-guide --format schema"));
+    assert!(guide.contains("emo --home <home> access-guide --format manifest"));
+    assert!(guide.contains("emo --home <home> access-guide --format schema"));
+    assert!(!root.path().join("ambient-unused").exists());
 }
 
 #[test]
@@ -315,6 +318,23 @@ fn config_only_setup_writes_configs_without_starting_the_daemon() {
         "config-only setup failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
+    let native = std::fs::read_to_string(user.path().join(".claude/skills/emo/SKILL.md")).unwrap();
+    let (header, skill) = native
+        .strip_prefix("---\n")
+        .unwrap()
+        .split_once("\n---\n")
+        .unwrap();
+    let document = yaml_edit::YamlFile::parse(header).to_result().unwrap();
+    let fields = document.document().unwrap().as_mapping().unwrap();
+    assert!(yaml_edit::yaml_eq(&fields.get("name").unwrap(), &"emo"));
+    let description = fields
+        .get("description")
+        .unwrap()
+        .as_scalar()
+        .unwrap()
+        .as_string();
+    assert!(description.contains("Implemented channels:"));
+    assert!(skill.contains(setup::PORTABLE_QUICKSTART.trim_end()));
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("UNVERIFIED"));
     assert!(!stdout.contains("daemon ready"));

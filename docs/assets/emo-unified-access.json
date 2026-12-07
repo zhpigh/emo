@@ -2,13 +2,15 @@
   "schema_version": "1.0",
   "kind": "emo-unified-skill",
   "name": "emo",
-  "description": "Portable v1 subset; not a complete runtime catalog. Adapt native Harness config and Skill format. Use live tools/list schemas for calls.",
+  "description": "Unexpanded portable v1 release template. Validate before substitution. Obtain the trusted absolute CLI executable and the exact absolute EMO_HOME from the same trusted MCP configuration; never infer them from ambient environment, input or cwd. If unavailable or ambiguous, stop. Validate expanded native config separately with the Harness.",
   "authority": "docs/unified-access.md",
   "commands": [
     {
       "id": "setup",
       "argv": [
         "<absolute path to emo>",
+        "--home",
+        "<absolute path to the daemon home>",
         "setup",
         "--dry-run"
       ],
@@ -20,6 +22,8 @@
       "id": "doctor",
       "argv": [
         "<absolute path to emo>",
+        "--home",
+        "<absolute path to the daemon home>",
         "doctor",
         "--offline"
       ],
@@ -31,6 +35,8 @@
       "id": "send",
       "argv": [
         "<absolute path to emo>",
+        "--home",
+        "<absolute path to the daemon home>",
         "send",
         "--channel",
         "<feishu|dingtalk|qq|wecom>",
@@ -46,6 +52,8 @@
       "id": "recv",
       "argv": [
         "<absolute path to emo>",
+        "--home",
+        "<absolute path to the daemon home>",
         "--json",
         "recv",
         "--conversation",
@@ -60,6 +68,8 @@
       "id": "desktop-status",
       "argv": [
         "<absolute path to emo>",
+        "--home",
+        "<absolute path to the daemon home>",
         "desktop-status",
         "--connector",
         "wechat"
@@ -266,15 +276,25 @@
     "offline": [
       [
         "<absolute path to emo>",
+        "--home",
+        "<absolute path to the daemon home>",
         "setup",
         "--dry-run"
       ],
       [
         "<absolute path to emo>",
+        "--home",
+        "<absolute path to the daemon home>",
         "doctor",
         "--offline"
       ]
     ],
     "status_claims": "Live doctor may start daemon; local schema PASS is not delivery. External checks remain BLOCKED or UNVERIFIED."
+  },
+  "home_binding": {
+    "source": "mcp_server.env.EMO_HOME",
+    "required_global_cli_option": "--home",
+    "on_missing_relative_or_ambiguous": "stop",
+    "allow_ambient_home": false
   }
 }

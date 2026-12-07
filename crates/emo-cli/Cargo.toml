@@ -45,3 +45,4 @@ serde_json.workspace = true
 tempfile.workspace = true
 tokio.workspace = true
 walkdir.workspace = true
+yaml-edit.workspace = true
