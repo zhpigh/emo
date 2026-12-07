@@ -666,66 +666,45 @@ run_scans() {
     SCAN_FILES_THIS_PASS="$files"
 }
 
-wait_for_daemon() {
-    local deadline=$(( $(date +%s) + CONNECT_TIMEOUT ))
-    local out
-    while [ "$(date +%s)" -le "$deadline" ]; do
-        if ! kill -0 "$DAEMON_PID" 2>/dev/null; then
-            return 1
-        fi
-        if [ -S "$EMO_HOME/run/emo.sock" ] && [ -f "$EMO_HOME/run/capability" ]; then
-            if out=$(run_doctor 2>"$DIAG/doctor.err"); then
-                DOCTOR_OUT="$out"
-                return 0
-            fi
-        fi
-        sleep 1
+# A timeout is a retry budget, never a precondition for the first probe.
+# Zero means one immediate probe (no sleep); a dead daemon is not a timeout.
+wait_for_probe() {
+    local retries=$((10#$1)) probe=$2 deadline=$((SECONDS + 10#$1))
+    while :; do
+        kill -0 "$DAEMON_PID" 2>/dev/null || return 2
+        "$probe" && return 0
+        # The counter also bounds retries if the clock stalls or goes backwards.
+        (( retries > 0 && SECONDS < deadline )) || return 1
+        sleep 1 || return 1
+        retries=$((retries - 1))
+        (( SECONDS <= deadline )) || return 1
     done
-    return 1
 }
 
-wait_for_connected() {
-    local deadline=$(( $(date +%s) + CONNECT_TIMEOUT ))
+probe_daemon() {
     local out
-    while [ "$(date +%s)" -le "$deadline" ]; do
-        if ! kill -0 "$DAEMON_PID" 2>/dev/null; then
-            return 1
-        fi
-        if out=$(run_doctor 2>"$DIAG/doctor.err"); then
-            DOCTOR_OUT="$out"
-            if printf '%s' "$out" | grep -Eq "^[[:space:]]+${CHANNEL_ID}:[[:space:]]+connected=true"; then
-                return 0
-            fi
-        fi
-        sleep 1
-    done
-    return 1
+    [ -S "$EMO_HOME/run/emo.sock" ] && [ -f "$EMO_HOME/run/capability" ] || return 1
+    out=$(run_doctor 2>"$DIAG/doctor.err") || return 1
+    DOCTOR_OUT="$out"
 }
 
-wait_for_inbound() {
-    local deadline=$(( $(date +%s) + INBOUND_TIMEOUT ))
-    local json=""
-    local message_id=""
-    while [ "$(date +%s)" -le "$deadline" ]; do
-        if ! kill -0 "$DAEMON_PID" 2>/dev/null; then
-            return 2
-        fi
-        if json=$(child "$EMO_CLI" --home "$EMO_HOME" \
-            recv --conversation "$TARGET" --limit 100 --json 2>/dev/null); then
-            # `recv --json` emits the shared success envelope:
-            # {"ok":true,"data":{"kind":"messages","messages":[...]},...}.
-            message_id=$(printf '%s\n' "$json" |
-                jq -er --arg marker "$INBOUND_MARKER" --arg source "$CHANNEL_ID" \
-                    --arg target "$TARGET" --arg sender "$SENDER_HASH" --arg mode "$RUN_MODE" \
-                    -f "$SCRIPT_DIR/lib/verify-inbound.jq" 2>/dev/null) || message_id=""
-            if [ -n "$message_id" ]; then
-                INBOUND_MESSAGE_ID="$message_id"
-                return 0
-            fi
-        fi
-        sleep 1
-    done
-    return 1
+probe_connected() {
+    local out
+    out=$(run_doctor 2>"$DIAG/doctor.err") || return 1
+    DOCTOR_OUT="$out"
+    printf '%s' "$out" | grep -Eq "^[[:space:]]+${CHANNEL_ID}:[[:space:]]+connected=true"
+}
+
+probe_inbound() {
+    local json message_id
+    json=$(child "$EMO_CLI" --home "$EMO_HOME" \
+        recv --conversation "$TARGET" --limit 100 --json 2>/dev/null) || return 1
+    message_id=$(printf '%s\n' "$json" |
+        jq -er --arg marker "$INBOUND_MARKER" --arg source "$CHANNEL_ID" \
+            --arg target "$TARGET" --arg sender "$SENDER_HASH" --arg mode "$RUN_MODE" \
+            -f "$SCRIPT_DIR/lib/verify-inbound.jq" 2>/dev/null) || return 1
+    [ -n "$message_id" ] || return 1
+    INBOUND_MESSAGE_ID="$message_id"
 }
 
 stop_real_daemon() {
@@ -1009,14 +988,14 @@ else
     evidence "channel=$CHANNEL" "phase=daemon-start" "mode=live" "daemon=emo-daemon" "home=$EMO_HOME"
 fi
 
-if ! wait_for_daemon; then
+if ! wait_for_probe "$CONNECT_TIMEOUT" probe_daemon; then
     die "$EXIT_DAEMON" "phase=daemon-start result=FAIL: daemon did not become usable"
 fi
 printf '%s' "$DOCTOR_OUT" | grep -q -F "no message persistence: PASS" ||
     die "$EXIT_DAEMON" "phase=daemon-start result=FAIL: emo doctor did not confirm no message persistence"
 evidence "channel=$CHANNEL" "phase=daemon-start" "result=PASS" "socket=$EMO_HOME/run/emo.sock"
 
-if ! wait_for_connected; then
+if ! wait_for_probe "$CONNECT_TIMEOUT" probe_connected; then
     die "$EXIT_DAEMON" "phase=daemon-channel-connect channel=$CHANNEL_ID result=FAIL: channel did not report connected=true within ${CONNECT_TIMEOUT}s"
 fi
 evidence "channel=$CHANNEL" "phase=daemon-channel-connect" "result=PASS" "connected=true" "mode=$RUN_MODE"
@@ -1044,7 +1023,7 @@ else
 fi
 
 inbound_rc=0
-wait_for_inbound || inbound_rc=$?
+wait_for_probe "$INBOUND_TIMEOUT" probe_inbound || inbound_rc=$?
 if [ "$inbound_rc" -eq 2 ]; then
     die "$EXIT_DAEMON" "phase=receive result=FAIL: daemon exited before the inbound marker arrived"
 fi

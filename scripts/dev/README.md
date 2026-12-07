@@ -261,7 +261,9 @@ Channel:
   it defaults to a synthetic, channel-shaped target, so no operator input is
   needed.
 - `--sender-hash`, `--plugin-package`, `--manifest-sha256` — see live preflight above.
-- `--timeout SECONDS` — inbound wait, default `300`.
+- `--timeout SECONDS` — inbound wait, default `300`. Zero makes exactly one
+  immediate non-waiting receive probe on a running daemon; no sleep or retry.
+  The daemon-readiness and channel-connect probes use the same zero-budget rule.
 - `--non-interactive` — refuse a terminal prompt. Live input must be supplied on stdin.
 - `--loopback` — synthetic-only live-orchestration branch (see evidence tier 2).
   Valid only for a real channel id, not `mock`, and not with
