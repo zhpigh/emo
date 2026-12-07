@@ -70,10 +70,73 @@ reference, derived from the generated message identity rather than SMTP status
 text.
 
 Drafts are short-lived (default 120 seconds, maximum 300), in-memory, and
-single-use. They bind the resolved account and identity, actual recipients,
-subject and thread parent, exact body SHA-256, and sanitized attachment names
-and SHA-256 hashes. Missing, expired, reused, cross-draft, or mismatched handles
-fail closed. Pending intents are cleared on daemon shutdown.
+single-use. A monotonic deadline checked under the pending-draft lock prevents a
+backwards wall-clock adjustment from extending the lifetime. The wall-clock
+expiry remains an additional upper bound and the timestamp shown in review.
+Drafts bind the resolved account and identity, actual recipients, effective SMTP
+subject (defaulted/sanitized before review), selected thread handle and resolved
+reply headers, exact body SHA-256, and sanitized attachment names and SHA-256
+hashes. Missing, expired, reused, cross-draft, or mismatched handles fail closed.
+Pending intents are cleared on daemon shutdown.
+
+### What would make an owner-proof issuer trustworthy?
+
+**Decision: do not install an issuer yet.** The existing LINE confirmation
+registry demonstrates how to bind and consume an operation, not how to
+establish human presence: its HMAC authenticates a key holder. Neither that
+key, a terminal prompt, same-user Unix peer credentials, a second socket, nor
+an environment switch proves that the owner saw this mail. The macOS SDK offers
+hardware-key access controls (`kSecAccessControlPrivateKeyUsage` and
+`kSecAccessControlBiometryCurrentSet`); a successful `LAContext` callback by
+itself is not independently verifiable and does not attest to displayed text.
+emo has no enrolled owner key, identity-checked review app, or verified private
+display path. WeChat's Accessibility automation supplies none of these.
+
+A candidate macOS integration must satisfy **all** of the following before
+production delivery can be enabled:
+
+1. **Enroll outside the agent's authority.** Provision a signed, hardened owner
+   app and daemon in a protected installation. Authenticate both ends of a
+   private local review connection by OS-verified code identities (e.g. XPC
+   audit tokens and pinned signing requirements), not PID, UID or file path.
+   Pin the owner's public key in configuration that ordinary clients cannot
+   replace. Only the app may use its non-exportable hardware private key;
+   enrollment, rotation and revocation require independent owner control.
+   Require a supported isolated host whose enrolled biometrics belong only to
+   the intended owner; enrollment changes invalidate the key. No fallback to
+   cached login, passcode, software keys or a successful IPC response.
+2. **Review on demand, not on prepare.** Keep prepare silent. The owner opens
+   the app and selects a draft. Only then fetch a bounded, read-only snapshot
+   over the authenticated connection. Today's pending draft retains digests,
+   not body/file bytes: the implementation must supply immutable bytes in
+   bounded wiping memory and verify them against the commitment. Do not reopen
+   a path, trust a client preview, or use an attachment name/hash as its
+   contents. Show the sending account/From, separately labeled To/Cc/Bcc, exact
+   effective subject, full body, every file's transmitted name and inspectable
+   bytes, and resolved reply parent/References. Render untrusted controls and
+   bidi characters unambiguously; use inert text/byte views, no active MIME,
+   remote resources, preview services or temp files. If a field cannot be
+   displayed privately in full, disable approval. No automatic activation,
+   copy/export, argv, logs, screenshots, window restoration or crash payloads.
+   Verify isolation from desktop automation, screen capture and recording on
+   each supported deployment; a window-sharing hint is not sufficient.
+3. **Authenticate that snapshot.** On a separate explicit Approve action, sign
+   an expiring daemon nonce and the versioned email-submit commitment computed
+   independently from what the app displayed. Authorize that individual key
+   operation with fresh biometric presence, without reuse; keep the OS prompt
+   generic. The daemon verifies the signature with the enrolled public key and
+   recomputes the commitment from its own immutable state. Use a domain- and
+   length-framed challenge that includes the nonce, draft and deadline, never
+   a generic signed “yes”. Keep proof and content off ordinary IPC, CLI and MCP.
+4. **Consume once.** Under the draft lock check nonce, commitment, expiry and
+   single use; reject substitution, replay, cancellation, lock, restart or
+   revocation. Reapply ordinary send/recipient policy before spending budget
+   or calling SMTP. Never retry an ambiguous submission. Drop pending private
+   views on close, eviction, expiry and shutdown. Do not ship until an isolated
+   synthetic host test verifies the app identity, private rendering, key ACL,
+   fresh presence and failure paths. Repository tests exercise only the daemon
+   binding, deadlines and mock transport; they do not establish those host
+   properties.
 
 ## Identity and replies
 
