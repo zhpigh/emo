@@ -6,9 +6,10 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use emo_core::{
-    AttachmentRef, Channel, ChannelInfo, ChannelSender, DesktopConnector, DesktopConnectorState,
-    DesktopConversation, DesktopConversationView, DesktopFailure, DesktopReasonCode, Envelope,
-    EventSource, InboundMessage, MessageKind, MessageView, SecretBytes, SentRef, now_unix_ms,
+    AttachmentRef, Channel, ChannelInfo, ChannelReadiness, ChannelSender, DesktopConnector,
+    DesktopConnectorState, DesktopConversation, DesktopConversationView, DesktopFailure,
+    DesktopReasonCode, Envelope, EventSource, InboundMessage, MessageKind, MessageView,
+    SecretBytes, SentRef, now_unix_ms,
 };
 use tokio::sync::watch;
 
@@ -768,15 +769,16 @@ impl WeChatDesktopChannel {
 impl Channel for WeChatDesktopChannel {
     fn info(&self) -> ChannelInfo {
         let status = self.status();
+        let operations_paused = status.reason == DesktopReasonCode::DesktopOperationsPaused;
         ChannelInfo {
             id: CONNECTOR_ID.into(),
             display_name: "微信".into(),
-            connected: status.state == DesktopConnectorState::Ready,
-            degraded: false,
+            connected: status.state == DesktopConnectorState::Ready && !operations_paused,
+            degraded: operations_paused,
             can_send_text: status.capabilities.send_text,
             can_send_file: false,
             can_download: false,
-            readiness: None,
+            readiness: operations_paused.then_some(ChannelReadiness::ImplementedButUnverified),
         }
     }
 

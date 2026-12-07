@@ -3,8 +3,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use emo_core::{
-    Channel, ChannelSender, DesktopConnector, DesktopConnectorState, DesktopReasonCode,
-    EventSource, SecretBytes,
+    Channel, ChannelReadiness, ChannelSender, DesktopConnector, DesktopConnectorState,
+    DesktopReasonCode, EventSource, SecretBytes,
 };
 use tokio::time::timeout;
 
@@ -754,6 +754,13 @@ fn production_constructor_reports_paused_operations() {
     let status = DesktopConnector::status(channel.as_ref());
     assert_eq!(status.state, DesktopConnectorState::Ready);
     assert_eq!(status.reason, DesktopReasonCode::DesktopOperationsPaused);
+    let info = channel.info();
+    assert!(!info.connected);
+    assert!(info.degraded);
+    assert_eq!(
+        info.readiness,
+        Some(ChannelReadiness::ImplementedButUnverified)
+    );
     assert!(!status.capabilities.list_visible_conversations);
     assert!(!status.capabilities.read_visible_conversation);
     assert!(!status.capabilities.send_text);

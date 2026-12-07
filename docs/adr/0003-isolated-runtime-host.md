@@ -26,7 +26,8 @@ no security setting may be weakened and no unofficial protocol may be introduced
 Ordinary personal WeChat has no verifiable official inbound interface, and this
 repository has no real authorized-host evidence that AX polling is a reliable
 inbound stream. Until that blocker is resolved, the connector is detection-only
-and reports `desktop_operations_paused` when the UI is otherwise ready.
+and reports `error` with `desktop_operations_paused` when the bounded structural
+probe recognizes the native tree.
 
 ## Decision
 
@@ -50,9 +51,9 @@ and reports `desktop_operations_paused` when the UI is otherwise ready.
    `needs_permission`, `app_not_running`, `locked`, `ready`,
    `unsupported_version`, or `error`, with a stable reason code. A locked,
    unpermissioned, unversioned, or structurally unrecognized UI never produces
-   an empty success. A structurally ready UI currently carries
-   `desktop_operations_paused` and exposes no message operation. Messages that
-   arrive during lock are not replayed by emo.
+   an empty success. A native tree that passes the bounded structural detector
+   currently carries `error` with `desktop_operations_paused` and exposes no
+   message operation. Messages that arrive during lock are not replayed by emo.
 5. **Deferred target and draft verification.** The target, draft, and send-control
    checks remain in fake-UI negative-control tests. Production operation access
    is paused before any message body, target, draft, or send control is read.
@@ -84,7 +85,7 @@ reports lock; it never tries to defeat it.
 | AX permission absent/revoked | `needs_permission` | No conversation reads, no sends |
 | WeChat not running in the isolated session | `app_not_running` | No conversation reads, no sends |
 | Isolated console locked or its lock state unreadable | `locked` | Operations blocked; possible missed messages |
-| UI is detectable but no reliable official inbound path or authorized-host evidence exists | `ready` + `desktop_operations_paused` | Detection metadata only; list/read/receive/send operations return the pause reason |
+| UI is detectable but no reliable official inbound path or authorized-host evidence exists | `error` + `desktop_operations_paused` | Detection metadata only; list/read/receive/send operations return the pause reason |
 | Client AX identifier reused, absent, or unverified on the real WeChat 4.2.x tree | `error` (`unstable_target_identity` / `ui_structure_unrecognized`) | A future send enablement would require a new probe and target approval |
 | OS or WeChat update breaks AX | `unsupported_version` / `error` (`ui_structure_unrecognized`) | Fail closed until probe and allowlist are rechecked |
 | Send button/draft ambiguous | `error` (`send_control_unavailable` / `draft_mismatch`) | No send or unverified send reported |
