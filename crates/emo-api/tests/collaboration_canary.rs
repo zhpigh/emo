@@ -258,7 +258,7 @@ fn a_collaboration_body_never_reaches_a_written_artifact() {
     // The body is still readable in memory for the actors that are allowed it.
     assert_eq!(
         authority
-            .read_source_body(&owner, &session_id("session-1"))
+            .read_source_body(&owner, &session_id("session-1"), 1_050)
             .unwrap()
             .as_bytes(),
         CANARY.as_bytes()

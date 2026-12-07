@@ -128,13 +128,19 @@ proposed|assigned|awaiting_approval -> expired|cancelled
 
 Handoff states are `proposed`, `accepted`, `returned`, `declined`, `expired`,
 and `cancelled`. Only the current assignee may propose a handoff. Only the
-addressed actor may accept, decline, or return it. Acceptance exposes the
-transient payload to that actor. Returning a payload moves the session to
-`awaiting_approval`; it does not authorize a send.
+addressed actor may accept, decline, or return it while the session is active.
+Acceptance exposes the transient payload to that actor. Returning a payload
+moves the session to `awaiting_approval`; it does not authorize a send. A
+caller-supplied handoff deadline is capped by the fifteen-minute TTL. Cancelling,
+blocking, or expiring a session invalidates its open handoffs and drops their
+transient payloads. The owner may read a returned transient result through the
+handoff reference and must create a fresh owner payload before proposing a
+delivery.
 
 Delivery states are `proposed`, `approved`, `sent`, `rejected`, and `unknown`.
-Only `sent` permits resolution. `unknown` is a stable failure state and must
-not trigger an automatic retry or silent re-approval.
+The daemon records a known refusal as `rejected` and an ambiguous platform
+result as `unknown`. Only `sent` permits resolution. `unknown` is a stable
+failure state and must not trigger an automatic retry or silent re-approval.
 
 ### 5. Revisions, operation ids, and revocation
 
@@ -143,10 +149,12 @@ Every mutating request carries an `operation_id` and an optional
 revocation, session state, destination binding, and expected revision before
 applying the transition. A mismatched revision returns `revision_conflict`.
 
-An operation id with the same operation payload is idempotent. Reusing an
-operation id for different payload returns `operation_id_reused`. The
-operation table is in-memory in this P0 reference model and must not become a
-body-bearing ledger.
+An operation id with the same actor, revision precondition, and operation
+payload is idempotent. Reusing an operation id for different request data
+returns `operation_id_reused`. The operation table is in-memory in this P0
+reference model and must not become a body-bearing ledger. Opaque references
+and source references are validated on wire deserialization and before session
+metadata is created.
 
 Revoking an actor immediately rejects all later operations from that actor
 with `actor_revoked`. Revocation never transfers ownership automatically and
@@ -164,7 +172,7 @@ Replaying it returns `approval_replayed`. A changed body or destination returns
 
 The reference bounds are:
 
-- transient payload TTL: five minutes;
+- transient source and handoff payload TTL: five minutes;
 - handoff TTL: fifteen minutes;
 - owner approval TTL: two minutes.
 

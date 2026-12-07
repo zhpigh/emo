@@ -134,7 +134,8 @@ the calling actor to the authenticated local connection; the actor in a
 `actor_revoked`, `approval_replayed`, `approval_expired`,
 `approval_binding_mismatch`, and `delivery_outcome_unknown` are never
 retryable. An unknown delivery outcome must not trigger an automatic resend
-or a silent re-approval.
+or a silent re-approval. Terminal session states reject later handoff and
+delivery mutations.
 
 ### Bounds
 
@@ -151,8 +152,8 @@ authorized for persistence survives. The next body read returns
 
 - `tests/collaboration_contract.rs` covers the metadata allowlist, visibility,
   unauthorized reads, unauthorized sends, destination changes, approval
-  replay and expiry, actor revocation, revision conflicts, and restart and
-  TTL failures.
+  replay and expiry, actor revocation, revision conflicts, terminal-state
+  invalidation, returned-result reads, and restart and TTL failures.
 - `tests/collaboration_canary.rs` proves a collaboration body never reaches a
   written artifact and that the written facts carry references and digests
   only.

@@ -12,7 +12,7 @@
 //! an actor for transport, and this model re-checks enrollment, revocation,
 //! ownership, and visibility on every operation.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use emo_core::{SecretBytes, hash_bytes};
 
@@ -49,11 +49,17 @@ struct PayloadSlot {
 }
 
 #[derive(Debug)]
+struct SourceBodySlot {
+    body: SecretBytes,
+    expires_at: i64,
+}
+
+#[derive(Debug)]
 struct SessionRecord {
     facts: SessionFacts,
     /// Transient body of the source message. It exists only in memory and is
     /// never serialized.
-    source_body: Option<SecretBytes>,
+    source_body: Option<SourceBodySlot>,
 }
 
 #[derive(Debug)]
@@ -83,6 +89,7 @@ pub struct CollabAuthority {
     sessions: BTreeMap<SessionId, SessionRecord>,
     handoffs: BTreeMap<HandoffId, HandoffRecord>,
     payloads: BTreeMap<PayloadId, PayloadSlot>,
+    used_payload_ids: BTreeSet<PayloadId>,
     deliveries: BTreeMap<DeliveryId, DeliveryRecord>,
     grants: BTreeMap<ApprovalId, ApprovalGrant>,
     /// Applied operations, mapped to the operation digest and the result, so
@@ -139,6 +146,11 @@ impl CollabAuthority {
     ) -> Result<(), CollabError> {
         self.require_owner(owner)?;
         self.require_active(owner)?;
+        if kind == ActorKind::HumanOwner {
+            return Err(CollabError::InvalidInput(
+                "human owner must be bootstrapped".into(),
+            ));
+        }
         if self.actors.contains_key(&actor) {
             return Err(CollabError::InvalidInput(
                 "actor is already enrolled".into(),
@@ -196,6 +208,17 @@ impl CollabAuthority {
         for payload_id in revoked_payloads {
             self.payloads.remove(&payload_id);
         }
+        let affected_sessions: BTreeSet<SessionId> = self
+            .handoffs
+            .values()
+            .filter(|handoff| {
+                handoff.facts.from_actor == *actor || handoff.facts.to_actor == *actor
+            })
+            .map(|handoff| handoff.facts.session_id.clone())
+            .collect();
+        for session_id in affected_sessions {
+            self.invalidate_open_handoffs(&session_id, HandoffState::Cancelled);
+        }
         Ok(())
     }
 
@@ -210,14 +233,19 @@ impl CollabAuthority {
         now: i64,
     ) -> Result<(), CollabError> {
         self.require_active(actor)?;
+        self.expire_due(now);
+        if self.used_payload_ids.contains(&payload_id) {
+            return Err(CollabError::InvalidInput("payload id already used".into()));
+        }
         let digest = hash_bytes(body.as_bytes());
+        self.used_payload_ids.insert(payload_id.clone());
         self.payloads.insert(
             payload_id,
             PayloadSlot {
                 owner: actor.clone(),
                 body,
                 digest,
-                expires_at: now + PAYLOAD_TTL_MS,
+                expires_at: now.saturating_add(PAYLOAD_TTL_MS),
             },
         );
         Ok(())
@@ -265,12 +293,20 @@ impl CollabAuthority {
                 .facts
                 .deadline_at
                 .is_some_and(|deadline| now >= deadline);
+            if let Some(source_body) = &record.source_body
+                && now >= source_body.expires_at
+            {
+                record.source_body = None;
+            }
             if due {
                 record.facts.state = SessionState::Expired;
                 record.facts.revision += 1;
                 record.facts.updated_at = now;
                 expired.push(id.clone());
             }
+        }
+        for session_id in &expired {
+            self.invalidate_open_handoffs(session_id, HandoffState::Expired);
         }
         let expired_payloads: Vec<PayloadId> = self
             .payloads
@@ -316,6 +352,18 @@ impl CollabAuthority {
             delivery.approval_id = None;
             if delivery.status.state == DeliveryState::Approved {
                 delivery.status.state = DeliveryState::Proposed;
+            }
+        }
+        let delivery_statuses: BTreeMap<DeliveryId, DeliveryStatus> = self
+            .deliveries
+            .values()
+            .map(|delivery| (delivery.status.delivery_id.clone(), delivery.status.clone()))
+            .collect();
+        for session in self.sessions.values_mut() {
+            if let Some(status) = &session.facts.delivery
+                && let Some(updated) = delivery_statuses.get(&status.delivery_id)
+            {
+                session.facts.delivery = Some(updated.clone());
             }
         }
         for handoff in self.handoffs.values_mut() {
@@ -377,12 +425,17 @@ impl CollabAuthority {
     /// re-checked against the current visibility and the current memory
     /// state, so an evicted or restarted body fails closed.
     pub fn read_source_body(
-        &self,
+        &mut self,
         actor: &ActorId,
         session_id: &SessionId,
+        now: i64,
     ) -> Result<SecretBytes, CollabError> {
+        self.expire_due(now);
         let visibility = self.visibility(actor, session_id)?;
-        if visibility != Visibility::SourceBody {
+        if !matches!(
+            visibility,
+            Visibility::SourceBody | Visibility::HandoffPayload
+        ) {
             return Err(CollabError::VisibilityDenied);
         }
         let record = self
@@ -396,19 +449,21 @@ impl CollabAuthority {
             .source_body
             .as_ref()
             .ok_or(CollabError::InputUnavailable)?;
-        Ok(body.clone())
+        Ok(body.body.clone())
     }
 
     /// Read the payload of an accepted handoff. Only the addressed actor may
     /// read it, and only after the handoff was accepted.
     pub fn read_handoff_payload(
-        &self,
+        &mut self,
         actor: &ActorId,
         session_id: &SessionId,
         handoff_id: &HandoffId,
         now: i64,
     ) -> Result<SecretBytes, CollabError> {
+        self.expire_due(now);
         self.require_active(actor)?;
+        self.require_session_active(session_id)?;
         let handoff = self
             .handoffs
             .get(handoff_id)
@@ -435,6 +490,49 @@ impl CollabAuthority {
         Ok(slot.body.clone())
     }
 
+    /// Read a returned handoff result for the session owner. The result body is
+    /// transient and can be copied into a fresh owner payload for delivery.
+    pub fn read_handoff_result_payload(
+        &mut self,
+        owner: &ActorId,
+        session_id: &SessionId,
+        handoff_id: &HandoffId,
+        now: i64,
+    ) -> Result<SecretBytes, CollabError> {
+        self.expire_due(now);
+        self.require_active(owner)?;
+        self.require_session_active(session_id)?;
+        let session = self
+            .sessions
+            .get(session_id)
+            .ok_or(CollabError::SessionNotFound)?;
+        if &session.facts.owner != owner {
+            return Err(CollabError::VisibilityDenied);
+        }
+        let handoff = self
+            .handoffs
+            .get(handoff_id)
+            .ok_or(CollabError::HandoffNotFound)?;
+        if &handoff.facts.session_id != session_id {
+            return Err(CollabError::HandoffNotFound);
+        }
+        if handoff.facts.state != HandoffState::Returned {
+            return Err(CollabError::InvalidTransition);
+        }
+        let payload_id = handoff
+            .result_payload
+            .as_ref()
+            .ok_or(CollabError::InputUnavailable)?;
+        let slot = self
+            .payloads
+            .get(payload_id)
+            .ok_or(CollabError::InputUnavailable)?;
+        if now >= slot.expires_at {
+            return Err(CollabError::InputUnavailable);
+        }
+        Ok(slot.body.clone())
+    }
+
     fn apply(
         &mut self,
         actor: &ActorId,
@@ -449,6 +547,12 @@ impl CollabAuthority {
                 deadline_at,
             } => {
                 self.require_owner(actor)?;
+                source.validate()?;
+                if deadline_at.is_some_and(|deadline| now >= deadline) {
+                    return Err(CollabError::InvalidInput(
+                        "session deadline must be in the future".into(),
+                    ));
+                }
                 if self.sessions.contains_key(session_id) {
                     return Err(CollabError::InvalidInput("session already exists".into()));
                 }
@@ -481,6 +585,7 @@ impl CollabAuthority {
             } => {
                 self.require_owner(actor)?;
                 self.require_active(target)?;
+                self.require_session_active(session_id)?;
                 {
                     let record = self.session_mut(session_id)?;
                     Self::check_revision(expected_revision, record.facts.revision)?;
@@ -503,6 +608,7 @@ impl CollabAuthority {
             } => {
                 self.require_owner(actor)?;
                 self.require_active(target)?;
+                self.require_session_active(session_id)?;
                 {
                     let record = self.session_mut(session_id)?;
                     Self::check_revision(expected_revision, record.facts.revision)?;
@@ -525,6 +631,7 @@ impl CollabAuthority {
                 deadline_at,
             } => {
                 self.require_active(to_actor)?;
+                self.require_session_active(session_id)?;
                 self.require_payload_owner(actor, payload_id, now)?;
                 if self.handoffs.contains_key(handoff_id) {
                     return Err(CollabError::InvalidInput("handoff already exists".into()));
@@ -540,6 +647,15 @@ impl CollabAuthority {
                     }
                     record.facts.source.clone()
                 };
+                let expires_at = deadline_at
+                    .map_or(now.saturating_add(HANDOFF_TTL_MS), |deadline| {
+                        deadline.min(now.saturating_add(HANDOFF_TTL_MS))
+                    });
+                if expires_at <= now {
+                    return Err(CollabError::InvalidInput(
+                        "handoff deadline must be in the future".into(),
+                    ));
+                }
                 let facts = HandoffFacts {
                     handoff_id: handoff_id.clone(),
                     session_id: session_id.clone(),
@@ -547,9 +663,9 @@ impl CollabAuthority {
                     to_actor: to_actor.clone(),
                     source_refs: vec![source],
                     expected_output: ExpectedOutput::Text,
-                    deadline_at: *deadline_at,
+                    deadline_at: deadline_at.map(|deadline| deadline.min(expires_at)),
                     created_at: now,
-                    expires_at: now + HANDOFF_TTL_MS,
+                    expires_at,
                     state: HandoffState::Proposed,
                     revision: 1,
                 };
@@ -580,40 +696,62 @@ impl CollabAuthority {
                 session_id,
                 handoff_id,
             } => {
-                let handoff = self.handoff_mut(session_id, handoff_id)?;
-                if &handoff.facts.to_actor != actor {
-                    return Err(CollabError::HandoffNotTarget);
+                self.check_session_revision(session_id, expected_revision)?;
+                self.require_session_active(session_id)?;
+                let facts = {
+                    let handoff = self.handoff_mut(session_id, handoff_id)?;
+                    if &handoff.facts.to_actor != actor {
+                        return Err(CollabError::HandoffNotTarget);
+                    }
+                    if handoff.facts.state == HandoffState::Expired {
+                        return Err(CollabError::HandoffExpired);
+                    }
+                    if handoff.facts.state != HandoffState::Proposed {
+                        return Err(CollabError::InvalidTransition);
+                    }
+                    if now >= handoff.facts.expires_at {
+                        handoff.facts.state = HandoffState::Expired;
+                        return Err(CollabError::HandoffExpired);
+                    }
+                    handoff.facts.state = HandoffState::Accepted;
+                    handoff.facts.revision += 1;
+                    handoff.facts.clone()
+                };
+                {
+                    let session = self.session_mut(session_id)?;
+                    session.facts.revision += 1;
+                    session.facts.updated_at = now;
                 }
-                if handoff.facts.state == HandoffState::Expired {
-                    return Err(CollabError::HandoffExpired);
-                }
-                if handoff.facts.state != HandoffState::Proposed {
-                    return Err(CollabError::InvalidTransition);
-                }
-                if now >= handoff.facts.expires_at {
-                    handoff.facts.state = HandoffState::Expired;
-                    return Err(CollabError::HandoffExpired);
-                }
-                handoff.facts.state = HandoffState::Accepted;
-                handoff.facts.revision += 1;
-                Ok(CollabResult::Handoff {
-                    facts: handoff.facts.clone(),
-                })
+                Ok(CollabResult::Handoff { facts })
             }
             CollabOperation::ReturnHandoff {
                 session_id,
                 handoff_id,
                 payload_id,
             } => {
-                self.require_payload_owner(actor, payload_id, now)?;
+                self.check_session_revision(session_id, expected_revision)?;
+                self.require_session_active(session_id)?;
                 {
-                    let handoff = self.handoff_mut(session_id, handoff_id)?;
+                    let handoff = self
+                        .handoffs
+                        .get(handoff_id)
+                        .ok_or(CollabError::HandoffNotFound)?;
+                    if &handoff.facts.session_id != session_id {
+                        return Err(CollabError::HandoffNotFound);
+                    }
                     if &handoff.facts.to_actor != actor {
                         return Err(CollabError::HandoffNotTarget);
+                    }
+                    if handoff.facts.state == HandoffState::Expired {
+                        return Err(CollabError::HandoffExpired);
                     }
                     if handoff.facts.state != HandoffState::Accepted {
                         return Err(CollabError::InvalidTransition);
                     }
+                }
+                self.require_payload_owner(actor, payload_id, now)?;
+                {
+                    let handoff = self.handoff_mut(session_id, handoff_id)?;
                     handoff.facts.state = HandoffState::Returned;
                     handoff.facts.revision += 1;
                     handoff.result_payload = Some(payload_id.clone());
@@ -637,21 +775,32 @@ impl CollabAuthority {
                 session_id,
                 handoff_id,
             } => {
-                let handoff = self.handoff_mut(session_id, handoff_id)?;
-                if &handoff.facts.to_actor != actor {
-                    return Err(CollabError::HandoffNotTarget);
+                self.check_session_revision(session_id, expected_revision)?;
+                self.require_session_active(session_id)?;
+                let facts = {
+                    let handoff = self.handoff_mut(session_id, handoff_id)?;
+                    if &handoff.facts.to_actor != actor {
+                        return Err(CollabError::HandoffNotTarget);
+                    }
+                    if handoff.facts.state == HandoffState::Expired {
+                        return Err(CollabError::HandoffExpired);
+                    }
+                    if !matches!(
+                        handoff.facts.state,
+                        HandoffState::Proposed | HandoffState::Accepted
+                    ) {
+                        return Err(CollabError::InvalidTransition);
+                    }
+                    handoff.facts.state = HandoffState::Declined;
+                    handoff.facts.revision += 1;
+                    handoff.facts.clone()
+                };
+                {
+                    let session = self.session_mut(session_id)?;
+                    session.facts.revision += 1;
+                    session.facts.updated_at = now;
                 }
-                if !matches!(
-                    handoff.facts.state,
-                    HandoffState::Proposed | HandoffState::Accepted
-                ) {
-                    return Err(CollabError::InvalidTransition);
-                }
-                handoff.facts.state = HandoffState::Declined;
-                handoff.facts.revision += 1;
-                Ok(CollabResult::Handoff {
-                    facts: handoff.facts.clone(),
-                })
+                Ok(CollabResult::Handoff { facts })
             }
             CollabOperation::ProposeDelivery {
                 session_id,
@@ -661,10 +810,11 @@ impl CollabAuthority {
                 conversation_id,
             } => {
                 self.require_owner(actor)?;
+                self.require_session_active(session_id)?;
                 if self.deliveries.contains_key(delivery_id) {
                     return Err(CollabError::InvalidInput("delivery already exists".into()));
                 }
-                let body_digest = self.payload_digest(payload_id, now)?;
+                let body_digest = self.payload_digest_owned(actor, payload_id, now)?;
                 let _source = {
                     let record = self.session_mut(session_id)?;
                     Self::check_revision(expected_revision, record.facts.revision)?;
@@ -713,7 +863,8 @@ impl CollabAuthority {
             } => {
                 self.require_owner(actor)?;
                 self.check_session_revision(session_id, expected_revision)?;
-                let body_digest = {
+                self.require_session_active(session_id)?;
+                let expired_approval = {
                     let delivery = self
                         .deliveries
                         .get(delivery_id)
@@ -721,11 +872,49 @@ impl CollabAuthority {
                     if delivery.session_id != *session_id {
                         return Err(CollabError::SessionNotFound);
                     }
-                    if delivery.status.state != DeliveryState::Proposed {
-                        return Err(CollabError::InvalidTransition);
+                    match delivery.status.state {
+                        DeliveryState::Proposed => None,
+                        DeliveryState::Approved => {
+                            let approval_id = delivery
+                                .approval_id
+                                .clone()
+                                .ok_or(CollabError::ApprovalRequired)?;
+                            match self.grants.get(&approval_id) {
+                                Some(grant) if grant.consumed => {
+                                    return Err(CollabError::ApprovalReplayed);
+                                }
+                                Some(grant) if now < grant.expires_at => {
+                                    return Err(CollabError::InvalidTransition);
+                                }
+                                _ => Some(approval_id),
+                            }
+                        }
+                        _ => return Err(CollabError::InvalidTransition),
                     }
-                    delivery.status.body_digest.clone()
                 };
+                if let Some(approval_id) = expired_approval {
+                    self.grants.remove(&approval_id);
+                    let status = {
+                        let delivery = self
+                            .deliveries
+                            .get_mut(delivery_id)
+                            .expect("delivery exists");
+                        delivery.status.state = DeliveryState::Proposed;
+                        delivery.approval_id = None;
+                        delivery.status.clone()
+                    };
+                    let session = self.session_mut(session_id)?;
+                    session.facts.delivery = Some(status);
+                    session.facts.revision += 1;
+                    session.facts.updated_at = now;
+                }
+                let payload_id = self
+                    .deliveries
+                    .get(delivery_id)
+                    .ok_or(CollabError::SessionNotFound)?
+                    .payload_id
+                    .clone();
+                let body_digest = self.payload_digest(&payload_id, now)?;
                 self.approval_counter += 1;
                 let grant = ApprovalGrant {
                     approval_id: ApprovalId::new(format!("approval-{}", self.approval_counter))?,
@@ -733,20 +922,22 @@ impl CollabAuthority {
                     delivery_id: delivery_id.clone(),
                     body_digest,
                     approved_at: now,
-                    expires_at: now + APPROVAL_TTL_MS,
+                    expires_at: now.saturating_add(APPROVAL_TTL_MS),
                     consumed: false,
                 };
-                {
+                let status = {
                     let delivery = self
                         .deliveries
                         .get_mut(delivery_id)
                         .expect("delivery exists");
                     delivery.status.state = DeliveryState::Approved;
                     delivery.approval_id = Some(grant.approval_id.clone());
-                }
+                    delivery.status.clone()
+                };
                 self.grants.insert(grant.approval_id.clone(), grant.clone());
                 {
                     let session = self.session_mut(session_id)?;
+                    session.facts.delivery = Some(status);
                     session.facts.revision += 1;
                     session.facts.updated_at = now;
                 }
@@ -758,6 +949,7 @@ impl CollabAuthority {
             } => {
                 self.require_owner(actor)?;
                 self.check_session_revision(session_id, expected_revision)?;
+                self.require_session_active(session_id)?;
                 let approval_id = {
                     let delivery = self
                         .deliveries
@@ -805,9 +997,11 @@ impl CollabAuthority {
                 delivery_id,
                 sent,
                 unknown,
+                rejected,
             } => {
                 self.require_owner(actor)?;
                 self.check_session_revision(session_id, expected_revision)?;
+                self.require_session_active(session_id)?;
                 let (approval_id, payload_id) = self
                     .deliveries
                     .get(delivery_id)
@@ -831,7 +1025,10 @@ impl CollabAuthority {
                 if !approval.consumed {
                     return Err(CollabError::ApprovalRequired);
                 }
-                if !unknown && self.payload_digest(&payload_id, now)? != approval.body_digest {
+                if !unknown
+                    && !rejected
+                    && self.payload_digest(&payload_id, now)? != approval.body_digest
+                {
                     return Err(CollabError::ApprovalBindingMismatch);
                 }
                 let status = {
@@ -842,26 +1039,36 @@ impl CollabAuthority {
                     if delivery.status.state != DeliveryState::Approved {
                         return Err(CollabError::InvalidTransition);
                     }
+                    let mut status = delivery.status.clone();
                     if *unknown {
-                        if sent.is_some() {
+                        if sent.is_some() || *rejected {
                             return Err(CollabError::InvalidInput(
-                                "an unknown delivery cannot include a sent reference".into(),
+                                "an unknown delivery cannot include another outcome".into(),
                             ));
                         }
-                        delivery.status.state = DeliveryState::Unknown;
+                        status.state = DeliveryState::Unknown;
+                    } else if *rejected {
+                        if sent.is_some() {
+                            return Err(CollabError::InvalidInput(
+                                "a rejected delivery cannot include a sent reference".into(),
+                            ));
+                        }
+                        status.state = DeliveryState::Rejected;
                     } else {
                         let sent_ref = sent.clone().ok_or(CollabError::InvalidInput(
                             "a delivery result needs a sent reference".into(),
                         ))?;
-                        if sent_ref.channel != delivery.status.channel
-                            || sent_ref.conversation_id != delivery.status.conversation_id
+                        if sent_ref.channel != status.channel
+                            || sent_ref.conversation_id != status.conversation_id
                         {
                             return Err(CollabError::DestinationMismatch);
                         }
-                        delivery.status.state = DeliveryState::Sent;
-                        delivery.status.sent_ref = Some(sent_ref);
+                        status.state = DeliveryState::Sent;
+                        status.sent_ref = Some(sent_ref);
                     }
-                    delivery.status.clone()
+                    status.validate()?;
+                    delivery.status = status.clone();
+                    status
                 };
                 {
                     let session = self.session_mut(session_id)?;
@@ -876,6 +1083,7 @@ impl CollabAuthority {
             }
             CollabOperation::ResolveSession { session_id } => {
                 self.require_owner(actor)?;
+                self.require_session_active(session_id)?;
                 {
                     let session = self.session_mut(session_id)?;
                     Self::check_revision(expected_revision, session.facts.revision)?;
@@ -896,6 +1104,7 @@ impl CollabAuthority {
             }
             CollabOperation::BlockSession { session_id } => {
                 self.require_owner(actor)?;
+                self.require_session_active(session_id)?;
                 {
                     let session = self.session_mut(session_id)?;
                     Self::check_revision(expected_revision, session.facts.revision)?;
@@ -906,10 +1115,12 @@ impl CollabAuthority {
                     session.facts.revision += 1;
                     session.facts.updated_at = now;
                 }
+                self.invalidate_open_handoffs(session_id, HandoffState::Cancelled);
                 Ok(self.session_result(session_id, actor))
             }
             CollabOperation::CancelSession { session_id } => {
                 self.require_owner(actor)?;
+                self.require_session_active(session_id)?;
                 {
                     let session = self.session_mut(session_id)?;
                     Self::check_revision(expected_revision, session.facts.revision)?;
@@ -920,6 +1131,7 @@ impl CollabAuthority {
                     session.facts.revision += 1;
                     session.facts.updated_at = now;
                 }
+                self.invalidate_open_handoffs(session_id, HandoffState::Cancelled);
                 Ok(self.session_result(session_id, actor))
             }
         }
@@ -953,6 +1165,44 @@ impl CollabAuthority {
         Self::check_revision(expected_revision, record.facts.revision)
     }
 
+    fn require_session_active(&self, session_id: &SessionId) -> Result<(), CollabError> {
+        let state = self
+            .sessions
+            .get(session_id)
+            .ok_or(CollabError::SessionNotFound)?
+            .facts
+            .state;
+        if state == SessionState::Expired {
+            return Err(CollabError::SessionExpired);
+        }
+        if state.terminal() {
+            return Err(CollabError::InvalidTransition);
+        }
+        Ok(())
+    }
+
+    fn invalidate_open_handoffs(&mut self, session_id: &SessionId, state: HandoffState) {
+        let mut payloads = Vec::new();
+        for handoff in self.handoffs.values_mut() {
+            if handoff.facts.session_id == *session_id
+                && matches!(
+                    handoff.facts.state,
+                    HandoffState::Proposed | HandoffState::Accepted
+                )
+            {
+                handoff.facts.state = state;
+                handoff.facts.revision += 1;
+                payloads.push(handoff.payload_id.clone());
+                if let Some(result_payload) = &handoff.result_payload {
+                    payloads.push(result_payload.clone());
+                }
+            }
+        }
+        for payload_id in payloads {
+            self.payloads.remove(&payload_id);
+        }
+    }
+
     fn check_revision(
         expected_revision: Option<u64>,
         current_revision: u64,
@@ -974,17 +1224,23 @@ impl CollabAuthority {
         Ok(slot.digest.clone())
     }
 
-    fn require_payload(&self, payload_id: &PayloadId, now: i64) -> Result<(), CollabError> {
-        self.payload_digest(payload_id, now).map(|_| ())
-    }
-
     fn require_payload_owner(
         &self,
         actor: &ActorId,
         payload_id: &PayloadId,
         now: i64,
     ) -> Result<(), CollabError> {
-        self.require_payload(payload_id, now)?;
+        self.payload_digest_owned(actor, payload_id, now)
+            .map(|_| ())
+    }
+
+    fn payload_digest_owned(
+        &self,
+        actor: &ActorId,
+        payload_id: &PayloadId,
+        now: i64,
+    ) -> Result<String, CollabError> {
+        let digest = self.payload_digest(payload_id, now)?;
         let payload = self
             .payloads
             .get(payload_id)
@@ -992,7 +1248,7 @@ impl CollabAuthority {
         if &payload.owner != actor {
             return Err(CollabError::VisibilityDenied);
         }
-        Ok(())
+        Ok(digest)
     }
 
     fn require_owner(&self, actor: &ActorId) -> Result<(), CollabError> {
@@ -1050,7 +1306,10 @@ pub fn attach_source_body(
         .sessions
         .get_mut(session_id)
         .ok_or(CollabError::SessionNotFound)?;
-    record.source_body = Some(body);
+    record.source_body = Some(SourceBodySlot {
+        body,
+        expires_at: record.facts.updated_at.saturating_add(PAYLOAD_TTL_MS),
+    });
     Ok(())
 }
 
@@ -1413,6 +1672,225 @@ mod tests {
             CollabError::InputUnavailable
         );
         assert!(authority.session(&session_id("session-1")).is_some());
+    }
+
+    #[test]
+    fn owner_can_read_a_returned_handoff_result() {
+        let (mut authority, owner, first, second) = setup();
+        create_session(
+            &mut authority,
+            &owner,
+            SourceRef::new("feishu", "conv-1", "msg-1"),
+        );
+        assign(&mut authority, &owner, &first);
+        propose_handoff(&mut authority, &first, &second);
+        authority
+            .execute(
+                &request(
+                    &second,
+                    "op-accept",
+                    CollabOperation::AcceptHandoff {
+                        session_id: session_id("session-1"),
+                        handoff_id: handoff_id("handoff-1"),
+                    },
+                ),
+                1_040,
+            )
+            .unwrap();
+        authority
+            .put_payload(
+                &second,
+                payload_id("payload-result"),
+                SecretBytes::from_text("result body"),
+                1_050,
+            )
+            .unwrap();
+        authority
+            .execute(
+                &request(
+                    &second,
+                    "op-return",
+                    CollabOperation::ReturnHandoff {
+                        session_id: session_id("session-1"),
+                        handoff_id: handoff_id("handoff-1"),
+                        payload_id: payload_id("payload-result"),
+                    },
+                ),
+                1_060,
+            )
+            .unwrap();
+        assert_eq!(
+            authority
+                .read_handoff_result_payload(
+                    &owner,
+                    &session_id("session-1"),
+                    &handoff_id("handoff-1"),
+                    1_070,
+                )
+                .unwrap()
+                .as_bytes(),
+            b"result body"
+        );
+        assert_eq!(
+            authority
+                .read_handoff_result_payload(
+                    &first,
+                    &session_id("session-1"),
+                    &handoff_id("handoff-1"),
+                    1_070,
+                )
+                .unwrap_err(),
+            CollabError::VisibilityDenied
+        );
+    }
+
+    #[test]
+    fn terminal_sessions_invalidate_open_handoffs_and_payloads() {
+        let (mut authority, owner, first, second) = setup();
+        create_session(
+            &mut authority,
+            &owner,
+            SourceRef::new("feishu", "conv-1", "msg-1"),
+        );
+        assign(&mut authority, &owner, &first);
+        propose_handoff(&mut authority, &first, &second);
+        authority
+            .execute(
+                &request(
+                    &owner,
+                    "op-cancel",
+                    CollabOperation::CancelSession {
+                        session_id: session_id("session-1"),
+                    },
+                ),
+                1_040,
+            )
+            .unwrap();
+        assert_eq!(
+            authority.handoff(&handoff_id("handoff-1")).unwrap().state,
+            HandoffState::Cancelled
+        );
+        assert_eq!(
+            authority
+                .execute(
+                    &request(
+                        &second,
+                        "op-accept-after-cancel",
+                        CollabOperation::AcceptHandoff {
+                            session_id: session_id("session-1"),
+                            handoff_id: handoff_id("handoff-1"),
+                        },
+                    ),
+                    1_050,
+                )
+                .unwrap_err(),
+            CollabError::InvalidTransition
+        );
+        assert_eq!(
+            authority
+                .read_handoff_payload(
+                    &second,
+                    &session_id("session-1"),
+                    &handoff_id("handoff-1"),
+                    1_050,
+                )
+                .unwrap_err(),
+            CollabError::InvalidTransition
+        );
+    }
+
+    #[test]
+    fn handoff_deadline_is_bounded_and_payload_ids_are_single_use() {
+        let (mut authority, owner, first, second) = setup();
+        create_session(
+            &mut authority,
+            &owner,
+            SourceRef::new("feishu", "conv-1", "msg-1"),
+        );
+        assign(&mut authority, &owner, &first);
+        authority
+            .put_payload(
+                &first,
+                payload_id("payload-1"),
+                SecretBytes::from_text("body"),
+                1_020,
+            )
+            .unwrap();
+        assert_eq!(
+            authority
+                .put_payload(
+                    &first,
+                    payload_id("payload-1"),
+                    SecretBytes::from_text("replacement"),
+                    1_021,
+                )
+                .unwrap_err(),
+            CollabError::InvalidInput("payload id already used".into())
+        );
+        authority
+            .execute(
+                &request(
+                    &first,
+                    "op-handoff-deadline",
+                    CollabOperation::ProposeHandoff {
+                        session_id: session_id("session-1"),
+                        handoff_id: handoff_id("handoff-1"),
+                        to_actor: second,
+                        payload_id: payload_id("payload-1"),
+                        deadline_at: Some(1_100),
+                    },
+                ),
+                1_030,
+            )
+            .unwrap();
+        assert_eq!(
+            authority
+                .handoff(&handoff_id("handoff-1"))
+                .unwrap()
+                .expires_at,
+            1_100
+        );
+        assert_eq!(
+            authority
+                .execute(
+                    &request(
+                        &authority
+                            .handoff(&handoff_id("handoff-1"))
+                            .unwrap()
+                            .to_actor,
+                        "op-accept-deadline",
+                        CollabOperation::AcceptHandoff {
+                            session_id: session_id("session-1"),
+                            handoff_id: handoff_id("handoff-1"),
+                        },
+                    ),
+                    1_101,
+                )
+                .unwrap_err(),
+            CollabError::HandoffExpired
+        );
+    }
+
+    #[test]
+    fn source_body_expires_with_the_transient_payload_bound() {
+        let (mut authority, owner, _first, _second) = setup();
+        create_session(
+            &mut authority,
+            &owner,
+            SourceRef::new("feishu", "conv-1", "msg-1"),
+        );
+        attach_source_body(
+            &mut authority,
+            &session_id("session-1"),
+            SecretBytes::from_text("source body"),
+        )
+        .unwrap();
+        assert_eq!(
+            authority
+                .read_source_body(&owner, &session_id("session-1"), 1_000 + PAYLOAD_TTL_MS + 1,)
+                .unwrap_err(),
+            CollabError::InputUnavailable
+        );
     }
 
     #[test]

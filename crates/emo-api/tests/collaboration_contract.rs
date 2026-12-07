@@ -294,7 +294,7 @@ fn a_harness_cannot_read_a_body_it_was_not_given() {
     assert_eq!(
         fixture
             .authority
-            .read_source_body(&fixture.claude, &session("session-1"))
+            .read_source_body(&fixture.claude, &session("session-1"), 1_020)
             .unwrap()
             .as_bytes(),
         b"the quick brown fox"
@@ -310,7 +310,7 @@ fn a_harness_cannot_read_a_body_it_was_not_given() {
     assert_eq!(
         fixture
             .authority
-            .read_source_body(&fixture.codex, &session("session-1"))
+            .read_source_body(&fixture.codex, &session("session-1"), 1_020)
             .unwrap_err(),
         CollabError::VisibilityDenied
     );
@@ -696,7 +696,7 @@ fn a_revoked_actor_cannot_act_or_read() {
     assert_eq!(
         fixture
             .authority
-            .read_source_body(&fixture.claude, &session("session-1"))
+            .read_source_body(&fixture.claude, &session("session-1"), 1_020)
             .unwrap_err(),
         CollabError::ActorRevoked
     );
@@ -771,7 +771,7 @@ fn a_restart_drops_the_body_and_the_approval() {
     assert_eq!(
         fixture
             .authority
-            .read_source_body(&fixture.owner, &session("session-1"))
+            .read_source_body(&fixture.owner, &session("session-1"), 1_050)
             .unwrap_err(),
         CollabError::InputUnavailable
     );
@@ -946,6 +946,7 @@ fn an_unknown_delivery_outcome_blocks_the_session() {
                         delivery_id: delivery("delivery-1"),
                         sent: None,
                         unknown: true,
+                        rejected: false,
                     },
                 ),
                 1_045,
@@ -978,6 +979,7 @@ fn an_unknown_delivery_outcome_blocks_the_session() {
                     delivery_id: delivery("delivery-1"),
                     sent: None,
                     unknown: true,
+                    rejected: false,
                 },
             ),
             1_050,
@@ -1084,6 +1086,7 @@ fn a_recorded_send_lets_the_owner_resolve_the_session() {
                         size: 10,
                     }),
                     unknown: false,
+                    rejected: false,
                 },
             ),
             1_050,

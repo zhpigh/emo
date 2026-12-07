@@ -112,7 +112,7 @@ impl CollabError {
 
 macro_rules! opaque_ref {
     ($name:ident) => {
-        #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+        #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
         #[serde(transparent)]
         pub struct $name(String);
 
@@ -135,6 +135,16 @@ macro_rules! opaque_ref {
 
             pub fn as_str(&self) -> &str {
                 &self.0
+            }
+        }
+
+        impl<'de> Deserialize<'de> for $name {
+            fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+            where
+                D: serde::Deserializer<'de>,
+            {
+                let value = String::deserialize(deserializer)?;
+                Self::new(value).map_err(serde::de::Error::custom)
             }
         }
 
@@ -199,8 +209,29 @@ pub enum Visibility {
     HandoffPayload,
 }
 
+fn validate_ref_value(name: &str, value: &str) -> Result<(), CollabError> {
+    if value.is_empty() {
+        return Err(CollabError::InvalidInput(format!(
+            "{name} must not be empty"
+        )));
+    }
+    if value.len() > MAX_REF_BYTES {
+        return Err(CollabError::InvalidInput(format!("{name} is too long")));
+    }
+    Ok(())
+}
+
+fn validate_digest_value(name: &str, value: &str) -> Result<(), CollabError> {
+    if value.len() != 64 || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(CollabError::InvalidInput(format!(
+            "{name} must be a SHA-256 hex digest"
+        )));
+    }
+    Ok(())
+}
+
 /// Where a session's source message came from. References only.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SourceRef {
     pub channel: String,
     pub conversation_id: String,
@@ -218,6 +249,50 @@ impl SourceRef {
             conversation_id: conversation_id.into(),
             message_id: message_id.into(),
         }
+    }
+
+    pub fn validate(&self) -> Result<(), CollabError> {
+        for (name, value) in [
+            ("source channel", &self.channel),
+            ("source conversation_id", &self.conversation_id),
+            ("source message_id", &self.message_id),
+        ] {
+            validate_ref_value(name, value)?;
+        }
+        Ok(())
+    }
+}
+
+impl Serialize for SourceRef {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct;
+        self.validate().map_err(serde::ser::Error::custom)?;
+        let mut state = serializer.serialize_struct("SourceRef", 3)?;
+        state.serialize_field("channel", &self.channel)?;
+        state.serialize_field("conversation_id", &self.conversation_id)?;
+        state.serialize_field("message_id", &self.message_id)?;
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for SourceRef {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        struct Fields {
+            channel: String,
+            conversation_id: String,
+            message_id: String,
+        }
+        let fields = Fields::deserialize(deserializer)?;
+        let source = Self::new(fields.channel, fields.conversation_id, fields.message_id);
+        source.validate().map_err(serde::de::Error::custom)?;
+        Ok(source)
     }
 }
 
@@ -330,7 +405,7 @@ pub enum HandoffState {
 }
 
 /// Metadata of one outbound delivery proposal.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeliveryStatus {
     pub delivery_id: DeliveryId,
     pub channel: String,
@@ -340,6 +415,82 @@ pub struct DeliveryStatus {
     pub body_digest: String,
     pub state: DeliveryState,
     pub sent_ref: Option<SentRef>,
+}
+
+impl DeliveryStatus {
+    fn validate(&self) -> Result<(), CollabError> {
+        validate_ref_value("delivery channel", &self.channel)?;
+        validate_ref_value("delivery conversation_id", &self.conversation_id)?;
+        validate_digest_value("delivery body_digest", &self.body_digest)?;
+        match (self.state, &self.sent_ref) {
+            (DeliveryState::Sent, Some(sent)) => {
+                validate_ref_value("sent channel", &sent.channel)?;
+                validate_ref_value("sent conversation_id", &sent.conversation_id)?;
+                validate_ref_value("sent message_id", &sent.message_id)?;
+                if sent.channel != self.channel || sent.conversation_id != self.conversation_id {
+                    return Err(CollabError::DestinationMismatch);
+                }
+            }
+            (DeliveryState::Sent, None) => {
+                return Err(CollabError::InvalidInput(
+                    "sent delivery must include a sent reference".into(),
+                ));
+            }
+            (_, Some(_)) => {
+                return Err(CollabError::InvalidInput(
+                    "only a sent delivery may include a sent reference".into(),
+                ));
+            }
+            (_, None) => {}
+        }
+        Ok(())
+    }
+}
+
+impl Serialize for DeliveryStatus {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct;
+        self.validate().map_err(serde::ser::Error::custom)?;
+        let mut state = serializer.serialize_struct("DeliveryStatus", 6)?;
+        state.serialize_field("delivery_id", &self.delivery_id)?;
+        state.serialize_field("channel", &self.channel)?;
+        state.serialize_field("conversation_id", &self.conversation_id)?;
+        state.serialize_field("body_digest", &self.body_digest)?;
+        state.serialize_field("state", &self.state)?;
+        state.serialize_field("sent_ref", &self.sent_ref)?;
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for DeliveryStatus {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        struct Fields {
+            delivery_id: DeliveryId,
+            channel: String,
+            conversation_id: String,
+            body_digest: String,
+            state: DeliveryState,
+            sent_ref: Option<SentRef>,
+        }
+        let fields = Fields::deserialize(deserializer)?;
+        let status = Self {
+            delivery_id: fields.delivery_id,
+            channel: fields.channel,
+            conversation_id: fields.conversation_id,
+            body_digest: fields.body_digest,
+            state: fields.state,
+            sent_ref: fields.sent_ref,
+        };
+        status.validate().map_err(serde::de::Error::custom)?;
+        Ok(status)
+    }
 }
 
 /// Lifecycle of one delivery proposal.
@@ -360,7 +511,7 @@ pub enum DeliveryState {
 
 /// Metadata of one owner approval. The approval material itself is
 /// memory-only and single-use; this record carries no secret.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ApprovalGrant {
     pub approval_id: ApprovalId,
     pub session_id: SessionId,
@@ -369,6 +520,61 @@ pub struct ApprovalGrant {
     pub approved_at: i64,
     pub expires_at: i64,
     pub consumed: bool,
+}
+
+impl ApprovalGrant {
+    fn validate(&self) -> Result<(), CollabError> {
+        validate_digest_value("approval body_digest", &self.body_digest)
+    }
+}
+
+impl Serialize for ApprovalGrant {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct;
+        self.validate().map_err(serde::ser::Error::custom)?;
+        let mut state = serializer.serialize_struct("ApprovalGrant", 7)?;
+        state.serialize_field("approval_id", &self.approval_id)?;
+        state.serialize_field("session_id", &self.session_id)?;
+        state.serialize_field("delivery_id", &self.delivery_id)?;
+        state.serialize_field("body_digest", &self.body_digest)?;
+        state.serialize_field("approved_at", &self.approved_at)?;
+        state.serialize_field("expires_at", &self.expires_at)?;
+        state.serialize_field("consumed", &self.consumed)?;
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for ApprovalGrant {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        struct Fields {
+            approval_id: ApprovalId,
+            session_id: SessionId,
+            delivery_id: DeliveryId,
+            body_digest: String,
+            approved_at: i64,
+            expires_at: i64,
+            consumed: bool,
+        }
+        let fields = Fields::deserialize(deserializer)?;
+        let grant = Self {
+            approval_id: fields.approval_id,
+            session_id: fields.session_id,
+            delivery_id: fields.delivery_id,
+            body_digest: fields.body_digest,
+            approved_at: fields.approved_at,
+            expires_at: fields.expires_at,
+            consumed: fields.consumed,
+        };
+        grant.validate().map_err(serde::de::Error::custom)?;
+        Ok(grant)
+    }
 }
 
 /// A revisioned collaboration operation.
@@ -443,6 +649,8 @@ pub enum CollabOperation {
         delivery_id: DeliveryId,
         sent: Option<SentRef>,
         unknown: bool,
+        #[serde(default)]
+        rejected: bool,
     },
     /// The owner resolves the session.
     ResolveSession { session_id: SessionId },
@@ -492,6 +700,21 @@ mod tests {
         assert!(SessionId::new("").is_err());
         assert!(SessionId::new("x".repeat(MAX_REF_BYTES)).is_ok());
         assert!(SessionId::new("x".repeat(MAX_REF_BYTES + 1)).is_err());
+    }
+
+    #[test]
+    fn wire_deserialization_rejects_invalid_refs_and_source_refs() {
+        assert!(serde_json::from_str::<SessionId>("\"\"").is_err());
+        assert!(
+            serde_json::from_str::<OperationId>(&format!("\"{}\"", "x".repeat(MAX_REF_BYTES + 1)))
+                .is_err()
+        );
+        assert!(
+            serde_json::from_str::<SourceRef>(
+                r#"{"channel":"","conversation_id":"conv","message_id":"msg"}"#
+            )
+            .is_err()
+        );
     }
 
     #[test]
