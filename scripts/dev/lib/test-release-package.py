@@ -211,19 +211,19 @@ class ReleaseTest(unittest.TestCase):
         entry_fd = os.open(self.out, package['DIRECTORY'])
         try:
             expected = os.stat('emo', dir_fd=entry_fd, follow_symlinks=False)
-            real_stat = os.stat
+            real_rename = os.rename
             replaced = False
 
-            def replace_after_stat(path, *args, **kwargs):
+            def replace_after_rename(source, target, **kwargs):
                 nonlocal replaced
-                result = real_stat(path, *args, **kwargs)
-                if path == 'emo' and not replaced:
-                    (self.out / 'emo').unlink()
+                result = real_rename(source, target, **kwargs)
+                if source == 'emo':
+                    self.assertFalse(replaced)
                     (self.out / 'emo').write_bytes(b'foreign replacement')
                     replaced = True
                 return result
 
-            with patch('os.stat', side_effect=replace_after_stat):
+            with patch('os.rename', side_effect=replace_after_rename):
                 rollback.remove(entry_fd, 'emo', expected)
             self.assertTrue(replaced, 'replacement must follow the initial inode stat')
             survivor = self.out / 'emo'
