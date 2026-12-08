@@ -133,6 +133,20 @@ impl WhatsAppWebhookAdapter {
                     .get("value")
                     .filter(|value| value.is_object())
                     .ok_or(WebhookReject::BadPayload)?;
+                if field != "messages" {
+                    // Meta may mix fields in one POST: `messages` alongside
+                    // `message_template_status_update`, `account_update`,
+                    // `history`, and other subscribed fields. Their official
+                    // payloads carry no `messaging_product` and no
+                    // `metadata.phone_number_id`, because they are not
+                    // addressed to one business phone number. Requiring those
+                    // keys here would reject the whole signed batch and drop
+                    // the valid text in it, and Meta retries a non-2xx POST
+                    // for days. Such a change is therefore checked for
+                    // structure and count only, then ignored.
+                    ignored = count_ignored(events.len(), ignored)?;
+                    continue;
+                }
                 if value.get("messaging_product").and_then(Value::as_str) != Some("whatsapp") {
                     return Err(WebhookReject::BadPayload);
                 }
@@ -144,16 +158,6 @@ impl WhatsAppWebhookAdapter {
                     .ok_or(WebhookReject::BadPayload)?;
                 if profile.platform_identity.as_deref() != Some(phone_number_id) {
                     return Err(WebhookReject::BadPayload);
-                }
-                if field != "messages" {
-                    // Meta may mix fields in one POST: `messages` alongside
-                    // `message_template_status_update`, `history`, and other
-                    // subscribed fields. A change outside this slice is
-                    // ignored per change so a valid text sibling in the same
-                    // batch is still queued. The identity binding above still
-                    // applies to every change.
-                    ignored = count_ignored(events.len(), ignored)?;
-                    continue;
                 }
                 // Delivery-status callbacks for emo's own sends and platform
                 // error notices arrive on the same `messages` field. After the
@@ -547,8 +551,11 @@ mod tests {
     async fn non_messages_field_is_counted_and_its_text_sibling_is_kept() {
         let _lock = ENV_LOCK.lock().await;
         unsafe { std::env::set_var("EMO_TEST_WHATSAPP_APP_SECRET", "test-app-secret") };
-        // Meta may mix fields in one POST. A change for another field must not
-        // discard the valid text in the same batch.
+        // Meta may mix fields in one POST. The official shape of a
+        // non-messages change (for example `message_template_status_update`)
+        // carries no `messaging_product` and no `metadata.phone_number_id`,
+        // because it is not addressed to one business phone number. It must
+        // not discard the valid text in the same batch.
         let mut payload: Value = serde_json::from_slice(&body()).unwrap();
         payload["entry"][0]["changes"]
             .as_array_mut()
@@ -556,12 +563,12 @@ mod tests {
             .push(serde_json::json!({
                 "field": "message_template_status_update",
                 "value": {
-                    "messaging_product": "whatsapp",
-                    "metadata": {
-                        "display_phone_number": "15550000000",
-                        "phone_number_id": "123456789"
-                    },
-                    "event": "synthetic"
+                    "event": "APPROVED",
+                    "message_template_id": "1234567",
+                    "message_template_name": "synthetic_template",
+                    "message_template_language": "en_US",
+                    "reason": "NONE",
+                    "message_template_category": "UTILITY"
                 }
             }));
         let batch = serde_json::to_vec(&payload).unwrap();
@@ -582,10 +589,10 @@ mod tests {
         assert_eq!(ignored, 1);
         assert_eq!(ack.status, 200);
 
-        // The identity binding still applies to every change in the batch, so
-        // a foreign phone number anywhere fails the whole request closed.
+        // The identity binding still applies to a `messages` change: a
+        // foreign phone number fails the whole request closed.
         let mut foreign: Value = serde_json::from_slice(&batch).unwrap();
-        foreign["entry"][0]["changes"][1]["value"]["metadata"]["phone_number_id"] =
+        foreign["entry"][0]["changes"][0]["value"]["metadata"]["phone_number_id"] =
             Value::String("987654321".into());
         let foreign = serde_json::to_vec(&foreign).unwrap();
         assert_eq!(
