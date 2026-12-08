@@ -218,7 +218,7 @@ impl HttpTransport {
         let request = request
             .header("Content-Type", "application/json")
             .header("AuthorizationType", "ilink_bot_token")
-            .header("Authorization", format!("Bearer {token}"))
+            .header("Authorization", format!("Bearer {}", token.as_str()))
             .header("X-WECHAT-UIN", uin)
             .header("iLink-App-Id", "bot")
             .header("iLink-App-ClientVersion", client_version_decimal());

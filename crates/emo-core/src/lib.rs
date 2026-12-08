@@ -712,6 +712,13 @@ pub trait Channel: EventSource + ChannelSender {
     fn send_approval(&self) -> Option<&dyn SendApprovalChannel> {
         None
     }
+
+    /// Channels with an owner-completed interactive login (for example an
+    /// official QR scan) expose it here. The surface never returns a
+    /// credential; ordinary channels return `None`.
+    fn login(&self) -> Option<&dyn LoginChannel> {
+        None
+    }
 }
 
 /// Honest operational readiness for adapters whose public API surface and live
@@ -735,6 +742,91 @@ impl ChannelReadiness {
             Self::LiveVerified => "live_verified",
         }
     }
+}
+
+/// State reported by an owner-completed interactive login flow. It describes
+/// only the login handshake; it never carries a token or other credential.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LoginState {
+    Waiting,
+    Scanned,
+    NeedsVerifyCode,
+    Connected,
+    AlreadyConnected,
+    Expired,
+    VerifyCodeBlocked,
+    Failed,
+}
+
+impl LoginState {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Waiting => "waiting",
+            Self::Scanned => "scanned",
+            Self::NeedsVerifyCode => "needs_verify_code",
+            Self::Connected => "connected",
+            Self::AlreadyConnected => "already_connected",
+            Self::Expired => "expired",
+            Self::VerifyCodeBlocked => "verify_code_blocked",
+            Self::Failed => "failed",
+        }
+    }
+
+    pub fn is_terminal(self) -> bool {
+        matches!(
+            self,
+            Self::Connected
+                | Self::AlreadyConnected
+                | Self::Expired
+                | Self::VerifyCodeBlocked
+                | Self::Failed
+        )
+    }
+}
+
+/// Start of an interactive owner login. `qr_url` is the official QR payload to
+/// render; `login_id` is an opaque handle for later status calls. Neither field
+/// is a credential, and no bot token is returned to an IPC caller.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LoginStart {
+    pub channel: String,
+    pub login_id: String,
+    pub qr_url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_in_ms: Option<i64>,
+}
+
+/// One status observation for an interactive login. This type deliberately has
+/// no credential field: the daemon keeps the confirmed token in memory and
+/// never crosses the IPC boundary with it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LoginStatusView {
+    pub channel: String,
+    pub login_id: String,
+    pub state: LoginState,
+    pub needs_verify_code: bool,
+    pub message: String,
+}
+
+/// Owner-completed interactive login surface. Channels that support an
+/// out-of-band QR/PIN handshake implement this so the daemon and CLI can drive
+/// it without exposing credentials over IPC.
+#[async_trait::async_trait]
+pub trait LoginChannel: Send + Sync {
+    async fn login_start(&self) -> EmoResult<LoginStart>;
+
+    /// Observe one status step. `verify_code` is the phone-displayed PIN and is
+    /// only forwarded when the server asks for it; implementations must not
+    /// retain it beyond the request.
+    async fn login_status(
+        &self,
+        login_id: &str,
+        verify_code: Option<&str>,
+    ) -> EmoResult<LoginStatusView>;
+
+    /// Revoke the current session, zeroizing any in-memory credential.
+    async fn logout(&self) -> EmoResult<()>;
 }
 
 /// Content-free preview returned before a confirmed send. The one-time

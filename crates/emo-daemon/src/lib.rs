@@ -8,6 +8,7 @@ pub mod confirmation;
 pub mod host_channels;
 pub mod ipc;
 pub mod lock;
+pub mod login;
 pub mod paths;
 pub mod ring;
 pub mod server;

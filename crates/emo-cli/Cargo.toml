@@ -25,6 +25,7 @@ emo-onboarding.workspace = true
 emo-email-onboarding.workspace = true
 emo-store.workspace = true
 fs2.workspace = true
+qrcodegen.workspace = true
 rustix = { version = "1", features = ["event", "fs", "process"] }
 libc = "0.2"
 serde.workspace = true

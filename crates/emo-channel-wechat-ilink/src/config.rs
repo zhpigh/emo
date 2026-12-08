@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use emo_core::{EmoError, EmoResult};
 use url::Url;
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 pub const ENV_ENABLE: &str = "EMO_WECHAT_ILINK";
 pub const ENV_TOKEN: &str = "EMO_WECHAT_ILINK_TOKEN";
@@ -32,13 +32,23 @@ pub const MAX_TOKEN_BYTES: usize = 4096;
 pub const MAX_ID_BYTES: usize = 512;
 pub const MAX_TARGETS: usize = 256;
 
+/// Session identity bound to the live token. It is empty while the daemon is
+/// waiting for an owner QR login.
+#[derive(Default)]
+struct Identity {
+    user_id: String,
+    bot_id: Option<String>,
+    /// True when the owner's own id was added because no explicit allowlist
+    /// was configured; logout removes exactly that implicit entry.
+    implicit_owner_target: bool,
+}
+
 #[derive(Clone)]
 pub struct WeChatIlinkConfig {
     token: Arc<Mutex<Zeroizing<String>>>,
-    user_id: String,
-    bot_id: Option<String>,
+    identity: Arc<Mutex<Identity>>,
     base_url: Url,
-    allowed_targets: BTreeSet<String>,
+    allowed_targets: Arc<Mutex<BTreeSet<String>>>,
     poll_timeout: Duration,
     request_timeout: Duration,
     session_ttl: Duration,
@@ -86,10 +96,13 @@ impl WeChatIlinkConfig {
         let route_tag = route_tag.map(clean_route_tag).transpose()?;
         Ok(Self {
             token: Arc::new(Mutex::new(Zeroizing::new(token))),
-            user_id,
-            bot_id,
+            identity: Arc::new(Mutex::new(Identity {
+                user_id,
+                bot_id,
+                implicit_owner_target: false,
+            })),
             base_url,
-            allowed_targets,
+            allowed_targets: Arc::new(Mutex::new(allowed_targets)),
             poll_timeout,
             request_timeout,
             session_ttl,
@@ -120,8 +133,8 @@ impl WeChatIlinkConfig {
         {
             return Ok(None);
         }
-        let token = required_env(ENV_TOKEN)?;
-        let user_id = required_env(ENV_USER_ID)?;
+        let token = optional_env(ENV_TOKEN)?.map(Zeroizing::new);
+        let user_id = optional_env(ENV_USER_ID)?;
         let bot_id = optional_env(ENV_BOT_ID)?;
         let base_url = optional_env(ENV_BASE_URL)?.unwrap_or_else(|| DEFAULT_BASE_URL.to_owned());
         let targets = parse_targets(optional_env(ENV_ALLOWED_TARGETS)?.as_deref().unwrap_or(""))?;
@@ -129,40 +142,138 @@ impl WeChatIlinkConfig {
         let request_timeout = duration_env(ENV_REQUEST_TIMEOUT_MS, DEFAULT_REQUEST_TIMEOUT_MS)?;
         let session_ttl = duration_env(ENV_SESSION_TTL_MS, DEFAULT_SESSION_TTL_MS)?;
         let route_tag = optional_env(ENV_ROUTE_TAG)?;
-        Self::new(
-            token,
-            user_id,
-            bot_id,
+        match (token, user_id) {
+            // Owner-supplied env credentials keep the original route.
+            (Some(token), Some(user_id)) => Self::new(
+                token.to_string(),
+                user_id,
+                bot_id,
+                base_url,
+                targets,
+                poll_timeout,
+                request_timeout,
+                session_ttl,
+                route_tag,
+            )
+            .map(Some),
+            // No credentials: the channel waits for `emo wechat login`.
+            (None, None) if bot_id.is_none() => Self::awaiting_login(
+                base_url,
+                targets,
+                poll_timeout,
+                request_timeout,
+                session_ttl,
+                route_tag,
+            )
+            .map(Some),
+            (None, None) => Err(EmoError::Channel(format!(
+                "{ENV_BOT_ID} requires {ENV_TOKEN} and {ENV_USER_ID}; omit all three to use `emo wechat login`"
+            ))),
+            _ => Err(EmoError::Channel(format!(
+                "{ENV_TOKEN} and {ENV_USER_ID} must be set together; omit both to use `emo wechat login`"
+            ))),
+        }
+    }
+
+    /// Build a channel configuration with no credentials. The daemon loads it
+    /// so an owner can complete the official QR login over local IPC; polling
+    /// and sends stay unavailable until [`Self::install_session`] succeeds.
+    pub fn awaiting_login(
+        base_url: impl AsRef<str>,
+        allowed_targets: impl IntoIterator<Item = String>,
+        poll_timeout: Duration,
+        request_timeout: Duration,
+        session_ttl: Duration,
+        route_tag: Option<String>,
+    ) -> EmoResult<Self> {
+        let config = Self::new(
+            "pending",
+            "pending",
+            None,
             base_url,
-            targets,
+            allowed_targets,
             poll_timeout,
             request_timeout,
             session_ttl,
             route_tag,
-        )
-        .map(Some)
+        )?;
+        config.clear_session();
+        Ok(config)
     }
 
-    pub fn token(&self) -> String {
-        self.token.lock().unwrap().to_string()
+    /// True when a non-empty token is installed.
+    pub fn has_session(&self) -> bool {
+        !self.token.lock().unwrap().is_empty()
+    }
+
+    /// Install a token confirmed by the official QR flow into the shared
+    /// in-memory buffer. The previous buffer is zeroized first. When no
+    /// explicit allowlist was configured, only the logged-in owner's own id
+    /// becomes a target; visibility is never widened beyond that.
+    pub fn install_session(
+        &self,
+        token: Zeroizing<String>,
+        user_id: &str,
+        bot_id: Option<&str>,
+    ) -> EmoResult<()> {
+        validate_secret(&token, ENV_TOKEN)?;
+        let user_id = clean_id(user_id.to_owned(), ENV_USER_ID)?;
+        let bot_id = bot_id
+            .map(|value| clean_id(value.to_owned(), ENV_BOT_ID))
+            .transpose()?;
+        self.clear_session();
+        {
+            let mut buffer = self.token.lock().unwrap();
+            buffer.zeroize();
+            buffer.push_str(&token);
+        }
+        let mut identity = self.identity.lock().unwrap();
+        let mut targets = self.allowed_targets.lock().unwrap();
+        identity.implicit_owner_target = targets.is_empty();
+        if identity.implicit_owner_target {
+            targets.insert(user_id.clone());
+        }
+        identity.user_id = user_id;
+        identity.bot_id = bot_id;
+        Ok(())
+    }
+
+    /// Zeroize the token and forget the session identity, removing only an
+    /// implicitly added owner target.
+    pub fn clear_session(&self) {
+        self.token.lock().unwrap().zeroize();
+        let mut identity = self.identity.lock().unwrap();
+        if identity.implicit_owner_target {
+            self.allowed_targets
+                .lock()
+                .unwrap()
+                .remove(&identity.user_id);
+        }
+        identity.user_id.zeroize();
+        identity.bot_id = None;
+        identity.implicit_owner_target = false;
+    }
+
+    pub fn token(&self) -> Zeroizing<String> {
+        Zeroizing::new(self.token.lock().unwrap().as_str().to_owned())
     }
     pub(crate) fn token_handle(&self) -> Arc<Mutex<Zeroizing<String>>> {
         Arc::clone(&self.token)
     }
-    pub fn user_id(&self) -> &str {
-        &self.user_id
+    pub fn user_id(&self) -> String {
+        self.identity.lock().unwrap().user_id.clone()
     }
-    pub fn bot_id(&self) -> Option<&str> {
-        self.bot_id.as_deref()
+    pub fn bot_id(&self) -> Option<String> {
+        self.identity.lock().unwrap().bot_id.clone()
     }
     pub fn base_url(&self) -> &Url {
         &self.base_url
     }
-    pub fn allowed_targets(&self) -> &BTreeSet<String> {
-        &self.allowed_targets
+    pub fn allowed_targets(&self) -> BTreeSet<String> {
+        self.allowed_targets.lock().unwrap().clone()
     }
     pub fn allows_target(&self, target: &str) -> bool {
-        self.allowed_targets.contains(target)
+        self.allowed_targets.lock().unwrap().contains(target)
     }
     pub fn poll_timeout(&self) -> Duration {
         self.poll_timeout
@@ -182,10 +293,11 @@ impl fmt::Debug for WeChatIlinkConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("WeChatIlinkConfig")
             .field("token", &"<redacted>")
-            .field("user_id", &self.user_id)
-            .field("bot_id", &self.bot_id)
+            .field("has_session", &self.has_session())
+            .field("user_id", &self.user_id())
+            .field("bot_id", &self.bot_id())
             .field("base_url", &self.base_url)
-            .field("allowed_targets", &self.allowed_targets)
+            .field("allowed_targets", &self.allowed_targets())
             .field("poll_timeout", &self.poll_timeout)
             .field("request_timeout", &self.request_timeout)
             .field("session_ttl", &self.session_ttl)
@@ -194,9 +306,13 @@ impl fmt::Debug for WeChatIlinkConfig {
     }
 }
 
-fn required_env(name: &str) -> EmoResult<String> {
-    optional_env(name)?
-        .ok_or_else(|| EmoError::Channel(format!("{name} is required when {ENV_ENABLE}=1")))
+fn validate_secret(value: &str, name: &str) -> EmoResult<()> {
+    if value.is_empty() || value.len() > MAX_TOKEN_BYTES || value.chars().any(char::is_whitespace) {
+        return Err(EmoError::Channel(format!(
+            "{name} must be a bounded non-whitespace secret"
+        )));
+    }
+    Ok(())
 }
 
 fn optional_env(name: &str) -> EmoResult<Option<String>> {
@@ -210,11 +326,7 @@ fn optional_env(name: &str) -> EmoResult<Option<String>> {
 }
 
 fn clean_secret(value: String, name: &str) -> EmoResult<String> {
-    if value.is_empty() || value.len() > MAX_TOKEN_BYTES || value.chars().any(char::is_whitespace) {
-        return Err(EmoError::Channel(format!(
-            "{name} must be a bounded non-whitespace secret"
-        )));
-    }
+    validate_secret(&value, name)?;
     Ok(value)
 }
 

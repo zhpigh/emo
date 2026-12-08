@@ -331,13 +331,14 @@ const WECHAT_FIELDS: &[ConfigField] = &[
     },
     ConfigField {
         name: "EMO_WECHAT_ILINK_TOKEN",
-        required: true,
+        // Optional: without the pair the daemon waits for `emo wechat login`.
+        required: false,
         secret: true,
         validation: None,
     },
     ConfigField {
         name: "EMO_WECHAT_ILINK_USER_ID",
-        required: true,
+        required: false,
         secret: false,
         validation: Some(FieldValidation::NonEmpty),
     },
@@ -2011,6 +2012,32 @@ fn diagnose_channel_fields(
     }
 }
 
+/// Official WeChat iLink credentials are optional: with neither set, the
+/// daemon loads the channel idle and waits for `emo wechat login`. A half-set
+/// pair, or a bot id without the pair, is fatal at daemon start, so offline
+/// doctor reports it too. Values are never read, only presence.
+fn diagnose_wechat_login_route(environment: &dyn Environment, reasons: &mut Vec<DiagnosticReason>) {
+    const TOKEN: &str = "EMO_WECHAT_ILINK_TOKEN";
+    const USER_ID: &str = "EMO_WECHAT_ILINK_USER_ID";
+    const BOT_ID: &str = "EMO_WECHAT_ILINK_BOT_ID";
+    let fields: Option<Vec<&'static str>> = match (
+        environment.present(TOKEN),
+        environment.present(USER_ID),
+        environment.present(BOT_ID),
+    ) {
+        (true, false, _) => Some(vec![USER_ID, TOKEN]),
+        (false, true, _) => Some(vec![TOKEN, USER_ID]),
+        (false, false, true) => Some(vec![TOKEN, USER_ID, BOT_ID]),
+        _ => None,
+    };
+    if let Some(fields) = fields {
+        reasons.push(DiagnosticReason::new(
+            reason("partial_credential_pair"),
+            fields,
+        ));
+    }
+}
+
 fn diagnose_channel(
     descriptor: &ChannelDescriptor,
     environment: &dyn Environment,
@@ -2029,6 +2056,14 @@ fn diagnose_channel(
             reason("legacy_desktop_disabled"),
             ["EMO_WECHAT_ILINK", "EMO_WECHAT_DESKTOP"],
         ));
+    }
+    if descriptor.id == "wechat" && diagnostic.enabled {
+        diagnose_wechat_login_route(environment, &mut diagnostic.reasons);
+        diagnostic.configured = if diagnostic.reasons.is_empty() {
+            ConfiguredState::Configured
+        } else {
+            ConfiguredState::Invalid
+        };
     }
     if descriptor.id == "email" {
         diagnose_email_accounts(environment, &mut diagnostic);
@@ -4576,19 +4611,66 @@ mod tests {
         let env = FakeEnvironment::new(&[("EMO_WECHAT_DESKTOP", "1")]);
         let diagnostic = diagnose_channel(channel("wechat").unwrap(), &env);
         assert!(diagnostic.enabled);
+        // Missing iLink credentials alone are the login-pending route; the
+        // legacy desktop flag is what makes this configuration invalid.
         assert_eq!(diagnostic.configured, ConfiguredState::Invalid);
-        assert!(diagnostic.reasons.iter().any(|reason| {
-            reason.code == "missing_field" && reason.fields == ["EMO_WECHAT_ILINK_TOKEN"]
-        }));
-        assert!(diagnostic.reasons.iter().any(|reason| {
-            reason.code == "missing_field" && reason.fields == ["EMO_WECHAT_ILINK_USER_ID"]
-        }));
+        assert!(
+            !diagnostic
+                .reasons
+                .iter()
+                .any(|reason| reason.code == "missing_field")
+        );
         assert!(
             diagnostic
                 .reasons
                 .iter()
                 .any(|reason| reason.code == "legacy_desktop_disabled")
         );
+    }
+
+    #[test]
+    fn wechat_without_credentials_is_configured_for_qr_login() {
+        let env = FakeEnvironment::new(&[("EMO_WECHAT_ILINK", "1")]);
+        let diagnostic = diagnose_channel(channel("wechat").unwrap(), &env);
+        assert!(diagnostic.enabled);
+        assert_eq!(diagnostic.configured, ConfiguredState::Configured);
+        assert!(diagnostic.reasons.is_empty());
+        assert_eq!(diagnostic.authorized, "not_checked");
+    }
+
+    #[test]
+    fn wechat_half_set_credentials_still_fail_closed() {
+        for (extra, expected) in [
+            (
+                vec![("EMO_WECHAT_ILINK_TOKEN", "token-canary")],
+                vec!["EMO_WECHAT_ILINK_USER_ID", "EMO_WECHAT_ILINK_TOKEN"],
+            ),
+            (
+                vec![("EMO_WECHAT_ILINK_USER_ID", "user@id")],
+                vec!["EMO_WECHAT_ILINK_TOKEN", "EMO_WECHAT_ILINK_USER_ID"],
+            ),
+            (
+                vec![("EMO_WECHAT_ILINK_BOT_ID", "bot@id")],
+                vec![
+                    "EMO_WECHAT_ILINK_TOKEN",
+                    "EMO_WECHAT_ILINK_USER_ID",
+                    "EMO_WECHAT_ILINK_BOT_ID",
+                ],
+            ),
+        ] {
+            let mut pairs = vec![("EMO_WECHAT_ILINK", "1")];
+            pairs.extend(extra);
+            let env = FakeEnvironment::new(&pairs);
+            let diagnostic = diagnose_channel(channel("wechat").unwrap(), &env);
+            assert_eq!(diagnostic.configured, ConfiguredState::Invalid);
+            assert!(
+                diagnostic.reasons.iter().any(|reason| {
+                    reason.code == "partial_credential_pair" && reason.fields == expected
+                }),
+                "{expected:?}"
+            );
+            assert!(!format!("{diagnostic:?}").contains("token-canary"));
+        }
     }
 
     #[test]

@@ -961,7 +961,10 @@ fn decode_request(line: &mut [u8]) -> Option<Request> {
         | Command::Subscribe { .. }
         | Command::DesktopStatus { .. }
         | Command::ListDesktopConversations { .. }
-        | Command::ReadDesktopConversation { .. } => {}
+        | Command::ReadDesktopConversation { .. }
+        | Command::WechatLoginStart
+        | Command::WechatLoginStatus { .. }
+        | Command::WechatLogout => {}
     }
     Some(request)
 }
@@ -1686,6 +1689,38 @@ async fn dispatch(
             ),
             Err(error) => Response::error(request.id, error.code, &error.message),
         },
+        Command::WechatLoginStart => {
+            crate::login::start(
+                request.id,
+                shared
+                    .policy
+                    .permits_channel(crate::login::WECHAT_LOGIN_CHANNEL),
+                desktop_channel(&shared, crate::login::WECHAT_LOGIN_CHANNEL),
+            )
+            .await
+        }
+        Command::WechatLoginStatus {
+            login_id,
+            verify_code,
+        } => {
+            crate::login::status(
+                request.id,
+                shared
+                    .policy
+                    .permits_channel(crate::login::WECHAT_LOGIN_CHANNEL),
+                desktop_channel(&shared, crate::login::WECHAT_LOGIN_CHANNEL),
+                &login_id,
+                verify_code.as_ref().map(|code| code.as_str()),
+            )
+            .await
+        }
+        Command::WechatLogout => {
+            crate::login::logout(
+                request.id,
+                desktop_channel(&shared, crate::login::WECHAT_LOGIN_CHANNEL),
+            )
+            .await
+        }
         Command::Subscribe {
             conversation_id,
             after,
