@@ -1,7 +1,7 @@
 # emo 微信真实收发验收操作清单（主人照做）
 
-适用版本：包含 PR #76（daemon 托管扫码登录）的发布版。
-在更早的版本上这套命令根本不存在 —— 当前 `master` 还没有 `emo wechat login` 子命令（也还没有 `crates/emo-cli/src/wechat.rs`），照本清单走只会得到「命令不存在」。
+适用版本：包含 daemon 托管扫码登录的发布版。
+在更早的版本上这套子命令根本不存在 —— `emo wechat login` / `emo wechat logout` 是随 daemon 托管扫码登录一起加进来的，照本清单走只会得到「命令不存在」。
 本清单只走官方路径：终端扫码 + 官方 iLink 接口。不用桌面微信自动化、不用 AX、不用非官方个人号协议、不开公网入口。
 
 **这份清单本身不是验证证据。** 截至写作时，emo 的官方 iLink 通道**还没有做过真实双账号往返验证**：仓库里的单元测试只跑 fake transport，fixture/loopback 只能证明传输与隐私边界，**不能当成真实投递证据**，也不证明真实扫码可用。真实扫码、真实入站、真实出站闭环，都要靠你（主人）按下面步骤自己跑一遍，跑完才算数。
@@ -24,7 +24,7 @@ export EMO_WECHAT_ILINK=1
 - `EMO_HOME` 必须是一个绝对路径，后面每条 `emo` 命令都带 `--home "$EMO_HOME"`，两者必须是同一个绝对路径。
 - `EMO_WECHAT_ILINK=1` 是官方 iLink 通道的开关。**不设** `EMO_WECHAT_ILINK_TOKEN` / `EMO_WECHAT_ILINK_USER_ID`，走扫码路径。
 - 发送需要另外开一个开关（见第 6 步）。扫码和接收**不需要**它 —— 登录不是发送动作。
-  （这条以包含 PR #76 的发布版为准：登录由通道 opt-in（`EMO_WECHAT_ILINK=1`）单独授权，不查发送策略。在更早的版本上 `emo wechat login` 子命令还不存在，这一步根本没法做。）
+  （这条以本清单适用的发布版为准：登录由通道 opt-in（`EMO_WECHAT_ILINK=1`）单独授权，不查发送策略。在更早的版本上 `emo wechat login` 子命令还不存在，这一步根本没法做。）
 
 如果 daemon 已经在跑（用的是旧环境变量），先停掉，避免它带着旧环境继续跑：
 
