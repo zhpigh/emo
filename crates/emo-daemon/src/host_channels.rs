@@ -104,7 +104,8 @@ fn load_viber(_: &EmoPaths) -> EmoResult<Option<Arc<dyn Channel>>> {
 }
 
 fn load_wechat(_: &EmoPaths) -> EmoResult<Option<Arc<dyn Channel>>> {
-    emo_channel_wechat_desktop::from_env()
+    emo_channel_wechat_ilink::from_env()
+        .map(|channel| channel.map(|channel| channel as Arc<dyn Channel>))
 }
 
 fn load_whatsapp(_: &EmoPaths) -> EmoResult<Option<Arc<dyn Channel>>> {
@@ -248,8 +249,19 @@ pub const HOST_NATIVE_ADAPTERS: &[HostNativeAdapter] = &[
     HostNativeAdapter {
         id: "wechat",
         display_name: "WeChat",
-        crate_name: "emo-channel-wechat-desktop",
-        variables: &["EMO_WECHAT_DESKTOP", "EMO_WECHAT_DESKTOP_APP_PATH"],
+        crate_name: "emo-channel-wechat-ilink",
+        variables: &[
+            "EMO_WECHAT_ILINK",
+            "EMO_WECHAT_ILINK_TOKEN",
+            "EMO_WECHAT_ILINK_USER_ID",
+            "EMO_WECHAT_ILINK_BOT_ID",
+            "EMO_WECHAT_ILINK_BASE_URL",
+            "EMO_WECHAT_ILINK_ALLOWED_TARGETS",
+            "EMO_WECHAT_ILINK_POLL_TIMEOUT_MS",
+            "EMO_WECHAT_ILINK_REQUEST_TIMEOUT_MS",
+            "EMO_WECHAT_ILINK_SESSION_TTL_MS",
+            "EMO_WECHAT_ILINK_ROUTE_TAG",
+        ],
         load: load_wechat,
         fatal_on_invalid_config: true,
     },

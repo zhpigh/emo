@@ -43,6 +43,7 @@ fn subsystem_index_covers_every_page_and_crate() {
         "emo-channel-discord",
         "emo-channel-qq",
         "emo-channel-wechat-desktop",
+        "emo-channel-wechat-ilink",
         "emo-channel-wecom",
         "emo-channel-email",
         "emo-channel-x",
@@ -244,7 +245,7 @@ fn unified_access_guides_share_the_portable_recipe() {
     assert!(recipe.contains("--text-stdin"));
     assert!(recipe.contains("--ids-only"));
     assert!(recipe.contains("get the user's explicit approval of the exact channel, destination"));
-    assert!(recipe.contains("Personal listing, reading, receiving, and sending stay paused"));
+    assert!(recipe.contains("official Tencent iLink/ClawBot beta direct-text path"));
     for path in [
         "docs/unified-access.md",
         "plugins/claude-code/skills/emo/SKILL.md",

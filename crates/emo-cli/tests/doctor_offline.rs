@@ -531,8 +531,10 @@ fn connector_compatible_boolean_and_poll_values_are_valid() {
     let output = isolated_command(
         home.path(),
         &[
-            ("EMO_WECHAT_DESKTOP", Path::new("1")),
-            ("EMO_WECHAT_DESKTOP_POLL_MS", Path::new("100")),
+            ("EMO_WECHAT_ILINK", Path::new("1")),
+            ("EMO_WECHAT_ILINK_TOKEN", Path::new("token-canary")),
+            ("EMO_WECHAT_ILINK_USER_ID", Path::new("user@id")),
+            ("EMO_WECHAT_ILINK_POLL_TIMEOUT_MS", Path::new("100")),
         ],
     )
     .args(["--channel", "wechat"])
@@ -801,88 +803,28 @@ fn extra_user_table_fails_the_schema_audit() {
 }
 
 #[test]
-fn wechat_version_prefix_must_be_literal_or_the_channel_is_invalid() {
+fn wechat_legacy_desktop_mode_fails_closed() {
     let home = private_tempdir();
     emo_store::FactStore::open(home.path().join("facts.db")).unwrap();
-    for value in [
-        "4.*", "*4.2", "4.?", "4.[2]", "4.2|3", "4.2 beta",
-        // Interior NULs are rejected in the in-memory validator tests. The OS
-        // cannot represent one in a subprocess environment value, so they are
-        // deliberately not exercised through the CLI.
-        "*", "", "   ",
-    ] {
-        let output = isolated_command(
-            home.path(),
-            &[
-                ("EMO_WECHAT_DESKTOP", Path::new("1")),
-                (
-                    "EMO_WECHAT_DESKTOP_SUPPORTED_VERSION_PREFIX",
-                    Path::new(value),
-                ),
-            ],
-        )
+    let output = isolated_command(home.path(), &[("EMO_WECHAT_DESKTOP", Path::new("1"))])
         .args(["--channel", "wechat"])
         .output()
         .unwrap();
-        assert_eq!(
-            output.status.code(),
-            Some(1),
-            "the prefix {value:?} must fail closed"
-        );
-        let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-        assert_eq!(
-            json["channels"][0]["configured"], "invalid",
-            "the prefix {value:?} must not be reported as configured"
-        );
-        assert!(
-            json["channels"][0]["reasons"]
+    assert_eq!(output.status.code(), Some(1));
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json["channels"][0]["configured"], "invalid");
+    let reasons = json["channels"][0]["reasons"].as_array().unwrap();
+    assert!(reasons.iter().any(|reason| {
+        reason["code"] == "missing_field"
+            && reason["fields"]
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|reason| {
-                    reason["fields"]
-                        .as_array()
-                        .unwrap()
-                        .iter()
-                        .any(|field| field == "EMO_WECHAT_DESKTOP_SUPPORTED_VERSION_PREFIX")
-                }),
-            "the prefix {value:?} must name the rejected variable"
-        );
-    }
-    for value in ["4.2.1", "4.2", "4.2.1-beta", " 4.2.1 "] {
-        let output = isolated_command(
-            home.path(),
-            &[
-                ("EMO_WECHAT_DESKTOP", Path::new("1")),
-                (
-                    "EMO_WECHAT_DESKTOP_SUPPORTED_VERSION_PREFIX",
-                    Path::new(value),
-                ),
-            ],
-        )
-        .args(["--channel", "wechat"])
-        .output()
-        .unwrap();
-        assert_eq!(
-            output.status.code(),
-            Some(0),
-            "the literal prefix {value:?} must stay valid"
-        );
-        let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-        let diagnostic = &json["channels"][0];
-        assert_eq!(diagnostic["configured"], "configured");
-        assert_eq!(diagnostic["authorized"], "not_checked");
-        assert_eq!(diagnostic["capabilities"]["receive"], false);
-        assert_eq!(diagnostic["capabilities"]["send_text"], false);
-        assert!(
-            diagnostic["reasons"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|reason| {
-                    reason["code"] == "desktop_operations_paused"
-                        && reason["remediation"] == "check_daemon_desktop_status"
-                })
-        );
-    }
+                .any(|field| field == "EMO_WECHAT_ILINK_TOKEN")
+    }));
+    assert!(
+        reasons
+            .iter()
+            .any(|reason| reason["code"] == "legacy_desktop_disabled")
+    );
 }

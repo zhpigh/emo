@@ -601,6 +601,10 @@ pub trait EventSource: Send + Sync {
     /// rejected or cancelled acceptance therefore leaves redelivery retryable.
     fn acknowledge(&self, _message_id: &str) {}
 
+    /// Tell sources with staged deduplication that host acceptance failed. The
+    /// source must leave the id retryable rather than committing it as seen.
+    fn reject(&self, _message_id: &str) {}
+
     async fn shutdown(&self) {}
 }
 

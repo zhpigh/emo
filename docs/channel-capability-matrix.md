@@ -9,7 +9,7 @@ This matrix records emo implementation capability, not live platform authorizati
 | `qq` | QQ | Yes | Yes | Yes | Yes | Yes | Official QQ Bot gateway and OpenAPI v2 |
 | `discord` | Discord | Yes | Yes | Yes | No | No | Official Bot Gateway and REST text messages |
 | `wecom` | 企业微信 | Yes | Yes | Yes | No | No | Installed and explicitly enabled channel plugin only; official Intelligent Bot long connection, separate from WeChat |
-| `wechat` | 微信 | No, opt-in desktop detection | No | No | No | No | WeChat 4.2.1: structure-only Accessibility detection on an isolated unlocked macOS session; no personal conversation operations |
+| `wechat` | 微信 | Yes | Yes | Yes | No | No | Tencent iLink/ClawBot HTTPS JSON beta, user-scanned authorization, exact target allowlist and per-send approval; no groups/media; real-account A/B verification pending |
 | `telegram` | Telegram | Yes | Yes | Yes | No | No | Official Bot API outbound long polling and text sends |
 | `googlechat` | Google Chat | Yes | Yes | Yes | No | No | Official REST API polling and text sends |
 | `matrix` | Matrix | Yes | Yes | Yes | No | No | Official Client-Server `/sync` polling and explicitly authorized text sends; send opt-in and send-room allowlist required |

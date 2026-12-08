@@ -69,7 +69,7 @@ enum Command {
         #[command(subcommand)]
         action: HarnessAction,
     },
-    /// Send a text message or local file. Personal WeChat is paused; X requires human confirmation.
+    /// Send a text message or local file. X and official iLink WeChat require human confirmation.
     Send(SendArgs),
     /// Approve and execute one exact pending LINE push after reviewing its content.
     ApproveLineSend(ApproveLineSendArgs),
@@ -230,10 +230,10 @@ struct SendArgs {
     text_stdin: bool,
     #[arg(long)]
     reply_to: Option<String>,
-    /// Approval id printed by the first X send invocation.
+    /// Approval id printed by the first X or official iLink WeChat send invocation.
     #[arg(long, requires = "confirmation_code")]
     approval_id: Option<String>,
-    /// One-time confirmation code printed for this exact X target and body.
+    /// One-time confirmation code printed for this exact X or WeChat target and body.
     #[arg(long, requires = "approval_id", value_parser = clap::value_parser!(SecretString))]
     confirmation_code: Option<SecretString>,
     /// Retained for compatibility; does not enable personal WeChat sends. Other channels ignore it.
@@ -732,13 +732,15 @@ async fn run(cli: Cli, operation: Operation, request_id: &str) -> Result<ExitCod
             };
             // A confirmed send is the second half of the two-step human
             // confirmation flow. It bypasses the email preparation path and
-            // goes straight to the daemon with the one-time code.
+            // goes straight to the daemon with the one-time code. The daemon
+            // rechecks the exact channel, destination, and body digest before
+            // consuming the approval.
             if let (Some(approval_id), Some(confirmation_code)) =
                 (args.approval_id.clone(), args.confirmation_code.clone())
             {
-                if args.channel != "x" {
+                if !supports_cli_approval(&args.channel) {
                     return Err(EmoError::InvalidInput(
-                        "confirmed send is supported only for X text messages".into(),
+                        "confirmed send is supported only for X and official iLink WeChat text messages".into(),
                     ));
                 }
                 let conversation_id = args.conversation_id.clone().ok_or(
@@ -824,7 +826,7 @@ async fn run(cli: Cli, operation: Operation, request_id: &str) -> Result<ExitCod
                     // The channel requires an explicit human confirmation. The
                     // first call only creates a bounded in-memory approval;
                     // nothing is transmitted until the code comes back.
-                    if args.channel != "x" {
+                    if !supports_cli_approval(&args.channel) {
                         return Err(EmoError::SendConfirmationRequired);
                     }
                     let preview = app.prepare_send(&request).await?;
@@ -1573,6 +1575,10 @@ fn validate_desktop_target_label(label: Option<&str>) -> Result<(), EmoError> {
     Ok(())
 }
 
+fn supports_cli_approval(channel: &str) -> bool {
+    matches!(channel, "x" | "wechat")
+}
+
 /// Route one outbound CLI send to the daemon command that carries it.
 ///
 /// LINE is owner-confirmed, so a LINE send never selects the direct-send
@@ -1798,9 +1804,9 @@ fn write_send_outcome<W: Write>(outcome: &SendOutcome, output: &mut W) -> anyhow
 fn send_outcome_notice(outcome: &SendOutcome) -> Option<&'static str> {
     match outcome {
         SendOutcome::ApprovalPending { .. } => Some(
-            "NOT SENT: explicit confirmation required for this exact target and body. \
+            "NOT SENT: explicit confirmation required for this exact channel, target, and body. \
              Review the approval_pending preview, then repeat the exact command using \
-             its approval_id and confirmation_code. Both expire after two minutes.",
+             its approval_id and confirmation_code before the daemon-controlled approval TTL expires.",
         ),
         SendOutcome::NotSent { .. } => Some("NOT SENT: human confirmation is required."),
         SendOutcome::SentButRecordingFailed { .. } => {
@@ -2372,8 +2378,12 @@ mod tests {
     }
 
     fn approval_preview() -> emo_core::SendPreview {
+        approval_preview_for("x")
+    }
+
+    fn approval_preview_for(channel: &str) -> emo_core::SendPreview {
         emo_core::SendPreview {
-            channel: "x".into(),
+            channel: channel.into(),
             conversation_id: "user:private-target".into(),
             target_display: "private target".into(),
             body_size: 12,
@@ -2542,6 +2552,20 @@ mod tests {
     }
 
     #[test]
+    fn wechat_approval_preview_is_metadata_only() {
+        let outcome = SendOutcome::approval_pending(approval_preview_for("wechat"));
+        let mut output = Vec::new();
+        assert_eq!(
+            write_send_outcome(&outcome, &mut output).unwrap(),
+            ExitCode::from(APPROVAL_PENDING_EXIT_CODE)
+        );
+        let value: serde_json::Value = serde_json::from_slice(&output).unwrap();
+        assert_eq!(value["preview"]["channel"], "wechat");
+        assert!(!value.to_string().contains("wechat-body-canary"));
+        assert!(value["preview"].get("body").is_none());
+    }
+
+    #[test]
     fn discovery_signal_probe_child() {
         if std::env::var_os(SIGNAL_PROBE_ENV).is_none() {
             return;
@@ -2583,6 +2607,18 @@ mod tests {
     }
 
     // --- LINE owner-confirmation slice (PR #37) ---
+
+    #[test]
+    fn cli_approval_supports_x_and_official_wechat_only() {
+        assert!(supports_cli_approval("x"));
+        assert!(supports_cli_approval("wechat"));
+        for channel in ["feishu", "line", "email", "wechat-desktop"] {
+            assert!(
+                !supports_cli_approval(channel),
+                "unexpected approval route for {channel}"
+            );
+        }
+    }
 
     #[test]
     fn line_send_always_prepares_and_never_selects_direct_send() {

@@ -34,11 +34,15 @@ OAuth refresh、IDLE 与 Sent 目录副作用仍是部署待验证项。
 LINE 双向接入，也不代表平台权限或投递已经验证。详见
 [LINE 子系统](docs/subsystems/emo-channel-line.md)。
 
-另提供 **opt-in 微信桌面检测**（`wechat`，显示名“微信”）：本版只在隔离、解锁且
-获得授权的 macOS 会话中，通过 Accessibility 检测官方微信 4.2.1 的界面结构。
-个人微信的列会话、读取、接收、发送均暂停。企业微信（`wecom`，显示名“企业微信”）
-是独立的官方收发渠道，不接入个人聊天。emo 不实现非官方个人号协议、注入、Hook、
-缓存提取、遥测或锁定/登录绕过；个人账号仍有平台条款与封禁风险，不声称锁屏可用。
+另提供 **opt-in 微信官方 iLink/ClawBot beta 收发**（`wechat`，显示名“微信”）：
+只走腾讯维护的 HTTPS JSON `getUpdates` 长轮询与 `sendMessage`，扫码授权必须由用户
+明确完成；token/session 只在 daemon 内存中保存并在过期或撤销时 zeroize。第一切片只接收
+direct text、只向精确 allowlist 目标发送 text，出站必须逐次 approval；不支持群聊、媒体、
+AX、桌面自动化、注入、hook、OCR、缓存提取、公开 relay 或非官方个人号协议。官方插件
+仍是 beta，接口变更、账号资格、地区灰度和真实投递语义需真实账号 A/B 验证；合成 fake
+transport 不是真实收发证据。企业微信（`wecom`，显示名“企业微信”）是独立的官方收发渠道。
+历史 AX detection-only crate 不再作为 daemon `wechat` provider。详见
+[微信 iLink 子系统](docs/subsystems/emo-channel-wechat-ilink.md)。
 
 ## 承诺边界
 
@@ -159,12 +163,13 @@ emo setup
 其中渠道插件在设置凭据并审查 manifest 前保持禁用。发送必须显式设置 `EMO_ALLOW_SEND=1`，
 建议同时设置 `EMO_ALLOWED_CHANNELS` 与 `EMO_ALLOWED_CONVERSATIONS`。附件能力在 v1 中关闭。
 
-个人微信 `wechat` 默认关闭；daemon 仅在显式设置 `EMO_WECHAT_DESKTOP=1` 时
-加载 host-native 检测器，无需发送目标 allowlist。只在授权的隔离、解锁 macOS
-会话中为实际运行的 daemon 授予 Accessibility 权限。锁定、权限缺失、版本不符、
-结构缺失以及识别成功后的安全暂停，都有脱敏原因。替换二进制不会替换同一 home 的
-旧进程；升级请按[同 home 迁移步骤](docs/subsystems/emo-channel-wechat-desktop.md#upgrade-an-existing-home)
-显式停止、确认退出及锁释放、启动并验证新版。企业微信 `wecom` 仍通过其独立官方插件收发。
+个人微信 `wechat` 默认关闭；daemon 仅在显式设置 `EMO_WECHAT_ILINK=1` 并提供
+用户扫码授权后的 token/session 元数据时加载官方 iLink。必须设置精确的
+`EMO_WECHAT_ILINK_ALLOWED_TARGETS`；direct text 之外的事件、群聊和媒体均 fail closed，
+出站走 `prepare_send` + 单次 approval。token、context token 和正文不落盘、不进日志或 argv；
+停机、过期、撤销和未知 delivery 均不自动重试。配置、beta 风险和真实账号 A/B 验证待办见
+[微信 iLink 子系统](docs/subsystems/emo-channel-wechat-ilink.md)。企业微信 `wecom`
+仍通过其独立官方插件收发。
 
 Microsoft Teams（`teams`）仅支持官方 ACS Socket Mode 公开预览：需要符合条件的新机器人和
 管理员授权，单区域收发纯文本，不启用附件，也不要求公网回调。真实租户的收发尚未验证；

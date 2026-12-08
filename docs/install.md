@@ -561,12 +561,14 @@ Set these in the environment that starts `emo-daemon`, never in the repository:
   integration test was available. See
   [the email subsystem page](subsystems/emo-channel-email.md) for the complete
   environment-only configuration and unverified deployment items.
-- Personal WeChat (`wechat`, 微信): `EMO_WECHAT_DESKTOP=1` opts in to detection
-  only. The app path and literal version prefix select the client to inspect;
-  neither enables personal conversation operations. Detection requires an
-  isolated unlocked macOS session, process-specific Accessibility permission,
-  and owner acceptance of ToS and account risk. See the
-  [detection guide](subsystems/emo-channel-wechat-desktop.md).
+- Personal WeChat (`wechat`, 微信): set `EMO_WECHAT_ILINK=1`,
+  `EMO_WECHAT_ILINK_TOKEN`, `EMO_WECHAT_ILINK_USER_ID`, and exact
+  `EMO_WECHAT_ILINK_ALLOWED_TARGETS` after the owner completes the official QR
+  authorization. The beta iLink adapter uses HTTPS JSON direct text only,
+  stores token/session metadata in memory, requires per-send approval, and
+  rejects groups/media. It has no AX or desktop automation path. See the
+  [iLink guide](subsystems/emo-channel-wechat-ilink.md); real-account A/B
+  receive/send validation remains outstanding.
 - Slack adapter: `EMO_SLACK_APP_TOKEN` (`xapp-`), `EMO_SLACK_BOT_TOKEN`
   (`xoxb-`); both are required by the official Socket Mode adapter.
 - Telegram adapter: `EMO_TELEGRAM_BOT_TOKEN`; text targets use

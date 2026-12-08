@@ -201,6 +201,11 @@ const REASON_METADATA: &[ReasonMetadata] = &[
         summary: "Personal WeChat is detection-only; offline doctor cannot check lock, Accessibility permission, app version, or AX tree.",
     },
     ReasonMetadata {
+        code: "legacy_desktop_disabled",
+        remediation: "configure_official_wechat_ilink",
+        summary: "Legacy desktop WeChat mode is disabled and cannot satisfy official iLink configuration.",
+    },
+    ReasonMetadata {
         code: "email_not_configured",
         remediation: "configure_email_account_environment",
         summary: "Email is implemented but no account environment is configured.",
@@ -319,8 +324,69 @@ const WECOM_FIELDS: &[ConfigField] = &[
 
 const WECHAT_FIELDS: &[ConfigField] = &[
     ConfigField {
-        name: "EMO_WECHAT_DESKTOP",
+        name: "EMO_WECHAT_ILINK",
+        required: false,
+        secret: false,
+        validation: Some(FieldValidation::WeChatOptIn),
+    },
+    ConfigField {
+        name: "EMO_WECHAT_ILINK_TOKEN",
         required: true,
+        secret: true,
+        validation: None,
+    },
+    ConfigField {
+        name: "EMO_WECHAT_ILINK_USER_ID",
+        required: true,
+        secret: false,
+        validation: Some(FieldValidation::NonEmpty),
+    },
+    ConfigField {
+        name: "EMO_WECHAT_ILINK_BOT_ID",
+        required: false,
+        secret: false,
+        validation: Some(FieldValidation::NonEmpty),
+    },
+    ConfigField {
+        name: "EMO_WECHAT_ILINK_BASE_URL",
+        required: false,
+        secret: false,
+        validation: Some(FieldValidation::NonEmpty),
+    },
+    ConfigField {
+        name: "EMO_WECHAT_ILINK_ALLOWED_TARGETS",
+        required: false,
+        secret: false,
+        validation: None,
+    },
+    ConfigField {
+        name: "EMO_WECHAT_ILINK_POLL_TIMEOUT_MS",
+        required: false,
+        secret: false,
+        validation: Some(FieldValidation::NonEmpty),
+    },
+    ConfigField {
+        name: "EMO_WECHAT_ILINK_REQUEST_TIMEOUT_MS",
+        required: false,
+        secret: false,
+        validation: Some(FieldValidation::NonEmpty),
+    },
+    ConfigField {
+        name: "EMO_WECHAT_ILINK_SESSION_TTL_MS",
+        required: false,
+        secret: false,
+        validation: Some(FieldValidation::NonEmpty),
+    },
+    ConfigField {
+        name: "EMO_WECHAT_ILINK_ROUTE_TAG",
+        required: false,
+        secret: false,
+        validation: Some(FieldValidation::NonEmpty),
+    },
+    // Kept as optional legacy diagnostics only; these fields do not load a daemon provider.
+    ConfigField {
+        name: "EMO_WECHAT_DESKTOP",
+        required: false,
         secret: false,
         validation: Some(FieldValidation::WeChatOptIn),
     },
@@ -1034,25 +1100,24 @@ pub const CHANNELS: &[ChannelDescriptor] = &[
     ChannelDescriptor {
         id: "wechat",
         display_name: "微信",
-        official_api: false,
+        official_api: true,
         capabilities: Capabilities {
-            receive: false,
-            send_text: false,
+            receive: true,
+            send_text: true,
             send_file: false,
             download: false,
         },
         fields: WECHAT_FIELDS,
-        credential_pairs: &[],
+        credential_pairs: &[("EMO_WECHAT_ILINK_TOKEN", "EMO_WECHAT_ILINK_USER_ID")],
         endpoints: &[],
         authorizations: &[
-            "Explicit owner opt-in",
-            "Isolated unlocked macOS host",
-            "Accessibility permission for the exact emo-daemon",
-            "ToS and account-ban risk acceptance",
+            "Owner-completed official QR authorization",
+            "Tencent iLink/ClawBot beta entitlement",
+            "Exact direct-user target allowlist and per-send approval",
         ],
-        default_mode: "detection_only",
-        target_format: "unavailable",
-        docs_path: "docs/subsystems/emo-channel-wechat-desktop.md",
+        default_mode: "receive_only",
+        target_format: "opaque direct user id",
+        docs_path: "docs/subsystems/emo-channel-wechat-ilink.md",
         reasons: REASON_METADATA,
     },
     ChannelDescriptor {
@@ -1778,7 +1843,18 @@ fn diagnose_channel_fields(
     descriptor: &ChannelDescriptor,
     environment: &dyn Environment,
 ) -> ChannelDiagnostic {
-    let enabled = if let Some(opt_in) = descriptor
+    let enabled = if descriptor.id == "wechat" {
+        ["EMO_WECHAT_ILINK", "EMO_WECHAT_DESKTOP"]
+            .iter()
+            .any(|name| {
+                environment
+                    .value(name)
+                    .as_deref()
+                    .and_then(std::ffi::OsStr::to_str)
+                    .and_then(emo_core::config::parse_config_bool)
+                    == Some(true)
+            })
+    } else if let Some(opt_in) = descriptor
         .fields
         .iter()
         .find(|field| field.validation == Some(FieldValidation::WeChatOptIn))
@@ -1927,12 +2003,18 @@ fn diagnose_channel(
     environment: &dyn Environment,
 ) -> ChannelDiagnostic {
     let mut diagnostic = diagnose_channel_fields(descriptor, environment);
-    if descriptor.id == "wechat" && diagnostic.enabled {
-        // This is an operational limitation, not an invalid configuration.
-        // The offline doctor must not connect to the daemon or open AX.
+    if descriptor.id == "wechat"
+        && diagnostic.enabled
+        && environment
+            .value("EMO_WECHAT_ILINK")
+            .as_deref()
+            .and_then(std::ffi::OsStr::to_str)
+            .and_then(emo_core::config::parse_config_bool)
+            != Some(true)
+    {
         diagnostic.reasons.push(DiagnosticReason::new(
-            reason("desktop_operations_paused"),
-            std::iter::empty::<&str>(),
+            reason("legacy_desktop_disabled"),
+            ["EMO_WECHAT_ILINK", "EMO_WECHAT_DESKTOP"],
         ));
     }
     if descriptor.id == "email" {
@@ -2732,7 +2814,7 @@ mod tests {
             let expected_mode = match descriptor.id {
                 "line" | "viber" | "whatsapp" => "send_only",
                 "messenger" => "outbound_only",
-                "wechat" => "detection_only",
+                "wechat" => "receive_only",
                 _ => "receive_only",
             };
             assert_eq!(descriptor.default_mode, expected_mode);
@@ -3951,10 +4033,9 @@ mod tests {
 
     #[test]
     fn partial_credential_pairs_cover_all_multi_field_channels() {
-        for descriptor in CHANNELS
-            .iter()
-            .filter(|item| !item.credential_pairs.is_empty() && item.id != "teams")
-        {
+        for descriptor in CHANNELS.iter().filter(|item| {
+            !item.credential_pairs.is_empty() && item.id != "teams" && item.id != "wechat"
+        }) {
             for (identifier, secret) in descriptor.credential_pairs {
                 let identifier_only = FakeEnvironment::new(&[(identifier, "synthetic-id")]);
                 let diagnostic = diagnose_channel(descriptor, &identifier_only);
@@ -4468,137 +4549,52 @@ mod tests {
         assert_eq!(report.summary.not_configured, 3);
     }
 
-    #[test]
-    fn wechat_poll_interval_matches_connector_bounds() {
-        for value in [
-            "0",
-            "100",
-            "249",
-            "250",
-            "60000",
-            "60001",
-            "18446744073709551615",
-        ] {
-            let env = FakeEnvironment::new(&[
-                ("EMO_WECHAT_DESKTOP", "1"),
-                ("EMO_WECHAT_DESKTOP_POLL_MS", value),
-            ]);
-            assert_eq!(
-                diagnose_channel(channel("wechat").unwrap(), &env).configured,
-                ConfiguredState::Configured,
-                "connector clamps parseable poll value {value}"
-            );
-        }
-        for value in ["", "-1", "abc", "1.5"] {
-            let env = FakeEnvironment::new(&[
-                ("EMO_WECHAT_DESKTOP", "1"),
-                ("EMO_WECHAT_DESKTOP_POLL_MS", value),
-            ]);
-            assert_eq!(
-                diagnose_channel(channel("wechat").unwrap(), &env).configured,
-                ConfiguredState::Invalid,
-                "connector rejects unparseable poll value {value}"
-            );
-        }
+    fn valid_wechat_ilink_environment() -> FakeEnvironment {
+        FakeEnvironment::new(&[
+            ("EMO_WECHAT_ILINK", "1"),
+            ("EMO_WECHAT_ILINK_TOKEN", "token-canary"),
+            ("EMO_WECHAT_ILINK_USER_ID", "user@id"),
+        ])
     }
 
     #[test]
-    fn wechat_version_prefix_uses_the_shared_literal_validation_rule() {
-        let root = private_tempdir();
-        for value in [
-            "4.2.1",
-            "4.2",
-            "4.2.1-beta",
-            "4.2.1_build",
-            "4.2.1+build",
-            "  4.2.1  ",
-        ] {
-            assert!(emo_core::config::valid_supported_version_prefix(value));
-            let env = FakeEnvironment::new(&[
-                ("EMO_WECHAT_DESKTOP", "1"),
-                ("EMO_WECHAT_DESKTOP_SUPPORTED_VERSION_PREFIX", value),
-            ]);
-            let diagnostic = diagnose_channel(channel("wechat").unwrap(), &env);
-            assert_eq!(
-                diagnostic.configured,
-                ConfiguredState::Configured,
-                "doctor must accept the same literal prefix {value:?}"
-            );
-            let report = doctor_offline(root.path(), &env, &["wechat".into()]);
-            assert_eq!(
-                report.channels[0].configured,
-                ConfiguredState::Configured,
-                "doctor report must stay configured for {value:?}"
-            );
-            assert_eq!(report.summary.configured, 1, "doctor summary for {value:?}");
-            assert_ne!(
-                report.exit_code, 1,
-                "doctor must not fail the channel for {value:?}"
-            );
-        }
-        for value in [
-            "4.*",
-            "*4.2",
-            "4.?",
-            "4.[2]",
-            "4.2|3",
-            "4.2 beta",
-            "4.2\0beta",
-            "*",
-            "",
-            "   ",
-        ] {
-            assert!(!emo_core::config::valid_supported_version_prefix(value));
-            let env = FakeEnvironment::new(&[
-                ("EMO_WECHAT_DESKTOP", "1"),
-                ("EMO_WECHAT_DESKTOP_SUPPORTED_VERSION_PREFIX", value),
-            ]);
-            let diagnostic = diagnose_channel(channel("wechat").unwrap(), &env);
-            assert_ne!(
-                diagnostic.configured,
-                ConfiguredState::Configured,
-                "doctor must not report invalid prefix {value:?} as configured"
-            );
-            assert!(diagnostic.reasons.iter().any(|reason| {
-                reason
-                    .fields
-                    .iter()
-                    .any(|field| field == "EMO_WECHAT_DESKTOP_SUPPORTED_VERSION_PREFIX")
-            }));
-            let report = doctor_offline(root.path(), &env, &["wechat".into()]);
-            assert_eq!(
-                report.exit_code, 1,
-                "doctor must fail closed for invalid prefix {value:?}"
-            );
-            assert_eq!(
-                report.channels[0].configured,
-                ConfiguredState::Invalid,
-                "doctor must diagnose invalid prefix {value:?} as invalid"
-            );
-        }
+    fn wechat_legacy_desktop_mode_fails_closed_without_ilink_credentials() {
+        let env = FakeEnvironment::new(&[("EMO_WECHAT_DESKTOP", "1")]);
+        let diagnostic = diagnose_channel(channel("wechat").unwrap(), &env);
+        assert!(diagnostic.enabled);
+        assert_eq!(diagnostic.configured, ConfiguredState::Invalid);
+        assert!(diagnostic.reasons.iter().any(|reason| {
+            reason.code == "missing_field" && reason.fields == ["EMO_WECHAT_ILINK_TOKEN"]
+        }));
+        assert!(diagnostic.reasons.iter().any(|reason| {
+            reason.code == "missing_field" && reason.fields == ["EMO_WECHAT_ILINK_USER_ID"]
+        }));
+        assert!(
+            diagnostic
+                .reasons
+                .iter()
+                .any(|reason| reason.code == "legacy_desktop_disabled")
+        );
     }
 
     #[test]
-    fn wechat_requires_an_explicit_enable_value() {
+    fn wechat_requires_an_explicit_ilink_enable_value() {
         for value in ["0", "false", "FALSE", "yes", ""] {
-            let env = FakeEnvironment::new(&[("EMO_WECHAT_DESKTOP", value)]);
+            let env = FakeEnvironment::new(&[("EMO_WECHAT_ILINK", value)]);
             let diagnostic = diagnose_channel(channel("wechat").unwrap(), &env);
-            assert!(
-                !diagnostic.enabled,
-                "connector treats {value:?} as disabled"
-            );
+            assert!(!diagnostic.enabled, "iLink treats {value:?} as disabled");
             assert_eq!(diagnostic.configured, ConfiguredState::NotConfigured);
             assert!(diagnostic.reasons.is_empty());
         }
-        let optional_only =
-            FakeEnvironment::new(&[("EMO_WECHAT_DESKTOP_APP_PATH", "/tmp/WeChat.app")]);
+        let optional_only = FakeEnvironment::new(&[("EMO_WECHAT_ILINK_TOKEN", "token-canary")]);
         let diagnostic = diagnose_channel(channel("wechat").unwrap(), &optional_only);
         assert!(!diagnostic.enabled);
         assert_eq!(diagnostic.configured, ConfiguredState::NotConfigured);
         assert!(diagnostic.reasons.is_empty());
 
         for value in ["1", "true", "TRUE"] {
-            let env = FakeEnvironment::new(&[("EMO_WECHAT_DESKTOP", value)]);
+            let mut env = valid_wechat_ilink_environment();
+            env.set("EMO_WECHAT_ILINK", value);
             let diagnostic = diagnose_channel(channel("wechat").unwrap(), &env);
             assert!(diagnostic.enabled);
             assert_eq!(diagnostic.configured, ConfiguredState::Configured);
