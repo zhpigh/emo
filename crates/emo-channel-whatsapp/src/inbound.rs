@@ -146,7 +146,14 @@ impl WhatsAppWebhookAdapter {
                     return Err(WebhookReject::BadPayload);
                 }
                 if field != "messages" {
-                    return Err(WebhookReject::BadPayload);
+                    // Meta may mix fields in one POST: `messages` alongside
+                    // `message_template_status_update`, `history`, and other
+                    // subscribed fields. A change outside this slice is
+                    // ignored per change so a valid text sibling in the same
+                    // batch is still queued. The identity binding above still
+                    // applies to every change.
+                    ignored = count_ignored(events.len(), ignored)?;
+                    continue;
                 }
                 // Delivery-status callbacks for emo's own sends and platform
                 // error notices arrive on the same `messages` field. After the
@@ -182,9 +189,23 @@ impl WhatsAppWebhookAdapter {
                     {
                         return Err(WebhookReject::BadPayload);
                     }
-                    let event = parse_text_message(message, event_secret, profile, received_at)?;
+                    let event =
+                        match parse_text_message(message, event_secret, profile, received_at) {
+                            Ok(event) => event,
+                            // A stale timestamp or a repeated message id is a
+                            // per-item condition: ignoring it keeps the valid
+                            // siblings of the batch. A retry of the same payload
+                            // would not fix it, so rejecting the batch would make
+                            // Meta retry forever and lose those siblings.
+                            Err(WebhookReject::Unauthorized) => {
+                                ignored = count_ignored(events.len(), ignored)?;
+                                continue;
+                            }
+                            Err(error) => return Err(error),
+                        };
                     if !message_ids.insert(event.envelope.event_id.clone()) {
-                        return Err(WebhookReject::BadPayload);
+                        ignored = count_ignored(events.len(), ignored)?;
+                        continue;
                     }
                     events.push(event);
                 }
@@ -245,6 +266,26 @@ fn parse_text_message(
     profile: &ConnectionProfile,
     received_at: i64,
 ) -> Result<WebhookEvent, WebhookReject> {
+    let (event, timestamp) =
+        parse_text_message_fields(message, event_secret, profile, received_at)?;
+    // A message outside the replay window is dropped per item rather than
+    // rejecting the batch. A retried copy of the same payload would only get
+    // staler, so rejecting it would make Meta retry forever and discard the
+    // valid siblings of the same batch.
+    if verify_timestamp(timestamp, now_unix_ms(), MAX_TIMESTAMP_SKEW_MS).is_err() {
+        return Err(WebhookReject::Unauthorized);
+    }
+    Ok(event)
+}
+
+/// Structural validation of one text message. Every failure here is malformed
+/// structure and rejects the whole signed request.
+fn parse_text_message_fields(
+    message: &Value,
+    event_secret: &[u8],
+    profile: &ConnectionProfile,
+    received_at: i64,
+) -> Result<(WebhookEvent, i64), WebhookReject> {
     if message.get("type").and_then(Value::as_str) != Some("text") {
         return Err(WebhookReject::BadPayload);
     }
@@ -277,7 +318,6 @@ fn parse_text_message(
     if timestamp <= 0 {
         return Err(WebhookReject::BadPayload);
     }
-    verify_timestamp(timestamp, now_unix_ms(), MAX_TIMESTAMP_SKEW_MS)?;
     let text = message
         .get("text")
         .and_then(|text| text.get("body"))
@@ -286,22 +326,25 @@ fn parse_text_message(
     if text.is_empty() || text.len() > MAX_TEXT_BYTES || text.chars().count() > MAX_TEXT_CHARS {
         return Err(WebhookReject::BadPayload);
     }
-    Ok(WebhookEvent {
-        envelope: WebhookEnvelope {
-            channel: "whatsapp".into(),
-            connection_id: profile.connection_id.clone(),
-            event_id: opaque_ref(event_secret, "event", message_id),
-            event_type: "message.received".into(),
-            occurred_at,
-            received_at,
-            sender_ref: Some(opaque_ref(event_secret, "sender", sender)),
-            conversation_ref: Some(opaque_ref(event_secret, "conversation", sender)),
-            message_ref: Some(opaque_ref(event_secret, "message", message_id)),
-            content_scope: ContentScope::MemoryOnly,
-            capabilities: vec![WebhookCapability::InboundEvent],
+    Ok((
+        WebhookEvent {
+            envelope: WebhookEnvelope {
+                channel: "whatsapp".into(),
+                connection_id: profile.connection_id.clone(),
+                event_id: opaque_ref(event_secret, "event", message_id),
+                event_type: "message.received".into(),
+                occurred_at,
+                received_at,
+                sender_ref: Some(opaque_ref(event_secret, "sender", sender)),
+                conversation_ref: Some(opaque_ref(event_secret, "conversation", sender)),
+                message_ref: Some(opaque_ref(event_secret, "message", message_id)),
+                content_scope: ContentScope::MemoryOnly,
+                capabilities: vec![WebhookCapability::InboundEvent],
+            },
+            body: SecretBytes::from_text(text),
         },
-        body: SecretBytes::from_text(text),
-    })
+        timestamp,
+    ))
 }
 
 #[async_trait]
@@ -501,6 +544,68 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn non_messages_field_is_counted_and_its_text_sibling_is_kept() {
+        let _lock = ENV_LOCK.lock().await;
+        unsafe { std::env::set_var("EMO_TEST_WHATSAPP_APP_SECRET", "test-app-secret") };
+        // Meta may mix fields in one POST. A change for another field must not
+        // discard the valid text in the same batch.
+        let mut payload: Value = serde_json::from_slice(&body()).unwrap();
+        payload["entry"][0]["changes"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({
+                "field": "message_template_status_update",
+                "value": {
+                    "messaging_product": "whatsapp",
+                    "metadata": {
+                        "display_phone_number": "15550000000",
+                        "phone_number_id": "123456789"
+                    },
+                    "event": "synthetic"
+                }
+            }));
+        let batch = serde_json::to_vec(&payload).unwrap();
+        let result = WhatsAppWebhookAdapter
+            .verify(&request(&batch, true), &profile())
+            .await
+            .unwrap();
+        let VerifiedRequest::Events {
+            events,
+            ignored,
+            ack,
+        } = result
+        else {
+            panic!("a non-messages change must be ignored, not reject the batch");
+        };
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].body.len(), 16);
+        assert_eq!(ignored, 1);
+        assert_eq!(ack.status, 200);
+
+        // The identity binding still applies to every change in the batch, so
+        // a foreign phone number anywhere fails the whole request closed.
+        let mut foreign: Value = serde_json::from_slice(&batch).unwrap();
+        foreign["entry"][0]["changes"][1]["value"]["metadata"]["phone_number_id"] =
+            Value::String("987654321".into());
+        let foreign = serde_json::to_vec(&foreign).unwrap();
+        assert_eq!(
+            WhatsAppWebhookAdapter
+                .verify(&request(&foreign, true), &profile())
+                .await,
+            Err(WebhookReject::BadPayload)
+        );
+
+        // A forged signature fails closed before any change is inspected.
+        assert_eq!(
+            WhatsAppWebhookAdapter
+                .verify(&request(&batch, false), &profile())
+                .await,
+            Err(WebhookReject::Unauthorized)
+        );
+        unsafe { std::env::remove_var("EMO_TEST_WHATSAPP_APP_SECRET") };
+    }
+
+    #[tokio::test]
     async fn statuses_only_batch_is_acknowledged_without_events_but_stays_bound() {
         let _lock = ENV_LOCK.lock().await;
         unsafe { std::env::set_var("EMO_TEST_WHATSAPP_APP_SECRET", "test-app-secret") };
@@ -620,16 +725,61 @@ mod tests {
                 .await,
             Err(WebhookReject::BadPayload)
         );
+        // A stale timestamp is dropped per item, not by rejecting the batch.
         let stale = String::from_utf8(body())
             .unwrap()
             .replace(&((now_unix_ms() / 1_000).to_string()), "1")
             .into_bytes();
-        assert_eq!(
-            WhatsAppWebhookAdapter
-                .verify(&request(&stale, true), &profile())
-                .await,
-            Err(WebhookReject::Unauthorized)
-        );
+        let stale_result = WhatsAppWebhookAdapter
+            .verify(&request(&stale, true), &profile())
+            .await
+            .unwrap();
+        let VerifiedRequest::Events {
+            events,
+            ignored,
+            ack,
+        } = stale_result
+        else {
+            panic!("a stale message must be ignored, not reject the request");
+        };
+        assert!(events.is_empty());
+        assert_eq!(ignored, 1);
+        assert_eq!(ack.status, 200);
+        unsafe { std::env::remove_var("EMO_TEST_WHATSAPP_APP_SECRET") };
+    }
+
+    #[tokio::test]
+    async fn stale_and_duplicate_ids_are_isolated_and_keep_valid_siblings() {
+        let _lock = ENV_LOCK.lock().await;
+        unsafe { std::env::set_var("EMO_TEST_WHATSAPP_APP_SECRET", "test-app-secret") };
+        let mut payload: Value = serde_json::from_slice(&body()).unwrap();
+        let messages = payload["entry"][0]["changes"][0]["value"]["messages"]
+            .as_array_mut()
+            .unwrap();
+        let mut stale = messages[0].clone();
+        stale["id"] = Value::String("wamid.STALE_SYNTHETIC".into());
+        stale["timestamp"] = Value::String("1".into());
+        let mut duplicate = messages[0].clone();
+        duplicate["id"] = Value::String("wamid.SYNTHETIC".into());
+        messages.push(stale);
+        messages.push(duplicate);
+        let batch = serde_json::to_vec(&payload).unwrap();
+        let result = WhatsAppWebhookAdapter
+            .verify(&request(&batch, true), &profile())
+            .await
+            .unwrap();
+        let VerifiedRequest::Events {
+            events,
+            ignored,
+            ack,
+        } = result
+        else {
+            panic!("a stale or duplicate item must not reject the batch");
+        };
+        // The valid message survives; the stale and repeated ids are ignored.
+        assert_eq!(events.len(), 1);
+        assert_eq!(ignored, 2);
+        assert_eq!(ack.status, 200);
         unsafe { std::env::remove_var("EMO_TEST_WHATSAPP_APP_SECRET") };
     }
 

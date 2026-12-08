@@ -443,6 +443,30 @@ async fn ignored_only_batch_is_acked_without_enqueue_and_empty_batch_is_rejected
 }
 
 #[tokio::test]
+async fn mixed_batch_queues_valid_text_and_acks_once_it_is_accepted() {
+    let mut started = start_with_batch_adapter(4).await;
+    let request = tokio::spawn({
+        let path = started.path.clone();
+        async move { batch_request(&path, &["batch-text"], 3).await }
+    });
+    // The ignored items never reach the queue; only the valid text does.
+    let pending = started.server.inbound.recv().await.unwrap();
+    assert!(
+        !request.is_finished(),
+        "ACK must wait for daemon acceptance"
+    );
+    let (event, acceptance) = pending.into_parts();
+    assert!(!format!("{event:?}").contains("batch-text"));
+    assert!(acceptance.try_start());
+    acceptance.finish(EventAcceptance::Accepted);
+    let (status, _, body) = request.await.unwrap();
+    assert_eq!(status, 200);
+    assert_eq!(body, b"{\"ok\":true}");
+    assert!(started.server.inbound.try_recv().is_err());
+    started.server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn partial_batch_rejection_commits_siblings_and_retry_offers_only_rejected_event() {
     let mut started = start_with_batch_adapter(4).await;
     let first = tokio::spawn({
