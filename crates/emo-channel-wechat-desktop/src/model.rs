@@ -184,10 +184,17 @@ pub fn status_from(
     observation: &UiObservation,
     send_allowlist_configured: bool,
     supported_version_prefix: &str,
+    operations_enabled: bool,
 ) -> DesktopStatus {
-    let capabilities = match observation.state {
-        DesktopConnectorState::Ready => DesktopCapabilities::ready(send_allowlist_configured),
-        _ => DesktopCapabilities::none(),
+    let operations_paused =
+        observation.state == DesktopConnectorState::Ready && !operations_enabled;
+    let capabilities = if operations_paused {
+        DesktopCapabilities::none()
+    } else {
+        match observation.state {
+            DesktopConnectorState::Ready => DesktopCapabilities::ready(send_allowlist_configured),
+            _ => DesktopCapabilities::none(),
+        }
     };
     let identity_count = observation
         .conversations
@@ -255,7 +262,11 @@ pub fn status_from(
     DesktopStatus::new(
         connector,
         observation.state,
-        observation.reason,
+        if operations_paused {
+            DesktopReasonCode::DesktopOperationsPaused
+        } else {
+            observation.reason
+        },
         capabilities,
         observation.app_version.clone(),
     )
