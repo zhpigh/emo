@@ -42,6 +42,26 @@ fn initialize_store(emo_home: &Path) {
     emo_store::FactStore::open(emo_home.join("facts.db")).unwrap();
 }
 
+/// Put the built `emo` binary at `target` so a test can execute it.
+///
+/// `std::fs::copy` opens the destination for writing, and the kernel keeps the
+/// destination inode's write count above zero until that write descriptor is
+/// released. Linux refuses to `exec` a file whose inode still has a writer
+/// (`ETXTBSY`), and the release is not ordered against the following spawn, so
+/// copying straight onto the final path can fail the exec with
+/// "Text file busy".
+///
+/// Copying to a sibling temporary file and then renaming it into place
+/// removes the race: the rename publishes a fully written inode, and by the
+/// time the caller executes `target` the write descriptor is already closed.
+fn install_executable(source: &Path, target: &Path) {
+    let mut staging = target.as_os_str().to_owned();
+    staging.push(".staged");
+    let staging = PathBuf::from(staging);
+    std::fs::copy(source, &staging).unwrap();
+    std::fs::rename(&staging, target).unwrap();
+}
+
 #[test]
 fn binary_only_access_guide_and_printed_fallback_match_release_assets() {
     let root = tempfile::tempdir().unwrap();
@@ -49,7 +69,7 @@ fn binary_only_access_guide_and_printed_fallback_match_release_assets() {
     let home = root.path().join("home");
     let user = root.path().join("user");
     std::fs::create_dir(&user).unwrap();
-    std::fs::copy(env!("CARGO_BIN_EXE_emo"), &cli).unwrap();
+    install_executable(Path::new(env!("CARGO_BIN_EXE_emo")), &cli);
     let mcp = root.path().join("emo-mcp");
     let daemon = root.path().join("emo-daemon");
     write_executable(&mcp, "#!/bin/sh\nexit 1\n");
@@ -228,7 +248,7 @@ async fn ordinary_setup_rejects_legacy_unknown_and_relative_mcp_before_writes() 
     std::fs::create_dir_all(skill.parent().unwrap()).unwrap();
     std::fs::create_dir_all(&paths.root).unwrap();
     std::fs::create_dir_all(&install).unwrap();
-    std::fs::copy(env!("CARGO_BIN_EXE_emo"), &cli).unwrap();
+    install_executable(Path::new(env!("CARGO_BIN_EXE_emo")), &cli);
     let originals: [(&Path, &[u8]); 3] = [
         (&config, b"{\"keep\":true}\n"),
         (&skill, b"existing skill\n"),
