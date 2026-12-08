@@ -2642,12 +2642,12 @@ pub fn guide_text() -> String {
          Bare DingTalk, QQ, Discord, WeCom, Slack, Telegram, Mastodon, Teams, WhatsApp, Viber, and \
          Messenger ids are rejected; Matrix ids without the leading `!` are rejected. Slack, Google \
          Chat, Matrix, Mastodon, Teams, WhatsApp Cloud, Viber, and Messenger file sends and inbound \
-         media download are unsupported; WhatsApp Cloud also does not implement receive, replies, \
-         or templates. File sends on supported channels require `EMO_SEND_ROOT`; Telegram, Google \
+         media download are unsupported; WhatsApp Cloud does not implement reply references, attachments, or templates; inbound text requires the owner-gateway connection profile. File sends on supported channels require `EMO_SEND_ROOT`; Telegram, Google \
          Chat, Matrix, Mastodon, Teams, WhatsApp Cloud, Viber, and Messenger currently support text \
          only. Viber receive is blocked pending owner-approved HTTPS ingress through a user-owned gateway; \
-         WhatsApp Cloud and Messenger receive are not implemented. Do not claim Viber, WhatsApp \
-         Cloud, or Messenger can receive messages.\n\n\
+         Messenger receive remains unimplemented. WhatsApp Cloud inbound is limited to the owner-operated \
+         HTTPS gateway and private Unix ingress contract described in the channel guide; do not claim live \
+         Meta delivery without owner callback evidence.\n\n\
          Email (`email`, 邮件) is one unified channel: mailboxes and providers are internal \
          accounts, not separate channels. CLI email sends use the separate `emo --home <home> send --channel email` recipe: \
          one bounded JSON header line and the body via an in-memory stdin pipe, never argv or shell history. \
@@ -2676,8 +2676,9 @@ pub fn guide_text() -> String {
          Mastodon, WhatsApp, Viber, and Messenger ids are rejected; Matrix ids without the leading \
          `!` are rejected. LINE receive and daemon reply remain unavailable pending an owner-approved \
          inbound path; Viber receive is blocked pending owner-approved HTTPS ingress through a \
-         user-owned gateway; WhatsApp Cloud and Messenger receive are not implemented. Do not claim Viber, \
-         WhatsApp Cloud, or Messenger can receive messages. Slack, Google Chat, LINE, Matrix, \
+         user-owned gateway; Messenger receive remains unimplemented. WhatsApp Cloud inbound is limited to the owner-operated \
+         HTTPS gateway and private Unix ingress contract described in the channel guide; do not claim live \
+         Meta delivery without owner callback evidence. Slack, Google Chat, LINE, Matrix, \
          Mastodon, WhatsApp Cloud, Viber, and Messenger file sends and inbound media download are \
          unsupported. File sends on supported channels require `EMO_SEND_ROOT`; Telegram, LINE, \
          Google Chat, Matrix, Mastodon, WhatsApp Cloud, Viber, and Messenger currently support text \

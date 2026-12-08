@@ -24,7 +24,8 @@ pub use model::{
     WebhookReject, is_known_product_channel, opaque_ref,
 };
 pub use queue::{
-    BoundedDedup, DedupConfig, EventAcceptance, EventQueue, PendingWebhookEvent, QueuePushError,
+    BoundedDedup, DedupConfig, DedupReservation, EventAcceptance, EventQueue, PendingWebhookEvent,
+    QueuePushError,
 };
 pub use registry::{ENV_CONNECTIONS_JSON, WebhookRegistry};
 pub use server::WebhookServer;

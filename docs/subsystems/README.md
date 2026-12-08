@@ -28,7 +28,7 @@ and the [no-persistence decision](../adr/0002-no-message-storage.md).
 | [emo-channel-xiaohongshu](emo-channel-xiaohongshu.md) | Official Xiaohongshu mini-program customer-service GET challenge only; POST/send/media fail closed |
 | [emo-channel-googlechat](emo-channel-googlechat.md) | Official Google Chat API polling and text sends |
 | [emo-channel-line](emo-channel-line.md) | Official LINE Messaging API text push only with per-send owner confirmation; receive/reply fail closed pending approved public webhook ingress |
-| [emo-channel-whatsapp](emo-channel-whatsapp.md) | Official WhatsApp Cloud API outbound text only; receive remains fail-closed pending owner-approved public HTTPS ingress |
+| [emo-channel-whatsapp](emo-channel-whatsapp.md) | Official WhatsApp Cloud API outbound text plus owner-gateway signed inbound seam; public HTTPS edge remains user-owned |
 | [emo-channel-matrix](emo-channel-matrix.md) | Official Matrix Client-Server API sync and text sends |
 | [emo-channel-mastodon](emo-channel-mastodon.md) | Official Mastodon API mention polling and reply-only text sends |
 | [emo-channel-messenger](emo-channel-messenger.md) | Official Messenger Send API text replies; receive blocked |

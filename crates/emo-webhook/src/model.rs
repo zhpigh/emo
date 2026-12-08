@@ -12,7 +12,7 @@ type HmacSha256 = Hmac<sha2::Sha256>;
 /// Product channel ids are stable. Subject type, application type, scopes, and
 /// ingress are connection details and never become additional channel ids.
 pub fn is_known_product_channel(channel: &str) -> bool {
-    matches!(channel, "douyin" | "kuaishou" | "xiaohongshu")
+    matches!(channel, "douyin" | "kuaishou" | "xiaohongshu" | "whatsapp")
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -173,6 +173,10 @@ pub struct ConnectionProfile {
     /// Environment-variable name only. The secret value is never serialized.
     #[serde(default)]
     pub signing_secret_env: Option<String>,
+    /// Platform-owned identity bound to this connection, such as a phone-number
+    /// id. The value is metadata only and is never treated as a credential.
+    #[serde(default)]
+    pub platform_identity: Option<String>,
 }
 
 impl ConnectionProfile {
@@ -192,6 +196,7 @@ impl ConnectionProfile {
             permissions: PermissionManifest::default(),
             capabilities: CapabilityManifest::default(),
             signing_secret_env: None,
+            platform_identity: None,
         }
     }
 
@@ -212,6 +217,9 @@ impl ConnectionProfile {
         }
         if let Some(name) = &self.signing_secret_env {
             validate_identifier("signing_secret_env", name)?;
+        }
+        if let Some(identity) = &self.platform_identity {
+            validate_identifier("platform_identity", identity)?;
         }
         if self.capabilities.attachment_receive && !self.capabilities.inbound_event {
             return Err(EmoError::InvalidInput(
@@ -555,6 +563,10 @@ pub enum VerifiedRequest {
     },
     Event {
         event: Box<WebhookEvent>,
+        ack: AckResponse,
+    },
+    Events {
+        events: Vec<WebhookEvent>,
         ack: AckResponse,
     },
 }
