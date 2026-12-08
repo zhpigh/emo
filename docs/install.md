@@ -102,14 +102,21 @@ onboarding — it fails the `emo-mcp` or `emo-daemon` prerequisite check.
 Check a built directory or archive before publishing it:
 
 ```sh
-scripts/dev/check-release-package.sh target/release
+scripts/dev/check-release-package.sh --build-dir target/release  # build preflight only
+scripts/dev/check-release-package.sh dist/emo                  # exact package contents
 scripts/dev/check-release-package.sh dist/emo-0.1.0.tar.gz
 scripts/dev/check-release-package.sh dist/emo-0.1.0.tar.gz --json
 ```
 
-The check is read-only and offline. It never runs a packaged binary and never
-inspects credentials, message content or user configuration. It exits nonzero
-and names each missing binary, so a packaging step can gate on it.
+The default check requires exactly three sibling regular Unix executables, with no
+extra files, links or ambiguous paths. It accepts a staged directory (flat or
+`bin/`), an ordinary USTAR/GNU tar (optionally gzip, bzip2 or xz compressed), or
+a Unix-mode ZIP with the same layout, optionally inside one archive wrapper.
+Extension headers and special metadata are not part of the release format. The
+checker reads archive headers and streams data without extracting or running
+anything. Use physical paths, not symlinks or `..`. A Cargo build directory
+normally contains extra files: `--build-dir` checks only the named build inputs
+and **does not** certify a directory for distribution.
 
 Distinguish the two failure modes before filing a defect:
 
@@ -127,11 +134,13 @@ The check is wired into the real build flow, not only synthetic layout tests:
   `target/release` with this script, and only then runs `emo setup`.
 - `just package` builds the real workspace, stages `dist/emo/` and
   `dist/emo.tar.gz` with `scripts/dev/package-release.sh`, and checks both. It
-  never publishes a release.
-- `just release-package-test` is the offline contract test for the checker
-  itself; it builds synthetic package layouts (including missing-binary
-  negative cases) and never builds or runs a real emo binary. A synthetic
-  package is not evidence that a real build shipped all three binaries.
+  requires **both output names to be absent**. For another build, choose a fresh
+  name (e.g. `just package dist/emo-next`); an existing directory or archive is
+  never cleared or overwritten. The packager copies file bytes only, not macOS
+  resource forks or extended attributes. It never publishes a release.
+- `just release-package-test` exercises the real staging and checking scripts
+  with synthetic executables, including refused layouts and preserved outputs;
+  it never builds or runs a real emo binary.
 
 A dry run writes nothing and does not start the daemon, so it reports
 `EMO_HOME` as `UNVERIFIED` and labels any generic MCP recipe as a candidate.

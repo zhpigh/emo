@@ -5,7 +5,7 @@ default:
 # one-command Harness onboarding. A missing binary fails before setup.
 install:
     cargo build --release --workspace
-    scripts/dev/check-release-package.sh target/release
+    scripts/dev/check-release-package.sh --build-dir target/release
     ./target/release/emo setup
 
 # Build independently distributable plugin packages in a new empty directory.
@@ -16,9 +16,9 @@ plugin-packages:
 # verify both carry emo, emo-mcp and emo-daemon. Never publishes a release.
 package dir="dist/emo":
     cargo build --release --workspace
-    scripts/dev/package-release.sh {{dir}}
-    scripts/dev/check-release-package.sh {{dir}}
-    scripts/dev/check-release-package.sh {{dir}}.tar.gz
+    scripts/dev/package-release.sh {{quote(dir)}}
+    scripts/dev/check-release-package.sh {{quote(dir)}}
+    scripts/dev/check-release-package.sh {{quote(dir)}}.tar.gz
 
 # The single completion gate.
 check: fmt clippy test architecture docs dev-speed-test verify-selftest audit-guard worker-recovery release-package-test verify-observation
@@ -74,7 +74,7 @@ release-package-test:
 
 # Inspect a built release directory or archive for emo, emo-mcp and emo-daemon.
 release-package-check directory:
-    scripts/dev/check-release-package.sh {{directory}}
+    scripts/dev/check-release-package.sh {{quote(directory)}}
 
 # Offline, read-only isolation audit (prints metadata-only JSON).
 audit:
