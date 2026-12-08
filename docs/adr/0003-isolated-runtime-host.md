@@ -25,9 +25,13 @@ Owner requirement: the WeChat desktop connector stays in the product goal, but
 no security setting may be weakened and no unofficial protocol may be introduced.
 Ordinary personal WeChat has no verifiable official inbound interface, and this
 repository has no real authorized-host evidence that AX polling is a reliable
-inbound stream. Until that blocker is resolved, the connector is detection-only
-and reports `error` with `desktop_operations_paused` when the bounded structural
-probe recognizes the native tree.
+inbound stream. The connector therefore never lists conversations, reads,
+receives, or sends, and the daemon does not load it: the daemon's `wechat`
+provider is the official Tencent iLink/ClawBot channel, so the daemon exposes no
+runtime AX detection state and `emo desktop-status --connector wechat` reports
+the connector as not configured. Where a standalone probe does observe the AX
+tree, it reports `error` with `desktop_operations_paused` rather than any
+message operation.
 
 ## Decision
 
@@ -80,6 +84,10 @@ reports lock; it never tries to defeat it.
 
 ## Failure modes
 
+These are the states the connector's own detection path reports. The daemon
+does not register this connector, so a daemon-hosted request resolves the
+connector as not configured instead of returning any of these states.
+
 | Condition | Reported state | Harness-visible behavior |
 | --- | --- | --- |
 | AX permission absent/revoked | `needs_permission` | No conversation reads, no sends |
@@ -113,3 +121,11 @@ Not implemented: production message reads, inbound event streaming, sends, VM
 provisioning, hypervisor integration, GUI setup, Windows UI Automation, and
 history export. Those require separate design, real authorized-host evidence,
 and owner approval.
+
+The daemon does not register this connector. Its `wechat` provider is the
+official Tencent iLink/ClawBot channel, so a daemon-hosted request resolves
+the desktop connector as not configured rather than returning a detection
+state; observing AX structure requires the standalone probe, which is built
+from source and is not part of the release package. This ADR therefore records
+the governance boundary for a future re-enablement, not a shipped runtime
+detection surface.

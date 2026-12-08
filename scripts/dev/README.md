@@ -32,7 +32,7 @@ lives only in the shell's memory and the child's environment.
 | `dingtalk` | Live observation only; no dispatch or peer receipt | `EMO_DINGTALK_CLIENT_ID`, `EMO_DINGTALK_CLIENT_SECRET` (optional: `EMO_DINGTALK_ROBOT_CODE`) | `user:<staff_id>` or `group:<open_conversation_id>` |
 | `qq` | Live observation only; no dispatch or peer receipt | `EMO_QQ_APP_ID`, `EMO_QQ_CLIENT_SECRET` | `user:<user_openid>` or `group:<group_openid>` |
 | `wecom` | Live observation only (requires reviewed plugin; see below) | `EMO_WECOM_BOT_ID`, `EMO_WECOM_BOT_SECRET` | `user:<userid>` or `group:<chatid>` |
-| `wechat` | Personal WeChat 4.2.1 is detection-only; live round trip is blocked, `--loopback` is synthetic only | No real credentials for `--loopback` | Synthetic target only |
+| `wechat` | Personal WeChat 4.2.1 desktop automation is not a message channel and the AX connector is not loaded by the daemon; live round trip is blocked, `--loopback` is synthetic only | No real credentials for `--loopback` | Synthetic target only |
 | `discord` | Live observation only; no dispatch or peer receipt | `EMO_DISCORD_BOT_TOKEN` (optional: `EMO_DISCORD_MESSAGE_CONTENT`, default `1`) | `channel:<snowflake_id>` |
 | `telegram` | Live observation only; no dispatch or peer receipt | `EMO_TELEGRAM_BOT_TOKEN` | `chat:<numeric_chat_id>` or `chat:<numeric_chat_id>:topic:<topic_id>` |
 | `slack` | Live observation only; no dispatch or peer receipt | `EMO_SLACK_APP_TOKEN`, `EMO_SLACK_BOT_TOKEN` | `channel:<channel_id>` or `dm:<app_dm_id>` |
@@ -60,6 +60,14 @@ left to emo itself (`EMO_TELEGRAM_BOT_TOKEN` as `numeric-id:secret`, Slack
 tokens with the `xapp-` / `xoxb-` prefix, a Discord bot token). A malformed
 value fails later in `phase=daemon-channel-connect` (exit `4`), naming the
 channel but never the value.
+
+The `wechat` channel has no desktop-readiness phase. The daemon does not
+register the macOS AX connector — its `wechat` provider is the official
+Tencent iLink adapter — so `desktop-status --connector wechat` resolves to
+`desktop_not_found` and can never report a ready state. The script records
+`phase=desktop-readiness result=BLOCKED reason=ax_connector_not_registered`
+and continues; the live path stops earlier with the same reason. A `wechat`
+run therefore never proves AX detection readiness in either mode.
 
 ### What a result proves
 

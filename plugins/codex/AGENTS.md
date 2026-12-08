@@ -27,9 +27,11 @@ targets use `user:<user_openid>` or `group:<group_openid>`; WeCom (`wecom`,
 企业微信) targets use `user:<userid>` or `group:<chatid>`. Bare ids are
 rejected.
 
-Personal WeChat 4.2.1 desktop automation (`emo-channel-wechat-desktop`) stays
-opt-in and detection-only; its listing, reading, receiving, and sending remain
-paused. The official WeChat path is the iLink beta channel described above.
+Personal WeChat 4.2.1 desktop automation (`emo-channel-wechat-desktop`) is not a
+message channel and is not loaded by the daemon, so the daemon reports no
+runtime detection state for it; its listing, reading, receiving, and sending
+remain unavailable. The official WeChat path is the iLink beta channel
+described above.
 WeCom (`wecom`, 企业微信) is a separate official channel. WhatsApp Cloud (`whatsapp`)
 supports only explicit outbound text to `phone:<8-15 decimal digits>`; receive,
 files, downloads, replies, and templates are unavailable while public ingress

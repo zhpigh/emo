@@ -745,7 +745,7 @@ fi
 channel_required_vars "$CHANNEL" >/dev/null 2>&1 ||
     die "$EXIT_USAGE" "unknown channel: $CHANNEL (see --list)"
 if [ "$CHANNEL" = wechat ] && [ "$LOOPBACK" -eq 0 ]; then
-    die "$EXIT_USAGE" "phase=desktop-readiness result=BLOCKED: personal WeChat 4.2.1 is detection-only; use emo desktop-status --connector wechat"
+    die "$EXIT_USAGE" "phase=desktop-readiness result=BLOCKED: personal WeChat 4.2.1 desktop automation is not a message channel; the daemon does not load the macOS AX connector (its wechat provider is the official Tencent iLink adapter), so no desktop-status readiness state exists"
 fi
 if [ "$MCP_STDIO" -eq 1 ] && [ "$CHANNEL" != mock ]; then
     die "$EXIT_USAGE" "--mcp-stdio is only valid with the mock channel"
@@ -1001,14 +1001,15 @@ fi
 evidence "channel=$CHANNEL" "phase=daemon-channel-connect" "result=PASS" "connected=true" "mode=$RUN_MODE"
 
 if [ "$CHANNEL" = wechat ]; then
-    status_json=$(child "$EMO_CLI" --home "$EMO_HOME" \
-        desktop-status --connector wechat 2>"$DIAG/desktop-status.err") ||
-        die "$EXIT_DAEMON" "phase=desktop-readiness result=FAIL: emo desktop-status failed"
-    desktop_state=$(printf '%s' "$status_json" | jq -r '.state // "unknown"')
-    if [ "$desktop_state" != ready ]; then
-        die "$EXIT_DAEMON" "phase=desktop-readiness result=FAIL: wechat state=$desktop_state (requires an unlocked isolated macOS session, Accessibility permission, and WeChat running)"
-    fi
-    evidence "channel=$CHANNEL" "phase=desktop-readiness" "result=PASS" "state=ready"
+    # The daemon does not register the macOS AX connector: its `wechat`
+    # provider is the official Tencent iLink adapter, which exposes no desktop
+    # connector. `desktop-status` therefore resolves to desktop_not_found and
+    # can never report a ready state. Skip the probe instead of waiting for an
+    # impossible result, and record the block explicitly so this run never
+    # presents itself as an AX readiness check.
+    evidence "channel=$CHANNEL" "phase=desktop-readiness" "result=BLOCKED" \
+        "reason=ax_connector_not_registered" "daemon_loader=emo-channel-wechat-ilink" \
+        "supported_path=official-ilink"
 fi
 
 # --- confirm a fixture injection or independently coordinated observation ---
