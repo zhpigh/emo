@@ -4,10 +4,12 @@ WeCom adapter using only the official **企业微信智能机器人 (WeCom Intel
 Bot)** long connection. This is the independent `wecom` channel, display name
 "企业微信", not the separate opt-in `wechat`/`微信` desktop channel. They share no
 configuration, credentials, state, target parsing, docs, or status semantics.
-A WeChat desktop connector for personal accounts (macOS Accessibility with user
-consent, on an unlocked isolated host) is implemented separately. No
-personal-account protocol, Official Account callback, public URL, webhook,
-relay, or inbound listener is implemented.
+The WeChat desktop connector for personal accounts (macOS Accessibility) is
+detection-only and fail-closed by default: it reports detection state and never
+lists conversations, reads, or sends, so it is not a message channel. The
+supported personal WeChat path is the official Tencent iLink/ClawBot opt-in
+beta. No personal-account protocol, Official Account callback, public URL,
+webhook, relay, or inbound listener is implemented.
 
 ## Connection model
 

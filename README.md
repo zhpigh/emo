@@ -392,7 +392,7 @@ emo-daemon run
 [WhatsApp Cloud 子系统文档](docs/subsystems/emo-channel-whatsapp.md)，整体能力状态见
 [渠道能力矩阵](docs/channel-capability-matrix.md)。仓库内尚未使用真实 WhatsApp 凭据做
 端到端验证。
-首批运行时渠道插件为飞书和企业微信；钉钉、QQ、Discord、Slack、Telegram、Google Chat、Matrix、Mastodon、Messenger、Viber、微信和小红书的运行时插件包装属于后续工作；其余适配器尚未包装为运行时插件，daemon 不会静默静态加载它们。
+首批运行时渠道插件为飞书和企业微信；钉钉、QQ、Discord、Slack、Telegram、Google Chat、Matrix、Mastodon、Messenger、Viber、微信和小红书的运行时插件包装属于后续工作；其余适配器尚未包装为运行时插件，daemon 不会静默静态加载它们。此处「已实现」指适配器存在且受支持：上述渠道除小红书外当前仍以 host-native 形式加载，运行时插件包装待后续完成；小红书只实现官方 GET 回调挑战切片，仍属 fail-closed 状态，不在已实现渠道内。
 
 ## Matrix 配置
 
