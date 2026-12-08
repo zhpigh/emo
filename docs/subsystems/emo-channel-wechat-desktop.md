@@ -1,22 +1,30 @@
 # emo-channel-wechat-desktop
 
-Historical, detection-only connector for **微信 (WeChat) on macOS** through the
+Historical connector for **微信 (WeChat) on macOS** through the
 macOS Accessibility (AX) API and the official WeChat desktop client. It is not a
 WeChat API and is no longer loaded by the daemon's `wechat` provider. Real
 official direct text receive/send uses [emo-channel-wechat-ilink](emo-channel-wechat-ilink.md).
-Detection is disabled unless the owner explicitly sets `EMO_WECHAT_DESKTOP=1`.
+The daemon never loads this crate, so it registers no channel and provides no
+runtime detection state. Observing AX structure requires the standalone
+`emo-wechat-ax-probe` binary, which must be built from source; the release
+package ships only `emo`, `emo-mcp`, and `emo-daemon`, so no detection surface
+is distributed with it.
 
 The channel id is `wechat` and the display name is `微信`. Enterprise WeChat
 (企业微信) uses the separate `wecom` channel; it has no shared config,
 credentials, state, target ids, docs, or status semantics with this connector.
 
-## Release scope: detection only
+## Release scope: not a message channel
 
 **WeChat 4.2.1 does not support listing personal conversations, reading or
-receiving messages, or sending messages in this release.** The native connector
-reports why it cannot operate. Even when it detects a recognizable sidebar, the
-operations remain paused. A matching version prefix, AX grant, target allowlist,
-or subsequent unlock does not enable them. Do not retry a blocked send.
+receiving messages, or sending messages in this release, and the daemon does
+not load this connector at all.** There is no daemon path that observes AX
+structure: `emo desktop-status --connector wechat` and the MCP `desktop_status`
+tool resolve the connector from the daemon's loaded channels and therefore
+report `desktop_not_found` ("desktop connector wechat is not configured").
+A matching version prefix, AX grant, target allowlist, or subsequent unlock
+does not enable personal operations, and no configuration can enable them.
+Do not retry a blocked send.
 
 WeCom (`wecom`, 企业微信) is a separate official send/receive channel using the
 [Intelligent Bot long connection](emo-channel-wecom.md). It does not access or
@@ -24,10 +32,12 @@ replace personal WeChat chats and shares no credentials, targets, or state.
 
 ## State model
 
-`emo desktop-status --connector wechat` and the MCP `desktop_status` tool
-return the daemon’s `state` and stable `reason` as metadata. Unavailable
-operations are not represented as an empty successful conversation or message
-list. The native connector never reports `ready` in this release.
+This section documents the standalone probe's output contract. It is not
+reachable through the daemon. `emo desktop-status --connector wechat` and the
+MCP `desktop_status` tool report the connector as not configured; they never
+return a detection state or a `ready` reason. The probe prints only metadata
+and returns a nonzero exit code for a blocked operation, including the
+intentional pause.
 
 | State | Reason | Meaning |
 | --- | --- | --- |
@@ -40,8 +50,7 @@ list. The native connector never reports `ready` in this release.
 | `error` | `desktop_operations_paused` | Sidebar structure detected, but list/read/receive/send are intentionally disabled |
 | `error` | `unsupported_host` | Desktop detection is not supported on this OS |
 
-The daemon retains ownership of detection. It observes at startup and on
-status requests; no inbound polling runs on the native connector. Traversal
+The probe observes at startup only; no inbound polling runs on it. Traversal
 is bounded and inspects only AX children, roles, geometry, and whether a
 window is minimized. It does not fetch conversation names, identifiers,
 message text, or composer contents, and it has no AX write or action bindings.
@@ -50,7 +59,7 @@ unlock the session, or prompt for permission. Logs and diagnostics contain no
 message bodies, drafts, labels, or chat identifiers.
 
 `observer_process_id`, traversal status, completeness, node count, and visible
-row count identify what the daemon examined. A complete traversal means the
+row count identify what the probe examined. A complete traversal means the
 bounded walk completed, not that it found a usable chat tree. Identity,
 selection, composer and Send-control gates were not evaluated against chat
 content; zeros or absent values must not be interpreted as evidence about a
@@ -66,22 +75,24 @@ after an unconfirmed press, remain unchanged.
    detection, use a dedicated, unlocked macOS session with a separate
    `EMO_HOME`; do not change the main desktop’s lock or login policy. See
    [ADR 0003](../adr/0003-isolated-runtime-host.md).
-2. Use the official installed WeChat client. For daemon detection, the owner
-   grants Accessibility only to the exact `emo-daemon` binary in that isolated
-   session. A standalone `emo-wechat-ax-probe` run needs separately scoped
-   authorization for that exact executable; its process grant does not attest
-   daemon trust. Preserve the one-grant audit constraint.
-3. `EMO_WECHAT_DESKTOP=1` enables native detection. The optional app path
-   selects the installed client. `EMO_WECHAT_DESKTOP_SUPPORTED_VERSION_PREFIX`
-   defaults to `4.2.1`; it is a detection filter, not support for conversation
+2. Use the official installed WeChat client. The standalone
+   `emo-wechat-ax-probe` needs Accessibility authorization for that exact
+   executable, scoped separately from any daemon grant. Build the probe from
+   this source tree; it is not part of the release package.
+3. The probe selects the installed client through its `--app` argument and the
+   detection version filter through `--version-prefix`
+   (`EMO_WECHAT_DESKTOP_SUPPORTED_VERSION_PREFIX` defaults to `4.2.1`); it is a
+   detection filter, not support for conversation
    access. After trimming, it must be non-empty and contain only ASCII letters,
-   digits, `.`, `-`, `_`, or `+`. The daemon and `emo doctor --offline` share
-   this validation. No configuration can unpause personal operations.
-4. Use `emo desktop-status --connector wechat` for the runtime reason. Offline
-   doctor validates configuration only; `configured` is not runtime readiness
-   or authorization. It reports `desktop_operations_paused` without touching
-   AX or the running daemon. The standalone probe prints only metadata and
-   returns nonzero for blocked operation, including the intentional pause.
+   digits, `.`, `-`, `_`, or `+`. `emo doctor --offline` validates the
+   `EMO_WECHAT_DESKTOP*` environment configuration with the same rule. No
+   configuration can unpause personal operations.
+4. Run the standalone probe for the runtime reason. The daemon provides no
+   detection state, so `emo desktop-status --connector wechat` reports the
+   connector as not configured. Offline doctor validates configuration only;
+   `configured` is not runtime readiness or authorization. The probe prints
+   only metadata and returns nonzero for a blocked operation, including the
+   intentional pause.
 
 ## Upgrade an existing home
 
@@ -121,11 +132,10 @@ own background activity or any older clients still using it.
    connectors. The required-contract flag makes an old binary reject the
    command before loading anything.
 4. With the new CLI, run `emo --home "$EMO_HOME" desktop-status --connector wechat`.
-   Verify the reporting process and that all operation capabilities are false.
-   A recognized structure reports `desktop_operations_paused`; a distinct
-   blocked reason (locked, permissions, version, or missing structure) does
-   not prove structure was detected. Do not try list/read/send to establish
-   readiness. Then rerun ordinary setup with the new CLI and `emo-mcp` before
+   It reports that the desktop connector is not configured; the daemon loads
+   only the official iLink `wechat` provider. Do not try list/read/send to
+   establish readiness. Then rerun ordinary setup with the new CLI and
+   `emo-mcp` before
    reconnecting the Harness. If an existing MCP entry points at an old path,
    review it manually; setup will not silently replace a conflicting entry.
    If using a supervisor, point it at the new daemon and the same home before
@@ -134,7 +144,8 @@ own background activity or any older clients still using it.
 The compatibility list/read commands retain `status`, `conversations` or
 `conversation`, and a redacted `error`. On rejection the CLI exits nonzero and
 MCP returns `isError: true`; a diagnostic status call can still successfully
-report a blocked reason. Tool names and the `desktop_target_label` field remain
+report that the connector is not configured. Tool names and the
+`desktop_target_label` field remain
 compatible, but the field does not enable native personal sends.
 
 ## Readiness, recovery, and evidence
