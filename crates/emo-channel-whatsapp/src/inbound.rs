@@ -133,12 +133,6 @@ impl WhatsAppWebhookAdapter {
                     .get("value")
                     .filter(|value| value.is_object())
                     .ok_or(WebhookReject::BadPayload)?;
-                if field != "messages" {
-                    // A signed change for another subscribed field is outside
-                    // this slice. Count it only; nothing from it is forwarded.
-                    ignored = count_ignored(events.len(), ignored)?;
-                    continue;
-                }
                 if value.get("messaging_product").and_then(Value::as_str) != Some("whatsapp") {
                     return Err(WebhookReject::BadPayload);
                 }
@@ -149,6 +143,9 @@ impl WhatsAppWebhookAdapter {
                     .filter(|id| !id.is_empty())
                     .ok_or(WebhookReject::BadPayload)?;
                 if profile.platform_identity.as_deref() != Some(phone_number_id) {
+                    return Err(WebhookReject::BadPayload);
+                }
+                if field != "messages" {
                     return Err(WebhookReject::BadPayload);
                 }
                 // Delivery-status callbacks for emo's own sends and platform
@@ -482,10 +479,6 @@ mod tests {
             "timestamp": "1",
             "recipient_id": "8613812345678"
         }]);
-        payload["entry"][0]["changes"]
-            .as_array_mut()
-            .unwrap()
-            .push(serde_json::json!({"field": "account_update", "value": {"event": "synthetic"}}));
         let batch = serde_json::to_vec(&payload).unwrap();
         let result = WhatsAppWebhookAdapter
             .verify(&request(&batch, true), &profile())
@@ -501,8 +494,8 @@ mod tests {
         };
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].body.len(), 16);
-        // One status, one image message, one non-messages change.
-        assert_eq!(ignored, 3);
+        // One status and one image message.
+        assert_eq!(ignored, 2);
         assert_eq!(ack.status, 200);
         unsafe { std::env::remove_var("EMO_TEST_WHATSAPP_APP_SECRET") };
     }
