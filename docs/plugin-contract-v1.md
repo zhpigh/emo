@@ -218,7 +218,7 @@ v1 manifest 共 13 个顶层字段，渠道与 Harness 共用：
 | 5 | `plugin_type` | 是 | 必须 `harness`。 |
 | 6 | `api_version` | 是 | 必须 `1`，与 host API 对齐。 |
 | 7 | `protocol_version` | 是 | Harness **只能 1**；channel v2 不适用。 |
-| 8 | `core_compatibility` | 是 | `min_core_version`/`max_core_version`，当前示例均为 `0.2.0..=0.2.0`。 |
+| 8 | `core_compatibility` | 是 | `min_core_version`/`max_core_version`，当前示例均为 `0.1.0..=0.2.0`。 |
 | 9 | `entrypoint` | 是 | `bin/emo-plugin-<id>` 一类包内相对路径；descriptor 阶段允许尚未构建，但真正安装前必须存在、非符号链接、SHA-256 匹配。不能把“descriptor 存在”当成可执行。 |
 | 10 | `integrity` | 是 | `sha256: "@SHA256@"` 模板由打包步骤替换为真实摘要；禁止通配、空值或关闭校验。 |
 | 11 | `permissions` | 是 | Harness 当前必须 `capabilities: ["harness.plan"]`、`send_scope` 缺失、`attachments: false`。当前 13 个 packaging descriptor 还要求 `network_domains`、`credential_variables`、`environment_variables` 精确为空数组；通用 host 虽然允许声明合法项，但 descriptor 测试的精确期望尚未放宽。声明不是授权。 |

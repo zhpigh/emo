@@ -1298,7 +1298,7 @@ fn manage_plugin(paths: &EmoPaths, command: PluginCommand) -> anyhow::Result<()>
         PluginCommand::List => {
             for plugin in manager.list()? {
                 println!(
-                    "{} {} {:?} {}",
+                    "{} {} {:?} {}{}",
                     plugin.manifest.id,
                     plugin.manifest.version,
                     plugin.manifest.plugin_type,
@@ -1306,7 +1306,12 @@ fn manage_plugin(paths: &EmoPaths, command: PluginCommand) -> anyhow::Result<()>
                         "enabled"
                     } else {
                         "disabled"
-                    }
+                    },
+                    if plugin.core_compatible {
+                        ""
+                    } else {
+                        " incompatible-with-this-core"
+                    },
                 );
             }
         }
@@ -1337,8 +1342,17 @@ fn manage_plugin(paths: &EmoPaths, command: PluginCommand) -> anyhow::Result<()>
             let mut manifest = serde_json::to_value(plugin.manifest)?;
             if let Some(object) = manifest.as_object_mut() {
                 object.insert("enabled".into(), plugin.enabled.into());
+                object.insert("core_compatible".into(), plugin.core_compatible.into());
             }
             println!("{}", serde_json::to_string_pretty(&manifest)?);
+            if !plugin.core_compatible {
+                eprintln!(
+                    "emo: this plugin package is not compatible with this core version; \
+                     it is not loaded and cannot be enabled. Stop the daemon, then run \
+                     `emo plugin disable {id}`, `emo plugin remove {id}`, and reinstall a \
+                     package built for this core version."
+                );
+            }
         }
     }
     Ok(())

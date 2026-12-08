@@ -23,6 +23,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use tracing::warn;
 
 pub const MANIFEST_FILE: &str = "plugin.json";
 pub const HOST_API_VERSION: u32 = 1;
@@ -36,6 +37,11 @@ const HASH_BUFFER_BYTES: usize = 64 * 1024;
 pub enum PluginError {
     #[error("plugin package is invalid")]
     InvalidPackage,
+    /// The package is well formed but declares a core compatibility range that
+    /// excludes the running core version. The diagnostic stays value-free: it
+    /// never echoes a version string, a package path, or any operator value.
+    #[error("plugin package is not compatible with this core version")]
+    CoreVersionIncompatible,
     #[error("plugin is not installed")]
     NotInstalled,
     #[error("plugin must be disabled before removal")]
@@ -202,6 +208,20 @@ pub struct PluginLifecycle {
 pub struct InstalledPlugin {
     pub manifest: PluginManifest,
     pub enabled: bool,
+    /// Whether the running core version is inside the package's declared
+    /// compatibility range.
+    ///
+    /// This is a report, never an authority: the host recomputes it from the
+    /// installed manifest on every read. A package that is out of range stays
+    /// visible to the owner, but it is never loaded, spawned, or enabled.
+    #[serde(default = "core_compatible_by_default")]
+    pub core_compatible: bool,
+}
+
+/// A serialized package without the compatibility field predates the field and
+/// records no incompatibility.
+fn core_compatible_by_default() -> bool {
+    true
 }
 
 #[derive(Debug, Clone)]
@@ -225,6 +245,12 @@ impl PluginManager {
     /// Revalidates only explicitly enabled packages and constructs channel
     /// plugins. Disabled packages and valid enabled Harness plugins cannot block
     /// daemon startup. Child processes remain unstarted until their first I/O.
+    ///
+    /// An enabled package that is out of range for the running core is skipped
+    /// rather than loaded: it is never constructed, never spawned, and never
+    /// counted as an available channel. Skipping it keeps one stale package
+    /// from blocking daemon startup, and the owner still sees it through
+    /// `list` and `info`.
     pub fn enabled_channels(&self) -> Result<Vec<std::sync::Arc<dyn emo_core::Channel>>> {
         let mut channels: Vec<std::sync::Arc<dyn emo_core::Channel>> = Vec::new();
         for id in self.package_ids()? {
@@ -233,6 +259,17 @@ impl PluginManager {
                 continue;
             }
             let installed = self.info(&id)?;
+            if !installed.core_compatible {
+                // The package stays installed and visible through `list` and
+                // `info`, but it is never loaded, spawned, or counted as an
+                // available channel. The diagnostic names the package id only.
+                warn!(
+                    plugin_id = id,
+                    "installed plugin package is not compatible with this core version; \
+                     it is not loaded and must be disabled, removed, and reinstalled"
+                );
+                continue;
+            }
             if installed.manifest.plugin_type != PluginType::Channel {
                 continue;
             }
@@ -245,6 +282,9 @@ impl PluginManager {
     /// Look up one enabled Harness without validating unrelated packages.
     /// Disabled or missing packages return `None` before integrity validation so
     /// setup remains recoverable when an unrelated package is damaged.
+    ///
+    /// A package that is out of range for the running core returns `None`: it
+    /// is never planned against and never spawned.
     pub fn enabled_harness(&self, id: &str) -> Result<Option<InstalledPlugin>> {
         validate_id(id)?;
         let directory = self.plugin_dir(id);
@@ -252,6 +292,9 @@ impl PluginManager {
             return Ok(None);
         }
         let installed = self.info(id)?;
+        if !installed.core_compatible {
+            return Ok(None);
+        }
         if installed.manifest.plugin_type == PluginType::Harness
             && installed
                 .manifest
@@ -269,13 +312,14 @@ impl PluginManager {
         let mut plugins = Vec::new();
         for id in self.package_ids()? {
             let directory = self.plugin_dir(&id);
-            let manifest = read_validated_manifest(&directory, &self.core_version)?;
+            let (manifest, core_compatible) = self.read_reported_manifest(&directory)?;
             if manifest.id != id {
                 return Err(PluginError::InvalidPackage);
             }
             plugins.push(InstalledPlugin {
                 manifest,
                 enabled: package_enabled(&directory)?,
+                core_compatible,
             });
         }
         plugins.sort_by(|a, b| a.manifest.id.cmp(&b.manifest.id));
@@ -285,14 +329,27 @@ impl PluginManager {
     pub fn info(&self, id: &str) -> Result<InstalledPlugin> {
         validate_id(id)?;
         let dir = self.require_package_dir(id)?;
-        let manifest = read_validated_manifest(&dir, &self.core_version)?;
+        let (manifest, core_compatible) = self.read_reported_manifest(&dir)?;
         if manifest.id != id {
             return Err(PluginError::InvalidPackage);
         }
         Ok(InstalledPlugin {
             enabled: package_enabled(&dir)?,
             manifest,
+            core_compatible,
         })
+    }
+
+    /// Read one installed manifest and report whether the running core is
+    /// inside its declared compatibility range.
+    ///
+    /// A package that is out of range is returned, not rejected: the owner
+    /// must be able to see it and recover it. Every other manifest rule, and
+    /// therefore every corrupt package, still fails closed.
+    fn read_reported_manifest(&self, directory: &Path) -> Result<(PluginManifest, bool)> {
+        let manifest = read_manifest(directory)?;
+        let core_compatible = core_compatible(&self.core_version, &manifest.core_compatibility);
+        Ok((manifest, core_compatible))
     }
 
     /// Installs only from a user-supplied local directory. No network fetch,
@@ -329,6 +386,7 @@ impl PluginManager {
             Ok(InstalledPlugin {
                 manifest,
                 enabled: false,
+                core_compatible: true,
             })
         })();
         if result.is_err() {
@@ -337,8 +395,16 @@ impl PluginManager {
         result
     }
 
+    /// Enables one installed package.
+    ///
+    /// The package is revalidated first, including the core compatibility
+    /// range, so an out-of-range package can never be enabled. `disable` and
+    /// `remove` do not revalidate and stay available for recovery.
     pub fn enable(&self, id: &str) -> Result<()> {
         let installed = self.info(id)?;
+        if !installed.core_compatible {
+            return Err(PluginError::CoreVersionIncompatible);
+        }
         if installed.enabled {
             return Ok(());
         }
@@ -504,21 +570,47 @@ fn create_staging_directory(root: &Path, id: &str) -> Result<PathBuf> {
 }
 
 fn read_validated_manifest(directory: &Path, core_version: &str) -> Result<PluginManifest> {
+    let manifest = read_manifest(directory)?;
+    validate_core_compatibility(&manifest, core_version)?;
+    Ok(manifest)
+}
+
+/// Parse and validate one package without the core version gate.
+///
+/// Every other manifest rule, including the executable integrity check, still
+/// applies here. A package that fails these checks is corrupt and must keep
+/// failing closed; only the core version range is evaluated separately so an
+/// installed package can be reported as out of range instead of being
+/// indistinguishable from a corrupt one.
+fn read_manifest(directory: &Path) -> Result<PluginManifest> {
     let path = directory.join(MANIFEST_FILE);
     let metadata = fs::symlink_metadata(&path)?;
     if !metadata.file_type().is_file() || metadata.len() > MAX_MANIFEST_BYTES {
         return Err(PluginError::InvalidPackage);
     }
     let manifest: PluginManifest = serde_json::from_slice(&fs::read(path)?)?;
-    validate_manifest(&manifest, directory, core_version)?;
+    validate_manifest(&manifest, directory)?;
     Ok(manifest)
 }
 
-fn validate_manifest(
-    manifest: &PluginManifest,
-    directory: &Path,
-    core_version: &str,
-) -> Result<()> {
+/// Whether the running core version is inside a declared compatibility range.
+pub fn core_compatible(core_version: &str, compatibility: &Compatibility) -> bool {
+    version_in_range(core_version, compatibility)
+}
+
+/// The core version gate, kept separate from the other manifest rules.
+///
+/// An out-of-range package is well formed: it is reported, skipped, and
+/// recoverable. It is never loaded, spawned, or enabled.
+fn validate_core_compatibility(manifest: &PluginManifest, core_version: &str) -> Result<()> {
+    if version_in_range(core_version, &manifest.core_compatibility) {
+        Ok(())
+    } else {
+        Err(PluginError::CoreVersionIncompatible)
+    }
+}
+
+fn validate_manifest(manifest: &PluginManifest, directory: &Path) -> Result<()> {
     if manifest.manifest_version != 1
         || manifest.api_version != HOST_API_VERSION
         || !valid_protocol_version(manifest)
@@ -535,7 +627,6 @@ fn validate_manifest(
         || manifest.lifecycle.startup != "on_demand"
         || manifest.lifecycle.shutdown != "graceful_then_terminate"
         || manifest.lifecycle.crash_policy != "bounded_restart"
-        || !version_in_range(core_version, &manifest.core_compatibility)
         || manifest.permissions.attachments
         || !manifest
             .permissions
@@ -817,7 +908,18 @@ mod tests {
     use super::*;
 
     fn package(root: &Path, id: &str) -> PathBuf {
-        let source = root.join("source");
+        package_with_range(root, id, "0.1.0", "0.9.0")
+    }
+
+    /// Build a package whose manifest declares an explicit core compatibility
+    /// range, in its own source directory.
+    fn package_with_range(
+        root: &Path,
+        id: &str,
+        min_core_version: &str,
+        max_core_version: &str,
+    ) -> PathBuf {
+        let source = root.join(format!("source-{id}"));
         fs::create_dir_all(&source).unwrap();
         let executable = source.join("bin/plugin");
         fs::create_dir_all(executable.parent().unwrap()).unwrap();
@@ -831,8 +933,8 @@ mod tests {
             api_version: HOST_API_VERSION,
             protocol_version: 1,
             core_compatibility: Compatibility {
-                min_core_version: "0.1.0".into(),
-                max_core_version: "0.9.0".into(),
+                min_core_version: min_core_version.into(),
+                max_core_version: max_core_version.into(),
             },
             entrypoint: "bin/plugin".into(),
             integrity: PluginIntegrity {
@@ -1108,6 +1210,112 @@ mod tests {
         ));
     }
 
+    /// A package installed by a previous core release stays visible and
+    /// recoverable after the owner upgrades the core binaries.
+    ///
+    /// The installed manifest keeps the range it was built with, so a package
+    /// declaring `0.1.0..=0.1.0` is out of range for a `0.2.0` core. It must
+    /// not block daemon startup, must not be loaded as an available channel,
+    /// must not be enabled, and must still be removable through the real
+    /// recovery path.
+    #[test]
+    fn a_stale_installed_package_does_not_block_startup_and_stays_recoverable() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = package_with_range(temp.path(), "stale-channel", "0.1.0", "0.1.0");
+        // The package is built and installed by the previous core release.
+        let previous_core = PluginManager::new(temp.path().join("plugins"), "0.1.0");
+        previous_core.install(&source).unwrap();
+        previous_core.enable("stale-channel").unwrap();
+
+        // The owner upgrades the core binaries and reuses the same home.
+        let manager = PluginManager::new(temp.path().join("plugins"), "0.2.0");
+
+        // The stale package does not block daemon startup, and it is not
+        // loaded as an available channel.
+        assert!(
+            manager.enabled_channels().unwrap().is_empty(),
+            "an out-of-range package must not become an available channel"
+        );
+
+        // The owner can still see it, and it is marked as incompatible.
+        let listed = manager.list().unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].manifest.id, "stale-channel");
+        assert!(
+            !listed[0].core_compatible,
+            "an out-of-range package must be reported as incompatible"
+        );
+        let info = manager.info("stale-channel").unwrap();
+        assert!(!info.core_compatible);
+        assert!(
+            info.enabled,
+            "the enabled marker is untouched by the compatibility report"
+        );
+
+        // It cannot be enabled, and enabling it again does not silently
+        // succeed either.
+        assert!(matches!(
+            manager.enable("stale-channel"),
+            Err(PluginError::CoreVersionIncompatible)
+        ));
+
+        // The recovery path works against the real manager API: disable, then
+        // remove, then reinstall a package built for the current core.
+        manager.disable("stale-channel").unwrap();
+        manager.remove("stale-channel").unwrap();
+        assert!(matches!(
+            manager.info("stale-channel"),
+            Err(PluginError::NotInstalled)
+        ));
+
+        let current = package_with_range(temp.path(), "stale-channel", "0.1.0", "0.2.0");
+        manager.install(&current).unwrap();
+        manager.enable("stale-channel").unwrap();
+        assert!(manager.info("stale-channel").unwrap().core_compatible);
+        assert_eq!(manager.enabled_channels().unwrap().len(), 1);
+    }
+
+    /// A package that is genuinely corrupt still fails closed.
+    ///
+    /// Reporting an out-of-range package must not turn every broken package
+    /// into a visible "incompatible" entry: a corrupt manifest still fails the
+    /// listing instead of being silently ignored.
+    #[test]
+    fn a_corrupt_package_still_fails_closed_instead_of_looking_incompatible() {
+        let temp = tempfile::tempdir().unwrap();
+        let manager = PluginManager::new(temp.path().join("plugins"), "0.2.0");
+        manager
+            .install(&package(temp.path(), "corrupt-channel"))
+            .unwrap();
+        fs::write(
+            manager.root().join("corrupt-channel/plugin.json"),
+            b"not json",
+        )
+        .unwrap();
+        assert!(matches!(manager.list(), Err(PluginError::Manifest(_))));
+        assert!(matches!(
+            manager.info("corrupt-channel"),
+            Err(PluginError::Manifest(_))
+        ));
+
+        // Recover the corrupt package so the listing can be checked again.
+        manager.disable("corrupt-channel").unwrap();
+        manager.remove("corrupt-channel").unwrap();
+
+        // A package whose manifest is intact but whose declared range excludes
+        // the core is reported, not rejected.
+        let source = package_with_range(temp.path(), "out-of-range", "0.1.0", "0.1.0");
+        let previous_core = PluginManager::new(temp.path().join("plugins"), "0.1.0");
+        previous_core.install(&source).unwrap();
+        let listed = manager.list().unwrap();
+        assert_eq!(listed.len(), 1);
+        let incompatible = listed
+            .iter()
+            .find(|plugin| plugin.manifest.id == "out-of-range")
+            .unwrap();
+        assert!(!incompatible.core_compatible);
+    }
+
     #[test]
     fn rejects_incompatible_core_and_symlinked_entrypoint() {
         let temp = tempfile::tempdir().unwrap();
@@ -1124,9 +1332,11 @@ mod tests {
         )
         .unwrap();
         let manager = PluginManager::new(temp.path().join("plugins"), "0.1.0");
+        // Installing a package that excludes the running core is still
+        // rejected; the dedicated variant only makes the reason visible.
         assert!(matches!(
             manager.install(&source),
-            Err(PluginError::InvalidPackage)
+            Err(PluginError::CoreVersionIncompatible)
         ));
 
         #[cfg(unix)]

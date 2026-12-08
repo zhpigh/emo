@@ -1,6 +1,9 @@
 use std::path::Path;
 
-use emo_plugin_host::{PROTOCOL_VERSION_V1, PROTOCOL_VERSION_V2, PluginManifest, PluginType};
+use emo_plugin_host::{
+    Compatibility, PROTOCOL_VERSION_V1, PROTOCOL_VERSION_V2, PluginManifest, PluginType,
+    core_compatible,
+};
 use serde_json::Value;
 
 fn repository_root() -> &'static Path {
@@ -20,6 +23,17 @@ fn template(id: &str) -> PluginManifest {
         .replace("@SHA256@", &"0".repeat(64));
     let value: Value = serde_json::from_str(&source).unwrap();
     serde_json::from_value(value).unwrap()
+}
+
+fn harness_descriptor(id: &str) -> Value {
+    let path = repository_root()
+        .join("packaging/harness-adapters")
+        .join(id)
+        .join("plugin.json.in");
+    let source = std::fs::read_to_string(path)
+        .unwrap()
+        .replace("@SHA256@", &"0".repeat(64));
+    serde_json::from_str(&source).unwrap()
 }
 
 #[test]
@@ -105,4 +119,84 @@ fn default_profile_covers_a_harness_and_two_opt_in_channels() {
     assert!(security.contains("Process separation is not a sandbox against malicious code"));
     assert!(security.contains("native child inherits the local user's OS permissions"));
     assert!(security.contains("process isolation does not establish OS-level confinement"));
+}
+
+/// Every first-party package must accept both the previous released core and
+/// the current one.
+///
+/// A closed range pinned to one version makes the shipped package unusable
+/// after the owner upgrades the core binaries, because the installed manifest
+/// keeps the range it was built with. The range stays bounded and explicit.
+#[test]
+fn first_party_packages_span_the_previous_and_current_core_releases() {
+    let previous_core = "0.1.0";
+    let current_core = "0.2.0";
+
+    for id in ["feishu", "wecom", "codex"] {
+        let manifest = template(id);
+        assert!(
+            core_compatible(previous_core, &manifest.core_compatibility),
+            "{id} must accept the previous core release"
+        );
+        assert!(
+            core_compatible(current_core, &manifest.core_compatibility),
+            "{id} must accept the current core release"
+        );
+    }
+
+    for id in [
+        "amazon-q-developer-cli",
+        "amp",
+        "antigravity",
+        "codebuddy-cli",
+        "continue",
+        "cursor",
+        "devin-local",
+        "factory-droid",
+        "github-copilot-cli",
+        "goose",
+        "gptme",
+        "hermes-agent",
+        "junie-cli",
+        "kilocode",
+        "open-interpreter",
+        "openclaw",
+        "opencode",
+        "orca",
+        "pi",
+        "qoder",
+        "roo-code",
+        "t3-code",
+        "warp-cli",
+        "zed",
+    ] {
+        let descriptor = harness_descriptor(id);
+        let compatibility: Compatibility =
+            serde_json::from_value(descriptor["core_compatibility"].clone()).unwrap();
+        assert!(
+            core_compatible(previous_core, &compatibility),
+            "{id} must accept the previous core release"
+        );
+        assert!(
+            core_compatible(current_core, &compatibility),
+            "{id} must accept the current core release"
+        );
+    }
+}
+
+/// The range must stay bounded: a package must not claim to support a core
+/// release that did not exist when it was built.
+#[test]
+fn first_party_package_ranges_stay_bounded() {
+    for id in ["feishu", "wecom", "codex"] {
+        let manifest = template(id);
+        assert!(
+            !core_compatible("9.0.0", &manifest.core_compatibility),
+            "{id} must not claim compatibility with an unbounded core range"
+        );
+        assert!(
+            !core_compatible("0.0.1", &manifest.core_compatibility),
+            "{id} must not claim compatibility with a core older than its range"
+        );
+    }
 }

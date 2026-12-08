@@ -546,7 +546,7 @@ fn adapters_expose_plugin_v1_metadata_without_granting_extra_capabilities() {
         assert_eq!(adapter.adapter_version, "0.2.0", "{}", adapter.id);
         assert_eq!(adapter.api_version, 1, "{}", adapter.id);
         assert_eq!(adapter.protocol_version, 1, "{}", adapter.id);
-        assert_eq!(adapter.core_min_version, "0.2.0", "{}", adapter.id);
+        assert_eq!(adapter.core_min_version, "0.1.0", "{}", adapter.id);
         assert_eq!(adapter.core_max_version, "0.2.0", "{}", adapter.id);
         assert_eq!(adapter.capabilities, ["harness.plan"], "{}", adapter.id);
         assert!(!adapter.verification.is_empty(), "{}", adapter.id);

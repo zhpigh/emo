@@ -44,6 +44,43 @@ Packages install disabled. Enable, disable, and remove all require the daemon to
 be stopped. Start the daemon after enabling the desired plugins. See
 [plugin lifecycle](plugins/lifecycle.md).
 
+### Upgrading from a previous release
+
+Upgrade the core binaries in place; the home directory is reused, so already
+installed plugin packages stay on disk. An installed package keeps the manifest
+it was built with, including its `core_compatibility` range. If that range does
+not cover the new core version, the package becomes **incompatible with the
+running core**.
+
+An incompatible package is not a broken package. It stays installed and
+visible, and the daemon still starts:
+
+- It is not loaded. It never becomes an available channel and no child process
+  is spawned for it.
+- `emo plugin list` shows it marked `incompatible-with-this-core`, and
+  `emo plugin info <id>` reports `core_compatible: false`.
+- `emo plugin enable <id>` is rejected, because enabling revalidates the
+  manifest.
+
+To bring the plugin back, stop the daemon, remove the stale package, and
+install a package built for the new core version:
+
+```sh
+emo-daemon stop
+emo plugin disable <id>     # disable does not revalidate the manifest
+emo plugin remove <id>      # remove requires the package to be disabled
+just plugin-packages
+emo plugin install ./target/plugin-packages/<id>
+emo plugin enable <id>
+```
+
+The `0.2.0` release ships plugin manifests whose range covers both the
+`0.1.0` and the `0.2.0` core, so a package installed from a `0.2.0` package
+build keeps working across that upgrade. The plugin protocol and host API
+versions did not change between the two releases, so an older package is
+wire-compatible; only the declared range decides whether it loads. See
+[plugin lifecycle](plugins/lifecycle.md#upgrading-the-core-with-packages-already-installed).
+
 If `emo` is already on `PATH` (or you invoke the release binary directly),
 `emo setup` is the one command. Preview it without touching files:
 
