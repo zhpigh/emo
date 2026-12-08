@@ -28,10 +28,14 @@ and follow the [development-speed playbook](docs/engineering/development-speed.m
 - **emo 客户端不持久化消息。** Never add a body/text/content/payload column to
   `emo-store`, and never write message content to logs or test artifacts.
 - `Envelope` and logs contain references and metadata only.
-- Every implemented channel uses official platform APIs only.
+- Every channel the daemon registers uses official platform APIs only. The
+  historical macOS Accessibility (AX) WeChat detection connector is not a
+  message channel: it reports detection state only and never lists
+  conversations, reads, or sends.
 - The owner-approved Stage 1 acceptance scope is exactly six social channels —
   WeChat (`wechat` / 微信), DingTalk (`dingtalk` / 钉钉), Feishu (`feishu` /
-  飞书), Telegram, WhatsApp, and Slack — plus one standard CLI / MCP / Skill /
+  飞书), Telegram (`telegram`), WhatsApp (`whatsapp` / WhatsApp Cloud), and
+  Slack (`slack`) — plus one standard CLI / MCP / Skill /
   custom-script access layer (see [unified access](docs/unified-access.md)).
   The repository implements more channels than Stage 1 requires (QQ, Discord,
   WeCom, Google Chat, Matrix, Mastodon, Teams, Messenger, Viber, X, LINE,
