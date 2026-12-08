@@ -497,17 +497,23 @@ mod tests {
 
     #[tokio::test]
     async fn in_flight_entries_are_pinned_and_capacity_backpressures_new_ids() {
-        let dedup = BoundedDedup::new(
+        // The clock is advanced by hand so the 5ms gap is exact. A pending
+        // reservation is pinned for ever, so it must still be present after the
+        // 1ms TTL has passed, and the committed entry must be deduplicated on
+        // the very next reservation.
+        let manual = Arc::new(ManualClock::new());
+        let dedup = BoundedDedup::with_clock(
             DedupConfig {
                 capacity: 1,
                 ttl: Duration::from_millis(1),
             },
             b"gateway-token",
+            Arc::clone(&manual),
         );
         let DedupReservation::Reserved(a) = dedup.reserve("conn-1", "A") else {
             panic!("A must reserve");
         };
-        tokio::time::sleep(Duration::from_millis(5)).await;
+        manual.advance(Duration::from_millis(5));
 
         assert!(matches!(
             dedup.reserve("conn-1", "B"),
