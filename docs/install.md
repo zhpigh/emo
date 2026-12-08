@@ -44,6 +44,11 @@ Packages install disabled. Enable, disable, and remove all require the daemon to
 be stopped. Start the daemon after enabling the desired plugins. See
 [plugin lifecycle](plugins/lifecycle.md).
 
+`just plugin-packages` refuses to write into an existing `target/plugin-packages`,
+so it fails on a machine that already built the packages. Use
+`just plugin-packages-rebuild` to regenerate a directory the script created
+itself; it never writes into a directory it did not create.
+
 ### Upgrading from a previous release
 
 Upgrade the core binaries in place; the home directory is reused, so already

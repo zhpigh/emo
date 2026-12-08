@@ -29,5 +29,11 @@ emo plugin enable feishu
 emo setup
 ```
 
+`scripts/package-plugins.sh` refuses to write into an existing output
+directory, so the second command fails once `target/plugin-packages` already
+exists. Use `scripts/package-plugins.sh --rebuild ./target/plugin-packages` to
+regenerate a directory the script created itself; it still refuses to write
+into any directory it did not create.
+
 The package installs disabled. Sending also requires `EMO_ALLOW_SEND=1` and any
 desired daemon allowlists.
