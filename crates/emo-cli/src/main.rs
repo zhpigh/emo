@@ -601,8 +601,8 @@ async fn run(cli: Cli, operation: Operation, request_id: &str) -> Result<ExitCod
                     "Microsoft Teams replies are unsupported".into(),
                 ));
             }
-            // WhatsApp Cloud is outbound-only: it supports neither replies nor
-            // file sends. Both are rejected before the daemon is contacted.
+            // WhatsApp Cloud currently supports new text sends only. Reply
+            // references and file sends are rejected before daemon contact.
             if args.channel == "whatsapp" && args.reply_to.is_some() {
                 return Err(EmoError::InvalidInput(
                     "WhatsApp Cloud replies are unsupported".into(),

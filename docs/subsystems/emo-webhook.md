@@ -1,13 +1,13 @@
 # emo-webhook
 
 `crates/emo-webhook` is the shared foundation for Webhook-based channels such as
-Douyin, Kuaishou, Xiaohongshu, and future official platform integrations. The
-foundation itself does not implement a platform adapter, sending, media
-handling, or a hosted relay. The separate `emo-channel-xiaohongshu` crate adds
-only the officially documented GET challenge verifier.
+Douyin, Kuaishou, Xiaohongshu, and the WhatsApp Cloud user-gateway seam. The
+foundation itself does not host a public listener, implement a hosted relay,
+or provide platform sending/media handling. Platform adapters remain separate;
+`emo-channel-whatsapp` verifies Meta's challenge/signature and emits bounded
+memory-only text events.
 
-Product channel ids remain `douyin`, `kuaishou`, and `xiaohongshu`; these are the
-only channel ids accepted by this foundation today. Subject type, application
+Product channel ids include `douyin`, `kuaishou`, `xiaohongshu`, and `whatsapp`; these are the only channel ids accepted by this foundation today. Subject type, application
 type, scopes, ingress, permissions, and connection state belong to an internal
 `ConnectionProfile`; they never create new user-visible channels. Existing
 outbound and desktop channels, including WeChat, WeCom, Messenger, and Viber,
@@ -19,9 +19,9 @@ path exists; no Viber callback or `set_webhook` operation is registered here.
 
 ## Security boundary
 
-- The owner-approved Webhook exception is local-only. Direct channel traffic
-  remains outbound-only; only a user-owned gateway may forward platform requests
-  to emo's private ingress.
+- The owner-approved Webhook exception is local-only. Direct channel outbound
+  sends keep their existing authorization; only a user-owned gateway may forward
+  platform requests to emo's private ingress. emo does not own the public edge.
 - The only listener is a Unix-domain socket at `run/webhook.sock` with mode
   `0600`, inside the `0700` run directory. There is no TCP host or port option,
   no `0.0.0.0` path, no public listener, no public relay, and no cloud relay.
@@ -46,7 +46,10 @@ The user owns any gateway and its public endpoint.
 
 `EMO_WEBHOOK_CONNECTIONS_JSON` contains a JSON array of connection metadata. It
 is read at daemon startup without network I/O. Secret values are never placed in
-this JSON; `signing_secret_env` is an environment-variable name only.
+this JSON; `signing_secret_env` is an environment-variable name only. `platform_identity`
+is optional generic metadata for a platform-owned identity. WhatsApp profiles
+use it for the exact configured `phone_number_id`, and the adapter rejects
+missing or mismatched webhook metadata before queueing an event.
 
 Example shape (the capability flags below are illustrative and remain off unless
 an adapter has verified them):

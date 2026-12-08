@@ -1,6 +1,6 @@
 # emo-channel-whatsapp
 
-Official WhatsApp Business Platform Cloud API adapter (`whatsapp`, display name `WhatsApp Cloud`) for explicitly authorized outbound text messages. The daemon owns the connection; `emo-cli` and `emo-mcp` remain stateless clients over the local Unix socket. See [ADR 0013](../adr/0013-whatsapp-cloud-outbound-only.md) and the [channel capability matrix](../channel-capability-matrix.md).
+Official WhatsApp Business Platform Cloud API adapter (`whatsapp`, display name `WhatsApp Cloud`) for explicitly authorized outbound text and owner-gateway inbound events. The daemon owns the channel and the private ingress; `emo-cli` and `emo-mcp` remain stateless clients over the local Unix socket. The public HTTPS callback is always user-owned and outside emo. See [ADR 0013](../adr/0013-whatsapp-cloud-outbound-only.md) and the [channel capability matrix](../channel-capability-matrix.md).
 
 ## Implemented slice
 
@@ -10,10 +10,12 @@ Official WhatsApp Business Platform Cloud API adapter (`whatsapp`, display name 
 - The production Graph API host is pinned to `https://graph.facebook.com`; there is no endpoint override. Redirects are disabled, requests and response reads are bounded, and transport diagnostics are redacted.
 - Before transport, every send must match the adapter-owned exact recipient allowlist and pass the adapter's explicit send-authorization gate. The generic daemon policy remains an additional independent boundary.
 - Adapter-owned JSON values, serialized request-body bytes, and accumulated response bytes use zeroizing in-memory storage. `reqwest`/`hyper`/TLS and OS-owned transient buffers may still contain plaintext and are not globally zeroized. Live message bodies are never logged, persisted, placed in task facts, or written to test artifacts; tests use synthetic bodies only.
-- `next_event` stays pending and never fabricates inbound events. Receive is therefore **not implemented** and remains fail-closed.
+- Inbound text is normalized by `WhatsAppWebhookAdapter` behind the shared private Unix webhook socket. `emo` never opens a public listener, tunnel, relay, VPS, or cloud endpoint.
+- The adapter accepts bounded official batches across `entry[]`, `changes[]`, and `messages[]`; every item must be a text event from the exact configured `platform_identity` phone-number id. It verifies `X-Hub-Signature-256` over the untouched body, rejects stale timestamps and malformed/unknown/oversized payloads, and emits opaque references plus in-memory bodies.
+- The webhook foundation provides bounded memory-only queueing and event-id deduplication; duplicate deliveries are acknowledged without republishing. Bodies are never serialized, persisted, logged, put in argv, or written to fixtures.
 - File sends, reply references, and attachment downloads return explicit unsupported errors. There is no auto-reply, forwarding, polling, scraping, desktop automation, personal-account protocol, or live-account test path.
 
-A local sent result requires the official send-response shape: `messaging_product: "whatsapp"`, exactly one `messages[]` object with a valid message id, and matching recipient metadata when supplied. Meta's ordinary successful send response includes the message id without requiring `message_status`; absence of that optional field is accepted. If present, only `message_status: "accepted"` is accepted; explicit `"failed"` is reported as not accepted, while held, paused, null, non-string, and unknown status values mean acceptance is unconfirmed. These outcomes never produce `SentRef`, and the daemon records failures as `Failed` rather than `Sent`. The top-level `message_status` field is unexpected and rejected, so it cannot grant success or mask a contradictory nested status. The webhook status schema is separate: `statuses[].status` reports sent, delivered, read, or failed updates and is not the send-response acceptance field. Even an accepted request is not proof of delivery, recipient reading, template approval, or account authorization.
+A local sent result requires the official send-response shape: `messaging_product: "whatsapp"`, exactly one `messages[]` object with a valid message id, and matching recipient metadata when supplied. Meta's ordinary successful send response includes the message id without requiring `message_status`; absence of that optional field is accepted. If present, only `message_status: "accepted"` is accepted; explicit `"failed"` is reported as not accepted, while held, paused, null, non-string, and unknown status values mean acceptance is unconfirmed. These outcomes never produce `SentRef`; an explicit provider rejection may record a `Failed` fact, but a successful POST whose response is empty, invalid JSON, structurally malformed, or has mismatched recipient metadata is post-submission ambiguous. Network, oversized-success-response, empty-success-response, malformed-success-response, recipient-mismatch, and unconfirmed outcomes remain `DeliveryOutcomeUnknown`, are never automatically retried, and write no `Failed` fact. The top-level `message_status` field is unexpected and rejected, so it cannot grant success or mask a contradictory nested status. The webhook status schema is separate: `statuses[].status` reports sent, delivered, read, or failed updates and is not the send-response acceptance field. Even an accepted request is not proof of delivery, recipient reading, template approval, or account authorization.
 
 ## Configuration
 
@@ -24,8 +26,15 @@ Set these only in the environment that starts `emo-daemon`; never put credential
 - `EMO_WHATSAPP_ALLOWED_RECIPIENTS`: required comma-separated allowlist of 1–128 unique exact canonical targets, at most 8192 bytes. Empty entries, duplicates, whitespace changes, and wildcards are rejected.
 - `EMO_WHATSAPP_SEND_AUTHORIZED`: required explicit boolean authorization; it must parse as `1`, `true`, or `TRUE`.
 - `EMO_WHATSAPP_GRAPH_VERSION`: optional canonical `v{major}.{minor}` Graph API version, default `v27.0`.
+- `EMO_WHATSAPP_VERIFY_TOKEN`: owner-chosen Meta GET challenge token; it is compared in memory and never logged.
+- `EMO_WEBHOOK_GATEWAY_TOKEN`: random owner-chosen token shared only between the user-owned gateway and the private Unix-socket forwarder.
+- `EMO_WEBHOOK_CONNECTIONS_JSON`: metadata-only connection profile enabling the existing `whatsapp` channel id, for example:
 
-Supplying only some WhatsApp variables is invalid. The adapter refuses to construct a send-capable channel without both the bounded recipient allowlist and explicit authorization, so the two-credential setup is not sufficient to enable unrestricted sends. Offline doctor validates non-secret metadata without reading the access-token value and always reports platform authorization as `not_checked`.
+```json
+[{"connection_id":"wa-main","channel":"whatsapp","enabled":true,"subject_type":"business_account","application_type":"cloud_api","ingress":{"configured":true},"capabilities":{"verified":true,"challenge":true,"inbound_event":true},"signing_secret_env":"EMO_WHATSAPP_APP_SECRET","platform_identity":"106540352242922"}]
+```
+
+`EMO_WHATSAPP_APP_SECRET` is the Meta app secret used for raw-body HMAC verification. Supplying only some WhatsApp variables is invalid. The adapter refuses to construct a send-capable channel without both the bounded recipient allowlist and explicit authorization, so the two-credential setup is not sufficient to enable unrestricted sends. Offline doctor validates non-secret metadata without reading the access-token value and always reports platform authorization as `not_checked`.
 
 Destinations must use canonical `phone:<8-15 decimal digits>` form and exactly match one `EMO_WHATSAPP_ALLOWED_RECIPIENTS` entry. The plus sign and other punctuation are rejected so policy matching and the API request cannot silently target different numbers. For example, use `phone:8613812345678`. This adapter-owned check runs before transport and cannot be bypassed by an empty generic daemon conversation allowlist.
 
@@ -42,27 +51,34 @@ All sends also pass through the daemon's existing explicit authorization boundar
 
 Live token validity, business verification, phone-number status, template approval, and delivery have **not** been verified by this implementation.
 
-## Exact inbound prerequisites and current blocker
+## Exact inbound contract and user-owned gateway
 
-WhatsApp Cloud inbound normally requires Meta to deliver webhooks to a callback URL. The current implementation intentionally does not open that path because the owner has paused public ingress and all cloud relays.
+Meta sends Cloud API webhooks to a callback URL, so the owner must operate the public edge. `emo` does **not** host that edge or provide a relay, tunnel, VPS, or cloud intermediary. The supported path is:
 
-A future owner-approved inbound design must provide all of the following before receive can be enabled:
+```text
+Meta HTTPS callback -> user's HTTPS gateway (GET challenge + raw-body HMAC + ACK)
+  -> user's local forwarder over private 0600 Unix socket
+  -> emo-webhook bounded queue/dedup -> daemon memory ring/subscribers
+```
 
-- a publicly reachable **HTTPS** callback with a valid TLS certificate; Meta does not support a self-signed certificate for this callback;
-- a GET verification endpoint that validates `hub.mode`, compares `hub.verify_token`, and returns the exact `hub.challenge`;
-- a POST endpoint that verifies `X-Hub-Signature-256` as SHA-256 HMAC over the raw body using the Meta app secret, using a constant-time comparison;
-- a WABA webhook subscription for the required message fields, with the callback configured in the Meta app dashboard;
-- strict body and attachment bounds, memory-only processing, no body logging or disk spool, and no platform success acknowledgement before signature verification and daemon acceptance;
-- replay protection and deduplication using message ids because Meta can retry failed webhook deliveries;
-- an explicit owner decision approving the public ingress architecture. A user-owned gateway may forward verified requests to the existing private `0600` Unix socket, but the gateway/TLS/public endpoint itself is outside this slice and is not implemented by emo.
+The user-owned gateway must:
 
-Until those conditions and the owner-approved ingress path exist, `receive` remains false in `ChannelInfo`, onboarding capabilities, and the capability matrix. The private Webhook foundation does not by itself satisfy Meta's public HTTPS callback requirement.
+- expose a publicly reachable **HTTPS** callback with a valid CA-issued TLS certificate;
+- answer Meta's GET challenge only when `hub.mode=subscribe` and `hub.verify_token` equals the owner secret, returning the exact challenge;
+- verify `X-Hub-Signature-256` as SHA-256 HMAC over the untouched raw body using the Meta app secret, with constant-time comparison;
+- forward the untouched body, original method/path, and signature header to the private socket with `X-Emo-Gateway-Token`; do not log or spool body bytes;
+- ACK Meta only after the private forwarder receives `2xx` acceptance. Retry/backpressure (`429`/`503`) must remain retryable; unauthorized, malformed, unknown, stale, duplicate, and oversized events must not be acknowledged as newly accepted;
+- configure the WABA webhook subscription for the `messages` field. The emo adapter accepts bounded batches of text message events, rejects status/attachment/reaction/unknown events in this slice, requires every batch item to match the configured phone-number id, and enforces a five-minute timestamp window.
+
+The private socket path is printed by the daemon and lives under its `0700` run directory with `0600` permissions. The adapter verifies the Meta signature again as defense in depth. Its event id is an HMAC-derived opaque reference, so raw WhatsApp ids and phone numbers never enter the envelope or logs; the body exists only in bounded memory. `emo-webhook` commits deduplication only after daemon acceptance, so a failed acceptance can be retried while a committed duplicate is acknowledged without republishing.
+
+A minimal user-owned gateway can be implemented with the platform's official HTTPS server and a local Unix-socket client; this repository intentionally does not ship a public server. Configure the gateway's route to `/v1/webhooks/whatsapp/wa-main`, use the private socket path printed by `emo-daemon`, and pass the exact token in `EMO_WEBHOOK_GATEWAY_TOKEN`. No Meta credentials are requested or stored by the repository. Live Meta callback and account verification remain outside offline evidence.
 
 ## Rate limits and ambiguous outcomes
 
 Graph API throttling is not limited to HTTP `429`. The adapter parses only the bounded JSON numeric `/error/code` field and treats the documented code `80008` as rate limiting even when the HTTP status is different. HTTP `429` remains rate limiting even when its body is malformed. Provider error messages and response bodies are never exposed in diagnostics; undocumented numeric codes remain ordinary sanitized API errors.
 
-Retry timing comes from a bounded numeric `Retry-After` header or the minimum `estimated_time_to_regain_access` value in an `X-Business-Use-Case-Usage` header. The BUC header is capped at 16 KiB, parsed as bounded JSON, and its parsed copy is zeroized after use; an absent or malformed value falls back to a one-second diagnostic delay on rate-limit errors. emo does not automatically retry sends. A caller must not automatically retry an ambiguous network, timeout, malformed-response, recipient-mismatch, or unconfirmed-status outcome because the provider may already have accepted the message; investigate and obtain explicit authorization before any manual retry.
+Retry timing comes from a bounded numeric `Retry-After` header or the minimum `estimated_time_to_regain_access` value in an `X-Business-Use-Case-Usage` header. The BUC header is capped at 16 KiB, parsed as bounded JSON, and its parsed copy is zeroized after use; an absent or malformed value falls back to a one-second diagnostic delay on rate-limit errors. emo does not automatically retry sends. A caller must not automatically retry an ambiguous network, timeout, malformed-success-response, recipient-mismatch, or unconfirmed-status outcome because the provider may already have accepted the message; investigate and obtain explicit authorization before any manual retry. Malformed input before submission remains a local validation error, not an ambiguous delivery result.
 
 ## Privacy and operational limits
 
@@ -72,7 +88,7 @@ The adapter has no attachment support and no inbound history import. Free-form s
 
 ## Tests
 
-Hermetic tests use a loopback-only mock HTTP server and synthetic fixtures. They verify the documented method, path, bearer authentication, JSON request shape, exact recipient authorization before transport, the official `messages[].id` success response without `message_status`, optional explicit `accepted`, explicit failed/held/paused and unknown status rejection, missing/invalid ids, exactly-one-message handling, top-level status contradictions, recipient metadata matching, malformed/oversized response rejection, confirmed code `80008` and HTTP `429` throttling, bounded BUC retry parsing, redacted diagnostics, canonical destinations, unsupported operations, client-side file rejection before file/IPC access, unconfirmed daemon outcomes recorded as `Failed`, destination log redaction, pending receive behavior, proxy isolation against synthetic environment settings, and no automatic retry after an unknown network outcome. No test uses real credentials or external network access.
+Hermetic tests use a loopback-only mock HTTP server and synthetic fixtures. In addition to the outbound contract, inbound tests verify the official text fixture, raw-body signature acceptance, forged-signature rejection, exact GET challenge token handling, stale timestamp rejection, unknown event rejection, oversized text rejection, opaque-reference and Debug redaction, stable event ids for bounded deduplication, and no body persistence. No test uses real credentials, a public callback, or external network access.
 
 ## Official references
 

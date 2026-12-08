@@ -1,12 +1,12 @@
-# 公网 Webhook 暂停：本地合成 fixture 与 ingress 边界
+# 公网 Webhook 边界：本地合成 fixture 与 WhatsApp 用户网关
 
-本文是 [三渠道设计索引](README.md) 的公共架构切片。**当前不提供、不推荐也不部署公网 Webhook 入口。** 主人的约束是“所有渠道暂时不做云中继”；因此用户自有 VPS 公网反代、第三方隧道、云函数、托管转发和任何云端转发路径都不属于当前可选方案。
+本文是 [三渠道设计索引](README.md) 的公共架构切片。**emo 当前不提供、不推荐也不部署公网 Webhook 入口。** WhatsApp 第一阶段的例外是：用户自行运营 Meta 所需的公网 HTTPS gateway，完成 challenge/验签/ACK 后，经本机私有 Unix socket 转发；该公网服务、TLS、域名、VPS/主机和 Meta 控制台配置均不属于 emo。抖音、快手、小红书仍不提供公网路径，第三方隧道、云函数、托管转发或云中继仍禁止。
 
 ## 0. 当前决策与仓库状态（必须先读）
 
-- PR #12 已合并：当前 `master` 的 webhook ingress 是 daemon 私有的 `0600` Unix-domain socket `run/webhook.sock`，位于 `0700` run directory 内；没有 TCP host/port、public listener、public relay 或 cloud relay。
-- 该私有基础只实现传输、能力交集、有界内存队列和 fail-closed ACK，**没有抖音/快手/小红书平台适配器**。`DomesticChannelState` 仅是默认关闭的内部状态模型，不注册到 daemon，也不证明真实平台连通。
-- 抖音、快手、小红书当前设计都依赖平台主动访问公网 HTTPS URL。该需求与“暂不做云中继”冲突，所以**生产公网 Webhook 路径全部 blocked**。只有主人重新授权 ingress 架构、并更新相应仓库约束后，才能重新设计；本文不自行批准该例外。
+- 当前 webhook ingress 是 daemon 私有的 `0600` Unix-domain socket `run/webhook.sock`，位于 `0700` run directory 内；没有 TCP host/port、public listener、public relay 或 cloud relay。
+- 该私有基础实现传输、能力交集、有界内存队列、重放去重和 fail-closed ACK；WhatsApp 适配器在此 socket 后执行 Meta raw-body HMAC 与严格文本事件解析。`DomesticChannelState` 仍是默认关闭的内部状态模型，不注册到 daemon，也不证明真实平台连通。
+- 抖音、快手、小红书当前设计都依赖平台主动访问公网 HTTPS URL，生产路径仍 **blocked**。WhatsApp 不改变 emo 的边界：只有用户自建 gateway 可以承担公网回调，emo 只接收本机 Unix socket 转发；本文不替用户运营或批准该公网服务。
 - 当前可执行的验证仅限通过私有 Unix socket 连接的同机**合成 fixture**，或后续另行批准的隔离私网测试入口。它不暴露公网、不经云端转发，也不能证明平台生产回调已打通。
 
 ## 1. 允许与禁止的拓扑
@@ -31,13 +31,13 @@ emo 私有本地 ingress（run/webhook.sock，0600）→ 常驻 emo-daemon
 - 平台请求不携带 emo 的本地 gateway token；测试入口在完成来源限制后注入本机跳。
 - 合成 fixture、测试正文和测试凭证不得进入仓库或持久化测试产物。
 
-### 1.2 当前禁止：公网转发拓扑
+### 1.2 当前禁止：emo 托管或云中继拓扑
 
 ```text
-平台 → 公网 HTTPS URL → VPS/云函数/第三方隧道 → 私网跳 → emo
+平台 → emo public listener / VPS / 云函数 / 第三方隧道 → emo
 ```
 
-以上链路**暂停且不得作为当前方案实施**，即使 VPS、域名或隧道账号由主人自己持有。云端仍然承接并转发了平台请求，不符合字面约束。也不允许把 emo daemon 直接绑到 `0.0.0.0`、把本机端口直接映射到公网，或由 emo 代主人注册隧道/云服务。
+以上链路**暂停且不得作为当前方案实施**，即使 VPS、域名或隧道账号由主人自己持有；它们会把 emo 变成公网 listener 或云中继。WhatsApp 允许的唯一生产形状是用户自建 HTTPS gateway 自行承担平台 callback，再经同机私有 Unix socket 转发；emo 不创建、部署、注册或托管该 gateway。也不允许把 emo daemon 直接绑到 `0.0.0.0` 或把本机 TCP 端口映射到公网。
 
 ### 1.3 平台生产路径（blocked）
 
@@ -46,8 +46,22 @@ emo 私有本地 ingress（run/webhook.sock，0600）→ 常驻 emo-daemon
 | 抖音 | 公网 HTTPS Webhook URL | **blocked**：没有不构成云端转发的公网入口方案 |
 | 快手 | 公网 HTTPS Webhook URL | **blocked**：同上；通用会话事件另未验证 |
 | 小红书小程序客服 | 公网 HTTPS Webhook URL | **blocked**：同上；三方客服/生产发送权限另需控制台核验 |
+| WhatsApp Cloud | 用户自建公网 HTTPS gateway → 本机私有 Unix socket | **接缝已实现**：公网 gateway、TLS、Meta subscription 与真实账号仍由用户提供并验证 |
 
-## 2. 同机合成 fixture 的执行边界
+## 2. WhatsApp 用户自建入口配置
+
+用户在自己的 HTTPS 服务上配置 Meta callback URL（例如 `https://<your-domain>/whatsapp`），并让本机 forwarder 将请求转到 daemon 打印的 `run/webhook.sock`：
+
+```sh
+export EMO_WHATSAPP_VERIFY_TOKEN='choose-locally-and-keep-private'
+export EMO_WHATSAPP_APP_SECRET='Meta-app-secret-in-daemon-environment'
+export EMO_WEBHOOK_GATEWAY_TOKEN='random-local-forwarder-token'
+export EMO_WEBHOOK_CONNECTIONS_JSON='[{"connection_id":"wa-main","channel":"whatsapp","enabled":true,"subject_type":"business_account","application_type":"cloud_api","ingress":{"configured":true},"capabilities":{"verified":true,"challenge":true,"inbound_event":true},"signing_secret_env":"EMO_WHATSAPP_APP_SECRET","platform_identity":"106540352242922"}]'
+```
+
+入口必须将 Meta 的原始 method、完整 query、未经改写的 body、`X-Hub-Signature-256` 头以及 `X-Emo-Gateway-Token` 转发到 `/v1/webhooks/whatsapp/wa-main`；不得解析后重新序列化 JSON，不得写 access log/body、query、phone number、token 或 cookie。GET challenge 应转发并返回 emo 的精确 challenge response；POST 只有在私有 socket 返回 `2xx` 后才向 Meta ACK，`401`/`400` 不重试为成功，`429`/`503` 保留 Meta 重试。用户负责 CA-issued TLS、域名、WABA `messages` subscription、进程权限和 gateway 的本地 Unix client；仓库不索要或接收真实 Meta 凭据。
+
+## 3. 同机合成 fixture 的执行边界
 
 1. **生成合成事件**：只使用虚构账号、合成正文和测试签名材料；不得抓取真实用户消息。
 2. **构造平台形状**：按第 4 节官方传输形态构造 challenge、签名头、原始 body 和重试；无法确认的字段保持 `需登录控制台核验`，不得猜成生产契约。
@@ -57,7 +71,7 @@ emo 私有本地 ingress（run/webhook.sock，0600）→ 常驻 emo-daemon
 6. **无磁盘 spool**：队列满就失败，不能把正文、密文或媒体临时写盘。
 7. **明确标注结果**：测试报告只能写“同机合成 fixture 验证通过”，不能写“平台已接通”。
 
-## 3. 证书与本地鉴权要求
+## 4. 证书与本地鉴权要求
 
 | 项 | 要求 | 证据 |
 | --- | --- | --- |
@@ -68,7 +82,7 @@ emo 私有本地 ingress（run/webhook.sock，0600）→ 常驻 emo-daemon
 | 来源限制 | 测试入口按 fixture 来源/签名做限制后才注入 token；不把 `X-Forwarded-For` 当作鉴权依据 | 工程测试边界 |
 | 原始字节 | 验签必须基于未改写的 body 与完整 request target；代理不得压缩、重排 JSON、补空白 | 各平台验签规则（见下表） |
 
-## 4. 逐平台握手与验签（协议参考，不是生产入口授权）
+## 5. 逐平台握手与验签（协议参考，不是生产入口授权）
 
 | 平台/路径 | 握手 | 验签与解密 | 成功响应 | 证据 |
 | --- | --- | --- | --- | --- |
@@ -79,7 +93,7 @@ emo 私有本地 ingress（run/webhook.sock，0600）→ 常驻 emo-daemon
 
 注意：小红书**小程序客服的 Token/EncodingAESKey 验签**与**开放平台 `X-Xhs-*` 授权事件验签**是两套机制，不能互相套用；聚光线索的签名字段另需后台核验（**需登录控制台核验**）。
 
-## 5. 网关转发契约（fail-closed）
+## 6. 网关转发契约（fail-closed）
 
 以下契约适用于当前同机合成 fixture，以及未来获准的其他 ingress；当前只能由合成 fixture 验证。
 
@@ -92,7 +106,7 @@ emo 私有本地 ingress（run/webhook.sock，0600）→ 常驻 emo-daemon
 - 入口不能把 socket 缺失、连接拒绝、超时、能力拒绝、队列满伪装成成功；要让调用方按其重试策略重试。
 - 没有磁盘 spool：队列满就失败，不能把正文、密文或媒体临时写盘。
 
-## 6. 隐私与默认能力验收清单
+## 7. 隐私与默认能力验收清单
 
 用合成 fixture（不含真实账号与凭证）跑通后逐项确认：
 
@@ -107,7 +121,7 @@ emo 私有本地 ingress（run/webhook.sock，0600）→ 常驻 emo-daemon
 - [ ] daemon 或 ingress 不可用时，调用方收到可重试的非 2xx。
 - [ ] 仓库里没有证书、隧道账号、平台 secret；只有环境变量名。
 
-## 7. 阻塞与最小条件
+## 8. 阻塞与最小条件
 
 | 阻塞 | 需要主人提供的最小条件 |
 | --- | --- |

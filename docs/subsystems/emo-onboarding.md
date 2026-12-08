@@ -14,9 +14,7 @@ Mastodon provides official mention polling and reply-only text sends; Messenger
 is an official outbound-only text reply slice with receive disabled because the
 required public webhook path is not implemented. Viber is an official
 outbound-only text sender whose receive capability is false while public HTTPS
-webhook ingress remains blocked. WhatsApp Cloud is an official outbound-only
-text sender whose receive capability stays false while public HTTPS webhook
-ingress remains blocked. Matrix provides official Client-Server API
+webhook ingress remains blocked. WhatsApp Cloud is an official API channel with outbound text plus a signed inbound seam behind the user-operated HTTPS gateway and private Unix ingress; live callback evidence remains owner-supplied. Matrix provides official Client-Server API
 receive polling and explicitly authorized text sends. X provides official DM
 polling and human-confirmed text sends. Email is one unified top-level channel;
 its mailboxes remain internal accounts. Offline doctor checks
@@ -50,10 +48,7 @@ registry records `receive: false`, `send_text: true`, `send_file: false`, and
 explicitly authorized targets, but receive and daemon reply remain fail closed
 because LINE requires a public HTTPS webhook and public ingress/cloud relays are
 paused. Offline configuration never proves LINE authorization or delivery.
-`whatsapp` is an official WhatsApp Cloud API channel with outbound text sends
-only. Receive is false because Meta normally requires a public HTTPS webhook
-and public ingress/cloud relays remain paused. File send and download are also
-unsupported. The registry requires `EMO_WHATSAPP_ALLOWED_RECIPIENTS` to contain
+`whatsapp` is an official WhatsApp Cloud API channel with outbound text sends and a signed inbound seam. Receive requires the user-operated public HTTPS gateway and private Unix connection profile because emo never hosts a public callback. File send and download are unsupported. The registry requires `EMO_WHATSAPP_ALLOWED_RECIPIENTS` to contain
 1–128 unique exact canonical `phone:<8-15 decimal digits>` targets within 8192
 bytes and `EMO_WHATSAPP_SEND_AUTHORIZED` to parse as true; offline doctor validates
 both without reading the access-token value. The adapter enforces the same
@@ -89,7 +84,7 @@ Each descriptor records:
 - official endpoint profiles and host/path override allowlists;
 - platform-side authorization requirements;
 - recommended onboarding mode (`receive_only`, `outbound_only` for Messenger, or
-  `send_only` for LINE, Viber, and WhatsApp while inbound is blocked), target
+  `send_only` for LINE and Viber, with WhatsApp using `receive_only` for its user-gateway connection seam), target
   format, and owner guide;
 - stable reason codes and remediation ids.
 
@@ -97,9 +92,9 @@ Each descriptor records:
 (`wecom`, 企业微信) remains a separate official API channel and shares no
 configuration, credentials, destination syntax, or status semantics with it.
 Telegram, Slack, Google Chat, Matrix, Mastodon, Messenger, Viber, WhatsApp
-Cloud, and X use official APIs; no public webhook or relay is introduced.
-WhatsApp Cloud pins the Graph API host and exposes only outbound text in this
-slice; its receive capability stays false. Messenger advertises
+Cloud, and X use official APIs; WhatsApp uses only the owner-operated public
+HTTPS gateway plus private Unix ingress, with no emo public webhook or relay.
+WhatsApp Cloud pins the Graph API host and exposes signed inbound text plus outbound text in this slice. Messenger advertises
 `send_text`
 only; receive, file send, and download are false. Viber also advertises outbound
 text only and keeps receive blocked. Google Chat pins its OAuth and Chat API

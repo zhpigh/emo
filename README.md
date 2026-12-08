@@ -4,8 +4,8 @@ emo 是一个开源的本机 Harness 消息桥：一次安装，让 Claude Code�
 
 当前阶段实现 **飞书、钉钉、QQ 机器人、Discord Bot、企业微信智能机器人、Slack Socket Mode、Telegram Bot、Google Chat、Matrix、WhatsApp Cloud 出站文本、Mastodon、Microsoft Teams ACS Socket Mode（公开预览）、Messenger 官方发送 API 与 Viber 官方出站切片** 与基础架构；Weibo 和 Bilibili 当前仅有官方能力阻塞与 fail-closed 状态模型，不属于已实现渠道；
 QQ 仅使用官方 QQ 机器人网关与 OpenAPI，Discord 仅使用官方 Bot Gateway 与 REST API，
-Slack 仅使用官方应用与 bot token，Telegram 与 Google Chat 仅使用官方 API，WhatsApp Cloud 仅使用官方 Cloud API 且当前只发送文本，Mastodon 仅使用所有者选定实例的官方 API，Matrix 仅使用官方 Client-Server API，Microsoft Teams、Messenger 与 Viber 仅使用各自官方 API。
-Messenger 仅实现官方 Page Send API 的显式文本回复；Viber 仅实现官方 Bot API 出站文本。WhatsApp Cloud、Messenger 与 Viber 的接收均保持阻塞，因为当前没有获批的公网 webhook 入站路径。
+Slack 仅使用官方应用与 bot token，Telegram 与 Google Chat 仅使用官方 API，WhatsApp Cloud 仅使用官方 Cloud API：出站保持精确 allowlist，入站只接受用户自建 HTTPS gateway 转发到 emo 私有 Unix socket 的签名文本事件；Mastodon 仅使用所有者选定实例的官方 API，Matrix 仅使用官方 Client-Server API，Microsoft Teams、Messenger 与 Viber 仅使用各自官方 API。
+Messenger 仅实现官方 Page Send API 的显式文本回复；Viber 仅实现官方 Bot API 出站文本。WhatsApp Cloud 不由 emo 托管公网 listener、relay、tunnel、VPS 或云中继，实时入站的公网 TLS、Meta callback 与 WABA subscription 由用户自建入口负责。
 企业微信是独立渠道 `wecom`（显示名“企业微信”），仅使用官方智能机器人长连接，渠道 id、配置、凭据、状态与发送目标均不与微信共用。
 首批独立运行时插件为飞书、企业微信和 Codex Harness；其余适配器仍可独立构建和测试，但尚未包装为运行时插件，daemon 不会静默静态加载它们。
 
@@ -76,7 +76,7 @@ Claude Code / Codex / other Harness
    Microsoft Teams ACS + Azure SignalR / Connector REST (outbound only, public preview)
    LINE Messaging API explicit text push only (receive blocked)
    Google Chat API / Matrix Client-Server sync / Mastodon API polling (outbound only)
-   WhatsApp Cloud API text sends (outbound only)
+   WhatsApp Cloud API text sends and owner-gateway signed text inbound
    Messenger Page Send API text replies (outbound only; receive blocked)
    Viber Bot API send_message (outbound only; public webhook receive blocked)
    WeChat desktop AX (opt-in, isolated unlocked macOS session)
@@ -99,7 +99,7 @@ Claude Code / Codex / other Harness
 ```
 
 只有一个 daemon 拥有渠道连接；渠道插件是 daemon 按需启动的独立进程。直接渠道保持
-出站连接；Webhook 例外仅允许用户自己的网关把平台请求转发到私有 `0600` Unix socket
+出站连接，WhatsApp 入站只走用户自建网关；Webhook 例外仅允许用户自己的网关把平台请求转发到私有 `0600` Unix socket
 （位于 `0700` run 目录），不监听 TCP 或公网地址。emo 不提供公网监听、public relay、
 云中继或托管回调服务，也不会在 daemon 接受请求前替平台报告成功。小红书适配器目前
 只实现官方小程序客服 GET 握手验签；加密 POST、发送与附件保持关闭，且运行时注册等待
@@ -353,15 +353,17 @@ sent/failed fact，也不得自动重试或重新审批。可见预览会转义�
 
 ## WhatsApp Cloud 配置
 
-WhatsApp Cloud 当前只实现官方 Cloud API 的显式授权文本发送，不实现接收。Meta 的入站
-Webhook 通常要求公网 HTTPS 回调，而所有者已暂停公网 ingress 和所有云中继，因此
-`receive` 保持关闭，不能把握手、配置就绪或 API 接受请求描述为完整收发已接通：
+WhatsApp Cloud 使用官方 Cloud API 显式授权文本发送，并支持通过用户自建 HTTPS gateway 转发到 emo 私有 Unix socket 的实时签名文本入站。`emo` 不托管公网 listener、relay、tunnel、VPS 或云中继；用户入口负责 Meta challenge、原始 body 验签与 ACK，emo 负责再次验签、严格解析、五分钟重放窗口、有界内存队列与去重。离线测试不等于真实 Meta 账号或公网回调已验证：
 
 ```sh
 export EMO_WHATSAPP_ACCESS_TOKEN='...'
 export EMO_WHATSAPP_PHONE_NUMBER_ID='...'
 export EMO_WHATSAPP_ALLOWED_RECIPIENTS='phone:8613812345678'
 export EMO_WHATSAPP_SEND_AUTHORIZED=true
+export EMO_WHATSAPP_VERIFY_TOKEN='owner-chosen-meta-challenge-token'
+export EMO_WHATSAPP_APP_SECRET='meta-app-secret' # only in the daemon environment
+export EMO_WEBHOOK_GATEWAY_TOKEN='random-local-gateway-token'
+export EMO_WEBHOOK_CONNECTIONS_JSON='[{"connection_id":"wa-main","channel":"whatsapp","enabled":true,"subject_type":"business_account","application_type":"cloud_api","ingress":{"configured":true},"capabilities":{"verified":true,"challenge":true,"inbound_event":true},"signing_secret_env":"EMO_WHATSAPP_APP_SECRET","platform_identity":"106540352242922"}]'
 # 可选；默认 v27.0
 # export EMO_WHATSAPP_GRAPH_VERSION='v27.0'
 emo-daemon run

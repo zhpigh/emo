@@ -342,11 +342,29 @@ async fn dispatch(shared: &Shared, request: RawWebhookRequest) -> AckResponse {
             response
         }
         VerifiedRequest::Event { event, ack } => {
-            if ack.status < 200 || ack.status >= 300 {
-                return bad_request();
-            }
-            if !effective.contains(&WebhookCapability::InboundEvent)
-                || event.validate().is_err()
+            dispatch_events(shared, channel, connection_id, effective, vec![*event], ack).await
+        }
+        VerifiedRequest::Events { events, ack } => {
+            dispatch_events(shared, channel, connection_id, effective, events, ack).await
+        }
+        VerifiedRequest::Challenge { .. } => bad_request(),
+    }
+}
+
+async fn dispatch_events(
+    shared: &Shared,
+    channel: &str,
+    connection_id: &str,
+    effective: Vec<WebhookCapability>,
+    events: Vec<crate::model::WebhookEvent>,
+    ack: AckResponse,
+) -> AckResponse {
+    if ack.status < 200 || ack.status >= 300 || events.is_empty() {
+        return bad_request();
+    }
+    if !effective.contains(&WebhookCapability::InboundEvent)
+        || events.iter().any(|event| {
+            event.validate().is_err()
                 || event.envelope.channel != channel
                 || event.envelope.connection_id != connection_id
                 || event.envelope.content_scope != ContentScope::MemoryOnly
@@ -354,90 +372,76 @@ async fn dispatch(shared: &Shared, request: RawWebhookRequest) -> AckResponse {
                     .envelope
                     .capabilities
                     .contains(&WebhookCapability::InboundEvent)
-                || !event
+                || event
                     .envelope
                     .capabilities
                     .iter()
-                    .all(|capability| effective.contains(capability))
-            {
-                return if !effective.contains(&WebhookCapability::InboundEvent) {
-                    capability_forbidden()
-                } else {
-                    bad_request()
-                };
+                    .any(|capability| !effective.contains(capability))
+        })
+    {
+        return if !effective.contains(&WebhookCapability::InboundEvent) {
+            capability_forbidden()
+        } else {
+            bad_request()
+        };
+    }
+
+    // One absolute deadline covers the complete batch acceptance wait. The pump
+    // owns final dedup commit/rollback; HTTP can cancel only work that the pump
+    // has not started. A duplicate in a retried batch is already accepted.
+    let deadline = Instant::now() + shared.accept_timeout;
+    for event in events {
+        loop {
+            if Instant::now() >= deadline {
+                return unavailable();
             }
-            // One absolute deadline covers the complete acceptance wait. The
-            // pump owns final dedup commit/rollback; HTTP can cancel only work
-            // that the pump has not started.
-            let deadline = Instant::now() + shared.accept_timeout;
-            loop {
-                if Instant::now() >= deadline {
-                    return unavailable();
+            match shared
+                .dedup
+                .reserve(connection_id, &event.envelope.event_id)
+            {
+                DedupReservation::Duplicate => break,
+                DedupReservation::Backpressure => {
+                    return AckResponse::json(429, "{\"error\":\"dedup_busy\"}");
                 }
-                match shared
-                    .dedup
-                    .reserve(connection_id, &event.envelope.event_id)
-                {
-                    DedupReservation::Duplicate => {
-                        return if Instant::now() < deadline {
-                            ack
-                        } else {
-                            unavailable()
-                        };
+                DedupReservation::InFlight(accepted) => {
+                    match tokio::time::timeout_at(deadline.into(), accepted).await {
+                        Ok(Ok(EventAcceptance::Accepted)) => break,
+                        Ok(Ok(_)) | Ok(Err(_)) => continue,
+                        Err(_) => return unavailable(),
                     }
-                    DedupReservation::Backpressure => {
-                        return AckResponse::json(429, "{\"error\":\"dedup_busy\"}");
-                    }
-                    DedupReservation::InFlight(accepted) => {
-                        match tokio::time::timeout_at(deadline.into(), accepted).await {
-                            Ok(Ok(EventAcceptance::Accepted)) if Instant::now() < deadline => {
-                                return ack;
-                            }
-                            Ok(Ok(EventAcceptance::Accepted)) => return unavailable(),
-                            Ok(Ok(_)) | Ok(Err(_)) => continue,
-                            Err(_) => return unavailable(),
-                        }
-                    }
-                    DedupReservation::Reserved(reservation) => {
-                        let (acceptance, accepted) =
-                            EventAcceptanceHandle::new(Arc::clone(&shared.dedup), reservation);
-                        let cancellation = acceptance.clone();
-                        match shared.queue.try_push(*event, acceptance) {
-                            Ok(()) => {
-                                match tokio::time::timeout_at(deadline.into(), accepted).await {
-                                    Ok(Ok(EventAcceptance::Accepted))
-                                        if Instant::now() < deadline =>
-                                    {
-                                        return ack;
-                                    }
-                                    Ok(Ok(EventAcceptance::Accepted)) => return unavailable(),
-                                    Ok(Ok(EventAcceptance::Rejected)) => return policy_rejected(),
-                                    Ok(Ok(EventAcceptance::Failed)) | Ok(Err(_)) => {
-                                        return unavailable();
-                                    }
-                                    Err(_) => {
-                                        cancellation.cancel_if_pending();
-                                        return unavailable();
-                                    }
-                                }
-                            }
-                            Err(QueuePushError::Full) => {
-                                cancellation.cancel_if_pending();
-                                cancellation.finish(EventAcceptance::Failed);
-                                return AckResponse::json(429, "{\"error\":\"queue_full\"}");
-                            }
-                            Err(QueuePushError::Closed) => {
-                                cancellation.cancel_if_pending();
-                                cancellation.finish(EventAcceptance::Failed);
+                }
+                DedupReservation::Reserved(reservation) => {
+                    let (acceptance, accepted) =
+                        EventAcceptanceHandle::new(Arc::clone(&shared.dedup), reservation);
+                    let cancellation = acceptance.clone();
+                    match shared.queue.try_push(event, acceptance) {
+                        Ok(()) => match tokio::time::timeout_at(deadline.into(), accepted).await {
+                            Ok(Ok(EventAcceptance::Accepted)) => break,
+                            Ok(Ok(EventAcceptance::Rejected)) => return policy_rejected(),
+                            Ok(Ok(EventAcceptance::Failed)) | Ok(Err(_)) => {
                                 return unavailable();
                             }
+                            Err(_) => {
+                                cancellation.cancel_if_pending();
+                                return unavailable();
+                            }
+                        },
+                        Err(QueuePushError::Full) => {
+                            cancellation.cancel_if_pending();
+                            cancellation.finish(EventAcceptance::Failed);
+                            return AckResponse::json(429, "{\"error\":\"queue_full\"}");
+                        }
+                        Err(QueuePushError::Closed) => {
+                            cancellation.cancel_if_pending();
+                            cancellation.finish(EventAcceptance::Failed);
+                            return unavailable();
                         }
                     }
                 }
             }
         }
-        VerifiedRequest::Challenge { .. } => bad_request(),
     }
+    ack
 }
 
 fn webhook_path(target: &str) -> Option<(&str, &str)> {

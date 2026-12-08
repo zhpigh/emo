@@ -749,10 +749,16 @@ dependencies = [
  "async-trait",
  "bytes",
  "emo-core",
+ "emo-webhook",
  "futures-util",
+ "hex",
+ "hmac",
  "reqwest",
  "serde_json",
+ "sha2",
+ "tempfile",
  "tokio",
+ "url",
  "zeroize",
 ]
 

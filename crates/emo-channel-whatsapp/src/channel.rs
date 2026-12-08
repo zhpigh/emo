@@ -96,10 +96,9 @@ impl EventSource for WhatsAppChannel {
     }
 
     async fn next_event(&self) -> Option<InboundMessage> {
-        // The daemon treats None as a closed event source. Stay pending without
-        // fabricating events until its shutdown signal cancels this pump. A
-        // future inbound implementation must replace this only after an
-        // owner-approved public-ingress architecture exists.
+        // WhatsApp inbound is consumed by the shared private Unix webhook
+        // ingress, not this channel's outbound transport pump. Keep this source
+        // pending so the channel never fabricates events or opens a listener.
         std::future::pending().await
     }
 
@@ -181,10 +180,8 @@ impl Channel for WhatsAppChannel {
             id: self.id().into(),
             display_name: "WhatsApp Cloud".into(),
             connected: self.connected.load(Ordering::SeqCst),
-            // WhatsApp Cloud is outbound-only and quarantines nothing: a
-            // rejected send is recorded as failed for that destination only,
-            // so no channel-wide work is skipped and the channel is never
-            // degraded.
+            // WhatsApp Cloud outbound rejects are destination-scoped; inbound
+            // readiness is reported by the webhook connection diagnostics.
             degraded: false,
             can_send_text: true,
             can_send_file: false,
@@ -368,6 +365,7 @@ mod tests {
             TransportError::RecipientMismatch,
             TransportError::Malformed,
             TransportError::Network,
+            TransportError::ResponseTooLarge,
         ] {
             let channel = WhatsAppChannel::with_transport(
                 WhatsAppConfig::new(
@@ -377,7 +375,7 @@ mod tests {
                     vec!["phone:8613812345678".to_owned()],
                     true,
                 ),
-                Arc::new(FailedTransport(outcome)),
+                Arc::new(FailedTransport(outcome.clone())),
             )
             .unwrap();
             let error = channel
@@ -388,7 +386,16 @@ mod tests {
                 )
                 .await
                 .unwrap_err();
-            assert!(matches!(error, EmoError::Channel(_)));
+            if matches!(
+                outcome,
+                TransportError::Network
+                    | TransportError::ResponseTooLarge
+                    | TransportError::Unconfirmed
+            ) {
+                assert!(matches!(error, EmoError::DeliveryOutcomeUnknown));
+            } else {
+                assert!(matches!(error, EmoError::Channel(_)));
+            }
         }
     }
 
