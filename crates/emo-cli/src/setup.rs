@@ -53,6 +53,17 @@ impl DerefMut for ZeroizeJsonOnDrop {
     }
 }
 
+pub const ABSOLUTE_HOME_ERROR: &str = "--home and EMO_HOME must be non-empty absolute paths";
+
+/// Reject home values before any cwd-dependent path resolution or filesystem write.
+pub fn validate_home_path(path: &Path) -> Result<()> {
+    anyhow::ensure!(
+        !path.as_os_str().is_empty() && path.is_absolute(),
+        "{ABSOLUTE_HOME_ERROR}"
+    );
+    Ok(())
+}
+
 #[derive(Debug, Clone)]
 pub struct SetupOptions {
     pub user_home: PathBuf,
@@ -82,6 +93,7 @@ impl SetupOptions {
         dry_run: bool,
         acknowledge_project_overrides: bool,
     ) -> Result<Self> {
+        validate_home_path(&emo_home)?;
         let project_root = std::env::current_dir().context(
             "cannot resolve the current workspace for project-layer config validation; no Harness config was written",
         )?;
@@ -542,6 +554,7 @@ pub fn plan_with_policy(
     skip_harnesses: &[String],
     policy: SetupPolicy,
 ) -> Result<SetupReport> {
+    validate_home_path(&options.emo_home)?;
     for (name, path) in &options.config_overrides {
         if !path.is_absolute() {
             bail!("{name} must be an absolute path");
@@ -636,7 +649,7 @@ pub fn plan_with_policy(
             );
         }
         manual_steps.push(
-            "Install `emo-mcp`, then rerun `emo setup`. No usable MCP recipe can be \
+            "Install `emo-mcp`, then rerun `emo --home <home> setup`. No usable MCP recipe can be \
              reported until the binary exists."
                 .into(),
         );
@@ -927,7 +940,6 @@ pub fn plan_with_policy(
     });
     guide_paths.push(shared_guide);
 
-    let fallback_channels = emo_onboarding::official_channel_ids().join("|");
     if harnesses.iter().all(|report| !report.detected) && mcp_ok {
         let (mcp_command, emo_home) = if options.dry_run || policy.config_only {
             (
@@ -941,13 +953,13 @@ pub fn plan_with_policy(
         if options.dry_run {
             manual_steps.push(format!(
                 "No supported Harness installation was detected (unknown adapters: unsupported). This generic MCP stdio \
-                 recipe is only a candidate: EMO_HOME was not probed, so run `emo setup` \
+                 recipe is only a candidate: EMO_HOME was not probed, so run `emo --home <home> setup` \
                  without `--dry-run` to verify it before relying on it.\n{recipe}"
             ));
         } else if policy.config_only {
             manual_steps.push(format!(
                 "No supported Harness installation was detected. This generic MCP stdio recipe is only a candidate: \
-                 config-only setup does not verify either executable. Rerun ordinary `emo setup` before relying on it.\n{recipe}"
+                 config-only setup does not verify either executable. Rerun ordinary `emo --home <home> setup` before relying on it.\n{recipe}"
             ));
         } else {
             manual_steps.push(format!(
@@ -957,15 +969,14 @@ pub fn plan_with_policy(
             ));
         }
         manual_steps.push(format!(
-            "Harness-independent fallback: `emo recv --conversation <id>` and \
-             `emo send --channel <{fallback_channels}> --to <id> --text <text>`. \
-             Email sends accept a bounded JSON header and body on stdin; never pass mail metadata or content in argv."
+            "Merge the server entry into your native MCP config format; the top-level mcpServers key is only an example.\n{ACCESS_DISCOVERY}\n\n{}",
+            PORTABLE_QUICKSTART.trim_end()
         ));
     }
 
     if !daemon_ok {
         manual_steps.push(
-            "Place `emo-daemon` on PATH or set EMO_DAEMON_BIN before running `emo setup` again. \
+            "Place `emo-daemon` on PATH or set EMO_DAEMON_BIN before running `emo --home <home> setup` again. \
              A daemon that is already running satisfies this requirement."
                 .into(),
         );
@@ -983,13 +994,13 @@ pub fn plan_with_policy(
          EMO_EMAIL_ACCOUNT_<PREFIX>_IMAP_HOST, EMO_EMAIL_ACCOUNT_<PREFIX>_SMTP_HOST, \
          EMO_EMAIL_ACCOUNT_<PREFIX>_AUTH_MODE, EMO_EMAIL_ACCOUNT_<PREFIX>_CREDENTIAL, and \
          EMO_EMAIL_ACCOUNT_<PREFIX>_FROM, plus EMO_EMAIL_IMAP_USERNAME and \
-         EMO_EMAIL_SMTP_USERNAME. Run `emo doctor --offline --channel email` for \
-         environment-only readiness guidance; see docs/subsystems/emo-channel-email.md."
+         EMO_EMAIL_SMTP_USERNAME. Run `emo --home <home> doctor --offline --channel email` for \
+         environment-only readiness guidance; follow the separate stdin request and owner approval rules in `emo --home <home> access-guide`."
             .into(),
     );
     manual_steps.push(
         "After adding credentials, restart the daemon with `emo-daemon stop` and rerun \
-         `emo setup` (or start `emo-daemon run` yourself), then verify with `emo doctor`."
+         `emo --home <home> setup` (or start `emo-daemon run` yourself), then verify with `emo --home <home> doctor`."
             .into(),
     );
 
@@ -1029,7 +1040,7 @@ pub async fn plan_with_plugins_and_policy(
     let mut report = plan_with_policy(options, skip_harnesses, policy)?;
     if options.dry_run {
         report.manual_steps.push(
-            "Harness plugin planning was not executed during dry-run; rerun `emo setup` without \
+            "Harness plugin planning was not executed during dry-run; rerun `emo --home <home> setup` without \
              `--dry-run` to validate and apply enabled Harness plugins."
                 .into(),
         );
@@ -1402,9 +1413,10 @@ fn manual_mcp_recipe(mcp_command: &Path, emo_home: &Path) -> Result<String> {
     // Like the built-in renderers, fail rather than advertise paths that a
     // Harness would interpret differently from the ones we actually probe.
     anyhow::ensure!(
-        mcp_command.is_absolute() && emo_home.is_absolute(),
-        "an absolute command and EMO_HOME are required for the generic MCP recipe"
+        mcp_command.is_absolute(),
+        "an absolute command is required for the generic MCP recipe"
     );
+    validate_home_path(emo_home)?;
     let command = mcp_command.to_str().context("MCP command must be UTF-8")?;
     let home = emo_home.to_str().context("EMO_HOME must be UTF-8")?;
     Ok(serde_json::to_string_pretty(&json!({
@@ -2577,30 +2589,40 @@ fn write_temp_contents(
     Ok(())
 }
 
+pub const PORTABLE_QUICKSTART: &str =
+    include_str!("../../../docs/assets/emo-portable-quickstart.md");
+pub const ACCESS_MANIFEST: &str = include_str!("../../../docs/assets/emo-unified-access.json");
+pub const ACCESS_SCHEMA: &str = include_str!("../../../docs/assets/emo-unified-access.schema.json");
+const ACCESS_DISCOVERY: &str = "The release-matched authority is `emo --home <home> access-guide`; use `emo --home <home> access-guide --format manifest` for the template and `emo --home <home> access-guide --format schema` to validate only the unexpanded release template. After substitution validate native config with your Harness. These guidance commands work offline without a source checkout; for every CLI child prepend --home and the exact trusted absolute EMO_HOME from the MCP configuration. Adapt the native Skill format/frontmatter and MCP config for your Harness.";
+
+/// The installed binary carries the same authority and portable recipe as the checkout.
+pub fn access_authority() -> String {
+    include_str!("../../../docs/unified-access.md").to_owned()
+}
+
 pub fn guide_text() -> String {
     let official = emo_onboarding::official_channel_ids().join(", ");
     let implemented = emo_onboarding::channel_ids().join(", ");
     format!(
-        "---\nname: emo\ndescription: Read and send messages through the local emo daemon. \
-         Implemented channels: {implemented}.\n---\n\n\
+        "---\nname: emo\ndescription: >-\n  Read and send messages through the local emo daemon.\n  Implemented channels: {implemented}.\n---\n\n\
          # emo\n\n\
-         Official API channels: {official}. Personal WeChat (`wechat`, 微信) is a separate \
-         opt-in non-official desktop connector; WeCom (`wecom`, 企业微信) is not WeChat.\n\n\
+         {ACCESS_DISCOVERY}\n\n\
+         {PORTABLE_QUICKSTART}\n\n\
+         Official API channels: {official}. Personal WeChat (`wechat`, 微信) uses the separate \
+         opt-in Tencent iLink/ClawBot beta direct-text connector; WeCom (`wecom`, 企业微信) is not WeChat.\n\n\
          emo runs one resident daemon at `$EMO_HOME` and exposes the standard tools through the stateless `emo` MCP server:\n\n\
          - `list_channels`\n- `list_conversations`\n- `read_messages`\n- `wait_messages`\n- `cancel_wait`\n- `send_message`\n- `desktop_status`\n\n\
          Feishu (`feishu`) and WeCom (`wecom`) are loaded only through runtime channel \
          plugins; install and enable those plugins before relying on them. Every other adapter \
-         keeps its host-native environment load path. Personal WeChat 4.2.1 is detection-only: \
-         use `desktop_status` with the opt-in connector (`EMO_WECHAT_DESKTOP=1`) on an unlocked, \
-         isolated macOS session with daemon Accessibility permission. Personal list, read, receive, \
-         and send are paused; compatibility fields do not enable them. WeCom is a separate official \
-         enterprise messaging channel. If tools report `daemon_incompatible`, the operator must stop \
+         keeps its host-native environment load path. Personal WeChat uses official iLink beta direct text: set `EMO_WECHAT_ILINK=1` with the \
+         owner-completed QR token/session metadata and exact `EMO_WECHAT_ILINK_ALLOWED_TARGETS`; \
+         groups/media are rejected and sends require one-time daemon approval. Token/session data \
+         stay in memory only. WeCom is a separate official enterprise messaging channel. If tools report `daemon_incompatible`, the operator must stop \
          the old daemon on the same home, confirm process exit and lock release, then explicitly \
          start and verify the new daemon before reconnecting this Harness.\n\n\
-         Every tool is a request to the daemon over a local Unix socket. Do not open a channel \
-         connection, start a second daemon, or start a second MCP server.\n\n\
-         If MCP tools are unavailable, use the CLI: `emo recv`, `emo send`, `emo doctor`, \
-         and `emo desktop-status` for personal WeChat detection.\n\n\
+         Every tool is a request to the daemon over a local Unix socket. Direct channel traffic is outbound only; \
+         an owner-approved user-owned Webhook gateway may forward verified requests to private Unix ingress, \
+         never to a TCP/public listener or relay.\n\n\
          Send targets: Feishu uses the chat id; DingTalk uses `user:<staff_id>` or \
          `group:<open_conversation_id>`; QQ uses `user:<user_openid>` or `group:<group_openid>`; \
          Discord uses `channel:<channel_id>` for guild text channels and DMs; WeCom \
@@ -2623,20 +2645,19 @@ pub fn guide_text() -> String {
          media download are unsupported; WhatsApp Cloud also does not implement receive, replies, \
          or templates. File sends on supported channels require `EMO_SEND_ROOT`; Telegram, Google \
          Chat, Matrix, Mastodon, Teams, WhatsApp Cloud, Viber, and Messenger currently support text \
-         only. Viber receive is blocked pending owner-approved public HTTPS webhook ingress; \
+         only. Viber receive is blocked pending owner-approved HTTPS ingress through a user-owned gateway; \
          WhatsApp Cloud and Messenger receive are not implemented. Do not claim Viber, WhatsApp \
          Cloud, or Messenger can receive messages.\n\n\
          Email (`email`, 邮件) is one unified channel: mailboxes and providers are internal \
-         accounts, not separate channels. CLI email sends read one bounded JSON header line and the body \
-         from stdin, never argv: use `{{\"from\":\"owner@example.test\",\"to\":[\"friend@example.test\"],\"subject\":\"...\"}}` \
-         with a newline before the body, then repeat the call with `{{\"draft\":\"email:draft:...\"}}` for delivery. \
-         The first call prepares a short-lived opaque draft, and the second supplies the identical body/file bytes. \
+         accounts, not separate channels. CLI email sends use the separate `emo --home <home> send --channel email` recipe: \
+         one bounded JSON header line and the body via an in-memory stdin pipe, never argv or shell history. \
+         The first call prepares a short-lived opaque draft; a later request would supply that draft and the identical body/file bytes. \
          The draft is a binding/replay-control handle, not an approval capability. Every To/Cc/Bcc recipient \
          must be in the owner's per-account recipient allowlist; an empty list fails closed. Every external \
          send, including text-only or allowlisted mail, requires explicit per-send owner approval. No trustworthy \
          owner-provenance broker is currently configured, so Harness and CLI approval attempts fail closed with \
          `human_approval_unavailable`; never use a TTY, typed phrase, or raw IPC call as proof of approval. \
-         For review, `emo email approve --draft -` accepts the handle on one bounded stdin line, not argv. \
+         For review, `emo --home <home> email approve --draft -` accepts the handle on one bounded stdin line, not argv. \
          The integration point is a separate owner-only broker that binds a single-use, expiring approval to the \
          exact operation, destination, body hash, and attachment labels without returning an approval secret to \
          the Harness. Replies use a thread or message id from `list_conversations` or `read_messages`; sends need \
@@ -2654,8 +2675,8 @@ pub fn guide_text() -> String {
          reply message id. Bare DingTalk, QQ, Discord, WeCom, Slack, Telegram, LINE, Matrix, \
          Mastodon, WhatsApp, Viber, and Messenger ids are rejected; Matrix ids without the leading \
          `!` are rejected. LINE receive and daemon reply remain unavailable pending an owner-approved \
-         inbound path; Viber receive is blocked pending owner-approved public HTTPS webhook \
-         ingress; WhatsApp Cloud and Messenger receive are not implemented. Do not claim Viber, \
+         inbound path; Viber receive is blocked pending owner-approved HTTPS ingress through a \
+         user-owned gateway; WhatsApp Cloud and Messenger receive are not implemented. Do not claim Viber, \
          WhatsApp Cloud, or Messenger can receive messages. Slack, Google Chat, LINE, Matrix, \
          Mastodon, WhatsApp Cloud, Viber, and Messenger file sends and inbound media download are \
          unsupported. File sends on supported channels require `EMO_SEND_ROOT`; Telegram, LINE, \
@@ -2663,13 +2684,13 @@ pub fn guide_text() -> String {
          only.\n\n\
 Channel plugins do not grant attachment capability; sending is disabled until the daemon \
          operator explicitly enables it.\n\n\
-         WeChat (`wechat`, 微信) is a separate opt-in desktop channel for personal
+         WeChat (`wechat`, 微信) is a separate opt-in official iLink beta direct-text channel for personal
          accounts; do not treat WeCom as the WeChat channel.\n\n\
-         Confirm the destination and content with the user before sending. LINE is stricter: MCP and \
+         Confirm the exact channel, destination and content or intended file with the user before sending. X requires the human-confirmed CLI flow; LINE is stricter: MCP and \
          non-interactive callers can only prepare an exact pending send and receive metadata only; \
          the daemon rejects direct LINE sends and requires a single-use, operation-bound owner \
          confirmation before budget charging or adapter execution. The owner must inspect the exact \
-         destination and content, then run `emo approve-line-send <operation_id>` with both stdin and \
+         destination and content, then run `emo --home <home> approve-line-send <operation_id>` with both stdin and \
          stderr attached to visible interactive terminals and `EMO_LINE_SEND_CONFIRMATION_KEY` set. \
          The preview escapes controls and bidirectional formatting; `--yes` never bypasses it. The \
          key and pending bodies stay in memory only. A `sent_but_recording_failed` result means the \
@@ -2885,6 +2906,7 @@ pub async fn verify_mcp_surface(mcp_command: &Path, emo_home: &Path) -> Result<(
         mcp_command.is_absolute(),
         "the planned emo-mcp command must be an absolute path"
     );
+    validate_home_path(emo_home)?;
     let mut child = tokio::process::Command::new(mcp_command)
         .env("EMO_HOME", emo_home)
         .stdin(Stdio::piped())
@@ -3055,6 +3077,19 @@ mod tests {
         write_executable(&mcp);
         write_executable(&daemon);
         (mcp, daemon)
+    }
+
+    #[test]
+    fn setup_rejects_relative_or_empty_home_before_planning() {
+        let user = tempfile::tempdir().unwrap();
+        let mcp = user.path().join("emo-mcp");
+        let mut options = options(user.path(), Path::new("relative-home"), &mcp);
+        let error = plan(&options).unwrap_err();
+        assert_eq!(error.to_string(), ABSOLUTE_HOME_ERROR);
+
+        options.emo_home = PathBuf::new();
+        let error = plan(&options).unwrap_err();
+        assert_eq!(error.to_string(), ABSOLUTE_HOME_ERROR);
     }
 
     #[test]
@@ -3458,12 +3493,8 @@ mod tests {
         assert!(!steps.contains("/absolute/path/to/emo-mcp"));
         assert!(!steps.contains("/absolute/path/to/emo-home"));
         assert!(steps.contains("does not write unknown Harness configs"));
-        assert!(steps.contains("recv --conversation"));
-        let official = emo_onboarding::official_channel_ids().join("|");
-        assert!(
-            steps.contains(&format!("<{official}>")),
-            "the fallback must list every official API channel"
-        );
+        assert!(steps.contains(PORTABLE_QUICKSTART.trim_end()));
+        assert!(steps.contains(ACCESS_DISCOVERY));
         for channel in emo_onboarding::CHANNELS {
             assert!(
                 steps.contains(&format!("(`{}`", channel.id)),
@@ -3486,7 +3517,7 @@ mod tests {
         assert!(!guide.contains("--email-json"));
         assert!(!guide.contains("planned but not implemented"));
         assert!(guide.contains("single-use, operation-bound owner confirmation"));
-        assert!(guide.contains("emo approve-line-send <operation_id>"));
+        assert!(guide.contains("emo --home <home> approve-line-send <operation_id>"));
         assert!(guide.contains("EMO_LINE_SEND_CONFIRMATION_KEY"));
     }
 

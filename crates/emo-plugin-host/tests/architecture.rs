@@ -55,7 +55,7 @@ const HOST_NATIVE_CHANNEL_CRATES: &[&str] = &[
     "emo-channel-teams",
     "emo-channel-telegram",
     "emo-channel-viber",
-    "emo-channel-wechat-desktop",
+    "emo-channel-wechat-ilink",
     "emo-channel-whatsapp",
     "emo-channel-x",
     // Webhook handshake registrar, not a `Channel`.

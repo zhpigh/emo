@@ -404,6 +404,12 @@ Every Harness connects to the same resident daemon over the local Unix socket.
 
 ## Manual fallback
 
+For the [portable access contract](unified-access.md), use `emo --home <home> access-guide`
+from a trusted installed binary even without a checkout. Its `--format manifest`
+and `--format schema` outputs are the release-matched template and validation
+schema for the **unexpanded release template only**. After substituting trusted absolute paths, use the native Harness to validate its config. Bind every CLI child to the same configured MCP home by passing `--home <home>`; never fall back to an ambient home. Adapt native Skill frontmatter and config rather than copying a generic
+Markdown guide verbatim.
+
 Use these when a Harness stores configuration somewhere else, when setup could
 not detect it, or when you want to review the change first. Setup honors
 `CLAUDE_CONFIG_DIR` and `CODEX_HOME` automatically; a project-scoped
@@ -459,10 +465,9 @@ Restart Codex after editing.
 }
 ```
 
-The server speaks newline-delimited JSON-RPC 2.0 on stdio and exposes
-`list_channels`, `list_conversations`, `read_messages`, `wait_messages`,
-`cancel_wait`, `send_message`, `desktop_status`, `list_desktop_conversations`,
-and `read_desktop_conversation`.
+The server speaks newline-delimited JSON-RPC 2.0 on stdio; use live
+`tools/list` for the complete catalog and exact input schemas. It may start the
+resident daemon automatically; do not launch a separate daemon from a Harness.
 Personal WeChat 4.2.1 is detection-only: use `emo desktop-status --connector
 wechat` on the opt-in, isolated macOS connector. Listing personal conversations,
 reading, receiving, and sending are unsupported. Enterprise WeChat (`wecom`)
@@ -472,25 +477,26 @@ Rejected desktop list/read requests return a nonzero CLI status or MCP `isError:
 
 ### CLI-only Harness
 
-```sh
-emo doctor --offline --json
-emo doctor
-emo status
-emo channels
-emo recv --conversation <conversation-id>
-emo recv --conversation <conversation-id> --wait --timeout 30 --wait-id incoming-1
-emo cancel-wait --wait-id incoming-1
-emo send --channel <feishu|dingtalk|qq|discord|wecom|slack|telegram|googlechat|matrix|whatsapp|mastodon|messenger|teams|viber|x> --to <conversation-id> [--reply-to <reference>] --text <text>
-printf '%s\n%s' '<json-header>' '<body>' | emo send --channel email # metadata stays out of argv
-emo send --channel <feishu|dingtalk|qq|discord|wecom|slack|telegram> --to <conversation-id> --text-stdin
-emo send --channel <feishu|dingtalk|qq|discord|wecom|telegram|googlechat|matrix|whatsapp|mastodon|messenger|viber|slack|line> --to <conversation-id> [--reply-to <reference>] --text <text>
-emo approve-line-send <operation_id> [--yes]
-# Feishu and WeCom send commands require their installed, enabled runtime channel plugin.
-emo desktop-status --connector wechat
+```text
+emo --home <home> doctor --offline --json
+emo --home <home> doctor                  # live; may start the resident daemon
+emo --home <home> status
+emo --home <home> channels
+emo --home <home> --json recv --conversation <conversation-id> --ids-only
+emo --home <home> --json recv --conversation <conversation-id> --ids-only --wait --timeout 30 --wait-id incoming-1
+emo --home <home> cancel-wait --wait-id incoming-1
+emo --home <home> desktop-status --connector wechat
 ```
 
-Microsoft Teams rejects `--reply-to`. Set `EMO_SEND_ROOT` to enable file sends;
-arbitrary local paths are rejected.
+For non-email text send, use the [portable direct argv and in-memory stdin
+recipe](unified-access.md#portable-fallback-v1); do not put bodies or email
+metadata in shell commands or history. Before any send, get explicit user
+approval of the exact channel, destination, and text or intended file. LINE
+requires separate owner confirmation; X requires human-confirmed CLI. Feishu
+and WeCom require their installed, enabled runtime channel plugins.
+
+Microsoft Teams rejects `--reply-to`. File sends on supported channels require
+`EMO_SEND_ROOT`; arbitrary local paths are rejected.
 Email sends read one bounded JSON header line and the body from stdin. Supply
 `{"from":"owner@example.test","to":["friend@example.test"],"subject":"..."}`
 first; the daemon returns an opaque draft. Repeat with the identical body and
@@ -564,12 +570,14 @@ Set these in the environment that starts `emo-daemon`, never in the repository:
   integration test was available. See
   [the email subsystem page](subsystems/emo-channel-email.md) for the complete
   environment-only configuration and unverified deployment items.
-- Personal WeChat (`wechat`, 微信): `EMO_WECHAT_DESKTOP=1` opts in to detection
-  only. The app path and literal version prefix select the client to inspect;
-  neither enables personal conversation operations. Detection requires an
-  isolated unlocked macOS session, process-specific Accessibility permission,
-  and owner acceptance of ToS and account risk. See the
-  [detection guide](subsystems/emo-channel-wechat-desktop.md).
+- Personal WeChat (`wechat`, 微信): set `EMO_WECHAT_ILINK=1`,
+  `EMO_WECHAT_ILINK_TOKEN`, `EMO_WECHAT_ILINK_USER_ID`, and exact
+  `EMO_WECHAT_ILINK_ALLOWED_TARGETS` after the owner completes the official QR
+  authorization. The beta iLink adapter uses HTTPS JSON direct text only,
+  stores token/session metadata in memory, requires per-send approval, and
+  rejects groups/media. It has no AX or desktop automation path. See the
+  [iLink guide](subsystems/emo-channel-wechat-ilink.md); real-account A/B
+  receive/send validation remains outstanding.
 - Slack adapter: `EMO_SLACK_APP_TOKEN` (`xapp-`), `EMO_SLACK_BOT_TOKEN`
   (`xoxb-`); both are required by the official Socket Mode adapter.
 - Telegram adapter: `EMO_TELEGRAM_BOT_TOKEN`; text targets use

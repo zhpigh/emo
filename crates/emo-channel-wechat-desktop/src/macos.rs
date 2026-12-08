@@ -1489,7 +1489,7 @@ mod tests {
             assert_eq!(observation.visible_row_count, rows);
             assert!(observation.conversations.is_empty());
             assert!(observation.active.is_none());
-            let status = crate::model::status_from("wechat", &observation, true, "4.2.1");
+            let status = crate::model::status_from("wechat", &observation, true, "4.2.1", false);
             assert_eq!(status.capabilities, emo_core::DesktopCapabilities::none());
             let encoded = serde_json::to_string(&status).unwrap();
             assert_eq!(
