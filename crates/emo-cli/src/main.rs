@@ -670,6 +670,58 @@ async fn run(cli: Cli, operation: Operation, request_id: &str) -> Result<ExitCod
                 }
                 return Ok(ExitCode::SUCCESS);
             }
+            // A confirmed send is the second half of the two-step human
+            // confirmation flow. It bypasses the email preparation path and
+            // goes straight to the daemon with the one-time code. The daemon
+            // rechecks the exact channel, destination, and body digest before
+            // consuming the approval.
+            //
+            // This branch runs before the general send branch so it never
+            // inherits that branch's file semantics, and it reads the body
+            // exactly once. The confirmed body must be byte-identical to the
+            // body the daemon hashed into the approval, so a second stdin read
+            // would see EOF and reject a valid confirmation.
+            if let (Some(approval_id), Some(confirmation_code)) =
+                (args.approval_id.clone(), args.confirmation_code.clone())
+            {
+                if !supports_cli_approval(&args.channel) {
+                    return Err(EmoError::InvalidInput(
+                        "confirmed send is supported only for X and official iLink WeChat text messages".into(),
+                    ));
+                }
+                let conversation_id = args.conversation_id.clone().ok_or(
+                    EmoError::InvalidInput("non-email send requires --to".into()),
+                )?;
+                // A confirmed send is text-only.
+                let outbound = if args.text_stdin {
+                    Outbound::Text(Zeroizing::new(read_stdin_text().await?))
+                } else if let Some(text) = args.text.clone() {
+                    Outbound::Text(zeroize::Zeroizing::new(text))
+                } else if args.file.is_some() {
+                    return Err(EmoError::InvalidInput(
+                        "confirmed send requires a text body; use --text or --text-stdin".into(),
+                    ));
+                } else {
+                    return Err(EmoError::InvalidInput(
+                        "provide exactly one of --text or --text-stdin".into(),
+                    ));
+                };
+                let app =
+                    Application::connect_with_request_id(&paths, operation, request_id).await?;
+                let request = SendRequest {
+                    channel: args.channel.clone(),
+                    conversation_id,
+                    outbound,
+                    reply_to: None,
+                    email: None,
+                    desktop_target_label: args.desktop_target_label.clone(),
+                };
+                let sent = app
+                    .send_confirmed(&request, &approval_id, confirmation_code.as_str())
+                    .await?;
+                let outcome = SendOutcome::sent(sent);
+                return print_send_outcome(&outcome).map_err(into_emo_error);
+            }
             // Validate and materialize all local input before starting or
             // contacting the daemon. Invalid stdin/files must have no daemon
             // side effect, and must not be masked by daemon_unavailable.
@@ -740,47 +792,6 @@ async fn run(cli: Cli, operation: Operation, request_id: &str) -> Result<ExitCod
                 };
                 (outbound, None, conversation_id)
             };
-            // A confirmed send is the second half of the two-step human
-            // confirmation flow. It bypasses the email preparation path and
-            // goes straight to the daemon with the one-time code. The daemon
-            // rechecks the exact channel, destination, and body digest before
-            // consuming the approval.
-            if let (Some(approval_id), Some(confirmation_code)) =
-                (args.approval_id.clone(), args.confirmation_code.clone())
-            {
-                if !supports_cli_approval(&args.channel) {
-                    return Err(EmoError::InvalidInput(
-                        "confirmed send is supported only for X and official iLink WeChat text messages".into(),
-                    ));
-                }
-                let conversation_id = args.conversation_id.clone().ok_or(
-                    EmoError::InvalidInput("non-email send requires --to".into()),
-                )?;
-                let outbound = if args.text_stdin {
-                    Outbound::Text(Zeroizing::new(read_stdin_text().await?))
-                } else if let Some(text) = args.text.clone() {
-                    Outbound::Text(zeroize::Zeroizing::new(text))
-                } else {
-                    return Err(EmoError::InvalidInput(
-                        "provide exactly one of --text or --text-stdin".into(),
-                    ));
-                };
-                let app =
-                    Application::connect_with_request_id(&paths, operation, request_id).await?;
-                let request = SendRequest {
-                    channel: args.channel.clone(),
-                    conversation_id,
-                    outbound,
-                    reply_to: None,
-                    email: None,
-                    desktop_target_label: args.desktop_target_label.clone(),
-                };
-                let sent = app
-                    .send_confirmed(&request, &approval_id, confirmation_code.as_str())
-                    .await?;
-                let outcome = SendOutcome::sent(sent);
-                return print_send_outcome(&outcome).map_err(into_emo_error);
-            }
             let app = Application::connect_with_request_id(&paths, operation, request_id).await?;
             if args.channel == "email" {
                 let request = email.as_ref().ok_or(EmoError::InvalidInput(
