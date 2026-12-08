@@ -342,6 +342,29 @@ class ReleaseTest(unittest.TestCase):
             f.write(path.read_bytes())
         self.check(path, False)
 
+    def test_zip_directories_require_unix_directory_mode_and_empty_data(self):
+        path = self.root / 'directory.zip'
+
+        def make(mode, data=b''):
+            with zipfile.ZipFile(path, 'w') as z:
+                directory = zipfile.ZipInfo('core/')
+                directory.create_system, directory.external_attr = 3, mode << 16
+                z.writestr(directory, data)
+                for name in NAMES:
+                    info = zipfile.ZipInfo('core/' + name)
+                    info.create_system, info.external_attr = 3, (stat.S_IFREG | 0o755) << 16
+                    z.writestr(info, b'fixture')
+
+        make(stat.S_IFDIR | 0o755)
+        self.check(path)
+        for mode, data in [(stat.S_IFREG | 0o755, b''),
+                           (stat.S_IFLNK | 0o755, b''),
+                           (stat.S_IFDIR | 0o1755, b''),
+                           (stat.S_IFDIR | 0o755, b'payload')]:
+            with self.subTest(mode=oct(mode), data=data):
+                make(mode, data)
+                self.check(path, False)
+
     def test_zip_checks_names_modes_duplicates_and_local_header(self):
         path = self.root / 'case.zip'
         def make(extra=None):

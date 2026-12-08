@@ -341,7 +341,14 @@ def check_zip(stream):
         require(local['name'] == name and local['flags'] == flags and local['method'] == method
                 and local['crc'] == crc and local['csize'] == csize and local['usize'] == usize,
                 'conflicting ZIP header')
-        central.append((name, external >> 16))
+        mode = external >> 16
+        is_dir = name.endswith(b'/')
+        if is_dir:
+            require(stat.S_ISDIR(mode) and not mode & 0o7000,
+                    'invalid ZIP directory mode')
+            require(method == 0 and csize == usize == crc == 0,
+                    'invalid ZIP directory contents')
+        central.append((name, is_dir, mode))
         offset += 46 + nlen + xlen + clen
     cd_end = offset
     end = zip_read(stream, cd_end, 22)
@@ -358,8 +365,8 @@ def check_zip(stream):
     if comment_len:
         comment = zip_read(stream, cd_end + 22, comment_len)
         require(ZIP_END not in comment, 'ambiguous ZIP end record')
-    for name, mode in central:
-        layout.add(name.decode('ascii'), name.endswith(b'/'), mode)
+    for name, is_dir, mode in central:
+        layout.add(name.decode('ascii'), is_dir, mode)
     for entry in locals_.values():
         zip_member_data(stream, entry)
     return layout.result()
