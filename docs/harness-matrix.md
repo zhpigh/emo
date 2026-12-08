@@ -43,9 +43,9 @@ registry above. It is registered separately, in
 | Field | Orca |
 |---|---|
 | Adapter id / label | `orca` / Orca |
-| Adapter version | `0.1.0` |
+| Adapter version | `0.2.0` |
 | API version / protocol version | `1` / `1` |
-| Core compatibility | `0.1.0` inclusive |
+| Core compatibility | `0.2.0` inclusive |
 | Capabilities | `harness.plan` only |
 | Official surface | `orca bot tools add` / `orca bot tools rm` / `orca bot tools` |
 | Verification | official Orca CLI surface, the `orca agent-context` `schemaVersion` 1 snapshot and the official `orca bot tools --json` listing envelope, all captured 2026-12-06, plus offline fixtures; a live `orca bot tools add`/`rm` installation was not performed in this batch |
@@ -53,8 +53,8 @@ registry above. It is registered separately, in
 
 ## Packaging and compatibility
 
-All twenty-nine registry entries declare adapter/plugin version `0.1.0`, API/protocol
-version `1`, inclusive core compatibility `0.1.0`, and only the `harness.plan`
+All twenty-nine registry entries declare adapter/plugin version `0.2.0`, API/protocol
+version `1`, inclusive core compatibility `0.2.0`, and only the `harness.plan`
 capability. The Orca connector entry declares the same versions and the same
 single capability. [Independent packaging descriptors](../packaging/harness-adapters/README.md)
 mirror the twenty-two batch-51/52/53/54/55 adapters using the item-88 plugin-v1 manifest shape.

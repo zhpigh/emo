@@ -27,13 +27,13 @@ manifest-driven command execution.
   "manifest_version": 1,
   "id": "feishu",
   "display_name": "飞书",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "plugin_type": "channel",
   "api_version": 1,
   "protocol_version": 2,
   "core_compatibility": {
-    "min_core_version": "0.1.0",
-    "max_core_version": "0.1.0"
+    "min_core_version": "0.2.0",
+    "max_core_version": "0.2.0"
   },
   "entrypoint": "bin/emo-plugin-feishu",
   "integrity": { "sha256": "<64 lowercase hex characters>" },
