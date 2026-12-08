@@ -1,6 +1,6 @@
 use std::io::{IsTerminal, Read, Write};
 use std::os::fd::AsFd;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
@@ -612,6 +612,10 @@ async fn run(cli: Cli, operation: Operation, request_id: &str) -> Result<ExitCod
             // prepared first and is only transmitted after the owner confirms
             // that exact operation, so it never shares the direct-send path.
             if args.channel == "line" {
+                let interactive = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
+                if !interactive {
+                    configured_home_for_child(&paths)?;
+                }
                 let conversation_id = args
                     .conversation_id
                     .clone()
@@ -645,7 +649,7 @@ async fn run(cli: Cli, operation: Operation, request_id: &str) -> Result<ExitCod
                         "unexpected LINE preparation response".into(),
                     ));
                 };
-                if std::io::stdin().is_terminal() && std::io::stderr().is_terminal() {
+                if interactive {
                     confirm_line_send_interactively(&client, prepared)
                         .await
                         .map_err(into_emo_error)?;
@@ -653,9 +657,9 @@ async fn run(cli: Cli, operation: Operation, request_id: &str) -> Result<ExitCod
                     // Non-interactive callers receive metadata only. The
                     // owner retrieves the exact body in a visible terminal.
                     println!("{}", serde_json::to_string_pretty(&prepared)?);
+                    let approval_command = line_approval_command(&paths, &prepared.operation_id)?;
                     eprintln!(
-                        "LINE send prepared; run `emo approve-line-send {}` from a terminal where both stdin and stderr are visible before it expires.",
-                        prepared.operation_id
+                        "LINE send prepared; run `{approval_command}` from a terminal where both stdin and stderr are visible before it expires."
                     );
                 }
                 return Ok(ExitCode::SUCCESS);
@@ -1963,6 +1967,9 @@ async fn setup_command(
     strict: bool,
     config_only: bool,
 ) -> Result<ExitCode, EmoError> {
+    if !dry_run {
+        configured_home_for_child(paths)?;
+    }
     let home = dirs::home_dir().ok_or_else(|| {
         EmoError::InvalidInput("could not determine the user home directory".into())
     })?;
@@ -2034,7 +2041,7 @@ async fn setup_command(
     setup::apply(&mut report).map_err(|error| EmoError::Channel(format!("{error:#}")))?;
     setup::print_report(&report);
     println!("daemon ready at {}", paths.socket().display());
-    print_channel_summary(&channels);
+    print_channel_summary(paths, &channels)?;
     if skipped.is_empty() {
         Ok(ExitCode::SUCCESS)
     } else {
@@ -2159,7 +2166,70 @@ async fn doctor(paths: &EmoPaths) -> Result<(), EmoError> {
     Ok(())
 }
 
-fn print_channel_summary(channels: &[emo_core::ChannelInfo]) {
+fn configured_home_for_child(paths: &EmoPaths) -> Result<&Path, EmoError> {
+    validate_home(paths.root.clone())?;
+    let home = paths.root.to_str().ok_or_else(|| {
+        EmoError::InvalidInput(
+            "configured home must be valid UTF-8 for child command routing".into(),
+        )
+    })?;
+    if home.chars().any(|character| {
+        character.is_control()
+            || matches!(character, '\u{2028}' | '\u{2029}')
+            || is_unicode_format_control(character)
+    }) {
+        return Err(EmoError::InvalidInput(
+            "configured home contains terminal control characters".into(),
+        ));
+    }
+    Ok(&paths.root)
+}
+
+fn shell_quote(value: &str) -> Result<String, EmoError> {
+    if value.chars().any(|character| {
+        character.is_control()
+            || matches!(character, '\u{2028}' | '\u{2029}')
+            || is_unicode_format_control(character)
+    }) {
+        return Err(EmoError::InvalidInput(
+            "configured home contains terminal control characters".into(),
+        ));
+    }
+    Ok(format!("'{}'", value.replace('\'', "'\\''")))
+}
+
+fn configured_home_argument(paths: &EmoPaths) -> Result<String, EmoError> {
+    let home = configured_home_for_child(paths)?;
+    shell_quote(
+        home.to_str()
+            .expect("configured home was validated as UTF-8"),
+    )
+}
+
+fn line_approval_command(paths: &EmoPaths, operation_id: &str) -> Result<String, EmoError> {
+    let home = configured_home_argument(paths)?;
+    let operation_id = shell_quote(operation_id)?;
+    Ok(format!(
+        "EMO_HOME={home} emo --home {home} approve-line-send {operation_id}"
+    ))
+}
+
+fn setup_retry_command(paths: &EmoPaths) -> Result<String, EmoError> {
+    let home = configured_home_argument(paths)?;
+    Ok(format!("EMO_HOME={home} emo --home {home} setup"))
+}
+
+fn daemon_stop_command(paths: &EmoPaths) -> Result<String, EmoError> {
+    let home = configured_home_argument(paths)?;
+    Ok(format!("EMO_HOME={home} emo-daemon stop --home {home}"))
+}
+
+fn print_channel_summary(
+    paths: &EmoPaths,
+    channels: &[emo_core::ChannelInfo],
+) -> Result<(), EmoError> {
+    let setup_command = setup_retry_command(paths)?;
+    let stop_command = daemon_stop_command(paths)?;
     if channels.is_empty() {
         println!("channels: none configured");
         println!(
@@ -2173,7 +2243,7 @@ fn print_channel_summary(channels: &[emo_core::ChannelInfo]) {
         println!(
             "runtime: set a host-native adapter's credentials in the environment \
              that starts emo-daemon, or install and enable the Feishu/WeCom channel \
-             plugin, then run `emo-daemon stop` and `emo setup` again"
+             plugin, then run `{stop_command}` and `{setup_command}` again"
         );
     } else {
         let ids: Vec<&str> = channels.iter().map(|channel| channel.id.as_str()).collect();
@@ -2187,6 +2257,7 @@ fn print_channel_summary(channels: &[emo_core::ChannelInfo]) {
             println!("implemented but not configured: {}", missing.join(", "));
         }
     }
+    Ok(())
 }
 
 fn token_is_private(path: &std::path::Path) -> Result<bool, EmoError> {
@@ -2217,6 +2288,7 @@ mod tests {
     use std::cell::Cell;
     use std::io::Write;
     use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+    use std::os::unix::ffi::OsStringExt;
     use std::os::unix::net::UnixStream;
     use std::os::unix::process::ExitStatusExt;
     use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -2242,6 +2314,47 @@ mod tests {
             .unwrap(),
             Some(explicit)
         );
+    }
+
+    #[test]
+    fn child_commands_preserve_the_configured_absolute_home() {
+        let paths = EmoPaths::from_home("/fixture/configured home/owner's-home");
+        assert_eq!(
+            line_approval_command(&paths, "line-op-1").unwrap(),
+            "EMO_HOME='/fixture/configured home/owner'\\''s-home' emo --home '/fixture/configured home/owner'\\''s-home' approve-line-send 'line-op-1'"
+        );
+        assert_eq!(
+            setup_retry_command(&paths).unwrap(),
+            "EMO_HOME='/fixture/configured home/owner'\\''s-home' emo --home '/fixture/configured home/owner'\\''s-home' setup"
+        );
+        assert_eq!(
+            daemon_stop_command(&paths).unwrap(),
+            "EMO_HOME='/fixture/configured home/owner'\\''s-home' emo-daemon stop --home '/fixture/configured home/owner'\\''s-home'"
+        );
+    }
+
+    #[test]
+    fn child_commands_fail_closed_for_an_invalid_home() {
+        let paths = EmoPaths::from_home("relative-home");
+        assert!(line_approval_command(&paths, "line-op-1").is_err());
+        assert!(setup_retry_command(&paths).is_err());
+
+        let unsafe_operation_paths = EmoPaths::from_home("/fixture/configured-home");
+        let safe_operation_command =
+            line_approval_command(&unsafe_operation_paths, "line-op; touch /tmp/x").unwrap();
+        assert!(safe_operation_command.ends_with("approve-line-send 'line-op; touch /tmp/x'"));
+
+        let non_utf8_paths = EmoPaths::from_home(std::ffi::OsString::from_vec(vec![
+            b'/', b'f', b'i', b'x', b't', b'u', b'r', b'e', 0xff,
+        ]));
+        assert!(line_approval_command(&non_utf8_paths, "line-op-1").is_err());
+        assert!(setup_retry_command(&non_utf8_paths).is_err());
+        assert!(daemon_stop_command(&non_utf8_paths).is_err());
+
+        let control_paths = EmoPaths::from_home("/fixture/control\npath");
+        assert!(line_approval_command(&control_paths, "line-op-1").is_err());
+        assert!(setup_retry_command(&control_paths).is_err());
+        assert!(daemon_stop_command(&control_paths).is_err());
     }
 
     #[test]
