@@ -173,11 +173,15 @@ emo setup
 其中渠道插件在设置凭据并审查 manifest 前保持禁用。发送必须显式设置 `EMO_ALLOW_SEND=1`，
 建议同时设置 `EMO_ALLOWED_CHANNELS` 与 `EMO_ALLOWED_CONVERSATIONS`。附件能力在 v1 中关闭。
 
-个人微信 `wechat` 默认关闭；daemon 仅在显式设置 `EMO_WECHAT_ILINK=1` 并提供
-用户扫码授权后的 token/session 元数据时加载官方 iLink。必须设置精确的
-`EMO_WECHAT_ILINK_ALLOWED_TARGETS`；direct text 之外的事件、群聊和媒体均 fail closed，
+个人微信 `wechat` 默认关闭；daemon 仅在显式设置 `EMO_WECHAT_ILINK=1` 时加载官方 iLink。
+授权有两条路径：`emo wechat login` 让 daemon 自己取官方 QR 并长轮询扫码结果，bot token
+只装进 daemon 内存、从不跨 IPC；或者在 daemon 环境里同时设置
+`EMO_WECHAT_ILINK_TOKEN` 与 `EMO_WECHAT_ILINK_USER_ID`。未配置
+`EMO_WECHAT_ILINK_ALLOWED_TARGETS` 时，登录者本人是唯一目标，登录不会扩大可见范围；
+已配置的 allowlist 也不会被登录扩大。direct text 之外的事件、群聊和媒体均 fail closed，
 出站走 `prepare_send` + 单次 approval。token、context token 和正文不落盘、不进日志或 argv；
-停机、过期、撤销和未知 delivery 均不自动重试。配置、beta 风险和真实账号 A/B 验证待办见
+停机、过期、撤销和未知 delivery 均不自动重试。扫码登录本身是 beta，真实账号扫码与 A/B
+收发验证仍待执行，详见
 [微信 iLink 子系统](docs/subsystems/emo-channel-wechat-ilink.md)。企业微信 `wecom`
 仍通过其独立官方插件收发。
 
@@ -540,7 +544,8 @@ draft 与未来审批都绑定精确内容、时效和单次投递。CLI 邮件�
 stdin 读取，不进入 argv。
 完整字段、身份与回复规则、环境变量见
 [邮件子系统文档](docs/subsystems/emo-channel-email.md)。
-个人微信只用 `desktop_status` 或 `emo desktop-status --connector wechat` 查看脱敏检测状态。
+个人微信官方 iLink（`wechat`）用 `emo wechat login` 扫码授权、`emo wechat logout`
+撤销并 zeroize；`emo desktop-status --connector wechat` 仍只返回桌面端脱敏检测状态。
 列/读命令及 MCP 工具保留兼容名称和字段；被拒绝时 CLI 非零退出、MCP 返回
 `isError: true`，不会把空结果当成功。`desktop_target_label` 不会启用个人微信发送。
 

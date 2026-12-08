@@ -961,7 +961,10 @@ fn decode_request(line: &mut [u8]) -> Option<Request> {
         | Command::Subscribe { .. }
         | Command::DesktopStatus { .. }
         | Command::ListDesktopConversations { .. }
-        | Command::ReadDesktopConversation { .. } => {}
+        | Command::ReadDesktopConversation { .. }
+        | Command::WechatLoginStart
+        | Command::WechatLoginStatus { .. }
+        | Command::WechatLogout => {}
     }
     Some(request)
 }
@@ -1686,6 +1689,44 @@ async fn dispatch(
             ),
             Err(error) => Response::error(request.id, error.code, &error.message),
         },
+        Command::WechatLoginStart => {
+            let channel = desktop_channel(&shared, crate::login::WECHAT_LOGIN_CHANNEL);
+            let permitted = crate::login::permitted(channel.as_ref());
+            crate::login::start(request.id, permitted, channel).await
+        }
+        Command::WechatLoginStatus {
+            login_id,
+            verify_code,
+        } => {
+            let channel = desktop_channel(&shared, crate::login::WECHAT_LOGIN_CHANNEL);
+            let permitted = crate::login::permitted(channel.as_ref());
+            // Every login status is one official long poll, so it consumes the
+            // same sliding-window budget as the other blocking channel calls.
+            let budget = &shared.budget;
+            let rate = shared.policy.rate;
+            crate::login::status(
+                request.id,
+                permitted,
+                channel,
+                &login_id,
+                verify_code.as_ref().map(|code| code.as_str()),
+                || {
+                    budget
+                        .lock()
+                        .unwrap()
+                        .check_and_record(rate, now_unix_ms())
+                        .map_err(|error| error.to_string())
+                },
+            )
+            .await
+        }
+        Command::WechatLogout => {
+            crate::login::logout(
+                request.id,
+                desktop_channel(&shared, crate::login::WECHAT_LOGIN_CHANNEL),
+            )
+            .await
+        }
         Command::Subscribe {
             conversation_id,
             after,
@@ -4565,6 +4606,118 @@ mod tests {
         }
     }
 
+    /// A channel that exposes the official WeChat iLink login surface, like
+    /// the real adapter. It never reaches the network and never returns a
+    /// credential.
+    struct FakeLoginChannel {
+        channel: String,
+        login_starts: std::sync::atomic::AtomicUsize,
+        login_statuses: std::sync::atomic::AtomicUsize,
+    }
+
+    impl FakeLoginChannel {
+        fn new(channel: &str) -> Arc<Self> {
+            Arc::new(Self {
+                channel: channel.into(),
+                login_starts: std::sync::atomic::AtomicUsize::new(0),
+                login_statuses: std::sync::atomic::AtomicUsize::new(0),
+            })
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl emo_core::EventSource for FakeLoginChannel {
+        fn id(&self) -> &str {
+            &self.channel
+        }
+
+        async fn next_event(&self) -> Option<InboundMessage> {
+            None
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl emo_core::ChannelSender for FakeLoginChannel {
+        async fn send_text(
+            &self,
+            _conversation_id: &str,
+            _text: &SecretBytes,
+            _reply_to: Option<&str>,
+        ) -> EmoResult<SentRef> {
+            Err(EmoError::NotPermitted)
+        }
+
+        async fn send_file(
+            &self,
+            _conversation_id: &str,
+            _file_name: &str,
+            _bytes: &SecretBytes,
+            _reply_to: Option<&str>,
+        ) -> EmoResult<SentRef> {
+            Err(EmoError::NotPermitted)
+        }
+
+        async fn download_file(
+            &self,
+            _attachment: &emo_core::AttachmentRef,
+            _destination: &std::path::Path,
+        ) -> EmoResult<u64> {
+            Err(EmoError::NotPermitted)
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl emo_core::Channel for FakeLoginChannel {
+        fn info(&self) -> emo_core::ChannelInfo {
+            emo_core::ChannelInfo {
+                id: self.channel.clone(),
+                display_name: self.channel.clone(),
+                connected: false,
+                degraded: false,
+                can_send_text: false,
+                can_send_file: false,
+                can_download: false,
+                readiness: Some(emo_core::ChannelReadiness::MissingCredentials),
+            }
+        }
+
+        fn login(&self) -> Option<&dyn emo_core::LoginChannel> {
+            Some(self)
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl emo_core::LoginChannel for FakeLoginChannel {
+        async fn login_start(&self) -> EmoResult<emo_core::LoginStart> {
+            self.login_starts.fetch_add(1, Ordering::SeqCst);
+            Ok(emo_core::LoginStart {
+                channel: self.channel.clone(),
+                login_id: "synthetic-login".into(),
+                qr_url: "https://fixture.invalid/qr".into(),
+                expires_in_ms: Some(60_000),
+            })
+        }
+
+        async fn login_status(
+            &self,
+            _login_id: &str,
+            _verify_code: Option<&str>,
+        ) -> EmoResult<emo_core::LoginStatusView> {
+            self.login_statuses.fetch_add(1, Ordering::SeqCst);
+            Ok(emo_core::LoginStatusView {
+                channel: self.channel.clone(),
+                login_id: "synthetic-login".into(),
+                state: emo_core::LoginState::Waiting,
+                needs_verify_code: false,
+                message: "waiting for the owner to scan".into(),
+            })
+        }
+
+        async fn logout(&self) -> EmoResult<()> {
+            Ok(())
+        }
+    }
+
     #[async_trait::async_trait]
     impl emo_core::Channel for FakeApprovalChannel {
         fn info(&self) -> emo_core::ChannelInfo {
@@ -4724,6 +4877,124 @@ mod tests {
         .unwrap_err();
         assert!(matches!(error, EmoError::SendConfirmationRequired));
         assert_eq!(channel.send_calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn wechat_login_dispatch_works_without_send_permission() {
+        // The documented setup is `EMO_WECHAT_ILINK=1` only. The default
+        // policy denies sending, and a login is not a send, so the login must
+        // still be reachable.
+        let channel = FakeLoginChannel::new("wechat");
+        let shared = shared_for_test_with_policy(
+            FactStore::open_in_memory().unwrap(),
+            channel.clone(),
+            Policy {
+                // A tight window makes the budget charge observable.
+                rate: emo_core::RateBudget {
+                    per_minute: 1,
+                    per_hour: 1,
+                },
+                ..Policy::default()
+            },
+        );
+        assert!(!shared.policy.permits_channel("wechat"));
+
+        let request = Request {
+            protocol: emo_core::PROTOCOL_VERSION,
+            token: Zeroizing::new("synthetic-token".to_owned()),
+            id: 21,
+            command: Command::WechatLoginStart,
+        };
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        drop(shutdown_tx);
+        let (out_tx, _out_rx) = mpsc::channel(1);
+        let outcome = dispatch(Arc::clone(&shared), request, shutdown_rx, out_tx).await;
+        match outcome.response.as_ref().map(|response| &response.body) {
+            Some(ResponseBody::LoginStarted { start }) => {
+                assert_eq!(start.channel, "wechat");
+                assert_eq!(start.login_id, "synthetic-login");
+            }
+            other => panic!("expected a login start response, got {other:?}"),
+        }
+        assert_eq!(channel.login_starts.load(Ordering::SeqCst), 1);
+
+        // A status poll is reachable too, and it is charged to the budget.
+        let request = Request {
+            protocol: emo_core::PROTOCOL_VERSION,
+            token: Zeroizing::new("synthetic-token".to_owned()),
+            id: 22,
+            command: Command::WechatLoginStatus {
+                login_id: "synthetic-login".into(),
+                verify_code: None,
+            },
+        };
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        drop(shutdown_tx);
+        let (out_tx, _out_rx) = mpsc::channel(1);
+        let outcome = dispatch(Arc::clone(&shared), request, shutdown_rx, out_tx).await;
+        assert!(matches!(
+            outcome.response.as_ref().map(|response| &response.body),
+            Some(ResponseBody::LoginStatus { .. })
+        ));
+        assert_eq!(channel.login_statuses.load(Ordering::SeqCst), 1);
+        // The budget tracker recorded exactly one login poll, so a second
+        // charge inside the same window is refused.
+        let exhausted = shared
+            .budget
+            .lock()
+            .unwrap()
+            .check_and_record(shared.policy.rate, now_unix_ms());
+        assert!(
+            matches!(exhausted, Err(EmoError::BudgetExceeded { .. })),
+            "the login poll must have been charged to the budget"
+        );
+
+        // A second status poll inside the same window is refused before it
+        // reaches the channel.
+        let request = Request {
+            protocol: emo_core::PROTOCOL_VERSION,
+            token: Zeroizing::new("synthetic-token".to_owned()),
+            id: 24,
+            command: Command::WechatLoginStatus {
+                login_id: "synthetic-login".into(),
+                verify_code: None,
+            },
+        };
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        drop(shutdown_tx);
+        let (out_tx, _out_rx) = mpsc::channel(1);
+        let outcome = dispatch(Arc::clone(&shared), request, shutdown_rx, out_tx).await;
+        match outcome.response.as_ref().map(|response| &response.body) {
+            Some(ResponseBody::Error { code, .. }) => assert_eq!(code, "budget_exceeded"),
+            other => panic!("expected a budget error, got {other:?}"),
+        }
+        assert_eq!(channel.login_statuses.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn wechat_login_dispatch_is_denied_without_the_channel() {
+        // No WeChat channel is loaded: the login surface must not exist.
+        let channel = FakeLoginChannel::new("x");
+        let shared = shared_for_test_with_policy(
+            FactStore::open_in_memory().unwrap(),
+            channel.clone(),
+            Policy::default(),
+        );
+        let request = Request {
+            protocol: emo_core::PROTOCOL_VERSION,
+            token: Zeroizing::new("synthetic-token".to_owned()),
+            id: 23,
+            command: Command::WechatLoginStart,
+        };
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        drop(shutdown_tx);
+        let (out_tx, _out_rx) = mpsc::channel(1);
+        let outcome = dispatch(Arc::clone(&shared), request, shutdown_rx, out_tx).await;
+        match outcome.response.as_ref().map(|response| &response.body) {
+            Some(ResponseBody::Error { code, .. }) => assert_eq!(code, "login_unavailable"),
+            other => panic!("expected a login unavailable response, got {other:?}"),
+        }
+        assert_eq!(channel.login_starts.load(Ordering::SeqCst), 0);
     }
 
     #[tokio::test]

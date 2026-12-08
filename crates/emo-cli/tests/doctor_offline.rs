@@ -814,14 +814,13 @@ fn wechat_legacy_desktop_mode_fails_closed() {
     let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(json["channels"][0]["configured"], "invalid");
     let reasons = json["channels"][0]["reasons"].as_array().unwrap();
-    assert!(reasons.iter().any(|reason| {
-        reason["code"] == "missing_field"
-            && reason["fields"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|field| field == "EMO_WECHAT_ILINK_TOKEN")
-    }));
+    // Missing iLink credentials are the valid login-pending route; only the
+    // legacy desktop opt-in makes this configuration invalid.
+    assert!(
+        !reasons
+            .iter()
+            .any(|reason| reason["code"] == "missing_field")
+    );
     assert!(
         reasons
             .iter()

@@ -122,6 +122,11 @@ enum Command {
         #[command(subcommand)]
         command: EmailCommand,
     },
+    /// Official WeChat iLink QR login/logout; the token stays in daemon memory.
+    Wechat {
+        #[command(subcommand)]
+        command: emo_cli::wechat::WechatCommand,
+    },
 }
 
 #[derive(Clone, Debug, clap::ValueEnum)]
@@ -437,6 +442,7 @@ fn operation_for(command: &Command) -> Operation {
         Command::Connections(_) => Operation::Unknown,
         Command::Doctor { .. } => Operation::Doctor,
         Command::Audit(_) | Command::Email { .. } | Command::Plugin { .. } => Operation::Unknown,
+        Command::Wechat { .. } => Operation::Unknown,
         Command::DesktopStatus { .. } => Operation::DesktopStatus,
         Command::DesktopConversations { .. } => Operation::DesktopConversations,
         Command::DesktopConversation { .. } => Operation::DesktopConversation,
@@ -1144,6 +1150,10 @@ async fn run(cli: Cli, operation: Operation, request_id: &str) -> Result<ExitCod
                 Ok(ExitCode::SUCCESS)
             }
         },
+        Command::Wechat { command } => {
+            let client = ensure_running(&paths).await?;
+            emo_cli::wechat::run(&client, command, json).await
+        }
         Command::Email { command } => match command {
             EmailCommand::Discover { address, json } => {
                 let address = read_discovery_address(address).map_err(into_emo_error)?;

@@ -42,13 +42,19 @@ make an older MCP executable compatible.
 | `desktop_status` | optional `connector` | Redacted detection status for opt-in personal WeChat 4.2.1 |
 | `list_desktop_conversations` | optional `connector` | Compatibility tool; listing native personal WeChat conversations is paused |
 | `read_desktop_conversation` | optional `connector`, `target_id` required | Compatibility tool; reading native personal WeChat conversations is paused |
+| `wechat_login_start` | none | Start official iLink QR login; returns only an opaque `login_id` and QR URL |
+| `wechat_login_status` | `login_id` | One QR status long poll; returns only a redacted state; PIN entry stays in the owner TTY |
 | `send_message` | `channel`, `conversation_id`, plus `text` or `file_path` inside `EMO_SEND_ROOT`, optional `reply_to` | Explicit proxy send |
 
-Personal WeChat (`wechat`, 微信) is detection-only; do not request personal
-conversation lists, reads, receives, or sends. `desktop_target_label` cannot
-unpause native sends. Desktop list/read rejections return `isError: true` and
-preserve the redacted status, data, and reason fields. WeCom (`wecom`, 企业微信)
-is a separate official send/receive channel, not a personal WeChat route.
+Personal WeChat (`wechat`, 微信) uses the official iLink beta path. Use
+`wechat_login_start` and `wechat_login_status` to start or observe QR login;
+these tools never return a bot token, accept a phone PIN, or revoke a session.
+When a phone verification number is required, the owner must run
+`emo wechat login` in a terminal. Native desktop WeChat list/read/send remains
+paused; `desktop_target_label` cannot unpause it. Desktop list/read rejections
+return `isError: true` and preserve the redacted status, data, and reason fields.
+WeCom (`wecom`, 企业微信) is a separate official send/receive channel, not a
+personal WeChat route.
 
 For `send_message`, Feishu uses a chat id, DingTalk/QQ/WeCom use
 `user:<id>`/`group:<id>`, Discord uses `channel:<channel_id>` for both guild
