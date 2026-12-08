@@ -69,16 +69,33 @@ install a package built for the new core version:
 emo-daemon stop
 emo plugin disable <id>     # disable does not revalidate the manifest
 emo plugin remove <id>      # remove requires the package to be disabled
-just plugin-packages
+just plugin-packages-rebuild
 emo plugin install ./target/plugin-packages/<id>
 emo plugin enable <id>
 ```
 
-The `0.2.0` release ships plugin manifests whose range covers both the
-`0.1.0` and the `0.2.0` core, so a package installed from a `0.2.0` package
-build keeps working across that upgrade. The plugin protocol and host API
-versions did not change between the two releases, so an older package is
-wire-compatible; only the declared range decides whether it loads. See
+`just plugin-packages-rebuild` regenerates `target/plugin-packages`. The
+packaging script refuses to overwrite an existing output directory, on
+purpose: it must never replace a package you already reviewed and installed.
+`--rebuild` is the explicit regeneration intent for the directory the script
+created itself, and it still refuses to write into any directory it did not
+create. A plain `just plugin-packages` keeps failing on an existing output
+directory, so use the rebuild recipe when the packages were built before.
+
+That recipe builds the three first-party packages only: `feishu`, `wecom`,
+and `codex`. So `<id>` above is one of those three. The Harness adapter
+descriptors under `packaging/harness-adapters/` are planning metadata and
+have no packaging script, so no installable package is produced for them by
+this step.
+
+The `0.2.0` release ships the `feishu` and `wecom` channel packages with a
+range covering both the `0.1.0` and the `0.2.0` core, so a channel package you
+installed from a `0.1.0` build keeps working across that upgrade. The plugin
+protocol and host API versions did not change between the two releases, so an
+older package is wire-compatible; only the declared range decides whether it
+loads. The `codex` package declares `0.2.0..=0.2.0`, because it installs a
+Codex Skill that names the `access-guide` CLI command, which only the `0.2.0`
+core provides. See
 [plugin lifecycle](plugins/lifecycle.md#upgrading-the-core-with-packages-already-installed).
 
 If `emo` is already on `PATH` (or you invoke the release binary directly),

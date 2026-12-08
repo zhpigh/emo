@@ -86,10 +86,20 @@ The recovery path uses the two commands that do not revalidate the manifest:
 emo-daemon stop
 emo plugin disable <id>     # works: disable does not revalidate the manifest
 emo plugin remove <id>      # works: remove requires the package to be disabled
-just plugin-packages
+just plugin-packages-rebuild
 emo plugin install ./target/plugin-packages/<id>
 emo plugin enable <id>
 ```
+
+`just plugin-packages-rebuild` regenerates `target/plugin-packages`. The
+packaging script refuses to overwrite an existing output directory, so it must
+not replace a package that was already reviewed and installed; `--rebuild` is
+the explicit regeneration intent for the directory the script created itself,
+and it still refuses to write into a directory it did not create. The recipe
+builds the `feishu`, `wecom`, and `codex` packages, so `<id>` is one of those
+three; the Harness adapter descriptors under `packaging/harness-adapters/` are
+planning metadata with no packaging script and produce no installable
+package.
 
 `emo plugin remove <id>` fails with `plugin must be disabled before removal`
 until the package has been disabled, so the disable step is required. After
@@ -99,8 +109,22 @@ the plugin is enabled again.
 This matters because the protocol and host API versions did not change between
 the `0.1.x` and `0.2.0` releases: the installed `0.1.0` binaries are
 wire-compatible with the `0.2.0` host. The range, not an actual incompatibility,
-is what keeps such a package from loading, which is why the shipped manifests
-declare a range covering both releases.
+is what keeps such a package from loading.
+
+The range is therefore per package, and it states the cores that package build
+actually works with, in the direction that matters:
+
+- The `feishu` and `wecom` channel packages declare `0.1.0..=0.2.0`. They only
+  speak the plugin protocol and depend on no core command, so a package built
+  for either release loads on either core.
+- The `codex` Harness package declares `0.2.0..=0.2.0`. It writes a Codex Skill
+  that names the `access-guide` CLI command, which only the `0.2.0` core
+  provides, so it must not claim support for an older core.
+- The Harness adapter descriptors declare `0.1.0..=0.2.0`.
+
+A range must never claim support for a core that cannot run what the package
+installs. Widening a lower bound to make an upgrade work is only correct when
+the package really does work on that older core.
 
 ## Lazy startup and shutdown
 

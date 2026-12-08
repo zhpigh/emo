@@ -36,6 +36,34 @@ fn harness_descriptor(id: &str) -> Value {
     serde_json::from_str(&source).unwrap()
 }
 
+/// Every Harness adapter descriptor that ships with the repository.
+const HARNESS_DESCRIPTOR_IDS: &[&str] = &[
+    "amazon-q-developer-cli",
+    "amp",
+    "antigravity",
+    "codebuddy-cli",
+    "continue",
+    "cursor",
+    "devin-local",
+    "factory-droid",
+    "github-copilot-cli",
+    "goose",
+    "gptme",
+    "hermes-agent",
+    "junie-cli",
+    "kilocode",
+    "open-interpreter",
+    "openclaw",
+    "opencode",
+    "orca",
+    "pi",
+    "qoder",
+    "roo-code",
+    "t3-code",
+    "warp-cli",
+    "zed",
+];
+
 #[test]
 fn feishu_template_preserves_identity_and_domain_configuration() {
     let manifest = template("feishu");
@@ -121,65 +149,102 @@ fn default_profile_covers_a_harness_and_two_opt_in_channels() {
     assert!(security.contains("process isolation does not establish OS-level confinement"));
 }
 
-/// Every first-party package must accept both the previous released core and
-/// the current one.
+/// Every first-party package must accept the core that ships it.
 ///
-/// A closed range pinned to one version makes the shipped package unusable
-/// after the owner upgrades the core binaries, because the installed manifest
-/// keeps the range it was built with. The range stays bounded and explicit.
+/// The upper bound of the shipped range must be the running core version. If
+/// the core is bumped and the manifests keep the old literal, the packages
+/// that ship with the new core declare a range that excludes it, and a fresh
+/// install would refuse to load its own first-party plugins. Deriving the
+/// bound from the running core turns that silent failure into a failing
+/// test.
+///
+/// The lower bound is the oldest core the package build actually works with.
+/// It is not derived: a package that depends on a newer core command keeps
+/// a higher floor, which the dedicated assertions below pin down.
 #[test]
-fn first_party_packages_span_the_previous_and_current_core_releases() {
-    let previous_core = "0.1.0";
-    let current_core = "0.2.0";
+fn every_first_party_package_accepts_the_core_that_ships_it() {
+    let current_core = env!("CARGO_PKG_VERSION");
 
     for id in ["feishu", "wecom", "codex"] {
         let manifest = template(id);
         assert!(
-            core_compatible(previous_core, &manifest.core_compatibility),
-            "{id} must accept the previous core release"
-        );
-        assert!(
             core_compatible(current_core, &manifest.core_compatibility),
-            "{id} must accept the current core release"
+            "{id} must accept the core version it ships with ({current_core}); \
+             its range is {min}..={max}",
+            min = manifest.core_compatibility.min_core_version,
+            max = manifest.core_compatibility.max_core_version,
         );
     }
 
-    for id in [
-        "amazon-q-developer-cli",
-        "amp",
-        "antigravity",
-        "codebuddy-cli",
-        "continue",
-        "cursor",
-        "devin-local",
-        "factory-droid",
-        "github-copilot-cli",
-        "goose",
-        "gptme",
-        "hermes-agent",
-        "junie-cli",
-        "kilocode",
-        "open-interpreter",
-        "openclaw",
-        "opencode",
-        "orca",
-        "pi",
-        "qoder",
-        "roo-code",
-        "t3-code",
-        "warp-cli",
-        "zed",
-    ] {
+    for id in HARNESS_DESCRIPTOR_IDS {
+        let descriptor = harness_descriptor(id);
+        let compatibility: Compatibility =
+            serde_json::from_value(descriptor["core_compatibility"].clone()).unwrap();
+        assert!(
+            core_compatible(current_core, &compatibility),
+            "{id} must accept the core version it ships with ({current_core}); \
+             its range is {min}..={max}",
+            min = compatibility.min_core_version,
+            max = compatibility.max_core_version,
+        );
+    }
+}
+
+/// The channel packages have no dependency on a core command that a later
+/// core introduced, so a package built for one release keeps working on the
+/// next one.
+///
+/// This is the direction the upgrade needs: the owner installs a package with
+/// the previous release, upgrades the core binaries, and the package must
+/// still load.
+#[test]
+fn channel_packages_survive_the_next_core_upgrade() {
+    let previous_core = "0.1.0";
+    for id in ["feishu", "wecom"] {
+        let manifest = template(id);
+        assert!(
+            core_compatible(previous_core, &manifest.core_compatibility),
+            "{id} must accept the previous core release ({previous_core})"
+        );
+    }
+}
+
+/// The Codex package writes a Codex Skill that points at the `access-guide`
+/// CLI command, which only the `0.2.0` core provides.
+///
+/// Its range therefore starts at the release that introduced that command.
+/// A range that claimed to support an older core would let the package load
+/// on a core whose CLI cannot run the command the installed Skill names.
+#[test]
+fn the_codex_package_requires_the_core_that_provides_access_guide() {
+    let manifest = template("codex");
+    assert!(
+        !core_compatible("0.1.0", &manifest.core_compatibility),
+        "the codex package must not claim support for a core without access-guide"
+    );
+    assert!(
+        core_compatible(env!("CARGO_PKG_VERSION"), &manifest.core_compatibility),
+        "the codex package must accept the core version it ships with"
+    );
+}
+
+/// The Harness adapter descriptors are planning metadata for the current
+/// registry, so they accept the previous core release as well.
+#[test]
+fn harness_descriptors_span_the_previous_and_current_core_releases() {
+    let previous_core = "0.1.0";
+    let current_core = env!("CARGO_PKG_VERSION");
+    for id in HARNESS_DESCRIPTOR_IDS {
         let descriptor = harness_descriptor(id);
         let compatibility: Compatibility =
             serde_json::from_value(descriptor["core_compatibility"].clone()).unwrap();
         assert!(
             core_compatible(previous_core, &compatibility),
-            "{id} must accept the previous core release"
+            "{id} must accept the previous core release ({previous_core})"
         );
         assert!(
             core_compatible(current_core, &compatibility),
-            "{id} must accept the current core release"
+            "{id} must accept the current core release ({current_core})"
         );
     }
 }
@@ -199,4 +264,35 @@ fn first_party_package_ranges_stay_bounded() {
             "{id} must not claim compatibility with a core older than its range"
         );
     }
+}
+
+/// The descriptor list must cover every shipped descriptor.
+///
+/// A descriptor that is added without being listed here would skip the range
+/// checks, so the test enumerates the directory instead of trusting a
+/// hand-maintained list.
+#[test]
+fn the_harness_descriptor_list_covers_every_shipped_descriptor() {
+    let directory = repository_root().join("packaging/harness-adapters");
+    let mut shipped: Vec<String> = std::fs::read_dir(&directory)
+        .unwrap()
+        .filter_map(|entry| {
+            let name = entry.unwrap().file_name().to_str().unwrap().to_owned();
+            if directory.join(&name).join("plugin.json.in").is_file() {
+                Some(name)
+            } else {
+                None
+            }
+        })
+        .collect();
+    shipped.sort();
+    let mut listed: Vec<String> = HARNESS_DESCRIPTOR_IDS
+        .iter()
+        .map(|id| (*id).to_owned())
+        .collect();
+    listed.sort();
+    assert_eq!(
+        listed, shipped,
+        "every shipped descriptor must be range checked"
+    );
 }

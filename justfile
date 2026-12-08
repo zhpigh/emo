@@ -9,8 +9,15 @@ install:
     ./target/release/emo setup
 
 # Build independently distributable plugin packages in a new empty directory.
+# The output directory must not exist; use `just plugin-packages-rebuild` to
+# regenerate the default one.
 plugin-packages:
     ./scripts/package-plugins.sh
+
+# Regenerate the default plugin package directory, replacing the packages this
+# script created. It never writes into a directory it did not create.
+plugin-packages-rebuild:
+    ./scripts/package-plugins.sh --rebuild
 
 # Build the real workspace, stage a releasable directory and archive, and
 # verify both carry emo, emo-mcp and emo-daemon. Never publishes a release.

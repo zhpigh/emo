@@ -311,6 +311,10 @@ and applies the plan through the existing locked rollback-capable setup writer.
   the running core is not loaded, cannot be enabled, and does not block daemon
   startup; it stays installed and visible so the owner can recover it. See
   [plugin lifecycle](lifecycle.md#upgrading-the-core-with-packages-already-installed).
+- The range states the cores that package build actually works with. Its
+  lower bound must never name a core that cannot run what the package
+  installs, and its upper bound must be the core release the package ships
+  with, so a fresh install of the shipped packages loads them.
 - Additive optional fields may be introduced within v1 only if old hosts can
   ignore them safely. The current host rejects unknown manifest fields by
   default through `serde`, so new fields require a deliberate compatibility

@@ -553,6 +553,46 @@ fn adapters_expose_plugin_v1_metadata_without_granting_extra_capabilities() {
     }
 }
 
+/// The registry's declared core compatibility must cover the core it ships
+/// with.
+///
+/// The registry reports the range `emo harness show` prints. If the core is
+/// bumped and the registry keeps the old upper bound, the shipped packages
+/// declare a range that excludes the running core. Deriving the bound from the
+/// running core version turns that into a failing test instead of a silent
+/// regression.
+#[test]
+fn the_adapter_registry_accepts_the_core_it_ships_with() {
+    let current_core = env!("CARGO_PKG_VERSION");
+    for adapter in ADAPTERS {
+        let minimum = parse_semver(adapter.core_min_version).expect("min must be semantic");
+        let maximum = parse_semver(adapter.core_max_version).expect("max must be semantic");
+        let current = parse_semver(current_core).expect("the core version must be semantic");
+        assert!(
+            minimum <= current && current <= maximum,
+            "{} declares core compatibility {}..={}, which excludes the core it ships \
+             with ({current_core})",
+            adapter.id,
+            adapter.core_min_version,
+            adapter.core_max_version,
+        );
+    }
+}
+
+fn parse_semver(version: &str) -> Option<(u64, u64, u64)> {
+    let mut parts = version.split('.').map(str::parse::<u64>);
+    let parsed = (
+        parts.next()?.ok()?,
+        parts.next()?.ok()?,
+        parts.next()?.ok()?,
+    );
+    if parts.next().is_some() {
+        None
+    } else {
+        Some(parsed)
+    }
+}
+
 #[test]
 fn ambiguous_or_jsonc_only_installation_evidence_is_not_detected() {
     let root = tempfile::tempdir().unwrap();
