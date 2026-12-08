@@ -2,6 +2,16 @@
 
 emo 是一个开源的本机 Harness 消息桥：一次安装，让 Claude Code、Codex、其他 Harness 和终端都能通过同一套本地服务收发渠道消息。
 
+**Stage 1 验收范围**是主人批准的六个社交渠道——微信 WeChat（`wechat`，官方腾讯
+iLink/ClawBot opt-in beta）、钉钉 DingTalk（`dingtalk`）、飞书 Feishu（`feishu`）、
+Telegram、WhatsApp Cloud 与 Slack——加上同一套标准 CLI / MCP / Skill / 自定义脚本接入层
+（见 [统一接入](docs/unified-access.md)）。仓库实现的渠道多于 Stage 1 所需（QQ、Discord、
+企业微信、Google Chat、Matrix、Mastodon、Teams、Messenger、Viber、X、LINE、邮件等），
+这些渠道均已实现并受支持，只是不在 Stage 1 验收范围内，**不是缺失或未实现的渠道**。
+两处诚实的验证缺口仍然成立：微信 iLink 尚未完成真实双账号收发往返验证；WhatsApp 入站
+需要用户自建公网 HTTPS gateway，尚未用真实 Meta 凭据验证。详见下文对应章节与
+[渠道能力矩阵](docs/channel-capability-matrix.md)。
+
 当前阶段实现 **飞书、钉钉、QQ 机器人、Discord Bot、企业微信智能机器人、Slack Socket Mode、Telegram Bot、Google Chat、Matrix、WhatsApp Cloud 出站文本、Mastodon、Microsoft Teams ACS Socket Mode（公开预览）、Messenger 官方发送 API 与 Viber 官方出站切片** 与基础架构；Weibo 和 Bilibili 当前仅有官方能力阻塞与 fail-closed 状态模型，不属于已实现渠道；
 QQ 仅使用官方 QQ 机器人网关与 OpenAPI，Discord 仅使用官方 Bot Gateway 与 REST API，
 Slack 仅使用官方应用与 bot token，Telegram 与 Google Chat 仅使用官方 API，WhatsApp Cloud 仅使用官方 Cloud API：出站保持精确 allowlist，入站只接受用户自建 HTTPS gateway 转发到 emo 私有 Unix socket 的签名文本事件；Mastodon 仅使用所有者选定实例的官方 API，Matrix 仅使用官方 Client-Server API，Microsoft Teams、Messenger 与 Viber 仅使用各自官方 API。
@@ -79,7 +89,7 @@ Claude Code / Codex / other Harness
    WhatsApp Cloud API text sends and owner-gateway signed text inbound
    Messenger Page Send API text replies (outbound only; receive blocked)
    Viber Bot API send_message (outbound only; public webhook receive blocked)
-   WeChat desktop AX (opt-in, isolated unlocked macOS session)
+   WeChat iLink/ClawBot HTTPS JSON direct text (opt-in beta; real-account A/B pending)
                 plugin host
                     |
         independent plugin executables
@@ -93,7 +103,7 @@ Claude Code / Codex / other Harness
      Google Chat REST polling / Matrix Client-Server sync / Mastodon API polling (outbound only)
      Messenger Page Send API text replies (outbound only; receive blocked)
      Viber Bot API send_message (outbound only; public webhook receive blocked)
-     WeChat desktop AX (opt-in, isolated unlocked macOS session)
+     WeChat desktop AX (detection-only, fail-closed by default)
    Optional owner-approved Webhook ingress:
      platform -> user-owned gateway -> private Unix socket
 ```
@@ -163,11 +173,15 @@ emo setup
 其中渠道插件在设置凭据并审查 manifest 前保持禁用。发送必须显式设置 `EMO_ALLOW_SEND=1`，
 建议同时设置 `EMO_ALLOWED_CHANNELS` 与 `EMO_ALLOWED_CONVERSATIONS`。附件能力在 v1 中关闭。
 
-个人微信 `wechat` 默认关闭；daemon 仅在显式设置 `EMO_WECHAT_ILINK=1` 并提供
-用户扫码授权后的 token/session 元数据时加载官方 iLink。必须设置精确的
-`EMO_WECHAT_ILINK_ALLOWED_TARGETS`；direct text 之外的事件、群聊和媒体均 fail closed，
+个人微信 `wechat` 默认关闭；daemon 仅在显式设置 `EMO_WECHAT_ILINK=1` 时加载官方 iLink。
+授权有两条路径：`emo wechat login` 让 daemon 自己取官方 QR 并长轮询扫码结果，bot token
+只装进 daemon 内存、从不跨 IPC；或者在 daemon 环境里同时设置
+`EMO_WECHAT_ILINK_TOKEN` 与 `EMO_WECHAT_ILINK_USER_ID`。未配置
+`EMO_WECHAT_ILINK_ALLOWED_TARGETS` 时，登录者本人是唯一目标，登录不会扩大可见范围；
+已配置的 allowlist 也不会被登录扩大。direct text 之外的事件、群聊和媒体均 fail closed，
 出站走 `prepare_send` + 单次 approval。token、context token 和正文不落盘、不进日志或 argv；
-停机、过期、撤销和未知 delivery 均不自动重试。配置、beta 风险和真实账号 A/B 验证待办见
+停机、过期、撤销和未知 delivery 均不自动重试。扫码登录本身是 beta，真实账号扫码与 A/B
+收发验证仍待执行，详见
 [微信 iLink 子系统](docs/subsystems/emo-channel-wechat-ilink.md)。企业微信 `wecom`
 仍通过其独立官方插件收发。
 
@@ -382,7 +396,7 @@ emo-daemon run
 [WhatsApp Cloud 子系统文档](docs/subsystems/emo-channel-whatsapp.md)，整体能力状态见
 [渠道能力矩阵](docs/channel-capability-matrix.md)。仓库内尚未使用真实 WhatsApp 凭据做
 端到端验证。
-首批运行时渠道插件为飞书和企业微信；钉钉、QQ、Discord、Slack、Telegram、Google Chat、Matrix、Mastodon、Messenger、Viber、微信和小红书的运行时插件包装属于后续工作；其余适配器尚未包装为运行时插件，daemon 不会静默静态加载它们。
+首批运行时渠道插件为飞书和企业微信；钉钉、QQ、Discord、Slack、Telegram、Google Chat、Matrix、Mastodon、Messenger、Viber、微信和小红书的运行时插件包装属于后续工作；其余适配器尚未包装为运行时插件，daemon 不会静默静态加载它们。此处「已实现」指适配器存在且受支持：上述渠道除小红书外当前仍以 host-native 形式加载，运行时插件包装待后续完成；小红书只实现官方 GET 回调挑战切片，仍属 fail-closed 状态，不在已实现渠道内。
 
 ## Matrix 配置
 
@@ -530,7 +544,8 @@ draft 与未来审批都绑定精确内容、时效和单次投递。CLI 邮件�
 stdin 读取，不进入 argv。
 完整字段、身份与回复规则、环境变量见
 [邮件子系统文档](docs/subsystems/emo-channel-email.md)。
-个人微信只用 `desktop_status` 或 `emo desktop-status --connector wechat` 查看脱敏检测状态。
+个人微信官方 iLink（`wechat`）用 `emo wechat login` 扫码授权、`emo wechat logout`
+撤销并 zeroize；`emo desktop-status --connector wechat` 仍只返回桌面端脱敏检测状态。
 列/读命令及 MCP 工具保留兼容名称和字段；被拒绝时 CLI 非零退出、MCP 返回
 `isError: true`，不会把空结果当成功。`desktop_target_label` 不会启用个人微信发送。
 

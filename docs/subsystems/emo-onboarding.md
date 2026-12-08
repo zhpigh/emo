@@ -88,9 +88,12 @@ Each descriptor records:
   format, and owner guide;
 - stable reason codes and remediation ids.
 
-`official_api: false` is explicit for personal WeChat (`wechat`, 微信). WeCom
-(`wecom`, 企业微信) remains a separate official API channel and shares no
-configuration, credentials, destination syntax, or status semantics with it.
+Personal WeChat (`wechat`, 微信) uses the official Tencent iLink/ClawBot beta
+API, so its registry entry is `official_api: true`; the historical
+`emo-channel-wechat-desktop` AX connector remains detection-only and is not a
+send/receive provider. WeCom (`wecom`, 企业微信) remains a separate official API
+channel and shares no configuration, credentials, destination syntax, or
+status semantics with it.
 Telegram, Slack, Google Chat, Matrix, Mastodon, Messenger, Viber, WhatsApp
 Cloud, and X use official APIs; WhatsApp uses only the owner-operated public
 HTTPS gateway plus private Unix ingress, with no emo public webhook or relay.

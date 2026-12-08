@@ -205,11 +205,13 @@ effective capability set contains `challenge`.
 | Unknown connection, channel mismatch, disabled profile, missing/wrong token, signature failure | `401` | Do not report success; fix authentication/configuration |
 | Malformed path, headers, body, or normalized event | `400` | Do not report success; reject bad input |
 | Effective `challenge` or `inbound_event` capability missing | `403 capability_forbidden` | Do not report success; fix permissions/capabilities |
-| Daemon validation or size policy rejects an accepted candidate | `403 policy_rejected` | Do not report success; fix the event or policy |
+| Daemon validation or size policy rejects an accepted candidate (in a batch, any one event) | `403 policy_rejected` | Do not report success; accepted siblings in the batch are committed, so a retry re-offers only the rejected event |
 | Queue full | `429` + `Retry-After: 1` | Retry with backoff and the same event id |
 | Daemon unavailable, listener not accepting, profile not ready, adapter unavailable, verifier/acceptance timeout or downstream failure | `503` + `Retry-After: 1` | Retry with backoff; never fake success |
 | Verified challenge | Adapter-controlled 2xx | Return only the verified challenge response |
 | Verified event accepted by the daemon | Adapter-controlled 2xx | Platform success is now allowed |
+| Verified batch whose remaining items the adapter intentionally ignores (for example delivery-status callbacks) | Adapter-controlled 2xx after every forwarded event is accepted; nothing is enqueued for ignored items | Platform success is allowed; ignored items are counted only and never forwarded, logged, serialized, or persisted |
+| Verified request carrying neither events nor ignored items | `400` | Do not report success; reject bad input |
 
 A 2xx event ACK is sent only after daemon validation, policy checks, task-fact
 storage, memory-ring retention, and subscriber publication succeed. A payload

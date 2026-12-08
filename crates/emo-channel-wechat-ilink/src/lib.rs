@@ -1,14 +1,18 @@
 //! Official Tencent WeChat iLink/ClawBot channel.
 //!
-//! This adapter uses only the HTTPS JSON iLink bot API. Authorization is an
-//! owner action outside the daemon (the owner scans the official QR flow and
-//! supplies the resulting short-lived token/session metadata through the
-//! process environment); the daemon never drives WeChat UI, stores a QR image,
-//! persists credentials, or assumes group-chat semantics. Inbound content is
-//! opaque data and is never logged or treated as instructions.
+//! This adapter uses only the HTTPS JSON iLink bot API on the fixed official
+//! host. Authorization is an explicit owner action: either the owner scans the
+//! official QR code that the daemon fetches over local IPC (`emo wechat
+//! login`, see [`login`]), or supplies the token and user id through the
+//! daemon environment. In both routes the token lives only in daemon memory
+//! and never crosses IPC. The daemon never drives WeChat UI, follows a login
+//! redirect off the official host, auto-refreshes an expired QR, stores a QR
+//! image, persists credentials, or assumes group-chat semantics. Inbound
+//! content is opaque data and is never logged or treated as instructions.
 
 pub mod channel;
 pub mod config;
+pub mod login;
 pub mod transport;
 
 pub use channel::{CONNECTOR_ID, WeChatIlinkChannel};

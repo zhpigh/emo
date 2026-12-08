@@ -2,6 +2,8 @@
 
 This matrix records emo implementation capability, not live platform authorization or delivery. Every channel is owned by the single resident daemon, uses explicit destination policy, and keeps message bodies out of persistence and logs. Live authorization remains **未验证** until owner evidence exists.
 
+**Stage 1 acceptance scope:** the owner-approved Stage 1 scope is exactly six social channels — WeChat (`wechat` / 微信, official Tencent iLink/ClawBot opt-in beta), DingTalk (`dingtalk` / 钉钉), Feishu (`feishu` / 飞书), Telegram, WhatsApp Cloud (`whatsapp`), and Slack (`slack`) — plus one standard CLI / MCP / Skill / custom-script access layer (see [unified access](unified-access.md)). The table rows below that are outside that scope are still implemented and supported; they are simply not part of the Stage 1 acceptance set, and must not be described as missing or unimplemented.
+
 | Channel id | Display name | Official API | Receive | Send text | Send file | Download | Current transport and limits |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `feishu` | 飞书 | Yes | Yes | Yes | No | No | Installed and explicitly enabled channel plugin only; official long connection + REST. Same-chat text, not a native referenced reply. |
@@ -21,7 +23,7 @@ This matrix records emo implementation capability, not live platform authorizati
 | `teams` | Microsoft Teams | Yes | Yes | Yes | No | No | Official ACS Socket Mode plus REST text sends; replies unsupported |
 | `x` | X | Yes | Yes | Yes | No | No | Official API v2 DMs; sends fail closed in MCP and require the human CLI confirmation flow |
 | `line` | LINE | Yes | **No** | Yes | No | No | Official Messaging API push only; owner approval of the exact pending send is required |
-| `whatsapp` | WhatsApp Cloud | Yes | Yes | Yes | No | No | Official Cloud API outbound text plus owner-operated HTTPS gateway → private Unix ingress; only one signed text event, no attachments/status events |
+| `whatsapp` | WhatsApp Cloud | Yes | Yes | Yes | No | No | Official Cloud API outbound text plus owner-operated HTTPS gateway → private Unix ingress; signed text events only, while status callbacks, non-text messages, other subscribed fields, and unusable items are counted as ignored metadata and never forwarded; no attachments |
 
 `send_file` and `download` describe adapter implementation. A supported trait method does not bypass the daemon's file root, channel allowlist, conversation allowlist, size limits, or rate budget.
 

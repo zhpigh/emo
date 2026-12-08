@@ -94,6 +94,8 @@ fs2 = "0.4"
 futures-util = "0.3"
 hex = "0.4"
 hmac = "0.12"
+# Terminal QR rendering for `emo wechat login`: pure Rust, MIT, no dependencies.
+qrcodegen = "1.8"
 rand = "0.9"
 reqwest = { version = "0.13", default-features = false, features = ["json", "multipart", "rustls", "stream"] }
 rusqlite = { version = "0.43", features = ["bundled"] }

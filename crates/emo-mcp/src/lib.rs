@@ -318,6 +318,27 @@ pub fn tool_definitions() -> Vec<Value> {
             }
         }),
         json!({
+            "name": "wechat_login_start",
+            "description": "Start the official WeChat iLink (wechat, beta) QR login inside the daemon. Returns only the QR URL to show the owner and an opaque login_id; the bot token is never returned and stays in daemon memory. Requires EMO_WECHAT_ILINK=1. WeCom (wecom, 企业微信) is a separate channel.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "wechat_login_status",
+            "description": "Run one long poll (up to about 35 seconds) for a pending WeChat iLink QR login and return its redacted state (waiting, scanned, needs_verify_code, connected, expired, ...). Never returns a credential. When the phone shows a verification number, the owner must finish with `emo wechat login` in a terminal; this tool does not accept the number.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "login_id": { "type": "string", "description": "Opaque id returned by wechat_login_start." }
+                },
+                "required": ["login_id"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
             "name": "send_message",
             "description": "Send a text message or a local file through a connected channel, including the unified email channel. Ask the user to confirm the channel, destination, and body first; the send cannot be undone. X sends fail closed here and require the human-confirmed emo CLI flow. Google Chat (googlechat), Microsoft Teams (teams), LINE (line), Matrix (matrix), WhatsApp Cloud (whatsapp), Mastodon (mastodon), Viber (viber), and X (x) are text-only; file_path is unsupported for all eight. Microsoft Teams rejects reply_to; Matrix replies are also unsupported. Personal WeChat (wechat) uses the official iLink beta direct-text path and requires daemon prepare_send plus one-time approval; desktop_target_label is ignored. LINE supports explicit push only; receive and reply are unavailable pending an owner-approved inbound path. LINE sends are prepared by the daemon but not executed until the owner approves the exact pending operation with `emo approve-line-send`; MCP cannot approve it. WhatsApp Cloud is outbound-only and does not support receive, replies, or templates. Mastodon sends are replies only and require reply_to. Viber receive is blocked pending owner-approved public webhook ingress. WeCom (wecom, 企业微信) is a separate official send/receive channel, not an alternative route to reach personal WeChat. Use slack for Slack, googlechat for Google Chat, teams for Microsoft Teams, line for LINE, matrix for Matrix, whatsapp for WhatsApp Cloud, mastodon for Mastodon, viber for Viber, x for X, and email for email; these are separate channels.",
             "inputSchema": {
@@ -526,6 +547,47 @@ async fn call_tool(client: &IpcClient, params: Option<&Value>) -> Result<String,
                     return Err(ToolError::new(
                         "ipc_error",
                         "unexpected desktop status response",
+                    ));
+                }
+            }
+        }
+        "wechat_login_start" => {
+            let response = client
+                .request(Command::WechatLoginStart)
+                .await
+                .map_err(ToolError::from)?;
+            match response {
+                ResponseBody::LoginStarted { start } => json!({ "login": start }),
+                _ => {
+                    return Err(ToolError::new(
+                        "ipc_error",
+                        "unexpected WeChat login start response",
+                    ));
+                }
+            }
+        }
+        "wechat_login_status" => {
+            let login_id = required_string(&arguments, "login_id")?;
+            let response = client
+                .request(Command::WechatLoginStatus {
+                    login_id,
+                    verify_code: None,
+                })
+                .await
+                .map_err(ToolError::from)?;
+            match response {
+                ResponseBody::LoginStatus { status } => {
+                    let mut value = json!({ "status": status });
+                    if status.needs_verify_code {
+                        value["next_step"] =
+                            json!("ask the owner to finish with `emo wechat login` in a terminal");
+                    }
+                    value
+                }
+                _ => {
+                    return Err(ToolError::new(
+                        "ipc_error",
+                        "unexpected WeChat login status response",
                     ));
                 }
             }
@@ -1082,8 +1144,26 @@ mod tests {
             "desktop_status",
             "list_desktop_conversations",
             "read_desktop_conversation",
+            "wechat_login_start",
+            "wechat_login_status",
         ] {
             assert!(names.iter().any(|name| name == required));
+        }
+    }
+
+    #[test]
+    fn wechat_login_tools_never_accept_a_pin_or_offer_logout() {
+        let tools = tool_definitions();
+        assert!(!tools.iter().any(|tool| tool["name"] == "wechat_logout"));
+        for name in ["wechat_login_start", "wechat_login_status"] {
+            let tool = tools.iter().find(|tool| tool["name"] == name).unwrap();
+            let properties = tool["inputSchema"]["properties"].as_object().unwrap();
+            assert!(!properties.contains_key("verify_code"), "{name}");
+            assert!(
+                properties.keys().all(|key| !key.contains("token")),
+                "{name}"
+            );
+            assert_eq!(tool["inputSchema"]["additionalProperties"], false);
         }
     }
 
