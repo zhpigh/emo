@@ -137,13 +137,18 @@ impl WhatsAppWebhookAdapter {
                     // Meta may mix fields in one POST: `messages` alongside
                     // `message_template_status_update`, `account_update`,
                     // `history`, and other subscribed fields. Their official
-                    // payloads carry no `messaging_product` and no
-                    // `metadata.phone_number_id`, because they are not
-                    // addressed to one business phone number. Requiring those
-                    // keys here would reject the whole signed batch and drop
-                    // the valid text in it, and Meta retries a non-2xx POST
-                    // for days. Such a change is therefore checked for
-                    // structure and count only, then ignored.
+                    // payload shapes differ, and some of them (for example
+                    // `history`) do carry `messaging_product` and
+                    // `metadata.phone_number_id` at the top level of the
+                    // change value. The reason they are not bound here is
+                    // that emo does not process those inbound slices at all,
+                    // not that they lack a phone-number identity. Requiring
+                    // the keys of every field here would reject the whole
+                    // signed batch and drop the valid text in it, and Meta
+                    // retries a non-2xx POST for days. Such a change is
+                    // therefore checked for structure and count only, then
+                    // ignored. Supporting one of these fields later requires
+                    // binding that field's own identity then.
                     ignored = count_ignored(events.len(), ignored)?;
                     continue;
                 }
