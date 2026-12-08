@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -110,6 +110,13 @@ pub struct WeChatIlinkChannel {
     poll_task: tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
     connected: Arc<AtomicBool>,
     revoked: Arc<AtomicBool>,
+    /// Monotonic session generation. Every revoke and every install bumps it,
+    /// so a long poll that started under an older generation can tell that its
+    /// result no longer describes the current session.
+    session_generation: Arc<AtomicU64>,
+    /// Serializes session teardown and installation, so a logout and an
+    /// install that overlap cannot interleave and leave a revoked token live.
+    session_lock: tokio::sync::Mutex<()>,
     session_deadline: Mutex<Instant>,
     session_token: Arc<Mutex<Zeroizing<String>>>,
     seen: Arc<Mutex<SeenIds>>,
@@ -154,6 +161,8 @@ impl WeChatIlinkChannel {
             poll_task: tokio::sync::Mutex::new(None),
             connected: Arc::new(AtomicBool::new(false)),
             revoked: Arc::new(AtomicBool::new(false)),
+            session_generation: Arc::new(AtomicU64::new(0)),
+            session_lock: tokio::sync::Mutex::new(()),
             session_deadline: Mutex::new(session_deadline),
             session_token,
             seen: Arc::new(Mutex::new(SeenIds::new())),
@@ -207,6 +216,9 @@ impl WeChatIlinkChannel {
 
     fn revoke(&self) {
         self.session_token.lock().unwrap().zeroize();
+        // Bump the generation so a poll that is already in flight cannot
+        // re-install a session that was just revoked.
+        self.session_generation.fetch_add(1, Ordering::SeqCst);
         self.revoked.store(true, Ordering::SeqCst);
         self.connected.store(false, Ordering::SeqCst);
     }
@@ -227,11 +239,17 @@ impl WeChatIlinkChannel {
     /// and context tokens, pending approvals and any in-flight login drop
     /// (each zeroizes on drop). Nothing is written anywhere.
     async fn end_session(&self) {
+        // Serialize with `install_confirmed`: a logout that starts first must
+        // finish before any install can run, so a revoke always wins.
+        let _guard = self.session_lock.lock().await;
         if let Some(task) = self.poll_task.lock().await.take() {
             task.abort();
             let _ = task.await;
         }
         self.config.clear_session();
+        // Bump the generation before clearing state so a poll that is already
+        // in flight can tell that its result is stale.
+        self.session_generation.fetch_add(1, Ordering::SeqCst);
         self.revoked.store(true, Ordering::SeqCst);
         self.connected.store(false, Ordering::SeqCst);
         self.contexts.lock().unwrap().clear();
@@ -242,12 +260,40 @@ impl WeChatIlinkChannel {
     /// Install credentials confirmed by the official QR flow into the live
     /// in-memory session and start polling. Any previous session is ended
     /// first, so a re-login never leaves a stale token reachable.
+    ///
+    /// The caller must have captured `expected_generation` before the poll that
+    /// produced the credentials. If a logout or another install happened in
+    /// the meantime, the generation moved and this install is refused: a
+    /// revoke must never be undone by a poll that was already in flight.
     async fn install_confirmed(
         &self,
         token: Zeroizing<String>,
         user_id: &str,
         bot_id: Option<&str>,
+        expected_generation: u64,
     ) -> EmoResult<()> {
+        // Serialize with `end_session` so the two cannot interleave.
+        let _guard = self.session_lock.lock().await;
+        // Claim this install by moving the generation forward exactly once.
+        // The compare-exchange is the atomic point of decision: a revoke, a
+        // logout or another install that moves the generation first makes the
+        // claim fail, and a failed claim refuses the credentials instead of
+        // overwriting a session the owner already revoked.
+        let Some(claimed_generation) = expected_generation.checked_add(1) else {
+            return Err(EmoError::ChannelAuthorizationRevoked);
+        };
+        if self
+            .session_generation
+            .compare_exchange(
+                expected_generation,
+                claimed_generation,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            )
+            .is_err()
+        {
+            return Err(EmoError::ChannelAuthorizationRevoked);
+        }
         if let Some(task) = self.poll_task.lock().await.take() {
             task.abort();
             let _ = task.await;
@@ -255,9 +301,32 @@ impl WeChatIlinkChannel {
         self.contexts.lock().unwrap().clear();
         self.approvals.lock().unwrap().clear();
         self.config.install_session(token, user_id, bot_id)?;
+        // A revoke that landed after the claim must win over the install:
+        // drop the credentials instead of keeping them.
+        if self.session_generation.load(Ordering::SeqCst) != claimed_generation {
+            self.config.clear_session();
+            self.revoked.store(true, Ordering::SeqCst);
+            self.connected.store(false, Ordering::SeqCst);
+            return Err(EmoError::ChannelAuthorizationRevoked);
+        }
         *self.session_deadline.lock().unwrap() = Instant::now() + self.config.session_ttl();
         self.revoked.store(false, Ordering::SeqCst);
-        self.connect().await
+        self.connect().await?;
+        // Final fail-closed check. A revoke can land after the check above,
+        // while the session is being brought up, and `connect` clears the
+        // revoked flag. If the generation moved, the revoke wins: the
+        // credentials are dropped and the poll task is stopped.
+        if self.session_generation.load(Ordering::SeqCst) != claimed_generation {
+            if let Some(task) = self.poll_task.lock().await.take() {
+                task.abort();
+                let _ = task.await;
+            }
+            self.config.clear_session();
+            self.revoked.store(true, Ordering::SeqCst);
+            self.connected.store(false, Ordering::SeqCst);
+            return Err(EmoError::ChannelAuthorizationRevoked);
+        }
+        Ok(())
     }
 
     fn context_for(&self, conversation_id: &str) -> Option<String> {
@@ -619,6 +688,11 @@ impl LoginChannel for WeChatIlinkChannel {
         verify_code: Option<&str>,
     ) -> EmoResult<LoginStatusView> {
         let verify_code = verify_code.map(validate_verify_code).transpose()?;
+        // Capture the session generation before the poll. A logout that lands
+        // while this poll is in flight bumps the generation, so a confirmed
+        // result that arrives afterwards is refused instead of re-installing a
+        // session the owner already revoked.
+        let expected_generation = self.session_generation.load(Ordering::SeqCst);
         let (qrcode, pending_code) = {
             let mut login = self.login.lock().unwrap();
             if login.as_ref().is_none_or(|active| active.id != login_id) {
@@ -724,7 +798,10 @@ impl LoginChannel for WeChatIlinkChannel {
                     "unrecognized login status; nothing was installed",
                 ))
             }
-            QrStatus::Confirmed => self.finish_confirmed(login_id, response).await,
+            QrStatus::Confirmed => {
+                self.finish_confirmed(login_id, response, expected_generation)
+                    .await
+            }
         }
     }
 
@@ -898,6 +975,7 @@ impl WeChatIlinkChannel {
         &self,
         login_id: &str,
         response: QrStatusResponse,
+        expected_generation: u64,
     ) -> EmoResult<LoginStatusView> {
         self.clear_login(login_id);
         let QrStatusResponse {
@@ -925,16 +1003,25 @@ impl WeChatIlinkChannel {
                 "login confirmed for a non-official host; nothing was installed",
             ));
         }
-        if self
-            .install_confirmed(token, &user_id, Some(&bot_id))
+        match self
+            .install_confirmed(token, &user_id, Some(&bot_id), expected_generation)
             .await
-            .is_err()
         {
-            return Ok(login_view(
-                login_id,
-                LoginState::Failed,
-                "confirmed credentials failed local validation; nothing was installed",
-            ));
+            Ok(()) => {}
+            Err(EmoError::ChannelAuthorizationRevoked) => {
+                return Ok(login_view(
+                    login_id,
+                    LoginState::Failed,
+                    "the session was revoked while the login was in flight; nothing was installed",
+                ));
+            }
+            Err(_) => {
+                return Ok(login_view(
+                    login_id,
+                    LoginState::Failed,
+                    "confirmed credentials failed local validation; nothing was installed",
+                ));
+            }
         }
         Ok(login_view(
             login_id,
@@ -1215,6 +1302,10 @@ mod tests {
         statuses: StdMutex<VecDeque<Result<QrStatusResponse, TransportError>>>,
         codes: StdMutex<Vec<Option<String>>>,
         qrcodes: StdMutex<Vec<String>>,
+        /// When set, the next status poll waits on this gate before returning.
+        poll_gate: StdMutex<Option<Arc<tokio::sync::Notify>>>,
+        /// When set, the next status poll waits on this gate before returning.
+        poll_started: StdMutex<Option<Arc<tokio::sync::Notify>>>,
     }
     #[async_trait]
     impl LoginTransport for FakeLogin {
@@ -1235,6 +1326,16 @@ mod tests {
                 .lock()
                 .unwrap()
                 .push(verify_code.map(str::to_owned));
+            let started = self.poll_started.lock().unwrap().take();
+            let gate = self.poll_gate.lock().unwrap().take();
+            if let Some(started) = started {
+                started.notify_waiters();
+            }
+            if let Some(gate) = gate {
+                // Hold the poll open so a concurrent logout can land while a
+                // confirmed result is in flight.
+                gate.notified().await;
+            }
             self.statuses
                 .lock()
                 .unwrap()
@@ -1559,5 +1660,154 @@ mod tests {
             assert!(!text.contains(FAKE_TOKEN), "token leaked into {text}");
             assert!(!text.contains("qr-handle"), "QR handle leaked into {text}");
         }
+    }
+
+    /// A logout that races an in-flight confirmed poll must win. The stale
+    /// poll must not re-install the session, must not reset `revoked`, and
+    /// must leave no token in the shared buffer.
+    #[tokio::test]
+    async fn a_logout_racing_a_confirmed_poll_is_never_undone() {
+        let (channel, login) = login_channel(&[], vec![confirmed(Some("bot@im.bot"), None)]);
+        let gate = Arc::new(tokio::sync::Notify::new());
+        let started = Arc::new(tokio::sync::Notify::new());
+        *login.poll_gate.lock().unwrap() = Some(gate.clone());
+        *login.poll_started.lock().unwrap() = Some(started.clone());
+
+        let id = channel.login_start().await.unwrap().login_id;
+        let poll = {
+            let channel = channel.clone();
+            tokio::spawn(async move { channel.login_status(&id, None).await })
+        };
+
+        // Wait until the status poll is actually in flight.
+        started.notified().await;
+        // The owner revokes while the confirmed result is on the wire.
+        channel.logout().await.unwrap();
+        assert!(!channel.config().has_session());
+        assert!(channel.config().token().is_empty());
+        assert!(!channel.session_valid());
+
+        // Now let the confirmed result arrive.
+        gate.notify_waiters();
+        let outcome = poll.await.unwrap();
+        // The revoke wins: the stale poll must not report a connection. It may
+        // be rejected outright (the login was revoked) or report a failure,
+        // but never a live session.
+        match &outcome {
+            Ok(view) => assert_ne!(
+                view.state,
+                LoginState::Connected,
+                "a revoked session must not report a connection"
+            ),
+            Err(EmoError::NotFound) | Err(EmoError::ChannelAuthorizationRevoked) => {}
+            Err(other) => panic!("unexpected poll outcome: {other:?}"),
+        }
+        // The revoke survives the race: no session, no token, still revoked.
+        assert!(!channel.config().has_session());
+        assert!(channel.config().token().is_empty());
+        assert!(channel.config().user_id().is_empty());
+        assert!(channel.config().allowed_targets().is_empty());
+        assert!(!channel.session_valid());
+        assert!(channel.poll_task.lock().await.is_none());
+        assert!(channel.session_token.lock().unwrap().is_empty());
+    }
+
+    /// The generation guard is the second line of defence: if a revoke lands
+    /// after the poll already passed the login lookup, the install itself
+    /// must refuse the credentials.
+    #[tokio::test]
+    async fn a_stale_install_generation_is_refused() {
+        let (channel, _login) = login_channel(&[], vec![]);
+        // Capture the generation the way `login_status` does, then let a
+        // revoke move it before the install runs.
+        let generation = channel.session_generation.load(Ordering::SeqCst);
+        channel.logout().await.unwrap();
+        let outcome = channel
+            .install_confirmed(
+                Zeroizing::new(FAKE_TOKEN.into()),
+                "owner@im.wechat",
+                Some("bot@im.bot"),
+                generation,
+            )
+            .await;
+        assert!(outcome.is_err());
+        assert!(!channel.config().has_session());
+        assert!(channel.config().token().is_empty());
+        assert!(!channel.session_valid());
+    }
+
+    /// Two confirmed polls in flight must not install twice: the second one
+    /// is stale once the first install moved the session generation.
+    #[tokio::test]
+    async fn a_second_stale_confirmed_poll_cannot_overwrite_the_session() {
+        let (channel, _login) = login_channel(
+            &[],
+            vec![
+                confirmed(Some("bot@im.bot"), None),
+                confirmed(Some("bot@im.bot"), None),
+            ],
+        );
+        let id = channel.login_start().await.unwrap().login_id;
+        let first = channel.login_status(&id, None).await.unwrap();
+        assert_eq!(first.state, LoginState::Connected);
+        assert!(channel.session_valid());
+        // The login was consumed by the first confirmation, so a second status
+        // call finds no login and cannot install anything.
+        assert!(matches!(
+            channel.login_status(&id, None).await,
+            Err(EmoError::NotFound)
+        ));
+        assert!(channel.config().has_session());
+    }
+
+    /// The install claim is a single atomic compare-exchange. Two installs
+    /// that captured the same generation must not both succeed: the second
+    /// one has to lose the claim and refuse its credentials.
+    #[tokio::test]
+    async fn only_one_of_two_concurrent_installs_can_claim_the_generation() {
+        let (channel, _login) = login_channel(&[], vec![]);
+        let generation = channel.session_generation.load(Ordering::SeqCst);
+
+        let first = {
+            let channel = channel.clone();
+            tokio::spawn(async move {
+                channel
+                    .install_confirmed(
+                        Zeroizing::new(FAKE_TOKEN.into()),
+                        "owner@im.wechat",
+                        Some("bot@im.bot"),
+                        generation,
+                    )
+                    .await
+            })
+        };
+        let second = {
+            let channel = channel.clone();
+            tokio::spawn(async move {
+                channel
+                    .install_confirmed(
+                        Zeroizing::new(FAKE_TOKEN.into()),
+                        "owner@im.wechat",
+                        Some("bot@im.bot"),
+                        generation,
+                    )
+                    .await
+            })
+        };
+
+        let first = first.await.unwrap();
+        let second = second.await.unwrap();
+        // Exactly one install may claim the generation. The loser must fail
+        // closed rather than overwrite the winner's session.
+        assert!(
+            first.is_ok() ^ second.is_ok(),
+            "exactly one install must claim the generation, got {first:?} and {second:?}"
+        );
+        if let Err(error) = second {
+            assert!(matches!(error, EmoError::ChannelAuthorizationRevoked));
+        }
+        // The surviving session is intact and usable.
+        assert!(channel.config().has_session());
+        assert!(channel.session_valid());
     }
 }

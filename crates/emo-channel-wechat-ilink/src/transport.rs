@@ -173,13 +173,25 @@ pub struct HttpTransport {
     config: WeChatIlinkConfig,
 }
 
+/// Shared hardening for every official iLink HTTP client.
+///
+/// The bearer bot token and every message body travel on these clients, and
+/// the login client additionally carries the QR handle and the phone PIN in
+/// its query string. Ambient `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY` or OS
+/// proxy configuration must never reroute them, and a transport-level retry
+/// must never replay a request whose outcome is unknown.
+pub(crate) fn harden_client(builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
+    builder
+        .connect_timeout(Duration::from_secs(10))
+        .redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never())
+        .no_proxy()
+        .user_agent(concat!("emo-wechat-ilink/", env!("CARGO_PKG_VERSION")))
+}
+
 impl HttpTransport {
     pub fn new(config: WeChatIlinkConfig) -> Result<Self, emo_core::EmoError> {
-        let client = reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(10))
-            .timeout(config.request_timeout())
-            .redirect(reqwest::redirect::Policy::none())
-            .user_agent(concat!("emo-wechat-ilink/", env!("CARGO_PKG_VERSION")))
+        let client = harden_client(reqwest::Client::builder().timeout(config.request_timeout()))
             .build()
             .map_err(|_| {
                 emo_core::EmoError::Channel("cannot initialize WeChat iLink HTTP client".into())
@@ -427,6 +439,108 @@ mod tests {
                 .find(|(key, _)| key == "_cradle_hostname")
                 .map(|(_, value)| value.into_owned()),
             Some("groute-1".into())
+        );
+    }
+
+    /// The bearer bot token, the message body, the QR handle and the phone PIN
+    /// all travel on these clients. Ambient proxy configuration must never
+    /// reroute them, so the shared hardening has to survive a proxy set in
+    /// the environment.
+    ///
+    /// The environment is process-global, so the actual requests run in an
+    /// isolated child process and parallel tests cannot race proxy mutation.
+    #[test]
+    fn environment_proxy_variables_cannot_reroute_official_traffic() {
+        const CHILD_FLAG: &str = "EMO_WECHAT_ILINK_PROXY_REGRESSION_CHILD";
+        if std::env::var_os(CHILD_FLAG).is_some() {
+            return;
+        }
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "transport::tests::environment_proxy_variables_cannot_reroute_official_traffic_child",
+                "--nocapture",
+            ])
+            .env(CHILD_FLAG, "1")
+            .env("HTTP_PROXY", "http://127.0.0.1:9")
+            .env("HTTPS_PROXY", "http://127.0.0.1:9")
+            .env("ALL_PROXY", "http://127.0.0.1:9")
+            .env("http_proxy", "http://127.0.0.1:9")
+            .env("https_proxy", "http://127.0.0.1:9")
+            .env("all_proxy", "http://127.0.0.1:9")
+            .env("NO_PROXY", "")
+            .env("no_proxy", "")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "proxy regression child failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[tokio::test]
+    async fn environment_proxy_variables_cannot_reroute_official_traffic_child() {
+        if std::env::var_os("EMO_WECHAT_ILINK_PROXY_REGRESSION_CHILD").is_none() {
+            return;
+        }
+        let proxy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy_url = format!("http://{}", proxy.local_addr().unwrap());
+        for name in [
+            "HTTP_PROXY",
+            "HTTPS_PROXY",
+            "ALL_PROXY",
+            "http_proxy",
+            "https_proxy",
+            "all_proxy",
+        ] {
+            // Child-only mutation; the parent test never changes its environment.
+            unsafe { std::env::set_var(name, &proxy_url) };
+        }
+        for name in ["NO_PROXY", "no_proxy"] {
+            unsafe { std::env::set_var(name, "") };
+        }
+
+        let direct = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let direct_address = direct.local_addr().unwrap();
+        let direct_accept = tokio::spawn(async move {
+            let (stream, _) = direct.accept().await.unwrap();
+            drop(stream);
+        });
+        let proxy_accept = tokio::spawn(async move { proxy.accept().await });
+
+        // The official host is pinned, so the request must resolve to the
+        // direct listener instead of the ambient proxy.
+        let client = harden_client(
+            reqwest::Client::builder()
+                .resolve("ilinkai.weixin.qq.com", direct_address)
+                // Exercise no_proxy's matcher-clearing behavior even when this
+                // reqwest feature set lacks automatic system-proxy discovery.
+                .proxy(reqwest::Proxy::all(&proxy_url).unwrap())
+                .danger_accept_invalid_certs(true),
+        )
+        .build()
+        .unwrap();
+        // The direct loopback listener accepts and closes before TLS, so this
+        // never contacts the official host and needs no credential.
+        assert!(
+            client
+                .get("https://ilinkai.weixin.qq.com/ilink/bot/get_qrcode_status?qrcode=fixture")
+                .send()
+                .await
+                .is_err()
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_secs(5), direct_accept)
+                .await
+                .is_ok(),
+            "official-origin request did not reach the direct resolver"
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), proxy_accept)
+                .await
+                .is_err(),
+            "official-origin request reached the ambient proxy"
         );
     }
 }

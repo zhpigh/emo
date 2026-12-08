@@ -124,15 +124,17 @@ pub struct HttpLoginTransport {
 
 impl HttpLoginTransport {
     pub fn new(route_tag: Option<String>) -> Result<Self, emo_core::EmoError> {
-        let client = reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(10))
-            .timeout(QR_LONG_POLL_TIMEOUT + Duration::from_secs(5))
-            .redirect(reqwest::redirect::Policy::none())
-            .user_agent(concat!("emo-wechat-ilink/", env!("CARGO_PKG_VERSION")))
-            .build()
-            .map_err(|_| {
-                emo_core::EmoError::Channel("cannot initialize WeChat iLink login client".into())
-            })?;
+        // The QR handle travels in the query string, the phone PIN travels in
+        // the same query string, and the response carries the bot token. The
+        // shared hardening keeps ambient proxy configuration from rerouting
+        // any of it and stops a transport retry from replaying a login step.
+        let client = crate::transport::harden_client(
+            reqwest::Client::builder().timeout(QR_LONG_POLL_TIMEOUT + Duration::from_secs(5)),
+        )
+        .build()
+        .map_err(|_| {
+            emo_core::EmoError::Channel("cannot initialize WeChat iLink login client".into())
+        })?;
         let base_url = Url::parse(DEFAULT_BASE_URL)
             .map_err(|_| emo_core::EmoError::Channel("invalid official iLink host".into()))?;
         Ok(Self {

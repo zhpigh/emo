@@ -99,8 +99,21 @@ request. Stop remains available to the operator for the legacy protocol;
 [the same-home migration procedure](emo-channel-wechat-desktop.md#upgrade-an-existing-home).
 
 Commands: `ping`, `status`, `stop`, `list_channels`, `list_connections`,
-`connection_status`, `list_conversations`, `read_messages`, `wait_messages`,
-`cancel_wait`, `send_message`, `subscribe`.
+`connection_status`, `list_conversations`, `read_messages`, `prepare_email`,
+`review_email`, `approve_email`, `wait_messages`, `cancel_wait`,
+`send_message`, `prepare_send`, `send_message_confirmed`, `prepare_line_send`,
+`get_line_send_pending`, `confirm_line_send`, `subscribe`, `desktop_status`,
+`list_desktop_conversations`, `read_desktop_conversation`,
+`wechat_login_start`, `wechat_login_status`, `wechat_logout`.
+
+Owner-only WeChat iLink login commands: `wechat_login_start` returns the QR
+content and an opaque login id, `wechat_login_status` runs one official long
+poll and returns a redacted state, and `wechat_logout` revokes and zeroizes
+the in-memory session. The bot token never crosses IPC. These commands are
+authorized by the channel opt-in alone, not by the send policy, because a
+login is not an outbound action; sending keeps its own separate fail-closed
+authorization and per-send confirmation boundary. Each login status poll
+consumes the same sliding-window budget as the other blocking channel calls.
 
 `wait_messages` checks the ring first, then waits on a message-generation watch
 for a matching event or deadline. Conversation, `after`, and limit filters are
@@ -110,7 +123,8 @@ returns an empty result with `timed_out: true`. `cancel_wait` returns whether an
 active id was cancelled. Client disconnect and daemon shutdown remove waiters;
 waiter state is never persisted.
 `connection_status`, `list_conversations`, `read_messages`, `send_message`,
-`prepare_line_send`, `get_line_send_pending`, `confirm_line_send`, `subscribe`.
+`prepare_line_send`, `get_line_send_pending`, `confirm_line_send`, `subscribe`,
+`wechat_login_start`, `wechat_login_status`, `wechat_logout`.
 
 `subscribe` registers an in-process subscriber filter. A subscription with a
 conversation id receives only events for that conversation; a subscription

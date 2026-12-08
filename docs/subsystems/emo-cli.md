@@ -28,6 +28,8 @@ emo send --channel wecom --to group:<chatid> --text <text>
 printf '%s\n%s' '<json-header>' '<body>' | emo send --channel email
 emo send --channel slack --to dm:<app_dm_id> --text <text>
 emo desktop-status --connector wechat
+emo wechat login [--no-qr]
+emo wechat logout
 emo send --channel whatsapp --to phone:<8-15-decimal-digits> --text <text>
 emo send --channel mastodon --to mention:<account_id> --reply-to mention:<account_id>:<status_id> --text <text>
 emo send --channel telegram --to chat:<numeric_chat_id> --text <text>
@@ -140,9 +142,16 @@ prefix so the adapter can choose the correct API. Discord requires
 `channel:<channel_id>` for both guild text channels and DMs; a bare id is
 rejected. Discord file sends are not implemented. WeCom
 is the `wecom` / 企业微信 channel; WeChat (`wechat` / `微信`) is a
-separate opt-in connector provided by `emo-channel-wechat-desktop`. WeChat
-4.2.1 supports detection only, not listing, reading, receiving, or sending.
-Use `emo desktop-status --connector wechat` for redacted detection metadata.
+separate opt-in connector. The official WeChat path is the Tencent iLink
+beta direct-text channel: `emo wechat login` asks the resident daemon to
+fetch the official QR code, draws it in the terminal and prints the URL as
+a fallback, then polls until the owner scans (and, if the phone asks for
+it, types the verification number read from `/dev/tty`). The bot token is
+installed in daemon memory only and never crosses IPC; `emo wechat logout`
+revokes and zeroizes it. Outbound iLink text still fails closed: every send
+must go through the daemon `prepare_send` plus one exact, single-use approval. Personal WeChat 4.2.1 desktop automation remains
+detection only, not listing, reading, receiving, or sending. Use
+`emo desktop-status --connector wechat` for redacted detection metadata.
 Rejected desktop list/read commands retain their JSON fields and exit nonzero;
 `--desktop-target-label` is retained for compatibility, not to enable sending.
 Telegram text targets use `chat:<numeric_chat_id>`; forum topics use

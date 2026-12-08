@@ -33,9 +33,10 @@ Send targets: Feishu uses the chat id; DingTalk uses `user:<staff_id>` or
 `group:<chatid>`. Bare DingTalk, QQ, and WeCom ids are rejected. File sends
 require `EMO_SEND_ROOT`.
 
-Personal WeChat 4.2.1 (`wechat`, 微信) is opt-in and detection-only; listing,
-reading, receiving, and sending are paused. WeCom (`wecom`, 企业微信) is a
-separate official channel. WhatsApp Cloud (`whatsapp`)
+Personal WeChat 4.2.1 desktop automation (`emo-channel-wechat-desktop`) stays
+opt-in and detection-only; its listing, reading, receiving, and sending remain
+paused. The official WeChat path is the iLink beta channel described above.
+WeCom (`wecom`, 企业微信) is a separate official channel. WhatsApp Cloud (`whatsapp`)
 supports only explicit outbound text to `phone:<8-15 decimal digits>`; receive,
 files, downloads, replies, and templates are unavailable while public ingress
 remains paused.
