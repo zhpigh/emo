@@ -284,7 +284,7 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "desktop_status",
-            "description": "Report whether a desktop connector is configured for the daemon. The personal WeChat 4.2.1 AX connector is not loaded by the daemon and never lists conversations, reads, or sends, so this reports it as not configured. Personal WeChat uses the official Tencent iLink path. WeCom (wecom, 企业微信) is a separate official channel.",
+            "description": "Report whether a desktop connector is configured for the daemon. Personal WeChat desktop operations are paused and the macOS Accessibility connector is not loaded by the daemon, so this reports it as not configured rather than a detection state. Native personal conversation listing, reading, receiving, and sending are paused. Personal WeChat uses the official Tencent iLink path. WeCom (wecom, 企业微信) is a separate official channel.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
