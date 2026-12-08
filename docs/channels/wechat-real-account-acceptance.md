@@ -222,9 +222,9 @@ printf '%s' "$BODY" | emo --home "$EMO_HOME" send --channel wechat --to '<目标
 ### 6d. 带确认码重发（同一条命令，加上两个值）
 
 > **前置：6d 要求安装的是修掉「CLI 重复读取 stdin」的那个版本。**
-> **当前 master 上这个缺陷尚未修复**，修复它的改动在另一条分支上、还没进 master。所以在未修的版本上，6c（只拿 approval）能跑通，但 6d 一定失败：CLI 在解析参数时把 stdin 读了两次（正文分支读一次，确认发送分支又读一次），第二次读到 EOF，于是报
+> 未修的版本上，6c（只拿 approval）能跑通，但 6d 一定失败：CLI 在解析参数时把 stdin 读了两次（正文分支读一次，确认发送分支又读一次），第二次读到 EOF，于是报
 > `emo: invalid_input: invalid input: --text-stdin requires a non-empty body on stdin`（退出码 `2`）。
-> **这是已知的 CLI 缺陷，不是你的配置问题**，也不是扫码或允许列表出了问题 —— 别去改 `EMO_HOME`、允许列表或重新扫码。在当前 master 上，6d 这条命令请当成「还不可用」；等这个缺陷被修好、进了你安装的那个版本之后再回来跑这一步（本清单不承诺修复时间）。
+> **这是已知的 CLI 缺陷，不是你的配置问题**，也不是扫码或允许列表出了问题 —— 别去改 `EMO_HOME`、允许列表或重新扫码。修好这个缺陷的版本合入之前，6d 这条命令请当成「还不可用」；等它修好了再回来跑这一步。
 > 判断你在哪个版本：只要 6d 报上面这句 `--text-stdin requires a non-empty body on stdin`，就是这个缺陷；如果 6d 直接返回 `sent`，说明你的版本已经带上修复。
 
 ```sh
@@ -252,7 +252,7 @@ printf '%s' "$BODY" | emo --home "$EMO_HOME" send --channel wechat --to '<目标
 | `emo: internal_error: channel operation failed: channel or conversation is not permitted by policy` | 目标不在允许列表 | 回第 5 步 |
 | `emo: internal_error: channel operation failed: requested item was not found` | 该目标还没给 bot 发过消息（出站要用对方那条消息带来的上下文），或者刚才重新登录过 | 让对方再发一条 |
 | 其余 `emo: internal_error: channel operation failed: ...` | 其他通道失败 | **按「结果未知」处理**：先问对方有没有收到，再决定要不要重发，**不要直接重跑 6d** |
-| `emo: invalid_input: invalid input: --text-stdin requires a non-empty body on stdin` | 撞上了上面说的已知 CLI 缺陷（重复读 stdin），**不是**配置问题 | 别改配置、别重新扫码；当前 master 尚未修复，等带上修复的版本 |
+| `emo: invalid_input: invalid input: --text-stdin requires a non-empty body on stdin` | 撞上了上面说的已知 CLI 缺陷（重复读 stdin），**不是**配置问题 | 别改配置、别重新扫码；等修好这个缺陷的版本 |
 
 > **一条纪律**：除了表里明确写了「可以重发」的行，其余任何失败都**先问对方有没有收到**，再决定要不要重发。emo 会把「已发出但结果未知」写成 `delivery outcome is unknown`；但凡是**别的**说明文字，就按结果未知处理 —— 你无法从错误码区分「真的未知」和「普通失败」。
 >
@@ -307,7 +307,7 @@ grep -rIl 'emo 微信验收测试' "$EMO_HOME" 2>/dev/null || echo 'not persiste
 - [ ] 第 2 步扫码成功，终端显示 `connected; the session is held in daemon memory only`，退出码 0
 - [ ] 第 3 步 `emo doctor` 里 `wechat` 是 `readiness=live_verified`
 - [ ] 第 4 步 **A 和 B 发出**的消息都被 `emo recv` 收到
-- [ ] 第 6 步显式确认后发出，**目标号手机上收到**（6d 要求装的是修掉重复读 stdin 的那个版本；当前 master 尚未修复，见第 6 步的前置说明，未修版本上这一步无法完成）
+- [ ] 第 6 步显式确认后发出，**目标号手机上收到**（6d 要求装的是修掉重复读 stdin 的那个版本，见第 6 步的前置说明；未修版本上这一步无法完成）
 - [ ] 第 7 步 logout 成功
 - [ ] 第 8 步 `doctor` 的不落盘检查 PASS（这是 schema 形状断言；正文不落盘的依据是 `emo-store` 的列白名单架构测试 + 运行期只写引用元字段，不是这次 grep）
 
@@ -325,7 +325,7 @@ grep -rIl 'emo 微信验收测试' "$EMO_HOME" 2>/dev/null || echo 'not persiste
 | `this bot is already bound elsewhere` | 这个 bot 绑在别处，emo 拿不到凭据 |
 | `login confirmed for a non-official host` / `unrecognized login status` | 官方返回了非官方 baseurl，或 beta 协议变了；停下报告 |
 | `channel or conversation is not permitted by policy` | 发送目标不在允许列表（见第 5 步）。在 **6c** 上看到这个独立错误码时：daemon 可能还在用**没有** `EMO_ALLOW_SEND=1` 的旧环境 —— 按第 6 步 6b 重跑（`export` → `stop` → `check-stopped`）；如果重跑后仍然报，那就是目标 id 与允许列表里的 id 不是同一个（见第 5 步的两个 id）。在 **6d** 上，同一个原因会以 `emo: internal_error: channel operation failed: channel or conversation is not permitted by policy` 的形式出现 |
-| 6d 报 `--text-stdin requires a non-empty body on stdin` | 已知 CLI 缺陷：确认发送分支重复读取 stdin。**当前 master 尚未修复**，未修版本上 6d 一定失败，**不是配置问题**；等带上修复的版本 |
+| 6d 报 `--text-stdin requires a non-empty body on stdin` | 已知 CLI 缺陷：确认发送分支重复读取 stdin。未修版本上 6d 一定失败，**不是配置问题**；等修好该缺陷的版本 |
 | 出站 `requested item was not found` | 目标没先给 bot 发过消息，或重新登录后上下文被清了 |
 | `send confirmation is invalid, expired, or already used` | approval 过期，或重发时正文和第一次不完全一样 → 重做 6c/6d |
 | `channel authorization was revoked` | 官方撤销了授权（`-14` / `401` / `403`），emo 已把 token 清零；停下报告 |
