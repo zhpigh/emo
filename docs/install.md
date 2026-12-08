@@ -104,8 +104,8 @@ Check a built directory or archive before publishing it:
 ```sh
 scripts/dev/check-release-package.sh --build-dir target/release  # build preflight only
 scripts/dev/check-release-package.sh dist/emo                  # exact package contents
-scripts/dev/check-release-package.sh dist/emo-0.1.0.tar.gz
-scripts/dev/check-release-package.sh dist/emo-0.1.0.tar.gz --json
+scripts/dev/check-release-package.sh dist/emo-0.2.0.tar.gz
+scripts/dev/check-release-package.sh dist/emo-0.2.0.tar.gz --json
 ```
 
 The default check requires exactly three sibling regular Unix executables, with no

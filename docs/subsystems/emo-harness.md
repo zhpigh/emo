@@ -2,7 +2,7 @@
 
 `emo-harness` describes the user-scope local stdio install contracts that `emo setup` can write. `emo harness list` lists their IDs; `emo harness show <id>` prints the official source, default location, adapter version, API/protocol compatibility, declared capabilities and verification label, or exits `unsupported`. Neither command inspects credentials, runs a Harness, or starts the daemon.
 
-An adapter defines its identity, config path and override, detection evidence, server-entry format and item-88-aligned capability metadata. Adapter/plugin version `0.1.0`, API/protocol version `1`, inclusive core compatibility `0.1.0`, and the sole `harness.plan` capability are explicit registry fields. The renderer takes only the existing config, the absolute `emo-mcp` command and `EMO_HOME`. It does not write files, enumerate the environment, or enable remote transport. Setup owns the transaction.
+An adapter defines its identity, config path and override, detection evidence, server-entry format and item-88-aligned capability metadata. Adapter/plugin version `0.2.0`, API/protocol version `1`, inclusive core compatibility `0.2.0`, and the sole `harness.plan` capability are explicit registry fields. The renderer takes only the existing config, the absolute `emo-mcp` command and `EMO_HOME`. It does not write files, enumerate the environment, or enable remote transport. Setup owns the transaction.
 
 JSON contracts support strict JSON only, except CodeBuddy CLI, which accepts
 documented JSONC comments and trailing commas inside `.mcp.json` while

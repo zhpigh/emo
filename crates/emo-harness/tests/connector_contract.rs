@@ -85,7 +85,7 @@ fn the_orca_connector_entry_is_registered_once_and_matches_the_fixture() {
     assert_eq!(adapter.cli_binary, "orca");
     assert_eq!(adapter.tool_name, "emo");
     assert_eq!(adapter.install_target, InstallTargetKind::McpBinary);
-    assert_eq!(adapter.adapter_version, "0.1.0");
+    assert_eq!(adapter.adapter_version, "0.2.0");
     assert_eq!(adapter.capabilities, ["harness.plan"]);
     assert_eq!(adapter.id, fixture["id"].as_str().unwrap());
     assert_eq!(adapter.label, fixture["label"].as_str().unwrap());
@@ -807,8 +807,8 @@ fn the_packaging_descriptor_matches_the_connector_contract() {
     assert_eq!(
         descriptor["core_compatibility"],
         json!({
-            "min_core_version": "0.1.0",
-            "max_core_version": "0.1.0"
+            "min_core_version": "0.2.0",
+            "max_core_version": "0.2.0"
         })
     );
     assert_eq!(descriptor["entrypoint"], "bin/emo-plugin-orca");
