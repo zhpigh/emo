@@ -1,7 +1,7 @@
 # emo 微信真实收发验收操作清单（主人照做）
 
-适用版本：包含 daemon 托管扫码登录的发布版。
-在更早的版本上这套子命令根本不存在 —— `emo wechat login` / `emo wechat logout` 是随 daemon 托管扫码登录一起加进来的，照本清单走只会得到「命令不存在」。
+适用版本：包含 daemon 托管扫码登录的发布版（`emo wechat login` / `emo wechat logout` 随这一版一起进来）。
+在**没有**这套扫码登录子命令的更早版本上，本清单跑不起来 —— 照着走只会得到「命令不存在」。
 本清单只走官方路径：终端扫码 + 官方 iLink 接口。不用桌面微信自动化、不用 AX、不用非官方个人号协议、不开公网入口。
 
 **这份清单本身不是验证证据。** 截至写作时，emo 的官方 iLink 通道**还没有做过真实双账号往返验证**：仓库里的单元测试只跑 fake transport，fixture/loopback 只能证明传输与隐私边界，**不能当成真实投递证据**，也不证明真实扫码可用。真实扫码、真实入站、真实出站闭环，都要靠你（主人）按下面步骤自己跑一遍，跑完才算数。
@@ -24,13 +24,17 @@ export EMO_WECHAT_ILINK=1
 - `EMO_HOME` 必须是一个绝对路径，后面每条 `emo` 命令都带 `--home "$EMO_HOME"`，两者必须是同一个绝对路径。
 - `EMO_WECHAT_ILINK=1` 是官方 iLink 通道的开关。**不设** `EMO_WECHAT_ILINK_TOKEN` / `EMO_WECHAT_ILINK_USER_ID`，走扫码路径。
 - 发送需要另外开一个开关（见第 6 步）。扫码和接收**不需要**它 —— 登录不是发送动作。
-  （这条以本清单适用的发布版为准：登录由通道 opt-in（`EMO_WECHAT_ILINK=1`）单独授权，不查发送策略。在更早的版本上 `emo wechat login` 子命令还不存在，这一步根本没法做。）
+  （这条以本清单适用的发布版为准：登录由通道 opt-in（`EMO_WECHAT_ILINK=1`）单独授权，不查发送策略。在没有扫码登录子命令的更早版本上，这一步根本没法做。）
 
 如果 daemon 已经在跑（用的是旧环境变量），先停掉，避免它带着旧环境继续跑：
 
 ```sh
 emo-daemon stop --home "$EMO_HOME"
+emo-daemon check-stopped --home "$EMO_HOME"
 ```
+
+**应该看到**：`home lock is free at the time of this check; verify the old process has also exited`。
+（`stop` 只是**请求** daemon 退出、不等它退出；`check-stopped` 确认锁已释放，才说明下一个 daemon 会是新环境起来的。详见第 6 步 6b 的说明。）
 
 ---
 
@@ -90,8 +94,13 @@ emo --home "$EMO_HOME" doctor
 - `channels` 里 `wechat` 那行是 `connected=true`
 - `doctor` 里 `wechat` 那行是 `readiness=live_verified`
 
-如果还是 `connected=false`：daemon 已经在轮询官方长轮询，第一次成功轮询后才会变 true。等一轮长轮询结束（默认最长约 35 秒）再看一次。
-如果 `readiness=implemented_but_unverified`：说明凭据已经装上了，但官方长轮询还没成功过一次。再等一会儿；持续如此就停下报告。
+`readiness=live_verified` 的含义是「**至少成功完成过一次官方长轮询往返**」，**和有没有收到过消息无关**（收到消息是第 4 步的事）。扫码之后**立刻**读到 `readiness=implemented_but_unverified` 是**正常的**：它表示「凭据已经装上了，但第一次长轮询还没返回」。官方长轮询最长会挂满约 35 秒才返回，所以：
+
+- 扫码后**等满约 40 秒**再读一次。
+- 只有**等满 40 秒之后仍然是 `implemented_but_unverified`** 才是异常 —— 那说明一次长轮询都没成功过，停下报告。
+- 长轮询超时本身也算一次成功往返，所以 `live_verified` 通常在扫码后一分多钟内就会出现。
+
+（官方长轮询默认最长 35 秒；可用 `EMO_WECHAT_ILINK_POLL_TIMEOUT_MS` 调整，取值范围 5000..60000 毫秒。本清单按默认 35 秒写。）
 
 ---
 
@@ -108,19 +117,21 @@ emo --home "$EMO_HOME" doctor
 emo --home "$EMO_HOME" recv --wait --timeout 60
 ```
 
-**应该看到**：两行，形如
+**应该看到**：**至少一行**，形如
 
 ```
 [时间戳] wechat <A的id> <消息ID>
 正文
-[时间戳] wechat <B的id> <消息ID>
-正文
 ```
+
+`--wait` 在环里出现**第一条**匹配消息时就返回，**不会等齐两条**。所以如果只看到一行，那是另一个人的消息**还没到环里**，不代表没收到。
+
+要收齐 A 和 B 两条：**先让 A 和 B 都发完**，再跑一次**不带 `--wait`** 的 `emo --home "$EMO_HOME" recv`（它一次读到环里的全部匹配消息，默认 50 条）。还是只有一条的话，等一会儿再跑一次，或让对方再发一条。
 
 把 `<A的id>` 和 `<B的id>` **都记下来**，第 6 步要用。
 - 想只看元数据、不打印正文，用 `emo --home "$EMO_HOME" recv --ids-only`。
 - `recv` 只是从 daemon 的内存环里读，**不会取走消息**，游标也不会自己往前走：不带 `--after` 时，重复跑同一条命令会**再读到同样的消息**。想接着往下读，把上一轮最后一条的消息 ID 用 `--after <消息ID>` 传进去。
-- 所以一次把两个账号的消息都收全：等 A 和 B 都发完再读；只收到一个就再让没发言的那个发一条，然后重读（带 `--after` 跳过已读过的）。
+- 环里的消息有 **10 分钟**的存活时间（TTL）。隔太久再读，早先的消息就已经不在环里了 —— 那时候要重新让对方发一条。
 
 **不对时怎么退**：
 - 一直等不到 → 那个号可能还没把消息发给 bot（不是发给另一个人）。确认发的是 bot。
@@ -130,47 +141,70 @@ emo --home "$EMO_HOME" recv --wait --timeout 60
 
 ## 第 5 步：想清楚「回复谁」——允许列表规则（重要，先读完再操作）
 
-emo 默认**只允许回复登录者本人**。规则是这样：
+emo 默认**只允许回复登录者本人**。这里有两个**不同的 id**，务必分清：
 
-- 没设 `EMO_WECHAT_ILINK_ALLOWED_TARGETS` 时，登录成功后自动把 **A 自己的 id** 作为唯一目标。
-- 一旦你**显式**设了这个变量，允许列表就**完全由你决定**：登录者本人**不会**被自动加进去，必须你自己写上 A 的 id。
+| id | 从哪来 | 你能看见吗 |
+| --- | --- | --- |
+| **登录者 id**（官方协议里的 `ilink_user_id`） | 扫码登录成功时官方返回 | **看不见**。它只存在 daemon 内存里，不进 IPC、不进 CLI 输出、不落盘 |
+| **发送方 id**（入站消息里的 `from_user_id`） | 对方给 bot 发消息时官方带上 | **看得见**。第 4 步 `recv` 打印出来的就是这个 |
+
+规则是这样：
+
+- 没设 `EMO_WECHAT_ILINK_ALLOWED_TARGETS` 时，登录成功后 emo 自动把**登录者 id**（`ilink_user_id`）作为唯一目标。
+- 一旦你**显式**设了这个变量，允许列表就**完全由你决定**：登录者本人**不会**被自动加进去，必须你自己写上。
+
+**这两个 id 不一定是同一个值，代码没有做任何等价化。** 官方协议把它们分开定义，而 emo 只是分别使用：允许列表隐式加入的是 `ilink_user_id`，而第 6 步出站比对的却是第 4 步看到的 `from_user_id`。在真实账号上它们是否相等，只有跑一次才知道 —— 仓库里没有真实凭据，任何测试都给不出答案。
 
 所以：
 
-- **只想验「A 发 → 机器人收 → 机器人回 A」**：不用配允许列表，直接进第 6 步。目标是 A 的 id。
-- **想验「A 和 B 都能收」**：必须在第 6 步之前把允许列表设成 `A的id,B的id` 两个，并且**改完要重启 daemon 并重新扫码**。
+- **首选路径（推荐先走这条）**：**不配允许列表**，只验「A 发 → 机器人收 → 机器人回 A」。这条不需要你手上有任何 id。
+- **「A 和 B 都能收」这条分支有风险**：它需要允许列表里**同时**写上「登录者 id」和「对方发送方 id」。但**登录者 id 你拿不到**（见上表），所以这条分支**在只靠本清单能拿到的信息下不可完成**；如果你确实要走这条分支，登录者 id 需要你另外从官方渠道确认。**不要**因为这个原因跳过首选路径。
 
-> 补充一个真实的坑：未配允许列表时，emo 自动放进允许列表的是**扫码登录返回的登录者 id**，而第 4 步 `recv` 里看到的是**入站消息的发送方 id**。官方协议里这两个是同一个 id 空间，所以正常情况下两者相同 —— 但这一步只有真实跑一次才能确认。如果第 6 步报「不在允许列表」，就说明两者在你的账号上不一致：把第 4 步记下的 id 显式写进 `EMO_WECHAT_ILINK_ALLOWED_TARGETS`，重启 daemon 重新扫码再试。
-
-还有一条容易踩的限制：**每次重新登录（重新扫码）都会清空已建立的对话上下文**。也就是说改完允许列表重新扫码之后，**A 和 B 需要各再发一条消息**，才能回复他们。否则发送会报 `requested item was not found`（出站要用对方那条消息带来的上下文，对方没先发过就发不出去）。
+> 另外一条容易踩的限制：**每次重新登录（重新扫码）都会清空已建立的对话上下文**。也就是说改完允许列表重新扫码之后，**A 和 B 需要各再发一条消息**，才能回复他们。否则发送会报 `requested item was not found`（出站要用对方那条消息带来的上下文，对方没先发过就发不出去）。
 
 ---
 
 ## 第 6 步：真实出站（这一步验证「能回」）
 
-### 6a. 需要回复 B 时：先配允许列表并重新登录
+### 6a. 需要回复「不是那个被自动加入允许列表的人」时：配允许列表并重新登录
 
-只在第 5 步选了「A 和 B 都能收」时才需要这一步：
+**只有当 6d 的目标是 B（而不是那个被自动加入允许列表的人）时才需要这一步。** 如果你走的是首选路径（不配允许列表、只回 A），整个 6a 跳过。
 
 ```sh
-export EMO_WECHAT_ILINK_ALLOWED_TARGETS='<A的id>,<B的id>'
+export EMO_WECHAT_ILINK_ALLOWED_TARGETS='<登录者id>,<A的id>,<B的id>'
 emo-daemon stop --home "$EMO_HOME"
+emo-daemon check-stopped --home "$EMO_HOME"
 ```
 
 然后**重新扫码登录**（第 2 步），并**让 A 和 B 各再发一条消息**（第 4 步，再收一次并记下 id，应该和之前一样）。
+
+> **先读这段再决定要不要做这一步。** 允许列表里**至少要同时包含两个不同的 id**：
+> 1. **登录者 id**（`ilink_user_id`）—— 不设允许列表时 emo 自动加的就是它；**你拿不到它**，它只在 daemon 内存里，不进 CLI 输出。
+> 2. **A / B 的发送方 id**（`from_user_id`）—— 第 4 步 `recv` 里能看到的就是它。
+>
+> 如果 1 和 2 在你的账号上不是同一个值，那么只写 2 会把登录者本人排除在允许列表之外，6d 必然报「不在允许列表」；而只写 1 则目标不在列表里，同样报「不在允许列表」。
+>
+> **所以：如果你手上没有登录者 id，这一步就做不成。** 不要在这上面反复试 —— 先按首选路径（不配允许列表）把 A 这一条走通，就算这一版的验收过了大半。需要回复 B 的话，把「6d 报『不在允许列表』且我手上没有登录者 id」这件事回报给 emo，不要继续按本清单绕圈。
+
+> `stop` 只是**请求** daemon 退出、不等它退出（它自己打印 `request acknowledged; exit not verified`），所以紧跟一条 `check-stopped` 确认锁已释放；否则旧 daemon 可能还活着、带着**没有**新允许列表的环境继续跑。环境变量必须在**执行 `emo` 的那个终端**里 export，理由同 6b。
 
 > 注意：`EMO_WECHAT_ILINK_ALLOWED_TARGETS` 里必须是精确的 id（不能是前缀/通配符），最多 256 个，每个不超过 512 字节。
 
 ### 6b. 打开发送开关
 
-发送需要显式授权。在**同一个终端**里：
+发送需要显式授权。在**同一个终端**里（就是你执行下面 `emo` 命令的那个终端）：
 
 ```sh
 export EMO_ALLOW_SEND=1
-emo-daemon stop --home "$EMO_HOME"      # 让 daemon 用新环境重启
+emo-daemon stop --home "$EMO_HOME"
+emo-daemon check-stopped --home "$EMO_HOME"
 ```
 
-（`emo` 命令在 daemon 没跑时会自动拉起它；这里 stop 是为了确保它带着新的 `EMO_ALLOW_SEND=1` 重启。）
+**应该看到**：`check-stopped` 打印 `home lock is free at the time of this check; verify the old process has also exited`。
+
+**为什么要有 `check-stopped` 这一步**：`emo-daemon stop` 只是**请求** daemon 退出，它自己打印的就是 `request acknowledged; exit not verified` —— 退出没有被确认。而 `emo` 在 daemon 没跑时虽然会自动拉起一个，但拉起前它先 ping 一遍：**只要旧 daemon 还活着，它就直接复用那个旧的**，旧 daemon 带着**没有** `EMO_ALLOW_SEND=1` 的旧环境在跑，于是 6c 报 `policy_denied`。`check-stopped` 确认 home 锁已经释放，才说明新 daemon 会带着新环境起来。
+
+**关于环境变量**：`emo` 拉起 daemon 时**继承你当前 shell 的环境**（它不会清空环境）。所以 `export EMO_ALLOW_SEND=1` 必须在**执行 `emo` 的那个终端**里、并且**在 `emo` 命令之前**；换终端执行就无效。
 
 ### 6c. 发第一次，拿一次性确认
 
@@ -206,17 +240,23 @@ printf '%s' "$BODY" | emo --home "$EMO_HOME" send --channel wechat --to '<目标
 
 **不对时怎么退**：
 
-先说清楚这一步（6d）的错误怎么读：CLI 的失败行格式是 `emo: <错误码>: <说明>`。在 6d 这条「已确认发送」的命令上，daemon 只保留两种专门错误码 —— `invalid_send_confirmation`（approval 本身有问题）和 `send_confirmation_required`；**其余所有发送失败都归到 `internal_error`**，具体原因写在说明文字里。所以**按说明文字判断，不要只看错误码**。
+先说清楚这一步（6d）的错误怎么读：CLI 的失败行格式是 `emo: <错误码>: <说明>`。
 
-- 报 `--text-stdin requires a non-empty body on stdin` → 撞上了上面说的已知 CLI 缺陷（重复读 stdin），**不是**配置问题。别改配置、别重新扫码；等修好这个缺陷的版本。
-- 说明文字里出现 `channel or conversation is not permitted by policy` → 目标不在允许列表。回第 5 步：要么改用 A 的 id（不配允许列表），要么把目标 id 写进 `EMO_WECHAT_ILINK_ALLOWED_TARGETS` 并重启重新登录。
-- 说明文字里出现 `requested item was not found` → 该目标还没给 bot 发过消息（出站需要对方先发过一条来建立上下文），或者刚才重新登录过 → 让对方再发一条。
-- 错误码 `invalid_send_confirmation`，说明文字 `send confirmation is invalid, expired, or already used` → approval 过期了，或者第二次的正文和第一次不完全一样（approval 绑定了目标、正文长度和 SHA-256）→ 重做 6c/6d。
-- 说明文字里出现 `delivery outcome is unknown; do not retry or reapprove automatically` → 已经发出但官方没给确定结果，**不要重发**，等对方回或再观察。
-- 说明文字里出现 `channel authorization was revoked or is unavailable; do not retry or reapprove automatically` → 官方撤销了这次授权（返回码 `-14` / `401` / `403`），emo 已经把 token 清零。停下报告，不要重试。
-- 其他说明文字（`channel operation failed: ...`）→ **不要自己判断成「没发出去」**：如果失败发生在网络请求之后、官方没给确定结果，emo 会明确写出 `delivery outcome is unknown`；一旦看到的是别的说明，就按「结果未知」处理——**先问对方有没有收到，再决定要不要重发**，不要直接重跑 6d。
+在 6d 这条「已确认发送」的命令上，**daemon 只返回三种码**：`invalid_send_confirmation`、`send_confirmation_required`，以及一个兜底的 `send_failed`。**daemon 侧没有 `internal_error` 这个码** —— 是 CLI 把 `send_failed` 折叠成了 `internal_error` 显示给你。而 `send_failed` 携带的说明文字都带 **`channel operation failed: ` 前缀**。所以**按下面这张表匹配终端上的整行输出**，不要只看错误码：
 
-> 对照：如果同样的情况发生在 6c（第一次、只拿 approval 的那条命令）上，`policy_denied` 和 `not_found` 是分开的两个错误码，可以直接按码判断。
+| 终端实际输出 | 含义 | 该做什么 |
+| --- | --- | --- |
+| `emo: invalid_send_confirmation: send confirmation is invalid, expired, or already used` | approval 过期，或重发时正文和第一次不完全一样（approval 绑定了目标、正文长度和 SHA-256） | 重做 6c / 6d |
+| `emo: internal_error: channel operation failed: delivery outcome is unknown; do not retry or reapprove automatically` | **已经发出去了**，但官方没给确定结果 | **不要重发**。先问对方有没有收到，再决定 |
+| `emo: internal_error: channel operation failed: channel authorization was revoked or is unavailable; do not retry or reapprove automatically` | 官方撤销了这次授权（返回码 `-14` / `401` / `403`），emo 已经把 token 清零 | 停下报告，**不要重试** |
+| `emo: internal_error: channel operation failed: channel or conversation is not permitted by policy` | 目标不在允许列表 | 回第 5 步 |
+| `emo: internal_error: channel operation failed: requested item was not found` | 该目标还没给 bot 发过消息（出站要用对方那条消息带来的上下文），或者刚才重新登录过 | 让对方再发一条 |
+| 其余 `emo: internal_error: channel operation failed: ...` | 其他通道失败 | **按「结果未知」处理**：先问对方有没有收到，再决定要不要重发，**不要直接重跑 6d** |
+| `emo: invalid_input: invalid input: --text-stdin requires a non-empty body on stdin` | 撞上了上面说的已知 CLI 缺陷（重复读 stdin），**不是**配置问题 | 别改配置、别重新扫码；等修好这个缺陷的版本 |
+
+> **一条纪律**：除了表里明确写了「可以重发」的行，其余任何失败都**先问对方有没有收到**，再决定要不要重发。emo 会把「已发出但结果未知」写成 `delivery outcome is unknown`；但凡是**别的**说明文字，就按结果未知处理 —— 你无法从错误码区分「真的未知」和「普通失败」。
+>
+> **注意 6d 里看不到 `policy_denied` / `not_found` 这两个码**：在 6d 这条命令上，除了 approval 相关的两个码，其余失败一律折叠成同一个码（CLI 显示为 `internal_error`），区别只体现在说明文字里。那两个独立码是 **6c**（只拿 approval 那条）才有的 —— 如果你在 6c 上看到 `emo: policy_denied: ...` 或 `emo: not_found: ...`，按第 5 步和第 4 步的说明处理。
 
 ---
 
@@ -232,18 +272,31 @@ emo --home "$EMO_HOME" wechat logout
 
 ## 第 8 步：确认「正文不落盘」
 
+**这条保证真正的依据是什么**（不是一次 grep）：emo 的持久化存储 `emo-store` 只有一张 `task_facts` 表，列集合被一条**精确集合**的架构测试钉死（只允许 `id`、`message_id`、`source`、`conversation_id`、`sender_hash`、`direction`、`status`、`size`、`kind`、`occurred_at` 这几个引用元字段），并且另有架构测试禁止 schema 出现 `body` / `content` / `payload` / `text` / `plaintext` 这类内容列名。运行期收消息时写入的也只是 `Envelope` 的引用字段，**正文只进 daemon 的内存环**。
+
+`emo doctor` 打印的 `no message persistence: PASS` 检查的是**数据库 schema 的形状**（恰好一张 `task_facts` 表、列集合恰好等于上面那组），**不是**「这次测试的正文没有落盘」的运行时证据。看 schema 形状就够确认「没有正文列可写」。
+
+跑一下 doctor 看一眼：
+
 ```sh
 emo --home "$EMO_HOME" doctor
 ```
 
 **应该看到**：no message persistence 检查是 `PASS`。
-再顺手确认一次：把上面测试用的那句正文在 `$EMO_HOME` 里 grep 一遍，应该搜不到：
+
+再顺手做一次目视核对：把上面测试用的那句正文在 `$EMO_HOME` 里 grep 一遍：
 
 ```sh
-grep -r 'emo 微信验收测试' "$EMO_HOME" 2>/dev/null || echo 'not persisted'
+grep -rIl 'emo 微信验收测试' "$EMO_HOME" 2>/dev/null || echo 'not persisted'
 ```
 
-**应该看到**：`not persisted`。
+**应该看到**：`not persisted`（`-I` 会跳过二进制文件，`-l` 只列文件名）。
+- 如果列出了某个文件名：说明有**纯文本**文件里出现了这句话 —— 停下报告。
+- 如果什么都没输出、连 `not persisted` 都没有：说明 `grep` 自己出错了（比如目录不存在）。跑一次 `grep -rIl 'emo 微信验收测试' "$EMO_HOME"`（不加 `||`）看它的退出码和报错，再决定。
+
+> **为什么加 `-I`**：`$EMO_HOME` 下面有 `facts.db`（SQLite 数据库）和它的 WAL/SHM 边车文件。用**普通** `grep -r` 搜它们时，`grep` 会判定那是二进制，打印一行 `Binary file ... matches` 并且**返回 0** —— 于是上面那个 `|| echo 'not persisted'` **不会执行**，你看到的是「Binary file ... matches」而不是 `not persisted`，很容易误以为正文落盘了。`-I` 让 `grep` 直接跳过二进制文件，正是为了消掉这个歧义。**看到 `Binary file ... matches` 不等于正文落盘** —— 那只是 SQLite 文件是二进制。
+
+> 注意这条 grep 的**证明力有限**：它只查 `$EMO_HOME`，验证的是「持久化目录里没有正文」，不是「整台机器上没有正文」。正文本来就不进 `facts.db`（那里只写引用元字段），所以搜不到是**必然**的 —— 这是一次目视核对，不是一道独立验收关卡。
 
 ---
 
@@ -256,7 +309,7 @@ grep -r 'emo 微信验收测试' "$EMO_HOME" 2>/dev/null || echo 'not persisted'
 - [ ] 第 4 步 **A 和 B 发出**的消息都被 `emo recv` 收到
 - [ ] 第 6 步显式确认后发出，**目标号手机上收到**（6d 要求装的是修掉重复读 stdin 的那个版本，见第 6 步的前置说明；未修版本上这一步无法完成）
 - [ ] 第 7 步 logout 成功
-- [ ] 第 8 步 `doctor` 的不落盘检查 PASS，且 grep 不到正文
+- [ ] 第 8 步 `doctor` 的不落盘检查 PASS（这是 schema 形状断言；正文不落盘的依据是 `emo-store` 的列白名单架构测试 + 运行期只写引用元字段，不是这次 grep）
 
 任一项没通过，就**不要**把这一版当成「微信真实收发已验证」。这一版的发布说明会照实写「含扫码登录，但未做真实双号往返验证」。
 
@@ -271,7 +324,7 @@ grep -r 'emo 微信验收测试' "$EMO_HOME" 2>/dev/null || echo 'not persisted'
 | `too many wrong numbers` | 手机上显示的数字输错多次，等官方恢复 |
 | `this bot is already bound elsewhere` | 这个 bot 绑在别处，emo 拿不到凭据 |
 | `login confirmed for a non-official host` / `unrecognized login status` | 官方返回了非官方 baseurl，或 beta 协议变了；停下报告 |
-| `channel or conversation is not permitted by policy` | 发送目标不在允许列表（见第 5 步） |
+| `channel or conversation is not permitted by policy` | 发送目标不在允许列表（见第 5 步）。在 **6c** 上看到这个独立错误码时：daemon 可能还在用**没有** `EMO_ALLOW_SEND=1` 的旧环境 —— 按第 6 步 6b 重跑（`export` → `stop` → `check-stopped`）；如果重跑后仍然报，那就是目标 id 与允许列表里的 id 不是同一个（见第 5 步的两个 id）。在 **6d** 上，同一个原因会以 `emo: internal_error: channel operation failed: channel or conversation is not permitted by policy` 的形式出现 |
 | 6d 报 `--text-stdin requires a non-empty body on stdin` | 已知 CLI 缺陷：确认发送分支重复读取 stdin。未修版本上 6d 一定失败，**不是配置问题**；等修好该缺陷的版本 |
 | 出站 `requested item was not found` | 目标没先给 bot 发过消息，或重新登录后上下文被清了 |
 | `send confirmation is invalid, expired, or already used` | approval 过期，或重发时正文和第一次不完全一样 → 重做 6c/6d |
@@ -284,4 +337,4 @@ grep -r 'emo 微信验收测试' "$EMO_HOME" 2>/dev/null || echo 'not persisted'
 
 - 不要把 token、手机验证码、任何凭据发到聊天里、issue、PR 或日志。
 - 不要为了「让它跑通」去开公网入口、用中继、或改用桌面 AX 自动化。
-- 不要在正文里放真实敏感信息来「顺便测一下」——正文本来就不落盘，但退出码和失败信息里也可能带出片段。
+- 不要在正文里放真实敏感信息来「顺便测一下」——正文不落盘，但退出码和失败信息里也可能带出片段，所以别指望第 8 步那条 grep 能替你把关。
