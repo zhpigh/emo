@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::panic::{RefUnwindSafe, UnwindSafe};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -28,7 +29,14 @@ impl Default for DedupConfig {
 /// Time source for dedup expiry accounting. Production paths always read the
 /// system clock; tests inject a manually advanced clock so TTL behaviour is
 /// deterministic instead of depending on scheduler load.
-trait DedupClock: Send + Sync {
+///
+/// `UnwindSafe` and `RefUnwindSafe` are required so a `BoundedDedup` keeps the
+/// unwind properties it had before the clock became injectable: a `dyn` trait
+/// object erases both auto traits, so without these bounds the added
+/// `Arc<dyn DedupClock>` field silently drops `UnwindSafe` and
+/// `RefUnwindSafe` from `BoundedDedup` and from every public type that
+/// contains it.
+trait DedupClock: Send + Sync + UnwindSafe + RefUnwindSafe {
     fn now(&self) -> Instant;
 }
 
