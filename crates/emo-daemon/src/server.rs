@@ -4481,6 +4481,7 @@ mod tests {
     }
 
     struct FakeApprovalChannel {
+        channel: String,
         consumed: AtomicBool,
         send_calls: std::sync::atomic::AtomicUsize,
         validation_barrier: Arc<tokio::sync::Barrier>,
@@ -4492,7 +4493,16 @@ mod tests {
         }
 
         fn with_validation_barrier(parties: usize) -> Arc<Self> {
+            Self::with_channel_and_validation_barrier("x", parties)
+        }
+
+        fn with_channel(channel: &str) -> Arc<Self> {
+            Self::with_channel_and_validation_barrier(channel, 1)
+        }
+
+        fn with_channel_and_validation_barrier(channel: &str, parties: usize) -> Arc<Self> {
             Arc::new(Self {
+                channel: channel.into(),
                 consumed: AtomicBool::new(false),
                 send_calls: std::sync::atomic::AtomicUsize::new(0),
                 validation_barrier: Arc::new(tokio::sync::Barrier::new(parties)),
@@ -4517,7 +4527,7 @@ mod tests {
     #[async_trait::async_trait]
     impl emo_core::EventSource for FakeApprovalChannel {
         fn id(&self) -> &str {
-            "x"
+            &self.channel
         }
 
         async fn next_event(&self) -> Option<InboundMessage> {
@@ -4559,8 +4569,8 @@ mod tests {
     impl emo_core::Channel for FakeApprovalChannel {
         fn info(&self) -> emo_core::ChannelInfo {
             emo_core::ChannelInfo {
-                id: "x".into(),
-                display_name: "X".into(),
+                id: self.channel.clone(),
+                display_name: self.channel.clone(),
                 connected: true,
                 degraded: false,
                 can_send_text: true,
@@ -4583,7 +4593,7 @@ mod tests {
             text: &SecretBytes,
         ) -> EmoResult<emo_core::SendPreview> {
             Ok(emo_core::SendPreview {
-                channel: "x".into(),
+                channel: self.channel.clone(),
                 conversation_id: conversation_id.into(),
                 target_display: conversation_id.into(),
                 body_size: text.len(),
@@ -4621,7 +4631,7 @@ mod tests {
             admit()?;
             self.send_calls.fetch_add(1, Ordering::SeqCst);
             Ok(SentRef {
-                channel: "x".into(),
+                channel: self.channel.clone(),
                 conversation_id: conversation_id.into(),
                 message_id: "synthetic-send".into(),
                 timestamp: now_unix_ms(),
@@ -4653,6 +4663,7 @@ mod tests {
         policy: Policy,
     ) -> Arc<Shared> {
         let (shutdown_tx, _shutdown_rx) = watch::channel(false);
+        let channel_id = channel.id().to_owned();
         Arc::new(Shared {
             token: Zeroizing::new("synthetic-token".into()),
             ring: Mutex::new(BoundedRing::new(RingConfig::default())),
@@ -4661,7 +4672,7 @@ mod tests {
             waiters: Arc::new(Mutex::new(WaiterRegistry::default())),
             cancel_events: watch::channel(0).0,
             message_events: watch::channel(0).0,
-            channels: RwLock::new(HashMap::from([("x".to_owned(), channel)])),
+            channels: RwLock::new(HashMap::from([(channel_id, channel)])),
             webhooks: WebhookRegistry::default(),
             webhook_listener_ready: AtomicBool::new(false),
             policy,
@@ -4772,6 +4783,36 @@ mod tests {
         ));
         let encoded = serde_json::to_value(outcome.response).unwrap();
         assert_eq!(encoded["kind"], "sent");
+        assert_eq!(channel.send_calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn confirmed_wechat_send_dispatch_returns_sent_after_adapter_success() {
+        let channel = FakeApprovalChannel::with_channel("wechat");
+        let shared =
+            shared_for_store_and_channel(FactStore::open_in_memory().unwrap(), channel.clone());
+        let request = Request {
+            protocol: emo_core::PROTOCOL_VERSION,
+            token: Zeroizing::new("synthetic-token".to_owned()),
+            id: 9,
+            command: Command::SendMessageConfirmed {
+                channel: "wechat".into(),
+                conversation_id: "wechat:user".into(),
+                body_base64: Zeroizing::new(BASE64.encode(b"synthetic body")),
+                approval_id: "synthetic-approval".into(),
+                confirmation_code: "synthetic-code".into(),
+            },
+        };
+
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        drop(shutdown_tx);
+        let (out_tx, _out_rx) = mpsc::channel(1);
+        let outcome = dispatch(Arc::clone(&shared), request, shutdown_rx, out_tx).await;
+        let ResponseBody::Sent { sent } = outcome.response.unwrap().body else {
+            panic!("expected a sent WeChat response");
+        };
+        assert_eq!(sent.channel, "wechat");
+        assert_eq!(sent.conversation_id, "wechat:user");
         assert_eq!(channel.send_calls.load(Ordering::SeqCst), 1);
     }
 

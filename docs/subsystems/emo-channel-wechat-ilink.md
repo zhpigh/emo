@@ -67,10 +67,14 @@ zeroize，并让连接失效。入站 id 先登记为 inflight，只有 daemon �
 ## 出站确认
 
 `send_text` 直接拒绝。调用者必须先走 daemon `prepare_send`，再用一次性 approval
-完成确认。approval 同时绑定 `channel=wechat`、精确 destination、正文长度和
-SHA-256，以及短 TTL；确认时再次检查这些值、context token、会话有效性和 allowlist。
-确认在发送前原子消费；变化、过期、错误 code、重放、撤销或 budget 拒绝均不发网路。
-只支持 direct text；文件、回复引用和群聊均 fail closed。
+完成确认。CLI 的 `emo send --channel wechat` 会输出 metadata-only 的
+`approval_id` 和 `confirmation_code`；重复同一命令并带上这两个值即可进入
+`send_message_confirmed`，因此 CLI、daemon 和官方 iLink transport 是同一条闭环。
+approval 同时绑定 `channel=wechat`、精确 destination、正文长度和 SHA-256，以及短
+TTL；确认时再次检查这些值、context token、会话有效性和 allowlist。确认在发送前
+原子消费；变化、过期、错误 code、重放、撤销或 budget 拒绝均不发网络。CLI 不会
+把 approval code 或正文写入日志，正文仍只从内存进入 IPC。只支持 direct text；
+文件、回复引用和群聊均 fail closed。
 
 ## 验证边界
 
