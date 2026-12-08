@@ -567,6 +567,10 @@ pub enum VerifiedRequest {
     },
     Events {
         events: Vec<WebhookEvent>,
+        /// Verified platform items this slice intentionally does not forward,
+        /// such as delivery-status callbacks. Count only: ignored items are
+        /// never queued, logged, serialized, or persisted.
+        ignored: usize,
         ack: AckResponse,
     },
 }

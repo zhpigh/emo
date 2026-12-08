@@ -23,7 +23,7 @@ This matrix records emo implementation capability, not live platform authorizati
 | `teams` | Microsoft Teams | Yes | Yes | Yes | No | No | Official ACS Socket Mode plus REST text sends; replies unsupported |
 | `x` | X | Yes | Yes | Yes | No | No | Official API v2 DMs; sends fail closed in MCP and require the human CLI confirmation flow |
 | `line` | LINE | Yes | **No** | Yes | No | No | Official Messaging API push only; owner approval of the exact pending send is required |
-| `whatsapp` | WhatsApp Cloud | Yes | Yes | Yes | No | No | Official Cloud API outbound text plus owner-operated HTTPS gateway → private Unix ingress; only one signed text event, no attachments/status events |
+| `whatsapp` | WhatsApp Cloud | Yes | Yes | Yes | No | No | Official Cloud API outbound text plus owner-operated HTTPS gateway → private Unix ingress; signed text events only, while status callbacks, non-text messages, other subscribed fields, and unusable items are counted as ignored metadata and never forwarded; no attachments |
 
 `send_file` and `download` describe adapter implementation. A supported trait method does not bypass the daemon's file root, channel allowlist, conversation allowlist, size limits, or rate budget.
 

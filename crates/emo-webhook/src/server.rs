@@ -342,10 +342,32 @@ async fn dispatch(shared: &Shared, request: RawWebhookRequest) -> AckResponse {
             response
         }
         VerifiedRequest::Event { event, ack } => {
-            dispatch_events(shared, channel, connection_id, effective, vec![*event], ack).await
+            dispatch_events(
+                shared,
+                channel,
+                connection_id,
+                effective,
+                vec![*event],
+                0,
+                ack,
+            )
+            .await
         }
-        VerifiedRequest::Events { events, ack } => {
-            dispatch_events(shared, channel, connection_id, effective, events, ack).await
+        VerifiedRequest::Events {
+            events,
+            ignored,
+            ack,
+        } => {
+            dispatch_events(
+                shared,
+                channel,
+                connection_id,
+                effective,
+                events,
+                ignored,
+                ack,
+            )
+            .await
         }
         VerifiedRequest::Challenge { .. } => bad_request(),
     }
@@ -357,9 +379,13 @@ async fn dispatch_events(
     connection_id: &str,
     effective: Vec<WebhookCapability>,
     events: Vec<crate::model::WebhookEvent>,
+    ignored: usize,
     ack: AckResponse,
 ) -> AckResponse {
-    if ack.status < 200 || ack.status >= 300 || events.is_empty() {
+    // A verified batch may legitimately contain only items the adapter does
+    // not forward, such as delivery-status callbacks. It is acknowledged
+    // without enqueueing anything. A batch with nothing verified is malformed.
+    if ack.status < 200 || ack.status >= 300 || (events.is_empty() && ignored == 0) {
         return bad_request();
     }
     if !effective.contains(&WebhookCapability::InboundEvent)
@@ -390,6 +416,11 @@ async fn dispatch_events(
     // owns final dedup commit/rollback; HTTP can cancel only work that the pump
     // has not started. A duplicate in a retried batch is already accepted.
     let deadline = Instant::now() + shared.accept_timeout;
+    // A policy rejection of one event must not starve the rest of a verified
+    // batch: later events are still offered so accepted ones commit to dedup
+    // and a platform retry re-offers only the rejected event. The response
+    // stays non-success so the gateway never reports the rejection as accepted.
+    let mut rejected = false;
     for event in events {
         loop {
             if Instant::now() >= deadline {
@@ -417,7 +448,10 @@ async fn dispatch_events(
                     match shared.queue.try_push(event, acceptance) {
                         Ok(()) => match tokio::time::timeout_at(deadline.into(), accepted).await {
                             Ok(Ok(EventAcceptance::Accepted)) => break,
-                            Ok(Ok(EventAcceptance::Rejected)) => return policy_rejected(),
+                            Ok(Ok(EventAcceptance::Rejected)) => {
+                                rejected = true;
+                                break;
+                            }
                             Ok(Ok(EventAcceptance::Failed)) | Ok(Err(_)) => {
                                 return unavailable();
                             }
@@ -440,6 +474,11 @@ async fn dispatch_events(
                 }
             }
         }
+    }
+    if rejected {
+        // Accepted siblings are committed; only the rejected event remains
+        // retryable. Never acknowledge a batch containing a policy rejection.
+        return policy_rejected();
     }
     ack
 }
