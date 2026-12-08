@@ -2,6 +2,16 @@
 
 emo 是一个开源的本机 Harness 消息桥：一次安装，让 Claude Code、Codex、其他 Harness 和终端都能通过同一套本地服务收发渠道消息。
 
+**Stage 1 验收范围**是主人批准的六个社交渠道——微信 WeChat（`wechat`，官方腾讯
+iLink/ClawBot opt-in beta）、钉钉 DingTalk（`dingtalk`）、飞书 Feishu（`feishu`）、
+Telegram、WhatsApp Cloud 与 Slack——加上同一套标准 CLI / MCP / Skill / 自定义脚本接入层
+（见 [统一接入](docs/unified-access.md)）。仓库实现的渠道多于 Stage 1 所需（QQ、Discord、
+企业微信、Google Chat、Matrix、Mastodon、Teams、Messenger、Viber、X、LINE、邮件等），
+这些渠道均已实现并受支持，只是不在 Stage 1 验收范围内，**不是缺失或未实现的渠道**。
+两处诚实的验证缺口仍然成立：微信 iLink 尚未完成真实双账号收发往返验证；WhatsApp 入站
+需要用户自建公网 HTTPS gateway，尚未用真实 Meta 凭据验证。详见下文对应章节与
+[渠道能力矩阵](docs/channel-capability-matrix.md)。
+
 当前阶段实现 **飞书、钉钉、QQ 机器人、Discord Bot、企业微信智能机器人、Slack Socket Mode、Telegram Bot、Google Chat、Matrix、WhatsApp Cloud 出站文本、Mastodon、Microsoft Teams ACS Socket Mode（公开预览）、Messenger 官方发送 API 与 Viber 官方出站切片** 与基础架构；Weibo 和 Bilibili 当前仅有官方能力阻塞与 fail-closed 状态模型，不属于已实现渠道；
 QQ 仅使用官方 QQ 机器人网关与 OpenAPI，Discord 仅使用官方 Bot Gateway 与 REST API，
 Slack 仅使用官方应用与 bot token，Telegram 与 Google Chat 仅使用官方 API，WhatsApp Cloud 仅使用官方 Cloud API：出站保持精确 allowlist，入站只接受用户自建 HTTPS gateway 转发到 emo 私有 Unix socket 的签名文本事件；Mastodon 仅使用所有者选定实例的官方 API，Matrix 仅使用官方 Client-Server API，Microsoft Teams、Messenger 与 Viber 仅使用各自官方 API。
@@ -79,7 +89,7 @@ Claude Code / Codex / other Harness
    WhatsApp Cloud API text sends and owner-gateway signed text inbound
    Messenger Page Send API text replies (outbound only; receive blocked)
    Viber Bot API send_message (outbound only; public webhook receive blocked)
-   WeChat desktop AX (opt-in, isolated unlocked macOS session)
+   WeChat iLink/ClawBot HTTPS JSON direct text (opt-in beta; real-account A/B pending)
                 plugin host
                     |
         independent plugin executables
@@ -93,7 +103,7 @@ Claude Code / Codex / other Harness
      Google Chat REST polling / Matrix Client-Server sync / Mastodon API polling (outbound only)
      Messenger Page Send API text replies (outbound only; receive blocked)
      Viber Bot API send_message (outbound only; public webhook receive blocked)
-     WeChat desktop AX (opt-in, isolated unlocked macOS session)
+     WeChat desktop AX (detection-only, fail-closed by default)
    Optional owner-approved Webhook ingress:
      platform -> user-owned gateway -> private Unix socket
 ```
