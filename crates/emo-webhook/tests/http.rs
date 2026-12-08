@@ -331,6 +331,147 @@ impl WebhookAdapter for HungAdapter {
     }
 }
 
+/// Synthetic batch adapter: the signed body lists event ids to forward and a
+/// count of verified items the adapter intentionally does not forward, such
+/// as delivery-status callbacks.
+struct BatchAdapter;
+
+fn synthetic_batch_event(profile: &ConnectionProfile, event_id: &str) -> WebhookEvent {
+    WebhookEvent {
+        envelope: WebhookEnvelope {
+            channel: profile.channel.clone(),
+            connection_id: profile.connection_id.clone(),
+            event_id: opaque_ref(SIGNING_SECRET, "event", event_id),
+            event_type: "message.received".into(),
+            occurred_at: 1,
+            received_at: 2,
+            sender_ref: Some(opaque_ref(SIGNING_SECRET, "sender", "batch-sender")),
+            conversation_ref: Some(opaque_ref(SIGNING_SECRET, "conversation", "batch-conv")),
+            message_ref: Some(opaque_ref(SIGNING_SECRET, "message", event_id)),
+            content_scope: ContentScope::MemoryOnly,
+            capabilities: vec![WebhookCapability::InboundEvent],
+        },
+        body: SecretBytes::from_text("synthetic-batch-body"),
+    }
+}
+
+#[async_trait]
+impl WebhookAdapter for BatchAdapter {
+    fn implemented_capabilities(&self) -> Vec<WebhookCapability> {
+        SyntheticAdapter.implemented_capabilities()
+    }
+
+    async fn verify(
+        &self,
+        request: &RawWebhookRequest,
+        profile: &ConnectionProfile,
+    ) -> Result<VerifiedRequest, WebhookReject> {
+        let supplied = request
+            .header("x-test-signature")
+            .ok_or(WebhookReject::Unauthorized)?;
+        let mut signed = Vec::new();
+        signed.extend_from_slice(request.target.as_bytes());
+        signed.push(0);
+        signed.extend_from_slice(request.body.as_bytes());
+        verify_hmac_sha256_hex(SIGNING_SECRET, &signed, supplied)?;
+        let payload: Value = serde_json::from_slice(request.body.as_bytes())
+            .map_err(|_| WebhookReject::BadPayload)?;
+        let ids = payload
+            .get("event_ids")
+            .and_then(Value::as_array)
+            .ok_or(WebhookReject::BadPayload)?;
+        let ignored = payload
+            .get("ignored")
+            .and_then(Value::as_u64)
+            .and_then(|value| usize::try_from(value).ok())
+            .ok_or(WebhookReject::BadPayload)?;
+        let events = ids
+            .iter()
+            .map(|id| {
+                id.as_str()
+                    .map(|id| synthetic_batch_event(profile, id))
+                    .ok_or(WebhookReject::BadPayload)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(VerifiedRequest::Events {
+            events,
+            ignored,
+            ack: AckResponse::json(200, "{\"ok\":true}"),
+        })
+    }
+}
+
+async fn start_with_batch_adapter(queue_capacity: usize) -> Started {
+    let mut registry = WebhookRegistry::from_profiles(vec![ready_profile()]).unwrap();
+    registry
+        .register_adapter("conn-1", Arc::new(BatchAdapter))
+        .unwrap();
+    start_server(registry, queue_capacity).await
+}
+
+async fn batch_request(
+    path: &Path,
+    event_ids: &[&str],
+    ignored: usize,
+) -> (u16, HashMap<String, String>, Vec<u8>) {
+    let body = serde_json::json!({ "event_ids": event_ids, "ignored": ignored }).to_string();
+    let signature = signature(TARGET, &body);
+    send_request(
+        path,
+        TARGET,
+        Some(GATEWAY_TOKEN),
+        &body,
+        Some(&signature),
+        &[],
+    )
+    .await
+}
+
+#[tokio::test]
+async fn ignored_only_batch_is_acked_without_enqueue_and_empty_batch_is_rejected() {
+    let mut started = start_with_batch_adapter(4).await;
+    let (status, _, body) = batch_request(&started.path, &[], 2).await;
+    assert_eq!(status, 200);
+    assert_eq!(body, b"{\"ok\":true}");
+    assert!(started.server.inbound.try_recv().is_err());
+
+    // A verified request that carries nothing at all is malformed.
+    let (status, _, _) = batch_request(&started.path, &[], 0).await;
+    assert_eq!(status, 400);
+    assert!(started.server.inbound.try_recv().is_err());
+    started.server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn partial_batch_rejection_commits_siblings_and_retry_offers_only_rejected_event() {
+    let mut started = start_with_batch_adapter(4).await;
+    let first = tokio::spawn({
+        let path = started.path.clone();
+        async move { batch_request(&path, &["batch-a", "batch-b", "batch-c"], 1).await }
+    });
+    accept_one(&mut started.server, EventAcceptance::Accepted).await;
+    accept_one(&mut started.server, EventAcceptance::Rejected).await;
+    // The rejection does not starve the remaining event in the batch.
+    accept_one(&mut started.server, EventAcceptance::Accepted).await;
+    let (status, _, body) = first.await.unwrap();
+    assert_eq!(status, 403);
+    assert_eq!(body, b"{\"error\":\"policy_rejected\"}");
+    assert!(started.server.inbound.try_recv().is_err());
+
+    // The platform retries the whole batch: accepted siblings are committed
+    // duplicates, so only the rejected event is offered again.
+    let retry = tokio::spawn({
+        let path = started.path.clone();
+        async move { batch_request(&path, &["batch-a", "batch-b", "batch-c"], 1).await }
+    });
+    accept_one(&mut started.server, EventAcceptance::Accepted).await;
+    let (status, _, body) = retry.await.unwrap();
+    assert_eq!(status, 200);
+    assert_eq!(body, b"{\"ok\":true}");
+    assert!(started.server.inbound.try_recv().is_err());
+    started.server.shutdown().await.unwrap();
+}
+
 #[tokio::test]
 async fn listener_is_a_private_unix_socket_and_ack_follows_daemon_acceptance() {
     let mut started = start_with_adapter(4).await;

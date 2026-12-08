@@ -99,7 +99,8 @@ export EMO_WEBHOOK_CONNECTIONS_JSON='[{"connection_id":"wa-main","channel":"what
 
 - 未知连接、channel 不匹配、token 错、验签失败 → `401`，不回平台成功。
 - 路径/头/体/normalized event 无法解析 → `400`。
-- 能力未授予 → `403 capability_forbidden`；策略拒绝 → `403 policy_rejected`。
+- 能力未授予 → `403 capability_forbidden`；策略拒绝 → `403 policy_rejected`。批次中某一事件被策略拒绝时，同批其余事件仍会入队，已接受的会提交去重，平台重试时只重新提交被拒事件；整体响应仍不是成功。
+- 验签与连接身份绑定通过后，适配器有意不转发的条目（例如出站投递状态回调、非文本消息）只做元数据级计数，不转发、不记录、不落盘；只含这类条目的批次在不入队的情况下返回 2xx。结构畸形、验签失败、身份不匹配仍整体拒绝。
 - 队列满 → `429` + `Retry-After: 1`，平台按同一事件 ID 重试。
 - emo 不可用、ingress 不存在、验证超时 → `503` + `Retry-After: 1`。
 - 只有 emo 明确返回 2xx 后，入口才能向调用方返回成功；**禁止**先回 200 再异步丢弃。

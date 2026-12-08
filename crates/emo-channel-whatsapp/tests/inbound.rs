@@ -217,3 +217,108 @@ async fn wrong_gateway_token_is_rejected_before_platform_verification() {
         std::env::remove_var("EMO_TEST_WHATSAPP_IPC_APP_SECRET");
     }
 }
+
+fn synthetic_status() -> serde_json::Value {
+    serde_json::json!([{
+        "id": "wamid.IPC_OUTBOUND",
+        "status": "delivered",
+        "timestamp": "1",
+        "recipient_id": "8613812345678"
+    }])
+}
+
+fn statuses_only_body() -> Vec<u8> {
+    let mut payload: serde_json::Value = serde_json::from_slice(&body()).unwrap();
+    let value = payload["entry"][0]["changes"][0]["value"]
+        .as_object_mut()
+        .unwrap();
+    value.remove("messages");
+    value.insert("statuses".into(), synthetic_status());
+    serde_json::to_vec(&payload).unwrap()
+}
+
+fn mixed_body() -> Vec<u8> {
+    let mut payload: serde_json::Value = serde_json::from_slice(&body()).unwrap();
+    let value = &mut payload["entry"][0]["changes"][0]["value"];
+    let mut image = value["messages"][0].clone();
+    image["id"] = serde_json::Value::String("wamid.IPC_IMAGE".into());
+    image["type"] = serde_json::Value::String("image".into());
+    image.as_object_mut().unwrap().remove("text");
+    image["image"] = serde_json::json!({"id": "media-synthetic"});
+    value["messages"].as_array_mut().unwrap().push(image);
+    value["statuses"] = synthetic_status();
+    serde_json::to_vec(&payload).unwrap()
+}
+
+async fn start_server(socket: &std::path::Path) -> WebhookServer {
+    let mut registry = WebhookRegistry::from_profiles(vec![profile()]).unwrap();
+    registry
+        .register_adapter("wa-main", WhatsAppWebhookAdapter::new())
+        .unwrap();
+    let listener = WebhookListenerConfig {
+        gateway_token: SecretBytes::from_text("gateway-token"),
+        ..WebhookListenerConfig::default()
+    };
+    WebhookServer::start(listener, registry, socket)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn signed_statuses_only_batch_is_acked_without_enqueue() {
+    let _lock = ENV_LOCK.lock().await;
+    unsafe {
+        std::env::set_var("EMO_TEST_WHATSAPP_IPC_APP_SECRET", "ipc-app-secret");
+    }
+    let directory = tempdir().unwrap();
+    let socket = directory.path().join("webhook.sock");
+    let mut server = start_server(&socket).await;
+    let mut inbound = server.take_inbound();
+    let response = request(&socket, &statuses_only_body(), "gateway-token", true).await;
+    assert_eq!(status(&response), 200);
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(50), inbound.recv())
+            .await
+            .is_err()
+    );
+    // Forged signatures still fail closed for status-only callbacks.
+    let forged = request(&socket, &statuses_only_body(), "gateway-token", false).await;
+    assert_eq!(status(&forged), 401);
+    server.shutdown().await.unwrap();
+    unsafe {
+        std::env::remove_var("EMO_TEST_WHATSAPP_IPC_APP_SECRET");
+    }
+}
+
+#[tokio::test]
+async fn signed_mixed_batch_queues_only_text_and_acks_after_acceptance() {
+    let _lock = ENV_LOCK.lock().await;
+    unsafe {
+        std::env::set_var("EMO_TEST_WHATSAPP_IPC_APP_SECRET", "ipc-app-secret");
+    }
+    let directory = tempdir().unwrap();
+    let socket = directory.path().join("webhook.sock");
+    let mut server = start_server(&socket).await;
+    let mut inbound = server.take_inbound();
+    let request_task = tokio::spawn({
+        let socket = socket.clone();
+        async move { request(&socket, &mixed_body(), "gateway-token", true).await }
+    });
+    let pending = inbound.recv().await.unwrap();
+    assert!(!request_task.is_finished(), "ACK must wait for acceptance");
+    let (event, acceptance) = pending.into_parts();
+    assert_eq!(event.body.len(), 16);
+    assert!(acceptance.try_start());
+    acceptance.finish(EventAcceptance::Accepted);
+    assert_eq!(status(&request_task.await.unwrap()), 200);
+    // The status callback and the image message are never forwarded.
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(50), inbound.recv())
+            .await
+            .is_err()
+    );
+    server.shutdown().await.unwrap();
+    unsafe {
+        std::env::remove_var("EMO_TEST_WHATSAPP_IPC_APP_SECRET");
+    }
+}

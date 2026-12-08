@@ -116,6 +116,7 @@ impl WhatsAppWebhookAdapter {
         let event_secret = secret.as_bytes();
         let mut events = Vec::new();
         let mut message_ids = HashSet::new();
+        let mut ignored = 0usize;
         for entry in entries {
             let changes = entry
                 .get("changes")
@@ -123,14 +124,22 @@ impl WhatsAppWebhookAdapter {
                 .filter(|changes| !changes.is_empty() && changes.len() <= MAX_CHANGES_PER_ENTRY)
                 .ok_or(WebhookReject::BadPayload)?;
             for change in changes {
-                if change.get("field").and_then(Value::as_str) != Some("messages") {
-                    return Err(WebhookReject::BadPayload);
+                let field = change
+                    .get("field")
+                    .and_then(Value::as_str)
+                    .filter(|field| bounded_label(field))
+                    .ok_or(WebhookReject::BadPayload)?;
+                let value = change
+                    .get("value")
+                    .filter(|value| value.is_object())
+                    .ok_or(WebhookReject::BadPayload)?;
+                if field != "messages" {
+                    // A signed change for another subscribed field is outside
+                    // this slice. Count it only; nothing from it is forwarded.
+                    ignored = count_ignored(events.len(), ignored)?;
+                    continue;
                 }
-                let value = change.get("value").ok_or(WebhookReject::BadPayload)?;
-                if value.get("messaging_product").and_then(Value::as_str) != Some("whatsapp")
-                    || value.get("statuses").is_some()
-                    || value.get("errors").is_some()
-                {
+                if value.get("messaging_product").and_then(Value::as_str) != Some("whatsapp") {
                     return Err(WebhookReject::BadPayload);
                 }
                 let metadata = value.get("metadata").ok_or(WebhookReject::BadPayload)?;
@@ -142,15 +151,40 @@ impl WhatsAppWebhookAdapter {
                 if profile.platform_identity.as_deref() != Some(phone_number_id) {
                     return Err(WebhookReject::BadPayload);
                 }
-                let messages = value
-                    .get("messages")
-                    .and_then(Value::as_array)
-                    .filter(|messages| !messages.is_empty())
-                    .ok_or(WebhookReject::BadPayload)?;
-                if events.len().saturating_add(messages.len()) > MAX_MESSAGES_PER_BATCH {
+                // Delivery-status callbacks for emo's own sends and platform
+                // error notices arrive on the same `messages` field. After the
+                // signature and phone-number binding pass they are counted
+                // only: no status, recipient, or error detail is forwarded,
+                // logged, serialized, or persisted.
+                let statuses = optional_items(value, "statuses")?;
+                let errors = optional_items(value, "errors")?;
+                let messages = optional_items(value, "messages")?;
+                if statuses.is_empty() && errors.is_empty() && messages.is_empty() {
                     return Err(WebhookReject::BadPayload);
                 }
+                for item in statuses.iter().chain(errors) {
+                    if !item.is_object() {
+                        return Err(WebhookReject::BadPayload);
+                    }
+                    ignored = count_ignored(events.len(), ignored)?;
+                }
                 for message in messages {
+                    let kind = message
+                        .get("type")
+                        .and_then(Value::as_str)
+                        .filter(|kind| bounded_label(kind))
+                        .ok_or(WebhookReject::BadPayload)?;
+                    if kind != "text" {
+                        // Media, reactions, interactive replies, and other
+                        // non-text types are outside this slice: count only.
+                        ignored = count_ignored(events.len(), ignored)?;
+                        continue;
+                    }
+                    if events.len() >= MAX_MESSAGES_PER_BATCH
+                        || events.len().saturating_add(ignored) >= MAX_ITEMS_PER_BATCH
+                    {
+                        return Err(WebhookReject::BadPayload);
+                    }
                     let event = parse_text_message(message, event_secret, profile, received_at)?;
                     if !message_ids.insert(event.envelope.event_id.clone()) {
                         return Err(WebhookReject::BadPayload);
@@ -159,19 +193,53 @@ impl WhatsAppWebhookAdapter {
                 }
             }
         }
-        if events.is_empty() {
+        if events.is_empty() && ignored == 0 {
             return Err(WebhookReject::BadPayload);
         }
         let ack = AckResponse::json(200, "{\"ok\":true}");
-        if events.len() == 1 {
+        if events.len() == 1 && ignored == 0 {
             Ok(VerifiedRequest::Event {
                 event: Box::new(events.pop().expect("one event")),
                 ack,
             })
         } else {
-            Ok(VerifiedRequest::Events { events, ack })
+            Ok(VerifiedRequest::Events {
+                events,
+                ignored,
+                ack,
+            })
         }
     }
+}
+
+/// Upper bound on verified items (forwarded text plus ignored metadata-only
+/// items) in one signed request.
+const MAX_ITEMS_PER_BATCH: usize = 256;
+
+fn optional_items<'a>(value: &'a Value, key: &str) -> Result<&'a [Value], WebhookReject> {
+    match value.get(key) {
+        None => Ok(&[]),
+        Some(Value::Array(items)) if items.len() <= MAX_ITEMS_PER_BATCH => Ok(items.as_slice()),
+        Some(_) => Err(WebhookReject::BadPayload),
+    }
+}
+
+fn count_ignored(events: usize, ignored: usize) -> Result<usize, WebhookReject> {
+    let ignored = ignored.checked_add(1).ok_or(WebhookReject::BadPayload)?;
+    if events.saturating_add(ignored) > MAX_ITEMS_PER_BATCH {
+        return Err(WebhookReject::BadPayload);
+    }
+    Ok(ignored)
+}
+
+/// Platform field and message-type labels are short lowercase identifiers.
+/// Anything else is malformed rather than an ignorable unknown type.
+fn bounded_label(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
 }
 
 fn parse_text_message(
@@ -377,6 +445,123 @@ mod tests {
         unsafe { std::env::remove_var("EMO_TEST_WHATSAPP_APP_SECRET") };
     }
 
+    fn statuses_only_body(phone_number_id: &str) -> Vec<u8> {
+        let mut payload: Value = serde_json::from_slice(&body()).unwrap();
+        let value = &mut payload["entry"][0]["changes"][0]["value"];
+        value["metadata"]["phone_number_id"] = Value::String(phone_number_id.into());
+        let object = value.as_object_mut().unwrap();
+        object.remove("messages");
+        object.remove("contacts");
+        object.insert(
+            "statuses".into(),
+            serde_json::json!([{
+                "id": "wamid.OUTBOUND_SYNTHETIC",
+                "status": "delivered",
+                "timestamp": "1",
+                "recipient_id": "8613812345678"
+            }]),
+        );
+        serde_json::to_vec(&payload).unwrap()
+    }
+
+    #[tokio::test]
+    async fn mixed_batch_forwards_text_and_counts_statuses_and_non_text() {
+        let _lock = ENV_LOCK.lock().await;
+        unsafe { std::env::set_var("EMO_TEST_WHATSAPP_APP_SECRET", "test-app-secret") };
+        let mut payload: Value = serde_json::from_slice(&body()).unwrap();
+        let value = &mut payload["entry"][0]["changes"][0]["value"];
+        let mut image = value["messages"][0].clone();
+        image["id"] = Value::String("wamid.IMAGE_SYNTHETIC".into());
+        image["type"] = Value::String("image".into());
+        image.as_object_mut().unwrap().remove("text");
+        image["image"] = serde_json::json!({"id": "media-synthetic", "mime_type": "image/jpeg"});
+        value["messages"].as_array_mut().unwrap().push(image);
+        value["statuses"] = serde_json::json!([{
+            "id": "wamid.OUTBOUND_SYNTHETIC",
+            "status": "sent",
+            "timestamp": "1",
+            "recipient_id": "8613812345678"
+        }]);
+        payload["entry"][0]["changes"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({"field": "account_update", "value": {"event": "synthetic"}}));
+        let batch = serde_json::to_vec(&payload).unwrap();
+        let result = WhatsAppWebhookAdapter
+            .verify(&request(&batch, true), &profile())
+            .await
+            .unwrap();
+        let VerifiedRequest::Events {
+            events,
+            ignored,
+            ack,
+        } = result
+        else {
+            panic!("a mixed batch must forward text and count the rest");
+        };
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].body.len(), 16);
+        // One status, one image message, one non-messages change.
+        assert_eq!(ignored, 3);
+        assert_eq!(ack.status, 200);
+        unsafe { std::env::remove_var("EMO_TEST_WHATSAPP_APP_SECRET") };
+    }
+
+    #[tokio::test]
+    async fn statuses_only_batch_is_acknowledged_without_events_but_stays_bound() {
+        let _lock = ENV_LOCK.lock().await;
+        unsafe { std::env::set_var("EMO_TEST_WHATSAPP_APP_SECRET", "test-app-secret") };
+        let result = WhatsAppWebhookAdapter
+            .verify(&request(&statuses_only_body("123456789"), true), &profile())
+            .await
+            .unwrap();
+        let VerifiedRequest::Events {
+            events,
+            ignored,
+            ack,
+        } = result
+        else {
+            panic!("a statuses-only batch must be acknowledged without events");
+        };
+        assert!(events.is_empty());
+        assert_eq!(ignored, 1);
+        assert_eq!(ack.status, 200);
+        // Phone-number binding and signature verification still fail closed.
+        assert_eq!(
+            WhatsAppWebhookAdapter
+                .verify(&request(&statuses_only_body("987654321"), true), &profile())
+                .await,
+            Err(WebhookReject::BadPayload)
+        );
+        assert_eq!(
+            WhatsAppWebhookAdapter
+                .verify(
+                    &request(&statuses_only_body("123456789"), false),
+                    &profile()
+                )
+                .await,
+            Err(WebhookReject::Unauthorized)
+        );
+        // Malformed statuses shapes and empty changes are structural errors.
+        for replacement in [
+            serde_json::json!("not-an-array"),
+            serde_json::json!([]),
+            serde_json::json!(["not-an-object"]),
+        ] {
+            let mut malformed: Value =
+                serde_json::from_slice(&statuses_only_body("123456789")).unwrap();
+            malformed["entry"][0]["changes"][0]["value"]["statuses"] = replacement;
+            let malformed = serde_json::to_vec(&malformed).unwrap();
+            assert_eq!(
+                WhatsAppWebhookAdapter
+                    .verify(&request(&malformed, true), &profile())
+                    .await,
+                Err(WebhookReject::BadPayload)
+            );
+        }
+        unsafe { std::env::remove_var("EMO_TEST_WHATSAPP_APP_SECRET") };
+    }
+
     #[tokio::test]
     async fn rejects_missing_or_cross_number_phone_identity() {
         let _lock = ENV_LOCK.lock().await;
@@ -401,7 +586,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn rejects_forged_signature_and_unknown_event() {
+    async fn rejects_forged_signature_and_ignores_signed_non_text_event() {
         let _lock = ENV_LOCK.lock().await;
         unsafe { std::env::set_var("EMO_TEST_WHATSAPP_APP_SECRET", "test-app-secret") };
         assert_eq!(
@@ -410,13 +595,35 @@ mod tests {
                 .await,
             Err(WebhookReject::Unauthorized)
         );
-        let unknown = String::from_utf8(body())
+        // A signed non-text message is outside this slice: it is counted as
+        // ignored metadata and never forwarded, so the request still succeeds.
+        let reaction = String::from_utf8(body())
             .unwrap()
             .replace("\"type\":\"text\"", "\"type\":\"reaction\"")
             .into_bytes();
+        let result = WhatsAppWebhookAdapter
+            .verify(&request(&reaction, true), &profile())
+            .await
+            .unwrap();
+        let VerifiedRequest::Events {
+            events,
+            ignored,
+            ack,
+        } = result
+        else {
+            panic!("a signed non-text message must be ignored, not forwarded");
+        };
+        assert!(events.is_empty());
+        assert_eq!(ignored, 1);
+        assert_eq!(ack.status, 200);
+        // A malformed type label is structural damage, not an ignorable type.
+        let malformed = String::from_utf8(body())
+            .unwrap()
+            .replace("\"type\":\"text\"", "\"type\":\"Text Message\"")
+            .into_bytes();
         assert_eq!(
             WhatsAppWebhookAdapter
-                .verify(&request(&unknown, true), &profile())
+                .verify(&request(&malformed, true), &profile())
                 .await,
             Err(WebhookReject::BadPayload)
         );
