@@ -1316,6 +1316,40 @@ mod tests {
         assert!(!incompatible.core_compatible);
     }
 
+    /// A package whose executable was tampered with after installation still
+    /// fails closed through the reporting path.
+    ///
+    /// The compatibility report must not bypass the executable integrity
+    /// check: only the core version range was split out of the manifest
+    /// validation, so a tampered package must still be rejected.
+    #[test]
+    fn a_tampered_executable_still_fails_closed_through_the_reporting_path() {
+        let temp = tempfile::tempdir().unwrap();
+        let manager = PluginManager::new(temp.path().join("plugins"), "0.2.0");
+        manager
+            .install(&package_with_range(
+                temp.path(),
+                "tampered",
+                "0.1.0",
+                "0.2.0",
+            ))
+            .unwrap();
+        // Tamper with the installed executable without touching the manifest.
+        fs::write(
+            manager.root().join("tampered/bin/plugin"),
+            b"tampered fixture executable",
+        )
+        .unwrap();
+        assert!(
+            matches!(manager.list(), Err(PluginError::InvalidPackage)),
+            "a tampered executable must fail the listing"
+        );
+        assert!(matches!(
+            manager.info("tampered"),
+            Err(PluginError::InvalidPackage)
+        ));
+    }
+
     #[test]
     fn rejects_incompatible_core_and_symlinked_entrypoint() {
         let temp = tempfile::tempdir().unwrap();
