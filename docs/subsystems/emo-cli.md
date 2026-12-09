@@ -30,7 +30,7 @@ emo send --channel slack --to dm:<app_dm_id> --text <text>
 emo desktop-status --connector wechat
 emo wechat login [--no-qr]
 emo wechat logout
-emo send --channel whatsapp --to phone:<8-15-decimal-digits> --text <text>
+emo send --channel whatsapp --to <opaque-contact-ref> --text <text>
 emo send --channel mastodon --to mention:<account_id> --reply-to mention:<account_id>:<status_id> --text <text>
 emo send --channel telegram --to chat:<numeric_chat_id> --text <text>
 emo send --channel slack --to channel:<channel_id> --text <text>
@@ -169,10 +169,22 @@ must exactly match `EMO_VIBER_ALLOWED_RECEIVERS`; replies, files, and downloads
 are unsupported, and receive remains blocked pending owner-approved public HTTPS
 webhook ingress.
 
-WhatsApp Cloud text targets use canonical `phone:<8-15 decimal digits>` and must
-exactly match `EMO_WHATSAPP_ALLOWED_RECIPIENTS` with
-`EMO_WHATSAPP_SEND_AUTHORIZED=true`; file sends are rejected before file access
-and daemon startup, and replies are unsupported.
+WhatsApp Cloud text targets are the scoped opaque contact reference learned
+from that contact's inbound message, never a phone number. The daemon resolves
+the reference in memory to a canonical `phone:<8-15 decimal digits>` target
+that must exactly match `EMO_WHATSAPP_ALLOWED_RECIPIENTS` with
+`EMO_WHATSAPP_SEND_AUTHORIZED=true`. Every send needs one explicit single-use
+approval bound to the canonical destination and the body hash, so the CLI
+prints an `approval_pending` preview and the owner repeats the exact command
+with its `approval_id` and `confirmation_code`. A reference the daemon does not
+know, and a reference whose 24-hour customer-service window has closed, both
+fail closed. File sends are rejected before file access and daemon startup, and
+replies are unsupported.
+
+`emo whatsapp gateway` starts the owner-operated callback edge as a separate
+loopback-only process, and `emo whatsapp doctor` verifies the owner's
+configuration and, with `--callback-url`, one synthetic challenge. Neither
+prints a secret, a phone number, or a message body.
 
 `emo send --channel line` prepares an exact pending operation. In an interactive
 owner session it retrieves and prints the destination and full content, escaping

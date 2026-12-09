@@ -19,8 +19,19 @@ use emo_plugin_host::PluginManager;
 
 use crate::paths::EmoPaths;
 
+/// Context one host-native loader may need beyond the home path.
+///
+/// Only WhatsApp uses it: it carries the daemon's memory-only contact
+/// registry, which the webhook adapter also writes into, and the webhook
+/// connection id that scopes contact resolution.
+#[derive(Clone, Default)]
+pub struct LoadContext {
+    pub whatsapp_contacts: Option<Arc<emo_channel_whatsapp::ContactRegistry>>,
+    pub whatsapp_connection_id: String,
+}
+
 /// Build one configured adapter, or `None` when it is not configured.
-type LoadChannel = fn(&EmoPaths) -> EmoResult<Option<Arc<dyn Channel>>>;
+type LoadChannel = fn(&EmoPaths, &LoadContext) -> EmoResult<Option<Arc<dyn Channel>>>;
 
 /// One channel adapter that the daemon still builds in-process from the
 /// environment.
@@ -51,68 +62,90 @@ where
     result.map(|channel| channel.map(|channel| channel as Arc<dyn Channel>))
 }
 
-fn load_dingtalk(_: &EmoPaths) -> EmoResult<Option<Arc<dyn Channel>>> {
+fn load_dingtalk(_: &EmoPaths, _: &LoadContext) -> EmoResult<Option<Arc<dyn Channel>>> {
     emo_channel_dingtalk::from_env()
 }
 
-fn load_discord(_: &EmoPaths) -> EmoResult<Option<Arc<dyn Channel>>> {
+fn load_discord(_: &EmoPaths, _: &LoadContext) -> EmoResult<Option<Arc<dyn Channel>>> {
     emo_channel_discord::from_env()
 }
 
-fn load_email(_: &EmoPaths) -> EmoResult<Option<Arc<dyn Channel>>> {
+fn load_email(_: &EmoPaths, _: &LoadContext) -> EmoResult<Option<Arc<dyn Channel>>> {
     emo_channel_email::from_env()
 }
 
-fn load_googlechat(_: &EmoPaths) -> EmoResult<Option<Arc<dyn Channel>>> {
+fn load_googlechat(_: &EmoPaths, _: &LoadContext) -> EmoResult<Option<Arc<dyn Channel>>> {
     boxed(emo_channel_googlechat::from_env())
 }
 
-fn load_line(_: &EmoPaths) -> EmoResult<Option<Arc<dyn Channel>>> {
+fn load_line(_: &EmoPaths, _: &LoadContext) -> EmoResult<Option<Arc<dyn Channel>>> {
     boxed(emo_channel_line::from_env())
 }
 
-fn load_mastodon(_: &EmoPaths) -> EmoResult<Option<Arc<dyn Channel>>> {
+fn load_mastodon(_: &EmoPaths, _: &LoadContext) -> EmoResult<Option<Arc<dyn Channel>>> {
     emo_channel_mastodon::from_env()
 }
 
-fn load_matrix(_: &EmoPaths) -> EmoResult<Option<Arc<dyn Channel>>> {
+fn load_matrix(_: &EmoPaths, _: &LoadContext) -> EmoResult<Option<Arc<dyn Channel>>> {
     boxed(emo_channel_matrix::from_env())
 }
 
-fn load_messenger(_: &EmoPaths) -> EmoResult<Option<Arc<dyn Channel>>> {
+fn load_messenger(_: &EmoPaths, _: &LoadContext) -> EmoResult<Option<Arc<dyn Channel>>> {
     emo_channel_messenger::from_env()
 }
 
-fn load_qq(_: &EmoPaths) -> EmoResult<Option<Arc<dyn Channel>>> {
+fn load_qq(_: &EmoPaths, _: &LoadContext) -> EmoResult<Option<Arc<dyn Channel>>> {
     emo_channel_qq::from_env()
 }
 
-fn load_slack(_: &EmoPaths) -> EmoResult<Option<Arc<dyn Channel>>> {
+fn load_slack(_: &EmoPaths, _: &LoadContext) -> EmoResult<Option<Arc<dyn Channel>>> {
     boxed(emo_channel_slack::from_env())
 }
 
-fn load_teams(_: &EmoPaths) -> EmoResult<Option<Arc<dyn Channel>>> {
+fn load_teams(_: &EmoPaths, _: &LoadContext) -> EmoResult<Option<Arc<dyn Channel>>> {
     boxed(emo_channel_teams::from_env())
 }
 
-fn load_telegram(_: &EmoPaths) -> EmoResult<Option<Arc<dyn Channel>>> {
+fn load_telegram(_: &EmoPaths, _: &LoadContext) -> EmoResult<Option<Arc<dyn Channel>>> {
     emo_channel_telegram::from_env()
 }
 
-fn load_viber(_: &EmoPaths) -> EmoResult<Option<Arc<dyn Channel>>> {
+fn load_viber(_: &EmoPaths, _: &LoadContext) -> EmoResult<Option<Arc<dyn Channel>>> {
     emo_channel_viber::from_env()
 }
 
-fn load_wechat(_: &EmoPaths) -> EmoResult<Option<Arc<dyn Channel>>> {
+fn load_wechat(_: &EmoPaths, _: &LoadContext) -> EmoResult<Option<Arc<dyn Channel>>> {
     emo_channel_wechat_ilink::from_env()
         .map(|channel| channel.map(|channel| channel as Arc<dyn Channel>))
 }
 
-fn load_whatsapp(_: &EmoPaths) -> EmoResult<Option<Arc<dyn Channel>>> {
-    boxed(emo_channel_whatsapp::from_env())
+/// Load the WhatsApp channel with the daemon's memory-only contact registry.
+///
+/// The registry is shared with the webhook adapter, so a verified inbound
+/// message teaches the outbound channel which contact a message came from.
+/// The WhatsApp channel is otherwise configured exactly like every other
+/// host-native adapter.
+fn load_whatsapp(_: &EmoPaths, context: &LoadContext) -> EmoResult<Option<Arc<dyn Channel>>> {
+    let Some(config) = emo_channel_whatsapp::WhatsAppConfig::from_env()? else {
+        return Ok(None);
+    };
+    let Some(contacts) = context.whatsapp_contacts.clone() else {
+        // Without a shared registry the channel cannot resolve a contact
+        // reference, so no WhatsApp send would ever be possible. Fail closed
+        // instead of constructing a channel that can never send.
+        return Err(EmoError::Channel(
+            "WhatsApp requires the daemon's shared contact registry".into(),
+        ));
+    };
+    let channel = emo_channel_whatsapp::WhatsAppChannel::with_shared_contacts(
+        config,
+        contacts,
+        context.whatsapp_connection_id.clone(),
+    )?;
+    Ok(Some(channel as Arc<dyn Channel>))
 }
 
-fn load_x(paths: &EmoPaths) -> EmoResult<Option<Arc<dyn Channel>>> {
+fn load_x(paths: &EmoPaths, _: &LoadContext) -> EmoResult<Option<Arc<dyn Channel>>> {
     emo_channel_x::from_env(paths.run_dir().join("x-poll-cursor.json"))
 }
 
@@ -289,10 +322,10 @@ pub const HOST_NATIVE_ADAPTERS: &[HostNativeAdapter] = &[
 /// configuration is fatal except for adapters that mark themselves optional,
 /// which degrade exactly like the frozen base: warn without leaking values
 /// and leave only that channel disabled.
-pub fn load(paths: &EmoPaths) -> EmoResult<Vec<Arc<dyn Channel>>> {
+pub fn load(paths: &EmoPaths, context: &LoadContext) -> EmoResult<Vec<Arc<dyn Channel>>> {
     let mut channels = Vec::new();
     for adapter in HOST_NATIVE_ADAPTERS {
-        match (adapter.load)(paths) {
+        match (adapter.load)(paths, context) {
             Ok(None) => {}
             Ok(Some(channel)) => {
                 if channel.id() != adapter.id {
@@ -345,14 +378,23 @@ pub fn merge(
 ///
 /// Plugin discovery and host-native construction both run inside the exclusive
 /// home lock because this function is called from [`crate::ChannelSource`].
-pub fn load_channels(plugin_root: PathBuf, paths: &EmoPaths) -> EmoResult<Vec<Arc<dyn Channel>>> {
+pub fn load_channels(
+    plugin_root: PathBuf,
+    paths: &EmoPaths,
+    whatsapp_contacts: Arc<emo_channel_whatsapp::ContactRegistry>,
+    whatsapp_connection_id: String,
+) -> EmoResult<Vec<Arc<dyn Channel>>> {
     let plugins = PluginManager::new(plugin_root, env!("CARGO_PKG_VERSION"));
     let plugin_channels = plugins.enabled_channels().map_err(|error| {
         EmoError::Channel(format!(
             "installed channel plugin validation failed: {error}"
         ))
     })?;
-    let channels = merge(load(paths)?, plugin_channels)?;
+    let context = LoadContext {
+        whatsapp_contacts: Some(whatsapp_contacts),
+        whatsapp_connection_id,
+    };
+    let channels = merge(load(paths, &context)?, plugin_channels)?;
     let enabled: Vec<String> = channels
         .iter()
         .map(|channel| channel.id().to_owned())
