@@ -117,6 +117,12 @@ bench:
 bench-guard:
     cargo run -p emo-bench -- --mode offline --samples 1000 --guard docs/performance/perf-guard.json
 
+# Prove the Stage 2 collaboration contract runs inside the real resident
+# daemon: one human owner, two distinct Harness actors, one handoff.
+verify-collaboration:
+    cargo build -p emo-daemon -p emo-mcp
+    scripts/dev/verify-collaboration.sh
+
 # Fixture-only online skeleton smoke path (status scenario skips the default full guard); no live send/e2e support.
 bench-online:
     cargo run -p emo-bench -- --mode online --scenario status --samples 200 --out docs/performance/benchmark-online.json

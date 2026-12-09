@@ -213,9 +213,11 @@ types and the deterministic reference model live in the `emo-collab` crate;
 the daemon owns the runtime instance. `emo-api` re-exports the whole contract,
 so `emo_api::SessionFacts` and friends keep working.
 
-The normative decision is
-[ADR 0017](../adr/0017-unified-collaboration-contract.md), introduced by PR
-#115. The daemon wiring does not depend on that PR.
+The normative decision is ADR 0017, `docs/adr/0017-unified-collaboration-contract.md`.
+PR #115 renumbers the collaboration ADR to that path and introduces the
+numbering guard; the daemon wiring does not depend on that PR, so this page
+names the final path in prose rather than linking a file that a different
+pull request moves.
 
 ### Identity comes from the connection, never from the request body
 
@@ -300,5 +302,11 @@ the real IPC socket: it enrolls two distinct Harness actors against a real
 channel conversation, completes a handoff across them, refuses an impersonating
 transport actor, proves a collaboration body never reaches a written artifact,
 and proves a delivery resolves its opaque destination before the allowlist
-judgement. Plugin package, protocol, lifecycle, and privacy tests live in
+judgement.
+
+`scripts/dev/verify-collaboration.sh` (`just verify-collaboration`) is the
+one-command version of the same scenario. It starts a real daemon in a
+temporary home, speaks the real IPC protocol over the real Unix socket with
+the real capability token, and prints one evidence line per step with its
+exit code. It needs no channel credentials and no network access. Plugin package, protocol, lifecycle, and privacy tests live in
 `emo-plugin-host` and the reference plugin crates.
