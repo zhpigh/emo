@@ -613,6 +613,50 @@ SHIM
             "result=PASS" "exit=$EXIT_CREDENTIALS"
     done
 
+    # Bash 3.2 with nounset expands an empty array as an unbound variable, so a
+    # channel with no required variables must still expand to zero words. This
+    # asserts the guarded expansion directly, so the check does not depend on
+    # the runner's bash version: Linux CI ships bash 5, where the unguarded
+    # form would silently succeed and hide the regression.
+    local empty_guard_rc
+    empty_guard_rc=0
+    (
+        set -euo pipefail
+        empty_arr=()
+        # The guarded form must yield zero words for an empty array...
+        guarded=$(printf '%s' ${empty_arr[@]+"${empty_arr[@]}"})
+        [ -z "$guarded" ] || exit 1
+        # ...and must still yield every element for a populated one, including
+        # an element that contains a space.
+        filled=(one "two three")
+        guarded=$(printf '%s|' ${filled[@]+"${filled[@]}"})
+        [ "$guarded" = "one|two three|" ] || exit 1
+    ) >/dev/null 2>&1 || empty_guard_rc=$?
+    if [ "$empty_guard_rc" -ne 0 ]; then
+        printf '[%s] FAIL self-test empty-array expansion is not bash 3.2 safe\n' \
+            "$(timestamp_utc)" >&2
+        exit "$EXIT_DRIFT"
+    fi
+    evidence "suite=selftest" "case=empty-array-expansion" "result=PASS" \
+        "empty=zero-words" "populated=all-elements" "bash=3.2-safe"
+
+    # Static guard on this script's own call sites. The runtime assertion above
+    # proves the idiom works; this proves the script still uses it, so a later
+    # edit cannot reintroduce the unguarded expansion unnoticed. Linux CI runs
+    # bash 5, where the unguarded form would not fail at all.
+    local unguarded_site
+    # The guarded form contains the unguarded substring, so exclude the guarded
+    # sites explicitly rather than matching the bare expansion.
+    unguarded_site=$(grep -n '"${COLLECTED_ENV\[@\]}"' "$SCRIPT_PATH" |
+        grep -v 'COLLECTED_ENV\[@\]+' || true)
+    if [ -n "$unguarded_site" ]; then
+        printf '[%s] FAIL self-test found an unguarded COLLECTED_ENV expansion: %s\n' \
+            "$(timestamp_utc)" "$unguarded_site" >&2
+        exit "$EXIT_DRIFT"
+    fi
+    evidence "suite=selftest" "case=empty-array-expansion-static" "result=PASS" \
+        "guarded_sites=all" "unguarded=none"
+
     evidence "suite=selftest" "case=happy-path" "result=PASS" "exit=0" "mcp_stdio=verified"
     if [ -n "$BUILT_BIN_DIR" ]; then
         evidence "suite=selftest" "case=binary-selection" "result=PASS" "source=pinned-cargo-artifacts"
@@ -971,14 +1015,19 @@ elif [ "$LOOPBACK" -eq 1 ]; then
         "EMO_VERIFY_LOOPBACK_REQUIRED=$(channel_required_vars "$CHANNEL" | tr '\n' ' ')"
         "EMO_VERIFY_LOOPBACK_FOREIGN=$(foreign_channel_vars "$CHANNEL" | tr '\n' ' ')"
     )
-    run_constructed "${BASE_ENV[@]}" "${COLLECTED_ENV[@]}" "${LOOPBACK_ENV[@]}" \
+    # Bash 3.2 with nounset requires guarding an empty array expansion.
+    # COLLECTED_ENV is empty for a channel with no required variables, such as
+    # wechat now that the deprecated desktop credentials are gone.
+    run_constructed "${BASE_ENV[@]}" ${COLLECTED_ENV[@]+"${COLLECTED_ENV[@]}"} \
+        "${LOOPBACK_ENV[@]}" \
         "$PYTHON" "$LOOPBACK_DAEMON" run --home "$EMO_HOME" \
         >"$LOGS/daemon.log" 2>&1 &
     DAEMON_PID=$!
     evidence "channel=$CHANNEL" "phase=daemon-start" "mode=loopback" \
         "daemon=loopback-fake" "home=$EMO_HOME" "platform=not-contacted"
 else
-    run_constructed "${BASE_ENV[@]}" "${COLLECTED_ENV[@]}" \
+    # Bash 3.2 with nounset requires guarding an empty array expansion.
+    run_constructed "${BASE_ENV[@]}" ${COLLECTED_ENV[@]+"${COLLECTED_ENV[@]}"} \
         "EMO_ALLOW_SEND=0" \
         "EMO_ALLOWED_CHANNELS=$CHANNEL_ID" \
         "EMO_ALLOWED_CONVERSATIONS=$TARGET" \
