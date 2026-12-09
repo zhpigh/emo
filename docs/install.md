@@ -623,6 +623,23 @@ Set these in the environment that starts `emo-daemon`, never in the repository:
   file send, downloads, replies, and templates are not. Meta normally requires
   a public HTTPS webhook for inbound, and public ingress/cloud relays remain
   paused. See [emo-channel-whatsapp](subsystems/emo-channel-whatsapp.md).
+- WeChat Customer Service (`wechat-kf`): `EMO_WECHAT_KF_CORP_ID`,
+  `EMO_WECHAT_KF_CORP_SECRET`, `EMO_WECHAT_KF_CALLBACK_TOKEN`,
+  `EMO_WECHAT_KF_ENCODING_AES_KEY`, and `EMO_WECHAT_KF_OPEN_KF_ID` are all
+  required together; a partial configuration is a configuration error, not a
+  silent fallback. This is the official per-person WeChat channel: it reads
+  different people's messages in real time and sends to a chosen person, whose
+  destination is the opaque per-person ref carried by the inbound message.
+  Text only. Every outbound message requires a single-use owner approval
+  bound to the channel, the destination, and the body; MCP cannot mint or
+  satisfy it, so the send is driven from `emo-cli`. The official limits are
+  enforced fail-closed: at most 5 messages per customer within 48 hours of
+  that customer's last message, and no send outside that window. Inbound needs
+  an owner-operated public HTTPS gateway forwarding to emo's private Unix
+  ingress; emo opens no public listener and runs no relay. This path requires
+  a verified enterprise entity and a created customer-service account, and it
+  has not been verified against a real tenant. See
+  [emo-channel-wechat-kf](subsystems/emo-channel-wechat-kf.md).
 - Matrix (`matrix`): `EMO_MATRIX_ACCESS_TOKEN`, `EMO_MATRIX_HOMESERVER`
   (validated HTTPS base URL), and `EMO_MATRIX_ROOMS` (comma-separated raw room IDs
   such as `!room:example.org`). Sending is disabled by default; set
@@ -686,6 +703,7 @@ invitations are manual administrator work and cannot be automated by emo:
 - [Google Chat owner checklist](subsystems/emo-channel-googlechat.md#owner-supplied-requirements)
 - [LINE boundary and future inbound prerequisites](subsystems/emo-channel-line.md#prerequisites-for-a-future-inbound-slice)
 - [WhatsApp Cloud owner and inbound checklist](subsystems/emo-channel-whatsapp.md#owner-supplied-outbound-requirements)
+- [WeChat Customer Service enterprise prerequisite](subsystems/emo-channel-wechat-kf.md#enterprise-entity-prerequisite)
 - [Matrix owner checklist](subsystems/emo-channel-matrix.md#owner-supplied-requirements)
 - [Mastodon owner checklist](subsystems/emo-channel-mastodon.md#owner-supplied-requirements)
 - [X owner checklist](subsystems/emo-channel-x.md#readiness-and-live-acceptance)

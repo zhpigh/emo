@@ -2648,6 +2648,19 @@ pub fn guide_text() -> String {
          Messenger receive remains unimplemented. WhatsApp Cloud inbound is limited to the owner-operated \
          HTTPS gateway and private Unix ingress contract described in the channel guide; do not claim live \
          Meta delivery without owner callback evidence.\n\n\
+         WeChat Customer Service (`wechat-kf`, 微信客服) is the official per-person WeChat \
+         channel and is separate from both `wechat` and `wecom`. It reads different people's \
+         messages in real time and sends to a chosen person, whose destination is the opaque \
+         `opaque_<hex>` per-person ref carried by the inbound message, never a raw platform \
+         identifier. It is text only. Every outbound message requires a single-use owner \
+         approval bound to the channel, destination, and body; MCP cannot mint or satisfy it, \
+         so the send is driven from `emo send --channel wechat-kf`. The official limits are \
+         enforced fail-closed: at most 5 messages per customer within 48 hours of that \
+         customer's last message, and no send outside that window. Inbound needs an \
+         owner-operated public HTTPS gateway forwarding to the private Unix ingress; emo opens \
+         no public listener and runs no relay. This path requires a verified enterprise entity \
+         and a created customer-service account, and it is not verified against a real tenant; \
+         the release notes state that v0.2.0 does not implement it.\n\n\
          Email (`email`, 邮件) is one unified channel: mailboxes and providers are internal \
          accounts, not separate channels. CLI email sends use the separate `emo --home <home> send --channel email` recipe: \
          one bounded JSON header line and the body via an in-memory stdin pipe, never argv or shell history. \

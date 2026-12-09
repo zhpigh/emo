@@ -29,6 +29,7 @@ emo-channel-teams.workspace = true
 emo-channel-telegram.workspace = true
 emo-channel-viber.workspace = true
 emo-channel-wechat-ilink.workspace = true
+emo-channel-wechat-kf.workspace = true
 emo-channel-whatsapp.workspace = true
 emo-channel-x.workspace = true
 emo-channel-xiaohongshu.workspace = true

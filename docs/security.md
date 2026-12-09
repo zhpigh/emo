@@ -55,6 +55,17 @@ the platform source, handles any public TLS itself, and injects
 absent or the connection is refused. Forwarding headers from a platform are
 never accepted as authentication.
 
+The WeChat Customer Service callback is the second channel that uses this
+private ingress. Its public HTTPS edge is an owner-operated gateway exactly like
+the WhatsApp Cloud one: emo opens no public listener, runs no relay, tunnel, or
+VPS, and is never auto-started behind a gateway. The official WeCom callback
+signature (`SHA1` over the sorted token, timestamp, nonce, and the *encrypted*
+payload) is verified again on the private hop, and the AES-256-CBC payload is
+decrypted there. The decrypted callback names the customer-service account and
+carries the encrypted pull token; it never carries a message body. The
+per-person identity the AI addresses is an HMAC-derived opaque ref, so the raw
+`external_userid` never leaves the daemon process.
+
 The gateway must preserve the original body, complete request target including
 its query, and signature headers, and must not log bodies, tokens, cookies,
 signature secrets, or full query strings. It may return platform success only
@@ -84,7 +95,7 @@ to deny sending. A Harness can still be steered by a malicious message body, so
 use narrow channel and destination allowlists when enabling sends:
 
 - `EMO_ALLOW_SEND=0` is the global kill switch (`1`, `true`, `false`, and `0` are accepted).
-- `EMO_ALLOWED_CHANNELS=feishu,dingtalk,qq,discord,wecom,wechat,telegram,googlechat,matrix,whatsapp,mastodon,messenger,viber,slack,line,email,teams,x`
+- `EMO_ALLOWED_CHANNELS=feishu,dingtalk,qq,discord,wecom,wechat,wechat-kf,telegram,googlechat,matrix,whatsapp,mastodon,messenger,viber,slack,line,email,teams,x`
   is a comma-separated channel allowlist.
   Only channels the daemon actually loaded can send: configured host-native
   adapters, and plugin-backed channels whose plugin is installed and enabled.
@@ -108,7 +119,11 @@ use narrow channel and destination allowlists when enabling sends:
   `user:<participant_id>,conversation:<dm_conversation_id>`; Messenger uses
   `psid:<PSID>` with a separate explicit Page-scoped PSID allowlist and
   `EMO_MESSENGER_SEND_AUTHORIZED=true`; Viber uses `user:<viber_user_id>` and
-  also requires an exact match in `EMO_VIBER_ALLOWED_RECEIVERS`; Microsoft Teams
+  also requires an exact match in `EMO_VIBER_ALLOWED_RECEIVERS`; WeChat
+  Customer Service uses the opaque `opaque_<hex>` per-person ref carried by the
+  inbound message, never a raw platform identifier, and every send additionally
+  requires a single-use owner approval bound to the channel, the destination,
+  and the body; Microsoft Teams
   destinations use the full `<official-service-url>|conversation:<conversation-id>`
   reference, and Teams outbound replies are rejected. Google Chat uses a local
   service-account key file and pins requests to official Google OAuth and Chat

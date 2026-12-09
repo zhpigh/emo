@@ -1,10 +1,11 @@
 use std::io;
+use std::sync::Arc;
 
 use clap::{Parser, Subcommand};
 use emo_core::Policy;
 use emo_daemon::confirmation::confirmation_key_from_env;
 use emo_daemon::{ChannelSource, EmoPaths, IpcClient, ServerConfig, start_with_channels};
-use emo_webhook::WebhookConfig;
+use emo_webhook::{WebhookConfig, WebhookRegistry};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -67,6 +68,30 @@ fn comma_list(name: &str) -> Result<Vec<String>, Box<dyn std::error::Error>> {
     }
 }
 
+/// Build the shared WeChat Customer Service runtime when the private ingress
+/// carries a WeChat Customer Service connection.
+///
+/// The runtime handle is created before the channel set exists, so the
+/// callback adapter can already be registered with the private ingress. The
+/// handle is empty until the channel factory installs the connection's parts
+/// into it; a callback that arrives before that is refused as unavailable
+/// rather than acknowledged against a half-initialized connection.
+fn wechat_kf_runtime(
+    registry: &WebhookRegistry,
+) -> Result<Option<Arc<emo_channel_wechat_kf::WeChatKfRuntime>>, Box<dyn std::error::Error>> {
+    let Some(diagnostic) = registry
+        .diagnostics()
+        .into_iter()
+        .find(|diagnostic| diagnostic.profile.channel == emo_channel_wechat_kf::CHANNEL_ID)
+    else {
+        return Ok(None);
+    };
+    let connection_id = diagnostic.profile.connection_id;
+    Ok(Some(emo_channel_wechat_kf::WeChatKfRuntime::empty(
+        connection_id,
+    )))
+}
+
 fn policy_from_env() -> Result<Policy, Box<dyn std::error::Error>> {
     let allow_send = match std::env::var("EMO_ALLOW_SEND") {
         Ok(value) => match value.as_str() {
@@ -123,6 +148,27 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     )?;
                 }
             }
+            // The WeChat Customer Service callback half and its channel half
+            // must share one transport and one per-person state. The ingress
+            // is part of the daemon's configuration and is therefore built
+            // here, before the channel set exists. The runtime handle bridges
+            // that ordering: the callback adapter resolves the connection's
+            // parts through the handle, and the channel factory installs them
+            // while the daemon owns the exclusive home lock.
+            let wechat_kf_runtime = wechat_kf_runtime(&webhook.registry)?;
+            if let Some(runtime) = wechat_kf_runtime.as_ref() {
+                let adapter: Arc<dyn emo_webhook::WebhookAdapter> =
+                    emo_channel_wechat_kf::WeChatKfWebhookAdapter::with_runtime_handle(
+                        runtime.clone(),
+                    );
+                for diagnostic in webhook.registry.diagnostics() {
+                    if diagnostic.profile.channel == emo_channel_wechat_kf::CHANNEL_ID {
+                        webhook
+                            .registry
+                            .register_adapter(&diagnostic.profile.connection_id, adapter.clone())?;
+                    }
+                }
+            }
             let config = ServerConfig {
                 policy: policy_from_env()?,
                 webhook,
@@ -131,6 +177,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             };
             let plugin_root = paths.root.join("plugins");
             let factory_paths = paths.clone();
+            let factory_runtime = wechat_kf_runtime.clone();
             // Plugin discovery and host-native construction run inside the
             // daemon's exclusive home lock. A concurrent
             // `emo plugin enable|disable|remove` therefore either completes
@@ -138,7 +185,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             // observes a half-applied plugin state. A channel id supplied by
             // both paths fails closed instead of loading twice.
             let source = ChannelSource::Factory(Box::new(move || {
-                emo_daemon::host_channels::load_channels(plugin_root, &factory_paths)
+                if let Some(runtime) = factory_runtime.as_ref() {
+                    // Installing the official configuration performs no
+                    // network I/O and reads only the daemon's environment.
+                    emo_channel_wechat_kf::install_from_env(runtime)?;
+                }
+                emo_daemon::host_channels::load_channels(
+                    plugin_root,
+                    &factory_paths,
+                    factory_runtime.as_ref(),
+                )
             }));
             let handle = start_with_channels(paths, config, source)
                 .await

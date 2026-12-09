@@ -760,7 +760,11 @@ fn log_message_id<'a>(channel: &str, message_id: &'a str) -> &'a str {
 }
 
 fn log_conversation_id<'a>(channel: &str, conversation_id: &'a str) -> &'a str {
-    if matches!(channel, "mastodon" | "messenger" | "whatsapp") {
+    // The WeChat Customer Service conversation id is the opaque per-person
+    // ref. It is derived rather than raw, but it still identifies one person
+    // within the deployment, so it is redacted alongside the other
+    // per-person identifiers.
+    if matches!(channel, "mastodon" | "messenger" | "whatsapp" | "wechat-kf") {
         "<redacted>"
     } else {
         conversation_id

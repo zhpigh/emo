@@ -24,6 +24,7 @@ This matrix records emo implementation capability, not live platform authorizati
 | `x` | X | Yes | Yes | Yes | No | No | Official API v2 DMs; sends fail closed in MCP and require the human CLI confirmation flow |
 | `line` | LINE | Yes | **No** | Yes | No | No | Official Messaging API push only; owner approval of the exact pending send is required |
 | `whatsapp` | WhatsApp Cloud | Yes | Yes | Yes | No | No | Official Cloud API outbound text plus owner-operated HTTPS gateway → private Unix ingress; signed text events only, while status callbacks, non-text messages, other subscribed fields, and unusable items are counted as ignored metadata and never forwarded; no attachments |
+| `wechat-kf` | 微信客服 | Yes | Yes | Yes | No | No | Official WeCom Customer Service API (`qyapi.weixin.qq.com`): encrypted signed callback → owner-operated HTTPS gateway → private Unix ingress → `kf/sync_msg` pull, and `kf/send_msg` to a chosen customer; text only, per-person opaque refs, at most 5 outbound messages per customer within 48 hours of that customer's last message, every send needs a single-use owner approval; requires a verified enterprise entity and is not verified against a real tenant |
 
 `send_file` and `download` describe adapter implementation. A supported trait method does not bypass the daemon's file root, channel allowlist, conversation allowlist, size limits, or rate budget.
 

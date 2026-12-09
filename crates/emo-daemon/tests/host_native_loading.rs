@@ -10,7 +10,7 @@ use std::sync::Mutex;
 
 use emo_core::EmoError;
 use emo_daemon::EmoPaths;
-use emo_daemon::host_channels::{HOST_NATIVE_ADAPTERS, load, load_channels, merge};
+use emo_daemon::host_channels::{HOST_NATIVE_ADAPTERS, LoadContext, load, load_channels, merge};
 
 /// `std::env` is process-wide; the two tests share one lock.
 static ENVIRONMENT: Mutex<()> = Mutex::new(());
@@ -155,7 +155,7 @@ fn production_factory_loads_the_required_host_native_channels_offline() {
     let home = tempfile::tempdir().unwrap();
     let paths = EmoPaths::from_home(home.path());
     let plugin_root = home.path().join("plugins");
-    let channels = load_channels(plugin_root, &paths)
+    let channels = load_channels(plugin_root, &paths, None)
         .expect("the production factory must load configured host-native channels");
 
     let loaded: Vec<&str> = channels.iter().map(|channel| channel.id()).collect();
@@ -185,7 +185,11 @@ fn a_channel_id_from_two_providers_fails_closed() {
 
     let home = tempfile::tempdir().unwrap();
     let paths = EmoPaths::from_home(home.path());
-    let host_channels = load(&paths).expect("host-native channels must load");
+    let host_channels = load(&LoadContext {
+        paths: &paths,
+        wechat_kf: None,
+    })
+    .expect("host-native channels must load");
 
     // A second provider for the same channel id, as if an installed plugin also
     // declared `email`. The merge must reject the duplicate instead of loading

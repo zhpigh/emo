@@ -18,6 +18,7 @@ and the [no-persistence decision](../adr/0002-no-message-storage.md).
 | [emo-channel-qq](emo-channel-qq.md) | Official QQ Bot gateway and OpenAPI v2 transport |
 | [emo-channel-discord](emo-channel-discord.md) | Official Discord Bot Gateway and REST text channel |
 | [emo-channel-wechat-ilink](emo-channel-wechat-ilink.md) | Official Tencent iLink/ClawBot direct text channel `wechat` / `微信` |
+| [emo-channel-wechat-kf](emo-channel-wechat-kf.md) | Official WeChat Customer Service per-person channel `wechat-kf` / `微信客服`; 48-hour and 5-message limits enforced fail-closed; public HTTPS edge remains user-owned |
 | [emo-channel-wechat-desktop](emo-channel-wechat-desktop.md) | Historical AX detection-only connector; not a daemon send/receive provider |
 | [emo-channel-wecom](emo-channel-wecom.md) | Official WeCom Intelligent Bot channel `wecom` / `企业微信` |
 | [emo-channel-email](emo-channel-email.md) | Unified email channel over rustls IMAP/SMTP transports |
@@ -60,6 +61,7 @@ Cross-cutting material:
 - [QQ owner checklist](emo-channel-qq.md#owner-supplied-requirements)
 - [Discord owner checklist](emo-channel-discord.md#owner-supplied-requirements)
 - [WeChat owner checklist](emo-channel-wechat-ilink.md#配置)
+- [WeChat Customer Service owner checklist](emo-channel-wechat-kf.md#enterprise-entity-prerequisite)
 - [WeCom owner checklist](emo-channel-wecom.md#owner-supplied-requirements)
 - [Slack owner checklist](emo-channel-slack.md#owner-supplied-requirements)
 - [Microsoft Teams owner checklist](emo-channel-teams.md#owner-supplied-requirements)

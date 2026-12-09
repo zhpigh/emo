@@ -686,7 +686,7 @@ async fn run(cli: Cli, operation: Operation, request_id: &str) -> Result<ExitCod
             {
                 if !supports_cli_approval(&args.channel) {
                     return Err(EmoError::InvalidInput(
-                        "confirmed send is supported only for X and official iLink WeChat text messages".into(),
+                        "confirmed send is supported only for X, official iLink WeChat, and WeChat Customer Service text messages".into(),
                     ));
                 }
                 let conversation_id = args.conversation_id.clone().ok_or(
@@ -771,12 +771,16 @@ async fn run(cli: Cli, operation: Operation, request_id: &str) -> Result<ExitCod
                 } else if let Some(text) = args.text.clone() {
                     Outbound::Text(zeroize::Zeroizing::new(text))
                 } else if let Some(path) = args.file {
-                    // Google Chat, Microsoft Teams, and WhatsApp Cloud are
-                    // text-only channels.
-                    if matches!(args.channel.as_str(), "googlechat" | "teams" | "whatsapp") {
+                    // Google Chat, Microsoft Teams, WhatsApp Cloud, and
+                    // WeChat Customer Service are text-only channels.
+                    if matches!(
+                        args.channel.as_str(),
+                        "googlechat" | "teams" | "whatsapp" | "wechat-kf"
+                    ) {
                         let display_name = match args.channel.as_str() {
                             "whatsapp" => "WhatsApp Cloud",
                             "googlechat" => "Google Chat",
+                            "wechat-kf" => "WeChat Customer Service",
                             _ => "Microsoft Teams",
                         };
                         return Err(EmoError::InvalidInput(format!(
@@ -1600,8 +1604,14 @@ fn validate_desktop_target_label(label: Option<&str>) -> Result<(), EmoError> {
     Ok(())
 }
 
+/// Whether the CLI may drive this channel's explicit owner-approval flow.
+///
+/// The WeChat Customer Service channel is included because every outbound
+/// message must carry a single-use owner approval bound to the channel, the
+/// destination, and the body. The CLI is an owner-operated surface, so it is
+/// the place where that approval is produced and consumed.
 fn supports_cli_approval(channel: &str) -> bool {
-    matches!(channel, "x" | "wechat")
+    matches!(channel, "x" | "wechat" | "wechat-kf")
 }
 
 /// Route one outbound CLI send to the daemon command that carries it.
@@ -2743,10 +2753,11 @@ mod tests {
     // --- LINE owner-confirmation slice (PR #37) ---
 
     #[test]
-    fn cli_approval_supports_x_and_official_wechat_only() {
+    fn cli_approval_supports_x_and_the_two_official_wechat_channels_only() {
         assert!(supports_cli_approval("x"));
         assert!(supports_cli_approval("wechat"));
-        for channel in ["feishu", "line", "email", "wechat-desktop"] {
+        assert!(supports_cli_approval("wechat-kf"));
+        for channel in ["feishu", "line", "email", "wechat-desktop", "wecom"] {
             assert!(
                 !supports_cli_approval(channel),
                 "unexpected approval route for {channel}"
