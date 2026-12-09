@@ -468,7 +468,7 @@ impl Channel for WhatsAppChannel {
             can_send_text: true,
             can_send_file: false,
             can_download: false,
-            // WhatsApp Cloud reports no operational readiness marker. ADR 0013
+            // WhatsApp Cloud reports no operational readiness marker. ADR 0022
             // states that configuration readiness is local only, and live
             // token validity, business verification and template approval
             // stay unverified, so the marker stays unset.
