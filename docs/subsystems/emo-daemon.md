@@ -213,11 +213,9 @@ types and the deterministic reference model live in the `emo-collab` crate;
 the daemon owns the runtime instance. `emo-api` re-exports the whole contract,
 so `emo_api::SessionFacts` and friends keep working.
 
-The normative decision is ADR 0017, `docs/adr/0017-unified-collaboration-contract.md`.
-PR #115 renumbers the collaboration ADR to that path and introduces the
-numbering guard; the daemon wiring does not depend on that PR, so this page
-names the final path in prose rather than linking a file that a different
-pull request moves.
+The normative decision is
+[ADR 0017](../adr/0017-unified-collaboration-contract.md). PR #115 renumbered
+the collaboration ADR to that path and introduced the ADR-numbering guard.
 
 ### Identity comes from the connection, never from the request body
 
