@@ -1,7 +1,16 @@
 # ADR 0013: WhatsApp Cloud uses a user-owned inbound gateway
 
-- Status: Accepted for the first-stage offline contract
+- Status: Accepted for the first-stage offline contract; the inbound half is
+  superseded by [ADR 0016](0016-whatsapp-per-contact-opaque-reference.md)
 - Date: 2026-12-08
+
+> **Superseded in part.** ADR 0016 replaces the outbound-only inbound seam with
+> per-contact addressing: an inbound message now yields a scoped opaque contact
+> reference, the daemon resolves it in memory, and every send is bound to one
+> explicit single-use approval. It also supplies the owner-operated gateway as
+> a separate loopback-only process. Everything else here — the send-response
+> contract, the rate-limit classification, the fail-closed outcomes, and the
+> ban on public listeners, tunnels, proxies, and cloud relays — still stands.
 
 ## Context
 

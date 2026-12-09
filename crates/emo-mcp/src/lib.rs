@@ -339,13 +339,31 @@ pub fn tool_definitions() -> Vec<Value> {
             }
         }),
         json!({
+            "name": "whatsapp_gateway_start",
+            "description": "Report whether the owner-operated WhatsApp Cloud callback path is ready, and start the owner-initiated gateway check. The WhatsApp Cloud inbound path is owner-operated: the public HTTPS edge is the owner's, and the daemon keeps its private Unix socket. This tool starts nothing on the public internet, registers no webhook with Meta, and returns only metadata: connection id, readiness status, effective capabilities, and whether the local gateway socket exists. It never returns a token, a secret, a phone number, or a message body. A WhatsApp Cloud send is never performed here: sends require the human-confirmed `emo send --channel whatsapp` flow.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "whatsapp_gateway_status",
+            "description": "Return the current status of the owner-operated WhatsApp Cloud callback path: the configured connection's readiness, its effective capabilities, and whether the daemon's private gateway socket is present. Metadata only. Never returns a token, a secret, a phone number, or a message body, and never starts a gateway.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            }
+        }),
+        json!({
             "name": "send_message",
-            "description": "Send a text message or a local file through a connected channel, including the unified email channel. Ask the user to confirm the channel, destination, and body first; the send cannot be undone. X sends fail closed here and require the human-confirmed emo CLI flow. Google Chat (googlechat), Microsoft Teams (teams), LINE (line), Matrix (matrix), WhatsApp Cloud (whatsapp), Mastodon (mastodon), Viber (viber), and X (x) are text-only; file_path is unsupported for all eight. Microsoft Teams rejects reply_to; Matrix replies are also unsupported. Personal WeChat (wechat) uses the official iLink beta direct-text path and requires daemon prepare_send plus one-time approval; desktop_target_label is ignored. LINE supports explicit push only; receive and reply are unavailable pending an owner-approved inbound path. LINE sends are prepared by the daemon but not executed until the owner approves the exact pending operation with `emo approve-line-send`; MCP cannot approve it. WhatsApp Cloud is outbound-only and does not support receive, replies, or templates. Mastodon sends are replies only and require reply_to. Viber receive is blocked pending owner-approved public webhook ingress. WeCom (wecom, 企业微信) is a separate official send/receive channel, not an alternative route to reach personal WeChat. Use slack for Slack, googlechat for Google Chat, teams for Microsoft Teams, line for LINE, matrix for Matrix, whatsapp for WhatsApp Cloud, mastodon for Mastodon, viber for Viber, x for X, and email for email; these are separate channels.",
+            "description": "Send a text message or a local file through a connected channel, including the unified email channel. Ask the user to confirm the channel, destination, and body first; the send cannot be undone. X sends fail closed here and require the human-confirmed emo CLI flow. Google Chat (googlechat), Microsoft Teams (teams), LINE (line), Matrix (matrix), WhatsApp Cloud (whatsapp), Mastodon (mastodon), Viber (viber), and X (x) are text-only; file_path is unsupported for all eight. Microsoft Teams rejects reply_to; Matrix replies are also unsupported. Personal WeChat (wechat) uses the official iLink beta direct-text path and requires daemon prepare_send plus one-time approval; desktop_target_label is ignored. LINE supports explicit push only; receive and reply are unavailable pending an owner-approved inbound path. LINE sends are prepared by the daemon but not executed until the owner approves the exact pending operation with `emo approve-line-send`; MCP cannot approve it. WhatsApp Cloud (whatsapp) receives through the owner-operated callback gateway and addresses each contact by an opaque contact reference learned from that person's inbound message; it has no reply reference and no template sending. WhatsApp Cloud sends fail closed here and require the human-confirmed `emo send --channel whatsapp` flow; MCP cannot mint a per-send confirmation. Mastodon sends are replies only and require reply_to. Viber receive is blocked pending owner-approved public webhook ingress. WeCom (wecom, 企业微信) is a separate official send/receive channel, not an alternative route to reach personal WeChat. Use slack for Slack, googlechat for Google Chat, teams for Microsoft Teams, line for LINE, matrix for Matrix, whatsapp for WhatsApp Cloud, mastodon for Mastodon, viber for Viber, x for X, and email for email; these are separate channels.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "channel": { "type": "string", "description": "Channel id, for example feishu, dingtalk, qq, discord, slack, telegram, googlechat (official Google Chat API), teams (Microsoft Teams ACS Socket Mode), line (official LINE Messaging API push only), matrix (official Matrix Client-Server API), whatsapp (official WhatsApp Cloud API, outbound-only), mastodon (official Mastodon API), viber (official Viber Bot API, outbound-only), wechat (official Tencent iLink beta direct text, per-send approval) or wecom (official Enterprise WeChat, separate channel), x (X official API v2 DMs), or email. X requires the human CLI confirmation flow and is rejected here." },
-                    "conversation_id": { "type": "string", "description": "Feishu chat id; DingTalk, QQ, or WeCom user:<id> / group:<id>; Discord channel:<channel_id>; Slack channel:<channel_id> / dm:<app_dm_id>; Telegram chat:<numeric_chat_id> or chat:<numeric_chat_id>:topic:<topic_id>; Google Chat spaces/{space_id}; Teams <official-service-url>|conversation:<conversation-id>; LINE user:U<userId>, group:C<groupId>, or room:R<roomId>; Matrix raw room id such as !room:example.org; WhatsApp Cloud phone:<8-15 decimal digits>; Mastodon mention:<account_id>; Viber user:<viber_user_id>; X user:<participant_id> / conversation:<dm_conversation_id>; opaque email:draft:<random> handle returned by email preparation." },
+                    "channel": { "type": "string", "description": "Channel id, for example feishu, dingtalk, qq, discord, slack, telegram, googlechat (official Google Chat API), teams (Microsoft Teams ACS Socket Mode), line (official LINE Messaging API push only), matrix (official Matrix Client-Server API), whatsapp (official WhatsApp Cloud API, owner-operated callback gateway), mastodon (official Mastodon API), viber (official Viber Bot API, outbound-only), wechat (official Tencent iLink beta direct text, per-send approval) or wecom (official Enterprise WeChat, separate channel), x (X official API v2 DMs), or email. X requires the human CLI confirmation flow and is rejected here." },
+                    "conversation_id": { "type": "string", "description": "Feishu chat id; DingTalk, QQ, or WeCom user:<id> / group:<id>; Discord channel:<channel_id>; Slack channel:<channel_id> / dm:<app_dm_id>; Telegram chat:<numeric_chat_id> or chat:<numeric_chat_id>:topic:<topic_id>; Google Chat spaces/{space_id}; Teams <official-service-url>|conversation:<conversation-id>; LINE user:U<userId>, group:C<groupId>, or room:R<roomId>; Matrix raw room id such as !room:example.org; WhatsApp Cloud opaque contact reference learned from that contact's inbound message; Mastodon mention:<account_id>; Viber user:<viber_user_id>; X user:<participant_id> / conversation:<dm_conversation_id>; opaque email:draft:<random> handle returned by email preparation." },
                     "text": { "type": "string" },
                     "file_path": { "type": "string", "description": "Path inside EMO_SEND_ROOT for channels that support file sends; arbitrary local paths are rejected. Google Chat (googlechat), Microsoft Teams (teams), LINE (line), Matrix (matrix), WhatsApp Cloud (whatsapp), Mastodon (mastodon), Viber (viber), and X (x) are text-only and reject file_path." },
                     "reply_to": { "type": "string", "description": "Reply reference for channels that support replies; Microsoft Teams rejects it, LINE reply is unavailable pending an owner-approved inbound path, Matrix replies are unsupported, and WhatsApp Cloud replies are unsupported. Mastodon requires the inbound envelope message_id as reply_to: mention:<account_id>:<status_id> for a status observed in an authenticated mention notification." },
@@ -646,6 +664,54 @@ async fn call_tool(client: &IpcClient, params: Option<&Value>) -> Result<String,
                 }
             }
         }
+        "whatsapp_gateway_start" | "whatsapp_gateway_status" => {
+            // The WhatsApp Cloud callback path is owner-operated. Both tools
+            // report metadata only: which connection is configured, whether it
+            // is ready, which capabilities are effective, and whether the
+            // daemon's private socket is present. They never return a token,
+            // a secret, a phone number, or a message body, and they never
+            // start a public listener, a tunnel, or a relay.
+            let response = client
+                .request(Command::ListConnections)
+                .await
+                .map_err(ToolError::from)?;
+            let ResponseBody::Connections { connections } = response else {
+                return Err(ToolError::new(
+                    "ipc_error",
+                    "unexpected connections response",
+                ));
+            };
+            let whatsapp: Vec<_> = connections
+                .into_iter()
+                .filter(|connection| connection.profile.channel == "whatsapp")
+                .map(|connection| {
+                    // The profile's `platform_identity` is the business phone
+                    // number id. It identifies a specific business number, so
+                    // it is not returned here; only whether one is bound is.
+                    let phone_number_bound = connection.profile.platform_identity.is_some();
+                    serde_json::json!({
+                        "connection_id": connection.profile.connection_id,
+                        "status": connection.status,
+                        "reason": connection.reason,
+                        "adapter_available": connection.adapter_available,
+                        "effective_capabilities": connection.effective_capabilities,
+                        "phone_number_bound": phone_number_bound,
+                        "challenge_capable": connection
+                            .effective_capabilities
+                            .contains(&emo_webhook::WebhookCapability::Challenge),
+                        "inbound_event_capable": connection
+                            .effective_capabilities
+                            .contains(&emo_webhook::WebhookCapability::InboundEvent),
+                    })
+                })
+                .collect();
+            json!({
+                "channel": "whatsapp",
+                "gateway_socket_present": gateway_socket_present(),
+                "connections": whatsapp,
+                "next_step": "The public HTTPS edge, the TLS certificate, the Meta webhook subscription, and the gateway process are the owner's to run. Start the edge with `emo whatsapp gateway`, and verify the configuration with `emo whatsapp doctor`.",
+            })
+        }
         "send_message" => {
             let channel = required_string(&arguments, "channel")?;
             let mut conversation_id = required_string(&arguments, "conversation_id")?;
@@ -681,8 +747,8 @@ async fn call_tool(client: &IpcClient, params: Option<&Value>) -> Result<String,
                     "LINE reply is unavailable until an owner-approved inbound path exists",
                 ));
             }
-            // WhatsApp Cloud is outbound-only: receive, replies, and templates
-            // are not supported, so a reply request fails closed here.
+            // WhatsApp Cloud has no reply reference and no template sending: a
+            // reply request fails closed here.
             if channel == "whatsapp" && reply_to.is_some() {
                 return Err(ToolError::new(
                     "invalid_input",
@@ -734,6 +800,16 @@ async fn call_tool(client: &IpcClient, params: Option<&Value>) -> Result<String,
                     return Err(ToolError::new("invalid_input", "provide text or file_path"));
                 }
             };
+            if channel == "whatsapp" {
+                // A WhatsApp Cloud send needs a per-send owner confirmation
+                // bound to one contact, one body, and one destination. MCP
+                // cannot mint that confirmation, so it must not create the
+                // approval either: the one-time code would otherwise reach a
+                // harness. The owner runs `emo send --channel whatsapp --to
+                // <opaque-contact-ref>` in a terminal instead.
+                let outcome = SendOutcome::not_sent("human_confirmation_required");
+                return Ok(serde_json::to_string_pretty(&outcome).unwrap_or_else(|_| "{}".into()));
+            }
             if channel == "email" {
                 let mut request = email.clone().ok_or_else(|| {
                     ToolError::new(
@@ -816,6 +892,14 @@ async fn call_tool(client: &IpcClient, params: Option<&Value>) -> Result<String,
     } else {
         Ok(text)
     }
+}
+
+/// Whether the daemon's private webhook socket is present on disk.
+///
+/// This is a presence check on a path, not a connection. It reveals nothing
+/// about the socket's contents and it never opens the socket.
+fn gateway_socket_present() -> bool {
+    emo_daemon::EmoPaths::discover().webhook_socket().exists()
 }
 
 /// Render a daemon response as an MCP value.
@@ -1146,6 +1230,8 @@ mod tests {
             "read_desktop_conversation",
             "wechat_login_start",
             "wechat_login_status",
+            "whatsapp_gateway_start",
+            "whatsapp_gateway_status",
         ] {
             assert!(names.iter().any(|name| name == required));
         }
@@ -1350,22 +1436,29 @@ mod tests {
     }
 
     #[test]
-    fn whatsapp_is_advertised_as_outbound_text_only() {
+    fn whatsapp_is_advertised_as_a_gateway_receive_and_per_send_approval_channel() {
         let send = tool_definitions()
             .into_iter()
             .find(|tool| tool["name"] == "send_message")
             .unwrap();
+        let description = send["description"].as_str().unwrap();
         assert!(
-            send["description"]
-                .as_str()
-                .unwrap()
-                .contains("outbound-only")
+            description.contains("owner-operated callback gateway"),
+            "{description}"
+        );
+        assert!(
+            description.contains("opaque contact reference"),
+            "{description}"
+        );
+        assert!(
+            !description.contains("outbound-only"),
+            "WhatsApp Cloud now receives through the owner gateway"
         );
         assert!(
             send["inputSchema"]["properties"]["conversation_id"]["description"]
                 .as_str()
                 .unwrap()
-                .contains("phone:<8-15 decimal digits>")
+                .contains("opaque contact reference")
         );
         assert!(
             send["inputSchema"]["properties"]["file_path"]["description"]
@@ -1373,6 +1466,48 @@ mod tests {
                 .unwrap()
                 .contains("WhatsApp Cloud (whatsapp)")
         );
+    }
+
+    #[test]
+    fn the_whatsapp_gateway_tools_expose_only_start_and_status() {
+        let tools = tool_definitions();
+        let names: Vec<&str> = tools
+            .iter()
+            .filter_map(|tool| tool["name"].as_str())
+            .collect();
+        // Exactly two WhatsApp gateway tools, and no tool that would start a
+        // public listener, register a webhook, or return a credential.
+        let mut whatsapp_tools: Vec<&str> = names
+            .iter()
+            .filter(|name| name.starts_with("whatsapp_"))
+            .copied()
+            .collect();
+        whatsapp_tools.sort_unstable();
+        assert_eq!(
+            whatsapp_tools,
+            vec!["whatsapp_gateway_start", "whatsapp_gateway_status"]
+        );
+        for forbidden in [
+            "whatsapp_gateway_stop",
+            "whatsapp_login",
+            "whatsapp_send",
+            "whatsapp_approve",
+            "whatsapp_verify_token",
+        ] {
+            assert!(!names.contains(&forbidden), "{forbidden}");
+        }
+        for name in ["whatsapp_gateway_start", "whatsapp_gateway_status"] {
+            let tool = tools.iter().find(|tool| tool["name"] == name).unwrap();
+            let properties = tool["inputSchema"]["properties"].as_object().unwrap();
+            // Neither tool accepts a token, a secret, a body, or a phone number.
+            assert!(properties.is_empty(), "{name} must take no arguments");
+            assert_eq!(tool["inputSchema"]["additionalProperties"], false);
+            let description = tool["description"].as_str().unwrap();
+            let lowered = description.to_ascii_lowercase();
+            assert!(lowered.contains("metadata"), "{name}");
+            assert!(lowered.contains("never returns a token"), "{name}");
+            assert!(lowered.contains("message body"), "{name}");
+        }
     }
 
     #[tokio::test]

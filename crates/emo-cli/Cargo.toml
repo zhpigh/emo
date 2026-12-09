@@ -24,14 +24,17 @@ emo-harness.workspace = true
 emo-onboarding.workspace = true
 emo-email-onboarding.workspace = true
 emo-store.workspace = true
+emo-whatsapp-gateway.workspace = true
 fs2.workspace = true
 qrcodegen.workspace = true
+reqwest = { workspace = true, features = ["rustls"] }
 rustix = { version = "1", features = ["event", "fs", "process"] }
 libc = "0.2"
 serde.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["process"] }
 toml_edit.workspace = true
+url = "2"
 zeroize.workspace = true
 
 [dev-dependencies]
