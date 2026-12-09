@@ -23,6 +23,7 @@ const ENV_SOCKET: &str = "EMO_WEBHOOK_SOCKET";
 const ENV_GATEWAY_TOKEN: &str = "EMO_WEBHOOK_GATEWAY_TOKEN";
 const ENV_APP_SECRET: &str = "EMO_WHATSAPP_APP_SECRET";
 const ENV_PUBLIC_PATH: &str = "EMO_WHATSAPP_GATEWAY_PATH";
+const ENV_CONNECTION_ID: &str = "EMO_WHATSAPP_GATEWAY_CONNECTION_ID";
 const ENV_PORT: &str = "EMO_WHATSAPP_GATEWAY_PORT";
 const ENV_CERT: &str = "EMO_WHATSAPP_GATEWAY_CERT";
 const ENV_KEY: &str = "EMO_WHATSAPP_GATEWAY_KEY";
@@ -45,6 +46,14 @@ struct Args {
     /// The public path this gateway serves.
     #[arg(long, value_name = "PATH", env = ENV_PUBLIC_PATH, default_value = "/whatsapp")]
     public_path: String,
+    /// The webhook connection id this gateway serves.
+    ///
+    /// The daemon's private socket routes on
+    /// `/v1/webhooks/whatsapp/<connection-id>`. The gateway rewrites the
+    /// public path into that route, so this id must name the connection the
+    /// owner configured in `EMO_WEBHOOK_CONNECTIONS_JSON`.
+    #[arg(long, value_name = "ID", env = ENV_CONNECTION_ID)]
+    connection_id: String,
     /// The loopback port to listen on.
     #[arg(long, value_name = "PORT", env = ENV_PORT, default_value = "8443")]
     port: u16,
@@ -69,6 +78,7 @@ async fn run(args: Args) -> Result<(), String> {
     let port = args.port;
     let config = GatewayConfig {
         public_path: args.public_path,
+        connection_id: args.connection_id,
         socket_path,
         gateway_token,
         app_secret,

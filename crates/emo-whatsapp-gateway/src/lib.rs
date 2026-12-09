@@ -53,6 +53,27 @@ pub const SIGNATURE_HEADER: &str = "x-hub-signature-256";
 /// Meta's app-secret header, sent by some Meta webhook configurations.
 pub const APP_SECRET_HEADER: &str = "x-hub-app-secret";
 
+/// Headers the gateway owns rather than copies.
+///
+/// The daemon's private socket rejects a request that carries any of these
+/// twice, and it rejects `transfer-encoding` outright. Meta's own POST
+/// carries `content-length`, so copying it and then adding another one would
+/// make every real callback fail as a malformed request. These are hop-by-hop
+/// headers: they describe one connection, not the message, so the gateway
+/// replaces them rather than forwarding them.
+const HOP_BY_HOP_HEADERS: &[&str] = &[
+    "connection",
+    "content-length",
+    "expect",
+    "keep-alive",
+    "proxy-authenticate",
+    "proxy-authorization",
+    "te",
+    "trailer",
+    "transfer-encoding",
+    "upgrade",
+];
+
 /// The local configuration of one gateway process.
 ///
 /// Nothing here is a Meta credential the gateway acts on. The app secret is
@@ -61,6 +82,13 @@ pub const APP_SECRET_HEADER: &str = "x-hub-app-secret";
 pub struct GatewayConfig {
     /// The public path this gateway serves, for example `/whatsapp`.
     pub public_path: String,
+    /// The webhook connection id this gateway serves.
+    ///
+    /// The daemon's private socket routes on `/v1/webhooks/<channel>/<id>`.
+    /// The public path is the owner's choice and is not the daemon's route,
+    /// so the gateway rewrites the public path into the daemon's private
+    /// route. This id names the connection the callback belongs to.
+    pub connection_id: String,
     /// The daemon's private socket path (`run/webhook.sock`).
     pub socket_path: PathBuf,
     /// The local forwarder token shared with the daemon.
@@ -77,6 +105,7 @@ impl std::fmt::Debug for GatewayConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("GatewayConfig")
             .field("public_path", &self.public_path)
+            .field("connection_id", &self.connection_id)
             .field("socket_path", &self.socket_path)
             .field("gateway_token", &"<redacted>")
             .field("app_secret", &"<redacted>")
@@ -135,7 +164,34 @@ impl GatewayConfig {
                 "gateway connection limit is outside its allowed range",
             ));
         }
+        if self.connection_id.is_empty()
+            || self.connection_id.len() > 128
+            || !self.connection_id.bytes().all(|byte| {
+                byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.' | b':')
+            })
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "gateway connection id must be a bounded identifier",
+            ));
+        }
         Ok(())
+    }
+
+    /// The daemon's private route for this gateway's callbacks.
+    ///
+    /// The daemon's socket routes on `/v1/webhooks/<channel>/<connection-id>`.
+    /// The public path is the owner's choice, so the gateway rewrites it here
+    /// instead of forwarding Meta's original path. Meta's public path never
+    /// reaches the daemon, and no other connection's route can be reached
+    /// through this gateway.
+    pub fn daemon_target(&self, query: &str) -> String {
+        let mut target = format!("/v1/webhooks/whatsapp/{}", self.connection_id);
+        if !query.is_empty() {
+            target.push('?');
+            target.push_str(query);
+        }
+        target
     }
 }
 
@@ -454,18 +510,50 @@ pub fn verify_inbound(
 
 /// Forward one request to the daemon's private socket.
 ///
-/// The forwarded request preserves the original method, the complete target
-/// including its query string, the signature header, and the untouched body
-/// bytes. The daemon re-verifies the signature as defense in depth.
+/// The forwarded request preserves the original method, the query string, the
+/// signature header, and the untouched body bytes. The daemon re-verifies the
+/// signature as defense in depth.
+///
+/// Two things are deliberately *not* copied from Meta's request:
+///
+/// - **The public path.** The daemon's socket routes on
+///   `/v1/webhooks/whatsapp/<connection-id>`. Meta's public path is the
+///   owner's choice, so the gateway rewrites it into the daemon's route.
+///   Forwarding it unchanged would make every callback unroutable.
+/// - **Hop-by-hop headers.** The daemon rejects a request that carries the
+///   same header twice, and rejects `transfer-encoding` outright. Meta's own
+///   POST carries `content-length`, so copying it and then adding another one
+///   would make every real callback fail as malformed. The gateway owns
+///   `content-length` and `connection` and writes exactly one of each.
 pub async fn forward(
     config: &GatewayConfig,
     request: &InboundRequest,
 ) -> Result<ForwardResponse, ForwardResponse> {
-    let mut head = format!("{} {} HTTP/1.1\r\n", request.method, request.target);
+    // Split the public target into its path and its query. The path is
+    // replaced by the daemon's route; the query is preserved exactly,
+    // because Meta's GET challenge carries its parameters there.
+    let (public_path, query) = match request.target.split_once('?') {
+        Some((path, query)) => (path, query),
+        None => (request.target.as_str(), ""),
+    };
+    if public_path != config.public_path {
+        return Err(ForwardResponse::not_found());
+    }
+    let target = config.daemon_target(query);
+    let mut head = format!("{} {} HTTP/1.1\r\n", request.method, target);
     for (name, value) in &request.headers {
         // The gateway token is the gateway's own credential toward the
         // daemon. It is not the Meta signature and must not replace it.
         if name.eq_ignore_ascii_case(GATEWAY_TOKEN_HEADER) {
+            continue;
+        }
+        // Hop-by-hop headers describe one connection, not the message. The
+        // daemon rejects a duplicated header, so the gateway replaces them
+        // rather than forwarding them.
+        if HOP_BY_HOP_HEADERS
+            .iter()
+            .any(|hop| name.eq_ignore_ascii_case(hop))
+        {
             continue;
         }
         head.push_str(name);
@@ -477,6 +565,8 @@ pub async fn forward(
     head.push_str(": ");
     head.push_str(config.gateway_token.as_str());
     head.push_str("\r\n");
+    // Exactly one content-length, and exactly one connection header. The
+    // gateway owns both.
     head.push_str(&format!("Content-Length: {}\r\n", request.body.len()));
     head.push_str("Connection: close\r\n\r\n");
 
@@ -642,12 +732,9 @@ where
 {
     let (head, body) = read_request(stream, MAX_BODY_BYTES).await?;
     let request = parse_request(&head, &body)?;
-    // Only the configured public path is served. Anything else is not a Meta
-    // callback and never reaches the daemon.
-    let path = request.target.split('?').next().unwrap_or_default();
-    if path != config.public_path {
-        return Ok(ForwardResponse::not_found());
-    }
+    // The public-path check and the rewrite into the daemon's route both live
+    // in `forward`, so there is exactly one definition of which request is
+    // routable.
     verify_inbound(config, &request)?;
     let response = forward(config, &request).await?;
     Ok(response)
@@ -718,6 +805,7 @@ mod tests {
     fn config() -> GatewayConfig {
         GatewayConfig {
             public_path: "/whatsapp".to_owned(),
+            connection_id: "wa-main".to_owned(),
             socket_path: PathBuf::from("/tmp/webhook.sock"),
             gateway_token: Zeroizing::new("synthetic-gateway-token".to_owned()),
             app_secret: Zeroizing::new("synthetic-app-secret".to_owned()),

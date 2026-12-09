@@ -271,8 +271,13 @@ fn a_stale_installed_plugin_package_does_not_block_daemon_startup() {
     previous_core.enable("stale-channel").unwrap();
 
     // The running core is newer. The production factory must still start.
-    let channels = load_channels(plugin_root, &paths)
-        .expect("a stale plugin package must not block daemon startup");
+    let channels = load_channels(
+        plugin_root,
+        &paths,
+        Arc::new(emo_channel_whatsapp::ContactRegistry::new()),
+        "wa-main".to_owned(),
+    )
+    .expect("a stale plugin package must not block daemon startup");
     let loaded: Vec<&str> = channels.iter().map(|channel| channel.id()).collect();
     assert!(
         !loaded.contains(&"stale-channel"),

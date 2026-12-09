@@ -27,6 +27,7 @@ const GATEWAY_TOKEN: &str = "synthetic-gateway-token";
 fn config(socket_path: std::path::PathBuf) -> GatewayConfig {
     GatewayConfig {
         public_path: "/whatsapp".to_owned(),
+        connection_id: "wa-main".to_owned(),
         socket_path,
         gateway_token: zeroize::Zeroizing::new(GATEWAY_TOKEN.to_owned()),
         app_secret: zeroize::Zeroizing::new(APP_SECRET.to_owned()),
@@ -93,8 +94,10 @@ async fn the_gateway_forwards_the_untouched_body_method_and_query() {
     let (socket, handle) = recording_socket().await;
     let config = config(socket);
 
+    // This is the shape of a real Meta callback: the PUBLIC path the owner
+    // configured, and Meta's own `content-length`.
     let head = format!(
-        "POST /v1/webhooks/whatsapp/wa-main?hub.mode=subscribe HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{}: {}\r\n\r\n",
+        "POST /whatsapp?hub.mode=subscribe HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{}: {}\r\n\r\n",
         body.len(),
         SIGNATURE_HEADER,
         signature(&body)
@@ -109,9 +112,16 @@ async fn the_gateway_forwards_the_untouched_body_method_and_query() {
     // The body bytes are byte-for-byte identical: Meta's raw-body signature
     // over them still verifies at the daemon.
     assert_eq!(forwarded_body, body);
+    // The public path is rewritten into the daemon's private route, and the
+    // query survives exactly.
     assert!(
         forwarded_head
             .starts_with("POST /v1/webhooks/whatsapp/wa-main?hub.mode=subscribe HTTP/1.1\r\n"),
+        "{forwarded_head}"
+    );
+    // The public path never reaches the daemon.
+    assert!(
+        !forwarded_head.contains("POST /whatsapp"),
         "{forwarded_head}"
     );
     // The Meta signature survives the hop untouched.
@@ -133,6 +143,95 @@ async fn the_gateway_forwards_the_untouched_body_method_and_query() {
     );
     // The daemon's private socket path never carries a secret in the request.
     assert!(!forwarded_head.contains(APP_SECRET));
+}
+
+/// Regression: the forwarded head must carry exactly one `content-length`.
+///
+/// Meta's own POST carries `content-length`. The daemon's private socket
+/// rejects a request that carries the same header twice, so a gateway that
+/// copies Meta's header *and* adds its own would make every real callback
+/// fail as a malformed request.
+#[tokio::test]
+async fn the_forwarded_head_carries_exactly_one_content_length() {
+    let body = br#"{"object":"whatsapp_business_account","entry":[]}"#.to_vec();
+    let (socket, handle) = recording_socket().await;
+    let config = config(socket);
+
+    // A real Meta POST shape: `content-length` is present on the request.
+    let head = format!(
+        "POST /whatsapp HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{}: {}\r\n\r\n",
+        body.len(),
+        SIGNATURE_HEADER,
+        signature(&body)
+    );
+    let request = parse_request(head.as_bytes(), &body).unwrap();
+    verify_inbound(&config, &request).unwrap();
+    forward(&config, &request).await.unwrap();
+
+    let (forwarded_head, _) = handle.await.unwrap();
+    let lowered = forwarded_head.to_ascii_lowercase();
+    assert_eq!(
+        lowered.matches("content-length").count(),
+        1,
+        "the daemon rejects a duplicated header, so exactly one is required: {forwarded_head}"
+    );
+    // The single content-length must describe the forwarded body.
+    assert!(
+        lowered.contains(&format!("content-length: {}", body.len())),
+        "{forwarded_head}"
+    );
+}
+
+/// Regression: no hop-by-hop header may be copied from Meta's request.
+#[tokio::test]
+async fn the_forwarded_head_carries_no_hop_by_hop_header() {
+    let body = br#"{"object":"whatsapp_business_account"}"#.to_vec();
+    let (socket, handle) = recording_socket().await;
+    let config = config(socket);
+
+    let head = format!(
+        "POST /whatsapp HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: keep-alive\r\nKeep-Alive: timeout=5\r\nProxy-Authorization: Basic synthetic\r\n{}: {}\r\n\r\n",
+        body.len(),
+        SIGNATURE_HEADER,
+        signature(&body)
+    );
+    let request = parse_request(head.as_bytes(), &body).unwrap();
+    verify_inbound(&config, &request).unwrap();
+    forward(&config, &request).await.unwrap();
+
+    let (forwarded_head, _) = handle.await.unwrap();
+    let lowered = forwarded_head.to_ascii_lowercase();
+    for forbidden in ["keep-alive", "proxy-authorization", "transfer-encoding"] {
+        assert!(
+            !lowered.contains(forbidden),
+            "{forbidden} must not be forwarded: {forwarded_head}"
+        );
+    }
+    // The gateway owns `connection` and writes exactly one of it.
+    assert_eq!(
+        lowered.matches("\nconnection:").count(),
+        1,
+        "{forwarded_head}"
+    );
+}
+
+/// Regression: a request for a path the gateway does not serve never reaches
+/// the daemon.
+#[tokio::test]
+async fn a_request_for_another_public_path_is_refused() {
+    let body = br#"{"object":"whatsapp_business_account"}"#.to_vec();
+    let (socket, _handle) = recording_socket().await;
+    let config = config(socket);
+
+    let head = format!(
+        "POST /not-whatsapp HTTP/1.1\r\nContent-Length: {}\r\n{}: {}\r\n\r\n",
+        body.len(),
+        SIGNATURE_HEADER,
+        signature(&body)
+    );
+    let request = parse_request(head.as_bytes(), &body).unwrap();
+    let error = forward(&config, &request).await.unwrap_err();
+    assert_eq!(error.status, 404);
 }
 
 #[tokio::test]
@@ -157,13 +256,20 @@ async fn a_get_challenge_is_forwarded_without_a_signature() {
     // verify-token comparison.
     let (socket, handle) = recording_socket().await;
     let config = config(socket);
-    let head = "GET /v1/webhooks/whatsapp/wa-main?hub.mode=subscribe&hub.challenge=synthetic HTTP/1.1\r\n\r\n";
+    let head = "GET /whatsapp?hub.mode=subscribe&hub.challenge=synthetic HTTP/1.1\r\n\r\n";
     let request = parse_request(head.as_bytes(), b"").unwrap();
     verify_inbound(&config, &request).unwrap();
     let response = forward(&config, &request).await.unwrap();
     assert_eq!(response.status, 200);
     let (forwarded_head, forwarded_body) = handle.await.unwrap();
-    assert!(forwarded_head.starts_with("GET /v1/webhooks/whatsapp/wa-main?hub.mode=subscribe"));
+    // The public path is rewritten into the daemon's route and the query
+    // survives exactly, because Meta's challenge parameters live there.
+    assert!(
+        forwarded_head.starts_with(
+            "GET /v1/webhooks/whatsapp/wa-main?hub.mode=subscribe&hub.challenge=synthetic HTTP/1.1\r\n"
+        ),
+        "{forwarded_head}"
+    );
     assert!(forwarded_body.is_empty());
 }
 

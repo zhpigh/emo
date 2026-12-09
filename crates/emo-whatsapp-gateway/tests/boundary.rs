@@ -60,6 +60,51 @@ fn the_gateway_is_a_separate_binary_that_never_runs_inside_the_daemon() {
 }
 
 #[test]
+fn the_gateway_rewrites_the_public_path_into_the_daemons_route() {
+    let source = include_str!("../src/lib.rs");
+    let webhook = include_str!("../../emo-webhook/src/server.rs");
+
+    // The daemon's private socket routes on `/v1/webhooks/<channel>/<id>`.
+    // The gateway must produce exactly that shape, from the configured
+    // connection id, rather than forwarding the owner's public path.
+    assert!(webhook.contains(r#"strip_prefix("/v1/webhooks/")"#));
+    assert!(source.contains(r#""/v1/webhooks/whatsapp/{}""#));
+    // The connection id is configuration, never a hard-coded literal.
+    assert!(source.contains("connection_id: String"));
+    assert!(source.contains("self.connection_id"));
+    // The public path is checked against the configured one, so a request for
+    // any other path is refused rather than forwarded.
+    assert!(source.contains("public_path != config.public_path"));
+}
+
+#[test]
+fn the_gateway_never_forwards_a_duplicated_header() {
+    let source = include_str!("../src/lib.rs");
+    let webhook = include_str!("../../emo-webhook/src/server.rs");
+
+    // The daemon's socket rejects a request that carries the same header
+    // twice, and rejects `transfer-encoding` outright.
+    assert!(webhook.contains(".insert("));
+    assert!(webhook.contains("if name == \"transfer-encoding\""));
+    // So the gateway owns the hop-by-hop headers rather than copying them.
+    assert!(source.contains("HOP_BY_HOP_HEADERS"));
+    for header in ["content-length", "transfer-encoding", "connection"] {
+        assert!(
+            source.contains(&format!("\"{header}\"")),
+            "the gateway must own {header}"
+        );
+    }
+    // And it writes exactly one content-length of its own.
+    assert_eq!(
+        source
+            .matches(r#"head.push_str(&format!("Content-Length: {}\r\n""#)
+            .count(),
+        1,
+        "the gateway must write exactly one content-length"
+    );
+}
+
+#[test]
 fn the_gateway_binds_loopback_only_and_never_starts_a_tunnel() {
     let source = include_str!("../src/lib.rs");
     let binary = include_str!("../src/main.rs");

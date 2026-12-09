@@ -2607,12 +2607,26 @@ async fn send_message(
     _desktop_target_label: Option<&str>,
 ) -> EmoResult<SentRef> {
     let body = decode_body(body_base64, &shared.policy)?;
-    // Step 1: policy. Email destinations are governed by the draft binding and
-    // the owner's per-account recipient allowlist. A random draft handle cannot
-    // be meaningfully pre-listed in EMO_ALLOWED_CONVERSATIONS.
-    if !shared.policy.permits_channel(channel_id)
-        || (channel_id != "email" && !shared.policy.permits_conversation(conversation_id))
-    {
+    // Step 1: policy. The channel check comes first, exactly as in
+    // `prepare_send` and `send_message_confirmed`: a channel the owner
+    // disabled must be refused before anything is resolved, so a caller
+    // cannot use the error to probe whether a contact reference is known.
+    //
+    // Email destinations are governed by the draft binding and the owner's
+    // per-account recipient allowlist. A random draft handle cannot be
+    // meaningfully pre-listed in EMO_ALLOWED_CONVERSATIONS.
+    //
+    // A WhatsApp destination is an opaque contact reference, not a canonical
+    // target. The owner's allowlist names canonical targets, so the reference
+    // is resolved first and the allowlist is applied to the resolved target —
+    // the same order `prepare_send` and `send_message_confirmed` use. Without
+    // this, configuring `EMO_ALLOWED_CONVERSATIONS` for any other channel
+    // would silently refuse every WhatsApp send.
+    if !shared.policy.permits_channel(channel_id) {
+        return Err(EmoError::NotPermitted);
+    }
+    let policy_target = resolve_destination(shared, channel_id, conversation_id)?;
+    if channel_id != "email" && !shared.policy.permits_conversation(&policy_target) {
         return Err(EmoError::NotPermitted);
     }
     // Step 2: channel-specific rules.
@@ -4970,6 +4984,16 @@ mod tests {
         contacts: Arc<emo_channel_whatsapp::ContactRegistry>,
         transport: Arc<dyn emo_channel_whatsapp::WhatsAppTransport>,
     ) -> Arc<Shared> {
+        shared_for_whatsapp_with_policy(contacts, transport, Policy::default())
+    }
+
+    /// The same fixture with an explicit policy, so a test can configure the
+    /// owner's conversation allowlist.
+    fn shared_for_whatsapp_with_policy(
+        contacts: Arc<emo_channel_whatsapp::ContactRegistry>,
+        transport: Arc<dyn emo_channel_whatsapp::WhatsAppTransport>,
+        policy: Policy,
+    ) -> Arc<Shared> {
         const CONNECTION: &str = "wa-main";
         const NUMBER_ID: &str = "106540352242922";
         let channel = emo_channel_whatsapp::WhatsAppChannel::with_contacts(
@@ -5017,7 +5041,7 @@ mod tests {
             whatsapp_contacts: contacts,
             policy: Policy {
                 allow_send: true,
-                ..Policy::default()
+                ..policy
             },
             line_send_confirmation_key: None,
             line_send_confirmation_ttl_ms: 5 * 60 * 1_000,
@@ -5109,6 +5133,135 @@ mod tests {
             transport.sends.lock().unwrap().as_slice(),
             ["8613812345678".to_owned()]
         );
+    }
+
+    /// Regression: the three WhatsApp send legs must judge the owner's
+    /// conversation allowlist the same way.
+    ///
+    /// A WhatsApp destination is an opaque contact reference, but the owner's
+    /// allowlist names canonical targets. If one leg judged the raw reference
+    /// and another judged the resolved target, configuring
+    /// `EMO_ALLOWED_CONVERSATIONS` for any other channel would silently
+    /// refuse every WhatsApp send on that leg only.
+    #[tokio::test]
+    async fn every_whatsapp_send_leg_judges_the_resolved_target() {
+        const CONTACT_REF: &str = "opaque_contact_canary";
+        let contacts = Arc::new(emo_channel_whatsapp::ContactRegistry::new());
+        let transport = Arc::new(RecordingWhatsAppTransport::default());
+        // The owner allowlists the canonical target, exactly as the
+        // WhatsApp adapter's own recipient allowlist does.
+        let shared = shared_for_whatsapp_with_policy(
+            Arc::clone(&contacts),
+            transport.clone(),
+            Policy {
+                allow_send: true,
+                allowed_conversations: vec!["phone:8613812345678".to_owned()],
+                ..Policy::default()
+            },
+        );
+        contacts
+            .remember(
+                "wa-main",
+                "106540352242922",
+                CONTACT_REF,
+                "phone:8613812345678",
+                now_unix_ms(),
+            )
+            .unwrap();
+        let body = BASE64.encode(b"synthetic fixture body");
+
+        // Leg 1: prepare.
+        let preview = prepare_send(&shared, "whatsapp", CONTACT_REF, &body)
+            .await
+            .expect("an allowlisted resolved target must be preparable");
+        // Leg 2: the confirmed send.
+        let outcome = send_message_confirmed(
+            &shared,
+            "whatsapp",
+            CONTACT_REF,
+            &body,
+            &preview.approval_id,
+            preview.confirmation_code.as_str(),
+        )
+        .await;
+        assert!(
+            matches!(outcome, Ok(ConfirmedSendOutcome::Recorded(_))),
+            "the confirmed send must agree with the preparation"
+        );
+        // Leg 3: the direct send. It refuses at the adapter, because every
+        // WhatsApp send needs an approval — but it must NOT refuse with
+        // `NotPermitted`, which is what a mismatched allowlist judgement
+        // would produce.
+        let direct = send_message(
+            &shared,
+            "whatsapp",
+            CONTACT_REF,
+            Zeroizing::new(body.clone()),
+            None,
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            !matches!(direct, EmoError::NotPermitted),
+            "the direct leg judged the raw reference, not the resolved target: {direct:?}"
+        );
+        assert!(matches!(direct, EmoError::SendConfirmationRequired));
+    }
+
+    /// Regression: a WhatsApp send to a target the owner did not allowlist is
+    /// refused on every leg.
+    #[tokio::test]
+    async fn every_whatsapp_send_leg_refuses_an_unlisted_target() {
+        const CONTACT_REF: &str = "opaque_contact_other";
+        let contacts = Arc::new(emo_channel_whatsapp::ContactRegistry::new());
+        let transport = Arc::new(RecordingWhatsAppTransport::default());
+        let shared = shared_for_whatsapp_with_policy(
+            Arc::clone(&contacts),
+            transport.clone(),
+            Policy {
+                allow_send: true,
+                allowed_conversations: vec!["phone:8613800000000".to_owned()],
+                ..Policy::default()
+            },
+        );
+        contacts
+            .remember(
+                "wa-main",
+                "106540352242922",
+                CONTACT_REF,
+                "phone:8613812345679",
+                now_unix_ms(),
+            )
+            .unwrap();
+        let body = BASE64.encode(b"synthetic fixture body");
+
+        let error = prepare_send(&shared, "whatsapp", CONTACT_REF, &body)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, EmoError::NotPermitted),
+            "an unlisted target must be refused: {error:?}"
+        );
+        let direct = send_message(
+            &shared,
+            "whatsapp",
+            CONTACT_REF,
+            Zeroizing::new(body.clone()),
+            None,
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(direct, EmoError::NotPermitted),
+            "every leg must refuse an unlisted target: {direct:?}"
+        );
+        assert!(transport.sends.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
@@ -5691,12 +5844,20 @@ mod tests {
     }
 
     // --- WhatsApp Cloud unconfirmed-send fixture (PR #38) ---
+    //
+    // The channel id is deliberately neutral. The fixture exercises how the
+    // daemon classifies an unknown delivery outcome, which is a generic
+    // property of every channel. Claiming the real `whatsapp` id would put
+    // the fixture on the WhatsApp contact-reference path, where a destination
+    // is an opaque reference that must be resolved before it can be judged —
+    // a resolution this fixture does not set up, so the send would be refused
+    // before it ever reached the outcome it is meant to test.
     struct UnconfirmedChannel;
 
     #[async_trait]
     impl EventSource for UnconfirmedChannel {
         fn id(&self) -> &str {
-            "whatsapp"
+            "unconfirmed-fixture"
         }
 
         async fn next_event(&self) -> Option<InboundMessage> {
@@ -5772,8 +5933,8 @@ mod tests {
         let client = crate::IpcClient::new(&paths);
         let error = client
             .request(crate::Command::SendMessage {
-                channel: "whatsapp".into(),
-                conversation_id: "phone:8613812345678".into(),
+                channel: "unconfirmed-fixture".into(),
+                conversation_id: "synthetic-conversation".into(),
                 body_base64: Zeroizing::new(BASE64.encode(b"synthetic fixture body")),
                 file_name: None,
                 reply_to: None,

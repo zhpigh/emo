@@ -52,6 +52,14 @@ pub struct GatewayArgs {
     /// The public path this gateway serves.
     #[arg(long, value_name = "PATH", default_value = "/whatsapp")]
     pub public_path: String,
+    /// The webhook connection id this gateway serves.
+    ///
+    /// The daemon's private socket routes on
+    /// `/v1/webhooks/whatsapp/<connection-id>`. The gateway rewrites the
+    /// public path into that route, so this id must name the connection the
+    /// owner configured in `EMO_WEBHOOK_CONNECTIONS_JSON`.
+    #[arg(long, value_name = "ID", env = "EMO_WHATSAPP_GATEWAY_CONNECTION_ID")]
+    pub connection_id: String,
     /// The loopback port to listen on.
     #[arg(long, value_name = "PORT", default_value = "8443")]
     pub port: u16,
@@ -334,6 +342,7 @@ pub async fn run_gateway(
         })?;
     let config = emo_whatsapp_gateway::GatewayConfig {
         public_path: args.public_path,
+        connection_id: args.connection_id,
         socket_path,
         gateway_token: zeroize::Zeroizing::new(gateway_token),
         app_secret: zeroize::Zeroizing::new(app_secret),
