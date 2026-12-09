@@ -48,6 +48,7 @@ These limits are **encoded, not merely documented**. They cannot be bypassed, an
 - The same person writing again produces the **same** ref. Two different people produce **different** refs. The same platform identifier under another customer-service account, or on another connection, is a different person.
 - The ref is *derived*, not stored, so it is stable across reconnects and process restarts for as long as the configured callback token and the customer-service account stay the same. It does not survive a change of the configured callback token, which deliberately breaks the mapping.
 - The raw `external_userid` lives in daemon memory only. It never enters an envelope, a log line, an IPC message, an MCP response, a task fact, or any file. The registry is bounded (4096 people) and expires with the 48-hour window.
+- The **outbound** log lines redact the per-person ref exactly like the inbound ones do, so a per-person identifier never appears in the daemon's stderr for this channel. Both the "sent" line and the "recording failed" line are covered, and each is a separate log site with its own `conversation_id` field.
 
 ### One connection, two halves
 
