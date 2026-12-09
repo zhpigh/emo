@@ -58,7 +58,21 @@ event`.
   `fix/setup-binary-etxtbsy`. The real `ETXTBSY` failure in that run is
   attempt 1's job 147980754408. Match on the panic signature
   (`kind: ExecutableFileBusy` or `Text file busy (os error 26)`), not on the
-  bare words "Text file busy".
+  bare words "Text file busy". Enumerate the attempts by **probing**
+  `attempts/1`, `attempts/2`, ... and stopping at the first 404: there is no
+  endpoint that lists a run's attempts, and `GET .../runs/<id>/attempts`
+  returns 404, so a scan that tries to read an attempt count falls back to
+  attempt 1 only -- which is exactly the incomplete case above.
+  The six commits those jobs checked out -- read with the contents API by
+  ref, which is reliable, unlike grepping a sha out of a job log, where
+  several shas appear and the wrong one can be picked -- are
+  `6fb5e9d39db6293ad1ebe5af322e32f00555e86e` (job 147233445266),
+  `2cf8bd706dc7534fb0b5f958f9da602b26e79316` (jobs 147245629156 and
+  147245629210), `36ded720c6db77eb3f1732e54a2bc5bb86c1f162` (job
+  147612422508), `308166a38f1580bf69274223020f98b28dfd681c` (job
+  147980754408) and `491c2c8b81394649d54f941c263488596f5cb37e` (job
+  147996628995). None of them contains `install_executable`, and in each of
+  them line 70 is the `.unwrap()` of the original `std::fs::copy`.
   Linux refuses to `exec` an inode whose per-inode write count is still above
   zero, and `close()` does not release that count synchronously: it goes
   through `fput()`, which defers `__fput()` -- the function that calls
@@ -70,21 +84,36 @@ event`.
   and the count is still released in the deferred `__fput`. Two independent
   measurements on real ext4 agree on the relative result, and differ in the
   absolute rate:
-  - 24 concurrent threads, 9600 attempts per shape: `copy` failed 39.8% of
-    the time and `copy` + `rename` failed 39.3% -- the same rate. (The
-    absolute percentages come from the 24-way concurrency; they are not the
-    single-threaded rate.)
-  - 24 concurrent threads, 3 rounds of 3600 attempts per shape: `copy`
-    failed 1.78% / 1.86% / 1.89%, and `copy` + `rename` failed
-    2.06% / 1.58% / 2.56% -- again the same rate, an order of magnitude
-    lower.
+  - 24 concurrent threads, 9600 attempts per shape, 4.5 MB source: `copy`
+    failed 39.8% of the time and `copy` + `rename` failed 39.3% -- the same
+    rate.
+  - 24 concurrent threads, 3 rounds of 3600 attempts per shape, 68 KB
+    source: `copy` failed 1.78% / 1.86% / 1.89%, and `copy` + `rename`
+    failed 2.06% / 1.58% / 2.56% -- again the same rate, an order of
+    magnitude lower.
 
-  The two sets differ in absolute level because they are different
-  measurements of a rate that depends on machine load and concurrency; both
-  were taken on real ext4, and both show `copy` ≈ `copy` + `rename`. Treat
-  the absolute numbers as load-dependent and the relative comparison as the
-  result. A `hard_link` measured 4800 × 3 on the same ext4 setup failed
-  **0.00%** in both.
+  The absolute failure rate **depends on the measurement conditions** (source
+  file size, copy primitive, concurrency, machine) and is **not a property of
+  the code shape**. A sweep that varied only the source size -- same harness,
+  same ext4 volume, same 24-way concurrency, 24 × 100 = 2400 attempts per
+  shape -- gave:
+
+  | source size | `copy` | `copy` + `rename` | `hard_link` |
+  | --- | --- | --- | --- |
+  | 68 KB | 1.62% | 1.75% | **0.00%** |
+  | 512 KB | 9.71% | 10.08% | **0.00%** |
+  | 2 MB | 8.62% | 7.75% | **0.00%** |
+  | 4.5 MB | 6.29% | 6.12% | **0.00%** |
+
+  So the source size is **one main cause but not all of it**: at the same
+  4.5 MB size, another measurement of a real ELF gave 39-49%, still about
+  7x the 6.29% above, and that remaining difference is **not determined**.
+  These numbers are **not interchangeable** and none of them is the failure
+  rate of a code shape.
+  **The one result that holds under every measurement condition is that
+  `copy` and `copy` + `rename` always fail at comparable rates, while
+  `hard_link` is always exactly 0.** That is the conclusion the fix rests
+  on.
   To put a binary on disk for execution, either hard link it (no inode is
   written at all, so there is no writer to race) or, when the two paths are
   on different filesystems, copy it in a child process and wait for that
