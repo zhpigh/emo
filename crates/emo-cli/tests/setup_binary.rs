@@ -117,20 +117,20 @@ fn initialize_store(emo_home: &Path) {
 /// move the sibling lookup to the build directory and silently change what the
 /// second test verifies.
 ///
-/// A hard link needs both paths on one filesystem. When they are not, the
-/// fallback copies the bytes in a child process and waits for it, so the
-/// published inode has no outstanding writer either. Copying in-process
-/// instead would leave the destination inode's write count above zero until
-/// the kernel's deferred `__fput` runs, and the following `exec` can lose that
-/// race with `ETXTBSY`.
+/// A hard link needs both paths on one filesystem. When they are not -- the
+/// usual reason being `EXDEV` -- the fallback copies the bytes in a child
+/// process and waits for it, so the published inode has no outstanding writer
+/// either. Any other link failure falls back the same way rather than
+/// aborting the test: the fallback is race-free too, so there is nothing to
+/// gain by failing here. Copying in-process instead would leave the
+/// destination inode's write count above zero until the kernel's deferred
+/// `__fput` runs, and the following `exec` can lose that race with `ETXTBSY`.
 fn install_executable(source: &Path, target: &Path) {
-    match std::fs::hard_link(source, target) {
-        Ok(()) => return,
-        // `EXDEV`: the two paths are on different filesystems.
-        Err(error) if error.kind() == std::io::ErrorKind::CrossesDevices => {}
-        Err(error) => panic!("linking {} failed: {error}", target.display()),
+    if std::fs::hard_link(source, target).is_ok() {
+        return;
     }
-    // Cross-device: publish the bytes through a child process and wait for it.
+    // Cross-device, or the link was refused: publish the bytes through a
+    // child process and wait for it.
     let bytes = std::fs::read(source).unwrap();
     publish_file(target, &bytes);
     #[cfg(unix)]
