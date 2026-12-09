@@ -6,11 +6,11 @@
 //! connected, so no network request is made and no real credential is used.
 
 use std::ffi::OsString;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use emo_core::EmoError;
 use emo_daemon::EmoPaths;
-use emo_daemon::host_channels::{HOST_NATIVE_ADAPTERS, load, load_channels, merge};
+use emo_daemon::host_channels::{HOST_NATIVE_ADAPTERS, LoadContext, load, load_channels, merge};
 
 /// `std::env` is process-wide; the two tests share one lock.
 static ENVIRONMENT: Mutex<()> = Mutex::new(());
@@ -155,8 +155,13 @@ fn production_factory_loads_the_required_host_native_channels_offline() {
     let home = tempfile::tempdir().unwrap();
     let paths = EmoPaths::from_home(home.path());
     let plugin_root = home.path().join("plugins");
-    let channels = load_channels(plugin_root, &paths)
-        .expect("the production factory must load configured host-native channels");
+    let channels = load_channels(
+        plugin_root,
+        &paths,
+        Arc::new(emo_channel_whatsapp::ContactRegistry::new()),
+        "wa-main".to_owned(),
+    )
+    .expect("the production factory must load configured host-native channels");
 
     let loaded: Vec<&str> = channels.iter().map(|channel| channel.id()).collect();
     for required in ["email", "teams", "x", "line", "whatsapp"] {
@@ -185,7 +190,11 @@ fn a_channel_id_from_two_providers_fails_closed() {
 
     let home = tempfile::tempdir().unwrap();
     let paths = EmoPaths::from_home(home.path());
-    let host_channels = load(&paths).expect("host-native channels must load");
+    let context = LoadContext {
+        whatsapp_contacts: Some(Arc::new(emo_channel_whatsapp::ContactRegistry::new())),
+        whatsapp_connection_id: "wa-main".to_owned(),
+    };
+    let host_channels = load(&paths, &context).expect("host-native channels must load");
 
     // A second provider for the same channel id, as if an installed plugin also
     // declared `email`. The merge must reject the duplicate instead of loading
@@ -262,8 +271,13 @@ fn a_stale_installed_plugin_package_does_not_block_daemon_startup() {
     previous_core.enable("stale-channel").unwrap();
 
     // The running core is newer. The production factory must still start.
-    let channels = load_channels(plugin_root, &paths)
-        .expect("a stale plugin package must not block daemon startup");
+    let channels = load_channels(
+        plugin_root,
+        &paths,
+        Arc::new(emo_channel_whatsapp::ContactRegistry::new()),
+        "wa-main".to_owned(),
+    )
+    .expect("a stale plugin package must not block daemon startup");
     let loaded: Vec<&str> = channels.iter().map(|channel| channel.id()).collect();
     assert!(
         !loaded.contains(&"stale-channel"),

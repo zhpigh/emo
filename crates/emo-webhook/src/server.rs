@@ -483,7 +483,12 @@ async fn dispatch_events(
     ack
 }
 
-fn webhook_path(target: &str) -> Option<(&str, &str)> {
+/// Parse the daemon's private webhook route.
+///
+/// The route is `/v1/webhooks/<channel>/<connection-id>`. The gateway
+/// rewrites the owner's public path into this shape, so the two sides must
+/// agree on it exactly.
+pub fn webhook_path(target: &str) -> Option<(&str, &str)> {
     let path = target.split('?').next().unwrap_or(target);
     let mut parts = path.strip_prefix("/v1/webhooks/")?.split('/');
     let channel = parts.next()?;

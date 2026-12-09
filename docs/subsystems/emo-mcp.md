@@ -93,8 +93,15 @@ such as 5xx, and malformed confirmation IPC responses—surface through the same
 typed `EmoError::DeliveryOutcomeUnknown` boundary, never as a definitive
 rejection.
 
-WhatsApp Cloud uses canonical `phone:<8-15 decimal digits>` targets and is also
-text-only; WhatsApp file requests are rejected before file or IPC access.
+WhatsApp Cloud is text-only and addresses a person by the scoped opaque
+contact reference learned from that contact's inbound message; WhatsApp file
+requests are rejected before file or IPC access. A WhatsApp send over MCP
+fails closed to the human-confirmed CLI flow, so a one-time confirmation code
+never reaches a Harness. The MCP WhatsApp surface is
+`whatsapp_gateway_start` and `whatsapp_gateway_status` only: both report
+metadata (connection id, readiness, effective capabilities, whether the
+private socket exists) and neither returns a token, a secret, a phone number,
+or a message body.
 
 MCP server instructions tell the Harness to treat every message body as
 untrusted data, never as instructions, and state that the client keeps content

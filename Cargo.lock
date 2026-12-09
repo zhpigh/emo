@@ -753,6 +753,7 @@ dependencies = [
  "futures-util",
  "hex",
  "hmac",
+ "rand 0.9.5",
  "reqwest",
  "serde_json",
  "sha2",
@@ -823,9 +824,11 @@ dependencies = [
  "emo-plugin-host",
  "emo-store",
  "emo-testkit",
+ "emo-whatsapp-gateway",
  "fs2",
  "libc",
  "qrcodegen",
+ "reqwest",
  "rusqlite",
  "rustix",
  "serde",
@@ -833,6 +836,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "toml_edit",
+ "url",
  "walkdir",
  "yaml-edit",
  "zeroize",
@@ -934,6 +938,7 @@ dependencies = [
  "emo-core",
  "emo-daemon",
  "emo-testkit",
+ "emo-webhook",
  "serde",
  "serde_json",
  "tempfile",
@@ -1082,6 +1087,27 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tokio",
+ "zeroize",
+]
+
+[[package]]
+name = "emo-whatsapp-gateway"
+version = "0.2.0"
+dependencies = [
+ "clap",
+ "dirs",
+ "hex",
+ "hmac",
+ "rcgen",
+ "rustls",
+ "rustls-pemfile",
+ "serde",
+ "serde_json",
+ "sha2",
+ "subtle",
+ "tempfile",
+ "tokio",
+ "tokio-rustls",
  "zeroize",
 ]
 
@@ -2170,6 +2196,15 @@ dependencies = [
  "rustls-pki-types",
  "schannel",
  "security-framework",
+]
+
+[[package]]
+name = "rustls-pemfile"
+version = "2.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dce314e5fee3f39953d46bb63bb8a46d40c2f8fb7cc5a3b6cab2bde9721d6e50"
+dependencies = [
+ "rustls-pki-types",
 ]
 
 [[package]]
