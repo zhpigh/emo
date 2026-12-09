@@ -1,4 +1,4 @@
-# ADR 0016: WeChat Customer Service is the official per-person WeChat path
+# ADR 0023: WeChat Customer Service is the official per-person WeChat path
 
 - Status: Accepted for the first-stage offline contract
 - Date: 2026-12-09

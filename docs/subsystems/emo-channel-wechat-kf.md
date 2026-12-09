@@ -1,6 +1,6 @@
 # emo-channel-wechat-kf
 
-Official WeChat Customer Service (微信客服) adapter (`wechat-kf`, display name `微信客服`). This is the **per-person** WeChat channel: it reads the chat messages of different people in real time and lets the AI send a message to a chosen person. The daemon owns the channel and the private ingress; `emo-cli` and `emo-mcp` remain stateless clients over the local Unix socket. The public HTTPS callback is always user-owned and outside emo. See [ADR 0016](../adr/0016-wechat-customer-service-per-person.md) and the [channel capability matrix](../channel-capability-matrix.md).
+Official WeChat Customer Service (微信客服) adapter (`wechat-kf`, display name `微信客服`). This is the **per-person** WeChat channel: it reads the chat messages of different people in real time and lets the AI send a message to a chosen person. The daemon owns the channel and the private ingress; `emo-cli` and `emo-mcp` remain stateless clients over the local Unix socket. The public HTTPS callback is always user-owned and outside emo. See [ADR 0023](../adr/0023-wechat-customer-service-per-person.md) and the [channel capability matrix](../channel-capability-matrix.md).
 
 This channel is distinct from the personal-WeChat channel `wechat` (official Tencent iLink/ClawBot opt-in beta) and from the WeCom channel `wecom` (official Intelligent Bot long connection). The three share no configuration, credentials, state, destination parsing, docs, or status semantics.
 
