@@ -160,6 +160,7 @@ fn production_factory_loads_the_required_host_native_channels_offline() {
         &paths,
         Arc::new(emo_channel_whatsapp::ContactRegistry::new()),
         "wa-main".to_owned(),
+        None,
     )
     .expect("the production factory must load configured host-native channels");
 
@@ -193,6 +194,7 @@ fn a_channel_id_from_two_providers_fails_closed() {
     let context = LoadContext {
         whatsapp_contacts: Some(Arc::new(emo_channel_whatsapp::ContactRegistry::new())),
         whatsapp_connection_id: "wa-main".to_owned(),
+        wechat_kf: None,
     };
     let host_channels = load(&paths, &context).expect("host-native channels must load");
 
@@ -276,6 +278,7 @@ fn a_stale_installed_plugin_package_does_not_block_daemon_startup() {
         &paths,
         Arc::new(emo_channel_whatsapp::ContactRegistry::new()),
         "wa-main".to_owned(),
+        None,
     )
     .expect("a stale plugin package must not block daemon startup");
     let loaded: Vec<&str> = channels.iter().map(|channel| channel.id()).collect();

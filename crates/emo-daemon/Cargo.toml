@@ -29,6 +29,7 @@ emo-channel-teams.workspace = true
 emo-channel-telegram.workspace = true
 emo-channel-viber.workspace = true
 emo-channel-wechat-ilink.workspace = true
+emo-channel-wechat-kf.workspace = true
 emo-channel-whatsapp.workspace = true
 emo-channel-x.workspace = true
 emo-channel-xiaohongshu.workspace = true
@@ -53,7 +54,12 @@ zeroize = { workspace = true, features = ["serde"] }
 [dev-dependencies]
 # Test-only: the daemon's LINE send path is exercised against the adapter's
 # loopback transport. Production builds must stay plugin-only.
+aes.workspace = true
+base64.workspace = true
+cbc.workspace = true
 emo-channel-line = { workspace = true, features = ["test-transport"] }
 rusqlite.workspace = true
+sha1.workspace = true
 tempfile.workspace = true
 toml_edit.workspace = true
+walkdir.workspace = true
