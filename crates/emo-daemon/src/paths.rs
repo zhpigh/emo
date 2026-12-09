@@ -40,6 +40,21 @@ impl EmoPaths {
         self.run_dir().join("webhook.sock")
     }
 
+    /// The private file that holds the local owner's collaboration
+    /// credential.
+    ///
+    /// It lives in the `0700` run directory with `0600` permissions, next to
+    /// the daemon capability. A Harness process never reads it.
+    pub fn collab_owner_credential(&self) -> PathBuf {
+        self.run_dir().join("collab-owner")
+    }
+
+    /// The private file that holds one Harness actor's collaboration
+    /// credential.
+    pub fn collab_actor_credential(&self, actor: &str) -> PathBuf {
+        self.run_dir().join(format!("collab-actor-{actor}"))
+    }
+
     pub fn lock(&self) -> PathBuf {
         self.run_dir().join("daemon.lock")
     }
@@ -79,6 +94,21 @@ pub fn set_file_private_permissions(path: &Path) -> io::Result<()> {
 
 #[cfg(not(unix))]
 pub fn set_file_private_permissions(_path: &Path) -> io::Result<()> {
+    Ok(())
+}
+
+/// Make a directory owner-only (`0700`).
+///
+/// A directory that holds collaboration credentials must not be listable or
+/// traversable by another local user.
+#[cfg(unix)]
+pub fn set_private_dir_permissions(path: &Path) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))
+}
+
+#[cfg(not(unix))]
+pub fn set_private_dir_permissions(_path: &Path) -> io::Result<()> {
     Ok(())
 }
 

@@ -4,6 +4,7 @@
 //! processes authenticate to this daemon over a local Unix socket.
 
 pub mod client;
+pub mod collab;
 pub mod confirmation;
 pub mod host_channels;
 pub mod ipc;
@@ -15,6 +16,7 @@ pub mod server;
 pub mod staged;
 
 pub use client::{IpcClient, ensure_running};
+pub use collab::{BoundActor, SessionAuthority};
 pub use ipc::{Command, Request, Response, ResponseBody};
 pub use lock::ExclusiveFileLock;
 pub use paths::EmoPaths;

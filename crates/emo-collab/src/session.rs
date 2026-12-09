@@ -378,6 +378,62 @@ impl CollabAuthority {
         self.sessions.get(session_id).map(|record| &record.facts)
     }
 
+    /// The bootstrapped local owner, if one has been bootstrapped.
+    ///
+    /// A runtime has exactly one owner for its lifetime. The owner is the
+    /// only actor that may enroll actors, approve an external delivery, or
+    /// resolve a session.
+    pub fn owner_actor(&self) -> Option<ActorId> {
+        self.actors
+            .iter()
+            .find(|(_, record)| record.kind == ActorKind::HumanOwner && !record.revoked)
+            .map(|(actor, _)| actor.clone())
+    }
+
+    /// Prove an actor is enrolled and not revoked.
+    ///
+    /// The daemon uses this to bind a request to an authenticated identity
+    /// before it runs an operation on that identity's behalf.
+    pub fn is_active(&self, actor: &ActorId) -> bool {
+        self.actors.get(actor).is_some_and(|record| !record.revoked)
+    }
+
+    /// Every session this actor may observe, as metadata only.
+    ///
+    /// The list is filtered by the same visibility rules the reference model
+    /// applies to a read, so an actor never learns a session it may not see.
+    pub fn sessions_for(&self, actor: &ActorId) -> Vec<SessionFacts> {
+        if !self.is_active(actor) {
+            return Vec::new();
+        }
+        let mut sessions: Vec<SessionFacts> = self
+            .sessions
+            .values()
+            .filter(|record| {
+                self.visibility(actor, &record.facts.session_id)
+                    .is_ok_and(|visibility| {
+                        visibility != Visibility::Metadata || {
+                            // A participant sees metadata only, so it is still
+                            // visible. An actor with no relationship at all sees
+                            // nothing, which `visibility` reports as `Metadata`
+                            // too, so the relationship is checked explicitly.
+                            let facts = &record.facts;
+                            &facts.owner == actor
+                                || facts.assignee.as_ref() == Some(actor)
+                                || facts.participants.contains(actor)
+                                || self.handoffs.values().any(|handoff| {
+                                    handoff.facts.session_id == facts.session_id
+                                        && &handoff.facts.to_actor == actor
+                                })
+                        }
+                    })
+            })
+            .map(|record| record.facts.clone())
+            .collect();
+        sessions.sort_by(|left, right| left.session_id.cmp(&right.session_id));
+        sessions
+    }
+
     pub fn handoff(&self, handoff_id: &HandoffId) -> Option<&HandoffFacts> {
         self.handoffs.get(handoff_id).map(|record| &record.facts)
     }
@@ -386,6 +442,41 @@ impl CollabAuthority {
         self.deliveries
             .get(delivery_id)
             .map(|record| &record.status)
+    }
+
+    /// The transient payload a delivery carries.
+    ///
+    /// The payload id is a reference, not a body: the caller still has to read
+    /// the body itself, and the read re-checks the TTL and the memory state.
+    pub fn delivery_payload_id(&self, delivery_id: &DeliveryId) -> Option<PayloadId> {
+        self.deliveries
+            .get(delivery_id)
+            .map(|record| record.payload_id.clone())
+    }
+
+    /// Read one transient payload body owned by an actor.
+    ///
+    /// The actor must own the payload: a Harness cannot read another actor's
+    /// payload, even by guessing its id.
+    pub fn read_payload_body(
+        &mut self,
+        actor: &ActorId,
+        payload_id: &PayloadId,
+        now: i64,
+    ) -> Result<SecretBytes, CollabError> {
+        self.expire_due(now);
+        self.require_active(actor)?;
+        let slot = self
+            .payloads
+            .get(payload_id)
+            .ok_or(CollabError::InputUnavailable)?;
+        if &slot.owner != actor {
+            return Err(CollabError::VisibilityDenied);
+        }
+        if now >= slot.expires_at {
+            return Err(CollabError::InputUnavailable);
+        }
+        Ok(slot.body.clone())
     }
 
     pub fn approval(&self, approval_id: &ApprovalId) -> Option<&ApprovalGrant> {

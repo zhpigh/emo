@@ -206,6 +206,77 @@ Closing the descriptor alone would leave the lock held while such a duplicate
 exists, and the next daemon for the same home would be refused with
 `emo-daemon is already running for this home`.
 
+## Stage 2 collaboration sessions
+
+The daemon hosts the Stage 2 collaboration session authority. The contract
+types and the deterministic reference model live in the `emo-collab` crate;
+the daemon owns the runtime instance. `emo-api` re-exports the whole contract,
+so `emo_api::SessionFacts` and friends keep working.
+
+The normative decision is
+[ADR 0017](../adr/0017-unified-collaboration-contract.md), introduced by PR
+#115. The daemon wiring does not depend on that PR.
+
+### Identity comes from the connection, never from the request body
+
+Each actor is bound to a credential the client presents on the connection.
+The daemon stores only the credential's digest, in memory, and writes the
+plaintext to a `0600` file inside the `0700` `run/collab` directory. The
+`actor` field in a request body is transport only: the daemon resolves the
+acting identity from the presented credential, and refuses a request whose
+transport actor names a different actor. A credential that identifies no actor
+identifies nobody, and is refused rather than treated as the owner.
+
+The owner credential is written to `run/collab/actor-<owner>` at startup. A
+Harness credential is written to `run/collab/actor-<harness>` when the owner
+enrolls it. Enrollment is owner-only. The credentials never cross IPC and are
+never logged.
+
+### Commands
+
+| Command | Purpose |
+| --- | --- |
+| `collab` | Run one collaboration operation against the session authority |
+| `collab_sessions` | Read the metadata of the sessions the bound actor may observe |
+| `collab_put_payload` | Store one transient payload in daemon memory |
+| `collab_attach_source` | Bind one inbound channel message body to a session |
+| `collab_send` | Send one approved delivery |
+| `collab_enroll` | Owner-only: enroll a Harness actor and bind it a credential |
+
+### Bodies stay in memory
+
+No collaboration body is written anywhere. `collab_put_payload` carries a
+base64 body that the daemon decodes into a zeroizing buffer and hands to the
+session authority; the payload expires with the contract's five-minute TTL and
+is dropped on a daemon restart. `collab_attach_source` names an inbound message
+by reference only: the daemon reads the body from its own inbound ring, so no
+content crosses the socket in either direction. `collab_send` reads the body
+from the transient payload, sends it, and drops it; the response carries the
+delivery metadata, never the body.
+
+### The delivery path reuses the daemon's destination binding
+
+A delivery's conversation id is an opaque reference for some channels. The
+collaboration send path therefore resolves it through the daemon's own
+`resolve_destination`, exactly as the ordinary send path does, and applies the
+conversation allowlist to the **resolved** target rather than to the opaque
+reference. The channel check runs first, so a disabled channel cannot be used
+to probe whether a contact reference is known.
+
+A delivery also requires the owner's explicit approval and the owner's
+explicit consumption of that approval before it can be sent. A single-use
+approval that was not consumed is refused. The channel's own per-send
+confirmation requirement still applies: a collaboration delivery is not a
+bypass of it.
+
+### Session state is memory only
+
+The daemon's `emo-store` schema is unchanged. `task_facts` remains the only
+user table, and its column set remains exactly the allowlist. The
+collaboration metadata structs are guarded by
+`crates/emo-store/tests/architecture.rs`, which fails if one of them gains a
+body-carrying field.
+
 ## Tests
 
 `crates/emo-testkit/tests/daemon_e2e.rs` exercises the fake channel round trip,
@@ -223,6 +294,11 @@ sent reference, writes no fact, and never issues a second POST on replay or
 immediate reapproval.
 `crates/emo-testkit/tests/webhook_canary.rs` sends a unique body through HTTP
 over the private Webhook Unix socket, verifies memory-ring delivery, restarts the
-daemon, and scans the isolated home and captured logs for the canary. Plugin
-package, protocol, lifecycle, and privacy tests live in `emo-plugin-host` and
-the reference plugin crates.
+daemon, and scans the isolated home and captured logs for the canary.
+`crates/emo-daemon/tests/collab_e2e.rs` drives the collaboration contract over
+the real IPC socket: it enrolls two distinct Harness actors against a real
+channel conversation, completes a handoff across them, refuses an impersonating
+transport actor, proves a collaboration body never reaches a written artifact,
+and proves a delivery resolves its opaque destination before the allowlist
+judgement. Plugin package, protocol, lifecycle, and privacy tests live in
+`emo-plugin-host` and the reference plugin crates.

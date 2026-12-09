@@ -394,6 +394,7 @@ name = "emo-api"
 version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
+ "emo-collab",
  "emo-core",
  "emo-daemon",
  "emo-testkit",
@@ -402,7 +403,6 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
- "thiserror",
  "tokio",
  "walkdir",
  "zeroize",
@@ -845,6 +845,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "emo-collab"
+version = "0.2.0"
+dependencies = [
+ "emo-core",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "walkdir",
+ "zeroize",
+]
+
+[[package]]
 name = "emo-core"
 version = "0.2.0"
 dependencies = [
@@ -884,6 +897,7 @@ dependencies = [
  "emo-channel-whatsapp",
  "emo-channel-x",
  "emo-channel-xiaohongshu",
+ "emo-collab",
  "emo-core",
  "emo-plugin-host",
  "emo-store",
@@ -903,6 +917,7 @@ dependencies = [
  "toml_edit",
  "tracing",
  "tracing-subscriber",
+ "walkdir",
  "zeroize",
 ]
 
