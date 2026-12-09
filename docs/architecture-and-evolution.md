@@ -16,7 +16,7 @@ Human or local Harness ── CLI / MCP stdio ── private Unix IPC ── emo
                                                                    ├─ bounded memory ring
                                                                    ├─ SQLite task facts
                                                                    ├─ outbound official platform connections
-                                                                   └─ opt-in WeChat AX in isolated macOS session
+                                                                   └─ opt-in WeChat iLink/ClawBot official beta (outbound `getUpdates` long polling)
 User-owned local gateway ── private webhook.sock ──────────────────┘
 ```
 
