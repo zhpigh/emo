@@ -652,16 +652,42 @@ SHIM
     # then looks for a surviving plain expansion. What is left over is exactly
     # the unguarded sites, even when one line carries both forms.
     #
-    # The two search strings are assembled at runtime from a separate dollar
-    # variable, so this guard's own source lines cannot match them. Comments
-    # are stripped first, so prose that mentions the array is not mistaken for
+    # Every plain form that aborts under bash 3.2 with nounset has to be a
+    # candidate, not just the braced "[@]" one: an array name followed by an
+    # "[@]" or "[*]" subscript is the whole dangerous class. A bare "$NAME[@]"
+    # (no braces) and a "[*]" subscript both abort too, and a check that only
+    # knows the braced "[@]" form misses them. Forms that do not abort -- a
+    # ":-" default, "!" indirection, "#" length, or a ":offset" slice -- are
+    # not candidates, so they are not reported.
+    #
+    # The search strings are assembled at runtime from a separate dollar
+    # variable, so this guard's own source lines cannot match them. The dollar
+    # sign must stay separate from the array name: a candidate that started
+    # at "COLLECTED_ENV[" would match the lines that build the candidates
+    # themselves, because those lines carry no dollar sign. Comments are
+    # stripped first, so prose that mentions the array is not mistaken for
     # a call site.
-    local dollar plain_ref guard_ref guarded_construct unguarded_sites
+    local dollar plain_ref plain_unbraced_ref plain_star_ref plain_unbraced_star_ref
+    local guard_ref guard_star_ref guarded_construct guarded_star_construct
+    local unguarded_sites
     dollar='$'
     plain_ref="${dollar}{COLLECTED_ENV[@]}"
+    plain_unbraced_ref="${dollar}COLLECTED_ENV[@]"
+    plain_star_ref="${dollar}{COLLECTED_ENV[*]}"
+    plain_unbraced_star_ref="${dollar}COLLECTED_ENV[*]"
     guard_ref="${dollar}{COLLECTED_ENV[@]+"
     guarded_construct="${guard_ref}\"${plain_ref}\"}"
-    unguarded_sites=$(awk -v plain="$plain_ref" -v construct="$guarded_construct" '
+    # The star variant of the guarded construct is safe too, so it is removed
+    # as well. Removing it keeps the report about genuinely unguarded
+    # expansions; the backstop below still requires the canonical "[@]" form.
+    guard_star_ref="${dollar}{COLLECTED_ENV[*]+"
+    guarded_star_construct="${guard_star_ref}\"${plain_star_ref}\"}"
+    unguarded_sites=$(awk -v plain="$plain_ref" \
+        -v plain_unbraced="$plain_unbraced_ref" \
+        -v plain_star="$plain_star_ref" \
+        -v plain_unbraced_star="$plain_unbraced_star_ref" \
+        -v construct="$guarded_construct" \
+        -v construct_star="$guarded_star_construct" '
         function strip_comment(s,   i, c, out, n, in_sq, in_dq, prev) {
             n = length(s)
             out = ""
@@ -703,7 +729,13 @@ SHIM
                 residual = substr(residual, 1, p - 1) \
                     substr(residual, p + length(construct))
             }
-            if (index(residual, plain) > 0) print NR ": " $0
+            while ((p = index(residual, construct_star)) > 0) {
+                residual = substr(residual, 1, p - 1) \
+                    substr(residual, p + length(construct_star))
+            }
+            if (index(residual, plain) > 0 || index(residual, plain_unbraced) > 0 \
+                || index(residual, plain_star) > 0 \
+                || index(residual, plain_unbraced_star) > 0) print NR ": " $0
         }
     ' "$SCRIPT_PATH" || true)
     if [ -n "$unguarded_sites" ]; then
@@ -717,7 +749,7 @@ SHIM
         exit "$EXIT_DRIFT"
     fi
     evidence "suite=selftest" "case=empty-array-expansion-static" "result=PASS" \
-        "guarded_sites=all" "unguarded=none"
+        "guarded_sites=all" "unguarded=none" "forms=4"
 
     evidence "suite=selftest" "case=happy-path" "result=PASS" "exit=0" "mcp_stdio=verified"
     if [ -n "$BUILT_BIN_DIR" ]; then
