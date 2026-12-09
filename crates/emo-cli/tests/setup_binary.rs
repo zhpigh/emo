@@ -43,6 +43,9 @@ fn write_executable(path: &Path, body: &str) {
 /// The bytes travel over the child's stdin, so arbitrary content -- including
 /// content with newlines and quotes -- is copied verbatim rather than being
 /// spliced into a shell script.
+///
+/// `/bin/sh` is used because the fixtures this publishes are `#!/bin/sh`
+/// scripts, so the test already requires a POSIX shell.
 fn publish_file(path: &Path, bytes: &[u8]) {
     let staging = staging_path(path);
     let mut child = Command::new("/bin/sh")
