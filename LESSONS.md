@@ -32,17 +32,21 @@ event`.
 
 ## Executing a freshly copied binary
 
-- **Seen 2×** on hosted Linux CI (runs 47997895184 and 48104492992, both on
-  `ubuntu-latest`): `crates/emo-cli/tests/setup_binary.rs` failed at the
-  `Command::output()` unwrap with `ETXTBSY` ("Text file busy") right after
-  `std::fs::copy` put the `emo` binary on disk. Linux refuses to `exec` an
-  inode whose write count is still above zero, and the write descriptor taken
-  by the copy is released in the deferred `fput`, which is not ordered against
-  the following spawn, so the copy and the exec can overlap.
+- **Seen 3×** on hosted Linux CI (runs 47997895184 job 147245629210,
+  48104492992 job 147612422508, and 48209187459 job 147980754408): the
+  `crates/emo-cli/tests/setup_binary.rs` test that copies the built `emo`
+  binary and then executes it failed at the `Command::output()` unwrap with
+  `ETXTBSY` ("Text file busy"). Linux refuses to `exec` an inode whose
+  per-inode write count is still above zero, and the count is released in the
+  deferred `__fput()` (queued as task work, which is not ordered against the
+  following spawn), so the copy's writer can still be counted when the child
+  `execve`s the file. The window is narrow, so it only shows up intermittently
+  on a busy runner.
   To put a binary on disk for execution, copy it to a sibling staging path and
   `rename` it onto the final name: the rename publishes an inode that is
-  already fully written and no longer held open for writing. Never rely on a
-  retry, a sleep, or on ignoring `ETXTBSY`.
+  already fully written and no longer held open for writing, so there is no
+  writer left for `execve` to race against. Never rely on a retry, a sleep, or
+  on ignoring `ETXTBSY`.
 
 ## Test readiness
 
