@@ -1,6 +1,6 @@
 # emo-channel-googlechat
 
-Official Google Chat API adapter (`googlechat`, display name `Google Chat`) using service-account JWT OAuth and bounded outbound REST polling. The daemon owns the connection; there are no webhooks, public listeners, private APIs, personal-account access, or simulated sends. See [ADR 0012](../adr/0012-google-chat-official-api.md).
+Official Google Chat API adapter (`googlechat`, display name `Google Chat`) using service-account JWT OAuth and bounded outbound REST polling. The daemon owns the connection; there are no webhooks, public listeners, private APIs, personal-account access, or simulated sends. See [ADR 0020](../adr/0020-google-chat-official-api.md).
 
 ## Runtime behavior
 

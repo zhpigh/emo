@@ -1,4 +1,4 @@
-# ADR 0013: WhatsApp Cloud uses a user-owned inbound gateway
+# ADR 0022: WhatsApp Cloud uses a user-owned inbound gateway
 
 - Status: Accepted for the first-stage offline contract; the inbound half is
   superseded by [ADR 0016](0016-whatsapp-per-contact-opaque-reference.md)

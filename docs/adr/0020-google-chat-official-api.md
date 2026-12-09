@@ -1,4 +1,4 @@
-# ADR 0012: Google Chat uses the official REST API
+# ADR 0020: Google Chat uses the official REST API
 
 - Status: Proposed
 - Date: 2026-12-06

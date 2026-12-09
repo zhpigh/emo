@@ -2,11 +2,11 @@
 
 - Status: Accepted
 - Date: 2026-12-09
-- Supersedes the inbound half of [ADR 0013](0013-whatsapp-cloud-outbound-only.md)
+- Supersedes the inbound half of [ADR 0022](0022-whatsapp-cloud-outbound-only.md)
 
 ## Context
 
-ADR 0013 gave WhatsApp Cloud an outbound-only contract: an exact allowlist of
+ADR 0022 gave WhatsApp Cloud an outbound-only contract: an exact allowlist of
 canonical `phone:<digits>` targets and an owner-operated inbound seam that
 emitted opaque references. Two gaps followed from that shape.
 

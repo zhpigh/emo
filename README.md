@@ -555,7 +555,7 @@ wechat` 当前报告该连接器未配置。
 列/读命令及 MCP 工具保留兼容名称和字段；被拒绝时 CLI 非零退出、MCP 返回
 `isError: true`，不会把空结果当成功。`desktop_target_label` 不会启用个人微信发送。
 
-`emo recv` 只读当前内存环，不能恢复重启前或已过期的消息。`--wait` 在 daemon 端等待匹配消息而非客户端轮询；超时作为成功结果返回。`--wait-id` 可由另一个进程用 `emo cancel-wait` 取消。终端文本输出会转义危险控制字符；共享操作的 `--json` 使用稳定 envelope，成功写 stdout、错误写 stderr，退出码与错误码见 [ADR 0011](docs/adr/0011-shared-access-layer.md)。`send --text` 保留兼容；自动化建议用 `--text-stdin` 避免正文进入 argv。
+`emo recv` 只读当前内存环，不能恢复重启前或已过期的消息。`--wait` 在 daemon 端等待匹配消息而非客户端轮询；超时作为成功结果返回。`--wait-id` 可由另一个进程用 `emo cancel-wait` 取消。终端文本输出会转义危险控制字符；共享操作的 `--json` 使用稳定 envelope，成功写 stdout、错误写 stderr，退出码与错误码见 [ADR 0018](docs/adr/0018-shared-access-layer.md)。`send --text` 保留兼容；自动化建议用 `--text-stdin` 避免正文进入 argv。
 
 ## 安全与限制
 
@@ -578,10 +578,10 @@ wechat` 当前报告该连接器未配置。
 [ADR 0002](docs/adr/0002-no-message-storage.md) 与
 [ADR 0003](docs/adr/0003-isolated-runtime-host.md)（隔离宿主）、
 [ADR 0004](docs/adr/0004-unified-email-channel.md)（统一邮件渠道）、
-[统一接入与有界等待 ADR 0011](docs/adr/0011-shared-access-layer.md)、
+[统一接入与有界等待 ADR 0018](docs/adr/0018-shared-access-layer.md)、
 [Slack Socket Mode ADR](docs/adr/0010-slack-socket-mode.md)、
 [Telegram Bot API ADR](docs/adr/0008-telegram-official-bot-api.md)、
 [Matrix Client-Server API ADR](docs/adr/0013-matrix-client-server-api.md)、
-[Mastodon Official API ADR](docs/adr/0013-mastodon-official-api.md) 与
+[Mastodon Official API ADR](docs/adr/0021-mastodon-official-api.md) 与
 [Viber 官方出站切片 ADR](docs/adr/0014-viber-official-outbound-only.md)。全部子系统文档见
 [索引](docs/subsystems/README.md)。Bilibili 评估记录见 [官方能力切片](docs/channels/bilibili.md)；贡献规则见 [AGENTS.md](AGENTS.md)。
