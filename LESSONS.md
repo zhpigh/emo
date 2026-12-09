@@ -32,17 +32,131 @@ event`.
 
 ## Executing a freshly copied binary
 
-- **Seen 2×** on hosted Linux CI (runs 47997895184 and 48104492992, both on
-  `ubuntu-latest`): `crates/emo-cli/tests/setup_binary.rs` failed at the
-  `Command::output()` unwrap with `ETXTBSY` ("Text file busy") right after
-  `std::fs::copy` put the `emo` binary on disk. Linux refuses to `exec` an
-  inode whose write count is still above zero, and the write descriptor taken
-  by the copy is released in the deferred `fput`, which is not ordered against
-  the following spawn, so the copy and the exec can overlap.
-  To put a binary on disk for execution, copy it to a sibling staging path and
-  `rename` it onto the final name: the rename publishes an inode that is
-  already fully written and no longer held open for writing. Never rely on a
-  retry, a sleep, or on ignoring `ETXTBSY`.
+- **Seen at least 6×** on hosted Linux CI -- six failing jobs across five runs:
+  job 147233445266 (run 47994200574), jobs 147245629156 and 147245629210
+  (run 47997895184), job 147612422508 (run 48104492992), job 147980754408
+  (run 48209187459), and job 147996628995 (run 48213872196). Each one failed
+  at `crates/emo-cli/tests/setup_binary.rs:70` with
+  `Os { code: 26, kind: ExecutableFileBusy, message: "Text file busy" }`, and
+  in every one of those six checkouts the file still had no `install_executable`
+  helper -- it was the original `std::fs::copy` straight onto the final path.
+  Line 70 is the `.unwrap()` of the `Command::output()` call, i.e. the line
+  that reports the failed `exec`; the copy itself is line 52 and it **succeeded**
+  -- the copy is what leaves the writer counted, so the failure shows up on the
+  later `exec`, not on the copy.
+  This count is a **lower bound, not a total**. The scan is exhaustive for
+  2026-12-08 00:00Z to 2026-12-09 03:00Z only. The 2026-12-05 (the day the
+  test landed) to 2026-12-08 window was **not** fully scanned: 38 logs were
+  grepped with no hits, but 77 more were never grepped. After 2026-12-09
+  03:00Z the coverage is a spot check (12 failure jobs, no hits) that does not
+  extend past 2026-12-10.
+  Finding these six needs the **attempt-scoped** job endpoint.
+  `repos/zhpigh/emo/actions/runs/<run_id>/jobs` returns only the *last*
+  attempt's jobs and silently drops earlier ones, so it undercounts. Use
+  `repos/zhpigh/emo/actions/runs/<run_id>/attempts/<n>/jobs?per_page=100`.
+  Run 48209187459 has two attempts: the plain endpoint returns attempt 2's
+  five jobs, whose one failure (job 147986064377) is **not** an `ETXTBSY`
+  case -- its log contains zero `ExecutableFileBusy`, and the only match for
+  a case-insensitive grep of "etxtbsy" is the `git clone` output listing the
+  branch name `fix/setup-binary-etxtbsy`. That job failed in the checkout
+  identity check (`actual_checkout_sha` did not match `EXPECTED_SHA`) and ran
+  no test step at all. The real `ETXTBSY` failure in that run is
+  attempt 1's job 147980754408. Match on the panic signature
+  (`kind: ExecutableFileBusy` or `Text file busy (os error 26)`), not on a
+  case-insensitive grep of "etxtbsy": the branch name alone matches it.
+  Enumerate the attempts by **probing**
+  `attempts/1`, `attempts/2`, ... and stopping at the first 404: there is no
+  endpoint that lists a run's attempts, and `GET .../runs/<id>/attempts`
+  returns 404, so a scan that tries to read an attempt count falls back to
+  attempt 1 only -- which is exactly the incomplete case above.
+  The six commits those jobs checked out -- read with the contents API by
+  ref, which is reliable, unlike grepping a sha out of a job log, where
+  several shas appear and the wrong one can be picked -- are
+  `6fb5e9d39db6293ad1ebe5af322e32f00555e86e` (job 147233445266),
+  `f5d37ff3d63b20a3ae72ca59bc25b4734ccec21b` (job 147245629156, which
+  checked out the merge ref `refs/remotes/pull/75/merge`),
+  `2cf8bd706dc7534fb0b5f958f9da602b26e79316` (job 147245629210),
+  `72ed76c9ab1846f02fc6ae82da8e65071afc12ea` (job 147612422508, which
+  checked out the merge ref `refs/remotes/pull/82/merge`),
+  `d6f105e74b10303c2f196480f08000195dc3173f` (job 147980754408, which
+  checked out the merge ref `refs/remotes/pull/89/merge`) and
+  `491c2c8b81394649d54f941c263488596f5cb37e` (job 147996628995). All six
+  carry the same `setup_binary.rs` blob,
+  `308ca3fb9d7f2a79998bfb078e246f20bcc0cb2d`, which contains no
+  `install_executable`; in it line 70 is the `.unwrap()` of
+  `Command::output()` and line 52 is the `std::fs::copy`.
+  Linux refuses to `exec` an inode whose per-inode write count is still above
+  zero, and `close()` does not release that count synchronously: it goes
+  through `fput()`, which defers `__fput()` -- the function that calls
+  `put_write_access()` -- to task work that is not ordered against the
+  following spawn. So the copy's writer can still be counted when the child
+  `execve`s the file.
+  **Copying to a staging path and renaming it into place does not fix this.**
+  A rename only changes the name; it does not change the inode's write count,
+  and the count is still released in the deferred `__fput`. Independent
+  measurements on real ext4 agree on the relative result, and differ in the
+  absolute rate:
+  - 24 concurrent threads, 9600 attempts per shape, 13.7 MB source, copy
+    primitive `std::fs::copy` (which on Linux goes through
+    `copy_file_range`): `copy` failed 39.8% of the time and `copy` +
+    `rename` failed 39.3% -- the same rate.
+  - 24 concurrent threads, 3 rounds of 3600 attempts per shape, 68 KB
+    source, on a different machine and with a different copy primitive:
+    `copy` failed 1.78% / 1.86% / 1.89%, and `copy` + `rename` failed
+    2.06% / 1.58% / 2.56% -- again the same rate, an order of magnitude
+    lower. (This is a *different* measurement from the 68 KB row of the
+    sweep table below, which is 2400 attempts per shape on the sweep's own
+    harness; the two 68 KB figures come from different harnesses and are not
+    expected to agree.)
+
+  The absolute failure rate **depends on the measurement conditions** (source
+  file size, copy primitive, source type, concurrency, machine) and is **not
+  a property of the code shape**. A sweep over the source size -- same
+  harness, same ext4 volume, same 24-way concurrency, 24 × 100 = 2400
+  attempts per shape -- gave:
+
+  | source size | `copy` | `copy` + `rename` | `hard_link` |
+  | --- | --- | --- | --- |
+  | 68 KB | 1.62% | 1.75% | **0.00%** |
+  | 512 KB | 9.71% | 10.08% | **0.00%** |
+  | 2 MB | 8.62% | 7.75% | **0.00%** |
+  | 4.5 MB | 6.29% | 6.12% | **0.00%** |
+
+  That sweep varies the source size, but it does **not** isolate it: its
+  sources are `/bin/true` padded with zeroes rather than real ELF binaries
+  (only the first four bytes are ELF magic; the page layout differs), it
+  used a copy primitive that is a plain `read`/`write` loop, and the ext4
+  volume was 95% full while it ran. A separate measurement on a different
+  machine, with real ELF sources of 4.5 MB and 20 MB and a copy primitive of
+  `std::fs::copy` (which on Linux goes through `copy_file_range`), gave
+  49.500% and 26.458% for `copy`, and 42.479% for `copy` + `rename`, with
+  `hard_link` at 0.000%.
+  So the source size is **one main cause but not all of it**: at the same
+  4.5 MB size the two measurements differ by about 8x for the `copy` pair
+  (49.500% against 6.29%) and about 7x for the `copy` + `rename` pair
+  (42.479% against 6.12%), and that remaining difference is **not
+  determined**. The copy primitive, the source type and
+  the volume's fullness are all still candidates for it -- an earlier
+  attempt to rule the copy primitive out was based on a mistaken premise and
+  is **not** a result. These numbers are **not interchangeable** and none of
+  them is the failure rate of a code shape.
+  **The one result that holds under every measurement condition is that
+  `copy` and `copy` + `rename` always fail at comparable rates, while
+  `hard_link` is always exactly 0.** That is the conclusion the fix rests
+  on.
+  To put a binary on disk for execution, either hard link it (no inode is
+  written at all, so there is no writer to race) or, when the two paths are
+  on different filesystems, copy it in a child process and wait for that
+  child before executing: the child has exited and run the deferred `__fput`
+  by the time `wait` returns, so the published inode has no outstanding
+  writer. That is an ordering guarantee, not a retry or a sleep.
+  Never rely on a retry, a sleep, or on ignoring `ETXTBSY`. The `rename`
+  itself is not the hazard -- what hurts is a live writer on the published
+  path -- but do not rely on a rename either, because in the in-process copy
+  it renames an inode that still has its writer counted.
+  Beware of symlinks too: on Linux `current_exe()` resolves a symlink to its
+  target, which moves a sibling-binary lookup to the build directory and can
+  silently change what the test verifies.
 
 ## Test readiness
 
