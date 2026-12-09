@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# One command proves send -> receive -> reply -> no message body on disk for a
-# single channel. See scripts/dev/README.md for the channel/credential matrix.
+# Observe only on live channels. The send/receipt exercises are synthetic only.
+set +x +v  # Neither credentials nor received message bodies belong in traces.
 set -euo pipefail
 
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
@@ -29,31 +29,32 @@ Options:
   --bin-dir DIR        Directory containing emo, emo-daemon, and (for mock)
                        emo-verify-fixture (default: target/release, then
                        target/debug, then PATH)
-  --target ID          Conversation that receives the marker and the reply
-                       (or set EMO_VERIFY_TARGET)
+  --target ID          Exact conversation to observe (or set EMO_VERIFY_TARGET)
+  --sender-hash HASH   Live: expected envelope sender SHA-256 from trusted metadata
+  --plugin-package DIR Live Feishu/WeCom: local reviewed package (no discovery)
+  --manifest-sha256 H  Independently trusted digest of that exact plugin.json
   --timeout SECONDS    Seconds to wait for the inbound marker (default 300)
-  --non-interactive    Fail instead of waiting for an operator to send
+  --non-interactive    Never prompt (live observations always require a marker on stdin)
   --loopback           Synthetic-only branch: run the live orchestration against
                        a loopback fake daemon service (python3). It injects its
                        own synthetic credentials and never reads the operator's,
                        never contacts a platform, and never sends a real message.
   --keep               Keep the temporary home and logs after the run
   --list               Print the channel/credential matrix
-  --self-test          Run the offline happy path, negative control,
-                       env-isolation, env-wrapper, loopback, and
-                       missing-credential cases
+  --mcp-stdio          With mock only, verify standard MCP and CLI read the
+                       same fixture envelope before the explicit CLI reply
+  --self-test          Run the offline happy path, MCP stdio comparison and
+                       negative controls, env-isolation, env-wrapper,
+                       loopback, and missing-credential cases
   --negative-control   Internal: make the mock fixture leak the marker on disk
+  --mcp-negative-control
+                       Internal: with --mcp-stdio, force a metadata mismatch
   -h, --help           Show this help
 
-The inbound marker must be sent by a real account. emo uses official outbound
-APIs only, so this command cannot impersonate a user. Set
-EMO_VERIFY_PEER_SEND_CMD to a shell command that sends the marker as that
-account (the marker, target, and channel arrive in EMO_VERIFY_PEER_MARKER,
-EMO_VERIFY_PEER_TARGET, and EMO_VERIFY_CHANNEL); otherwise the command prints
-the marker and waits for you to send it from the real account.
-
-The reply is sent by the daemon through the official API. Credential values are
-never printed or written to any file.
+Live observation reads one fresh test marker (EMO-VERIFY-in-<32 lowercase hex>)
+from stdin. Coordinate it independently; do not pass message text on the command
+line. The verifier never drives a peer or sends a live reply. It cannot attest
+peer delivery. Mock and loopback still exercise a synthetic send and receipt.
 EOF
 }
 
@@ -90,7 +91,7 @@ channel_required_vars() {
         dingtalk) printf '%s\n' "EMO_DINGTALK_CLIENT_ID EMO_DINGTALK_CLIENT_SECRET" ;;
         qq) printf '%s\n' "EMO_QQ_APP_ID EMO_QQ_CLIENT_SECRET" ;;
         wecom) printf '%s\n' "EMO_WECOM_BOT_ID EMO_WECOM_BOT_SECRET" ;;
-        wechat) printf '%s\n' "EMO_WECHAT_DESKTOP EMO_WECHAT_DESKTOP_ALLOWED_TARGETS" ;;
+        wechat) printf '%s\n' ;;
         discord) printf '%s\n' "EMO_DISCORD_BOT_TOKEN" ;;
         telegram) printf '%s\n' "EMO_TELEGRAM_BOT_TOKEN" ;;
         slack) printf '%s\n' "EMO_SLACK_APP_TOKEN EMO_SLACK_BOT_TOKEN" ;;
@@ -141,6 +142,7 @@ collect_env() {
         value=$(var_value "$name")
         [ -n "$value" ] && COLLECTED_ENV+=("$name=$value")
     done
+    return 0 # An absent optional variable is not a collection failure.
 }
 
 # Channels that the synthetic loopback branch can drive.
@@ -191,10 +193,16 @@ foreign_channel_vars() {
 
 MODE=run
 NEGATIVE_CONTROL=0
+MCP_STDIO=0
+MCP_NEGATIVE_CONTROL=0
 LOOPBACK=0
 CHANNEL=""
 BIN_DIR="${EMO_BIN_DIR:-}"
+BUILT_BIN_DIR=""  # Internal gate mode. Exact paths, no env/PATH fallback.
 TARGET="${EMO_VERIFY_TARGET:-}"
+SENDER_HASH=""
+PLUGIN_PACKAGE=""
+MANIFEST_SHA256=""
 INBOUND_TIMEOUT="${EMO_VERIFY_TIMEOUT:-300}"
 CONNECT_TIMEOUT="${EMO_VERIFY_CONNECT_TIMEOUT:-60}"
 KEEP=0
@@ -207,9 +215,23 @@ while [ "$#" -gt 0 ]; do
             BIN_DIR="$2"
             shift 2
             ;;
+        --built-bin-dir)
+            [ "$#" -ge 2 ] && [ -n "$2" ] || die "$EXIT_USAGE" "--built-bin-dir needs a value"
+            BUILT_BIN_DIR="$2"
+            shift 2
+            ;;
         --target)
             [ "$#" -ge 2 ] || die "$EXIT_USAGE" "--target needs a value"
             TARGET="$2"
+            shift 2
+            ;;
+        --sender-hash|--plugin-package|--manifest-sha256)
+            [ "$#" -ge 2 ] || die "$EXIT_USAGE" "$1 needs a value"
+            case "$1" in
+                --sender-hash) SENDER_HASH=$2 ;;
+                --plugin-package) PLUGIN_PACKAGE=$2 ;;
+                --manifest-sha256) MANIFEST_SHA256=$2 ;;
+            esac
             shift 2
             ;;
         --timeout)
@@ -222,6 +244,8 @@ while [ "$#" -gt 0 ]; do
         --list) list_matrix; exit 0 ;;
         --self-test) MODE=self-test; shift ;;
         --negative-control) NEGATIVE_CONTROL=1; shift ;;
+        --mcp-stdio) MCP_STDIO=1; shift ;;
+        --mcp-negative-control) MCP_NEGATIVE_CONTROL=1; shift ;;
         --loopback) LOOPBACK=1; shift ;;
         -h|--help) usage; exit 0 ;;
         -*) die "$EXIT_USAGE" "unknown option: $1" ;;
@@ -287,23 +311,38 @@ cleanup() {
     return "$status"
 }
 
+# Pinned children use an exact filename in Cargo's effective artifact dir.
+# Ordinary runs retain explicit overrides and the documented PATH fallback.
+resolve_verifier_bin() {
+    local name="$1" override="$2" binary
+    if [ -n "$BUILT_BIN_DIR" ]; then
+        binary="$BUILT_BIN_DIR/$name"
+        [ -f "$binary" ] && [ -x "$binary" ] || return 1
+    else
+        binary=$(resolve_binary "$name" "$override" "$BIN_DIR") || return 1
+    fi
+    absolute_path "$binary"
+}
+
 run_selftest() {
-    local emo fixture
-    emo=$(resolve_binary emo EMO_BIN "$BIN_DIR") ||
+    local emo fixture mcp
+    emo=$(resolve_verifier_bin emo EMO_BIN) ||
         die "$EXIT_BINARY" "emo binary not found; build with cargo build --workspace or set EMO_BIN/--bin-dir"
-    emo=$(absolute_path "$emo")
-    fixture=$(resolve_binary emo-verify-fixture EMO_VERIFY_FIXTURE_BIN "$BIN_DIR") ||
+    fixture=$(resolve_verifier_bin emo-verify-fixture EMO_VERIFY_FIXTURE_BIN) ||
         die "$EXIT_BINARY" "emo-verify-fixture not found; build with: cargo build -p emo-testkit --bin emo-verify-fixture"
-    fixture=$(absolute_path "$fixture")
+    mcp=$(resolve_verifier_bin emo-mcp EMO_MCP_BIN) ||
+        die "$EXIT_BINARY" "emo-mcp binary not found; build with: cargo build -p emo-mcp --bin emo-mcp"
 
     mkdir -p "$WORK/selftest/home"
     local selftest_home="$WORK/selftest/home"
     local happy_log="$WORK/selftest/happy.log"
     local negative_log="$WORK/selftest/negative.log"
+    local mcp_negative_log="$WORK/selftest/mcp-negative.log"
     local isolation_log="$WORK/selftest/env-isolation.log"
     local isolation_leak="$WORK/selftest/outside-leak.log"
     local happy_rc=0
     local negative_rc=0
+    local mcp_negative_rc=0
     local isolation_rc=0
 
     # Each inner run gets a constructed environment: every inherited exported
@@ -318,14 +357,23 @@ run_selftest() {
         # sun_path limit on macOS.
         "TMPDIR=${TMPDIR:-/tmp}"
         "LANG=${LANG:-C}"
-        "EMO_BIN=$emo"
-        "EMO_VERIFY_FIXTURE_BIN=$fixture"
     )
+    local -a pin_args=()
+    if [ -n "$BUILT_BIN_DIR" ]; then
+        # Exercise the same pinning in each nested run with the gate's poison
+        # overrides still present. The exact artifact dir is the sole selector.
+        inner_env+=("EMO_BIN=${EMO_BIN-}" "EMO_MCP_BIN=${EMO_MCP_BIN-}"
+            "EMO_VERIFY_FIXTURE_BIN=${EMO_VERIFY_FIXTURE_BIN-}")
+        pin_args=(--built-bin-dir "$BUILT_BIN_DIR")
+    else
+        inner_env+=("EMO_BIN=$emo" "EMO_MCP_BIN=$mcp" "EMO_VERIFY_FIXTURE_BIN=$fixture")
+    fi
     run_inner() {
-        run_isolated "${inner_env[@]}" "$@"
+        # Bash 3.2 with nounset requires guarding an empty array expansion.
+        run_isolated "${inner_env[@]}" "$@" ${pin_args[@]+"${pin_args[@]}"}
     }
 
-    if run_inner "$SCRIPT_PATH" mock --bin-dir "$BIN_DIR" --timeout 30 \
+    if run_inner "$SCRIPT_PATH" mock --mcp-stdio --bin-dir "$BIN_DIR" --timeout 30 \
         >"$happy_log" 2>&1; then
         happy_rc=0
     else
@@ -337,6 +385,13 @@ run_selftest() {
         negative_rc=0
     else
         negative_rc=$?
+    fi
+
+    if run_inner "$SCRIPT_PATH" mock --mcp-stdio --mcp-negative-control --bin-dir "$BIN_DIR" --timeout 30 \
+        >"$mcp_negative_log" 2>&1; then
+        mcp_negative_rc=0
+    else
+        mcp_negative_rc=$?
     fi
 
     # Regression for the old false-PASS: an outer environment that asks the
@@ -352,6 +407,9 @@ run_selftest() {
         isolation_rc=$?
     fi
 
+    if grep -aEq 'EMO-VERIFY-(in|out)-[0-9]+-[[:xdigit:]]{16}' "$happy_log" "$mcp_negative_log"; then
+        die "$EXIT_LEAK" "self-test MCP stdio evidence contained a message body"
+    fi
     # Exit codes are passed through, except where the self-test itself detects a
     # semantic violation (unexpected success / missing required strings).
     if [ "$happy_rc" -ne 0 ]; then
@@ -363,6 +421,13 @@ run_selftest() {
         sed -n '1,200p' "$happy_log" >&2
         die "$EXIT_DRIFT" "self-test happy path did not print VERIFY PASS with mode=mock"
     }
+    grep -q -F "phase=mcp-stdio result=PASS" "$happy_log" ||
+        die "$EXIT_DRIFT" "self-test happy path did not verify cross-entry metadata"
+    if [ "$mcp_negative_rc" -ne "$EXIT_DRIFT" ] ||
+        ! grep -q -F "phase=mcp-stdio result=FAIL reason=envelope-mismatch" "$mcp_negative_log" ||
+        grep -q -E 'phase=reply |VERIFY PASS' "$mcp_negative_log"; then
+        die "$EXIT_DRIFT" "self-test MCP negative control did not reject the mismatch before the reply"
+    fi
     if [ "$negative_rc" -eq 0 ]; then
         sed -n '1,200p' "$negative_log" >&2
         die "$EXIT_DRIFT" "self-test negative control unexpectedly succeeded (exit 0); the leak scan is not failing closed"
@@ -548,7 +613,117 @@ SHIM
             "result=PASS" "exit=$EXIT_CREDENTIALS"
     done
 
-    evidence "suite=selftest" "case=happy-path" "result=PASS" "exit=0"
+    # Bash 3.2 with nounset expands an empty array as an unbound variable, so a
+    # channel with no required variables must still expand to zero words. This
+    # asserts the guarded expansion directly, so the check does not depend on
+    # the runner's bash version: Linux CI ships bash 5, where the unguarded
+    # form would silently succeed and hide the regression.
+    local empty_guard_rc
+    empty_guard_rc=0
+    (
+        set -euo pipefail
+        empty_arr=()
+        # The guarded form must yield zero words for an empty array...
+        guarded=$(printf '%s' ${empty_arr[@]+"${empty_arr[@]}"})
+        [ -z "$guarded" ] || exit 1
+        # ...and must still yield every element for a populated one, including
+        # an element that contains a space.
+        filled=(one "two three")
+        guarded=$(printf '%s|' ${filled[@]+"${filled[@]}"})
+        [ "$guarded" = "one|two three|" ] || exit 1
+    ) >/dev/null 2>&1 || empty_guard_rc=$?
+    if [ "$empty_guard_rc" -ne 0 ]; then
+        printf '[%s] FAIL self-test empty-array expansion is not bash 3.2 safe\n' \
+            "$(timestamp_utc)" >&2
+        exit "$EXIT_DRIFT"
+    fi
+    evidence "suite=selftest" "case=empty-array-expansion" "result=PASS" \
+        "empty=zero-words" "populated=all-elements" "bash=3.2-safe"
+
+    # Static guard on this script's own call sites. The runtime assertion above
+    # proves the idiom works; this proves the script still uses it, so a later
+    # edit cannot reintroduce the unguarded expansion unnoticed. Linux CI runs
+    # bash 5, where the unguarded form would not fail at all.
+    #
+    # The guarded form adds a "+" to the element subscript and wraps the
+    # expansion in quotes, so it contains the plain form as a substring:
+    # searching for the plain form alone cannot tell the two apart. The check
+    # therefore removes every occurrence of the whole guarded construct and
+    # then looks for a surviving plain expansion. What is left over is exactly
+    # the unguarded sites, even when one line carries both forms.
+    #
+    # The two search strings are assembled at runtime from a separate dollar
+    # variable, so this guard's own source lines cannot match them. Comments
+    # are stripped first, so prose that mentions the array is not mistaken for
+    # a call site.
+    local dollar plain_ref guard_ref guarded_construct unguarded_sites
+    dollar='$'
+    plain_ref="${dollar}{COLLECTED_ENV[@]}"
+    guard_ref="${dollar}{COLLECTED_ENV[@]+"
+    guarded_construct="${guard_ref}\"${plain_ref}\"}"
+    unguarded_sites=$(awk -v plain="$plain_ref" -v construct="$guarded_construct" '
+        function strip_comment(s,   i, c, out, n, in_sq, in_dq, prev) {
+            n = length(s)
+            out = ""
+            in_sq = 0
+            in_dq = 0
+            prev = ""
+            for (i = 1; i <= n; i++) {
+                c = substr(s, i, 1)
+                if (in_sq) {
+                    if (c == "\047") in_sq = 0
+                } else if (in_dq) {
+                    if (c == "\\") {
+                        out = out c
+                        i++
+                        out = out substr(s, i, 1)
+                        prev = ""
+                        continue
+                    }
+                    if (c == "\"") in_dq = 0
+                } else {
+                    if (c == "\047") {
+                        in_sq = 1
+                    } else if (c == "\"") {
+                        in_dq = 1
+                    } else if (c == "#" && (prev == "" || prev == " " || prev == "\t")) {
+                        break
+                    }
+                }
+                out = out c
+                prev = c
+            }
+            return out
+        }
+        {
+            body = strip_comment($0)
+            if (body ~ /^[ \t]*$/) next
+            residual = body
+            while ((p = index(residual, construct)) > 0) {
+                residual = substr(residual, 1, p - 1) \
+                    substr(residual, p + length(construct))
+            }
+            if (index(residual, plain) > 0) print NR ": " $0
+        }
+    ' "$SCRIPT_PATH" || true)
+    if [ -n "$unguarded_sites" ]; then
+        printf '[%s] FAIL self-test found an unguarded COLLECTED_ENV expansion: %s\n' \
+            "$(timestamp_utc)" "$unguarded_sites" >&2
+        exit "$EXIT_DRIFT"
+    fi
+    if ! grep -qF "$guard_ref" "$SCRIPT_PATH"; then
+        printf '[%s] FAIL self-test found no guarded COLLECTED_ENV expansion\n' \
+            "$(timestamp_utc)" >&2
+        exit "$EXIT_DRIFT"
+    fi
+    evidence "suite=selftest" "case=empty-array-expansion-static" "result=PASS" \
+        "guarded_sites=all" "unguarded=none"
+
+    evidence "suite=selftest" "case=happy-path" "result=PASS" "exit=0" "mcp_stdio=verified"
+    if [ -n "$BUILT_BIN_DIR" ]; then
+        evidence "suite=selftest" "case=binary-selection" "result=PASS" "source=pinned-cargo-artifacts"
+    fi
+    evidence "suite=selftest" "case=mcp-negative-control" "result=PASS" "exit=$EXIT_DRIFT" "reply=not-run"
     evidence "suite=selftest" "case=negative-control" "result=PASS" "exit=$EXIT_LEAK" "leak=detected"
     evidence "suite=selftest" "case=env-isolation" "result=PASS" "exit=0" "outer_leak_ignored=1"
     evidence "suite=selftest" "case=env-wrapper" "result=PASS" "exit=0" \
@@ -597,66 +772,45 @@ run_scans() {
     SCAN_FILES_THIS_PASS="$files"
 }
 
-wait_for_daemon() {
-    local deadline=$(( $(date +%s) + CONNECT_TIMEOUT ))
-    local out
-    while [ "$(date +%s)" -le "$deadline" ]; do
-        if ! kill -0 "$DAEMON_PID" 2>/dev/null; then
-            return 1
-        fi
-        if [ -S "$EMO_HOME/run/emo.sock" ] && [ -f "$EMO_HOME/run/capability" ]; then
-            if out=$(run_doctor 2>"$DIAG/doctor.err"); then
-                DOCTOR_OUT="$out"
-                return 0
-            fi
-        fi
-        sleep 1
+# A timeout is a retry budget, never a precondition for the first probe.
+# Zero means one immediate probe (no sleep); a dead daemon is not a timeout.
+wait_for_probe() {
+    local retries=$((10#$1)) probe=$2 deadline=$((SECONDS + 10#$1))
+    while :; do
+        kill -0 "$DAEMON_PID" 2>/dev/null || return 2
+        "$probe" && return 0
+        # The counter also bounds retries if the clock stalls or goes backwards.
+        (( retries > 0 && SECONDS < deadline )) || return 1
+        sleep 1 || return 1
+        retries=$((retries - 1))
+        (( SECONDS <= deadline )) || return 1
     done
-    return 1
 }
 
-wait_for_connected() {
-    local deadline=$(( $(date +%s) + CONNECT_TIMEOUT ))
+probe_daemon() {
     local out
-    while [ "$(date +%s)" -le "$deadline" ]; do
-        if ! kill -0 "$DAEMON_PID" 2>/dev/null; then
-            return 1
-        fi
-        if out=$(run_doctor 2>"$DIAG/doctor.err"); then
-            DOCTOR_OUT="$out"
-            if printf '%s' "$out" | grep -Eq "^[[:space:]]+${CHANNEL_ID}:[[:space:]]+connected=true"; then
-                return 0
-            fi
-        fi
-        sleep 1
-    done
-    return 1
+    [ -S "$EMO_HOME/run/emo.sock" ] && [ -f "$EMO_HOME/run/capability" ] || return 1
+    out=$(run_doctor 2>"$DIAG/doctor.err") || return 1
+    DOCTOR_OUT="$out"
 }
 
-wait_for_inbound() {
-    local deadline=$(( $(date +%s) + INBOUND_TIMEOUT ))
-    local json=""
-    local message_id=""
-    while [ "$(date +%s)" -le "$deadline" ]; do
-        if ! kill -0 "$DAEMON_PID" 2>/dev/null; then
-            return 2
-        fi
-        if json=$(child "$EMO_CLI" --home "$EMO_HOME" \
-            recv --conversation "$TARGET" --limit 100 --json 2>"$DIAG/recv.err"); then
-            # `recv --json` emits the shared success envelope:
-            # {"ok":true,"data":{"kind":"messages","messages":[...]},...}.
-            message_id=$(printf '%s\n' "$json" |
-                jq -r --arg marker "$INBOUND_MARKER" \
-                    '.data.messages[] | select(.text != null and (.text | contains($marker))) | .envelope.message_id' 2>/dev/null |
-                head -n 1 || true)
-            if [ -n "$message_id" ]; then
-                INBOUND_MESSAGE_ID="$message_id"
-                return 0
-            fi
-        fi
-        sleep 1
-    done
-    return 1
+probe_connected() {
+    local out
+    out=$(run_doctor 2>"$DIAG/doctor.err") || return 1
+    DOCTOR_OUT="$out"
+    printf '%s' "$out" | grep -Eq "^[[:space:]]+${CHANNEL_ID}:[[:space:]]+connected=true"
+}
+
+probe_inbound() {
+    local json message_id
+    json=$(child "$EMO_CLI" --home "$EMO_HOME" \
+        recv --conversation "$TARGET" --limit 100 --json 2>/dev/null) || return 1
+    message_id=$(printf '%s\n' "$json" |
+        jq -er --arg marker "$INBOUND_MARKER" --arg source "$CHANNEL_ID" \
+            --arg target "$TARGET" --arg sender "$SENDER_HASH" --arg mode "$RUN_MODE" \
+            -f "$SCRIPT_DIR/lib/verify-inbound.jq" 2>/dev/null) || return 1
+    [ -n "$message_id" ] || return 1
+    INBOUND_MESSAGE_ID="$message_id"
 }
 
 stop_real_daemon() {
@@ -697,7 +851,13 @@ fi
 channel_required_vars "$CHANNEL" >/dev/null 2>&1 ||
     die "$EXIT_USAGE" "unknown channel: $CHANNEL (see --list)"
 if [ "$CHANNEL" = wechat ] && [ "$LOOPBACK" -eq 0 ]; then
-    die "$EXIT_USAGE" "phase=desktop-readiness result=BLOCKED: personal WeChat 4.2.1 is detection-only; use emo desktop-status --connector wechat"
+    die "$EXIT_USAGE" "phase=desktop-readiness result=BLOCKED: personal WeChat 4.2.1 desktop automation is not a message channel; the daemon does not load the macOS AX connector (its wechat provider is the official Tencent iLink adapter), so no desktop-status readiness state exists"
+fi
+if [ "$MCP_STDIO" -eq 1 ] && [ "$CHANNEL" != mock ]; then
+    die "$EXIT_USAGE" "--mcp-stdio is only valid with the mock channel"
+fi
+if [ "$MCP_NEGATIVE_CONTROL" -eq 1 ] && [ "$MCP_STDIO" -ne 1 ]; then
+    die "$EXIT_USAGE" "--mcp-negative-control requires --mcp-stdio"
 fi
 if [ "$NEGATIVE_CONTROL" -eq 1 ] && [ "$CHANNEL" != mock ]; then
     die "$EXIT_USAGE" "--negative-control is only valid with the mock channel"
@@ -733,6 +893,58 @@ else
     RUN_MODE=live
 fi
 
+if [ "$RUN_MODE" = live ]; then
+    evidence "channel=$CHANNEL" "mode=live" "send=BLOCKED" "reason=no-independent-per-send-approval" \
+        "peer_receipt=MISSING" "round_trip=UNVERIFIED"
+    [ -z "${EMO_VERIFY_PEER_SEND_CMD:-}" ] ||
+        die "$EXIT_USAGE" "phase=peer-hook result=BLOCKED: live peer commands are not supported"
+fi
+case "$RUN_MODE:$CHANNEL" in
+    live:feishu|live:wecom)
+        [[ -d "$PLUGIN_PACKAGE" && "$MANIFEST_SHA256" =~ ^[0-9a-f]{64}$ ]] ||
+            die "$EXIT_USAGE" "phase=plugin result=BLOCKED: need local reviewed --plugin-package and trusted --manifest-sha256"
+        ;;
+    *) [ -z "$PLUGIN_PACKAGE$MANIFEST_SHA256" ] || die "$EXIT_USAGE" "plugin inputs require a live Feishu or WeCom observation" ;;
+esac
+
+# A reviewed manifest pins the executable. Reject wrong/unreviewed packages
+# before install; recheck the private copy before enable (source may change).
+reviewed_manifest() {
+    local manifest=$1 digest
+    [ -f "$manifest" ] && [ ! -L "$manifest" ] || return 1
+    if require_command sha256sum; then
+        digest=$(sha256sum <"$manifest") || return 1
+    else
+        digest=$(shasum -a 256 <"$manifest") || return 1
+    fi
+    [ "${digest%% *}" = "$MANIFEST_SHA256" ] &&
+        jq -e --arg id "$CHANNEL_ID" '.id == $id and .plugin_type == "channel"' "$manifest" >/dev/null
+}
+
+prepare_plugin() {
+    reviewed_manifest "$PLUGIN_PACKAGE/plugin.json" &&
+        run_isolated "${PLUGIN_ENV[@]}" "$EMO_CLI" --home "$EMO_HOME" plugin install "$PLUGIN_PACKAGE" >/dev/null 2>&1 &&
+        reviewed_manifest "$EMO_HOME/plugins/$CHANNEL_ID/plugin.json" &&
+        run_isolated "${PLUGIN_ENV[@]}" "$EMO_CLI" --home "$EMO_HOME" plugin enable "$CHANNEL_ID" >/dev/null 2>&1
+}
+
+resolve_cli() {
+    EMO_CLI=$(resolve_binary emo EMO_BIN "$BIN_DIR") ||
+        die "$EXIT_BINARY" "emo binary not found; build with cargo build --workspace or set EMO_BIN/--bin-dir"
+    EMO_CLI=$(absolute_path "$EMO_CLI")
+}
+FAKE_HOME="$WORK/home"
+EMO_HOME="$FAKE_HOME/emo-home"
+LOGS="$FAKE_HOME/logs"
+DIAG="$WORK/diagnostics"
+mkdir -p "$EMO_HOME" "$LOGS" "$DIAG" "$WORK/tmp"
+if [ -n "$PLUGIN_PACKAGE" ]; then
+    PLUGIN_ENV=("HOME=$FAKE_HOME" "EMO_HOME=$EMO_HOME" "PATH=$PATH" "TMPDIR=$WORK/tmp")
+    resolve_cli
+    prepare_plugin || die "$EXIT_USAGE" "phase=plugin result=BLOCKED: install, reviewed manifest identity, channel type or explicit enable failed"
+    evidence "channel=$CHANNEL" "phase=plugin" "reviewed_digest=matched" "enabled=$CHANNEL_ID"
+fi
+
 COLLECTED_ENV=()
 if [ "$LOOPBACK" -eq 1 ]; then
     # Synthetic-only: never read the operator's credentials. The fake service
@@ -750,20 +962,20 @@ else
     if [ "$CHANNEL" = wechat ]; then
         [ "$(uname -s)" = Darwin ] ||
             die "$EXIT_CREDENTIALS" "phase=credentials result=FAIL: wechat desktop requires macOS"
-        if [ "$(var_value EMO_WECHAT_DESKTOP)" != "1" ]; then
-            missing="$missing EMO_WECHAT_DESKTOP=1"
-        fi
     fi
     if [ -n "$missing" ]; then
         evidence "channel=$CHANNEL" "phase=credentials" "result=FAIL" "missing=\"$missing\""
         die "$EXIT_CREDENTIALS" "phase=credentials result=FAIL: set${missing} (values are never printed)"
     fi
     if [ "$CHANNEL" = wechat ]; then
-        allowed=",$(var_value EMO_WECHAT_DESKTOP_ALLOWED_TARGETS),"
-        case "$allowed" in
-            *",$TARGET,"*) ;;
-            *) die "$EXIT_CREDENTIALS" "phase=credentials result=FAIL: target is not in EMO_WECHAT_DESKTOP_ALLOWED_TARGETS" ;;
-        esac
+        # The daemon's `wechat` provider is the official Tencent iLink adapter, so
+        # the personal WeChat channel has no desktop credentials to check. The
+        # deprecated EMO_WECHAT_DESKTOP* variables are not daemon configuration:
+        # setting EMO_WECHAT_DESKTOP=1 makes the iLink config reader fail, which
+        # aborts daemon startup. The live path already stopped earlier at the
+        # desktop-readiness block, and the loopback path uses synthetic values.
+        evidence "channel=$CHANNEL" "phase=credentials" "result=PASS" \
+            "required=none" "reason=no_desktop_credentials_for_wechat"
     fi
     if [ "$CHANNEL" != mock ]; then
         IFS=' ' read -r -a channel_var_names <<<"$(channel_env_vars "$CHANNEL")"
@@ -773,14 +985,18 @@ else
         "required=\"$(channel_required_vars "$CHANNEL")\""
 fi
 
-EMO_CLI=$(resolve_binary emo EMO_BIN "$BIN_DIR") ||
+EMO_CLI=$(resolve_verifier_bin emo EMO_BIN) ||
     die "$EXIT_BINARY" "emo binary not found; build with cargo build --workspace or set EMO_BIN/--bin-dir"
-EMO_CLI=$(absolute_path "$EMO_CLI")
 
 if [ "$CHANNEL" = mock ]; then
-    FIXTURE_CLI=$(resolve_binary emo-verify-fixture EMO_VERIFY_FIXTURE_BIN "$BIN_DIR") ||
+    FIXTURE_CLI=$(resolve_verifier_bin emo-verify-fixture EMO_VERIFY_FIXTURE_BIN) ||
         die "$EXIT_BINARY" "emo-verify-fixture not found; build with: cargo build -p emo-testkit --bin emo-verify-fixture"
-    FIXTURE_CLI=$(absolute_path "$FIXTURE_CLI")
+    if [ "$MCP_STDIO" -eq 1 ]; then
+        require_command python3 || die "$EXIT_BINARY" "--mcp-stdio requires python3"
+        PYTHON=$(command -v python3)
+        MCP_CLI=$(resolve_verifier_bin emo-mcp EMO_MCP_BIN) ||
+            die "$EXIT_BINARY" "emo-mcp binary not found; build with: cargo build -p emo-mcp --bin emo-mcp"
+    fi
     DAEMON_ENV_BIN="$WORK/absent-emo-daemon"
 elif [ "$LOOPBACK" -eq 1 ]; then
     require_command python3 ||
@@ -794,14 +1010,23 @@ else
     DAEMON_CLI=$(resolve_binary emo-daemon EMO_DAEMON_BIN "$BIN_DIR") ||
         die "$EXIT_BINARY" "emo-daemon binary not found; build with cargo build --workspace or set EMO_DAEMON_BIN/--bin-dir"
     DAEMON_CLI=$(absolute_path "$DAEMON_CLI")
-    DAEMON_ENV_BIN="$DAEMON_CLI"
+    # A read racing with daemon exit must never launch a replacement connector.
+    DAEMON_ENV_BIN="$WORK/absent-emo-daemon"
 fi
 
-FAKE_HOME="$WORK/home"
-EMO_HOME="$FAKE_HOME/emo-home"
-LOGS="$FAKE_HOME/logs"
-DIAG="$WORK/diagnostics"
-mkdir -p "$EMO_HOME" "$LOGS" "$DIAG" "$WORK/peer" "$WORK/tmp"
+case "$RUN_MODE" in
+    mock) SENDER_HASH=$(sha256_hex fake-sender) ;;
+    loopback) SENDER_HASH=$(sha256_hex loopback-peer) ;;
+    live)
+        [[ "$SENDER_HASH" =~ ^[0-9a-f]{64}$ ]] || die "$EXIT_USAGE" "need trusted --sender-hash for a live observation"
+        if [ -t 0 ]; then
+            [ "$NON_INTERACTIVE" -eq 0 ] || die "$EXIT_USAGE" "non-interactive observation needs a marker on stdin"
+            printf 'Enter the independently coordinated test marker (input hidden): ' >&2
+        fi
+        IFS= read -rs INBOUND_MARKER && [[ "$INBOUND_MARKER" =~ ^EMO-VERIFY-in-[0-9a-f]{32}$ ]] ||
+            die "$EXIT_USAGE" "expected one canonical test marker line on stdin"
+        ;;
+esac
 
 # The fixed allowlist every child receives. The launcher first removes every
 # inherited exported variable, then exports only what this script adds, so
@@ -817,8 +1042,8 @@ BASE_ENV=(
     "LANG=${LANG:-C}"
 )
 
-INBOUND_MARKER=$(make_marker in)
-REPLY_MARKER=$(make_marker out)
+[ "$RUN_MODE" = live ] || INBOUND_MARKER=$(make_marker in)
+REPLY_MARKER=$(make_marker out) # Also a never-sent canary for live artifact scans.
 start_scan_totals
 
 # --- start the daemon in an isolated home ----------------------------------
@@ -852,98 +1077,105 @@ elif [ "$LOOPBACK" -eq 1 ]; then
         "EMO_VERIFY_LOOPBACK_REQUIRED=$(channel_required_vars "$CHANNEL" | tr '\n' ' ')"
         "EMO_VERIFY_LOOPBACK_FOREIGN=$(foreign_channel_vars "$CHANNEL" | tr '\n' ' ')"
     )
-    run_constructed "${BASE_ENV[@]}" "${COLLECTED_ENV[@]}" "${LOOPBACK_ENV[@]}" \
+    # Bash 3.2 with nounset requires guarding an empty array expansion.
+    # COLLECTED_ENV is empty for a channel with no required variables, such as
+    # wechat now that the deprecated desktop credentials are gone.
+    run_constructed "${BASE_ENV[@]}" ${COLLECTED_ENV[@]+"${COLLECTED_ENV[@]}"} \
+        "${LOOPBACK_ENV[@]}" \
         "$PYTHON" "$LOOPBACK_DAEMON" run --home "$EMO_HOME" \
         >"$LOGS/daemon.log" 2>&1 &
     DAEMON_PID=$!
     evidence "channel=$CHANNEL" "phase=daemon-start" "mode=loopback" \
         "daemon=loopback-fake" "home=$EMO_HOME" "platform=not-contacted"
 else
-    run_constructed "${BASE_ENV[@]}" "${COLLECTED_ENV[@]}" \
-        "EMO_ALLOW_SEND=1" \
+    # Bash 3.2 with nounset requires guarding an empty array expansion.
+    run_constructed "${BASE_ENV[@]}" ${COLLECTED_ENV[@]+"${COLLECTED_ENV[@]}"} \
+        "EMO_ALLOW_SEND=0" \
         "EMO_ALLOWED_CHANNELS=$CHANNEL_ID" \
         "EMO_ALLOWED_CONVERSATIONS=$TARGET" \
         "$DAEMON_CLI" run --home "$EMO_HOME" \
-        >"$LOGS/daemon.log" 2>&1 &
+        > /dev/null 2>&1 < /dev/null &
     DAEMON_PID=$!
     evidence "channel=$CHANNEL" "phase=daemon-start" "mode=live" "daemon=emo-daemon" "home=$EMO_HOME"
 fi
 
-if ! wait_for_daemon; then
-    die "$EXIT_DAEMON" "phase=daemon-start result=FAIL: daemon did not become usable (see $LOGS/daemon.log)"
+if ! wait_for_probe "$CONNECT_TIMEOUT" probe_daemon; then
+    die "$EXIT_DAEMON" "phase=daemon-start result=FAIL: daemon did not become usable"
 fi
 printf '%s' "$DOCTOR_OUT" | grep -q -F "no message persistence: PASS" ||
     die "$EXIT_DAEMON" "phase=daemon-start result=FAIL: emo doctor did not confirm no message persistence"
 evidence "channel=$CHANNEL" "phase=daemon-start" "result=PASS" "socket=$EMO_HOME/run/emo.sock"
 
-if ! wait_for_connected; then
-    printf '%s\n' "$DOCTOR_OUT" | sed -n '/channels:/,$p' >&2 || true
+if ! wait_for_probe "$CONNECT_TIMEOUT" probe_connected; then
     die "$EXIT_DAEMON" "phase=daemon-channel-connect channel=$CHANNEL_ID result=FAIL: channel did not report connected=true within ${CONNECT_TIMEOUT}s"
 fi
 evidence "channel=$CHANNEL" "phase=daemon-channel-connect" "result=PASS" "connected=true" "mode=$RUN_MODE"
 
 if [ "$CHANNEL" = wechat ]; then
-    status_json=$(child "$EMO_CLI" --home "$EMO_HOME" \
-        desktop-status --connector wechat 2>"$DIAG/desktop-status.err") ||
-        die "$EXIT_DAEMON" "phase=desktop-readiness result=FAIL: emo desktop-status failed"
-    desktop_state=$(printf '%s' "$status_json" | jq -r '.state // "unknown"')
-    if [ "$desktop_state" != ready ]; then
-        die "$EXIT_DAEMON" "phase=desktop-readiness result=FAIL: wechat state=$desktop_state (requires an unlocked isolated macOS session, Accessibility permission, and WeChat running)"
-    fi
-    evidence "channel=$CHANNEL" "phase=desktop-readiness" "result=PASS" "state=ready"
+    # The daemon does not register the macOS AX connector: its `wechat`
+    # provider is the official Tencent iLink adapter, which exposes no desktop
+    # connector. `desktop-status` therefore resolves to desktop_not_found and
+    # can never report a ready state. Skip the probe instead of waiting for an
+    # impossible result, and record the block explicitly so this run never
+    # presents itself as an AX readiness check.
+    evidence "channel=$CHANNEL" "phase=desktop-readiness" "result=BLOCKED" \
+        "reason=ax_connector_not_registered" "daemon_loader=emo-channel-wechat-ilink" \
+        "supported_path=official-ilink"
 fi
 
-# --- send the inbound marker (real account) and confirm the daemon saw it ---
+# --- confirm a fixture injection or independently coordinated observation ---
 
 if [ "$CHANNEL" = mock ]; then
-    evidence "channel=$CHANNEL" "phase=send-marker" "result=PASS" \
-        "marker=$INBOUND_MARKER" "source=fixture"
+    evidence "channel=$CHANNEL" "phase=send-marker" "result=PASS" "source=fixture"
 elif [ "$LOOPBACK" -eq 1 ]; then
     evidence "channel=$CHANNEL" "phase=send-marker" "result=PASS" \
-        "marker=$INBOUND_MARKER" "source=loopback-daemon" "delivery=synthetic-in-memory"
+        "source=loopback-daemon" "delivery=synthetic-in-memory"
 else
-    if [ -n "${EMO_VERIFY_PEER_SEND_CMD:-}" ]; then
-        EMO_VERIFY_PEER_MARKER="$INBOUND_MARKER" \
-            EMO_VERIFY_PEER_TARGET="$TARGET" \
-            EMO_VERIFY_CHANNEL="$CHANNEL" \
-            sh -c "$EMO_VERIFY_PEER_SEND_CMD" >"$WORK/peer/send.out" 2>"$WORK/peer/send.err" ||
-            die "$EXIT_RECEIVE" "phase=send-marker result=FAIL: peer send command failed; see $WORK/peer/send.err"
-        evidence "channel=$CHANNEL" "phase=send-marker" "result=PASS" \
-            "marker=$INBOUND_MARKER" "source=peer-command"
-    else
-        [ "$NON_INTERACTIVE" -eq 0 ] ||
-            die "$EXIT_RECEIVE" "phase=send-marker result=FAIL: no EMO_VERIFY_PEER_SEND_CMD and --non-interactive is set"
-        printf '\n[%s] ACTION channel=%s target=%s\nSend this exact text from a real account to the bot (add the platform mention if the channel requires one):\n\n    %s\n\nWaiting up to %s seconds for the daemon to receive it...\n\n' \
-            "$(timestamp_utc)" "$CHANNEL" "$TARGET" "$INBOUND_MARKER" "$INBOUND_TIMEOUT" >&2
-        evidence "channel=$CHANNEL" "phase=await-operator-send" "marker=$INBOUND_MARKER" "source=operator"
-    fi
+    evidence "channel=$CHANNEL" "phase=observation" "result=WAITING" "mode=live"
 fi
 
 inbound_rc=0
-wait_for_inbound || inbound_rc=$?
+wait_for_probe "$INBOUND_TIMEOUT" probe_inbound || inbound_rc=$?
 if [ "$inbound_rc" -eq 2 ]; then
     die "$EXIT_DAEMON" "phase=receive result=FAIL: daemon exited before the inbound marker arrived"
 fi
 if [ "$inbound_rc" -ne 0 ]; then
-    die "$EXIT_RECEIVE" "phase=receive result=TIMEOUT marker=$INBOUND_MARKER after ${INBOUND_TIMEOUT}s"
+    die "$EXIT_RECEIVE" "phase=receive result=TIMEOUT after ${INBOUND_TIMEOUT}s"
 fi
-evidence "channel=$CHANNEL" "phase=receive" "result=PASS" "marker=$INBOUND_MARKER" "message_id=$INBOUND_MESSAGE_ID"
+evidence "channel=$CHANNEL" "phase=receive" "result=OBSERVED" "mode=$RUN_MODE"
 
-# --- reply through the official API ----------------------------------------
+# Only the mock fixture has this path. It makes no sends. Confirm the two
+# entries agree before the existing explicit synthetic reply below.
+if [ "$MCP_STDIO" -eq 1 ]; then
+    if ! mcp_out=$(child "$PYTHON" -I "$SCRIPT_DIR/lib/verify-mcp-stdio.py" \
+        "$EMO_CLI" "$MCP_CLI" "$TARGET" "$INBOUND_MESSAGE_ID" "$MCP_NEGATIVE_CONTROL" 2>/dev/null); then
+        case "$mcp_out" in
+            cli-read|cli-ids-only|cli-reference|mcp-timeout|mcp-framing|mcp-rpc|mcp-initialize|mcp-tool-list|mcp-read|envelope-mismatch|cli-body-leak|mcp-shutdown|socket-replaced) ;;
+            *) mcp_out=invalid-response-or-process-error ;;
+        esac
+        die "$EXIT_DRIFT" "phase=mcp-stdio result=FAIL reason=$mcp_out"
+    fi
+    IFS=' ' read -r mcp_hash tool_count <<<"$mcp_out"
+    [ "$mcp_hash" = "$(sha256_hex "$INBOUND_MARKER")" ] && [[ "$tool_count" =~ ^[0-9]+$ ]] ||
+        die "$EXIT_DRIFT" "phase=mcp-stdio result=FAIL reason=invalid-mcp-evidence"
+    evidence "channel=mock" "phase=mcp-stdio" "result=PASS" "mode=mock" \
+        "protocol=2025-06-18" "tools=$tool_count" "inbound_sha256=$mcp_hash"
+fi
 
-reply_out=$(child "$EMO_CLI" --home "$EMO_HOME" send \
-    --channel "$CHANNEL_ID" --to "$TARGET" --text "$REPLY_MARKER" \
-    --reply-to "$INBOUND_MESSAGE_ID" 2>"$DIAG/send.err") ||
-    die "$EXIT_SEND" "phase=reply result=FAIL: emo send failed; see $DIAG/send.err"
-REPLY_REF=$(printf '%s\n' "$reply_out" | jq -r '.message_id // empty')
-REPLY_SIZE=$(printf '%s\n' "$reply_out" | jq -r '.size // 0')
-[ -n "$REPLY_REF" ] ||
-    die "$EXIT_SEND" "phase=reply result=FAIL: daemon did not return a SentRef"
-[ "$REPLY_SIZE" = "${#REPLY_MARKER}" ] ||
-    die "$EXIT_DRIFT" "phase=reply result=FAIL: SentRef size=$REPLY_SIZE, marker size=${#REPLY_MARKER}"
-evidence "channel=$CHANNEL" "phase=reply" "result=PASS" "reply_marker=$REPLY_MARKER" \
-    "sent_ref=$REPLY_REF" "size=$REPLY_SIZE"
-
+# No live send call site: a target, marker, stdin or env flag is not approval.
+if [ "$RUN_MODE" = mock ] || [ "$RUN_MODE" = loopback ]; then
+    reply_out=$(child "$EMO_CLI" --home "$EMO_HOME" send \
+        --channel "$CHANNEL_ID" --to "$TARGET" --text "$REPLY_MARKER" \
+        --reply-to "$INBOUND_MESSAGE_ID" 2>"$DIAG/send.err") ||
+        die "$EXIT_SEND" "phase=reply result=FAIL: synthetic send failed"
+    REPLY_REF=$(printf '%s\n' "$reply_out" | jq -r '.message_id // empty')
+    REPLY_SIZE=$(printf '%s\n' "$reply_out" | jq -r '.size // 0')
+    [ -n "$REPLY_REF" ] ||
+        die "$EXIT_SEND" "phase=reply result=FAIL: daemon did not return a SentRef"
+    [ "$REPLY_SIZE" = "${#REPLY_MARKER}" ] ||
+        die "$EXIT_DRIFT" "phase=reply result=FAIL: SentRef size mismatch"
+    evidence "channel=$CHANNEL" "phase=reply" "result=PASS" "size=$REPLY_SIZE" "mode=$RUN_MODE"
+fi
 # --- scan live artifacts, stop cleanly, scan final artifacts -----------------
 
 run_scans
@@ -1020,5 +1252,10 @@ if [ "$TOTAL_HITS" -gt 0 ]; then
     die "$EXIT_LEAK" "落盘检查 FAIL: $TOTAL_HITS hit(s); marker reached disk or diagnostics"
 fi
 
-printf '[%s] VERIFY PASS channel=%s mode=%s inbound_marker=%s reply_marker=%s message_id=%s files=%s hits=0\n' \
-    "$(timestamp_utc)" "$CHANNEL" "$RUN_MODE" "$INBOUND_MARKER" "$REPLY_MARKER" "$INBOUND_MESSAGE_ID" "$SCAN_FILES_THIS_PASS"
+if [ "$RUN_MODE" = live ]; then
+    evidence "channel=$CHANNEL" "mode=live" "observation=MATCHED" "send=BLOCKED" \
+        "peer_receipt=MISSING" "round_trip=UNVERIFIED"
+else
+    printf '[%s] VERIFY PASS channel=%s mode=%s message_id=%s files=%s hits=0\n' \
+        "$(timestamp_utc)" "$CHANNEL" "$RUN_MODE" "$INBOUND_MESSAGE_ID" "$SCAN_FILES_THIS_PASS"
+fi

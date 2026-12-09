@@ -1,6 +1,6 @@
 use std::io::{IsTerminal, Read, Write};
 use std::os::fd::AsFd;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
@@ -20,7 +20,7 @@ use zeroize::{Zeroize, Zeroizing};
 #[derive(Debug, Parser)]
 #[command(name = "emo", version, about = "Local Harness channel bridge")]
 struct Cli {
-    #[arg(long, global = true, env = "EMO_HOME")]
+    #[arg(long, global = true)]
     home: Option<PathBuf>,
     /// Print a stable JSON envelope instead of human-readable text.
     #[arg(long, global = true)]
@@ -55,6 +55,11 @@ enum Command {
         #[arg(long)]
         config_only: bool,
     },
+    /// Print release-matched access guidance or its machine-readable assets, offline.
+    AccessGuide {
+        #[arg(long, value_enum, default_value = "guide")]
+        format: AccessGuideFormat,
+    },
     /// Report resident daemon status.
     Status,
     /// List configured channel capabilities.
@@ -64,7 +69,7 @@ enum Command {
         #[command(subcommand)]
         action: HarnessAction,
     },
-    /// Send a text message or local file. Personal WeChat is paused; X requires human confirmation.
+    /// Send a text message or local file. X, official iLink WeChat, and WhatsApp Cloud require human confirmation.
     Send(SendArgs),
     /// Approve and execute one exact pending LINE push after reviewing its content.
     ApproveLineSend(ApproveLineSendArgs),
@@ -77,7 +82,7 @@ enum Command {
     },
     /// Report webhook connection readiness and effective capabilities as JSON.
     Connections(ConnectionArgs),
-    /// Detect personal WeChat 4.2.1 without reading content. WeCom (wecom) is a separate official channel.
+    /// Report whether a desktop connector is configured for the daemon. The personal WeChat 4.2.1 AX connector is not loaded by the daemon. WeCom (wecom) is a separate official channel.
     DesktopStatus {
         #[arg(long, default_value = "wechat")]
         connector: String,
@@ -117,6 +122,23 @@ enum Command {
         #[command(subcommand)]
         command: EmailCommand,
     },
+    /// Official WeChat iLink QR login/logout; the token stays in daemon memory.
+    Wechat {
+        #[command(subcommand)]
+        command: emo_cli::wechat::WechatCommand,
+    },
+    /// Owner-operated WhatsApp Cloud callback gateway and configuration doctor.
+    Whatsapp {
+        #[command(subcommand)]
+        command: emo_cli::whatsapp::WhatsappCommand,
+    },
+}
+
+#[derive(Clone, Debug, clap::ValueEnum)]
+enum AccessGuideFormat {
+    Guide,
+    Manifest,
+    Schema,
 }
 
 #[derive(Debug, Args)]
@@ -218,10 +240,10 @@ struct SendArgs {
     text_stdin: bool,
     #[arg(long)]
     reply_to: Option<String>,
-    /// Approval id printed by the first X send invocation.
+    /// Approval id printed by the first X, official iLink WeChat, or WhatsApp Cloud send invocation.
     #[arg(long, requires = "confirmation_code")]
     approval_id: Option<String>,
-    /// One-time confirmation code printed for this exact X target and body.
+    /// One-time confirmation code printed for this exact X, WeChat, or WhatsApp Cloud target and body.
     #[arg(long, requires = "approval_id", value_parser = clap::value_parser!(SecretString))]
     confirmation_code: Option<SecretString>,
     /// Retained for compatibility; does not enable personal WeChat sends. Other channels ignore it.
@@ -271,7 +293,7 @@ struct RecvArgs {
 #[tokio::main]
 async fn main() -> ExitCode {
     let requested_json = std::env::args_os().skip(1).any(|arg| arg == "--json");
-    let cli = match Cli::try_parse() {
+    let mut cli = match Cli::try_parse() {
         Ok(cli) => cli,
         Err(error)
             if matches!(
@@ -296,6 +318,29 @@ async fn main() -> ExitCode {
             return ExitCode::from(emo_api::exit::USAGE);
         }
     };
+    cli.home = match resolve_home(cli.home.take(), std::env::var_os("EMO_HOME")) {
+        Ok(home) => home,
+        Err(error) => {
+            if requested_json {
+                report_failure(Operation::Unknown, "home-validation", &error);
+            } else {
+                eprintln!("emo: {}: {error}", emo_api::error_code(&error));
+            }
+            return ExitCode::from(emo_api::exit_code(&error));
+        }
+    };
+    if let Command::AccessGuide { format } = &cli.command {
+        let document = match format {
+            AccessGuideFormat::Guide => setup::access_authority(),
+            AccessGuideFormat::Manifest => setup::ACCESS_MANIFEST.to_owned(),
+            AccessGuideFormat::Schema => setup::ACCESS_SCHEMA.to_owned(),
+        };
+        return match std::io::stdout().lock().write_all(document.as_bytes()) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
+            Err(_) => ExitCode::FAILURE,
+        };
+    }
     let json = cli.json && uses_shared_envelope(&cli.command);
     if let Command::Doctor {
         offline: true,
@@ -303,10 +348,13 @@ async fn main() -> ExitCode {
         channel,
     } = &cli.command
     {
-        let paths = cli
-            .home
-            .as_ref()
-            .map_or_else(EmoPaths::discover, |home| EmoPaths::from_home(home.clone()));
+        let paths = match paths_for_home(cli.home.as_ref()) {
+            Ok(paths) => paths,
+            Err(error) => {
+                eprintln!("emo: {}: {error}", emo_api::error_code(&error));
+                return ExitCode::from(emo_api::exit_code(&error));
+            }
+        };
         return match doctor_offline(&paths.root, *offline_json || cli.json, channel) {
             Ok(code) => code,
             Err(error) => {
@@ -355,10 +403,39 @@ fn report_failure(operation: Operation, request_id: &str, error: &EmoError) {
     eprintln!("{}", serde_json::to_string(&envelope).unwrap_or_default());
 }
 
+const AMBIGUOUS_HOME_ERROR: &str =
+    "--home and EMO_HOME must refer to the same absolute path when both are set";
+
+fn resolve_home(
+    cli_home: Option<PathBuf>,
+    env_home: Option<std::ffi::OsString>,
+) -> Result<Option<PathBuf>, EmoError> {
+    let cli_home = cli_home.map(validate_home).transpose()?;
+    let env_home = env_home.map(PathBuf::from).map(validate_home).transpose()?;
+    match (cli_home, env_home) {
+        (Some(cli_home), Some(env_home)) if cli_home != env_home => {
+            Err(EmoError::InvalidInput(AMBIGUOUS_HOME_ERROR.into()))
+        }
+        (Some(home), _) | (_, Some(home)) => Ok(Some(home)),
+        (None, None) => Ok(None),
+    }
+}
+
+fn validate_home(path: PathBuf) -> Result<PathBuf, EmoError> {
+    setup::validate_home_path(&path)
+        .map_err(|_| EmoError::InvalidInput(setup::ABSOLUTE_HOME_ERROR.into()))?;
+    Ok(path)
+}
+
+fn paths_for_home(home: Option<&PathBuf>) -> Result<EmoPaths, EmoError> {
+    let root = home.cloned().unwrap_or_else(|| EmoPaths::discover().root);
+    validate_home(root.clone()).map(EmoPaths::from_home)
+}
+
 fn operation_for(command: &Command) -> Operation {
     match command {
         Command::Setup { .. } => Operation::Setup,
-        Command::Harness { .. } => Operation::Unknown,
+        Command::Harness { .. } | Command::AccessGuide { .. } => Operation::Unknown,
         Command::Status => Operation::DaemonStatus,
         Command::Channels => Operation::ChannelsList,
         Command::Send(_) => Operation::MessagesSend,
@@ -370,6 +447,8 @@ fn operation_for(command: &Command) -> Operation {
         Command::Connections(_) => Operation::Unknown,
         Command::Doctor { .. } => Operation::Doctor,
         Command::Audit(_) | Command::Email { .. } | Command::Plugin { .. } => Operation::Unknown,
+        Command::Wechat { .. } => Operation::Unknown,
+        Command::Whatsapp { .. } => Operation::Unknown,
         Command::DesktopStatus { .. } => Operation::DesktopStatus,
         Command::DesktopConversations { .. } => Operation::DesktopConversations,
         Command::DesktopConversation { .. } => Operation::DesktopConversation,
@@ -378,11 +457,9 @@ fn operation_for(command: &Command) -> Operation {
 
 async fn run(cli: Cli, operation: Operation, request_id: &str) -> Result<ExitCode, EmoError> {
     let json = cli.json;
-    let paths = cli
-        .home
-        .clone()
-        .map_or_else(EmoPaths::discover, EmoPaths::from_home);
+    let paths = paths_for_home(cli.home.as_ref())?;
     match cli.command {
+        Command::AccessGuide { .. } => unreachable!("access guide is printed before runtime setup"),
         Command::Setup {
             dry_run,
             acknowledge_project_overrides,
@@ -536,8 +613,8 @@ async fn run(cli: Cli, operation: Operation, request_id: &str) -> Result<ExitCod
                     "Microsoft Teams replies are unsupported".into(),
                 ));
             }
-            // WhatsApp Cloud is outbound-only: it supports neither replies nor
-            // file sends. Both are rejected before the daemon is contacted.
+            // WhatsApp Cloud currently supports new text sends only. Reply
+            // references and file sends are rejected before daemon contact.
             if args.channel == "whatsapp" && args.reply_to.is_some() {
                 return Err(EmoError::InvalidInput(
                     "WhatsApp Cloud replies are unsupported".into(),
@@ -547,6 +624,10 @@ async fn run(cli: Cli, operation: Operation, request_id: &str) -> Result<ExitCod
             // prepared first and is only transmitted after the owner confirms
             // that exact operation, so it never shares the direct-send path.
             if args.channel == "line" {
+                let interactive = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
+                if !interactive {
+                    configured_home_for_child(&paths)?;
+                }
                 let conversation_id = args
                     .conversation_id
                     .clone()
@@ -580,7 +661,7 @@ async fn run(cli: Cli, operation: Operation, request_id: &str) -> Result<ExitCod
                         "unexpected LINE preparation response".into(),
                     ));
                 };
-                if std::io::stdin().is_terminal() && std::io::stderr().is_terminal() {
+                if interactive {
                     confirm_line_send_interactively(&client, prepared)
                         .await
                         .map_err(into_emo_error)?;
@@ -588,12 +669,64 @@ async fn run(cli: Cli, operation: Operation, request_id: &str) -> Result<ExitCod
                     // Non-interactive callers receive metadata only. The
                     // owner retrieves the exact body in a visible terminal.
                     println!("{}", serde_json::to_string_pretty(&prepared)?);
+                    let approval_command = line_approval_command(&paths, &prepared.operation_id)?;
                     eprintln!(
-                        "LINE send prepared; run `emo approve-line-send {}` from a terminal where both stdin and stderr are visible before it expires.",
-                        prepared.operation_id
+                        "LINE send prepared; run `{approval_command}` from a terminal where both stdin and stderr are visible before it expires."
                     );
                 }
                 return Ok(ExitCode::SUCCESS);
+            }
+            // A confirmed send is the second half of the two-step human
+            // confirmation flow. It bypasses the email preparation path and
+            // goes straight to the daemon with the one-time code. The daemon
+            // rechecks the exact channel, destination, and body digest before
+            // consuming the approval.
+            //
+            // This branch runs before the general send branch so it never
+            // inherits that branch's file semantics, and it reads the body
+            // exactly once. The confirmed body must be byte-identical to the
+            // body the daemon hashed into the approval, so a second stdin read
+            // would see EOF and reject a valid confirmation.
+            if let (Some(approval_id), Some(confirmation_code)) =
+                (args.approval_id.clone(), args.confirmation_code.clone())
+            {
+                if !supports_cli_approval(&args.channel) {
+                    return Err(EmoError::InvalidInput(
+                        "confirmed send is supported only for X, official iLink WeChat, WhatsApp Cloud, and WeChat Customer Service text messages".into(),
+                    ));
+                }
+                let conversation_id = args.conversation_id.clone().ok_or(
+                    EmoError::InvalidInput("non-email send requires --to".into()),
+                )?;
+                // A confirmed send is text-only.
+                let outbound = if args.text_stdin {
+                    Outbound::Text(Zeroizing::new(read_stdin_text().await?))
+                } else if let Some(text) = args.text.clone() {
+                    Outbound::Text(zeroize::Zeroizing::new(text))
+                } else if args.file.is_some() {
+                    return Err(EmoError::InvalidInput(
+                        "confirmed send requires a text body; use --text or --text-stdin".into(),
+                    ));
+                } else {
+                    return Err(EmoError::InvalidInput(
+                        "provide exactly one of --text or --text-stdin".into(),
+                    ));
+                };
+                let app =
+                    Application::connect_with_request_id(&paths, operation, request_id).await?;
+                let request = SendRequest {
+                    channel: args.channel.clone(),
+                    conversation_id,
+                    outbound,
+                    reply_to: None,
+                    email: None,
+                    desktop_target_label: args.desktop_target_label.clone(),
+                };
+                let sent = app
+                    .send_confirmed(&request, &approval_id, confirmation_code.as_str())
+                    .await?;
+                let outcome = SendOutcome::sent(sent);
+                return print_send_outcome(&outcome).map_err(into_emo_error);
             }
             // Validate and materialize all local input before starting or
             // contacting the daemon. Invalid stdin/files must have no daemon
@@ -644,12 +777,16 @@ async fn run(cli: Cli, operation: Operation, request_id: &str) -> Result<ExitCod
                 } else if let Some(text) = args.text.clone() {
                     Outbound::Text(zeroize::Zeroizing::new(text))
                 } else if let Some(path) = args.file {
-                    // Google Chat, Microsoft Teams, and WhatsApp Cloud are
-                    // text-only channels.
-                    if matches!(args.channel.as_str(), "googlechat" | "teams" | "whatsapp") {
+                    // Google Chat, Microsoft Teams, WhatsApp Cloud, and
+                    // WeChat Customer Service are text-only channels.
+                    if matches!(
+                        args.channel.as_str(),
+                        "googlechat" | "teams" | "whatsapp" | "wechat-kf"
+                    ) {
                         let display_name = match args.channel.as_str() {
                             "whatsapp" => "WhatsApp Cloud",
                             "googlechat" => "Google Chat",
+                            "wechat-kf" => "WeChat Customer Service",
                             _ => "Microsoft Teams",
                         };
                         return Err(EmoError::InvalidInput(format!(
@@ -665,45 +802,6 @@ async fn run(cli: Cli, operation: Operation, request_id: &str) -> Result<ExitCod
                 };
                 (outbound, None, conversation_id)
             };
-            // A confirmed send is the second half of the two-step human
-            // confirmation flow. It bypasses the email preparation path and
-            // goes straight to the daemon with the one-time code.
-            if let (Some(approval_id), Some(confirmation_code)) =
-                (args.approval_id.clone(), args.confirmation_code.clone())
-            {
-                if args.channel != "x" {
-                    return Err(EmoError::InvalidInput(
-                        "confirmed send is supported only for X text messages".into(),
-                    ));
-                }
-                let conversation_id = args.conversation_id.clone().ok_or(
-                    EmoError::InvalidInput("non-email send requires --to".into()),
-                )?;
-                let outbound = if args.text_stdin {
-                    Outbound::Text(Zeroizing::new(read_stdin_text().await?))
-                } else if let Some(text) = args.text.clone() {
-                    Outbound::Text(zeroize::Zeroizing::new(text))
-                } else {
-                    return Err(EmoError::InvalidInput(
-                        "provide exactly one of --text or --text-stdin".into(),
-                    ));
-                };
-                let app =
-                    Application::connect_with_request_id(&paths, operation, request_id).await?;
-                let request = SendRequest {
-                    channel: args.channel.clone(),
-                    conversation_id,
-                    outbound,
-                    reply_to: None,
-                    email: None,
-                    desktop_target_label: args.desktop_target_label.clone(),
-                };
-                let sent = app
-                    .send_confirmed(&request, &approval_id, confirmation_code.as_str())
-                    .await?;
-                let outcome = SendOutcome::sent(sent);
-                return print_send_outcome(&outcome).map_err(into_emo_error);
-            }
             let app = Application::connect_with_request_id(&paths, operation, request_id).await?;
             if args.channel == "email" {
                 let request = email.as_ref().ok_or(EmoError::InvalidInput(
@@ -759,7 +857,7 @@ async fn run(cli: Cli, operation: Operation, request_id: &str) -> Result<ExitCod
                     // The channel requires an explicit human confirmation. The
                     // first call only creates a bounded in-memory approval;
                     // nothing is transmitted until the code comes back.
-                    if args.channel != "x" {
+                    if !supports_cli_approval(&args.channel) {
                         return Err(EmoError::SendConfirmationRequired);
                     }
                     let preview = app.prepare_send(&request).await?;
@@ -1073,6 +1171,18 @@ async fn run(cli: Cli, operation: Operation, request_id: &str) -> Result<ExitCod
                 Ok(ExitCode::SUCCESS)
             }
         },
+        Command::Wechat { command } => {
+            let client = ensure_running(&paths).await?;
+            emo_cli::wechat::run(&client, command, json).await
+        }
+        Command::Whatsapp { command } => match command {
+            emo_cli::whatsapp::WhatsappCommand::Gateway(args) => {
+                emo_cli::whatsapp::run_gateway(args, paths.webhook_socket()).await
+            }
+            emo_cli::whatsapp::WhatsappCommand::Doctor(args) => {
+                emo_cli::whatsapp::run_doctor(args, json).await
+            }
+        },
         Command::Email { command } => match command {
             EmailCommand::Discover { address, json } => {
                 let address = read_discovery_address(address).map_err(into_emo_error)?;
@@ -1206,7 +1316,7 @@ fn manage_plugin(paths: &EmoPaths, command: PluginCommand) -> anyhow::Result<()>
         PluginCommand::List => {
             for plugin in manager.list()? {
                 println!(
-                    "{} {} {:?} {}",
+                    "{} {} {:?} {}{}",
                     plugin.manifest.id,
                     plugin.manifest.version,
                     plugin.manifest.plugin_type,
@@ -1214,7 +1324,12 @@ fn manage_plugin(paths: &EmoPaths, command: PluginCommand) -> anyhow::Result<()>
                         "enabled"
                     } else {
                         "disabled"
-                    }
+                    },
+                    if plugin.core_compatible {
+                        ""
+                    } else {
+                        " incompatible-with-this-core"
+                    },
                 );
             }
         }
@@ -1245,8 +1360,17 @@ fn manage_plugin(paths: &EmoPaths, command: PluginCommand) -> anyhow::Result<()>
             let mut manifest = serde_json::to_value(plugin.manifest)?;
             if let Some(object) = manifest.as_object_mut() {
                 object.insert("enabled".into(), plugin.enabled.into());
+                object.insert("core_compatible".into(), plugin.core_compatible.into());
             }
             println!("{}", serde_json::to_string_pretty(&manifest)?);
+            if !plugin.core_compatible {
+                eprintln!(
+                    "emo: this plugin package is not compatible with this core version; \
+                     it is not loaded and cannot be enabled. Stop the daemon, then run \
+                     `emo plugin disable {id}`, `emo plugin remove {id}`, and reinstall a \
+                     package built for this core version."
+                );
+            }
         }
     }
     Ok(())
@@ -1508,6 +1632,19 @@ fn validate_desktop_target_label(label: Option<&str>) -> Result<(), EmoError> {
     Ok(())
 }
 
+/// Whether the CLI may drive this channel's explicit owner-approval flow.
+///
+/// The WeChat Customer Service channel is included because every outbound
+/// message must carry a single-use owner approval bound to the channel, the
+/// destination, and the body. The CLI is an owner-operated surface, so it is
+/// the place where that approval is produced and consumed.
+fn supports_cli_approval(channel: &str) -> bool {
+    // WhatsApp Cloud sends are prepared and confirmed in the CLI exactly like
+    // X and official iLink WeChat: the daemon refuses a direct send, and the
+    // owner copies the one-time code from the preview back into the command.
+    matches!(channel, "x" | "wechat" | "whatsapp" | "wechat-kf")
+}
+
 /// Route one outbound CLI send to the daemon command that carries it.
 ///
 /// LINE is owner-confirmed, so a LINE send never selects the direct-send
@@ -1733,9 +1870,9 @@ fn write_send_outcome<W: Write>(outcome: &SendOutcome, output: &mut W) -> anyhow
 fn send_outcome_notice(outcome: &SendOutcome) -> Option<&'static str> {
     match outcome {
         SendOutcome::ApprovalPending { .. } => Some(
-            "NOT SENT: explicit confirmation required for this exact target and body. \
+            "NOT SENT: explicit confirmation required for this exact channel, target, and body. \
              Review the approval_pending preview, then repeat the exact command using \
-             its approval_id and confirmation_code. Both expire after two minutes.",
+             its approval_id and confirmation_code before the daemon-controlled approval TTL expires.",
         ),
         SendOutcome::NotSent { .. } => Some("NOT SENT: human confirmation is required."),
         SendOutcome::SentButRecordingFailed { .. } => {
@@ -1892,6 +2029,9 @@ async fn setup_command(
     strict: bool,
     config_only: bool,
 ) -> Result<ExitCode, EmoError> {
+    if !dry_run {
+        configured_home_for_child(paths)?;
+    }
     let home = dirs::home_dir().ok_or_else(|| {
         EmoError::InvalidInput("could not determine the user home directory".into())
     })?;
@@ -1931,7 +2071,7 @@ async fn setup_command(
         setup::print_report(&report);
         println!(
             "config-only setup: Harness configs written (UNVERIFIED). Neither MCP nor the \
-             daemon was probed. Rerun ordinary `emo setup` before connecting a Harness."
+             daemon was probed. Rerun ordinary `emo --home <home> setup` for the same configured absolute home before connecting a Harness."
         );
         return Ok(ExitCode::SUCCESS);
     }
@@ -1963,7 +2103,7 @@ async fn setup_command(
     setup::apply(&mut report).map_err(|error| EmoError::Channel(format!("{error:#}")))?;
     setup::print_report(&report);
     println!("daemon ready at {}", paths.socket().display());
-    print_channel_summary(&channels);
+    print_channel_summary(paths, &channels)?;
     if skipped.is_empty() {
         Ok(ExitCode::SUCCESS)
     } else {
@@ -2088,7 +2228,70 @@ async fn doctor(paths: &EmoPaths) -> Result<(), EmoError> {
     Ok(())
 }
 
-fn print_channel_summary(channels: &[emo_core::ChannelInfo]) {
+fn configured_home_for_child(paths: &EmoPaths) -> Result<&Path, EmoError> {
+    validate_home(paths.root.clone())?;
+    let home = paths.root.to_str().ok_or_else(|| {
+        EmoError::InvalidInput(
+            "configured home must be valid UTF-8 for child command routing".into(),
+        )
+    })?;
+    if home.chars().any(|character| {
+        character.is_control()
+            || matches!(character, '\u{2028}' | '\u{2029}')
+            || is_unicode_format_control(character)
+    }) {
+        return Err(EmoError::InvalidInput(
+            "configured home contains terminal control characters".into(),
+        ));
+    }
+    Ok(&paths.root)
+}
+
+fn shell_quote(value: &str) -> Result<String, EmoError> {
+    if value.chars().any(|character| {
+        character.is_control()
+            || matches!(character, '\u{2028}' | '\u{2029}')
+            || is_unicode_format_control(character)
+    }) {
+        return Err(EmoError::InvalidInput(
+            "configured home contains terminal control characters".into(),
+        ));
+    }
+    Ok(format!("'{}'", value.replace('\'', "'\\''")))
+}
+
+fn configured_home_argument(paths: &EmoPaths) -> Result<String, EmoError> {
+    let home = configured_home_for_child(paths)?;
+    shell_quote(
+        home.to_str()
+            .expect("configured home was validated as UTF-8"),
+    )
+}
+
+fn line_approval_command(paths: &EmoPaths, operation_id: &str) -> Result<String, EmoError> {
+    let home = configured_home_argument(paths)?;
+    let operation_id = shell_quote(operation_id)?;
+    Ok(format!(
+        "EMO_HOME={home} emo --home {home} approve-line-send {operation_id}"
+    ))
+}
+
+fn setup_retry_command(paths: &EmoPaths) -> Result<String, EmoError> {
+    let home = configured_home_argument(paths)?;
+    Ok(format!("EMO_HOME={home} emo --home {home} setup"))
+}
+
+fn daemon_stop_command(paths: &EmoPaths) -> Result<String, EmoError> {
+    let home = configured_home_argument(paths)?;
+    Ok(format!("EMO_HOME={home} emo-daemon stop --home {home}"))
+}
+
+fn print_channel_summary(
+    paths: &EmoPaths,
+    channels: &[emo_core::ChannelInfo],
+) -> Result<(), EmoError> {
+    let setup_command = setup_retry_command(paths)?;
+    let stop_command = daemon_stop_command(paths)?;
     if channels.is_empty() {
         println!("channels: none configured");
         println!(
@@ -2102,7 +2305,7 @@ fn print_channel_summary(channels: &[emo_core::ChannelInfo]) {
         println!(
             "runtime: set a host-native adapter's credentials in the environment \
              that starts emo-daemon, or install and enable the Feishu/WeCom channel \
-             plugin, then run `emo-daemon stop` and `emo setup` again"
+             plugin, then run `{stop_command}` and `{setup_command}` again"
         );
     } else {
         let ids: Vec<&str> = channels.iter().map(|channel| channel.id.as_str()).collect();
@@ -2116,6 +2319,7 @@ fn print_channel_summary(channels: &[emo_core::ChannelInfo]) {
             println!("implemented but not configured: {}", missing.join(", "));
         }
     }
+    Ok(())
 }
 
 fn token_is_private(path: &std::path::Path) -> Result<bool, EmoError> {
@@ -2133,6 +2337,9 @@ fn token_is_private(path: &std::path::Path) -> Result<bool, EmoError> {
 }
 
 #[cfg(test)]
+mod access_contract_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
@@ -2143,11 +2350,105 @@ mod tests {
     use std::cell::Cell;
     use std::io::Write;
     use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+    use std::os::unix::ffi::OsStringExt;
     use std::os::unix::net::UnixStream;
     use std::os::unix::process::ExitStatusExt;
     use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::process::{Command as ProcessCommand, Stdio};
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn home_resolution_accepts_absolute_values_and_preserves_explicit_binding() {
+        let explicit = PathBuf::from("/fixture/explicit-home");
+        assert_eq!(
+            resolve_home(Some(explicit.clone()), None).unwrap(),
+            Some(explicit.clone())
+        );
+        assert_eq!(
+            resolve_home(None, Some("/fixture/env-home".into())).unwrap(),
+            Some(PathBuf::from("/fixture/env-home"))
+        );
+        assert_eq!(
+            resolve_home(
+                Some(explicit.clone()),
+                Some(explicit.as_os_str().to_owned())
+            )
+            .unwrap(),
+            Some(explicit)
+        );
+    }
+
+    #[test]
+    fn child_commands_preserve_the_configured_absolute_home() {
+        let paths = EmoPaths::from_home("/fixture/configured home/owner's-home");
+        assert_eq!(
+            line_approval_command(&paths, "line-op-1").unwrap(),
+            "EMO_HOME='/fixture/configured home/owner'\\''s-home' emo --home '/fixture/configured home/owner'\\''s-home' approve-line-send 'line-op-1'"
+        );
+        assert_eq!(
+            setup_retry_command(&paths).unwrap(),
+            "EMO_HOME='/fixture/configured home/owner'\\''s-home' emo --home '/fixture/configured home/owner'\\''s-home' setup"
+        );
+        assert_eq!(
+            daemon_stop_command(&paths).unwrap(),
+            "EMO_HOME='/fixture/configured home/owner'\\''s-home' emo-daemon stop --home '/fixture/configured home/owner'\\''s-home'"
+        );
+    }
+
+    #[test]
+    fn child_commands_fail_closed_for_an_invalid_home() {
+        let paths = EmoPaths::from_home("relative-home");
+        assert!(line_approval_command(&paths, "line-op-1").is_err());
+        assert!(setup_retry_command(&paths).is_err());
+
+        let unsafe_operation_paths = EmoPaths::from_home("/fixture/configured-home");
+        let safe_operation_command =
+            line_approval_command(&unsafe_operation_paths, "line-op; touch /tmp/x").unwrap();
+        assert!(safe_operation_command.ends_with("approve-line-send 'line-op; touch /tmp/x'"));
+
+        let non_utf8_paths = EmoPaths::from_home(std::ffi::OsString::from_vec(vec![
+            b'/', b'f', b'i', b'x', b't', b'u', b'r', b'e', 0xff,
+        ]));
+        assert!(line_approval_command(&non_utf8_paths, "line-op-1").is_err());
+        assert!(setup_retry_command(&non_utf8_paths).is_err());
+        assert!(daemon_stop_command(&non_utf8_paths).is_err());
+
+        let control_paths = EmoPaths::from_home("/fixture/control\npath");
+        assert!(line_approval_command(&control_paths, "line-op-1").is_err());
+        assert!(setup_retry_command(&control_paths).is_err());
+        assert!(daemon_stop_command(&control_paths).is_err());
+    }
+
+    #[test]
+    fn home_resolution_rejects_relative_empty_and_ambiguous_values_consistently() {
+        for (cli_home, env_home) in [
+            (Some(PathBuf::from("relative-home")), None),
+            (Some(PathBuf::new()), None),
+            (None, Some("relative-home".into())),
+            (None, Some(std::ffi::OsString::new())),
+            (
+                Some(PathBuf::from("/fixture/explicit-home")),
+                Some("relative-home".into()),
+            ),
+        ] {
+            let error = resolve_home(cli_home, env_home).unwrap_err();
+            assert_eq!(emo_api::error_code(&error), "invalid_input");
+            assert_eq!(
+                error.to_string(),
+                format!("invalid input: {}", setup::ABSOLUTE_HOME_ERROR)
+            );
+        }
+        let error = resolve_home(
+            Some(PathBuf::from("/fixture/explicit-home")),
+            Some("/fixture/other-home".into()),
+        )
+        .unwrap_err();
+        assert_eq!(emo_api::error_code(&error), "invalid_input");
+        assert_eq!(
+            error.to_string(),
+            format!("invalid input: {AMBIGUOUS_HOME_ERROR}")
+        );
+    }
 
     #[test]
     fn setup_and_desktop_commands_keep_their_existing_presentation() {
@@ -2252,8 +2553,12 @@ mod tests {
     }
 
     fn approval_preview() -> emo_core::SendPreview {
+        approval_preview_for("x")
+    }
+
+    fn approval_preview_for(channel: &str) -> emo_core::SendPreview {
         emo_core::SendPreview {
-            channel: "x".into(),
+            channel: channel.into(),
             conversation_id: "user:private-target".into(),
             target_display: "private target".into(),
             body_size: 12,
@@ -2422,6 +2727,20 @@ mod tests {
     }
 
     #[test]
+    fn wechat_approval_preview_is_metadata_only() {
+        let outcome = SendOutcome::approval_pending(approval_preview_for("wechat"));
+        let mut output = Vec::new();
+        assert_eq!(
+            write_send_outcome(&outcome, &mut output).unwrap(),
+            ExitCode::from(APPROVAL_PENDING_EXIT_CODE)
+        );
+        let value: serde_json::Value = serde_json::from_slice(&output).unwrap();
+        assert_eq!(value["preview"]["channel"], "wechat");
+        assert!(!value.to_string().contains("wechat-body-canary"));
+        assert!(value["preview"].get("body").is_none());
+    }
+
+    #[test]
     fn discovery_signal_probe_child() {
         if std::env::var_os(SIGNAL_PROBE_ENV).is_none() {
             return;
@@ -2463,6 +2782,20 @@ mod tests {
     }
 
     // --- LINE owner-confirmation slice (PR #37) ---
+
+    #[test]
+    fn cli_approval_supports_x_official_wechat_whatsapp_and_wechat_kf_only() {
+        assert!(supports_cli_approval("x"));
+        assert!(supports_cli_approval("wechat"));
+        assert!(supports_cli_approval("whatsapp"));
+        assert!(supports_cli_approval("wechat-kf"));
+        for channel in ["feishu", "line", "email", "wechat-desktop", "wecom"] {
+            assert!(
+                !supports_cli_approval(channel),
+                "unexpected approval route for {channel}"
+            );
+        }
+    }
 
     #[test]
     fn line_send_always_prepares_and_never_selects_direct_send() {

@@ -2,11 +2,29 @@
 
 emo 是一个开源的本机 Harness 消息桥：一次安装，让 Claude Code、Codex、其他 Harness 和终端都能通过同一套本地服务收发渠道消息。
 
+**Stage 1 验收范围**是主人批准的六个社交渠道——微信 WeChat（`wechat`，官方腾讯
+iLink/ClawBot opt-in beta）、钉钉 DingTalk（`dingtalk`）、飞书 Feishu（`feishu`）、
+Telegram、WhatsApp Cloud 与 Slack——加上同一套标准 CLI / MCP / Skill / 自定义脚本接入层
+（见 [统一接入](docs/unified-access.md)）。仓库实现的渠道多于 Stage 1 所需（QQ、Discord、
+企业微信、Google Chat、Matrix、Mastodon、Teams、Messenger、Viber、X、LINE、邮件等），
+这些渠道均已实现并受支持，只是不在 Stage 1 验收范围内，**不是缺失或未实现的渠道**。
+两处诚实的验证缺口仍然成立：微信 iLink 尚未完成真实双账号收发往返验证；WhatsApp 入站
+需要用户自建公网 HTTPS gateway，尚未用真实 Meta 凭据验证。详见下文对应章节与
+[渠道能力矩阵](docs/channel-capability-matrix.md)。
+
 当前阶段实现 **飞书、钉钉、QQ 机器人、Discord Bot、企业微信智能机器人、Slack Socket Mode、Telegram Bot、Google Chat、Matrix、WhatsApp Cloud 出站文本、Mastodon、Microsoft Teams ACS Socket Mode（公开预览）、Messenger 官方发送 API 与 Viber 官方出站切片** 与基础架构；Weibo 和 Bilibili 当前仅有官方能力阻塞与 fail-closed 状态模型，不属于已实现渠道；
 QQ 仅使用官方 QQ 机器人网关与 OpenAPI，Discord 仅使用官方 Bot Gateway 与 REST API，
-Slack 仅使用官方应用与 bot token，Telegram 与 Google Chat 仅使用官方 API，WhatsApp Cloud 仅使用官方 Cloud API 且当前只发送文本，Mastodon 仅使用所有者选定实例的官方 API，Matrix 仅使用官方 Client-Server API，Microsoft Teams、Messenger 与 Viber 仅使用各自官方 API。
-Messenger 仅实现官方 Page Send API 的显式文本回复；Viber 仅实现官方 Bot API 出站文本。WhatsApp Cloud、Messenger 与 Viber 的接收均保持阻塞，因为当前没有获批的公网 webhook 入站路径。
+Slack 仅使用官方应用与 bot token，Telegram 与 Google Chat 仅使用官方 API，WhatsApp Cloud 仅使用官方 Cloud API：出站保持精确 allowlist，入站只接受用户自建 HTTPS gateway 转发到 emo 私有 Unix socket 的签名文本事件；Mastodon 仅使用所有者选定实例的官方 API，Matrix 仅使用官方 Client-Server API，Microsoft Teams、Messenger 与 Viber 仅使用各自官方 API。
+Messenger 仅实现官方 Page Send API 的显式文本回复；Viber 仅实现官方 Bot API 出站文本。WhatsApp Cloud 不由 emo 托管公网 listener、relay、tunnel、VPS 或云中继，实时入站的公网 TLS、Meta callback 与 WABA subscription 由用户自建入口负责。
 企业微信是独立渠道 `wecom`（显示名“企业微信”），仅使用官方智能机器人长连接，渠道 id、配置、凭据、状态与发送目标均不与微信共用。
+微信客服是独立渠道 `wechat-kf`（显示名“微信客服”），是**按人收发**的唯一官方路线：官方
+WeCom 客服 API 的加密签名回调经用户自建 HTTPS gateway 转发到 emo 私有 Unix socket，再由
+`kf/sync_msg` 拉取消息，`kf/send_msg` 发给指定客户；仅文本，客户以 HMAC 派生的
+`opaque_<hex>` 人级引用寻址，原始 `external_userid` 只留在 daemon 内存。官方硬限制被
+fail-closed 地编码：同一客户在其最后一次发言后 48 小时内最多 5 条消息，超出即拒绝。
+每次出站都需要绑定渠道、目的地与正文的单次 owner 审批，MCP 只暴露 start/status。
+**v0.2.0 未实现微信客服路径**；它需要企业主体（企业微信号、企业验证、绑定视频号、
+后台开启 API、创建客服账号），且尚未用真实租户验证。
 首批独立运行时插件为飞书、企业微信和 Codex Harness；其余适配器仍可独立构建和测试，但尚未包装为运行时插件，daemon 不会静默静态加载它们。
 
 **邮件** 是统一渠道 `email`（显示名“邮件”）：Gmail、Outlook、个人邮箱、企业邮箱、
@@ -34,11 +52,15 @@ OAuth refresh、IDLE 与 Sent 目录副作用仍是部署待验证项。
 LINE 双向接入，也不代表平台权限或投递已经验证。详见
 [LINE 子系统](docs/subsystems/emo-channel-line.md)。
 
-另提供 **opt-in 微信桌面检测**（`wechat`，显示名“微信”）：本版只在隔离、解锁且
-获得授权的 macOS 会话中，通过 Accessibility 检测官方微信 4.2.1 的界面结构。
-个人微信的列会话、读取、接收、发送均暂停。企业微信（`wecom`，显示名“企业微信”）
-是独立的官方收发渠道，不接入个人聊天。emo 不实现非官方个人号协议、注入、Hook、
-缓存提取、遥测或锁定/登录绕过；个人账号仍有平台条款与封禁风险，不声称锁屏可用。
+另提供 **opt-in 微信官方 iLink/ClawBot beta 收发**（`wechat`，显示名“微信”）：
+只走腾讯维护的 HTTPS JSON `getUpdates` 长轮询与 `sendMessage`，扫码授权必须由用户
+明确完成；token/session 只在 daemon 内存中保存并在过期或撤销时 zeroize。第一切片只接收
+direct text、只向精确 allowlist 目标发送 text，出站必须逐次 approval；不支持群聊、媒体、
+AX、桌面自动化、注入、hook、OCR、缓存提取、公开 relay 或非官方个人号协议。官方插件
+仍是 beta，接口变更、账号资格、地区灰度和真实投递语义需真实账号 A/B 验证；合成 fake
+transport 不是真实收发证据。企业微信（`wecom`，显示名“企业微信”）是独立的官方收发渠道。
+历史 AX crate 不再作为 daemon `wechat` provider。详见
+[微信 iLink 子系统](docs/subsystems/emo-channel-wechat-ilink.md)。
 
 ## 承诺边界
 
@@ -72,10 +94,10 @@ Claude Code / Codex / other Harness
    Microsoft Teams ACS + Azure SignalR / Connector REST (outbound only, public preview)
    LINE Messaging API explicit text push only (receive blocked)
    Google Chat API / Matrix Client-Server sync / Mastodon API polling (outbound only)
-   WhatsApp Cloud API text sends (outbound only)
+   WhatsApp Cloud API text sends and owner-gateway signed text inbound
    Messenger Page Send API text replies (outbound only; receive blocked)
    Viber Bot API send_message (outbound only; public webhook receive blocked)
-   WeChat desktop AX (opt-in, isolated unlocked macOS session)
+   WeChat iLink/ClawBot HTTPS JSON direct text (opt-in beta; real-account A/B pending)
                 plugin host
                     |
         independent plugin executables
@@ -89,13 +111,13 @@ Claude Code / Codex / other Harness
      Google Chat REST polling / Matrix Client-Server sync / Mastodon API polling (outbound only)
      Messenger Page Send API text replies (outbound only; receive blocked)
      Viber Bot API send_message (outbound only; public webhook receive blocked)
-     WeChat desktop AX (opt-in, isolated unlocked macOS session)
+     WeChat desktop AX (historical connector; not loaded by the daemon)
    Optional owner-approved Webhook ingress:
      platform -> user-owned gateway -> private Unix socket
 ```
 
 只有一个 daemon 拥有渠道连接；渠道插件是 daemon 按需启动的独立进程。直接渠道保持
-出站连接；Webhook 例外仅允许用户自己的网关把平台请求转发到私有 `0600` Unix socket
+出站连接，WhatsApp 入站只走用户自建网关；Webhook 例外仅允许用户自己的网关把平台请求转发到私有 `0600` Unix socket
 （位于 `0700` run 目录），不监听 TCP 或公网地址。emo 不提供公网监听、public relay、
 云中继或托管回调服务，也不会在 daemon 接受请求前替平台报告成功。小红书适配器目前
 只实现官方小程序客服 GET 握手验签；加密 POST、发送与附件保持关闭，且运行时注册等待
@@ -143,7 +165,7 @@ Harness、版本、手工回退和卸载步骤见
 插件是独立可执行文件，不是 daemon 内的动态库。构建本地插件包并安装：
 
 ```sh
-just plugin-packages                    # 输出到 target/plugin-packages
+just plugin-packages                      # 输出到 target/plugin-packages
 emo plugin install ./target/plugin-packages/feishu
 emo plugin install ./target/plugin-packages/wecom
 emo plugin install ./target/plugin-packages/codex
@@ -153,18 +175,27 @@ emo plugin enable codex
 emo setup
 ```
 
+`just plugin-packages` 在 `target/plugin-packages` 已存在时会拒绝覆盖（避免替换已复核安装的包）；
+重新打包用 `just plugin-packages-rebuild`，它只重建「除插件包外不含其它内容」的目录，
+遇到别的内容一律拒绝并保持原样。
+
 `emo plugin list/info/install/remove/enable/disable` 只接受显式本地包。安装后默认禁用；
 启用、禁用和卸载都要求先停止 daemon，完成后再启动 daemon。默认配置文件
 [`plugins/default-profile.json`](plugins/default-profile.json)推荐 Codex、飞书和企业微信三个插件，
 其中渠道插件在设置凭据并审查 manifest 前保持禁用。发送必须显式设置 `EMO_ALLOW_SEND=1`，
 建议同时设置 `EMO_ALLOWED_CHANNELS` 与 `EMO_ALLOWED_CONVERSATIONS`。附件能力在 v1 中关闭。
 
-个人微信 `wechat` 默认关闭；daemon 仅在显式设置 `EMO_WECHAT_DESKTOP=1` 时
-加载 host-native 检测器，无需发送目标 allowlist。只在授权的隔离、解锁 macOS
-会话中为实际运行的 daemon 授予 Accessibility 权限。锁定、权限缺失、版本不符、
-结构缺失以及识别成功后的安全暂停，都有脱敏原因。替换二进制不会替换同一 home 的
-旧进程；升级请按[同 home 迁移步骤](docs/subsystems/emo-channel-wechat-desktop.md#upgrade-an-existing-home)
-显式停止、确认退出及锁释放、启动并验证新版。企业微信 `wecom` 仍通过其独立官方插件收发。
+个人微信 `wechat` 默认关闭；daemon 仅在显式设置 `EMO_WECHAT_ILINK=1` 时加载官方 iLink。
+授权有两条路径：`emo wechat login` 让 daemon 自己取官方 QR 并长轮询扫码结果，bot token
+只装进 daemon 内存、从不跨 IPC；或者在 daemon 环境里同时设置
+`EMO_WECHAT_ILINK_TOKEN` 与 `EMO_WECHAT_ILINK_USER_ID`。未配置
+`EMO_WECHAT_ILINK_ALLOWED_TARGETS` 时，登录者本人是唯一目标，登录不会扩大可见范围；
+已配置的 allowlist 也不会被登录扩大。direct text 之外的事件、群聊和媒体均 fail closed，
+出站走 `prepare_send` + 单次 approval。token、context token 和正文不落盘、不进日志或 argv；
+停机、过期、撤销和未知 delivery 均不自动重试。扫码登录本身是 beta，真实账号的
+双账号收发验证仍待执行，详见
+[微信 iLink 子系统](docs/subsystems/emo-channel-wechat-ilink.md)。企业微信 `wecom`
+仍通过其独立官方插件收发。
 
 Microsoft Teams（`teams`）仅支持官方 ACS Socket Mode 公开预览：需要符合条件的新机器人和
 管理员授权，单区域收发纯文本，不启用附件，也不要求公网回调。真实租户的收发尚未验证；
@@ -348,23 +379,26 @@ sent/failed fact，也不得自动重试或重新审批。可见预览会转义�
 
 ## WhatsApp Cloud 配置
 
-WhatsApp Cloud 当前只实现官方 Cloud API 的显式授权文本发送，不实现接收。Meta 的入站
-Webhook 通常要求公网 HTTPS 回调，而所有者已暂停公网 ingress 和所有云中继，因此
-`receive` 保持关闭，不能把握手、配置就绪或 API 接受请求描述为完整收发已接通：
+WhatsApp Cloud 使用官方 Cloud API 显式授权文本发送，并支持通过用户自建 HTTPS gateway 转发到 emo 私有 Unix socket 的实时签名文本入站。`emo` 不托管公网 listener、relay、tunnel、VPS 或云中继；用户入口负责 Meta challenge、原始 body 验签与 ACK，emo 负责再次验签、严格解析、五分钟重放窗口、有界内存队列与去重。离线测试不等于真实 Meta 账号或公网回调已验证：
 
 ```sh
 export EMO_WHATSAPP_ACCESS_TOKEN='...'
 export EMO_WHATSAPP_PHONE_NUMBER_ID='...'
 export EMO_WHATSAPP_ALLOWED_RECIPIENTS='phone:8613812345678'
 export EMO_WHATSAPP_SEND_AUTHORIZED=true
+export EMO_WHATSAPP_VERIFY_TOKEN='owner-chosen-meta-challenge-token'
+export EMO_WHATSAPP_APP_SECRET='meta-app-secret' # only in the daemon environment
+export EMO_WEBHOOK_GATEWAY_TOKEN='random-local-gateway-token'
+export EMO_WEBHOOK_CONNECTIONS_JSON='[{"connection_id":"wa-main","channel":"whatsapp","enabled":true,"subject_type":"business_account","application_type":"cloud_api","ingress":{"configured":true},"capabilities":{"verified":true,"challenge":true,"inbound_event":true},"signing_secret_env":"EMO_WHATSAPP_APP_SECRET","platform_identity":"106540352242922"}]'
 # 可选；默认 v27.0
 # export EMO_WHATSAPP_GRAPH_VERSION='v27.0'
 emo-daemon run
 ```
 
-发送目标使用 `phone:<8-15 decimal digits>`，例如 `phone:8613812345678`，并且必须精确匹配
-1–128 个非空、无重复、最多 8192 字节的允许接收者列表之一；适配器会在网络传输前同时检查
-该列表和显式发送授权。只有响应中恰好一个 `messages[]` 对象含有效 id、官方
+主人配置的允许接收者列表使用 `phone:<8-15 decimal digits>`，例如 `phone:8613812345678`，并且必须
+精确匹配 1–128 个非空、无重复、最多 8192 字节的列表之一；但 AI 侧寻址用的是从入站消息学到的
+作用域化不透明联系人引用，从不出现电话号码。每次发送都需要一次显式的单次批准，绑定规范化目标与
+正文哈希；适配器会在网络传输前同时检查允许列表和显式发送授权。只有响应中恰好一个 `messages[]` 对象含有效 id、官方
 `messaging_product` 与接收者元数据不矛盾时才记录为已发送；嵌套 `message_status` 是可选字段，
 缺失或显式 `accepted` 均表示 API 接受，显式 `failed` 表示未接受。挂起、暂停、null、非字符串、
 未知值、意外的顶层 `message_status` 或其他矛盾结果不会记录为已发送；接受状态未知或歧义时
@@ -375,7 +409,7 @@ emo-daemon run
 [WhatsApp Cloud 子系统文档](docs/subsystems/emo-channel-whatsapp.md)，整体能力状态见
 [渠道能力矩阵](docs/channel-capability-matrix.md)。仓库内尚未使用真实 WhatsApp 凭据做
 端到端验证。
-首批运行时渠道插件为飞书和企业微信；钉钉、QQ、Discord、Slack、Telegram、Google Chat、Matrix、Mastodon、Messenger、Viber、微信和小红书的运行时插件包装属于后续工作；其余适配器尚未包装为运行时插件，daemon 不会静默静态加载它们。
+首批运行时渠道插件为飞书和企业微信；钉钉、QQ、Discord、Slack、Telegram、Google Chat、Matrix、Mastodon、Messenger、Viber、微信和小红书的运行时插件包装属于后续工作；其余适配器尚未包装为运行时插件，daemon 不会静默静态加载它们。此处「已实现」指适配器存在且受支持：上述渠道除小红书外当前仍以 host-native 形式加载，运行时插件包装待后续完成；小红书只实现官方 GET 回调挑战切片，仍属 fail-closed 状态，不在已实现渠道内。
 
 ## Matrix 配置
 
@@ -523,11 +557,13 @@ draft 与未来审批都绑定精确内容、时效和单次投递。CLI 邮件�
 stdin 读取，不进入 argv。
 完整字段、身份与回复规则、环境变量见
 [邮件子系统文档](docs/subsystems/emo-channel-email.md)。
-个人微信只用 `desktop_status` 或 `emo desktop-status --connector wechat` 查看脱敏检测状态。
+个人微信官方 iLink（`wechat`）用 `emo wechat login` 扫码授权、`emo wechat logout`
+撤销并 zeroize；桌面 AX 连接器不再由 daemon 加载，`emo desktop-status --connector
+wechat` 当前报告该连接器未配置。
 列/读命令及 MCP 工具保留兼容名称和字段；被拒绝时 CLI 非零退出、MCP 返回
 `isError: true`，不会把空结果当成功。`desktop_target_label` 不会启用个人微信发送。
 
-`emo recv` 只读当前内存环，不能恢复重启前或已过期的消息。`--wait` 在 daemon 端等待匹配消息而非客户端轮询；超时作为成功结果返回。`--wait-id` 可由另一个进程用 `emo cancel-wait` 取消。终端文本输出会转义危险控制字符；共享操作的 `--json` 使用稳定 envelope，成功写 stdout、错误写 stderr，退出码与错误码见 [ADR 0011](docs/adr/0011-shared-access-layer.md)。`send --text` 保留兼容；自动化建议用 `--text-stdin` 避免正文进入 argv。
+`emo recv` 只读当前内存环，不能恢复重启前或已过期的消息。`--wait` 在 daemon 端等待匹配消息而非客户端轮询；超时作为成功结果返回。`--wait-id` 可由另一个进程用 `emo cancel-wait` 取消。终端文本输出会转义危险控制字符；共享操作的 `--json` 使用稳定 envelope，成功写 stdout、错误写 stderr，退出码与错误码见 [ADR 0018](docs/adr/0018-shared-access-layer.md)。`send --text` 保留兼容；自动化建议用 `--text-stdin` 避免正文进入 argv。
 
 ## 安全与限制
 
@@ -550,10 +586,10 @@ stdin 读取，不进入 argv。
 [ADR 0002](docs/adr/0002-no-message-storage.md) 与
 [ADR 0003](docs/adr/0003-isolated-runtime-host.md)（隔离宿主）、
 [ADR 0004](docs/adr/0004-unified-email-channel.md)（统一邮件渠道）、
-[统一接入与有界等待 ADR 0011](docs/adr/0011-shared-access-layer.md)、
+[统一接入与有界等待 ADR 0018](docs/adr/0018-shared-access-layer.md)、
 [Slack Socket Mode ADR](docs/adr/0010-slack-socket-mode.md)、
 [Telegram Bot API ADR](docs/adr/0008-telegram-official-bot-api.md)、
 [Matrix Client-Server API ADR](docs/adr/0013-matrix-client-server-api.md)、
-[Mastodon Official API ADR](docs/adr/0013-mastodon-official-api.md) 与
+[Mastodon Official API ADR](docs/adr/0021-mastodon-official-api.md) 与
 [Viber 官方出站切片 ADR](docs/adr/0014-viber-official-outbound-only.md)。全部子系统文档见
 [索引](docs/subsystems/README.md)。Bilibili 评估记录见 [官方能力切片](docs/channels/bilibili.md)；贡献规则见 [AGENTS.md](AGENTS.md)。

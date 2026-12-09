@@ -28,7 +28,9 @@ emo send --channel wecom --to group:<chatid> --text <text>
 printf '%s\n%s' '<json-header>' '<body>' | emo send --channel email
 emo send --channel slack --to dm:<app_dm_id> --text <text>
 emo desktop-status --connector wechat
-emo send --channel whatsapp --to phone:<8-15-decimal-digits> --text <text>
+emo wechat login [--no-qr]
+emo wechat logout
+emo send --channel whatsapp --to <opaque-contact-ref> --text <text>
 emo send --channel mastodon --to mention:<account_id> --reply-to mention:<account_id>:<status_id> --text <text>
 emo send --channel telegram --to chat:<numeric_chat_id> --text <text>
 emo send --channel slack --to channel:<channel_id> --text <text>
@@ -87,7 +89,7 @@ the deadline. `--timeout` is in seconds; a deadline returns success with
 `timed_out: true`. Supply `--wait-id` to make the wait cancellable from another
 process, then run `emo cancel-wait --wait-id <id>`. The daemon bounds active
 waiters, timeout length, and wait-id length; see
-[ADR 0011](../adr/0011-shared-access-layer.md).
+[ADR 0018](../adr/0018-shared-access-layer.md).
 
 Prefer `send --text-stdin` over `--text` so the body never enters argv or shell
 history. Stdin is read before the daemon is contacted, is limited to the default
@@ -140,9 +142,18 @@ prefix so the adapter can choose the correct API. Discord requires
 `channel:<channel_id>` for both guild text channels and DMs; a bare id is
 rejected. Discord file sends are not implemented. WeCom
 is the `wecom` / 企业微信 channel; WeChat (`wechat` / `微信`) is a
-separate opt-in connector provided by `emo-channel-wechat-desktop`. WeChat
-4.2.1 supports detection only, not listing, reading, receiving, or sending.
-Use `emo desktop-status --connector wechat` for redacted detection metadata.
+separate opt-in connector. The official WeChat path is the Tencent iLink
+beta direct-text channel: `emo wechat login` asks the resident daemon to
+fetch the official QR code, draws it in the terminal and prints the URL as
+a fallback, then polls until the owner scans (and, if the phone asks for
+it, types the verification number read from `/dev/tty`). The bot token is
+installed in daemon memory only and never crosses IPC; `emo wechat logout`
+revokes and zeroizes it. Outbound iLink text still fails closed: every send
+must go through the daemon `prepare_send` plus one exact, single-use approval. The
+personal WeChat 4.2.1 desktop AX connector is not a message channel: it never
+lists, reads, receives, or sends, and the daemon does not load it, so
+`emo desktop-status --connector wechat` currently reports that the connector
+is not configured rather than a runtime detection state.
 Rejected desktop list/read commands retain their JSON fields and exit nonzero;
 `--desktop-target-label` is retained for compatibility, not to enable sending.
 Telegram text targets use `chat:<numeric_chat_id>`; forum topics use
@@ -158,10 +169,22 @@ must exactly match `EMO_VIBER_ALLOWED_RECEIVERS`; replies, files, and downloads
 are unsupported, and receive remains blocked pending owner-approved public HTTPS
 webhook ingress.
 
-WhatsApp Cloud text targets use canonical `phone:<8-15 decimal digits>` and must
-exactly match `EMO_WHATSAPP_ALLOWED_RECIPIENTS` with
-`EMO_WHATSAPP_SEND_AUTHORIZED=true`; file sends are rejected before file access
-and daemon startup, and replies are unsupported.
+WhatsApp Cloud text targets are the scoped opaque contact reference learned
+from that contact's inbound message, never a phone number. The daemon resolves
+the reference in memory to a canonical `phone:<8-15 decimal digits>` target
+that must exactly match `EMO_WHATSAPP_ALLOWED_RECIPIENTS` with
+`EMO_WHATSAPP_SEND_AUTHORIZED=true`. Every send needs one explicit single-use
+approval bound to the canonical destination and the body hash, so the CLI
+prints an `approval_pending` preview and the owner repeats the exact command
+with its `approval_id` and `confirmation_code`. A reference the daemon does not
+know, and a reference whose 24-hour customer-service window has closed, both
+fail closed. File sends are rejected before file access and daemon startup, and
+replies are unsupported.
+
+`emo whatsapp gateway` starts the owner-operated callback edge as a separate
+loopback-only process, and `emo whatsapp doctor` verifies the owner's
+configuration and, with `--callback-url`, one synthetic challenge. Neither
+prints a secret, a phone number, or a message body.
 
 `emo send --channel line` prepares an exact pending operation. In an interactive
 owner session it retrieves and prints the destination and full content, escaping
@@ -203,7 +226,7 @@ stable JSON envelope with `ok`, exactly one of `data`/`error`, and `meta`
 (`protocol`, `operation`, `request_id`). JSON successes are written to stdout;
 JSON failures are written to stderr and leave stdout empty. Human diagnostics
 always use stderr. Error codes and exit codes are defined in
-[ADR 0011](../adr/0011-shared-access-layer.md).
+[ADR 0018](../adr/0018-shared-access-layer.md).
 
 `setup`, `doctor`, and desktop inspection commands retain their existing
 presentation and are outside the Phase 1 shared envelope.
@@ -282,8 +305,9 @@ Prerequisite checks:
 - `$EMO_HOME` is reported `UNVERIFIED` during planning and becomes `ok` only
   after the daemon has initialized the task-fact store.
 
-Ordinary setup checks the same-home daemon's detection-only contract, then
-launches the exact `emo-mcp` command in the plan with the planned `EMO_HOME`.
+Ordinary setup checks the same-home daemon's desktop contract
+(`wechat_detection_only_v1`), then launches the exact `emo-mcp` command in the
+plan with the planned `EMO_HOME`.
 Along with MCP `initialize` and `tools/list` discovery, it requires the
 versioned [MCP desktop contract declaration](emo-mcp.md#protocol). It checks
 compatibility, not executable identity or protection against later file

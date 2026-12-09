@@ -92,21 +92,27 @@ Hard-zero metrics (no tolerance, no baseline exception):
 - `unsafe_log_dirs`, `unsafe_trace_dirs`, `privacy_scan_hits`;
 - `unverified_host_checks` and `out_of_bound_sessions` in host mode.
 
-Known 2026-12-05 debt is recorded as `degraded`, not as a pass:
+The shared-process/session debt is tightened to 0, the value measured on
+2026-12-09:
 
-- `shared_process_adapters = 1` — the GUI adapter is still linked into
+- `shared_process_adapters = 0` — the GUI adapter is no longer linked into
   `emo-daemon`;
-- `out_of_bound_session_paths = 1` — that adapter is reachable from a
-  non-host process.
+- `out_of_bound_session_paths = 0` — that adapter is no longer reachable from
+  a non-host process.
 
-Both are held at their measured value, not loosened. Migrating the adapter to
-the dedicated host must tighten them to 0. Every isolation metric is
-lower-is-better: `guard::compare` rejects any candidate increase against
-`isolation.baseline.json` without a tolerance. Tightening a limit is a
-one-line guard change plus a baseline regeneration; loosening requires owner
-review in [ADR 0011](../adr/0011-isolation-audit-and-guard.md) in the same
-commit. Isolation is a quality dimension: a performance change may never buy
-speed by weakening these numbers.
+Both were tightened, not loosened: the adapter has been moved out of the
+daemon's runtime dependencies, so the limits and the committed baseline now
+match the measurement. A separate isolated host binary for it does not exist in
+this repository yet. Zero here is a source-level result about the daemon process
+boundary; it is not evidence that a real GUI host is isolated, dedicated,
+unlocked, or verified — those host-mode items remain **未验证**. Every
+isolation metric is lower-is-better: `guard::compare` rejects any candidate
+increase against `isolation.baseline.json` without a tolerance. Tightening a
+limit is a one-line guard change plus a baseline regeneration; loosening
+requires owner review in
+[ADR 0011](../adr/0011-isolation-audit-and-guard.md) in the same commit.
+Isolation is a quality dimension: a performance change may never buy speed by
+weakening these numbers.
 
 ## Privacy and permissions
 

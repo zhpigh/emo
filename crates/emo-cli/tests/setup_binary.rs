@@ -4,14 +4,79 @@ use std::process::Command;
 use emo_cli::setup::{self, SetupOptions};
 use serde_json::Value;
 
+/// Write `body` to `path` and make it executable, so a test can execute it.
+///
+/// The bytes are published by a child process that is reaped before this
+/// function returns. That ordering is what makes the result safe to execute:
+/// the child's write descriptor is closed and the kernel has run the child's
+/// deferred `__fput` by the time `wait` reports the exit, so the inode this
+/// publishes carries no outstanding writer.
+///
+/// Writing the file in-process is not enough. `std::fs::write` opens the
+/// destination `O_WRONLY`, and the kernel keeps the destination inode's
+/// per-inode write count above zero until the write descriptor is released.
+/// Linux refuses to `exec` an inode whose write count is still above zero
+/// (`ETXTBSY`), and `close()` does not release the count synchronously: it
+/// goes through `fput()`, which defers `__fput()` -- the function that calls
+/// `put_write_access()` -- to task work that is not ordered against the
+/// following spawn. So a file written in-process can be exec'd while its own
+/// writer is still counted, and the exec fails with "Text file busy".
 fn write_executable(path: &Path, body: &str) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(path, body).unwrap();
+    publish_file(path, body.as_bytes());
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
+}
+
+/// Publish `bytes` at `path` from a child process, and wait for that child.
+///
+/// The child writes the bytes and exits; the parent only returns once `wait`
+/// has reaped it. The child's write descriptor is closed while it exits, and
+/// the kernel runs the child's deferred `__fput` before the child becomes a
+/// zombie, so by the time `wait` returns the published inode has no
+/// outstanding writer. Unlike a retry or a sleep, this is an ordering
+/// guarantee rather than a probability.
+///
+/// The bytes travel over the child's stdin, so arbitrary content -- including
+/// content with newlines and quotes -- is copied verbatim rather than being
+/// spliced into a shell script.
+///
+/// The callers are two kinds. Most of them publish the shell fixtures, which
+/// do have a `#!/bin/sh` shebang and are spawned by the CLI; the rest publish
+/// the `emo` binary itself, which has no shebang but still needs `/bin/sh`
+/// here purely as a tool that writes the bytes out verbatim. `/bin/sh` is
+/// used either way, and the test already requires a POSIX shell.
+fn publish_file(path: &Path, bytes: &[u8]) {
+    let staging = staging_path(path);
+    let mut child = Command::new("/bin/sh")
+        .arg("-c")
+        .arg("cat > \"$1\"")
+        .arg("sh")
+        .arg(&staging)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    {
+        use std::io::Write;
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(bytes).unwrap();
+    }
+    let status = child.wait().unwrap();
+    assert!(status.success(), "writing {} failed", staging.display());
+    std::fs::rename(&staging, path).unwrap();
+}
+
+/// A sibling path to publish through, so the rename stays inside one
+/// directory and one filesystem.
+fn staging_path(path: &Path) -> PathBuf {
+    let mut staging = path.as_os_str().to_owned();
+    staging.push(".staged");
+    PathBuf::from(staging)
 }
 
 fn find_in_path(name: &str) -> Option<PathBuf> {
@@ -40,6 +105,180 @@ fn options(user_home: &Path, emo_home: &Path) -> SetupOptions {
 
 fn initialize_store(emo_home: &Path) {
     emo_store::FactStore::open(emo_home.join("facts.db")).unwrap();
+}
+
+/// Put the built `emo` binary at `target` so a test can execute it.
+///
+/// The binary has to live at its own path, not be executed from the build
+/// directory: the second test resolves `emo-mcp` as a sibling of the running
+/// binary (`setup::resolve_command` prefers `EMO_MCP_BIN`, then a sibling of
+/// `current_exe()`, then `PATH`), so the test only means something if the
+/// binary really runs from the install directory.
+///
+/// A hard link is preferred because it publishes the built binary without
+/// writing anything: the link shares the source inode, so there is no writer
+/// on it at all and `exec` cannot fail with `ETXTBSY`. It also keeps
+/// `current_exe()` equal to the path that was executed, which a symlink would
+/// not: on Linux `current_exe()` resolves a symlink to its target, which would
+/// move the sibling lookup to the build directory and silently change what the
+/// second test verifies.
+///
+/// A hard link needs both paths on one filesystem. When they are not -- the
+/// usual reason being `EXDEV` -- the fallback copies the bytes in a child
+/// process and waits for it, so the published inode has no outstanding writer
+/// either. Any other link failure falls back the same way rather than
+/// aborting the test: the fallback is race-free too, so there is nothing to
+/// gain by failing here. The reason for the failure is not distinguished
+/// (`link()` also reports `EEXIST` when the target already exists, and fails
+/// on a read-only filesystem or without permission); today every `target`
+/// here is freshly created, so those cases are not expected to be hit.
+/// Copying in-process instead would leave the destination inode's write
+/// count above zero until the kernel's deferred `__fput` runs, and the
+/// following `exec` can lose that race with `ETXTBSY`.
+///
+/// On the hard-link path `target` and `CARGO_BIN_EXE_emo` are the *same
+/// inode*. That is why the link needs no `chmod`: cargo already produced the
+/// artifact executable. It also means a caller must only ever read `target`
+/// -- writing to it would write into cargo's build output. The fallback path
+/// publishes a separate inode and has no such constraint.
+fn install_executable(source: &Path, target: &Path) {
+    if std::fs::hard_link(source, target).is_ok() {
+        return;
+    }
+    // Cross-device, or the link was refused: publish the bytes through a
+    // child process and wait for it.
+    let bytes = std::fs::read(source).unwrap();
+    publish_file(target, &bytes);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(target, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+}
+
+#[test]
+fn binary_only_access_guide_and_printed_fallback_match_release_assets() {
+    let root = tempfile::tempdir().unwrap();
+    let cli = root.path().join("emo");
+    let home = root.path().join("home");
+    let user = root.path().join("user");
+    std::fs::create_dir(&user).unwrap();
+    install_executable(Path::new(env!("CARGO_BIN_EXE_emo")), &cli);
+    let mcp = root.path().join("emo-mcp");
+    let daemon = root.path().join("emo-daemon");
+    write_executable(&mcp, "#!/bin/sh\nexit 1\n");
+    write_executable(&daemon, "#!/bin/sh\nexit 1\n");
+    let run = |args: &[&str]| {
+        let result = Command::new(&cli)
+            .arg("--home")
+            .arg(&home)
+            .args(args)
+            .env_clear()
+            .env("HOME", &user)
+            .env("EMO_HOME", &home)
+            .env("PATH", root.path())
+            .env("EMO_MCP_BIN", &mcp)
+            .env("EMO_DAEMON_BIN", &daemon)
+            .current_dir(&user)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        String::from_utf8(result.stdout).unwrap()
+    };
+    for (format, expected) in [
+        ("guide", setup::access_authority()),
+        ("manifest", setup::ACCESS_MANIFEST.to_owned()),
+        ("schema", setup::ACCESS_SCHEMA.to_owned()),
+    ] {
+        assert_eq!(run(&["access-guide", "--format", format]), expected);
+    }
+    assert!(!home.exists());
+    let preview = run(&["setup", "--dry-run"]);
+    for line in setup::PORTABLE_QUICKSTART
+        .lines()
+        .filter(|line| !line.is_empty())
+    {
+        assert!(preview.contains(line));
+    }
+    assert!(preview.contains("/absolute/path/to/emo-mcp"));
+    assert!(preview.contains("top-level mcpServers key is only an example"));
+    let json_start = preview.find("{\n    \"mcpServers\"").unwrap();
+    let json_end = preview[json_start..].find("\n  }").unwrap() + json_start + 4;
+    let recipe: Value = serde_json::from_str(&preview[json_start..json_end]).unwrap();
+    assert_eq!(
+        recipe["mcpServers"]["emo"],
+        serde_json::json!({
+            "type": "stdio", "command": "/absolute/path/to/emo-mcp", "args": [],
+            "env": {"EMO_HOME": "/absolute/path/to/emo-home"}
+        })
+    );
+    assert!(!preview.contains("--text <"));
+    assert!(!home.exists());
+    let output = run(&["setup", "--config-only"]);
+    assert!(output.contains("UNVERIFIED"));
+    let guide = std::fs::read_to_string(home.join("GUIDE.md")).unwrap();
+    assert!(guide.contains(setup::PORTABLE_QUICKSTART.trim_end()));
+    assert_eq!(guide, setup::guide_text());
+    assert!(guide.contains("emo --home <home> access-guide --format manifest"));
+    assert!(guide.contains("emo --home <home> access-guide --format schema"));
+    assert!(!root.path().join("ambient-unused").exists());
+}
+
+#[test]
+fn cli_rejects_relative_empty_and_ambiguous_home_values_before_setup() {
+    let user = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    let mcp = bin.path().join("emo-mcp");
+    let daemon = bin.path().join("emo-daemon");
+    write_executable(&mcp, "#!/bin/sh\nexit 0\n");
+    write_executable(&daemon, "#!/bin/sh\nexit 0\n");
+
+    let run = |home: Option<&str>, env_home: Option<&str>| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_emo"));
+        command
+            .args(["setup", "--dry-run"])
+            .env_clear()
+            .env("HOME", user.path())
+            .env("PATH", bin.path())
+            .env("EMO_MCP_BIN", &mcp)
+            .env("EMO_DAEMON_BIN", &daemon)
+            .current_dir(root.path());
+        if let Some(home) = home {
+            command.args(["--home", home]);
+        }
+        if let Some(env_home) = env_home {
+            command.env("EMO_HOME", env_home);
+        }
+        command.output().unwrap()
+    };
+
+    for (home, env_home) in [
+        (Some("relative-home"), None),
+        (None, Some("relative-home")),
+        (None, Some("")),
+        (Some("/fixture/absolute-home"), Some("relative-home")),
+    ] {
+        let output = run(home, env_home);
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr),
+            "emo: invalid_input: invalid input: --home and EMO_HOME must be non-empty absolute paths\n"
+        );
+    }
+    let output = run(Some("/fixture/absolute-home"), Some("/fixture/other-home"));
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        "emo: invalid_input: invalid input: --home and EMO_HOME must refer to the same absolute path when both are set\n"
+    );
+    assert!(!root.path().join("relative-home").exists());
 }
 
 #[test]
@@ -103,7 +342,7 @@ async fn ordinary_setup_rejects_legacy_unknown_and_relative_mcp_before_writes() 
     std::fs::create_dir_all(skill.parent().unwrap()).unwrap();
     std::fs::create_dir_all(&paths.root).unwrap();
     std::fs::create_dir_all(&install).unwrap();
-    std::fs::copy(env!("CARGO_BIN_EXE_emo"), &cli).unwrap();
+    install_executable(Path::new(env!("CARGO_BIN_EXE_emo")), &cli);
     let originals: [(&Path, &[u8]); 3] = [
         (&config, b"{\"keep\":true}\n"),
         (&skill, b"existing skill\n"),
@@ -246,6 +485,23 @@ fn config_only_setup_writes_configs_without_starting_the_daemon() {
         "config-only setup failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
+    let native = std::fs::read_to_string(user.path().join(".claude/skills/emo/SKILL.md")).unwrap();
+    let (header, skill) = native
+        .strip_prefix("---\n")
+        .unwrap()
+        .split_once("\n---\n")
+        .unwrap();
+    let document = yaml_edit::YamlFile::parse(header).to_result().unwrap();
+    let fields = document.document().unwrap().as_mapping().unwrap();
+    assert!(yaml_edit::yaml_eq(&fields.get("name").unwrap(), &"emo"));
+    let description = fields
+        .get("description")
+        .unwrap()
+        .as_scalar()
+        .unwrap()
+        .as_string();
+    assert!(description.contains("Implemented channels:"));
+    assert!(skill.contains(setup::PORTABLE_QUICKSTART.trim_end()));
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("UNVERIFIED"));
     assert!(!stdout.contains("daemon ready"));

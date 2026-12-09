@@ -136,6 +136,17 @@ pub const WHATSAPP_GRAPH_ENDPOINT: OfficialEndpoint = OfficialEndpoint {
     hosts: &["graph.facebook.com"],
     path: "/",
 };
+/// The official WeChat Customer Service API host.
+///
+/// The host is not overridable. The official contract is the Tencent
+/// `qyapi.weixin.qq.com` API, and an operator-selected host would let the
+/// CorpSecret be sent to a host the platform does not own.
+pub const WECHAT_KF_ENDPOINT: OfficialEndpoint = OfficialEndpoint {
+    default: "https://qyapi.weixin.qq.com",
+    scheme: "https",
+    hosts: &["qyapi.weixin.qq.com"],
+    path: "/",
+};
 
 /// WhatsApp Cloud API graph versions use the canonical `v{major}.{minor}` form.
 /// The host remains pinned separately; accepting a version never permits an

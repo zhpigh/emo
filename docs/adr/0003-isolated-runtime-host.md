@@ -23,6 +23,15 @@ focus and the composer.
 
 Owner requirement: the WeChat desktop connector stays in the product goal, but
 no security setting may be weakened and no unofficial protocol may be introduced.
+Ordinary personal WeChat has no verifiable official inbound interface, and this
+repository has no real authorized-host evidence that AX polling is a reliable
+inbound stream. The connector therefore never lists conversations, reads,
+receives, or sends, and the daemon does not load it: the daemon's `wechat`
+provider is the official Tencent iLink/ClawBot channel, so the daemon exposes no
+runtime AX detection state and `emo desktop-status --connector wechat` reports
+the connector as not configured. Where a standalone probe does observe the AX
+tree, it reports `error` with `desktop_operations_paused` rather than any
+message operation.
 
 ## Decision
 
@@ -46,21 +55,21 @@ no security setting may be weakened and no unofficial protocol may be introduced
    `needs_permission`, `app_not_running`, `locked`, `ready`,
    `unsupported_version`, or `error`, with a stable reason code. A locked,
    unpermissioned, unversioned, or structurally unrecognized UI never produces
-   an empty success. Messages that arrive during lock are not replayed by emo;
-   the client reports the gap via state transitions.
-5. **Target and draft verification.** Sending requires an explicit target id
-   derived from both the visible label and the client-supplied AX identity (a
-   label alone is spoofable), a target in the owner's local allowlist, an exact
-   composer draft match after writing, a single recognized Send control, and a
-   post-send draft-cleared verification. The write and the press each re-check
-   the active target, live selection, and exact draft inside the same
-   accessibility snapshot that supplies the composer or button. Any mismatch
-   stops before or is reported after the send as unverified; no retry guess is
-   attempted.
-6. **No message persistence on either side of the boundary.** Message bodies
-   live only in the isolated daemon's bounded in-memory ring and the authorized
-   IPC response. Task facts contain references only. AX text, labels, drafts,
-   and bodies are never logged or written to files.
+   an empty success. A native tree that passes the bounded structural detector
+   currently carries `error` with `desktop_operations_paused` and exposes no
+   message operation. Messages that arrive during lock are not replayed by emo.
+5. **Deferred target and draft verification.** The target, draft, and send-control
+   checks remain in fake-UI negative-control tests. Production operation access
+   is paused before any message body, target, draft, or send control is read.
+   A future enablement requires an explicit target id derived from both the
+   visible label and client-supplied AX identity, a local allowlist, exact draft
+   matching, one recognized Send control, post-send draft clearing, and renewed
+   host evidence.
+6. **No message persistence on either side of the boundary.** Detection metadata
+   contains no message bodies. If operation access is ever approved, message
+   bodies may live only in the isolated daemon's bounded in-memory ring and the
+   authorized IPC response. Task facts contain references only. AX text, labels,
+   drafts, and bodies are never logged or written to files.
 7. **Focus isolation.** The isolated session exists solely for WeChat; it is not
    the owner's interactive desktop. The connector only reads the currently
    visible conversation and does not export history, so there is no background
@@ -75,12 +84,17 @@ reports lock; it never tries to defeat it.
 
 ## Failure modes
 
+These are the states the connector's own detection path reports. The daemon
+does not register this connector, so a daemon-hosted request resolves the
+connector as not configured instead of returning any of these states.
+
 | Condition | Reported state | Harness-visible behavior |
 | --- | --- | --- |
 | AX permission absent/revoked | `needs_permission` | No conversation reads, no sends |
 | WeChat not running in the isolated session | `app_not_running` | No conversation reads, no sends |
 | Isolated console locked or its lock state unreadable | `locked` | Operations blocked; possible missed messages |
-| Client AX identifier reused, absent, or unverified on the real WeChat 4.2.x tree | `error` (`unstable_target_identity` / `ui_structure_unrecognized`) | Sending refused until the structure is re-probed and target ids are re-approved |
+| UI is detectable but no reliable official inbound path or authorized-host evidence exists | `error` + `desktop_operations_paused` | Detection metadata only; list/read/receive/send operations return the pause reason |
+| Client AX identifier reused, absent, or unverified on the real WeChat 4.2.x tree | `error` (`unstable_target_identity` / `ui_structure_unrecognized`) | A future send enablement would require a new probe and target approval |
 | OS or WeChat update breaks AX | `unsupported_version` / `error` (`ui_structure_unrecognized`) | Fail closed until probe and allowlist are rechecked |
 | Send button/draft ambiguous | `error` (`send_control_unavailable` / `draft_mismatch`) | No send or unverified send reported |
 
@@ -98,9 +112,20 @@ reports lock; it never tries to defeat it.
 
 ## Scope of this slice
 
-Implemented: capability model, macOS AX adapter, verified-send path, local
-allowlist, degraded-state reporting, docs, tests, metadata-only probe.
+Implemented: capability model, macOS AX detector, degraded-state reporting,
+paused-operation reason code, privacy/negative-control tests, docs, and the
+metadata-only probe. The existing verified-send protocol remains test-only
+coverage.
 
-Not implemented: VM provisioning, hypervisor integration, GUI setup, Windows UI
-Automation, message-event streaming beyond the visible conversation, and
-history export. Those require separate design and owner approval.
+Not implemented: production message reads, inbound event streaming, sends, VM
+provisioning, hypervisor integration, GUI setup, Windows UI Automation, and
+history export. Those require separate design, real authorized-host evidence,
+and owner approval.
+
+The daemon does not register this connector. Its `wechat` provider is the
+official Tencent iLink/ClawBot channel, so a daemon-hosted request resolves
+the desktop connector as not configured rather than returning a detection
+state; observing AX structure requires the standalone probe, which is built
+from source and is not part of the release package. This ADR therefore records
+the governance boundary for a future re-enablement, not a shipped runtime
+detection surface.

@@ -116,6 +116,88 @@ async fn wait_for_waiters(
 }
 
 #[tokio::test]
+async fn portable_children_use_the_configured_daemon_home() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut homes = Vec::new();
+    let mut channels = Vec::new();
+    let mut handles = Vec::new();
+    let mut injectors = Vec::new();
+    for id in ["configured", "ambient"] {
+        let home = temp.path().join(id);
+        let paths = EmoPaths::from_home(home.clone());
+        let (fake, injector) = FakeChannel::new();
+        let channel = Arc::new(fake);
+        let handle = start(
+            paths.clone(),
+            ServerConfig {
+                policy: Policy {
+                    allow_send: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            vec![channel.clone()],
+        )
+        .await
+        .unwrap();
+        injector.inject_text("conv", id, "synthetic").unwrap();
+        wait_for_message(&paths, id).await;
+        homes.push(home);
+        channels.push(channel);
+        handles.push(handle);
+        injectors.push(injector);
+    }
+    let manifest: Value = serde_json::from_str(emo_cli::setup::ACCESS_MANIFEST).unwrap();
+    for id in ["recv", "send"] {
+        let recipe = manifest["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["id"] == id)
+            .unwrap();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_emo"));
+        command.env_clear().env("EMO_HOME", &homes[0]);
+        for arg in recipe["argv"].as_array().unwrap().iter().skip(1) {
+            // Fixture-only substitution of the network adapter, never a real account.
+            command.arg(match arg.as_str().unwrap() {
+                "<absolute path to the daemon home>" => homes[0].as_os_str(),
+                "<feishu|dingtalk|qq|wecom>" => "fake".as_ref(),
+                "<conversation-id>" | "<destination>" => "conv".as_ref(),
+                token => token.as_ref(),
+            });
+        }
+        command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = command.spawn().unwrap();
+        if id == "send" {
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(b"synthetic")
+                .await
+                .unwrap();
+        }
+        let output = child.wait_with_output().await.unwrap();
+        assert!(output.status.success());
+        if id == "recv" {
+            let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+            let refs = reply["data"]["envelopes"].as_array().unwrap();
+            assert_eq!(refs.len(), 1);
+            assert_eq!(refs[0]["message_id"], "configured");
+            assert!(!String::from_utf8_lossy(&output.stdout).contains("synthetic"));
+        }
+    }
+    assert_eq!(channels[0].outbound().len(), 1);
+    assert!(channels[1].outbound().is_empty());
+    for handle in handles {
+        handle.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test]
 async fn json_envelopes_and_human_output_stay_on_separate_streams() {
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path().join("emo-home");

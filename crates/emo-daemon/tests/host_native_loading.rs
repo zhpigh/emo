@@ -6,11 +6,11 @@
 //! connected, so no network request is made and no real credential is used.
 
 use std::ffi::OsString;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use emo_core::EmoError;
 use emo_daemon::EmoPaths;
-use emo_daemon::host_channels::{HOST_NATIVE_ADAPTERS, load, load_channels, merge};
+use emo_daemon::host_channels::{HOST_NATIVE_ADAPTERS, LoadContext, load, load_channels, merge};
 
 /// `std::env` is process-wide; the two tests share one lock.
 static ENVIRONMENT: Mutex<()> = Mutex::new(());
@@ -53,8 +53,16 @@ const ISOLATED_VARIABLES: &[&str] = &[
     "EMO_VIBER_BOT_TOKEN",
     "EMO_VIBER_SENDER_NAME",
     "EMO_VIBER_ALLOWED_RECEIVERS",
-    "EMO_WECHAT_DESKTOP",
-    "EMO_WECHAT_DESKTOP_APP_PATH",
+    "EMO_WECHAT_ILINK",
+    "EMO_WECHAT_ILINK_TOKEN",
+    "EMO_WECHAT_ILINK_USER_ID",
+    "EMO_WECHAT_ILINK_BOT_ID",
+    "EMO_WECHAT_ILINK_BASE_URL",
+    "EMO_WECHAT_ILINK_ALLOWED_TARGETS",
+    "EMO_WECHAT_ILINK_POLL_TIMEOUT_MS",
+    "EMO_WECHAT_ILINK_REQUEST_TIMEOUT_MS",
+    "EMO_WECHAT_ILINK_SESSION_TTL_MS",
+    "EMO_WECHAT_ILINK_ROUTE_TAG",
     "EMO_WHATSAPP_ACCESS_TOKEN",
     "EMO_WHATSAPP_PHONE_NUMBER_ID",
     "EMO_WHATSAPP_ALLOWED_RECIPIENTS",
@@ -147,8 +155,14 @@ fn production_factory_loads_the_required_host_native_channels_offline() {
     let home = tempfile::tempdir().unwrap();
     let paths = EmoPaths::from_home(home.path());
     let plugin_root = home.path().join("plugins");
-    let channels = load_channels(plugin_root, &paths)
-        .expect("the production factory must load configured host-native channels");
+    let channels = load_channels(
+        plugin_root,
+        &paths,
+        Arc::new(emo_channel_whatsapp::ContactRegistry::new()),
+        "wa-main".to_owned(),
+        None,
+    )
+    .expect("the production factory must load configured host-native channels");
 
     let loaded: Vec<&str> = channels.iter().map(|channel| channel.id()).collect();
     for required in ["email", "teams", "x", "line", "whatsapp"] {
@@ -177,7 +191,12 @@ fn a_channel_id_from_two_providers_fails_closed() {
 
     let home = tempfile::tempdir().unwrap();
     let paths = EmoPaths::from_home(home.path());
-    let host_channels = load(&paths).expect("host-native channels must load");
+    let context = LoadContext {
+        whatsapp_contacts: Some(Arc::new(emo_channel_whatsapp::ContactRegistry::new())),
+        whatsapp_connection_id: "wa-main".to_owned(),
+        wechat_kf: None,
+    };
+    let host_channels = load(&paths, &context).expect("host-native channels must load");
 
     // A second provider for the same channel id, as if an installed plugin also
     // declared `email`. The merge must reject the duplicate instead of loading
@@ -193,4 +212,85 @@ fn a_channel_id_from_two_providers_fails_closed() {
         matches!(&error, EmoError::Channel(message) if message.contains("email")),
         "the duplicate error must name the channel id, got: {error}"
     );
+}
+
+/// A plugin package installed by a previous core release must not stop the
+/// daemon from starting.
+///
+/// The installed manifest keeps the compatibility range it was built with, so
+/// a package declaring `0.1.0..=0.1.0` is out of range for the running core.
+/// The daemon must skip that package instead of refusing to start, and the
+/// package must not become an available channel.
+#[test]
+fn a_stale_installed_plugin_package_does_not_block_daemon_startup() {
+    let _guard = ENVIRONMENT.lock().unwrap();
+    let environment = EnvironmentReset::new();
+    configure_required_channels(&environment);
+
+    let home = tempfile::tempdir().unwrap();
+    let paths = EmoPaths::from_home(home.path());
+    let plugin_root = home.path().join("plugins");
+
+    // Build and install a package the way the previous core release did.
+    let source = home.path().join("package-source");
+    std::fs::create_dir_all(source.join("bin")).unwrap();
+    let script = "#!/bin/sh\nexit 0\n";
+    std::fs::write(source.join("bin/plugin"), script).unwrap();
+    let manifest = serde_json::json!({
+        "manifest_version": 1,
+        "id": "stale-channel",
+        "display_name": "Stale Channel",
+        "version": "0.1.0",
+        "plugin_type": "channel",
+        "api_version": 1,
+        "protocol_version": 1,
+        "core_compatibility": {"min_core_version": "0.1.0", "max_core_version": "0.1.0"},
+        "entrypoint": "bin/plugin",
+        "integrity": {"sha256": emo_core::hash_bytes(script.as_bytes())},
+        "permissions": {
+            "network_domains": [],
+            "credential_variables": [],
+            "environment_variables": [],
+            "capabilities": ["channel.receive_text"],
+            "attachments": false
+        },
+        "config_schema": {"type": "object", "additionalProperties": false, "properties": {}},
+        "lifecycle": {
+            "startup": "on_demand",
+            "shutdown": "graceful_then_terminate",
+            "request_timeout_ms": 1000,
+            "max_in_flight": 1,
+            "crash_policy": "bounded_restart"
+        }
+    });
+    std::fs::write(
+        source.join("plugin.json"),
+        serde_json::to_vec(&manifest).unwrap(),
+    )
+    .unwrap();
+    let previous_core = emo_plugin_host::PluginManager::new(plugin_root.clone(), "0.1.0");
+    previous_core.install(&source).unwrap();
+    previous_core.enable("stale-channel").unwrap();
+
+    // The running core is newer. The production factory must still start.
+    let channels = load_channels(
+        plugin_root,
+        &paths,
+        Arc::new(emo_channel_whatsapp::ContactRegistry::new()),
+        "wa-main".to_owned(),
+        None,
+    )
+    .expect("a stale plugin package must not block daemon startup");
+    let loaded: Vec<&str> = channels.iter().map(|channel| channel.id()).collect();
+    assert!(
+        !loaded.contains(&"stale-channel"),
+        "an out-of-range package must not become an available channel; loaded {loaded:?}"
+    );
+    // The host-native channels still load.
+    for required in ["email", "teams", "x", "line", "whatsapp"] {
+        assert!(
+            loaded.contains(&required),
+            "production factory did not load configured channel {required}; loaded {loaded:?}"
+        );
+    }
 }

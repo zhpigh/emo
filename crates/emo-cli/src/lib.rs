@@ -11,6 +11,8 @@ use emo_core::OutboundMessage;
 
 pub mod plugin;
 pub mod setup;
+pub mod wechat;
+pub mod whatsapp;
 
 /// Prepare a send request before the CLI starts or contacts the daemon.
 ///
@@ -30,6 +32,7 @@ pub fn prepare_send_body(
                 "googlechat" => Some("Google Chat"),
                 "whatsapp" => Some("WhatsApp Cloud"),
                 "viber" => Some("Viber"),
+                "wechat-kf" => Some("WeChat Customer Service"),
                 _ => None,
             };
             if let Some(display_name) = text_only_channel {
@@ -82,5 +85,23 @@ mod tests {
             prepare_send_body("whatsapp", "phone:8613812345678", Some("synthetic"), None).unwrap();
         assert_eq!(BASE64.decode(body).unwrap(), b"synthetic");
         assert_eq!(file_name, None);
+    }
+
+    #[test]
+    fn wechat_customer_service_file_send_is_rejected_before_file_or_root_access() {
+        let directory = tempfile::tempdir().unwrap();
+        let missing = directory.path().join("missing.txt");
+        let error = prepare_send_body(
+            "wechat-kf",
+            "opaque_0000000000000000000000000000000000000000000000000000000000000000",
+            None,
+            Some(missing.as_path()),
+        )
+        .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "WeChat Customer Service supports text sends only; file_path is unsupported"
+        );
+        assert!(!missing.exists());
     }
 }

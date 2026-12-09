@@ -16,9 +16,11 @@ use emo_core::{
     now_unix_ms,
 };
 use rand::RngCore;
+use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
+use tokio::time::Instant;
 use zeroize::Zeroizing;
 
 use crate::config::{EmailAccount, EmailConfig};
@@ -84,16 +86,26 @@ struct PendingSend {
     body_hash: String,
     attachments: Vec<String>,
     expires_at_ms: i64,
-    approval: Option<EmailApprovalArtifact>,
+    deadline: Instant,
+    // Only the in-process test issuer can install this commitment; a digest
+    // by itself is not evidence of provenance. Never deserialize it from IPC.
+    approval: Option<EmailApproval>,
 }
 
-/// Host/daemon-owned proof of one owner approval. It is never accepted from an
-/// IPC request and is consumed by the first delivery attempt.
-#[derive(Debug, Clone)]
-struct EmailApprovalArtifact {
-    binding: String,
-    approved_at_ms: i64,
-    expires_at_ms: i64,
+struct EmailApproval {
+    binding: [u8; 32],
+    issued_at_ms: i64,
+}
+
+impl PendingSend {
+    fn expired(&self, now: Instant, wall_ms: i64) -> bool {
+        now >= self.deadline
+            || wall_ms >= self.expires_at_ms
+            || self
+                .approval
+                .as_ref()
+                .is_some_and(|a| wall_ms < a.issued_at_ms)
+    }
 }
 
 trait CacheValue {
@@ -171,11 +183,6 @@ impl CacheValue for PendingSend {
                 .unwrap_or(0)
             + string_heap_bytes(&self.body_hash)
             + string_vec_heap_bytes(&self.attachments)
-            + self
-                .approval
-                .as_ref()
-                .map(|approval| string_heap_bytes(&approval.binding))
-                .unwrap_or(0)
     }
 }
 
@@ -209,6 +216,7 @@ impl<V: CacheValue> ByteBoundedCache<V> {
         self.entries.get(key).map(|entry| &entry.value)
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     fn get_mut(&mut self, key: &str) -> Option<&mut V> {
         self.entries.get_mut(key).map(|entry| &mut entry.value)
     }
@@ -240,23 +248,6 @@ impl<V: CacheValue> ByteBoundedCache<V> {
         let entry = self.entries.remove(key)?;
         self.bytes = self.bytes.saturating_sub(entry.bytes);
         Some(entry.value)
-    }
-
-    fn refresh(&mut self, key: &str) {
-        let Some((stored_key, entry)) = self.entries.get_key_value(key) else {
-            return;
-        };
-        let bytes = Self::entry_bytes(stored_key, &entry.value);
-        if bytes > self.max_bytes {
-            self.remove(key);
-            return;
-        }
-        let previous = entry.bytes;
-        self.bytes = self.bytes.saturating_sub(previous).saturating_add(bytes);
-        if let Some(entry) = self.entries.get_mut(key) {
-            entry.bytes = bytes;
-        }
-        self.trim();
     }
 
     fn contains_key(&self, key: &str) -> bool {
@@ -322,9 +313,8 @@ pub struct EmailChannel {
     threads: Mutex<ByteBoundedCache<ThreadTarget>>,
     metadata: Mutex<ByteBoundedCache<EmailMessageMetadata>>,
     pending: Mutex<ByteBoundedCache<PendingSend>>,
-    // Production has no trustworthy owner-provenance surface, so this is always
-    // false. The deterministic test seam may enable it without exposing an IPC
-    // approval path; see `with_transports`.
+    // Even with test-support compiled in, production constructors deny issuance.
+    #[cfg(any(test, feature = "test-support"))]
     deterministic_owner_approval: bool,
     connected: Arc<AtomicBool>,
     healthy_folders: Arc<AtomicUsize>,
@@ -374,7 +364,7 @@ impl EmailChannel {
         imap: Arc<dyn ImapConnector>,
         smtp: Arc<dyn SmtpConnector>,
         initial_backoff: Duration,
-        deterministic_owner_approval: bool,
+        _deterministic_owner_approval: bool,
     ) -> EmoResult<Arc<Self>> {
         crate::config::canonicalize_watched_folders(&mut config);
         config.validate()?;
@@ -392,7 +382,8 @@ impl EmailChannel {
             threads: Mutex::new(ByteBoundedCache::new(METADATA_BYTE_CAPACITY)),
             metadata: Mutex::new(ByteBoundedCache::new(METADATA_BYTE_CAPACITY)),
             pending: Mutex::new(ByteBoundedCache::new(PENDING_BYTE_CAPACITY)),
-            deterministic_owner_approval,
+            #[cfg(any(test, feature = "test-support"))]
+            deterministic_owner_approval: _deterministic_owner_approval,
             connected: Arc::new(AtomicBool::new(false)),
             healthy_folders: Arc::new(AtomicUsize::new(0)),
             stop: watch::channel(false).0,
@@ -425,7 +416,24 @@ impl EmailChannel {
     #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub async fn approve_email_for_test(&self, draft_id: &str) -> EmoResult<()> {
-        self.approve_email(draft_id).await
+        if !self.deterministic_owner_approval {
+            return Err(EmoError::HumanApprovalUnavailable);
+        }
+        let mut pending = self.live_pending();
+        let send = pending.get_mut(draft_id).ok_or(EmoError::NotPermitted)?;
+        if send.approval.is_some() {
+            return Err(EmoError::NotPermitted);
+        }
+        let binding = approval_binding(draft_id, send);
+        let issued_at_ms = now_unix_ms();
+        if send.expired(Instant::now(), issued_at_ms) {
+            return Err(EmoError::NotPermitted);
+        }
+        send.approval = Some(EmailApproval {
+            binding,
+            issued_at_ms,
+        });
+        Ok(())
     }
 
     #[doc(hidden)]
@@ -867,7 +875,12 @@ impl EmailChannel {
             return Err(EmoError::NotPermitted);
         }
         let (to, cc) = self.recipients(&request, parent.as_ref())?;
-        let mut bound = request.clone();
+        let mut bound = request;
+        // Resolve the actual outbound header once. Review must not show an
+        // absent/raw subject when submit emits a default or sanitized value.
+        bound.subject = Some(sanitize_header(
+            bound.subject.as_deref().unwrap_or("(no subject)"),
+        ));
         bound.to = to;
         bound.cc = cc;
         bound.from = Some(account.from.clone());
@@ -909,7 +922,7 @@ impl EmailChannel {
         let draft_id = format!("email:draft:{}", random_handle());
         let now_ms = now_unix_ms();
         let expires_at_ms = now_ms.saturating_add(self.config.confirmation_ttl.as_millis() as i64);
-        self.prune_pending(now_ms);
+        let deadline = Instant::now() + self.config.confirmation_ttl;
         let pending = PendingSend {
             account_id: account.account_id.clone(),
             request: bound,
@@ -917,15 +930,11 @@ impl EmailChannel {
             body_hash: hash_bytes(body.as_bytes()),
             attachments: labels,
             expires_at_ms,
+            deadline,
             approval: None,
         };
         let size = ByteBoundedCache::<PendingSend>::entry_bytes(&draft_id, &pending);
-        if !self
-            .pending
-            .lock()
-            .unwrap()
-            .insert(draft_id.clone(), pending)
-        {
+        if !self.live_pending().insert(draft_id.clone(), pending) {
             return Err(EmoError::MessageTooLarge {
                 size,
                 limit: PENDING_BYTE_CAPACITY,
@@ -936,21 +945,25 @@ impl EmailChannel {
         })
     }
 
-    fn prune_pending(&self, now: i64) {
-        let mut expired = Vec::new();
-        for (draft, pending) in self.pending.lock().unwrap().iter() {
-            if pending.expires_at_ms <= now {
-                expired.push(draft.clone());
-            }
-        }
+    /// Sample time only after acquiring the lock: contention (or a backwards
+    /// wall-clock adjustment) cannot extend a draft's lifetime.
+    fn live_pending(&self) -> std::sync::MutexGuard<'_, ByteBoundedCache<PendingSend>> {
+        let mut cache = self.pending.lock().unwrap();
+        let now = Instant::now();
+        let wall_ms = now_unix_ms();
+        let expired: Vec<_> = cache
+            .iter()
+            .filter(|(_, send)| send.expired(now, wall_ms))
+            .map(|(draft, _)| draft.clone())
+            .collect();
         for draft in expired {
-            self.pending.lock().unwrap().remove(&draft);
+            cache.remove(&draft);
         }
+        cache
     }
 
     fn approval_review(&self, draft_id: &str) -> Option<EmailApprovalReview> {
-        self.prune_pending(now_unix_ms());
-        let pending = self.pending.lock().unwrap();
+        let pending = self.live_pending();
         let send = pending.get(draft_id)?;
         Some(EmailApprovalReview {
             account_id: send.account_id.clone(),
@@ -965,33 +978,6 @@ impl EmailChannel {
         })
     }
 
-    async fn approve_email(&self, draft_id: &str) -> EmoResult<()> {
-        // There is no production surface that can prove a human made this
-        // decision. The deterministic stub exists only for network-free tests.
-        if !self.deterministic_owner_approval {
-            return Err(EmoError::HumanApprovalUnavailable);
-        }
-        let now_ms = now_unix_ms();
-        self.prune_pending(now_ms);
-        let mut pending = self.pending.lock().unwrap();
-        let send = pending.get_mut(draft_id).ok_or(EmoError::NotPermitted)?;
-        if send.approval.is_some() || send.expires_at_ms <= now_ms {
-            return Err(EmoError::NotPermitted);
-        }
-        let binding = approval_binding(draft_id, send);
-        let expires_at_ms = send.expires_at_ms;
-        send.approval = Some(EmailApprovalArtifact {
-            binding,
-            approved_at_ms: now_ms,
-            expires_at_ms,
-        });
-        pending.refresh(draft_id);
-        if !pending.contains_key(draft_id) {
-            return Err(EmoError::NotPermitted);
-        }
-        Ok(())
-    }
-
     fn missing_approval_error() -> EmoError {
         // The typed result is part of the Harness-facing contract even when a
         // deterministic test seam can install an approval in process.
@@ -1004,14 +990,9 @@ impl EmailChannel {
         body: &SecretBytes,
         attachments: &[(String, SecretBytes)],
     ) -> EmoResult<()> {
-        let now_ms = now_unix_ms();
-        self.prune_pending(now_ms);
-        let pending = self.pending.lock().unwrap();
+        let pending = self.live_pending();
         let send = pending.get(draft_id).ok_or(EmoError::NotPermitted)?;
-        if send.approval.is_none() {
-            return Err(Self::missing_approval_error());
-        }
-        self.validate_pending_send(draft_id, send, body, attachments, now_ms)
+        self.validate_pending_send(draft_id, send, body, attachments)
     }
 
     fn validate_pending_send(
@@ -1020,7 +1001,6 @@ impl EmailChannel {
         pending: &PendingSend,
         body: &SecretBytes,
         attachments: &[(String, SecretBytes)],
-        now_ms: i64,
     ) -> EmoResult<()> {
         let approval = pending
             .approval
@@ -1033,9 +1013,6 @@ impl EmailChannel {
             })
             .collect::<Vec<_>>();
         if approval.binding != approval_binding(draft_id, pending)
-            || approval.expires_at_ms <= now_ms
-            || approval.approved_at_ms > now_ms
-            || pending.expires_at_ms <= now_ms
             || !bool::from(
                 pending
                     .body_hash
@@ -1043,6 +1020,7 @@ impl EmailChannel {
                     .ct_eq(hash_bytes(body.as_bytes()).as_bytes()),
             )
             || actual != pending.attachments
+            || pending.expired(Instant::now(), now_unix_ms())
         {
             return Err(EmoError::NotPermitted);
         }
@@ -1055,15 +1033,13 @@ impl EmailChannel {
         body: &SecretBytes,
         attachments: Vec<(String, SecretBytes)>,
     ) -> EmoResult<SentRef> {
-        let now_ms = now_unix_ms();
-        self.prune_pending(now_ms);
         let pending = {
-            let mut pending = self.pending.lock().unwrap();
+            let mut pending = self.live_pending();
             let send = pending.get(draft_id).ok_or(EmoError::NotPermitted)?;
             // Validate the exact approved intent before consuming it. A
             // mismatched body, attachment, destination, or binding must leave
             // the pending intent intact and must never become a send attempt.
-            self.validate_pending_send(draft_id, send, body, &attachments, now_ms)?;
+            self.validate_pending_send(draft_id, send, body, &attachments)?;
             pending.remove(draft_id).ok_or(EmoError::NotPermitted)?
         };
         let account = self
@@ -1099,43 +1075,63 @@ impl EmailChannel {
     }
 }
 
-fn approval_binding(draft_id: &str, pending: &PendingSend) -> String {
-    let mut binding = Zeroizing::new(String::from("email-approval-v1\n"));
-    let mut append = |label: &str, value: &str| {
-        binding.push_str(label);
-        binding.push_str(&hash_bytes(value.as_bytes()));
-        binding.push('\n');
+/// Versioned, domain-separated commitment, not a signature or bearer token.
+/// Each tagged field is length-framed; repeated fields preserve order and role.
+fn approval_binding(draft_id: &str, pending: &PendingSend) -> [u8; 32] {
+    let mut hash = Sha256::new();
+    hash.update(b"emo.email.smtp-submit.v2\0");
+    let mut append = |tag: u8, value: &[u8]| {
+        hash.update([tag]);
+        hash.update((value.len() as u64).to_be_bytes());
+        hash.update(value);
     };
-    append("draft:", draft_id);
-    append("account:", &pending.account_id);
-    append("from:", pending.request.from.as_deref().unwrap_or_default());
+    append(1, draft_id.as_bytes());
+    append(2, pending.account_id.as_bytes());
     append(
-        "subject:",
-        pending.request.subject.as_deref().unwrap_or_default(),
+        3,
+        pending
+            .request
+            .from
+            .as_deref()
+            .unwrap_or_default()
+            .as_bytes(),
     );
-    append("body:", &pending.body_hash);
-    append("expires:", &pending.expires_at_ms.to_string());
-    for (kind, addresses) in [
-        ("to", &pending.request.to),
-        ("cc", &pending.request.cc),
-        ("bcc", &pending.request.bcc),
+    append(
+        4,
+        pending
+            .request
+            .subject
+            .as_deref()
+            .unwrap_or("(no subject)")
+            .as_bytes(),
+    );
+    append(5, pending.body_hash.as_bytes());
+    append(6, &pending.expires_at_ms.to_be_bytes());
+    for (tag, values) in [
+        (7, &pending.request.to),
+        (8, &pending.request.cc),
+        (9, &pending.request.bcc),
+        (10, &pending.attachments),
     ] {
-        for address in addresses {
-            append(&format!("{kind}:"), address);
+        for value in values {
+            append(tag, value.as_bytes());
         }
     }
-    for label in &pending.attachments {
-        append("attachment:", label);
+    if let Some(thread) = &pending.request.thread {
+        append(11, thread.as_bytes());
     }
     if let Some(parent) = &pending.parent {
-        append("parent-account:", &parent.account_id);
-        append("parent-message:", &parent.rfc_message_id);
+        append(12, parent.account_id.as_bytes());
+        append(13, parent.rfc_message_id.as_bytes());
         for reference in &parent.references {
-            append("parent-reference:", reference);
+            append(14, reference.as_bytes());
         }
     }
-    binding.as_str().to_owned()
+    hash.finalize().into()
 }
+
+#[cfg(test)]
+mod approval_tests;
 
 fn validate_addresses(request: &EmailSendRequest) -> EmoResult<()> {
     for address in request.to.iter().chain(&request.cc).chain(&request.bcc) {
@@ -1215,11 +1211,9 @@ async fn submit(
     if !cc.is_empty() {
         let _ = writeln!(wire, "Cc: {}\r", cc.join(", "));
     }
-    let _ = writeln!(
-        wire,
-        "Subject: {}\r",
-        sanitize_header(request.subject.as_deref().unwrap_or("(no subject)"))
-    );
+    // prepare_email resolved and sanitized this header before review/binding.
+    let subject = request.subject.as_deref().ok_or(EmoError::NotPermitted)?;
+    let _ = writeln!(wire, "Subject: {subject}\r");
     let _ = writeln!(wire, "Message-ID: {message_id}\r");
     let _ = writeln!(wire, "MIME-Version: 1.0\r");
     if let Some(parent) = parent {
@@ -1427,9 +1421,6 @@ impl Channel for EmailChannel {
     }
     fn email_approval_review(&self, conversation_id: &str) -> Option<EmailApprovalReview> {
         self.approval_review(conversation_id)
-    }
-    async fn approve_email(&self, conversation_id: &str) -> EmoResult<()> {
-        self.approve_email(conversation_id).await
     }
     fn authorize_email_send(
         &self,
