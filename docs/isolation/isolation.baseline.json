@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "commit": "6961d68db492769c6c30d9b84f2c50e08472247f",
-  "date": "2026-12-05",
+  "commit": "650a9568e559c1fc26b561f241b9e4a7c27886ad",
+  "date": "2026-12-09",
   "mode": "static",
   "host": {
     "os": "macos",
@@ -64,10 +64,10 @@
       "summary": "No keyboard or mouse synthesis path found in source"
     },
     "log_permissions": {
-      "status": "not_applicable",
-      "evidence": "not-executed",
-      "category": "permission-paths-absent",
-      "summary": "No private directory was configured for this audit"
+      "status": "pass",
+      "evidence": "filesystem",
+      "category": "permission-paths-private",
+      "summary": "Inspected directories and files are private"
     },
     "privacy_capture_paths": {
       "status": "pass",
@@ -76,10 +76,10 @@
       "summary": "No screenshot or clipboard capture path found in source"
     },
     "process_boundary": {
-      "status": "degraded",
+      "status": "pass",
       "evidence": "code",
-      "category": "process-boundary-shared",
-      "summary": "Known debt: a GUI adapter is linked into the daemon and is ratcheted"
+      "category": "process-boundary-separated",
+      "summary": "No GUI adapter is linked into the daemon"
     },
     "session_boundary": {
       "status": "not_applicable",
@@ -88,10 +88,10 @@
       "summary": "Static audit does not claim to observe a GUI host"
     },
     "session_paths": {
-      "status": "degraded",
-      "evidence": "config",
-      "category": "session-paths-shared",
-      "summary": "Known debt: a GUI adapter is reachable from a non-host process"
+      "status": "pass",
+      "evidence": "code",
+      "category": "session-paths-dedicated",
+      "summary": "No GUI adapter is reachable from a non-host process"
     },
     "trace_permissions": {
       "status": "not_applicable",
@@ -105,10 +105,10 @@
     "focus_capture_paths": 0,
     "hook_injection_paths": 0,
     "input_synthesis_paths": 0,
-    "out_of_bound_session_paths": 1,
+    "out_of_bound_session_paths": 0,
     "privacy_capture_paths": 0,
     "privacy_scan_hits": 0,
-    "shared_process_adapters": 1,
+    "shared_process_adapters": 0,
     "unsafe_log_dirs": 0,
     "unsafe_trace_dirs": 0
   },

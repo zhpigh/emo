@@ -34,6 +34,7 @@ real desktop.
 | 2026-12-05 | Consider real mouse/keyboard/focus/Space/popup occupancy during a WeChat action | No runtime occupancy probe was added or executed | Zero in static mode means “no forbidden code path found,” not “no desktop occupancy happened” | `not-executed` | real GUI host |
 | 2026-12-06 | Add synthetic, metadata-only WeChat AX readiness fixtures, a fail-closed gate evaluator with blank-prefix rejection, and a bounded recovery tracker | Ready/blocked fixtures contain counts and lengths only; recovery retains one state and at most eight transitions, with terminal failure and no event history; hosted exact-head and current-base completion gates execute the fixture/regression tests successfully without a local heavy-validation slot | The emo-side structural/readiness contract is implemented and hosted-tested; WeChat 4.2.1 AX semantics, identity stability, isolation, occupancy, and recovery remain **未验证** | `code` + `observation` + `not-verified` | offline fixture/tracker and hosted CI |
 | 2026-12-07 | Limit personal WeChat 4.2.1 to detection | Synthetic trees exercise missing, incomplete, and recognizable-but-paused cases; no live host was exercised in this change | Prior locked-session observations do not establish runtime AX readiness; production cannot list, read, receive, or send personal messages | `code` + `not-verified` | offline fixtures only |
+| 2026-12-09 | Re-run the static audit against the real workspace and inspect the crate manifests | `emo-daemon`'s `[dependencies]` contains only `emo-channel-wechat-ilink` and no `emo-channel-wechat-desktop`; no `AXIsProcessTrusted`/`AXUIElement` token appears under `crates/emo-daemon/src/`; no workspace crate depends on `emo-channel-wechat-desktop` at runtime (only `emo-cli`, `emo-mcp`, and `emo-testkit` list it under `[dev-dependencies]`, which `runtime_depends_on_gui_adapter` does not read); `ax_api_linked_crates` stays 1 because only the adapter itself carries the AX tokens; `shared_process_adapters` and `out_of_bound_session_paths` are both 0 and `process_boundary` and `session_paths` are `pass` | The 2026-12-05 shared-process/session debt no longer exists at the daemon boundary, so the guard limits are tightened to 0 and the baseline regenerated to match. This is a source-level result only — a real GUI host's isolation remains **未验证** | `code` + `observation` | workspace source |
 
 ## Current conclusions
 
@@ -45,12 +46,14 @@ real desktop.
    reports `process_boundary` and `session_paths` as `pass` ("No GUI adapter is
    linked into the daemon" / "No GUI adapter is reachable from a non-host
    process"), with `shared_process_adapters` and `out_of_bound_session_paths`
-   both at 0. `docs/isolation/isolation.baseline.json` still records the
-   2026-12-05 snapshot, where both checks were `degraded` and both metrics were
-   1; that file is the ratchet's historical anchor and is intentionally left
-   unchanged, so the current observed 0 is below the recorded baseline and the
-   guard still passes. This is a static source result only and is not a claim
-   of runtime process/session isolation.
+   both at 0. The guard limits for both metrics are tightened from 1 to 0 in
+   the static and host profiles, and `docs/isolation/isolation.baseline.json`
+   is regenerated in the same commit so its metrics and check statuses match
+   the measurement. The ratchet therefore no longer depends on the baseline
+   being looser than the limit: re-introducing a runtime dependency on the GUI
+   adapter fails the guard instead of slipping under a limit of 1. This is a
+   static source result only and is not a claim of runtime process/session
+   isolation.
 3. **Not verified:** a real dedicated, unlocked GUI isolation host; its AX
    permission scope; user-control/handoff state; runtime zero-occupancy;
    resource cost; cold/hot readiness; recovery time; and false-positive rate.

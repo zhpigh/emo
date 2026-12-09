@@ -43,11 +43,20 @@ evidence be called **未验证** rather than a pass.
    requires owner review in this ADR's revision log and a baseline regeneration
    in the same commit. Isolation is a quality dimension: performance work may
    not weaken it.
-5. **Known debt is `degraded`, not `pass`.** As of 2026-12-05,
-   `shared_process_adapters = 1` and `out_of_bound_session_paths = 1` because
-   `emo-daemon` still links `emo-channel-wechat-desktop`. Both are ratcheted at
-   their measured values. The audit does not claim process or session isolation
-   for the GUI adapter.
+5. **The shared-process/session debt is gone; the host is still unverified.**
+   As of 2026-12-05, `shared_process_adapters = 1` and
+   `out_of_bound_session_paths = 1` because `emo-daemon` still linked
+   `emo-channel-wechat-desktop`, and both were ratcheted at their measured
+   values. As of 2026-12-09 the daemon no longer links that adapter: the
+   adapter is not a runtime dependency of any non-host crate, `AXIsProcessTrusted`
+   and `AXUIElement` appear nowhere under `crates/emo-daemon/src/`, and both
+   metrics now measure 0, so `process_boundary` and `session_paths` report
+   `pass` and the guard is tightened to 0 in both profiles with the baseline
+   regenerated in the same commit. This is a source-level result about the
+   daemon process boundary only. It is **not** a claim of process or session
+   isolation for a real GUI host: a dedicated, unlocked isolation host, its AX
+   permission scope, user-control state, runtime zero-occupancy, readiness, and
+   recovery all remain **未验证**.
 6. **Evidence is graded.** `code`, `config`, `filesystem`, `observation`,
    `owner-attestation`, `not-verified`, and `not-executed` are shared by the
    report and `docs/isolation/findings.md`. A static pass never becomes an
@@ -83,8 +92,9 @@ needed by the audit tests.
 
 - A forbidden behavior path or a private-directory permission error now blocks
   CI and PR merges.
-- The shared-process adapter remains visible debt until a separate-host
-  migration tightens the ratchet.
+- The shared-process adapter is no longer reachable from a non-host process, so
+  the ratchet is tightened to 0 for both debt metrics. Re-introducing a runtime
+  dependency on the GUI adapter now fails the gate.
 - Owner-supplied evidence is needed before host mode can report readiness; the
   default repository gate cannot honestly claim a verified GUI host.
 
@@ -92,3 +102,11 @@ needed by the audit tests.
 
 - 2026-12-05: initial guard values and static baseline; all hard-zero metrics
   measured at 0, known shared-process debt held at 1. No threshold loosened.
+- 2026-12-09: tightened `shared_process_adapters` and
+  `out_of_bound_session_paths` from 1 to 0 in the static and host profiles
+  after measuring both at 0, and regenerated `isolation.baseline.json` in the
+  same commit. The daemon no longer links the GUI adapter, so the debt this
+  ADR recorded on 2026-12-05 no longer exists at the daemon boundary. This is
+  a tightening, so it does not require owner review; no threshold was
+  loosened. A dedicated, unlocked GUI host remains **未验证**, so the tighter
+  limits must not be read as host isolation evidence.
