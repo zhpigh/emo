@@ -94,29 +94,27 @@ emo plugin enable <id>
 `just plugin-packages-rebuild` regenerates `target/plugin-packages`. The
 packaging script refuses to overwrite an existing output directory, so it must
 not replace a package that was already reviewed and installed; `--rebuild` is
-the explicit regeneration intent for the directory the script created itself,
-and it still refuses to write into a directory it did not create. The recipe
-builds the `feishu`, `wecom`, and `codex` packages, so `<id>` is one of those
-three; the Harness adapter descriptors under `packaging/harness-adapters/` are
-planning metadata with no packaging script and produce no installable
-package.
+the explicit regeneration intent, and it replaces the directory only when it
+holds nothing but the packages the script produces. A directory an earlier
+release of the script created has exactly that layout, so the rebuild works on
+a machine whose packages were built before this script grew an ownership
+marker. A directory holding anything else is refused and left untouched. The
+recipe builds the `feishu`, `wecom`, and `codex` packages, so `<id>` is one of
+those three; the Harness adapter descriptors under
+`packaging/harness-adapters/` are planning metadata with no packaging script
+and produce no installable package.
 
 `emo plugin remove <id>` fails with `plugin must be disabled before removal`
 until the package has been disabled, so the disable step is required. After
 reinstalling from a package built for the current core, the range matches and
 the plugin is enabled again.
 
-This matters because the protocol and host API versions did not change between
-the `0.1.x` and `0.2.0` releases: the installed `0.1.0` binaries are
-wire-compatible with the `0.2.0` host. The range, not an actual incompatibility,
-is what keeps such a package from loading.
-
 The range is therefore per package, and it states the cores that package build
-actually works with, in the direction that matters:
+actually works with:
 
 - The `feishu` and `wecom` channel packages declare `0.1.0..=0.2.0`. They only
   speak the plugin protocol and depend on no core command, so a package built
-  for either release loads on either core.
+  from this release loads on a `0.1.0` core as well as on a `0.2.0` core.
 - The `codex` Harness package declares `0.2.0..=0.2.0`. It writes a Codex Skill
   that names the `access-guide` CLI command, which only the `0.2.0` core
   provides, so it must not claim support for an older core.
@@ -125,6 +123,17 @@ actually works with, in the direction that matters:
 A range must never claim support for a core that cannot run what the package
 installs. Widening a lower bound to make an upgrade work is only correct when
 the package really does work on that older core.
+
+Two things are easy to confuse, so keep them apart. The protocol and host API
+versions did not change between the `0.1.x` and `0.2.0` releases, so the
+installed `0.1.0` binaries are wire-compatible with the `0.2.0` host. Wire
+compatibility is not what decides loading: the declared range is. A package
+built for `0.1.0` still declares `0.1.0..=0.1.0` after the upgrade, because
+installing copies the manifest verbatim and an upgrade never rewrites it, so
+it is out of range for the `0.2.0` core and its channel stops loading. The
+widened `0.1.0..=0.2.0` range describes the packages you build or reinstall
+from this release; it does not widen the package already on disk. Reinstalling
+is what replaces the stale manifest with one that covers the running core.
 
 ## Lazy startup and shutdown
 

@@ -46,16 +46,24 @@ be stopped. Start the daemon after enabling the desired plugins. See
 
 `just plugin-packages` refuses to write into an existing `target/plugin-packages`,
 so it fails on a machine that already built the packages. Use
-`just plugin-packages-rebuild` to regenerate a directory the script created
-itself; it never writes into a directory it did not create.
+`just plugin-packages-rebuild` to regenerate a directory that holds only the
+packaged plugins; it refuses a directory that holds anything else.
 
 ### Upgrading from a previous release
 
 Upgrade the core binaries in place; the home directory is reused, so already
 installed plugin packages stay on disk. An installed package keeps the manifest
-it was built with, including its `core_compatibility` range. If that range does
-not cover the new core version, the package becomes **incompatible with the
-running core**.
+it was built with, including its `core_compatibility` range: installing copies
+the manifest verbatim and never rewrites it. An upgrade does not rewrite it
+either. So if that range does not cover the new core version, the package
+becomes **incompatible with the running core**.
+
+That is what happens to a package built for `0.1.0` and then upgraded in place.
+It still declares `0.1.0..=0.1.0`, which excludes the `0.2.0` core, so the
+channel it provides stops loading after the upgrade. The protocol and host API
+versions did not change between the two releases, so the old package is still
+wire-compatible, but wire compatibility is not what decides loading: the
+declared range is.
 
 An incompatible package is not a broken package. It stays installed and
 visible, and the daemon still starts:
@@ -82,10 +90,14 @@ emo plugin enable <id>
 `just plugin-packages-rebuild` regenerates `target/plugin-packages`. The
 packaging script refuses to overwrite an existing output directory, on
 purpose: it must never replace a package you already reviewed and installed.
-`--rebuild` is the explicit regeneration intent for the directory the script
-created itself, and it still refuses to write into any directory it did not
-create. A plain `just plugin-packages` keeps failing on an existing output
-directory, so use the rebuild recipe when the packages were built before.
+`--rebuild` is the explicit regeneration intent, and it replaces the directory
+only when it holds nothing but the packages the script produces. A directory an
+earlier release of the script created has exactly that layout, so the rebuild
+works on a machine whose packages were built before this script grew an
+ownership marker. A directory holding anything else — operator notes, a
+foreign package — is refused and left untouched. A plain `just plugin-packages`
+keeps failing on an existing output directory, so use the rebuild recipe when
+the packages were built before.
 
 That recipe builds the three first-party packages only: `feishu`, `wecom`,
 and `codex`. So `<id>` above is one of those three. The Harness adapter
@@ -93,14 +105,19 @@ descriptors under `packaging/harness-adapters/` are planning metadata and
 have no packaging script, so no installable package is produced for them by
 this step.
 
-The `0.2.0` release ships the `feishu` and `wecom` channel packages with a
-range covering both the `0.1.0` and the `0.2.0` core, so a channel package you
-installed from a `0.1.0` build keeps working across that upgrade. The plugin
-protocol and host API versions did not change between the two releases, so an
-older package is wire-compatible; only the declared range decides whether it
-loads. The `codex` package declares `0.2.0..=0.2.0`, because it installs a
-Codex Skill that names the `access-guide` CLI command, which only the `0.2.0`
-core provides. See
+The packages this release builds declare the cores they work with:
+
+- The `feishu` and `wecom` channel packages declare `0.1.0..=0.2.0`. They only
+  speak the plugin protocol and depend on no core command, so a package built
+  from this release loads on a `0.1.0` core as well as on a `0.2.0` core.
+- The `codex` package declares `0.2.0..=0.2.0`. It installs a Codex Skill that
+  names the `access-guide` CLI command, which only the `0.2.0` core provides,
+  so it must not claim support for an older core.
+- The Harness adapter descriptors declare `0.1.0..=0.2.0`.
+
+These ranges describe the packages you build or reinstall from this release.
+They do not widen a package that is already on disk: reinstalling is what
+replaces the stale manifest with one that covers the running core. See
 [plugin lifecycle](plugins/lifecycle.md#upgrading-the-core-with-packages-already-installed).
 
 If `emo` is already on `PATH` (or you invoke the release binary directly),

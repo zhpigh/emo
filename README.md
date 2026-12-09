@@ -168,7 +168,8 @@ emo setup
 ```
 
 `just plugin-packages` 在 `target/plugin-packages` 已存在时会拒绝覆盖（避免替换已复核安装的包）；
-重新打包用 `just plugin-packages-rebuild`，它只重建脚本自己创建的目录。
+重新打包用 `just plugin-packages-rebuild`，它只重建「除插件包外不含其它内容」的目录，
+遇到别的内容一律拒绝并保持原样。
 
 `emo plugin list/info/install/remove/enable/disable` 只接受显式本地包。安装后默认禁用；
 启用、禁用和卸载都要求先停止 daemon，完成后再启动 daemon。默认配置文件
