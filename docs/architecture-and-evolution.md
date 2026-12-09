@@ -1,6 +1,6 @@
 # emo system architecture and staged evolution
 
-**Status:** Architecture synthesis and proposed implementation sequence; not a new ADR. Baseline: `master` at `64dfcd074`. **Verified in code** means the cited source implements the behavior; **documented** means a repository decision, design, or recorded result; **observed** means PR metadata inspected for this review; **unverified** means the evidence does not establish the claim. Passing offline tests is not live platform authorization or interoperability.
+**Status:** Architecture synthesis and proposed implementation sequence; not a new ADR. Baseline: `master` at `b0f0d69f4`. **Verified in code** means the cited source implements the behavior; **documented** means a repository decision, design, or recorded result; **observed** means PR metadata inspected for this review; **unverified** means the evidence does not establish the claim. Passing offline tests is not live platform authorization or interoperability.
 
 Every source anchor below was re-read against that baseline; line ranges point at the
 code they describe. Where a claim no longer holds on current `master`, it is
