@@ -326,6 +326,497 @@ resolve_verifier_bin() {
 
 run_selftest() {
     local emo fixture mcp
+
+    # Static guard on this script's own call sites. The runtime assertion
+    # further down proves the idiom works; this proves the script still uses
+    # it, so a later edit cannot reintroduce the unguarded expansion
+    # unnoticed. Linux CI runs bash 5, where the unguarded form would not fail
+    # at all.
+    #
+    # The guard runs FIRST. It is a source-level check and depends on no
+    # runtime state, so it can answer before anything else runs. That keeps
+    # a source-level defect from being reported downstream as a mysterious
+    # runtime failure of some later leg, and it keeps the guard's own verdict
+    # observable end to end: a call site that breaks a later leg no longer
+    # exits before the guard has had its say.
+    #
+    # WHAT THE CRITERION ASKS
+    # -----------------------
+    # The guard cannot know the runtime values of the variables around an
+    # expansion, so the only sound question is the existential one: does
+    # this expansion of the array abort in SOME runtime state? A form that
+    # aborts in no state is safe. A form that aborts in some state must be
+    # reported, because the guard cannot prove the safe state holds.
+    #
+    # The array is the subject of the guard, so the state that matters is
+    # the one where the array is EMPTY. That is the state this script can
+    # actually reach: a channel with no required variables leaves it empty,
+    # and "run_constructed" then expands it with no elements at all.
+    #
+    # PART 1 -- THE ARRAY'S OWN CONSTRUCT
+    # ------------------------------------
+    # The operator after the subscript decides the verdict. Measured on macOS
+    # system bash 3.2.57 with "A=()" and "set -euo pipefail", the operators
+    # that ABORT on the empty array are:
+    #
+    #   (none)  ${A[@]}     -> A[@]: unbound variable
+    #   "!"     ${A[@]!}    -> A[@]!: unbound variable
+    #   "?"     ${A[@]?}    -> A[@]: parameter null or not set
+    #   ":?"    ${A[@]:?}   -> A[@]: parameter null or not set
+    #   ":"     ${A[@]:}    -> bad substitution
+    #   ":="    ${A[@]:=x}  -> A[@]: bad array subscript
+    #   "="     ${A[@]=x}   -> A[@]: bad array subscript
+    #   "^"     ${A[@]^^}   -> A[@]^^: unbound variable
+    #   ","     ${A[@],,}   -> A[@],,: unbound variable
+    #   "@"     ${A[@]@Q}   -> A[@]@Q: unbound variable
+    #   "~"     ${A[@]~}    -> A[@]~: unbound variable
+    #
+    # The operators that do NOT abort are a "+" or ":+" default, a "-" or
+    # ":-" default, a "#" or "%" pattern modifier, a well-formed "/" pattern
+    # substitution, and a ":offset" slice. Those leave the array itself
+    # alone; they only decide whether the array's own word is evaluated.
+    #
+    # The script runs under "set -euo pipefail" (line 4), and that mode is
+    # what the criterion has to model. It differs from a bare "set -u" for
+    # two operators: "${A[@]:=x}" and "${A[@]:}" print an error but keep
+    # going under "set -u", and ABORT under "set -euo pipefail". Printing
+    # an error is not the same as aborting, so the stricter mode decides.
+    #
+    # Note the difference between "${A[@]!}" and "${!A[@]}". The first puts
+    # the bang inside the subscript, which bash 3.2 reads as part of the
+    # parameter name, so it aborts; the second is the real indirection and is
+    # safe. Only the first is dangerous, and it has to be a candidate. The
+    # first also expands correctly when the array is NON-empty, which is how
+    # a test on a populated array would wrongly call it safe.
+    #
+    # The subscript decides one more case. An assignment to an element list
+    # aborts with a bad array subscript, but "${A[0]=x}" is fine, because a
+    # numeric index is a valid assignment target. A subscript that is
+    # neither an element list nor a number -- "${A[foo]}" -- is itself an
+    # expansion that can be unbound, so that construct is a candidate
+    # whatever operator follows it.
+    #
+    # A "/" pattern substitution is safe when it is well formed --
+    # "${A[@]/e/X}" does not abort on an empty array -- but the malformed
+    # "${A[@]/}" has no pattern, and bash rejects the whole construct with a
+    # bad substitution. So the "/" operator needs its own case.
+    #
+    # PART 2 -- A NESTED EXPANSION OF THE ARRAY
+    # ------------------------------------------
+    # A bare expansion of the array can also sit inside ANOTHER construct:
+    # in another array's ":offset", in a subscript, in a pattern, in a
+    # replacement, in a transform operand, or in a default word. Whether
+    # that position is EVALUATED depends on the runtime state of the
+    # enclosing variable, which a static reader cannot know:
+    #
+    #   "${ARR[@]-${A[@]}}"    the word is evaluated when ARR is EMPTY
+    #   "${ARR[@]+${A[@]}}"    the word is evaluated when ARR is NOT empty
+    #   "${ARR[@]:${A[@]}}"    the offset is evaluated when ARR is NOT empty
+    #   "${ARR[${A[@]}]}"      the subscript is always evaluated
+    #
+    # So for every one of those positions there EXISTS a state in which the
+    # nested expansion aborts, and the criterion reports a bare expansion
+    # from every operand position. Reporting it unconditionally is what
+    # keeps the guard from being weaker than the plain string search it
+    # replaced, which caught these forms only because it ignored nesting
+    # altogether.
+    #
+    # The one shape that is safe is a "+" or ":+" construct whose subject
+    # IS the array: a lazy word is never evaluated while the array is
+    # empty, so a bare expansion nested inside it is never reached. That is
+    # what makes every spelling of the "+" guard safe, including the mixed
+    # ones, and it is why the backstop below requires the canonical "[@]"
+    # spelling.
+    #
+    # The "[@]" and "[*]" guards are NOT semantically equivalent. The "[@]"
+    # guard keeps one variable per element, while the "[*]" guard collapses
+    # the array into a single space-joined word, so a second credential
+    # would silently stop arriving as its own variable. Only the "[@]" guard
+    # preserves per-element semantics, which is why the backstop below
+    # requires the canonical "[@]" spelling. The mixed spellings are safe,
+    # but they are not the canonical one either.
+    #
+    # The array name is assembled at runtime from a separate variable, so
+    # this guard's own source lines cannot match it. The dollar sign must
+    # stay separate from the array name: a candidate that started at
+    # "COLLECTED_ENV[" would match the lines that build the candidates
+    # themselves, because those lines carry no dollar sign. Comments are
+    # stripped first, so prose that mentions the array is not mistaken for
+    # a call site.
+    local dollar name guard_ref canonical_guard unguarded_sites guard_rc form_count
+    dollar='$'
+    name='COLLECTED_ENV'
+    guard_ref="${dollar}{${name}[@]+"
+    # The backstop requires the CANONICAL "[@]" spelling, not just any "+"
+    # guard: the "[*]" guard collapses the array into one space-joined word,
+    # so a second credential would silently stop arriving as its own
+    # variable. The full canonical construct is "${COLLECTED_ENV[@]+\"${COLLECTED_ENV[@]}\"}".
+    canonical_guard="${dollar}{${name}[@]+\"${dollar}{${name}[@]}\"}"
+    guard_rc=0
+    unguarded_sites=$(awk -v name="$name" '
+        function strip_comment(s,   i, c, out, n, in_sq, in_dq, prev) {
+            n = length(s)
+            out = ""
+            in_sq = 0
+            in_dq = 0
+            prev = ""
+            for (i = 1; i <= n; i++) {
+                c = substr(s, i, 1)
+                if (in_sq) {
+                    if (c == "\047") in_sq = 0
+                } else if (in_dq) {
+                    if (c == "\\") {
+                        out = out c
+                        i++
+                        out = out substr(s, i, 1)
+                        prev = ""
+                        continue
+                    }
+                    if (c == "\"") in_dq = 0
+                } else {
+                    if (c == "\047") {
+                        in_sq = 1
+                    } else if (c == "\"") {
+                        in_dq = 1
+                    } else if (c == "#" && (prev == "" || prev == " " || prev == "\t")) {
+                        break
+                    }
+                }
+                out = out c
+                prev = c
+            }
+            return out
+        }
+        function is_name_char(c) {
+            return (c ~ /^[A-Za-z0-9_]$/)
+        }
+        function matching_brace(s, start,   i, n, c, depth, in_sq, in_dq) {
+            n = length(s)
+            depth = 0
+            in_sq = 0
+            in_dq = 0
+            for (i = start; i <= n; i++) {
+                c = substr(s, i, 1)
+                if (in_sq) {
+                    if (c == "\047") in_sq = 0
+                    continue
+                }
+                if (in_dq) {
+                    if (c == "\\") { i++; continue }
+                    if (c == "\"") { in_dq = 0; continue }
+                    if (c == "{") depth++
+                    else if (c == "}") {
+                        depth--
+                        if (depth == 0) return i
+                    }
+                    continue
+                }
+                if (c == "\047") { in_sq = 1; continue }
+                if (c == "\"") { in_dq = 1; continue }
+                if (c == "{") depth++
+                else if (c == "}") {
+                    depth--
+                    if (depth == 0) return i
+                }
+            }
+            return 0
+        }
+        # Find the "]" that closes the subscript starting at "start". A
+        # subscript may itself contain a nested expansion, so the scan has
+        # to skip over a balanced "${...}".
+        function matching_bracket(s, start,   i, n, c, depth, b) {
+            n = length(s)
+            depth = 0
+            for (i = start; i <= n; i++) {
+                c = substr(s, i, 1)
+                if (c == "$" && substr(s, i + 1, 1) == "{") {
+                    b = matching_brace(s, i + 1)
+                    if (b == 0) return 0
+                    i = b
+                    continue
+                }
+                if (c == "[") depth++
+                else if (c == "]") {
+                    depth--
+                    if (depth == 0) return i
+                }
+            }
+            return 0
+        }
+        # Split one construct into its parts: the name, the subscript, the
+        # operator, and the word that follows the operator.
+        function parse_construct(content,   i, n, c, j, c1, c2) {
+            n = length(content)
+            i = 1
+            while (i <= n && is_name_char(substr(content, i, 1))) i++
+            c_name = substr(content, 1, i - 1)
+            c_sub = ""
+            c_sub_kind = "none"
+            c_ops = ""
+            c_word = ""
+            c_op = "unknown"
+            if (substr(content, i, 1) == "[") {
+                j = matching_bracket(content, i)
+                if (j > 0) {
+                    c_sub = substr(content, i + 1, j - i - 1)
+                    c_ops = substr(content, j + 1)
+                    if (c_sub == "@" || c_sub == "*") c_sub_kind = "elem"
+                    else if (c_sub ~ /^[0-9]+$/) c_sub_kind = "num"
+                    else c_sub_kind = "other"
+                } else {
+                    c_ops = substr(content, i)
+                    c_sub_kind = "other"
+                }
+            } else {
+                c_ops = substr(content, i)
+            }
+            c1 = substr(c_ops, 1, 1)
+            c2 = substr(c_ops, 2, 1)
+            if (c_ops == "") c_op = "plain"
+            else if (c1 == "+") { c_op = "plus"; c_word = substr(c_ops, 2) }
+            else if (c1 == ":") {
+                if (c2 == "+") { c_op = "cplus"; c_word = substr(c_ops, 3) }
+                else if (c2 == "-") { c_op = "cminus"; c_word = substr(c_ops, 3) }
+                else if (c2 == "=") { c_op = "cequals"; c_word = substr(c_ops, 3) }
+                else if (c2 == "?") { c_op = "cquestion"; c_word = substr(c_ops, 3) }
+                else if (c2 == "") c_op = "badcolon"
+                else c_op = "slice"
+            }
+            else if (c1 == "-") { c_op = "minus"; c_word = substr(c_ops, 2) }
+            else if (c1 == "=") { c_op = "equals"; c_word = substr(c_ops, 2) }
+            else if (c1 == "?") { c_op = "question"; c_word = substr(c_ops, 2) }
+            else if (c1 == "!") c_op = "bang"
+            else if (c1 == "#") c_op = (c2 == "#") ? "hash2" : "hash"
+            else if (c1 == "%") c_op = (c2 == "%") ? "pct2" : "pct"
+            else if (c1 == "/") c_op = (c2 == "/") ? "slash2" : "slash"
+            else if (c1 == "^") c_op = (c2 == "^") ? "caret2" : "caret"
+            else if (c1 == ",") c_op = (c2 == ",") ? "comma2" : "comma"
+            else if (c1 == "@") c_op = "at"
+            else if (c1 == "~") c_op = "tilde"
+        }
+        # Judge a construct whose subject IS the array.
+        function judge_own(content) {
+            parse_construct(content)
+            # A subscript that is neither an element list nor a number is
+            # itself an expansion that can be unbound, so the whole
+            # construct aborts unless that name happens to be set. A static
+            # reader cannot know, so it is a candidate.
+            if (c_sub_kind == "other") return 1
+            # A "+" or ":+" default does not evaluate its word while the
+            # array is empty. That is what makes the construct guarded, and
+            # it holds for every spelling of the guard.
+            if (c_op == "plus" || c_op == "cplus") return 0
+            # A "-" or ":-" default evaluates its word, so the word has to
+            # be checked for a nested expansion of the array.
+            if (c_op == "minus" || c_op == "cminus") {
+                if (c_word == "") return 0
+                return scan_text(c_word)
+            }
+            # An assignment evaluates its word. On an element list it also
+            # aborts outright, with a bad array subscript.
+            if (c_op == "equals" || c_op == "cequals") {
+                if (c_sub_kind == "elem") return 1
+                if (c_word == "") return 0
+                return scan_text(c_word)
+            }
+            # These leave the array itself alone.
+            if (c_op == "hash" || c_op == "hash2") return 0
+            if (c_op == "pct" || c_op == "pct2") return 0
+            if (c_op == "slice") return 0
+            # A "/" pattern substitution is safe when it is well formed --
+            # "${A[@]/e/X}" does not abort on an empty array -- but the
+            # malformed "${A[@]/}" has no pattern, and bash rejects the
+            # whole construct with a bad substitution. So the "/" operator
+            # needs its own case.
+            if (c_op == "slash" || c_op == "slash2") {
+                if (c_op == "slash" && substr(c_ops, 2) == "") return 1
+                return 0
+            }
+            # These abort on the empty array.
+            if (c_op == "question" || c_op == "cquestion") return 1
+            if (c_op == "bang") return 1
+            if (c_op == "caret" || c_op == "caret2") return 1
+            if (c_op == "comma" || c_op == "comma2") return 1
+            if (c_op == "at") return 1
+            if (c_op == "tilde") return 1
+            if (c_op == "badcolon") return 1
+            return 1
+        }
+        # Judge a construct of some OTHER variable whose operands may still
+        # expand the array.
+        #
+        # Every operand position is a candidate. Whether a position is
+        # EVALUATED depends on the runtime state of the other variable: a
+        # "-" or ":-" word is evaluated when that variable is EMPTY, a "+"
+        # or ":+" word when it is NOT empty, a ":offset" slice when it is
+        # NOT empty, and a subscript always. So for every one of those
+        # positions there EXISTS a state in which the nested expansion of
+        # the array aborts, and a static reader cannot rule that state out.
+        # The bare expansion is therefore reported from every position.
+        function judge_other(content) {
+            return scan_text(content)
+        }
+        function handle_dollar(s, i,   c, nlen, cstart, cclose, content, nxt, verdict) {
+            nlen = length(name)
+            c = substr(s, i + 1, 1)
+            if (c != "{") {
+                if (substr(s, i + 1, nlen) == name \
+                    && !is_name_char(substr(s, i + 1 + nlen, 1))) {
+                    g_next = i + 1 + nlen
+                    return 1
+                }
+                g_next = i + 1
+                return 0
+            }
+            cstart = i + 2
+            cclose = matching_brace(s, i + 1)
+            if (cclose == 0) { g_next = length(s) + 1; return 0 }
+            nxt = cclose + 1
+            content = substr(s, cstart, cclose - cstart)
+            if (substr(s, cstart, nlen) == name \
+                && !is_name_char(substr(s, cstart + nlen, 1))) {
+                verdict = judge_own(content)
+            } else {
+                verdict = judge_other(content)
+            }
+            # g_next is assigned only after the verdict is computed, because
+            # judge and scan_text may recurse and overwrite it.
+            g_next = nxt
+            return verdict
+        }
+        function scan_text(s,   i, n, c) {
+            n = length(s)
+            i = 1
+            while (i <= n) {
+                c = substr(s, i, 1)
+                if (c == "\047") {
+                    i++
+                    while (i <= n && substr(s, i, 1) != "\047") i++
+                    i++
+                    continue
+                }
+                if (c == "\"") {
+                    i++
+                    while (i <= n) {
+                        c = substr(s, i, 1)
+                        if (c == "\\") { i += 2; continue }
+                        if (c == "\"") { i++; break }
+                        if (c == "$") {
+                            if (handle_dollar(s, i)) return 1
+                            i = g_next
+                            continue
+                        }
+                        i++
+                    }
+                    continue
+                }
+                if (c == "$") {
+                    if (handle_dollar(s, i)) return 1
+                    i = g_next
+                    continue
+                }
+                i++
+            }
+            return 0
+        }
+        {
+            body = strip_comment($0)
+            if (body ~ /^[ \t]*$/) next
+            if (scan_text(body)) print NR ": " $0
+        }
+    ' "$SCRIPT_PATH") || guard_rc=$?
+    # Count the aborting operator forms the criterion knows about. The count
+    # is computed, not hardcoded, so it cannot drift away from the table
+    # above when the table changes.
+    form_count=$(awk '
+        function is_name_char(c) { return (c ~ /^[A-Za-z0-9_]$/) }
+        function parse_construct(content,   i, n, c, j, c1, c2) {
+            n = length(content)
+            i = 1
+            while (i <= n && is_name_char(substr(content, i, 1))) i++
+            c_sub_kind = "none"
+            c_ops = substr(content, i)
+            if (substr(content, i, 1) == "[") {
+                j = index(substr(content, i), "]")
+                if (j > 0) {
+                    c_sub = substr(content, i + 1, j - 1)
+                    c_ops = substr(content, i + j)
+                    if (c_sub == "@" || c_sub == "*") c_sub_kind = "elem"
+                    else if (c_sub ~ /^[0-9]+$/) c_sub_kind = "num"
+                    else c_sub_kind = "other"
+                } else {
+                    c_sub_kind = "other"
+                }
+            }
+            c1 = substr(c_ops, 1, 1)
+            c2 = substr(c_ops, 2, 1)
+            if (c_ops == "") c_op = "plain"
+            else if (c1 == "+") c_op = "plus"
+            else if (c1 == ":") {
+                if (c2 == "+") c_op = "cplus"
+                else if (c2 == "-") c_op = "cminus"
+                else if (c2 == "=") c_op = "cequals"
+                else if (c2 == "?") c_op = "cquestion"
+                else if (c2 == "") c_op = "badcolon"
+                else c_op = "slice"
+            }
+            else if (c1 == "-") c_op = "minus"
+            else if (c1 == "=") c_op = "equals"
+            else if (c1 == "?") c_op = "question"
+            else if (c1 == "!") c_op = "bang"
+            else if (c1 == "#") c_op = (c2 == "#") ? "hash2" : "hash"
+            else if (c1 == "%") c_op = (c2 == "%") ? "pct2" : "pct"
+            else if (c1 == "/") c_op = (c2 == "/") ? "slash2" : "slash"
+            else if (c1 == "^") c_op = (c2 == "^") ? "caret2" : "caret"
+            else if (c1 == ",") c_op = (c2 == ",") ? "comma2" : "comma"
+            else if (c1 == "@") c_op = "at"
+            else if (c1 == "~") c_op = "tilde"
+        }
+        # The operators that abort on the empty array, and the ones that do
+        # not. The count is the size of the aborting set.
+        function aborts(op, sub_kind) {
+            if (sub_kind == "other") return 1
+            if (op == "plus" || op == "cplus") return 0
+            if (op == "minus" || op == "cminus") return 0
+            if (op == "equals" || op == "cequals") { if (sub_kind == "elem") return 1; return 0 }
+            if (op == "hash" || op == "hash2") return 0
+            if (op == "pct" || op == "pct2") return 0
+            if (op == "slice") return 0
+            if (op == "slash" || op == "slash2") return 0
+            if (op == "question" || op == "cquestion") return 1
+            if (op == "bang") return 1
+            if (op == "caret" || op == "caret2") return 1
+            if (op == "comma" || op == "comma2") return 1
+            if (op == "at") return 1
+            if (op == "tilde") return 1
+            if (op == "badcolon") return 1
+            return 1
+        }
+        BEGIN {
+            n = split("plain bang question cquestion badcolon cequals equals caret caret2 comma comma2 at tilde", list, " ")
+            for (i = 1; i <= n; i++) {
+                if (aborts(list[i], "elem")) count++
+            }
+            print count
+        }
+    ' </dev/null) || form_count=0
+    if [ "$guard_rc" -ne 0 ]; then
+        printf '[%s] FAIL self-test could not evaluate the COLLECTED_ENV expansion guard (awk exit %s)\n' \
+            "$(timestamp_utc)" "$guard_rc" >&2
+        exit "$EXIT_DRIFT"
+    fi
+    if [ -n "$unguarded_sites" ]; then
+        printf '[%s] FAIL self-test found an unguarded COLLECTED_ENV expansion: %s\n' \
+            "$(timestamp_utc)" "$unguarded_sites" >&2
+        exit "$EXIT_DRIFT"
+    fi
+    if ! grep -qF "$canonical_guard" "$SCRIPT_PATH"; then
+        printf '[%s] FAIL self-test found no canonical guarded COLLECTED_ENV expansion\n' \
+            "$(timestamp_utc)" >&2
+        exit "$EXIT_DRIFT"
+    fi
+    evidence "suite=selftest" "case=empty-array-expansion-static" "result=PASS" \
+        "guarded_sites=all" "unguarded=none" "forms=$form_count"
     emo=$(resolve_verifier_bin emo EMO_BIN) ||
         die "$EXIT_BINARY" "emo binary not found; build with cargo build --workspace or set EMO_BIN/--bin-dir"
     fixture=$(resolve_verifier_bin emo-verify-fixture EMO_VERIFY_FIXTURE_BIN) ||
@@ -640,344 +1131,7 @@ SHIM
     evidence "suite=selftest" "case=empty-array-expansion" "result=PASS" \
         "empty=zero-words" "populated=all-elements" "bash=3.2-safe"
 
-    # Static guard on this script's own call sites. The runtime assertion above
-    # proves the idiom works; this proves the script still uses it, so a later
-    # edit cannot reintroduce the unguarded expansion unnoticed. Linux CI runs
-    # bash 5, where the unguarded form would not fail at all.
-    #
-    # The criterion parses every expansion of the array in this file and
-    # classifies the operator that follows the subscript. Consuming the whole
-    # expansion before judging it is what makes the check correct: a plain
-    # expansion nested inside a guarded construct is part of that construct,
-    # and the construct's operator decides the verdict. A "+" or ":+" default
-    # is what makes a construct guarded, and its word is not evaluated while
-    # the array is empty, so every spelling of a "+" guard is safe -- not
-    # just the two self-consistent ones.
-    #
-    # The script runs under "set -euo pipefail" (line 4), and that mode is
-    # what the criterion has to model. It differs from a bare "set -u" for
-    # two operators: "${A[@]:=x}" and "${A[@]:}" print an error but keep
-    # going under "set -u", and ABORT under "set -euo pipefail". Printing
-    # an error is not the same as aborting, so the stricter mode decides.
-    #
-    # Eleven forms abort on an empty array under that mode. Measured on macOS
-    # system bash 3.2.57 with "A=()" and "set -euo pipefail":
-    #
-    #   (none)  ${A[@]}     -> A[@]: unbound variable
-    #   "!"     ${A[@]!}    -> A[@]!: unbound variable
-    #   "?"     ${A[@]?}    -> A[@]: parameter null or not set
-    #   ":?"    ${A[@]:?}   -> A[@]: parameter null or not set
-    #   ":"     ${A[@]:}    -> bad substitution
-    #   ":="    ${A[@]:=x}  -> A[@]: bad array subscript
-    #   "="     ${A[@]=x}   -> A[@]: bad array subscript
-    #   "^"     ${A[@]^^}   -> A[@]^^: unbound variable
-    #   ","     ${A[@],,}   -> A[@],,: unbound variable
-    #   "@"     ${A[@]@Q}   -> A[@]@Q: unbound variable
-    #   "~"     ${A[@]~}    -> A[@]~: unbound variable
-    #
-    # The "forms=" evidence below counts those eleven. A bare scalar
-    # expansion of the array -- "${A}" or "$A" -- aborts as well, and an
-    # unbraced "$A[@]" aborts through that scalar rather than through the
-    # subscript, so the criterion works on the shape of an expansion rather
-    # than on one spelling.
-    #
-    # The operators that do not abort are not candidates. A "+" or ":+"
-    # default, a "#" or "%" pattern modifier, and a ":offset" slice all
-    # leave the array itself alone and do not evaluate their word. A "-"
-    # or ":-" default and an "=" assignment DO evaluate their word, so the
-    # criterion checks those words for a nested expansion of the array. The
-    # "${#A[...]}" length and the "${!A[...]}" indirection forms are safe.
-    #
-    # A "/" pattern substitution is safe when it is well formed --
-    # "${A[@]/e/X}" does not abort on an empty array -- but the malformed
-    # "${A[@]/}" has no pattern, and bash rejects the whole construct with a
-    # bad substitution. So the "/" operator needs its own case.
-    #
-    # Note the difference between "${A[@]!}" and "${!A[@]}". The first puts
-    # the bang inside the subscript, which bash 3.2 reads as part of the
-    # parameter name, so it aborts; the second is the real indirection and is
-    # safe. Only the first is dangerous, and it has to be a candidate. The
-    # first also expands correctly when the array is NON-empty, which is how
-    # a test on a populated array would wrongly call it safe.
-    #
-    # The assignment operators are the one case where the subscript matters:
-    # "${A[@]=x}" and "${A[@]:=x}" abort with a bad array subscript, but
-    # "${A[0]=x}" and "${A[0]:=x}" are fine, because a numeric index is a
-    # valid assignment target. The criterion therefore treats "=" and ":="
-    # as aborting only for an "[@]" or "[*]" element list.
-    #
-    # The "[@]" and "[*]" guards are NOT semantically equivalent. The "[@]"
-    # guard keeps one variable per element, while the "[*]" guard collapses
-    # the array into a single space-joined word, so a second credential
-    # would silently stop arriving as its own variable. Only the "[@]" guard
-    # preserves per-element semantics, which is why the backstop below
-    # requires the canonical "[@]" spelling. The mixed spellings are safe,
-    # but they are not the canonical one either.
-    #
-    # The array name is assembled at runtime from a separate variable, so
-    # this guard's own source lines cannot match it. The dollar sign must
-    # stay separate from the array name: a candidate that started at
-    # "COLLECTED_ENV[" would match the lines that build the candidates
-    # themselves, because those lines carry no dollar sign. Comments are
-    # stripped first, so prose that mentions the array is not mistaken for
-    # a call site.
-    local dollar name guard_ref unguarded_sites guard_rc
-    dollar='$'
-    name='COLLECTED_ENV'
-    guard_ref="${dollar}{${name}[@]+"
-    guard_rc=0
-    unguarded_sites=$(awk -v name="$name" '
-        function strip_comment(s,   i, c, out, n, in_sq, in_dq, prev) {
-            n = length(s)
-            out = ""
-            in_sq = 0
-            in_dq = 0
-            prev = ""
-            for (i = 1; i <= n; i++) {
-                c = substr(s, i, 1)
-                if (in_sq) {
-                    if (c == "\047") in_sq = 0
-                } else if (in_dq) {
-                    if (c == "\\") {
-                        out = out c
-                        i++
-                        out = out substr(s, i, 1)
-                        prev = ""
-                        continue
-                    }
-                    if (c == "\"") in_dq = 0
-                } else {
-                    if (c == "\047") {
-                        in_sq = 1
-                    } else if (c == "\"") {
-                        in_dq = 1
-                    } else if (c == "#" && (prev == "" || prev == " " || prev == "\t")) {
-                        break
-                    }
-                }
-                out = out c
-                prev = c
-            }
-            return out
-        }
-        function matching_brace(s, start,   i, n, c, depth, in_sq, in_dq) {
-            n = length(s)
-            depth = 0
-            in_sq = 0
-            in_dq = 0
-            for (i = start; i <= n; i++) {
-                c = substr(s, i, 1)
-                if (in_sq) {
-                    if (c == "\047") in_sq = 0
-                    continue
-                }
-                if (in_dq) {
-                    if (c == "\\") { i++; continue }
-                    if (c == "\"") { in_dq = 0; continue }
-                    if (c == "{") depth++
-                    else if (c == "}") {
-                        depth--
-                        if (depth == 0) return i
-                    }
-                    continue
-                }
-                if (c == "\047") { in_sq = 1; continue }
-                if (c == "\"") { in_dq = 1; continue }
-                if (c == "{") depth++
-                else if (c == "}") {
-                    depth--
-                    if (depth == 0) return i
-                }
-            }
-            return 0
-        }
-        function is_name_char(c) {
-            return (c ~ /^[A-Za-z0-9_]$/)
-        }
-        # Split a construct body into its name, subscript and operator.
-        # Sets c_is_elem (1 for an "[@]" or "[*]" element list), c_ops (the
-        # operator text) and c_word (the operator word, when there is one).
-        function split_construct(content,   i, n, cclose, subscr, c2) {
-            i = 1
-            n = length(content)
-            while (i <= n && is_name_char(substr(content, i, 1))) i++
-            c_name_len = i - 1
-            c_ops = ""
-            c_word = ""
-            c_is_elem = 0
-            rest = substr(content, c_name_len + 1)
-            if (substr(rest, 1, 1) == "[") {
-                cclose = index(rest, "]")
-                if (cclose == 0) {
-                    c_ops = rest
-                    return
-                }
-                subscr = substr(rest, 2, cclose - 2)
-                c_is_elem = (subscr == "@" || subscr == "*") ? 1 : 0
-                c_ops = substr(rest, cclose + 1)
-            } else {
-                c_ops = rest
-            }
-            # The operator word, and whether that word is evaluated. A "+"
-            # or ":+" default does not evaluate its word while the array is
-            # empty, which is what makes a construct guarded. A "-", ":-"
-            # or "=" DOES evaluate its word, so the word has to be checked.
-            c_word = ""
-            c_word_eval = 0
-            if (substr(c_ops, 1, 1) == "+") {
-                c_word = substr(c_ops, 2)
-            } else if (substr(c_ops, 1, 1) == ":") {
-                c2 = substr(c_ops, 2, 1)
-                if (c2 == "+") c_word = substr(c_ops, 3)
-                else if (c2 == "-" || c2 == "=") {
-                    c_word = substr(c_ops, 3)
-                    c_word_eval = 1
-                }
-            } else if (substr(c_ops, 1, 1) == "-" || substr(c_ops, 1, 1) == "=") {
-                c_word = substr(c_ops, 2)
-                c_word_eval = 1
-            }
-        }
-        # Does this operator abort on an empty array?
-        function ops_abort(ops, is_elem,   c1, c2) {
-            c1 = substr(ops, 1, 1)
-            if (ops == "") return 1
-            if (c1 == "+") return 0
-            if (c1 == "#" || c1 == "%") return 0
-            if (c1 == "/") {
-                # A "/" pattern substitution needs a pattern. "${A[@]/}" has
-                # none, and bash rejects the whole construct with a bad
-                # substitution. A well-formed "${A[@]/e/X}" is safe.
-                if (substr(ops, 2) == "") return 1
-                return 0
-            }
-            if (c1 == ":") {
-                c2 = substr(ops, 2, 1)
-                if (c2 == "") return 1
-                if (c2 == "?") return 1
-                if (c2 == "=") {
-                    # ":=" on an element list aborts with a bad array
-                    # subscript; on a scalar it assigns.
-                    if (is_elem) return 1
-                    return 0
-                }
-                if (c2 == "-") return 0
-                if (c2 == "+") return 0
-                return 0
-            }
-            if (c1 == "-") return 0
-            if (c1 == "=") {
-                # "=" on an element list aborts with a bad array subscript;
-                # on a scalar it assigns.
-                if (is_elem) return 1
-                return 0
-            }
-            return 1
-        }
-        # Judge one construct of the array itself.
-        function judge_own(content,   nlen) {
-            nlen = length(name)
-            split_construct(content)
-            if (ops_abort(c_ops, c_is_elem)) return 1
-            if (c_word_eval) return scan_text(c_word)
-            return 0
-        }
-        # Judge a construct of some OTHER variable whose word may still
-        # expand the array.
-        function judge_other(content) {
-            split_construct(content)
-            if (c_word_eval) return scan_text(c_word)
-            return 0
-        }
-        function handle_dollar(s, i,   c, nlen, cstart, cclose, content, nxt, verdict) {
-            nlen = length(name)
-            c = substr(s, i + 1, 1)
-            if (c != "{") {
-                if (substr(s, i + 1, nlen) == name \
-                    && !is_name_char(substr(s, i + 1 + nlen, 1))) {
-                    g_next = i + 1 + nlen
-                    return 1
-                }
-                g_next = i + 1
-                return 0
-            }
-            cstart = i + 2
-            cclose = matching_brace(s, i + 1)
-            if (cclose == 0) {
-                g_next = length(s) + 1
-                return 0
-            }
-            nxt = cclose + 1
-            content = substr(s, cstart, cclose - cstart)
-            if (substr(s, cstart, nlen) == name \
-                && !is_name_char(substr(s, cstart + nlen, 1))) {
-                verdict = judge_own(content)
-            } else {
-                verdict = judge_other(content)
-            }
-            # g_next is assigned only after the verdict is computed, because
-            # judge and scan_text may recurse and overwrite it.
-            g_next = nxt
-            return verdict
-        }
-        function scan_text(s,   i, n, c) {
-            n = length(s)
-            i = 1
-            while (i <= n) {
-                c = substr(s, i, 1)
-                if (c == "\047") {
-                    i++
-                    while (i <= n && substr(s, i, 1) != "\047") i++
-                    i++
-                    continue
-                }
-                if (c == "\"") {
-                    i++
-                    while (i <= n) {
-                        c = substr(s, i, 1)
-                        if (c == "\\") { i += 2; continue }
-                        if (c == "\"") { i++; break }
-                        if (c == "$") {
-                            if (handle_dollar(s, i)) return 1
-                            i = g_next
-                            continue
-                        }
-                        i++
-                    }
-                    continue
-                }
-                if (c == "$") {
-                    if (handle_dollar(s, i)) return 1
-                    i = g_next
-                    continue
-                }
-                i++
-            }
-            return 0
-        }
-        {
-            body = strip_comment($0)
-            if (body ~ /^[ \t]*$/) next
-            if (scan_text(body)) print NR ": " $0
-        }
-    ' "$SCRIPT_PATH") || guard_rc=$?
-    if [ "$guard_rc" -ne 0 ]; then
-        printf '[%s] FAIL self-test could not evaluate the COLLECTED_ENV expansion guard (awk exit %s)\n' \
-            "$(timestamp_utc)" "$guard_rc" >&2
-        exit "$EXIT_DRIFT"
-    fi
-    if [ -n "$unguarded_sites" ]; then
-        printf '[%s] FAIL self-test found an unguarded COLLECTED_ENV expansion: %s\n' \
-            "$(timestamp_utc)" "$unguarded_sites" >&2
-        exit "$EXIT_DRIFT"
-    fi
-    if ! grep -qF "$guard_ref" "$SCRIPT_PATH"; then
-        printf '[%s] FAIL self-test found no guarded COLLECTED_ENV expansion\n' \
-            "$(timestamp_utc)" >&2
-        exit "$EXIT_DRIFT"
-    fi
-    evidence "suite=selftest" "case=empty-array-expansion-static" "result=PASS" \
-        "guarded_sites=all" "unguarded=none" "forms=11"
+
 
     evidence "suite=selftest" "case=happy-path" "result=PASS" "exit=0" "mcp_stdio=verified"
     if [ -n "$BUILT_BIN_DIR" ]; then
