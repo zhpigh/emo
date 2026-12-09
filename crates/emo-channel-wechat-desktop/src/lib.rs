@@ -13,6 +13,7 @@
 
 mod channel;
 pub mod config;
+pub mod host;
 pub mod model;
 pub mod readiness;
 
