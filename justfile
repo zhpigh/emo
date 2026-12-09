@@ -5,23 +5,30 @@ default:
 # one-command Harness onboarding. A missing binary fails before setup.
 install:
     cargo build --release --workspace
-    scripts/dev/check-release-package.sh target/release
+    scripts/dev/check-release-package.sh --build-dir target/release
     ./target/release/emo setup
 
 # Build independently distributable plugin packages in a new empty directory.
+# The output directory must not exist; use `just plugin-packages-rebuild` to
+# regenerate the default one.
 plugin-packages:
     ./scripts/package-plugins.sh
+
+# Regenerate the default plugin package directory, replacing the packages it
+# holds. It never writes into a directory that holds anything else.
+plugin-packages-rebuild:
+    ./scripts/package-plugins.sh --rebuild
 
 # Build the real workspace, stage a releasable directory and archive, and
 # verify both carry emo, emo-mcp and emo-daemon. Never publishes a release.
 package dir="dist/emo":
     cargo build --release --workspace
-    scripts/dev/package-release.sh {{dir}}
-    scripts/dev/check-release-package.sh {{dir}}
-    scripts/dev/check-release-package.sh {{dir}}.tar.gz
+    scripts/dev/package-release.sh {{quote(dir)}}
+    scripts/dev/check-release-package.sh {{quote(dir)}}
+    scripts/dev/check-release-package.sh {{quote(dir)}}.tar.gz
 
 # The single completion gate.
-check: fmt clippy test architecture docs dev-speed-test verify-selftest audit-guard worker-recovery release-package-test verify-observation
+check: fmt clippy test architecture docs dev-speed-test verify-selftest audit-guard worker-recovery release-package-test plugin-package-test verify-observation
 
 # Exercise the observe-only live path using a Unix-socket stand-in, never a provider.
 verify-observation:
@@ -72,9 +79,14 @@ verify-selftest:
 release-package-test:
     scripts/dev/test-release-package.sh
 
+# Offline contract test for the plugin packaging script's output ownership
+# rules. It never builds a real plugin.
+plugin-package-test:
+    scripts/dev/test-package-plugins.sh
+
 # Inspect a built release directory or archive for emo, emo-mcp and emo-daemon.
 release-package-check directory:
-    scripts/dev/check-release-package.sh {{directory}}
+    scripts/dev/check-release-package.sh {{quote(directory)}}
 
 # Offline, read-only isolation audit (prints metadata-only JSON).
 audit:

@@ -4,8 +4,8 @@ use zeroize::Zeroizing;
 use crate::ring::RingStats;
 use emo_core::{
     ChannelInfo, ConversationInfo, DesktopConversation, DesktopConversationView, DesktopFailure,
-    DesktopStatus, EmailApprovalReview, EmailPreparation, MessageView, PROTOCOL_VERSION,
-    SecretString, SendPreview, SentRef,
+    DesktopStatus, EmailApprovalReview, EmailPreparation, LoginStart, LoginStatusView, MessageView,
+    PROTOCOL_VERSION, SecretString, SendPreview, SentRef,
 };
 use emo_webhook::ConnectionDiagnostic;
 
@@ -169,6 +169,19 @@ command_enum! {
             connector: String,
             target_id: String,
         } => "read_desktop_conversation",
+        /// Owner-only: start the official WeChat iLink QR login inside the
+        /// daemon. Returns only the QR content and an opaque login id; the
+        /// resulting bot token never crosses IPC.
+        WechatLoginStart => "wechat_login_start",
+        /// Owner-only: run one official long poll for a pending login. The
+        /// optional phone PIN is a secret and is never logged or persisted.
+        WechatLoginStatus {
+            login_id: String,
+            #[serde(default)]
+            verify_code: Option<SecretString>,
+        } => "wechat_login_status",
+        /// Owner-only: revoke and zeroize the in-memory WeChat iLink session.
+        WechatLogout => "wechat_logout",
     }
 }
 
@@ -317,6 +330,17 @@ pub enum ResponseBody {
         conversation: Option<DesktopConversationView>,
         error: Option<DesktopFailure>,
     },
+    /// The daemon fetched an official QR code. Only the QR content and an
+    /// opaque login id are returned; no credential exists yet.
+    LoginStarted {
+        start: LoginStart,
+    },
+    /// One long-poll step of a pending login. Carries no credential.
+    LoginStatus {
+        status: LoginStatusView,
+    },
+    /// The in-memory session was revoked and zeroized.
+    LoggedOut,
     Error {
         code: String,
         message: String,
@@ -354,6 +378,9 @@ impl std::fmt::Debug for ResponseBody {
             Self::DesktopStatus { .. } => "desktop_status",
             Self::DesktopConversations { .. } => "desktop_conversations",
             Self::DesktopConversation { .. } => "desktop_conversation",
+            Self::LoginStarted { .. } => "login_started",
+            Self::LoginStatus { .. } => "login_status",
+            Self::LoggedOut => "logged_out",
             Self::Error { .. } => "error",
         };
         f.debug_tuple("ResponseBody").field(&kind).finish()
@@ -481,6 +508,12 @@ mod tests {
                 connector: "synthetic-connector".into(),
                 target_id: "synthetic-target".into(),
             },
+            Command::WechatLoginStart,
+            Command::WechatLoginStatus {
+                login_id: "synthetic-login".into(),
+                verify_code: Some(SecretString::from("123456")),
+            },
+            Command::WechatLogout,
         ]
     }
 
@@ -676,5 +709,115 @@ mod tests {
         assert!(rendered.contains("sent_but_recording_failed"));
         assert!(!rendered.contains("user:U123"));
         assert!(!rendered.contains("\"42\""));
+    }
+
+    fn json_keys(value: &serde_json::Value, keys: &mut Vec<String>) {
+        match value {
+            serde_json::Value::Object(map) => {
+                for (key, child) in map {
+                    keys.push(key.clone());
+                    json_keys(child, keys);
+                }
+            }
+            serde_json::Value::Array(items) => {
+                for item in items {
+                    json_keys(item, keys);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Login responses are the only IPC surface of the QR flow. They carry the
+    /// QR content, an opaque login id and a redacted status, never a bot token
+    /// or session identity; the phone PIN never reaches Debug output.
+    #[test]
+    fn login_ipc_payloads_carry_no_credential() {
+        let started = Response::new(
+            1,
+            ResponseBody::LoginStarted {
+                start: LoginStart {
+                    channel: "wechat".into(),
+                    login_id: "login-abc".into(),
+                    qr_url: "https://liteapp.weixin.qq.com/q/fixture".into(),
+                    expires_in_ms: Some(480_000),
+                },
+            },
+        );
+        let connected = Response::new(
+            2,
+            ResponseBody::LoginStatus {
+                status: LoginStatusView {
+                    channel: "wechat".into(),
+                    login_id: "login-abc".into(),
+                    state: emo_core::LoginState::Connected,
+                    needs_verify_code: false,
+                    message: "connected".into(),
+                },
+            },
+        );
+        let logged_out = Response::new(3, ResponseBody::LoggedOut);
+        for response in [&started, &connected, &logged_out] {
+            let encoded = serde_json::to_value(response).unwrap();
+            let mut keys = Vec::new();
+            json_keys(&encoded, &mut keys);
+            for key in &keys {
+                let key = key.to_ascii_lowercase();
+                assert!(
+                    !key.contains("token")
+                        && !key.contains("secret")
+                        && !key.contains("user_id")
+                        && !key.contains("bot_id")
+                        && !key.contains("qrcode"),
+                    "login payload exposes credential-shaped field {key}"
+                );
+            }
+        }
+        assert_eq!(
+            serde_json::to_value(&connected).unwrap()["status"]["state"],
+            "connected"
+        );
+        assert!(!format!("{started:?}").contains("liteapp"));
+
+        let command = Command::WechatLoginStatus {
+            login_id: "login-abc".into(),
+            verify_code: Some(SecretString::from("864209")),
+        };
+        let request = Request {
+            protocol: PROTOCOL_VERSION,
+            token: Zeroizing::new("ipc-capability".into()),
+            id: 4,
+            command,
+        };
+        let rendered = format!("{request:?}");
+        assert!(rendered.contains("wechat_login_status"));
+        assert!(!rendered.contains("864209"));
+        assert!(!rendered.contains("login-abc"));
+        // The PIN still reaches the daemon intact on the wire.
+        let wire = serde_json::to_value(&request).unwrap();
+        assert_eq!(wire["command"], "wechat_login_status");
+        let decoded: Request = serde_json::from_value(wire).unwrap();
+        match decoded.command {
+            Command::WechatLoginStatus { verify_code, .. } => {
+                assert_eq!(verify_code.unwrap().as_str(), "864209");
+            }
+            other => panic!("unexpected command {other:?}"),
+        }
+
+        // The task-fact store is references-only. Keep this assertion next to
+        // the IPC negative test so a login credential cannot quietly acquire a
+        // persistence path through the daemon's store dependency.
+        let store = emo_store::FactStore::open_in_memory().unwrap();
+        let columns = store.table_columns().unwrap();
+        assert!(columns.iter().all(|(name, _)| {
+            !name.contains("body")
+                && !name.contains("text")
+                && !name.contains("content")
+                && !name.contains("payload")
+                && !name.contains("token")
+                && !name.contains("secret")
+        }));
+        assert!(!format!("{columns:?}").contains("864209"));
+        assert_eq!(store.count().unwrap(), 0);
     }
 }

@@ -45,6 +45,6 @@ pub const ORCA: ConnectorAdapter = ConnectorAdapter {
         "orchestration send",
     ],
     docs_url: "https://github.com/zhpigh/emo/blob/master/docs/orca-integration.md",
-    adapter_version: "0.1.0",
+    adapter_version: "0.2.0",
     verification: "official Orca CLI surface, orca agent-context schemaVersion 1 snapshot (429 commands) and the official orca bot tools --json listing envelope, all captured 2026-12-06, plus offline fixtures; live orca bot tools add/rm installation was not executed in this batch",
 };

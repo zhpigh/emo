@@ -2,13 +2,13 @@
   "manifest_version": 1,
   "id": "wecom",
   "display_name": "企业微信",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "plugin_type": "channel",
   "api_version": 1,
   "protocol_version": 2,
   "core_compatibility": {
     "min_core_version": "0.1.0",
-    "max_core_version": "0.1.0"
+    "max_core_version": "0.2.0"
   },
   "entrypoint": "bin/emo-plugin-wecom",
   "integrity": {

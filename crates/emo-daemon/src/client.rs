@@ -24,11 +24,20 @@ const SEND_RESPONSE_TIMEOUT: Duration = Duration::from_secs(45);
 /// adapter's documented 20-second HTTP deadline is mirrored here.
 const LINE_HTTP_REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 const LINE_RESPONSE_TIMEOUT_MARGIN: Duration = Duration::from_secs(10);
+/// A WeChat iLink login status step is one official long poll (35 s on the
+/// server side) under the login HTTP client's 40-second overall deadline; the
+/// QR fetch uses the same client. Mirror that deadline plus a margin so the
+/// owner sees the daemon's explicit state instead of an IPC timeout.
+const WECHAT_LOGIN_HTTP_TIMEOUT: Duration = Duration::from_secs(40);
+const WECHAT_LOGIN_RESPONSE_TIMEOUT_MARGIN: Duration = Duration::from_secs(10);
 
 fn response_timeout(command: &Command) -> Duration {
     match command {
         Command::SendMessage { .. } | Command::SendMessageConfirmed { .. } => SEND_RESPONSE_TIMEOUT,
         Command::ConfirmLineSend { .. } => LINE_HTTP_REQUEST_TIMEOUT + LINE_RESPONSE_TIMEOUT_MARGIN,
+        Command::WechatLoginStart | Command::WechatLoginStatus { .. } => {
+            WECHAT_LOGIN_HTTP_TIMEOUT + WECHAT_LOGIN_RESPONSE_TIMEOUT_MARGIN
+        }
         _ => DEFAULT_RESPONSE_TIMEOUT,
     }
 }
@@ -750,6 +759,25 @@ mod line_tests {
         );
         assert!(response_timeout(&command) > LINE_HTTP_REQUEST_TIMEOUT);
         assert_eq!(response_timeout(&Command::Ping), Duration::from_secs(15));
+    }
+
+    #[test]
+    fn wechat_login_timeout_covers_the_official_long_poll_with_margin() {
+        let status = Command::WechatLoginStatus {
+            login_id: "fixture-login".into(),
+            verify_code: None,
+        };
+        let expected = WECHAT_LOGIN_HTTP_TIMEOUT + WECHAT_LOGIN_RESPONSE_TIMEOUT_MARGIN;
+        assert_eq!(response_timeout(&status), expected);
+        assert_eq!(response_timeout(&Command::WechatLoginStart), expected);
+        // The server holds a status long poll for 35 s; the IPC deadline must
+        // outlast the whole login HTTP deadline, not just the poll.
+        assert!(response_timeout(&status) > WECHAT_LOGIN_HTTP_TIMEOUT);
+        assert!(WECHAT_LOGIN_HTTP_TIMEOUT > Duration::from_secs(35));
+        assert_eq!(
+            response_timeout(&Command::WechatLogout),
+            DEFAULT_RESPONSE_TIMEOUT
+        );
     }
 
     #[tokio::test]

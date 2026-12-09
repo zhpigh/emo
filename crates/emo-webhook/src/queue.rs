@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::panic::{RefUnwindSafe, UnwindSafe};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -25,6 +26,29 @@ impl Default for DedupConfig {
     }
 }
 
+/// Time source for dedup expiry accounting. Production paths always read the
+/// system clock; tests inject a manually advanced clock so TTL behaviour is
+/// deterministic instead of depending on scheduler load.
+///
+/// `UnwindSafe` and `RefUnwindSafe` are required so a `BoundedDedup` keeps the
+/// unwind properties it had before the clock became injectable: a `dyn` trait
+/// object erases both auto traits, so without these bounds the added
+/// `Arc<dyn DedupClock>` field silently drops `UnwindSafe` and
+/// `RefUnwindSafe` from `BoundedDedup` and from every public type that
+/// contains it.
+trait DedupClock: Send + Sync + UnwindSafe + RefUnwindSafe {
+    fn now(&self) -> Instant;
+}
+
+/// The system clock used by every production path.
+struct SystemClock;
+
+impl DedupClock for SystemClock {
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+}
+
 struct DedupEntry {
     generation: u64,
     state: DedupEntryState,
@@ -42,6 +66,7 @@ enum DedupEntryState {
 pub struct BoundedDedup {
     config: DedupConfig,
     key: Zeroizing<Vec<u8>>,
+    clock: Arc<dyn DedupClock>,
     entries: Mutex<DedupState>,
 }
 
@@ -66,10 +91,18 @@ pub enum DedupReservation {
 
 impl BoundedDedup {
     pub fn new(config: DedupConfig, key: &[u8]) -> Self {
+        Self::with_clock(config, key, Arc::new(SystemClock))
+    }
+
+    /// Build a dedup set whose expiry accounting reads `clock` instead of the
+    /// system clock. Production callers use `new`, which always supplies the
+    /// real clock, so TTL semantics are unchanged outside tests.
+    fn with_clock<C: DedupClock + 'static>(config: DedupConfig, key: &[u8], clock: Arc<C>) -> Self {
         assert!(config.capacity > 0);
         Self {
             config,
             key: Zeroizing::new(key.to_vec()),
+            clock,
             entries: Mutex::new(DedupState::default()),
         }
     }
@@ -83,7 +116,7 @@ impl BoundedDedup {
         mac.update(event_id.as_bytes());
         let key: [u8; 32] = mac.finalize().into_bytes().into();
         let mut state = self.entries.lock().unwrap();
-        let now = Instant::now();
+        let now = self.clock.now();
 
         // Expire each committed key against its own commit timestamp; pending
         // work remains pinned until the daemon pump resolves its reservation.
@@ -145,7 +178,7 @@ impl BoundedDedup {
             return;
         }
         entry.state = DedupEntryState::Committed {
-            committed_at: Instant::now(),
+            committed_at: self.clock.now(),
         };
         for waiter in entry.waiters.drain(..) {
             let _ = waiter.send(EventAcceptance::Accepted);
@@ -352,6 +385,33 @@ mod tests {
     use crate::model::{ContentScope, WebhookCapability, WebhookEnvelope, opaque_ref};
     use emo_core::SecretBytes;
 
+    /// A manually advanced clock. `Instant` cannot be constructed to an
+    /// arbitrary value, so the fake clock keeps a base instant plus an offset.
+    struct ManualClock {
+        base: Instant,
+        offset: Mutex<Duration>,
+    }
+
+    impl ManualClock {
+        fn new() -> Self {
+            Self {
+                base: Instant::now(),
+                offset: Mutex::new(Duration::ZERO),
+            }
+        }
+
+        fn advance(&self, delta: Duration) {
+            let mut offset = self.offset.lock().unwrap();
+            *offset += delta;
+        }
+    }
+
+    impl DedupClock for ManualClock {
+        fn now(&self) -> Instant {
+            self.base + *self.offset.lock().unwrap()
+        }
+    }
+
     fn event(id: &str) -> WebhookEvent {
         let secret = b"dedup-secret";
         WebhookEvent {
@@ -445,17 +505,23 @@ mod tests {
 
     #[tokio::test]
     async fn in_flight_entries_are_pinned_and_capacity_backpressures_new_ids() {
-        let dedup = BoundedDedup::new(
+        // The clock is advanced by hand so the 5ms gap is exact. A pending
+        // reservation is pinned for ever, so it must still be present after the
+        // 1ms TTL has passed, and the committed entry must be deduplicated on
+        // the very next reservation.
+        let manual = Arc::new(ManualClock::new());
+        let dedup = BoundedDedup::with_clock(
             DedupConfig {
                 capacity: 1,
                 ttl: Duration::from_millis(1),
             },
             b"gateway-token",
+            Arc::clone(&manual),
         );
         let DedupReservation::Reserved(a) = dedup.reserve("conn-1", "A") else {
             panic!("A must reserve");
         };
-        tokio::time::sleep(Duration::from_millis(5)).await;
+        manual.advance(Duration::from_millis(5));
 
         assert!(matches!(
             dedup.reserve("conn-1", "B"),
@@ -475,12 +541,19 @@ mod tests {
 
     #[tokio::test]
     async fn committed_ttl_starts_at_each_actual_commit_time() {
-        let dedup = BoundedDedup::new(
+        // The clock is advanced by hand so the two commit instants are exact.
+        // The timings below are the same as the original wall-clock version
+        // (commit B at t=0, commit A at t=300ms, assert at t=450ms); only the
+        // source of "now" changed, so the test no longer depends on how much a
+        // loaded runner overshoots `sleep`.
+        let manual = Arc::new(ManualClock::new());
+        let dedup = BoundedDedup::with_clock(
             DedupConfig {
                 capacity: 2,
                 ttl: Duration::from_millis(350),
             },
             b"gateway-token",
+            Arc::clone(&manual),
         );
         let DedupReservation::Reserved(a) = dedup.reserve("conn-1", "A") else {
             panic!("A must reserve");
@@ -490,17 +563,61 @@ mod tests {
         };
 
         dedup.commit(b);
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        manual.advance(Duration::from_millis(300));
         dedup.commit(a);
-        tokio::time::sleep(Duration::from_millis(150)).await;
+        manual.advance(Duration::from_millis(150));
 
+        // B is 450ms old against a 350ms TTL, so it expired even though it was
+        // committed first.
         assert!(matches!(
             dedup.reserve("conn-1", "B"),
             DedupReservation::Reserved(_)
         ));
+        // A is only 150ms old because its TTL starts at its own commit time,
+        // not at the earlier commit of B.
         assert!(matches!(
             dedup.reserve("conn-1", "A"),
             DedupReservation::Duplicate
+        ));
+
+        // A really is on a TTL, not permanently deduplicated: once A's own TTL
+        // elapses it expires too.
+        manual.advance(Duration::from_millis(250));
+        assert!(matches!(
+            dedup.reserve("conn-1", "A"),
+            DedupReservation::Reserved(_)
+        ));
+    }
+
+    #[tokio::test]
+    async fn committed_entries_expire_once_their_own_ttl_elapses() {
+        // Negative control: with a TTL shorter than the elapsed time the
+        // committed key must be reservable again, so the duplicate assertion
+        // above is measuring expiry and is not vacuously true.
+        let manual = Arc::new(ManualClock::new());
+        let dedup = BoundedDedup::with_clock(
+            DedupConfig {
+                capacity: 2,
+                ttl: Duration::from_millis(10),
+            },
+            b"gateway-token",
+            Arc::clone(&manual),
+        );
+        let DedupReservation::Reserved(a) = dedup.reserve("conn-1", "A") else {
+            panic!("A must reserve");
+        };
+        dedup.commit(a);
+
+        manual.advance(Duration::from_millis(9));
+        assert!(matches!(
+            dedup.reserve("conn-1", "A"),
+            DedupReservation::Duplicate
+        ));
+
+        manual.advance(Duration::from_millis(1));
+        assert!(matches!(
+            dedup.reserve("conn-1", "A"),
+            DedupReservation::Reserved(_)
         ));
     }
 

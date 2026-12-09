@@ -7,6 +7,8 @@ Harness adapters.
 ## Responsibilities
 
 - Parse and validate manifest/API/protocol/core versions.
+- Report a package that is out of range for the running core without loading
+  it, without enabling it, and without blocking daemon startup.
 - Verify a regular, non-symlink entrypoint and its SHA-256 through a fixed-size
   buffer.
 - Install from an explicit local directory into a private staging path and leave

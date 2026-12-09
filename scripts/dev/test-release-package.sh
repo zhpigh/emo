@@ -10,6 +10,8 @@ set -euo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 checker="$root/scripts/dev/check-release-package.sh"
 tmp=$(mktemp -d)
+# macOS /var and /tmp are symlinks. Test the real path, not a symlink alias.
+tmp=$(cd "$tmp" && pwd -P)
 trap 'rm -rf "$tmp"' EXIT
 
 fail() {
@@ -65,13 +67,13 @@ if "$checker" "$tmp/empty" >/dev/null 2>&1; then
 fi
 
 # A tarball is inspected without being extracted.
-tar -czf "$tmp/complete.tar.gz" -C "$tmp/complete" .
+COPYFILE_DISABLE=1 tar --format=ustar -czf "$tmp/complete.tar.gz" -C "$tmp/complete" .
 "$checker" "$tmp/complete.tar.gz" >/dev/null ||
     fail 'a complete tarball must pass'
 "$checker" "$tmp/complete.tar.gz" --json | jq -e '.ok == true' >/dev/null ||
     fail 'the JSON report must pass for a complete tarball'
 
-tar -czf "$tmp/no-daemon.tar.gz" -C "$tmp/no-daemon" .
+COPYFILE_DISABLE=1 tar --format=ustar -czf "$tmp/no-daemon.tar.gz" -C "$tmp/no-daemon" .
 if "$checker" "$tmp/no-daemon.tar.gz" >/dev/null 2>&1; then
     fail 'a tarball without emo-daemon must fail'
 fi
@@ -103,4 +105,5 @@ after=$(find "$tmp/complete" -type f -exec stat -f '%N %m' {} \; 2>/dev/null |
     sort || find "$tmp/complete" -type f -exec stat -c '%n %Y' {} \; | sort)
 [[ $before == "$after" ]] || fail 'the check must not modify the inspected package'
 
+python3 -I "$root/scripts/dev/lib/test-release-package.py"
 printf 'release package check offline test: PASS\n'

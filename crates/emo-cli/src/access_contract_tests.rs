@@ -51,12 +51,12 @@ fn check_manifest(manifest: &Value) -> Result<(), &'static str> {
         return Err("MCP schemas");
     }
     if capabilities["catalog"] != "portable-v1-subset"
-        || capabilities["personal_wechat"]["opt_in_detection_only"] != true
+        || capabilities["personal_wechat"]["opt_in_detection_only"] != false
         || capabilities["personal_wechat"]["paused_operations"]
-            != json!(["list", "read", "receive", "send"])
+            != json!(["list", "read", "group", "media"])
         || capabilities["wecom_is_separate"] != true
     {
-        return Err("desktop policy");
+        return Err("wechat iLink policy");
     }
     let commands = manifest["commands"].as_array().ok_or("commands")?;
     let ids = ["setup", "doctor", "send", "recv", "desktop-status"];
@@ -179,7 +179,7 @@ fn reviewer_negative_controls_are_rejected() {
     changed["capabilities"]["personal_wechat"]["paused_operations"] = json!([]);
     assert!(check_manifest(&changed).is_err());
     let mut changed = source.clone();
-    changed["capabilities"]["personal_wechat"]["opt_in_detection_only"] = json!(false);
+    changed["capabilities"]["personal_wechat"]["opt_in_detection_only"] = json!(true);
     assert!(check_manifest(&changed).is_err());
     let mut changed = source.clone();
     changed["invariants"][5] = json!("Personal WeChat opt-in enables read and send.");

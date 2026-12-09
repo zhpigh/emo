@@ -8,9 +8,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use emo_core::{
-    BudgetTracker, Channel, DesktopConnector, DesktopConnectorState, DesktopConversation,
-    DesktopConversationView, DesktopFailure, DesktopReasonCode, DesktopStatus, EmoError, EmoResult,
-    InboundMessage, MessageView, Policy, SecretBytes, SentRef, now_unix_ms,
+    BudgetTracker, Channel, DesktopConnector, DesktopConversation, DesktopConversationView,
+    DesktopFailure, DesktopReasonCode, DesktopStatus, EmoError, EmoResult, InboundMessage,
+    MessageView, Policy, SecretBytes, SentRef, now_unix_ms,
 };
 use emo_store::{FactStore, TaskStatus};
 use emo_webhook::{
@@ -786,6 +786,7 @@ async fn spawn_channel_pump(
                 match accept_inbound(&shared, &message).await {
                     Ok(()) => channel.acknowledge(&message.envelope.message_id),
                     Err(error) => {
+                        channel.reject(&message.envelope.message_id);
                         tracing::warn!(
                             channel = %channel_id,
                             message_id = %log_message_id(
@@ -960,7 +961,10 @@ fn decode_request(line: &mut [u8]) -> Option<Request> {
         | Command::Subscribe { .. }
         | Command::DesktopStatus { .. }
         | Command::ListDesktopConversations { .. }
-        | Command::ReadDesktopConversation { .. } => {}
+        | Command::ReadDesktopConversation { .. }
+        | Command::WechatLoginStart
+        | Command::WechatLoginStatus { .. }
+        | Command::WechatLogout => {}
     }
     Some(request)
 }
@@ -1685,6 +1689,44 @@ async fn dispatch(
             ),
             Err(error) => Response::error(request.id, error.code, &error.message),
         },
+        Command::WechatLoginStart => {
+            let channel = desktop_channel(&shared, crate::login::WECHAT_LOGIN_CHANNEL);
+            let permitted = crate::login::permitted(channel.as_ref());
+            crate::login::start(request.id, permitted, channel).await
+        }
+        Command::WechatLoginStatus {
+            login_id,
+            verify_code,
+        } => {
+            let channel = desktop_channel(&shared, crate::login::WECHAT_LOGIN_CHANNEL);
+            let permitted = crate::login::permitted(channel.as_ref());
+            // Every login status is one official long poll, so it consumes the
+            // same sliding-window budget as the other blocking channel calls.
+            let budget = &shared.budget;
+            let rate = shared.policy.rate;
+            crate::login::status(
+                request.id,
+                permitted,
+                channel,
+                &login_id,
+                verify_code.as_ref().map(|code| code.as_str()),
+                || {
+                    budget
+                        .lock()
+                        .unwrap()
+                        .check_and_record(rate, now_unix_ms())
+                        .map_err(|error| error.to_string())
+                },
+            )
+            .await
+        }
+        Command::WechatLogout => {
+            crate::login::logout(
+                request.id,
+                desktop_channel(&shared, crate::login::WECHAT_LOGIN_CHANNEL),
+            )
+            .await
+        }
         Command::Subscribe {
             conversation_id,
             after,
@@ -2101,7 +2143,9 @@ async fn desktop_conversation(
     .map_err(|_| DesktopCommandError::internal("desktop conversation task failed"))?
 }
 
+#[cfg(test)]
 const MAX_DESKTOP_TARGET_LABEL_CHARS: usize = 256;
+#[cfg(test)]
 const MAX_DESKTOP_TARGET_LABEL_BYTES: usize = 1024;
 
 /// Daemon-side validation point for the display label that a caller must
@@ -2112,6 +2156,7 @@ const MAX_DESKTOP_TARGET_LABEL_BYTES: usize = 1024;
 /// The forbidden-character check runs on the raw value before trimming, so an
 /// invisible or bidirectional character at either boundary is rejected rather
 /// than silently stripped. Only ordinary Unicode whitespace is trimmed.
+#[cfg(test)]
 fn normalize_desktop_target_label(raw: &str) -> EmoResult<&str> {
     if raw.chars().any(is_forbidden_desktop_label_char) {
         return Err(EmoError::InvalidInput(
@@ -2135,6 +2180,7 @@ fn normalize_desktop_target_label(raw: &str) -> EmoResult<&str> {
     Ok(trimmed)
 }
 
+#[cfg(test)]
 fn is_forbidden_desktop_label_char(character: char) -> bool {
     character.is_control()
         || matches!(
@@ -2457,7 +2503,7 @@ async fn send_message(
     file_name: Option<&str>,
     reply_to: Option<&str>,
     email: Option<&serde_json::Value>,
-    desktop_target_label: Option<&str>,
+    _desktop_target_label: Option<&str>,
 ) -> EmoResult<SentRef> {
     let body = decode_body(body_base64, &shared.policy)?;
     // Step 1: policy. Email destinations are governed by the draft binding and
@@ -2524,31 +2570,6 @@ async fn send_message(
                 .into(),
         ));
     }
-    if channel_id == "wechat" {
-        // Personal WeChat verifies an explicitly chosen conversation and an
-        // outgoing bubble, so it cannot use the generic text path. Attachments
-        // and ambiguous or missing targets fail closed before any UI access.
-        if file_name.is_some() {
-            return Err(EmoError::DesktopUnsupported);
-        }
-        let Some(raw_label) = desktop_target_label else {
-            return Err(DesktopFailure::error(
-                DesktopConnectorState::Error,
-                DesktopReasonCode::ExplicitTargetLabelRequired,
-            ));
-        };
-        // Missing, empty, and whitespace-only labels are the same caller error
-        // and share one stable code. Character and length validation below
-        // keeps its own invalid_input code without echoing the value.
-        if raw_label.trim().is_empty() {
-            return Err(DesktopFailure::error(
-                DesktopConnectorState::Error,
-                DesktopReasonCode::ExplicitTargetLabelRequired,
-            ));
-        }
-        let target_label = normalize_desktop_target_label(raw_label)?;
-        return send_desktop_verified(shared, conversation_id, target_label, body).await;
-    }
     // A channel that requires an explicit human confirmation refuses a
     // direct send. The caller must prepare the send first and confirm it
     // with the one-time code.
@@ -2571,66 +2592,6 @@ async fn send_message(
         reply_to,
     )
     .await
-}
-
-/// Personal WeChat explicit send. The adapter owns readiness and identity
-/// verification; this wrapper keeps the shared preflight, budget, and
-/// metadata-only recording rules. The label is used only for this call and is
-/// never recorded or logged.
-async fn send_desktop_verified(
-    shared: &Shared,
-    conversation_id: &str,
-    target_label: &str,
-    body: SecretBytes,
-) -> EmoResult<SentRef> {
-    validate_send_recipient("wechat", conversation_id)?;
-    validate_send_content("wechat", &body, None)?;
-    shared.policy.check_size(body.len())?;
-    let body_size = body.len();
-
-    let channel = shared
-        .channels
-        .read()
-        .unwrap()
-        .get("wechat")
-        .cloned()
-        .ok_or(EmoError::ChannelUnavailable)?;
-    // Charge only after every preflight check and immediately before the one
-    // adapter call. There is deliberately no retry path.
-    let now = now_unix_ms();
-    shared
-        .budget
-        .lock()
-        .unwrap()
-        .check_and_record(shared.policy.rate, now)?;
-
-    let target_id = conversation_id.to_owned();
-    let label = target_label.to_owned();
-    let result = tokio::task::spawn_blocking(move || {
-        let connector = channel.desktop_connector().ok_or_else(|| {
-            DesktopFailure::new(
-                DesktopConnectorState::Error,
-                DesktopReasonCode::UnsupportedHost,
-            )
-        })?;
-        let status = connector.status();
-        if status.state != DesktopConnectorState::Ready {
-            return Err(DesktopFailure::new(status.state, status.reason));
-        }
-        connector.send_text_verified(&target_id, &label, &body)
-    })
-    .await
-    .map_err(|_| {
-        DesktopFailure::error(
-            DesktopConnectorState::Error,
-            DesktopReasonCode::InternalError,
-        )
-    })?;
-    let result = result.map_err(|failure| EmoError::Desktop {
-        state: failure.state,
-        reason: failure.reason,
-    });
-    record_outbound_result(shared, "wechat", conversation_id, body_size, result, now).await
 }
 
 /// A desktop press whose outgoing bubble was not confirmed is not a failed
@@ -3010,188 +2971,6 @@ mod tests {
         }
     }
 
-    struct DesktopRecordingChannel {
-        state: Mutex<DesktopConnectorState>,
-        verified_sends: AtomicUsize,
-        labels: Mutex<Vec<String>>,
-        targets: Mutex<Vec<String>>,
-        unconfirmed: bool,
-    }
-
-    impl DesktopRecordingChannel {
-        fn ready() -> Arc<Self> {
-            Self::with_options(DesktopConnectorState::Ready, false)
-        }
-
-        fn with_options(state: DesktopConnectorState, unconfirmed: bool) -> Arc<Self> {
-            Arc::new(Self {
-                state: Mutex::new(state),
-                verified_sends: AtomicUsize::new(0),
-                labels: Mutex::new(Vec::new()),
-                targets: Mutex::new(Vec::new()),
-                unconfirmed,
-            })
-        }
-
-        fn with_state(state: DesktopConnectorState) -> Arc<Self> {
-            Self::with_options(state, false)
-        }
-
-        fn unconfirmed() -> Arc<Self> {
-            Self::with_options(DesktopConnectorState::Ready, true)
-        }
-
-        fn recorded(&self) -> (usize, Vec<String>, Vec<String>) {
-            (
-                self.verified_sends.load(AtomicOrdering::SeqCst),
-                self.labels.lock().unwrap().clone(),
-                self.targets.lock().unwrap().clone(),
-            )
-        }
-    }
-
-    #[async_trait]
-    impl EventSource for DesktopRecordingChannel {
-        fn id(&self) -> &str {
-            "wechat"
-        }
-
-        async fn next_event(&self) -> Option<InboundMessage> {
-            None
-        }
-    }
-
-    #[async_trait]
-    impl ChannelSender for DesktopRecordingChannel {
-        async fn send_text(
-            &self,
-            _conversation_id: &str,
-            _text: &SecretBytes,
-            _reply_to: Option<&str>,
-        ) -> EmoResult<SentRef> {
-            // Personal WeChat must never take the generic text path.
-            Err(EmoError::DesktopUnsupported)
-        }
-
-        async fn send_file(
-            &self,
-            _conversation_id: &str,
-            _file_name: &str,
-            _bytes: &SecretBytes,
-            _reply_to: Option<&str>,
-        ) -> EmoResult<SentRef> {
-            Err(EmoError::DesktopUnsupported)
-        }
-
-        async fn download_file(
-            &self,
-            _attachment: &AttachmentRef,
-            _destination: &std::path::Path,
-        ) -> EmoResult<u64> {
-            Err(EmoError::DesktopUnsupported)
-        }
-    }
-
-    impl DesktopConnector for DesktopRecordingChannel {
-        fn id(&self) -> &str {
-            "wechat"
-        }
-
-        fn status(&self) -> DesktopStatus {
-            DesktopStatus::new(
-                "wechat",
-                *self.state.lock().unwrap(),
-                DesktopReasonCode::None,
-                emo_core::DesktopCapabilities::ready(true),
-                Some("fixture".into()),
-            )
-        }
-
-        fn list_visible_conversations(&self) -> Result<Vec<DesktopConversation>, DesktopFailure> {
-            Ok(Vec::new())
-        }
-
-        fn read_visible_conversation(&self) -> Result<DesktopConversationView, DesktopFailure> {
-            Ok(DesktopConversationView {
-                target_id: "wechat:fixture".into(),
-                label: None,
-                messages: Vec::new(),
-            })
-        }
-
-        fn send_text_verified(
-            &self,
-            target_id: &str,
-            target_label: &str,
-            text: &SecretBytes,
-        ) -> Result<SentRef, DesktopFailure> {
-            self.verified_sends.fetch_add(1, AtomicOrdering::SeqCst);
-            self.labels.lock().unwrap().push(target_label.to_owned());
-            self.targets.lock().unwrap().push(target_id.to_owned());
-            if self.unconfirmed {
-                // Simulates a pressed send whose outgoing bubble was not
-                // confirmed; the message may or may not have been delivered.
-                return Err(DesktopFailure::new(
-                    DesktopConnectorState::Error,
-                    DesktopReasonCode::SendConfirmationMissing,
-                ));
-            }
-            Ok(SentRef {
-                channel: "wechat".into(),
-                conversation_id: target_id.to_owned(),
-                message_id: "desktop-fixture-1".into(),
-                timestamp: now_unix_ms(),
-                size: text.len(),
-            })
-        }
-    }
-
-    impl Channel for DesktopRecordingChannel {
-        fn info(&self) -> ChannelInfo {
-            ChannelInfo {
-                id: "wechat".into(),
-                display_name: "微信".into(),
-                connected: true,
-                degraded: false,
-                can_send_text: true,
-                can_send_file: false,
-                can_download: false,
-                readiness: None,
-            }
-        }
-
-        fn desktop_connector(&self) -> Option<&dyn DesktopConnector> {
-            Some(self)
-        }
-    }
-
-    fn desktop_send_fixture(
-        conversation_id: &str,
-        label: Option<&str>,
-        file_name: Option<&str>,
-    ) -> Command {
-        Command::SendMessage {
-            channel: "wechat".into(),
-            conversation_id: conversation_id.into(),
-            body_base64: Zeroizing::new(STANDARD.encode("desktop-body-canary")),
-            file_name: file_name.map(str::to_owned),
-            reply_to: None,
-            email: None,
-            desktop_target_label: label.map(str::to_owned),
-        }
-    }
-
-    fn desktop_send_config() -> ServerConfig {
-        ServerConfig {
-            policy: Policy {
-                allow_send: true,
-                allowed_channels: vec!["wechat".into()],
-                ..Policy::default()
-            },
-            ..ServerConfig::default()
-        }
-    }
-
     fn send_fixture(channel: &str, conversation_id: &str) -> Command {
         Command::SendMessage {
             channel: channel.into(),
@@ -3200,233 +2979,20 @@ mod tests {
             file_name: None,
             reply_to: None,
             email: None,
-
             desktop_target_label: None,
         }
     }
 
-    #[tokio::test]
-    async fn wechat_send_unifies_missing_empty_and_blank_labels() {
-        let temp = tempfile::tempdir().unwrap();
-        let paths = EmoPaths::from_home(temp.path().join("emo"));
-        let channel = DesktopRecordingChannel::ready();
-        let daemon = start(
-            paths.clone(),
-            desktop_send_config(),
-            vec![channel.clone() as Arc<dyn Channel>],
-        )
-        .await
-        .unwrap();
-        let client = crate::IpcClient::new(&paths);
-
-        // Not passed, empty string, ASCII spaces, full-width spaces, and
-        // control whitespace all share one stable caller-error code.
-        for label in [
-            None,
-            Some(""),
-            Some("   "),
-            Some("\u{3000}\u{3000}"),
-            Some("\t\n"),
-        ] {
-            let error = client
-                .request(desktop_send_fixture("wechat:target", label, None))
-                .await
-                .unwrap_err();
-            assert!(
-                matches!(
-                    error,
-                    EmoError::Desktop {
-                        state: DesktopConnectorState::Error,
-                        reason: DesktopReasonCode::ExplicitTargetLabelRequired,
-                    }
-                ),
-                "label {label:?} must share the missing-label code"
-            );
-            assert!(!error.to_string().contains("desktop-body-canary"));
+    fn send_fixture_with_label(channel: &str, conversation_id: &str, label: &str) -> Command {
+        Command::SendMessage {
+            channel: channel.into(),
+            conversation_id: conversation_id.into(),
+            body_base64: Zeroizing::new(STANDARD.encode("fixture-body-canary")),
+            file_name: None,
+            reply_to: None,
+            email: None,
+            desktop_target_label: Some(label.into()),
         }
-        assert_eq!(channel.recorded(), (0, Vec::new(), Vec::new()));
-        daemon.shutdown().await.unwrap();
-
-        let store = FactStore::open_existing(paths.database()).unwrap();
-        assert!(store.list(10).unwrap().is_empty());
-    }
-
-    #[tokio::test]
-    async fn wechat_send_with_the_explicit_label_uses_the_desktop_path() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path();
-        let paths = EmoPaths::from_home(root.join("emo"));
-        let channel = DesktopRecordingChannel::ready();
-        let label = "Alice 张";
-        let daemon = start(
-            paths.clone(),
-            desktop_send_config(),
-            vec![channel.clone() as Arc<dyn Channel>],
-        )
-        .await
-        .unwrap();
-        let client = crate::IpcClient::new(&paths);
-
-        let ResponseBody::Sent { sent } = client
-            .request(desktop_send_fixture("wechat:target", Some(label), None))
-            .await
-            .unwrap()
-        else {
-            panic!("expected a sent response");
-        };
-        assert_eq!(sent.channel, "wechat");
-        assert_eq!(sent.conversation_id, "wechat:target");
-        assert_eq!(
-            channel.recorded(),
-            (1, vec![label.to_owned()], vec!["wechat:target".to_owned()])
-        );
-        daemon.shutdown().await.unwrap();
-
-        let store = FactStore::open_existing(paths.database()).unwrap();
-        let facts = store.list(10).unwrap();
-        assert_eq!(facts.len(), 1);
-        assert_eq!(facts[0].status, TaskStatus::Sent);
-        assert_eq!(facts[0].conversation_id, "wechat:target");
-        let rendered = serde_json::to_string(&facts).unwrap();
-        assert!(!rendered.contains(label));
-        assert!(!rendered.contains("desktop-body-canary"));
-
-        let home = paths.database().parent().unwrap().to_owned();
-        for entry in std::fs::read_dir(home).unwrap() {
-            let entry = entry.unwrap();
-            if !entry.file_type().unwrap().is_file() {
-                continue;
-            }
-            let bytes = std::fs::read(entry.path()).unwrap();
-            for needle in [label, "desktop-body-canary"] {
-                assert!(
-                    !bytes
-                        .windows(needle.len())
-                        .any(|window| window == needle.as_bytes()),
-                    "desktop UI content persisted in {}",
-                    entry.path().display()
-                );
-            }
-        }
-    }
-
-    #[tokio::test]
-    async fn wechat_send_rejects_an_invisible_label_without_echoing_it() {
-        let temp = tempfile::tempdir().unwrap();
-        let paths = EmoPaths::from_home(temp.path().join("emo"));
-        let channel = DesktopRecordingChannel::ready();
-        let daemon = start(
-            paths.clone(),
-            desktop_send_config(),
-            vec![channel.clone() as Arc<dyn Channel>],
-        )
-        .await
-        .unwrap();
-        let client = crate::IpcClient::new(&paths);
-
-        let label = "秘密联系人\u{061C}";
-        let error = client
-            .request(desktop_send_fixture("wechat:target", Some(label), None))
-            .await
-            .unwrap_err();
-        assert!(matches!(error, EmoError::InvalidInput(_)));
-        assert!(!error.to_string().contains("秘密联系人"));
-        assert!(!error.to_string().contains("desktop-body-canary"));
-        assert_eq!(channel.recorded(), (0, Vec::new(), Vec::new()));
-        daemon.shutdown().await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn wechat_send_rejects_attachments_before_touching_the_connector() {
-        let temp = tempfile::tempdir().unwrap();
-        let paths = EmoPaths::from_home(temp.path().join("emo"));
-        let channel = DesktopRecordingChannel::ready();
-        let daemon = start(
-            paths.clone(),
-            desktop_send_config(),
-            vec![channel.clone() as Arc<dyn Channel>],
-        )
-        .await
-        .unwrap();
-        let client = crate::IpcClient::new(&paths);
-
-        let error = client
-            .request(desktop_send_fixture(
-                "wechat:target",
-                Some("Alice"),
-                Some("fixture.bin"),
-            ))
-            .await
-            .unwrap_err();
-        assert!(matches!(error, EmoError::DesktopUnsupported));
-        assert_eq!(channel.recorded(), (0, Vec::new(), Vec::new()));
-        daemon.shutdown().await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn wechat_send_requires_a_ready_connector() {
-        let temp = tempfile::tempdir().unwrap();
-        let paths = EmoPaths::from_home(temp.path().join("emo"));
-        let channel = DesktopRecordingChannel::with_state(DesktopConnectorState::Locked);
-        let daemon = start(
-            paths.clone(),
-            desktop_send_config(),
-            vec![channel.clone() as Arc<dyn Channel>],
-        )
-        .await
-        .unwrap();
-        let client = crate::IpcClient::new(&paths);
-
-        let error = client
-            .request(desktop_send_fixture("wechat:target", Some("Alice"), None))
-            .await
-            .unwrap_err();
-        assert!(matches!(
-            error,
-            EmoError::Desktop {
-                state: DesktopConnectorState::Locked,
-                ..
-            }
-        ));
-        assert_eq!(channel.recorded(), (0, Vec::new(), Vec::new()));
-        daemon.shutdown().await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn unconfirmed_wechat_send_does_not_write_a_failed_fact() {
-        let temp = tempfile::tempdir().unwrap();
-        let paths = EmoPaths::from_home(temp.path().join("emo"));
-        let channel = DesktopRecordingChannel::unconfirmed();
-        let daemon = start(
-            paths.clone(),
-            desktop_send_config(),
-            vec![channel.clone() as Arc<dyn Channel>],
-        )
-        .await
-        .unwrap();
-        let client = crate::IpcClient::new(&paths);
-
-        let error = client
-            .request(desktop_send_fixture("wechat:target", Some("Alice"), None))
-            .await
-            .unwrap_err();
-        assert!(matches!(
-            error,
-            EmoError::Desktop {
-                reason: DesktopReasonCode::SendConfirmationMissing,
-                ..
-            }
-        ));
-        assert_eq!(channel.recorded().0, 1, "the press was attempted");
-        daemon.shutdown().await.unwrap();
-
-        let store = FactStore::open_existing(paths.database()).unwrap();
-        let facts = store.list(10).unwrap();
-        assert!(
-            facts.is_empty(),
-            "an unconfirmed send must leave the task fact table empty: neither Sent nor \
-             Failed may be written, because the bubble may already be delivered"
-        );
     }
 
     #[tokio::test]
@@ -3450,15 +3016,7 @@ mod tests {
         .unwrap();
         let client = crate::IpcClient::new(&paths);
 
-        let mut command = send_fixture("feishu", "oc_any");
-        let Command::SendMessage {
-            desktop_target_label,
-            ..
-        } = &mut command
-        else {
-            panic!("expected a send command");
-        };
-        *desktop_target_label = Some("must-be-ignored".into());
+        let command = send_fixture_with_label("feishu", "oc_any", "must-be-ignored");
         let ResponseBody::Sent { sent } = client.request(command).await.unwrap() else {
             panic!("expected a sent response");
         };
@@ -4964,6 +4522,7 @@ mod tests {
     }
 
     struct FakeApprovalChannel {
+        channel: String,
         consumed: AtomicBool,
         send_calls: std::sync::atomic::AtomicUsize,
         validation_barrier: Arc<tokio::sync::Barrier>,
@@ -4975,7 +4534,16 @@ mod tests {
         }
 
         fn with_validation_barrier(parties: usize) -> Arc<Self> {
+            Self::with_channel_and_validation_barrier("x", parties)
+        }
+
+        fn with_channel(channel: &str) -> Arc<Self> {
+            Self::with_channel_and_validation_barrier(channel, 1)
+        }
+
+        fn with_channel_and_validation_barrier(channel: &str, parties: usize) -> Arc<Self> {
             Arc::new(Self {
+                channel: channel.into(),
                 consumed: AtomicBool::new(false),
                 send_calls: std::sync::atomic::AtomicUsize::new(0),
                 validation_barrier: Arc::new(tokio::sync::Barrier::new(parties)),
@@ -5000,7 +4568,7 @@ mod tests {
     #[async_trait::async_trait]
     impl emo_core::EventSource for FakeApprovalChannel {
         fn id(&self) -> &str {
-            "x"
+            &self.channel
         }
 
         async fn next_event(&self) -> Option<InboundMessage> {
@@ -5038,12 +4606,124 @@ mod tests {
         }
     }
 
+    /// A channel that exposes the official WeChat iLink login surface, like
+    /// the real adapter. It never reaches the network and never returns a
+    /// credential.
+    struct FakeLoginChannel {
+        channel: String,
+        login_starts: std::sync::atomic::AtomicUsize,
+        login_statuses: std::sync::atomic::AtomicUsize,
+    }
+
+    impl FakeLoginChannel {
+        fn new(channel: &str) -> Arc<Self> {
+            Arc::new(Self {
+                channel: channel.into(),
+                login_starts: std::sync::atomic::AtomicUsize::new(0),
+                login_statuses: std::sync::atomic::AtomicUsize::new(0),
+            })
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl emo_core::EventSource for FakeLoginChannel {
+        fn id(&self) -> &str {
+            &self.channel
+        }
+
+        async fn next_event(&self) -> Option<InboundMessage> {
+            None
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl emo_core::ChannelSender for FakeLoginChannel {
+        async fn send_text(
+            &self,
+            _conversation_id: &str,
+            _text: &SecretBytes,
+            _reply_to: Option<&str>,
+        ) -> EmoResult<SentRef> {
+            Err(EmoError::NotPermitted)
+        }
+
+        async fn send_file(
+            &self,
+            _conversation_id: &str,
+            _file_name: &str,
+            _bytes: &SecretBytes,
+            _reply_to: Option<&str>,
+        ) -> EmoResult<SentRef> {
+            Err(EmoError::NotPermitted)
+        }
+
+        async fn download_file(
+            &self,
+            _attachment: &emo_core::AttachmentRef,
+            _destination: &std::path::Path,
+        ) -> EmoResult<u64> {
+            Err(EmoError::NotPermitted)
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl emo_core::Channel for FakeLoginChannel {
+        fn info(&self) -> emo_core::ChannelInfo {
+            emo_core::ChannelInfo {
+                id: self.channel.clone(),
+                display_name: self.channel.clone(),
+                connected: false,
+                degraded: false,
+                can_send_text: false,
+                can_send_file: false,
+                can_download: false,
+                readiness: Some(emo_core::ChannelReadiness::MissingCredentials),
+            }
+        }
+
+        fn login(&self) -> Option<&dyn emo_core::LoginChannel> {
+            Some(self)
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl emo_core::LoginChannel for FakeLoginChannel {
+        async fn login_start(&self) -> EmoResult<emo_core::LoginStart> {
+            self.login_starts.fetch_add(1, Ordering::SeqCst);
+            Ok(emo_core::LoginStart {
+                channel: self.channel.clone(),
+                login_id: "synthetic-login".into(),
+                qr_url: "https://fixture.invalid/qr".into(),
+                expires_in_ms: Some(60_000),
+            })
+        }
+
+        async fn login_status(
+            &self,
+            _login_id: &str,
+            _verify_code: Option<&str>,
+        ) -> EmoResult<emo_core::LoginStatusView> {
+            self.login_statuses.fetch_add(1, Ordering::SeqCst);
+            Ok(emo_core::LoginStatusView {
+                channel: self.channel.clone(),
+                login_id: "synthetic-login".into(),
+                state: emo_core::LoginState::Waiting,
+                needs_verify_code: false,
+                message: "waiting for the owner to scan".into(),
+            })
+        }
+
+        async fn logout(&self) -> EmoResult<()> {
+            Ok(())
+        }
+    }
+
     #[async_trait::async_trait]
     impl emo_core::Channel for FakeApprovalChannel {
         fn info(&self) -> emo_core::ChannelInfo {
             emo_core::ChannelInfo {
-                id: "x".into(),
-                display_name: "X".into(),
+                id: self.channel.clone(),
+                display_name: self.channel.clone(),
                 connected: true,
                 degraded: false,
                 can_send_text: true,
@@ -5066,7 +4746,7 @@ mod tests {
             text: &SecretBytes,
         ) -> EmoResult<emo_core::SendPreview> {
             Ok(emo_core::SendPreview {
-                channel: "x".into(),
+                channel: self.channel.clone(),
                 conversation_id: conversation_id.into(),
                 target_display: conversation_id.into(),
                 body_size: text.len(),
@@ -5104,7 +4784,7 @@ mod tests {
             admit()?;
             self.send_calls.fetch_add(1, Ordering::SeqCst);
             Ok(SentRef {
-                channel: "x".into(),
+                channel: self.channel.clone(),
                 conversation_id: conversation_id.into(),
                 message_id: "synthetic-send".into(),
                 timestamp: now_unix_ms(),
@@ -5136,6 +4816,7 @@ mod tests {
         policy: Policy,
     ) -> Arc<Shared> {
         let (shutdown_tx, _shutdown_rx) = watch::channel(false);
+        let channel_id = channel.id().to_owned();
         Arc::new(Shared {
             token: Zeroizing::new("synthetic-token".into()),
             ring: Mutex::new(BoundedRing::new(RingConfig::default())),
@@ -5144,7 +4825,7 @@ mod tests {
             waiters: Arc::new(Mutex::new(WaiterRegistry::default())),
             cancel_events: watch::channel(0).0,
             message_events: watch::channel(0).0,
-            channels: RwLock::new(HashMap::from([("x".to_owned(), channel)])),
+            channels: RwLock::new(HashMap::from([(channel_id, channel)])),
             webhooks: WebhookRegistry::default(),
             webhook_listener_ready: AtomicBool::new(false),
             policy,
@@ -5196,6 +4877,124 @@ mod tests {
         .unwrap_err();
         assert!(matches!(error, EmoError::SendConfirmationRequired));
         assert_eq!(channel.send_calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn wechat_login_dispatch_works_without_send_permission() {
+        // The documented setup is `EMO_WECHAT_ILINK=1` only. The default
+        // policy denies sending, and a login is not a send, so the login must
+        // still be reachable.
+        let channel = FakeLoginChannel::new("wechat");
+        let shared = shared_for_test_with_policy(
+            FactStore::open_in_memory().unwrap(),
+            channel.clone(),
+            Policy {
+                // A tight window makes the budget charge observable.
+                rate: emo_core::RateBudget {
+                    per_minute: 1,
+                    per_hour: 1,
+                },
+                ..Policy::default()
+            },
+        );
+        assert!(!shared.policy.permits_channel("wechat"));
+
+        let request = Request {
+            protocol: emo_core::PROTOCOL_VERSION,
+            token: Zeroizing::new("synthetic-token".to_owned()),
+            id: 21,
+            command: Command::WechatLoginStart,
+        };
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        drop(shutdown_tx);
+        let (out_tx, _out_rx) = mpsc::channel(1);
+        let outcome = dispatch(Arc::clone(&shared), request, shutdown_rx, out_tx).await;
+        match outcome.response.as_ref().map(|response| &response.body) {
+            Some(ResponseBody::LoginStarted { start }) => {
+                assert_eq!(start.channel, "wechat");
+                assert_eq!(start.login_id, "synthetic-login");
+            }
+            other => panic!("expected a login start response, got {other:?}"),
+        }
+        assert_eq!(channel.login_starts.load(Ordering::SeqCst), 1);
+
+        // A status poll is reachable too, and it is charged to the budget.
+        let request = Request {
+            protocol: emo_core::PROTOCOL_VERSION,
+            token: Zeroizing::new("synthetic-token".to_owned()),
+            id: 22,
+            command: Command::WechatLoginStatus {
+                login_id: "synthetic-login".into(),
+                verify_code: None,
+            },
+        };
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        drop(shutdown_tx);
+        let (out_tx, _out_rx) = mpsc::channel(1);
+        let outcome = dispatch(Arc::clone(&shared), request, shutdown_rx, out_tx).await;
+        assert!(matches!(
+            outcome.response.as_ref().map(|response| &response.body),
+            Some(ResponseBody::LoginStatus { .. })
+        ));
+        assert_eq!(channel.login_statuses.load(Ordering::SeqCst), 1);
+        // The budget tracker recorded exactly one login poll, so a second
+        // charge inside the same window is refused.
+        let exhausted = shared
+            .budget
+            .lock()
+            .unwrap()
+            .check_and_record(shared.policy.rate, now_unix_ms());
+        assert!(
+            matches!(exhausted, Err(EmoError::BudgetExceeded { .. })),
+            "the login poll must have been charged to the budget"
+        );
+
+        // A second status poll inside the same window is refused before it
+        // reaches the channel.
+        let request = Request {
+            protocol: emo_core::PROTOCOL_VERSION,
+            token: Zeroizing::new("synthetic-token".to_owned()),
+            id: 24,
+            command: Command::WechatLoginStatus {
+                login_id: "synthetic-login".into(),
+                verify_code: None,
+            },
+        };
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        drop(shutdown_tx);
+        let (out_tx, _out_rx) = mpsc::channel(1);
+        let outcome = dispatch(Arc::clone(&shared), request, shutdown_rx, out_tx).await;
+        match outcome.response.as_ref().map(|response| &response.body) {
+            Some(ResponseBody::Error { code, .. }) => assert_eq!(code, "budget_exceeded"),
+            other => panic!("expected a budget error, got {other:?}"),
+        }
+        assert_eq!(channel.login_statuses.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn wechat_login_dispatch_is_denied_without_the_channel() {
+        // No WeChat channel is loaded: the login surface must not exist.
+        let channel = FakeLoginChannel::new("x");
+        let shared = shared_for_test_with_policy(
+            FactStore::open_in_memory().unwrap(),
+            channel.clone(),
+            Policy::default(),
+        );
+        let request = Request {
+            protocol: emo_core::PROTOCOL_VERSION,
+            token: Zeroizing::new("synthetic-token".to_owned()),
+            id: 23,
+            command: Command::WechatLoginStart,
+        };
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        drop(shutdown_tx);
+        let (out_tx, _out_rx) = mpsc::channel(1);
+        let outcome = dispatch(Arc::clone(&shared), request, shutdown_rx, out_tx).await;
+        match outcome.response.as_ref().map(|response| &response.body) {
+            Some(ResponseBody::Error { code, .. }) => assert_eq!(code, "login_unavailable"),
+            other => panic!("expected a login unavailable response, got {other:?}"),
+        }
+        assert_eq!(channel.login_starts.load(Ordering::SeqCst), 0);
     }
 
     #[tokio::test]
@@ -5255,6 +5054,36 @@ mod tests {
         ));
         let encoded = serde_json::to_value(outcome.response).unwrap();
         assert_eq!(encoded["kind"], "sent");
+        assert_eq!(channel.send_calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn confirmed_wechat_send_dispatch_returns_sent_after_adapter_success() {
+        let channel = FakeApprovalChannel::with_channel("wechat");
+        let shared =
+            shared_for_store_and_channel(FactStore::open_in_memory().unwrap(), channel.clone());
+        let request = Request {
+            protocol: emo_core::PROTOCOL_VERSION,
+            token: Zeroizing::new("synthetic-token".to_owned()),
+            id: 9,
+            command: Command::SendMessageConfirmed {
+                channel: "wechat".into(),
+                conversation_id: "wechat:user".into(),
+                body_base64: Zeroizing::new(BASE64.encode(b"synthetic body")),
+                approval_id: "synthetic-approval".into(),
+                confirmation_code: "synthetic-code".into(),
+            },
+        };
+
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        drop(shutdown_tx);
+        let (out_tx, _out_rx) = mpsc::channel(1);
+        let outcome = dispatch(Arc::clone(&shared), request, shutdown_rx, out_tx).await;
+        let ResponseBody::Sent { sent } = outcome.response.unwrap().body else {
+            panic!("expected a sent WeChat response");
+        };
+        assert_eq!(sent.channel, "wechat");
+        assert_eq!(sent.conversation_id, "wechat:user");
         assert_eq!(channel.send_calls.load(Ordering::SeqCst), 1);
     }
 
@@ -5517,7 +5346,7 @@ mod tests {
             _text: &SecretBytes,
             _reply_to: Option<&str>,
         ) -> EmoResult<SentRef> {
-            Err(EmoError::Channel("unconfirmed fixture outcome".into()))
+            Err(EmoError::DeliveryOutcomeUnknown)
         }
 
         async fn send_file(
@@ -5527,7 +5356,7 @@ mod tests {
             _bytes: &SecretBytes,
             _reply_to: Option<&str>,
         ) -> EmoResult<SentRef> {
-            Err(EmoError::Channel("unconfirmed fixture outcome".into()))
+            Err(EmoError::DeliveryOutcomeUnknown)
         }
 
         async fn download_file(
@@ -5556,7 +5385,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn unconfirmed_send_is_recorded_as_failed_not_sent() {
+    async fn unknown_send_outcome_is_not_recorded_as_failed_or_sent() {
         let temp = tempfile::tempdir().unwrap();
         let paths = EmoPaths::from_home(temp.path().join("emo"));
         let daemon = start(
@@ -5588,17 +5417,12 @@ mod tests {
             })
             .await
             .unwrap_err();
-        // The stable error code is the contract; the diagnostic prose is not.
-        // The adapter refused the send, so the failure is a channel failure
-        // and not a policy or argument rejection.
-        assert!(matches!(error, EmoError::Channel(_)));
+        assert!(matches!(error, EmoError::DeliveryOutcomeUnknown));
         daemon.shutdown().await.unwrap();
 
         let store = FactStore::open_existing(paths.database()).unwrap();
         let facts = store.list(10).unwrap();
-        assert_eq!(facts.len(), 1);
-        assert_eq!(facts[0].status, TaskStatus::Failed);
-        assert!(!facts.iter().any(|fact| fact.status == TaskStatus::Sent));
+        assert!(facts.is_empty());
     }
 
     #[test]

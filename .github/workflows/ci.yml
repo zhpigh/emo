@@ -10,7 +10,18 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  # Key by PR and exact head SHA, never by refs/pull/N/merge.
+  # For a pull_request event github.ref is refs/pull/N/merge, which is the
+  # same value for every head of one PR, so cancel-in-progress made a newer
+  # head cancel the older head's gate. A cancelled job reports
+  # conclusion=cancelled with an empty runner_name and no steps, which reads
+  # exactly like a failure. Keying by the head SHA keeps every head's gate
+  # independent and truthful, so cancel-in-progress now only drops a
+  # redundant duplicate of the very same head. The PR number keeps two PRs
+  # that share one head commit in separate groups. A push event falls back to
+  # the branch ref, so a newer master push still cancels the master push it
+  # supersedes.
+  group: ci-${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha || github.ref }}
   cancel-in-progress: true
 
 env:
@@ -156,14 +167,18 @@ jobs:
           EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
-          [[ "$EVENT_NAME" == pull_request ]]
-          [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]
-          [[ "$MERGE_CANDIDATE_SHA" =~ ^[0-9a-f]{40}$ ]]
-          [[ "$EXPECTED_SHA" == "$HEAD_SHA" ]]
+          # Every assertion in this step uses `[[ ... ]] || exit 1`: this job
+          # runs on macos-latest, whose bash 3.2 does not abort on a failing
+          # compound command in statement position, so a bare `[[ ]]` here
+          # would silently pass. `|| exit 1` aborts on both bash 3.2 and bash 5.
+          [[ "$EVENT_NAME" == pull_request ]] || exit 1
+          [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          [[ "$MERGE_CANDIDATE_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          [[ "$EXPECTED_SHA" == "$HEAD_SHA" ]] || exit 1
           actual=$(git rev-parse HEAD)
           printf 'event=%s\nhead_sha=%s\nmerge_candidate_sha=%s\nactual_checkout_sha=%s\n' \
             "$EVENT_NAME" "$HEAD_SHA" "$MERGE_CANDIDATE_SHA" "$actual"
-          [[ "$actual" == "$EXPECTED_SHA" ]]
+          [[ "$actual" == "$EXPECTED_SHA" ]] || exit 1
       - name: Prove the macOS-only regression tests are present on this checkout
         env:
           SOURCE_FILE: crates/emo-channel-wechat-desktop/src/macos.rs
@@ -199,27 +214,44 @@ jobs:
         uses: actions/checkout@v7
         with:
           ref: refs/pull/${{ github.event.pull_request.number }}/merge
-          fetch-depth: 2
+          # The identity step below compares the synthetic merge's first parent
+          # with the live base tip and proves the PR's recorded base is an
+          # ancestor of that parent. The live base tip needs the base branch
+          # ref, and the ancestry proof needs the history behind the recorded
+          # base, so the shallow depth-2 fetch of the merge commit alone is not
+          # enough.
+          fetch-depth: 0
       - name: Record and verify checkout identity
         env:
           EVENT_NAME: ${{ github.event_name }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          EVENT_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           MERGE_CANDIDATE_SHA: ${{ github.sha }}
           EXPECTED_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-          [[ "$EVENT_NAME" == pull_request ]]
-          [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]
-          [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]]
-          [[ "$MERGE_CANDIDATE_SHA" =~ ^[0-9a-f]{40}$ ]]
-          [[ "$EXPECTED_SHA" == "$MERGE_CANDIDATE_SHA" ]]
+          # Every assertion in this step uses `test` or `[[ ... ]] || exit 1`:
+          # this job runs on macos-latest, whose bash 3.2 does not abort on a
+          # failing compound command in statement position, so a bare `[[ ]]`
+          # here would silently pass. `test` and `|| exit 1` both abort on
+          # bash 3.2 and on bash 5.
+          [[ "$EVENT_NAME" == pull_request ]] || exit 1
+          [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          [[ "$EVENT_BASE_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          [[ "$MERGE_CANDIDATE_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          [[ "$EXPECTED_SHA" == "$MERGE_CANDIDATE_SHA" ]] || exit 1
           actual=$(git rev-parse HEAD)
-          printf 'event=%s\nhead_sha=%s\nbase_sha=%s\nmerge_candidate_sha=%s\nactual_checkout_sha=%s\n' \
-            "$EVENT_NAME" "$HEAD_SHA" "$BASE_SHA" "$MERGE_CANDIDATE_SHA" "$actual"
-          [[ "$actual" == "$EXPECTED_SHA" ]]
-          test "$(git rev-parse HEAD^1)" = "$BASE_SHA"
-          test "$(git rev-parse HEAD^2)" = "$HEAD_SHA"
+          base_tip=$(git rev-parse "refs/remotes/origin/$BASE_REF")
+          merge_parent1=$(git rev-parse HEAD^1)
+          merge_parent2=$(git rev-parse HEAD^2)
+          printf 'event=%s\nhead_sha=%s\nmerge_candidate_sha=%s\nactual_checkout_sha=%s\nbase_ref=%s\nbase_tip=%s\nmerge_parent1=%s\nmerge_parent2=%s\nevent_base_sha=%s\n' \
+            "$EVENT_NAME" "$HEAD_SHA" "$MERGE_CANDIDATE_SHA" "$actual" \
+            "$BASE_REF" "$base_tip" "$merge_parent1" "$merge_parent2" "$EVENT_BASE_SHA"
+          test "$actual" = "$EXPECTED_SHA"
+          test "$merge_parent2" = "$HEAD_SHA"
+          test "$merge_parent1" = "$base_tip"
+          git merge-base --is-ancestor "$EVENT_BASE_SHA" "$merge_parent1"
       - name: Prove the macOS-only regression tests are present on this checkout
         env:
           SOURCE_FILE: crates/emo-channel-wechat-desktop/src/macos.rs

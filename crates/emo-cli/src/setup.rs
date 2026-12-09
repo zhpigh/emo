@@ -2608,17 +2608,16 @@ pub fn guide_text() -> String {
          # emo\n\n\
          {ACCESS_DISCOVERY}\n\n\
          {PORTABLE_QUICKSTART}\n\n\
-         Official API channels: {official}. Personal WeChat (`wechat`, 微信) is a separate \
-         opt-in non-official desktop connector; WeCom (`wecom`, 企业微信) is not WeChat.\n\n\
+         Official API channels: {official}. Personal WeChat (`wechat`, 微信) uses the separate \
+         opt-in Tencent iLink/ClawBot beta direct-text connector; WeCom (`wecom`, 企业微信) is not WeChat.\n\n\
          emo runs one resident daemon at `$EMO_HOME` and exposes the standard tools through the stateless `emo` MCP server:\n\n\
          - `list_channels`\n- `list_conversations`\n- `read_messages`\n- `wait_messages`\n- `cancel_wait`\n- `send_message`\n- `desktop_status`\n\n\
          Feishu (`feishu`) and WeCom (`wecom`) are loaded only through runtime channel \
          plugins; install and enable those plugins before relying on them. Every other adapter \
-         keeps its host-native environment load path. Personal WeChat 4.2.1 is detection-only: \
-         use `desktop_status` with the opt-in connector (`EMO_WECHAT_DESKTOP=1`) on an unlocked, \
-         isolated macOS session with daemon Accessibility permission. Personal list, read, receive, \
-         and send are paused; compatibility fields do not enable them. WeCom is a separate official \
-         enterprise messaging channel. If tools report `daemon_incompatible`, the operator must stop \
+         keeps its host-native environment load path. Personal WeChat uses official iLink beta direct text: set `EMO_WECHAT_ILINK=1` with the \
+         owner-completed QR token/session metadata and exact `EMO_WECHAT_ILINK_ALLOWED_TARGETS`; \
+         groups/media are rejected and sends require one-time daemon approval. Token/session data \
+         stay in memory only. WeCom is a separate official enterprise messaging channel. If tools report `daemon_incompatible`, the operator must stop \
          the old daemon on the same home, confirm process exit and lock release, then explicitly \
          start and verify the new daemon before reconnecting this Harness.\n\n\
          Every tool is a request to the daemon over a local Unix socket. Direct channel traffic is outbound only; \
@@ -2643,12 +2642,12 @@ pub fn guide_text() -> String {
          Bare DingTalk, QQ, Discord, WeCom, Slack, Telegram, Mastodon, Teams, WhatsApp, Viber, and \
          Messenger ids are rejected; Matrix ids without the leading `!` are rejected. Slack, Google \
          Chat, Matrix, Mastodon, Teams, WhatsApp Cloud, Viber, and Messenger file sends and inbound \
-         media download are unsupported; WhatsApp Cloud also does not implement receive, replies, \
-         or templates. File sends on supported channels require `EMO_SEND_ROOT`; Telegram, Google \
+         media download are unsupported; WhatsApp Cloud does not implement reply references, attachments, or templates; inbound text requires the owner-gateway connection profile. File sends on supported channels require `EMO_SEND_ROOT`; Telegram, Google \
          Chat, Matrix, Mastodon, Teams, WhatsApp Cloud, Viber, and Messenger currently support text \
          only. Viber receive is blocked pending owner-approved HTTPS ingress through a user-owned gateway; \
-         WhatsApp Cloud and Messenger receive are not implemented. Do not claim Viber, WhatsApp \
-         Cloud, or Messenger can receive messages.\n\n\
+         Messenger receive remains unimplemented. WhatsApp Cloud inbound is limited to the owner-operated \
+         HTTPS gateway and private Unix ingress contract described in the channel guide; do not claim live \
+         Meta delivery without owner callback evidence.\n\n\
          Email (`email`, 邮件) is one unified channel: mailboxes and providers are internal \
          accounts, not separate channels. CLI email sends use the separate `emo --home <home> send --channel email` recipe: \
          one bounded JSON header line and the body via an in-memory stdin pipe, never argv or shell history. \
@@ -2677,15 +2676,16 @@ pub fn guide_text() -> String {
          Mastodon, WhatsApp, Viber, and Messenger ids are rejected; Matrix ids without the leading \
          `!` are rejected. LINE receive and daemon reply remain unavailable pending an owner-approved \
          inbound path; Viber receive is blocked pending owner-approved HTTPS ingress through a \
-         user-owned gateway; WhatsApp Cloud and Messenger receive are not implemented. Do not claim Viber, \
-         WhatsApp Cloud, or Messenger can receive messages. Slack, Google Chat, LINE, Matrix, \
+         user-owned gateway; Messenger receive remains unimplemented. WhatsApp Cloud inbound is limited to the owner-operated \
+         HTTPS gateway and private Unix ingress contract described in the channel guide; do not claim live \
+         Meta delivery without owner callback evidence. Slack, Google Chat, LINE, Matrix, \
          Mastodon, WhatsApp Cloud, Viber, and Messenger file sends and inbound media download are \
          unsupported. File sends on supported channels require `EMO_SEND_ROOT`; Telegram, LINE, \
          Google Chat, Matrix, Mastodon, WhatsApp Cloud, Viber, and Messenger currently support text \
          only.\n\n\
 Channel plugins do not grant attachment capability; sending is disabled until the daemon \
          operator explicitly enables it.\n\n\
-         WeChat (`wechat`, 微信) is a separate opt-in desktop channel for personal
+         WeChat (`wechat`, 微信) is a separate opt-in official iLink beta direct-text channel for personal
          accounts; do not treat WeCom as the WeChat channel.\n\n\
          Confirm the exact channel, destination and content or intended file with the user before sending. X requires the human-confirmed CLI flow; LINE is stricter: MCP and \
          non-interactive callers can only prepare an exact pending send and receive metadata only; \
@@ -3719,13 +3719,13 @@ mod tests {
             "manifest_version": 1,
             "id": id,
             "display_name": label,
-            "version": "0.1.0",
+            "version": "0.2.0",
             "plugin_type": "harness",
             "api_version": 1,
             "protocol_version": 1,
             "core_compatibility": {
                 "min_core_version": "0.1.0",
-                "max_core_version": "0.1.0"
+                "max_core_version": "0.2.0"
             },
             "entrypoint": format!("bin/emo-plugin-{id}"),
             "integrity": {

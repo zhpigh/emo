@@ -27,13 +27,13 @@ manifest-driven command execution.
   "manifest_version": 1,
   "id": "feishu",
   "display_name": "飞书",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "plugin_type": "channel",
   "api_version": 1,
   "protocol_version": 2,
   "core_compatibility": {
     "min_core_version": "0.1.0",
-    "max_core_version": "0.1.0"
+    "max_core_version": "0.2.0"
   },
   "entrypoint": "bin/emo-plugin-feishu",
   "integrity": { "sha256": "<64 lowercase hex characters>" },
@@ -307,7 +307,14 @@ and applies the plan through the existing locked rollback-capable setup writer.
   plugins. Harness protocol remains v1.
 - Plugin `version` is independent and uses semantic versioning.
 - Core compatibility is an inclusive `min`/`max` range. Unknown or incompatible
-  versions are rejected before execution.
+  versions are rejected before execution. A package that is out of range for
+  the running core is not loaded, cannot be enabled, and does not block daemon
+  startup; it stays installed and visible so the owner can recover it. See
+  [plugin lifecycle](lifecycle.md#upgrading-the-core-with-packages-already-installed).
+- The range states the cores that package build actually works with. Its
+  lower bound must never name a core that cannot run what the package
+  installs, and its upper bound must be the core release the package ships
+  with, so a fresh install of the shipped packages loads them.
 - Additive optional fields may be introduced within v1 only if old hosts can
   ignore them safely. The current host rejects unknown manifest fields by
   default through `serde`, so new fields require a deliberate compatibility
